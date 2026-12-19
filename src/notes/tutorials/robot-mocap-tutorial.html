@@ -7901,7 +7901,16 @@ rules, and a robot's task is written down in exactly one place. One thing is del
 the action scale. That belongs to the learner, because different methods reach for different amounts
 of offset per unit of action — DReCon's filtered student asks for large offsets and hands them over a
 fifth at a time, while SuperTrack's policy acts on the targets directly.</p>
-<details class="src-fold" data-src="src/robot_track.zig" data-decl="pub const Task ="><summary><code>Task</code></summary><pre><code class="zig">pub const Task = struct {
+<details class="src-fold" data-src="src/robot_track.zig" data-decl="pub const Task ="><summary><code>Task</code></summary><pre><code class="zig">/// The TASK a fleet trains and judges: everything that decides what the character is asked to do and when it
+/// has failed - its servo, the floor, how every episode starts, the reward and the failure rule. One value, so a
+/// robot's task is defined ONCE (`robot_geno.tracking_task` for Geno) and handed whole to every fleet and trainer
+/// that trains or judges it: spelled out field by field at each call site, it would drift apart.
+///
+/// NOT part of it: the action scale (each learner has its own - DReCon's student and SuperTrack differ), the
+/// sizes, the episode cap and the seed. Those are how a run is set up, not what the character is asked to do.
+///
+/// The defaults are the OLD robot's, whose tests pin its exact behaviour.
+pub const Task = struct {
     gains: Gains = .{},
     /// The floor's friction - a contact's combined with its shape's by the contact source's own rule (`contacts`):
     /// robot.zig's floor takes the larger of the two, MuJoCo's; the physics engine their geometric mean. The old
@@ -25606,7 +25615,8 @@ fn backwardPiece(
         .termination_gradients = task.termination_gradients[0..count],
         .tracking_weights = task.tracking_weights[0..count],
     };
-    const end_value: f32 = if (piece_end) |valued_end| valued_end.value else alive_value;
+    const window_end_value: ?f32 = if (piece_end) |valued_end| valued_end.value else null;
+    const end_value: f32 = window.pieceEndValue(character, first + count - 1, window_end_value, alive_value);
     const discount_past_end: f32 = pow(discount, _f32(count));
     _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
     for (0..count) |step| {
@@ -41000,8 +41010,8 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>KeptBooks</code></td><td>BOOKS KEPT FOR RECORDS STORED ELSEWHERE - a learner's ring on a device, filled there by one copy a step - in the layout of a replay's (<code>Replay.Books</code>), so windows are drawn from them by the same rule.</td></tr>
 <tr><td><code>observationSize</code></td><td>How many numbers a policy sees: the simulated character and the reference it is chasing, both in the root's frame (section  <code>local</code>).</td></tr>
 <tr><td><code>ContactSource</code></td><td>WHERE A STEP'S CONTACTS COME FROM.</td></tr>
-<tr><td><code>TerminationRule</code></td><td>The TASK a fleet trains and judges: everything that decides what the character is asked to do and when it has failed - its servo, the floor, how every episode starts, the reward and the failure rule.</td></tr>
-<tr><td><code>Task</code></td><td>—</td></tr>
+<tr><td><code>TerminationRule</code></td><td>WHAT ENDS A FLEET's EPISODES (<code>Task.termination_rule</code>, <code>taskTermination</code>): the task's own limits, as <code>Task.termination</code> writes them - for Geno, losing the reference - or SuperMimic's fall alone, the two quantities its training ends an episode on, in the robot's metres, which the fleet measures from its clips (<code>Fleet.metres_scale</code>).</td></tr>
+<tr><td><code>Task</code></td><td>The TASK a fleet trains and judges: everything that decides what the character is asked to do and when it has failed - its servo, the floor, how every episode starts, the reward and the failure rule.</td></tr>
 <tr><td><code>fallTermination</code></td><td>SUPERMIMIC's FALL as limits, in a robot whose metres are <code>metres_scale</code> of the G1's (<code>rbt.superMimicTermination</code>), the task's grace after a reset kept: the training's rule, which a fleet watches whatever rule ends its episodes (<code>Fleet.fallen</code>).</td></tr>
 <tr><td><code>taskTermination</code></td><td>THE LIMITS A FLEET's EPISODES END AT under <code>task</code>'s rule (<code>TerminationRule</code>): the task's own limits as written; or SuperMimic's fall in a robot whose metres are <code>metres_scale</code> of the G1's - the root's height off the reference root's past <code>SuperMimicScales.fall_height</code> scaled to the robot, or its lean from upright off the reference's past <code>fall_tilt</code>, every other limit off (<code>rbt.superMimicTermination</code>).</td></tr>
 <tr><td><code>Pushes</code></td><td>How a fleet pushes its characters from outside - the perturbations a policy must come back from.</td></tr>
@@ -41009,10 +41019,10 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>ReferenceBlends</code></td><td>THE REFERENCE's BLENDS: at random moments - a Poisson process of <code>rate_per_second</code>, made a decision at a time as the pushes' and the skips' (<code>rbt.drawBlend</code>) - a character's reference blends from the motion it plays into another moment of a clip over <code>seconds</code> by the cubic (<code>rbt.blendWeight</code>), joint by joint (<code>rbt.blendedBodyMotion</code>): carried along the floor by the two motions' steps blended (<code>rbt.trajectoryStepped</code>), root motion as a game engine plays a blend, and the arriving motion placed where the blend ends (<code>rbt.placementOnto</code>).</td></tr>
 <tr><td><code>ResetCurriculum</code></td><td>THE RESET CURRICULUM - SUPERMIMIC's (their <code>manager_terms.py</code>): every clip cut into bins of <code>bin_seconds</code>, each with a RETURN ESTIMATE G, the discounted return of the episodes started in it.</td></tr>
 <tr><td><code>binFrames</code></td><td>A curriculum bin's length on <code>clip</code>, in whole frames: <code>bin_seconds</code> over the frame time, rounded, at least one - counting in frames keeps a bin's frames, a frame's bin and the clip's bin count exact (a 5 s clip at 60 Hz is 300 frames: five bins of 60, where 300 x a frame time stored as 0.016667 is 5.0001 seconds, and six bins).</td></tr>
-<tr><td><code>ReferenceAim</code></td><td>THE SCRATCH ONE CHARACTER'S PHYSICS STEP WORKS IN (<code>Fleet.driveOnce</code>): the servo's targets and the reference's velocity, the joint accelerations, the dense mass matrix and its factor's row, and the torques.</td></tr>
+<tr><td><code>ReferenceAim</code></td><td>WHERE THE SERVO AIMS FROM (<code>Fleet.driveOnce</code>): the reference's playhead in its clip, and its blend - the motion it leaves, in <code>leaving_clip</code> - while one lasts.</td></tr>
 <tr><td><code>FeatureMotions</code></td><td>A BLEND's TWO MOTIONS AS A FLEET READS THEM (<code>rbt.blendedBodyMotion</code>'s <code>Motions</code>): each motion's features where its playhead stands (<code>local</code>'s layout, between two frames as the device reads its tables'), the model's parents.</td></tr>
 <tr><td><code>ReferenceScratch</code></td><td>THE SCRATCH A REFERENCE IS EVALUATED IN (<code>Fleet.referenceOfClock</code>, <code>Fleet.referenceFeaturesOfClock</code>): the reference's state and its coordinates (in <code>data</code>); for a reference between two frames, the next frame's state and features; and for a blend, its two motions - each one's state, features and coordinates where its playhead stands, the leaving motion's first.</td></tr>
-<tr><td><code>DriveScratch</code></td><td>—</td></tr>
+<tr><td><code>DriveScratch</code></td><td>THE SCRATCH ONE CHARACTER'S PHYSICS STEP WORKS IN (<code>Fleet.driveOnce</code>): the servo's targets and the reference's velocity, the joint accelerations, the dense mass matrix and its factor's row, and the torques.</td></tr>
 <tr><td><code>ClipAssignment</code></td><td>Which clip a character's new episode is on, when a fleet holds several.</td></tr>
 <tr><td><code>secondsPerDecision</code></td><td>How long one decision lasts: <code>decide_every</code> physics steps of <code>timestep</code> seconds - the one definition every count of a fleet's steps becomes time through (<code>Fleet.decisionSeconds</code>, the judge, the recovery probe).</td></tr>
 <tr><td><code>PushDirection</code></td><td>WHICH WAY A PROBE's PUSH OR DRIFT GOES, against the character's heading (<code>rootHeadingRad</code>): four directions a quarter turn apart, counterclockwise seen from above - so the probes' starts are read apart by the side a character was pushed from, or its reference moved to, and every start gives four, not one.</td></tr>

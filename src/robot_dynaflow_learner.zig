@@ -69,6 +69,8 @@ const xPredictionStep = zn.xPredictionStep;
 const polyakWarmDecay = zm.polyakWarmDecay;
 const _u32 = zm._u32;
 const inf = zm.inf;
+const splat = zm.splat;
+const Vec = zm.Vec;
 
 /// THE CHUNK POLICY's OPTIMISER STEP: Adam's second moment's decay, and the form - the kit's plain Adam (null, DF3's
 /// first form), or N4a's policy's (`kit_mlp.ClippedMlp`: the gradient's whole length bounded, then each number, Muon on
@@ -412,6 +414,32 @@ pub const RolledView = struct {
     blocks: []f32,
 };
 
+/// X1*'s TWO WEIGHTS (`ChunkSampler.shortcutTarget`). Two half jumps of D from X_t at flow time t, each moving its
+/// point toward its own half's X1-hat (`zn.xPredictionStep`) - A, then B - land at X''; then
+/// X1* = X_t + (1 - t) (X'' - X_t) / D, written in A and B, is
+///
+///     X1* = a A + b B,   a = (1 - t - D) / (2 (1 - t - D/2)),   b = (1 - t) / (2 (1 - t - D/2))
+///
+/// - X_t's own part cancels, and a + b = 1: X1* is a weighted mean of the two rolls, the second weighed at least as
+/// much (all of it where the jump ends at t = 1). Where X1*'s decisions put the bodies in the world is then the same
+/// mean of where the two rolls put them: what a jumping chunk's world positions term aims at (robotgpu_plan.md v9's
+/// F2b).
+pub const ShortcutWeights = struct {
+    first_half: f32,
+    second_half: f32,
+
+    /// The weights of a jump of `jump` from flow time `time`.
+    pub fn of(time: f32, jump: f32) ShortcutWeights {
+        const path_left: f32 = 1 - time;
+        const left_after_first_half: f32 = path_left - jump / 2;
+        const weights: ShortcutWeights = .{
+            .first_half = (path_left - jump) / (2 * left_after_first_half),
+            .second_half = path_left / (2 * left_after_first_half),
+        };
+        return weights;
+    }
+};
+
 /// THE SAMPLER (5.8, F4): a character's chunk - its H choices - by K Euler steps of the x-prediction flow from t0 to 1.
 /// Step i reads the flow's point X at t_i = t0 + (1 - t0) i / K in the chunk policy's row (`chunkRowAtPointInto`), and
 /// the policy writes a chunk. Each step but the last rolls that chunk on a copy of the character
@@ -441,6 +469,11 @@ pub fn ChunkSampler(comptime M: type) type {
         row: []f32,
         chunk: []f32,
         times: []f32,
+        /// THE BODIES IN THE WORLD after each decision of the last roll - a look-ahead's or `rollScored`'s - the body
+        /// count a decision: where the roll's blocks put them (robotgpu_plan.md v9's F2b). And the shortcut's first
+        /// half's, kept while its second half rolls (`shortcutTarget`).
+        rolled_positions: []Vec,
+        first_half_positions: []Vec,
         /// How many look-aheads the last chunk took: `rolled` is the last one's X1-hat where any was.
         look_aheads: u32 = 0,
 
@@ -482,8 +515,17 @@ pub fn ChunkSampler(comptime M: type) type {
                 .row = try arena.alloc(f32, layout.inputWidth()),
                 .chunk = try arena.alloc(f32, layout.outputWidth()),
                 .times = try arena.alloc(f32, layout.decisions),
+                .rolled_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
+                .first_half_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
             };
             return sampler;
+        }
+
+        /// Where decision `decision` of a roll left the copy's bodies in the world - the state its block or its score
+        /// just read into the scratch (`dynaflow.rolledBlockOfData`, `track.stateOf`) - into `rolled_positions`.
+        fn keepRolledPositions(sampler: *Self, decision: usize) void {
+            const positions: []const Vec = sampler.scratch.simulated.positions;
+            @memcpy(sampler.rolled_positions[decision * positions.len ..][0..positions.len], positions);
         }
 
         /// The flow time after `step` of the sampler's steps: t0 + (1 - t0) step / K - t0 at the first, 1 past the
@@ -557,7 +599,8 @@ pub fn ChunkSampler(comptime M: type) type {
 
         /// ONE LOOK-AHEAD: the chunk the policy just wrote played on the copy, from where character `character` stands
         /// - its choices through the decision's filter from `given_before` - and X1-hat read after each decision, seen
-        /// from `viewer`, into `rolled`. Returns whether every number of it is finite.
+        /// from `viewer`, into `rolled`, the bodies in the world into `rolled_positions`. Returns whether every number
+        /// of X1-hat is finite.
         fn lookAhead(
             sampler: *Self,
             fleet: *track.Fleet,
@@ -576,6 +619,7 @@ pub fn ChunkSampler(comptime M: type) type {
                 clock = try sampler.apart.decide(fleet, clip_index, clock, chosen, sampler.settings.shares);
                 const block: []f32 = sampler.rolled[decision * block_width ..][0..block_width];
                 dynaflow.rolledBlockOfData(fleet, sampler.apart.data, sampler.rule, sampler.scratch, viewer, block);
+                sampler.keepRolledPositions(decision);
             }
             sampler.look_aheads += 1;
             for (sampler.rolled) |number| {
@@ -608,8 +652,9 @@ pub fn ChunkSampler(comptime M: type) type {
 
         /// CHUNK `choices` ROLLED ON THE COPY AND SCORED (`chunkScore`'s score), and - where `rolled_view` is given -
         /// each decision's block read on the way, seen from its viewer, into its `blocks` (`ChunkLayout.chunkWidth`):
-        /// the chunk's X1-hat, as a look-ahead reads one. The character must be forward-current; the fleet's is
-        /// untouched.
+        /// the chunk's X1-hat, as a look-ahead reads one. The bodies in the world after each decision into
+        /// `rolled_positions`, up to a decision whose physics broke. The character must be forward-current; the
+        /// fleet's is untouched.
         pub fn rollScored(
             sampler: *Self,
             fleet: *track.Fleet,
@@ -641,6 +686,7 @@ pub fn ChunkSampler(comptime M: type) type {
                     dynaflow.rolledBlockOfData(fleet, data, sampler.rule, sampler.scratch, view.viewer, block);
                 }
                 track.stateOf(fleet.m, sampler.apart.data, simulated);
+                sampler.keepRolledPositions(decision);
                 track.exemptFromContact(simulated, fleet.contact_exempt);
                 fleet.referenceOfClock(clip, clock, reference);
                 const err: rbt.TrackingError =
@@ -663,9 +709,11 @@ pub fn ChunkSampler(comptime M: type) type {
         ///
         ///     X1* = X_t + (1 - t) (X'' - X_t) / D
         ///
-        /// - the clean point one Euler step of D from X_t must aim at to land on X'' - into `out_target`. False where
-        /// a roll's physics broke, `out_target` untouched. The character must be forward-current; the fleet's is
-        /// untouched.
+        /// - the clean point one Euler step of D from X_t must aim at to land on X'' - into `out_target`. And where
+        /// X1*'s decisions put the bodies in the world into `out_positions` (the body count a decision): the two
+        /// rolls' bodies weighed as X1* weighs their X1-hats (`ShortcutWeights`), what the jump's world positions
+        /// term aims at (robotgpu_plan.md v9's F2b). False where a roll's physics broke, both outputs untouched. The
+        /// character must be forward-current; the fleet's is untouched.
         pub fn shortcutTarget(
             sampler: *Self,
             fleet: *track.Fleet,
@@ -679,9 +727,11 @@ pub fn ChunkSampler(comptime M: type) type {
             condition: []const f32,
             given_before: []const f32,
             out_target: []f32,
+            out_positions: []Vec,
         ) !bool {
             const layout: dynaflow.ChunkLayout = sampler.layout;
-            const sizes_fit: bool = point.len == layout.chunkWidth() and out_target.len == layout.chunkWidth();
+            const sizes_fit: bool = point.len == layout.chunkWidth() and out_target.len == layout.chunkWidth() and
+                out_positions.len == sampler.rolled_positions.len;
             const jump_fits: bool = jump > 0 and time >= 0 and time + jump <= 1 + 1.0e-6;
             assertf(sizes_fit and jump_fits, @src(), "a shortcut's target: a jump of {d} from t = {d}", .{
                 jump,
@@ -692,7 +742,7 @@ pub fn ChunkSampler(comptime M: type) type {
             @memcpy(sampler.point, point);
             const half: f32 = jump / 2;
             const half_starts = [2]f32{ time, time + half };
-            for (half_starts) |time_from| {
+            for (half_starts, 0..) |time_from, half_index| {
                 @memset(sampler.times, time_from);
                 dynaflow.chunkRowAtPointInto(
                     fleet,
@@ -712,6 +762,10 @@ pub fn ChunkSampler(comptime M: type) type {
                 if (!rolled_finite) {
                     return false;
                 }
+                const is_first_half: bool = half_index == 0;
+                if (is_first_half) {
+                    @memcpy(sampler.first_half_positions, sampler.rolled_positions);
+                }
                 const time_to: f32 = time_from + half;
                 for (sampler.point, sampler.rolled) |*number, rolled_number| {
                     number.* = xPredictionStep(f32, number.*, rolled_number, time_from, time_to);
@@ -720,6 +774,13 @@ pub fn ChunkSampler(comptime M: type) type {
             const scale: f32 = (1 - time) / jump;
             for (out_target, point, sampler.point) |*target, start, landed| {
                 target.* = start + scale * (landed - start);
+            }
+            // The second half's positions are the last look-ahead's.
+            const halves: ShortcutWeights = .of(time, jump);
+            const first_weight: Vec = splat(halves.first_half);
+            const second_weight: Vec = splat(halves.second_half);
+            for (out_positions, sampler.first_half_positions, sampler.rolled_positions) |*aimed, first, second| {
+                aimed.* = first_weight * first + second_weight * second;
             }
             return true;
         }
@@ -970,6 +1031,11 @@ pub const RoundMeasures = struct {
     /// that were to be but kept the reference's - no candidate could be made.
     self_taught_chunks: u32 = 0,
     failed_self_teaching: u32 = 0,
+    /// THE CHUNKS AIMED AT THEIR OWN TARGETS, l READ IN ITS PARTS (robotgpu_plan.md v9's F2b): over the jumping
+    /// chunks' played decisions, and the self-taught ones' - how far the policy lands from X1*, or from its own best,
+    /// and what share of that each term is.
+    jump_parts: dynaflow.PartsRead = .{},
+    self_taught_parts: dynaflow.PartsRead = .{},
 };
 
 /// The episodes a window's acting ended (`Learner.actWindow`; `RoundMeasures` says what each count is).
@@ -978,6 +1044,9 @@ const WindowEnds = struct {
     lost: u32 = 0,
     fell: u32 = 0,
 };
+
+/// How a chunk came to aim at a target of its own: it jumped (`Shortcut`), or it was self-taught (`SelfTeaching`).
+const OwnTargetKind = enum { jumped, self_taught };
 
 /// THE LEARNER ON THE CPU's FLEET (this file's head). Borrowed: the fleet - its characters, its clips, its command and
 /// its limbs' stiffness as the caller made them - the features' rule (`dynaflow.BlockRule`: the policy's normaliser,
@@ -1035,8 +1104,10 @@ pub fn Learner(comptime M: type) type {
         chunk_played: []u32,
         chunk_times: []f32,
         /// EACH ROW OF THE WINDOW (`gradient.Window.rowOf`): what its decision earned before any floor
-        /// (`dynaflow.ChunkTerms.earned`), which the round's measures read.
+        /// (`dynaflow.ChunkTerms.earned`), and its l in its parts (`dynaflow.ChunkTerms.parts`), which the round's
+        /// measures read.
         earned_rows: []f32,
+        parts_rows: []dynaflow.TermParts,
         rows: []f32,
         outputs: []f32,
         labels: []f32,
@@ -1053,22 +1124,24 @@ pub fn Learner(comptime M: type) type {
         batch_inputs: []f32,
         batch_targets: []f32,
         /// THE SHORTCUT (`Options.shortcut`): whether each character jumps in this window; each chunk's jump (0: the
-        /// instantaneous flow); the teacher - the sampler its two half jumps are rolled by - and a jump's point X_t
-        /// and its target X1*; the regression's draws, a jumping chunk `Shortcut.weight` times; the round's jumped
-        /// chunks and failed jumps (`RoundMeasures`).
+        /// instantaneous flow); the teacher - the sampler its two half jumps are rolled by - and a jump's point X_t,
+        /// its target X1* and where X1* puts the bodies in the world; the regression's draws, a jumping chunk
+        /// `Shortcut.weight` times; the round's jumped chunks and failed jumps (`RoundMeasures`).
         jumping: []bool,
         chunk_jumps: []f32,
         teacher: Sampler,
         jump_point: []f32,
         jump_target: []f32,
+        jump_target_positions: []Vec,
         draw_order: []u32,
         draw_count: u32 = 0,
         jumped_chunks: u32 = 0,
         failed_jumps: u32 = 0,
         /// SELF-TEACHING (`Options.self_teaching`): whether each character self-teaches in this window; each chunk's
-        /// squared term read a target of its own (X1* or the policy's own best - never N4a's kernels); the generator
-        /// - the sampler its candidates are generated, rolled and scored by - a candidate's noise, its chunk and its
-        /// rolled states, and the best's; the round's self-taught chunks and failures (`RoundMeasures`).
+        /// terms aimed at a target of its own (X1* or the policy's own best - never N4a's kernels); the generator -
+        /// the sampler its candidates are generated, rolled and scored by - a candidate's noise, its chunk and its
+        /// rolled states, and the best's, with where the best put the bodies in the world; the round's self-taught
+        /// chunks and failures (`RoundMeasures`).
         teaching: []bool,
         chunk_own_target: []bool,
         generator: Sampler,
@@ -1076,6 +1149,7 @@ pub fn Learner(comptime M: type) type {
         candidate_chunk: []f32,
         candidate_rolled: []f32,
         best_rolled: []f32,
+        best_positions: []Vec,
         self_taught_chunks: u32 = 0,
         failed_self_teaching: u32 = 0,
 
@@ -1253,6 +1327,7 @@ pub fn Learner(comptime M: type) type {
                 .chunk_played = try arena.alloc(u32, most_chunks),
                 .chunk_times = try arena.alloc(f32, most_chunks),
                 .earned_rows = try arena.alloc(f32, most_chunks),
+                .parts_rows = try arena.alloc(dynaflow.TermParts, most_chunks),
                 .rows = try arena.alloc(f32, most_chunks * layout.inputWidth()),
                 .outputs = try arena.alloc(f32, most_chunks * layout.outputWidth()),
                 .labels = try arena.alloc(f32, most_chunks * layout.outputWidth()),
@@ -1269,6 +1344,7 @@ pub fn Learner(comptime M: type) type {
                 .teacher = teacher,
                 .jump_point = try arena.alloc(f32, layout.chunkWidth()),
                 .jump_target = try arena.alloc(f32, layout.chunkWidth()),
+                .jump_target_positions = try arena.alloc(Vec, chunk_decisions * m.body_count),
                 .draw_order = try arena.alloc(u32, most_chunks * shortcut.weight),
                 .teaching = teaching,
                 .chunk_own_target = try arena.alloc(bool, most_chunks),
@@ -1277,6 +1353,7 @@ pub fn Learner(comptime M: type) type {
                 .candidate_chunk = try arena.alloc(f32, layout.outputWidth()),
                 .candidate_rolled = try arena.alloc(f32, layout.chunkWidth()),
                 .best_rolled = try arena.alloc(f32, layout.chunkWidth()),
+                .best_positions = try arena.alloc(Vec, chunk_decisions * m.body_count),
                 // Last, as `gradient.Window.init` keeps its own: the fields are made in order, and every buffer
                 // above is this arena's - copied before them, the learner's arena would not hold them.
                 .arena_state = arena_state,
@@ -1353,8 +1430,29 @@ pub fn Learner(comptime M: type) type {
                 .failed_jumps = self.failed_jumps,
                 .self_taught_chunks = self.self_taught_chunks,
                 .failed_self_teaching = self.failed_self_teaching,
+                .jump_parts = self.readOwnTargetParts(.jumped),
+                .self_taught_parts = self.readOwnTargetParts(.self_taught),
             };
             return measures;
+        }
+
+        /// THE CHUNKS AIMED AT THEIR OWN TARGETS of one kind, l READ IN ITS PARTS (robotgpu_plan.md v9's F2b): each
+        /// such chunk's played decisions (`dynaflow.PartsRead`).
+        fn readOwnTargetParts(self: *const Self, kind: OwnTargetKind) dynaflow.PartsRead {
+            var read: dynaflow.PartsRead = .{};
+            for (0..self.chunk_count) |chunk| {
+                const chunk_kind: OwnTargetKind = if (self.chunk_jumps[chunk] > 0) .jumped else .self_taught;
+                const is_counted: bool = self.chunk_own_target[chunk] and chunk_kind == kind;
+                if (!is_counted) {
+                    continue;
+                }
+                const character: usize = self.chunk_characters[chunk];
+                for (0..self.chunk_played[chunk]) |place| {
+                    const row: usize = self.window.rowOf(self.chunk_firsts[chunk] + place, character);
+                    read.add(self.parts_rows[row]);
+                }
+            }
+            return read;
         }
 
         /// THE WINDOW's TERMS READ APART (`dynaflow.TermsRead`): each chunk's played decisions, at the chunk's flow
@@ -1645,8 +1743,10 @@ pub fn Learner(comptime M: type) type {
                 _ = fleet.step(self.given);
                 fleet.recording = null;
                 if (measures_terms) {
-                    for (self.terms.earned, 0..) |earned, character| {
-                        self.earned_rows[self.window.rowOf(decision, character)] = earned;
+                    for (self.terms.earned, self.terms.parts, 0..) |earned, parts, character| {
+                        const row: usize = self.window.rowOf(decision, character);
+                        self.earned_rows[row] = earned;
+                        self.parts_rows[row] = parts;
                     }
                 }
                 self.terms.advance();
@@ -1683,9 +1783,9 @@ pub fn Learner(comptime M: type) type {
         /// (`ChunkTerms.startChunk`), its noise - the next of its window's (`WindowDraw.noiseInto`) - its window's
         /// flow time at every decision and its window's mask at every time ahead, its condition, and its row, kept
         /// as the window's next chunk. A character that jumps this window (`Shortcut`): the chunk's row at its jump's
-        /// point and time, told the jump, and its squared term's target X1* in X_1's place (`jumpTarget`). One that
-        /// self-teaches (`SelfTeaching`): the policy's own best generation in X_1's place before the row reads it
-        /// (`selfTaughtTarget`).
+        /// point and time, told the jump, and its terms aimed at X1* in X_1's place (`jumpTarget`,
+        /// `dynaflow.ChunkTerms.aimAtOwnTarget`). One that self-teaches (`SelfTeaching`): its terms aimed at the
+        /// policy's own best generation, in X_1's place before the row reads it (`selfTaughtTarget`).
         fn beginChunk(
             self: *Self,
             character: usize,
@@ -1736,7 +1836,7 @@ pub fn Learner(comptime M: type) type {
             // SELF-TAUGHT: X_1 the policy's own best generation where the character stands, before the row reads it.
             const self_taught: bool = self.teaching[character] and self.selfTaughtTarget(character, chunk_index);
             if (self_taught) {
-                @memcpy(self.terms.chunkOf(character), self.best_rolled);
+                self.terms.aimAtOwnTarget(character, self.best_rolled, self.best_positions);
             }
             const own_target: bool = jumps or self_taught;
             self.chunk_times[chunk] = flow_time;
@@ -1750,7 +1850,7 @@ pub fn Learner(comptime M: type) type {
             const input_width: usize = self.layout.inputWidth();
             const row: []f32 = self.rows[chunk * input_width ..][0..input_width];
             if (jumps) {
-                // X_t the jump's point, made from X_1 before X1* takes X_1's place as the squared term's target.
+                // X_t the jump's point, made from X_1 before X1* takes X_1's place as the terms' target.
                 dynaflow.chunkRowAtPointInto(
                     fleet,
                     character,
@@ -1764,7 +1864,7 @@ pub fn Learner(comptime M: type) type {
                     self.givenOf(character),
                     row,
                 );
-                @memcpy(self.terms.chunkOf(character), self.jump_target);
+                self.terms.aimAtOwnTarget(character, self.jump_target, self.jump_target_positions);
                 return;
             }
             const flow: dynaflow.FlowPart = .{
@@ -1787,9 +1887,10 @@ pub fn Learner(comptime M: type) type {
 
         /// CHARACTER `character`'s CHUNK `chunk_index` OF THE WINDOW, TO JUMP (`Shortcut`): its draw, its point X_t
         /// from the chunk's noise and X_1 at the draw's flow time (`jump_point`), and X1* - where the slow average's
-        /// two half jumps from there land (`ChunkSampler.shortcutTarget`; `jump_target`), under the chunk's
-        /// condition. Returns the draw - or null where the target could not be made (a roll's physics broke,
-        /// counted): the chunk is then an ordinary one. The chunk's terms, noise and condition must be made.
+        /// two half jumps from there land (`ChunkSampler.shortcutTarget`; `jump_target`, and where it puts the bodies
+        /// in the world, `jump_target_positions`), under the chunk's condition. Returns the draw - or null where the
+        /// target could not be made (a roll's physics broke, counted): the chunk is then an ordinary one. The chunk's
+        /// terms, noise and condition must be made.
         fn jumpTarget(self: *Self, character: usize, chunk_index: u32) ?ShortcutDraw {
             const shortcut_rng: zn.Rng = self.rng.split(@backingInt(Stream.shortcut));
             const drawn: u32 = @intCast(character);
@@ -1809,6 +1910,7 @@ pub fn Learner(comptime M: type) type {
                 self.condition,
                 self.givenOf(character),
                 self.jump_target,
+                self.jump_target_positions,
             ) catch false;
             if (!has_target) {
                 self.failed_jumps += 1;
@@ -1836,9 +1938,10 @@ pub fn Learner(comptime M: type) type {
         /// CHARACTER `character`'s CHUNK `chunk_index`, SELF-TAUGHT (`SelfTeaching`): its candidates generated from
         /// noises of their own (`selfTeachingNoise`) by the slow average under the chunk's condition (`generator`),
         /// each rolled on the copy and scored (`ChunkSampler.rollScored`), the best's rolled states - seen from the
-        /// character's root where the chunk begins, as X_1 is - into `best_rolled`. A candidate whose sampling or roll
-        /// failed, or whose states are not finite, is passed over; none left, false (counted) and the chunk keeps the
-        /// reference's X_1. The chunk's terms and condition must be made.
+        /// character's root where the chunk begins, as X_1 is - into `best_rolled`, and where it put the bodies in the
+        /// world into `best_positions`. A candidate whose sampling or roll failed, or whose states are not finite, is
+        /// passed over; none left, false (counted) and the chunk keeps the reference's X_1. The chunk's terms and
+        /// condition must be made.
         fn selfTaughtTarget(self: *Self, character: usize, chunk_index: u32) bool {
             const fleet: *track.Fleet = self.fleet;
             const candidates: u32 = self.options.self_teaching.candidates;
@@ -1866,6 +1969,7 @@ pub fn Learner(comptime M: type) type {
                     best_score = score;
                     has_best = true;
                     @memcpy(self.best_rolled, self.candidate_rolled);
+                    @memcpy(self.best_positions, self.generator.rolled_positions);
                 }
             }
             if (!has_best) {

@@ -46,6 +46,8 @@ const _f64 = zm._f64;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
 const isNan = zm.isNan;
+const splat = zm.splat;
+const _f32 = zm._f32;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -216,7 +218,7 @@ test "robot_dynaflow: the squared term's gradient in the joints against differen
         null,
         position_bar,
         velocity_bar,
-    );
+    ).total();
     try expect(term > 0);
     // Central differences along random directions.
     const kept_positions: []const f32 = try arena.dupe(f32, d.joint_positions);
@@ -698,7 +700,8 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
     defer fleet.deinit();
     fleet.startAt(0, 0, 120);
     fleet.referenceAt(&task.clip, 0);
-    const reference: track.State = fleet.reference.state;
+    // What the world positions term aims at: the reference's bodies.
+    const aimed_at: []const Vec = fleet.reference.state.positions;
     const feet: []const bool = fleet.contact_exempt;
     const d: *rbt.Data = &fleet.data[0];
     const dof_count: usize = m.dof_count;
@@ -744,7 +747,7 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
     const step: f32 = 1.0e-3;
     for (alone, [_][]const u8{ "world positions", "feet's slip" }) |weights, name| {
         adjoint.bodies.clear();
-        const value: f32 = dynaflow.auxTermsOfState(simulated, reference, feet, weights, adjoint.bodies);
+        const value: f32 = dynaflow.auxTermsOfState(simulated, aimed_at, feet, weights, adjoint.bodies).total();
         rbt.bodyStatesBackward(m, d, adjoint.bodies, &adjoint.tree, position_bar, velocity_bar);
         try expect(value > 0);
         var worst_share: f64 = 0;
@@ -766,7 +769,7 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
                 d.stage = .stale;
                 rbt.forward(m, d);
                 track.stateOf(m, d, &simulated);
-                sides[side] = dynaflow.auxTermsOfState(simulated, reference, feet, weights, thrown_away);
+                sides[side] = dynaflow.auxTermsOfState(simulated, aimed_at, feet, weights, thrown_away).total();
                 @memcpy(d.joint_positions, kept_positions);
                 for (d.joint_velocities, kept_velocities, velocity_direction) |*velocity, kept, along| {
                     velocity.* = kept + signed_step * along;
@@ -774,7 +777,7 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
                 d.stage = .stale;
                 rbt.forward(m, d);
                 track.stateOf(m, d, &simulated);
-                sides[2 + side] = dynaflow.auxTermsOfState(simulated, reference, feet, weights, thrown_away);
+                sides[2 + side] = dynaflow.auxTermsOfState(simulated, aimed_at, feet, weights, thrown_away).total();
                 @memcpy(d.joint_velocities, kept_velocities);
             }
             d.stage = .stale;
@@ -2100,7 +2103,8 @@ test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy 
 
 /// A CHUNK ROLLED BY HAND on a copy of its own of character `character` of `fleet` (`track.CharacterApart`), as a
 /// look-ahead rolls one: `choices` through the decision's filter (`shares`) from `given_before`, each decision's block
-/// read from `viewer` (`dynaflow.rolledBlockOfData`), into `out_rolled`. Memory: the copy in `arena`.
+/// read from `viewer` (`dynaflow.rolledBlockOfData`), into `out_rolled` - and where given, the copy's bodies in the
+/// world after each decision into `out_positions` (the body count a decision). Memory: the copy in `arena`.
 fn rollChunkByHand(
     arena: Allocator,
     fleet: *track.Fleet,
@@ -2113,6 +2117,7 @@ fn rollChunkByHand(
     given_before: []const f32,
     choices: []const f32,
     out_rolled: []f32,
+    out_positions: ?[]Vec,
 ) !void {
     var apart: track.CharacterApart = try .init(arena, fleet);
     apart.take(fleet, character, given_before);
@@ -2120,11 +2125,17 @@ fn rollChunkByHand(
     const clip_index: usize = fleet.clip_of[character];
     const width: usize = layout.action_width;
     const block_width: usize = dynaflow.blockWidth(layout.feature_count);
+    const body_count: usize = fleet.m.body_count;
+    var state: track.State = try .init(arena, body_count);
     for (0..layout.decisions) |decision| {
         const chosen: []const f32 = choices[decision * width ..][0..width];
         clock = try apart.decide(fleet, clip_index, clock, chosen, shares);
         const block: []f32 = out_rolled[decision * block_width ..][0..block_width];
         dynaflow.rolledBlockOfData(fleet, apart.data, rule, scratch, viewer, block);
+        if (out_positions) |positions| {
+            track.stateOf(fleet.m, apart.data, &state);
+            @memcpy(positions[decision * body_count ..][0..body_count], state.positions);
+        }
     }
 }
 
@@ -2134,7 +2145,9 @@ test "robot_dynaflow_learner: the shortcut's target - two half jumps rolled, X1*
     // by hand - each half the policy's chunk on the row at the point, told 0.25, rolled on a copy of its own
     // (`rollChunkByHand`) and read from the character's root, the point moved half a jump toward it; then
     // X1* = X_t + (1 - t) (X'' - X_t) / D - to the bit. X1* is neither X_t nor the first half's landing, and the
-    // fleet's character stands where it stood.
+    // fleet's character stands where it stood. X1* is the two halves' X1-hats weighed by `ShortcutWeights` - a
+    // quarter and three quarters here, X_t's part gone - to f32's rounding; and where X1*'s decisions put the bodies
+    // in the world (F2b) is the halves' rolled bodies weighed so, to the bit.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -2182,8 +2195,22 @@ test "robot_dynaflow_learner: the shortcut's target - two half jumps rolled, X1*
     const half: f32 = 0.25;
     const positions_before: []f32 = try arena.dupe(f32, fleet.data[0].joint_positions);
     const target: []f32 = try arena.alloc(f32, layout.chunkWidth());
-    const made: bool =
-        try sampler.shortcutTarget(fleet, &policy, policy.mirror, 0, point, time, jump, half, condition, given, target);
+    const position_count: usize = layout.decisions * m.body_count;
+    const target_positions: []Vec = try arena.alloc(Vec, position_count);
+    const made: bool = try sampler.shortcutTarget(
+        fleet,
+        &policy,
+        policy.mirror,
+        0,
+        point,
+        time,
+        jump,
+        half,
+        condition,
+        given,
+        target,
+        target_positions,
+    );
     try expect(made);
     try expectEqualSlices(f32, positions_before, fleet.data[0].joint_positions);
     // By hand.
@@ -2196,15 +2223,31 @@ test "robot_dynaflow_learner: the shortcut's target - two half jumps rolled, X1*
     const rolled: []f32 = try arena.alloc(f32, layout.chunkWidth());
     const first_landing: []f32 = try arena.alloc(f32, layout.chunkWidth());
     const times: []f32 = try arena.alloc(f32, layout.decisions);
+    const rolled_positions: []Vec = try arena.alloc(Vec, position_count);
+    const first_positions: []Vec = try arena.alloc(Vec, position_count);
     const half_starts = [2]f32{ time, time + half };
     for (half_starts, 0..) |time_from, half_index| {
         @memset(times, time_from);
         const rule: dynaflow.BlockRule = sampling.rule;
         dynaflow.chunkRowAtPointInto(fleet, 0, rule, scratch, layout, moving, times, half, condition, given, row);
         policy.act(policy.mirror, row, chunk);
-        try rollChunkByHand(arena, fleet, 0, sampling.rule, scratch, layout, shares, viewer, given, chunk, rolled);
+        try rollChunkByHand(
+            arena,
+            fleet,
+            0,
+            rule,
+            scratch,
+            layout,
+            shares,
+            viewer,
+            given,
+            chunk,
+            rolled,
+            rolled_positions,
+        );
         if (half_index == 0) {
             @memcpy(first_landing, rolled);
+            @memcpy(first_positions, rolled_positions);
         }
         for (moving, rolled) |*number, landed| {
             number.* = zn.xPredictionStep(f32, number.*, landed, time_from, time_from + half);
@@ -2223,9 +2266,26 @@ test "robot_dynaflow_learner: the shortcut's target - two half jumps rolled, X1*
         from_first = @max(from_first, @abs(aimed - landing));
     }
     try expect(from_point > 1.0e-2 and from_first > 1.0e-2);
-    report.print("\n  DF13 target: the hand's to the bit; X1* at most {d:.3} from X_t, {d:.3} from A", .{
+    // X1* in the two halves' X1-hats alone, A the first's landing and B the second's (`rolled`, the last roll).
+    const halves: learner.ShortcutWeights = .of(time, jump);
+    try expect(halves.first_half == 0.25 and halves.second_half == 0.75);
+    var worst_gap: f32 = 0;
+    for (target, first_landing, rolled) |aimed, first, second| {
+        const weighed: f32 = halves.first_half * first + halves.second_half * second;
+        worst_gap = @max(worst_gap, @abs(weighed - aimed) / @max(1, @abs(aimed)));
+    }
+    try expect(worst_gap < 1.0e-5);
+    // Where its decisions put the bodies in the world: the halves' rolled bodies, weighed so.
+    const first_weight: Vec = splat(halves.first_half);
+    const second_weight: Vec = splat(halves.second_half);
+    for (target_positions, first_positions, rolled_positions) |aimed, first, second| {
+        try expectEqual(first_weight * first + second_weight * second, aimed);
+    }
+    report.print("\n  DF13 target: the hand's to the bit; X1* at most {d:.3} from X_t, {d:.3} from A; the " ++
+        "weighed mean of A and B within {e:.2} of it", .{
         from_point,
         from_first,
+        worst_gap,
     });
 }
 
@@ -2339,7 +2399,10 @@ test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, t
     // its flow time on that jump's grid; its row says its time at each decision and its jump after them
     // (`zn.flowTimeFeatures`), to the bit; the regression draws each chunk three times; and the squared term's target
     // each character played is no longer its reference's chunk X_1 at the window's start (`dynaflow.targetChunk`,
-    // made here before the round) - it is X1*.
+    // made here before the round) - it is X1*. Its world positions term aims where X1* puts the bodies (F2b): X1*'s
+    // root, as its blocks see it from where the character stood, back in the world, is the aimed root at every
+    // decision - X1*'s blocks and the aimed positions made two ways (`ChunkSampler.shortcutTarget`). And the round
+    // reads the jumps' l in its parts over every decision they played, none as self-taught.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -2357,12 +2420,14 @@ test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, t
     var pipe: compute_host.Compute(zn_mlp) = .initCpu();
     const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
     defer own.deinit();
-    // Each character's X_1 where the window begins, as its chunk's terms will make it.
+    // Each character's X_1 where the window begins, as its chunk's terms will make it, and the root it is seen from.
     const chunk_width: usize = own.layout.chunkWidth();
     const references: []f32 = try arena.alloc(f32, characters * chunk_width);
+    const viewers: []rbt.Pose = try arena.alloc(rbt.Pose, characters);
     for (0..characters) |character| {
         track.stateOf(fleet.m, &fleet.data[character], own.scratch.simulated);
         const viewer: rbt.Pose = dynaflow.bodyPose(own.scratch.simulated.*, fleet.root);
+        viewers[character] = viewer;
         const reference: []f32 = references[character * chunk_width ..][0..chunk_width];
         dynaflow.targetChunk(fleet, character, learning.rule, own.scratch, viewer, reference);
     }
@@ -2394,6 +2459,9 @@ test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, t
     }
     try expect(own.draw_count == 3 * measures.chunks);
     var largest_move: f32 = 0;
+    var largest_root_gap: f32 = 0;
+    const block_width: usize = dynaflow.blockWidth(own.layout.feature_count);
+    const body_count: usize = fleet.m.body_count;
     for (0..characters) |character| {
         const aimed: []const f32 = own.terms.chunkOf(character);
         const reference: []const f32 = references[character * chunk_width ..][0..chunk_width];
@@ -2403,15 +2471,39 @@ test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, t
         }
         try expect(moved > 1.0e-3);
         largest_move = @max(largest_move, moved);
+        // X1*'s root in the world, from its blocks' root slots, against the aimed positions' root.
+        try expect(own.terms.aims_own_positions[character]);
+        const aimed_positions: []const Vec = own.terms.aimedPositionsOf(character);
+        const viewer: rbt.Pose = viewers[character];
+        for (0..decisions) |decision| {
+            const root_slots: []const f32 = aimed[decision * block_width + own.layout.feature_count ..][0..3];
+            const root_seen: Vec = vec(root_slots[0], root_slots[1], root_slots[2]);
+            const root_in_world: Vec = viewer.pos + zm.rotate(viewer.rot, root_seen);
+            const gap: Vec = root_in_world - aimed_positions[decision * body_count + fleet.root];
+            largest_root_gap = @max(largest_root_gap, @sqrt(dot3(gap, gap)));
+        }
     }
+    try expect(largest_root_gap < 1.0e-4);
+    // The jumps' l, read in its parts over every decision they played.
+    const jumps: dynaflow.PartsRead = measures.jump_parts;
+    try expect(jumps.decisions == characters * decisions and measures.self_taught_parts.decisions == 0);
+    const jumps_l: dynaflow.TermParts = jumps.mean();
+    try expect(jumps_l.squared > 0 and isFinite(jumps_l.total()));
     report.print("\n  DF13 learner: {d} chunks jumped (jumps {d:.2} and {d:.2} from t = {d:.2} and {d:.2}); X1* " ++
-        "at most {d:.3} from X_1", .{
+        "at most {d:.3} from X_1, its root {e:.2} m from the aimed root; l {d:.4} a decision - squared {d:.4}, " ++
+        "world positions {d:.5}, slip {d:.5}, rate {d:.5}", .{
         measures.jumped_chunks,
         own.chunk_jumps[0],
         own.chunk_jumps[1],
         own.chunk_times[0],
         own.chunk_times[1],
         largest_move,
+        largest_root_gap,
+        jumps_l.total(),
+        jumps_l.squared,
+        jumps_l.world_positions,
+        jumps_l.feet_slip,
+        jumps_l.choice_rate,
     });
 }
 
@@ -2420,8 +2512,10 @@ test "robot_dynaflow_learner: self-teaching - a chunk's X_1 the policy's own bes
     // three candidates of two Euler steps), every site given. Made apart before the round, for each character: its
     // three candidates - each its noise (`Learner.selfTeachingNoise`), generated by a sampler of its own from the
     // slow average under the condition, rolled by hand on a copy of its own (`rollChunkByHand`) and scored
-    // (`ChunkSampler.chunkScore`) - and the best's rolled states. After the round, the squared term's target each
-    // character played is that, to the bit, and not its reference's chunk.
+    // (`ChunkSampler.chunkScore`) - and the best's rolled states, with where it put the bodies in the world. After the
+    // round, the squared term's target each character played is that, to the bit, and not its reference's chunk; its
+    // world positions term aims where the best put the bodies, to the bit (F2b); and the round reads the self-taught
+    // chunks' l in its parts over every decision they played, none as a jump's.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -2456,6 +2550,9 @@ test "robot_dynaflow_learner: self-teaching - a chunk's X_1 the policy's own bes
     const expected: []f32 = try arena.alloc(f32, characters * chunk_width);
     const references: []f32 = try arena.alloc(f32, characters * chunk_width);
     const width: usize = layout.action_width;
+    const position_count: usize = layout.decisions * fleet.m.body_count;
+    const rolled_positions: []Vec = try arena.alloc(Vec, position_count);
+    const expected_positions: []Vec = try arena.alloc(Vec, characters * position_count);
     var chosen = [_]u32{ 0, 0 };
     for (0..characters) |character| {
         track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
@@ -2467,20 +2564,34 @@ test "robot_dynaflow_learner: self-teaching - a chunk's X_1 the policy's own bes
         dynaflow.conditionInto(fleet, character, learning.rule, sites, scratch, times_ahead, &masks, condition);
         const given: []const f32 = own.given[character * width ..][0..width];
         const best: []f32 = expected[character * chunk_width ..][0..chunk_width];
+        const best_positions: []Vec = expected_positions[character * position_count ..][0..position_count];
         var best_score: f32 = 0;
         for (0..options.self_teaching.candidates) |candidate| {
             const counter: u32 = @intCast(candidate);
             own.selfTeachingNoise(character, 0, counter, noise);
             const weights: []const f32 = own.policy.average;
             try generator.chunkFor(fleet, &own.policy, weights, character, noise, condition, given, chunk);
-            const rule: dynaflow.BlockRule = learning.rule;
-            try rollChunkByHand(arena, fleet, character, rule, scratch, layout, shares, viewer, given, chunk, rolled);
+            try rollChunkByHand(
+                arena,
+                fleet,
+                character,
+                learning.rule,
+                scratch,
+                layout,
+                shares,
+                viewer,
+                given,
+                chunk,
+                rolled,
+                rolled_positions,
+            );
             const score: f32 = try generator.chunkScore(fleet, character, given, chunk);
             const is_best: bool = candidate == 0 or score > best_score;
             if (is_best) {
                 best_score = score;
                 chosen[character] = counter;
                 @memcpy(best, rolled);
+                @memcpy(best_positions, rolled_positions);
             }
         }
     }
@@ -2495,12 +2606,26 @@ test "robot_dynaflow_learner: self-teaching - a chunk's X_1 the policy's own bes
         for (aimed, reference) |aimed_number, reference_number| {
             largest_move = @max(largest_move, @abs(aimed_number - reference_number));
         }
+        try expect(own.terms.aims_own_positions[character]);
+        const best_positions: []const Vec = expected_positions[character * position_count ..][0..position_count];
+        try expectEqualSlices(Vec, best_positions, own.terms.aimedPositionsOf(character));
     }
     try expect(largest_move > 1.0e-3);
-    report.print("\n  D3 self-teaching: candidates {d} and {d} chosen, X_1 at most {d:.3} from the reference's", .{
+    // The self-taught chunks' l, read in its parts over every decision they played.
+    const taught: dynaflow.PartsRead = measures.self_taught_parts;
+    try expect(taught.decisions == characters * layout.decisions and measures.jump_parts.decisions == 0);
+    const taught_l: dynaflow.TermParts = taught.mean();
+    try expect(taught_l.squared > 0 and isFinite(taught_l.total()));
+    report.print("\n  D3 self-teaching: candidates {d} and {d} chosen, X_1 at most {d:.3} from the reference's; " ++
+        "l {d:.4} a decision - squared {d:.4}, world positions {d:.5}, slip {d:.5}, rate {d:.5}", .{
         chosen[0],
         chosen[1],
         largest_move,
+        taught_l.total(),
+        taught_l.squared,
+        taught_l.world_positions,
+        taught_l.feet_slip,
+        taught_l.choice_rate,
     });
 }
 
@@ -3654,6 +3779,90 @@ test "robot_dynaflow: a window's terms read apart - below zero, the largest l, t
     try expect(read.largest_distance == 9.5);
     const tracking: f32 = read.trackingDistance() orelse return error.TestUnexpectedResult;
     try expect(tracking == 3.25);
+}
+
+test "robot_dynaflow: l's parts read apart - each part's mean, a decision not finite counted nowhere - by hand" {
+    // Three decisions' parts and a fourth whose world positions are not a number (`PartsRead`): counted, the three;
+    // each part's mean theirs. Every number here is exact in f32.
+    var read: dynaflow.PartsRead = .{};
+    const none_read: dynaflow.TermParts = read.mean();
+    try expect(none_read.total() == 0);
+    read.add(.{ .squared = 1, .world_positions = 0.5, .feet_slip = 0.25, .choice_rate = 0 });
+    read.add(.{ .squared = 2, .world_positions = 1.5, .feet_slip = 0, .choice_rate = 0.75 });
+    read.add(.{ .squared = 3, .world_positions = 1, .feet_slip = 0.5, .choice_rate = 0 });
+    read.add(.{ .squared = 1, .world_positions = nan(f32), .feet_slip = 0, .choice_rate = 0 });
+    try expect(read.decisions == 3);
+    const means: dynaflow.TermParts = read.mean();
+    try expect(means.squared == 2 and means.world_positions == 1 and means.feet_slip == 0.25);
+    try expect(means.choice_rate == 0.25 and means.total() == 3.5);
+}
+
+test "robot_dynaflow: a chunk aimed at its own target - its world positions term aims at the target's bodies (F2b)" {
+    // Geno on the dance, a chunk begun where he stands, the world positions alone beside the squared term
+    // (`AuxWeights`). Aimed at a target of its own (`ChunkTerms.aimAtOwnTarget`) whose blocks are its X_1 as made and
+    // whose bodies are his own moved by delta at the chunk's first decision and by 2 delta at its second: the world
+    // positions part is |delta|^2 at the first and 4 |delta|^2 at the second - each body the same gap, the mean of its
+    // square - where against the reference it was neither; the squared term the same to the bit, its blocks
+    // unchanged. A chunk begun again aims at the reference again, its part as at first to the bit.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(2614);
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), prng.random())) orelse
+        return error.SkipZigTest;
+    defer blocks.deinit();
+    const fleet: *track.Fleet = blocks.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const body_count: usize = m.body_count;
+    const decisions: usize = 3;
+    const positions_alone: dynaflow.AuxWeights = .{ .world_positions = 1, .feet_slip = 0, .choice_rate = 0 };
+    var terms: dynaflow.ChunkTerms = try .init(arena, fleet, blocks.block_rule, .{}, positions_alone, 4.5, decisions);
+    terms.startChunk(0);
+    // The reference the fleet's measure reads, evaluated where he stands, as a step evaluates it before measuring.
+    fleet.referenceAt(&blocks.task.clip, 0);
+    const measure: track.DecisionMeasure = terms.measure();
+    const position_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    const velocity_slopes: []f32 = try arena.alloc(f32, m.dof_count);
+    _ = measure.measure(0, position_slopes, velocity_slopes);
+    const against_reference: dynaflow.TermParts = terms.parts[0];
+    // His own bodies where he stands, moved by delta a decision: |delta|^2 = 0.0009 + 0.0016 + 0.0144 = 0.0169.
+    var own_state: track.State = try .init(arena, body_count);
+    track.stateOf(m, &fleet.data[0], &own_state);
+    const delta: Vec = vec(0.03, -0.04, 0.12);
+    const target_positions: []Vec = try arena.alloc(Vec, decisions * body_count);
+    for (0..decisions) |decision| {
+        const moved_by: Vec = delta * splat(_f32(decision + 1));
+        const decision_positions: []Vec = target_positions[decision * body_count ..][0..body_count];
+        for (decision_positions, own_state.positions) |*target, position| {
+            target.* = position + moved_by;
+        }
+    }
+    const blocks_as_made: []const f32 = try arena.dupe(f32, terms.chunkOf(0));
+    terms.aimAtOwnTarget(0, blocks_as_made, target_positions);
+    try expect(terms.aims_own_positions[0]);
+    const delta_squared: f32 = dot3(delta, delta);
+    for (0..2) |decision| {
+        _ = measure.measure(0, position_slopes, velocity_slopes);
+        const aimed: dynaflow.TermParts = terms.parts[0];
+        const gap_squared: f32 = _f32((decision + 1) * (decision + 1)) * delta_squared;
+        try expectApproxEqAbs(gap_squared, aimed.world_positions, 1.0e-6);
+        if (decision == 0) {
+            try expect(aimed.squared == against_reference.squared);
+            try expect(@abs(against_reference.world_positions - gap_squared) > 1.0e-3);
+        }
+        terms.advance();
+    }
+    terms.startChunk(0);
+    try expect(!terms.aims_own_positions[0]);
+    _ = measure.measure(0, position_slopes, velocity_slopes);
+    try expect(terms.parts[0].world_positions == against_reference.world_positions);
+    report.print("\n  F2b aim: |delta|^2 {d:.4}; against the reference {d:.5}, aimed {d:.5} at the first decision", .{
+        delta_squared,
+        against_reference.world_positions,
+        delta_squared,
+    });
 }
 
 test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {

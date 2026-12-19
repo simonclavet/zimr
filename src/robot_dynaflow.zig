@@ -362,29 +362,55 @@ pub const AuxWeights = struct {
 /// No aux term: l the squared term alone.
 pub const no_aux: AuxWeights = .{ .world_positions = 0, .feet_slip = 0, .choice_rate = 0 };
 
+/// l's PARTS AT ONE DECISION (5.5), each as l counts it - weighted, the squared term a mean over the block's numbers:
+/// the squared term, the bodies' world positions, the feet's slip and the choice's rate.
+pub const TermParts = struct {
+    squared: f32 = 0,
+    world_positions: f32 = 0,
+    feet_slip: f32 = 0,
+    choice_rate: f32 = 0,
+
+    /// The state's part of l - the squared term and the state's aux terms, summed as the step's measure sums them
+    /// (`ChunkTerms.measureOf`): l less the choice's rate.
+    pub fn ofState(parts: TermParts) f32 {
+        return parts.squared + (parts.world_positions + parts.feet_slip);
+    }
+
+    /// l: every part.
+    pub fn total(parts: TermParts) f32 {
+        return parts.ofState() + parts.choice_rate;
+    }
+};
+
 /// THE AUX TERMS OF ONE STATE (`AuxWeights`: the world positions and the feet's slip - the rate is the choices',
-/// `choiceRate`): their weighted sum, and its gradient in the bodies' positions and velocities ADDED into `bodies`,
-/// so that it goes back through the tree with the squared term's in one sweep (`squaredTermOfState`). `simulated`
-/// read with its lowest points (`track.stateOf`); `reference` the character's where the decision ended; `feet` a
-/// flag a body (`track.Fleet.contact_exempt`). Body 0 - the world - is no body.
+/// `choiceRate`): their weighted parts of l (`TermParts`, the squared term's and the rate's left at 0), and their
+/// gradient in the bodies' positions and velocities ADDED into `bodies`, so that it goes back through the tree with
+/// the squared term's in one sweep (`squaredTermOfState`). `simulated` read with its lowest points
+/// (`track.stateOf`); `aimed_positions` the bodies' world positions the world positions term aims at, one a body -
+/// the reference's where the decision ended, or a chunk's own target's (`ChunkTerms.aimAtOwnTarget`); `feet` a flag
+/// a body (`track.Fleet.contact_exempt`). Body 0 - the world - is no body.
 pub fn auxTermsOfState(
     simulated: track.State,
-    reference: track.State,
+    aimed_positions: []const Vec,
     feet: []const bool,
     weights: AuxWeights,
     bodies: rbt.BodyStateCotangents,
-) f32 {
+) TermParts {
     const body_count: usize = simulated.positions.len;
-    var total: f32 = 0;
+    assertf(aimed_positions.len == body_count, @src(), "the aux terms: {d} positions aimed at for {d} bodies", .{
+        aimed_positions.len,
+        body_count,
+    });
+    var parts: TermParts = .{};
     if (weights.world_positions != 0) {
         const per_body: f32 = weights.world_positions / _f32(body_count - 1);
         var squared_sum: f32 = 0;
         for (1..body_count) |body| {
-            const gap: Vec = simulated.positions[body] - reference.positions[body];
+            const gap: Vec = simulated.positions[body] - aimed_positions[body];
             squared_sum += dot3(gap, gap);
             bodies.addPosition(body, gap * splat(2 * per_body));
         }
-        total += per_body * squared_sum;
+        parts.world_positions = per_body * squared_sum;
     }
     if (weights.feet_slip != 0) {
         const contact_rule: track.QualityRule = .{};
@@ -399,9 +425,9 @@ pub fn auxTermsOfState(
             slip_sum += dot3(across, across);
             bodies.addVelocity(body, across * splat(2 * weights.feet_slip));
         }
-        total += weights.feet_slip * slip_sum;
+        parts.feet_slip = weights.feet_slip * slip_sum;
     }
-    return total;
+    return parts;
 }
 
 /// THE CHOICE's RATE from `before` to `now` (`AuxWeights.choice_rate`): the mean over the numbers of the squared step;
@@ -437,10 +463,11 @@ pub const TermScratch = struct {
     rolled_gradient: []f32,
 };
 
-/// THE AUX TERMS AS A STATE's TERM ADDS THEM (`squaredTermOfState`, `auxTermsOfState`): the reference where the
-/// decision ended, the task's feet (a flag a body) and the weights.
+/// THE AUX TERMS AS A STATE's TERM ADDS THEM (`squaredTermOfState`, `auxTermsOfState`): the bodies' world positions
+/// the world positions term aims at - the reference's where the decision ended, or a chunk's own target's - the
+/// task's feet (a flag a body) and the weights.
 pub const StateAux = struct {
-    reference: track.State,
+    aimed_positions: []const Vec,
     feet: []const bool,
     weights: AuxWeights,
 };
@@ -450,8 +477,9 @@ pub const StateAux = struct {
 /// (`rolledBlock`), its squared term against `target` (`squaredTerm`), its gradient back to the bodies
 /// (`rolledBlockBackward`) - and, where `aux` is given, the state's aux terms beside it (`auxTermsOfState`), their
 /// gradient added to the bodies' - then all of it through the tree at once (`rbt.bodyStatesBackward`, B5) into
-/// `out_positions`, along their tangents, and `out_velocities` - nv each, overwritten. Returns l, the squared term
-/// and the aux terms. The character must be forward-current.
+/// `out_positions`, along their tangents, and `out_velocities` - nv each, overwritten. Returns l's parts
+/// (`TermParts`): the squared term and the aux terms, the choice's rate - the choices' own - at 0. The character must
+/// be forward-current.
 pub fn squaredTermOfState(
     fleet: *const track.Fleet,
     character: usize,
@@ -463,7 +491,7 @@ pub fn squaredTermOfState(
     aux: ?StateAux,
     out_positions: []f32,
     out_velocities: []f32,
-) f32 {
+) TermParts {
     rolledBlock(fleet, character, rule, scratch.block, viewer, scratch.rolled);
     const squared: f32 = squaredTerm(number_weights, scratch.rolled, target, scratch.rolled_gradient);
     const bodies: rbt.BodyStateCotangents = scratch.adjoint.bodies;
@@ -479,14 +507,16 @@ pub fn squaredTermOfState(
         bodies,
     );
     // The backward above left the character's state, its lowest points read, in the block's scratch.
-    var aux_terms: f32 = 0;
+    var parts: TermParts = .{};
     if (aux) |state_aux| {
         const simulated: track.State = scratch.block.simulated.*;
-        aux_terms = auxTermsOfState(simulated, state_aux.reference, state_aux.feet, state_aux.weights, bodies);
+        const aimed_positions: []const Vec = state_aux.aimed_positions;
+        parts = auxTermsOfState(simulated, aimed_positions, state_aux.feet, state_aux.weights, bodies);
     }
+    parts.squared = squared;
     const d: *const rbt.Data = &fleet.data[character];
     rbt.bodyStatesBackward(fleet.m, d, bodies, &scratch.adjoint.tree, out_positions, out_velocities);
-    return squared + aux_terms;
+    return parts;
 }
 
 // =============================================================================
@@ -995,6 +1025,10 @@ pub const WindowDraw = struct {
 /// it in the episode (`choose`, `forget`), is counted in T here but its gradient is the choices' own, which the walk
 /// back cannot carry: the learner adds it after (`addRateGradients`).
 ///
+/// A CHUNK AIMED AT A TARGET OF ITS OWN (`aimAtOwnTarget`; robotgpu_plan.md v9's F2b) - a shortcut's X1*, the
+/// policy's own best generation: its X_1 is that target's blocks, and its world positions term aims where that target
+/// puts the bodies, so that no part of its l pulls toward the reference. A chunk begun again aims at the reference.
+///
 /// THE FLOOR (`floor_terms`; section 9's guard). l has no bound, so beta - l goes below zero for a character far from
 /// its reference - most often in the decisions before a fall - and a value to go below zero turns survival's weight
 /// against living: the termination's slope then favours the earlier fall. Floored, what survival counts at a
@@ -1027,12 +1061,19 @@ pub const ChunkTerms = struct {
     /// `track.Fleet.trackingAtDecisionEnd`).
     kernels_count_joint_limit: bool = false,
     /// Each character's beta - l at the decision last measured, before any floor: what the round's measures read
-    /// (`TermsRead`).
+    /// (`TermsRead`). And that l in its parts (`TermParts`) - only the choice's rate where the kernels scored it -
+    /// which the learner reads of the chunks aimed at their own targets (`PartsRead`).
     earned: []f32,
+    parts: []TermParts,
     /// Each character's X_1 (`decisions` blocks), the viewer its blocks are seen from, and its place in its chunk.
     targets: []f32,
     viewers: []rbt.Pose,
     places: []u32,
+    /// A CHUNK AIMED AT A TARGET OF ITS OWN (`aimAtOwnTarget`): each character's flag - its world positions term aims
+    /// at `aimed_positions`, not at the reference - and those positions, the body count for each of its chunk's
+    /// `decisions` decisions.
+    aims_own_positions: []bool,
+    aimed_positions: []Vec,
     /// THE CHOICES THE RATE READS, the action's width a character each: its choice at the decision the step takes
     /// and at the one before (`choose`), and whether its episode holds them; and, kept at a window's start
     /// (`beginWindow`), the choice before the window's first decision - what the window's first rate pairs with.
@@ -1086,9 +1127,14 @@ pub const ChunkTerms = struct {
         const width: usize = fleet.action_width;
         const earned: []f32 = try arena.alloc(f32, characters);
         @memset(earned, 0);
-        // No character scored by the kernels until a learner says so (`scored_by_kernels`).
+        const parts: []TermParts = try arena.alloc(TermParts, characters);
+        @memset(parts, .{});
+        // No character scored by the kernels until a learner says so (`scored_by_kernels`), and no chunk aimed at a
+        // target of its own (`aimAtOwnTarget`).
         const scored_by_kernels: []bool = try arena.alloc(bool, characters);
         @memset(scored_by_kernels, false);
+        const aims_own_positions: []bool = try arena.alloc(bool, characters);
+        @memset(aims_own_positions, false);
         const terms: ChunkTerms = .{
             .fleet = fleet,
             .rule = rule,
@@ -1099,9 +1145,12 @@ pub const ChunkTerms = struct {
             .decisions = decisions,
             .scored_by_kernels = scored_by_kernels,
             .earned = earned,
+            .parts = parts,
             .targets = try arena.alloc(f32, characters * decisions * block_width),
             .viewers = try arena.alloc(rbt.Pose, characters),
             .places = places,
+            .aims_own_positions = aims_own_positions,
+            .aimed_positions = try arena.alloc(Vec, characters * decisions * m.body_count),
             .choices_now = try arena.alloc(f32, characters * width),
             .choices_before = try arena.alloc(f32, characters * width),
             .has_now = has_choices[0..characters],
@@ -1191,15 +1240,48 @@ pub const ChunkTerms = struct {
         return terms.targets[character * chunk_width ..][0..chunk_width];
     }
 
+    /// Character `character`'s aimed positions (`aimed_positions`): the body count for each of its chunk's decisions.
+    pub fn aimedPositionsOf(terms: *const ChunkTerms, character: usize) []Vec {
+        const chunk_positions: usize = terms.decisions * terms.fleet.m.body_count;
+        return terms.aimed_positions[character * chunk_positions ..][0..chunk_positions];
+    }
+
     /// CHARACTER `character` BEGINS A CHUNK where it stands: its viewer its root, its X_1 made from there
-    /// (`targetChunk`), its place the chunk's first decision. The character must be forward-current.
+    /// (`targetChunk`) - the reference's, its world positions term aimed at the reference too - its place the chunk's
+    /// first decision. The character must be forward-current.
     pub fn startChunk(terms: *ChunkTerms, character: usize) void {
         const fleet: *const track.Fleet = terms.fleet;
         track.stateOf(fleet.m, &fleet.data[character], terms.scratch.block.simulated);
         const viewer: rbt.Pose = bodyPose(terms.scratch.block.simulated.*, fleet.root);
         terms.viewers[character] = viewer;
         terms.places[character] = 0;
+        terms.aims_own_positions[character] = false;
         targetChunk(fleet, character, terms.rule, terms.scratch.block, viewer, terms.chunkOf(character));
+    }
+
+    /// CHARACTER `character`'s CHUNK AIMED AT A TARGET OF ITS OWN (robotgpu_plan.md v9's F2b), after `startChunk`: a
+    /// shortcut's X1* or the policy's own best generation (`robot_dynaflow_learner`) in the reference's place.
+    /// `blocks` become its X_1, the squared term's target, and `positions` - where the target's decisions put the
+    /// bodies in the world, the body count a decision - what its world positions term aims at: the whole of its l
+    /// aims at the target, none of it at the reference.
+    pub fn aimAtOwnTarget(
+        terms: *ChunkTerms,
+        character: usize,
+        blocks: []const f32,
+        positions: []const Vec,
+    ) void {
+        const chunk: []f32 = terms.chunkOf(character);
+        const aimed: []Vec = terms.aimedPositionsOf(character);
+        const sizes_match: bool = blocks.len == chunk.len and positions.len == aimed.len;
+        assertf(sizes_match, @src(), "a chunk's own target: {d} numbers ({d} wanted), {d} positions ({d})", .{
+            blocks.len,
+            chunk.len,
+            positions.len,
+            aimed.len,
+        });
+        @memcpy(chunk, blocks);
+        @memcpy(aimed, positions);
+        terms.aims_own_positions[character] = true;
     }
 
     /// A decision taken: every character's place moved on.
@@ -1216,9 +1298,9 @@ pub const ChunkTerms = struct {
     }
 
     /// T = beta - l for character `env` at its place in its chunk - at zero where it is below and the terms are
-    /// floored (`floor_terms`) - and -dl into the two gradients, whole either way; beta - l itself kept (`earned`).
-    /// A character scored by the kernels (`scored_by_kernels`, D20) earns SuperMimic's tracking total in beta - l's
-    /// place, its slope in -dl's; the choice's rate is counted either way.
+    /// floored (`floor_terms`) - and -dl into the two gradients, whole either way; beta - l itself kept (`earned`),
+    /// and l in its parts (`parts`). A character scored by the kernels (`scored_by_kernels`, D20) earns SuperMimic's
+    /// tracking total in beta - l's place, its slope in -dl's; the choice's rate is counted either way.
     fn measureOf(
         context: *anyopaque,
         env: usize,
@@ -1235,6 +1317,7 @@ pub const ChunkTerms = struct {
         // What the decision earns before the rate: N4a's kernels in the tracking regime, where the objective is by
         // regime; beta less the chunk's squared term, its slope -dl, everywhere else.
         var earned_before_rate: f32 = 0;
+        var parts: TermParts = .{};
         if (terms.scored_by_kernels[env]) {
             earned_before_rate = terms.fleet.trackingAtDecisionEnd(
                 env,
@@ -1246,14 +1329,20 @@ pub const ChunkTerms = struct {
         } else {
             const block_width: usize = terms.number_weights.len;
             const target: []const f32 = terms.chunkOf(env)[place * block_width ..][0..block_width];
-            // The reference where the decision ended: the fleet's own, evaluated for this character before its
-            // measure.
+            // The bodies' world positions aimed at: a chunk's own target's where it has one (`aimAtOwnTarget`),
+            // else the reference's where the decision ended - the fleet's own, evaluated for this character before
+            // its measure.
+            const body_count: usize = terms.fleet.m.body_count;
+            const aimed_positions: []const Vec = if (terms.aims_own_positions[env])
+                terms.aimedPositionsOf(env)[place * body_count ..][0..body_count]
+            else
+                terms.fleet.reference.state.positions;
             const state_aux: StateAux = .{
-                .reference = terms.fleet.reference.state,
+                .aimed_positions = aimed_positions,
                 .feet = terms.fleet.contact_exempt,
                 .weights = terms.aux,
             };
-            const distance: f32 = squaredTermOfState(
+            parts = squaredTermOfState(
                 terms.fleet,
                 env,
                 terms.rule,
@@ -1271,17 +1360,17 @@ pub const ChunkTerms = struct {
             for (out_velocities) |*number| {
                 number.* = -number.*;
             }
-            earned_before_rate = terms.beta - distance;
+            earned_before_rate = terms.beta - parts.ofState();
         }
         // The choice's rate: its value here, its gradient the choices' (`addRateGradients`).
-        var rate: f32 = 0;
         if (terms.aux.choice_rate != 0 and terms.has_before[env]) {
             const now: []const f32 = terms.choiceOf(terms.choices_now, env);
             const before: []const f32 = terms.choiceOf(terms.choices_before, env);
-            rate = terms.aux.choice_rate * choiceRate(now, before, null);
+            parts.choice_rate = terms.aux.choice_rate * choiceRate(now, before, null);
         }
-        const earned: f32 = earned_before_rate - rate;
+        const earned: f32 = earned_before_rate - parts.choice_rate;
         terms.earned[env] = earned;
+        terms.parts[env] = parts;
         // The floor: an `earned` that is not finite compares false, and goes out as it is.
         if (terms.floor_terms and earned < 0) {
             return 0;
@@ -1357,6 +1446,44 @@ pub const TermsRead = struct {
         }
         const mean: f64 = read.tracking_distance_sum / _f64(read.tracking_decisions);
         return @floatCast(mean);
+    }
+};
+
+/// l's PARTS OVER SOME DECISIONS (`TermParts`), summed in f64: what the round's line says of the chunks aimed at their
+/// own targets (robotgpu_plan.md v9's F2b) - each part's mean, and so its share of their l. A decision whose l is not
+/// finite - a broken character's - is counted nowhere, as `TermsRead` leaves it out.
+pub const PartsRead = struct {
+    decisions: u32 = 0,
+    squared_sum: f64 = 0,
+    world_positions_sum: f64 = 0,
+    feet_slip_sum: f64 = 0,
+    choice_rate_sum: f64 = 0,
+
+    /// One decision's parts.
+    pub fn add(read: *PartsRead, parts: TermParts) void {
+        if (!isFinite(parts.total())) {
+            return;
+        }
+        read.decisions += 1;
+        read.squared_sum += parts.squared;
+        read.world_positions_sum += parts.world_positions;
+        read.feet_slip_sum += parts.feet_slip;
+        read.choice_rate_sum += parts.choice_rate;
+    }
+
+    /// Each part's mean over the decisions counted; every part 0 with none.
+    pub fn mean(read: PartsRead) TermParts {
+        if (read.decisions == 0) {
+            return .{};
+        }
+        const count: f64 = _f64(read.decisions);
+        const means: TermParts = .{
+            .squared = @floatCast(read.squared_sum / count),
+            .world_positions = @floatCast(read.world_positions_sum / count),
+            .feet_slip = @floatCast(read.feet_slip_sum / count),
+            .choice_rate = @floatCast(read.choice_rate_sum / count),
+        };
+        return means;
     }
 };
 

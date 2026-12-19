@@ -290,11 +290,19 @@ without saying so):
          millimetre's deviation end - 12 ends lost, none fell, 12 rows flagged, none without the switch; the B3 test
          asserting the end lost and not fallen; the recipe refused without a deviation end. Tonight's runs keep
          today's rule (the switch is off): their A/B stands.
-      F2 HALF DONE Dec 19: THE CRITIC LEAVES OUT THE OWN TARGETS' ROWS (`Learner.ownTargetRowsLeftOut`: their targets
+      F2 DONE Dec 19: THE CRITIC LEAVES OUT THE OWN TARGETS' ROWS (`Learner.ownTargetRowsLeftOut`: their targets
          not a number, which the fit passes over). CHECKED: every character jumping, the fit takes no row of the
-         window. LEFT (F2b), before N15 uses the switches: the world positions' term on own-target chunks - aimed at
-         the own target's (cA posA + cB posB for a jump, the best candidate's for self-teaching) or left out for those
-         chunks; measured first in a dry run (each term's share of l on own-target rows).
+         window. F2b DONE Dec 19 (evening) - AIMED, NOT LEFT OUT: X1* is exactly a A + b B of the two halves' X1-hats
+         (X_t's part cancels; a + b = 1, `learner.ShortcutWeights`), so a jump's world positions term aims at a posA +
+         b posB of the halves' rolled bodies, a self-taught chunk's at its best's roll (`ChunkTerms.aimAtOwnTarget`;
+         the samplers keep each roll's bodies, `ChunkSampler.rolled_positions`): l's form is the reference chunks',
+         its target the own. The round reads the own targets' l in its parts (`RoundMeasures.jump_parts`,
+         `.self_taught_parts`; the shortcut's and self-teaching's lines say them). CHECKED: X1* against a A + b B within
+         2.6e-7, the positions to the bit by hand; the aim against a hand-made gap (|delta|^2 = 0.0169 at a decision,
+         4 |delta|^2 at the next; a chunk begun again aims at the reference); the learner's X1* root in the world on
+         the aimed root; the best's positions to the bit; the parts by hand. FIRST READING (an untrained policy, one
+         window): world positions 0.1% of the own targets' l, the squared term 83%, the rate 17% - N15's lines say it
+         trained.
       F3 DONE Dec 19: `from_window` FOR THE SHORTCUT AND SELF-TEACHING - no jump or self-taught chunk before that
          window: N15's runs start from scratch (Dec 6's rule) and teach them once the policy tracks. CHECKED:
          `isJumping` and `isTeaching` false before it, the same draws after it.
@@ -1289,3 +1297,22 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   byte. MEASURED (D29, open): the get-up clip's judge falls at a root 0.118 m off its reference's where training's
   rule says 0.243 m. THE ZIG CACHE CLEARED on Simon's word (85 GB; nothing built in this checkout then - Bob's build
   ran in its own folder): 178 GB free. Charlie fast-forwarded main to 47c172dc meanwhile; none of these files.
+
+- Dec 19, 18:55: F2b BUILT (Simon: "Whats next"; the night's launch waits for his word). A chunk aimed at a target of
+  its own aims ALL of l there: the world positions term too, which still pulled toward the clip's reference. THE
+  ALGEBRA: two half jumps of D from X_t, each moving its point toward its half's X1-hat, then X1* = X_t + (1 - t)
+  (X'' - X_t) / D - X_t's part cancels: X1* = a A + b B, a = (1 - t - D) / (2 (1 - t - D/2)), b = (1 - t) / (2 (1 - t
+  - D/2)), a + b = 1 (`learner.ShortcutWeights`; all of B where the jump ends at t = 1). So where X1* puts the bodies
+  is a posA + b posB of the halves' rolls, which the samplers now keep (`ChunkSampler.rolled_positions`, from the
+  look-ahead's and the scored roll's states); self-teaching's is its best's roll. `ChunkTerms.aimAtOwnTarget` takes the
+  blocks and the positions together; `startChunk` aims at the reference again. l now comes in its parts
+  (`dynaflow.TermParts`: `squaredTermOfState` and `auxTermsOfState` return them, summed in the old order - the
+  reference chunks' T the same to the bit), and the round reads the own targets' (`RoundMeasures.jump_parts`,
+  `.self_taught_parts`, on the shortcut's and self-teaching's lines). CHECKED: X1* against a A + b B within 2.6e-7 (a
+  quarter and three quarters), the positions to the bit by hand; a hand-made gap - |delta|^2 0.0169 at a decision,
+  four times it at the next, 0 against the reference he stood on; the learner's X1* root in the world on the aimed
+  root; the best's positions to the bit; the parts by hand; the DynaFlow+ suite whole (153 of 155, the two
+  report-only skips). MUTATED, each red on its own test: the measure aiming at the reference; a begun chunk keeping
+  the aim; the weights swapped; the halves' positions swapped; the look-ahead keeping no positions; the best's
+  positions not kept; the two kinds read as each other. FIRST READING (an untrained policy, one window): the world
+  positions 0.1% of the own targets' l, the squared term 83%, the rate 17%.

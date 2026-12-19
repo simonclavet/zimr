@@ -15911,24 +15911,39 @@ fn runDynaFlow(
             statistics.clipped,
             statistics.nonfinite,
         });
-        // The shortcut's line, where the recipe teaches the policy to jump (DF13): the chunks that jumped, and those
-        // whose target a broken roll left unmade.
+        // The shortcut's line, where the recipe teaches the policy to jump (DF13): the chunks that jumped, those whose
+        // target a broken roll left unmade, and how far the jumps landed from X1* - their l in its parts (F2b).
         if (dynaflow_run.recipe.shortcut.share > 0) {
+            const jumps_l: dynaflow.TermParts = measures.jump_parts.mean();
             say(io, "geno_trainer: DynaFlow+'s shortcut - {d} of the {d} chunks jumped, {d} played as ordinary " ++
-                "chunks (a target's roll broke)", .{
+                "chunks (a target's roll broke); their l {d:.4} a decision - the squared term {d:.4}, the world " ++
+                "positions {d:.4}, the feet's slip {d:.4}, the choice's rate {d:.4}", .{
                 measures.jumped_chunks,
                 measures.chunks,
                 measures.failed_jumps,
+                jumps_l.total(),
+                jumps_l.squared,
+                jumps_l.world_positions,
+                jumps_l.feet_slip,
+                jumps_l.choice_rate,
             });
         }
-        // Self-teaching's line, where the recipe asks for it (D3): the chunks whose X_1 was the policy's own best.
+        // Self-teaching's line, where the recipe asks for it (D3): the chunks whose X_1 was the policy's own best, and
+        // how far they landed from it - their l in its parts (F2b).
         if (dynaflow_run.recipe.self_teaching.share > 0) {
+            const taught_l: dynaflow.TermParts = measures.self_taught_parts.mean();
             say(io, "geno_trainer: DynaFlow+'s self-teaching - {d} of the {d} chunks taught by the policy's own " ++
-                "best of {d}, {d} kept the reference's (no candidate made)", .{
+                "best of {d}, {d} kept the reference's (no candidate made); their l {d:.4} a decision - the squared " ++
+                "term {d:.4}, the world positions {d:.4}, the feet's slip {d:.4}, the choice's rate {d:.4}", .{
                 measures.self_taught_chunks,
                 measures.chunks,
                 dynaflow_run.recipe.self_teaching.candidates,
                 measures.failed_self_teaching,
+                taught_l.total(),
+                taught_l.squared,
+                taught_l.world_positions,
+                taught_l.feet_slip,
+                taught_l.choice_rate,
             });
         }
         // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.
