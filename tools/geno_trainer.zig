@@ -648,15 +648,16 @@ fn learnerJudgeFleet(
 
 /// The recovery probe of `policy` - or of the servo alone - on the judge's starts (`lab.probePolicy`, every speed of
 /// the probe in its four directions), its lines added to `recoveries` (the header first, when it is empty) and the run
-/// file `recoveries_file` - `recovery.csv`, or the student's `student_recovery.csv` - rewritten whole, and each speed
-/// said, its directions pooled and then apart. Read beside the judge: the judge says how long the policy keeps the
-/// reference undisturbed, the probe how it comes back when pushed. Memory: the actor in `arena`; the probe's fleets
-/// with `gpa`, freed before it returns; the lines grow in `recoveries` with `gpa`, as its owner's.
+/// file `recoveries_file` - `recovery.csv`, or the student's `student_recovery.csv` - rewritten whole in `folder`
+/// (nothing written where it is null: `--judge-saved`), and each speed said, its directions pooled and then apart.
+/// Read beside the judge: the judge says how long the policy keeps the reference undisturbed, the probe how it comes
+/// back when pushed. Memory: the actor in `arena`; the probe's fleets with `gpa`, freed before it returns; the lines
+/// grow in `recoveries` with `gpa`, as its owner's.
 fn probeAndRecord(
     gpa: Allocator,
     arena: Allocator,
     io: Io,
-    folder: []const u8,
+    folder: ?[]const u8,
     model: *rbt.Model,
     body_names: []const []const u8,
     clip: *const dance.Clip,
@@ -693,8 +694,10 @@ fn probeAndRecord(
         try recoveries.appendSlice(gpa, lab.RecoveryLog.header);
     }
     try lab.RecoveryLog.appendLines(gpa, recoveries, batches, minutes, clip_label, bands);
-    const recoveries_path: []const u8 = try runFilePath(arena, folder, recoveries_file);
-    try writeWhole(arena, io, recoveries_path, recoveries.items);
+    if (folder) |run_folder| {
+        const recoveries_path: []const u8 = try runFilePath(arena, run_folder, recoveries_file);
+        try writeWhole(arena, io, recoveries_path, recoveries.items);
+    }
     const probed_controller: []const u8 = switch (probed) {
         .servo => "the servo",
         .policy => "the policy",
@@ -872,7 +875,8 @@ fn sayReturnSummaries(
 /// The returns' probe of `probed` - or of the servo alone - on `clips[judged_clip]` (`lab.probePolicyReturns`,
 /// `track.probeReturns`): every clip of `clips` in the probe's fleet, the fallen starts lying as `clips[lying_clip]`
 /// lies, from the starts of `judge_settings`. Its lines are added to `returns` (the header first, when it is empty),
-/// `returns.csv` rewritten whole, and each kind said, its starts pooled (`track.ReturnSummary`). Read beside the judge
+/// `returns.csv` rewritten whole in `folder` (nothing written where it is null: `--judge-saved`), and each kind said,
+/// its starts pooled (`track.ReturnSummary`). Read beside the judge
 /// and the recovery probe: they say how long a policy keeps its reference and how it comes back from a push, the
 /// returns how it comes back from apart. Memory: the actor in `arena`; the probe's fleet and its lines with `gpa`,
 /// freed before it returns; the text grows in `returns` with `gpa`, as its owner's.
@@ -880,7 +884,7 @@ fn probeReturnsAndRecord(
     gpa: Allocator,
     arena: Allocator,
     io: Io,
-    folder: []const u8,
+    folder: ?[]const u8,
     model: *rbt.Model,
     body_names: []const []const u8,
     clips: []const *const dance.Clip,
@@ -935,8 +939,10 @@ fn probeReturnsAndRecord(
         try returns.appendSlice(gpa, lab.ReturnLog.header);
     }
     try lab.ReturnLog.appendLines(gpa, returns, batches, minutes, clip_label, lines.items);
-    const returns_path: []const u8 = try runFilePath(arena, folder, .returns);
-    try writeWhole(arena, io, returns_path, returns.items);
+    if (folder) |run_folder| {
+        const returns_path: []const u8 = try runFilePath(arena, run_folder, .returns);
+        try writeWhole(arena, io, returns_path, returns.items);
+    }
     const probed_controller: []const u8 = switch (probed) {
         .servo => "the servo",
         .policy => "the policy",
@@ -962,7 +968,8 @@ fn probeReturnsAndRecord(
 /// - and where their lines go (`returns`, the run's `returns.csv`). The probes differ in their label, what is probed,
 /// the probe itself - plain, on ways, on live get-ups - and the round they are recorded at (`record`).
 const ClipReturnsProbes = struct {
-    folder: []const u8,
+    /// Null where nothing is written (`JudgementSnapshot.folder`).
+    folder: ?[]const u8,
     model: *rbt.Model,
     body_names: []const []const u8,
     clips: []const *const dance.Clip,
@@ -1420,9 +1427,10 @@ const DeviceCharacters = struct {
     planner_stream: Random.DefaultPrng,
 
     /// The simulator for `fleet`'s task and clips on `device`, `learner` made to act through it, every character's
-    /// first episode begun, and the teacher's planners made when `teacher` has any. Refused
-    /// (`error.WindowLongerThanLookahead`) when the world model's window is longer than a planner's lookahead: a
-    /// candidates' window is drawn inside one lookahead, so none could be drawn. Memory: the tables, the simulator's
+    /// first episode begun, and the teacher's planners made when `teacher` has any - its window's record keeping
+    /// Newton's answers for the walk where `keeps_newton_answers` (`lab.SuperTrackLearner.keeps_newton_answers`, A5).
+    /// Refused (`error.WindowLongerThanLookahead`) when the world model's window is longer than a planner's lookahead:
+    /// a candidates' window is drawn inside one lookahead, so none could be drawn. Memory: the tables, the simulator's
     /// buffers and the planning's, freed by `deinit`; the learner's books and its candidates' recording are the
     /// learner's.
     fn init(
@@ -1432,6 +1440,7 @@ const DeviceCharacters = struct {
         fleet: *track.Fleet,
         learner: *SuperTrackLearner,
         teacher: lab.Teacher,
+        keeps_newton_answers: bool,
     ) !DeviceCharacters {
         const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
         errdefer tables.deinit(gpa);
@@ -1451,11 +1460,14 @@ const DeviceCharacters = struct {
         else
             0;
         const physics_steps: u32 = @intCast(fleet.options.decide_every);
+        // Newton's answers kept for the walk (robotgpu_plan.md v9's A5), where there is a window to walk.
+        const keeps_answers: bool = keeps_newton_answers and window_decisions > 0;
         const simulator_shape: robotgpu.SimShape = .{
             .plan = teacher.planning.shape,
             .records_pose_commands = has_student,
             .recorded_steps = window_decisions * physics_steps,
             .recorded_decisions = window_decisions,
+            .keeps_newton_answers = keeps_answers,
         };
         var simulator: robotgpu_host.Sim = try .initGpuTracking(
             gpa,
@@ -10879,7 +10891,8 @@ const LiveProbeRises = struct {
 /// probe's get-ups, where the run gives live get-ups, are sampled by the training's own pipe through the job's desk
 /// (`live_probe`).
 const JudgementSnapshot = struct {
-    folder: []const u8,
+    /// The run's folder, where the judgement's lists are written - null where it writes nothing (`--judge-saved`).
+    folder: ?[]const u8,
     model: *rbt.Model,
     /// The run's TRAINED clips (`track.Fleet.trainedClipEnd`; the returns' probe walks between them) - never the
     /// get-ups baked as ways, nor the live get-ups' slots, which the training's thread rewrites as it goes - and the
@@ -10951,6 +10964,9 @@ const SuperTrackProgress = struct {
     /// judgement of a run did before Dec 19, rather than the training fleet's (D22): false in every run;
     /// `--judge-saved` asks it once, of the saved policy's average (`judgeSavedSuperTrack`).
     judges_in_clip_boxes: bool = false,
+    /// Whether the judgements write nothing - their lines on the console alone, the run's files untouched: false in
+    /// every run; `--judge-saved` asks it (`judgeSavedSuperTrack`).
+    judges_without_writing: bool = false,
     /// A policy file judged in place of the learner's own policy (`--judge-saved --policy`): null in every run.
     judged_policy_file: ?*const lab.GenoPolicy = null,
     mirrored_clip_count: usize = 0,
@@ -11415,7 +11431,7 @@ fn judgeSuperTrackStudent(
     gpa: Allocator,
     arena: Allocator,
     io: Io,
-    folder: []const u8,
+    folder: ?[]const u8,
     model: *rbt.Model,
     body_names: []const []const u8,
     judged: StudentJudged,
@@ -11439,8 +11455,10 @@ fn judgeSuperTrackStudent(
     }
     try lab.JudgeLog.appendLine(gpa, judgements, at.rounds, at.iteration, at.minutes, judged.clip_label, judgement);
     try lab.JudgeLog.appendLine(gpa, judgements, at.rounds, at.iteration, at.minutes, judged.whole_label, whole);
-    const judgements_path: []const u8 = try runFilePath(arena, folder, .student_judgements);
-    try writeWhole(arena, io, judgements_path, judgements.items);
+    if (folder) |run_folder| {
+        const judgements_path: []const u8 = try runFilePath(arena, run_folder, .student_judgements);
+        try writeWhole(arena, io, judgements_path, judgements.items);
+    }
     try probeAndRecord(
         gpa,
         arena,
@@ -11488,8 +11506,10 @@ fn judgeSuperTrackStudent(
         judged.whole_label,
         one_step_whole,
     );
-    const one_step_path: []const u8 = try runFilePath(arena, folder, .student_one_step_judgements);
-    try writeWhole(arena, io, one_step_path, one_step_lines.items);
+    if (folder) |run_folder| {
+        const one_step_path: []const u8 = try runFilePath(arena, run_folder, .student_one_step_judgements);
+        try writeWhole(arena, io, one_step_path, one_step_lines.items);
+    }
     sayStudentJudged(io, at, judged.clip_label, 1, one_step, one_step_whole, one_step_gaps);
 }
 
@@ -11561,8 +11581,14 @@ fn snapshotSuperTrackJudgement(
     }
     // The trained clips alone: the slots past them are rewritten by the training's thread while the judgement reads.
     const trained_clips: []const *const dance.Clip = fleet.clips[0..fleet.trainedClipEnd()];
+    // THE BOXES EVERY JUDGEMENT CLAMPS INTO (robotgpu_plan.md v9's D22): the training fleet's - or each clip's own,
+    // where `--judge-saved` asks the old judgement - for the file policy and the servo (`PolicyJudgeSettings`) and for
+    // a learner judged on its own actor or its student (`learner_fleet`) alike.
+    const judged_boxes: ?[]const ?rbt.RotationBox = if (progress.judges_in_clip_boxes) null else fleet.rotation_boxes;
+    var learner_fleet: track.Fleet.Options = learnerJudgeFleet(settings, geno.tracking_task, body_names);
+    learner_fleet.rotation_boxes = judged_boxes;
     const snapshot: JudgementSnapshot = .{
-        .folder = folder,
+        .folder = if (progress.judges_without_writing) null else folder,
         .model = model,
         .clips = trained_clips,
         .judged_labels = progress.clip_labels[0..progress.judged_clip_count],
@@ -11570,7 +11596,7 @@ fn snapshotSuperTrackJudgement(
         .body_names = body_names,
         .policy = policy,
         .judging = judging,
-        .learner_fleet = learnerJudgeFleet(settings, geno.tracking_task, body_names),
+        .learner_fleet = learner_fleet,
         .has_student = learner.host.student != null,
         .probe = controls.probe,
         .starts_seconds = controls.judge.starts_seconds,
@@ -11579,7 +11605,7 @@ fn snapshotSuperTrackJudgement(
             .iteration = learner.training_rounds,
             .minutes = superTrackMinutes(progress),
         },
-        .rotation_boxes = if (progress.judges_in_clip_boxes) null else fleet.rotation_boxes,
+        .rotation_boxes = judged_boxes,
         .every_trained_clip = controls.judge.every_trained_clip,
         .trained_labels = progress.clip_labels[0..trained_clips.len],
     };
@@ -11688,7 +11714,7 @@ fn judgeSuperTrackSnapshot(
     snapshot: JudgementSnapshot,
     lists: *JudgedLists,
 ) !void {
-    const folder: []const u8 = snapshot.folder;
+    const folder: ?[]const u8 = snapshot.folder;
     const model: *rbt.Model = snapshot.model;
     const body_names: []const []const u8 = snapshot.body_names;
     const judged_labels: []const []const u8 = snapshot.judged_labels;
@@ -11900,8 +11926,10 @@ fn judgeSuperTrackSnapshot(
     if (snapshot.every_trained_clip) {
         try judgeEveryTrainedClip(gpa, arena, io, snapshot, judged, judged_wholes, lists);
     }
-    const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
-    try writeWhole(arena, io, judgements_path, lists.judgements.items);
+    if (folder) |run_folder| {
+        const judgements_path: []const u8 = try runFilePath(arena, run_folder, .judgements);
+        try writeWhole(arena, io, judgements_path, lists.judgements.items);
+    }
 }
 
 /// A JUDGEMENT ENDED, recorded on the training's thread with its lists given back (`finishSuperTrackJudgement`): the
@@ -12100,6 +12128,9 @@ fn judgeSavedSuperTrack(
     controls: lab.GenoControls,
     policy_path: []const u8,
 ) !Exit {
+    // NOTHING WRITTEN: the judgements' lines on the console alone - the run's judge.csv, recovery.csv, returns.csv and
+    // the student's files as they were.
+    progress.judges_without_writing = true;
     // A POLICY FILE NAMED (`--policy`): judged in the training fleet's boxes alone - a checkpoint's file holds the
     // policy the run's own judge read at its round (judge.csv - in each clip's own boxes before Dec 19), and no live
     // policy.
@@ -14847,7 +14878,15 @@ fn putCharactersOnDevice(
     }
     const simulator_started_ms: f64 = wgpu.nowMs();
     const characters: DeviceCharacters =
-        DeviceCharacters.init(gpa, device, queue, fleet, learner, teacher) catch |err| {
+        DeviceCharacters.init(
+            gpa,
+            device,
+            queue,
+            fleet,
+            learner,
+            teacher,
+            settings.keeps_newton_answers,
+        ) catch |err| {
             if (err != error.WindowLongerThanLookahead) {
                 return err;
             }
@@ -15247,25 +15286,30 @@ fn readGenerationsBack(
     }
 }
 
-/// DYNAFLOW+'s CHUNK POLICY FROM ANOTHER RUN's FILE (`robot_dynaflow_trainer.Recipe.start_from`; `path` as the run's
-/// entry settled it, `resolveStartFile`), at the run's start: read whole (`readStartFile`) and taken
-/// (`robot_dynaflow_trainer.Run.readPolicy`) - its trained weights trained on, its average judged. A file the policy
-/// refuses is said, and the run refused (`error.StartFileRefused`). Memory: the file's bytes in an arena of `gpa`,
-/// freed before the return.
+/// DYNAFLOW+'s CHUNK POLICY FROM A FILE - another run's (`robot_dynaflow_trainer.Recipe.start_from`; `path` as the
+/// run's entry settled it, `resolveStartFile`), or the one `--judge-saved` reads (`named_by` says which, in its
+/// lines): read whole (`readStartFile`) and taken (`robot_dynaflow_trainer.Run.readPolicy`) - its trained weights
+/// trained on, its average judged; never its critic. Returns the progress the file keeps (`Progress.read`), null
+/// where it keeps none. A file the policy refuses is said, and the run refused (`error.StartFileRefused`). Memory:
+/// the file's bytes in an arena of `gpa`, freed before the return.
 fn startChunkPolicyFromFile(
     gpa: Allocator,
     io: Io,
     dynaflow_run: *DynaFlowRun,
     path: []const u8,
-) !void {
+    named_by: []const u8,
+) !?dynaflow_trainer.Progress {
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
     const file_bytes: []const u8 = try readStartFile(arena, io, path);
     // A file whose rows were made otherwise is refused by the first number that differs (`Run.meaningProblem`).
     if (try dynaflow_run.meaningProblem(gpa, file_bytes)) |difference| {
-        say(io, "geno_trainer: refused: learner.supertrack.dynaflow.start_from: {s}: its rows were made otherwise " ++
-            "than this run's - {s}", .{ path, difference });
+        say(io, "geno_trainer: refused: {s}: {s}: its rows were made otherwise than this run's - {s}", .{
+            named_by,
+            path,
+            difference,
+        });
         return error.StartFileRefused;
     }
     dynaflow_run.readPolicy(gpa, file_bytes) catch |err| {
@@ -15277,18 +15321,30 @@ fn startChunkPolicyFromFile(
             error.PolicyMeaningNotFinite => "its normaliser holds numbers that are not finite",
             else => return err,
         };
-        say(io, "geno_trainer: refused: learner.supertrack.dynaflow.start_from: {s}: {s}", .{ path, why });
+        say(io, "geno_trainer: refused: {s}: {s}: {s}", .{ named_by, path, why });
         return error.StartFileRefused;
+    };
+    const kept_progress: ?dynaflow_trainer.Progress = dynaflow_trainer.Progress.read(file_bytes) catch |err| {
+        switch (err) {
+            error.ProgressNotWhole, error.BlockShapeDiffers => {
+                say(io, "geno_trainer: refused: {s}: {s}: its progress does not read as rounds, minutes and " ++
+                    "updates", .{ named_by, path });
+                return error.StartFileRefused;
+            },
+            else => return err,
+        }
     };
     const says_meaning: bool = try dynaflow_trainer.Meaning.isSaidBy(file_bytes);
     const rows_note: []const u8 = if (says_meaning)
         "the features' normaliser the file's, adopted"
     else
         "an older file, which does not say what its rows mean: read as this run's own";
-    say(io, "geno_trainer: the chunk policy starts from {s} - its trained weights and their slow average; {s}", .{
+    say(io, "geno_trainer: the chunk policy read from {s} ({s}) - its trained weights and their slow average; {s}", .{
         path,
+        named_by,
         rows_note,
     });
+    return kept_progress;
 }
 
 /// THE JUDGE's LOG THROUGH ROUND `last_round`, from a carried-on run's judge.csv (`judgements_text`): every line
@@ -15461,6 +15517,8 @@ fn carryDynaFlowOn(
             error.CriticNotCarried => "it keeps no critic - written by a run with the critic off, or before the " ++
                 "critic was kept - and this recipe's run has one",
             error.CriticNotWhole => "its critic holds numbers that are not finite, or fits that are not a count",
+            error.CriticShapeDiffers => "its critic was laid out for another network - another condition or " ++
+                "other hidden widths",
             else => return err,
         };
         say(io, "geno_trainer: refused: the folder's {s} cannot be carried on from: {s}", .{ file_name, why });
@@ -15485,22 +15543,24 @@ fn carryDynaFlowOn(
     return progress;
 }
 
-/// WHICH POLICY A DYNAFLOW+ RUN's `--judge-saved` READS (`judgeSavedDynaFlow`): where the folder's own file carried
-/// the run on, its progress; the file its recipe starts from, read already; and the file `--policy` names, if any -
-/// read in place of the other two.
+/// WHICH POLICY A DYNAFLOW+ RUN's `--judge-saved` READS (`judgeSavedDynaFlow`), the first there is: the file
+/// `--policy` names (`policy_path`); the run's own file in its folder (`folder`); the file its recipe starts from
+/// (`start_from`).
 const SavedDynaFlowPolicy = struct {
-    carried: ?dynaflow_trainer.Progress,
+    folder: []const u8,
     start_from: []const u8,
     policy_path: []const u8,
 };
 
 /// THE SAVED POLICY's RETURNS READ, NOTHING TRAINED (`--judge-saved` on a DynaFlow+ run; robotgpu_plan.md v9's D2):
-/// the policy the folder's file carried the run on to - or the file its recipe starts from, or the file `--policy`
-/// names, read here in their place (refused, said, where its rows were made otherwise) - played generating in the
-/// returns' probe on each judged clip (`Run.probeReturnsGenerating`; its starts and its lying clip as
-/// `probeDynaFlowReturns` takes them) once for each count of candidates the recipe lists
-/// (`Recipe.return_candidates`), or at best of 1, 8 and 32 where it lists none. Each kind said a line; nothing
-/// written. Refused where there is no policy to read. Memory: the probe's scratch in an arena of its own, freed.
+/// the policy alone of the file `--policy` names, or else of the run's own file in its folder, or else of the file
+/// its recipe starts from (`SavedDynaFlowPolicy`) - never the run carried on, nor its critic, which a judgement
+/// does not read: a file written before the critic was kept is judged as any other - refused, said, where its rows
+/// were made otherwise; played generating in the returns' probe on each judged clip (`Run.probeReturnsGenerating`;
+/// its starts and its lying clip as `probeDynaFlowReturns` takes them) once for each count of candidates the recipe
+/// lists (`Recipe.return_candidates`), or at best of 1, 8 and 32 where it lists none. Each kind said a line, under the
+/// round the file keeps; nothing written. Refused for a tracker, whose choices are offsets on its reference, and
+/// where there is no policy to read. Memory: the probe's scratch in an arena of its own, freed.
 fn judgeSavedDynaFlow(
     gpa: Allocator,
     io: Io,
@@ -15509,33 +15569,43 @@ fn judgeSavedDynaFlow(
     starts_seconds: f32,
     saved: SavedDynaFlowPolicy,
 ) !Exit {
-    const names_file: bool = saved.policy_path.len > 0;
-    if (names_file) {
-        startChunkPolicyFromFile(gpa, io, dynaflow_run, saved.policy_path) catch |err| switch (err) {
-            error.StartFileRefused => return .refused,
-            else => return err,
-        };
-    }
-    const holds_policy: bool = names_file or saved.carried != null or saved.start_from.len > 0;
-    if (!holds_policy) {
-        say(io, "geno_trainer: refused: --judge-saved - the folder holds no policy file with its progress, its " ++
-            "recipe starts from no file, and no policy file is named (--policy)", .{});
+    if (!dynaflow_run.recipe.command.byPose()) {
+        say(io, "geno_trainer: refused: --judge-saved - the returns are read generating, by a run commanded by pose " ++
+            "(command = .pose or .own_pose); a tracker's choices are offsets on its reference", .{});
         return .refused;
     }
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
+    const folder_file: []const u8 = try pathIn(arena, saved.folder, dynaflow_trainer.policy_file_name);
+    const folder_bytes: ?[]u8 = try readWhole(arena, io, folder_file, RunFile.most_network_bytes);
+    const names_file: bool = saved.policy_path.len > 0;
+    const judged_path: []const u8 = if (names_file)
+        saved.policy_path
+    else if (folder_bytes != null)
+        folder_file
+    else
+        saved.start_from;
+    if (judged_path.len == 0) {
+        say(io, "geno_trainer: refused: --judge-saved - the folder holds no policy file, its recipe starts from no " ++
+            "file, and no policy file is named (--policy)", .{});
+        return .refused;
+    }
+    const kept_progress: ?dynaflow_trainer.Progress =
+        startChunkPolicyFromFile(gpa, io, dynaflow_run, judged_path, "--judge-saved") catch |err| switch (err) {
+            error.StartFileRefused => return .refused,
+            else => return err,
+        };
+    var round_buffer: [64]u8 = undefined;
+    const round_said: []const u8 = if (kept_progress) |progress|
+        try bufPrint(&round_buffer, "round {d}", .{progress.rounds})
+    else
+        "a file that keeps no round";
     const d2_counts = [_]u32{ 1, 8, 32 };
     const listed: []const u32 = dynaflow_run.recipe.return_candidates;
     const candidate_counts: []const u32 = if (listed.len > 0) listed else &d2_counts;
-    const judged_policy: []const u8 = if (names_file)
-        saved.policy_path
-    else if (saved.carried != null)
-        "the folder's own"
-    else
-        saved.start_from;
-    say(io, "geno_trainer: --judge-saved: the chunk policy {s} (round {d}), its returns read generating at best of " ++
-        "{any} - nothing trained, nothing written", .{ judged_policy, dynaflow_run.rounds, candidate_counts });
+    say(io, "geno_trainer: --judge-saved: the chunk policy {s} ({s}), its returns read generating at best of " ++
+        "{any} - nothing trained, nothing written", .{ judged_path, round_said, candidate_counts });
     const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
     const probe: track.ReturnProbe = dynaflow_trainer.returns_probe;
@@ -15646,6 +15716,15 @@ fn runDynaFlow(
         return .refused;
     };
     defer dynaflow_run.deinit();
+    // `--judge-saved`: a saved policy read alone - never the folder's run carried on, never its critic.
+    if (start_mode == .judge_saved) {
+        const saved: SavedDynaFlowPolicy = .{
+            .folder = folder,
+            .start_from = settings.dynaflow.start_from,
+            .policy_path = judged_policy_path,
+        };
+        return judgeSavedDynaFlow(gpa, io, &dynaflow_run, run_clips, controls.judge.starts_seconds, saved);
+    }
     // THE RUN CARRIED ON where its folder holds its own policy's file (`carryDynaFlowOn`): its rounds, its minutes and
     // its judge's log the folder's. Else its first start - the chunk policy from another run's file, where the recipe
     // names one (`dynaflow_trainer.Recipe.start_from`): never over a run's own state, as N4a's rule has it.
@@ -15657,18 +15736,11 @@ fn runDynaFlow(
     const is_first_start: bool = carried == null;
     const policy_start: []const u8 = settings.dynaflow.start_from;
     if (is_first_start and policy_start.len > 0) {
-        startChunkPolicyFromFile(gpa, io, &dynaflow_run, policy_start) catch |err| switch (err) {
+        const start_named_by: []const u8 = "learner.supertrack.dynaflow.start_from";
+        _ = startChunkPolicyFromFile(gpa, io, &dynaflow_run, policy_start, start_named_by) catch |err| switch (err) {
             error.StartFileRefused => return .refused,
             else => return err,
         };
-    }
-    if (start_mode == .judge_saved) {
-        const saved: SavedDynaFlowPolicy = .{
-            .carried = carried,
-            .start_from = policy_start,
-            .policy_path = judged_policy_path,
-        };
-        return judgeSavedDynaFlow(gpa, io, &dynaflow_run, run_clips, controls.judge.starts_seconds, saved);
     }
     const options: dynaflow_learner.Options = dynaflow_run.chunk_learner.options;
     say(io, "geno_trainer: DynaFlow+ in SuperTrack's place (dynaflow_plan.md DF8): H = {d}, {d} chunks a window " ++
@@ -15765,10 +15837,12 @@ fn runDynaFlow(
         const elapsed_ms: f64 = ClockReading.now(machine_share).workingMsSince(started);
         const minutes_here: f32 = @floatCast(@max(elapsed_ms - judging_ms, 0) / 60_000.0);
         const minutes: f32 = minutes_before + minutes_here;
-        recent_rounds.add(dynaflow_run.decisionsARound(), measures.ended);
+        // N4a's failures (`RecentRounds`): the episodes that lost the reference - a clip's end or the cap is a
+        // character that survived, and counted one would keep the pushes from ever beginning.
+        recent_rounds.add(dynaflow_run.decisionsARound(), measures.lost);
         minutes_told = minutes;
         const lived_seconds: f32 = _f32(dynaflow_run.decisionsARound()) * seconds_a_decision;
-        const falls_every: f32 = lived_seconds / _f32(@max(measures.ended, 1));
+        const falls_every: f32 = lived_seconds / _f32(@max(measures.fell, 1));
         const statistics: track_gradient.Statistics = measures.statistics;
         // The window's terms read apart (`dynaflow.TermsRead`): tracking's own l - the regime the judge plays - or -1
         // in a window with no tracking chunk; the share of the decisions that earned below zero; the largest l.
@@ -15796,9 +15870,9 @@ fn runDynaFlow(
                 terms_read.largest_distance,
             }) catch "?",
         };
-        say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision ({s}), {d} episodes ended - " ++
-            "falls every {d:.2} s; {d} chunks; regression {e:.3} -> {e:.3}; gradients' median norm {d:.3}, {d} " ++
-            "clipped, {d} not finite", .{
+        say(io, "{s}  round {d}  {d:.1} min  {d} decisions  T {d:.4} a decision ({s}), {d} episodes ended, {d} " ++
+            "lost the reference, {d} fell - falls every {d:.2} s; {d} chunks; regression {e:.3} -> {e:.3}; " ++
+            "gradients' median norm {d:.3}, {d} clipped, {d} not finite", .{
             basename(folder),
             iteration,
             minutes,
@@ -15806,6 +15880,8 @@ fn runDynaFlow(
             measures.mean_term,
             terms_said,
             measures.ended,
+            measures.lost,
+            measures.fell,
             falls_every,
             measures.chunks,
             measures.first_loss,
@@ -15931,8 +16007,13 @@ fn runSuperTrack(
     judged_policy_path: []const u8,
 ) !Exit {
     const arena: Allocator = arena_state.allocator();
-    const stale_stop_path: []const u8 = try runFilePath(arena, folder, .stop);
-    try native_os.deleteFileIfPresent(io, stale_stop_path);
+    // A stop file left from an earlier run, cleared before training - never by `--judge-saved`, which trains nothing
+    // and leaves the folder as it was (a stop file there may be meant for a run under way).
+    const trains: bool = start_mode != .judge_saved;
+    if (trains) {
+        const stale_stop_path: []const u8 = try runFilePath(arena, folder, .stop);
+        try native_os.deleteFileIfPresent(io, stale_stop_path);
+    }
     // The learner's settings away from the foundation (B698), said before anything else of the run: a recipe's line
     // copied wrong shows the night it runs.
     var differences: Io.Writer.Allocating = .init(arena);

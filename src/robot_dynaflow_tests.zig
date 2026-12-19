@@ -2229,6 +2229,34 @@ test "robot_dynaflow_learner: the shortcut's target - two half jumps rolled, X1*
     });
 }
 
+test "robot_dynaflow_learner: the shortcut and self-teaching from a window on - none before it, the same draws after" {
+    // F3 (robotgpu_plan.md v9): a night's run starts from scratch and is taught to jump, or by its own generation,
+    // from a window on. Before it no character jumps or self-teaches, every share at 1; from it, each window draws
+    // what a run on from its first window draws - at a share of a half, character by character.
+    const rng: zn.Rng = .init(5);
+    const jumping_later: learner.Shortcut = .{ .share = 1, .from_window = 144 };
+    const teaching_later: learner.SelfTeaching = .{ .share = 1, .from_window = 144 };
+    const half_later: learner.Shortcut = .{ .share = 0.5, .from_window = 144 };
+    const half_from_start: learner.Shortcut = .{ .share = 0.5 };
+    const half_teaching_later: learner.SelfTeaching = .{ .share = 0.5, .from_window = 144 };
+    const half_teaching_from_start: learner.SelfTeaching = .{ .share = 0.5 };
+    var jumps_after: u32 = 0;
+    for (0..16) |character_index| {
+        const character: u32 = @intCast(character_index);
+        try expect(!jumping_later.isJumping(rng, 143, character));
+        try expect(jumping_later.isJumping(rng, 144, character));
+        try expect(!teaching_later.isTeaching(rng, 143, character));
+        try expect(teaching_later.isTeaching(rng, 144, character));
+        const jumps: bool = half_later.isJumping(rng, 200, character);
+        try expect(jumps == half_from_start.isJumping(rng, 200, character));
+        const teaches: bool = half_teaching_later.isTeaching(rng, 200, character);
+        try expect(teaches == half_teaching_from_start.isTeaching(rng, 200, character));
+        jumps_after += @intFromBool(jumps);
+    }
+    // A half drawn, not all or none: the comparison above is not one of two constants.
+    try expect(jumps_after > 0 and jumps_after < 16);
+}
+
 test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, told its jump, aimed at X1* (DF13)" {
     // Two characters on Geno's dance, ONE chunk a window, every character jumping (`Shortcut.share` 1, three levels,
     // weight 3). One round: every chunk jumped, none failed; each chunk's jump one of the ladder's (1, 1/2, 1/4) and
@@ -2265,6 +2293,9 @@ test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, t
     const measures: learner.RoundMeasures = try own.learnRound();
     try expect(measures.ended == 0 and measures.chunks == characters);
     try expect(measures.jumped_chunks == characters and measures.failed_jumps == 0);
+    // The window's terms left without them: a jumping chunk measured its distance to X1*, not to the reference, and is
+    // no part of the round's l (`dynaflow.TermsRead`).
+    try expect(measures.terms.decisions == 0);
     const input_width: usize = own.layout.inputWidth();
     const width: usize = dynaflow.time_feature_width;
     const decisions: usize = own.layout.decisions;
@@ -2398,8 +2429,9 @@ test "robot_dynaflow_learner: self-teaching - a chunk's X_1 the policy's own bes
 }
 
 /// WHAT A CHUNK ACTOR PLAYS AT A CHUNK's FIRST DECISION, made apart: character `character`'s chunk number `chunk` -
-/// the sampler on its noise (window 0, its own stream) and its condition under every site - and the first choice
-/// blended into `given_before` by the actor's filter, into `out_given`. The whole chunk into `out_chunk`.
+/// the sampler on its noise (window 0, its own stream; best of N's candidate `candidate`, the first on the actor's
+/// stream and each other on a split of its own) and its condition under every site - and the first choice blended
+/// into `given_before` by the actor's filter, into `out_given`. The whole chunk into `out_chunk`.
 fn chunkActorFirstChoice(
     arena: Allocator,
     sampler: *learner.ChunkSampler(zn_mlp),
@@ -2408,13 +2440,15 @@ fn chunkActorFirstChoice(
     settings: learner.ActorSettings,
     character: usize,
     chunk: u32,
+    candidate: u32,
     given_before: []const f32,
     out_chunk: []f32,
     out_given: []f32,
 ) !void {
     const layout: dynaflow.ChunkLayout = played.layout;
     const noise: []f32 = try arena.alloc(f32, layout.chunkWidth());
-    const rng: zn.Rng = .init(settings.seed);
+    const actor_rng: zn.Rng = .init(settings.seed);
+    const rng: zn.Rng = if (candidate == 0) actor_rng else actor_rng.split(candidate);
     dynaflow.WindowDraw.noiseInto(rng, 0, @intCast(character), chunk, noise);
     const masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, settings.times_ahead.len);
     @memset(masks, dynaflow.every_site);
@@ -2492,7 +2526,7 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
     for (0..starts.len) |character| {
         const chunk: []f32 = chunks[character * layout.outputWidth() ..][0..layout.outputWidth()];
         const given: []f32 = expected[character * width ..][0..width];
-        try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, character, 0, zeros, chunk, given);
+        try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, character, 0, 0, zeros, chunk, given);
     }
     try expect(!judging.advance(chunk_actor.actor(), 1));
     try expectEqualSlices(f32, expected, judging.actions);
@@ -2510,7 +2544,7 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
         const chunk: []f32 = chunks[character * layout.outputWidth() ..][0..layout.outputWidth()];
         const before: []const f32 = given_last[character * width ..][0..width];
         const given: []f32 = expected[character * width ..][0..width];
-        try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, character, 1, before, chunk, given);
+        try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, character, 1, 0, before, chunk, given);
     }
     try expect(!judging.advance(chunk_actor.actor(), 1));
     try expectEqualSlices(f32, expected, judging.actions);
@@ -2520,7 +2554,19 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
     fleet.startAt(0, 0, 160);
     const restarted_chunk: []f32 = chunks[0..layout.outputWidth()];
     const restarted_given: []f32 = expected[0..width];
-    try chunkActorFirstChoice(arena, &sampler, fleet, played, settings, 0, 2, zeros, restarted_chunk, restarted_given);
+    try chunkActorFirstChoice(
+        arena,
+        &sampler,
+        fleet,
+        played,
+        settings,
+        0,
+        2,
+        0,
+        zeros,
+        restarted_chunk,
+        restarted_given,
+    );
     const playing_chunk: []const f32 = chunks[layout.outputWidth()..][0..layout.outputWidth()];
     const joint_numbers: usize = rbt.actionSize(m);
     const playing_given: []f32 = expected[width..][0..width];
@@ -2547,7 +2593,7 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
         const before: []const f32 = given_last[character * width ..][0..width];
         const given: []f32 = expected[character * width ..][0..width];
         const at: *track.Fleet = replanned.fleet;
-        try chunkActorFirstChoice(arena, &sampler, at, played, settings, character, 1, before, chunk, given);
+        try chunkActorFirstChoice(arena, &sampler, at, played, settings, character, 1, 0, before, chunk, given);
     }
     try expect(!replanned.advance(replanning_actor.actor(), 1));
     try expectEqualSlices(f32, expected, replanned.actions);
@@ -2671,7 +2717,7 @@ test "robot_dynaflow_learner: the chunk actor, best of N - the chunk played is t
         var best_score: f32 = 0;
         var lowest_score: f32 = 0;
         for (0..candidates) |candidate| {
-            const counter: u32 = @intCast(candidate);
+            const candidate_number: u32 = @intCast(candidate);
             try chunkActorFirstChoice(
                 arena,
                 &sampler,
@@ -2679,7 +2725,8 @@ test "robot_dynaflow_learner: the chunk actor, best of N - the chunk played is t
                 played,
                 settings,
                 character,
-                counter,
+                0,
+                candidate_number,
                 zeros,
                 candidate_chunk,
                 candidate_given,
@@ -2689,7 +2736,7 @@ test "robot_dynaflow_learner: the chunk actor, best of N - the chunk played is t
             const is_best: bool = candidate == 0 or score > best_score;
             if (is_best) {
                 best_score = score;
-                chosen[character] = counter;
+                chosen[character] = candidate_number;
                 @memcpy(expected[character * width ..][0..width], candidate_given);
             }
             lowest_score = if (candidate == 0) score else @min(lowest_score, score);
@@ -2700,8 +2747,9 @@ test "robot_dynaflow_learner: the chunk actor, best of N - the chunk played is t
     try expectEqualSlices(f32, positions_before, fleet.data[0].joint_positions);
     try expect(!judging.advance(chunk_actor.actor(), 1));
     try expectEqualSlices(f32, expected, judging.actions);
+    // One chunk drawn for each character, however many candidates it chose among.
     for (chunk_actor.chunks_drawn) |drawn| {
-        try expect(drawn == candidates);
+        try expect(drawn == 1);
     }
     try expect(chunk_actor.failed_chunks == 0);
     report.print("\n  D1 best of {d}: candidates {d} and {d} chosen, the scores {d:.4} and {d:.4} apart", .{
@@ -2905,6 +2953,25 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(recipe.problem() == null);
     const no_chunk: dynaflow_trainer.Recipe = .{ .enabled = true, .chunk_decisions = 0 };
     try expect(no_chunk.problem() != null);
+    // A TARGET OF ITS OWN WANTS THE CHUNK's TERMS (the review of Dec 19): the shortcut under N4a's kernels, which would
+    // score every chunk against the reference, is refused by the objective's name. And each step of the jumps judged
+    // is one of the ladder's jumps - a power of two, at most 2^(levels - 1): 1, 2 and 4 at three levels; not 3 or 8.
+    var jumping: dynaflow_trainer.Recipe = .{ .enabled = true, .command = .pose, .shortcut = .{ .share = 0.25 } };
+    try expect(jumping.problem() == null);
+    jumping.objective = .kernels;
+    const under_kernels: []const u8 = jumping.problem() orelse return error.TestUnexpectedResult;
+    try expect(startsWith(u8, under_kernels, "learner.supertrack.dynaflow.objective:"));
+    jumping.objective = .chunk_terms;
+    jumping.generation_rollouts = 8;
+    for ([_]u32{ 1, 2, 4 }) |jumps| {
+        jumping.generation_jumps = jumps;
+        try expect(jumping.problem() == null);
+    }
+    for ([_]u32{ 3, 8 }) |jumps| {
+        jumping.generation_jumps = jumps;
+        const off_the_ladder: []const u8 = jumping.problem() orelse return error.TestUnexpectedResult;
+        try expect(startsWith(u8, off_the_ladder, "learner.supertrack.dynaflow.generation_jumps:"));
+    }
     // WHAT THE FLEET MAY NOT HAVE YET (`fleetProblem`): DF8's fleet - no skip or blend - passes; skips and blends are
     // each refused by their own field's name. Pushes are no longer its question (the trainer tells the fleet the
     // training before each round, B5).

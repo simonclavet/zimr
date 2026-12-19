@@ -1,7 +1,8 @@
 # robotgpu plan v9 - one policy through Geno's own physics: reproduce DynaFlow+ and ∇Mimic, then pass them
 
-STATUS (Dec 19 2026): FINAL, UNDER WAY - every decision (D22 to D26, section 6) listed back and agreed (Simon, Dec 19:
-"Agree, final, go"). Today's work is section 4's T1 to T10; tonight at 22:00 the fourteenth night. D23 DECIDED: bet B,
+STATUS (Dec 19 2026, evening): FINAL, UNDER WAY - every decision (D22 to D26, section 6) listed back and agreed (Simon,
+Dec 19: "Agree, final, go"). T1 to T10 built (section 4.1); tonight at 22:00 the fourteenth night; then 4.3's reading,
+4.4's build and 4.5's night, D27 and D28 asked after the reading. D23 DECIDED: bet B,
 DynaFlow+'s generation, leads. D22 DECIDED: a tracker judged in its training fleet's boxes. D24 DECIDED: tonight's three
 runs (section 4). D25 DECIDED: the shortcut first, the mean flow beside it on the toy. D26 DECIDED: LAFAN1 whole,
 fetched by Simon. Written on Simon's ask: "We want to reproduce dynaflow+ and nablamimic as well as possible, and try to
@@ -218,28 +219,141 @@ Each piece: its code, one check that can come out red, one mutation; its bar wri
 
 ## 4. The order of the work
 
-TODAY, DEC 19 - BUILT AND CHECKED, NO BIG TESTS, AMBITIOUS (Simon: "Lets not run more big tests today ... go through
-as much as possible of the plan"; then "be ambitious today"). Each check a couple of minutes, tonight's needs first:
-  T1  D22's answer in the judge: a tracker's judge fleets in the training fleet's boxes (a few lines).
-  T2  B3, the deviation end, and B2, the chunk learner's critic carried on (its state saved) - tonight's N14-3 needs
-      both; B4, generation judged, dry-run on Geno from the own pose.
-  T3  Tonight's recipes (D24), each dry-run on its trainer; the night's batch and its checklist (section 7).
-  T4  A1, the judge over every trained clip.
-  T5  E1, the keypoints' times ahead a list in the recipes and the condition.
-  T6  D1 and D2: best of N in the sampler, the critic its judge; the return's probe at N = 1, 8, 32.
-  T7  C (D25): the shortcut on the chunk learner (DF13); the mean flow's tangent by differences on the toy.
-  T8  B5, the fleet's features through the chunk learner: pushes, fallen starts, the aftermath (G2's push, G6).
-  T9  A5, Newton's answers kept on the device - the window again bit for bit with the twin.
-  T10 D3, self-teaching: the chosen chunks' rolled states kept as the flow's targets.
-TONIGHT, DEC 19 AT 22:00 (D24, DECIDED: Simon, "Maybe A"): about nine hours, one CPU run at a time:
-  N14-1  B1 - D21's three ablations, to round 432 each (about 75 minutes)
-  N14-2  B4 - GENERATION's FIRST READING: the G1 recipe from the body's own pose, judged as a tracker and as a
-         generator - from 32 noises at each judgement too (`generation_rollouts`), every 144th round - the critic off,
-         3 hours of training, its queue 4.5 hours
-  N14-3  B2 - THE VALUE TAIL's FIRST READING: N14-2 with the chunk learner's critic and the deviation end, 3 hours -
-         or, if T2 is not built and dry-run by the evening, N4a's critic on the 14 takes (A3) in its place
-THIS WEEK: B6 (DF9's night) once B1 has chosen the form; A4; A5's second lever and A6; bet D's probe; C on Geno.
-AFTER: G5 (the device, the takes, 1,024 characters); Track N on E; ∇Mimic's v2 recipe (N6), one addition at a time.
+4.1 DONE DEC 19 - each piece built with a check that can come out red and a mutation red on its own line; the journal
+holds every number. Nothing from T6 on has run past a dry run.
+  T1  D22: a tracker's judge in its training fleet's boxes.
+  T2  B3, the deviation end (`Recipe.deviation_end`); B2, the chunk learner's critic kept in its run's file and carried
+      on (`KeptCritic`); B4, generation judged from many noises (`generation_rollouts`).
+  T3  The fourteenth night's recipes and batch, dry-run on its trainer (built from 558ba071).
+  T4  A1, every trained clip judged whole (`JudgeSchedule.every_trained_clip`).
+  T5  E1, the condition's times ahead a list - each time a mask slot of its own, but the learner fills every slot from
+      the window's one draw (a far keypoint is never given alone: E1b below).
+  T6  D1, best of N at play (`ActorSettings.candidates`, scored by the fall's loss fraction on the copy); D2, the
+      returns' probe generating at best of N (`return_candidates`; `--judge-saved` on a DynaFlow+ run).
+  T7  C(a), the shortcut on Geno (`Recipe.shortcut`, `generation_jumps`); C(b), the improved mean flow through the
+      physics on the toy - RED in both forms (journal, 12:25).
+  T8  B5, the fleet told the training through the chunk learner.
+  T9  A5's first lever, Newton's answers kept for the device's walk (`keeps_newton_answers`): on the 5060 the policy
+      the same to the bit after 8 rounds, the physics phase 26% shorter. Not pushed (Simon: "No need to push just
+      yet").
+  T10 D3, self-teaching (`Recipe.self_teaching`).
+
+4.2 TONIGHT, DEC 19 AT 22:00 (D24, DECIDED): as decided - N14-1, D21's four ablations to round 432; N14-2, generation
+from the own pose, 3 hours; N14-3, the same with the critic, 3 hours. `zig-out/windows/ninth/run_fourteenth.bat`, its
+trainer built from 558ba071 and untouched since; launched by Simon through Explorer on his "go", the lid open; Windows
+Update NOT paused, the GPU's power cap unexplained (v8's section 7 checklist).
+
+4.3 DEC 20 MORNING - THE NIGHT READ, IN THIS ORDER (each a few minutes; nothing read past a run that ended early
+without saying so):
+  R1 THE NIGHT WHOLE: each queue's console for its end - exit, round, minutes - the system log for a sleep or a restart,
+     the GPU log. A run cut short is read at the rounds it reached, and said so.
+  R2 B1 (N14-1, D21): each run's judgement at round 432 (scripts/geno_judge_table.py; D22's boxes): G1's bar per form -
+     every whole clip completed, their normalised return 0.82 or more. The own pose against the tracker at seed 1 (04)
+     and seed 2 (03): its distance read against the two seeds' spread. DECIDES D27 (asked then): the form G2 stands on.
+  R3 B4 (N14-2): G1 again in the own pose's form at 432 (as R2); generation at every 144th round - the share of the 32
+     rollouts that never fell in 10 s, coverage and density per clip, free and with every site; whether the curve still
+     rises at 3 hours. A direction for G2, not G2: the probe is not yet G2's (B4b). READ PER CLIP (the review, Dec 19):
+     a rollout's fall is SuperMimic's against its clip's reference, from the clip's first frame - a free generation
+     that stays up while a clip's reference lies or falls (the get-up's) counts fallen; the get-up's share read apart.
+  R4 B2 (N14-3 against N14-2 at equal rounds): tracking (the starts, the wholes) and generation (the rollouts' share) -
+     the value tail's first reading; the critic's line (its ends' values against the window's constant) says whether it
+     learned anything at all.
+  R5 D2 ON THE NIGHT's POLICIES - with a trainer built from the review's fixes (Dec 19 evening; the night's has no
+     such mode, and the one of 5cfab4ea refused the critic's run - its file keeps no critic):
+         geno_trainer --run=night14_gen/01_generation_own_pose --judge-saved
+         geno_trainer --run=night14_critic/02_generation_own_pose_critic --judge-saved
+     each the policy alone read (never carried on, never its critic) and its returns' probe played generating at best
+     of 1, 8 and 32, nothing written, its round said from the file: the fallen starts' "got up" and "back" shares. Bet
+     D's bar: N = 32 fifteen points above N = 1 - and the gap to G6's (back in place within 6 s). About 12 minutes a
+     run at {1, 8, 32} (one thread; the review's estimate).
+  Then the day's order and the night's runs are set from R2 to R5 (4.5).
+
+4.4 DEC 20 BY DAY - BUILT AND CHECKED, NO BIG TEST:
+  F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
+      learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:
+      its lists on the console alone, no stop file cleared) and reads a DynaFlow+ policy alone (no carry-on, no
+      critic; its file's round said; trackers refused); B5's pushes fed by the episodes that lost the reference, not
+      every end (the round line: ended, lost, fell); the lab's returns table keeps the generating lines (best of N)
+      out of the tracker's rows; refusals - own targets under `.kernels`, `generation_jumps` off the ladder, more
+      than 8 levels, `every_trained_clip` outside SuperTrack, `keeps_newton_answers` outside the device's walk; the
+      critic's own error for another shape; the noise counters wrap; best of N on common random numbers (candidate 0
+      a single candidate's: N against 1 read on the same draws); the round's terms without the chunks aimed at their
+      own targets; the restore's two guards; the device's kept walk against its solving walk, to the bit; five docs.
+      LEFT, IN THIS ORDER, each with its check:
+      F1 B3 AS A TERMINATION, behind a recipe switch: today a deviation end is a truncation - its piece's end valued
+         at the window's alive value (robot_track_gradient.zig, the piece's `end_value`; the critic's targets alike),
+         so a drift that ends its episode is paid as if it went on tracking. The switch values it 0 (the paper's
+         failure rule ends an episode). CHECK: a hand-made window whose last row ends at a deviation - its targets and
+         weights against the formula; the B3 test asserting the end lost, not fallen, and the judge's task without
+         the deviation end. Tonight's two generation runs share today's rule: their A/B stands.
+      F2 OWN TARGETS AND THE CRITIC AND THE WORLD POSITIONS, before N15 uses the switches: a jumping or self-taught
+         character's rows given no critic target (NaN; `fit` skips them) - their T is measured against another
+         target; the world positions' term aimed at the own target's (cA posA + cB posB for a jump, the best
+         candidate's for self-teaching) or left out for those chunks - measured first in a dry run (each term's share
+         on own-target rows).
+      F3 DONE Dec 19: `from_window` FOR THE SHORTCUT AND SELF-TEACHING - no jump or self-taught chunk before that
+         window: N15's runs start from scratch (Dec 6's rule) and teach them once the policy tracks. CHECKED:
+         `isJumping` and `isTeaching` false before it, the same draws after it.
+      F4 D2 AT THE RUN's END ONLY: best of {1, 8, 32} is about 12 minutes a judgement on one thread (estimated) - at
+         the run's end and in `--judge-saved`, not at every judgement; the actor's characters over threads later.
+      F5 A JUDGEMENT's FILES IN ORDER: generation.csv and returns.csv written before the policy's file, or read back
+         filtered by round - a stop between them loses or doubles a round's rows.
+      F6 SMALL: the fingerprint line of `--judge-saved --policy` hashes the learner's weights, not the file's;
+         `--policy`'s refusals named for `--policy`; the lab's best-of table, a row for each N; the restore's
+         row-count guard fired by a hand-made mismatch on the twin.
+  B4b G2's PROBE MADE G2's: from standing frames only (the reference's head above `ReturnProbe.standing_share` of its
+      highest - not the get-up's first frame, which lies), watched 20 s, 200 rollouts over the clips, the one-step
+      sampler's coverage beside K = 5's (G2: at least twice it), and the 3 m/s push at 4 s (G2: 80% stay up). THE FALL
+      ABSOLUTE: a free generation follows no clip, so its fall is judged against standing (the root's height and lean
+      against a standing frame's), never against the clip's reference as today's rollouts are. CHECK: a dry run says
+      each of G2's three numbers in G2's words.
+  D2b THE PUSHED FALLS AT BEST OF N (G6's second half): the recovery probe played generating at best of N beside the
+      returns' probe; `--judge-saved` says both.
+  D1b THE CRITIC IN THE SCORE (D1's design whole): where the run's file keeps a critic (B2), the actor's score adds its
+      value at the chunk's end on the copy. CHECK: the score against one made by hand.
+  E1b A MASK A TIME AHEAD: each time ahead its own draw, the far ones dropped more often (G3's sparse queries need a far
+      point given alone). CHECK: the masks' shares per time over many windows.
+  A5b THE ANSWERS KEPT SMALLER (the device review, Dec 19). FIRST THE EXACT SHRINK: no joint forces kept (no kernel
+      of the walk reads `constraint_joint_forces`); no row forces kept - the restore makes each row's force as
+      `newtonRowForces` does (active: minus its weight times its residual; else 0), the same bits on both sides; the
+      warm start's step record sized to nothing when kept (the kept walk overwrites it at once); the weights kept (1/R
+      in another shader need not round the same). 22,144 floats a world less; whether 256 worlds fit 2^25 again,
+      measured. THEN, ONLY IF STILL NEEDED, COMPACTION with a budget and a fallback: each step's own rows at a running
+      offset a world (not the capacity's: most of the 47,232 floats are empty rows); a step that does not fit marked
+      not kept and solved again (`newton_solve` left in the kept program, a fourth start case). CHECK: the twin's
+      window to the bit (tracker, pose); the device's kept walk against its solving walk to the bit; the 5060's 8
+      rounds, the same fingerprint.
+  A5c THE WALK's COSTLIEST KERNELS A WORKGROUP A WORLD, measured first (the device's timestamps per kernel of the walk;
+      by reading, `newton_backward`'s Hessian and Cholesky, `inverse_dynamics_backward`, `contact_rows_backward`).
+      CHECK as A5b. BAR: the walk at half a forward or less.
+  E8  THE LAYOUT's CHECK COUNTS THE RECORD: `--layout` sizes the simulator with its window's record and kept answers
+      (today it sizes one without them - 3.47 million of 33.5 where the kept run needed more): a run refused by day,
+      not at its start.
+
+4.5 THE NIGHT OF DEC 20 - PROPOSED, decided after R2 to R5 (D28 asks Simon):
+  EVERY RUN FROM SCRATCH (Simon, Dec 6: "we will always try to start the night from scratch" - no policy of an
+  earlier night carried in): what was written here as fine-tunes of N14-2 is N14-2's recipe with the switch on from
+  a window on (F3's `from_window`), read against N14-2 at equal rounds.
+  N15-1 C(a) ON GENO: N14-2's recipe with the shortcut (`.shortcut = .{ .share = 0.25, .from_window = 144 }`,
+        `generation_jumps = 1`), 3 hours. BAR (DF13's): one jump's coverage at least 0.8 of K = 5's, its never-fell
+        share no worse than N14-2's at equal rounds; a fifth of the physics a chunk. NEEDS F2.
+  N15-2 D3: N14-2's recipe - N14-3's if R4 favours the critic - with self-teaching (`.self_teaching = .{ .share =
+        0.125, .from_window = 144 }`), 3 hours. BAR (bet D's): at N = 1 the returns' probe keeps half the gain N = 32
+        had over N = 1 on N14-2's policy (R5). NEEDS F2.
+  N15-3 A6, THE DEVICE TEACHER's FIRST RUN (C3d) with A5's answers kept: recipes/device_teacher/
+        01_gradient_on_the_device.zon with `keeps_newton_answers = true`, 2.5 hours, read against the second gradient
+        hour (N4a on the CPU fleet) at equal rounds - its pace and its learning, the CPU left free.
+  IF R3 SAYS GENERATION DOES NOT LEARN: the regimes' balance (more windows below the tracking regime), the critic's run
+  longer, and B4b before any more of C or D.
+
+4.6 THIS WEEK, IN ORDER: B6 (DF9's night: G2 to G4 on the data ladder, its ablations) once D27 has chosen the form and
+B4b makes the probe G2's; A7 (D26, LAFAN1 whole - Q7's 39 takes first) with A1 judging every trained clip; A2 (a held
+take); A3 (N4a's critic hour); A4 (D16's long run under pushes); E2 (the windows' lengths, C07 and C12, against the
+noise bar); G3 with E1's far keypoints (E1b); G6 - D2 and D2b - against N4a's tracker shown the rule's rise.
+
+4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
+MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
+1's wake conditions).
 
 ## 5. v8's tracks, placed under the bets
 
@@ -282,6 +396,14 @@ AFTER: G5 (the device, the takes, 1,024 characters); Track N on E; ∇Mimic's v2
   D26 THE DATA FOR BET A - DECIDED (Simon, Dec 19: "A"): (a) - LAFAN1 whole, 77 sequences, ∇Mimic's 40 clips among
     them; v7's Q7 folder of 39 takes first; fetched by Simon into zig-out/windows/ninth/lafan, beside the 14 takes the
     recipes read there. Not chosen: the 14 takes until G5.
+  D27 OPEN - THE FORM G2 STANDS ON, asked after R2 (section 4.3): the own pose's command (a) where its G1 reading at
+    round 432 lies within the tracker's two seeds' spread; else the tracker's form for tracking beside the own pose
+    for generation - a split the one-policy goal does not want - or the pose from the ranges' middle. READ WITH (the
+    review, Dec 19): the decision's filter blends the own pose's MOVES, each from its own decision's pose - not the
+    targets, as the pose form's filter does; an own pose that lags may lag by its filter, and its ablation (the
+    filter at 1) is a night's run, not a verdict on the form.
+  D28 OPEN - THE NIGHT OF DEC 20, asked after R2 to R5: 4.5's three runs (the shortcut, self-teaching, the device
+    teacher), or the fallback where generation does not learn.
 
 ## 7. The rules of the work
 
@@ -1076,3 +1198,57 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   own line. DRY RUN (the generation recipe, share 0.125): exit 0, "80 of the 731 chunks taught by the policy's own
   best of 8, 0 kept the reference's"; 8 rounds in 0.8 min against 0.1 - forty rolls a self-taught chunk: its share
   must stay small, or the candidates few.
+- Dec 19, 13:45: T9 BUILT - A5, NEWTON's ANSWERS KEPT ON THE DEVICE (C5's first lever, its shape settled Dec 18). A
+  simulator made with `SimShape.keeps_newton_answers` (`Counts.keeps_newton_answers`, the counts' padding word)
+  keeps, at each recorded physics step, what `newtonStore` left - the accelerations (the answer and the next warm
+  start) and the joint forces, and each row's force, residual and weight, beside the flags the record already kept
+  (`keep_step_taken`; five arrays of two new kinds, sized only when kept) - and its walk's forward again puts them
+  back where the solve would run (`restore_newton_answer` in `forward_again_kept_program`, the rows still made and
+  projected): `decision_step_backward_kept_program`, chosen by the host and the twin alike. The trainer takes it
+  from the recipe (`lab.SuperTrackLearner.keeps_newton_answers`, a trainer's setting: the resident's options are a
+  state file's, and stay as they are). CHECKS: the twin's window walked back against the CPU fleet's window, to the
+  bit, for the tracker and the pose command, each solving again and with the answers kept - 1/1; the layout's
+  classifier (the arrays with the step record's); the kernels' WGSL. MUTATION: the accelerations not put back - red
+  on its own line (a choice's gradient -0.1901 against -0.1689). ON THE RTX 5060 (the device teacher's recipe, 256
+  characters, 32 decisions a round, 8 rounds, no probe): the policy after 8 rounds the same to the bit, solving again
+  or kept (its weights' fingerprint 591a8ae0e579347b both, and the earlier build's); each round's physics phase - the
+  window acted and walked back - 3.24 s solving again, 2.38 s kept (-26%), the round 3.52 s against 2.67 s: with the
+  forward about 1.41 s (Dec 18: the walk 1.3 forwards), the walk from about 1.8 s to about 1.0 s - 0.7 forwards.
+  MEMORY: 47,232 floats a world more at 32 decisions - the desktop trainer's world arena raised to 1 << 26
+  (256 MB; at 1 << 25 the kept run was refused, `WorldStateTooSmall`). NEXT LEVERS: the rows kept compactly (a step's
+  own rows, not the capacity's - most of the 47,232 is empty rows); a workgroup a world in the backward's kernels
+  (`per_world` today); the forward's own solve.
+
+- Dec 19, 16:37: THE DEEP REVIEW (Simon: "Review deeply. Find bugs, ways to improve"). Four read-only reviewers -
+  the A5 device change, the learner's additions, the trainer and its judges, the own pose with B3 and D22 - each
+  finding read again in the code before a fix. FIXED: D22's other half (the learner's own actor and its student were
+  judged in each clip's boxes: `learner_fleet` takes the snapshot's boxes); SuperTrack's `--judge-saved` wrote its
+  judgements into the run's judge.csv, recovery.csv and returns.csv and cleared its stop file (the judgement's folder
+  is null now: nothing written); DynaFlow+'s `--judge-saved` carried the run on first and so refused tonight's critic
+  run, whose file keeps no critic (it reads the policy alone now, says the file's own round, refuses trackers); B5's
+  pushes counted every ended episode a failure - a clip's end, the cap - so seconds to failure never passed 10 s
+  (`RoundMeasures.lost` feeds them; the round line says ended, lost, fell); the lab's returns table pooled the best of
+  N lines with the plain probe (`ProbeWay.generating`, in no tracker's row); the shortcut and self-teaching under
+  `.kernels` threw their targets away unrefused, and the round's l counted their chunks (refused; left out); best of
+  N's candidates moved the noise counter N a chunk (now one; candidate 0 a single candidate's draws, the others on
+  split streams - N against 1 on common random numbers); the counter could overflow (wraps); `generation_jumps` off
+  the ladder and more than 8 levels (refused); the critic's shape reported as the policy's (`CriticShapeDiffers`);
+  `every_trained_clip` and `keeps_newton_answers` ignored where nothing reads them (refused); the restore's two
+  guards (nothing without the flag; the accelerations not a number where the step's rows were made otherwise); five
+  docs. ADDED: F3's `from_window`. CHECKS: lint clean over the tree; the trainer and the kernels' WGSL built; the
+  learner's file 149 of 150 (1 skipped), among them - the recipe's refusals (own targets under `.kernels`;
+  `generation_jumps` 3 and 8 refused at three levels, 1, 2 and 4 taken), the round's terms empty where every chunk
+  jumps, F3's windows (none before 144 at a share of 1, the same draws after it at a half), best of N's test on the
+  candidates' streams; the twin's window against the CPU fleet's to the bit, tracker and pose, solving and kept, the
+  guards in place - 1/1; the lab's report with a best-of-8 line beside the plain probe (the standing row still two
+  starts, one back) - 6/6. ON THE RTX 5060, A NEW DEVICE CHECK ("robotgpu kept walk", the device suite's coverage
+  needed it: `restore_newton_answer` had no device dispatch): one window of three decisions taken and walked back on
+  two simulators, one keeping the answers and one solving again, each array read at its own layout's place -
+  every output to the bit, the kept one's restore dispatched and the solving one's not - 1/1 (116.6 s, pipelines
+  included). NOT DONE: no mutation of these checks yet (the push came first) - each a follow-up; the device suite
+  unfiltered (its coverage line) not run. READ, NOT FIXED (4.4's F1, F2, F4 to F6): a deviation end is valued as a
+  truncation; own targets in the critic and the world positions' term; D2's cost a judgement; the order of a
+  judgement's files. FOR TONIGHT: none of it touches the night's binary (558ba071); B3's rule is the same in both
+  generation runs, so their A/B stands. AND THE A5 ENTRY's MEMORY corrected: 47,232 floats a world kept (64 steps of
+  2 x 75 + 3 x 196), not 57,000; a device teacher has no candidates; its record about 100,000 floats a world by its
+  arrays (not measured). 4.5's N15-1 and N15-2 start from scratch (Simon's Dec 6 rule), the switches from window 144.

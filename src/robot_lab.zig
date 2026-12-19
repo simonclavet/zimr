@@ -1922,6 +1922,12 @@ pub const SuperTrackLearner = struct {
     characters: u32 = 1024,
     /// Where the characters are simulated (`TrainingPhysics`).
     physics: TrainingPhysics = .device,
+    /// THE DEVICE's WALK WITH NEWTON's ANSWERS KEPT (robotgpu_plan.md v9's A5, C5's first lever): where the simulator's
+    /// gradient is taught on the device - its window recorded there - each recorded physics step keeps Newton's answer
+    /// and its rows' state (`robotgpu.SimShape.keeps_newton_answers`), and the window's walk puts them back in place of
+    /// solving each step again: a world's arena about two numbers a dof and three a constraint row larger, a recorded
+    /// step. Off: the walk solves each step again.
+    keeps_newton_answers: bool = false,
     /// Whether the action carries a stiffness per limb after the joints' offsets, each limb's servo at the stiffness
     /// its character's action gives it (`robot_track.Fleet.Options.limb_stiffness`). Off, the action is the offsets
     /// alone and every limb is at the servo's own stiffness.
@@ -2398,8 +2404,10 @@ comptime {
             eql(u8, field_name, "physics") or eql(u8, field_name, "limb_stiffness") or
             eql(u8, field_name, "teacher");
         // The tracker's start file is the trainer's to read, before the learner's first round; DynaFlow+'s switch
-        // too, in the learner's place (dynaflow_plan.md DF8).
-        const is_trainers: bool = eql(u8, field_name, "start_from") or eql(u8, field_name, "dynaflow");
+        // too, in the learner's place (dynaflow_plan.md DF8); and the device simulator's record's shape, which the
+        // trainer makes the simulator with (robotgpu_plan.md v9's A5).
+        const is_trainers: bool = eql(u8, field_name, "start_from") or eql(u8, field_name, "dynaflow") or
+            eql(u8, field_name, "keeps_newton_answers");
         if (!is_fleets and !is_trainers and !@hasField(resident.Options, field_name)) {
             @compileError("SuperTrackLearner." ++ field_name ++ " is no option of the GPU learner");
         }
@@ -3431,6 +3439,10 @@ pub const GenoRun = struct {
         if (run.isFlowAlone()) {
             return reference.flow.problem();
         }
+        // Every trained clip is judged by SuperTrack's judge alone (v9's A1).
+        if (controls.judge.every_trained_clip and run.learner != .supertrack) {
+            return "controls.judge.every_trained_clip: SuperTrack's judge alone judges every trained clip";
+        }
         // A tracked database is SuperTrack's to track.
         if (database.tracked and run.learner != .supertrack) {
             return "task.getup_database.tracked: SuperTrack tracks the database's takes (learner.supertrack)";
@@ -3493,6 +3505,13 @@ pub const GenoRun = struct {
             // trains nothing, so nothing that reads it - a planner, a phase, a flow - may be asked for beside it. On
             // the device (robotgpu_plan.md v8, C3d) its window holds no penalty in its objective and no critic yet.
             const teaching: resident.SimulatorGradient = settings.simulator_gradient;
+            // Newton's answers are kept for the device's walk (v9's A5): asked of any other run, nothing would keep
+            // them, without a word.
+            const walks_on_device: bool = settings.physics == .device and teaching.enabled;
+            if (settings.keeps_newton_answers and !walks_on_device) {
+                return "learner.supertrack.keeps_newton_answers: kept for the device's walk - physics .device and " ++
+                    "simulator_gradient.enabled";
+            }
             if (teaching.enabled) {
                 const device_window_holds_it: bool = settings.physics == .cpu_fleet or
                     (!teaching.differentiates_penalties and !teaching.critic);
@@ -3539,6 +3558,10 @@ pub const GenoRun = struct {
             // own numbers in range.
             const dynaflow_recipe: dynaflow_trainer.Recipe = settings.dynaflow;
             if (dynaflow_recipe.enabled) {
+                if (controls.judge.every_trained_clip) {
+                    return "controls.judge.every_trained_clip: SuperTrack's judge alone judges every trained clip - " ++
+                        "DynaFlow+'s judges the judged clips";
+                }
                 if (settings.physics != .cpu_fleet) {
                     return "learner.supertrack.dynaflow: DynaFlow+ walks back the CPU's fleet (physics .cpu_fleet)";
                 }
@@ -11523,11 +11546,14 @@ pub const RunsReport = struct {
 
     /// THE WAY BACK A RETURNS' PROBE's LINE WAS SHOWN, by its label's ending: none - the plain probe; the rule's, the
     /// motion capture's rises among them (" on ways"); or get-ups made for the body's own lie (" on live",
-    /// `robot_track.ReturnProbe.live_rises`).
+    /// `robot_track.ReturnProbe.live_rises`). Or no tracker's at all: a chunk policy generating at best of N
+    /// ("<clip>/best of N", robotgpu_plan.md v9's D2) - each N a controller of its own, shown in no row of the
+    /// tracker's table (`probe_ways` leaves it out), never pooled with its plain probe.
     const ProbeWay = enum {
         none,
         rule,
         live,
+        generating,
 
         fn ofLabel(label: []const u8) ProbeWay {
             if (endsWith(u8, label, " on ways")) {
@@ -11535,6 +11561,9 @@ pub const RunsReport = struct {
             }
             if (endsWith(u8, label, " on live")) {
                 return .live;
+            }
+            if (indexOf(u8, label, "/best of ") != null) {
+                return .generating;
             }
             return .none;
         }
@@ -11544,6 +11573,7 @@ pub const RunsReport = struct {
                 .none => "none",
                 .rule => "rule's",
                 .live => "live",
+                .generating => "best of",
             };
         }
     };
@@ -12386,6 +12416,9 @@ test "RunsReport: a flow's get-ups, the rises in training and the returns' probe
     risen_live.live_asked = 2;
     risen_live.live_given = 1;
     try ReturnLog.appendLines(arena, &returns, 2, 2, "dance on live", &.{risen_live});
+    // A chunk policy's generating lines at best of 8 (D2): a controller of their own, in no row below - counted with
+    // the plain probe, the standing row would read three starts, two back.
+    try ReturnLog.appendLines(arena, &returns, 2, 2, "dance/best of 8", &.{risen});
     const lying_probe: []const u8 = FlowGetUpsLog.header ++
         "0,10,0.2,0.2,0.000,1,3.000,4.000,0.95,1.0,1.0,0.5,0.000\n" ++
         "1,20,0.2,0.2,0.000,1,6.500,4.000,0.95,1.0,1.0,0.5,0.000\n" ++
@@ -12400,7 +12433,7 @@ test "RunsReport: a flow's get-ups, the rises in training and the returns' probe
     };
     texts.flow_getup_probes[0] = lying_probe;
     var runs = [1]ReportRun{try .read(testing_allocator, arena, texts)};
-    try expectEqual(@as(usize, 5), runs[0].returns.len);
+    try expectEqual(@as(usize, 6), runs[0].returns.len);
     try expectEqual(@as(u32, 2), runs[0].returns[4].line.live_asked);
     try expect(runs[0].hasGetUpProbes());
     const runs_report: RunsReport = try .init(testing_allocator, arena, &runs, "01_live", 60);
@@ -14906,7 +14939,8 @@ pub const PolicyJudgeSettings = struct {
     bodies: robot_policy.Bodies = .{},
     /// ANOTHER FLEET's ROTATION BOXES the judged fleet clamps its balls' targets into, a box a joint, in place of the
     /// judged clip's own (`robot_track.Fleet.Options.rotation_boxes`) - a training fleet's, measured over every clip
-    /// it trains on (geno_trainer's `--judge-saved`). Null, as in every judgement of a run: the clip's own.
+    /// it trains on: every judgement of a run since robotgpu_plan.md v9's D22. Null: the judged clip's own - the
+    /// judgement before D22, which `--judge-saved` reads again.
     rotation_boxes: ?[]const ?rbt.RotationBox = null,
 };
 

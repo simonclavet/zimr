@@ -13150,7 +13150,7 @@ pub fn poseCommandsOf(
 ///
 /// a ball turned on its body's side moving its value as a target moves a ball's error (`ballErrorBackward`). Nothing
 /// is held: the command of a pose is never clamped (`poseCommandOf`). The free root reaches no command. robotgpu_plan's
-/// D21: a pose command relative to the body's own pose (`robot_track.PoseCommandZero.own_pose`) adds to the commands of
+/// D21: a pose command relative to the body's own pose (`robot_track.CommandForm.own_pose`) adds to the commands of
 /// the pose at its decision's start, and a command's cotangent reaches that pose through here.
 pub fn poseCommandsOfBackward(
     m: *const Model,

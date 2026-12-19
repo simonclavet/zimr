@@ -965,7 +965,9 @@ pub const WindowDraw = struct {
         const character_rng: zn.Rng = streamOf(rng, .noise, window).split(character);
         const chunk_width: u32 = @intCast(out_noise.len);
         for (out_noise, 0..) |*number, offset| {
-            const counter: u32 = chunk * chunk_width + _u32(offset);
+            // Wrapping: the same counters wherever they fit, a repeat of the stream instead of a panic past 2^32 - a
+            // lab's session at best of N draws N noises a chunk.
+            const counter: u32 = chunk *% chunk_width +% _u32(offset);
             number.* = character_rng.normal(f32, counter);
         }
     }

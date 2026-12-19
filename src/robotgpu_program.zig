@@ -85,6 +85,15 @@ const smooth_program = [_]Dispatch{
     .{ .kernel = "solve_smooth_acceleration", .invocations = .per_world },
 };
 
+/// THE CONSTRAINT PROGRAM's ROWS ALONE - the program but Newton's solve: the floor's contacts, the limits, the rows
+/// packed and projected. Also the walk's, where it puts Newton's answer back instead (`forward_again_kept_program`).
+const constraint_rows_dispatches = [_]Dispatch{
+    .{ .kernel = "floor_contacts", .invocations = .per_world_and_geom },
+    .{ .kernel = "limit_candidates", .invocations = .per_world_and_limit_candidate },
+    .{ .kernel = "constraint_rows", .invocations = .per_world },
+    .{ .kernel = "project_constraints", .invocations = .per_world_and_constraint_row },
+};
+
 /// THE CONSTRAINT PROGRAM, the second part of a step: the rows each world's constraints make, in order - the floor's
 /// contacts, each geom's slots filled or left empty; every limit candidate's distance and whether it is active; the
 /// active candidates packed into rows in candidate order, then the floor contacts' four rows each, as robot.zig's
@@ -92,11 +101,7 @@ const smooth_program = [_]Dispatch{
 /// projection, as robot.zig's `projectConstraints` computes it; and the accelerations Newton finds for the rows, a
 /// workgroup to a world - the step's acceleration, a world with no rows keeping its free one. A model whose options
 /// disable its constraints makes no row.
-pub const constraint_program = [_]Dispatch{
-    .{ .kernel = "floor_contacts", .invocations = .per_world_and_geom },
-    .{ .kernel = "limit_candidates", .invocations = .per_world_and_limit_candidate },
-    .{ .kernel = "constraint_rows", .invocations = .per_world },
-    .{ .kernel = "project_constraints", .invocations = .per_world_and_constraint_row },
+pub const constraint_program = constraint_rows_dispatches ++ [_]Dispatch{
     .{ .kernel = "newton_solve", .invocations = .per_world_workgroup },
 };
 
@@ -213,6 +218,24 @@ pub const step_backward_sections_program = step_velocities_again_program ++ posi
 /// (`adjoint_multipliers`).
 pub const step_backward_program = forward_again_program ++ step_backward_sections_program;
 
+/// THE FORWARD AGAIN WITH NEWTON's ANSWER KEPT (robotgpu_plan.md v9's A5, C5's first lever): `forward_again_program`
+/// with the step's own answer put back from its record (`restore_newton_answer`) where the solve would run - the
+/// smooth dynamics, the rows made and projected as the step made them, the answer and the rows' state Newton left,
+/// the damped velocity change. Where the simulator's step record keeps the answers (`Counts.keeps_newton_answers`).
+pub const forward_again_kept_program = smooth_program ++ constraint_rows_dispatches ++ [_]Dispatch{
+    .{ .kernel = "restore_newton_answer", .invocations = .per_world },
+    .{ .kernel = "damped_velocity_changes", .invocations = .per_world },
+};
+
+/// A decision step's backward after the step's own: the servo's, its reach added, the targets', the physics-rate
+/// filter's, the cotangents carried to the step before.
+const decision_step_backward_after = servo_backward_program ++ [_]Dispatch{
+    .{ .kernel = "add_servo_channels", .invocations = .per_world_and_dof },
+    .{ .kernel = "targets_backward", .invocations = .per_world_and_joint },
+    .{ .kernel = "filter_backward", .invocations = .per_world_and_action },
+    .{ .kernel = "carry_cotangents_back", .invocations = .per_world_and_dof },
+};
+
 /// A DECISION's PHYSICS STEP BACKWARDS (robot_track's `decisionBackward`, one step of it): its start made again from
 /// its record at `backward_place` (`remake_step_start`), the step backwards (`step_backward_program`), the servo's
 /// (`servo_backward`) and its reach added (`add_servo_channels`), the targets' (`targets_backward`), the physics-rate
@@ -220,12 +243,12 @@ pub const step_backward_program = forward_again_program ++ step_backward_section
 /// steps are taken back last first, this program at each one's place; then the decision's blend.
 pub const decision_step_backward_program = [_]Dispatch{
     .{ .kernel = "remake_step_start", .invocations = .per_world },
-} ++ step_backward_program ++ servo_backward_program ++ [_]Dispatch{
-    .{ .kernel = "add_servo_channels", .invocations = .per_world_and_dof },
-    .{ .kernel = "targets_backward", .invocations = .per_world_and_joint },
-    .{ .kernel = "filter_backward", .invocations = .per_world_and_action },
-    .{ .kernel = "carry_cotangents_back", .invocations = .per_world_and_dof },
-};
+} ++ step_backward_program ++ decision_step_backward_after;
+/// THE SAME WITH NEWTON's ANSWER KEPT (A5): the step's forward again puts its answer back from the record
+/// (`forward_again_kept_program`) where `decision_step_backward_program` solves again - every other dispatch the same.
+pub const decision_step_backward_kept_program = [_]Dispatch{
+    .{ .kernel = "remake_step_start", .invocations = .per_world },
+} ++ forward_again_kept_program ++ step_backward_sections_program ++ decision_step_backward_after;
 /// The decision's blend backwards (`decision_blend_backward`): the choice's and the given before's cotangents.
 pub const decision_blend_backward_program = [_]Dispatch{
     .{ .kernel = "decision_blend_backward", .invocations = .per_world_and_action },

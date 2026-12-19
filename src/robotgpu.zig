@@ -297,14 +297,19 @@ pub const Counts = extern struct {
     /// THE PHYSICS STEPS EACH WORLD's STEP RECORD HOLDS (nablamimic's N3b; `keep_step_start`, `keep_step_taken`): a
     /// window's decisions times a decision's physics steps, each step's start and aim kept for its backward
     /// (`SimShape.recorded_steps`) - 0, and no world keeps one. Set when the simulator is made (`countsWithShape`).
-    /// With the pose records' count, a row with its padding.
+    /// With the pose records' count, the decision record's and whether Newton's answers are kept, a row.
     recorded_step_count: u32 = 0,
     /// THE DECISIONS EACH WORLD's DECISION RECORD HOLDS (nablamimic's N3b; `keep_decision_end_program`): a window's
     /// decisions, each one's end measured - SuperMimic's tracking and soft termination, and their gradients in the
     /// state (`SimShape.recorded_decisions`) - 0, and no world keeps one. Set when the simulator is made
     /// (`countsWithShape`).
     recorded_decision_count: u32 = 0,
-    _padding_record_2: u32 = 0,
+    /// WHETHER EACH WORLD's STEP RECORD KEEPS NEWTON's ANSWER (robotgpu_plan.md v9's A5, C5's first lever;
+    /// `SimShape.keeps_newton_answers`): 1 - each recorded step's accelerations and joint forces, and each of its rows'
+    /// force, residual and weight, kept beside its active flags (`keep_step_taken`), and the walk's forward again puts
+    /// them back in place of solving again (`decision_step_backward_kept_program`, `restore_newton_answer`); 0 - the
+    /// walk solves each step again. Set when the simulator is made (`countsWithShape`).
+    keeps_newton_answers: u32 = 0,
 };
 
 /// A dof's place in a body's chain when the dof does not move the body (`ModelTablesLayout.body_chain_place`).
@@ -476,6 +481,10 @@ pub const ItemKind = enum {
     step_record_actions,
     step_record_steps,
     step_record_rows,
+    /// THE STEP RECORD's NEWTON ANSWERS (A5; `Counts.keeps_newton_answers`): for each recorded physics step, a number
+    /// a dof, and a number a constraint row - none where the record keeps no answer.
+    step_record_answer_dofs,
+    step_record_answer_rows,
     /// THE STEP's BACKWARD (nablamimic's N3b; `position_step_backward` and its kin), where the simulator keeps a step
     /// record to take backwards (`Counts.recorded_step_count` above 0), else none: a number a dof; a floor slot's
     /// number and vector; a wrench a dof and a body (torque, then force: `robot.Force`).
@@ -571,6 +580,15 @@ pub const ItemKind = enum {
             .step_record_actions => counts.recorded_step_count * counts.action_count,
             .step_record_steps => counts.recorded_step_count,
             .step_record_rows => counts.recorded_step_count * counts.constraint_capacity,
+            // Newton's answers, where the record keeps them (A5).
+            .step_record_answer_dofs => if (counts.keeps_newton_answers != 0)
+                counts.recorded_step_count * counts.dof_count
+            else
+                0,
+            .step_record_answer_rows => if (counts.keeps_newton_answers != 0)
+                counts.recorded_step_count * counts.constraint_capacity
+            else
+                0,
             // The step's backward: a dof's, a floor slot's and a body's, where there is a record to take backwards.
             .adjoint_dofs, .adjoint_dof_forces => if (counts.recorded_step_count > 0) counts.dof_count else 0,
             .adjoint_dof_squares => if (counts.recorded_step_count > 0) counts.dof_count * counts.dof_count else 0,
@@ -644,6 +662,8 @@ pub const ItemKind = enum {
             .step_record_actions,
             .step_record_steps,
             .step_record_rows,
+            .step_record_answer_dofs,
+            .step_record_answer_rows,
             .adjoint_dofs,
             .adjoint_floor_slots,
             .adjoint_dof_squares,
@@ -1304,6 +1324,16 @@ pub const WorldStateLayout = extern struct {
     step_record_applied_before: WorldArray(.world_f, .step_record_actions) = .{},
     step_record_applied: WorldArray(.world_f, .step_record_actions) = .{},
     step_record_reference_poses: WorldArray(.world_f, .step_record_coordinates) = .{},
+    /// NEWTON's ANSWER AT EACH RECORDED STEP (robotgpu_plan.md v9's A5; `Counts.keeps_newton_answers`), kept beside the
+    /// step's active flags (`keep_step_taken`) and put back by the walk in place of solving again
+    /// (`restore_newton_answer`): the accelerations - the answer, and the next step's warm start - and the joint
+    /// forces, a number a dof; each row's force, residual and weight, a number a row - all `newtonStore`'s, the last
+    /// round's. None where the record keeps no answer.
+    step_record_accelerations: WorldArray(.world_f, .step_record_answer_dofs) = .{},
+    step_record_joint_forces: WorldArray(.world_f, .step_record_answer_dofs) = .{},
+    step_record_row_forces: WorldArray(.world_f, .step_record_answer_rows) = .{},
+    step_record_row_residuals: WorldArray(.world_f, .step_record_answer_rows) = .{},
+    step_record_row_weights: WorldArray(.world_f, .step_record_answer_rows) = .{},
     /// THE STEP's BACKWARD (nablamimic's N3b), a number a dof each where the simulator keeps a step record
     /// (`adjoint_dofs`): robot.zig's `stepBackward`, section by section (`position_step_backward` and its kin). What it
     /// remakes of the step's end - the step's velocity change and its new velocities, bounded
@@ -3199,6 +3229,9 @@ pub const SimShape = struct {
     /// The decisions of each world's decision record (`Counts.recorded_decision_count`): a window's decisions, 0 for
     /// none.
     recorded_decisions: u32 = 0,
+    /// Whether each recorded step keeps Newton's answer, the walk putting it back in place of solving again
+    /// (`Counts.keeps_newton_answers`; robotgpu_plan.md v9's A5). A step record's, so `recorded_steps` above 0.
+    keeps_newton_answers: bool = false,
 };
 
 /// THE COUNTS WITH A RUN's SHAPE (`SimShape`), before the layout is made from them: the plan's knots and horizon in
@@ -3225,6 +3258,10 @@ pub fn countsWithShape(counts: Counts, shape: SimShape) Counts {
         shape.recorded_decisions,
     });
     with_shape.recorded_decision_count = shape.recorded_decisions;
+    // Newton's answers are kept in a step record's steps, so there must be steps to keep them in.
+    const answers_have_steps: bool = !shape.keeps_newton_answers or shape.recorded_steps > 0;
+    assertf(answers_have_steps, @src(), "Newton's answers kept without a step record", .{});
+    with_shape.keeps_newton_answers = @intFromBool(shape.keeps_newton_answers);
     return with_shape;
 }
 
@@ -6334,6 +6371,8 @@ pub const step_backward_program = program.step_backward_program;
 pub const step_backward_sections_program = program.step_backward_sections_program;
 pub const servo_backward_program = program.servo_backward_program;
 pub const decision_step_backward_program = program.decision_step_backward_program;
+pub const forward_again_kept_program = program.forward_again_kept_program;
+pub const decision_step_backward_kept_program = program.decision_step_backward_kept_program;
 pub const decision_blend_backward_program = program.decision_blend_backward_program;
 pub const keep_decision_end_program = program.keep_decision_end_program;
 pub const keep_given_before_program = program.keep_given_before_program;
@@ -9652,6 +9691,9 @@ pub fn keep_step_start(invocation: u32) void {
 /// (`referenceCoordinatesAhead`) - the pose a tracker's targets were made on (`reference_targets`), the free root's
 /// among it, and kept for a world commanded by pose too, as the CPU fleet keeps it; and how many rows the step had and
 /// which of them pushed at Newton's answer (`constraint_row_count`, `constraint_row_active`), as many flags as rows.
+/// Where the record keeps Newton's answers (`Counts.keeps_newton_answers`, robotgpu_plan.md v9's A5): the answer and
+/// the joint forces, and each row's force, residual and weight - what `newtonStore` left, for the walk's
+/// `restore_newton_answer`.
 pub fn keep_step_taken(invocation: u32) void {
     const world: u32 = worldOf(invocation);
     if (world >= params.counts.world_count) {
@@ -9693,6 +9735,36 @@ pub fn keep_step_taken(invocation: u32) void {
     while (row < row_count) : (row += 1) {
         const pushed: u32 = integers.constraint_row_active.load(world, row);
         integers.step_record_active_rows.store(world, first_kept_row + row, pushed);
+    }
+    // NEWTON's ANSWER (A5), where the record keeps it: what `newtonStore` left, for the walk to put back.
+    if (counts.keeps_newton_answers == 0) {
+        return;
+    }
+    keepWorldNumbers(
+        .dofs,
+        .step_record_answer_dofs,
+        state.joint_accelerations,
+        state.step_record_accelerations,
+        world,
+        place,
+        counts.dof_count,
+    );
+    keepWorldNumbers(
+        .dofs,
+        .step_record_answer_dofs,
+        state.constraint_joint_forces,
+        state.step_record_joint_forces,
+        world,
+        place,
+        counts.dof_count,
+    );
+    const rows: ConstraintRowsLayout = params.layout.efc_f;
+    row = 0;
+    while (row < row_count) : (row += 1) {
+        const kept_at: u32 = first_kept_row + row;
+        state.step_record_row_forces.store(world, kept_at, rows.constraint_force.load(world, row));
+        state.step_record_row_residuals.store(world, kept_at, rows.constraint_residual.load(world, row));
+        state.step_record_row_weights.store(world, kept_at, rows.constraint_weight.load(world, row));
     }
 }
 
@@ -10792,6 +10864,76 @@ fn restoreWorldNumbers(
     var number: u32 = 0;
     while (number < count) : (number += 1) {
         destination.store(world, number, record.load(world, first_kept + number));
+    }
+}
+
+/// NEWTON's ANSWER PUT BACK FROM THE STEP's RECORD, one invocation per world (robotgpu_plan.md v9's A5, C5's first
+/// lever): in the walk's forward again (`forward_again_kept_program`), where the solve would run - the rows made and
+/// projected before it as the step made them - the record's step `backward_place` puts back what `newtonStore` left
+/// there: the accelerations, as the answer and as the next step's warm start; the joint forces; and each of the
+/// step's rows' force, active flag, residual and weight. Everything the step's backward reads of Newton is then the
+/// solve's own bits, without its rounds. A world with no rows kept its free acceleration and no force
+/// (`newtonStoreFree`), and gets them back. TWO GUARDS: nothing where the simulator keeps no answers (its records are
+/// sized to nothing); and where the forward again made other rows than the step kept - the step not made again
+/// exactly - the accelerations NOT A NUMBER, so the walk's gradients say it (a trainer counts them not finite), never
+/// one step's answer on another's rows.
+pub fn restore_newton_answer(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const counts: Counts = params.counts;
+    if (counts.keeps_newton_answers == 0) {
+        return;
+    }
+    const place: u32 = params.options.backward_place;
+    const state: WorldStateLayout = params.layout.world_f;
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const rows: ConstraintRowsLayout = params.layout.efc_f;
+    const row_count: u32 = integers.step_record_row_counts.load(world, place);
+    const rows_made_again: u32 = integers.constraint_row_count.load(world, 0);
+    if (rows_made_again != row_count) {
+        var dof: u32 = 0;
+        while (dof < counts.dof_count) : (dof += 1) {
+            state.joint_accelerations.store(world, dof, nan(f32));
+        }
+        return;
+    }
+    restoreWorldNumbers(
+        .step_record_answer_dofs,
+        .dofs,
+        state.step_record_accelerations,
+        state.joint_accelerations,
+        world,
+        place,
+        counts.dof_count,
+    );
+    restoreWorldNumbers(
+        .step_record_answer_dofs,
+        .dofs,
+        state.step_record_accelerations,
+        state.warmstart_accelerations,
+        world,
+        place,
+        counts.dof_count,
+    );
+    restoreWorldNumbers(
+        .step_record_answer_dofs,
+        .dofs,
+        state.step_record_joint_forces,
+        state.constraint_joint_forces,
+        world,
+        place,
+        counts.dof_count,
+    );
+    const first_kept_row: u32 = place * counts.constraint_capacity;
+    var row: u32 = 0;
+    while (row < row_count) : (row += 1) {
+        const kept_at: u32 = first_kept_row + row;
+        rows.constraint_force.store(world, row, state.step_record_row_forces.load(world, kept_at));
+        integers.constraint_row_active.store(world, row, integers.step_record_active_rows.load(world, kept_at));
+        rows.constraint_residual.store(world, row, state.step_record_row_residuals.load(world, kept_at));
+        rows.constraint_weight.store(world, row, state.step_record_row_weights.load(world, kept_at));
     }
 }
 
@@ -12150,7 +12292,12 @@ pub const CpuTwin = struct {
         while (step > 0) {
             step -= 1;
             g.P.options.backward_place = recorded_decision * physics_steps + step;
-            twin.runProgram(&decision_step_backward_program);
+            // Newton's answer put back where the record keeps it (A5), else each step solved again.
+            if (twin.counts.keeps_newton_answers != 0) {
+                twin.runProgram(&decision_step_backward_kept_program);
+            } else {
+                twin.runProgram(&decision_step_backward_program);
+            }
         }
         twin.runProgram(&decision_blend_backward_program);
     }

@@ -2805,6 +2805,138 @@ fn runRobotgpuWindowBackward(
     return worldArrayGaps(gpa, &on_device, &twin, &window_backward_float_arrays, world_count);
 }
 
+/// THE KEPT WALK's OUTPUTS against the solving walk's (`runRobotgpuKeptWalk`): each decision's tracking weight, each
+/// choice's gradient, and where each world stands after the walk - all to the bit: both walk the same record through
+/// the same kernels, but that one puts Newton's answers back where the other solves for them again, and the twin's
+/// window is the CPU fleet's to the bit either way (robot_track_resident_tests).
+const kept_walk_float_arrays = [_]TrackedFloatArray{
+    .{ .name = "decision_record_tracking_weights", .bar_epsilons = 0 },
+    .{ .name = "window_choice_gradients", .bar_epsilons = 0 },
+    .{ .name = "joint_positions", .bar_epsilons = 0 },
+    .{ .name = "joint_velocities", .bar_epsilons = 0 },
+};
+
+/// Each of `arrays`' gap beside its bar (`MeasuredGap`) between two simulators of OTHER LAYOUTS - one keeping
+/// Newton's answers, one not, whose arrays lie at other places - each array read at its own place in each simulator's
+/// world arena, over `world_count` worlds, each world's block at its own scale.
+fn worldArrayGapsBetweenLayouts(
+    gpa: Allocator,
+    first: *robotgpu_host.Sim,
+    second: *robotgpu_host.Sim,
+    comptime arrays: []const TrackedFloatArray,
+    world_count: u32,
+) ![arrays.len]MeasuredGap {
+    var gaps: [arrays.len]MeasuredGap = undefined;
+    inline for (arrays, 0..) |tracked, index| {
+        const ArrayType: type = @FieldType(robotgpu.WorldStateLayout, tracked.name);
+        const first_array: ArrayType = @field(first.layout.world_f, tracked.name);
+        const second_array: ArrayType = @field(second.layout.world_f, tracked.name);
+        const strides_agree: bool = first_array.stride == second_array.stride;
+        if (!strides_agree) {
+            return error.WorldArraysSizedOtherwise;
+        }
+        const stride: u32 = first_array.stride;
+        const first_numbers: []f32 = try gpa.alloc(f32, stride * world_count);
+        defer gpa.free(first_numbers);
+        const second_numbers: []f32 = try gpa.alloc(f32, stride * world_count);
+        defer gpa.free(second_numbers);
+        try readWorldFloats(gpa, first, first_array.offset, first_numbers);
+        try readWorldFloats(gpa, second, second_array.offset, second_numbers);
+        gaps[index] = .{
+            .array_name = tracked.name,
+            .gap_epsilons = robotgpu_host.largestGapEpsilons(first_numbers, second_numbers, stride),
+            .bar_epsilons = tracked.bar_epsilons,
+        };
+    }
+    return gaps;
+}
+
+/// A WINDOW WALKED BACK ON THE DEVICE WITH NEWTON's ANSWERS KEPT, against the same window walked back solving each
+/// step again (robotgpu_plan.md v9's A5): the window check's scene (`runRobotgpuWindowBackward`) on two device
+/// simulators - one made to keep the answers (`SimShape.keeps_newton_answers`), one not - each placed on the same
+/// starts, given the same actions at each of three decisions, each decision taken, recorded and its end measured; then
+/// both walked back with one walk (`Sim.submitWindowBackward`: the kept one restores each step's answer -
+/// `restore_newton_answer` - where the other runs Newton again) and their outputs compared array by array
+/// (`kept_walk_float_arrays`). The value of being alive is a fixed one: both walks take the same.
+fn runRobotgpuKeptWalk(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) ![kept_walk_float_arrays.len]MeasuredGap {
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const world_count: u32 = 8;
+    const physics_steps: u32 = 2;
+    const window_decisions: u32 = 3;
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const solving_shape: robotgpu.SimShape = .{
+        .recorded_steps = window_decisions * physics_steps,
+        .recorded_decisions = window_decisions,
+    };
+    var kept_shape: robotgpu.SimShape = solving_shape;
+    kept_shape.keeps_newton_answers = true;
+    var solving: robotgpu_host.Sim =
+        try .initGpuTracking(gpa, device, queue, &entries, model, world_count, tables.clips, solving_shape);
+    defer solving.deinit();
+    defer coverage.add(&solving);
+    var kept: robotgpu_host.Sim =
+        try .initGpuTracking(gpa, device, queue, &entries, model, world_count, tables.clips, kept_shape);
+    defer kept.deinit();
+    defer coverage.add(&kept);
+    const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{ .offsets = 0.7, .stiffness = 0.4 });
+    const starts: TrackingStarts = .forWorlds(world_count);
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    const actions: []f32 = try gpa.alloc(f32, solving.counts.action_count);
+    defer gpa.free(actions);
+    const window_options: z.robot_track_gradient.Options = .{};
+    const alive_tracking: f32 = 0.5;
+    const walk: robotgpu.WindowWalk = .{
+        .decisions = window_decisions,
+        .discount = window_options.discount,
+        .counts_survival = window_options.counts_survival,
+        .alive_value = alive_tracking / (1.0 - window_options.discount),
+    };
+    const sims = [2]*robotgpu_host.Sim{ &solving, &kept };
+    for (sims) |sim| {
+        try sim.setTracking(gpa, settings);
+        try sim.uploadStartBins(gpa, fleet);
+        try placeTrackingStarts(gpa, sim, starts, tables.poses, model.coordinate_count, still);
+        var decision: u32 = 0;
+        while (decision < window_decisions) : (decision += 1) {
+            uploadTrackingActions(sim, world_count, decision, actions);
+            sim.submitRecordedDecision(physics_steps, decision);
+            sim.submitRecordedDecisionEnd(decision);
+        }
+        sim.submitWindowBackward(physics_steps, walk);
+    }
+    // The kept walk took the kept program and the solving one did not - else the two walks compared are one.
+    const restore_index: usize = comptime restore: {
+        for (robotgpu.kernels, 0..) |kernel, index| {
+            if (eql(u8, kernel, "restore_newton_answer")) {
+                break :restore index;
+            }
+        }
+        @compileError("runRobotgpuKeptWalk: no kernel named restore_newton_answer");
+    };
+    const kept_restored: bool = kept.pipe.dispatch_counts[restore_index] > 0;
+    const solving_restored: bool = solving.pipe.dispatch_counts[restore_index] > 0;
+    if (!kept_restored or solving_restored) {
+        return error.KeptWalkNotTaken;
+    }
+    return worldArrayGapsBetweenLayouts(gpa, &solving, &kept, &kept_walk_float_arrays, world_count);
+}
+
 /// WHAT A WINDOW COSTS ON THE DEVICE (nablamimic's G2; robotgpu_plan.md v8, C4), at `world_count` worlds and
 /// `window_decisions` decisions of two physics steps (`runRobotgpuWindowCost`): the window's decisions as a trainer
 /// takes them today, unrecorded; the same decisions recorded, each one's end measured; and the window walked back -
@@ -11506,6 +11638,20 @@ test "robotgpu window backward: a window walked back on the device is the twin's
         reportGaps("window backward", &gaps);
     }
     try expect(gapsHold("window backward", &gaps));
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu kept walk: Newton's answers kept walk a window back on the device as solving again does, to the bit" {
+    const timer: TestTimer = .start("robotgpu kept walk");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const gaps: [kept_walk_float_arrays.len]MeasuredGap =
+        try runRobotgpuKeptWalk(testing.allocator, opened.device, opened.queue, coverage);
+    if (test_options.long_checks) {
+        reportGaps("kept walk", &gaps);
+    }
+    try expect(gapsHold("kept walk", &gaps));
     try opened.expectNoNewValidationErrors();
 }
 

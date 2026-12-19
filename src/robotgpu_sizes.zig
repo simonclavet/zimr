@@ -27,8 +27,13 @@ pub const model_u: u32 = 1 << 18;
 /// Per-world model parameters, for domain randomisation.
 pub const batch_f: u32 = 1 << 22;
 /// Per-world state and everything derived from it: 12,028 floats a world, 18.5 million for the first night's 1,536;
-/// room for 2,789 worlds.
-pub const world_f: u32 = 1 << 25;
+/// room for 5,579 worlds. And a device teacher's window records (robotgpu_plan.md v8, C3d): about 100,000 floats a
+/// world for 32 decisions of two physics steps since C3c's conditions and action records (by their arrays' sizes, not
+/// measured); and with Newton's answers kept for its walk (v9's A5) 47,232 more - two numbers a dof and three a
+/// constraint row at each of the 64 recorded steps, Geno's 75 dofs and 196 rows (49 floor slots of four, no limit
+/// rows). A device teacher's 256 characters - it has no candidates - then need about 39 million: at 1 << 25 such a
+/// simulator refuses them (`WorldStateTooSmall`). 256 MB.
+pub const world_f: u32 = 1 << 26;
 /// Per-world integers - counts, row kinds and sources, each row's Jacobian's dofs, overflow bits: 6,596 a world, 10.1
 /// million for the first night's 1,536. The arena that fills first: it holds 2,543 worlds. (At 1 << 23 a simulator
 /// refuses more than 1,271 worlds: `WorldIntegersTooSmall`.)

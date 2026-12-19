@@ -2565,7 +2565,13 @@ pub const Sim = struct {
             physics_step -= 1;
             sim.pipe.params.options.backward_place = recorded_decision * physics_steps + physics_step;
             sim.pipe.beginBatch(sim.pipe.params);
-            sim.runDispatches(&robotgpu.decision_step_backward_program);
+            // Newton's answer put back where the record keeps it (robotgpu_plan.md v9's A5), else each step solved
+            // again.
+            if (sim.counts.keeps_newton_answers != 0) {
+                sim.runDispatches(&robotgpu.decision_step_backward_kept_program);
+            } else {
+                sim.runDispatches(&robotgpu.decision_step_backward_program);
+            }
             sim.pipe.endBatch();
         }
         sim.pipe.beginBatch(sim.pipe.params);

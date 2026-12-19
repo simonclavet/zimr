@@ -6682,7 +6682,11 @@ fn loadStoodWorlds(twin: robotgpu.CpuTwin, world_count: u32, out: []f32) void {
 /// its own (`finiteMeanOf` over the rows, in the window's row order). Alike to the bit, every row: each decision's
 /// tracking weight, and each choice's gradient. And each world is put back where it stood: its coordinates, velocities,
 /// warm start and applied action after the walk are those before it, to the bit.
-fn expectTwinWindowBackwardIsTheFleets(gpa: Allocator, command: track.CommandForm) !void {
+fn expectTwinWindowBackwardIsTheFleets(
+    gpa: Allocator,
+    command: track.CommandForm,
+    keeps_newton_answers: bool,
+) !void {
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const task: *robot_geno.GenoTask =
@@ -6698,6 +6702,7 @@ fn expectTwinWindowBackwardIsTheFleets(gpa: Allocator, command: track.CommandFor
     const shape: robotgpu.SimShape = .{
         .recorded_steps = window_decisions * physics_steps,
         .recorded_decisions = window_decisions,
+        .keeps_newton_answers = keeps_newton_answers,
     };
     var matched: kit_tests.MatchedFleetAndTwin = undefined;
     try matched.initOn(gpa, m, &clip, true, command, shape);
@@ -6805,10 +6810,15 @@ fn expectTwinWindowBackwardIsTheFleets(gpa: Allocator, command: track.CommandFor
 
 test "robot_track_resident: the twin's window walked back is the CPU window's, bit for bit - Geno, three decisions" {
     // nablamimic's N4 on the device: a window of recorded decisions walked back on the twin - each decision's weights
-    // over its piece by SuperMimic's survival, its ends weighted, its backward - into each choice's gradient.
+    // over its piece by SuperMimic's survival, its ends weighted, its backward - into each choice's gradient. Each
+    // command form twice: its walk solving each step again, then putting back Newton's answer its record kept
+    // (`robotgpu.SimShape.keeps_newton_answers`, robotgpu_plan.md v9's A5) - the CPU window solving again both times,
+    // so the kept answers are the solve's own bits only where both walks are alike.
     const gpa: Allocator = testing_allocator;
-    try expectTwinWindowBackwardIsTheFleets(gpa, .tracker);
-    try expectTwinWindowBackwardIsTheFleets(gpa, .pose);
+    try expectTwinWindowBackwardIsTheFleets(gpa, .tracker, false);
+    try expectTwinWindowBackwardIsTheFleets(gpa, .pose, false);
+    try expectTwinWindowBackwardIsTheFleets(gpa, .tracker, true);
+    try expectTwinWindowBackwardIsTheFleets(gpa, .pose, true);
 }
 
 test "robot_track_resident: the simulator's gradient - a round's window walked back, the policy fit to its targets" {

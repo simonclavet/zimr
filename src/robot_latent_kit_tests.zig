@@ -7724,11 +7724,16 @@ const WorldArrayClasses = struct {
     };
     /// THE STEP RECORD (nablamimic's N3b): each recorded physics step's start and aim, kept for its backward - compared
     /// with the CPU fleet's window record, step by step, where a recorded decision keeps them
-    /// (`expectTwinStepRecordIsTheFleets`); never copied, and nothing a world carries.
+    /// (`expectTwinStepRecordIsTheFleets`); never copied, and nothing a world carries. And Newton's answers it keeps
+    /// where the simulator asks (robotgpu_plan.md v9's A5) - the CPU fleet's record keeps none, its walk solving
+    /// again: they are checked by the walk itself, the twin's window to the bit with the fleet's
+    /// (robot_track_resident_tests' `expectTwinWindowBackwardIsTheFleets`).
     const step_record = [_][]const u8{
         "step_record_positions",      "step_record_velocities",  "step_record_warm_accelerations",
         "step_record_applied_before", "step_record_applied",     "step_record_reference_poses",
-        "step_record_row_counts",     "step_record_active_rows",
+        "step_record_row_counts",     "step_record_active_rows", "step_record_accelerations",
+        "step_record_joint_forces",   "step_record_row_forces",  "step_record_row_residuals",
+        "step_record_row_weights",
     };
     /// THE STEP's BACKWARD (nablamimic's N3b): its own numbers, a dof each - checked against robot.zig's functions
     /// where its kernels are (robotgpu_tests); nothing a world carries, and never copied.

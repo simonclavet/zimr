@@ -311,8 +311,8 @@ pub fn ChunkPolicy(comptime M: type) type {
         /// WHAT THE WEIGHTS ARE LAID OUT FOR, as the policy's file keeps it beside them (`kit_mlp.NetworkFile`): the
         /// network - its row's width, its hidden layers', its chunk's - then the layout its rows were read in - H, the
         /// state's features, the condition's numbers, a choice's - and what a choice commands (`track.CommandForm`:
-        /// 0 a tracker's offsets on the reference, 1 a pose). Weights read under the other command would act wrong
-        /// without a word: their widths are the same.
+        /// 0 a tracker's offsets on the reference, 1 a pose, 2 a move from the body's own pose). Weights read under
+        /// another command would act wrong without a word: their widths are the same.
         pub fn fileShape(policy: *const Self, command: track.CommandForm) [8]u32 {
             const layout: dynaflow.ChunkLayout = policy.layout;
             const shape: [8]u32 = .{
@@ -412,15 +412,16 @@ pub const RolledView = struct {
 };
 
 /// THE SAMPLER (5.8, F4): a character's chunk - its H choices - by K Euler steps of the x-prediction flow from t0 to 1.
-/// Step i reads the flow's point X at t_i = t0 + (1 - t0) i / K in the chunk policy's row (`chunkRowAtPointInto`),
-/// and the policy writes a chunk. Each step but the last rolls that chunk on a copy of the character
+/// Step i reads the flow's point X at t_i = t0 + (1 - t0) i / K in the chunk policy's row (`chunkRowAtPointInto`), and
+/// the policy writes a chunk. Each step but the last rolls that chunk on a copy of the character
 /// (`track.CharacterApart`: the true physics, the fleet's character untouched) and reads where it led - X1-hat, its
 /// blocks seen from the character's root now, as X_1's are - and moves X toward it, number by number
 /// `zn.xPredictionStep`: X <- X + (t_(i+1) - t_i) / (1 - t_i) (X1-hat - X). The last step's chunk is the one played.
-/// The last X1-hat is kept (`rolled`) for warm starts and surprise (DF14). A look-ahead whose physics broke - a number
-/// of X1-hat not finite - ends the steps: the chunk last written is played. ANY FLEET OF THE MODEL: the fleet is the
-/// call's (`chunkFor`), so one sampler serves the learner's fleet, the judge's and the lab's alike; the one it is made
-/// with only sizes its copy. Memory: the arena's.
+/// The last look-ahead's X1-hat is kept (`rolled`) for warm starts and surprise (DF14) - of the last chunk sampled,
+/// which under best of N need not be the one played. A look-ahead whose physics broke - a number of X1-hat not finite -
+/// ends the steps: the chunk last written is played. ANY FLEET OF THE MODEL: the fleet is the call's (`chunkFor`), so
+/// one sampler serves the learner's fleet, the judge's and the lab's alike; the one it is made with only sizes its
+/// copy. Memory: the arena's.
 pub fn ChunkSampler(comptime M: type) type {
     return struct {
         const Self = @This();
@@ -455,6 +456,9 @@ pub fn ChunkSampler(comptime M: type) type {
                 settings.steps,
                 settings.start_time,
             });
+            // Steps told their sizes are the shortcut's jumps, taught from the noise's grid: from t0 = 0 alone.
+            assertf(!settings.tells_jump or settings.start_time == 0, @src(), "a sampler telling its steps' " ++
+                "sizes from t0 = {d}", .{settings.start_time});
             const simulated: *track.State = try arena.create(track.State);
             simulated.* = try track.State.init(arena, m.body_count);
             const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
@@ -588,8 +592,9 @@ pub fn ChunkSampler(comptime M: type) type {
         /// reads it: its loss fraction of the fleet's fall limits (`rbt.lossFraction`), 0 at the reference's height
         /// and lean, 1 where the fall fires. The score is minus their mean over the chunk: the higher, the further from
         /// falling the chunk kept the character - a lying one's, the nearer it rose. Minus infinity where the copy's
-        /// physics broke. It reads the reference only as the judge's fall does - the root's height and the lean,
-        /// never a site the condition did not give. The character must be forward-current; the fleet's is untouched.
+        /// physics broke. It reads the reference only as the judge's fall does - its root's height and its lean -
+        /// which a masked condition may not have given (the root is the condition's first site; the lean is none).
+        /// The character must be forward-current; the fleet's is untouched.
         pub fn chunkScore(
             sampler: *Self,
             fleet: *track.Fleet,
@@ -801,11 +806,20 @@ pub const Shortcut = struct {
     /// How many times a jumping chunk's row is among the regression's draws, against once for every other: the jump's
     /// weight beside the return (DF0b: 3; at 1 the jump hovered at the bar).
     weight: u32 = 3,
+    /// The first window a chunk may jump in, none before it: a run from scratch - every night's (Simon, Dec 6) -
+    /// taught to jump once its policy tracks (robotgpu_plan.md v9's F3). 0: from the first window.
+    from_window: u32 = 0,
 
-    /// Whether character `character` jumps in window `window`, on the shortcut's stream `rng`.
+    /// The most levels a ladder may have: its smallest jump 2^-7 of the path. X1* is X_t moved (1 - t) / D of the way
+    /// to where the halves land, so a smaller jump magnifies the rounding of an f32 past use.
+    pub const most_levels: u32 = 8;
+
+    /// Whether character `character` jumps in window `window`, on the shortcut's stream `rng`: never before
+    /// `from_window`, and from it as a run jumping from its first window draws.
     pub fn isJumping(shortcut: Shortcut, rng: zn.Rng, window: u32, character: u32) bool {
+        const has_begun: bool = window >= shortcut.from_window;
         const window_rng: zn.Rng = rng.split(0).split(window);
-        return window_rng.unitFloat(f32, character) < shortcut.share;
+        return has_begun and window_rng.unitFloat(f32, character) < shortcut.share;
     }
 
     /// CHUNK `chunk` OF CHARACTER `character` IN WINDOW `window`, JUMPING: its level - the jump 2^-level of the path -
@@ -845,16 +859,21 @@ pub const SelfTeaching = struct {
     /// The chunks generated for each self-taught chunk, and the Euler steps each is generated in.
     candidates: u32 = 8,
     steps: u32 = 5,
+    /// The first window a chunk may be self-taught in, none before it - as the shortcut's (`Shortcut.from_window`):
+    /// a policy that generates nothing yet has no success to teach. 0: from the first window.
+    from_window: u32 = 0,
 
-    /// Whether character `character` self-teaches in window `window`, on the self-teaching's stream `rng`.
+    /// Whether character `character` self-teaches in window `window`, on the self-teaching's stream `rng`: never
+    /// before `from_window`, and from it as a run self-teaching from its first window draws.
     pub fn isTeaching(
         teaching: SelfTeaching,
         rng: zn.Rng,
         window: u32,
         character: u32,
     ) bool {
+        const has_begun: bool = window >= teaching.from_window;
         const window_rng: zn.Rng = rng.split(0).split(window);
-        return window_rng.unitFloat(f32, character) < teaching.share;
+        return has_begun and window_rng.unitFloat(f32, character) < teaching.share;
     }
 };
 
@@ -916,12 +935,17 @@ pub const Options = struct {
 
 /// WHAT A ROUND SAYS (`Learner.learnRound`): the window's mean T - as survival counted it, floored where the terms
 /// are (`Options.floor_terms`) - and mean l a decision, before any floor, each over its finite rows; the
-/// episodes that ended in it; the chunks its characters began; the regression's loss at its first step and at its
-/// last; and the clip's and the targets' own statistics (`robot_track_gradient.Statistics`).
+/// episodes that ended in it (`WindowEnds`); the chunks its characters began; the regression's loss at its first step
+/// and at its last; and the clip's and the targets' own statistics (`robot_track_gradient.Statistics`).
 pub const RoundMeasures = struct {
     mean_term: f32,
     mean_distance: f32,
     ended: u32,
+    /// Of the ended, those that lost the reference (`track.Fleet.failures`: the fall rule's or the deviation end's -
+    /// not a clip's end, nor the cap): what N4a's push schedule counts as failures. And those that fell
+    /// (`track.Fleet.fallen`).
+    lost: u32 = 0,
+    fell: u32 = 0,
     chunks: u32,
     first_loss: f32,
     last_loss: f32,
@@ -940,6 +964,13 @@ pub const RoundMeasures = struct {
     /// that were to be but kept the reference's - no candidate could be made.
     self_taught_chunks: u32 = 0,
     failed_self_teaching: u32 = 0,
+};
+
+/// The episodes a window's acting ended (`Learner.actWindow`; `RoundMeasures` says what each count is).
+const WindowEnds = struct {
+    ended: u32 = 0,
+    lost: u32 = 0,
+    fell: u32 = 0,
 };
 
 /// THE LEARNER ON THE CPU's FLEET (this file's head). Borrowed: the fleet - its characters, its clips, its command and
@@ -1147,7 +1178,7 @@ pub fn Learner(comptime M: type) type {
             const batch_rows: usize = options.policy.rows;
             const shortcut: Shortcut = options.shortcut;
             const shortcut_usable: bool = shortcut.share >= 0 and shortcut.share <= 1 and shortcut.levels >= 1 and
-                shortcut.levels <= 16 and shortcut.weight >= 1;
+                shortcut.levels <= Shortcut.most_levels and shortcut.weight >= 1;
             assertf(shortcut_usable, @src(), "a shortcut of share {d}, {d} levels, weight {d}", .{
                 shortcut.share,
                 shortcut.levels,
@@ -1167,6 +1198,11 @@ pub fn Learner(comptime M: type) type {
                 self_teaching.candidates,
                 self_teaching.steps,
             });
+            // A chunk with a target of its own is measured by the chunk's terms alone (`Recipe.problem` refuses it
+            // by name first).
+            const has_own_targets: bool = shortcut.share > 0 or self_teaching.share > 0;
+            assertf(!has_own_targets or options.objective != .kernels, @src(), "a shortcut or self-teaching " ++
+                "under N4a's kernels: its targets would be thrown away", .{});
             const generator_settings: SamplerSettings = .{
                 .start_time = 0,
                 .steps = self_teaching.steps,
@@ -1259,7 +1295,7 @@ pub fn Learner(comptime M: type) type {
 
         /// ONE ROUND (this file's head): the window acted, walked back, and the policy regressed onto its targets.
         pub fn learnRound(self: *Self) !RoundMeasures {
-            const ended: u32 = self.actWindow();
+            const ends: WindowEnds = self.actWindow();
             // The window's end valued by the critic where there is one, by the window's constant where there is none
             // or it failed.
             var end_values: ?gradient.EndValues = null;
@@ -1294,7 +1330,9 @@ pub fn Learner(comptime M: type) type {
             const measures: RoundMeasures = .{
                 .mean_term = mean_term,
                 .mean_distance = terms_read.meanDistance(),
-                .ended = ended,
+                .ended = ends.ended,
+                .lost = ends.lost,
+                .fell = ends.fell,
                 .chunks = self.chunk_count,
                 .first_loss = first_loss,
                 .last_loss = last_loss,
@@ -1319,11 +1357,12 @@ pub fn Learner(comptime M: type) type {
             }
             for (0..self.chunk_count) |chunk| {
                 const character: usize = self.chunk_characters[chunk];
-                // A chunk the kernels scored (by regime, D20) measured no chunk term; one with a target of its own -
-                // jumping or self-taught - never is.
+                // A chunk the kernels scored (by regime, D20) measured no chunk term. One with a target of its own -
+                // jumping or self-taught - measured its distance to that target, not to the reference: left out too,
+                // its count on the shortcut's and self-teaching's own lines.
                 const kernels_scored: bool = self.options.objective == .by_regime and
                     self.chunk_times[chunk] >= dynaflow.tracking_regime_from and !self.chunk_own_target[chunk];
-                if (kernels_scored) {
+                if (kernels_scored or self.chunk_own_target[chunk]) {
                     continue;
                 }
                 for (0..self.chunk_played[chunk]) |place| {
@@ -1473,8 +1512,8 @@ pub fn Learner(comptime M: type) type {
         }
 
         /// THE WINDOW ACTED IN CHUNKS (this file's head), kept as N4a's window keeps a round. Returns how many
-        /// episodes ended in it.
-        fn actWindow(self: *Self) u32 {
+        /// episodes ended in it, how many of them lost the reference and how many fell.
+        fn actWindow(self: *Self) WindowEnds {
             const fleet: *track.Fleet = self.fleet;
             const characters: usize = fleet.options.envs;
             const width: usize = self.layout.action_width;
@@ -1504,7 +1543,7 @@ pub fn Learner(comptime M: type) type {
             self.failed_self_teaching = 0;
             self.window.begin();
             self.terms.beginWindow();
-            var ended: u32 = 0;
+            var ends: WindowEnds = .{};
             const decisions: usize = self.window.options.decisions;
             for (0..decisions) |decision| {
                 // The chunks begun at this decision, then the policy once for all of them: their rows are the last
@@ -1588,7 +1627,9 @@ pub fn Learner(comptime M: type) type {
                 for (fleet.dones, 0..) |done, character| {
                     self.chunk_played[self.chunk_of[character]] += 1;
                     if (done) {
-                        ended += 1;
+                        ends.ended += 1;
+                        ends.lost += @intFromBool(fleet.failures[character]);
+                        ends.fell += @intFromBool(fleet.fallen[character]);
                         // The episode begun again from the action before the fleet began it with
                         // (`Fleet.actionBefore`): zero for a tracker, the start pose's command for a fleet commanded
                         // by pose - a command of zero is the middle of every joint's range, a pose no start is in -
@@ -1600,7 +1641,7 @@ pub fn Learner(comptime M: type) type {
                     self.needs_chunk[character] = done or chunk_over;
                 }
             }
-            return ended;
+            return ends;
         }
 
         /// CHARACTER `character` BEGINS A CHUNK at the window's decision `decision`: its X_1 and viewer
@@ -1753,7 +1794,7 @@ pub fn Learner(comptime M: type) type {
             out_noise: []f32,
         ) void {
             const teaching_rng: zn.Rng = self.rng.split(@backingInt(Stream.self_teaching)).split(1);
-            const counter: u32 = chunk_index * self.options.self_teaching.candidates + candidate;
+            const counter: u32 = chunk_index *% self.options.self_teaching.candidates +% candidate;
             dynaflow.WindowDraw.noiseInto(teaching_rng, self.window_number, @intCast(character), counter, out_noise);
         }
 
@@ -1909,8 +1950,8 @@ pub fn ChunkActor(comptime M: type) type {
         sampler: Sampler,
         rng: zn.Rng,
         /// Each character's chunk (`ChunkLayout.outputWidth`), its place in it - H when a new one is due - the action
-        /// given at its last decision, and the chunks drawn for it - each candidate one (`ActorSettings.candidates`),
-        /// the counter its noises are drawn at.
+        /// given at its last decision, and the chunks drawn for it, best of N's candidates counted once - the counter
+        /// its noises are drawn at.
         chunks: []f32,
         places: []u32,
         given: []f32,
@@ -2031,8 +2072,9 @@ pub fn ChunkActor(comptime M: type) type {
 
         /// Character `character`'s next chunk: the condition under the settings' sites, then the sampler's choices
         /// from a noise of the character's own - or, best of N (`ActorSettings.candidates`), from each of N noises,
-        /// each candidate scored on the copy (`ChunkSampler.chunkScore`) and the best kept, the first where scores
-        /// tie. A candidate whose sampling failed is passed over; none sampled, the chunk is zeros, counted failed.
+        /// the first the single candidate's, each candidate scored on the copy (`ChunkSampler.chunkScore`) and the
+        /// best kept, the first where scores tie. A candidate whose sampling failed is passed over; none sampled, the
+        /// chunk is zeros, counted failed.
         fn drawChunk(self: *Self, fleet: *track.Fleet, character: usize) void {
             const played: Played = self.played;
             const width: usize = played.layout.action_width;
@@ -2053,9 +2095,12 @@ pub fn ChunkActor(comptime M: type) type {
             const scores_candidates: bool = candidates > 1;
             var best_score: f32 = -inf(f32);
             var has_chunk: bool = false;
-            for (0..candidates) |_| {
-                dynaflow.WindowDraw.noiseInto(self.rng, 0, drawn, self.chunks_drawn[character], self.noise);
-                self.chunks_drawn[character] += 1;
+            for (0..candidates) |candidate| {
+                // COMMON RANDOM NUMBERS: candidate 0 draws what a single candidate draws, each other one on a split
+                // stream of its own - so best of N's candidates hold best of fewer's, and N against 1 is read on the
+                // same draws.
+                const candidate_rng: zn.Rng = if (candidate == 0) self.rng else self.rng.split(@intCast(candidate));
+                dynaflow.WindowDraw.noiseInto(candidate_rng, 0, drawn, self.chunks_drawn[character], self.noise);
                 self.sampler.chunkFor(
                     fleet,
                     played.policy,
@@ -2077,6 +2122,7 @@ pub fn ChunkActor(comptime M: type) type {
                     @memcpy(chunk, self.candidate);
                 }
             }
+            self.chunks_drawn[character] += 1;
             if (!has_chunk) {
                 self.failed_chunks += 1;
                 @memset(chunk, 0);

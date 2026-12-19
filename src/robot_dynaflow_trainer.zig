@@ -151,8 +151,8 @@ pub const Recipe = struct {
         if (shortcut.share < 0 or shortcut.share > 1) {
             return "learner.supertrack.dynaflow.shortcut.share: a share, from 0 (off) to 1";
         }
-        if (shortcut.levels < 1 or shortcut.levels > 16) {
-            return "learner.supertrack.dynaflow.shortcut.levels: from 1 to 16";
+        if (shortcut.levels < 1 or shortcut.levels > learner.Shortcut.most_levels) {
+            return "learner.supertrack.dynaflow.shortcut.levels: from 1 to 8";
         }
         if (shortcut.weight < 1) {
             return "learner.supertrack.dynaflow.shortcut.weight: 1 or more";
@@ -164,9 +164,26 @@ pub const Recipe = struct {
         if (teaching.candidates < 1 or teaching.steps < 1) {
             return "learner.supertrack.dynaflow.self_teaching: one candidate and one Euler step at least";
         }
+        // A chunk with a target of its own is measured by the chunk's terms alone: N4a's kernels would score it
+        // against the reference and throw its target away.
+        const has_own_targets: bool = shortcut.share > 0 or teaching.share > 0;
+        if (has_own_targets and recipe.objective == .kernels) {
+            return "learner.supertrack.dynaflow.objective: .kernels scores every chunk against the reference - the " ++
+                "shortcut's and self-teaching's targets would be thrown away; .chunk_terms or .by_regime";
+        }
         if (recipe.generation_jumps > 0 and recipe.generation_rollouts == 0) {
             return "learner.supertrack.dynaflow.generation_jumps: judges the generation rollouts again - " ++
                 "generation_rollouts must be 1 or more";
+        }
+        // Each step of the jumps judged one of the ladder's jumps: 1 / steps, a power of two at most 2^(levels - 1).
+        if (recipe.generation_jumps > 0) {
+            const jumps: u32 = recipe.generation_jumps;
+            const is_power_of_two: bool = jumps & (jumps - 1) == 0;
+            const most_jumps: u32 = @as(u32, 1) << @intCast(shortcut.levels - 1);
+            if (!is_power_of_two or jumps > most_jumps) {
+                return "learner.supertrack.dynaflow.generation_jumps: a power of two, at most 2^(shortcut.levels - " ++
+                    "1) - each step's size one of the jumps the shortcut teaches";
+            }
         }
         for (recipe.return_candidates) |candidates| {
             if (candidates == 0) {
@@ -510,6 +527,18 @@ pub const Progress = struct {
         return made;
     }
 
+    /// THE PROGRESS A FILE KEEPS (`encodePolicy`'s bytes): null where it keeps none - another run's start file, or
+    /// one written before a run could be carried on; `error.ProgressNotWhole` where its numbers are not a progress.
+    pub fn read(bytes: []const u8) !?Progress {
+        const has_progress: bool = try NetworkFile.hasBlock(bytes, block_name);
+        if (!has_progress) {
+            return null;
+        }
+        var block: [number_count]f32 = undefined;
+        try NetworkFile.readBlock(bytes, block_name, &shape, &block);
+        return fromNumbers(block) orelse error.ProgressNotWhole;
+    }
+
     /// The progress a block's numbers say; null where one is not finite, below zero, or not whole where it counts.
     fn fromNumbers(block: [number_count]f32) ?Progress {
         if (!robot_critic.allFinite(&block)) {
@@ -577,7 +606,7 @@ pub const KeptCritic = struct {
 
     /// THE BLOCK FOR `critic` READ FROM A FILE's `bytes`, refused where the file holds none (`error.CriticNotCarried`:
     /// written by a run with the critic off, or before the critic was kept), where it was laid out for another network
-    /// (`error.BlockShapeDiffers`), or where a number is not finite or the fits not a whole count
+    /// (`error.CriticShapeDiffers`), or where a number is not finite or the fits not a whole count
     /// (`error.CriticNotWhole`). Nothing is written to the critic (`setInto` does). Memory: `numbers` with `gpa`, the
     /// caller's.
     pub fn read(
@@ -592,7 +621,10 @@ pub const KeptCritic = struct {
         const shape: [5]u32 = shapeFor(critic);
         const numbers: []f32 = try gpa.alloc(f32, 1 + critic.numberCount());
         errdefer gpa.free(numbers);
-        try NetworkFile.readBlock(bytes, block_name, &shape, numbers);
+        NetworkFile.readBlock(bytes, block_name, &shape, numbers) catch |err| switch (err) {
+            error.BlockShapeDiffers => return error.CriticShapeDiffers,
+            else => return err,
+        };
         const fits: f32 = numbers[0];
         const fits_whole: bool = fits == @floor(fits) and fits >= 0 and fits <= _f32(Progress.most_whole);
         const usable: bool = robot_critic.allFinite(numbers) and fits_whole;
@@ -873,15 +905,7 @@ pub fn Run(comptime M: type) type {
         /// `gpa` holds the file's numbers while they are checked.
         pub fn carryOn(self: *Self, gpa: Allocator, bytes: []const u8) !?Progress {
             const chunk_learner: *Learner = self.chunk_learner;
-            const has_progress: bool = try NetworkFile.hasBlock(bytes, Progress.block_name);
-            if (!has_progress) {
-                return null;
-            }
-            var progress_numbers: [Progress.number_count]f32 = undefined;
-            try NetworkFile.readBlock(bytes, Progress.block_name, &Progress.shape, &progress_numbers);
-            const progress: Progress = Progress.fromNumbers(progress_numbers) orelse {
-                return error.ProgressNotWhole;
-            };
+            const progress: Progress = try Progress.read(bytes) orelse return null;
             const kept_critic: ?KeptCritic = if (chunk_learner.critic) |window_critic|
                 try KeptCritic.read(gpa, bytes, window_critic.critic)
             else
