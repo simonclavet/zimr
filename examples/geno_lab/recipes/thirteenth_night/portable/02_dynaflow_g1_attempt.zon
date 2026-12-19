@@ -1,4 +1,9 @@
-// THE THIRTEENTH NIGHT (Dec 18, 22:00), RUN 2 OF 3 - G1's ATTEMPT: DYNAFLOW+'s CHUNK POLICY TO N4a's SUCCESS.
+// THE THIRTEENTH NIGHT (Dec 18, 22:00), RUN 2 OF 2 - G1's ATTEMPT: DYNAFLOW+'s CHUNK POLICY TO N4a's SUCCESS.
+// MADE TWO RUNS OF 5 HOURS (Dec 18, 22:28; Simon, 22:26: "Ok lets just run 2 longer experiments. 5 hour each. Try to
+// learn as much as possible and resolve the most important question... make the decision and start the run"):
+// G0's scale first - its question needs hours, and a night cut short still answers it - then G1's attempt, whose
+// bar is read within its first hour; the noise bar waits for a day. Each bar below is read where it was written
+// before the run; the hours past it are a reading of how the curve bends.
 // Simon, Dec 18: "Tonight at 10pm we will launch 3 3h runs to test what you think will be the most useful things to
 // test ... I also want to progress along the plan quickly" (robotgpu_plan.md v8, D15 and 4.1; dynaflow_plan.md 12.6's
 // run 16). Rung 3 - chunks of H = 3 decisions, every chunk of the window learning, DynaFlow+'s own chunk terms (its
@@ -16,7 +21,7 @@
 // THE BAR (written before the run): N4a's success on the minute's four clips at t0 = 0.99 - every whole clip completed
 // from its first frame, their normalised return 0.82 or more - by round 432 (N4a's control: 288). Read on the starts
 // at equal rounds beside ../../dynaflow_df8/01_n4a_control's (0.519, 0.581, 0.751, 0.898 at rounds 48 to 192) with
-// scripts/geno_judge_table.py. Past 432 the run goes on to its 3 hours, unjudged by the bar: whether it gets there
+// scripts/geno_judge_table.py. Past 432 the run goes on to its 5 hours, unjudged by the bar: whether it gets there
 // later, and how its curve bends, is what the rest of the night shows.
 .{
     .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
@@ -75,7 +80,7 @@
     // judged at every 48th round and at the end.
     .controls = .{
         .stop_after_training_rounds = 0,
-        .stop_after_hours = 3.0,
+        .stop_after_hours = 5.0,
         .save_minutes = 10,
         .judge = .{ .at_iterations = .{}, .every_iterations = 48 },
         // The push probe off, as in DF8's rungs: the judgements beside the control's are the same.

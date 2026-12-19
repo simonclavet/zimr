@@ -1,3 +1,10 @@
+> **CHANGED AT LAUNCH (Dec 18, 22:28): TWO RUNS OF 5 HOURS.** Simon, 22:26: "Ok lets just run 2 longer experiments. 5
+> hour each. Try to learn as much as possible and resolve the most important question... make the decision and start
+> the run". Run 1 (G0's scale half, `full/`) then run 2 (G1's attempt, `portable/`), each to 5 hours, launched by
+> `run_thirteenth_5h.bat`; each bar read where it was written (G0's at 3 hours, G1's at round 432), the hours past it
+> a reading. The noise bar (`noise/`) waits for a day. The plan's journal (robotgpu_plan.md v8, Dec 18 22:28) has
+> the reasoning.
+
 # The thirteenth night: three runs of 3 hours (prepared Dec 18; to launch at 22:00 on Simon's go)
 
 Simon, Dec 18: "Tonight at 10pm we will launch 3 3h runs to test what you think will be the most useful things to

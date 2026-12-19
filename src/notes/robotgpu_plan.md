@@ -1071,3 +1071,39 @@ v7's rules stand (the archive's section 7). Added or restated:
 - Dec 18, 20:24: C09 ENDED (round 1,960, 156.3 minutes trained, exit 0). C13 runs to about 21:30; then the day's six
   ablations are all in. The device teacher's check prints only where it misses or on a long run (a passing binary
   prints nothing).
+- Dec 18, 20:37: THE THIRTEENTH NIGHT REHEARSED (Simon: "Yes. And then you can do a 1 hour dry run of what will run
+  in the night"; the evening's work pushed first, 9869d43f). The night's three recipes copied into
+  rehearsal13_full, rehearsal13_portable and rehearsal13_noise (zig-out/windows/ninth, each run folder at the night's
+  own depth, so `../../lafan` reads the same takes), their only change a stop at 0.25 hours in place of 3.0; run one
+  after another on the night's own three binaries, validation off, each queue capped at 0.4 hours - the night's batch
+  in small. The night's own folders untouched. C13, the last ablation, runs beside it until about 21:30, so the
+  rehearsal's rounds are slower than the night's will be.
+- Dec 18, 21:38: THE REHEARSAL PASSED - every run of the night started, trained and ended clean, exit 0, the queues each
+  "finished, 1 start". RUN 1 (geno_trainer_night11.exe, the gradient on the takes' database): the 14 takes and their
+  mirror images tracked, 28 clips, 344,622 frames (95.7 minutes); 270 rounds, about 17 a minute with C13 sharing the
+  CPU; tracking about 3.0 a decision, 60 to 175 episodes ended in a window (93 on average), 15 to 24% of the choices
+  clipped (19), none not finite; its mid-run judgement (iteration 100) took 11.4 minutes on its own thread, its closing
+  one 6.1. RUN 2 (geno_trainer_n13_portable.exe, DynaFlow+'s G1 attempt): 358 rounds in 15.0 minutes, 3,024,384
+  decisions, the objective scored by regime (D20) - T about 4.1 a decision - about 2,850 chunks a round, falls every 5.1
+  s over its last half (3.9 to 7.2). RUN 3 (geno_trainer_night11_portable.exe, the noise bar at seed 2): 111 rounds in
+  its 9 minutes (its copy trimmed from 15 at 21:01, to end before the night - run 2's copy, read 8 s before the trim,
+  kept 15), tracking 3.885, its closing judgement 4.6 minutes. The GPU after it: no power cap active, 2.97 s of software
+  power capping counted since the driver began, 42 C. The night's own folders untouched (their dry_run folders from the
+  morning's preparation, and nothing else). C13 ENDED at round 2,000 (151.8 minutes, 21:29): the day's six ablations are
+  in.
+- Dec 18, 22:28: THE THIRTEENTH NIGHT LAUNCHED - TWO RUNS OF 5 HOURS (Simon, 22:26: "Ok lets just run 2 longer
+  experiments. 5 hour each. Try to learn as much as possible and resolve the most important question... make the
+  decision and start the run"). THE DECISION: the two gates still standing between the plan and DF9, the one that
+  needs hours first - RUN 1, G0's SCALE HALF (night13_full/01_gradient_database on geno_trainer_night11.exe: N4a on
+  the minute and the 14 takes with their mirrors, 256 characters; does the exact gradient track a database a
+  hundred times the minute and still reach the minute's success?), then RUN 2, G1's ATTEMPT
+  (night13_portable/02_dynaflow_g1_attempt on geno_trainer_n13_portable.exe: does DynaFlow+'s chunk policy reach
+  N4a's success by round 432?). G1's bar is read within its first hour, so a night cut short during run 2 still
+  answers both; G0's needs hours. THE NOISE BAR (night13_noise) waits for a day. Each recipe's stop 5.0 hours, each
+  bar read where it was written before the run (G0's at 3 hours, G1's at round 432), the hours past it a reading;
+  each queue capped at 5.5 hours (run_thirteenth_5h.bat, beside run_thirteenth.bat), the GPU logged every five
+  minutes. Launched at 22:28:31 through Explorer, as a double-click is - its process tree hangs from explorer.exe,
+  not from the Claude app, whose update cut the tenth night. Not to be touched until it is read with Simon.
+  THE NIGHT's COPIES (zig-out/windows/ninth) differ from the committed recipes and batch only in their first
+  note's times - written 21:45 and 21:50 at first, where Simon's message came at 22:26 and the recipes changed
+  at 22:28 - corrected here after the launch.
