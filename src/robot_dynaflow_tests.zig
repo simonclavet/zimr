@@ -2494,21 +2494,15 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(recipe.problem() == null);
     const no_chunk: dynaflow_trainer.Recipe = .{ .enabled = true, .chunk_decisions = 0 };
     try expect(no_chunk.problem() != null);
-    // WHAT THE FLEET MAY NOT HAVE YET (`fleetProblem`): DF8's fleet - no push, skip or blend - and pushes at a rate
-    // from the run's start pass; pushes that wait for a take-off or open along a line, skips and blends are each
-    // refused by their own field's name.
+    // WHAT THE FLEET MAY NOT HAVE YET (`fleetProblem`): DF8's fleet - no skip or blend - passes; skips and blends are
+    // each refused by their own field's name. Pushes are no longer its question (the trainer tells the fleet the
+    // training before each round, B5).
     const fleetProblem = dynaflow_trainer.fleetProblem;
-    try expect(fleetProblem(.{}, .{}, .{}) == null);
-    try expect(fleetProblem(.{ .rate_per_second = 0.5, .speed_max = 2 }, .{}, .{}) == null);
-    const waits: []const u8 = fleetProblem(.{ .rate_per_second = 0.5, .take_off_seconds = 4 }, .{}, .{}) orelse
+    try expect(fleetProblem(.{}, .{}) == null);
+    const skips: []const u8 = fleetProblem(.{ .rate_per_second = 0.2 }, .{}) orelse
         return error.TestUnexpectedResult;
-    const opens: []const u8 = fleetProblem(.{ .rate_per_second = 0.5, .full_hours = 6 }, .{}, .{}) orelse
+    const blends: []const u8 = fleetProblem(.{}, .{ .rate_per_second = 0.333 }) orelse
         return error.TestUnexpectedResult;
-    const skips: []const u8 = fleetProblem(.{}, .{ .rate_per_second = 0.2 }, .{}) orelse
-        return error.TestUnexpectedResult;
-    const blends: []const u8 = fleetProblem(.{}, .{}, .{ .rate_per_second = 0.333 }) orelse
-        return error.TestUnexpectedResult;
-    try expect(startsWith(u8, waits, "learner.supertrack.pushes:") and startsWith(u8, opens, waits[0..26]));
     try expect(startsWith(u8, skips, "learner.supertrack.skips:"));
     try expect(startsWith(u8, blends, "learner.supertrack.blends:"));
 }

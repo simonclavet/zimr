@@ -1739,6 +1739,47 @@ test "Fleet: a fall's own state recorded - one decision lived on after it, then 
     try checks.finish();
 }
 
+test "Fleet: the deviation end - a root moved off its reference ends its episode under SuperMimic's fall" {
+    // `Task.drift_end` (robotgpu_plan.md v9's B3): two fleets under SuperMimic's fall rule, one with a deviation end of
+    // half a metre. Character 0 of each is moved 0.7 m sideways off its reference at its start, upright and at its
+    // reference's height, then one decision is stepped with zero actions. The fleet with the end ends that episode; the
+    // other, whose fall reads only the root's height and tilt, does not; character 1, left on its reference, goes on
+    // in both.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var setup: Setup = undefined;
+    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    defer setup.deinit();
+    const m: *rbt.Model = &setup.imported.model;
+    const clips = [_]*const dance.Clip{&setup.clip};
+    const envs: usize = 2;
+    const sideways: f32 = 0.7;
+    for ([_]f32{ 0.5, 1.0e30 }) |drift_end| {
+        var falling_task: track.Task = (Options{}).task;
+        falling_task.termination_rule = .super_mimic_fall;
+        falling_task.drift_end = drift_end;
+        const fleet: *track.Fleet = try .init(gpa, m, &clips, .{
+            .envs = envs,
+            .capacity = 4,
+            .seed = 3,
+            .task = falling_task,
+            .body_names = setup.imported.names,
+        });
+        defer fleet.deinit();
+        const moved: *rbt.Data = &fleet.data[0];
+        moved.joint_positions[0] += sideways;
+        moved.stage = .stale;
+        const actions: []f32 = try gpa.alloc(f32, envs * fleet.action_width);
+        defer gpa.free(actions);
+        @memset(actions, 0);
+        _ = fleet.step(actions);
+        const ends_at_a_deviation: bool = drift_end < sideways;
+        try expectEqual(ends_at_a_deviation, fleet.dones[0]);
+        try expect(!fleet.dones[1]);
+    }
+}
+
 test "probePolicy: a policy probed where some starts have no room - it acts on the probe's fleet alone" {
     // The judge's starts across the whole clip, every half second, so the last of them have no room for a push and
     // the watch after it before the clip ends: the probe keeps only the starts that do, and its fleet - four

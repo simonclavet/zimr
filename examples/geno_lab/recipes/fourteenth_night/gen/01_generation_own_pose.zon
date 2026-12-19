@@ -1,0 +1,76 @@
+// THE FOURTEENTH NIGHT (Dec 19, 22:00; robotgpu_plan.md v9, D24 - Simon: "Maybe A"), RUN 2 OF 3 - GENERATION's FIRST
+// READING (bet B). The G1 recipe (the thirteenth night's run 2, which passed G1 at round 432 in the tracker's form)
+// commanded from the body's own pose (D21's `own_pose`), ended at the deviation end (B3: the root half a metre off its
+// reference, beside SuperMimic's fall), its policy judged at every judgement as a tracker AND from noise
+// (`judge_generation`: t0 = 0, five Euler steps on exact copies, each judged clip's first frame, every keypoint given
+// and none). The critic off: 03's one difference.
+// THE QUESTION (dynaflow_plan's turn 3, never run): does generation learn at all on Geno, and how fast beside tracking?
+// THE BAR (written before the run): G1's again in this form - N4a's success on the minute's four clips at t0 = 0.99,
+// every whole clip completed, 0.82 or more, by round 432; generation a reading - its time to a fall and its sites'
+// errors from noise, free and with every site given, judgement by judgement.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 3): H = 3, its window N4a's 32
+            // decisions rounded up to 11 chunks (33); half the windows' flow times in [0.95, 1), T's floor on, scored
+            // by regime, a chunk's first choice alone explored.
+            .dynaflow = .{
+                .enabled = true,
+                .command = .own_pose,
+                .deviation_end = 0.5,
+                .judge_generation = true,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{ .time_draw = .{ .tracking_share = .{ .share = 0.5 } } },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
+            // 60 Hz physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the laptop's 16 threads: the night's runs go one after another, each with the CPU to itself.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character - 8,192 choices - then the 8 regression steps of
+            // 1,024 choices each, so each choice is drawn about once.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide: its forward is the host's at every decision, and at 1,024 it would cost what the
+            // physics does. The world model is not trained: at its smallest, with the shortest windows.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference, drawn toward
+            // the stretches failing now; no push, no blend, no fallen start, no life after a loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    // Three hours. Saved every 10 minutes; judged at every 48th round and at the end - as a tracker and from noise.
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 3.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 48 },
+        // The push probe off, as in DF8's rungs: the judgements beside the control's are the same.
+        .probe = .{ .speeds = .{} },
+    },
+}

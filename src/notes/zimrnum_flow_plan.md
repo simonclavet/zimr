@@ -2198,3 +2198,73 @@ D32 LEFT FOR LATER: 9.12's list.
   falls with it to K = 8, then levels at about 0.04 - the learned field's own error, which more steps cannot remove;
   the cumulative gap of the exact field's landings within the ring's scatter of zero. The native and web builds green.
   Next: U3, the probe grown on the exact field.
+- Dec 19, 09:50 - U3's FIRST HALF, THE EXACT CHORD, WRITTEN AND CHECKED; then PAUSED at Simon's word ("put the code in a
+  stable state and take a break"). exact.zig: `placeOfRank` (F_t^-1 by bisection on the closed form, any time),
+  `pathPlace` (Z_(t->r)), `averageVelocity` (u, and v at the boundary), `labelSpread` (sd(e - x | z) from the atoms'
+  posterior, 1.11), `ChordAnswer` and `chordAnswer` (v, Z, u, the foot x_hat = z - t u, du/dt along the path by
+  difference quotients that never read before r or past 1 - `rateInTime`, central or one-sided second order - the
+  JVP's two legs d_t u and d_z u, the stretch A, the label's spread), `rowLandings` (a row's landings on another in
+  one walk, for the backgrounds). target.zig: `drawThreeBumps`, `threeBumps` (the explainer's toy, D31). CHECKED, five
+  new: u against RK4 on the closed-form v (1e-4) and the chord shrinking to the tangent (1e-3); the rectangle's area
+  against the trapezoid of v along the path (1e-4), the identity v = u + (t - r) du/dt (1e-3) and the two legs adding
+  to du/dt; the foot at r = t against the pairs' posterior mean (1e-9) and the stretch against dZ/dz (1e-4); the three
+  bumps against the explainer's own numbers - its closed form and RK4 run in node from its script (scratchpad
+  explainer_numbers.js): at (t, r, z) = (1, 0, 0.55) v 0.594, u -0.698, (t - r) du/dt 1.292, and two more - within
+  5e-3; `rowLandings` against `quantileOfRow` at every column (1e-12). FOUND: every failure of the first run lay on
+  rank 0.3, the path that divides the two bumps (the left one holds 0.3): it lands in the gap, its stretch in the
+  thousands - the checks keep off it, and the probe there will show it as it is. The first area check bisected 2,000
+  places for each of 60 probes - minutes in Debug - so the checks take 12 probes and 200 places: 13 s with the
+  compile. SEEN TO FAIL: the chord's landing taken at t instead of r - 2 of 4 failed (a first mutation did not compile
+  and counted for nothing). The gate at the pause: lint on the page's nine files clean; `zbuild --complete
+  test-zimrnum-flow test-zimrnum-flow-network test-zimrnum-flow-learning test-zimrnum-flow-job zimrnum-flow
+  -Dmode=release` 246 of 246 steps, 35 of 35 tests; the web build green. The page itself is U2's: nothing of U3 is on
+  it yet. NEXT, when work resumes: U3's second half, the page - the r handle and its press role, the chord's foot,
+  the strip (the area, the sliver), the legs, the three backgrounds and the combo for them, the three bumps' button,
+  the probe's readout cached on (t, z, r, the drawing's version); then U4.
+- Dec 19, 10:22 - U3 DONE: THE PROBE GROWN, ON THE PAGE (Simon: "ok lets continue here"; the two other sessions asked
+  first to stage only their own paths - the robot session's commit 6c3dad60 had taken U1, U2 and U3's first half in
+  with its own work, green as it happened). zimrnum_flow.zig: P1 - `probe_landing_time` (r, 0 at the start),
+  `ChordKey`, `keepTheChordFresh` (the chord's answer worked out again only when the point, r, the drawing or the
+  pairing changes - about twenty bisections), `straightChord` (the sorted pairing's: the path is its own chord),
+  `PressRole.moves_chord_end` and `chordEndPixel` (a press within 16 px of the handle drags r along the path,
+  snapped to 64ths; checked before the drawing's strip - at r = 0 the handle sits on t = 0, and the first try
+  painted a stroke into the drawing instead), `drawChordEndButtons` (one jump, half way, the boundary - r = t
+  exactly); P1b - `drawDashedBoardLine`, `drawFootDiamond`; P4 - `drawDerivativeLegs`; the readout
+  (`drawProbeReadout`): v against the exact, u and where it lands, the foot x-hat, du/dt = d_t u + v d_z u, the
+  identity's two sides, the stretch - for sorted pairs, that the path is straight. P2 and P3 - THE STRIP under the
+  board (`drawStrip`, `pathVelocities`, `pathVelocityAt`, `StripFrame`, `fillStripRectangle`, `strokeStripLine`,
+  `areaUnderPath`, `drawSliver`, `drawStripWords`): drawn in the board's own pixels across - not a second plot,
+  whose axis margin would not line up - v along the probe's path, the area r..t, the chord's rectangle, the sliver's
+  three terms when "the identity" is ticked (the top strip at least 4 px tall: du is small beside u). 9.6 - THE
+  BACKGROUNDS' LIST (`Background` grows to six, `background_names`, a combo): `flowColor`, `chordEndRow`,
+  `chordRowColors` (the chord back to r's nearest row from every cell, by `exact.rowLandings`, r clamped to the cell's
+  time), `edgeRowColors`. The three bumps' button. A REFINEMENT OF D20: the probe's r is exact wherever it stands -
+  dragged it snaps to 64ths, "the boundary" puts it at t exactly - and the backgrounds read r's nearest row.
+  CHECKED: lint on the page's nine files; the four check steps and the native page, 246 of 246 steps; the web build
+  green; headless under validation, 0 errors, 0 warnings (u3_*.png): the handle dragged to r = 0.406 - the chord
+  ends on the white path, the foot's diamond at x-hat 1.269, u + (t - r) du/dt = -0.010 = v; the probe at (0.70,
+  0.75): the strip's area r..t -0.312 = (t - r) u, the identity -0.729 = v, the sliver's three strips; where it
+  lands at r = 0 - the board split at the dividing path, the colours of each bump's ranks - and at the boundary,
+  the denoiser's blur toward the mean's colour near the noise; the stretch at r = 0 squeezed nearly everywhere, a
+  plum line along the dividing path. NOTED for later: at t = 1 with r = t the legs' line reads 0 = 0 + v d_z u (no
+  difference quotient has room there; the chord has no length); the prolongation's dashes are faint beside the
+  path; the dots cover the chord's backgrounds where the mass is - a box to hide the dots would let them show.
+  Next: U4, the two wires at the probe.
+- Dec 19, 10:32 - U4 DONE: THE TWO WIRES, ON THE EXACT FIELD. zimrnum_flow.zig: `shows_wires`, `drawTwoWires` - for the
+  probe's 13 pairs (the posterior's quantiles, the violet lines) each one's error under iMF, v - (e - x), and under
+  MeanFlow, [u + (t - r) d_t u] - A (e - x) with A = 1 - (t - r) d_z u; the two spreads in the readout and the errors
+  as dots on two rows ("iMF", "MF"); the box beside "the identity", for pairs at random. tests.zig, two new: the
+  label's spread, by the posterior, integrated with `lossFloor`'s own quadrature to the label's second moment
+  1 + E x^2 (2e-3: 1.7's floor by a second road); MeanFlow's errors through three points, from 10,000 pairs drawn from
+  the posterior itself, averaging to zero within three standard errors (its aim is iMF's). SEEN TO FAIL: the atoms'
+  own posterior variance left out of the spread (1 of 1 failed); d_z u's sign turned in `chordAnswer` (1 of 1
+  failed). SEEN ON THE PAGE (u4_wires.png): at the probe's start, t = 1, z = 0.5, r = 0 - a long jump, but one that
+  squeezes, A = 0.38 - iMF's errors spread 1.542, MeanFlow's 0.590: MeanFlow's training noise is the larger only where
+  the jump stretches, near the path that divides the bumps (the stretch background's plum line), where A runs to the
+  thousands; the explainer's Figure 7 averages over the places, and its head number is that average. The tooltip says
+  so. LATER: the average over the places at the probe's (t, r) - the explainer's "MeanFlow's squared label noise is N
+  times iMF's" - a sweep of `chordAnswer` over p_t's quantiles. CHECKED: lint on the page's nine files; the four check
+  steps and the native page, 246 of 246 steps, 41 of 41 tests; the web build green; headless under validation, 0
+  errors, 0 warnings. THE PAGE-ONLY STAGES ARE DONE (U1 to U4). Next: U5, the kit's pieces - it waits for a quiet
+  moment in zn_mlp.zig and kit_mlp.zig, and is told first to the DynaFlow+ session (its device learner will need the
+  same x-prediction conversions) - on Simon's word.

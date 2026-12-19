@@ -1,12 +1,13 @@
-// D21's ABLATIONS (robotgpu_plan.md v8, 6.2 D21, decided Dec 19), RUN 2 OF 3 - THE G1 ATTEMPT COMMANDED BY POSE FROM
+// D21's ABLATIONS (robotgpu_plan.md v8, 6.2 D21, decided Dec 19), RUN 2 OF 4 - THE G1 ATTEMPT COMMANDED BY POSE FROM
 // THE RANGES' MIDDLE. The thirteenth night's run 2 with one change: the action the pose command as DF8's 24 had it
 // (`track.CommandForm.pose`): each joint's numbers a place in its captured range, zero its middle - a pose no body is
 // in. 24 trained away from its reference (dynaflow_plan.md 12.6); 01 is D21's answer to it.
 // THE CONTROL: the thirteenth night's run 2 (../../thirteenth_night/portable/02_dynaflow_g1_attempt.zon), this
 // recipe in the tracker's form at seed 1 - on the starts 0.424, 0.555, 0.605, 0.687 at rounds 48 to 192, 0.904 at 432,
 // where every whole clip was completed (0.951): G1 passed at round 432 (robotgpu_plan.md v8, the journal, Dec 19).
-// Read at equal rounds with scripts/geno_judge_table.py beside it and beside 03 (the same control at seed 2: the
-// spread one recipe's two seeds leave, against which a difference here is read).
+// Read at equal rounds with scripts/geno_judge_table.py beside 04 (that control again, judged as D22 judges since
+// Dec 19, in the training fleet's boxes) and 03 (the control at seed 2: the spread one recipe's two seeds leave,
+// against which a difference here is read).
 // THE BAR (written before the run): none - a reading beside 01: whether the ranges' middle costs what 24 suggested
 // once every favoured switch is on. 01 ahead of it by more than 03's spread: D21's zero is what holds the pose path.
 .{
@@ -22,7 +23,6 @@
             .dynaflow = .{
                 .enabled = true,
                 .command = .pose,
-
                 .floor_terms = true,
                 .objective = .by_regime,
                 .chunk_exploration = .first_decision,

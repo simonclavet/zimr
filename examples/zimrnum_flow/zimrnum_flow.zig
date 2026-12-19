@@ -40,6 +40,7 @@ const _f32 = zm._f32;
 const _f64 = zm._f64;
 const lerp = zm.lerp;
 const log10 = zm.log10;
+const nan = zm.nan;
 const sqrt = zm.sqrt;
 const asBytes = std.mem.asBytes;
 const sliceAsBytes = std.mem.sliceAsBytes;
@@ -100,6 +101,34 @@ const probe_line_thickness: f32 = 2.5;
 const probe_marker_radius: f32 = 5.0;
 /// Where one jump and one Euler step land together, the jump's marker rings the step's.
 const jump_marker_radius: f32 = 7.0;
+/// THE CHORD's END (the plan's 9.5, P1): a press this near its handle, in pixels, drags it; it snaps to the board's
+/// 64ths. The chord prolonged to t = 0 is drawn in this many dashes, its foot a diamond this wide (P1b); the
+/// derivative's legs (P4) this long in time; the identity's third term - (t - r) du/dt, the JVP's - in plum, the
+/// explainer's colour for it.
+const chord_grab_radius: f32 = 16.0;
+const chord_end_steps: f64 = 64.0;
+const foot_dash_count: usize = 12;
+const foot_marker_radius: f32 = 6.0;
+const leg_length: f64 = 0.08;
+const jvp_color: Color = .{ .r = 207, .g = 108, .b = 196, .a = 255 };
+/// THE STRIP (the plan's 9.5, P2 and P3): under the board, this share of its height, a gap above it; the area under v
+/// cut in this many slices; the sliver's dt, larger than life; the shading's alphas; the share of its height left free
+/// above and below the values.
+const strip_share: f32 = 0.2;
+const strip_gap: f32 = 6.0;
+const strip_slice_count: usize = 128;
+const sliver_time: f64 = 1.0 / 32.0;
+const area_alpha: u8 = 70;
+const rectangle_alpha: u8 = 45;
+const sliver_alpha: u8 = 220;
+const strip_headroom: f64 = 0.12;
+/// THE TWO WIRES' PLOT (the plan's 9.5, P5): its height, its two rows - iMF's errors and MeanFlow's - and their names.
+const wires_plot_height: f32 = 76.0;
+const wire_rows = [_]f64{ 0.0, 1.0 };
+const wire_row_names = [_][]const u8{ "iMF", "MF" };
+/// The identity's top strip, (t - r) du, is du tall - a pixel or two at dt = 1/32 - so it is drawn at least this many
+/// pixels tall, larger than life as the sliver is, and said so.
+const least_top_strip_pixels: f32 = 4.0;
 /// K's choices as the panel lists them, in the order of `particles.Steps`: the list's index is the enum's.
 const step_labels = [_][]const u8{ "1", "2", "4", "8", "16", "32", "64" };
 const particle_radius: f32 = 2.0;
@@ -107,6 +136,11 @@ const particle_radius: f32 = 2.0;
 /// speed that colours a velocity cell fully, half the board's height a unit of time.
 const background_alpha: f64 = 120.0;
 const velocity_scale: f64 = 4.0;
+/// THE CHORD's BACKGROUNDS (the plan's 9.6): the stretch is full at this many times stretched (or squeezed), plum
+/// stretched as the explainer's Figure 7, teal squeezed. Where it lands is coloured alike everywhere: the dots cover
+/// the mass, and the colours of the paths' bands show around them.
+const stretch_full_scale: f64 = 30.0;
+const squeeze_color: Color = .{ .r = 45, .g = 212, .b = 191, .a = 255 };
 /// THE EXACT PATHS: this many iso-quantile lines, their ranks evenly spread from the lowest to the highest.
 const path_count: usize = 21;
 const path_lowest_rank: f64 = 0.025;
@@ -216,16 +250,35 @@ const guide_what_to_try: []const u8 = "Try 1 step with Euler: every dot lands on
     "Drag the white probe across the board: from it, one Euler step goes along the green tangent, one jump along " ++
     "the pink chord to where its white path lands; the violet pairs through it average to the tangent's slope.";
 
-/// WHAT THE BOARD SHOWS BEHIND ITS DOTS of the field it reads (the plan's 4.2).
-const Background = enum(i32) { density = 0, velocity = 1, none = 2 };
+/// WHAT THE BOARD SHOWS BEHIND ITS DOTS of the field it reads (the plan's 4.2, 9.6).
+const Background = enum(i32) {
+    density = 0,
+    velocity = 1,
+    /// The plan's 9.6: u to the probe's chord end r, where each point lands (x_hat), the jump's stretch - the exact
+    /// field's, r clamped to each cell's own time.
+    average_velocity = 2,
+    landing = 3,
+    stretch = 4,
+    none = 5,
+};
+/// The backgrounds as the panel's list names them, in the order of `Background`.
+const background_names = [_][]const u8{
+    "density",
+    "velocity v",
+    "average velocity u to r",
+    "where it lands, x-hat",
+    "the jump's stretch",
+    "none",
+};
 /// WHERE THE DOTS' FIELD COMES FROM (the plan's 4.10): the exact answer, counting, or the network.
 const FieldSource = enum(i32) { exact = 0, counted = 1, network = 2 };
 /// HOW THE PAIRS ARE MADE (the plan's 4.4, D7): each start with any end of the drawing - flow matching as it is
 /// trained - or with its own landing, T(e).
 const Pairing = enum(i32) { independent = 0, sorted = 1 };
 /// WHAT A PRESS ON THE BOARD DOES, decided where it starts (`drawWithThePointer`): in the drawing's strip it draws,
-/// between t = 0 and 1 it moves the probe, in the noise's strip nothing.
-const PressRole = enum { draws, moves_probe, nothing };
+/// between t = 0 and 1 it moves the probe - or, on its chord's handle, the chord's end - in the noise's strip
+/// nothing.
+const PressRole = enum { draws, moves_probe, moves_chord_end, nothing };
 /// WHICH MACHINE TRAINS THE NETWORK (the plan's D8, S2c): the GPU's pipe, or the kit's CPU twin in a job - a Web
 /// Worker, or a thread natively (`kernels.trainSteps`) - the same kernels either way.
 const Machine = enum(i32) { cpu = 0, gpu = 1 };
@@ -238,6 +291,16 @@ const Batch = struct {
     loss_request: ?network.Pipe.RangeRequest(.loss),
     steps: u32,
     submitted_ms: f64,
+};
+
+/// WHAT A CHORD's ANSWER WAS WORKED OUT FOR: the probe's point, its chord's end, the drawing's version and the
+/// pairing - the answer stands while none of them changes.
+const ChordKey = struct {
+    time: f64,
+    place: f64,
+    landing_time: f64,
+    drawing_version: u32,
+    pairing: Pairing,
 };
 
 const State = struct {
@@ -316,6 +379,18 @@ const State = struct {
     probe_place: f64,
     shows_probe: bool,
     probe_pairs: exact.PairsThrough,
+    /// THE CHORD's END (the plan's 9.5, P1): the time r the probe's chord runs back to, at or before its point's t - 0,
+    /// one jump, at the start - and the exact field's answer for the chord (`exact.chordAnswer`), kept with what it was
+    /// worked out for (`ChordKey`): about twenty bisections, asked again only when one of those changes
+    /// (`keepTheChordFresh`). Whether the identity's sliver and the derivative's legs are drawn (P3, P4).
+    probe_landing_time: f64,
+    chord: exact.ChordAnswer,
+    chord_key: ?ChordKey,
+    shows_identity: bool,
+    /// THE TWO WIRES (the plan's 9.5, P5): whether the pairs' errors under iMF and under MeanFlow are shown, and their
+    /// plot.
+    shows_wires: bool,
+    wires_plot_state: plot_ui.PlotState,
     /// The frames' time, averaged, and the worst gap since the cloud started: the budget's measure (the plan's G1).
     average_frame_ms: f32,
     worst_frame_ms: f32,
@@ -515,6 +590,12 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .probe_place = probe_start_place,
         .shows_probe = true,
         .probe_pairs = undefined,
+        .probe_landing_time = 0.0,
+        .chord = undefined,
+        .chord_key = null,
+        .shows_identity = false,
+        .shows_wires = false,
+        .wires_plot_state = .{},
         .average_frame_ms = 0.0,
         .worst_frame_ms = 0.0,
         .gpu_pipe = gpu_pipe,
@@ -1447,6 +1528,16 @@ fn boardStrips(is_narrow: bool) Strips {
     return strips;
 }
 
+/// A VELOCITY's COLOUR - v's or u's: warm where it is positive, the paths rising to the right, cool where they sink,
+/// full at `velocity_scale`.
+fn flowColor(velocity: f64) Color {
+    const paths_rise: bool = velocity > 0.0;
+    var flow: Color = if (paths_rise) z.colors.amber_400 else z.colors.sky_400;
+    const speed_share: f64 = @min(@abs(velocity) / velocity_scale, 1.0);
+    flow.a = @round(background_alpha * speed_share);
+    return flow;
+}
+
 /// A CELL's COLOUR in the board's background: the density as a light fog, its square root against the largest in the
 /// tables, so the noise's spread on the right still shows beside the drawing's peaks; or the velocity, warm where
 /// v > 0 - where the paths rise to the right, their slope dz/dt the velocity - and cool where they sink, full at
@@ -1463,15 +1554,71 @@ fn backgroundColor(
             fog.a = @round(background_alpha * sqrt(density / largest_density));
             return fog;
         },
-        .velocity => {
-            const paths_rise: bool = velocity > 0.0;
-            var flow: Color = if (paths_rise) z.colors.amber_400 else z.colors.sky_400;
-            const speed_share: f64 = @min(@abs(velocity) / velocity_scale, 1.0);
-            flow.a = @round(background_alpha * speed_share);
-            return flow;
-        },
-        // Never drawn: the board skips its background.
-        .none => return .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        .velocity => return flowColor(velocity),
+        // The chord's backgrounds come from the chord's own rows (`chordRowColors`); none is never drawn.
+        .average_velocity, .landing, .stretch, .none => return .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+    }
+}
+
+/// THE ROW OF THE TABLES THE CHORD's BACKGROUNDS LAND ON: the probe's chord end r, to the nearest row.
+fn chordEndRow(s: *const State) usize {
+    const position: f64 = (1.0 - s.probe_landing_time) * _f64(exact.step_rows);
+    return @min(zm.roundi(usize, position), exact.step_rows);
+}
+
+/// ONE EDGE ROW OF THE CHORD's BACKGROUNDS (the plan's 9.6), the exact field's for the pairing, into `out_colors`: at
+/// each column, the chord from (t_j, z) back to r - the probe's chord end, at its nearest row - where the path is
+/// then, Z (`exact.rowLandings`, one walk a row), and from it u = (z - Z) / (t_j - r), the landing it predicts
+/// x_hat = z - t_j u, and the stretch A = p_t(z) / p_r(Z). Where the row's time is at or before r, r is the row's own
+/// time - the boundary: u is v, x_hat the denoiser z - t v, and A is 1 - so every cell has an answer, and moving r
+/// sweeps the board between the denoiser's blur (r = 1) and the transport (r = 0). Each coloured by its kind: u as
+/// a velocity; x_hat by its rank in the drawing; A plum stretched, teal squeezed, on a log scale.
+fn chordRowColors(
+    s: *const State,
+    edge_index: usize,
+    out_colors: *[exact.columns]Color,
+) void {
+    const tables: *const exact.Tables = pairingTables(s);
+    const row: *const exact.Row = &tables.rows[edge_index];
+    const end_row_index: usize = chordEndRow(s);
+    const row_time: f64 = exact.rowTime(edge_index);
+    const is_at_or_before_the_end: bool = edge_index >= end_row_index;
+    var landings: [exact.columns]f64 = undefined;
+    if (!is_at_or_before_the_end) {
+        exact.rowLandings(row, &tables.rows[end_row_index], &landings);
+    }
+    const chord_length: f64 = row_time - exact.rowTime(end_row_index);
+    const drawing_row: *const exact.Row = &tables.rows[exact.step_rows];
+    for (out_colors, 0..) |*color, column_index| {
+        const place: f64 = exact.columnX(column_index);
+        const average_velocity: f64 = if (is_at_or_before_the_end)
+            row.velocities[column_index]
+        else
+            (place - landings[column_index]) / chord_length;
+        const end_densities: *const [exact.columns]f64 = &tables.rows[end_row_index].densities;
+        const stretch: f64 = if (is_at_or_before_the_end) 1.0 else stretch_at: {
+            const landing_density: f64 = particles.readColumns(end_densities, landings[column_index]);
+            const has_landing_density: bool = landing_density > 0.0;
+            const cell_density: f64 = row.densities[column_index];
+            break :stretch_at if (has_landing_density) cell_density / landing_density else stretch_full_scale;
+        };
+        color.* = switch (s.background) {
+            .average_velocity => flowColor(average_velocity),
+            .landing => landing_color: {
+                const foot: f64 = place - row_time * average_velocity;
+                var foot_color: Color = rankColor(particles.readColumns(&drawing_row.cumulatives, foot));
+                foot_color.a = @round(background_alpha);
+                break :landing_color foot_color;
+            },
+            .stretch => stretch_color: {
+                const is_stretched: bool = stretch >= 1.0;
+                var stretch_tint: Color = if (is_stretched) jvp_color else squeeze_color;
+                const stretch_share: f64 = @min(@abs(log10(stretch)) / log10(stretch_full_scale), 1.0);
+                stretch_tint.a = @round(background_alpha * stretch_share);
+                break :stretch_color stretch_tint;
+            },
+            .density, .velocity, .none => .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        };
     }
 }
 
@@ -1525,6 +1672,30 @@ fn backgroundEdgeRow(
     }
 }
 
+/// ONE EDGE ROW OF THE BACKGROUND's COLOURS, into `out_colors`: the chord's backgrounds from the chord's rows
+/// (`chordRowColors`), the density and the velocity from the source's (`backgroundEdgeRow`, `backgroundColor`).
+fn edgeRowColors(
+    s: *const State,
+    edge_index: usize,
+    largest_density: f64,
+    out_colors: *[exact.columns]Color,
+) void {
+    const is_a_chord_background: bool = switch (s.background) {
+        .average_velocity, .landing, .stretch => true,
+        .density, .velocity, .none => false,
+    };
+    if (is_a_chord_background) {
+        chordRowColors(s, edge_index, out_colors);
+        return;
+    }
+    var densities: [exact.columns]f64 = undefined;
+    var velocities: [exact.columns]f64 = undefined;
+    backgroundEdgeRow(s, edge_index, &densities, &velocities);
+    for (out_colors, densities, velocities) |*color, density, velocity| {
+        color.* = backgroundColor(s.background, density, largest_density, velocity);
+    }
+}
+
 /// THE BOARD's BACKGROUND (the plan's 4.2, 9.9): the field the dots read, behind them, drawn smooth - each patch
 /// between two edge rows' times and two columns' places takes the colours of its four corners (`backgroundColor`),
 /// which the device blends across it, so the 64 rows shade into one another rather than standing as stripes (D28). A
@@ -1553,10 +1724,10 @@ fn drawBackgroundCells(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void 
     var right_edge_colors: [exact.columns]u32 = undefined;
     var right_edge_alphas: [exact.columns]u8 = undefined;
     var left_edge_alphas: [exact.columns]u8 = undefined;
+    var edge_colors: [exact.columns]Color = undefined;
     for (0..exact.time_rows) |edge_index| {
-        backgroundEdgeRow(s, edge_index, &densities, &velocities);
-        for (&left_edge_colors, &left_edge_alphas, densities, velocities) |*wire, *alpha, density, velocity| {
-            const color: Color = backgroundColor(s.background, density, largest_density, velocity);
+        edgeRowColors(s, edge_index, largest_density, &edge_colors);
+        for (&left_edge_colors, &left_edge_alphas, edge_colors) |*wire, *alpha, color| {
             wire.* = color.toWire();
             alpha.* = color.a;
         }
@@ -1680,11 +1851,17 @@ fn boardRectangle(
     return rectangle;
 }
 
+/// WHERE THE CHORD's HANDLE IS, in pixels: its end, at the time r on the probe's path (`State.chord`).
+fn chordEndPixel(s: *const State) Vec2 {
+    return s.board_plot_state.plotToPixels(.{ s.probe_landing_time, s.chord.landing });
+}
+
 /// THE POINTER ON THE BOARD (the plan's section 8): a press takes the role of the place it starts in (`PressRole`)
 /// and keeps it to its release. In the drawing's strip, left of t = 0, it draws - zimrnum_fit's stroke: the drawing
 /// takes the straight line from where the pointer was to where it is, the pointer's height on the board the place and
 /// its reach left of t = 0 the density, the strip's whole width the tallest height. Between t = 0 and 1 it carries the
-/// probe, and shows it. Called right after the board's plot, whose hit target is then the last item.
+/// probe, and shows it - or, started on the chord's handle, the chord's end along the probe's path. Called right after
+/// the board's plot, whose hit target is then the last item.
 fn drawWithThePointer(u: ui.Ui, s: *State, drawing_width: f64) void {
     const board_is_held: bool = u.isItemActive();
     const press_starts: bool = u.isItemActivated();
@@ -1698,8 +1875,13 @@ fn drawWithThePointer(u: ui.Ui, s: *State, drawing_width: f64) void {
     if (press_starts) {
         const starts_in_drawing_strip: bool = pointer_time < 0.0;
         const starts_before_noise_strip: bool = pointer_time <= 1.0;
+        const pointer_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ pointer_time, pointer_place });
+        const starts_on_chord_end: bool = s.shows_probe and s.chord_key != null and
+            zm.distance(pointer_pixel, chordEndPixel(s)) <= chord_grab_radius;
+        // The handle first: at r = 0 it sits on t = 0, half over the drawing's strip, and a press on it moves r.
         const role_between_strips: PressRole = if (starts_before_noise_strip) .moves_probe else .nothing;
-        s.press_role = if (starts_in_drawing_strip) .draws else role_between_strips;
+        const role_off_the_handle: PressRole = if (starts_in_drawing_strip) .draws else role_between_strips;
+        s.press_role = if (starts_on_chord_end) .moves_chord_end else role_off_the_handle;
     }
     const press_acts: bool = press_starts or board_is_held;
     if (press_acts) {
@@ -1712,6 +1894,11 @@ fn drawWithThePointer(u: ui.Ui, s: *State, drawing_width: f64) void {
                 s.probe_time = clamp(pointer_time, probe_earliest_time, 1.0);
                 s.probe_place = clamp(pointer_place, target.lowest_x, target.highest_x);
                 s.shows_probe = true;
+            },
+            .moves_chord_end => {
+                // The end snaps to the board's 64ths, and stays at or before the point: there the chord is the tangent.
+                const snapped_time: f64 = @round(pointer_time * chord_end_steps) / chord_end_steps;
+                s.probe_landing_time = clamp(snapped_time, 0.0, s.probe_time);
             },
             .nothing => {},
         }
@@ -1772,27 +1959,74 @@ fn sourceVelocityAt(s: *const State, time: f64, place: f64) f64 {
     return between(earlier, later, span.along);
 }
 
-/// WHAT THE PROBE READS at its point (t, z): the rank of the exact path through it; v, the velocity of the field the
-/// dots read - the tangent's slope; the exact velocity there; and the chord - where the path lands at t = 0, and its
-/// slope u = (z - landing) / t, MeanFlow's average velocity from the point to t = 0.
+/// THE CHORD OF A STRAIGHT PATH, the sorted pairing's: each pair's line is its own path, so the chord at every r lies
+/// on the path, its slope is v, and u does not change along it; nothing is averaged, so nothing scatters. Its legs are
+/// not worked out (NaN): the readout says the path is straight instead.
+fn straightChord(s: *const State) exact.ChordAnswer {
+    const point_answer: exact.PointAnswer = tablesAnswerAt(&s.sorted_tables, s.probe_time, s.probe_place);
+    const velocity: f64 = point_answer.velocity;
+    const landing: f64 = s.probe_place - (s.probe_time - s.probe_landing_time) * velocity;
+    const landing_density: f64 = tablesAnswerAt(&s.sorted_tables, s.probe_landing_time, landing).density;
+    const has_landing_density: bool = landing_density > 0.0;
+    const chord: exact.ChordAnswer = .{
+        .velocity = velocity,
+        .landing = landing,
+        .average_velocity = velocity,
+        .foot = s.probe_place - s.probe_time * velocity,
+        .rate_along_path = 0.0,
+        .time_rate = nan(f64),
+        .place_rate = nan(f64),
+        .stretch = if (has_landing_density) point_answer.density / landing_density else nan(f64),
+        .label_spread = 0.0,
+    };
+    return chord;
+}
+
+/// THE CHORD's ANSWER KEPT FRESH (the plan's 9.5): its end held at or before the point's time; worked out again -
+/// from the drawing's closed form for pairs at random (`exact.chordAnswer`), from the straight lines for sorted pairs
+/// (`straightChord`) - only when the point, the end, the drawing or the pairing has changed. Nothing while the probe
+/// is hidden or the dots have not started.
+fn keepTheChordFresh(s: *State) void {
+    s.probe_landing_time = @min(s.probe_landing_time, s.probe_time);
+    const is_needed: bool = s.shows_probe and s.cloud_has_started;
+    if (!is_needed) {
+        return;
+    }
+    const key: ChordKey = .{
+        .time = s.probe_time,
+        .place = s.probe_place,
+        .landing_time = s.probe_landing_time,
+        .drawing_version = s.mixture.version,
+        .pairing = s.pairing,
+    };
+    const is_fresh: bool = if (s.chord_key) |stored| std.meta.eql(stored, key) else false;
+    if (is_fresh) {
+        return;
+    }
+    s.chord = switch (s.pairing) {
+        .independent => exact.chordAnswer(s.mixture, s.probe_time, s.probe_place, s.probe_landing_time, &s.probe_pairs),
+        .sorted => straightChord(s),
+    };
+    s.chord_key = key;
+}
+
+/// WHAT THE PROBE READS at its point (t, z): the rank of the exact path through it, for drawing the path; v, the
+/// velocity of the field the dots read - the tangent's slope; and the exact field's chord back to r (`State.chord`,
+/// kept fresh by `keepTheChordFresh`): its own v, where the path is at r, the chord's slope u, its foot, du/dt and
+/// its legs, the stretch.
 const ProbeReading = struct {
     rank: f64,
     velocity: f64,
-    exact_velocity: f64,
-    landing: f64,
-    average_velocity: f64,
+    chord: exact.ChordAnswer,
 };
 
 fn readTheProbe(s: *const State) ProbeReading {
     const tables: *const exact.Tables = pairingTables(s);
     const exact_answer: exact.PointAnswer = tablesAnswerAt(tables, s.probe_time, s.probe_place);
-    const landing: f64 = tables.landingOfRank(exact_answer.cumulative);
     const reading: ProbeReading = .{
         .rank = exact_answer.cumulative,
         .velocity = sourceVelocityAt(s, s.probe_time, s.probe_place),
-        .exact_velocity = exact_answer.velocity,
-        .landing = landing,
-        .average_velocity = (s.probe_place - landing) / s.probe_time,
+        .chord = s.chord,
     };
     return reading;
 }
@@ -1841,13 +2075,73 @@ fn drawBoardLine(
     draw_list.addLine(u.drawListAllocator(), first, last, color.toWire(), thickness);
 }
 
-/// THE PROBE ON THE BOARD (the plan's section 8, R3a; the explainer's Figures 1 and 2), at its point: the pairs
+/// A DASHED LINE ON THE BOARD from `start` to `end`, each (time, place): `foot_dash_count` dashes, every other stretch
+/// of the line drawn (`drawBoardLine`, which cuts each where it leaves the board's places).
+fn drawDashedBoardLine(
+    u: ui.Ui,
+    s: *const State,
+    draw_list: *ui.DrawList,
+    start: [2]f64,
+    end: [2]f64,
+    color: Color,
+) void {
+    const stretch_count: usize = 2 * foot_dash_count - 1;
+    for (0..foot_dash_count) |dash_index| {
+        const first_share: f64 = _f64(2 * dash_index) / _f64(stretch_count);
+        const last_share: f64 = _f64(2 * dash_index + 1) / _f64(stretch_count);
+        const dash_start: [2]f64 = .{ between(start[0], end[0], first_share), between(start[1], end[1], first_share) };
+        const dash_end: [2]f64 = .{ between(start[0], end[0], last_share), between(start[1], end[1], last_share) };
+        drawBoardLine(u, s, draw_list, dash_start, dash_end, color, probe_pair_thickness);
+    }
+}
+
+/// THE CHORD's FOOT (the plan's 9.5, P1b): a diamond at (0, x_hat) - where the chord, prolonged, meets t = 0.
+fn drawFootDiamond(u: ui.Ui, s: *const State, draw_list: *ui.DrawList, foot: f64) void {
+    const is_on_board: bool = foot >= target.lowest_x and foot <= target.highest_x;
+    if (!is_on_board) {
+        return;
+    }
+    const center: Vec2 = s.board_plot_state.plotToPixels(.{ 0.0, foot });
+    const radius: f32 = foot_marker_radius;
+    draw_list.addQuadFilled(
+        u.drawListAllocator(),
+        .{ center[0], center[1] - radius },
+        .{ center[0] + radius, center[1] },
+        .{ center[0], center[1] + radius },
+        .{ center[0] - radius, center[1] },
+        chord_color.toWire(),
+    );
+}
+
+/// THE DERIVATIVE's TWO LEGS (the plan's 9.5, P4; the explainer's Figure 6), at the probe's point, while "the
+/// identity" is ticked: a move back along the tangent by `leg_length` in time splits into its time leg and its place
+/// leg, v times the time leg - u changes by d_t u over the one and d_z u over the other, and their sum is du/dt.
+fn drawDerivativeLegs(
+    u: ui.Ui,
+    s: *const State,
+    draw_list: *ui.DrawList,
+    velocity: f64,
+) void {
+    const corner: [2]f64 = .{ s.probe_time - leg_length, s.probe_place };
+    const along_tangent: [2]f64 = .{ corner[0], s.probe_place - leg_length * velocity };
+    drawBoardLine(u, s, draw_list, .{ s.probe_time, s.probe_place }, corner, probe_path_color, 1.0);
+    drawBoardLine(u, s, draw_list, corner, along_tangent, probe_path_color, 1.0);
+}
+
+/// THE PROBE ON THE BOARD (the plan's section 8, R3a; 9.5; the explainer's Figures 1 and 2), at its point: the pairs
 /// through it - `probe_pair_count` straight lines from the drawing to the noise at the posterior's quantiles
 /// (`exact.PairsThrough`), whose average slope is the exact velocity; under the sorted pairing one line, the path
 /// itself, so none drawn apart. The exact path through it: its rank's quantile at every row. The tangent, the field
-/// the dots read carried on from the point to t = 0, where one Euler step from it lands; the chord, to where the path
-/// lands, where one jump does. Each landing marked in its line's colour, the point in white.
+/// the dots read carried on from the point to t = 0, where one Euler step from it lands. The chord back to its end
+/// at r, on the path - where one jump to r lands - its handle there, pink; past the handle, dashed, the chord
+/// prolonged to t = 0, and a diamond at its foot: the landing the field predicts (x-prediction's picture, P1b). At r
+/// = 0 the handle is the landing and the foot is under it; at r = t the chord is the tangent, its foot the denoiser's
+/// E[x | z_t]. While "the identity" is ticked, the derivative's legs at the point. The point in white.
 fn drawProbe(u: ui.Ui, s: *State, draw_list: *ui.DrawList) void {
+    const has_chord: bool = s.chord_key != null;
+    if (!has_chord) {
+        return;
+    }
     const reading: ProbeReading = readTheProbe(s);
     const point: [2]f64 = .{ s.probe_time, s.probe_place };
     const pairs_are_independent: bool = s.pairing == .independent;
@@ -1873,14 +2167,23 @@ fn drawProbe(u: ui.Ui, s: *State, draw_list: *ui.DrawList) void {
         draw_list.addLine(u.drawListAllocator(), previous_pixel, pixel, probe_path_color.toWire(), 2.0);
         previous_pixel = pixel;
     }
-    // The chord under the tangent, and the jump's marker - larger - under the step's: where the two land together,
-    // the pink rings the green.
+    const chord: exact.ChordAnswer = reading.chord;
+    const chord_end: [2]f64 = .{ s.probe_landing_time, chord.landing };
     const euler_landing: [2]f64 = .{ 0.0, s.probe_place - s.probe_time * reading.velocity };
-    const jump_landing: [2]f64 = .{ 0.0, reading.landing };
-    drawBoardLine(u, s, draw_list, point, jump_landing, chord_color, probe_line_thickness);
+    // The chord under the tangent; its prolongation to the foot only where the chord stops short of t = 0.
+    drawBoardLine(u, s, draw_list, point, chord_end, chord_color, probe_line_thickness);
+    const chord_stops_short: bool = s.probe_landing_time > 0.0;
+    if (chord_stops_short) {
+        drawDashedBoardLine(u, s, draw_list, chord_end, .{ 0.0, chord.foot }, chord_color);
+    }
+    drawFootDiamond(u, s, draw_list, chord.foot);
     drawBoardLine(u, s, draw_list, point, euler_landing, tangent_color, probe_line_thickness);
-    const jump_pixel: Vec2 = s.board_plot_state.plotToPixels(jump_landing);
-    draw_list.addCircleFilled(u.drawListAllocator(), jump_pixel, jump_marker_radius, chord_color.toWire(), 12);
+    if (s.shows_identity) {
+        drawDerivativeLegs(u, s, draw_list, chord.velocity);
+    }
+    // The chord's handle - where a jump to r lands - under the Euler step's landing marker: where the two coincide,
+    // at r = 0, the pink rings the green.
+    draw_list.addCircleFilled(u.drawListAllocator(), chordEndPixel(s), jump_marker_radius, chord_color.toWire(), 12);
     const euler_place: f64 = euler_landing[1];
     const euler_landing_is_on_board: bool = euler_place >= target.lowest_x and euler_place <= target.highest_x;
     if (euler_landing_is_on_board) {
@@ -2020,7 +2323,224 @@ fn drawBoardPlot(
     }
 }
 
-/// THE BOARD: its one plot (`drawBoardPlot`), filling its window.
+/// THE PROBE's PATH IN TIME (the plan's 9.5, P2): the exact path through the probe - its rank's place in each of the
+/// pairing's 65 rows - and the velocity there, row j at t_j = 1 - j / 64, into `out_velocities`.
+fn pathVelocities(
+    s: *const State,
+    rank: f64,
+    out_velocities: *[exact.time_rows]f64,
+) void {
+    const tables: *const exact.Tables = pairingTables(s);
+    for (out_velocities, &tables.rows) |*velocity, *row| {
+        const path_place: f64 = exact.quantileOfRow(row, rank);
+        velocity.* = particles.readColumns(&row.velocities, path_place);
+    }
+}
+
+/// v ALONG THE PATH AT `time`, straight between the two rows around it.
+fn pathVelocityAt(path_velocities: *const [exact.time_rows]f64, time: f64) f64 {
+    const span: RowSpan = rowSpanAt(time);
+    return between(path_velocities[span.earlier_row], path_velocities[span.earlier_row + 1], span.along);
+}
+
+/// THE STRIP's PLACE ON THE SCREEN: its pixels across come from the board's own plot - time t at the board's t - and
+/// its height maps the values from `highest` at its top to `lowest` at its bottom.
+const StripFrame = struct {
+    top: f32,
+    height: f32,
+    lowest: f64,
+    highest: f64,
+
+    fn pixelY(frame: StripFrame, value: f64) f32 {
+        const share_from_top: f64 = (frame.highest - value) / (frame.highest - frame.lowest);
+        return frame.top + _f32(share_from_top) * frame.height;
+    }
+};
+
+/// A RECTANGLE IN THE STRIP from two times and two values, either way round, filled with `color`.
+fn fillStripRectangle(
+    u: ui.Ui,
+    s: *const State,
+    draw_list: *ui.DrawList,
+    frame: StripFrame,
+    times: [2]f64,
+    values: [2]f64,
+    color: Color,
+) void {
+    const first_x: f32 = s.board_plot_state.plotToPixels(.{ times[0], 0.0 })[0];
+    const second_x: f32 = s.board_plot_state.plotToPixels(.{ times[1], 0.0 })[0];
+    const first_y: f32 = frame.pixelY(values[0]);
+    const second_y: f32 = frame.pixelY(values[1]);
+    const rectangle: z.Rectangle = .{
+        .x = @min(first_x, second_x),
+        .y = @min(first_y, second_y),
+        .width = @abs(second_x - first_x),
+        .height = @abs(second_y - first_y),
+    };
+    draw_list.addRectFilled(u.drawListAllocator(), rectangle, color.toWire());
+}
+
+/// A LINE IN THE STRIP from (time, value) to (time, value).
+fn strokeStripLine(
+    u: ui.Ui,
+    s: *const State,
+    draw_list: *ui.DrawList,
+    frame: StripFrame,
+    start: [2]f64,
+    end: [2]f64,
+    color: Color,
+    thickness: f32,
+) void {
+    const start_pixel: Vec2 = .{ s.board_plot_state.plotToPixels(.{ start[0], 0.0 })[0], frame.pixelY(start[1]) };
+    const end_pixel: Vec2 = .{ s.board_plot_state.plotToPixels(.{ end[0], 0.0 })[0], frame.pixelY(end[1]) };
+    draw_list.addLine(u.drawListAllocator(), start_pixel, end_pixel, color.toWire(), thickness);
+}
+
+/// THE AREA UNDER v ALONG THE PATH from `earlier` to `later`, by the trapezoid rule over the strip's slices - the
+/// displacement z - Z, which the chord's rectangle (t - r) u must equal (the plan's 1.9).
+fn areaUnderPath(
+    path_velocities: *const [exact.time_rows]f64,
+    earlier: f64,
+    later: f64,
+) f64 {
+    const slice_time: f64 = (later - earlier) / _f64(strip_slice_count);
+    var area: f64 = 0.0;
+    for (0..strip_slice_count) |slice_index| {
+        const slice_start: f64 = earlier + slice_time * _f64(slice_index);
+        const start_velocity: f64 = pathVelocityAt(path_velocities, slice_start);
+        const end_velocity: f64 = pathVelocityAt(path_velocities, slice_start + slice_time);
+        area += 0.5 * (start_velocity + end_velocity) * slice_time;
+    }
+    return area;
+}
+
+/// THE IDENTITY's SLIVER (the plan's 9.5, P3; the explainer's Figure 5) in the strip: t moved by dt - forward, or back
+/// when t is at the noise - the area under v changes by the sliver v dt, the rectangle by u dt on its side and by
+/// (t - r) du on its top, du = (du/dt) dt: v dt = u dt + (t - r) du, the identity, in three colours. The top strip is
+/// at least `least_top_strip_pixels` tall: du is small beside u.
+fn drawSliver(
+    u: ui.Ui,
+    s: *const State,
+    draw_list: *ui.DrawList,
+    frame: StripFrame,
+    path_velocities: *const [exact.time_rows]f64,
+    chord: exact.ChordAnswer,
+) void {
+    const time: f64 = s.probe_time;
+    const moves_forward: bool = time + sliver_time <= 1.0;
+    const moved_time: f64 = if (moves_forward) time + sliver_time else time - sliver_time;
+    const time_step: f64 = moved_time - time;
+    const sliver_velocity: f64 = pathVelocityAt(path_velocities, 0.5 * (time + moved_time));
+    var sliver_color: Color = tangent_color;
+    sliver_color.a = sliver_alpha;
+    fillStripRectangle(u, s, draw_list, frame, .{ time, moved_time }, .{ 0.0, sliver_velocity }, sliver_color);
+    var side_color: Color = chord_color;
+    side_color.a = sliver_alpha;
+    const average_velocity: f64 = chord.average_velocity;
+    const side_values: [2]f64 = .{ 0.0, average_velocity };
+    // The side strip sits just past the sliver, so both show.
+    const side_times: [2]f64 = .{ moved_time, moved_time + time_step };
+    fillStripRectangle(u, s, draw_list, frame, side_times, side_values, side_color);
+    var top_color: Color = jvp_color;
+    top_color.a = sliver_alpha;
+    const average_change: f64 = chord.rate_along_path * time_step;
+    // At least `least_top_strip_pixels` tall, growing the way du goes.
+    const pixels_per_value: f64 = _f64(frame.height) / (frame.highest - frame.lowest);
+    const least_change: f64 = _f64(least_top_strip_pixels) / pixels_per_value;
+    const shown_change: f64 = if (@abs(average_change) >= least_change)
+        average_change
+    else if (average_change < 0.0) -least_change else least_change;
+    const top_values: [2]f64 = .{ average_velocity, average_velocity + shown_change };
+    fillStripRectangle(u, s, draw_list, frame, .{ s.probe_landing_time, time }, top_values, top_color);
+}
+
+/// THE STRIP's WORDS, in its left part, under the drawing's strip where it has nothing to show: what its line is, and
+/// the area under it from r to t beside the rectangle (t - r) u - one number by two roads.
+fn drawStripWords(
+    u: ui.Ui,
+    s: *const State,
+    top_left: Vec2,
+    path_velocities: *const [exact.time_rows]f64,
+    chord: exact.ChordAnswer,
+) void {
+    const below_the_strip: Vec2 = u.getCursorPos();
+    defer u.setCursorPos(below_the_strip);
+    u.setCursorPos(top_left);
+    u.textColored(tangent_color, "v along the path", .{});
+    const area: f64 = areaUnderPath(path_velocities, s.probe_landing_time, s.probe_time);
+    u.textColored(tangent_color, "area r..t {d:.3}", .{area});
+    u.setItemTooltip("the area under v along the path, from r to t: how far the path moves - z - Z", .{});
+    const rectangle_area: f64 = (s.probe_time - s.probe_landing_time) * chord.average_velocity;
+    u.textColored(chord_color, "(t - r) u {d:.3}", .{rectangle_area});
+    u.setItemTooltip("the chord's rectangle: its width t - r times its height u - the same area: u is the average " ++
+        "of v over the stretch", .{});
+}
+
+/// THE STRIP UNDER THE BOARD (the plan's 9.5, P2 and P3; the explainer's Figures 4 and 5), on the board's own time
+/// axis: v along the probe's exact path, from the data at t = 0 to the noise at t = 1 (green); between the chord's
+/// end r and the point's t the area under it, shaded, and the chord's rectangle - width t - r, height u - outlined in
+/// pink: the same area (`areaUnderPath` against (t - r) u, in the readout's words beside it). While "the identity" is
+/// ticked, t moved by dt (1/32, larger than life; back, when t is at the noise): the sliver v dt the area gains
+/// (green), the strip u dt on the rectangle's side (pink) and (t - r) du on its top (plum) - the identity's three
+/// terms as areas.
+fn drawStrip(u: ui.Ui, s: *State, size: Vec2) void {
+    const top_left: Vec2 = u.getCursorPos();
+    u.dummy(size);
+    const draw_list: *ui.DrawList = u.getDrawList() orelse return;
+    const reading: ProbeReading = readTheProbe(s);
+    const chord: exact.ChordAnswer = reading.chord;
+    var path_velocities: [exact.time_rows]f64 = undefined;
+    pathVelocities(s, reading.rank, &path_velocities);
+    var lowest: f64 = @min(0.0, chord.average_velocity);
+    var highest: f64 = @max(0.0, chord.average_velocity);
+    for (path_velocities) |velocity| {
+        lowest = @min(lowest, velocity);
+        highest = @max(highest, velocity);
+    }
+    const value_span: f64 = @max(highest - lowest, 1.0e-6);
+    const frame: StripFrame = .{
+        .top = top_left[1],
+        .height = size[1],
+        .lowest = lowest - strip_headroom * value_span,
+        .highest = highest + strip_headroom * value_span,
+    };
+    const landing_time: f64 = s.probe_landing_time;
+    const time: f64 = s.probe_time;
+    // The area under v from r to t, in slices.
+    var area_color: Color = tangent_color;
+    area_color.a = area_alpha;
+    const slice_time: f64 = (time - landing_time) / _f64(strip_slice_count);
+    for (0..strip_slice_count) |slice_index| {
+        const slice_start: f64 = landing_time + slice_time * _f64(slice_index);
+        const middle_velocity: f64 = pathVelocityAt(&path_velocities, slice_start + 0.5 * slice_time);
+        const slice_times: [2]f64 = .{ slice_start, slice_start + slice_time };
+        fillStripRectangle(u, s, draw_list, frame, slice_times, .{ 0.0, middle_velocity }, area_color);
+    }
+    // The chord's rectangle, faint inside and outlined.
+    var rectangle_color: Color = chord_color;
+    rectangle_color.a = rectangle_alpha;
+    const average_velocity: f64 = chord.average_velocity;
+    fillStripRectangle(u, s, draw_list, frame, .{ landing_time, time }, .{ 0.0, average_velocity }, rectangle_color);
+    const top_left_corner: [2]f64 = .{ landing_time, average_velocity };
+    const top_right_corner: [2]f64 = .{ time, average_velocity };
+    strokeStripLine(u, s, draw_list, frame, top_left_corner, top_right_corner, chord_color, 2.0);
+    strokeStripLine(u, s, draw_list, frame, .{ landing_time, 0.0 }, top_left_corner, chord_color, 2.0);
+    strokeStripLine(u, s, draw_list, frame, .{ time, 0.0 }, top_right_corner, chord_color, 2.0);
+    // Zero across the board's times, and v along the whole path over it.
+    strokeStripLine(u, s, draw_list, frame, .{ 0.0, 0.0 }, .{ 1.0, 0.0 }, r8_marker_color, 1.0);
+    for (1..exact.time_rows) |row_index| {
+        const earlier: [2]f64 = .{ exact.rowTime(row_index), path_velocities[row_index] };
+        const later: [2]f64 = .{ exact.rowTime(row_index - 1), path_velocities[row_index - 1] };
+        strokeStripLine(u, s, draw_list, frame, earlier, later, tangent_color, 2.0);
+    }
+    if (s.shows_identity) {
+        drawSliver(u, s, draw_list, frame, &path_velocities, chord);
+    }
+    drawStripWords(u, s, top_left, &path_velocities, chord);
+}
+
+/// THE BOARD: its one plot (`drawBoardPlot`), filling its window - and, while the probe shows, the strip under it
+/// (`drawStrip`).
 fn drawBoard(u: ui.Ui, s: *State, layout: Layout, now_seconds: f64) void {
     u.setNextWindowPos(layout.board_position, .{});
     u.setNextWindowSize(layout.board_size, .{});
@@ -2029,8 +2549,13 @@ fn drawBoard(u: ui.Ui, s: *State, layout: Layout, now_seconds: f64) void {
     defer window.close();
     // A short window leaves the plot no height rather than a negative one.
     const available: Vec2 = u.getContentRegionAvail();
-    const plot_size: Vec2 = .{ available[0], @max(0.0, available[1]) };
-    drawBoardPlot(u, s, plot_size, layout.is_narrow, now_seconds);
+    const shows_strip: bool = s.shows_probe and s.cloud_has_started and s.chord_key != null;
+    const strip_height: f32 = if (shows_strip) strip_share * available[1] else 0.0;
+    const plot_height: f32 = @max(0.0, available[1] - strip_height - if (shows_strip) strip_gap else 0.0);
+    drawBoardPlot(u, s, .{ available[0], plot_height }, layout.is_narrow, now_seconds);
+    if (shows_strip) {
+        drawStrip(u, s, .{ available[0], strip_height });
+    }
 }
 
 /// THE MAP's PLOT (the plan's 4.2), in the result area: each landing in the ring at (e, x), a dot in its rank's colour,
@@ -2425,24 +2950,150 @@ fn drawNetworkSection(u: ui.Ui, s: *State) void {
     drawNetworkReadout(u, s);
 }
 
-/// THE PROBE's READOUT, under its box while it shows and the dots run: its point, v of the field the dots read
-/// against the exact one - the pairs' average slope - and u, the chord's slope.
-fn drawProbeReadout(u: ui.Ui, s: *const State) void {
-    const has_reading: bool = s.shows_probe and s.cloud_has_started;
+/// THE CHORD's END BUTTONS (the plan's 9.5, P1, as the explainer's): one jump - back to t = 0 - half way, and the
+/// boundary - r = t, where the chord is the tangent and u reads v.
+fn drawChordEndButtons(u: ui.Ui, s: *State) void {
+    if (u.button("one jump", .{})) {
+        s.probe_landing_time = 0.0;
+    }
+    u.setItemTooltip("the chord back to t = 0: one jump from the point lands where its path does", .{});
+    u.sameLine(.{});
+    if (u.button("half way", .{})) {
+        s.probe_landing_time = @round(0.5 * s.probe_time * chord_end_steps) / chord_end_steps;
+    }
+    u.sameLine(.{});
+    if (u.button("the boundary", .{})) {
+        s.probe_landing_time = s.probe_time;
+    }
+    u.setItemTooltip("r = t: the chord shrinks onto the tangent and u reads v - u(z, t, t) = v(z, t), the boundary " ++
+        "iMF reads its velocity from", .{});
+}
+
+/// THE TWO WIRES AT THE PROBE (the plan's 9.5, P5; 1.11; the explainer's Figures 7 and 8), while "the two wires" is
+/// ticked and the pairs are at random: for the probe's pairs - the posterior's quantiles, as the violet lines - each
+/// one's error under iMF, v - (e - x), the direction its own velocity; and under MeanFlow, whose direction is the
+/// pair's e - x: [u + (t - r) d_t u] - A (e - x), A = 1 - (t - r) d_z u. Both centred on zero - one aim - MeanFlow's
+/// scattered |A| times wider: the label's own noise, magnified by the jump's stretch.
+fn drawTwoWires(u: ui.Ui, s: *State, chord: exact.ChordAnswer) void {
+    exact.pairsThrough(s.mixture, s.probe_time, s.probe_place, &s.probe_pairs);
+    const chord_length: f64 = s.probe_time - s.probe_landing_time;
+    const place_free_part: f64 = chord.average_velocity + chord_length * chord.time_rate;
+    const stretch: f64 = 1.0 - chord_length * chord.place_rate;
+    var imf_errors: [probe_pair_count]f64 = undefined;
+    var mean_flow_errors: [probe_pair_count]f64 = undefined;
+    for (&imf_errors, &mean_flow_errors, 0..) |*imf_error, *mean_flow_error, pair_index| {
+        const share_below: f64 = (_f64(pair_index) + 0.5) / _f64(probe_pair_count);
+        const data_x: f64 = s.probe_pairs.quantileDataX(share_below);
+        const label: f64 = s.probe_pairs.noiseEnd(data_x) - data_x;
+        imf_error.* = chord.velocity - label;
+        mean_flow_error.* = place_free_part - stretch * label;
+    }
+    u.textColored(tangent_color, "  iMF's errors: spread {d:.3}", .{chord.label_spread});
+    u.setItemTooltip("iMF takes u's derivative along its own velocity, so each pair's error is v - (e - x): the " ++
+        "label's own scatter through the point, sd(e - x | z)", .{});
+    const mean_flow_spread: f64 = @abs(stretch) * chord.label_spread;
+    u.textColored(jvp_color, "  MeanFlow's: {d:.3}, {d:.2} times", .{ mean_flow_spread, @abs(stretch) });
+    u.setItemTooltip("MeanFlow (MF) takes the derivative along each pair's own e - x: its error is " ++
+        "[u + (t - r) d_t u] - A (e - x), the label's scatter times the jump's stretch A - the same aim. Where the " ++
+        "jump squeezes (A < 1) MeanFlow's errors are the narrower; near the path that divides the bumps A is in the " ++
+        "thousands - the stretch background shows where", .{});
+    var imf_rows: [probe_pair_count]f64 = @splat(wire_rows[0]);
+    var mean_flow_rows: [probe_pair_count]f64 = @splat(wire_rows[1]);
+    const wire_series = [_]plot_ui.Series{
+        .{
+            .kind = .scatter,
+            .xs = &imf_errors,
+            .ys = &imf_rows,
+            .spec = .{ .color = tangent_color, .marker = .circle, .markers_only = true },
+        },
+        .{
+            .kind = .scatter,
+            .xs = &mean_flow_errors,
+            .ys = &mean_flow_rows,
+            .spec = .{ .color = jvp_color, .marker = .circle, .markers_only = true },
+        },
+    };
+    const available: Vec2 = u.getContentRegionAvail();
+    // An untitled plot's hit target has one id, which the board's plots have: this one is pushed apart.
+    u.pushId("two wires");
+    defer u.popId();
+    plot_ui.show(u, &s.wires_plot_state, .{ available[0], wires_plot_height }, &wire_series, .{
+        .interactive = false,
+        .auto_fit = true,
+        .show_legend = false,
+        .x_label = "each pair's error",
+        .y_tick_values = &wire_rows,
+        .y_tick_labels = &wire_row_names,
+    });
+}
+
+/// THE PROBE's READOUT (the plan's 9.5), under its box while it shows and the dots run: its point and the chord's end;
+/// v of the field the dots read against the exact one; the chord's slope u and where it lands; the foot, x_hat; then,
+/// for pairs at random, du/dt with its two legs and MeanFlow's identity - v against u + (t - r) du/dt, each term in its
+/// colour - and the jump's stretch; for sorted pairs, that the path is straight. Then the chord's end's buttons and the
+/// identity's box.
+fn drawProbeReadout(u: ui.Ui, s: *State) void {
+    const has_reading: bool = s.shows_probe and s.cloud_has_started and s.chord_key != null;
     if (!has_reading) {
         return;
     }
     const reading: ProbeReading = readTheProbe(s);
-    u.textDisabled("  at t = {d:.2}, z = {d:.2}:", .{ s.probe_time, s.probe_place });
+    const chord: exact.ChordAnswer = reading.chord;
+    const chord_length: f64 = s.probe_time - s.probe_landing_time;
+    u.textDisabled("  at t = {d:.2}, z = {d:.2}, r = {d:.3}:", .{ s.probe_time, s.probe_place, s.probe_landing_time });
     u.textColored(tangent_color, "  v {d:.3}", .{reading.velocity});
     u.setItemTooltip("the velocity of the field the dots read here: the green tangent's slope", .{});
     u.sameLine(.{});
-    u.textDisabled("(exact {d:.3})", .{reading.exact_velocity});
+    u.textDisabled("(exact {d:.3})", .{chord.velocity});
     u.setItemTooltip("the exact velocity: the average slope of every pair through the point", .{});
-    u.sameLine(.{});
-    u.textColored(chord_color, "u {d:.3}", .{reading.average_velocity});
-    u.setItemTooltip("the average velocity from here to t = 0: the pink chord's slope, to where the path lands " ++
-        "- what a mean flow learns", .{});
+    u.textColored(chord_color, "  u {d:.3}, lands at {d:.3}", .{ chord.average_velocity, chord.landing });
+    u.setItemTooltip("the average velocity from here back to r: the pink chord's slope, to where the path is at r - " ++
+        "what a mean flow learns. Drag the pink handle along the path to move r", .{});
+    u.textColored(chord_color, "  its foot x-hat {d:.3}", .{chord.foot});
+    u.setItemTooltip("where the chord, prolonged, meets t = 0: x-hat = z - t u, the landing this chord predicts - " ++
+        "what an x-predicting network outputs (pMF). At r = t it is the denoiser, E[x | z_t]; at r = 0 the " ++
+        "landing itself", .{});
+    switch (s.pairing) {
+        .independent => {
+            u.textColored(jvp_color, "  du/dt {d:.3} = {d:.3} + {d:.3}", .{
+                chord.rate_along_path,
+                chord.time_rate,
+                chord.velocity * chord.place_rate,
+            });
+            u.setItemTooltip("u's rate as the point rides its path, r held - measured by differences along the path " ++
+                "- and its two legs: d_t u (the place held) plus v d_z u (the time held). Their sum is the JVP " ++
+                "iMF takes along its own velocity", .{});
+            const identity_side: f64 = chord.average_velocity + chord_length * chord.rate_along_path;
+            u.textDisabled("  u + (t - r) du/dt = {d:.3}", .{identity_side});
+            u.setItemTooltip("MeanFlow's identity, v = u + (t - r) du/dt: move t by dt and the area under v gains " ++
+                "v dt, the chord's rectangle u dt on its side and (t - r) du on its top. The page measured du/dt " ++
+                "without it, so this line holding is a check", .{});
+            u.sameLine(.{});
+            u.textColored(tangent_color, "v {d:.3}", .{chord.velocity});
+            u.textDisabled("  stretch A {d:.2}", .{chord.stretch});
+            u.setItemTooltip("how much the jump to r magnifies a small move of the point, dZ/dz = p_t(z) / p_r(Z): " ++
+                "large where paths fan out to different bumps - there MeanFlow's training noise is A times iMF's", .{});
+        },
+        .sorted => {
+            u.textDisabled("  sorted pairs: the path is straight -", .{});
+            u.textDisabled("  its chord at every r, u = v", .{});
+        },
+    }
+    drawChordEndButtons(u, s);
+    _ = u.checkbox("the identity", &s.shows_identity);
+    u.setItemTooltip("the derivative's legs at the point: a move back along the tangent split into its time and its " ++
+        "place - u changes over each, and their sum is du/dt", .{});
+    const pairs_are_independent: bool = s.pairing == .independent;
+    if (pairs_are_independent) {
+        u.sameLine(.{});
+        _ = u.checkbox("the two wires", &s.shows_wires);
+        u.setItemTooltip("each pair's error through the point under iMF - which differentiates along its own " ++
+            "velocity - and under MeanFlow - along the pair's e - x: one aim, MeanFlow's scattered by the " ++
+            "stretch", .{});
+        if (s.shows_wires) {
+            drawTwoWires(u, s, chord);
+        }
+    }
 }
 
 /// BEHIND THE DOTS (the plan's 4.10): the field's density, its velocity - with which colour carries which way - or
@@ -2450,19 +3101,25 @@ fn drawProbeReadout(u: ui.Ui, s: *const State) void {
 fn drawShow(u: ui.Ui, s: *State) void {
     u.separatorText("Behind the dots");
     var background_choice: i32 = @backingInt(s.background);
-    _ = u.radioButton("density", &background_choice, @backingInt(Background.density));
-    u.setItemTooltip("p_t: where the dots should be at each time", .{});
-    u.sameLine(.{});
-    _ = u.radioButton("velocity", &background_choice, @backingInt(Background.velocity));
-    u.setItemTooltip("v = dz/dt: which way, and how fast, the field carries a dot - a path's slope", .{});
-    u.sameLine(.{});
-    _ = u.radioButton("none", &background_choice, @backingInt(Background.none));
+    _ = u.combo("behind", &background_choice, &background_names, .{});
+    u.setItemTooltip("density: p_t, where the dots should be. velocity: v, a path's slope. Then the exact field's " ++
+        "chord back to the probe's r, at every point - left of r, r is the point's own time: average velocity u " ++
+        "(its level lines are u's); where it lands, x-hat = z - t u, coloured by its rank in your drawing - drag r " ++
+        "from 1 to 0 and the denoiser's blur turns into the transport; the jump's stretch, dZ/dz", .{});
     s.background = @fromBackingInt(background_choice);
-    const shows_velocity: bool = s.background == .velocity;
-    if (shows_velocity) {
-        u.textColored(z.colors.amber_400, "  v > 0: paths rise", .{});
-        u.sameLine(.{});
-        u.textColored(z.colors.sky_400, "v < 0: paths sink", .{});
+    switch (s.background) {
+        .velocity, .average_velocity => {
+            u.textColored(z.colors.amber_400, "  > 0: paths rise", .{});
+            u.sameLine(.{});
+            u.textColored(z.colors.sky_400, "< 0: paths sink", .{});
+        },
+        .landing => u.textDisabled("  colour: where in your drawing it lands", .{}),
+        .stretch => {
+            u.textColored(jvp_color, "  stretched", .{});
+            u.sameLine(.{});
+            u.textColored(squeeze_color, "squeezed", .{});
+        },
+        .density, .none => {},
     }
     _ = u.checkbox("exact paths", &s.shows_exact_paths);
     u.setItemTooltip("the road the exact flow takes the dots of 21 ranks along: a dot never changes rank", .{});
@@ -2477,7 +3134,8 @@ fn drawShow(u: ui.Ui, s: *State) void {
     _ = u.checkbox("the probe", &s.shows_probe);
     u.setItemTooltip("a point on the board - press between t = 0 and 1 to move it - with the exact path through " ++
         "it (white), the pairs through it (violet), the velocity v carried on to t = 0 (green: where one Euler step " ++
-        "lands) and the chord to where the path lands (pink: the average velocity u, where one jump lands)", .{});
+        "lands) and the chord back to its pink handle on the path at r (the average velocity u: where one jump to r " ++
+        "lands) - drag the handle to move r - prolonged to its foot at t = 0, the diamond", .{});
     drawProbeReadout(u, s);
 }
 
@@ -2507,6 +3165,12 @@ fn drawDrawingChoices(u: ui.Ui, s: *State) void {
     }
     u.setItemTooltip("the noise itself: nothing needs to move, yet the cloud narrows and widens on the way across - " ++
         "the pairs join each start to any end, not to itself. Sort the pairs, and nothing moves", .{});
+    u.sameLine(.{});
+    if (u.button("Three bumps", .{})) {
+        s.drawing.drawThreeBumps();
+    }
+    u.setItemTooltip("the toy of the explainer 'Improved Mean Flows explained': weights 0.32, 0.22 and 0.46 at " ++
+        "-1.7, -0.55 and 1.35 - set the probe at t = 1, z = 0.55 to read its opening numbers", .{});
     u.textDisabled("or drag in its strip, left of the board, to draw", .{});
     if (s.drawing_is_empty) {
         u.textColored(z.colors.amber_400, "nothing drawn: the last drawing stays", .{});
@@ -2673,6 +3337,7 @@ fn update(f: *z.Frame, s: *State) void {
     trainTheNetwork(s);
     runTheCloud(s, rows_have_changed or sorted_rows_have_changed, now_seconds);
     refreshR8(s);
+    keepTheChordFresh(s);
     z.clearViewport(f, z.colors.slate_900);
     const u: ui.Ui = s.ui_host.begin(f);
     const layout: Layout = pageLayout(f.window.widthf(), f.window.heightf());

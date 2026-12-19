@@ -937,3 +937,35 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
 - Dec 19, 09:37: D26 DECIDED (Simon: "A"): (a) - LAFAN1 whole, fetched by Simon into zig-out/windows/ninth/lafan.
   Every decision answered; the five listed back for Simon's agreement.
 - Dec 19, 09:40: v9 FINAL (Simon: "Agree, final, go"). Building from T1 (section 4), tonight's needs first.
+- Dec 19, 10:05: T1 to T3 DONE (the push first, on Simon's word: 6c3dad60, both sessions' work). T1 - D22 in the
+  judge: a tracker's judge fleets clamp into the training fleet's boxes, the SuperTrack judge's and DynaFlow+'s alike;
+  `--judge-saved` keeps a judgement in each clip's own boxes (`judges_in_clip_boxes`), for reading old runs as their
+  judge did. T2 - B3, THE DEVIATION END: `track.Task.drift_end` (off by default), the root that far from its
+  reference's ending an episode under SuperMimic's fall - in the episodes' rule (`taskTermination`), not in a fall
+  (`fallTermination`, what `Fleet.fallen` counts); DynaFlow+'s recipe `deviation_end`. CHECK: two fleets under the fall
+  rule, a root moved 0.7 m sideways - the episode ends at a deviation end of 0.5, not without one (1 of 1). MUTATION:
+  the end ignored - red. B2's carry-on (the critic's weights a block of the run's file) left for after tonight's
+  needs: tonight's runs start fresh; a queue's restart of a critic run would be refused. T3 - TONIGHT's RUNS written
+  and dry-run on geno_trainer_n14.exe (this morning's tree): D21's four ablations (04, the control at seed 1 again,
+  added - D22 changed the control's judge, so the noise bar needs both seeds judged alike), generation from the own
+  pose (`judge_generation`, the deviation end at 0.5), and the same with the critic; `run_fourteenth.bat` with its GPU
+  logger. Every dry run 8 rounds, exit 0; the critic valued and fit, each clip generated free and with its sites.
+- Dec 19, 10:20: T4 AND T5 DONE. T4 - A1, EVERY TRAINED CLIP JUDGED WHOLE (`lab.JudgeSchedule.every_trained_clip`,
+  off by default; `judgeEveryTrainedClip` in geno_trainer): past the judged clips, each trained clip - their mirror
+  images, a database's takes and theirs - played whole from its first frame by the judged policy in the training
+  fleet's boxes, each a "<label>/whole" row of judge.csv (no starts row of its own, so the minute's readers - the
+  success, the collapse alarm, scripts/geno_judge_table.py - pass over it), then one line: how many of every trained
+  clip completed whole, their mean normalised return, SuperMimic's bar met or not. A dry run takes its path too (its
+  schedule kept the switch). CHECK: N4a on the minute with mirrors, dry-run - the four mirror images judged whole and
+  the line over all eight clips (0 of 8 completed, 0.154: eight rounds' policy). T5 - E1, MANY TIMES AHEAD: the
+  recipe's `times_ahead = .{ 4, 8, 16, 32 }` (0.13 to 1.07 s), each time its own mask (F5, built) - the generation
+  recipe dry-run with it, trained and judged from noise with every site given, exit 0; the far times dropped more
+  often is left for G3's work.
+- Dec 19, 10:30: T8 - B5, THE FLEET's FEATURES THROUGH THE CHUNK LEARNER. DynaFlow+'s trainer now tells its fleet the
+  training before each round (`track.Fleet.tellTraining`, as N4a's trainer does): its hours and the recent rounds'
+  ended episodes (N4a's `RecentRounds`), so pushes that wait for the take-off or open along the clock's line begin
+  and open here too, the round they begin said. `fleetProblem` refuses only skips and blends now (a chunk's X_1 is
+  read at its first decision); its test changed with it (1 of 1). CHECK: the generation recipe dry-run with the
+  foundation's pushes (0.5 a second, 0.5 to 5 m/s opening over 1.5 hours), its fallen starts and its aftermath - 8
+  rounds, judged, exit 0. Left: a check that the fallen starts and the aftermath walk back right in the chunk's window
+  (G6's work).

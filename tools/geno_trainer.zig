@@ -10892,6 +10892,10 @@ const JudgementSnapshot = struct {
     /// clip's own, where `--judge-saved` reads a policy as its run's judge did before Dec 19
     /// (`SuperTrackProgress.judges_in_clip_boxes`).
     rotation_boxes: ?[]const ?rbt.RotationBox = null,
+    /// Whether every clip the run trains on is played whole too (`lab.JudgeSchedule.every_trained_clip`, A1), and every
+    /// trained clip's label, in the fleet's order (`SuperTrackProgress.clip_labels`).
+    every_trained_clip: bool = false,
+    trained_labels: []const []const u8 = &.{},
 };
 
 /// A JUDGEMENT OFF THE TRAINING's CLOCK: its snapshot (`JudgementSnapshot`) and the lists it grows, lent by the
@@ -11561,6 +11565,8 @@ fn snapshotSuperTrackJudgement(
             .minutes = superTrackMinutes(progress),
         },
         .rotation_boxes = if (progress.judges_in_clip_boxes) null else fleet.rotation_boxes,
+        .every_trained_clip = controls.judge.every_trained_clip,
+        .trained_labels = progress.clip_labels[0..trained_clips.len],
     };
     return snapshot;
 }
@@ -11576,6 +11582,90 @@ fn snapshotSuperTrackJudgement(
 /// training's pipe through the job's desk (`LiveRiseDesk`), which the training's thread serves. Memory: the starts and
 /// the files' text in `arena`; the judge's fleets and the live probe's making with `gpa`, freed before it returns;
 /// the lines grow in `lists` with `gpa`.
+/// EVERY TRAINED CLIP JUDGED WHOLE (robotgpu_plan.md v9's A1; `lab.JudgeSchedule.every_trained_clip`): each clip a run
+/// trains on past the judged ones - their mirror images, a database's takes and theirs - played from its first frame
+/// by the judged policy, as the judged clips' "/whole" lines are, each a "<label>/whole" line of judge.csv (a whole
+/// row with no starts row of its own, which the judged clips' readers pass over); then the lot, the judged clips'
+/// wholes (`judged_wholes`) among them, in one line: how many of every trained clip completed whole and their mean
+/// normalised return, against SuperMimic's bar - NablaMimic's paper's measure, over every clip it trains on.
+fn judgeEveryTrainedClip(
+    gpa: Allocator,
+    arena: Allocator,
+    io: Io,
+    snapshot: JudgementSnapshot,
+    judged: ProbedController,
+    judged_wholes: []const track.Judgement,
+    lists: *JudgedLists,
+) !void {
+    const model: *rbt.Model = snapshot.model;
+    const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
+    const whole_clip_start = [_]usize{1};
+    const whole_settings: lab.PolicyJudgeSettings = .{
+        .starts = &whole_clip_start,
+        .task = geno.tracking_task,
+        .bodies = geno.drecon_bodies,
+        .rotation_boxes = snapshot.rotation_boxes,
+    };
+    const iteration: u64 = snapshot.at.iteration;
+    var completed_count: usize = 0;
+    var return_sum: f32 = 0;
+    for (snapshot.clips, snapshot.trained_labels, 0..) |clip, label, clip_index| {
+        const is_judged_clip: bool = clip_index < judged_wholes.len;
+        const whole: track.Judgement = if (is_judged_clip) judged_wholes[clip_index] else switch (judged) {
+            .policy => |file_policy| try lab.judgePolicy(
+                gpa,
+                arena,
+                model,
+                snapshot.body_names,
+                clip,
+                file_policy,
+                whole_settings,
+            ),
+            .learner_actor, .student => |learner| try track.judge(
+                gpa,
+                model,
+                clip,
+                learner.fleet_options,
+                &whole_clip_start,
+                learner.actor,
+            ),
+            .servo => try lab.judgePolicy(gpa, arena, model, snapshot.body_names, clip, null, whole_settings),
+        };
+        const is_completed: bool = whole.failures == 0 and whole.reached_end == whole.starts;
+        const normalised_return: f32 = whole.superMimicNormalisedReturn(scales);
+        completed_count += @intFromBool(is_completed);
+        return_sum += normalised_return;
+        if (is_judged_clip) {
+            continue;
+        }
+        var whole_label_buffer: [96]u8 = undefined;
+        const whole_label: []const u8 = try bufPrint(&whole_label_buffer, "{s}/whole", .{label});
+        try lab.JudgeLog.appendLine(
+            gpa,
+            &lists.judgements,
+            snapshot.at.rounds,
+            iteration,
+            snapshot.at.minutes,
+            whole_label,
+            whole,
+        );
+        const completed: []const u8 = if (is_completed) "completed" else "fell";
+        say(io, "judged at iteration {d}, {s} whole (trained): {s}, normalised return {d:.3}", .{
+            iteration,
+            label,
+            completed,
+            normalised_return,
+        });
+    }
+    const clip_count: usize = snapshot.clips.len;
+    const mean_return: f32 = if (clip_count > 0) return_sum / _f32(clip_count) else 0;
+    const bar: lab.JudgeLog.SuccessBar = .{};
+    const meets_the_bar: bool = completed_count == clip_count and mean_return >= bar.normalised_return;
+    const verdict: []const u8 = if (meets_the_bar) "SuperMimic's success over every trained clip" else "short of it";
+    say(io, "judged at iteration {d}, EVERY TRAINED CLIP (A1): {d} of {d} completed whole, their mean normalised " ++
+        "return {d:.3} - {s}", .{ iteration, completed_count, clip_count, mean_return, verdict });
+}
+
 fn judgeSuperTrackSnapshot(
     gpa: Allocator,
     arena: Allocator,
@@ -11630,6 +11720,8 @@ fn judgeSuperTrackSnapshot(
             live_rises = try LiveProbeRises.init(gpa, io, live_probe);
         }
     }
+    // Each judged clip's whole judgement, kept for every trained clip's line (A1) where the schedule asks it.
+    const judged_wholes: []track.Judgement = try arena.alloc(track.Judgement, judged_clips.len);
     for (judged_clips, judged_labels, 0..) |clip, clip_label, clip_index| {
         // A start every `starts_seconds` of the clip (`lab.JudgeSchedule`), in its own frames: a frame apart at least.
         const frames_between_starts: f32 = @max(snapshot.starts_seconds / clip.frame_time, 1);
@@ -11700,6 +11792,7 @@ fn judgeSuperTrackSnapshot(
         }
         try lab.JudgeLog.appendLine(gpa, &lists.judgements, rounds, iteration, minutes, clip_label, judgement);
         try lab.JudgeLog.appendLine(gpa, &lists.judgements, rounds, iteration, minutes, whole_label, whole);
+        judged_wholes[clip_index] = whole;
         try probeAndRecord(
             gpa,
             arena,
@@ -11788,6 +11881,9 @@ fn judgeSuperTrackSnapshot(
             quality.contactAgreement(),
             quality.penetrationMm(),
         });
+    }
+    if (snapshot.every_trained_clip) {
+        try judgeEveryTrainedClip(gpa, arena, io, snapshot, judged, judged_wholes, lists);
     }
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
     try writeWhole(arena, io, judgements_path, lists.judgements.items);
@@ -15390,12 +15486,31 @@ fn runDynaFlow(
     var success_said: bool = false;
     const started: ClockReading = .now(machine_share);
     var judging_ms: f64 = 0;
+    // THE TRAINING TOLD TO THE FLEET before each round (`track.Fleet.tellTraining`, as N4a's trainer tells its own,
+    // robotgpu_plan.md v9's B5): the run's hours and the recent rounds' ended episodes - falls and the deviation's
+    // ends with them - so pushes that wait for the training's take-off, or open along the clock's line, begin and open
+    // here too.
+    var recent_rounds: RecentRounds = .{};
+    var minutes_told: f32 = minutes_before;
+    const characters: u64 = fleet.options.envs;
     while (true) {
+        const pushes_waited: bool = !fleet.pushesHaveBegun();
+        fleet.tellTraining(minutes_told / 60.0, recent_rounds.recentFailures(seconds_a_decision, characters));
+        const run_pushes: bool = fleet.options.pushes.rate_per_second > 0 or fleet.options.pushes.every > 0;
+        const pushes_begin_now: bool = run_pushes and pushes_waited and fleet.pushesHaveBegun();
+        if (pushes_begin_now) {
+            say(io, "geno_trainer: the pushes begin at round {d}, {d:.1} minutes trained", .{
+                dynaflow_run.rounds,
+                minutes_told,
+            });
+        }
         const measures: dynaflow_learner.RoundMeasures = try dynaflow_run.learnRound();
         const iteration: u64 = dynaflow_run.rounds;
         const elapsed_ms: f64 = ClockReading.now(machine_share).workingMsSince(started);
         const minutes_here: f32 = @floatCast(@max(elapsed_ms - judging_ms, 0) / 60_000.0);
         const minutes: f32 = minutes_before + minutes_here;
+        recent_rounds.add(dynaflow_run.decisionsARound(), measures.ended);
+        minutes_told = minutes;
         const lived_seconds: f32 = _f32(dynaflow_run.decisionsARound()) * seconds_a_decision;
         const falls_every: f32 = lived_seconds / _f32(@max(measures.ended, 1));
         const statistics: track_gradient.Statistics = measures.statistics;
@@ -15660,6 +15775,12 @@ fn runSuperTrack(
     // DynaFlow+'s action form, where its switch is on (`robot_dynaflow_trainer.Recipe.command`; dynaflow_plan.md 5.3a).
     if (settings.dynaflow.enabled) {
         fleet_options.command = settings.dynaflow.command;
+        // Its deviation end, where the recipe sets one (`Recipe.deviation_end`): the root that far from its reference's
+        // ends an episode, beside SuperMimic's fall (`track.Task.drift_end`).
+        const ends_at_a_deviation: bool = settings.dynaflow.deviation_end > 0;
+        if (ends_at_a_deviation) {
+            fleet_options.task.drift_end = settings.dynaflow.deviation_end;
+        }
     }
     // A run tracking a flow's rollouts starts its characters on them alone: the motion capture before them is the
     // judge's (`RunClips.firstTrainedClip`); a run with get-ups baked as ways never starts on them, its last clips.

@@ -2243,6 +2243,11 @@ pub const Task = struct {
     /// SuperMimic's fall in the fleet's metres (`taskTermination`), which the fleet puts in `termination`'s place
     /// once it has measured them.
     termination_rule: TerminationRule = .task_limits,
+    /// THE DEVIATION END (dynaflow_plan.md 5.4's 4a; robotgpu_plan.md v9's B3): under SuperMimic's fall rule, an
+    /// episode also ends when the root is this far from its reference's root, in metres (`Termination.root_position`)
+    /// - so a chunk learner's window at a low flow time, playing the motions' mean, ends where its reference is lost
+    /// and the next window starts on it. The task's own limits keep theirs. Off by default.
+    drift_end: f32 = 1.0e30,
     /// Bodies whose floor contact is never UNEXPECTED (`TrackingError.unexpected_contact`): the ones the robot
     /// stands on. A foot is down through every stance while the reference lifts it into each swing, and a
     /// character a few frames behind still has it down - that is lag, not a fall. Named per ROBOT, never per
@@ -2280,11 +2285,17 @@ pub fn fallTermination(task: Task, metres_scale: f32) Termination {
 /// `fall_tilt`, every other limit off (`rbt.superMimicTermination`). The task's grace after a reset is kept either way.
 ///
 /// Worked, for Geno (metres 1.049): an episode ends when his hips are 0.262 m higher or lower than the reference's,
-/// or lean 0.8 further from upright, measured as the vertical part of their up axis - whatever his joints do.
+/// or lean 0.8 further from upright, measured as the vertical part of their up axis - whatever his joints do. Under
+/// SuperMimic's fall an episode also ends at the task's deviation end (`Task.drift_end`, off by default): the root that
+/// far from the reference's. A fall is still a fall alone (`fallTermination`, what `Fleet.fallen` watches).
 pub fn taskTermination(task: Task, metres_scale: f32) Termination {
     switch (task.termination_rule) {
         .task_limits => return task.termination,
-        .super_mimic_fall => return fallTermination(task, metres_scale),
+        .super_mimic_fall => {
+            var fall_or_drift: Termination = fallTermination(task, metres_scale);
+            fall_or_drift.root_position = task.drift_end;
+            return fall_or_drift;
+        },
     }
 }
 

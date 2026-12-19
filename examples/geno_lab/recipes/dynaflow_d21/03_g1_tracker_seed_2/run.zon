@@ -1,10 +1,11 @@
-// D21's ABLATIONS (robotgpu_plan.md v8, 6.2 D21, decided Dec 19), RUN 3 OF 3 - THE CONTROL AT SEED 2. The thirteenth
+// D21's ABLATIONS (robotgpu_plan.md v8, 6.2 D21, decided Dec 19), RUN 3 OF 4 - THE CONTROL AT SEED 2. The thirteenth
 // night's run 2 unchanged but for its seed and its length: the tracker's form, the recipe that passed G1 at round 432.
 // THE CONTROL: the thirteenth night's run 2 (../../thirteenth_night/portable/02_dynaflow_g1_attempt.zon), this
 // recipe in the tracker's form at seed 1 - on the starts 0.424, 0.555, 0.605, 0.687 at rounds 48 to 192, 0.904 at 432,
 // where every whole clip was completed (0.951): G1 passed at round 432 (robotgpu_plan.md v8, the journal, Dec 19).
-// Read at equal rounds with scripts/geno_judge_table.py beside it: this run's distance from it, round by round, is the
-// spread one recipe's two seeds leave - what 01's and 02's distances from the control are read against.
+// Read at equal rounds with scripts/geno_judge_table.py beside 04, the same recipe at seed 1 on the same build and
+// judge: their distance, round by round, is the spread one recipe's two seeds leave - what 01's and 02's distances
+// from the control are read against.
 // THE BAR (written before the run): none - the noise bar of 01 and 02.
 .{
     .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },

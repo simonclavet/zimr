@@ -91,6 +91,11 @@ pub const Recipe = struct {
     /// clip's first frame, twice: every site masked (free) and every site given. Commanded by pose only: a tracker's
     /// choices are offsets on its reference, so even free it would follow the clip.
     judge_generation: bool = false,
+    /// THE DEVIATION END (dynaflow_plan.md 5.4's 4a; robotgpu_plan.md v9's B3): the training fleet's episodes also end
+    /// with the root this far from its reference's, in metres (`track.Task.drift_end`) - so a low flow time's window,
+    /// playing the motions' mean, ends where its reference is lost and the critic's targets keep no tail of recoveries
+    /// from far off. The paper's failure rule's distance is 0.35 m; tracking RL's usual half a metre. 0: off.
+    deviation_end: f32 = 0,
     /// A CHUNK POLICY FROM ANOTHER RUN's FILE (`policy_file_name`; `Run.readPolicy`): its path from this run's folder
     /// ("../03_dynaflow_h3/chunk_policy.znet"), read at the run's start - its trained weights trained on, its average
     /// judged - and refused where it was laid out for another policy or commands otherwise. Empty, the policy starts
@@ -102,6 +107,10 @@ pub const Recipe = struct {
     pub fn problem(recipe: Recipe) ?[]const u8 {
         if (recipe.chunk_decisions == 0) {
             return "learner.supertrack.dynaflow.chunk_decisions: 1 or more";
+        }
+        const deviation_end_usable: bool = recipe.deviation_end >= 0 and recipe.deviation_end < 1.0e3;
+        if (!deviation_end_usable) {
+            return "learner.supertrack.dynaflow.deviation_end: 0 (off) or a distance in metres";
         }
         if (recipe.times_ahead.len == 0) {
             return "learner.supertrack.dynaflow.times_ahead: one time ahead at least";
@@ -121,22 +130,16 @@ pub const Recipe = struct {
     }
 };
 
-/// WHAT A DYNAFLOW+ RUN's FLEET MAY NOT HAVE YET, by its field's name in a recipe - or null. Two things the chunk
-/// learner does not do: it tells its fleet no training hours (`track.Fleet.tellTraining`, N4a's trainer's), so pushes
-/// that wait for a take-off or open along a line would wait for ever - and the skips and blends begin with them; and
-/// it reads a chunk's X_1 once, at the chunk's first decision (`dynaflow.ChunkTerms.startChunk`), so a reference that
-/// skips or blends inside a chunk leaves the chunk's later blocks behind it. Pushes at a rate from the run's start,
-/// their range whole, move no reference and wait for nothing: those it takes.
+/// WHAT A DYNAFLOW+ RUN's FLEET MAY NOT HAVE YET, by its field's name in a recipe - or null. The chunk learner reads
+/// a chunk's X_1 once, at the chunk's first decision (`dynaflow.ChunkTerms.startChunk`), so a reference that skips or
+/// blends inside a chunk leaves the chunk's later blocks behind it: skips and blends are refused. Pushes are not: they
+/// move no reference, and since Dec 19 the trainer tells the fleet its training hours and recent failures before each
+/// round (geno_trainer's `runDynaFlow`, robotgpu_plan.md v9's B5), so pushes that wait for a take-off or open along a
+/// line begin and open as N4a's do.
 pub fn fleetProblem(
-    pushes: track.Pushes,
     skips: track.ReferenceSkips,
     blends: track.ReferenceBlends,
 ) ?[]const u8 {
-    const pushes_wait: bool = pushes.take_off_seconds > 0 or pushes.full_hours > 0;
-    if (pushes_wait) {
-        return "learner.supertrack.pushes: DynaFlow+ tells its fleet no training hours yet - take_off_seconds 0 " ++
-            "and full_hours 0 (pushes from the run's start, their range whole), or none";
-    }
     if (skips.rate_per_second > 0) {
         return "learner.supertrack.skips: a chunk's target is read at its first decision, and a skip inside it " ++
             "leaves it behind - rate_per_second 0 with dynaflow";

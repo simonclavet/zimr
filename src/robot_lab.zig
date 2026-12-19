@@ -309,10 +309,16 @@ fn decisionProblem(comptime prefix: []const u8, decimation: u32, beta: f32) ?[]c
 /// AND FROM HOW MANY STARTS: a start every `starts_seconds` of each judged clip - the returns' probes' three times as
 /// far apart. A judgement's physics is its starts', each lived for seconds on the CPU, so its cost goes as their
 /// count: a dry run, whose numbers mean nothing, takes one or two a clip (`GenoRun.dryRun`).
+///
+/// AND OVER EVERY TRAINED CLIP, where `every_trained_clip` asks (robotgpu_plan.md v9's A1): each clip the run trains on
+/// past the judged ones - their mirror images, a database's takes and theirs - played whole from its first frame too,
+/// SuperMimic's evaluation over every clip, NablaMimic's paper's measure. Its physics is every trained clip's length
+/// once: for the 14 takes with their mirrors, about 96 minutes of motion a judgement.
 pub const JudgeSchedule = struct {
     at_iterations: []const u64 = &.{ 100, 200, 300, 500, 1_000, 1_300, 1_500, 2_000, 3_000 },
     every_iterations: u64 = 1_000,
     starts_seconds: f32 = 1,
+    every_trained_clip: bool = false,
 
     /// Whether a run is judged at `iteration`: one of the rows, or a multiple of the interval. Never at 0, before any
     /// training.
@@ -3543,7 +3549,7 @@ pub const GenoRun = struct {
                 if (dynaflow_recipe.problem()) |why| {
                     return why;
                 }
-                if (dynaflow_trainer.fleetProblem(settings.pushes, settings.skips, settings.blends)) |why| {
+                if (dynaflow_trainer.fleetProblem(settings.skips, settings.blends)) |why| {
                     return why;
                 }
             }
@@ -3737,8 +3743,15 @@ pub const GenoRun = struct {
         // start every half minute of a clip - one or two a clip - and the probe's hardest push alone. Every path of
         // the judge and of each probe is still taken. A judgement lives its episodes on the CPU's physics, whatever
         // the run trains on, and at a recipe's own starts that physics is most of a dry run's time.
+        // Every trained clip judged whole where the run asks it (A1): its path taken too, at its own cost - a
+        // database's whole takes.
         const dry_starts_seconds: f32 = 30;
-        dry.controls.judge = .{ .at_iterations = &.{1}, .every_iterations = 0, .starts_seconds = dry_starts_seconds };
+        dry.controls.judge = .{
+            .at_iterations = &.{1},
+            .every_iterations = 0,
+            .starts_seconds = dry_starts_seconds,
+            .every_trained_clip = run.controls.judge.every_trained_clip,
+        };
         const probe_speeds: []const f32 = run.controls.probe.speeds;
         if (probe_speeds.len > 1) {
             dry.controls.probe.speeds = probe_speeds[probe_speeds.len - 1 ..];

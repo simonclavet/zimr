@@ -619,6 +619,88 @@ test "the explainer's three bumps read as the explainer reads them: v, u and the
     }
 }
 
+test "the label's spread, by the posterior, integrates to the second moment of e - x: 1.7's floor by a second road" {
+    // E (e - x)^2 = 1 + E x^2 (e independent, of mean 0) is the label's second moment, Var(e - x | z) + v^2, averaged
+    // over z ~ p_t and t: summed here with `lossFloor`'s own quadrature - each row's columns by their spacing, the rows
+    // by the trapezoid - so the two roads differ in their integrands alone. At t = 0 the noise is free of the data:
+    // the label's variance there is the noise's, 1.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    var scratch_pairs: exact.PairsThrough = undefined;
+    var target_second_moment: f64 = 0.0;
+    for (mixture.weights, 0..) |weight, atom_index| {
+        const atom_x: f64 = target.sampleX(atom_index);
+        target_second_moment += weight * (atom_x * atom_x + Mixture.atom_width * Mixture.atom_width);
+    }
+    var time_average: f64 = 0.0;
+    for (&tables.rows, 0..) |*row, row_index| {
+        const time: f64 = exact.rowTime(row_index);
+        var row_sum: f64 = 0.0;
+        for (row.densities, row.velocities, 0..) |density, velocity, column_index| {
+            const is_the_data: bool = time == 0.0;
+            const spread: f64 = if (is_the_data) 1.0 else exact.labelSpread(
+                mixture,
+                time,
+                exact.columnX(column_index),
+                &scratch_pairs,
+            );
+            row_sum += density * (spread * spread + velocity * velocity) * exact.column_spacing;
+        }
+        const is_end_row: bool = row_index == 0 or row_index == exact.step_rows;
+        const trapezoid_weight: f64 = if (is_end_row) 0.5 else 1.0;
+        time_average += trapezoid_weight * row_sum / _f64(exact.step_rows);
+    }
+    // The columns' sum against the features' widths (0.3, sampled every 0.031) and the board's cut tails (1e-4).
+    try expect(@abs(time_average - (1.0 + target_second_moment)) < 2.0e-3);
+}
+
+test "MeanFlow's errors through a point, from 10,000 drawn pairs, average to zero: its aim is iMF's, only noisier" {
+    // 1.11: MeanFlow's compound error for a pair is [u + (t - r) d_t u] - A (e - x), A = 1 - (t - r) d_z u. Drawn
+    // here from the posterior itself - an atom by its share, then x about its posterior mean - not from 1.11's
+    // algebra: their mean is zero within three standard errors.
+    const mixture: Mixture = try twoBumpsMixture();
+    var scratch_pairs: exact.PairsThrough = undefined;
+    var pairs: exact.PairsThrough = undefined;
+    var generator: Random.DefaultPrng = .init(19);
+    const random: Random = generator.random();
+    for ([_][2]f64{ .{ 1.0, 0.0 }, .{ 0.7, 0.3 }, .{ 0.5, 0.0 } }) |times| {
+        const time: f64 = times[0];
+        const landing_time: f64 = times[1];
+        const place: f64 = exact.placeOfRank(mixture, time, 0.6);
+        const chord: exact.ChordAnswer = exact.chordAnswer(mixture, time, place, landing_time, &scratch_pairs);
+        const chord_length: f64 = time - landing_time;
+        const place_free_part: f64 = chord.average_velocity + chord_length * chord.time_rate;
+        const stretch: f64 = 1.0 - chord_length * chord.place_rate;
+        exact.pairsThrough(mixture, time, place, &pairs);
+        const posterior_spread: f64 = Mixture.atom_width * time / exact.pathSpread(time);
+        const draw_count: usize = 10_000;
+        var error_sum: f64 = 0.0;
+        var error_square_sum: f64 = 0.0;
+        for (0..draw_count) |_| {
+            const share_drawn: f64 = random.float(f64);
+            var cumulative_share: f64 = 0.0;
+            var atom_mean: f64 = pairs.data_xs[0];
+            for (pairs.shares, pairs.data_xs) |share, data_x| {
+                cumulative_share += share;
+                atom_mean = data_x;
+                if (cumulative_share >= share_drawn) {
+                    break;
+                }
+            }
+            const data_x: f64 = atom_mean + posterior_spread * random.floatNorm(f64);
+            const noise_x: f64 = (place - (1.0 - time) * data_x) / time;
+            const mean_flow_error: f64 = place_free_part - stretch * (noise_x - data_x);
+            error_sum += mean_flow_error;
+            error_square_sum += mean_flow_error * mean_flow_error;
+        }
+        const count: f64 = _f64(draw_count);
+        const error_mean: f64 = error_sum / count;
+        const error_spread: f64 = sqrt(@max(0.0, error_square_sum / count - error_mean * error_mean));
+        try expect(@abs(error_mean) < 3.0 * error_spread / sqrt(count) + 1.0e-3);
+    }
+}
+
 test "a row's landings on another are its ranks' places there, as the row's own quantiles read them" {
     const mixture: Mixture = try twoBumpsMixture();
     const tables: *exact.Tables = try freshTables(mixture);

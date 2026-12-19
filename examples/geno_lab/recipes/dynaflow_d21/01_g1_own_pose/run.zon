@@ -1,5 +1,5 @@
 // D21's ABLATIONS (robotgpu_plan.md v8, 6.2 D21, decided Dec 19 - Simon: "If you still recommand (a) i guess ok. We
-// will need good ablations to check"), RUN 1 OF 3 - THE G1 ATTEMPT COMMANDED FROM THE BODY's OWN POSE. The thirteenth
+// will need good ablations to check"), RUN 1 OF 4 - THE G1 ATTEMPT COMMANDED FROM THE BODY's OWN POSE. The thirteenth
 // night's run 2 - DynaFlow+'s rung 3 with every switch DF8 favoured, which passed G1 in the tracker's form - with one
 // change: the action a pose command measured from the body's own pose (`track.CommandForm.own_pose`): each joint's
 // numbers a move from where it stands at the decision's start, in its range's units, so a command of zero holds the
@@ -8,8 +8,9 @@
 // THE CONTROL: the thirteenth night's run 2 (../../thirteenth_night/portable/02_dynaflow_g1_attempt.zon), this
 // recipe in the tracker's form at seed 1 - on the starts 0.424, 0.555, 0.605, 0.687 at rounds 48 to 192, 0.904 at 432,
 // where every whole clip was completed (0.951): G1 passed at round 432 (robotgpu_plan.md v8, the journal, Dec 19).
-// Read at equal rounds with scripts/geno_judge_table.py beside it and beside 03 (the same control at seed 2: the
-// spread one recipe's two seeds leave, against which a difference here is read).
+// Read at equal rounds with scripts/geno_judge_table.py beside 04 (that control again, judged as D22 judges since
+// Dec 19, in the training fleet's boxes) and 03 (the control at seed 2: the spread one recipe's two seeds leave,
+// against which a difference here is read).
 // THE BAR (written before the run): G1's - N4a's success on the minute's four clips at t0 = 0.99, every whole clip
 // completed from its first frame, their normalised return 0.82 or more, by round 432. PASSED: the pose path holds,
 // and DF9's generation stands on it. Short of it: its distance from the control at equal rounds, against 03's spread,
@@ -27,7 +28,6 @@
             .dynaflow = .{
                 .enabled = true,
                 .command = .own_pose,
-
                 .floor_terms = true,
                 .objective = .by_regime,
                 .chunk_exploration = .first_decision,
