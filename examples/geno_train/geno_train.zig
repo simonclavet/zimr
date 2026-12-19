@@ -65,7 +65,7 @@ const translation = zm.translation;
 const scaling = zm.scaling;
 
 const geno = z.robot_geno;
-const dance_zclip = @embedFile("dance.zclip");
+const dance_zclip = @import("assets").geno_train_dance;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };

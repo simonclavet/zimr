@@ -4249,11 +4249,10 @@ const zn_mlp_entries: [zn_mlp_kernel_names.kernels.len][]const u8 = entries: {
     break :entries names;
 };
 
-/// geno_lab: the training lab. Embeds the dance clip the training page trains on (`examples/geno_ppo/dance.zclip`),
-/// the one file both read.
+/// geno_lab: the training lab. Its dance clip, the one the training page trains on, comes from the asset table
+/// (`geno_dance`, the app's `.assets`).
 fn configureGenoLab(ctx: AppContext, mod: *Module) void {
     const b: *std.Build = ctx.b;
-    mod.addAnonymousImport("geno_dance_zclip", .{ .root_source_file = b.path("examples/geno_ppo/dance.zclip") });
     // THE KIT AT THE LAB's SIZES, for the get-ups the native lab samples from a run's kept flow
     // (`robot_lab.LiveFlow`): a flow's networks hold tens of millions of weights, past the pages' buffers, so the lab
     // has the kit's module of its own, beside its own sizes as the trainer's is (`zn_mlp_lab`), and its kernels as
@@ -4278,18 +4277,6 @@ fn configureGenoLab(ctx: AppContext, mod: *Module) void {
     kernel_mod.addImport("zm", ctx.zimrmath_mod);
     kernel_mod.addImport("robot", robot_mod);
     mod.addImport("zn_mlp_lab", kernel_mod);
-}
-
-/// geno_mirror: Geno's clips and their mirror images. Embeds the minute's four baked clips and their mirrored twins,
-/// from where the trainer embeds them (`examples/geno_ppo/`).
-fn configureGenoMirror(ctx: AppContext, mod: *Module) void {
-    const clip_names = [_][]const u8{ "dance", "getup", "walk", "run" };
-    for (clip_names) |clip_name| {
-        const original: LazyPath = ctx.b.path(ctx.b.fmt("examples/geno_ppo/{s}.zclip", .{clip_name}));
-        const mirrored: LazyPath = ctx.b.path(ctx.b.fmt("examples/geno_ppo/{s}_mirrored.zclip", .{clip_name}));
-        mod.addAnonymousImport(ctx.b.fmt("geno_{s}_zclip", .{clip_name}), .{ .root_source_file = original });
-        mod.addAnonymousImport(ctx.b.fmt("geno_{s}_mirrored_zclip", .{clip_name}), .{ .root_source_file = mirrored });
-    }
 }
 
 /// geno_dance: the skinned-character viewer. Embeds the engine WGSL so its shadow and
@@ -6520,7 +6507,25 @@ pub fn build(b: *std.Build) void {
     });
     take_bake_exe.root_module.addImport("cli", cli_mod);
     take_bake_exe.root_module.addImport("codecs", take_bake_codecs_mod);
-    const asset_bakers: asset_pipeline.Bakers = .{ .mesh_bake = mesh_bake_exe, .take_bake = take_bake_exe };
+    // The clip baker (src/robot_bake_clip.zig): a capture copied onto Geno or retargeted onto a robot, as a clip.
+    // Rooted in src/ to reach the robot files, as robot_clip_bake is; ReleaseFast for the baseline CPU, as the take
+    // baker is.
+    const clip_bake_pipeline_exe: *Compile = b.addExecutable(.{
+        .name = "robot_bake_clip",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/robot_bake_clip.zig"),
+            .target = baker_target,
+            .optimize = .ReleaseFast,
+        }),
+    });
+    clip_bake_pipeline_exe.root_module.addImport("zm", zimrmath_mod);
+    clip_bake_pipeline_exe.root_module.addImport("cli", cli_mod);
+    _ = addEngineOptionsAndRobot(b, clip_bake_pipeline_exe.root_module, build_opts_wgpu, zimrmath_mod);
+    const asset_bakers: asset_pipeline.Bakers = .{
+        .mesh_bake = mesh_bake_exe,
+        .take_bake = take_bake_exe,
+        .clip_bake = clip_bake_pipeline_exe,
+    };
     const zimr_assets: *AssetPipeline = .init(b, "assets/assets.zon", asset_bakers);
     // tools/asset_corpus.zig: holds each baked file to the corpus beside its table (`asset-corpus`, below) - zimr's,
     // and every project's.
@@ -7954,7 +7959,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "geno_dance",
             .title = "zimr - geno + mocap",
-            .assets = &.{ "dance1_from_20s", "geno_stance" },
+            .assets = &.{ "dance1_from_20s", "geno_stance", "geno_fbx", "drop_kick_fbx" },
             .configure = configureGenoDance,
         },
         .{
@@ -8543,14 +8548,14 @@ pub fn build(b: *std.Build) void {
             // ever simulated.
             .name = "geno_fit",
             .title = "zimr - Geno's body, on the captures",
-            .assets = &.{ "geno_bind", "fall_and_get_up", "dance2_first_10s" },
+            .assets = &.{ "geno_bind", "fall_and_get_up", "dance2_first_10s", "geno_fbx" },
         },
         .{
             // Geno's skinned mesh playing a kinematic flow's rollouts - motion sampled from noise by the flow the
             // geno trainer learned on LAFAN1, packed by tools/flow_pack.zig (`zig build flow-pack`).
             .name = "flow_player",
             .title = "zimr - a flow's dreams, on Geno",
-            .assets = &.{"geno_bind"},
+            .assets = &.{ "geno_bind", "geno_fbx" },
         },
         .{
             // Geno as a physical robot: its model from the fixture, on a floor, pulled through a copied
@@ -8564,14 +8569,23 @@ pub fn build(b: *std.Build) void {
             // the tracking pages ask a character to follow, and what its feet are doing while they do.
             .name = "getup_frames",
             .title = "zimr - the get-up reference, frame by frame",
-            .assets = &.{"fall_and_get_up"},
+            .assets = &.{ "fall_and_get_up", "flex2_getup", "humanoid_flex2_xml" },
         },
         .{
             // Geno's four clips and their mirror images, side by side on the symmetric robot - the references
             // the trainer embeds, posed frame by frame, and how far each mirrored body is from its partner's.
             .name = "geno_mirror",
             .title = "zimr - Geno's clips, mirrored",
-            .configure = configureGenoMirror,
+            .assets = &.{
+                "geno_dance",
+                "geno_dance_mirrored",
+                "geno_getup",
+                "geno_getup_mirrored",
+                "geno_walk",
+                "geno_walk_mirrored",
+                "geno_run",
+                "geno_run_mirrored",
+            },
         },
         .{
             // SuperTrack on the device: the characters stepped on the CPU, the ring, the world model
@@ -8579,6 +8593,7 @@ pub fn build(b: *std.Build) void {
             // stages with their backward pairs, the loss, Adam, and the latent model's own five.
             .name = "track_train",
             .title = "zimr - SuperTrack, learned on this device",
+            .assets = &.{ "flex2_getup", "humanoid_flex2_xml" },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -8598,6 +8613,7 @@ pub fn build(b: *std.Build) void {
             // stages with their backward pairs, the loss, Adam, and the latent model's own five.
             .name = "geno_train",
             .title = "zimr - SuperTrack on Geno, learned on this device",
+            .assets = &.{"geno_train_dance"},
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -8616,6 +8632,7 @@ pub fn build(b: *std.Build) void {
             // planning on the CPU - the same robot.zig cartpole on both sides.
             .name = "getup_train",
             .title = "zimr - getting up, learned on this device",
+            .assets = &.{ "flex2_getup", "flex2_dance", "humanoid_flex2_xml" },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -8633,6 +8650,7 @@ pub fn build(b: *std.Build) void {
             // planning on the CPU - the same robot.zig cartpole on both sides.
             .name = "geno_ppo",
             .title = "zimr - PPO on Geno, learned on this device",
+            .assets = &.{"geno_dance"},
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -8648,6 +8666,7 @@ pub fn build(b: *std.Build) void {
             // geno_ppo's, and its dance clip.
             .name = "geno_lab",
             .title = "zimr - the training lab",
+            .assets = &.{"geno_dance"},
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -10084,6 +10103,8 @@ pub fn build(b: *std.Build) void {
     // The take baker's own tests too (its options, its inputs' MD5): every take the check holds was baked by it.
     const take_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.take_bake.root_module });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(take_bake_tests).step);
+    const clip_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.clip_bake.root_module });
+    asset_corpus_cmd.step.dependOn(&b.addRunArtifact(clip_bake_tests).step);
     const asset_corpus_step: *Step = steps.check(
         "asset-corpus",
         "Hold every baked file of assets/assets.zon to assets/asset_corpus.txt",

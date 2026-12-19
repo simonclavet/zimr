@@ -33,11 +33,37 @@
         // Walking, whole.
         .{ .name = "walk", .bvh = "assets/lafan1/walk1_subject2.bvh" },
     },
+    // A robot's clip (src/robot_bake_clip.zig, ZCLIP001), kept in the tree (store `tree`): programs embed the
+    // checked-in file; `asset-corpus` bakes each afresh and fails on a file that is not that bake, and
+    // `asset-corpus-refresh` rewrites it. The pose is Geno's bind pose for a copy, the stance a retarget starts from.
+    .clips = .{
+        // Onto Geno - each frame copied into his joints, then rested on the floor (robot_geno's baking test).
+        .{ .name = "geno_train_dance", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 600, .tree = "examples/geno_train/dance.zclip" },
+        .{ .name = "geno_dance", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 1200, .tree = "examples/geno_ppo/dance.zclip" },
+        .{ .name = "geno_dance_mirrored", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 300, .count = 1200, .tree = "examples/geno_ppo/dance_mirrored.zclip" },
+        .{ .name = "geno_getup", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 0, .count = 1080, .tree = "examples/geno_ppo/getup.zclip" },
+        .{ .name = "geno_getup_mirrored", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 0, .count = 1080, .tree = "examples/geno_ppo/getup_mirrored.zclip" },
+        .{ .name = "geno_walk", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 120, .count = 660, .tree = "examples/geno_ppo/walk.zclip" },
+        .{ .name = "geno_walk_mirrored", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "examples/geno_ppo/walk_mirrored.zclip" },
+        .{ .name = "geno_run", .bvh = "assets/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 120, .count = 660, .tree = "examples/geno_ppo/run.zclip" },
+        .{ .name = "geno_run_mirrored", .bvh = "assets/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "examples/geno_ppo/run_mirrored.zclip" },
+        // Onto humanoid_flex2 by inverse kinematics, smoothed and lifted (robot_clip_bake's jobs).
+        .{ .name = "flex2_getup", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 14.5, .first = 540, .count = 300, .tree = "examples/getup_train/getup.zclip" },
+        .{ .name = "flex2_walk", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 12.0, .tree = "assets/lafan1/walk1_subject2.zclip" },
+        .{ .name = "flex2_dance", .bvh = "assets/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "examples/getup_train/dance.zclip" },
+    },
     // A file embedded as it is - for what reads its text itself: one copy in the tree, however many pages embed it.
     .files = .{
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/Geno_stance.bvh" },
         // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).
         .{ .name = "geno_bind", .path = "src/tests/fixtures/robot/geno_bind.bvh" },
+        // Geno, the skinned character (`draw3d.loadFbxModel`): 14 ms to load natively (asset_pipeline_plan.md, 2.3),
+        // so embedded as it is - one copy where there were four.
+        .{ .name = "geno_fbx", .path = "assets/Geno.fbx" },
+        // Mixamo's drop kick, geno_dance's second character and its motion.
+        .{ .name = "drop_kick_fbx", .path = "assets/Drop_Kick.fbx" },
+        // humanoid_flex2, the robot the getting-up pages train and draw (MJCF, read by the pages' importer).
+        .{ .name = "humanoid_flex2_xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
     },
 }

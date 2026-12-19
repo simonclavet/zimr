@@ -60,6 +60,36 @@ pub const TakeRow = struct {
     count: u32 = 0,
 };
 
+/// How a clip is made of its capture (`src/robot_bake_clip.zig`).
+pub const ClipMethod = enum {
+    /// Onto Geno, whose model is made from his skeleton: each frame written into his joints, then rested on the floor.
+    copy,
+    /// Onto another robot by inverse kinematics, smoothed and lifted clear of the floor.
+    retarget,
+};
+
+/// A robot's clip (`src/robot_bake_clip.zig`, ZCLIP001), kept in the tree - its baker needs the robot family, which
+/// changes often, so programs embed the checked-in file and only the corpus bakes it afresh, to hold the file to it
+/// (store `tree`, D2).
+pub const ClipRow = struct {
+    name: []const u8,
+    /// The .bvh capture, the robot's MJCF, and the pose file - Geno's bind pose for a copy, the stance a retarget
+    /// starts from - each from the root of the table's package.
+    bvh: []const u8,
+    robot: []const u8,
+    pose: []const u8,
+    method: ClipMethod,
+    /// A copy of the capture's mirror image.
+    mirrored: bool = false,
+    /// How much of the capture a retarget sees.
+    seconds: f32 = 0,
+    /// The window kept: `count` frames from `first`; 0 for every frame from `first` on.
+    first: u32 = 0,
+    count: u32 = 0,
+    /// The checked-in clip, which programs embed and `asset-corpus-refresh` rebakes in place.
+    tree: []const u8,
+};
+
 /// A file embedded as it is: no baker, one copy in the tree for every program that embeds it.
 pub const FileRow = struct {
     name: []const u8,
@@ -71,11 +101,12 @@ pub const FileRow = struct {
 pub const Table = struct {
     proxy_meshes: []const ProxyMeshRow = &.{},
     takes: []const TakeRow = &.{},
+    clips: []const ClipRow = &.{},
     files: []const FileRow = &.{},
 };
 
 /// What a baked file is, and so which baker makes it and how a program embeds it.
-pub const Kind = enum { proxy_mesh, take, file };
+pub const Kind = enum { proxy_mesh, take, clip, file };
 
 /// A row of the table, found by its name: its kind, and its place in its kind's list.
 const RowPlace = struct {
@@ -89,7 +120,20 @@ pub const Bakers = struct {
     mesh_bake: *Compile,
     /// `tools/bake_take.zig`: a .bvh capture's window into a take (ZTAKE001).
     take_bake: *Compile,
+    /// `src/robot_bake_clip.zig`: a capture onto a robot, as a clip (ZCLIP001).
+    clip_bake: *Compile,
 };
+
+/// A clip row's options, as its baker reads them and the corpus hashes them.
+fn clipOptions(owner: *Build, row: ClipRow) []const u8 {
+    return owner.fmt("method={s} mirrored={d} seconds={d} first={d} count={d}", .{
+        @tagName(row.method),
+        @intFromBool(row.mirrored),
+        row.seconds,
+        row.first,
+        row.count,
+    });
+}
 
 /// A take row's options, as its baker reads them and the corpus hashes them: the one text both take.
 fn takeOptions(owner: *Build, row: TakeRow) []const u8 {
@@ -201,6 +245,9 @@ pub const AssetPipeline = struct {
         for (pipeline.table.takes, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .take, .index = index });
         }
+        for (pipeline.table.clips, 0..) |row, index| {
+            pipeline.addRow(row.name, .{ .kind = .clip, .index = index });
+        }
         for (pipeline.table.files, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .file, .index = index });
         }
@@ -246,6 +293,8 @@ pub const AssetPipeline = struct {
         const baked: LazyPath = switch (place.kind) {
             .proxy_mesh => pipeline.bakeProxyMesh(pipeline.table.proxy_meshes[place.index]),
             .take => pipeline.bakeTake(pipeline.table.takes[place.index]),
+            // The checked-in file: what programs embed. The corpus bakes it afresh (`bakeClip`) to hold it.
+            .clip => pipeline.owner.path(pipeline.table.clips[place.index].tree),
             .file => pipeline.owner.path(pipeline.table.files[place.index].path),
         };
         pipeline.baked_files.put(pipeline.owner.allocator, name, baked) catch @panic("OOM");
@@ -261,6 +310,19 @@ pub const AssetPipeline = struct {
         bake.addFileArg(b.path(row.bvh));
         const baked: LazyPath = bake.addOutputFileArg(b.fmt("{s}.ztake", .{row.name}));
         bake.addArg(takeOptions(b, row));
+        return baked;
+    }
+
+    /// `src/robot_bake_clip.zig <capture> <robot> <pose> <out.zclip> <options>`: a fresh bake of a clip row, which only
+    /// the corpus asks for - programs embed the clip in the tree.
+    fn bakeClip(pipeline: *AssetPipeline, row: ClipRow) LazyPath {
+        const b: *Build = pipeline.owner;
+        const bake: *Run = b.addRunArtifact(pipeline.bakers.clip_bake);
+        bake.addFileArg(b.path(row.bvh));
+        bake.addFileArg(b.path(row.robot));
+        bake.addFileArg(b.path(row.pose));
+        const baked: LazyPath = bake.addOutputFileArg(b.fmt("{s}.zclip", .{row.name}));
+        bake.addArg(clipOptions(b, row));
         return baked;
     }
 
@@ -313,6 +375,14 @@ pub const AssetPipeline = struct {
                         .{ name, file_name, name, &options_md5 },
                     ) catch @panic("OOM");
                 },
+                .clip => {
+                    // ZCLIP001 keeps the format its pages and the trainer read, byte for byte: no options MD5 in its
+                    // header to check; the corpus holds the file to a fresh bake instead.
+                    const file_name: []const u8 = b.fmt("{s}.zclip", .{name});
+                    _ = folder.addCopyFile(baked, file_name);
+                    out.print("pub const {s}: []const u8 = @embedFile(\"{s}\");\n", .{ name, file_name }) catch
+                        @panic("OOM");
+                },
                 .file => {
                     const source_path: []const u8 = pipeline.table.files[place.index].path;
                     const file_name: []const u8 = b.fmt("{s}{s}", .{ name, extension(source_path) });
@@ -363,6 +433,9 @@ pub const AssetPipeline = struct {
         for (pipeline.table.takes) |row| {
             pipeline.addCorpusRow(run, row.name, .take, takeOptions(b, row), &.{row.bvh});
         }
+        for (pipeline.table.clips) |row| {
+            pipeline.addTreeCorpusRow(run, row);
+        }
         for (pipeline.table.files) |row| {
             pipeline.addCorpusRow(run, row.name, .file, "", &.{row.path});
         }
@@ -386,6 +459,21 @@ pub const AssetPipeline = struct {
             run.addPrefixedFileArg("input=", b.path(input));
         }
         run.addPrefixedFileArg("baked=", pipeline.bakedFile(name));
+    }
+
+    /// A clip's corpus row: a fresh bake as `baked=`, and the checked-in file as `tree=`, which the check holds to the
+    /// bake and the refresh rewrites from it.
+    fn addTreeCorpusRow(pipeline: *AssetPipeline, run: *Run, row: ClipRow) void {
+        const b: *Build = pipeline.owner;
+        run.addArg(b.fmt("row={s}", .{row.name}));
+        run.addArg("kind=clip");
+        run.addArg("store=tree");
+        run.addArg(b.fmt("options={s}", .{clipOptions(b, row)}));
+        for ([_][]const u8{ row.bvh, row.robot, row.pose }) |input| {
+            run.addPrefixedFileArg("input=", b.path(input));
+        }
+        run.addPrefixedFileArg("baked=", pipeline.bakeClip(row));
+        run.addArg(b.fmt("tree={s}", .{row.tree}));
     }
 };
 

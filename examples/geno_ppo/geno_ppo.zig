@@ -70,7 +70,7 @@ const Trainer = ppo_track.Trainer(zn_mlp);
 
 const geno = z.robot_geno;
 const lab = z.robot_lab;
-const dance_zclip = @embedFile("dance.zclip");
+const dance_zclip = @import("assets").geno_dance;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 /// The page's colours: the background, the character, the reference, the floor.

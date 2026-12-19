@@ -631,3 +631,28 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
     take their assets through `assets` modules.
   * asset_costs gained a row: the baked 20 s dance's load, beside its text's parse.
   * NEXT when resumed: S2's trainer half (after the night, with the robotgpu session), then S3.
+* Dec 19 - WORK MOVES TO A BRANCH. Simon: "You are now Charlie. You can create a branch like what bob did and continue
+  working there." Branch `zimr_charlie`, a git worktree at `C:\dev\zimr_charlie`, made from main at 5eb7b550 (main had
+  just taken S0 to S2's pages as 0f81509c); its own .zig-cache and zig-out. Merges into main, and pushes, wait for
+  Bob's sync plan or Simon's word (claude.md, "EVERY AGENT WORKS IN ITS OWN BRANCH"); nothing committed in the branch.
+* Dec 19 (branch) - The characters' FBX by `files` rows instead of S4's ZCHAR001: S0 measured Geno's FBX at 14 ms
+  natively, so a new format buys little; what it cost was four copies. `geno_fbx` and `drop_kick_fbx` rows; geno_dance,
+  flow_player and geno_fit embed them; the four copies deleted (each proved byte-equal to assets/). S4's format stays
+  open for when the phone's column asks for it.
+* Dec 19 (branch) - S3's baking half DONE. `src/robot_bake_clip.zig` (copy onto Geno, or retarget onto a robot, every
+  input an argument; read back before writing; two tests) built ReleaseFast for the baseline CPU as `Bakers.clip_bake`;
+  the pipeline's `clips` rows (store `tree`: programs embed the checked-in file, the corpus bakes afresh and compares,
+  the refresh rewrites in place). Twelve rows - nine Geno copies (robot_geno's baking test's cuts, mirrored ones
+  included) and three humanoid_flex2 retargets (robot_clip_bake's jobs). EXIT MET: every one of the 12 fresh bakes is
+  byte-equal to the file in the tree, the IK retargets included; a window moved by one frame turned geno_walk alone
+  stale (red, restored); the refresh rewrote all twelve with no byte changed (git: no clip modified).
+* Dec 19 (branch) - S3's pages: geno_lab, geno_mirror, geno_ppo, geno_train, getup_frames, getup_train and track_train
+  embed their clips (and humanoid_flex2's MJCF, a `files` row naming the test fixture) through `assets`;
+  configureGenoMirror is gone and configureGenoLab no longer embeds the clip; five copies deleted (two getup.zclip,
+  three humanoid_flex2.xml). All seven build; lint clean; corpus 24 rows, 0 notes.
+* LEFT in S3, all touching files the main-branch sessions are editing, so waiting for a word on how the branches meet:
+  the robot tests that open clips and captures from the working directory (robot_dance, robot_latent,
+  robot_latent_kit_tests, robot_world, draw3d, robot_control, robot_mjcf, robot_mocap_tutorial, ragdoll_bvh_test) onto
+  `assets` modules; robot_clip_bake.zig and robot_geno's baking test retired in favour of the rows; the trainer and
+  vk_host_test onto the table (after the night). Then the moves of assets/lafan1 and the robots (D5).
+

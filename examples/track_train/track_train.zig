@@ -58,8 +58,8 @@ const splat = zm.splat;
 const translation = zm.translation;
 const scaling = zm.scaling;
 
-const humanoid_xml = @embedFile("humanoid_flex2.xml");
-const getup_zclip = @embedFile("getup.zclip");
+const humanoid_xml = @import("assets").humanoid_flex2_xml;
+const getup_zclip = @import("assets").flex2_getup;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };

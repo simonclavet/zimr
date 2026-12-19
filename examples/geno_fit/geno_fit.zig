@@ -69,7 +69,7 @@ const bind_bvh = @import("assets").geno_bind;
 /// taken from it: the pose comes from the capture, and each bone's bind frame from this page's own
 /// kinematics of the bind file - the very frames the shapes are attached in, so the mesh and the
 /// shapes can never disagree about where a bone is.
-const geno_fbx = @embedFile("Geno.fbx");
+const geno_fbx = @import("assets").geno_fbx;
 const getup_take = @import("assets").fall_and_get_up;
 const dance_take = @import("assets").dance2_first_10s;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");

@@ -60,9 +60,9 @@ const bufPrint = std.fmt.bufPrint;
 
 const Trainer = ppo_track.Trainer(zn_mlp);
 
-const humanoid_xml = @embedFile("humanoid_flex2.xml");
-const getup_zclip = @embedFile("getup.zclip");
-const dance_zclip = @embedFile("dance.zclip");
+const humanoid_xml = @import("assets").humanoid_flex2_xml;
+const getup_zclip = @import("assets").flex2_getup;
+const dance_zclip = @import("assets").flex2_dance;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };

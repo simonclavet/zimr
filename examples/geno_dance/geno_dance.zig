@@ -64,7 +64,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 /// Character one: mesh, skin weights, and the rig its clusters were bound to. Its own take is
 /// only a bind pose, so its motion comes from the BVH below.
-const geno_fbx = @embedFile("Geno.fbx");
+const geno_fbx = @import("assets").geno_fbx;
 /// Ten seconds of `dance1_subject2` - the same production as Geno, and the reason no
 /// retargeting is needed: 96 bones, same names, same order.
 const dance_take = @import("assets").dance1_from_20s;
@@ -74,7 +74,7 @@ const dance_take = @import("assets").dance1_from_20s;
 /// * It shares nothing with Geno: different bone count, different naming, different mesh
 /// count, different frame rate, and its motion arrives by a different route. Standing them
 /// side by side is the demo AND the proof that none of this is tuned to one file.
-const mixamo_fbx = @embedFile("Drop_Kick.fbx");
+const mixamo_fbx = @import("assets").drop_kick_fbx;
 
 /// *** GENO'S T-POSE, AND WHY IT IS A SEPARATE FILE.
 ///

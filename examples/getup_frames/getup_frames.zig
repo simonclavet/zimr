@@ -53,8 +53,8 @@ const length3 = zm.length3;
 const asinRad = zm.asinRad;
 const deg_per_rad = zm.deg_per_rad;
 
-const humanoid_xml = @embedFile("humanoid_flex2.xml");
-const getup_zclip = @embedFile("getup.zclip");
+const humanoid_xml = @import("assets").humanoid_flex2_xml;
+const getup_zclip = @import("assets").flex2_getup;
 /// The capture the clip was retargeted FROM, so the two can be compared frame for frame. The baked
 /// clip is frames 540..839 of it (`robot_clip_bake`'s get-up job), which is the whole alignment.
 const getup_take = @import("assets").fall_and_get_up;

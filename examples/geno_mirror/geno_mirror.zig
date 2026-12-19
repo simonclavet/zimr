@@ -21,6 +21,8 @@
 
 const std = @import("std");
 const z = @import("zimr");
+/// Geno's four clips and their mirror images, from the asset table (assets/assets.zon).
+const assets = @import("assets");
 const zm = @import("zm");
 const ui = z.ui;
 const rbt = z.robot;
@@ -60,23 +62,23 @@ const ClipPair = struct { label: []const u8, original: []const u8, mirrored: []c
 const clip_pairs = [_]ClipPair{
     .{
         .label = "dance",
-        .original = @embedFile("geno_dance_zclip"),
-        .mirrored = @embedFile("geno_dance_mirrored_zclip"),
+        .original = assets.geno_dance,
+        .mirrored = assets.geno_dance_mirrored,
     },
     .{
         .label = "get-up",
-        .original = @embedFile("geno_getup_zclip"),
-        .mirrored = @embedFile("geno_getup_mirrored_zclip"),
+        .original = assets.geno_getup,
+        .mirrored = assets.geno_getup_mirrored,
     },
     .{
         .label = "walk",
-        .original = @embedFile("geno_walk_zclip"),
-        .mirrored = @embedFile("geno_walk_mirrored_zclip"),
+        .original = assets.geno_walk,
+        .mirrored = assets.geno_walk_mirrored,
     },
     .{
         .label = "run",
-        .original = @embedFile("geno_run_zclip"),
-        .mirrored = @embedFile("geno_run_mirrored_zclip"),
+        .original = assets.geno_run,
+        .mirrored = assets.geno_run_mirrored,
     },
 };
 
