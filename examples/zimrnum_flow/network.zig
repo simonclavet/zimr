@@ -14,6 +14,10 @@
 //!     pair's velocity, u' the network's own derivative along its own path (`recordTangent`), each row weighted
 //!     1 / (|e|^2 + c). The robot's three mean flow kernels do the arithmetic (`zn_mlp.mean_flow_boundary`,
 //!     `mean_flow_tangent_rows`, `mean_flow_gradient`), on the page's rows [z | s | h].
+//!   * OR BY THE ORIGINAL MEANFLOW (the plan's 1.11 and U8): iMF's step with u' taken along each pair's own straight
+//!     velocity x - e - the label, not the network's answer for it (`zn_mlp.Params.mean_flow_direction_source`) - so
+//!     with no boundary pass. Its paper's loss, (u - sg(u_tgt))^2, is the compound's with that direction, in value and
+//!     in gradient: the same kernels serve both.
 //!   * EACH BATCH ENDS BY READING THE NETWORK on the board's lines (`fieldLine`) - the exact tables' 64 step rows at
 //!     h = 0, and under a mean flow every K's jumps - 256 columns a line, one chunk of lines a batch, in turn, for
 //!     the field the particles cross.
@@ -83,9 +87,52 @@ pub const most_hidden_layers: u32 = 4;
 
 pub const Activation = enum(u32) { relu = 0, tanh = 1 };
 pub const Optimizer = enum(u32) { adam = 0, sgd = 1 };
+
+/// iMF's SHARE OF ROWS THAT JUMP, r != t - its paper's 50% - which the panel sets when the method is chosen.
+pub const imf_jump_share: f32 = 0.5;
+/// iMF's FLOOR c under a row's weight, 1 / (|e|^2 + c), as its log10: its code's 0.01.
+pub const imf_loss_floor_log10: f32 = -2.0;
+/// THE ORIGINAL MEANFLOW's SHARE OF ROWS THAT JUMP: its paper's 25%, the best of its Table 1a (61.06 FID, against
+/// 63.14 at 50% and 67.32 at 100%).
+pub const original_mean_flow_jump_share: f32 = 0.25;
+/// THE ORIGINAL MEANFLOW's FLOOR c, as its log10: its paper's 10^-3 (section 4.3), under the weight's power p = 1, its
+/// final configuration's (Table 4).
+pub const original_mean_flow_loss_floor_log10: f32 = -3.0;
+/// The lowest c the panel offers: the smallest a paper uses, MeanFlow's.
+pub const lowest_loss_floor_log10: f32 = original_mean_flow_loss_floor_log10;
+
 /// HOW THE NETWORK LEARNS (the plan's 9.7): flow matching - every row at h = 0, u regressed onto its pair's velocity -
-/// or Improved Mean Flows, a share of the rows jumping (4.9).
-pub const Method = enum(u32) { flow_matching = 0, improved_mean_flow = 1 };
+/// or a mean flow, a share of the rows jumping (4.9): Improved Mean Flows, its derivative taken along the network's
+/// own velocity, or the original MeanFlow, along each pair's own (1.11).
+pub const Method = enum(u32) {
+    flow_matching = 0,
+    improved_mean_flow = 1,
+    original_mean_flow = 2,
+
+    /// A MEAN FLOW's KNOBS AS ITS PAPER SETS THEM: the share of rows that jump, r != t, and the log10 of the floor c
+    /// under each row's weight 1 / (e^2 + c) - the weight's power 1 in both papers, as the kit's kernel has it.
+    pub const PapersKnobs = struct {
+        jump_share: f32,
+        loss_floor_log10: f32,
+    };
+
+    /// Whether `method` learns a mean flow - jump rows, u(z, s, h) - rather than the velocity alone.
+    pub fn isAMeanFlow(method: Method) bool {
+        return method != .flow_matching;
+    }
+
+    /// `method`'s paper's knobs - none for flow matching, which jumps no rows and weighs none.
+    pub fn papersKnobs(method: Method) ?PapersKnobs {
+        return switch (method) {
+            .flow_matching => null,
+            .improved_mean_flow => .{ .jump_share = imf_jump_share, .loss_floor_log10 = imf_loss_floor_log10 },
+            .original_mean_flow => .{
+                .jump_share = original_mean_flow_jump_share,
+                .loss_floor_log10 = original_mean_flow_loss_floor_log10,
+            },
+        };
+    }
+};
 /// WHAT THE NETWORK OUTPUTS (the plan's 1.12, 9.7): a velocity, or a LANDING - x-prediction: the point on the data's
 /// axis where its chord, prolonged, arrives (JiT's, DynaFlow+'s X1-hat, pMF's) - read as a velocity wherever one is
 /// wanted, u = (x_hat - z) / max(1 - s, 1/64) in the kit's time (`zn_mlp.landing_to_velocity`).
@@ -99,12 +146,9 @@ pub const LossOn = enum(u32) { velocities = 0, landings = 1 };
 /// sampler's finest step - JiT clips its own at 0.05 - alike in training and in use.
 pub const landing_time_floor: f32 = zn_mlp.landing_time_floor;
 
-/// iMF's SHARE OF ROWS THAT JUMP, r != t - its paper's 50% - which the panel sets when the method is chosen.
-pub const imf_jump_share: f32 = 0.5;
-/// iMF's FLOOR c under a row's weight, 1 / (|e|^2 + c), as its log10: its code's 0.01.
-pub const imf_loss_floor_log10: f32 = -2.0;
-/// iMF's TIME LAW in the kit's convention (`zn_mlp.meanFlowRow`): each of a jump row's two times
-/// sigmoid(0.4 + 1 x N(0, 1)) - the papers' logit-normal(-0.4, 1) with the noise at 0, as the robot's kernels draw it.
+/// THE MEAN FLOWS' TIME LAW in the kit's convention (`zn_mlp.meanFlowRow`), iMF's and MeanFlow's alike: each of a jump
+/// row's two times sigmoid(0.4 + 1 x N(0, 1)) - the papers' logit-normal(-0.4, 1) with the noise at 0, as the robot's
+/// kernels draw it.
 pub const mean_flow_time_location: f32 = 0.4;
 pub const mean_flow_time_scale: f32 = 1.0;
 
@@ -123,8 +167,8 @@ pub const Settings = extern struct {
     method: Method = .flow_matching,
     /// Under a mean flow, the share of a step's rows that jump (`jumpRows`); the rest are flow matching's.
     jump_share: f32 = imf_jump_share,
-    /// Under a mean flow, log10 of the floor c under each row's weight: from iMF's -2 up to 4, where the weight is all
-    /// but constant and Adam's step ignores it - plain squared error.
+    /// Under a mean flow, log10 of the floor c under each row's weight: from MeanFlow's -3 and iMF's -2 up to 4, where
+    /// the weight is all but constant and Adam's step ignores it - plain squared error.
     loss_floor_log10: f32 = imf_loss_floor_log10,
     output: Output = .velocity,
     /// A landing network's flow matching loss: on velocities, or on landings (`lossIsOnLandings`).
@@ -137,7 +181,7 @@ pub const Settings = extern struct {
 
     /// The rows of a step that jump: none under flow matching; the share's of `rows_per_step`, rounded.
     pub fn jumpRows(settings: Settings) u32 {
-        const is_a_mean_flow: bool = settings.method == .improved_mean_flow;
+        const is_a_mean_flow: bool = settings.method.isAMeanFlow();
         if (!is_a_mean_flow) {
             return 0;
         }
@@ -152,7 +196,7 @@ pub const Settings = extern struct {
 
     /// The lines the network is read on: the grid alone, or the grid and the two blocks of jumps (`fieldLine`).
     pub fn fieldLineCount(settings: Settings) u32 {
-        const is_a_mean_flow: bool = settings.method == .improved_mean_flow;
+        const is_a_mean_flow: bool = settings.method.isAMeanFlow();
         return if (is_a_mean_flow) most_field_lines else velocity_lines;
     }
 };
@@ -341,7 +385,7 @@ pub const MeanFlowRegions = struct {
     tangents: [2]u32,
     /// acts: each jump row's own velocity v^, packed - the directions' first column, kept for the landing's tangent
     /// read as a velocity's (`zn_mlp.landing_tangent_to_velocity`), after the pass over every row has overwritten
-    /// the boundary pass's outputs.
+    /// the boundary pass's outputs. Under the original MeanFlow, each row's x - e: the move its tangent is taken along.
     boundary_velocities: u32,
     /// dacts: each row's target, the pair's velocity x - e - then its error, V - (x - e) (`zn_mlp.mean_flow_gradient`).
     targets: u32,
@@ -394,7 +438,7 @@ pub fn networkSpec(
         .adam => .adam,
         .sgd => .{ .sgd = .{ .momentum = settings.momentum } },
     };
-    const is_a_mean_flow: bool = settings.method == .improved_mean_flow;
+    const is_a_mean_flow: bool = settings.method.isAMeanFlow();
     const mean_flow_acts: u32 = if (is_a_mean_flow) MeanFlowRegions.actsFloats(settings) else 0;
     const mean_flow_dacts: u32 = if (is_a_mean_flow) rows_per_step else 0;
     const spec: kit_mlp.Spec = .{
@@ -437,16 +481,20 @@ pub fn fieldChunkRows(gpa: Allocator, settings: Settings) !u32 {
 
 /// THE MOST STEPS A BATCH HOLDS for `settings`' network, so that it stays one submission (`Pipe.recording_slots`): a
 /// step of flow matching dispatches its pairs, every layer forward, the loss and its gradient, up to three kernels a
-/// layer backward and the optimiser; a mean flow's besides the boundary and the direction, a forward of every layer
-/// over the jump rows, and two kernels a layer along the direction (`Trainer.recordMeanFlowStep`); a landing network's
-/// besides its conversions - two for flow matching, five for a mean flow. Then the batch reads the field, every layer
-/// forward once more, and a landing network converts it.
+/// layer backward and the optimiser; a mean flow's besides the direction and two kernels a layer along it
+/// (`Trainer.recordMeanFlowStep`), and iMF's alone the boundary and a forward of every layer over the jump rows; a
+/// landing network's besides its conversions - two for flow matching, four for a mean flow, and iMF's boundary's.
+/// Then the batch reads the field, every layer forward once more, and a landing network converts it.
 pub fn mostStepsPerBatch(settings: Settings) u32 {
     const layer_count: u32 = settings.hidden_layer_count + 1;
-    const is_a_mean_flow: bool = settings.method == .improved_mean_flow;
+    const is_a_mean_flow: bool = settings.method.isAMeanFlow();
+    const takes_the_boundary_pass: bool = settings.method == .improved_mean_flow;
     const outputs_landings: bool = settings.output == .landing;
-    const conversions: u32 = if (!outputs_landings) 0 else if (is_a_mean_flow) 5 else 2;
-    const dispatches_per_step: u32 = conversions + if (is_a_mean_flow) 7 * layer_count + 4 else 4 * layer_count + 4;
+    const conversions: u32 = if (!outputs_landings) 0 else if (is_a_mean_flow) 4 else 2;
+    const boundary_conversions: u32 = @intFromBool(outputs_landings);
+    const boundary_dispatches: u32 = if (takes_the_boundary_pass) 1 + layer_count + boundary_conversions else 0;
+    const step_dispatches: u32 = if (is_a_mean_flow) 6 * layer_count + 3 else 4 * layer_count + 4;
+    const dispatches_per_step: u32 = conversions + boundary_dispatches + step_dispatches;
     const field_dispatches: u32 = layer_count + 1;
     return @max((Pipe.recording_slots - field_dispatches) / dispatches_per_step, 1);
 }
@@ -627,6 +675,10 @@ pub const Trainer = struct {
     /// life: another output is another network.
     output: Output,
     loss_is_on_landings: bool,
+    /// Whether a mean flow's derivative is taken along each pair's own straight velocity x - e - the original
+    /// MeanFlow's direction, which needs no boundary pass - rather than along the network's own velocity, iMF's: for
+    /// the network's life, as its method is.
+    direction_is_the_target: bool,
 
     /// A fresh network for `settings` on `pipe`, its chunk as large as the kit's buffers allow, and no larger than
     /// `most_rows` - `most_chunk_rows` on the GPU, `cpu_chunk_rows` in the CPU's job.
@@ -641,7 +693,7 @@ pub const Trainer = struct {
         const network: *Network = try Network.init(gpa, pipe, networkSpec(settings, chunk_rows, &hidden_widths));
         errdefer network.deinit();
         const chunk_inputs: []f32 = try gpa.alloc(f32, chunk_rows * input_count);
-        const is_a_mean_flow: bool = settings.method == .improved_mean_flow;
+        const is_a_mean_flow: bool = settings.method.isAMeanFlow();
         const knots_end: u32 = network.table_offset + _u32(target.quantile_knot_count);
         const mean_flow: ?MeanFlowRegions = if (is_a_mean_flow)
             .at(settings, knots_end, network.caller_dacts_offset)
@@ -666,6 +718,7 @@ pub const Trainer = struct {
             .loss_floor = settings.lossFloor(),
             .output = settings.output,
             .loss_is_on_landings = settings.lossIsOnLandings(),
+            .direction_is_the_target = settings.method == .original_mean_flow,
         };
         return trainer;
     }
@@ -834,6 +887,10 @@ pub const Trainer = struct {
     /// A LANDING NETWORK's (pMF's): each pass's landings read as velocities where they are made - the boundary's, the
     /// pass's (`recordLandingsAsVelocities`) - the tangent's as a velocity's (`zn_mlp.landing_tangent_to_velocity`,
     /// from each jump row's v^, kept packed from its direction), and the gradient at the outputs made the landings'.
+    /// THE ORIGINAL MEANFLOW's (the plan's 1.11, U8): no boundary pass - the direction (x - e, 1, -1), each jump row's
+    /// own straight velocity, read from its target (`mean_flow_direction_source`); the rest as iMF's, a landing's v^
+    /// kept then its x - e, the move the tangent was taken along. Its paper's loss, (u - sg(u_tgt))^2 with
+    /// u_tgt = (x - e) + h u', is V's error squared: one kernel's value and gradient.
     /// Under the step's own seed, which every kernel of the step reads alike.
     fn recordMeanFlowStep(trainer: *Trainer, regions: MeanFlowRegions) void {
         const network: *Network = trainer.network;
@@ -868,12 +925,15 @@ pub const Trainer = struct {
         pipe.params.line_flow_sorted = @intFromBool(trainer.pairs_are_sorted);
         pipe.run("line_flow_rows", rows_per_step);
         if (has_jump_rows) {
-            pipe.params = step_params;
-            pipe.params.y_off = network.inputs_offset;
-            pipe.run("mean_flow_boundary", jump_rows);
-            network.application.forwardRows(pipe, jump_rows, network.inputs_offset, 0);
-            if (outputs_landings) {
-                trainer.recordLandingsAsVelocities(outputs_at, network.inputs_offset, jump_rows);
+            const takes_the_boundary_pass: bool = !trainer.direction_is_the_target;
+            if (takes_the_boundary_pass) {
+                pipe.params = step_params;
+                pipe.params.y_off = network.inputs_offset;
+                pipe.run("mean_flow_boundary", jump_rows);
+                network.application.forwardRows(pipe, jump_rows, network.inputs_offset, 0);
+                if (outputs_landings) {
+                    trainer.recordLandingsAsVelocities(outputs_at, network.inputs_offset, jump_rows);
+                }
             }
             pipe.params = step_params;
             pipe.params.y_off = network.inputs_offset;
@@ -882,6 +942,7 @@ pub const Trainer = struct {
             pipe.params.l_off = regions.spread;
             pipe.params.x_off = regions.data;
             pipe.params.dy_off = regions.targets;
+            pipe.params.mean_flow_direction_source = @intFromBool(trainer.direction_is_the_target);
             pipe.run("mean_flow_tangent_rows", jump_rows * input_count);
             if (outputs_landings) {
                 trainer.recordBoundaryVelocitiesKept(regions, jump_rows);

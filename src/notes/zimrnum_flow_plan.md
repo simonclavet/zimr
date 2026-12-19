@@ -26,8 +26,9 @@ the identity's sliver in a strip under the board, the two wires (iMF's and MeanF
 (flow matching, iMF, the original MeanFlow) and two outputs (a velocity, or a landing: DynaFlow+'s X1-hat, JiT's,
 pMF's); learning shown by the field's gap and W1 instead of a flat loss. S3 is folded in (S3a is U5, S3b U6, S3c U2
 and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 to U6 DONE
-Dec 19, and U7 (the journal, 09:30 to 14:55); the stages go on in order, each green before the next - U8, the original
-MeanFlow, next.
+Dec 19, U7 (the journal, 09:30 to 14:55) and U8 (17:30 - the page Bob's from there, in the branch `zimr_bob`, on
+Simon's word); the stages go on in order, each green before the next - U9, the jumps' triangle and the batch on the
+board, next.
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -2457,3 +2458,56 @@ D32 LEFT FOR LATER: 9.12's list.
   learning; R8's "network (landing out)" line flat near 0.3 from K = 1 to 64, as the measurement said. Gate green:
   lint-check (the tree's, after the asset-pipeline session's build.zig settled), test-zimrnum-flow, -network
   (12 checks), -learning, -job, the page native and for the web. U7 DONE; U8, the original MeanFlow, next.
+- Dec 19, 17:30 - U8: THE ORIGINAL MEANFLOW. THE PAGE CHANGES HANDS: Simon, Dec 19 - "take over the flow
+  visualisation work in your branch" - so from here the page is Bob's (the agent named so), in the branch `zimr_bob`,
+  worktree `C:\dev\zimr_bob` (claude.md, "ON SIMON'S MACHINE, EVERY AGENT WORKS IN ITS OWN BRANCH"); the session that
+  did U1 to U7 stopped and handed over (its notes, all folded in here). MeanFlow's paper read for its constants
+  (arXiv 2505.13447): 25% of rows with r != t (its Table 1a: 61.06 FID, 63.14 at 50%); the weight
+  1 / (|d|^2 + c)^p under a stop-gradient, p = 1 (Table 4), c = 10^-3 (section 4.3's example; the only value it gives);
+  (t, r) both logit-normal(-0.4, 1), the larger t - iMF's law, so the rows' law (D18) serves both; the tangent
+  (v, 0, 1) with v = e - x, the whole target under the stop-gradient. network.zig: `Method.original_mean_flow`,
+  `Method.isAMeanFlow` where "is a mean flow" was written `== .improved_mean_flow`, and `Method.papersKnobs` - each
+  mean flow's share and c, its paper's (MeanFlow's 0.25 and 10^-3), which the panel sets when the method is chosen;
+  the trainer's `direction_is_the_target` - the step skips the boundary pass and its forward over the jump rows (and
+  a landing network's conversion of them) and sets `mean_flow_direction_source` (U5's word), so
+  `mean_flow_tangent_rows` reads each jump row's direction from its target, x - e; a landing network's kept v^ is then
+  x - e, the move the tangent was taken along. `mostStepsPerBatch` counts iMF's boundary apart (1 + a forward a layer,
+  and its conversion): MeanFlow's batch holds more steps. A REFINEMENT OF 9.7, Bob's: the c slider goes down to
+  log10 -3 (`network.lowest_loss_floor_log10`), MeanFlow's c, where 9.7 had iMF's -2.
+  THE PAGE: "MeanFlow" beside "iMF" on a line of their own under "flow matching" (the three on one line pass the
+  panel's 28 characters); its name on the chart and in R8's legend ("MeanFlow", "MeanFlow, landing out"); THE LOSS ON
+  THE LEARNING CHART under a mean flow - each point the readout's loss, the last 16 batches' mean, in yellow
+  (`loss_color`) beside the rose one jump, the run before's faint - P-A's two lines; the readout's loss in the same
+  yellow; under MeanFlow "no floor (P-A)" and a tooltip saying why (1.11: the label's scatter times the stretch A).
+  CHECKS (quick; `checkMeanFlowStep` made a function of the method): MeanFlow's step at a rate of 0 - each jump row's
+  direction its own x - e to the bit (the target the rows' kernel laid), `mean_flow_boundary` dispatched 0 times and
+  `mean_flow_tangent_rows` once (`Pipe.dispatchesOf`; iMF's check now asserts its 1), every row's error with u' the
+  central difference of the network's own forward along that direction, the gradient at the outputs, the loss - with
+  a velocity out and with a landing out. The job against the trainer, bit for bit and chained, with MeanFlow's
+  networks (relu and SGD at random pairs; tanh and Adam, a landing out, sorted pairs). SEEN TO FAIL, each its own
+  test's line: the direction's word left 0 ("expected 2.2555065, found 0"); the boundary pass kept ("expected 0,
+  found 1"); a landing network's v^ copy skipped (its error -1.63 against 0.031).
+  P-A MEASURED (the twin; the check's small network, 2 x 16 tanh, at the page's 3e-3; 3,072 steps; each loss the
+  mean of 16 batches' last steps since the reading before, unweighted, the page's; the one jump W1 of the page's 512
+  noises - `zimrnum_flow measurement: P-A`, outside both steps' filters: `zbuild test-zimrnum-flow-learning
+  "-Dtest-filter=zimrnum_flow measurement"`, 7.5 minutes). ON N(1, 0.5^2), where the stretch A < 1 everywhere, every
+  method learns the one jump - W1 1.25 untrained to 0.045 (iMF), 0.056 (MeanFlow, its knobs), 0.068 (MeanFlow at
+  iMF's share and c: the direction alone changed) - while the losses barely move (0.98 -> 0.80, 0.97 -> 0.78,
+  0.90 -> 0.71): flat as the samples improve, for all three, and MeanFlow's the LOWER, as 1.11 has it where A < 1
+  squeezes the label's scatter. ON THE TWO BUMPS, where A is large over the gap, P-A's first half shows: MeanFlow's
+  loss climbs as it learns, 3.79 -> 7.15 - and at iMF's knobs, the direction alone, 4.67 -> 13.43, three times
+  iMF's 2.87 -> 4.48. Its second half does not: every method's one jump falls from 1.01 to 0.21 - 0.27 within 768
+  steps, then drifts back up - iMF's to 0.33, MeanFlow's to 0.53 (0.53 at iMF's knobs too). In one dimension, at
+  this size, MeanFlow is the worse of the two where the map has a cliff: the noise of its direction grows with the
+  long jumps it learns. SEEN ON THE PAGE (headless, 1,260 frames in 51 s - the validation layer no longer the 3
+  frames a second of U6: the page's 3 x 64 network on the GPU, two bumps, 600 frames of iMF and then 600 of
+  MeanFlow, each at its paper's knobs): "256 of 1024 rows jump; c 0.001"; "loss 16.717, unweighted; no floor
+  (P-A)" in yellow; "this run: MeanFlow", "grey, the run before: iMF"; the chart's yellow loss climbing from about
+  5 to 15 - 30 beside the run before's, from 5 to 50 - 100 (iMF at c = 0.01 on two bumps: 1.6's lean, U6), the one
+  jump 0.82; no validation error. The runtime UI check's warning, also on a phone (Simon's screenshot, Dec 19: the
+  panel 221 px tall for 1,572 px of content): the panel's content is over three times its window here too (1,436
+  against 411 px) - the phone's pass is U10's.
+  GATE: lint-check, test-zimrnum-flow, -network (10 checks), -learning (3), -job (9 cases), the page native and for
+  the web. U8 DONE; U9, the jumps' triangle and the batch on the board, next.
+  ALSO: `zbuild lint-fix` regenerated seven code blocks of `src/notes/tutorials/robot-mocap-tutorial.html` that
+  quote zn_mlp.zig as U5 to U7 left it - stale in main since U5.

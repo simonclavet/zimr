@@ -234,6 +234,10 @@ const switch_color: Color = z.colors.violet_400;
 /// A mean flow's one jump - W1 of the noise carried to the drawing in a single jump through the network's u - in rose,
 /// on the learning chart and as R8's network jumps.
 const one_jump_color: Color = z.colors.rose_400;
+/// A MEAN FLOW's LOSS on the learning chart, in yellow beside its one jump: each point the last batches' mean
+/// (`averageLoss`) - where the plan's P-A is read, whether MeanFlow's loss stays flat while its one jump improves and
+/// iMF's falls (1.13). Flow matching's loss stays a number (D25).
+const loss_color: Color = z.colors.amber_300;
 /// R8 (the plan's S3c, 9.8): refreshed at most this often - a refresh carries 512 starts through 127 steps for each
 /// of three fields - its plot's height, its x the steps' count's log2 (1 to 64 as 0 to 6), and its lines' colours:
 /// the exact field white, the counts green, the network orange; the sampler's own K a grey line across.
@@ -498,6 +502,8 @@ const State = struct {
     chart_gaps_near_the_data: [chart_room]f64,
     /// Under a mean flow, each point's one jump (`NetworkMeasures.one_jump`), and whether the run has them.
     chart_one_jumps: [chart_room]f64,
+    /// Each point's loss, the last batches' mean (`averageLoss`) - drawn for a mean flow's run, beside its one jump.
+    chart_losses: [chart_room]f64,
     chart_has_jumps: bool,
     /// The network the chart's run is of, and the run before's - their names label the lines (`networkName`).
     chart_run_settings: network.Settings,
@@ -511,6 +517,7 @@ const State = struct {
     previous_gaps: [chart_room]f64,
     previous_distances: [chart_room]f64,
     previous_one_jumps: [chart_room]f64,
+    previous_losses: [chart_room]f64,
     previous_had_jumps: bool,
     previous_count: usize,
     chart_plot_state: plot_ui.PlotState,
@@ -690,6 +697,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .chart_distances = @splat(0.0),
         .chart_gaps_near_the_data = @splat(0.0),
         .chart_one_jumps = @splat(0.0),
+        .chart_losses = @splat(0.0),
         .chart_has_jumps = false,
         .chart_run_settings = network_settings,
         .previous_run_settings = network_settings,
@@ -702,6 +710,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .previous_gaps = @splat(0.0),
         .previous_distances = @splat(0.0),
         .previous_one_jumps = @splat(0.0),
+        .previous_losses = @splat(0.0),
         .previous_had_jumps = false,
         .previous_count = 0,
         .chart_plot_state = .{},
@@ -935,9 +944,9 @@ const NetworkMeasures = struct {
     one_jump: ?f64,
 };
 
-/// Whether the network learns a mean flow, so its field holds the jumps' lines.
+/// Whether the network learns a mean flow, iMF or MeanFlow, so its field holds the jumps' lines.
 fn networkHasJumps(s: *const State) bool {
-    return s.network_settings.method == .improved_mean_flow;
+    return s.network_settings.method.isAMeanFlow();
 }
 
 /// The network's field for `steps`, as the sampler takes them - into `out_field`.
@@ -996,6 +1005,7 @@ fn recordChartPoint(s: *State) void {
             s.chart_distances[kept_index] = s.chart_distances[2 * kept_index + 1];
             s.chart_gaps_near_the_data[kept_index] = s.chart_gaps_near_the_data[2 * kept_index + 1];
             s.chart_one_jumps[kept_index] = s.chart_one_jumps[2 * kept_index + 1];
+            s.chart_losses[kept_index] = s.chart_losses[2 * kept_index + 1];
         }
         s.chart_count = chart_room / 2;
         s.chart_stride *= 2;
@@ -1005,6 +1015,7 @@ fn recordChartPoint(s: *State) void {
     s.chart_gaps[s.chart_count] = @max(measures.field_gap, smallest_measure_shown);
     s.chart_distances[s.chart_count] = @max(measures.distance, smallest_measure_shown);
     s.chart_gaps_near_the_data[s.chart_count] = measures.field_gap_near_the_data;
+    s.chart_losses[s.chart_count] = @max(averageLoss(s), smallest_measure_shown);
     if (measures.one_jump) |one_jump| {
         s.chart_one_jumps[s.chart_count] = @max(one_jump, smallest_measure_shown);
         s.chart_has_jumps = true;
@@ -1275,6 +1286,7 @@ fn startTheChartAfresh(s: *State) void {
         s.previous_gaps = s.chart_gaps;
         s.previous_distances = s.chart_distances;
         s.previous_one_jumps = s.chart_one_jumps;
+        s.previous_losses = s.chart_losses;
         s.previous_had_jumps = s.chart_has_jumps;
         s.previous_run_settings = s.chart_run_settings;
         s.previous_count = s.chart_count;
@@ -3103,19 +3115,27 @@ fn drawFieldSource(u: ui.Ui, s: *State) void {
 }
 
 /// A LOSS's FLOOR: a number; or one still being worked out, the exact rows not all fresh; or none - a mean flow's
-/// loss weighted by 1 / (e^2 + c) under a small c, another quantity (the plan's 9.8).
+/// loss weighted by 1 / (e^2 + c) under a small c, another quantity (the plan's 9.8); or none of the pairs' kind -
+/// MeanFlow's, whose rows' errors carry the label's scatter times the jump's stretch A (1.11), which grows as the
+/// network learns the long jumps (P-A).
 const LossFloor = union(enum) {
     working_it_out,
     none,
+    grows_with_the_stretch,
     value: f64,
 };
 
 /// THE LOSS's FLOOR for the pairing and the method the network trains with (the plan's 1.7 and 1.11): pairs at random,
 /// the exact tables' over the times the rows are drawn at (`network.rowTimeWeights`) - once every row is worked out -
-/// and sorted pairs, 0: their lines never cross, so one line passes through each point and nothing is averaged. A
-/// mean flow's loss has the same floor while c is large; under a small c it is weighted, and has none.
+/// and sorted pairs, 0: their lines never cross, so one line passes through each point and nothing is averaged. iMF's
+/// loss has the same floor while c is large; under a small c it is weighted, and has none. MeanFlow's has none of this
+/// kind at any c: its noise is A times iMF's (the plan's 1.11).
 fn networkLossFloor(s: *const State) LossFloor {
     const settings: network.Settings = s.network_settings;
+    const is_original_mean_flow: bool = settings.method == .original_mean_flow;
+    if (is_original_mean_flow) {
+        return .grows_with_the_stretch;
+    }
     const is_weighted: bool = networkHasJumps(s) and settings.loss_floor_log10 < network.floor_shown_from_log10;
     if (is_weighted) {
         return .none;
@@ -3136,8 +3156,9 @@ fn networkLossFloor(s: *const State) LossFloor {
 
 /// THE LEARNING CHART (the plan's 9.8, D25), against the run's seconds on a log scale: the field's gap to the exact one
 /// and the sampler's measure through the network's field - both deterministic, so a line falls only as the network
-/// learns, where a batch's loss scatters over its floor. A switch of machine is a violet line across (no jump at one:
-/// the plan's G9); the run before, faint, for the comparison a fresh start makes.
+/// learns, where a batch's loss scatters over its floor. Under a mean flow its one jump, and its loss beside it - P-A's
+/// comparison (U8). A switch of machine is a violet line across (no jump at one: the plan's G9); the run before, faint,
+/// for the comparison a fresh start makes.
 fn drawLearningChart(u: ui.Ui, s: *State) void {
     const has_a_line: bool = s.chart_count >= 2;
     if (!has_a_line) {
@@ -3180,6 +3201,16 @@ fn drawLearningChart(u: ui.Ui, s: *State) void {
             .spec = .{ .color = one_jump_color, .thickness = 2.0 },
         },
         .{
+            .xs = s.previous_seconds[0..previous_jump_count],
+            .ys = s.previous_losses[0..previous_jump_count],
+            .spec = .{ .color = previous_run_color, .thickness = 1.5 },
+        },
+        .{
+            .xs = s.chart_seconds[0..jump_count],
+            .ys = s.chart_losses[0..jump_count],
+            .spec = .{ .color = loss_color, .thickness = 2.0 },
+        },
+        .{
             .kind = .inf_lines,
             .xs = s.switch_seconds[0..s.switch_count],
             .ys = &.{},
@@ -3216,6 +3247,10 @@ fn networkName(settings: network.Settings) []const u8 {
             .velocity => "iMF",
             .landing => "iMF, landing out (pMF)",
         },
+        .original_mean_flow => switch (settings.output) {
+            .velocity => "MeanFlow",
+            .landing => "MeanFlow, landing out",
+        },
     };
 }
 
@@ -3227,15 +3262,30 @@ fn drawNetworkReadout(u: ui.Ui, s: *State) void {
         return;
     }
     const loss_average: f64 = averageLoss(s);
-    switch (networkLossFloor(s)) {
-        .value => |loss_floor| u.text("loss {d:.3}, its floor {d:.3}", .{ loss_average, loss_floor }),
-        .working_it_out => u.text("loss {d:.3}, its floor: working it out", .{loss_average}),
-        .none => u.text("loss {d:.3}, unweighted; no floor while c is small", .{loss_average}),
+    const loss_floor: LossFloor = networkLossFloor(s);
+    switch (loss_floor) {
+        .value => |floor_value| {
+            u.textColored(loss_color, "loss {d:.3}, its floor {d:.3}", .{ loss_average, floor_value });
+        },
+        .working_it_out => u.textColored(loss_color, "loss {d:.3}, its floor: working it out", .{loss_average}),
+        .none => u.textColored(loss_color, "loss {d:.3}, unweighted; no floor while c is small", .{loss_average}),
+        .grows_with_the_stretch => {
+            u.textColored(loss_color, "loss {d:.3}, unweighted; no floor (P-A)", .{loss_average});
+        },
     }
-    u.setItemTooltip("the loss: the mean of the last {d} batches' - one batch's scatters too much to read against " ++
-        "the floor. The floor: the pairs' slopes scatter around their average, so no field's squared error gets " ++
-        "under it - sorted pairs never cross, and theirs is 0. What learning removes is the excess over it: the " ++
-        "field's error, squared - the chart's orange line", .{loss_average_batches});
+    const has_the_stretched_noise: bool = loss_floor == .grows_with_the_stretch;
+    if (has_the_stretched_noise) {
+        u.setItemTooltip("the loss: the mean of the last {d} batches'. MeanFlow takes du/dt along each pair's own " ++
+            "e - x, so a row's error carries the label's scatter times the jump's stretch A = 1 - (t - r) du/dz " ++
+            "(the plan's 1.11): no floor of the pairs' kind, and as the network learns the long jumps, A grows. " ++
+            "iMF's paper finds this loss flat while the one jump improves (its Figure 3) - P-A, read on the chart: " ++
+            "the yellow line beside the rose one, and iMF's run before, faint", .{loss_average_batches});
+    } else {
+        u.setItemTooltip("the loss: the mean of the last {d} batches' - one batch's scatters too much to read " ++
+            "against the floor. The floor: the pairs' slopes scatter around their average, so no field's squared " ++
+            "error gets under it - sorted pairs never cross, and theirs is 0. What learning removes is the excess " ++
+            "over it: the field's error, squared - the chart's orange line", .{loss_average_batches});
+    }
     const runs_on_the_gpu: bool = s.machine == .gpu;
     const steps_per_submission: u32 = if (runs_on_the_gpu) s.steps_per_batch else s.steps_per_job;
     const submission_name: []const u8 = if (runs_on_the_gpu) "batch" else "job";
@@ -3352,39 +3402,46 @@ fn drawOutputChoice(u: ui.Ui, wanted: *network.Settings) bool {
     return wanted.output != output_before or loss_moved;
 }
 
-/// HOW THE NETWORK TRAINS (the plan's 9.7): flow matching, or Improved Mean Flows. A change makes a fresh network - its
-/// output would mean something else - with the method's own share of jump rows and floor c, the paper's. Says whether
-/// the method changed.
+/// HOW THE NETWORK TRAINS (the plan's 9.7): flow matching, Improved Mean Flows or the original MeanFlow. A change makes
+/// a fresh network - its output would mean something else - with a mean flow's own share of jump rows and floor c, its
+/// paper's (`network.Method.papersKnobs`). Says whether the method changed.
 fn drawMethodChoice(u: ui.Ui, wanted: *network.Settings) bool {
     const method_before: network.Method = wanted.method;
     var method_choice: i32 = @intCast(@backingInt(wanted.method));
     _ = u.radioButton("flow matching", &method_choice, @backingInt(network.Method.flow_matching));
     u.setItemTooltip("every row at h = 0: the network learns the velocity, the average of the pairs' slopes", .{});
-    u.sameLine(.{});
+    // The two mean flows side by side, on a line of their own: the three on one line pass the panel's 28 characters.
     _ = u.radioButton("iMF", &method_choice, @backingInt(network.Method.improved_mean_flow));
     u.setItemTooltip("Improved Mean Flows: half the rows jump from t to an earlier r, and the network learns the " ++
         "average velocity over the jump, u(z, t, t - r), through v = u + (t - r) du/dt - so one jump can cross " ++
         "the board", .{});
+    u.sameLine(.{});
+    _ = u.radioButton("MeanFlow", &method_choice, @backingInt(network.Method.original_mean_flow));
+    u.setItemTooltip("the original MeanFlow: a quarter of the rows jump, and du/dt is taken along each pair's own " ++
+        "e - x where iMF takes the network's own velocity - the same aim, through the label's scatter times the " ++
+        "jump's stretch (the plan's 1.11): where your drawing has a gap, its loss climbs as it learns (P-A)", .{});
     wanted.method = @fromBackingInt(@intCast(method_choice));
     const method_moved: bool = wanted.method != method_before;
     if (method_moved) {
-        wanted.jump_share = network.imf_jump_share;
-        wanted.loss_floor_log10 = network.imf_loss_floor_log10;
+        if (wanted.method.papersKnobs()) |knobs| {
+            wanted.jump_share = knobs.jump_share;
+            wanted.loss_floor_log10 = knobs.loss_floor_log10;
+        }
     }
     return method_moved;
 }
 
-/// iMF's KNOBS (the plan's D10), live - the network means the same with any: the share of each step's rows that jump,
-/// and the floor c under each row's weight 1 / (|e|^2 + c), on its log10.
+/// A MEAN FLOW's KNOBS (the plan's D10), live - the network means the same with any: the share of each step's rows that
+/// jump, and the floor c under each row's weight 1 / (|e|^2 + c), on its log10.
 fn drawMeanFlowKnobs(u: ui.Ui, s: *State) void {
     _ = u.slider("jump share", &s.network_settings.jump_share, .{ .min = 0.0, .max = 1.0 });
     u.setItemTooltip("the share of each step's rows that jump: the rest learn the velocity, as flow matching does. " ++
-        "iMF's paper: a half", .{});
-    const floor_range: ui.SliderOpts = .{ .min = network.imf_loss_floor_log10, .max = 4.0 };
+        "iMF's paper: a half; MeanFlow's: a quarter", .{});
+    const floor_range: ui.SliderOpts = .{ .min = network.lowest_loss_floor_log10, .max = 4.0 };
     _ = u.slider("log10 of c", &s.network_settings.loss_floor_log10, floor_range);
-    u.setItemTooltip("the floor c under each row's weight, 1 / (e^2 + c). iMF's 0.01 weighs every row's error " ++
-        "alike - in one dimension that leans the answer toward the posterior's mode, the heavier bump. At 10^4 the " ++
-        "weight is a constant: plain squared error, the average", .{});
+    u.setItemTooltip("the floor c under each row's weight, 1 / (e^2 + c). iMF's 0.01 and MeanFlow's 0.001 weigh " ++
+        "every row's error alike - in one dimension that leans the answer toward the posterior's mode, the heavier " ++
+        "bump. At 10^4 the weight is a constant: plain squared error, the average", .{});
     u.textDisabled("  {d} of {d} rows jump; c {d:.3}", .{
         s.network_settings.jumpRows(),
         network.rows_per_step,

@@ -38,9 +38,10 @@ const poison_length: usize = @max(zn_mlp.acts_len, zn_mlp.dacts_len, zn_mlp.conf
 
 /// One training a check runs: the network and how it learns, the pairing, and the chunk of the field its jobs read
 /// after their steps - Adam over tanh with pairs at random, SGD with momentum over relu with sorted pairs, each by flow
-/// matching and by iMF (a share of a quarter, and c at 0.1), and outputting landings - JiT's loss, DynaFlow+'s, pMF's:
-/// each of the header's choices both ways. Flow matching's cases read a chunk past the first; the mean flow's a line of
-/// the jumps' block and a line of the chord's, jumping to the checks' chord end (`network.fieldLine`).
+/// matching, by iMF and by the original MeanFlow (a share of a quarter, and c at 0.1), and outputting landings - JiT's
+/// loss, DynaFlow+'s, pMF's, MeanFlow's: each of the header's choices both ways. Flow matching's cases read a chunk
+/// past the first; the mean flows' a line of the jumps' block and a line of the chord's, jumping to the checks' chord
+/// end (`network.fieldLine`).
 const Case = struct {
     settings: network.Settings,
     pairs_are_sorted: bool,
@@ -62,10 +63,10 @@ const relu_with_sgd: network.Settings = .{
     .momentum = 0.9,
 };
 
-/// `settings` trained by iMF, a quarter of the rows jumping, c at 0.1.
-fn meanFlowOf(settings: network.Settings) network.Settings {
+/// `settings` trained by `method`'s mean flow, a quarter of the rows jumping, c at 0.1.
+fn meanFlowOf(settings: network.Settings, method: network.Method) network.Settings {
     var mean_flow: network.Settings = settings;
-    mean_flow.method = .improved_mean_flow;
+    mean_flow.method = method;
     mean_flow.jump_share = 0.25;
     mean_flow.loss_floor_log10 = -1.0;
     return mean_flow;
@@ -86,13 +87,19 @@ const chord_end_row: u32 = 40;
 const cases = [_]Case{
     .{ .settings = tanh_with_adam, .pairs_are_sorted = false, .chunk = 1 },
     .{ .settings = relu_with_sgd, .pairs_are_sorted = true, .chunk = 1 },
-    .{ .settings = meanFlowOf(tanh_with_adam), .pairs_are_sorted = false, .chunk = jumps_chunk },
-    .{ .settings = meanFlowOf(relu_with_sgd), .pairs_are_sorted = true, .chunk = chord_chunk },
+    .{ .settings = meanFlowOf(tanh_with_adam, .improved_mean_flow), .pairs_are_sorted = false, .chunk = jumps_chunk },
+    .{ .settings = meanFlowOf(relu_with_sgd, .improved_mean_flow), .pairs_are_sorted = true, .chunk = chord_chunk },
+    .{ .settings = meanFlowOf(relu_with_sgd, .original_mean_flow), .pairs_are_sorted = false, .chunk = jumps_chunk },
     .{ .settings = landingsOf(tanh_with_adam, .velocities), .pairs_are_sorted = false, .chunk = 1 },
     .{ .settings = landingsOf(relu_with_sgd, .landings), .pairs_are_sorted = true, .chunk = 1 },
     .{
-        .settings = landingsOf(meanFlowOf(tanh_with_adam), .velocities),
+        .settings = landingsOf(meanFlowOf(tanh_with_adam, .improved_mean_flow), .velocities),
         .pairs_are_sorted = false,
+        .chunk = chord_chunk,
+    },
+    .{
+        .settings = landingsOf(meanFlowOf(tanh_with_adam, .original_mean_flow), .velocities),
+        .pairs_are_sorted = true,
         .chunk = chord_chunk,
     },
 };

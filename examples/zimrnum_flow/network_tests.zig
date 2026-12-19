@@ -353,21 +353,24 @@ fn hostVelocity(
     };
 }
 
-/// ONE STEP OF iMF AT A RATE OF 0, its network outputting `output` - so the weights it read are the weights after it -
-/// then, row by row, against the network's forward on inputs laid here (`KitMlp.forward`, the twin), each output read
-/// as a velocity on the host (`hostVelocity`) for its own inputs:
-///   a jump row's direction (v^, 1, -1), v^ the forward at the row's start with no jump - the boundary pass's;
+/// ONE STEP OF A MEAN FLOW AT A RATE OF 0 - `method`'s, iMF's or the original MeanFlow's, its network outputting
+/// `output` - so the weights it read are the weights after it - then, row by row, against the network's forward on
+/// inputs laid here (`KitMlp.forward`, the twin), each output read as a velocity on the host (`hostVelocity`) for its
+/// own inputs:
+///   a jump row's direction (v^, 1, -1): iMF's v^ the forward at the row's start with no jump - the boundary pass's;
+///   MeanFlow's the row's own x - e, the target the rows' kernel laid in the activations, with no boundary pass
+///   dispatched (`Pipe.dispatchesOf`);
 ///   every row's error V - (x - e): V = u - h u', u the forward at the row, u' the CENTRAL DIFFERENCE of the forward
-///   along the direction - the network's own derivative, not the tangent's kernels - and x - e the target the rows'
-///   kernel laid in the activations;
+///   along the direction - the network's own derivative, not the tangent's kernels - and x - e the target;
 ///   the gradient at the output from that error, 2 e / (rows (e^2 + c)) - a landing's divided by its time left;
 ///   the loss, the errors' mean square.
 /// A jump row whose time left lies within a step of the conversion's floor is not differenced: the floor's corner
 /// would sit inside the difference.
-fn checkMeanFlowStep(output: network.Output) !void {
+fn checkMeanFlowStep(method: network.Method, output: network.Output) !void {
     const mixture: target.Mixture = try twoBumpsMixture();
     const quantile_table: target.QuantileTable = .of(mixture);
     var settings: network.Settings = mean_flow_settings;
+    settings.method = method;
     settings.rate = 0.0;
     settings.loss_floor_log10 = -1.0;
     settings.output = output;
@@ -378,6 +381,10 @@ fn checkMeanFlowStep(output: network.Output) !void {
     trainer.setTable(&quantile_table);
     pipe.element_count = trainer.network.layout.largestBuffer();
     _ = trainer.recordBatch(1);
+    const direction_is_the_target: bool = method == .original_mean_flow;
+    const boundary_passes: u32 = if (direction_is_the_target) 0 else 1;
+    try expectEqual(boundary_passes, pipe.dispatchesOf("mean_flow_boundary"));
+    try expectEqual(1, pipe.dispatchesOf("mean_flow_tangent_rows"));
     const regions: network.MeanFlowRegions = trainer.mean_flow.?;
     const rows: usize = network.rows_per_step;
     const jump_rows: usize = trainer.jump_rows;
@@ -437,8 +444,14 @@ fn checkMeanFlowStep(output: network.Output) !void {
         const is_near_the_floor: bool = @abs(time_left - _f64(network.landing_time_floor)) <= _f64(step);
         const is_differenced: bool = output == .velocity or !is_near_the_floor;
         if (is_a_jump_row) {
-            const start_velocity: f64 = hostVelocity(output, outputs[1][row], inputs[1][row * width ..][0..width]);
-            try expectApproxEqAbs(start_velocity, _f64(directions[row * width]), 1.0e-5 * (1.0 + @abs(start_velocity)));
+            if (direction_is_the_target) {
+                try expectEqual(row_targets[row], directions[row * width]);
+            } else {
+                const start_inputs: []const f32 = inputs[1][row * width ..][0..width];
+                const start_velocity: f64 = hostVelocity(output, outputs[1][row], start_inputs);
+                const tolerance: f64 = 1.0e-5 * (1.0 + @abs(start_velocity));
+                try expectApproxEqAbs(start_velocity, _f64(directions[row * width]), tolerance);
+            }
             try expectEqual(1.0, directions[row * width + 1]);
             try expectEqual(-1.0, directions[row * width + 2]);
         }
@@ -466,14 +479,23 @@ fn checkMeanFlowStep(output: network.Output) !void {
 }
 
 test "zimrnum_flow network: a mean flow's step - directions, tangent and gradient against the network's own forward" {
-    try checkMeanFlowStep(.velocity);
+    try checkMeanFlowStep(.improved_mean_flow, .velocity);
 }
 
 test "zimrnum_flow network: pMF's step - a landing network's mean flow, its conversions against its own forward" {
     // The same check with the network outputting landings (the plan's 1.12, pMF): every pass's landings read as
     // velocities, the tangent's too, and the gradient at the output made the landings' - each against the host's
     // conversion of the network's own forward.
-    try checkMeanFlowStep(.landing);
+    try checkMeanFlowStep(.improved_mean_flow, .landing);
+}
+
+test "zimrnum_flow network: MeanFlow's step - each pair's own x - e its direction, no boundary pass, its gradient" {
+    // The original MeanFlow (the plan's 1.11, U8): each jump row's direction its own x - e, the target the rows'
+    // kernel laid, and no boundary pass; its error and the gradient at the outputs against the host's, u' the central
+    // difference of the network's own forward along that direction - MeanFlow's loss, (u - sg(u_tgt))^2, is the
+    // compound's. With a landing out too: the v^ it keeps is then x - e, the move its tangent was taken along.
+    try checkMeanFlowStep(.original_mean_flow, .velocity);
+    try checkMeanFlowStep(.original_mean_flow, .landing);
 }
 
 /// A LANDING NETWORK's FLOW MATCHING STEP, at a rate of 0: the trainer for `settings` on `pipe`, one step taken, and
@@ -703,6 +725,87 @@ test "zimrnum_flow network learning: iMF on N(1, 0.5^2), its one jump nears the 
     try expectApproxEqAbs(0.0, learned_jump_gap / untrained_jump_gap, learned_jump_share_bar);
     try expectApproxEqAbs(0.0, learned_jump_gap, learned_jump_gap_bar);
     try expectApproxEqAbs(0.0, learned_field_gap, learned_mean_flow_field_bar);
+}
+
+/// P-A's MEASUREMENT (the plan's 1.13, U8): batches between two readings, and readings in a run - 3,072 steps, the
+/// mean flow learning check's.
+const measure_batches_per_reading: u32 = 16;
+const measure_readings: u32 = 12;
+
+/// A MEAN FLOW THE MEASUREMENT TRAINS: its method and its knobs.
+const MeasuredMeanFlow = struct {
+    name: []const u8,
+    method: network.Method,
+    knobs: network.Method.PapersKnobs,
+};
+
+test "zimrnum_flow measurement: P-A - each mean flow's loss beside its one jump, as it learns" {
+    // A MEASUREMENT, asserting nothing: no default step's filter reaches it - run it by name,
+    // `zbuild test-zimrnum-flow-learning "-Dtest-filter=zimrnum_flow measurement"`. The check's small network at the
+    // page's rate, by iMF and by the original MeanFlow with their papers' knobs, and MeanFlow at iMF's knobs (the
+    // direction alone changed), on the two bumps - where the jump's stretch A is large over the gap - and on
+    // N(1, 0.5^2), where A < 1 everywhere; every 256 steps, the loss - the mean of the batches' last steps' since the
+    // reading before, unweighted, the page's - beside W1 of the page's 512 noises in one jump (the chart's rose line).
+    const mixtures = [_]target.Mixture{ try twoBumpsMixture(), try movedGaussian() };
+    const mixture_names = [_][]const u8{ "two bumps", "N(1, 0.5^2)" };
+    const mean_flows = [_]MeasuredMeanFlow{
+        .{ .name = "iMF", .method = .improved_mean_flow, .knobs = network.Method.improved_mean_flow.papersKnobs().? },
+        .{
+            .name = "MeanFlow",
+            .method = .original_mean_flow,
+            .knobs = network.Method.original_mean_flow.papersKnobs().?,
+        },
+        .{
+            .name = "MeanFlow at iMF's knobs",
+            .method = .original_mean_flow,
+            .knobs = network.Method.improved_mean_flow.papersKnobs().?,
+        },
+    };
+    const step_field: *particles.StepField = try testing_allocator.create(particles.StepField);
+    defer testing_allocator.destroy(step_field);
+    var starts: [particles.measure_start_count]f64 = undefined;
+    particles.measureStarts(&starts);
+    var scratch: [particles.measure_start_count]f64 = undefined;
+    const field: []f32 = try testing_allocator.alloc(f32, network.most_field_rows);
+    defer testing_allocator.free(field);
+    for (mixtures, mixture_names) |mixture, mixture_name| {
+        const quantile_table: target.QuantileTable = .of(mixture);
+        const tables: *exact.Tables = try freshTables(mixture);
+        defer testing_allocator.destroy(tables);
+        for (mean_flows) |mean_flow| {
+            var settings: network.Settings = mean_flow_settings;
+            settings.method = mean_flow.method;
+            settings.rate = mean_flow_learning_rate;
+            settings.jump_share = mean_flow.knobs.jump_share;
+            settings.loss_floor_log10 = mean_flow.knobs.loss_floor_log10;
+            var pipe: network.Pipe = .initCpu();
+            defer pipe.deinit();
+            var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.most_chunk_rows);
+            defer trainer.deinit();
+            trainer.setTable(&quantile_table);
+            try readTheWholeField(&trainer, field);
+            network.jumpFieldFromLines(field, .one, step_field);
+            const untrained_jump: f64 = particles.distanceAfterSteps(step_field, &starts, tables, &scratch);
+            std.debug.print("\n{s}, {s}: untrained one jump {d:.4}\n", .{
+                mixture_name,
+                mean_flow.name,
+                untrained_jump,
+            });
+            for (0..measure_readings) |reading_index| {
+                var loss_sum: f64 = 0.0;
+                for (0..measure_batches_per_reading) |_| {
+                    _ = trainer.recordBatch(steps_per_batch);
+                    loss_sum += try readLoss(&trainer);
+                }
+                try readTheWholeField(&trainer, field);
+                network.jumpFieldFromLines(field, .one, step_field);
+                const one_jump: f64 = particles.distanceAfterSteps(step_field, &starts, tables, &scratch);
+                const steps_taken: usize = (reading_index + 1) * measure_batches_per_reading * steps_per_batch;
+                const loss: f64 = loss_sum / _f64(measure_batches_per_reading);
+                std.debug.print("  {d:5} steps  loss {d:8.3}  one jump {d:.4}\n", .{ steps_taken, loss, one_jump });
+            }
+        }
+    }
 }
 
 test "zimrnum_flow network: the rows' times under iMF - the jump rows' start law against draws of it" {
