@@ -50,11 +50,11 @@ const translation = zm.translation;
 const scaling = zm.scaling;
 const length3 = zm.length3;
 
-const bind_bvh = @embedFile("geno_bind.bvh");
-const walk_bvh = @embedFile("walk.bvh");
-const getup_bvh = @embedFile("getup.bvh");
+const bind_bvh = @import("assets").geno_bind;
+const walk_take = @import("assets").walk;
+const getup_take = @import("assets").fall_and_get_up;
 /// Geno's T-pose - the pose the page can hold still, with or without a small bend at the knees.
-const stance_bvh = @embedFile("geno_stance.bvh");
+const stance_bvh = @import("assets").geno_stance;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };
@@ -308,8 +308,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     // The clips: each capture, copied onto the robot.
     var bind: geno.Posed = try geno.readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    for ([_][]const u8{ walk_bvh, getup_bvh }, 0..) |bytes, k| {
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    for ([_][]const u8{ walk_take, getup_take }, 0..) |baked_take, k| {
+        var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, baked_take);
         defer capture.deinit();
         s.clips[k] = try geno.copyClip(gpa, &s.imported, bind, capture);
     }

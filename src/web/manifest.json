@@ -1255,6 +1255,14 @@
       "functions": []
     },
     {
+      "name": "asset_costs",
+      "module": "models",
+      "stars": 1,
+      "title": "zimr - asset costs",
+      "description": "what each kind of asset costs to load on this device - captures, characters, the PBR helmet's maps, fonts, sound, robots, retargeting",
+      "functions": []
+    },
+    {
       "name": "models3d",
       "module": "models",
       "stars": 3,

@@ -64,14 +64,14 @@ const matFromQuat = zm.matFromQuat;
 const translationV = zm.translationV;
 const _usize = zm._usize;
 
-const bind_bvh = @embedFile("geno_bind.bvh");
+const bind_bvh = @import("assets").geno_bind;
 /// Geno's own mesh and skin weights, from the same FBX the retargeting demo shows. Only the mesh is
 /// taken from it: the pose comes from the capture, and each bone's bind frame from this page's own
 /// kinematics of the bind file - the very frames the shapes are attached in, so the mesh and the
 /// shapes can never disagree about where a bone is.
 const geno_fbx = @embedFile("Geno.fbx");
-const getup_bvh = @embedFile("getup.bvh");
-const dance_bvh = @embedFile("dance.bvh");
+const getup_take = @import("assets").fall_and_get_up;
+const dance_take = @import("assets").dance2_first_10s;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };
@@ -250,7 +250,7 @@ fn drawMesh(s: *State, gl: *z.WgpuGl, capture: *const Capture) void {
 }
 
 fn loadCapture(gpa: Allocator, bytes: []const u8) !Capture {
-    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    var data: codecs.bvh.Data = try codecs.bvh.parseOrLoadBaked(gpa, bytes, null);
     defer data.deinit();
     const clip: d3.BvhSkeletalClip = try d3.loadBvhSkeletalClip(gpa, data);
     errdefer d3.unloadBvhSkeletalClip(gpa, clip);
@@ -408,8 +408,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
             .half = toVec(geom.half),
         };
     }
-    s.captures[0] = try loadCapture(gpa, getup_bvh);
-    s.captures[1] = try loadCapture(gpa, dance_bvh);
+    s.captures[0] = try loadCapture(gpa, getup_take);
+    s.captures[1] = try loadCapture(gpa, dance_take);
     try planLift(gpa, s, &s.captures[0]);
     try planLift(gpa, s, &s.captures[1]);
     try loadMesh(gpa, f, s, &bind);

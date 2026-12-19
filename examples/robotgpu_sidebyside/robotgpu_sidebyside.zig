@@ -60,8 +60,8 @@ const Pipe = robotgpu_host.Pipe;
 const PoseArrayRequest = Pipe.RangeRequest(.world_f);
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
-const bind_bvh = @embedFile("geno_bind.bvh");
-const dance_bvh = @embedFile("dance1_20s.bvh");
+const bind_bvh = @import("assets").geno_bind;
+const dance_take = @import("assets").dance1_from_20s;
 
 /// The engine's z-up world turned into the page's y-up one: a quarter turn about x.
 const to_y_up: Quat = .{ -0.70710678, 0.0, 0.0, 0.70710678 };
@@ -357,7 +357,7 @@ fn makeGpu(
 /// Geno's model, clip and fleet, into `scene`. The capture is read first: the model steps at the capture's frame time,
 /// so the physics and both servos read one timestep.
 fn loadGenoDance(gpa: Allocator, scene: *Scene) !void {
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bvh, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_take);
     defer capture.deinit();
     scene.doc = try codecs.xml.parse(gpa, z.robot_geno_model, null);
     scene.robot = try mjcf.readRobot(gpa, &scene.doc);

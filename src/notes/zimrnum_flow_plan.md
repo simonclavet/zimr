@@ -25,8 +25,9 @@ from the network beside it: the probe's chord to a dragged time r, its foot (x-p
 the identity's sliver in a strip under the board, the two wires (iMF's and MeanFlow's) at the probe; three methods
 (flow matching, iMF, the original MeanFlow) and two outputs (a velocity, or a landing: DynaFlow+'s X1-hat, JiT's,
 pMF's); learning shown by the field's gap and W1 instead of a flat loss. S3 is folded in (S3a is U5, S3b U6, S3c U2
-and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 DONE Dec 19
-(the journal, 09:30); the stages go on in order, each green before the next.
+and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 to U6 DONE
+Dec 19, and U7 (the journal, 09:30 to 14:55); the stages go on in order, each green before the next - U8, the original
+MeanFlow, next.
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -2268,3 +2269,191 @@ D32 LEFT FOR LATER: 9.12's list.
   errors, 0 warnings. THE PAGE-ONLY STAGES ARE DONE (U1 to U4). Next: U5, the kit's pieces - it waits for a quiet
   moment in zn_mlp.zig and kit_mlp.zig, and is told first to the DynaFlow+ session (its device learner will need the
   same x-prediction conversions) - on Simon's word.
+- Dec 19, 11:14 - U5 DONE: THE KIT's PIECES (Simon: "yes, go ahead with U5"). Told first to both sessions; the robot
+  session was building the fourteenth night's trainer from these files, so the changes were written as an anchored
+  patch, dry-run on scratch copies, and applied once its build (geno_trainer_n14.exe) and its six dry runs were done.
+  src/gpu/zn_mlp.zig: three free Params words named - `flow_time_column` (`_p43`: 0 the chunk code's time column, as
+  before; zimrnum_flow sets 1), `line_flow_target` (`_p45`: 0 the pair's velocity, 1 its data x1, DynaFlow+'s
+  X1-hat) and `mean_flow_direction_source` (`_p46`: 0 the boundary pass's velocity, iMF's; 1 each jump row's own
+  target, the original MeanFlow's) - the uniform's layout unchanged; `flowTimeColumn` reading the first;
+  `mean_flow_tangent_rows` reading the third; `lineFlowRow` and `line_flow_rows` - in a mean flow's batch
+  (`flow_mean` 1) the jump rows from `meanFlowRow`, the rows of flow matching keeping S2's uniform time (D18), each
+  row's velocity also at dacts `dy_off` and its data at acts `z_off`; the target's kind. Four kernels, appended at the
+  end of zn_mlp_kernels.zig's list so that no index moves: `act_tangent` (the dense layers' twin of `gelu_tangent`,
+  the slope read from the kept output as `act_bwd` reads it), `landing_to_velocity`, `landing_tangent_to_velocity`,
+  `landing_gradient` (1.12 in the kit's convention - DynaFlow+'s formula - the time left floored at
+  `landing_time_floor`, 1/64, through `rowTimeLeft`). src/kit_mlp.zig: `recordOptimizerStep` public.
+  CHECKED: lint on the five files; in src/gpu_learn_tests.zig four new checks on the twin - `act_tangent` against
+  central differences of tanh, ReLU and the identity in f64 (1e-5); the line flow's rows in a mean flow's batch, the
+  jump rows against `meanFlowRow`'s draws made again, the targets of both kinds, the gradients' buffer untouched
+  without the mean flow; the mean flow's three kernels on the page's rows with `flow_time_column` 1 (the boundary,
+  both directions' sources, the jumps given back, the gradient against the host's compound and weight); the three
+  landing conversions against their f64 formula, the central difference of the converted landing along
+  (v^, 1, -1), and of the loss in x_hat, one row below the floor. SEEN TO FAIL, each by its own line: the slope left
+  out of `act_tangent` (13 of 15 of that filter), the jump rows drawn on the wrong side of `flow_mean_jump_rows` (0 of
+  1), the time left's term dropped from the tangent's conversion (with the first), the direction's source turned (0
+  of 1), the time's column one off (0 of 1) - two first tries did not compile (unused locals) and counted for
+  nothing. The robot's own mean flow check unchanged with every new word 0. `test-gpu_learn_tests` unfiltered: 209
+  of 213, 4 skipped, none failed. tools/vk_host_test.zig: `landingKernelsOn`, `runLandingKernelsCheck` and its test -
+  on the RTX 5060 the four kernels against the twin, 2.72e-7, and the line flow's rows kernel, its path unchanged,
+  9.0e-7 at random, 8.9e-7 sorted. The page builds natively and for the web; the build's tree-wide lint stops at two
+  findings in the robot session's own files (robot_critic.zig, robot_dynaflow_trainer.zig), told to it. Next: U6,
+  the mean flow learned on the page.
+- Dec 19, 12:24 - U6, FIRST HALF: THE MEAN FLOW LEARNED (Simon: "yes, go ahead with U6"). network.zig: `Method`
+  (flow matching | iMF) in `Settings`, with `jump_share` (iMF's 0.5) and `loss_floor_log10` (iMF's -2); the trainer's
+  `recordMeanFlowStep` - 4.9's recipe on the page's rows: `line_flow_rows` in a mean flow's batch, the boundary over the
+  jump rows, the network over them, the directions (v^, 1, -1), the pass over every row, `recordTangent` (S3a-ii: each
+  layer's `dense_fwd_tiled` with `dense_along_direction`, then `act_tangent` at the pass's kept outputs - two regions
+  in turn), `mean_flow_gradient`, the backward, `recordOptimizerStep`. The page's own regions (`MeanFlowRegions`): in
+  acts after the quantile table's knots, so the kit's `fits` counts them - the spread (1), the data, the directions,
+  the tangent's two - and in dacts the caller's own: src/kit_mlp.zig gained `Spec.caller_dacts_floats` (default 0,
+  every offset as before; told to the robot session first) and `KitMlp.caller_dacts_offset`. A step's rows are drawn
+  under the steps taken before it, as flow matching's (`recordPairs`, then the kit counts the step) - found by the
+  share-0 check below, which failed with the count taken first. THE FIELD's LINES (`fieldLine`): the grid's 64 at
+  h = 0, then under a mean flow the jumps' block - step k of K from the kit's k / K jumping 1/K, K's lines from the
+  block's line K - 1, 127 lines and one spare - 192 in all, so every chunk tiles them (12 chunks of 4,096 on the GPU,
+  192 of one line on the CPU); `jumpFieldFromLines` feeds the sampler's K jumps from them. THE LOSS under a mean flow
+  (`LossRequest`): each row's error V - (x - e), written by `mean_flow_gradient` into the caller's dacts, read back and
+  squared on the host - the loss unweighted, 4 KB a batch, no new kernel. ITS FLOOR (1.11): exact.zig's
+  `lossFloorOverTimes` - each row's floor weighted by the rows' time law (`network.rowTimeWeights`: flow matching's
+  uniform, the jump rows' start the earlier of two logit-normal draws, 2 f (1 - F)) - shown while c >= 100, where the
+  weight all but stops varying; under a smaller c the readout says the loss is weighted and has no floor. A REFINEMENT
+  OF 9.7, Claude's: the jump share and c are LIVE, taken up before each batch (`takeLiveSettings`) - the network
+  means u(z, t, h) under either - and only the method starts the network afresh, with its paper's share and c.
+  THE PAGE: the network section's "flow matching | iMF" and, under iMF, the share and log10 c sliders and the rows
+  that jump; the sampler's jumps offered for a mean flow's network ("each step: the network's average velocity over
+  it"); the learning chart's one-jump line (rose) and number - W1 of the 512 quantile starts in one jump through
+  u(z, 0, 1) - the run before's kept faint; R8's "its jumps" line. The GPU pipe's kernel list (`gpu_kernel_names`, and
+  build.zig's entries) gained the four kernels - the headless run stopped at "kernel 'mean_flow_boundary' is not
+  registered with this pipe", which the twin's checks cannot see.
+  CHECKS (network_tests.zig; the quick step now runs every "zimrnum_flow network: ..." check, the slow step every
+  "zimrnum_flow network learning: ..."): the field's lines counted out by nested loops, read once a round, and the
+  sampler's K jumps reading K's lines; a share of 0 laying flow matching's rows and targets to the bit (D18); ONE STEP
+  of iMF at a rate of 0 against the network's own forward (`KitMlp.forward`): each jump row's direction (v^, 1, -1)
+  with v^ the forward at h = 0 (1e-6), every row's error V - (x - e) with u' the CENTRAL DIFFERENCE of the forward
+  along the direction (2e-3), the gradient at the output from that error (1e-5), the loss the errors' mean square;
+  the rows' time law against 200,000 draws of the earlier of two logit-normals (3e-3). kernels_tests.zig: two mean
+  flow cases (tanh and Adam, relu and SGD with sorted pairs; a quarter jumping, c 0.1, reading a jumps' line) in the
+  job-against-trainer and the chained checks, bit for bit, every buffer NaN-poisoned - and now every number a job
+  sends back must be finite, since two runs alike prove nothing of a poison read by both. SEEN TO FAIL, each its own
+  test's line: the activation's slope left out of the tangent; the boundary's zeros put on the field's rows; the
+  spread never uploaded (the finiteness); the later draw's law, 2 f F; the tangent replaced by u (the learning check:
+  3.77 against a bar of 0.2). One mutation (the boundary dispatched over 0 rows) crashed instead of failing - counted
+  for nothing, replaced.
+  THE LEARNING CHECK, and what it found. On the Gaussian preset the one jump says nothing: N(0, 1) onto N(0, 0.98) has
+  T(z) = z all but exactly, so an untrained network already sits near it (0.26 untrained, 0.30 "learned"). On the two
+  bumps at c = 0.01 the field at h = 0 stays near 0.82 from the exact one and the one jump wanders (0.28 at 512
+  steps, back above 1 by 2,048) - 1.6's lean, measured: the weight's Cauchy estimator settles toward the posterior's
+  mode. At c = 10^4 the field reaches 0.25 to 0.33 but the loss spikes (13 at 1,024 steps at a rate of 1e-2; 5.1 at
+  3e-3) - the bootstrapped target through u' swings where the map is steep, at the separatrix: what iMF's weight
+  calms. So the check trains on N(1, 0.5^2), drawn in the check: one mode, a smooth map T(z) = 1 + z / 2 that moves
+  every particle. iMF as the panel sets it, at the page's 3e-3: the one jump 1.34 -> 0.18 (512 steps), 0.13 (2,048),
+  0.057 (3,072), 0.057 (4,096); the field 1.52 -> 0.13; the loss steady near 0.85. Bars: the one jump under 0.2 and
+  under 0.15 of the untrained, the field under 0.25, at 3,072 steps (about a minute of the twin in Debug).
+  THE HEADLESS HARNESS runs every Vulkan call through the validation layer: about 3 frames a real second, flow
+  matching and iMF alike (both read "2 to 3 steps a second" there), so the GPU's speed under iMF is read live, not
+  headless. Gate green: lint-check, test-zimrnum-flow, -network, -learning, -job (all passing), the page native and
+  for the web; test-gpu_learn_tests unfiltered 209/213 (4 skipped) after the kit_mlp change; zimrnum_fit's checks.
+  STILL U6's: the u grid at the probe's r (the network on the probe and in the strip, its chord), the network's error
+  background, 1.6's lean looked at on the board (c low and high, the cumulative gap), the toggle with the share on
+  (G9, headless), and the readout's v next to the exact one for the network (the probe's network half).
+- Dec 19, 12:50 - U6, SECOND HALF: THE NETWORK ON THE PROBE, IN THE STRIP AND BEHIND THE DOTS. THE CHORD's LINES: a
+  third block of the field (`network.fieldLine`), 64 lines - step row j jumping to the probe's r, (e - j) / 64, none
+  from the end's row e on - so the field is 256 lines under a mean flow (16 chunks on the GPU, 256 one-line jobs on the
+  CPU). The chord's end rides with every batch (`Batch.chord_end_row`) and job (`TrainHeader.chord_end_row`, refused
+  off the grid); the page marks which end each chord line was read for (`markChordLines`), and when the probe's r moves
+  to another row the next batch or job reads the chord's block first (`chordEndHasMoved`). network.zig:
+  `fieldValueAt` (the field read at any (t, z), the velocity or u to r, straight between rows and columns) and
+  `chordAt` (`NetworkChord`: v^, u to r, its landing and foot, du/dt along the network's OWN path - moved along v^,
+  r held, a row each way, one-sided at t = 1 and at r - V = u + (t - r) du/dt). THE PAGE: the readout's network rows
+  under the exact ones - "network: u, lands at, foot", "its V = u + (t - r) du/dt, v-hat", "the identity's residual
+  V - v-hat"; on the board its chord to r dashed orange, prolonged dashed to its foot, an orange diamond there; in the
+  strip its v along the exact path, dashed a row on and off, and its rectangle's top at its u, dashed. THE
+  BACKGROUNDS (9.6): with the dots on a mean flow's network, u to r, where it lands and the stretch are the network's
+  (`networkChordRow`; A = 1 - (t - r) du/dz across the columns, the jump's landing's identity) - the exact field's
+  otherwise (`exactChordRow`, U3's arithmetic moved into a function of its own); and the seventh background, "the
+  network's error": |u_network - u_exact| to min(r, t) in rose, full at 1, dimmed by sqrt(p_t / its largest) - under
+  flow matching, which learns no u, the velocity's error, r at each cell's own time, and the legend says so. While the
+  chord's lines are being read for a new r, "the network's u to this r: being read".
+  CHECKS: the lines' check counts the chord's block out (a chord ending on row 40) - seen to fail with the jump a row
+  long; the probe's reading on a made-up field, each line known (v = 0.5 + 0.1 z; u = 0.3 t + 0.2 z on the chord's
+  lines; the jumps' block NaN, never to be read), straight in t and z so the reading's interpolation and du/dt =
+  0.3 + 0.2 v^ are exact: v^, u, the landing, the foot, du/dt, V; past r and between the end's row and the next, v;
+  across the row before the end, half of each - seen to fail with the end's own row read as a chord line (a first
+  version of the check, its "after r" point far from the end, let a rule a row off pass: the boundary point was
+  added), and with the path's step not moved along v^.
+  SEEN ON THE PAGE (headless, two bumps, iMF at c = 0.01, the dots taking ONE jump along the network's u): 1.6's
+  lean, as predicted - the one-jump W1 0.45 at about 600 steps, 0.70 at 1,100 and climbing; the landings piled on the
+  upper, heavier bump, the lower bump's bars nearly empty, the cumulative gap dipping deep between the bumps, the map's
+  step from bump to bump too early; the field's gap flat at 0.85. And at the probe (t = 1, z = 0.5): the network's
+  v -0.98 against the exact -0.01 - at t = 1 the posterior is the drawing itself, and the weight's estimate has gone
+  to the heavier bump's x = 1.5. The network's u there was already -1.00 against the exact chord's -1.045.
+  1.6's LEAN LOOKED AT WITH c (headless, the same network, c raised live): at c = 0.01 after about 550 steps, the
+  probe's network v-hat -1.06 (exact -0.01), its u -1.195 against the exact chord's -1.045, the identity's residual
+  V - v-hat -0.35; the error background rose between the bumps and along the lower one; the field's gap 0.88. Then
+  log10 c to 3.9 and about 1,100 steps more: v-hat -0.67, the field's gap 0.74, the one jump 0.36 and steady where at
+  c = 0.01 it swung between 0.3 and 0.7, the loss 3.90 against its floor 1.97 (shown from c = 100) - the lean going,
+  slowly, as the plan said it would once the weight is a constant. A harness note: in that run the sampler stayed on
+  Euler though its script clicked "jumps" as the first long run's did (which took); the chart's one-jump line does not
+  depend on the sampler, so the numbers stand - the click to look at if it comes back.
+  THE HAND-OVER WITH iMF ON (G9, headless): the CPU chosen, iMF trained in jobs for 900 frames - its field whole
+  once 256 one-line jobs have landed, so the chart steps on the CPU - then the GPU: the chart's violet switch line,
+  the field's gap straight through it, W1 and the one jump going on from their levels. (A first try clicked "Start
+  afresh": the machine's row had moved down 20 px under the CPU's status line - the harness's coordinates, not the
+  page.) ON THE CPU a mean flow's field is 256 lines, four times flow matching's: its round of one-line jobs is that
+  much slower - a later refinement could read only the lines in use (the grid, the sampler's K, the chord's while the
+  probe or a background reads them). U6 DONE; gate green - lint-check, test-zimrnum-flow, -network (now 8 checks),
+  -learning, -job, the page native and for the web.
+- Dec 19, 14:38 - U7: x-PREDICTION (Simon: "Yes proceed"; the U6 standalone sent for the phone). JiT's paper read as
+  1.12 asked: it clips its conversion's denominator at 0.05 by default, in training and in sampling alike
+  (arXiv 2511.13720); the page keeps 1/64, the sampler's finest step, alike in both - `network.landing_time_floor`,
+  re-exported from the kernel's constant. network.zig: `Output` (velocity | landing) and `LossOn` (velocities |
+  landings) in `Settings` (`lossIsOnLandings`: flow matching's landing network with DynaFlow+'s loss alone - D24);
+  the trainer's output fixed for the network's life. THE STEPS: DynaFlow+'s - the rows' target the data
+  (`line_flow_target`) and the kit's own step on the raw landing; JiT's (`recordLandingStep`) - the forward, its
+  landings read as velocities in place (`recordLandingsAsVelocities`, `landing_to_velocity`), the kit's squared error
+  and its gradient, that gradient made the landings' (`recordVelocityGradientAsLandings`, `landing_gradient`), the
+  backward - the output layer is linear, so its backward reads nothing the conversion wrote over (checked in
+  kit_mlp's backward: a plain layer takes the arriving gradient as it is); pMF's - the mean flow step with each pass's
+  landings converted where they are made, each jump row's v^ kept packed from its direction (`copy_columns` into
+  `MeanFlowRegions.boundary_velocities` - the pass over every row overwrites the boundary's outputs), the tangent
+  converted (`landing_tangent_to_velocity`), the gradient made the landings'. The field is converted on the machine
+  before it is read back, so the page's copies hold velocities whatever the output. `mostStepsPerBatch` counts the
+  conversions; the floor of DynaFlow+'s loss weighs each row's velocity floor by its t^2 (`rowTimeWeights`;
+  `lossFloorOverTimes` now sums each row's own floor, for weights that do not sum to 1). The page's GPU list and
+  build.zig's entries gained the four kernels (told to the asset-pipeline session first, which edits build.zig too).
+  THE PAGE: "velocity out | landing out" under the method, and for flow matching's landing network "loss on
+  velocities | landings" - each a fresh network; the readout names the run and the run before (`networkName`), R8's
+  legend the output; "near the data" - the field's gap from t = 1/4 on (`network.fieldGapNearTheData`, P-B) - in the
+  readout; at the probe, what a landing network outputs: flow matching's, x-hat where its green tangent lands, its
+  denoiser; pMF's, the orange diamond, its chord's foot.
+  CHECKS (quick): the two losses row by row - two networks of one seed at a rate of 0, DynaFlow+'s squared landing
+  error t^2 times JiT's squared velocity error wherever t is above the floor (x_hat - x = t (u - (x - e)) on every
+  pair's line), each loss its rows' mean square; JiT's gradient at every output and its field's chunk against the
+  host's conversion of the network's own forward (a CPU chunk, so its rows fit a forward); pMF's step - U6's step
+  check made a function of the output (`checkMeanFlowStep`): the directions, every row's error with u' the central
+  difference of the converted forward, the gradient divided by the time left, the loss - a jump row whose time left
+  lies within a step of the floor not differenced (the corner would sit inside the difference), at least 90% of them
+  differenced. The job against the trainer, bit for bit and chained, with JiT's, DynaFlow+'s and pMF's networks, every
+  number sent back finite. SEEN TO FAIL, each its own check's line: the boundary's conversion skipped, the tangent's
+  conversion skipped, the copy reading the time column, JiT's gradient left a velocity's, the field left unconverted,
+  the rows' target kind ignored (one more crashed on a zero-size dispatch instead: counted for nothing, replaced).
+  THE LEARNING CHECK (slow): a landing network on N(1, 0.5^2), 512 steps, the field read back as landings against
+  the Gaussian's denoiser in closed form, m + (1 - t) s^2 (z - (1 - t) m) / ((1 - t)^2 s^2 + t^2): untrained 1.368;
+  DynaFlow+'s loss 0.060, JiT's 0.565 (0.43 at 1,024 steps, 0.25 at 2,048) - bars a quarter over each.
+  P-B MEASURED (the twin, the check's small network, 2,048 steps): x-prediction does NOT help in one dimension.
+  Velocity network: field gap 0.076 on N(1, 0.5^2) and 0.125 on two bumps; near the data 0.083 and 0.132; W1 at
+  K = 64 0.012 and 0.054. Landing network, JiT's loss: field 0.43 and 0.64; near the data 0.56 and 0.90; W1 at 64 0.14
+  and 0.18. Landing network, DynaFlow+'s loss: its denoiser as good as the velocity network's (0.060 at 512 steps
+  against 0.072) but its field near the data the worst of all (1.2 on the Gaussian, 1.1 on two bumps), W1 at 64 0.12.
+  Why, in the page's own terms: reading a landing as a velocity divides its error by t - up to 64 times on the last
+  step row - so near the data a landing network must be 1/t times more exact than a velocity network to give the
+  same field; JiT's loss pays for that by weighting those rows up (and its training is the slower for it), DynaFlow+'s
+  by weighting them down (and its field near the data shows it). JiT's argument is about high dimensions, where
+  noise is off the data's manifold; in 1-D nothing is.
+  SEEN ON THE PAGE (headless, two bumps, flow matching with a landing out and JiT's loss, about 450 steps): the panel's
+  "velocity out | landing out" and "loss on velocities | landings"; the loss 2.50 against its floor 1.91; at the
+  probe (t = 1, z = 0.5) "the network outputs x-hat 1.284" - its v -0.78 where the exact is -0.01, early in its slow
+  learning; R8's "network (landing out)" line flat near 0.3 from K = 1 to 64, as the measurement said. Gate green:
+  lint-check (the tree's, after the asset-pipeline session's build.zig settled), test-zimrnum-flow, -network
+  (12 checks), -learning, -job, the page native and for the web. U7 DONE; U8, the original MeanFlow, next.

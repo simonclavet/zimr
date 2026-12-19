@@ -60,7 +60,7 @@ const translationV = zm.translationV;
 const lerp = zm.lerp;
 const slerp = zm.slerp;
 
-const bind_bvh = @embedFile("geno_bind.bvh");
+const bind_bvh = @import("assets").geno_bind;
 /// Geno's own mesh and skin weights. Only the mesh is taken from it: the pose comes from the rollout, and each
 /// bone's bind frame from this page's own kinematics of the bind file.
 const geno_fbx = @embedFile("Geno.fbx");

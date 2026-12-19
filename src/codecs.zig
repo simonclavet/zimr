@@ -16593,6 +16593,9 @@ pub const bvh = struct {
         /// the geometry. Distinct from a malformed file: nothing is WRONG with it, it simply
         /// has no animation to convert, and a caller should say so rather than show one bone.
         NoSkeleton,
+        /// Bytes that are not a baked take (`loadBakedTake`): another magic or encoding, or not the length their own
+        /// header gives.
+        NotABakedTake,
         OutOfMemory,
     };
 
@@ -17007,6 +17010,185 @@ pub const bvh = struct {
 
     fn indent(w: *ArrayList(u8), gpa: Allocator, depth: usize) Error!void {
         try w.appendNTimes(gpa, '\t', depth);
+    }
+
+    // ---- A baked take: ZTAKE001 -------------------------------------------
+    //
+    // A capture as the asset pipeline bakes it (src/asset_pipeline.zig, tools/bake_take.zig): the skeleton as BVH text
+    // with one frame of zeros, which `parse` reads in a moment, then the frames as the very floats `parse` made of the
+    // capture's text - so `loadBakedTake` returns, value for value, the `Data` that `parse` returns, without reading
+    // megabytes of numbers as text. A channel that never moves is stored once.
+    //
+    // The file, little-endian:
+    //   "ZTAKE001"
+    //   32 hexadecimal digits, the MD5 of the row's options; then 32, the MD5 of its inputs (as the asset corpus takes
+    //   it: each input's length, then its bytes)
+    //   u32 encoding (0: f32), u32 frames, u32 channels, u32 moving channels, f32 seconds a frame
+    //   u32 the skeleton text's length, the skeleton text, zeros to a multiple of four bytes
+    //   per channel, an f32: its value in the first frame - every frame's value of a channel that never moves
+    //   per moving channel, a u32: its index, ascending
+    //   per frame, per moving channel, an f32
+
+    /// A baked take's first eight bytes, the format's version its last digits.
+    pub const baked_take_magic: *const [8]u8 = "ZTAKE001";
+    /// Where the options' MD5 begins in a baked file, as 32 hexadecimal digits: the same place in every kind the
+    /// asset pipeline makes, so the generated `assets` module checks it as the program compiles.
+    pub const baked_options_md5_offset: usize = 8;
+    /// The header before the skeleton text: the magic, two MD5s and six words.
+    const baked_take_fixed_bytes: usize = 8 + 32 + 32 + 6 * 4;
+
+    /// The two MD5s a baked file carries, each as 32 lowercase hexadecimal digits.
+    pub const BakedMd5s = struct {
+        options_hex: [32]u8,
+        inputs_hex: [32]u8,
+    };
+
+    fn appendLittleU32(out: *ArrayList(u8), gpa: Allocator, value: u32) Error!void {
+        var word: [4]u8 = undefined;
+        writeInt(u32, &word, value, .little);
+        try out.appendSlice(gpa, &word);
+    }
+
+    fn readLittleU32(bytes: []const u8, at: usize) u32 {
+        return readInt(u32, bytes[at..][0..4], .little);
+    }
+
+    /// The zeros after a text of `length` bytes that bring the next field to a multiple of four.
+    fn paddingToFour(length: usize) usize {
+        return (4 - length % 4) % 4;
+    }
+
+    /// Whether `channel` holds one value - bit for bit - in every frame of `data`.
+    fn channelNeverMoves(data: Data, channel: usize) bool {
+        const first_bits: u32 = @bitCast(data.motion[channel]);
+        for (1..data.frame_count) |frame_index| {
+            const bits: u32 = @bitCast(data.motion[frame_index * data.channel_count + channel]);
+            if (bits != first_bits) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// `data` - a capture as `parse` made it, or a window of one - baked as a ZTAKE001 file. Caller owns the bytes.
+    pub fn bakeTake(gpa: Allocator, data: Data, md5s: BakedMd5s) Error![]u8 {
+        const has_frames: bool = data.frame_count > 0 and data.motion.len == data.frame_count * data.channel_count;
+        if (!has_frames) {
+            return Error.BadMotion;
+        }
+        const channel_count: usize = data.channel_count;
+        // The skeleton: the document with one frame of zeros, as `encode` writes it, so `parse` reads it back.
+        const zero_frame: []f32 = try gpa.alloc(f32, channel_count);
+        defer gpa.free(zero_frame);
+        @memset(zero_frame, 0);
+        var skeleton_only: Data = data;
+        skeleton_only.frame_count = 1;
+        skeleton_only.motion = zero_frame;
+        const skeleton_text: []u8 = try encode(gpa, skeleton_only);
+        defer gpa.free(skeleton_text);
+
+        var moving_channels: ArrayList(u32) = .empty;
+        defer moving_channels.deinit(gpa);
+        for (0..channel_count) |channel| {
+            if (!channelNeverMoves(data, channel)) {
+                try moving_channels.append(gpa, _u32(channel));
+            }
+        }
+
+        var out: ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        try out.appendSlice(gpa, baked_take_magic);
+        try out.appendSlice(gpa, &md5s.options_hex);
+        try out.appendSlice(gpa, &md5s.inputs_hex);
+        const f32_encoding: u32 = 0;
+        try appendLittleU32(&out, gpa, f32_encoding);
+        try appendLittleU32(&out, gpa, _u32(data.frame_count));
+        try appendLittleU32(&out, gpa, _u32(channel_count));
+        try appendLittleU32(&out, gpa, _u32(moving_channels.items.len));
+        try appendLittleU32(&out, gpa, @bitCast(data.frame_time));
+        try appendLittleU32(&out, gpa, _u32(skeleton_text.len));
+        try out.appendSlice(gpa, skeleton_text);
+        try out.appendNTimes(gpa, 0, paddingToFour(skeleton_text.len));
+        for (data.motion[0..channel_count]) |value| {
+            try appendLittleU32(&out, gpa, @bitCast(value));
+        }
+        for (moving_channels.items) |channel| {
+            try appendLittleU32(&out, gpa, channel);
+        }
+        for (0..data.frame_count) |frame_index| {
+            const row: []const f32 = data.frame(frame_index);
+            for (moving_channels.items) |channel| {
+                try appendLittleU32(&out, gpa, @bitCast(row[channel]));
+            }
+        }
+        return out.toOwnedSlice(gpa);
+    }
+
+    /// A capture from its bytes in either form a page embeds - a baked take, told by its magic (`loadBakedTake`), or
+    /// BVH text (`parse`). Caller owns the result; free with `Data.deinit`.
+    pub fn parseOrLoadBaked(
+        gpa: Allocator,
+        bytes: []const u8,
+        diagnostic: ?*Diagnostic,
+    ) Error!Data {
+        const is_baked_take: bool = bytes.len >= 8 and eql(u8, bytes[0..8], baked_take_magic);
+        if (is_baked_take) {
+            return loadBakedTake(gpa, bytes);
+        }
+        return parse(gpa, bytes, diagnostic);
+    }
+
+    /// A ZTAKE001 file as the `Data` that `parse` made of the capture it was baked from, value for value. Caller owns
+    /// the result; free with `Data.deinit`.
+    pub fn loadBakedTake(gpa: Allocator, bytes: []const u8) Error!Data {
+        const has_header: bool = bytes.len >= baked_take_fixed_bytes and eql(u8, bytes[0..8], baked_take_magic);
+        if (!has_header) {
+            return Error.NotABakedTake;
+        }
+        const encoding: u32 = readLittleU32(bytes, 72);
+        const frame_count: usize = readLittleU32(bytes, 76);
+        const channel_count: usize = readLittleU32(bytes, 80);
+        const moving_count: usize = readLittleU32(bytes, 84);
+        const frame_time: f32 = @bitCast(readLittleU32(bytes, 88));
+        const skeleton_length: usize = readLittleU32(bytes, 92);
+        const skeleton_start: usize = baked_take_fixed_bytes;
+        const first_frame_start: usize = skeleton_start + skeleton_length + paddingToFour(skeleton_length);
+        const moving_start: usize = first_frame_start + 4 * channel_count;
+        const frames_start: usize = moving_start + 4 * moving_count;
+        const expected_length: usize = frames_start + 4 * frame_count * moving_count;
+        const is_whole_f32_take: bool = encoding == 0 and frame_count > 0 and bytes.len == expected_length;
+        if (!is_whole_f32_take) {
+            return Error.NotABakedTake;
+        }
+
+        var data: Data = try parse(gpa, bytes[skeleton_start..][0..skeleton_length], null);
+        errdefer data.deinit();
+        if (data.channel_count != channel_count) {
+            return Error.NotABakedTake;
+        }
+        const motion: []f32 = try data.arena.allocator().alloc(f32, frame_count * channel_count);
+        const first_row: []f32 = motion[0..channel_count];
+        for (first_row, 0..) |*value, channel| {
+            value.* = @bitCast(readLittleU32(bytes, first_frame_start + 4 * channel));
+        }
+        for (0..frame_count) |frame_index| {
+            const row: []f32 = motion[frame_index * channel_count ..][0..channel_count];
+            if (frame_index > 0) {
+                @memcpy(row, first_row);
+            }
+            for (0..moving_count) |moving_index| {
+                const channel: usize = readLittleU32(bytes, moving_start + 4 * moving_index);
+                if (channel >= channel_count) {
+                    return Error.NotABakedTake;
+                }
+                const value_at: usize = frames_start + 4 * (frame_index * moving_count + moving_index);
+                row[channel] = @bitCast(readLittleU32(bytes, value_at));
+            }
+        }
+        data.motion = motion;
+        data.frame_count = frame_count;
+        data.frame_time = frame_time;
+        return data;
     }
 
     // ---- FBX -> BVH -------------------------------------------------------
@@ -17981,6 +18163,122 @@ fn bvh_findJoint(d: bvh.Data, name: []const u8) usize {
         }
     }
     panicf(@src(), "bvh: no joint named {s}", .{name});
+}
+
+/// Three frames of a two-joint chain, five of its nine channels still: what a baked take stores once.
+const bvh_baked_take_text: []const u8 =
+    \\HIERARCHY
+    \\ROOT Hips
+    \\{
+    \\  OFFSET 0 0 0
+    \\  CHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation
+    \\  JOINT Spine
+    \\  {
+    \\    OFFSET 0 10 0
+    \\    CHANNELS 3 Zrotation Yrotation Xrotation
+    \\    End Site
+    \\    {
+    \\      OFFSET 0 5 0
+    \\    }
+    \\  }
+    \\}
+    \\MOTION
+    \\Frames: 3
+    \\Frame Time: 0.0333333
+    \\1.5 90.25 -3 0 10 -20.125 0 0 30
+    \\2.5 90.25 -3 0 11 -20.125 0 0 31.5
+    \\3.5 90.25 -3 0 12 -20.125 1e-05 0 33
+    \\
+;
+
+const bvh_test_md5s: bvh.BakedMd5s = .{
+    .options_hex = "0123456789abcdef0123456789abcdef".*,
+    .inputs_hex = "fedcba9876543210fedcba9876543210".*,
+};
+
+/// Whether two captures are one: the same skeleton, joint for joint, and the same frames, bit for bit.
+fn bvh_expectSameCapture(expected: bvh.Data, actual: bvh.Data) !void {
+    try bvh_expectEqual(expected.joints.len, actual.joints.len);
+    for (expected.joints, actual.joints) |expected_joint, actual_joint| {
+        try bvh_expectEqualSlices(u8, expected_joint.name, actual_joint.name);
+        try bvh_expectEqual(expected_joint.parent, actual_joint.parent);
+        try bvh_expectEqual(expected_joint.end_site, actual_joint.end_site);
+        try bvh_expectEqualSlices(f32, &expected_joint.offset, &actual_joint.offset);
+        try bvh_expectEqualSlices(bvh.Channel, expected_joint.channels, actual_joint.channels);
+    }
+    try bvh_expectEqual(expected.channel_count, actual.channel_count);
+    try bvh_expectEqual(expected.frame_count, actual.frame_count);
+    const expected_frame_time_bits: u32 = @bitCast(expected.frame_time);
+    const actual_frame_time_bits: u32 = @bitCast(actual.frame_time);
+    try bvh_expectEqual(expected_frame_time_bits, actual_frame_time_bits);
+    const expected_bits: []const u32 = @ptrCast(expected.motion);
+    const actual_bits: []const u32 = @ptrCast(actual.motion);
+    try bvh_expectEqualSlices(u32, expected_bits, actual_bits);
+}
+
+test "bvh: a baked take loads back as the capture its text parses to, its still channels stored once" {
+    const gpa: Allocator = testing_allocator;
+    var parsed: bvh.Data = try bvh.parse(gpa, bvh_baked_take_text, null);
+    defer parsed.deinit();
+    const baked: []u8 = try bvh.bakeTake(gpa, parsed, bvh_test_md5s);
+    defer gpa.free(baked);
+    var loaded: bvh.Data = try bvh.loadBakedTake(gpa, baked);
+    defer loaded.deinit();
+    try bvh_expectSameCapture(parsed, loaded);
+    // The MD5s where the asset pipeline reads them, and the still channels once: four of nine move (the root's x and
+    // its y turn, the spine's z and x turns), so three frames add 3 x 4 floats past the first frame's nine.
+    const options_at: usize = bvh.baked_options_md5_offset;
+    try bvh_expectEqualSlices(u8, &bvh_test_md5s.options_hex, baked[options_at..][0..32]);
+    try bvh_expectEqual(@as(u32, 4), readInt(u32, baked[84..88], .little));
+}
+
+test "bvh: a window of a capture bakes and loads back as those frames alone" {
+    const gpa: Allocator = testing_allocator;
+    var parsed: bvh.Data = try bvh.parse(gpa, bvh_baked_take_text, null);
+    defer parsed.deinit();
+    var window: bvh.Data = parsed;
+    window.frame_count = 2;
+    window.motion = parsed.motion[parsed.channel_count..][0 .. 2 * parsed.channel_count];
+    const baked: []u8 = try bvh.bakeTake(gpa, window, bvh_test_md5s);
+    defer gpa.free(baked);
+    var loaded: bvh.Data = try bvh.loadBakedTake(gpa, baked);
+    defer loaded.deinit();
+    try bvh_expectSameCapture(window, loaded);
+}
+
+test "bvh: a baked take refuses other bytes - another magic, a cut file - and a capture with no frames" {
+    const gpa: Allocator = testing_allocator;
+    var parsed: bvh.Data = try bvh.parse(gpa, bvh_baked_take_text, null);
+    defer parsed.deinit();
+    const baked: []u8 = try bvh.bakeTake(gpa, parsed, bvh_test_md5s);
+    defer gpa.free(baked);
+    try bvh_expectError(bvh.Error.NotABakedTake, bvh.loadBakedTake(gpa, baked[0 .. baked.len - 4]));
+    const other_magic: []u8 = try gpa.dupe(u8, baked);
+    defer gpa.free(other_magic);
+    other_magic[7] = '2';
+    try bvh_expectError(bvh.Error.NotABakedTake, bvh.loadBakedTake(gpa, other_magic));
+    var no_frames: bvh.Data = parsed;
+    no_frames.frame_count = 0;
+    no_frames.motion = &.{};
+    try bvh_expectError(bvh.Error.BadMotion, bvh.bakeTake(gpa, no_frames, bvh_test_md5s));
+}
+
+test "bvh: 2FeetJump baked - 2575 frames at 120 fps load back value for value" {
+    const gpa: Allocator = testing_allocator;
+    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/0005_2FeetJump001.bvh");
+    if (maybe == null) {
+        return;
+    }
+    const bytes: []u8 = maybe.?;
+    defer gpa.free(bytes);
+    var parsed: bvh.Data = try bvh.parse(gpa, bytes, null);
+    defer parsed.deinit();
+    const baked: []u8 = try bvh.bakeTake(gpa, parsed, bvh_test_md5s);
+    defer gpa.free(baked);
+    var loaded: bvh.Data = try bvh.loadBakedTake(gpa, baked);
+    defer loaded.deinit();
+    try bvh_expectSameCapture(parsed, loaded);
+    try bvh_expect(baked.len < bytes.len);
 }
 
 test "bvh: dance1 - 6 channels on every joint, ZYX order" {

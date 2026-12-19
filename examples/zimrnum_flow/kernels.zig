@@ -11,6 +11,7 @@
 const std = @import("std");
 const z = @import("zimr");
 const zn_mlp = @import("zn_mlp");
+const exact = @import("exact.zig");
 const network = @import("network.zig");
 const target = @import("target.zig");
 
@@ -41,8 +42,10 @@ pub const TrainHeader = extern struct {
     steps_taken: u32,
     /// Whether each noise is paired with its own landing - the sorted pairing - rather than with a draw of its own.
     pairs_are_sorted: bool,
-    /// The chunk of the grid the network is read on after the steps.
+    /// The chunk of the field the network is read on after the steps (`network.fieldLine`), and the step row the
+    /// probe's chord ends on, which the field's chord lines jump to.
     chunk: u32,
+    chord_end_row: u32,
 };
 
 /// WHAT A TRAINING JOB SENDS BACK before its numbers: the steps its state has taken now, how many parameters each of
@@ -122,6 +125,11 @@ pub fn trainSteps(
     trainer.setTable(&table);
     trainer.pairs_are_sorted = header.pairs_are_sorted;
     trainer.next_chunk = header.chunk;
+    const chord_end_is_on_the_grid: bool = header.chord_end_row <= exact.step_rows;
+    if (!chord_end_is_on_the_grid) {
+        return error.ChordEndOffTheGrid;
+    }
+    trainer.chord_end_row = header.chord_end_row;
     const chunk_read: u32 = trainer.recordBatch(header.step_count);
 
     // Back: the state after the steps, the chunk and the loss - on the twin every request lands at once.
@@ -138,9 +146,12 @@ pub fn trainSteps(
     const state_has_landed: bool = state_request.collect(&state);
     var chunk_request: network.Pipe.RangeRequest(.acts) = try trainer.network.requestFieldOutputs(gpa);
     const chunk_has_landed: bool = network.collectChunk(&chunk_request, result_floats[3 * parameter_count ..]);
-    var loss_request: network.Pipe.RangeRequest(.loss) = try trainer.requestLoss(gpa);
-    var loss: [1]f32 = undefined;
+    var loss_request: network.LossRequest = try trainer.requestLoss(gpa);
+    var loss: f32 = undefined;
     const loss_has_landed: bool = loss_request.collect(&loss);
+    if (!loss_has_landed) {
+        loss_request.discard();
+    }
     const readbacks_have_landed: bool = state_has_landed and chunk_has_landed and loss_has_landed;
     if (!readbacks_have_landed) {
         return error.ReadbackDidNotLand;
@@ -150,7 +161,7 @@ pub fn trainSteps(
         .parameter_count = @intCast(parameter_count),
         .chunk = chunk_read,
         .chunk_rows = @intCast(chunk_rows),
-        .loss = loss[0],
+        .loss = loss,
     };
     try out.writeAll(asBytes(&head));
     try out.writeAll(sliceAsBytes(result_floats));

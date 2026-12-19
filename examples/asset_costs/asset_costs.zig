@@ -1,0 +1,472 @@
+//! asset_costs - what each kind of asset costs to load, measured where the code runs (asset_pipeline_plan.md, S0).
+//!
+//! Every row is a loader a page or the trainer runs today, on the very bytes they embed: a PNG decoded, the UI's font
+//! baked into an atlas, the PBR helmet's glTF parsed, its mesh given tangents and each of its five maps decoded, BVH
+//! captures parsed and one read as a take, Geno's FBX made a skinned model, two robots' MJCF built into models, the
+//! sample's Vorbis decoded whole, the get-up capture copied onto Geno, and the same capture retargeted onto
+//! humanoid_flex2 by inverse kinematics. One row a frame, so the page keeps drawing between them; a row's clock covers
+//! its loader alone - what the loader needs first (a parsed document, a built robot) is made before the clock starts.
+//!
+//! Built for the phone (`zig build asset-costs -Dplatform=web -Dmode=release`) the table says what a page pays; built
+//! for Windows (`-Dplatform=windows -Dmode=release`) what a native program pays - the trainer's own ReleaseSafe - and
+//! the whole table is also written to the log once its last row is in. The plan reads the two tables to decide which
+//! kinds are worth baking.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const Allocator = std.mem.Allocator;
+const z = @import("zimr");
+const zm = @import("zm");
+const Color = zm.Color;
+const _f64 = zm._f64;
+const vec = zm.vec;
+
+const codecs = z.codecs;
+const rbt = z.robot;
+const pbr3d = z.pbr3d;
+const robot_dance = z.robot_dance;
+const robot_geno = z.robot_geno;
+
+// The bytes the pages and the trainer embed today, each from the one file they take it from (`configureAssetCosts`
+// in build.zig names the files).
+const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
+const sample_ogg = @embedFile("sample_ogg");
+const dance_20s_bvh = @embedFile("costs_dance_20s.bvh");
+const minute_dance_bvh = @embedFile("costs_minute_dance.bvh");
+const getup_bvh = @embedFile("costs_getup.bvh");
+const geno_stance_bvh = @embedFile("costs_geno_stance.bvh");
+const geno_fbx = @embedFile("costs_geno.fbx");
+const helmet_glb = @embedFile("costs_helmet.glb");
+const tiles_png = @embedFile("costs_tiles.png");
+const flex2_xml = @embedFile("costs_humanoid_flex2.xml");
+const geno_xml = @embedFile("costs_geno.xml");
+/// The same 20 s dance, baked by the asset pipeline (assets/assets.zon): what the pages embed since S2.
+const dance_20s_take = @import("assets").dance1_from_20s;
+
+/// One row of the table: what is loaded, how many bytes the asset is, and the loader, which returns the milliseconds
+/// its own work took.
+const Measurement = struct {
+    label: []const u8,
+    asset_bytes: usize,
+    run: *const fn (gpa: Allocator, f: *z.Frame) anyerror!f64,
+};
+
+// ---- The loaders, each timed around its own work ----
+
+fn decodeTilesPng(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    const started: f64 = z.monotonicMilliseconds();
+    const image: codecs.png.Image = try codecs.png.decode(gpa, tiles_png);
+    const finished: f64 = z.monotonicMilliseconds();
+    image.deinit(gpa);
+    return finished - started;
+}
+
+fn bakeUiFont(gpa: Allocator, f: *z.Frame) !f64 {
+    const started: f64 = z.monotonicMilliseconds();
+    const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 32);
+    const finished: f64 = z.monotonicMilliseconds();
+    z.unloadFont(gpa, font);
+    return finished - started;
+}
+
+fn parseHelmet(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    const started: f64 = z.monotonicMilliseconds();
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, helmet_glb);
+    const finished: f64 = z.monotonicMilliseconds();
+    document.deinit();
+    return finished - started;
+}
+
+fn buildHelmetMesh(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, helmet_glb);
+    defer document.deinit();
+    const started: f64 = z.monotonicMilliseconds();
+    const mesh: pbr3d.CpuMesh = try pbr3d.buildCpuMesh(gpa, document);
+    const finished: f64 = z.monotonicMilliseconds();
+    mesh.deinit(gpa);
+    return finished - started;
+}
+
+/// One of the helmet's maps decoded to RGBA8, as `pbr3d.Renderer.loadGltf` decodes it before uploading.
+fn decodeHelmetMap(gpa: Allocator, slot: pbr3d.MaterialSlot) !f64 {
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, helmet_glb);
+    defer document.deinit();
+    const material: ?codecs.gltf.Material = pbr3d.firstPrimitiveMaterial(document);
+    const started: f64 = z.monotonicMilliseconds();
+    const decoded: pbr3d.DecodedMap = pbr3d.decodeMaterialMap(gpa, document, material, slot) orelse
+        return error.MapNotDecoded;
+    const finished: f64 = z.monotonicMilliseconds();
+    decoded.deinit(gpa);
+    return finished - started;
+}
+
+fn decodeHelmetBaseColor(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return decodeHelmetMap(gpa, .base_color);
+}
+
+fn decodeHelmetMetallic(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return decodeHelmetMap(gpa, .metallic_roughness);
+}
+
+fn decodeHelmetNormal(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return decodeHelmetMap(gpa, .normal);
+}
+
+fn decodeHelmetOcclusion(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return decodeHelmetMap(gpa, .occlusion);
+}
+
+fn decodeHelmetEmissive(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return decodeHelmetMap(gpa, .emissive);
+}
+
+/// A capture's text parsed, as every page and the trainer parse theirs at start.
+fn parseBvh(gpa: Allocator, bvh_text: []const u8) !f64 {
+    const started: f64 = z.monotonicMilliseconds();
+    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bvh_text, null);
+    const finished: f64 = z.monotonicMilliseconds();
+    capture.deinit();
+    return finished - started;
+}
+
+fn parseDance20s(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return parseBvh(gpa, dance_20s_bvh);
+}
+
+/// The baked 20 s dance loaded as the `Data` the text's parse returns - the pages' load since S2.
+fn loadDance20sBaked(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    const started: f64 = z.monotonicMilliseconds();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_20s_take);
+    const finished: f64 = z.monotonicMilliseconds();
+    capture.deinit();
+    return finished - started;
+}
+
+fn readDance20sTake(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    const started: f64 = z.monotonicMilliseconds();
+    var take: z.character_flow.Take = try z.character_flow.readTake(gpa, dance_20s_bvh, .{});
+    const finished: f64 = z.monotonicMilliseconds();
+    take.deinit(gpa);
+    return finished - started;
+}
+
+fn parseGetup(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return parseBvh(gpa, getup_bvh);
+}
+
+fn parseMinuteDance(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return parseBvh(gpa, minute_dance_bvh);
+}
+
+fn loadGenoFbx(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    const started: f64 = z.monotonicMilliseconds();
+    const model: z.draw3d.FbxModel = try z.draw3d.loadFbxModel(gpa, geno_fbx, .{});
+    const finished: f64 = z.monotonicMilliseconds();
+    z.draw3d.unloadFbxModel(gpa, model);
+    return finished - started;
+}
+
+/// The physics the tracking stack builds both robots with: 60 Hz, z up, Newton's solver.
+fn trackingPhysics() rbt.Options {
+    var options: rbt.Options = .{ .timestep = 1.0 / 60.0, .gravity = vec(0, 0, -9.81), .max_contacts = 256 };
+    options.solver.algorithm = .newton;
+    return options;
+}
+
+/// An MJCF file's text made a model: the XML parsed, the robot read from it, the model built - the three steps every
+/// robot page and the trainer take at start.
+fn buildModel(gpa: Allocator, mjcf_text: []const u8) !f64 {
+    const started: f64 = z.monotonicMilliseconds();
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, mjcf_text, null);
+    defer document.deinit();
+    var robot: z.mjcf.Robot = try z.mjcf.readRobot(gpa, &document);
+    defer robot.deinit();
+    var imported: z.robot_mjcf.Imported = try z.robot_mjcf.build(gpa, &robot, trackingPhysics());
+    const finished: f64 = z.monotonicMilliseconds();
+    imported.deinit();
+    return finished - started;
+}
+
+fn buildFlex2Model(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return buildModel(gpa, flex2_xml);
+}
+
+fn buildGenoModel(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return buildModel(gpa, geno_xml);
+}
+
+fn decodeSampleOgg(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    const started: f64 = z.monotonicMilliseconds();
+    var decoder: codecs.audio.vorbis.Decoder = try .init(gpa, sample_ogg);
+    defer decoder.deinit();
+    const frames_per_read: usize = 4096;
+    const samples: []f32 = try gpa.alloc(f32, frames_per_read * decoder.channelCount());
+    defer gpa.free(samples);
+    while (true) {
+        const frames_read: usize = try decoder.readFrames(samples);
+        const stream_has_ended: bool = frames_read == 0;
+        if (stream_has_ended) {
+            break;
+        }
+    }
+    return z.monotonicMilliseconds() - started;
+}
+
+/// The get-up copied onto Geno, cut and rested on the floor - as robot_geno's baking test makes Geno's get-up clip.
+fn copyGetupOntoGeno(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, geno_xml, null);
+    defer document.deinit();
+    var robot: z.mjcf.Robot = try z.mjcf.readRobot(gpa, &document);
+    defer robot.deinit();
+    var imported: z.robot_mjcf.Imported = try z.robot_mjcf.build(gpa, &robot, trackingPhysics());
+    defer imported.deinit();
+    const model: *const rbt.Model = &imported.model;
+    var bind: robot_geno.Posed = try robot_geno.readPose(gpa, robot_geno.bind_bvh);
+    defer bind.deinit(gpa);
+    var probe: rbt.Data = try .init(gpa, model);
+    defer probe.deinit();
+    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, getup_bvh, null);
+    defer capture.deinit();
+
+    const started: f64 = z.monotonicMilliseconds();
+    var whole: robot_dance.Clip = try robot_geno.copyClip(gpa, &imported, bind, capture);
+    defer whole.deinit();
+    const getup_frames: usize = @min(1080, whole.frame_count);
+    var cut: robot_dance.Clip = try whole.window(0, getup_frames);
+    defer cut.deinit();
+    _ = robot_geno.restClipOnFloor(model, &probe, &cut, 0.001);
+    return z.monotonicMilliseconds() - started;
+}
+
+/// The get-up retargeted onto humanoid_flex2 by inverse kinematics, smoothed, cut and lifted - robot_clip_bake's
+/// get-up job, the work a page did at start before that clip was baked.
+fn retargetGetupOntoFlex2(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    var document: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
+    defer document.deinit();
+    var robot: z.mjcf.Robot = try z.mjcf.readRobot(gpa, &document);
+    defer robot.deinit();
+    var imported: z.robot_mjcf.Imported = try z.robot_mjcf.build(gpa, &robot, trackingPhysics());
+    defer imported.deinit();
+    const model: *const rbt.Model = &imported.model;
+    var scratch: rbt.Data = try .init(gpa, model);
+    defer scratch.deinit();
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, geno_stance_bvh, null);
+    defer rest.deinit();
+    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, getup_bvh, null);
+    defer capture.deinit();
+
+    const started: f64 = z.monotonicMilliseconds();
+    var raw: robot_dance.Clip =
+        try robot_dance.retargetClip(gpa, model, imported.names, &capture, &rest, .{ .seconds = 14.5 });
+    defer raw.deinit();
+    var smooth: robot_dance.Clip = try raw.smoothed(model, 5.0);
+    defer smooth.deinit();
+    var clip: robot_dance.Clip = try smooth.window(540, 300);
+    defer clip.deinit();
+    _ = try z.robot_track.liftPerFrame(gpa, model, &clip, &scratch, 3.0);
+    return z.monotonicMilliseconds() - started;
+}
+
+/// Every row a page pays for at start.
+const page_measurements = [_]Measurement{
+    .{ .label = "PNG decode - tiles (512 x 512)", .asset_bytes = tiles_png.len, .run = decodeTilesPng },
+    .{ .label = "TTF -> atlas + upload - UI font, 32 px", .asset_bytes = atkinson_mono_ttf.len, .run = bakeUiFont },
+    .{ .label = "glTF parse - helmet", .asset_bytes = helmet_glb.len, .run = parseHelmet },
+    .{ .label = "glTF -> mesh + tangents - helmet", .asset_bytes = helmet_glb.len, .run = buildHelmetMesh },
+    .{ .label = "JPEG decode - helmet base colour", .asset_bytes = helmet_glb.len, .run = decodeHelmetBaseColor },
+    .{ .label = "JPEG decode - helmet metal/rough", .asset_bytes = helmet_glb.len, .run = decodeHelmetMetallic },
+    .{ .label = "JPEG decode - helmet normal", .asset_bytes = helmet_glb.len, .run = decodeHelmetNormal },
+    .{ .label = "JPEG decode - helmet occlusion", .asset_bytes = helmet_glb.len, .run = decodeHelmetOcclusion },
+    .{ .label = "JPEG decode - helmet emissive", .asset_bytes = helmet_glb.len, .run = decodeHelmetEmissive },
+    .{ .label = "BVH parse - 20 s dance (pages)", .asset_bytes = dance_20s_bvh.len, .run = parseDance20s },
+    .{ .label = "baked take load - 20 s dance", .asset_bytes = dance_20s_take.len, .run = loadDance20sBaked },
+    .{ .label = "BVH -> take - 20 s dance", .asset_bytes = dance_20s_bvh.len, .run = readDance20sTake },
+    .{ .label = "BVH parse - get-up take (pages)", .asset_bytes = getup_bvh.len, .run = parseGetup },
+    .{ .label = "FBX -> skinned model - Geno", .asset_bytes = geno_fbx.len, .run = loadGenoFbx },
+    .{ .label = "MJCF -> model - humanoid_flex2", .asset_bytes = flex2_xml.len, .run = buildFlex2Model },
+    .{ .label = "MJCF -> model - Geno", .asset_bytes = geno_xml.len, .run = buildGenoModel },
+    .{ .label = "Vorbis decode - sample.ogg, whole", .asset_bytes = sample_ogg.len, .run = decodeSampleOgg },
+    .{ .label = "copy onto Geno - the get-up, 18 s", .asset_bytes = getup_bvh.len, .run = copyGetupOntoGeno },
+    .{ .label = "IK retarget onto flex2 - get-up", .asset_bytes = getup_bvh.len, .run = retargetGetupOntoFlex2 },
+};
+
+/// The rows only the trainer pays for: measured where the trainer runs, natively - a page has no use for 10 MB of
+/// capture, and leaving the row out leaves the bytes out of the page.
+const trainer_measurements = [_]Measurement{
+    .{ .label = "BVH parse - minute's dance (trainer)", .asset_bytes = minute_dance_bvh.len, .run = parseMinuteDance },
+};
+
+const runs_natively: bool = !builtin.target.cpu.arch.isWasm();
+const measurements = if (runs_natively) page_measurements ++ trainer_measurements else page_measurements;
+
+const RowOutcome = enum { waiting, measured, failed };
+
+const Row = struct {
+    outcome: RowOutcome = .waiting,
+    milliseconds: f64 = 0,
+    failure: []const u8 = "",
+};
+
+const State = struct {
+    gpa: Allocator,
+    font: z.Font,
+    rows: [measurements.len]Row,
+    /// The row measured next; `measurements.len` once all of them are in.
+    next_row: usize,
+    /// Frames drawn since the last row was measured: the next waits for two, so the table on screen is current and
+    /// the page answers between rows.
+    frames_since_last_row: u32,
+    table_logged: bool,
+};
+
+fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
+    const font: z.Font = try z.loadFont(f, gpa, atkinson_mono_ttf, 16);
+    s.* = .{
+        .gpa = gpa,
+        .font = font,
+        .rows = @splat(.{}),
+        .next_row = 0,
+        .frames_since_last_row = 0,
+        .table_logged = false,
+    };
+}
+
+fn deinit(gpa: Allocator, s: *State) void {
+    z.unloadFont(gpa, s.font);
+}
+
+/// One row a frame at most, two frames apart.
+fn measureNextRowWhenDue(f: *z.Frame, s: *State) void {
+    s.frames_since_last_row += 1;
+    const all_measured: bool = s.next_row >= measurements.len;
+    const table_has_been_drawn: bool = s.frames_since_last_row >= 2;
+    if (all_measured or !table_has_been_drawn) {
+        return;
+    }
+    const measurement: Measurement = measurements[s.next_row];
+    const row: *Row = &s.rows[s.next_row];
+    if (measurement.run(s.gpa, f)) |milliseconds| {
+        row.* = .{ .outcome = .measured, .milliseconds = milliseconds };
+    } else |err| {
+        row.* = .{ .outcome = .failed, .failure = @errorName(err) };
+    }
+    s.next_row += 1;
+    s.frames_since_last_row = 0;
+}
+
+fn drawTable(f: *z.Frame, s: *State) void {
+    const screen_width: f32 = f.window.widthf();
+    const is_narrow: bool = screen_width < 600;
+    const text_size: f32 = if (is_narrow) 11 else 14;
+    const line_height: f32 = text_size * 1.5;
+    const margin: f32 = 10;
+    const bytes_column_x: f32 = if (is_narrow) screen_width * 0.62 else 420;
+    const milliseconds_column_x: f32 = if (is_narrow) screen_width * 0.8 else 520;
+    const bright: Color = .{ .r = 235, .g = 235, .b = 240, .a = 255 };
+    const dim: Color = .{ .r = 140, .g = 140, .b = 150, .a = 255 };
+    const bad: Color = .{ .r = 250, .g = 120, .b = 110, .a = 255 };
+
+    var y: f32 = margin;
+    const still_measuring: bool = s.next_row < measurements.len;
+    const heading: []const u8 = if (still_measuring) "asset costs - measuring..." else "asset costs - done";
+    f.gl.text(.{ margin, y }, heading, .{ .size = text_size * 1.2, .color = bright, .font = &s.font });
+    y += line_height * 1.5;
+    f.gl.text(.{ margin, y }, "what", .{ .size = text_size, .color = dim, .font = &s.font });
+    f.gl.text(.{ bytes_column_x, y }, "KB", .{ .size = text_size, .color = dim, .font = &s.font });
+    f.gl.text(.{ milliseconds_column_x, y }, "ms", .{ .size = text_size, .color = dim, .font = &s.font });
+    y += line_height;
+
+    for (measurements, s.rows) |measurement, row| {
+        f.gl.text(.{ margin, y }, measurement.label, .{ .size = text_size, .color = bright, .font = &s.font });
+        const kilobytes: f64 = _f64(measurement.asset_bytes) / 1000.0;
+        f.gl.textf(.{ bytes_column_x, y }, "{d:.0}", .{kilobytes}, .{
+            .size = text_size,
+            .color = dim,
+            .font = &s.font,
+        });
+        switch (row.outcome) {
+            .waiting => f.gl.text(.{ milliseconds_column_x, y }, "...", .{
+                .size = text_size,
+                .color = dim,
+                .font = &s.font,
+            }),
+            .measured => f.gl.textf(.{ milliseconds_column_x, y }, "{d:.1}", .{row.milliseconds}, .{
+                .size = text_size,
+                .color = bright,
+                .font = &s.font,
+            }),
+            .failed => f.gl.text(.{ milliseconds_column_x, y }, row.failure, .{
+                .size = text_size,
+                .color = bad,
+                .font = &s.font,
+            }),
+        }
+        y += line_height;
+    }
+}
+
+/// The table, row by row, to the log - the native program's console - once every row is in.
+fn logTableOnceComplete(s: *State) void {
+    const all_measured: bool = s.next_row >= measurements.len;
+    if (!all_measured or s.table_logged) {
+        return;
+    }
+    s.table_logged = true;
+    for (measurements, s.rows) |measurement, row| {
+        switch (row.outcome) {
+            .measured => std.log.info("asset_costs: {s} | {d} bytes | {d:.2} ms", .{
+                measurement.label,
+                measurement.asset_bytes,
+                row.milliseconds,
+            }),
+            .failed => std.log.info("asset_costs: {s} | {d} bytes | failed: {s}", .{
+                measurement.label,
+                measurement.asset_bytes,
+                row.failure,
+            }),
+            .waiting => {},
+        }
+    }
+}
+
+fn update(f: *z.Frame, s: *State) void {
+    z.clearViewport(f, .{ .r = 24, .g = 24, .b = 30, .a = 255 });
+    measureNextRowWhenDue(f, s);
+    drawTable(f, s);
+    logTableOnceComplete(s);
+}
+
+/// Descriptor-only: the runner (standalone) or a launcher drives this.
+pub const app: z.AppSpec(State) = .{
+    .config = .{
+        .window = .{
+            .title = "zimr - asset costs",
+            .width = 640,
+            .height = 560,
+            .scale_mode = .responsive,
+        },
+    },
+    .init = initState,
+    .memory = .managed,
+    .deinit = deinit,
+    .update = update,
+};

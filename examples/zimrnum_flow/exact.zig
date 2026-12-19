@@ -557,22 +557,41 @@ pub const Tables = struct {
     /// columns a column's width each. What the board's ends cut off of the noise's tails is left out (about 1e-4 of
     /// the floor). Meaningful once every row is fresh.
     pub fn lossFloor(tables: *const Tables, mixture: Mixture) f64 {
+        var trapezoid_weights: [time_rows]f64 = undefined;
+        for (&trapezoid_weights, 0..) |*weight, row_index| {
+            const is_end_row: bool = row_index == 0 or row_index == step_rows;
+            const trapezoid_share: f64 = if (is_end_row) 0.5 else 1.0;
+            weight.* = trapezoid_share / _f64(step_rows);
+        }
+        return tables.lossFloorOverTimes(mixture, &trapezoid_weights);
+    }
+
+    /// THE LOSS's FLOOR OVER A LAW OF TIMES (the plan's 1.7 and 1.11): each row's floor - E (e - x)^2 = 1 + E x^2, less
+    /// its sum of p v^2 over the columns, the field's own share - weighted by `row_weights`, the rows' shares of the
+    /// times a batch's rows are drawn at. Flow matching draws them uniformly (`lossFloor`); a mean flow's jump rows
+    /// from their start's law, and V = u - h u' of the exact u is the row's velocity at its start, so the same floor
+    /// holds there - for a loss of squares, c large. Weights summing to other than 1 weigh the rows' floors so: a loss
+    /// on landings weighs each row's by its t^2.
+    pub fn lossFloorOverTimes(
+        tables: *const Tables,
+        mixture: Mixture,
+        row_weights: *const [time_rows]f64,
+    ) f64 {
         var target_second_moment: f64 = 0.0;
         for (mixture.weights, 0..) |weight, atom_index| {
             const atom_x: f64 = target.sampleX(atom_index);
             target_second_moment += weight * (atom_x * atom_x + Mixture.atom_width * Mixture.atom_width);
         }
-        var time_average: f64 = 0.0;
-        for (&tables.rows, 0..) |*row, row_index| {
-            var row_sum: f64 = 0.0;
+        const pairs_square: f64 = 1.0 + target_second_moment;
+        var weighted_floor: f64 = 0.0;
+        for (&tables.rows, row_weights) |*row, row_weight| {
+            var field_square: f64 = 0.0;
             for (row.densities, row.velocities) |density, velocity| {
-                row_sum += density * velocity * velocity * column_spacing;
+                field_square += density * velocity * velocity * column_spacing;
             }
-            const is_end_row: bool = row_index == 0 or row_index == step_rows;
-            const trapezoid_weight: f64 = if (is_end_row) 0.5 else 1.0;
-            time_average += trapezoid_weight * row_sum / _f64(step_rows);
+            weighted_floor += row_weight * (pairs_square - field_square);
         }
-        return 1.0 + target_second_moment - time_average;
+        return weighted_floor;
     }
 };
 

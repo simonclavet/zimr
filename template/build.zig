@@ -53,9 +53,13 @@
 //                                     its icon: a picture, kept whole in the middle, on a color or a picture
 //                                     (`.background = .{ .picture = "art/back.png" }`), white by default
 // An app with kernels gets its own directory: src/myname/myname.zig is found by name too.
-// Assets and extra imports go on the module `addApp` returns:
+// Assets: a row each in assets/assets.zon - a file as it is, or a mesh baked into a proxy - which an app names in its
+// row and reads from its `assets` module:
+//   _ = project.addApp(.{ .name = "game", .title = "Game", .assets = &.{"level1_png"} });
+//   const level1_png: []const u8 = @import("assets").level1_png;
+// Extra imports go on the module `addApp` returns:
 //   const game = project.addApp(.{ .name = "game", .title = "Game" });
-//   game.module.addAnonymousImport("level1.png", .{ .root_source_file = b.path("assets/level1.png") });
+//   game.module.addAnonymousImport("notes.txt", .{ .root_source_file = b.path("notes.txt") });
 // and code several apps share is a module of its own: `project.addModule(b.path(...))`.
 //
 // Adding tests:
@@ -70,6 +74,9 @@ pub fn build(b: *std.Build) void {
     const project: *zimr.Project = .init(b, .{
         // zimr's own gallery serves on 8080, so this one can run beside it.
         .port = "8081",
+        // The asset table: each row baked by the build, each app given an `assets` module of the rows it names, every
+        // baked file held to assets/asset_corpus.txt in `check` (`zig build asset-corpus-refresh` pins them).
+        .assets = "assets/assets.zon",
         // .vscode/ and .zed/ hold a debug config for every app, written by `zig build editor-configs` as zimr writes
         // its own; `check` fails when an app was added without rerunning it.
         .editor_configs = true,

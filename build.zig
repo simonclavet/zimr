@@ -2793,6 +2793,9 @@ pub const App = struct {
     android_label: ?[]const u8 = null,
     /// The Android app's icon, from zimr's root. null: Android's default icon.
     android_icon: ?AndroidIcon = null,
+    /// The baked files the app embeds, by their rows' names in assets/assets.zon (src/asset_pipeline.zig): its
+    /// `assets` module declares each by that name - `@import("assets").helmet_proxy`.
+    assets: []const []const u8 = &.{},
     // lint:off decl-order: AppContext.buildAppModule takes the App this hook belongs to - a cycle
     configure: ?*const fn (AppContext, *Module) void = null,
 };
@@ -2878,6 +2881,10 @@ const shader_codegen = @import("src/shader_codegen.zig");
 const ShaderPipeline = shader_codegen.ShaderPipeline;
 
 const WgslCorpus = shader_codegen.WgslCorpus;
+
+const asset_pipeline = @import("src/asset_pipeline.zig");
+
+const AssetPipeline = asset_pipeline.AssetPipeline;
 
 /// What a run of the corpus tool (`tools/wgsl_corpus.zig`) does with tests/fixtures/wgsl_corpus.txt.
 const WgslCorpusMode = enum { check, refresh };
@@ -3930,6 +3937,9 @@ pub const AppContext = struct {
     engine_shader_embeds: []const EngineShaderEmbed,
     /// The build-time mesh baker; consumed by the `bakeMesh` helper.
     mesh_bake_exe: *Compile,
+    /// zimr's asset table and its bakes (src/asset_pipeline.zig), where an app's `.assets` come from; null in a
+    /// context no app embeds assets through.
+    asset_pipeline: ?*AssetPipeline = null,
     /// Shared modules so common source files (common.zig, fonts, shaders) are
     /// each in exactly ONE module across the whole build - required so a launcher
     /// that imports many example modules into one binary does not duplicate them.
@@ -4083,6 +4093,11 @@ pub const AppContext = struct {
         }
         if (app.configure) |configure| {
             configure(ctx, user_mod);
+        }
+        if (app.assets.len > 0) {
+            const pipeline: *AssetPipeline = ctx.asset_pipeline orelse
+                std.debug.panic("{s} names assets, and its build has no asset pipeline", .{app.name});
+            user_mod.addImport("assets", pipeline.module(app.name, app.assets));
         }
         return user_mod;
     }
@@ -4284,11 +4299,30 @@ fn configureGenoDance(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
 }
 
-/// helmet_sw: a CPU vs GPU comparison of one PBR shader. Embeds the engine
-/// WGSL (pbr_vs/fs) and bakes a low-res proxy mesh for the comptime corner.
+/// asset_costs: what each kind of asset costs to load where the code runs (asset_pipeline_plan.md, S0). Embeds each
+/// asset from the one file the pages or the trainer take it from today, so the page measures the very bytes they load.
+fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
+    const EmbeddedAsset = struct { import_name: []const u8, path: []const u8 };
+    const embedded_assets = [_]EmbeddedAsset{
+        .{ .import_name = "costs_dance_20s.bvh", .path = "examples/geno_dance/dance1_20s.bvh" },
+        .{ .import_name = "costs_minute_dance.bvh", .path = "assets/lafan1/dance1_subject2.bvh" },
+        .{ .import_name = "costs_getup.bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
+        .{ .import_name = "costs_geno_stance.bvh", .path = "assets/lafan1/Geno_stance.bvh" },
+        .{ .import_name = "costs_geno.fbx", .path = "assets/Geno.fbx" },
+        .{ .import_name = "costs_helmet.glb", .path = "examples/assets/DamagedHelmet.glb" },
+        .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
+        .{ .import_name = "costs_humanoid_flex2.xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
+        .{ .import_name = "costs_geno.xml", .path = "src/tests/fixtures/robot/geno.xml" },
+    };
+    for (embedded_assets) |asset| {
+        mod.addAnonymousImport(asset.import_name, .{ .root_source_file = ctx.b.path(asset.path) });
+    }
+}
+
+/// helmet_sw: a CPU vs GPU comparison of one PBR shader. Embeds the engine WGSL (pbr_vs/fs); its comptime corner's
+/// low-res proxy mesh is the asset table's `helmet_proxy` (the app's `.assets`).
 fn configureHelmetSw(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
-    bakeMesh(ctx, mod, ctx.b.path("examples/helmet_sw/DamagedHelmet.glb"), "helmet_proxy", 16, 64);
 }
 
 /// shadowmap_sw: the shadow-map CPU | GPU | comptime side-by-side.  Engine
@@ -4306,7 +4340,6 @@ fn configureShadowmapSw(ctx: AppContext, mod: *Module) void {
     mod.addAnonymousImport("bunny.obj", .{
         .root_source_file = ctx.b.path("examples/shadowmap/bunny.obj"),
     });
-    bakeMesh(ctx, mod, ctx.b.path("examples/shadowmap/bunny.obj"), "bunny_proxy", 10, 2);
 }
 
 /// pbr demo: engine WGSL + the raw helmet glb as a named embed (it lives outside
@@ -4407,6 +4440,11 @@ const PublishedEngine = struct {
     editor_configs_exe: *Compile,
     /// The APK packer (`tools/android_apk.zig`), which packs a project's pages under `-Dplatform=android`.
     android_apk_exe: *Compile,
+    /// The asset corpus's tool (`tools/asset_corpus.zig`), which holds a project's baked files to the corpus beside
+    /// its table (`Project.Config.assets`).
+    asset_corpus_exe: *Compile,
+    /// zimr's bakers (src/asset_pipeline.zig), which bake a project's table as they bake zimr's.
+    asset_bakers: asset_pipeline.Bakers,
 };
 
 /// One entry per configured zimr instance (in practice one). A file-scope `var`
@@ -4438,6 +4476,8 @@ fn publishEngine(
     zbuild_exe: *Compile,
     editor_configs_exe: *Compile,
     android_apk_exe: *Compile,
+    asset_corpus_exe: *Compile,
+    asset_bakers: asset_pipeline.Bakers,
 ) void {
     const pipeline: *ShaderPipeline = b.allocator.create(ShaderPipeline) catch @panic("OOM");
     pipeline.* = ctx.shader_pipeline.*;
@@ -4459,6 +4499,8 @@ fn publishEngine(
         .zbuild_exe = zbuild_exe,
         .editor_configs_exe = editor_configs_exe,
         .android_apk_exe = android_apk_exe,
+        .asset_corpus_exe = asset_corpus_exe,
+        .asset_bakers = asset_bakers,
     }) catch @panic("OOM");
 }
 
@@ -4530,6 +4572,8 @@ pub const Project = struct {
     /// The two runs of zimr's editor-config writer when `Config.editor_configs` is on - `zig build editor-configs`,
     /// and its `--check` in `check` - which `addApp` names every app to. Empty when the configs are off.
     editor_configs_runs: []const *Run,
+    /// The project's asset table and its bakes, baked with zimr's bakers (`Config.assets`); null without a table.
+    assets: ?*AssetPipeline,
 
     pub const Config = struct {
         /// Copied as-is into zig-out/web/: the gallery page, a manifest, icons.
@@ -4550,6 +4594,11 @@ pub const Project = struct {
         /// The name the project's build.zig.zon gives zimr under `.dependencies`. Zig 0.18 finds a dependency only by
         /// that name (`b.dependency`): it removed `dependencyFromBuildZig`, which found zimr by its build.zig alone.
         dependency_name: []const u8 = "zimr",
+        /// The project's asset table, from its root (`assets/assets.zon` in the template; src/asset_pipeline.zig):
+        /// each row baked by a build step with zimr's bakers, each app given an `assets` module of the rows its
+        /// `App.assets` names, every baked file held to the corpus beside the table (`zig build asset-corpus`, in
+        /// `check`; `zig build asset-corpus-refresh` pins). null: no table.
+        assets: ?[]const u8 = null,
     };
 
     pub const Lint = struct {
@@ -4596,6 +4645,9 @@ pub const Project = struct {
         android_label: ?[]const u8 = null,
         /// The Android app's icon (`zimr.AndroidIcon`), its paths from the project's root. null: Android's default.
         android_icon: ?AndroidIcon = null,
+        /// The baked files the app embeds, by their rows' names in the project's asset table (`Config.assets`): its
+        /// `assets` module declares each by that name - `@import("assets").logo`.
+        assets: []const []const u8 = &.{},
     };
 
     pub const AppBuild = struct {
@@ -4654,10 +4706,31 @@ pub const Project = struct {
             .run_step = b.step("run", "Build the first app for -Dplatform and run it (as its run-<name> does)"),
             .has_run_app = false,
             .editor_configs_runs = &.{},
+            .assets = null,
         };
         p.check_step.dependOn(p.test_step);
         p.check_step.dependOn(b.getInstallStep());
         b.getInstallStep().dependOn(p.site_step);
+
+        // The project's asset table, baked with zimr's bakers, its paths from the project's root; its corpus beside
+        // it, held in `check`.
+        if (config.assets) |table_path| {
+            const project_assets: *AssetPipeline = .init(b, table_path, engine.asset_bakers);
+            p.assets = project_assets;
+            const corpus_check: *Run = project_assets.addCorpusRun(engine.asset_corpus_exe, .check);
+            const corpus_step: *Step = b.step(
+                "asset-corpus",
+                b.fmt("Hold every baked file of {s} to {s}", .{ table_path, project_assets.corpusPath() }),
+            );
+            corpus_step.dependOn(&corpus_check.step);
+            p.check_step.dependOn(&corpus_check.step);
+            const corpus_refresh: *Run = project_assets.addCorpusRun(engine.asset_corpus_exe, .refresh);
+            const refresh_step: *Step = b.step(
+                "asset-corpus-refresh",
+                b.fmt("Pin every baked file of {s} in {s}", .{ table_path, project_assets.corpusPath() }),
+            );
+            refresh_step.dependOn(&corpus_refresh.step);
+        }
 
         // The runtime every served page loads as ../zimr.js.
         const zimr_js: LazyPath = runtimeJs(ctx.b, ctx.c2js_exe);
@@ -4834,6 +4907,13 @@ pub const Project = struct {
         }
         if (app.engine_wgsl) {
             wireEngineShaders(ctx, user_mod);
+        }
+        if (app.assets.len > 0) {
+            const project_assets: *AssetPipeline = p.assets orelse
+                std.debug.panic("{s} names assets, and the project's Config names no asset table (`.assets`)", .{
+                    app.name,
+                });
+            user_mod.addImport("assets", project_assets.module(app.name, app.assets));
         }
         const app_step: *Step = b.step(app.name, b.fmt(
             "Build {s} for -Dplatform: zig-out/web/{s}/ and zig-out/standalone/{s}.html, zig-out/windows/{s}.exe, " ++
@@ -6419,6 +6499,41 @@ pub fn build(b: *std.Build) void {
     const buildaux_exe: *Compile = tools.buildaux;
     const mesh_bake_exe: *Compile = tools.mesh_bake;
 
+    // zimr's asset table (assets/assets.zon; src/asset_pipeline.zig, src/notes/asset_pipeline_plan.md): read when the
+    // build configures, each row baked by a build step when something embeds it, each app given an `assets` module of
+    // the rows its `.assets` names.
+    //
+    // The take baker (tools/bake_take.zig): a capture's window into ZTAKE001. Its own codecs module, as mesh_bake has:
+    // its compile graph is disjoint from the apps'. ReleaseFast for the baseline CPU, as every new baker is (the plan's
+    // defaults): the minute's 10 MB takes parse in a moment, and the bytes it writes do not depend on the machine.
+    const baker_target: ResolvedTarget = b.resolveTargetQuery(.{ .cpu_model = .baseline });
+    const take_bake_codecs_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/codecs.zig") });
+    take_bake_codecs_mod.addImport("zm", zimrmath_mod);
+    addToolHostOptions(b, take_bake_codecs_mod);
+    const take_bake_exe: *Compile = b.addExecutable(.{
+        .name = "bake_take",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/bake_take.zig"),
+            .target = baker_target,
+            .optimize = .ReleaseFast,
+        }),
+    });
+    take_bake_exe.root_module.addImport("cli", cli_mod);
+    take_bake_exe.root_module.addImport("codecs", take_bake_codecs_mod);
+    const asset_bakers: asset_pipeline.Bakers = .{ .mesh_bake = mesh_bake_exe, .take_bake = take_bake_exe };
+    const zimr_assets: *AssetPipeline = .init(b, "assets/assets.zon", asset_bakers);
+    // tools/asset_corpus.zig: holds each baked file to the corpus beside its table (`asset-corpus`, below) - zimr's,
+    // and every project's.
+    const asset_corpus_exe: *Compile = b.addExecutable(.{
+        .name = "asset_corpus",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/asset_corpus.zig"),
+            .target = host_target,
+            .optimize = .Debug,
+        }),
+    });
+    asset_corpus_exe.root_module.addImport("cli", cli_mod);
+
     // native_plot_png: a small, native, pure-Zig program that renders a
     // publication-quality plot straight to `plot.png` via `zimr.Canvas`
     // (supersampled-AA `imageDraw*` + truetype text + zimr's own PNG codec).
@@ -6540,12 +6655,7 @@ pub fn build(b: *std.Build) void {
     // (the compile-time-budget gate); running it re-renders the same function
     // at runtime, byte-compares the two, sanity-checks the images, and dumps
     // corner_lit.png + corner_shadowmap.png for eyeball verification.  The
-    // bunny proxy comes from mesh_bake's OBJ path (grid 10 ~ 693 tris).
-    const smsw_proxy_bake: *Run = b.addRunArtifact(mesh_bake_exe);
-    smsw_proxy_bake.addFileArg(b.path("examples/shadowmap/bunny.obj"));
-    const smsw_proxy_zig: LazyPath = smsw_proxy_bake.addOutputFileArg("bunny_proxy.zig");
-    smsw_proxy_bake.addArg("10"); // decimation grid
-    smsw_proxy_bake.addArg("2"); // tex_edge (ignored on the OBJ path)
+    // bunny proxy is the asset table's `bunny_proxy` (mesh_bake's OBJ path, grid 10 ~ 693 tris), the app's own.
     const smsw_verify_exe: *Compile = b.addExecutable(.{
         .name = "shadowmap_sw_verify",
         .root_module = b.createModule(.{
@@ -6563,7 +6673,7 @@ pub fn build(b: *std.Build) void {
     });
     smsw_verify_exe.root_module.addImport("zimr", zimr_native_mod);
     smsw_verify_exe.root_module.addImport("zm", zimrmath_mod);
-    smsw_verify_exe.root_module.addAnonymousImport("bunny_proxy", .{ .root_source_file = smsw_proxy_zig });
+    smsw_verify_exe.root_module.addImport("assets", zimr_assets.module("shadowmap_sw_verify", &.{"bunny_proxy"}));
     const smsw_verify_run: *Run = b.addRunArtifact(smsw_verify_exe);
     // The four `*-verify` checks run from the build root and write their pictures into zig-out/verify, never the
     // working directory; each prints only when it fails.
@@ -6579,12 +6689,8 @@ pub fn build(b: *std.Build) void {
     // cel-shading-verify: render the toon+ink look NATIVELY through the same
     // shaderMains the wasm app compiles to WGSL (two rasterizeToTarget draws:
     // hull back-faces then toon front-faces), dump cel_verify.png, assert the
-    // paper/top-band/ink tonal populations all exist.
-    const cel_proxy_bake: *Run = b.addRunArtifact(mesh_bake_exe);
-    cel_proxy_bake.addFileArg(b.path("examples/shadowmap/bunny.obj"));
-    const cel_proxy_zig: LazyPath = cel_proxy_bake.addOutputFileArg("bunny_proxy.zig");
-    cel_proxy_bake.addArg("14"); // finer than the shadow corner - bands need surface
-    cel_proxy_bake.addArg("2");
+    // paper/top-band/ink tonal populations all exist. Its bunny is the asset table's `cel_bunny_proxy` - finer than
+    // the shadow corner's (grid 14): the bands need surface.
     const cel_verify_exe: *Compile = b.addExecutable(.{
         .name = "cel_shading_verify",
         .root_module = b.createModule(.{
@@ -6595,7 +6701,7 @@ pub fn build(b: *std.Build) void {
     });
     cel_verify_exe.root_module.addImport("zimr", zimr_native_mod);
     cel_verify_exe.root_module.addImport("zm", zimrmath_mod);
-    cel_verify_exe.root_module.addAnonymousImport("bunny_proxy", .{ .root_source_file = cel_proxy_zig });
+    cel_verify_exe.root_module.addImport("assets", zimr_assets.module("cel_shading_verify", &.{"cel_bunny_proxy"}));
     const cel_verify_run: *Run = b.addRunArtifact(cel_verify_exe);
     cel_verify_run.setCwd(b.path("."));
     cel_verify_run.setEnvironmentVariable("ZIMR_CAPTURE_DIR", "zig-out/verify");
@@ -7255,6 +7361,7 @@ pub fn build(b: *std.Build) void {
         .shader_pipeline = &shader_pipeline,
         .engine_shader_embeds = web_engine_embeds.items,
         .mesh_bake_exe = mesh_bake_exe,
+        .asset_pipeline = zimr_assets,
         .common_mod = shared_common_mod,
         .music_theory_mod = shared_music_theory_mod,
         .roboto_mod = shared_roboto_mod,
@@ -7334,6 +7441,8 @@ pub fn build(b: *std.Build) void {
         tools.zbuild,
         tools.editor_configs,
         tools.android_apk,
+        asset_corpus_exe,
+        asset_bakers,
     );
 
     // ========================================================================
@@ -7841,11 +7950,18 @@ pub fn build(b: *std.Build) void {
         .{ .name = "ui_plot", .title = "zimr - interactive plot" },
         .{ .name = "plot_demo", .title = "zimr - plot demo" },
         .{ .name = "plot3d_demo", .title = "zimr - 3D plot demo" },
-        .{ .name = "mocap_viewer", .title = "zimr - mocap viewer" },
+        .{ .name = "mocap_viewer", .title = "zimr - mocap viewer", .assets = &.{"dance1_from_20s"} },
         .{
             .name = "geno_dance",
             .title = "zimr - geno + mocap",
+            .assets = &.{ "dance1_from_20s", "geno_stance" },
             .configure = configureGenoDance,
+        },
+        .{
+            .name = "asset_costs",
+            .title = "zimr - asset costs",
+            .assets = &.{"dance1_from_20s"},
+            .configure = configureAssetCosts,
         },
         .{ .name = "plot3d_gallery", .title = "zimr - 3D plot gallery" },
         .{ .name = "ui_primitives_zoo_phone", .title = "zimr - primitives zoo (phone)" },
@@ -8023,7 +8139,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "procgen_noise", .title = "zimr - WebGPU - procgen noise" },
         .{ .name = "image_editor", .title = "zimr - WebGPU - image editor" },
         .{ .name = "textured_curve", .title = "zimr - WebGPU - textured curve" },
-        .{ .name = "dance_track", .title = "zimr - dance_track" },
+        .{ .name = "dance_track", .title = "zimr - dance_track", .assets = &.{ "dance1_from_20s", "geno_stance" } },
         .{ .name = "basic", .title = "zimr - WebGPU - basic" },
         .{ .name = "ui_minimal_button", .title = "zimr - WebGPU - minimal button" },
         .{ .name = "ui_phone_gestures", .title = "zimr - WebGPU - phone gestures" },
@@ -8248,6 +8364,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "helmet_sw",
             .title = "zimr - WebGPU - one PBR shader: CPU | GPU",
+            .assets = &.{"helmet_proxy"},
             .configure = configureHelmetSw,
         },
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
@@ -8356,6 +8473,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shadowmap_sw",
             .title = "zimr - WebGPU - one shadow shader: CPU | GPU | comptime",
+            .assets = &.{"bunny_proxy"},
             .configure = configureShadowmapSw,
         },
         .{
@@ -8425,24 +8543,28 @@ pub fn build(b: *std.Build) void {
             // ever simulated.
             .name = "geno_fit",
             .title = "zimr - Geno's body, on the captures",
+            .assets = &.{ "geno_bind", "fall_and_get_up", "dance2_first_10s" },
         },
         .{
             // Geno's skinned mesh playing a kinematic flow's rollouts - motion sampled from noise by the flow the
             // geno trainer learned on LAFAN1, packed by tools/flow_pack.zig (`zig build flow-pack`).
             .name = "flow_player",
             .title = "zimr - a flow's dreams, on Geno",
+            .assets = &.{"geno_bind"},
         },
         .{
             // Geno as a physical robot: its model from the fixture, on a floor, pulled through a copied
             // clip by the tracking task's own servo - no learning, just how far a spring alone gets.
             .name = "geno_track",
             .title = "zimr - Geno, servoing a copied clip",
+            .assets = &.{ "geno_bind", "walk", "fall_and_get_up", "geno_stance" },
         },
         .{
             // The get-up reference on the robot, frame by frame: no physics, no learning - just what
             // the tracking pages ask a character to follow, and what its feet are doing while they do.
             .name = "getup_frames",
             .title = "zimr - the get-up reference, frame by frame",
+            .assets = &.{"fall_and_get_up"},
         },
         .{
             // Geno's four clips and their mirror images, side by side on the symmetric robot - the references
@@ -8605,7 +8727,9 @@ pub fn build(b: *std.Build) void {
                     // The reward in imagination is robot.zig's own (`zn_mlp.lat_super_mimic_reward`).
                     .wants_robot = true,
                     // The kernels the page's GPU runs - its `gpu_kernel_names`, which embeds each one's translation:
-                    // zimrnum_fit's dense path, loss and both optimisers, and the pairs' kernel, `line_flow_rows`.
+                    // zimrnum_fit's dense path, loss and both optimisers, the pairs' kernel, `line_flow_rows`, and a
+                    // mean flow's: the robot's three and the dense layers' tangent (its plan's 4.9, U6), and a landing
+                    // network's: the column copy keeping v^ and the three conversions to velocities (U7).
                     .entries = &.{
                         "dense_fwd_tiled",
                         "act_bwd",
@@ -8616,6 +8740,14 @@ pub fn build(b: *std.Build) void {
                         "adam",
                         "sgd",
                         "line_flow_rows",
+                        "mean_flow_boundary",
+                        "mean_flow_tangent_rows",
+                        "mean_flow_gradient",
+                        "act_tangent",
+                        "copy_columns",
+                        "landing_to_velocity",
+                        "landing_tangent_to_velocity",
+                        "landing_gradient",
                     },
                 },
             },
@@ -8825,6 +8957,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "robotgpu_sidebyside",
             .title = "zimr - robotgpu, side by side",
+            .assets = &.{ "dance1_from_20s", "geno_bind" },
             .compute_kernels = &.{.{
                 .basename = "robotgpu",
                 .source_path = "src/robotgpu.zig",
@@ -9939,6 +10072,32 @@ pub fn build(b: *std.Build) void {
     );
     corpus_refresh_step.dependOn(&wgsl_corpus_refresh_cmd.step);
 
+    // ---- asset-corpus: every baked file of assets/assets.zon held to assets/asset_corpus.txt (tools/asset_corpus.zig)
+    // Each row baked, then three MD5s - its inputs, its options, its bytes - held to the row's line: the same inputs
+    // and options with other bytes fail (the baker changed what it makes); a new row or a changed one is a note, which
+    // `asset-corpus-refresh` pins. The tool's own tests run first; the tool is built beside the asset table, where
+    // `publishEngine` can hand it to projects.
+    const asset_corpus_tests: *Compile = b.addTest(.{ .root_module = asset_corpus_exe.root_module });
+    const asset_corpus_tests_run: *Run = b.addRunArtifact(asset_corpus_tests);
+    const asset_corpus_cmd: *Run = zimr_assets.addCorpusRun(asset_corpus_exe, .check);
+    asset_corpus_cmd.step.dependOn(&asset_corpus_tests_run.step);
+    // The take baker's own tests too (its options, its inputs' MD5): every take the check holds was baked by it.
+    const take_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.take_bake.root_module });
+    asset_corpus_cmd.step.dependOn(&b.addRunArtifact(take_bake_tests).step);
+    const asset_corpus_step: *Step = steps.check(
+        "asset-corpus",
+        "Hold every baked file of assets/assets.zon to assets/asset_corpus.txt",
+        .{ .tier = .invariants },
+    );
+    asset_corpus_step.dependOn(&asset_corpus_cmd.step);
+    const asset_corpus_refresh_cmd: *Run = zimr_assets.addCorpusRun(asset_corpus_exe, .refresh);
+    asset_corpus_refresh_cmd.step.dependOn(&asset_corpus_tests_run.step);
+    const asset_corpus_refresh_step: *Step = steps.writes(
+        "asset-corpus-refresh",
+        "Pin every baked file of assets/assets.zon in assets/asset_corpus.txt, and rebake the checked-in ones",
+    );
+    asset_corpus_refresh_step.dependOn(&asset_corpus_refresh_cmd.step);
+
     // native_target - used by both wgpu-diff (below) and the
     // per-file test loop later.  Declared here at first use; the
     // later for-loop reuses the same value.
@@ -10106,9 +10265,10 @@ pub fn build(b: *std.Build) void {
 
     // test-zimrnum-flow-network and test-zimrnum-flow-learning: zimrnum_flow's trainer
     // (`examples/zimrnum_flow/network.zig`) on the GPU learning kit's CPU twin
-    // (`examples/zimrnum_flow/network_tests.zig`; src/notes/zimrnum_flow_plan.md, S2b-ii) - the grid's chunks, a
-    // quick check, and the network learning the Gaussian preset's field and loss floor, some 15 s of the twin in
-    // Debug: past a quick test's second (test_build_everything_plan.md, 9c), so in the slow tier,
+    // (`examples/zimrnum_flow/network_tests.zig`; src/notes/zimrnum_flow_plan.md, S2b-ii and U6) - the field's chunks
+    // and a mean flow's step, quick checks, and the network learning the Gaussian preset - flow matching's field and
+    // loss floor, a mean flow's one jump - tens of seconds of the twin in Debug: past a quick test's second
+    // (test_build_everything_plan.md, 9c), so in the slow tier,
     // `test-everything`. One file, a compile each, filtered to its check by name (`-Dtest-filter`, given, stands in
     // for both names). Built as test-zimrnum-fit is, from the modules a job's kernel wasm is built from
     // (`JobKernelModules`), so that the trainer runs on the twin as the page's CPU job will (S2c). Debug: the
@@ -10135,14 +10295,16 @@ pub fn build(b: *std.Build) void {
         const flow_network_checks = [_]FlowNetworkCheck{
             .{
                 .step_name = "test-zimrnum-flow-network",
-                .description = "zimrnum_flow's trainer on the GPU learning kit's CPU twin: the grid's chunks",
-                .test_name_part = "each batch reads the grid's next chunk",
+                .description = "zimrnum_flow's trainer on the GPU learning kit's CPU twin: its field's chunks and " ++
+                    "lines, a mean flow's rows, directions, tangent and gradient",
+                .test_name_part = "zimrnum_flow network: ",
                 .tier = .quick_tests,
             },
             .{
                 .step_name = "test-zimrnum-flow-learning",
-                .description = "zimrnum_flow's network learning the Gaussian's field and loss floor on the kit's twin",
-                .test_name_part = "learning the Gaussian",
+                .description = "zimrnum_flow's network learning the Gaussian on the kit's twin: flow matching's " ++
+                    "field and loss floor, a mean flow's one jump",
+                .test_name_part = "zimrnum_flow network learning: ",
                 .tier = .everything,
             },
         };

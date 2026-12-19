@@ -38,7 +38,9 @@ const exp = zm.exp;
 const exp10 = zm.exp10;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
+const _u32 = zm._u32;
 const lerp = zm.lerp;
+const maxInt = zm.maxInt;
 const log10 = zm.log10;
 const nan = zm.nan;
 const sqrt = zm.sqrt;
@@ -141,6 +143,12 @@ const velocity_scale: f64 = 4.0;
 /// the mass, and the colours of the paths' bands show around them.
 const stretch_full_scale: f64 = 30.0;
 const squeeze_color: Color = .{ .r = 45, .g = 212, .b = 191, .a = 255 };
+/// THE NETWORK's ERROR BACKGROUND (the plan's 9.6): |u_network - u_exact| in rose, full at this many units of
+/// velocity, and dimmed where the dots are not - by the square root of p_t against its largest.
+const network_error_scale: f64 = 1.0;
+const network_error_color: Color = z.colors.rose_400;
+/// No chord end yet: a chord line not read, or no batch sent.
+const no_chord_end_row: u32 = maxInt(u32);
 /// THE EXACT PATHS: this many iso-quantile lines, their ranks evenly spread from the lowest to the highest.
 const path_count: usize = 21;
 const path_lowest_rank: f64 = 0.025;
@@ -165,8 +173,10 @@ const bar_alpha: u8 = 150;
 /// (the plan's G1: no frame past 21 ms).
 const frame_average_rate: f32 = 0.05;
 const dropped_frame_ms: f32 = 21.0;
-/// THE GPU's KERNELS (the plan's 4.8): zimrnum_fit's dense path, loss and both optimisers, and the pairs' kernel - this
-/// page's entries in build.zig, each translated for the device: WGSL in a browser, the kernel file's SPIR-V natively.
+/// THE GPU's KERNELS (the plan's 4.8, 4.9 and 1.12): zimrnum_fit's dense path, loss and both optimisers, the pairs'
+/// kernel, a mean flow's - the robot's three and the dense layers' tangent - and a landing network's - the column copy
+/// and the three conversions - this page's entries in build.zig, each translated for the device: WGSL in a browser,
+/// the kernel file's SPIR-V natively.
 const gpu_kernel_names = [_][:0]const u8{
     "dense_fwd_tiled",
     "act_bwd",
@@ -177,6 +187,14 @@ const gpu_kernel_names = [_][:0]const u8{
     "adam",
     "sgd",
     "line_flow_rows",
+    "mean_flow_boundary",
+    "mean_flow_tangent_rows",
+    "mean_flow_gradient",
+    "act_tangent",
+    "copy_columns",
+    "landing_to_velocity",
+    "landing_tangent_to_velocity",
+    "landing_gradient",
 };
 const gpu_kernels: [gpu_kernel_names.len]network.Pipe.KernelWgsl = kernel_table: {
     var table: [gpu_kernel_names.len]network.Pipe.KernelWgsl = undefined;
@@ -213,6 +231,9 @@ const field_gap_color: Color = network_color;
 const distance_color: Color = z.colors.sky_400;
 const previous_run_color: Color = .{ .r = 148, .g = 163, .b = 184, .a = 110 };
 const switch_color: Color = z.colors.violet_400;
+/// A mean flow's one jump - W1 of the noise carried to the drawing in a single jump through the network's u - in rose,
+/// on the learning chart and as R8's network jumps.
+const one_jump_color: Color = z.colors.rose_400;
 /// R8 (the plan's S3c, 9.8): refreshed at most this often - a refresh carries 512 starts through 127 steps for each
 /// of three fields - its plot's height, its x the steps' count's log2 (1 to 64 as 0 to 6), and its lines' colours:
 /// the exact field white, the counts green, the network orange; the sampler's own K a grey line across.
@@ -222,6 +243,7 @@ const r8_xs = [particles.step_choice_count]f64{ 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.
 const r8_exact_color: Color = z.colors.slate_200;
 const r8_counted_color: Color = z.colors.emerald_400;
 const r8_network_color: Color = network_color;
+const r8_network_jumps_color: Color = one_jump_color;
 const r8_marker_color: Color = z.colors.slate_500;
 /// THE LOSS's READOUT AVERAGES this many of the last batches (`averageLoss`): one batch's loss scatters by about 0.08
 /// and read under its floor (the plan's journal, Dec 8); the mean of sixteen scatters by about 0.02. The chart keeps
@@ -259,7 +281,9 @@ const Background = enum(i32) {
     average_velocity = 2,
     landing = 3,
     stretch = 4,
-    none = 5,
+    /// |u_network - u_exact| to min(r, t), weighted by p_t (U6).
+    network_error = 5,
+    none = 6,
 };
 /// The backgrounds as the panel's list names them, in the order of `Background`.
 const background_names = [_][]const u8{
@@ -268,6 +292,7 @@ const background_names = [_][]const u8{
     "average velocity u to r",
     "where it lands, x-hat",
     "the jump's stretch",
+    "the network's error",
     "none",
 };
 /// WHERE THE DOTS' FIELD COMES FROM (the plan's 4.10): the exact answer, counting, or the network.
@@ -287,8 +312,10 @@ const Machine = enum(i32) { cpu = 0, gpu = 1 };
 /// each null once it has landed - its steps, and when it went.
 const Batch = struct {
     chunk: u32,
+    /// The step row the probe's chord ended on when the batch read its chunk (`network.fieldLine`).
+    chord_end_row: u32,
     chunk_request: ?network.Pipe.RangeRequest(.acts),
-    loss_request: ?network.Pipe.RangeRequest(.loss),
+    loss_request: ?network.LossRequest,
     steps: u32,
     submitted_ms: f64,
 };
@@ -417,6 +444,8 @@ const State = struct {
     /// takes (`steerStepsPerJob`) and how long the last one took to land.
     job: jobs.Job,
     job_steps: u32,
+    /// The step row the probe's chord ended on when the job in flight was sent.
+    job_chord_end_row: u32,
     job_submitted_ms: f64,
     steps_per_job: u32,
     last_job_seconds: f32,
@@ -435,8 +464,13 @@ const State = struct {
     /// far - whole once they reach the grid's, a chunk's rows counted as it lands, whichever machine's chunk it was
     /// (the CPU's is one step row, the GPU's sixteen) - its last loss, its steps, and the error that stopped it, if one
     /// did.
-    network_grid: [network.grid_rows]f32,
-    grid_rows_landed: u32,
+    network_field: [network.most_field_rows]f32,
+    field_rows_landed: u32,
+    /// THE CHORD's LINES of the field (`network.fieldLine`): the step row the chord ended on when each was read - so
+    /// that they are used only while it still does - and the end the last batch or job was sent for, which brings
+    /// the chord's lines forward when the probe's r moves.
+    chord_line_end_rows: [network.chord_lines]u32,
+    chord_end_row_sent: u32,
     network_loss: f32,
     network_steps: u64,
     network_failure: ?[]const u8,
@@ -460,6 +494,14 @@ const State = struct {
     chart_seconds: [chart_room]f64,
     chart_gaps: [chart_room]f64,
     chart_distances: [chart_room]f64,
+    /// Each point's field's gap near the data (`network.fieldGapNearTheData`, P-B), shown as a number.
+    chart_gaps_near_the_data: [chart_room]f64,
+    /// Under a mean flow, each point's one jump (`NetworkMeasures.one_jump`), and whether the run has them.
+    chart_one_jumps: [chart_room]f64,
+    chart_has_jumps: bool,
+    /// The network the chart's run is of, and the run before's - their names label the lines (`networkName`).
+    chart_run_settings: network.Settings,
+    previous_run_settings: network.Settings,
     chart_count: usize,
     chart_stride: u32,
     landed_since_chart_point: u32,
@@ -468,6 +510,8 @@ const State = struct {
     previous_seconds: [chart_room]f64,
     previous_gaps: [chart_room]f64,
     previous_distances: [chart_room]f64,
+    previous_one_jumps: [chart_room]f64,
+    previous_had_jumps: bool,
     previous_count: usize,
     chart_plot_state: plot_ui.PlotState,
     /// THE SAMPLER's MEASURE (`particles.distanceAfterSteps`): its starts, made once, the room it sorts in, and the
@@ -481,6 +525,9 @@ const State = struct {
     r8_exact_distances: [particles.step_choice_count]f64,
     r8_counted_distances: [particles.step_choice_count]f64,
     r8_network_distances: [particles.step_choice_count]f64,
+    /// Under a mean flow, the network's jumps at every K (`network.jumpFieldFromLines`), and whether measured.
+    r8_network_jump_distances: [particles.step_choice_count]f64,
+    r8_has_network_jumps: bool,
     r8_refreshed_ms: f64,
     r8_cost_ms: f64,
     r8_has_measured: bool,
@@ -611,6 +658,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .start_hand_over_is_due = true,
         .job = .{},
         .job_steps = 0,
+        .job_chord_end_row = exact.step_rows,
         .job_submitted_ms = 0.0,
         .steps_per_job = 1,
         .last_job_seconds = 0.0,
@@ -621,8 +669,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .job_payload = job_payload,
         .job_result = job_result,
         .job_failure_buffer = undefined,
-        .network_grid = @splat(0.0),
-        .grid_rows_landed = 0,
+        .network_field = @splat(0.0),
+        .field_rows_landed = 0,
+        .chord_line_end_rows = @splat(no_chord_end_row),
+        .chord_end_row_sent = no_chord_end_row,
         .network_loss = 0.0,
         .network_steps = 0,
         .network_failure = null,
@@ -638,6 +688,11 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .chart_seconds = @splat(0.0),
         .chart_gaps = @splat(0.0),
         .chart_distances = @splat(0.0),
+        .chart_gaps_near_the_data = @splat(0.0),
+        .chart_one_jumps = @splat(0.0),
+        .chart_has_jumps = false,
+        .chart_run_settings = network_settings,
+        .previous_run_settings = network_settings,
         .chart_count = 0,
         .chart_stride = 1,
         .landed_since_chart_point = 0,
@@ -646,6 +701,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .previous_seconds = @splat(0.0),
         .previous_gaps = @splat(0.0),
         .previous_distances = @splat(0.0),
+        .previous_one_jumps = @splat(0.0),
+        .previous_had_jumps = false,
         .previous_count = 0,
         .chart_plot_state = .{},
         .measure_starts = undefined,
@@ -654,6 +711,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .r8_exact_distances = @splat(0.0),
         .r8_counted_distances = @splat(0.0),
         .r8_network_distances = @splat(0.0),
+        .r8_network_jump_distances = @splat(0.0),
+        .r8_has_network_jumps = false,
         .r8_refreshed_ms = 0.0,
         .r8_cost_ms = 0.0,
         .r8_has_measured = false,
@@ -848,10 +907,15 @@ fn averageLoss(s: *const State) f64 {
     return loss_sum / _f64(s.recent_loss_count);
 }
 
-/// Whether the network's field is whole: as many grid rows landed as the grid holds - the chunks go round the grid
-/// in turn, on either machine, so by then every row has been read back at least once.
+/// Whether the network's field is whole: as many rows landed as its lines hold (`network.fieldLine`) - the chunks go
+/// round the field in turn, on either machine, so by then every row has been read back at least once.
 fn networkFieldIsWhole(s: *const State) bool {
-    return s.grid_rows_landed >= network.grid_rows;
+    return s.field_rows_landed >= s.network_settings.fieldLineCount() * exact.columns;
+}
+
+/// The network's grid: the field's first lines, its velocities at h = 0.
+fn networkGrid(s: *const State) []const f32 {
+    return s.network_field[0..network.grid_rows];
 }
 
 /// Seconds since the network's run began: the learning chart's time.
@@ -859,20 +923,52 @@ fn runSeconds(s: *const State) f64 {
     return (z.wgpu.nowMs() - s.run_started_ms) / 1000.0;
 }
 
-/// THE NETWORK's TWO MEASURES, both deterministic - no batch's draws in either: the field's gap to the exact one, RMS
-/// weighted by where the dots are (`network.fieldGap`), and the sampler's measure through the network's field - W1 of
-/// fixed noises carried by the sampler's K Euler steps (`particles.distanceAfterSteps`) - the number the bins would
-/// read without the ring's scatter.
+/// THE NETWORK's MEASURES, each deterministic - no batch's draws in any: the field's gap to the exact one, RMS
+/// weighted by where the dots are (`network.fieldGap`); the sampler's measure through the network's field - W1 of
+/// fixed noises carried by the sampler's K steps (`particles.distanceAfterSteps`), Euler or, under a mean flow, jumps
+/// as the sampler takes them - the number the bins would read without the ring's scatter; and under a mean flow the
+/// same in ONE jump, through u(z, 1, 0): what one-step generation lands on (the plan's 9.8).
 const NetworkMeasures = struct {
     field_gap: f64,
+    field_gap_near_the_data: f64,
     distance: f64,
+    one_jump: ?f64,
 };
 
+/// Whether the network learns a mean flow, so its field holds the jumps' lines.
+fn networkHasJumps(s: *const State) bool {
+    return s.network_settings.method == .improved_mean_flow;
+}
+
+/// The network's field for `steps`, as the sampler takes them - into `out_field`.
+fn networkStepField(
+    s: *const State,
+    steps: particles.Steps,
+    along: particles.Along,
+    out_field: *particles.StepField,
+) void {
+    const jumps_are_wanted: bool = along == .average_velocity and networkHasJumps(s);
+    if (jumps_are_wanted) {
+        network.jumpFieldFromLines(&s.network_field, steps, out_field);
+    } else {
+        network.eulerFieldFromGrid(networkGrid(s), steps, out_field);
+    }
+}
+
 fn measureTheNetwork(s: *State) NetworkMeasures {
-    network.eulerFieldFromGrid(&s.network_grid, s.steps, &s.measure_field);
+    networkStepField(s, s.steps, s.along, &s.measure_field);
+    const distance: f64 =
+        particles.distanceAfterSteps(&s.measure_field, &s.measure_starts, &s.tables, &s.measure_scratch);
+    var one_jump: ?f64 = null;
+    if (networkHasJumps(s)) {
+        network.jumpFieldFromLines(&s.network_field, .one, &s.measure_field);
+        one_jump = particles.distanceAfterSteps(&s.measure_field, &s.measure_starts, &s.tables, &s.measure_scratch);
+    }
     const measures: NetworkMeasures = .{
-        .field_gap = network.fieldGap(&s.network_grid, pairingTables(s)),
-        .distance = particles.distanceAfterSteps(&s.measure_field, &s.measure_starts, &s.tables, &s.measure_scratch),
+        .field_gap = network.fieldGap(networkGrid(s), pairingTables(s)),
+        .field_gap_near_the_data = network.fieldGapNearTheData(networkGrid(s), pairingTables(s)),
+        .distance = distance,
+        .one_jump = one_jump,
     };
     return measures;
 }
@@ -898,6 +994,8 @@ fn recordChartPoint(s: *State) void {
             s.chart_seconds[kept_index] = s.chart_seconds[2 * kept_index + 1];
             s.chart_gaps[kept_index] = s.chart_gaps[2 * kept_index + 1];
             s.chart_distances[kept_index] = s.chart_distances[2 * kept_index + 1];
+            s.chart_gaps_near_the_data[kept_index] = s.chart_gaps_near_the_data[2 * kept_index + 1];
+            s.chart_one_jumps[kept_index] = s.chart_one_jumps[2 * kept_index + 1];
         }
         s.chart_count = chart_room / 2;
         s.chart_stride *= 2;
@@ -906,6 +1004,11 @@ fn recordChartPoint(s: *State) void {
     s.chart_seconds[s.chart_count] = runSeconds(s);
     s.chart_gaps[s.chart_count] = @max(measures.field_gap, smallest_measure_shown);
     s.chart_distances[s.chart_count] = @max(measures.distance, smallest_measure_shown);
+    s.chart_gaps_near_the_data[s.chart_count] = measures.field_gap_near_the_data;
+    if (measures.one_jump) |one_jump| {
+        s.chart_one_jumps[s.chart_count] = @max(one_jump, smallest_measure_shown);
+        s.chart_has_jumps = true;
+    }
     s.chart_count += 1;
 }
 
@@ -932,6 +1035,56 @@ fn renewSpeed(s: *State, landed_steps: u32) void {
     s.speed_window_start_ms = z.wgpu.nowMs();
 }
 
+/// THE ROW OF THE TABLES THE CHORD's BACKGROUNDS LAND ON: the probe's chord end r, to the nearest row.
+fn chordEndRow(s: *const State) usize {
+    const position: f64 = (1.0 - s.probe_landing_time) * _f64(exact.step_rows);
+    return @min(zm.roundi(usize, position), exact.step_rows);
+}
+
+/// Whether the probe's chord has moved to another step row since the last batch or job was sent - under a mean flow,
+/// whose field holds the chord's lines: then the next one reads them first.
+fn chordEndHasMoved(s: *const State, chord_end_row: u32) bool {
+    return networkHasJumps(s) and chord_end_row != s.chord_end_row_sent;
+}
+
+/// THE CHORD's LINES in the `row_count` field rows from `first_row` that just landed, marked as read for the chord
+/// ending on `chord_end_row`.
+fn markChordLines(
+    s: *State,
+    first_row: u32,
+    row_count: u32,
+    chord_end_row: u32,
+) void {
+    const columns: u32 = _u32(exact.columns);
+    const first_line: u32 = first_row / columns;
+    const line_end: u32 = (first_row + row_count) / columns;
+    var line: u32 = @max(first_line, network.first_chord_line);
+    while (line < line_end) : (line += 1) {
+        s.chord_line_end_rows[line - network.first_chord_line] = chord_end_row;
+    }
+}
+
+/// Whether every chord line has landed once, for any chord's end: the network's u to r, whole if not yet current.
+fn chordLinesHaveLanded(s: *const State) bool {
+    for (s.chord_line_end_rows) |line_end_row| {
+        if (line_end_row == no_chord_end_row) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Whether every chord line was read for the chord's end as it is: the network's u to r, whole and current.
+fn chordLinesAreFresh(s: *const State) bool {
+    const chord_end_row: u32 = _u32(chordEndRow(s));
+    for (s.chord_line_end_rows) |line_end_row| {
+        if (line_end_row != chord_end_row) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// THE NEXT BATCH ON THE GPU: the drawing's quantile table put on the pipe if the drawing has changed, the pairing the
 /// dots', the panel's rate, then `steps_per_batch` steps and the grid's next chunk recorded as one submission
 /// (`network.Trainer.recordBatch`), the chunk and the loss asked back. The frame never waits for them.
@@ -942,18 +1095,25 @@ fn submitBatch(s: *State, trainer: *network.Trainer) void {
     }
     trainer.pairs_are_sorted = s.pairing == .sorted;
     trainer.takeLiveSettings(s.network_settings);
+    const chord_end_row: u32 = _u32(chordEndRow(s));
+    if (chordEndHasMoved(s, chord_end_row)) {
+        trainer.next_chunk = network.first_chord_line * _u32(exact.columns) / trainer.chunk_rows;
+    }
+    trainer.chord_end_row = chord_end_row;
+    s.chord_end_row_sent = chord_end_row;
     const chunk_read: u32 = trainer.recordBatch(s.steps_per_batch);
     var chunk_request: network.Pipe.RangeRequest(.acts) = trainer.network.requestFieldOutputs(s.gpa) catch |err| {
         stopTheNetwork(s, err);
         return;
     };
-    const loss_request: network.Pipe.RangeRequest(.loss) = trainer.requestLoss(s.gpa) catch |err| {
+    const loss_request: network.LossRequest = trainer.requestLoss(s.gpa) catch |err| {
         chunk_request.discard();
         stopTheNetwork(s, err);
         return;
     };
     s.batch = .{
         .chunk = chunk_read,
+        .chord_end_row = chord_end_row,
         .chunk_request = chunk_request,
         .loss_request = loss_request,
         .steps = s.steps_per_batch,
@@ -968,18 +1128,19 @@ fn collectBatch(s: *State) void {
     const batch: *Batch = if (s.batch) |*in_flight| in_flight else return;
     if (batch.chunk_request) |*request| {
         const chunk_rows: u32 = s.trainer.?.chunk_rows;
-        const chunk_velocities: []f32 = s.network_grid[batch.chunk * chunk_rows ..][0..chunk_rows];
+        const chunk_velocities: []f32 = s.network_field[batch.chunk * chunk_rows ..][0..chunk_rows];
         const chunk_has_landed: bool = network.collectChunk(request, chunk_velocities);
         if (chunk_has_landed) {
             batch.chunk_request = null;
-            s.grid_rows_landed +|= chunk_rows;
+            s.field_rows_landed +|= chunk_rows;
+            markChordLines(s, batch.chunk * chunk_rows, chunk_rows, batch.chord_end_row);
         }
     }
     if (batch.loss_request) |*request| {
-        var loss: [1]f32 = undefined;
+        var loss: f32 = undefined;
         const loss_has_landed: bool = request.collect(&loss);
         if (loss_has_landed) {
-            keepLoss(s, loss[0]);
+            keepLoss(s, loss);
             batch.loss_request = null;
         }
     }
@@ -1024,6 +1185,11 @@ fn submitJob(s: *State) void {
     }
     const knot_bytes: []const u8 = sliceAsBytes(&knots);
     @memcpy(s.job_payload[state_byte_count..][0..knot_bytes.len], knot_bytes);
+    const chord_end_row: u32 = _u32(chordEndRow(s));
+    if (chordEndHasMoved(s, chord_end_row)) {
+        s.cpu_next_chunk = network.first_chord_line * _u32(exact.columns) / network.cpu_chunk_rows;
+    }
+    s.chord_end_row_sent = chord_end_row;
     const header: kernels.TrainHeader = .{
         .step_count = s.steps_per_job,
         .settings = s.network_settings,
@@ -1031,6 +1197,7 @@ fn submitJob(s: *State) void {
         .steps_taken = s.cpu_steps_taken,
         .pairs_are_sorted = s.pairing == .sorted,
         .chunk = s.cpu_next_chunk,
+        .chord_end_row = chord_end_row,
     };
     const payload: []const u8 = s.job_payload[0 .. state_byte_count + knot_bytes.len];
     s.job = kernels.registry.submit(s.gpa, kernels.trainSteps, header, payload) catch |err| {
@@ -1038,6 +1205,7 @@ fn submitJob(s: *State) void {
         return;
     };
     s.job_steps = s.steps_per_job;
+    s.job_chord_end_row = chord_end_row;
     s.job_submitted_ms = z.wgpu.nowMs();
 }
 
@@ -1057,9 +1225,10 @@ fn takeJobResult(s: *State, result: []const u8) void {
     const chunk_rows: usize = head.chunk_rows;
     const result_float_count: usize = kernels.resultFloatCount(head.parameter_count, chunk_rows);
     const chunk_end: usize = (@as(usize, head.chunk) + 1) * chunk_rows;
-    const chunk_is_on_the_grid: bool = chunk_rows > 0 and chunk_end <= network.grid_rows;
+    const field_rows: usize = s.network_settings.fieldLineCount() * exact.columns;
+    const chunk_is_on_the_field: bool = chunk_rows > 0 and chunk_end <= field_rows;
     const result_fits: bool = result.len == head_byte_count + result_float_count * @sizeOf(f32) and
-        state_float_count <= s.cpu_state.len and chunk_is_on_the_grid;
+        state_float_count <= s.cpu_state.len and chunk_is_on_the_field;
     if (!result_fits) {
         stopTheNetworkNamed(s, "ResultDoesNotFit");
         return;
@@ -1067,12 +1236,13 @@ fn takeJobResult(s: *State, result: []const u8) void {
     const numbers: []const u8 = result[head_byte_count..];
     const state_byte_count: usize = state_float_count * @sizeOf(f32);
     @memcpy(sliceAsBytes(s.cpu_state[0..state_float_count]), numbers[0..state_byte_count]);
-    const chunk_velocities: []f32 = s.network_grid[chunk_end - chunk_rows .. chunk_end];
+    const chunk_velocities: []f32 = s.network_field[chunk_end - chunk_rows .. chunk_end];
     @memcpy(sliceAsBytes(chunk_velocities), numbers[state_byte_count..]);
     s.cpu_parameter_count = head.parameter_count;
     s.cpu_steps_taken = head.steps_taken;
-    s.cpu_next_chunk = (head.chunk + 1) % (network.grid_rows / head.chunk_rows);
-    s.grid_rows_landed +|= head.chunk_rows;
+    s.cpu_next_chunk = @intCast((head.chunk + 1) % (field_rows / chunk_rows));
+    s.field_rows_landed +|= head.chunk_rows;
+    markChordLines(s, head.chunk * head.chunk_rows, head.chunk_rows, s.job_chord_end_row);
     keepLoss(s, head.loss);
     s.network_steps += s.job_steps;
     s.last_job_seconds = @floatCast((z.wgpu.nowMs() - s.job_submitted_ms) / 1000.0);
@@ -1104,8 +1274,13 @@ fn startTheChartAfresh(s: *State) void {
         s.previous_seconds = s.chart_seconds;
         s.previous_gaps = s.chart_gaps;
         s.previous_distances = s.chart_distances;
+        s.previous_one_jumps = s.chart_one_jumps;
+        s.previous_had_jumps = s.chart_has_jumps;
+        s.previous_run_settings = s.chart_run_settings;
         s.previous_count = s.chart_count;
     }
+    s.chart_has_jumps = false;
+    s.chart_run_settings = s.network_settings;
     s.chart_count = 0;
     s.chart_stride = 1;
     s.landed_since_chart_point = 0;
@@ -1129,8 +1304,10 @@ fn releaseTheNetwork(s: *State) void {
     s.cpu_steps_taken = 0;
     s.cpu_next_chunk = 0;
     s.steps_per_job = 1;
-    s.network_grid = @splat(0.0);
-    s.grid_rows_landed = 0;
+    s.network_field = @splat(0.0);
+    s.field_rows_landed = 0;
+    s.chord_line_end_rows = @splat(no_chord_end_row);
+    s.chord_end_row_sent = no_chord_end_row;
     s.network_steps = 0;
     s.network_loss = 0.0;
     s.recent_loss_count = 0;
@@ -1184,8 +1361,8 @@ fn takeTheGpu(s: *State) void {
             .step_count = s.cpu_steps_taken,
         });
         // The two machines read chunks of different sizes: the GPU goes on from the chunk holding the CPU's next row.
-        const next_grid_row: u32 = s.cpu_next_chunk * network.cpu_chunk_rows;
-        trainer.next_chunk = (next_grid_row / trainer.chunk_rows) % trainer.chunkCount();
+        const next_field_row: u32 = s.cpu_next_chunk * network.cpu_chunk_rows;
+        trainer.next_chunk = (next_field_row / trainer.chunk_rows) % trainer.chunkCount();
     }
     s.machine = .gpu;
     markSwitch(s);
@@ -1331,7 +1508,7 @@ fn makeTheField(s: *State) void {
     switch (s.source) {
         .exact => particles.fieldFromExact(pairingTables(s), s.steps, s.along, &s.field),
         .counted => counting.eulerFieldFromCounts(&s.counting_table, s.steps, &s.field),
-        .network => network.eulerFieldFromGrid(&s.network_grid, s.steps, &s.field),
+        .network => networkStepField(s, s.steps, s.along, &s.field),
     }
 }
 
@@ -1380,14 +1557,14 @@ fn runTheCloud(s: *State, rows_have_changed: bool, now_seconds: f64) void {
         switch (s.source) {
             .exact => {},
             .counted => s.field_gap = counting.fieldGap(&s.counting_table, pairingTables(s)),
-            .network => s.field_gap = network.fieldGap(&s.network_grid, pairingTables(s)),
+            .network => s.field_gap = network.fieldGap(networkGrid(s), pairingTables(s)),
         }
         s.frames_since_readout = 0;
     }
 }
 
-/// A LEARNED FIELD: the counts' or the network's.
-const LearnedSource = enum { counted, network };
+/// A LEARNED FIELD: the counts', or the network's - stepped by Euler, or under a mean flow by its jumps.
+const LearnedSource = enum { counted, network, network_jumps };
 
 /// THE SAMPLER's MEASURE AT EVERY K for a learned field, by Euler, into `out_distances`; against the drawing's own
 /// exact row.
@@ -1400,7 +1577,8 @@ fn learnedDistancesOverSteps(
         const steps: particles.Steps = @fromBackingInt(@intCast(choice_index));
         switch (source) {
             .counted => counting.eulerFieldFromCounts(&s.counting_table, steps, &s.measure_field),
-            .network => network.eulerFieldFromGrid(&s.network_grid, steps, &s.measure_field),
+            .network => network.eulerFieldFromGrid(networkGrid(s), steps, &s.measure_field),
+            .network_jumps => network.jumpFieldFromLines(&s.network_field, steps, &s.measure_field),
         }
         distance.* = particles.distanceAfterSteps(&s.measure_field, &s.measure_starts, &s.tables, &s.measure_scratch);
     }
@@ -1429,6 +1607,10 @@ fn refreshR8(s: *State) void {
     s.r8_has_network = networkFieldIsWhole(s);
     if (s.r8_has_network) {
         learnedDistancesOverSteps(s, .network, &s.r8_network_distances);
+    }
+    s.r8_has_network_jumps = s.r8_has_network and networkHasJumps(s);
+    if (s.r8_has_network_jumps) {
+        learnedDistancesOverSteps(s, .network_jumps, &s.r8_network_jump_distances);
     }
     s.r8_has_measured = true;
     s.r8_refreshed_ms = z.wgpu.nowMs();
@@ -1556,52 +1738,120 @@ fn backgroundColor(
         },
         .velocity => return flowColor(velocity),
         // The chord's backgrounds come from the chord's own rows (`chordRowColors`); none is never drawn.
-        .average_velocity, .landing, .stretch, .none => return .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        .average_velocity, .landing, .stretch, .network_error, .none => return .{ .r = 0, .g = 0, .b = 0, .a = 0 },
     }
 }
 
-/// THE ROW OF THE TABLES THE CHORD's BACKGROUNDS LAND ON: the probe's chord end r, to the nearest row.
-fn chordEndRow(s: *const State) usize {
-    const position: f64 = (1.0 - s.probe_landing_time) * _f64(exact.step_rows);
-    return @min(zm.roundi(usize, position), exact.step_rows);
+/// THE EXACT CHORD ALONG EDGE ROW `edge_index`, the exact field's for the pairing: at each column, the chord from
+/// (t_j, z) back to r - row `end_row_index` - where the path is then, Z (`exact.rowLandings`, one walk a row), and from
+/// it u = (z - Z) / (t_j - r) and the stretch A = p_t(z) / p_r(Z). Where the row's time is at or before r, r is the
+/// row's own time - the boundary: u is v and A is 1 - so every cell has an answer.
+fn exactChordRow(
+    tables: *const exact.Tables,
+    edge_index: usize,
+    end_row_index: usize,
+    out_velocities: *[exact.columns]f64,
+    out_stretches: *[exact.columns]f64,
+) void {
+    const row: *const exact.Row = &tables.rows[edge_index];
+    const is_at_or_before_the_end: bool = edge_index >= end_row_index;
+    if (is_at_or_before_the_end) {
+        out_velocities.* = row.velocities;
+        out_stretches.* = @splat(1.0);
+        return;
+    }
+    var landings: [exact.columns]f64 = undefined;
+    exact.rowLandings(row, &tables.rows[end_row_index], &landings);
+    const chord_length: f64 = exact.rowTime(edge_index) - exact.rowTime(end_row_index);
+    const end_densities: *const [exact.columns]f64 = &tables.rows[end_row_index].densities;
+    for (out_velocities, out_stretches, landings, row.densities, 0..) |*velocity, *stretch, landing, density, column| {
+        velocity.* = (exact.columnX(column) - landing) / chord_length;
+        const landing_density: f64 = particles.readColumns(end_densities, landing);
+        const has_landing_density: bool = landing_density > 0.0;
+        stretch.* = if (has_landing_density) density / landing_density else stretch_full_scale;
+    }
 }
 
-/// ONE EDGE ROW OF THE CHORD's BACKGROUNDS (the plan's 9.6), the exact field's for the pairing, into `out_colors`: at
-/// each column, the chord from (t_j, z) back to r - the probe's chord end, at its nearest row - where the path is
-/// then, Z (`exact.rowLandings`, one walk a row), and from it u = (z - Z) / (t_j - r), the landing it predicts
-/// x_hat = z - t_j u, and the stretch A = p_t(z) / p_r(Z). Where the row's time is at or before r, r is the row's own
-/// time - the boundary: u is v, x_hat the denoiser z - t v, and A is 1 - so every cell has an answer, and moving r
-/// sweeps the board between the denoiser's blur (r = 1) and the transport (r = 0). Each coloured by its kind: u as
-/// a velocity; x_hat by its rank in the drawing; A plum stretched, teal squeezed, on a log scale.
+/// THE NETWORK's CHORD ALONG EDGE ROW `edge_index`, into `out_velocities` and `out_stretches` - or false where the
+/// network has none: under a mean flow, its chord lines (`network.fieldLine`) before r, its own velocity at and after
+/// r - u is v there - once every chord line has landed (after a move of r, the lines read for the old one stand until
+/// they are read again, which is next); under flow matching, which learns no jump, false. The edge row at t = 0 takes
+/// the last step row's, as the network's background does. Its stretch from the identity of the jump's landing,
+/// Z = z - (t - r) u: A = dZ/dz = 1 - (t - r) du/dz, du/dz by differences across the columns.
+fn networkChordRow(
+    s: *const State,
+    edge_index: usize,
+    end_row_index: usize,
+    out_velocities: *[exact.columns]f64,
+    out_stretches: *[exact.columns]f64,
+) bool {
+    const every_chord_line_has_landed: bool = chordLinesHaveLanded(s);
+    if (!networkHasJumps(s) or !every_chord_line_has_landed) {
+        return false;
+    }
+    const step_row: usize = @min(edge_index, exact.step_rows - 1);
+    const is_at_or_before_the_end: bool = edge_index >= end_row_index;
+    const line: usize = if (is_at_or_before_the_end) step_row else network.first_chord_line + step_row;
+    const line_velocities: []const f32 = s.network_field[line * exact.columns ..][0..exact.columns];
+    for (out_velocities, line_velocities) |*velocity, line_velocity| {
+        velocity.* = line_velocity;
+    }
+    if (is_at_or_before_the_end) {
+        out_stretches.* = @splat(1.0);
+        return true;
+    }
+    const chord_length: f64 = exact.rowTime(edge_index) - exact.rowTime(end_row_index);
+    for (out_stretches, 0..) |*stretch, column| {
+        const below: usize = column -| 1;
+        const above: usize = @min(column + 1, exact.columns - 1);
+        const place_rise: f64 = (out_velocities[above] - out_velocities[below]) /
+            (exact.columnX(above) - exact.columnX(below));
+        stretch.* = 1.0 - chord_length * place_rise;
+    }
+    return true;
+}
+
+/// ONE EDGE ROW OF THE CHORD's BACKGROUNDS (the plan's 9.6), into `out_colors`: the chord back to the probe's r from
+/// every point of the row, r clamped to the row's own time - the network's where the dots read it and it has one
+/// (`networkChordRow`), the exact field's otherwise (`exactChordRow`): u, coloured as a velocity; the landing it
+/// predicts, x_hat = z - t_j u, by its rank in the drawing; the stretch A, plum stretched and teal squeezed on a log
+/// scale - so moving r sweeps the board between the denoiser's blur (r = 1) and the transport (r = 0). And the
+/// network's error, |u_network - u_exact|, in rose, dimmed where p_t is small; under flow matching, whose network has
+/// no u, its velocity's error, r at the cell's own time.
 fn chordRowColors(
     s: *const State,
     edge_index: usize,
+    largest_density: f64,
     out_colors: *[exact.columns]Color,
 ) void {
     const tables: *const exact.Tables = pairingTables(s);
-    const row: *const exact.Row = &tables.rows[edge_index];
     const end_row_index: usize = chordEndRow(s);
     const row_time: f64 = exact.rowTime(edge_index);
-    const is_at_or_before_the_end: bool = edge_index >= end_row_index;
-    var landings: [exact.columns]f64 = undefined;
-    if (!is_at_or_before_the_end) {
-        exact.rowLandings(row, &tables.rows[end_row_index], &landings);
-    }
-    const chord_length: f64 = row_time - exact.rowTime(end_row_index);
     const drawing_row: *const exact.Row = &tables.rows[exact.step_rows];
-    for (out_colors, 0..) |*color, column_index| {
+    const row_densities: *const [exact.columns]f64 = &tables.rows[edge_index].densities;
+    var exact_velocities: [exact.columns]f64 = undefined;
+    var exact_stretches: [exact.columns]f64 = undefined;
+    var network_velocities: [exact.columns]f64 = undefined;
+    var network_stretches: [exact.columns]f64 = undefined;
+    const shows_the_network: bool = s.source == .network or s.background == .network_error;
+    const has_network_chord: bool = shows_the_network and
+        networkChordRow(s, edge_index, end_row_index, &network_velocities, &network_stretches);
+    // Without a chord, the network's error is its velocity's: the exact field's taken with r at every cell's own time
+    // - the chord's end put on the first row, so every row is at or after it and u is v.
+    const compares_velocities: bool = !has_network_chord and s.background == .network_error;
+    const exact_end_row: usize = if (compares_velocities) 0 else end_row_index;
+    exactChordRow(tables, edge_index, exact_end_row, &exact_velocities, &exact_stretches);
+    if (compares_velocities) {
+        const step_row: usize = @min(edge_index, exact.step_rows - 1);
+        for (&network_velocities, s.network_field[step_row * exact.columns ..][0..exact.columns]) |*velocity, grid| {
+            velocity.* = grid;
+        }
+    }
+    const reads_the_network: bool = s.source == .network and has_network_chord;
+    const velocities: *const [exact.columns]f64 = if (reads_the_network) &network_velocities else &exact_velocities;
+    const stretches: *const [exact.columns]f64 = if (reads_the_network) &network_stretches else &exact_stretches;
+    for (out_colors, velocities, stretches, 0..) |*color, average_velocity, stretch, column_index| {
         const place: f64 = exact.columnX(column_index);
-        const average_velocity: f64 = if (is_at_or_before_the_end)
-            row.velocities[column_index]
-        else
-            (place - landings[column_index]) / chord_length;
-        const end_densities: *const [exact.columns]f64 = &tables.rows[end_row_index].densities;
-        const stretch: f64 = if (is_at_or_before_the_end) 1.0 else stretch_at: {
-            const landing_density: f64 = particles.readColumns(end_densities, landings[column_index]);
-            const has_landing_density: bool = landing_density > 0.0;
-            const cell_density: f64 = row.densities[column_index];
-            break :stretch_at if (has_landing_density) cell_density / landing_density else stretch_full_scale;
-        };
         color.* = switch (s.background) {
             .average_velocity => flowColor(average_velocity),
             .landing => landing_color: {
@@ -1613,9 +1863,17 @@ fn chordRowColors(
             .stretch => stretch_color: {
                 const is_stretched: bool = stretch >= 1.0;
                 var stretch_tint: Color = if (is_stretched) jvp_color else squeeze_color;
-                const stretch_share: f64 = @min(@abs(log10(stretch)) / log10(stretch_full_scale), 1.0);
+                const stretch_share: f64 = @min(@abs(log10(@max(stretch, 1.0e-6))) / log10(stretch_full_scale), 1.0);
                 stretch_tint.a = @round(background_alpha * stretch_share);
                 break :stretch_color stretch_tint;
+            },
+            .network_error => error_color: {
+                const network_error: f64 = @abs(network_velocities[column_index] - exact_velocities[column_index]);
+                const error_share: f64 = @min(network_error / network_error_scale, 1.0);
+                const mass_share: f64 = sqrt(row_densities[column_index] / largest_density);
+                var error_tint: Color = network_error_color;
+                error_tint.a = @round(background_alpha * error_share * mass_share);
+                break :error_color error_tint;
             },
             .density, .velocity, .none => .{ .r = 0, .g = 0, .b = 0, .a = 0 },
         };
@@ -1641,7 +1899,7 @@ fn sourceRow(
         },
         .network => {
             out_densities.* = pairingTables(s).rows[row_index].densities;
-            const grid_row: *const [exact.columns]f32 = s.network_grid[row_index * exact.columns ..][0..exact.columns];
+            const grid_row: *const [exact.columns]f32 = s.network_field[row_index * exact.columns ..][0..exact.columns];
             for (out_velocities, grid_row) |*velocity, grid_velocity| {
                 velocity.* = grid_velocity;
             }
@@ -1681,11 +1939,11 @@ fn edgeRowColors(
     out_colors: *[exact.columns]Color,
 ) void {
     const is_a_chord_background: bool = switch (s.background) {
-        .average_velocity, .landing, .stretch => true,
+        .average_velocity, .landing, .stretch, .network_error => true,
         .density, .velocity, .none => false,
     };
     if (is_a_chord_background) {
-        chordRowColors(s, edge_index, out_colors);
+        chordRowColors(s, edge_index, largest_density, out_colors);
         return;
     }
     var densities: [exact.columns]f64 = undefined;
@@ -2010,6 +2268,22 @@ fn keepTheChordFresh(s: *State) void {
     s.chord_key = key;
 }
 
+/// The network's chord at the probe (`network.chordAt`) - null unless the dots read the network and it learns a mean
+/// flow whose chord lines have landed (`networkChordRow`'s rule).
+fn networkChordAtTheProbe(s: *const State) ?network.NetworkChord {
+    const every_chord_line_has_landed: bool = chordLinesHaveLanded(s);
+    const has_a_chord: bool = s.source == .network and networkHasJumps(s) and every_chord_line_has_landed;
+    if (!has_a_chord) {
+        return null;
+    }
+    const probe: network.ProbePoint = .{
+        .time = s.probe_time,
+        .place = s.probe_place,
+        .landing_time = s.probe_landing_time,
+    };
+    return network.chordAt(&s.network_field, _u32(chordEndRow(s)), probe);
+}
+
 /// WHAT THE PROBE READS at its point (t, z): the rank of the exact path through it, for drawing the path; v, the
 /// velocity of the field the dots read - the tangent's slope; and the exact field's chord back to r (`State.chord`,
 /// kept fresh by `keepTheChordFresh`): its own v, where the path is at r, the chord's slope u, its foot, du/dt and
@@ -2095,8 +2369,15 @@ fn drawDashedBoardLine(
     }
 }
 
-/// THE CHORD's FOOT (the plan's 9.5, P1b): a diamond at (0, x_hat) - where the chord, prolonged, meets t = 0.
-fn drawFootDiamond(u: ui.Ui, s: *const State, draw_list: *ui.DrawList, foot: f64) void {
+/// THE CHORD's FOOT (the plan's 9.5, P1b): a diamond at (0, x_hat) - where the chord, prolonged, meets t = 0 - in
+/// `color`: the exact chord's, or the network's.
+fn drawFootDiamond(
+    u: ui.Ui,
+    s: *const State,
+    draw_list: *ui.DrawList,
+    foot: f64,
+    color: Color,
+) void {
     const is_on_board: bool = foot >= target.lowest_x and foot <= target.highest_x;
     if (!is_on_board) {
         return;
@@ -2109,7 +2390,7 @@ fn drawFootDiamond(u: ui.Ui, s: *const State, draw_list: *ui.DrawList, foot: f64
         .{ center[0] + radius, center[1] },
         .{ center[0], center[1] + radius },
         .{ center[0] - radius, center[1] },
-        chord_color.toWire(),
+        color.toWire(),
     );
 }
 
@@ -2176,7 +2457,15 @@ fn drawProbe(u: ui.Ui, s: *State, draw_list: *ui.DrawList) void {
     if (chord_stops_short) {
         drawDashedBoardLine(u, s, draw_list, chord_end, .{ 0.0, chord.foot }, chord_color);
     }
-    drawFootDiamond(u, s, draw_list, chord.foot);
+    drawFootDiamond(u, s, draw_list, chord.foot, chord_color);
+    if (networkChordAtTheProbe(s)) |network_chord| {
+        const network_chord_end: [2]f64 = .{ s.probe_landing_time, network_chord.landing };
+        drawDashedBoardLine(u, s, draw_list, point, network_chord_end, network_color);
+        if (chord_stops_short) {
+            drawDashedBoardLine(u, s, draw_list, network_chord_end, .{ 0.0, network_chord.foot }, network_color);
+        }
+        drawFootDiamond(u, s, draw_list, network_chord.foot, network_color);
+    }
     drawBoardLine(u, s, draw_list, point, euler_landing, tangent_color, probe_line_thickness);
     if (s.shows_identity) {
         drawDerivativeLegs(u, s, draw_list, chord.velocity);
@@ -2396,6 +2685,27 @@ fn strokeStripLine(
     draw_list.addLine(u.drawListAllocator(), start_pixel, end_pixel, color.toWire(), thickness);
 }
 
+/// A DASHED LINE IN THE STRIP from (time, value) to (time, value): `foot_dash_count` dashes, every other stretch
+/// drawn - the network's lines, beside the exact ones.
+fn strokeStripDashedLine(
+    u: ui.Ui,
+    s: *const State,
+    draw_list: *ui.DrawList,
+    frame: StripFrame,
+    start: [2]f64,
+    end: [2]f64,
+    color: Color,
+) void {
+    const stretch_count: usize = 2 * foot_dash_count - 1;
+    for (0..foot_dash_count) |dash_index| {
+        const first_share: f64 = _f64(2 * dash_index) / _f64(stretch_count);
+        const last_share: f64 = _f64(2 * dash_index + 1) / _f64(stretch_count);
+        const dash_start: [2]f64 = .{ between(start[0], end[0], first_share), between(start[1], end[1], first_share) };
+        const dash_end: [2]f64 = .{ between(start[0], end[0], last_share), between(start[1], end[1], last_share) };
+        strokeStripLine(u, s, draw_list, frame, dash_start, dash_end, color, 2.0);
+    }
+}
+
 /// THE AREA UNDER v ALONG THE PATH from `earlier` to `later`, by the trapezoid rule over the strip's slices - the
 /// displacement z - Z, which the chord's rectangle (t - r) u must equal (the plan's 1.9).
 fn areaUnderPath(
@@ -2497,6 +2807,20 @@ fn drawStrip(u: ui.Ui, s: *State, size: Vec2) void {
         lowest = @min(lowest, velocity);
         highest = @max(highest, velocity);
     }
+    // The network's, where the dots read a mean flow's: its v along the same exact path, and its u.
+    const network_chord: ?network.NetworkChord = networkChordAtTheProbe(s);
+    var network_path_velocities: [exact.time_rows]f64 = undefined;
+    if (network_chord) |chord_of_the_network| {
+        const tables: *const exact.Tables = pairingTables(s);
+        for (&network_path_velocities, &tables.rows, 0..) |*velocity, *row, row_index| {
+            const path_point: [2]f64 = .{ exact.rowTime(row_index), exact.quantileOfRow(row, reading.rank) };
+            velocity.* = network.fieldValueAt(&s.network_field, _u32(chordEndRow(s)), path_point, false);
+            lowest = @min(lowest, velocity.*);
+            highest = @max(highest, velocity.*);
+        }
+        lowest = @min(lowest, chord_of_the_network.average_velocity);
+        highest = @max(highest, chord_of_the_network.average_velocity);
+    }
     const value_span: f64 = @max(highest - lowest, 1.0e-6);
     const frame: StripFrame = .{
         .top = top_left[1],
@@ -2532,6 +2856,24 @@ fn drawStrip(u: ui.Ui, s: *State, size: Vec2) void {
         const earlier: [2]f64 = .{ exact.rowTime(row_index), path_velocities[row_index] };
         const later: [2]f64 = .{ exact.rowTime(row_index - 1), path_velocities[row_index - 1] };
         strokeStripLine(u, s, draw_list, frame, earlier, later, tangent_color, 2.0);
+    }
+    // The network's v along the path, dashed a row on and a row off, and its rectangle's top at its u, dashed: where
+    // its average misses the truth.
+    if (network_chord) |chord_of_the_network| {
+        for (1..exact.time_rows) |row_index| {
+            const is_a_dash: bool = row_index % 2 == 1;
+            if (!is_a_dash) {
+                continue;
+            }
+            const earlier: [2]f64 = .{ exact.rowTime(row_index), network_path_velocities[row_index] };
+            const later: [2]f64 = .{ exact.rowTime(row_index - 1), network_path_velocities[row_index - 1] };
+            strokeStripLine(u, s, draw_list, frame, earlier, later, network_color, 2.0);
+        }
+        const network_height: f64 = chord_of_the_network.average_velocity;
+        strokeStripDashedLine(u, s, draw_list, frame, .{ landing_time, network_height }, .{
+            time,
+            network_height,
+        }, network_color);
     }
     if (s.shows_identity) {
         drawSliver(u, s, draw_list, frame, &path_velocities, chord);
@@ -2610,9 +2952,16 @@ fn drawR8(u: ui.Ui, s: *State) void {
     u.textColored(r8_counted_color, "counted", .{});
     if (s.r8_has_network) {
         u.sameLine(.{});
-        u.textColored(r8_network_color, "network", .{});
+        const output_name: []const u8 = if (s.network_settings.output == .landing) "landing out" else "velocity out";
+        u.textColored(r8_network_color, "network ({s})", .{output_name});
+    }
+    if (s.r8_has_network_jumps) {
+        u.sameLine(.{});
+        u.textColored(r8_network_jumps_color, "its jumps", .{});
+        u.setItemTooltip("the network's own average velocity over each step: a mean flow's sampler, K jumps", .{});
     }
     const network_count: usize = if (s.r8_has_network) particles.step_choice_count else 0;
+    const network_jumps_count: usize = if (s.r8_has_network_jumps) particles.step_choice_count else 0;
     s.r8_marker_xs = .{_f64(@backingInt(s.steps))};
     const r8_series = [_]plot_ui.Series{
         // The exact line last, on top: the counts' lies on it, all but hiding it.
@@ -2625,6 +2974,11 @@ fn drawR8(u: ui.Ui, s: *State) void {
             .xs = r8_xs[0..network_count],
             .ys = s.r8_network_distances[0..network_count],
             .spec = .{ .color = r8_network_color, .thickness = 2.0, .marker = .circle },
+        },
+        .{
+            .xs = r8_xs[0..network_jumps_count],
+            .ys = s.r8_network_jump_distances[0..network_jumps_count],
+            .spec = .{ .color = r8_network_jumps_color, .thickness = 2.0, .marker = .circle },
         },
         .{
             .xs = &r8_xs,
@@ -2668,8 +3022,9 @@ fn drawSampler(u: ui.Ui, s: *State) void {
     _ = u.radioButton("Euler", &along_choice, @backingInt(particles.Along.velocity));
     u.setItemTooltip("each step follows the velocity at the step's start: few steps cut the corners", .{});
     u.sameLine(.{});
-    // Counting keeps no average velocity: jumps are the exact field's alone.
-    const jumps_are_offered: bool = s.wanted_source == .exact;
+    // Counting keeps no average velocity: jumps are the exact field's, and a mean flow's network's.
+    const network_has_jumps: bool = s.wanted_source == .network and networkHasJumps(s);
+    const jumps_are_offered: bool = s.wanted_source == .exact or network_has_jumps;
     u.beginDisabled(!jumps_are_offered);
     _ = u.radioButton("jumps", &along_choice, @backingInt(particles.Along.average_velocity));
     u.endDisabled();
@@ -2680,10 +3035,13 @@ fn drawSampler(u: ui.Ui, s: *State) void {
     }
     s.wanted_along = @fromBackingInt(@intCast(along_choice));
     const along_hint: []const u8 = if (!jumps_are_offered)
-        "Euler only: jumps need the exact field"
+        "Euler only: jumps need the exact field, or a network learning a mean flow"
     else switch (s.wanted_along) {
         .velocity => "each step: the velocity at its start",
-        .average_velocity => "each step lands on the true path",
+        .average_velocity => if (network_has_jumps)
+            "each step: the network's average velocity over it"
+        else
+            "each step lands on the true path",
     };
     u.textDisabled("{s}", .{along_hint});
     drawR8(u, s);
@@ -2744,18 +3102,34 @@ fn drawFieldSource(u: ui.Ui, s: *State) void {
     }
 }
 
-/// THE FLOW MATCHING LOSS's FLOOR for the pairing the network trains on (the plan's 1.7): pairs at random, the exact
-/// tables' - once every row is worked out; null before - and sorted pairs, 0: their lines never cross, so one line
-/// passes through each point and nothing is averaged.
-fn networkLossFloor(s: *const State) ?f64 {
+/// A LOSS's FLOOR: a number; or one still being worked out, the exact rows not all fresh; or none - a mean flow's
+/// loss weighted by 1 / (e^2 + c) under a small c, another quantity (the plan's 9.8).
+const LossFloor = union(enum) {
+    working_it_out,
+    none,
+    value: f64,
+};
+
+/// THE LOSS's FLOOR for the pairing and the method the network trains with (the plan's 1.7 and 1.11): pairs at random,
+/// the exact tables' over the times the rows are drawn at (`network.rowTimeWeights`) - once every row is worked out -
+/// and sorted pairs, 0: their lines never cross, so one line passes through each point and nothing is averaged. A
+/// mean flow's loss has the same floor while c is large; under a small c it is weighted, and has none.
+fn networkLossFloor(s: *const State) LossFloor {
+    const settings: network.Settings = s.network_settings;
+    const is_weighted: bool = networkHasJumps(s) and settings.loss_floor_log10 < network.floor_shown_from_log10;
+    if (is_weighted) {
+        return .none;
+    }
     switch (s.pairing) {
-        .sorted => return 0.0,
+        .sorted => return .{ .value = 0.0 },
         .independent => {
             const every_row_is_fresh: bool = s.tables.freshRowCount(s.mixture.version) == exact.time_rows;
             if (!every_row_is_fresh) {
-                return null;
+                return .working_it_out;
             }
-            return s.tables.lossFloor(s.mixture);
+            var row_weights: [exact.time_rows]f64 = undefined;
+            network.rowTimeWeights(settings, &row_weights);
+            return .{ .value = s.tables.lossFloorOverTimes(s.mixture, &row_weights) };
         },
     }
 }
@@ -2772,6 +3146,8 @@ fn drawLearningChart(u: ui.Ui, s: *State) void {
     }
     const has_previous_run: bool = s.previous_count >= 2;
     const previous_count: usize = if (has_previous_run) s.previous_count else 0;
+    const previous_jump_count: usize = if (s.previous_had_jumps) previous_count else 0;
+    const jump_count: usize = if (s.chart_has_jumps) s.chart_count else 0;
     const chart_series = [_]plot_ui.Series{
         .{
             .xs = s.previous_seconds[0..previous_count],
@@ -2792,6 +3168,16 @@ fn drawLearningChart(u: ui.Ui, s: *State) void {
             .xs = s.chart_seconds[0..s.chart_count],
             .ys = s.chart_distances[0..s.chart_count],
             .spec = .{ .color = distance_color, .thickness = 2.0 },
+        },
+        .{
+            .xs = s.previous_seconds[0..previous_jump_count],
+            .ys = s.previous_one_jumps[0..previous_jump_count],
+            .spec = .{ .color = previous_run_color, .thickness = 1.5 },
+        },
+        .{
+            .xs = s.chart_seconds[0..jump_count],
+            .ys = s.chart_one_jumps[0..jump_count],
+            .spec = .{ .color = one_jump_color, .thickness = 2.0 },
         },
         .{
             .kind = .inf_lines,
@@ -2815,6 +3201,24 @@ fn drawLearningChart(u: ui.Ui, s: *State) void {
     });
 }
 
+/// A NETWORK's NAME on the chart and in R8's legend (the plan's 9.8, U7): its method and what it outputs - and for flow
+/// matching's landing network whose loss.
+fn networkName(settings: network.Settings) []const u8 {
+    return switch (settings.method) {
+        .flow_matching => switch (settings.output) {
+            .velocity => "flow matching",
+            .landing => switch (settings.loss_on) {
+                .velocities => "flow matching, landing out (JiT's loss)",
+                .landings => "flow matching, landing out (DynaFlow+'s loss)",
+            },
+        },
+        .improved_mean_flow => switch (settings.output) {
+            .velocity => "iMF",
+            .landing => "iMF, landing out (pMF)",
+        },
+    };
+}
+
 /// THE NETWORK's READOUT: its loss - the last batches' mean - against the floor, as a number; its steps a second and
 /// a batch's; the two measures of the chart, now; and the chart.
 fn drawNetworkReadout(u: ui.Ui, s: *State) void {
@@ -2823,10 +3227,10 @@ fn drawNetworkReadout(u: ui.Ui, s: *State) void {
         return;
     }
     const loss_average: f64 = averageLoss(s);
-    if (networkLossFloor(s)) |loss_floor| {
-        u.text("loss {d:.3}, its floor {d:.3}", .{ loss_average, loss_floor });
-    } else {
-        u.text("loss {d:.3}, its floor: working it out", .{loss_average});
+    switch (networkLossFloor(s)) {
+        .value => |loss_floor| u.text("loss {d:.3}, its floor {d:.3}", .{ loss_average, loss_floor }),
+        .working_it_out => u.text("loss {d:.3}, its floor: working it out", .{loss_average}),
+        .none => u.text("loss {d:.3}, unweighted; no floor while c is small", .{loss_average}),
     }
     u.setItemTooltip("the loss: the mean of the last {d} batches' - one batch's scatters too much to read against " ++
         "the floor. The floor: the pairs' slopes scatter around their average, so no field's squared error gets " ++
@@ -2850,7 +3254,22 @@ fn drawNetworkReadout(u: ui.Ui, s: *State) void {
         u.textColored(distance_color, "W1 at {d} steps {d:.4}", .{ s.steps.count(), s.chart_distances[newest] });
         u.setItemTooltip("where 512 fixed noises - the noise's own quantiles - land through the network's field in " ++
             "the sampler's steps, against your drawing: the bins' number, without their scatter", .{});
-        u.textDisabled("  grey: the run before; violet: a switch", .{});
+        if (s.chart_has_jumps) {
+            u.textColored(one_jump_color, "  one jump {d:.4}", .{s.chart_one_jumps[newest]});
+            u.setItemTooltip("the same 512 noises carried to t = 0 in ONE jump, along the network's u(z, 0, 1): " ++
+                "what one-step generation lands on, against your drawing", .{});
+            u.sameLine(.{});
+        }
+        u.textColored(field_gap_color, "  near the data {d:.4}", .{s.chart_gaps_near_the_data[newest]});
+        u.setItemTooltip("the field's gap over t from 1/4 to 0 alone: there the exact velocity in the gaps between " ++
+            "bumps grows like 1/t, which a velocity network must output and a landing network need not - compare " ++
+            "the two outputs' runs (the plan's P-B)", .{});
+        u.textDisabled("  this run: {s}", .{networkName(s.chart_run_settings)});
+        const has_previous_run: bool = s.previous_count >= 2;
+        if (has_previous_run) {
+            u.textDisabled("  grey, the run before: {s}", .{networkName(s.previous_run_settings)});
+        }
+        u.textDisabled("  violet: a switch of machine", .{});
     }
     drawLearningChart(u, s);
 }
@@ -2901,9 +3320,81 @@ fn drawMachine(u: ui.Ui, s: *State) void {
     }
 }
 
-/// THE NETWORK's SECTION (the plan's 4.10): train or pause, start afresh; its shape, activation and optimiser - a
-/// change of any makes a fresh network, if the kit can hold its shape - its rate and SGD's momentum, which the next
-/// batch takes up; then its readout.
+/// WHAT THE NETWORK OUTPUTS (the plan's 1.12, 9.7, D24): a velocity or a landing - and for flow matching's landing
+/// network, which loss. Each a fresh network: its output would mean something else. Says whether either changed.
+fn drawOutputChoice(u: ui.Ui, wanted: *network.Settings) bool {
+    const output_before: network.Output = wanted.output;
+    const loss_before: network.LossOn = wanted.loss_on;
+    var output_choice: i32 = @intCast(@backingInt(wanted.output));
+    _ = u.radioButton("velocity out", &output_choice, @backingInt(network.Output.velocity));
+    u.setItemTooltip("the network outputs a velocity: the field itself", .{});
+    u.sameLine(.{});
+    _ = u.radioButton("landing out", &output_choice, @backingInt(network.Output.landing));
+    u.setItemTooltip("x-prediction: the network outputs the point on your drawing's axis that its chord - or its " ++
+        "tangent - is headed for, x-hat, read as a velocity (z - x-hat) / t wherever one is wanted (JiT, " ++
+        "DynaFlow+, pMF): a bounded answer, which bump, where a velocity near the data grows like 1/t", .{});
+    wanted.output = @fromBackingInt(@intCast(output_choice));
+    const offers_the_loss: bool = wanted.method == .flow_matching and wanted.output == .landing;
+    if (offers_the_loss) {
+        var loss_choice: i32 = @intCast(@backingInt(wanted.loss_on));
+        u.textDisabled("  loss on", .{});
+        u.sameLine(.{});
+        _ = u.radioButton("velocities", &loss_choice, @backingInt(network.LossOn.velocities));
+        u.setItemTooltip("JiT's: the landing read as a velocity, against the pair's slope - the same loss as a " ++
+            "velocity network's", .{});
+        u.sameLine(.{});
+        _ = u.radioButton("landings", &loss_choice, @backingInt(network.LossOn.landings));
+        u.setItemTooltip("DynaFlow+'s: x-hat against the pair's own x - the velocity's error times t, squared: the " ++
+            "rows near the data weigh less", .{});
+        wanted.loss_on = @fromBackingInt(@intCast(loss_choice));
+    }
+    const loss_moved: bool = offers_the_loss and wanted.loss_on != loss_before;
+    return wanted.output != output_before or loss_moved;
+}
+
+/// HOW THE NETWORK TRAINS (the plan's 9.7): flow matching, or Improved Mean Flows. A change makes a fresh network - its
+/// output would mean something else - with the method's own share of jump rows and floor c, the paper's. Says whether
+/// the method changed.
+fn drawMethodChoice(u: ui.Ui, wanted: *network.Settings) bool {
+    const method_before: network.Method = wanted.method;
+    var method_choice: i32 = @intCast(@backingInt(wanted.method));
+    _ = u.radioButton("flow matching", &method_choice, @backingInt(network.Method.flow_matching));
+    u.setItemTooltip("every row at h = 0: the network learns the velocity, the average of the pairs' slopes", .{});
+    u.sameLine(.{});
+    _ = u.radioButton("iMF", &method_choice, @backingInt(network.Method.improved_mean_flow));
+    u.setItemTooltip("Improved Mean Flows: half the rows jump from t to an earlier r, and the network learns the " ++
+        "average velocity over the jump, u(z, t, t - r), through v = u + (t - r) du/dt - so one jump can cross " ++
+        "the board", .{});
+    wanted.method = @fromBackingInt(@intCast(method_choice));
+    const method_moved: bool = wanted.method != method_before;
+    if (method_moved) {
+        wanted.jump_share = network.imf_jump_share;
+        wanted.loss_floor_log10 = network.imf_loss_floor_log10;
+    }
+    return method_moved;
+}
+
+/// iMF's KNOBS (the plan's D10), live - the network means the same with any: the share of each step's rows that jump,
+/// and the floor c under each row's weight 1 / (|e|^2 + c), on its log10.
+fn drawMeanFlowKnobs(u: ui.Ui, s: *State) void {
+    _ = u.slider("jump share", &s.network_settings.jump_share, .{ .min = 0.0, .max = 1.0 });
+    u.setItemTooltip("the share of each step's rows that jump: the rest learn the velocity, as flow matching does. " ++
+        "iMF's paper: a half", .{});
+    const floor_range: ui.SliderOpts = .{ .min = network.imf_loss_floor_log10, .max = 4.0 };
+    _ = u.slider("log10 of c", &s.network_settings.loss_floor_log10, floor_range);
+    u.setItemTooltip("the floor c under each row's weight, 1 / (e^2 + c). iMF's 0.01 weighs every row's error " ++
+        "alike - in one dimension that leans the answer toward the posterior's mode, the heavier bump. At 10^4 the " ++
+        "weight is a constant: plain squared error, the average", .{});
+    u.textDisabled("  {d} of {d} rows jump; c {d:.3}", .{
+        s.network_settings.jumpRows(),
+        network.rows_per_step,
+        s.network_settings.lossFloor(),
+    });
+}
+
+/// THE NETWORK's SECTION (the plan's 4.10 and 9.7): train or pause, start afresh; its shape, activation, optimiser and
+/// method - a change of any makes a fresh network, if the kit can hold its shape - its rate and SGD's momentum, and a
+/// mean flow's knobs, which the next batch takes up; then its readout.
 fn drawNetworkSection(u: ui.Ui, s: *State) void {
     const is_open: bool = u.collapsingHeader("The network", &s.shows_network);
     if (!is_open) {
@@ -2930,7 +3421,11 @@ fn drawNetworkSection(u: ui.Ui, s: *State) void {
     var optimizer_index: i32 = @intCast(@backingInt(wanted.optimizer));
     const optimizer_moved: bool = u.combo("optimiser", &optimizer_index, &optimizer_names, .{});
     wanted.optimizer = @fromBackingInt(@intCast(optimizer_index));
-    const network_is_other: bool = layers_moved or width_moved or activation_moved or optimizer_moved;
+    const method_moved: bool = drawMethodChoice(u, &wanted);
+    const output_moved: bool = drawOutputChoice(u, &wanted);
+    const training_moved: bool = method_moved or output_moved;
+    const network_is_other: bool = layers_moved or width_moved or activation_moved or optimizer_moved or
+        training_moved;
     if (network_is_other) {
         takeNetworkSettings(s, wanted);
     }
@@ -2947,6 +3442,9 @@ fn drawNetworkSection(u: ui.Ui, s: *State) void {
     u.beginDisabled(!is_sgd);
     _ = u.slider("momentum", &s.network_settings.momentum, .{ .min = 0.0, .max = 0.99 });
     u.endDisabled();
+    if (networkHasJumps(s)) {
+        drawMeanFlowKnobs(u, s);
+    }
     drawNetworkReadout(u, s);
 }
 
@@ -3053,6 +3551,39 @@ fn drawProbeReadout(u: ui.Ui, s: *State) void {
     u.setItemTooltip("where the chord, prolonged, meets t = 0: x-hat = z - t u, the landing this chord predicts - " ++
         "what an x-predicting network outputs (pMF). At r = t it is the denoiser, E[x | z_t]; at r = 0 the " ++
         "landing itself", .{});
+    if (networkChordAtTheProbe(s)) |network_chord| {
+        u.textColored(network_color, "  network: u {d:.3}, lands at {d:.3}, foot {d:.3}", .{
+            network_chord.average_velocity,
+            network_chord.landing,
+            network_chord.foot,
+        });
+        u.setItemTooltip("the network's own average velocity from here back to r, read from its field - the " ++
+            "orange dashed chord - beside the exact one above", .{});
+        u.textColored(network_color, "  its V = u + (t - r) du/dt {d:.3}, v-hat {d:.3}", .{
+            network_chord.compound_velocity,
+            network_chord.velocity,
+        });
+        u.setItemTooltip("du/dt as the point rides the network's own path, along its v-hat, r held - the " ++
+            "derivative iMF takes. V is what its loss regresses onto e - x; where it has learned, V = v-hat: the " ++
+            "identity, holding inside the network", .{});
+        u.textDisabled("  the identity's residual V - v-hat {d:.3}", .{
+            network_chord.compound_velocity - network_chord.velocity,
+        });
+    }
+    const reads_a_landing_network: bool = s.source == .network and s.network_settings.output == .landing;
+    if (reads_a_landing_network) {
+        const outputs_the_chord_foot: bool = networkHasJumps(s);
+        if (outputs_the_chord_foot) {
+            u.textDisabled("  the network outputs that foot: the orange diamond", .{});
+            u.setItemTooltip("a landing network's own output here, x-hat(z, t, r): where its chord to r, prolonged, " ++
+                "meets t = 0 (pMF) - read as its u, (z - x-hat) / t", .{});
+        } else {
+            const network_landing: f64 = s.probe_place - s.probe_time * reading.velocity;
+            u.textColored(network_color, "  the network outputs x-hat {d:.3}", .{network_landing});
+            u.setItemTooltip("a landing network's own output here: where its green tangent lands at t = 0 - its " ++
+                "denoiser, E[x | z_t], once learned - read as the velocity (z - x-hat) / t", .{});
+        }
+    }
     switch (s.pairing) {
         .independent => {
             u.textColored(jvp_color, "  du/dt {d:.3} = {d:.3} + {d:.3}", .{
@@ -3105,7 +3636,9 @@ fn drawShow(u: ui.Ui, s: *State) void {
     u.setItemTooltip("density: p_t, where the dots should be. velocity: v, a path's slope. Then the exact field's " ++
         "chord back to the probe's r, at every point - left of r, r is the point's own time: average velocity u " ++
         "(its level lines are u's); where it lands, x-hat = z - t u, coloured by its rank in your drawing - drag r " ++
-        "from 1 to 0 and the denoiser's blur turns into the transport; the jump's stretch, dZ/dz", .{});
+        "from 1 to 0 and the denoiser's blur turns into the transport; the jump's stretch, dZ/dz. With the network " ++
+        "learning a mean flow these three are its own. The network's error: how far its u is from the exact one, " ++
+        "bright where the dots pass", .{});
     s.background = @fromBackingInt(background_choice);
     switch (s.background) {
         .velocity, .average_velocity => {
@@ -3119,7 +3652,19 @@ fn drawShow(u: ui.Ui, s: *State) void {
             u.sameLine(.{});
             u.textColored(squeeze_color, "squeezed", .{});
         },
+        .network_error => {
+            const error_name: []const u8 = if (networkHasJumps(s))
+                "  |u - exact u| to r, where the dots are"
+            else
+                "  |v - exact v|, where the dots are: flow matching learns no u";
+            u.textColored(network_error_color, "{s}", .{error_name});
+        },
         .density, .none => {},
+    }
+    const chord_is_being_read: bool = networkHasJumps(s) and !chordLinesAreFresh(s);
+    const reads_the_network_chord: bool = s.source == .network or s.background == .network_error;
+    if (chord_is_being_read and reads_the_network_chord) {
+        u.textDisabled("  the network's u to this r: being read", .{});
     }
     _ = u.checkbox("exact paths", &s.shows_exact_paths);
     u.setItemTooltip("the road the exact flow takes the dots of 21 ranks along: a dot never changes rank", .{});

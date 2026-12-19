@@ -1,0 +1,21 @@
+// assets.zon - this project's asset table: the files its apps embed, baked by the build (zimr's asset pipeline,
+// zimr/src/asset_pipeline.zig).
+//
+// A row names a baked file - snake_case, the name an app reads it by: `@import("assets").<name>` - and says what it is
+// made from and how. An app embeds the rows its `addApp` call names (`.assets = &.{"logo_png"}`), each baked by a build
+// step the zig cache keeps: made again when its inputs, its options or its baker change, and never otherwise. Paths
+// are from this project's root.
+//
+// `zig build asset-corpus` (part of `check`) holds every baked file to asset_corpus.txt beside this file;
+// `zig build asset-corpus-refresh` pins this build's there - commit it with the change that moved it.
+.{
+    // A file embedded as it is, its bytes `@import("assets").logo_png`:
+    //     .files = .{
+    //         .{ .name = "logo_png", .path = "assets/logo.png" },
+    //     },
+    // A proxy mesh - a .glb or .obj decimated on a lattice of `grid` cells a side, its base colour boxed down to
+    // `texture_edge` texels a side, written as a .zig file of consts for code the compiler runs:
+    //     .proxy_meshes = .{
+    //         .{ .name = "ship_proxy", .mesh = "assets/ship.glb", .grid = 16, .texture_edge = 64 },
+    //     },
+}

@@ -19,7 +19,7 @@
 
 const z = @import("zimr");
 const zm = @import("zm");
-const proxy = @import("bunny_proxy");
+const proxy = @import("assets").bunny_proxy;
 
 const Mat = zm.Mat;
 const Vec = zm.Vec;

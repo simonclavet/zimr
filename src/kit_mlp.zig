@@ -1426,6 +1426,9 @@ pub const Spec = struct {
     /// Floats of acts kept for a table of the caller's own (`KitMlp.table_offset`), which its own kernels read -
     /// zimrnum_flow's quantile table, through which its rows' kernel draws. 0, the default, reserves nothing.
     table_floats: u32 = 0,
+    /// Floats of dacts kept for the caller's own kernels (`KitMlp.caller_dacts_offset`) - zimrnum_flow's mean flow
+    /// targets, which the mean flow's gradient kernel reads there. 0, the default, reserves nothing.
+    caller_dacts_floats: u32 = 0,
     /// How large the OUTPUT layer starts, as a uniform range around zero. One leaves it alone.
     ///
     /// A residual policy wants this tiny. Its job is to correct an open-loop controller that is
@@ -1829,6 +1832,8 @@ pub fn KitMlp(comptime M: type) type {
         field_application: ?Network.Application,
         field_inputs_offset: u32,
         table_offset: u32,
+        /// dacts: the caller's own, `spec.caller_dacts_floats` long - after the outputs' gradient.
+        caller_dacts_offset: u32,
         /// Total parameters: every layer's W then b, end to end from params offset 0.
         param_count: u32,
         /// A host-side mirror of the weights, as of the last `syncParameters`.
@@ -1840,8 +1845,8 @@ pub fn KitMlp(comptime M: type) type {
         /// WHERE A NETWORK OF A SPEC LIVES in the kit's buffers: the parameters from offset 0; in acts the batch's
         /// inputs first, then the application's regions, then the targets; in dacts the application's gradients, then
         /// the outputs' gradient. After all of them, the field's inputs and its forward-only application, then the
-        /// caller's table - so a spec without them is placed exactly as before, every existing caller's offsets
-        /// unmoved. One placement, for `init` and for `fits`.
+        /// caller's table and the caller's dacts - so a spec without them is placed exactly as before, every existing
+        /// caller's offsets unmoved. One placement, for `init` and for `fits`.
         const Placement = struct {
             network: Network,
             application: Network.Application,
@@ -1851,6 +1856,7 @@ pub fn KitMlp(comptime M: type) type {
             field_application: ?Network.Application,
             field_inputs_offset: u32,
             table_offset: u32,
+            caller_dacts_offset: u32,
             clipped_adam: ?ClippedAdam,
         };
 
@@ -1907,6 +1913,7 @@ pub fn KitMlp(comptime M: type) type {
             else
                 null;
             const table_offset: u32 = layout.reserveActs(spec.table_floats);
+            const caller_dacts_offset: u32 = layout.reserveDacts(spec.caller_dacts_floats);
             const clipped_adam: ?ClippedAdam = switch (spec.optimizer) {
                 .clipped => |clipped| placeClipped(layout, network, clipped),
                 .adam, .sgd => null,
@@ -1920,6 +1927,7 @@ pub fn KitMlp(comptime M: type) type {
                 .field_application = field_application,
                 .field_inputs_offset = field_inputs_offset,
                 .table_offset = table_offset,
+                .caller_dacts_offset = caller_dacts_offset,
                 .clipped_adam = clipped_adam,
             };
             return placement;
@@ -1954,6 +1962,7 @@ pub fn KitMlp(comptime M: type) type {
                 .field_application = null,
                 .field_inputs_offset = 0,
                 .table_offset = 0,
+                .caller_dacts_offset = 0,
                 .param_count = 0,
                 .cpu_params = undefined,
             };
@@ -1972,6 +1981,7 @@ pub fn KitMlp(comptime M: type) type {
             self.field_application = placement.field_application;
             self.field_inputs_offset = placement.field_inputs_offset;
             self.table_offset = placement.table_offset;
+            self.caller_dacts_offset = placement.caller_dacts_offset;
             self.clipped_adam = placement.clipped_adam;
             self.param_count = layout.params_floats;
             // Every region has to fit the kit's buffers, and the parameters are what surprises you: a
@@ -2143,8 +2153,10 @@ pub fn KitMlp(comptime M: type) type {
             self.recordOptimizerStep();
         }
 
-        /// The optimiser's step over every parameter at once: they are one contiguous block from offset 0.
-        fn recordOptimizerStep(self: *Self) void {
+        /// The optimiser's step over every parameter at once: they are one contiguous block from offset 0. Public for
+        /// a caller that records its own step's pieces - zimrnum_flow's mean flow (its plan's 4.9): its own loss
+        /// gradient, then the application's backward, then this.
+        pub fn recordOptimizerStep(self: *Self) void {
             switch (self.spec.optimizer) {
                 .adam => {
                     // Adam's bias corrections as zimrnum's Adam forms them (`zn.adamCorrectionMultipliers`): the host

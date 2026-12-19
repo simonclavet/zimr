@@ -90,7 +90,7 @@ const initial_dist: f32 = 3.2;
 // tangents - `(1,0,0,1)` placeholders suffice), matte metallic-roughness,
 // white AO, and BLACK emissive (the helmet's emissive_factor is (1,1,1);
 // a white fallback would glow everywhere, black zeroes the term).
-const proxy = @import("helmet_proxy");
+const proxy = @import("assets").helmet_proxy;
 const corner_size: usize = 48;
 /// The Ubo every CPU-side evaluation feeds the shader - the live half from
 /// the runtime glTF material, the comptime corner from the baked proxy's

@@ -25,40 +25,75 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const testing_allocator = std.testing.allocator;
+const isFinite = zm.isFinite;
 const nan = zm.nan;
 const kit_mlp = z.kit_mlp;
 
-/// The steps each check takes, and the chunk of the grid its jobs read after them: enough steps for Adam's
-/// corrections and SGD's velocity to matter, a chunk past the first.
+/// The steps each check takes: enough for Adam's corrections and SGD's velocity to matter.
 const step_count: u32 = 4;
-const chunk_read: u32 = 1;
 /// The room a result is written into: far more than the checks' network sends back.
 const result_room: usize = 1 << 20;
 /// The longest of the twin's buffers, for one poison that covers them all.
 const poison_length: usize = @max(zn_mlp.acts_len, zn_mlp.dacts_len, zn_mlp.config.max);
 
-/// One training a check runs: the network and how it learns, and the pairing - Adam over tanh with pairs at random,
-/// SGD with momentum over relu with sorted pairs: each of the header's choices both ways.
+/// One training a check runs: the network and how it learns, the pairing, and the chunk of the field its jobs read
+/// after their steps - Adam over tanh with pairs at random, SGD with momentum over relu with sorted pairs, each by flow
+/// matching and by iMF (a share of a quarter, and c at 0.1), and outputting landings - JiT's loss, DynaFlow+'s, pMF's:
+/// each of the header's choices both ways. Flow matching's cases read a chunk past the first; the mean flow's a line of
+/// the jumps' block and a line of the chord's, jumping to the checks' chord end (`network.fieldLine`).
 const Case = struct {
     settings: network.Settings,
     pairs_are_sorted: bool,
+    chunk: u32,
 };
 
+const tanh_with_adam: network.Settings = .{
+    .hidden_layer_count = 2,
+    .hidden_width = 16,
+    .activation = .tanh,
+    .optimizer = .adam,
+};
+const relu_with_sgd: network.Settings = .{
+    .hidden_layer_count = 2,
+    .hidden_width = 16,
+    .activation = .relu,
+    .optimizer = .sgd,
+    .rate = 0.01,
+    .momentum = 0.9,
+};
+
+/// `settings` trained by iMF, a quarter of the rows jumping, c at 0.1.
+fn meanFlowOf(settings: network.Settings) network.Settings {
+    var mean_flow: network.Settings = settings;
+    mean_flow.method = .improved_mean_flow;
+    mean_flow.jump_share = 0.25;
+    mean_flow.loss_floor_log10 = -1.0;
+    return mean_flow;
+}
+
+/// `settings` outputting landings, its loss as `loss_on` says (`network.Settings.lossIsOnLandings`).
+fn landingsOf(settings: network.Settings, loss_on: network.LossOn) network.Settings {
+    var landing: network.Settings = settings;
+    landing.output = .landing;
+    landing.loss_on = loss_on;
+    return landing;
+}
+
+const jumps_chunk: u32 = network.velocity_lines + 37;
+const chord_chunk: u32 = network.first_chord_line + 10;
+const chord_end_row: u32 = 40;
+
 const cases = [_]Case{
+    .{ .settings = tanh_with_adam, .pairs_are_sorted = false, .chunk = 1 },
+    .{ .settings = relu_with_sgd, .pairs_are_sorted = true, .chunk = 1 },
+    .{ .settings = meanFlowOf(tanh_with_adam), .pairs_are_sorted = false, .chunk = jumps_chunk },
+    .{ .settings = meanFlowOf(relu_with_sgd), .pairs_are_sorted = true, .chunk = chord_chunk },
+    .{ .settings = landingsOf(tanh_with_adam, .velocities), .pairs_are_sorted = false, .chunk = 1 },
+    .{ .settings = landingsOf(relu_with_sgd, .landings), .pairs_are_sorted = true, .chunk = 1 },
     .{
-        .settings = .{ .hidden_layer_count = 2, .hidden_width = 16, .activation = .tanh, .optimizer = .adam },
+        .settings = landingsOf(meanFlowOf(tanh_with_adam), .velocities),
         .pairs_are_sorted = false,
-    },
-    .{
-        .settings = .{
-            .hidden_layer_count = 2,
-            .hidden_width = 16,
-            .activation = .relu,
-            .optimizer = .sgd,
-            .rate = 0.01,
-            .momentum = 0.9,
-        },
-        .pairs_are_sorted = true,
+        .chunk = chord_chunk,
     },
 };
 
@@ -75,7 +110,8 @@ fn caseHeader(
         .starts_fresh = starts_fresh,
         .steps_taken = steps_taken,
         .pairs_are_sorted = check_case.pairs_are_sorted,
-        .chunk = chunk_read,
+        .chunk = check_case.chunk,
+        .chord_end_row = chord_end_row,
     };
     return train_header;
 }
@@ -166,7 +202,8 @@ test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the t
         var trainer: network.Trainer = try .init(arena, &pipe, check_case.settings, network.cpu_chunk_rows);
         trainer.setTable(&table);
         trainer.pairs_are_sorted = check_case.pairs_are_sorted;
-        trainer.next_chunk = chunk_read;
+        trainer.next_chunk = check_case.chunk;
+        trainer.chord_end_row = chord_end_row;
         const direct_chunk: u32 = trainer.recordBatch(step_count);
         const parameter_count: usize = trainer.network.param_count;
         const result_float_count: usize = kernels.resultFloatCount(parameter_count, trainer.chunk_rows);
@@ -181,8 +218,8 @@ test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the t
         try expect(state_request.collect(&state));
         var chunk_request: network.Pipe.RangeRequest(.acts) = try trainer.network.requestFieldOutputs(arena);
         try expect(network.collectChunk(&chunk_request, direct_floats[3 * parameter_count ..]));
-        var loss_request: network.Pipe.RangeRequest(.loss) = try trainer.requestLoss(arena);
-        var loss: [1]f32 = undefined;
+        var loss_request: network.LossRequest = try trainer.requestLoss(arena);
+        var loss: f32 = undefined;
         try expect(loss_request.collect(&loss));
 
         const job_head: kernels.TrainResultHead = resultHead(job_result);
@@ -190,9 +227,15 @@ test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the t
         try expectEqual(parameter_count, job_head.parameter_count);
         try expectEqual(direct_chunk, job_head.chunk);
         try expectEqual(trainer.chunk_rows, job_head.chunk_rows);
-        try expectEqual(@as(u32, @bitCast(loss[0])), @as(u32, @bitCast(job_head.loss)));
+        try expectEqual(@as(u32, @bitCast(loss)), @as(u32, @bitCast(job_head.loss)));
         const job_floats: []const u8 = job_result[@sizeOf(kernels.TrainResultHead)..];
         try expectEqualSlices(u8, sliceAsBytes(direct_floats), job_floats);
+        // Both runs alike prove nothing of a number neither wrote: the poison would be in both. Every number sent back
+        // is finite - the loss, the state, the chunk.
+        try expect(isFinite(job_head.loss));
+        for (direct_floats) |number| {
+            try expect(isFinite(number));
+        }
     }
 }
 

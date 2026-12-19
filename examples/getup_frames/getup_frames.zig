@@ -57,7 +57,7 @@ const humanoid_xml = @embedFile("humanoid_flex2.xml");
 const getup_zclip = @embedFile("getup.zclip");
 /// The capture the clip was retargeted FROM, so the two can be compared frame for frame. The baked
 /// clip is frames 540..839 of it (`robot_clip_bake`'s get-up job), which is the whole alignment.
-const getup_bvh = @embedFile("fallAndGetUp2_subject2.bvh");
+const getup_take = @import("assets").fall_and_get_up;
 const capture_first: usize = 540;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
@@ -260,7 +260,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     options.solver.algorithm = .newton;
     s.imported = try rmj.build(gpa, &s.robot, options);
     s.clip = try dance.Clip.fromBytes(gpa, getup_zclip);
-    var capture_data: codecs.bvh.Data = try codecs.bvh.parse(gpa, getup_bvh, null);
+    var capture_data: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, getup_take);
     defer capture_data.deinit();
     s.capture = try d3.loadBvhSkeletalClip(gpa, capture_data);
     s.capture_pos = try gpa.alloc(Vec, s.capture.boneCount());

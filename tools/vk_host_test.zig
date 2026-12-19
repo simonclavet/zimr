@@ -10212,6 +10212,112 @@ fn runLineFlowRowsCheck(
     return largest_gap;
 }
 
+/// ZIMRNUM_FLOW's MEAN FLOW AND x-PREDICTION KERNELS CHECKED (its plan's U5): this many rows [z | s | h] - their times
+/// spread over [0, 1), the last few with less time left than the landing's floor - and as many values a kernel.
+const landing_rows_checked: u32 = 64;
+
+/// THE FOUR KERNELS ON `pipe`, one after another on made-up numbers: `act_tangent` under tanh - the kept outputs
+/// tanh(a), the moves a' - `landing_to_velocity` on landings over the rows, `landing_tangent_to_velocity` on the
+/// landings' moves and the points' velocities, `landing_gradient` on slopes; everything they wrote read back, the
+/// layer's moves, the velocities, their moves, then the gradients. Owned by the caller.
+fn landingKernelsOn(gpa: Allocator, pipe: *z.Compute(zn_mlp)) ![]f32 {
+    const count: u32 = landing_rows_checked;
+    const row_width: u32 = zn_mlp.line_flow_row_width;
+    var layout: kit_mlp.KitLayout = .{};
+    const rows_at: u32 = layout.reserveActs(count * row_width);
+    const kept_outputs_at: u32 = layout.reserveActs(count);
+    const layer_moves_at: u32 = layout.reserveActs(count);
+    const point_velocities_at: u32 = layout.reserveActs(count);
+    // The three regions read back follow one another, so one range holds them.
+    const tangents_at: u32 = layout.reserveActs(count);
+    const landings_at: u32 = layout.reserveActs(count);
+    const landing_moves_at: u32 = layout.reserveActs(count);
+    const gradients_at: u32 = layout.reserveDacts(count);
+    layout.requireFitsKit(zn_mlp);
+    const rows: []f32 = try gpa.alloc(f32, count * row_width);
+    defer gpa.free(rows);
+    const numbers: []f32 = try gpa.alloc(f32, 6 * count);
+    defer gpa.free(numbers);
+    for (0..count) |index| {
+        const along: f32 = _f32(index) / _f32(count);
+        rows[index * row_width] = 2.0 * @sin(7.0 * along) - 0.3;
+        rows[index * row_width + 1] = along + 0.6 / _f32(count);
+        rows[index * row_width + 2] = 0.5 * along * along;
+        numbers[index] = zm.tanh(3.0 * @cos(5.0 * along));
+        numbers[count + index] = 1.5 * @sin(11.0 * along);
+        numbers[2 * count + index] = @cos(3.0 * along) - 0.4;
+        numbers[3 * count + index] = 1.2 * @cos(9.0 * along);
+        numbers[4 * count + index] = @sin(4.0 * along) + 0.2;
+        numbers[5 * count + index] = 0.7 * @cos(13.0 * along);
+    }
+    pipe.uploadAt(.acts, rows_at, rows);
+    pipe.uploadAt(.acts, kept_outputs_at, numbers[0..count]);
+    pipe.uploadAt(.acts, layer_moves_at, numbers[count..][0..count]);
+    pipe.uploadAt(.acts, point_velocities_at, numbers[2 * count ..][0..count]);
+    pipe.uploadAt(.acts, landings_at, numbers[3 * count ..][0..count]);
+    pipe.uploadAt(.acts, landing_moves_at, numbers[4 * count ..][0..count]);
+    pipe.uploadAt(.dacts, gradients_at, numbers[5 * count ..][0..count]);
+    pipe.params = .{
+        .rows = count,
+        .out_dim = 1,
+        .act = @backingInt(zn_mlp.Act.tanh),
+        .x_off = kept_outputs_at,
+        .z_off = layer_moves_at,
+        .y_off = tangents_at,
+    };
+    pipe.run("act_tangent", count);
+    const conversion_params: zn_mlp.Params = .{
+        .rows = count,
+        .in_dim = 1,
+        .stride = row_width,
+        .y_off = rows_at,
+        .flow_time_column = 1,
+    };
+    var velocity_params: zn_mlp.Params = conversion_params;
+    velocity_params.x_off = landings_at;
+    pipe.params = velocity_params;
+    pipe.run("landing_to_velocity", count);
+    var tangent_params: zn_mlp.Params = conversion_params;
+    tangent_params.x_off = landings_at;
+    tangent_params.z_off = landing_moves_at;
+    tangent_params.t_off = point_velocities_at;
+    pipe.params = tangent_params;
+    pipe.run("landing_tangent_to_velocity", count);
+    var gradient_params: zn_mlp.Params = conversion_params;
+    gradient_params.dx_off = gradients_at;
+    pipe.params = gradient_params;
+    pipe.run("landing_gradient", count);
+    const written: []f32 = try gpa.alloc(f32, 4 * count);
+    errdefer gpa.free(written);
+    var acts_request: z.Compute(zn_mlp).RangeRequest(.acts) = try pipe.requestRange(gpa, .acts, tangents_at, 3 * count);
+    acts_request.wait(written[0 .. 3 * count]);
+    var dacts_request: z.Compute(zn_mlp).RangeRequest(.dacts) = try pipe.requestRange(gpa, .dacts, gradients_at, count);
+    dacts_request.wait(written[3 * count ..]);
+    return written;
+}
+
+/// ZIMRNUM_FLOW's MEAN FLOW AND x-PREDICTION KERNELS ON THE DEVICE (its plan's U5): `act_tangent` and the three
+/// landing kernels on the device and on the twin from the same numbers, every number they write compared by the kit's
+/// relative gap - tanh and a division each, which a device may round differently in the last bit. Prints the gap and
+/// returns it.
+fn runLandingKernelsCheck(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+) !f32 {
+    var on_device: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &spirvEntries(zn_mlp, zn_mlp_spirv));
+    defer on_device.deinit();
+    var twin: z.Compute(zn_mlp) = .initCpu();
+    defer twin.deinit();
+    const device_numbers: []f32 = try landingKernelsOn(gpa, &on_device);
+    defer gpa.free(device_numbers);
+    const twin_numbers: []f32 = try landingKernelsOn(gpa, &twin);
+    defer gpa.free(twin_numbers);
+    const gap: f32 = latent_kit.largestRelativeGap(device_numbers, twin_numbers);
+    print("vk-host-test: zimrnum_flow's tangent and landing kernels: {e:.2}\n", .{gap});
+    return gap;
+}
+
 /// The numbers not zero in every buffer of `pipe`, as far as a kernel check reaches (`latent_kit.kernelCheckReach`):
 /// read by range requests, each copied after every write and dispatch so far.
 fn countNumbersReached(gpa: Allocator, pipe: *z.Compute(zn_mlp)) !usize {
@@ -11389,6 +11495,13 @@ test "zimrnum_flow's rows kernel lays on the device the rows it lays on the twin
     defer timer.report();
     const opened: TestDevice = try .open();
     try expect(kitMatches(try runLineFlowRowsCheck(testing.allocator, opened.device, opened.queue)));
+}
+
+test "zimrnum_flow's tangent and landing kernels write on the device what they write on the twin" {
+    const timer: TestTimer = .start("zimrnum_flow's tangent and landing kernels");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    try expect(kitMatches(try runLandingKernelsCheck(testing.allocator, opened.device, opened.queue)));
 }
 
 test "robotgpu probe's reductions are the twin's within rounding, and repeat exactly" {

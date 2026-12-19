@@ -553,20 +553,26 @@ pub const Params = extern struct {
     // row's source may be the noise its window's chunk was sampled under - the window's noise row, its fifth float,
     // naming a row of the noise table - and 0 where every row's source is drawn afresh; where the batch's windows are
     // in acts, `timescale_window_floats` a window, a training row's window its own; where the noise table is, `in_dim`
-    // numbers a row; and a word. 16 bytes.
+    // numbers a row. Then THE TIME's COLUMN where it is not the kinematic flow's (`flowTimeColumn`): 0 reads as the
+    // chunk code's row [z | condition | goal | t | h]; above 0 the column itself - zimrnum_flow's rows [x | t | h] put
+    // it at 1, and the mean flow's kernels then read that page's rows (its plan's 4.9, D9). 16 bytes.
     flow_noise_pairs: u32 = 0,
     flow_windows_off: u32 = 0,
     flow_noises_off: u32 = 0,
-    _p43: u32 = 0,
+    flow_time_column: u32 = 0,
     // -- THE FORWARD ALONG A DIRECTION (`dense_fwd_tiled`, `dense_fwd_tensor`; `forwardInput`, `blockedStart`): 1
     // where the blocked forward computes its linear part's move along its inputs' move - no bias, each input's move
     // times the input affine's scale alone - its activation then linear (`act`, the caller's); 0, the forward itself.
     // The simple `dense_fwd` does not read it. Then THE LINE FLOW's PAIRING (`line_flow_rows`): 1 where a noise is
-    // paired with its own landing, 0 where with a draw of its own. Then two words. 16 bytes.
+    // paired with its own landing, 0 where with a draw of its own. Then THE LINE FLOW's TARGET (`line_flow_rows`): 0
+    // the pair's velocity, x1 - x0; 1 its data x1 - the landing an x-predicting network is taught (DynaFlow+'s
+    // X1-hat; zimrnum_flow's plan, 1.12). Then THE MEAN FLOW's DIRECTION's SOURCE (`mean_flow_tangent_rows`): 0 the
+    // network's own velocity, the boundary pass's - iMF's; 1 each jump row's own straight velocity, its target - the
+    // original MeanFlow's (zimrnum_flow's plan, 1.11 and U8). 16 bytes.
     dense_along_direction: u32 = 0,
     line_flow_sorted: u32 = 0,
-    _p45: u32 = 0,
-    _p46: u32 = 0,
+    line_flow_target: u32 = 0,
+    mean_flow_direction_source: u32 = 0,
     // -- THE MEAN FLOW (`code_flow_rows`, `mean_flow_boundary`, `mean_flow_tangent_rows`, `mean_flow_gradient`,
     // `code_sample_begin`): `flow_mean` 1 for a mean flow's rows and samples - a jump column after the time; a
     // training batch's first `flow_mean_jump_rows` rows jump, the rest jump nothing (flow matching); the logit-normal
@@ -7628,8 +7634,12 @@ inline fn flowConditionWidth(width: u32) u32 {
 
 /// Where the time is in the kinematic flow's input row [z_bar | condition | goal | t]: after the chunk's
 /// `chunk_frames` frames of `width` numbers, the condition (`flowConditionWidth`) and the goal. A shortcut flow's step
-/// column is the one after it (`shortcutStepColumn`).
+/// column is the one after it (`shortcutStepColumn`). Where `flow_time_column` is set, that column instead - a row of
+/// another layout, zimrnum_flow's [x | t | h]; its default, 0, leaves every caller as it was, bit for bit.
 inline fn flowTimeColumn(width: u32, chunk_frames: u32) u32 {
+    if (params.flow_time_column != 0) {
+        return params.flow_time_column;
+    }
     return chunk_frames * width + flowConditionWidth(width) + flow_goal_width;
 }
 
@@ -8792,7 +8802,10 @@ pub fn goal_gain_free_target(id: u32) void {
 /// v^ is the network's own velocity at the start, spread V^ - the boundary pass's output at acts `z_off` (packed jump
 /// rows, `in_dim` a row), the code's spreads at acts `l_off` - rather than the data's straight velocity: the
 /// derivative is then the network's along its own path, which a sample follows, and the loss's target the data's
-/// alone ("Improved Mean Flows", 2025: the target no longer moves with the network). The point z_t is the row's again
+/// alone ("Improved Mean Flows", 2025: the target no longer moves with the network). Where
+/// `mean_flow_direction_source` is 1, v^ is instead each row's own straight velocity, its target at dacts `dy_off`
+/// (packed, `in_dim`) - the original MeanFlow's direction, which iMF's first finding replaced; no boundary pass is
+/// then needed (zimrnum_flow's plan, 1.11 and U8). The point z_t is the row's again
 /// (`codePathPoint`, at the row's start, `meanFlowRow`). The direction's rows go to acts `u_off`, `stride` apart -
 /// the input rows' width - and each input row at acts `y_off` is given back its jump, which `mean_flow_boundary` set
 /// to 0. Where the goal's gain is a column (`flow_goal_gain`), v^ is also the row's goal velocity at its gain, and its
@@ -8811,7 +8824,11 @@ pub fn mean_flow_tangent_rows(id: u32) void {
     const time_column: u32 = flowTimeColumn(width, 1);
     if (column < width) {
         const spread: f32 = b_acts[params.l_off + column];
-        const start_velocity: f32 = spread * b_acts[params.z_off + row * width + column];
+        const direction_is_the_target: bool = params.mean_flow_direction_source != 0;
+        const start_velocity: f32 = if (direction_is_the_target)
+            b_dacts[params.dy_off + row * width + column]
+        else
+            spread * b_acts[params.z_off + row * width + column];
         const point: f32 = codePathPoint(row, column, mean_row.time);
         const scale: f32 = flowPathScale(mean_row.time);
         const scale_slope: f32 = flowPathScaleSlope(mean_row.time);
@@ -8914,13 +8931,31 @@ fn lineFlowQuantile(share: f32) f32 {
     return lower_x + (upper_x - lower_x) * along;
 }
 
-/// THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8), ONE THREAD PER TRAINING ROW: flow matching's pairs of
-/// the noise and a one-dimensional drawing, laid on the device so that a step needs no upload. The noise x0 ~ N(0, 1);
-/// its partner x1 the drawing's quantile table (`lineFlowQuantile`) at a uniform share - or, where `line_flow_sorted`
-/// is 1, at Phi(x0), the noise's own landing; the time t uniform in [0, 1). The row's inputs at acts `y_off`,
-/// `line_flow_row_width` a row: x_t = (1 - t) x0 + t x1, on the pair's straight path, then t, then h = 0 - no jump;
-/// its target, x1 - x0, at acts `t_off`. Each draw has a sub-seed of `lat_seed` of its own, clear of the robot flow's
-/// 0 to 6: 7 the noise, 8 the share, 9 the time.
+/// THE LINE FLOW's ROW `row`'s TIME AND JUMP (`line_flow_rows`): flow matching's row a time uniform in [0, 1) under the
+/// time's sub-seed, 9, and no jump - and, in a mean flow's batch (`flow_mean` 1), each of the first
+/// `flow_mean_jump_rows` rows the mean flow's own start and jump (`meanFlowRow`), which its other kernels draw again.
+/// So a mean flow's rows of flow matching keep the plain flow's uniform times, and a jump share of 0 lays the plain
+/// flow's rows bit for bit (zimrnum_flow's plan, D18).
+inline fn lineFlowRow(row: u32) MeanFlowRow {
+    const is_a_jump_row: bool = params.flow_mean != 0 and row < params.flow_mean_jump_rows;
+    if (is_a_jump_row) {
+        return meanFlowRow(row);
+    }
+    const flow_row: MeanFlowRow = .{ .time = latUniform(latStepSeed(params.lat_seed, 9), row), .jump = 0.0 };
+    return flow_row;
+}
+
+/// THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8 and 4.9), ONE THREAD PER TRAINING ROW: flow matching's
+/// pairs of the noise and a one-dimensional drawing, laid on the device so that a step needs no upload. The noise
+/// x0 ~ N(0, 1); its partner x1 the drawing's quantile table (`lineFlowQuantile`) at a uniform share - or, where
+/// `line_flow_sorted` is 1, at Phi(x0), the noise's own landing; the time t and the jump h the row's (`lineFlowRow`):
+/// uniform and none, or a mean flow's. The row's inputs at acts `y_off`, `line_flow_row_width` a row:
+/// x_t = (1 - t) x0 + t x1, on the pair's straight path, then t, then h; its target at acts `t_off` - the pair's
+/// velocity x1 - x0, or where `line_flow_target` is 1 its data x1, the landing (x-prediction). In a mean flow's batch
+/// (`flow_mean` 1) also each row's velocity x1 - x0 at dacts `dy_off`, where `mean_flow_gradient` reads its target,
+/// and its data x1 at acts `z_off`, finite where `mean_flow_tangent_rows` reads a row's code (`codePathPoint`, times
+/// the path scale's slope - 0 for these rows, and 0 times a NaN is a NaN). Each draw has a sub-seed of `lat_seed` of
+/// its own, clear of the robot flow's 0 to 6: 7 the noise, 8 the share, 9 the time.
 pub fn line_flow_rows(id: u32) void {
     if (id >= params.rows) {
         return;
@@ -8929,12 +8964,112 @@ pub fn line_flow_rows(id: u32) void {
     const is_sorted: bool = params.line_flow_sorted != 0;
     const share: f32 = if (is_sorted) normalShare(noise) else latUniform(latStepSeed(params.lat_seed, 8), id);
     const data: f32 = lineFlowQuantile(share);
-    const time: f32 = latUniform(latStepSeed(params.lat_seed, 9), id);
+    const line_row: MeanFlowRow = lineFlowRow(id);
     const row_start: u32 = params.y_off + id * line_flow_row_width;
-    b_acts[row_start] = (1.0 - time) * noise + time * data;
-    b_acts[row_start + 1] = time;
-    b_acts[row_start + 2] = 0.0;
-    b_acts[params.t_off + id] = data - noise;
+    b_acts[row_start] = (1.0 - line_row.time) * noise + line_row.time * data;
+    b_acts[row_start + 1] = line_row.time;
+    b_acts[row_start + 2] = line_row.jump;
+    const velocity: f32 = data - noise;
+    const is_landing_target: bool = params.line_flow_target != 0;
+    b_acts[params.t_off + id] = if (is_landing_target) data else velocity;
+    const is_a_mean_flow: bool = params.flow_mean != 0;
+    if (is_a_mean_flow) {
+        b_dacts[params.dy_off + id] = velocity;
+        b_acts[params.z_off + id] = data;
+    }
+}
+
+/// THE ACTIVATION ALONG A DIRECTION, ONE THREAD PER VALUE (`rows` x `out_dim`): a dense layer's move along its input's
+/// move is its activation's slope at the forward's sums times its linear part's move, y' = act'(a) a'. The slope is
+/// read from the forward's KEPT OUTPUTS y at acts `x_off`, as `act_bwd` reads it (`derivative`: tanh 1 - y^2, relu
+/// [y > 0], ELU's, linear 1), the linear part's move at acts `z_off` (`dense_fwd_tiled` with `dense_along_direction`),
+/// the layer's move into acts `y_off`. The dense networks' twin of `gelu_tangent` (`kit_mlp.KitNetwork`; zimrnum_flow's
+/// plan, 4.9 and U5).
+pub fn act_tangent(id: u32) void {
+    if (id >= params.rows * params.out_dim) {
+        return;
+    }
+    const kept_output: f32 = b_acts[params.x_off + id];
+    const linear_move: f32 = b_acts[params.z_off + id];
+    b_acts[params.y_off + id] = linear_move * derivative(kept_output, params.act);
+}
+
+/// THE FLOOR UNDER THE TIME LEFT, 1 - s, where a landing is read as a velocity (x-prediction; zimrnum_flow's plan,
+/// 1.12): (x_hat - z) / (1 - s) has no limit at the data, s = 1; below 1/64 of time left - the finest step
+/// zimrnum_flow's sampler takes - the time left is read as 1/64, alike in training and in use.
+pub const landing_time_floor: f32 = 1.0 / 64.0;
+
+/// THE TIME LEFT FOR INPUT ROW `row`, 1 - s - s its time column (`flowTimeColumn`) in the rows at acts `y_off`,
+/// `stride` apart - floored (`landing_time_floor`), and whether it lies above the floor.
+const TimeLeft = struct {
+    value: f32,
+    is_above_floor: bool,
+};
+
+inline fn rowTimeLeft(row: u32) TimeLeft {
+    const time: f32 = b_acts[params.y_off + row * params.stride + flowTimeColumn(params.in_dim, 1)];
+    const left: f32 = 1.0 - time;
+    const is_above_floor: bool = left > landing_time_floor;
+    const time_left: TimeLeft = .{
+        .value = if (is_above_floor) left else landing_time_floor,
+        .is_above_floor = is_above_floor,
+    };
+    return time_left;
+}
+
+/// A LANDING READ AS A VELOCITY, ONE THREAD PER (row, number): x-prediction - DynaFlow+'s X1-hat, pMF's denoised
+/// field - the network's output a point on the data's side, x_hat, and the flow's velocity from it,
+/// u = (x_hat - z) / (1 - s), the time left floored (`rowTimeLeft`); in place at acts `x_off` (packed rows, `in_dim`
+/// numbers a row), the point z and the time s from the row's inputs at acts `y_off`, `stride` apart - z its first
+/// `in_dim` numbers. The point is read as the network reads it, so the path's scaling must be off
+/// (`flow_path_scaling` 0). zimrnum_flow's plan, 1.12.
+pub fn landing_to_velocity(id: u32) void {
+    const width: u32 = params.in_dim;
+    if (id >= params.rows * width) {
+        return;
+    }
+    const row: u32 = id / width;
+    const number: u32 = id % width;
+    const point: f32 = b_acts[params.y_off + row * params.stride + number];
+    const landing: f32 = b_acts[params.x_off + id];
+    b_acts[params.x_off + id] = (landing - point) / rowTimeLeft(row).value;
+}
+
+/// A LANDING's MOVE READ AS THE VELOCITY's, ONE THREAD PER (jump row, number): along a mean flow's direction - the
+/// point moving at v^, its time at 1, its landing held (`mean_flow_tangent_rows`) - u = (x_hat - z) / (1 - s) moves by
+///
+///     u' = (x_hat' - v^ + u) / (1 - s)        above the floor
+///     u' = (x_hat' - v^) / floor              below it, where the time left is held at the floor
+///
+/// x_hat' the network's own move (its tangent pass's outputs) in place at acts `z_off`; u, already read as a velocity
+/// (`landing_to_velocity`), at acts `x_off`; v^, the boundary velocities read the same way, at acts `t_off` - each
+/// packed, `in_dim` a row, over the batch's first `rows` rows; the time from the inputs at acts `y_off`, `stride`
+/// apart. zimrnum_flow's plan, 1.12.
+pub fn landing_tangent_to_velocity(id: u32) void {
+    const width: u32 = params.in_dim;
+    if (id >= params.rows * width) {
+        return;
+    }
+    const row: u32 = id / width;
+    const time_left: TimeLeft = rowTimeLeft(row);
+    const landing_move: f32 = b_acts[params.z_off + id];
+    const point_velocity: f32 = b_acts[params.t_off + id];
+    const velocity: f32 = b_acts[params.x_off + id];
+    const time_left_moves: f32 = if (time_left.is_above_floor) velocity else 0.0;
+    b_acts[params.z_off + id] = (landing_move - point_velocity + time_left_moves) / time_left.value;
+}
+
+/// THE VELOCITY's GRADIENT READ AS THE LANDING's, ONE THREAD PER (row, number): u = (x_hat - z) / (1 - s) moves with
+/// x_hat at 1 / (1 - s), floored, so dL/dx_hat = dL/du / (1 - s) - in place at dacts `dx_off` (packed rows, `in_dim`),
+/// the time from the inputs at acts `y_off`, `stride` apart. A mean flow's tangent is held as data (sg), so nothing
+/// more goes back through it. zimrnum_flow's plan, 1.12.
+pub fn landing_gradient(id: u32) void {
+    const width: u32 = params.in_dim;
+    if (id >= params.rows * width) {
+        return;
+    }
+    const row: u32 = id / width;
+    b_dacts[params.dx_off + id] = b_dacts[params.dx_off + id] / rowTimeLeft(row).value;
 }
 
 /// THE CHUNK DECODER's INPUTS FOR SAMPLED CODES, ONE THREAD PER (row, number of the input): for `rows` rollouts, the

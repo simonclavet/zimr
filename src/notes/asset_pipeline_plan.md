@@ -1,0 +1,633 @@
+# asset_pipeline_plan.md - zimr's assets baked by the build, one table, one mechanism
+
+STATUS (Dec 19, v1 FINAL, BEING IMPLEMENTED): every decision agreed ("Agree, final. Implement" - Simon, Dec 19) and
+implementation started on his go, at S0. The journal (section 10) says which stage is next.
+  * D1 DECIDED (section 7): measure first, then the mechanism and mocap - version 1 is S0 to S4. PBR models and
+    textures are version 2.
+  * D2 DECIDED: split by baker - the codec bakers' files in the cache, the clips checked in, one corpus over both.
+  * D3 DECIDED: one ZON table, `assets/assets.zon`, read at configure time.
+  * D4 DECIDED, for now: every take stored as f32.
+  * D5 DECIDED: the sources moved under `assets/` by kind, the copies deleted.
+  * D6 DECIDED: baked files embedded, as every asset is today; fetching later.
+  * D7 DECIDED: projects get the same table and asset list from S1.
+  * Every decision listed back to Simon (section 7) and agreed, the eight proposed defaults with them.
+  * The robot work (`robotgpu_plan.md`, v8) stays the current plan until Simon names this one.
+
+## 1. The question, and the short answer
+
+Simon, Dec 19, with `AssetPipeline.zig` pasted: could something like it be part of zimr - baking PBR models, mocap
+takes, textures and the rest so that they load faster?
+
+Yes. But load speed is the third reason, not the first:
+
+1. **One mechanism instead of several.** zimr already bakes - shaders, proxy meshes, robot clips, a night's rollouts,
+   LAFAN takes - into five formats, kept fresh three different ways (by the build, by a test, by someone remembering
+   to rerun a tool), and one of them (`clip-bake`'s) has no staleness check at all (2.2).
+2. **Lighter pages, and one copy of each source.** The `geno_dance` standalone is 13.5 MB; 7.1 MB of what it embeds
+   is FBX and BVH as shipped (about 9.5 MB of the page once base64'd). Its 3.8 MB dance is 0.6 MB baked as f32 (D4) -
+   0.3 MB if 16-bit steps are ever added. And 44 MB of the tree's 123 MB of binary assets are second, third and
+   fourth copies of the same files, because an example could only `@embedFile` what sits beside it (2.1).
+3. **Faster loads, where a load does work.** IK retargets (seconds of a phone's startup; half a minute in a test),
+   BVH text and FBX parsing (hundreds of milliseconds on a phone, to be measured), the helmet's five 2048²
+   JPEGs. Textures are the exception where baking for speed fights the page's weight: decoded, the helmet's maps
+   are 80 MB against 3.2 MB of JPEG (5.8).
+
+The proposal: measure first (S0); then one table of assets, each row baked by a build step into a typed module that
+the apps naming it import, every output pinned by a corpus the way the WGSL corpus pins shaders; mocap first, PBR
+models after, textures last and only where a measurement asks for them (sections 5 and 6).
+
+## 2. What zimr does today
+
+### 2.1 The assets, and who embeds them
+
+| source | size | copies | embedded by | done at load |
+|---|---|---|---|---|
+| `dance1_20s.bvh` - 600 frames at 60 fps, 450 channels of which 243 move | 3.8 MB | 4 | geno_dance, mocap_viewer, dance_track, robotgpu_sidebyside | BVH text parsed |
+| `Geno.fbx` | 1.2 MB | 4 | geno_dance, flow_player, geno_fit | FBX parsed (zlib'd arrays), skinned |
+| `fallAndGetUp2_subject2.bvh` (as `getup.bvh` in two) | 3.2 MB | 4 | geno_fit, geno_track, getup_frames | BVH text parsed |
+| `DamagedHelmet.glb` - 14,556 vertices, five JPEG maps of 3.2 MB | 3.8 MB | 3 | pbr_demo, damaged_helmet, helmet_sw | glTF parsed, tangents built, five 2048² JPEGs decoded, uploaded without mips (draw3d.zig:6640) |
+| `Drop_Kick.fbx` (Mixamo) | 2.1 MB | 1 | geno_dance | FBX parsed, retargeted |
+| the minute's four takes, `assets/lafan1/{dance1,fallAndGetUp2,walk1,run1}_subject2.bvh` | 20 MB | 1 | geno_trainer (`minute_take_*`, build.zig:3249) | `character_flow.readTake` |
+| `*.zclip` (already baked, ZCLIP001) | 60-485 KB each | getup.zclip 3 | geno_lab, geno_ppo, getup_train, track_train, geno_mirror, the trainer, vk_host_test; tests open them from the working directory | `Clip.fromBytes` (robot_dance.zig:181) |
+| `rollouts.bin` (ZFLOWRL1) | 1.5 MB | 1 | flow_player | 16-bit steps expanded |
+| TTF, PNG, OGG, MJCF, OBJ | small | several | many | atlas built at start; images decoded; Vorbis decoded; XML parsed |
+
+The copies (Geno.fbx 4, the 20-second dance 4, the get-up take 4, Geno's stance 4, the helmet 3, the bunny 3, the
+humanoid models 3-4, ...) exist because `@embedFile` reaches only files under the module's own directory: later
+examples take the file from `assets/` by `addAnonymousImport` (`configurePbr`, build.zig), earlier ones copied it.
+
+Page weights (standalones, Dec 19): robotgpu_sidebyside 21.9 MB, launcher 20.8, robotgpu_lab 16.3, geno_dance 13.5,
+geno_track 13.1, geno_train 12.3, geno_fit 12.1, track_train 12.0. The Windows trainer: 37.4 MB, 20 MB of it the four
+takes as BVH text.
+
+### 2.2 Five baked formats, three ways of staying fresh
+
+| baked | made by | when | kept | goes stale |
+|---|---|---|---|---|
+| shaders: Zig -> SPIR-V -> WGSL | `ShaderPipeline`, build steps | by every build that needs them | zig cache | never; the WGSL corpus (`tests/fixtures/wgsl_corpus.txt`) pins each output |
+| proxy meshes: .glb/.obj -> `.zig` consts | `tools/mesh_bake.zig` via `bakeMesh` (build.zig:4210) | build step | zig cache | never |
+| the pages' clips: BVH -> IK onto humanoid_flex2 -> ZCLIP001 | `src/robot_clip_bake.zig` (`zig build clip-bake`, its `jobs` table :41) | by hand | in the tree: `examples/getup_train/*.zclip`, `assets/lafan1/walk1_subject2.zclip` | silently, until someone reruns `clip-bake` |
+| Geno's four minute clips and their mirror images -> ZCLIP001 | a TEST, robot_geno.zig:8746 (`bakeCut` :8714) | when the test runs | in the tree: `examples/geno_ppo/*.zclip`, 8 files | the test rewrites the file and fails once, "so a changed clip arrives as a diff" |
+| a night's rollouts: BVH files -> ZFLOWRL1, 16 bits a channel | `tools/flow_pack.zig` | by hand, from a run folder | in the tree: `examples/flow_player/rollouts.bin` | n/a: its source is a run folder outside git |
+| LAFAN locomotion: Holden's `database.bin` -> BVH | `tools/lafan_db.zig` | once | in the tree | n/a: an import |
+| a frame range of a BVH | `tools/bvh_trim.zig` | by hand | in the tree (`dance1_20s.bvh`, 4 copies) | n/a |
+
+Two habits are shared and worth keeping: an 8-byte magic ending in the format's version (`ZCLIP001`, `ZFLOWRL1`,
+`ZNETS001`, `ZSTSTA37`...), and the baker reading its output back and comparing it before saying it wrote it
+(robot_clip_bake, lafan_db).
+
+One habit is not: tests read baked clips at run time from the working directory and skip in silence when it is not
+the repo's root - `openFile(io, "examples/getup_train/getup.zclip", .{}) catch return error.SkipZigTest`
+(robot_dance.zig:3800 and :3918, robot_latent_kit_tests.zig:1194, robot_latent.zig:1928).
+
+### 2.3 What a load costs: measured, and not
+
+Measured:
+* `mesh_bake` (Debug, native) on the helmet: **1.2 s** - the GLB parsed, ONE 2048² JPEG decoded (the base colour),
+  clustering, a 240 KB `.zig` written. A helmet page decodes five such maps at start, in wasm
+  (`loadGltf` -> `resolveMap` -> `decodeMaterialMap`, draw3d.zig:6640, :7293).
+* IK retarget onto humanoid_flex2: "seconds of a phone's startup", and "half a minute on inverse kinematics" per test
+  before the walk was baked (robot_clip_bake.zig's header). It was 1.8 ms in September (drecon2.md 0h), before the
+  Gauss-Newton solve over point residuals.
+* A 10 MB FBX (the MetaHuman) parses in 136 ms natively (mocap_plan.md:1170).
+* The trainer's startup (console of Dec 19): its longest timed step is the kernels' check against their CPU twin,
+  19.4 s. Reading the takes is not timed.
+
+Not measured, and S0's job: each loader's time in a phone's page (ReleaseSmall wasm) and natively (ReleaseFast), and
+how much of each standalone is embedded data rather than code.
+
+**S0's table** (`examples/asset_costs`, one loader a row, its clock around the loader alone, Dec 19). Native: the
+Windows build in `-Dmode=release` - ReleaseSafe, the trainer's own mode - on Simon's laptop. Phone: the page, in
+ReleaseSmall wasm - waiting on Simon's run.
+
+| row | asset KB | native ms | phone ms |
+|---|---|---|---|
+| PNG decode - tiles, 512 x 512 | 541 | 10.3 | |
+| TTF -> atlas + upload - UI font, 32 px | 34 | 2.8 | |
+| glTF parse - helmet | 3,774 | 0.1 | |
+| glTF -> mesh + tangents - helmet | | 1.2 | |
+| JPEG decode - helmet base colour | | 51.0 | |
+| JPEG decode - helmet metallic/roughness | | 121.9 | |
+| JPEG decode - helmet normal | | 47.0 | |
+| JPEG decode - helmet occlusion | | 38.6 | |
+| JPEG decode - helmet emissive | | 32.5 | |
+| BVH parse - the 20 s dance (pages) | 3,796 | 17.6 | |
+| BVH -> take - the 20 s dance | | 15.7 | |
+| BVH parse - the get-up take (pages) | 3,247 | 15.5 | |
+| BVH parse - the minute's dance (trainer; native only) | 10,340 | 36.3 | - |
+| FBX -> skinned model - Geno | 1,206 | 13.9 | |
+| MJCF -> model - humanoid_flex2 | 24 | 0.5 | |
+| MJCF -> model - Geno | 23 | 0.6 | |
+| Vorbis decode - sample.ogg, whole | 2,329 | 230.1 | |
+| copy onto Geno - the get-up, 18 s | | 5.6 | |
+| IK retarget onto flex2 - the get-up | | 302.2 | |
+
+Natively nothing in a page's load is slow but the helmet's five maps (291 ms together), the whole sample's Vorbis
+(230 ms) and the IK retarget (302 ms). The trainer's four takes parse in about 80 ms - nothing beside its 19 s check of
+the kernels: for the trainer, baking buys size and freshness, not time.
+
+**The pages' wasm, code against data** (the served builds in zig-out/web, Dec 19): data is most of every page.
+
+| page | wasm MB | code | data |
+|---|---|---|---|
+| geno_dance | 8.9 | 0.7 | 8.3 (7.1 of it the FBX and BVH it embeds) |
+| geno_fit | 7.9 | 0.5 | 7.4 |
+| geno_track | 8.6 | 0.8 | 7.9 |
+| geno_train | 8.1 | 1.9 | 6.1 |
+| track_train | 7.9 | 1.9 | 5.9 |
+| robotgpu_lab | 11.0 | 0.6 | 10.4 |
+| robotgpu_sidebyside | 15.2 | 1.0 | 14.3 |
+| launcher | 14.1 | 2.8 | 11.4 |
+| mocap_viewer | 5.3 | 0.5 | 4.8 |
+| pbr_demo | 4.7 | 0.2 | 4.6 |
+| hello_world | 1.4 | 0.4 | 1.0 (fonts, shaders, tables: every page's floor) |
+
+### 2.4 The verdict against precomputing (Sep 15), and what changed
+
+drecon2.md 0h: "THE PRECOMPUTE WAS THE WRONG IDEA - retarget at startup". The retarget cost 1.8 ms; the tool could not
+reach `robot_mjcf.zig` from `tools/`; and a checked-in clip "can go stale against a changed model". Since then:
+1. The retarget became a Gauss-Newton solve - seconds on a phone - and was baked anyway (robot_clip_bake.zig).
+2. Bakers that need the robot live in `src/` (robot_clip_bake, robot_st_bench): the module wall is gone.
+3. A bake run as a build step cannot go stale: it runs again when an input or the baker changes. That answers the
+   objection 0h raised.
+
+Its lesson stands - measure before baking - and is S0.
+
+## 3. The reference: mr_asset_pipeline
+
+Games by Mason's library (MIT, Zig 0.18.0-dev.1746, no dependencies; `AssetPipeline.zig` of about 300 lines plus
+`ext.zig`). At configure time it walks a `data/` folder; a file's extension picks its asset type; each type bakes the
+file with a Zig program run as a build step (`addRunArtifact`); `.zon` files beside the assets (`.png.zon` for a whole
+folder, `foo.png.zon` for one file) are passed to the baker as `--config` arguments, lowest priority first; the
+outputs gather in one WriteFile step - the data folder a game installs and reads at run time; and it generates
+`index.zig`, one enum per resource type whose fields are asset paths, so a game names a texture `.@"foo/bar.png"`.
+Paths must be lowercase without spaces (the doc comment's story: Steam's patcher assumes a case-insensitive file
+system), `_`-prefixed files are skipped, an unknown extension fails the build. Its bakers: PNG -> KTX2 (`mr_texture`),
+GLSL -> SPIR-V (`mr_glsl`), TTF -> atlas (`mr_font`), WAV/FLAC -> OGG (`mr_ac`), ZON and JSON copied. Its directory
+walk poisons the configure cache (its issue #1, to be replaced by Zig's directory dependencies).
+
+**Worth taking:**
+* every bake a build step: cached by content, run in parallel, never stale - zimr's shaders and proxy meshes already
+  work this way;
+* each asset's processing options written down, as data, under version control;
+* a generated index, so a missing or misspelt asset is a compile error;
+* lowercase, space-free names.
+
+**Not worth taking:**
+* the dependency: zimr has none (`build.zig.zon`), and the idea is small enough to write in zimr's own style;
+* the run-time data folder: zimr embeds; a standalone is one file and a page has no folder (D6);
+* an extension choosing the baker, as the only rule: zimr's important bakes take several inputs - a capture, a robot,
+  a cut, a mirror - and one capture feeds several outputs (the minute's dance is baked plain and mirrored). A table
+  says that; an extension cannot;
+* its bakers: zimr's shaders are Zig, its codecs its own, and PNG -> KTX2 is the texture question of 5.8;
+* poisoning the configure cache: this Zig has `b.dependOnFileContents` and `b.dependOnDirectoryContents`
+  (std/Build.zig:2535, :2593).
+
+## 4. Every way to do it
+
+**The mechanism**
+* **A. Nothing new.** Keep the five routes. Free; the three freshness regimes, the silent-skip tests, the copies and
+  the heavy pages stay. Right only if S0 finds nothing worth baking.
+* **B. `mr_asset_pipeline` as a dependency.** Written and used by its author; but zimr's first dependency, its runtime
+  model is a data folder, and its bakers are not zimr's. Rejected.
+* **C. Its design ported: walk `assets/`, extension rules, `.zon` beside each file.** Drop a file in and it is baked.
+  But a multi-input bake (capture + robot + cut) has no file to hang on, a folder's `.zon` applies at a distance
+  (zimr's naming rule prefers the explicit), and a walk at configure time touches every build. Rejected as the only
+  rule.
+* **D. One table, `assets/assets.zon`, read at configure time.** Each row one baked file: kind, inputs, options.
+  Multi-input bakes are rows like any other; the table is greppable data; a project brings its own. An asset is
+  added by a row, not by a drop. **Decided** (D3, Dec 19).
+* **E. A table in Zig, inside build.zig** (today's `configure` hooks, generalized). Typed by the compiler, but build.zig
+  is 12,156 lines, every edit recompiles the build runner (107 s cold in the one-core sandbox), and a project would
+  write its own.
+* **F. Golden files, generalized** (robot_geno's way): every baked file in the tree, a test per file. Reviewable
+  changes and no baker on any build's path; but a binary in git changes on every rebake, freshness waits for someone
+  to run the test, and the test machinery is per asset.
+* **G. Baked into the cache and PINNED by a corpus** (the WGSL corpus's way): outputs never in git; a text file records
+  each output's MD5; `asset-corpus` (in `tripwires`) reports a drift and `asset-corpus-refresh` accepts it. Fresh by
+  construction and still reviewable - but a baker that needs the robot family rebuilds on every robot.zig edit (5.4).
+  **Decided, with F's store kept for the robot's bakes** (D2, Dec 19).
+* **H. Bake on first load, cache the result** (IndexedDB, a native folder). The first load - the one a phone pays -
+  stays slow; invalidation by hand. Rejected.
+* **I. Bake at compile time** (`@embedFile` + a comptime parser). No tools; but the parsers allocate, and "the full
+  15k-tri mesh is far past any sane comptime budget" (mesh_bake.zig's header). Only for small data, as today.
+* **J. A run-time data folder**: served pages fetch, standalones inline. The launcher would download only the app
+  shown; but it is new engine surface, every app gains a loading state, and the phone's single-file page still
+  inlines everything. **Later** (D6, Dec 19: embedded now, fetching later).
+* **K. Generated Zig source for everything** (mesh_bake's output). Typed and comptime-readable, but megabytes of array
+  literals compile slowly and hold the compiler's memory. Only where comptime needs the data (the proxy meshes).
+
+**The baked files' format**
+* **F1. A format per kind, sharing one convention** - 8-byte magic with version, a fixed little-endian header, sections
+  at 16-byte boundaries - each read and written by the file that owns its type. The house style already.
+  **Preferred.**
+* **F2. One container for every kind** (named, typed sections). One reader; but a kind's loader still has to know its
+  sections, so it saves little and couples every kind to one version number.
+* **F3. `serialize.zig`** (protobuf-like, versioned). Good for small structured data; bulk arrays decode element by
+  element and allocate. For headers at most.
+* **F4. Zig source.** See K.
+
+**Textures**: T1 to T6 in 5.8.
+
+## 5. The proposal
+
+### 5.1 Words
+
+* **asset** - a source file in an interchange format (BVH, FBX, GLB, PNG, TTF), under `assets/`.
+* **baked file** - what a baker makes of one or more assets: a zimr format, ready to use.
+* **kind** - what a baked file is: `take`, `clip`, `character`, `model`, `proxy_mesh` (later `texture`, `font`).
+* **baker** - the program that bakes one kind, run as a build step.
+* **store** - where a kind's baked files live: `cache` (the zig cache, made by the build) or `tree` (checked in,
+  held to the corpus).
+
+### 5.2 The table (D3)
+
+`assets/assets.zon`, read at configure time with `std.zon.parse.fromSlice` - a mistake is reported at its line - and
+registered with `b.dependOnFileContents`, so an edit reconfigures without recompiling the build runner. One list per
+kind; every row has a `name` (snake_case: it becomes a Zig identifier, 5.5), its inputs, and its kind's options.
+Paths are from the repo's root (5.9). A draft, with rows for what exists today:
+
+```zon
+.{
+    .takes = .{
+        // every take stored as f32, the numbers the BVH parser gives (D4)
+        .{ .name = "dance1_20s", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh", .first = 0, .count = 600 },
+        .{ .name = "geno_stance", .bvh = "assets/characters/geno/geno_stance.bvh" },
+        .{ .name = "minute_dance", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh" },
+    },
+    .clips = .{
+        // robot_geno.minute_cuts and robot_clip_bake.jobs, as rows: a clip names its capture and its robot's file
+        .{ .name = "geno_dance", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .first = 300, .count = 1200 },
+        .{ .name = "geno_dance_mirrored", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .first = 300, .count = 1200, .mirrored = true },
+        .{ .name = "flex2_getup", .bvh = "assets/mocap/lafan1/fallandgetup2_subject2.bvh", .robot = "assets/robots/humanoid_flex2.xml", .seconds = 14.5, .first = 540, .count = 300 },
+    },
+    .characters = .{
+        .{ .name = "geno", .fbx = "assets/characters/geno/geno.fbx" },
+    },
+    .files = .{
+        // embedded as they are, no baker (5.9)
+        .{ .name = "humanoid_flex2_xml", .path = "assets/robots/humanoid_flex2.xml" },
+    },
+    .proxy_meshes = .{
+        // where the helmet and the bunny are until version 2 moves them (S6)
+        .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/DamagedHelmet.glb", .grid = 16, .texture_edge = 64 },
+        .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
+    },
+    .models = .{
+        // version 2 (D1)
+        .{ .name = "damaged_helmet", .glb = "assets/models/damaged_helmet.glb" },
+    },
+}
+```
+
+(The cut numbers above are placeholders; S3 copies the real ones from robot_geno.zig:8704 and robot_clip_bake.zig:41.)
+
+An app's row in build.zig names what it embeds - `.assets = &.{ "geno", "dance1_20s", "geno_stance" }` - and a name
+missing from the table fails the configure step, naming the app and the row.
+
+### 5.3 Bakers
+
+* **One program per kind**, rooted where its code lives: `tools/bake_take.zig` (codecs), `tools/bake_character.zig`
+  (codecs), `tools/bake_model.zig` (codecs), `src/robot_bake_clip.zig` (the robot family: robot_clip_bake.zig's
+  successor, which also takes over robot_geno's cuts), `tools/mesh_bake.zig` (as it is). One per kind because a
+  baker's binary is part of each output's cache key: one program for every kind would rebake the clips - IK and all -
+  whenever the texture code changed.
+* **Every input is an argument**: files by `addFileArg`, options as `--name=value`. A file the baker opens without
+  declaring it is invisible to the cache, and its output can go stale - so it may not.
+* **Deterministic, and the same on both machines**: same inputs, same bytes, on Simon's laptop and in the sandbox.
+  Bakers build ReleaseFast for the baseline x86-64 (as `-Dtrainer-portable` does), so a refresh on one machine and a
+  check on the other agree - confirmed in S1, not assumed (R3).
+* **Read back and compared before reporting written** - robot_clip_bake's and lafan_db's habit, kept.
+* **Every baked file's header carries the MD5 of its inputs and of its options.** The generated module (5.5) knows
+  both and the loader asserts them: a file in the tree that no longer matches its row is an error at load, not an old
+  clip in silence.
+
+### 5.4 The stores, and the asset corpus
+
+* **`cache`** for the kinds whose bakers need only `codecs` and `zm`: take, character, model, proxy_mesh. The baker
+  changes rarely and runs in milliseconds to seconds; the output is never in git.
+* **`tree`** for the robot family's kind, clip. In the cache, every robot.zig edit would rebuild the clip baker
+  (ReleaseFast, LLVM - a minute or more) and rebake before any page, test or trainer that embeds a clip could build:
+  the day's quick checks (Debug tests, tens of seconds) would wait on it. In the tree, clips are embedded straight
+  from it (`b.path`), as today, and only the corpus's refresh rebakes them there.
+* **The asset corpus**, `assets/asset_corpus.txt` - beside its table, so a project's sits beside its own (D7) - covers
+  both: per baked file, its kind, the MD5 of its inputs and options, the MD5 of its bytes. `zig build asset-corpus`,
+  in `tripwires`:
+  * a `cache` file whose bytes moved while its inputs and options did not: its baker changed what it makes - reported,
+    failing, as the WGSL corpus fails a transpiler regression;
+  * a `tree` file different from a fresh bake: stale - failing, "run `zig build asset-corpus-refresh`";
+  * a new row, or changed inputs: a note.
+  `zig build asset-corpus-refresh` pins: it rebakes the `tree` files in place and rewrites the corpus. So a changed
+  clip still arrives as a diff - a named line of text beside the new file - and the `cache` kinds put no binaries in
+  git at all.
+
+(D2, decided Dec 19: this split.)
+
+### 5.5 What an app sees
+
+An app with `.assets` gets a generated module named `assets`, written into the same WriteFile folder as its baked
+files so that it can embed them - every baked file embedded in the program, as every asset is today (D6):
+
+```zig
+//! Generated from assets/assets.zon by zimr's asset pipeline - do not edit.
+const baked = @import("zimr").baked;
+
+pub const geno: baked.Baked(.character) = .{ .bytes = &geno_bytes, .inputs_md5 = .{ ... }, .options_md5 = .{ ... } };
+const geno_bytes align(16) = @embedFile("geno.zchar").*;
+
+pub const dance1_20s: baked.Baked(.take) = .{ ... };
+
+/// The row's options, for code that needs the same numbers the baker used.
+pub const geno_dance_cut = .{ .first = 300, .count = 1200 };
+```
+
+* **Typed**: a `Baked(.take)` handed to the characters' loader is a compile error.
+* **Aligned**: the bytes are copied into an `align(16)` constant at compile time, so a loader can view a section as
+  `[]const f32` without copying (if that compiles slowly for a large file - R4 - the loader copies once instead).
+* **One source for the numbers**: the trainer's cut windows (`robot_geno.minute_cuts`, which the kinematic flow also
+  reads) become the row the clip was baked from.
+* **Loaders**, one per kind, beside the type they make: `character_flow.Take.fromBaked`, `robot_dance.Clip.fromBaked`
+  (today's `fromBytes` plus the header's checks), `draw3d.SkinnedModel.fromBaked`, `pbr3d.Renderer.loadBakedModel`.
+* **Tests** get their clips the same way - through an `assets` module of their own - so nothing reads the working
+  directory and nothing skips in silence.
+* **A `files` row** is plain bytes, `pub const humanoid_flex2_xml: []const u8 = @embedFile(...)`, with no loader of
+  its own: what reads it today reads it still.
+* **Fetching later** (D6): the loaders take the module's typed values, never a path, so a served page's fetched
+  folder (J) can one day stand behind the same values without an app changing.
+
+### 5.6 The formats (F1)
+
+* `take` -> **ZTAKE001**: the skeleton as BVH HIERARCHY text, so `codecs.bvh` reads it as flow_pack's player does;
+  then the frames, every channel as f32 - the very numbers the BVH parser gives (D4) - and a channel that never moves
+  stored once, which loses nothing. A header field names the encoding: f32 is the only one this version writes or
+  reads, so 16-bit steps can come later without a new format. The 20-second dance: 600 frames x 243 moving channels
+  = 0.58 MB, against 3.8 MB of text. The trainer's four minute takes (1,800, 1,080, 1,200 and 1,200 frames; 332, 145,
+  135 and 135 moving channels): 4.3 MB, against 20 MB of text. (16-bit steps would halve both.) `flow_pack`'s
+  ZFLOWRL1, 16 bits a channel, stays as it is: moving the night's rollouts to f32 would double flow_player's file.
+* `clip` -> **ZCLIP001, unchanged**: the files it replaces, byte for byte, is S3's test.
+* `character` -> **ZCHAR001**: the skinned mesh (positions, normals, UVs, four joints and weights a vertex, indices),
+  the skeleton (names, parents, bind pose), the base-colour map as the FBX carries it.
+* `model` -> **ZMODL001**: pbr3d's `Vertex` array as it is uploaded, tangents built; the indices (u16 below 65,536
+  vertices); the material's factors; the five maps (5.8).
+* `proxy_mesh` -> **`.zig` source, unchanged**: comptime reads it.
+
+### 5.7 Projects
+
+From S1, a project gets what zimr's own examples get, through the same code - so every zimr build tests it (D7):
+* `Project.Config.assets` names the project's table (the template sets `assets/assets.zon`; null: no table), and
+  `Project.App.assets` the rows an app embeds. A project's paths are from the project's root.
+* Each package keeps its own corpus, beside its table (5.4), and its own `tree` store, `assets/baked/`.
+* zimr's bakers are built once, in zimr's `build()`, and published to projects as `zbuild` and the APK packer
+  already are (`PublishedEngine`), so a project bakes with exactly zimr's programs.
+* `Project.bakeMesh` keeps working - a `proxy_meshes` row underneath - so no project's build.zig breaks.
+* A project bakes its own files. zimr's captures are not in what a project fetches (`build.zig.zon`'s `paths` lists two
+  files from `assets/`), so a project cannot name them, and `Project.zimrPath` still reaches the two it can.
+* The template gains an `assets/` folder: the table with one row, and the README the collections get (5.9).
+
+### 5.8 Textures, and why they come last (version 2, D1)
+
+Decoded, the helmet's five 2048² maps are 5 x 16 MB = 80 MB (107 MB with mips), against 3.2 MB of JPEG: baked to
+pixels, the page would be 25 times heavier to save a decode. The options, best first:
+* **T1** Cap each map's size per target at bake time (1024 for pages: a quarter of the decode, about a third of the
+  bytes), mips built at load. Needs a JPEG encoder - codecs only decodes - or an output larger than the JPEG.
+* **T2** The browser's decoder: `createImageBitmap` and `copyExternalImageToTexture` through the bridge. Native code,
+  off the main thread, no heavier page. Not baking: a page-side change.
+* **T3** Decode on `jobs.zig` workers, the five maps at once. Not baking either.
+* **T4** GPU block compression per target: BC7 for desktops, ASTC or ETC2 for phones, picked from the adapter's
+  features. Uploads without decoding, a quarter of RGBA8 - still about 4 MB a 2048² map, encoders to write, and two
+  or three copies of every map to ship.
+* **T5** KTX2 with Basis Universal: one supercompressed file transcoded at load to whatever the GPU takes - what
+  gltfpack and three.js do. A transcoder to port: several thousand lines.
+* **T6** RGBA8 with mips, deflated (`std.compress.flate`). Only for small images: UI art, sprites.
+
+Recommendation: after S0 has measured the decode on the phone, T1 or T2; T4 and T5 only for a need measured after
+those.
+
+### 5.9 Where the sources live (D5)
+
+One copy of each source, under `assets/` by kind, each moved in the stage that brings its kind:
+
+    assets/mocap/<collection>/      captures: lafan1/, and the takes made from them by hand before (S2)
+    assets/robots/                  MJCF and OBJ robot models: humanoid*.xml, go1.xml, kuka/ (S3)
+    assets/baked/                   the `tree` store: the checked-in clips, one file per row (S3)
+    assets/characters/<name>/       skinned characters, their stances and bind poses: geno/, mixamo/ (S4)
+    assets/models/, textures/, fonts/, audio/                                        (version 2, S6)
+
+* Names lowercase snake_case, as mr_asset_pipeline asks and for the same reasons - Linux and URLs are case-sensitive,
+  and the table's names become Zig identifiers.
+* A README.md beside each collection keeps what a renamed file was called, where it came from, and its licence
+  (`assets/lafan1/README.md` is the first).
+* A cut made by hand becomes a row that cuts the original (`dance1_20s.bvh`): nothing derived is kept as a source.
+* Files apps embed as they are - robot models, the stance BVHs a page parses - reach them through the table's
+  `files` list: copied as they are into the app's `assets` module, no baker. So no example keeps a copy of its own.
+* The table's paths are from the repo's root, so a file that stays where a test holds it - Geno's model fixture,
+  `src/tests/fixtures/robot/geno.xml` - is named where it is.
+* The checkout loses about 44 MB of copies; git's history keeps them, and rewriting it is no part of this plan.
+
+## 6. The stages
+
+Each stage ends green - lint, the tests its change reaches, every replaced file proved equal - and is reread before
+the next begins. Version 1 is S0 to S4 (D1), and S2 to S4 each move their kind's sources under `assets/` and delete
+the copies (D5, 5.9). S5 and S6 are version 2, planned again with S0's numbers in hand.
+
+* **S0 MEASURE.** No pipeline yet. A native program (ReleaseFast) and a page (ReleaseSmall, on Simon's phone) that run
+  every embedded asset's real loader and print milliseconds and bytes: BVH -> take, FBX -> skinned model, GLB ->
+  model with each map's decode on its own line, PNG, TTF -> atlas, Vorbis, MJCF -> model, each clip's retarget or
+  copy. And each standalone's wasm split into code and data; and how long the clip baker takes to compile, ReleaseFast,
+  after a robot.zig edit (the cost D2 weighs). EXIT: the table in this file's section 2.3, and a line per kind - bake
+  it, or not - by its cost on the phone.
+* **S1 THE MECHANISM, ON WHAT IS ALREADY BAKED.** `assets/assets.zon` holding only the two proxy meshes; the reader,
+  the WriteFile folder, the generated module, `App.assets`, the corpus and its two steps. `helmet_sw`, `shadowmap_sw`
+  and the two native verify programs take their proxies from it. The same for projects (5.7, D7):
+  `Project.Config.assets`, `Project.App.assets`, the bakers published, `Project.bakeMesh` on a row, the template's
+  `assets/` with one row. EXIT: the generated `.zig` byte-equal to today's `bakeMesh` output; a planted change to `mesh_bake` turns
+  `asset-corpus` red; the same bytes from Simon's laptop and the sandbox; the template project building with its row
+  baked.
+* **S2 TAKES.** `bake_take`, ZTAKE001 (f32), `Take.fromBaked`. The pages that embed BVH text take it baked; the
+  trainer's four minute takes too. The captures move to `assets/mocap/`; `dance1_20s.bvh` (bvh_trim's cut, four
+  copies) becomes a row cutting its original; the copies in example folders go. EXIT: every baked take equal, value
+  for value, to `readTake` of the same text; the trainer's dry run reading the same numbers; no capture twice in the
+  tree.
+* **S3 CLIPS.** `robot_bake_clip` takes robot_clip_bake's jobs and robot_geno's cuts as rows; the clips stay in the
+  tree (store `tree`), one copy each, in `assets/baked/`. Tests and pages embed them through `assets`; the
+  `openFile ... SkipZigTest` reads go. The robot models move to `assets/robots/` and reach the pages that embed them
+  as they are through the table's `files` (5.9). EXIT: every one of the 11 clips rebaked byte-equal to the file in
+  the tree before any consumer moves; the trainer's dry run unchanged; no clip and no robot model twice in the tree.
+* **S4 CHARACTERS.** `bake_character`, ZCHAR001, `SkinnedModel.fromBaked`; geno_dance, flow_player and geno_fit take
+  Geno baked. Geno's FBX, stance and bind pose move to `assets/characters/geno/`, the Mixamo files to
+  `assets/characters/mixamo/`; the copies go. EXIT: the skinned mesh's vertices, weights and bind pose equal to the
+  FBX path's; geno_dance on the phone, side by side with today's build; no character file twice in the tree.
+* **S5 MODELS (version 2).** `bake_model`, ZMODL001, `loadBakedModel`, the maps as T1 or T2 says. EXIT: the helmet's
+  vertices equal to `buildCpuMesh`'s; the page's startup on the phone against S0's number.
+* **S6 THE REST OF THE SOURCES (version 2).** Models, textures, fonts and sounds move under `assets/` the same way
+  (`models/`, `textures/`, `fonts/`, `audio/`); the copies go; `build.zig.zon`'s `paths` and the readme follow.
+  EXIT: no asset twice in the tree; every page builds.
+* **S7 LATER**, each only on a measured need: textures (5.8), the UI font's atlas (every UI page builds it at start),
+  a run-time folder for the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like
+  the clips), the motion-matching plan's starter set (its D3) as ordinary `take` rows.
+
+## 7. Decisions
+
+**Open:** none - all seven taken, listed back, and agreed with the proposed defaults below ("Agree, final", Dec 19).
+
+**Proposed, and taken unless Simon says otherwise in the final read-back:** a format per kind (F1); one baker program
+per kind; bakers ReleaseFast for the baseline x86-64; the header's input and option MD5s checked at load; ZTAKE001
+with an encoding field (f32 only, D4) and ZFLOWRL1 left as it is; asset names snake_case identifiers;
+`dependOnFileContents` and `dependOnDirectoryContents`, never `poisonCache`, for anything the pipeline reads at
+configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Project.bakeMesh` kept, on a row.
+
+**Decided:**
+* **D1 (Dec 19): (a)** - "Measure first, then the mechanism and mocap." Version 1 is S0 to S4: the measurements, the
+  mechanism on what is baked already, takes, clips and Geno's skinned mesh. PBR models (S5) and textures (5.8) are
+  version 2, planned again once S0 has measured the helmet's decode on the phone. Rejected: every kind at once (b),
+  models and textures first (c), the mechanism alone (d).
+* **D2 (Dec 19): (a)** - "Split by baker: cache for codec bakers, clips checked in." Takes, Geno's skinned mesh and
+  the proxy meshes are baked into the zig cache and never enter git; the clips, whose baker needs the robot family,
+  stay in the tree, embedded from it; one corpus (5.4) pins both, and its refresh rebakes the clips in place.
+  Rejected: everything in the cache (b) - every robot.zig edit would rebuild the clip baker and rebake the 11 clips
+  before anything embedding a clip could build; everything in the tree (c). To be raised again only if S0 measures
+  the clip baker's compile at a few seconds.
+* **D3 (Dec 19): (a)** - "One ZON table, read at configure time." `assets/assets.zon`, parsed by
+  `std.zon.parse.fromSlice` when the build configures and registered with `b.dependOnFileContents` - an edit costs a
+  reconfigure, not a recompile of the build runner. Rejected: a folder walk with extension rules and `.zon` beside
+  each file (b) - a clip has no one file to hang on, and one capture feeds several rows; rows in Zig inside build.zig
+  (c).
+* **D4 (Dec 19): (b), for now** - "B for now." Every take is stored as f32, the numbers the BVH parser gives, for
+  pages, tests and the trainer alike: one encoding, and nothing a night or a test reads can move. ZTAKE001's header
+  names its encoding, so 16-bit steps can be added later for pages that only show motion, if their weight asks for
+  it; until then ZFLOWRL1 stays flow_pack's format. Not taken now: 16-bit for viewer pages only (a); 16-bit
+  everywhere (c).
+* **D5 (Dec 19): (a)** - "Move sources under assets by kind, delete the copies." Each kind's sources move under
+  `assets/` in the stage that brings the kind - captures in S2, robot models and the checked-in clips in S3,
+  characters in S4, the rest in version 2 (S6) - lowercased, a README beside each collection for original names and
+  licences; the copies in example folders are deleted; files embedded as they are reach apps through the table's
+  `files` (5.9). Rejected: every file left where it is (b); the copies deleted with nothing reorganised (c).
+* **D6 (Dec 19): (a)** - "Embedded, as today; fetching later." Every baked file is embedded in the program through
+  the app's `assets` module: nothing new in the engine, no loading states, one file for a standalone. A folder that
+  served pages fetch (J) stays in S7; the loaders take the module's typed values, so it can be added behind them
+  without app changes. Not taken now: (b).
+* **D7 (Dec 19): (a)** - "Same table and asset list for projects from S1." `Project.Config.assets` and
+  `Project.App.assets` from S1, the same code zimr's examples run; each package's corpus and `tree` store beside its
+  own table; zimr's bakers published to projects; `Project.bakeMesh` kept on a row; the template gains `assets/`
+  (5.7). Rejected: zimr's own examples first (b).
+
+## 8. Risks
+
+* **R1 A slower day loop.** Any baker on a build's path costs its compile once and its run after each change. The
+  `tree` store keeps the robot's baker off it; S1 measures what the codec bakers add to a cold build of one page and
+  to `zig build` of everything.
+* **R2 Training data changed by accident.** The trainer's clips and takes feed every night. S2 and S3 prove the baked
+  numbers equal before any switch, and switch nothing while a night is running.
+* **R3 Two machines, two outputs.** If a baker's bytes differ between Windows and Linux (floating point, a library
+  routine), the corpus fails on one of them. Baseline-CPU bakers and S1's cross-machine check; failing that, the
+  corpus keeps an output per machine, as the WGSL corpus keeps up to three per shader.
+* **R4 A large aligned embed compiles slowly.** `@embedFile(...).*` copied into an `align(16)` constant is untried at
+  megabytes. S1 tries a 5 MB file; the fallback is one copy at load.
+* **R5 Third-party terms.** LAFAN1 is CC BY-NC-ND 4.0 and Mixamo's files have their own terms; baked derivatives
+  (cuts, retargets, quantized frames) are adaptations of them. zimr already ships such files (the `.zclip`s); the
+  pipeline adds no new kind of use, but makes more of them.
+* **R6 Two sessions, one build.zig.** The wiring lands in build.zig, which other sessions edit. New files first; the
+  build.zig changes in one announced edit, at a point where the other session's work there is committed.
+
+## 9. Rules of the work
+
+* `share-tree-with-sessions`: additions before modifications, each step compiling; tell the other sessions what
+  changes in build.zig and when, and which files move before a stage moves them (D5) - a move breaks their exact-text
+  edits and paths as surely as an edit does.
+* Every build.zig edit lands configuring: one session's half-made edit stops every other session's build at
+  configure. Make the whole change in a scratch reading first, then land it in edits that each leave it whole.
+* Nothing that feeds a night changes without its numbers proved equal; nothing at all while a night is running.
+* Every baker is a quick check: seconds to run on the minute's takes, its own test root.
+* No long runs by day; the bake of everything is not one.
+
+## 10. Journal
+
+* Dec 19 - v1 DRAFT. Read: mr_asset_pipeline (README, AssetPipeline.zig, ext.zig, issue #1); build.zig's asset wiring
+  (`bakeMesh`, the `configure*` hooks, the trainer's embeds, `Project`); robot_clip_bake.zig, robot_geno.zig's baking
+  test, flow_pack.zig, lafan_db.zig; the loaders (`pbr3d.Renderer.loadGltf`, `character_flow.readTake`,
+  `Clip.fromBytes`); drecon2.md 0h; the Zig std's configure-dependency API. Measured: mesh_bake on the helmet (1.2 s,
+  Debug); the duplicates (44 MB of 123); the dance's moving channels (243 of 450); the page and trainer sizes.
+* Dec 19 - D1 decided, (a): measure first, then the mechanism and mocap. Version 1 is S0 to S4; S5 and the textures
+  are version 2. S0 also measures the clip baker's ReleaseFast compile after a robot.zig edit, the cost D2 weighs.
+  D2 asked next.
+* Dec 19 - D2 decided, (a): the codec bakers' files in the cache, the clips checked in, one corpus over both. D3 asked
+  next.
+* Dec 19 - D3 decided, (a): one ZON table, read at configure time. Measured for D4: the trainer's four takes are 4.3 MB
+  as f32 and 2.2 MB as 16-bit steps, against 20 MB of BVH text (5.6). D4 asked next.
+* Dec 19 - D4 decided, (b) for now: every take f32. Revised: 5.2's draft rows lose `precision`; 5.6's ZTAKE001 is f32
+  with an encoding field for later; S2 no longer moves flow_pack and flow_player; ZFLOWRL1 stays. D5 asked next.
+* Dec 19 - D5 decided, (a): sources under `assets/` by kind, the copies deleted. Revised: 5.9 written (the layout,
+  READMEs, the table's `files` for what is embedded as it is, paths from the repo's root); 5.2's draft rows rewritten
+  to those paths; S2 to S4 each move their kind's sources; S6 is the rest, in version 2. D6 asked next.
+* Dec 19 - D6 decided, (a): embedded, as today; fetching later. Revised: J marked later, 5.5 says how a fetched path
+  could stand behind the same values. D7, the last open decision, asked next.
+* Dec 19 - D7 decided, (a): projects from S1. Revised: 5.7 written out (the config fields, a corpus and `tree` store per
+  package, the bakers published, `Project.bakeMesh` kept); the corpus moved beside its table, `assets/asset_corpus.txt`,
+  so a project's sits beside its own; S1 covers projects. Every decision listed back to Simon.
+* Dec 19 - FINAL. Simon: "Agree, final. Implement." Implementation starts at S0.
+* Dec 19 - The other sessions told (the flow page's, the robotgpu one's); both agree to the build.zig additions. The
+  robotgpu session: the fourteenth night launches at 22:00 tonight from `zig-out/windows/ninth` (the trainer built,
+  its `.zclip`s embedded, the takes read from `zig-out/windows/ninth/lafan`) - that folder is left untouched, and the
+  trainer's `@embedFile` paths must keep building in case it is rebuilt. And `tools/geno_trainer.zig`, robot_lab.zig,
+  robot_latent_kit_tests.zig, robot_track_resident_tests.zig and the robotgpu files are that session's, uncommitted.
+  So S2 and S3 split: the bakers, formats and loaders, and the pages, first; the moves of the trainer's sources and
+  clips and the trainer's switch only after the night has ended and with that session's word. S0 measures the clip
+  baker's compile in S3 instead, when the baker exists.
+* Dec 19 - S0 begun: `examples/asset_costs/asset_costs.zig` (19 rows, one a frame) and its build.zig row and hook
+  (`configureAssetCosts`, embedding each asset from the file its pages or the trainer take it from).
+* Dec 19 - S0's native half done: the table in 2.3 (Windows, ReleaseSafe), and every page's wasm split into code and
+  data (2.3). The page leaves the trainer's 10 MB take out (only the native build measures it): 23.5 MB standalone,
+  sent to Simon for the phone's column - pending. A headless run cannot time anything (its clock stands still within a
+  frame), so the native numbers come from the windowed program, run for a minute. Its catalog entry (src/web/
+  manifest.json) was needed: `checkGalleryCatalog` refuses an app without one.
+* Dec 19 - S1 done but for two checks. Written: `src/asset_pipeline.zig` (the table's reader, the bakes, the generated
+  `assets` module, the corpus runs), `tools/asset_corpus.zig` (check and refresh, four tests of its own),
+  `assets/assets.zon` (three proxy rows: helmet_proxy, bunny_proxy and the cel check's finer cel_bunny_proxy, which was
+  a third bake hidden in build.zig), `assets/asset_corpus.txt` (pinned). build.zig: `App.assets`,
+  `AppContext.asset_pipeline`, `buildAppModule` importing `assets`, the pipeline beside the mesh baker in `build()`,
+  `asset-corpus` (tier invariants) and `asset-corpus-refresh`, the corpus tool published to projects;
+  `configureHelmetSw` and `configureShadowmapSw` no longer bake, and the two native checks take their bunnies from the
+  table. Projects (D7): `Project.Config.assets`, `Project.App.assets`, the project's corpus steps (its `check` holds
+  them); the template names `assets/assets.zon`, a table of commented examples. Checks: the pipeline's helmet_proxy.zig
+  is byte-equal to the bake `bakeMesh` makes (MD5 0908f48c..., same baker, same arguments); a planted change to
+  mesh_bake's glTF header turned `asset-corpus` red on helmet_proxy alone (the bunnies take the OBJ path), reverted
+  green; helmet_sw and shadowmap_sw build, and shadowmap-sw-verify and cel-shading-verify run clean on the generated
+  module; the template's `asset-corpus`, with a temporary `files` row named by myproject1, read the project's table,
+  baked the row and held it from the project's root (reverted after). Lint and layout clean. Left: the same bytes in
+  the cloud sandbox (needs a sandbox session), and `template-check` whole (gate tier: Simon's, or the next gate run).
+  One lesson, written into the rules: a build.zig edit must configure at every step - the pipeline was first declared
+  in `buildTools`, out of `build()`'s scope, and the flow session's builds stopped at configure for some minutes.
+* Dec 19 - S2 begun (stopped at the usage limit; the tree configures, lints clean, `asset-corpus` green):
+  * DONE: ZTAKE001 in `codecs.bvh` (`bakeTake`, `loadBakedTake`, `baked_options_md5_offset`, error `NotABakedTake`),
+    four tests (synthetic, window, refusals, 2FeetJump), all green; a mutation of the loader (frame 2 skipped) seen red
+    on the test's own line. `tools/bake_take.zig` written (not yet built: no build.zig step). The pipeline knows
+    `takes` rows (`TakeRow`, options `first=<f> count=<n>`), bakes them with `Bakers.take_bake` (optional until
+    built), embeds them through `bakedFromItsRow`, a compile-time check of the header's options MD5, and gives them
+    corpus rows.
+  * Design change from 5.5: no shared `Baked(kind)` type - the generated module declares plain bytes, and each new
+    format's header puts the options MD5 at bytes 8-40, checked as the program compiles (better than at load). The
+    inputs MD5 is the corpus's to check: configure does not read inputs.
+  * NEXT: build.zig - the `bake_take` exe (its own codecs module, as mesh_bake's; ReleaseFast, baseline CPU) into
+    `Bakers.take_bake` and `PublishedEngine`; takes rows in assets/assets.zon (dance1_20s = assets/lafan1/
+    dance1_subject2.bvh first=1200 count=600 - today's dance1_20s.bvh is that window re-printed by bvh_trim with fewer
+    digits); switch the pages (geno_dance, mocap_viewer, dance_track, robotgpu_sidebyside, geno_fit, geno_track,
+    getup_frames, flow_player's bind pose: `codecs.bvh.parse(gpa, bytes, null)` -> `codecs.bvh.loadBakedTake(gpa,
+    assets.<row>)`), then delete their copies (D5). The trainer and the lafan1 moves wait for the night's end.
+  * S0's phone column still waits on Simon's run of asset_costs.html.
+* Dec 19 - S2's pages done; PAUSED here on Simon's word ("Put the tree in a relatively clean state and pause").
+  * build.zig builds `tools/bake_take.zig` (ReleaseFast, baseline CPU, its own codecs module), hands both bakers to the
+    pipeline and to projects (`PublishedEngine.asset_bakers`), and runs the take baker's tests before `asset-corpus`.
+  * The table: four takes (dance1_from_20s = dance1_subject2 from frame 1200 for 600, dance2_first_10s,
+    fall_and_get_up, walk) and two `files` rows (geno_stance, geno_bind: small single-frame BVH read as text, because
+    `robot_geno.readPose` parses its own bytes and robot files are not this stage's to change). Corpus pinned, 9 rows.
+  * The pages on the table: mocap_viewer (a third branch, a baked take told by its magic, so dropped files still
+    work), geno_dance, dance_track, robotgpu_sidebyside, geno_fit (`codecs.bvh.parseOrLoadBaked`, new), geno_track,
+    getup_frames, flow_player. All eight build for the web; mocap_viewer and geno_dance seen dancing in headless
+    Vulkan captures (the built-in browser has no WebGPU). mocap_viewer's wasm 5.3 -> 2.1 MB.
+  * D5 for them: 14 example copies deleted, each first proved byte-equal to the file that replaces it (or, for
+    geno_fit's dance.bvh, a cut the row now makes). LEFT: examples/geno_dance/dance1_20s.bvh, still read from disk by
+    tests in draw3d, robot_control, robot_dance, robot_mjcf, robot_mocap_tutorial and ragdoll_bvh_test (and by
+    asset_costs' text-parse row), and examples/geno_track/walk.bvh, read by robot_geno - they go with S3, when tests
+    take their assets through `assets` modules.
+  * asset_costs gained a row: the baked 20 s dance's load, beside its text's parse.
+  * NEXT when resumed: S2's trainer half (after the night, with the robotgpu session), then S3.

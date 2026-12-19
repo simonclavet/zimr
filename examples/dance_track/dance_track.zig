@@ -72,8 +72,8 @@ const _usize = zm._usize;
 // - see `hingeAnglesFromLocal`.
 const humanoid_xml = @embedFile("humanoid_flex.xml");
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
-const dance_bvh = @embedFile("dance1_20s.bvh");
-const tpose_bvh = @embedFile("Geno_stance.bvh");
+const dance_take = @import("assets").dance1_from_20s;
+const tpose_bvh = @import("assets").geno_stance;
 
 /// ---- WHAT THE BISECTION LEFT BEHIND ----
 ///
@@ -454,7 +454,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const bodies: usize = s.imported.model.body_count;
 
     // ---- the capture, and the T-pose that aligns it ----
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bvh, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_take);
     defer capture.deinit();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tpose_bvh, null);
     defer tpose.deinit();

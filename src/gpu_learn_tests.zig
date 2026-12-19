@@ -11217,3 +11217,399 @@ test "gpu learn: the page's file - the flow, the kept flow and its networks read
         try expectError(error.BlockMissing, Sampler.readNetworks(gpa, &read.kept, other_space, read.network_bytes));
     }
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// ZIMRNUM_FLOW's MEAN FLOW AND x-PREDICTION ON THE KIT (examples/zimrnum_flow's plan, U5): the dense layers' tangent,
+// the line flow's mean flow rows, the mean flow's kernels on the line flow's rows, and a landing read as a velocity.
+
+/// A twin pipe of the kit over `layout`'s buffers, every number of acts and dacts first set to `sentinel`.
+fn sentinelTwin(
+    arena: Allocator,
+    layout: kit_mlp.KitLayout,
+    sentinel: f32,
+) !compute_host.Compute(zn_mlp) {
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    pipe.element_count = layout.largestBuffer();
+    const host_acts: []f32 = try arena.alloc(f32, layout.acts_floats);
+    @memset(host_acts, sentinel);
+    pipe.upload(.acts, host_acts);
+    const host_dacts: []f32 = try arena.alloc(f32, @max(layout.dacts_floats, 1));
+    @memset(host_dacts, sentinel);
+    pipe.upload(.dacts, host_dacts);
+    return pipe;
+}
+
+test "gpu learn: act_tangent is the activation's slope at its kept output times the move - by central differences" {
+    // A dense layer's move along a direction is act'(a) times its sums' move a'. The kernel reads the slope from the
+    // forward's kept output y = act(a); here the expectation is a central difference of the activation itself, in f64,
+    // (act(a + h a') - act(a - h a')) / 2h - not the kernel's `derivative`. ReLU's sums are kept away from its kink.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const sums = [8]f32{ -1.7, -0.6, -0.2, 0.15, 0.4, 0.9, 1.3, 2.1 };
+    const moves = [8]f32{ 0.5, -1.2, 0.8, 2.0, -0.3, 1.1, -0.7, 0.25 };
+    var layout: kit_mlp.KitLayout = .{};
+    const outputs_at: u32 = layout.reserveActs(sums.len);
+    const moves_at: u32 = layout.reserveActs(moves.len);
+    const tangents_at: u32 = layout.reserveActs(sums.len);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = try sentinelTwin(arena, layout, 7.0);
+    defer pipe.deinit();
+    pipe.uploadAt(.acts, moves_at, &moves);
+    for ([_]zn_mlp.Act{ .tanh, .relu, .linear }) |activation| {
+        var outputs: [sums.len]f32 = undefined;
+        for (&outputs, sums) |*output, sum| {
+            output.* = switch (activation) {
+                .tanh => zm.tanh(sum),
+                .relu => @max(sum, 0.0),
+                else => sum,
+            };
+        }
+        pipe.uploadAt(.acts, outputs_at, &outputs);
+        pipe.params = .{
+            .rows = 2,
+            .out_dim = 4,
+            .act = @backingInt(activation),
+            .x_off = outputs_at,
+            .z_off = moves_at,
+            .y_off = tangents_at,
+        };
+        pipe.run("act_tangent", sums.len);
+        const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+        const step: f64 = 1.0e-5;
+        for (sums, moves, acts[tangents_at..][0..sums.len]) |sum, move, tangent| {
+            const ahead: f64 = _f64(sum) + step * _f64(move);
+            const behind: f64 = _f64(sum) - step * _f64(move);
+            const difference: f64 = switch (activation) {
+                .tanh => (zm.tanh(ahead) - zm.tanh(behind)) / (2.0 * step),
+                .relu => (@max(ahead, 0.0) - @max(behind, 0.0)) / (2.0 * step),
+                else => (ahead - behind) / (2.0 * step),
+            };
+            try expect(@abs(_f64(tangent) - difference) < 1.0e-5 * (1.0 + @abs(difference)));
+        }
+    }
+}
+
+test "gpu learn: the line flow's rows in a mean flow's batch - jumps as meanFlowRow draws, targets for its gradient" {
+    // The rows kernel with `flow_mean` 1 over 8 rows, the first 4 jumping: a jump row's time and jump from two draws
+    // of logit-normal(0.4, 1) under the step's draw 1 (`meanFlowRow`, made again here from its draws), the earlier its
+    // start; a row of flow matching's its uniform time (draw 9) and no jump, as the plain flow's. Each row's velocity
+    // x1 - x0 also in the gradients' buffer, its data x1 kept; with the landing as its target (`line_flow_target` 1)
+    // the targets hold x1. The drawing a straight table over [-1, 1]: a share's partner is -1 + 2 share. Without the
+    // mean flow the gradients' buffer is left as it was.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const row_count: u32 = 8;
+    const jump_rows: u32 = 4;
+    const knot_count: u32 = 1025;
+    const row_width: u32 = zn_mlp.line_flow_row_width;
+    const sentinel: f32 = 7.0;
+    var layout: kit_mlp.KitLayout = .{};
+    const table_at: u32 = layout.reserveActs(knot_count);
+    const rows_at: u32 = layout.reserveActs(row_count * row_width);
+    const targets_at: u32 = layout.reserveActs(row_count);
+    const data_at: u32 = layout.reserveActs(row_count);
+    const velocities_at: u32 = layout.reserveDacts(row_count);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = try sentinelTwin(arena, layout, sentinel);
+    defer pipe.deinit();
+    var table: [knot_count]f32 = undefined;
+    for (&table, 0..) |*knot, knot_index| {
+        knot.* = -1.0 + 2.0 * _f32(knot_index) / _f32(knot_count - 1);
+    }
+    pipe.uploadAt(.acts, table_at, &table);
+    const seed: u32 = 2027;
+    const time_location: f32 = 0.4;
+    for ([_]u32{ 0, 1 }) |mean_flow_flag| {
+        for ([_]u32{ 0, 1 }) |landing_flag| {
+            pipe.params = .{
+                .rows = row_count,
+                .lat_seed = seed,
+                .x_off = table_at,
+                .count = knot_count,
+                .y_off = rows_at,
+                .t_off = targets_at,
+                .z_off = data_at,
+                .dy_off = velocities_at,
+                .line_flow_target = landing_flag,
+                .flow_mean = mean_flow_flag,
+                .flow_mean_jump_rows = jump_rows,
+                .flow_mean_time_location = time_location,
+                .flow_mean_time_scale = 1.0,
+            };
+            pipe.run("line_flow_rows", row_count);
+            const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+            const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+            const is_a_mean_flow: bool = mean_flow_flag == 1;
+            for (0..row_count) |row_index| {
+                const row: u32 = @intCast(row_index);
+                const noise: f32 = zn_mlp.latGaussian(zn_mlp.latStepSeed(seed, 7), row, 0);
+                const partner: f32 = -1.0 + 2.0 * zn_mlp.latUniform(zn_mlp.latStepSeed(seed, 8), row);
+                const is_a_jump_row: bool = is_a_mean_flow and row < jump_rows;
+                var time: f32 = zn_mlp.latUniform(zn_mlp.latStepSeed(seed, 9), row);
+                var jump: f32 = 0.0;
+                if (is_a_jump_row) {
+                    const time_seed: u32 = zn_mlp.latStepSeed(seed, 1);
+                    const first: f32 = zm.sigmoid(time_location + zn_mlp.latGaussian(time_seed, row, 0));
+                    const second: f32 = zm.sigmoid(time_location + zn_mlp.latGaussian(time_seed, row, 1));
+                    time = @min(first, second);
+                    jump = @max(first, second) - time;
+                }
+                const laid: []const f32 = acts[rows_at + row * row_width ..][0..row_width];
+                try expect(@abs(laid[0] - ((1.0 - time) * noise + time * partner)) < 1.0e-6);
+                try expectEqual(time, laid[1]);
+                try expectEqual(jump, laid[2]);
+                const velocity: f32 = partner - noise;
+                const target: f32 = if (landing_flag == 1) partner else velocity;
+                try expect(@abs(acts[targets_at + row] - target) < 1.0e-6);
+                if (is_a_mean_flow) {
+                    try expect(@abs(dacts[velocities_at + row] - velocity) < 1.0e-6);
+                    try expect(@abs(acts[data_at + row] - partner) < 1.0e-6);
+                } else {
+                    try expectEqual(sentinel, dacts[velocities_at + row]);
+                    try expectEqual(sentinel, acts[data_at + row]);
+                }
+            }
+        }
+    }
+}
+
+test "gpu learn: the mean flow's kernels on the line flow's rows - the boundary, both directions and the gradient" {
+    // `flow_time_column` 1 puts the time where zimrnum_flow's rows [x | t | h] hold it, a code of one number. The rows
+    // from `line_flow_rows` in a mean flow's batch, 6 rows, the first 3 jumping; then, against the host's arithmetic:
+    //   the boundary (`mean_flow_boundary`) - the jump rows' jump 0, nothing else moved;
+    //   the direction (`mean_flow_tangent_rows`) from made-up boundary velocities - (v^, 1, -1), the path's scaling
+    //   off - and from each row's own target where `mean_flow_direction_source` is 1 - (x1 - x0, 1, -1), MeanFlow's;
+    //   each jump given back to its row;
+    //   the gradient (`mean_flow_gradient`) from made-up outputs and tangents: each row's error u - h u' less its
+    //   target, weighted by 1 / (e^2 + c), its gradient 2 w e / rows - the rows of flow matching reading no tangent.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const row_count: u32 = 6;
+    const jump_rows: u32 = 3;
+    const knot_count: u32 = 65;
+    const row_width: u32 = zn_mlp.line_flow_row_width;
+    const time_column: u32 = 1;
+    const jump_column: u32 = 2;
+    const seed: u32 = 31;
+    const loss_floor: f32 = 0.01;
+    var layout: kit_mlp.KitLayout = .{};
+    const table_at: u32 = layout.reserveActs(knot_count);
+    const rows_at: u32 = layout.reserveActs(row_count * row_width);
+    const targets_at: u32 = layout.reserveActs(row_count);
+    const data_at: u32 = layout.reserveActs(row_count);
+    const spreads_at: u32 = layout.reserveActs(1);
+    const boundary_at: u32 = layout.reserveActs(jump_rows);
+    const directions_at: u32 = layout.reserveActs(jump_rows * row_width);
+    const outputs_at: u32 = layout.reserveActs(row_count);
+    const tangents_at: u32 = layout.reserveActs(row_count);
+    const velocities_at: u32 = layout.reserveDacts(row_count);
+    const gradient_at: u32 = layout.reserveDacts(row_count);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = try sentinelTwin(arena, layout, 7.0);
+    defer pipe.deinit();
+    var table: [knot_count]f32 = undefined;
+    for (&table, 0..) |*knot, knot_index| {
+        knot.* = -2.0 + 4.0 * _f32(knot_index) / _f32(knot_count - 1);
+    }
+    pipe.uploadAt(.acts, table_at, &table);
+    pipe.uploadAt(.acts, spreads_at, &[1]f32{1.0});
+    const boundary_velocities = [3]f32{ 0.5, -0.25, 1.0 };
+    pipe.uploadAt(.acts, boundary_at, &boundary_velocities);
+    const outputs = [6]f32{ 0.2, -0.1, 0.4, 0.3, -0.5, 0.6 };
+    const unread: f32 = 1.0e6;
+    const tangents = [6]f32{ 0.3, -0.2, 0.1, unread, unread, unread };
+    pipe.uploadAt(.acts, outputs_at, &outputs);
+    pipe.uploadAt(.acts, tangents_at, &tangents);
+    const mean_flow_params: zn_mlp.Params = .{
+        .rows = row_count,
+        .lat_seed = seed,
+        .in_dim = 1,
+        .stride = row_width,
+        .flow_time_column = time_column,
+        .flow_mean = 1,
+        .flow_mean_jump_rows = jump_rows,
+        .flow_mean_time_location = 0.4,
+        .flow_mean_time_scale = 1.0,
+        .flow_mean_loss_floor = loss_floor,
+    };
+    var rows_params: zn_mlp.Params = mean_flow_params;
+    rows_params.x_off = table_at;
+    rows_params.count = knot_count;
+    rows_params.y_off = rows_at;
+    rows_params.t_off = targets_at;
+    rows_params.z_off = data_at;
+    rows_params.dy_off = velocities_at;
+    pipe.params = rows_params;
+    pipe.run("line_flow_rows", row_count);
+    const laid_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const laid_rows: []f32 = try arena.dupe(f32, laid_acts[rows_at..][0 .. row_count * row_width]);
+    const laid_dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const row_velocities: []f32 = try arena.dupe(f32, laid_dacts[velocities_at..][0..row_count]);
+
+    var boundary_params: zn_mlp.Params = mean_flow_params;
+    boundary_params.y_off = rows_at;
+    pipe.params = boundary_params;
+    pipe.run("mean_flow_boundary", jump_rows);
+    const bounded_acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const bounded: []const f32 = bounded_acts[rows_at..][0 .. row_count * row_width];
+    for (0..row_count) |row| {
+        for (0..row_width) |column| {
+            const is_a_jump: bool = row < jump_rows and column == jump_column;
+            const expected: f32 = if (is_a_jump) 0.0 else laid_rows[row * row_width + column];
+            try expectEqual(expected, bounded[row * row_width + column]);
+        }
+    }
+
+    for ([_]u32{ 0, 1 }) |source_flag| {
+        var direction_params: zn_mlp.Params = mean_flow_params;
+        direction_params.y_off = rows_at;
+        direction_params.u_off = directions_at;
+        direction_params.z_off = boundary_at;
+        direction_params.l_off = spreads_at;
+        direction_params.x_off = data_at;
+        direction_params.dy_off = velocities_at;
+        direction_params.mean_flow_direction_source = source_flag;
+        // The boundary's zeros first, so that the kernel's giving back of the jumps is seen each time.
+        pipe.params = boundary_params;
+        pipe.run("mean_flow_boundary", jump_rows);
+        pipe.params = direction_params;
+        pipe.run("mean_flow_tangent_rows", jump_rows * row_width);
+        const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+        for (0..jump_rows) |row| {
+            const direction: []const f32 = acts[directions_at + row * row_width ..][0..row_width];
+            const expected_move: f32 = if (source_flag == 1) row_velocities[row] else boundary_velocities[row];
+            try expect(@abs(direction[0] - expected_move) < 1.0e-6);
+            try expectEqual(@as(f32, 1.0), direction[time_column]);
+            try expectEqual(@as(f32, -1.0), direction[jump_column]);
+            try expectEqual(laid_rows[row * row_width + jump_column], acts[rows_at + row * row_width + jump_column]);
+        }
+    }
+
+    var gradient_params: zn_mlp.Params = mean_flow_params;
+    gradient_params.x_off = outputs_at;
+    gradient_params.z_off = tangents_at;
+    gradient_params.dy_off = velocities_at;
+    gradient_params.dx_off = gradient_at;
+    gradient_params.l_off = spreads_at;
+    pipe.params = gradient_params;
+    pipe.run("mean_flow_gradient", row_count);
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    for (0..row_count) |row| {
+        const jump: f32 = laid_rows[row * row_width + jump_column];
+        const has_tangent: bool = row < jump_rows;
+        const compound: f32 = if (has_tangent) outputs[row] - jump * tangents[row] else outputs[row];
+        const row_error: f32 = compound - row_velocities[row];
+        const weight: f32 = 1.0 / (row_error * row_error + loss_floor);
+        const expected_gradient: f32 = 2.0 * weight * row_error / _f32(row_count);
+        try expect(@abs(dacts[velocities_at + row] - row_error) < 1.0e-6);
+        try expect(@abs(dacts[gradient_at + row] - expected_gradient) < 1.0e-5 * (1.0 + @abs(expected_gradient)));
+    }
+}
+
+/// zimrnum_flow's landing in closed form, for the conversions' checks: a smooth made-up network output on the rows
+/// [z | s | h], X = 0.8 z + 0.5 s - 0.3 h + 0.2 z s, and its velocity as the conversions read it,
+/// U = (X - z) / max(1 - s, floor) - written here in f64, apart from the kernels.
+fn madeUpLanding(point: f64, time: f64, jump: f64) f64 {
+    return 0.8 * point + 0.5 * time - 0.3 * jump + 0.2 * point * time;
+}
+
+fn madeUpLandingVelocity(point: f64, time: f64, jump: f64) f64 {
+    const time_left: f64 = @max(1.0 - time, _f64(zn_mlp.landing_time_floor));
+    return (madeUpLanding(point, time, jump) - point) / time_left;
+}
+
+test "gpu learn: a landing read as a velocity, its move and its gradient - the formula and central differences" {
+    // Four rows [z | s | h], one with less time left than the floor (s = 0.99, 1 - s = 0.01 < 1/64). Against f64:
+    //   `landing_to_velocity`: (X - z) / max(1 - s, floor);
+    //   `landing_tangent_to_velocity`: the central difference of U along the direction (v^, 1, -1) - the point moving
+    //   at v^, the time at 1, the landing held - given X's own move along it (its partial derivatives, by hand);
+    //   `landing_gradient`: for L = (U - y)^2, dL/dU in, dL/dX out - against L's central difference in X.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const row_count: u32 = 4;
+    const row_width: u32 = zn_mlp.line_flow_row_width;
+    const rows = [4][3]f32{ .{ 0.7, 0.3, 0.2 }, .{ -1.1, 0.7, 0.1 }, .{ 0.4, 0.99, 0.0 }, .{ 1.6, 0.5, 0.25 } };
+    const point_velocities = [4]f32{ 0.9, -0.4, 1.3, -1.0 };
+    const targets = [4]f32{ 0.5, -0.3, 2.0, 0.1 };
+    var layout: kit_mlp.KitLayout = .{};
+    const rows_at: u32 = layout.reserveActs(row_count * row_width);
+    const velocities_at: u32 = layout.reserveActs(row_count);
+    const moves_at: u32 = layout.reserveActs(row_count);
+    const point_velocities_at: u32 = layout.reserveActs(row_count);
+    const gradient_at: u32 = layout.reserveDacts(row_count);
+    layout.requireFitsKit(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = try sentinelTwin(arena, layout, 7.0);
+    defer pipe.deinit();
+    var flat_rows: [row_count * row_width]f32 = undefined;
+    var landings: [row_count]f32 = undefined;
+    var landing_moves: [row_count]f32 = undefined;
+    for (rows, 0..) |row, row_index| {
+        @memcpy(flat_rows[row_index * row_width ..][0..row_width], &row);
+        const point: f64 = row[0];
+        const time: f64 = row[1];
+        landings[row_index] = @floatCast(madeUpLanding(point, time, row[2]));
+        // X's move along (v^, 1, -1): dX/dz v^ + dX/ds - dX/dh, its partial derivatives by hand.
+        const point_velocity: f64 = point_velocities[row_index];
+        const landing_move: f64 = (0.8 + 0.2 * time) * point_velocity + (0.5 + 0.2 * point) + 0.3;
+        landing_moves[row_index] = @floatCast(landing_move);
+    }
+    pipe.uploadAt(.acts, rows_at, &flat_rows);
+    pipe.uploadAt(.acts, velocities_at, &landings);
+    pipe.uploadAt(.acts, moves_at, &landing_moves);
+    pipe.uploadAt(.acts, point_velocities_at, &point_velocities);
+    const conversion_params: zn_mlp.Params = .{
+        .rows = row_count,
+        .in_dim = 1,
+        .stride = row_width,
+        .y_off = rows_at,
+        .flow_time_column = 1,
+    };
+    var velocity_params: zn_mlp.Params = conversion_params;
+    velocity_params.x_off = velocities_at;
+    pipe.params = velocity_params;
+    pipe.run("landing_to_velocity", row_count);
+    var tangent_params: zn_mlp.Params = conversion_params;
+    tangent_params.x_off = velocities_at;
+    tangent_params.z_off = moves_at;
+    tangent_params.t_off = point_velocities_at;
+    pipe.params = tangent_params;
+    pipe.run("landing_tangent_to_velocity", row_count);
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const step: f64 = 1.0e-6;
+    var loss_slopes: [row_count]f32 = undefined;
+    for (rows, 0..) |row, row_index| {
+        const point: f64 = row[0];
+        const time: f64 = row[1];
+        const jump: f64 = row[2];
+        const velocity: f64 = madeUpLandingVelocity(point, time, jump);
+        try expect(@abs(_f64(acts[velocities_at + row_index]) - velocity) < 1.0e-5 * (1.0 + @abs(velocity)));
+        const point_velocity: f64 = point_velocities[row_index];
+        const ahead: f64 = madeUpLandingVelocity(point + step * point_velocity, time + step, jump - step);
+        const behind: f64 = madeUpLandingVelocity(point - step * point_velocity, time - step, jump + step);
+        const move_by_difference: f64 = (ahead - behind) / (2.0 * step);
+        const move: f64 = acts[moves_at + row_index];
+        try expect(@abs(move - move_by_difference) < 1.0e-3 * (1.0 + @abs(move_by_difference)));
+        loss_slopes[row_index] = @floatCast(2.0 * (velocity - targets[row_index]));
+    }
+    pipe.uploadAt(.dacts, gradient_at, &loss_slopes);
+    var gradient_params: zn_mlp.Params = conversion_params;
+    gradient_params.dx_off = gradient_at;
+    pipe.params = gradient_params;
+    pipe.run("landing_gradient", row_count);
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    for (rows, 0..) |row, row_index| {
+        const point: f64 = row[0];
+        const time_left: f64 = @max(1.0 - _f64(row[1]), _f64(zn_mlp.landing_time_floor));
+        const landing: f64 = landings[row_index];
+        const target: f64 = targets[row_index];
+        const loss_ahead: f64 = (landing + step - point) / time_left - target;
+        const loss_behind: f64 = (landing - step - point) / time_left - target;
+        const slope_by_difference: f64 = (loss_ahead * loss_ahead - loss_behind * loss_behind) / (2.0 * step);
+        const slope: f64 = dacts[gradient_at + row_index];
+        try expect(@abs(slope - slope_by_difference) < 1.0e-3 * (1.0 + @abs(slope_by_difference)));
+    }
+}

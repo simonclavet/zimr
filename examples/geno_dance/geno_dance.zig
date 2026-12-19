@@ -67,7 +67,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const geno_fbx = @embedFile("Geno.fbx");
 /// Ten seconds of `dance1_subject2` - the same production as Geno, and the reason no
 /// retargeting is needed: 96 bones, same names, same order.
-const dance_bvh = @embedFile("dance1_20s.bvh");
+const dance_take = @import("assets").dance1_from_20s;
 /// Character two: a Mixamo export that is SELF-CONTAINED - two skinned meshes, a 65-joint
 /// `mixamorig:` skeleton, and its own animation in its second take.
 ///
@@ -91,7 +91,7 @@ const mixamo_fbx = @embedFile("Drop_Kick.fbx");
 /// GenoView ships `Geno_stance.bvh` for exactly this: the SAME 75-joint skeleton in a T-pose.
 /// Its rotation channels are identical to `Geno_bind.bvh`'s and only the positions differ,
 /// which is what makes it a genuinely separate artifact rather than something derivable.
-const geno_tpose_bvh = @embedFile("Geno_stance.bvh");
+const geno_tpose_bvh = @import("assets").geno_stance;
 
 const screen_w: i32 = 1000;
 const screen_h: i32 = 760;
@@ -1854,7 +1854,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
     // Geno borrows the dance capture; the skeletons match bone-for-bone so no retarget is
     // needed. The Mixamo rig plays its own take and needs nothing external.
-    var dance_data: z.codecs.bvh.Data = try z.codecs.bvh.parse(gpa, dance_bvh, null);
+    var dance_data: z.codecs.bvh.Data = try z.codecs.bvh.loadBakedTake(gpa, dance_take);
     defer dance_data.deinit();
     const dance: d3.BvhSkeletalClip = try d3.loadBvhSkeletalClip(gpa, dance_data);
     errdefer d3.unloadBvhSkeletalClip(gpa, dance);

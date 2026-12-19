@@ -1,0 +1,13 @@
+# The asset corpus (tools/asset_corpus.zig): every baked file of the asset table beside it - its kind, its store,
+# the MD5 of its inputs and of its options, and the MD5 and size of its bytes. `zig build asset-corpus-refresh`
+# writes this file and rebakes the `tree` files in place; `zig build asset-corpus` (in `tripwires`) holds every
+# baked file to it. Commit it with the change that moved it.
+bunny_proxy proxy_mesh cache inputs=023c757a87e9ccc994fec6228f9c8a4c options=4d31493eacaca0fcf60c2698e4900eaf baked=df92786e5229cb3917afa330e37fa56d bytes=45659
+cel_bunny_proxy proxy_mesh cache inputs=023c757a87e9ccc994fec6228f9c8a4c options=28abc97e83642f30fb6cd1db44cc8ac3 baked=6ffcb0997fda9b112c7d37ca7120ff7c bytes=93203
+dance1_from_20s take cache inputs=d9aedd2f51780d3f10ec5eca951d7d43 options=b69fbf25cf27af011bf0689bd1526622 baked=cfba67f869f4a535627eb0554b1cc57c bytes=602128
+dance2_first_10s take cache inputs=edc92f2e0cfd0ad1b6dd9dfe31be4390 options=23c090304646090f01957dbb86713d1b baked=ea78296c1f4e96d2a330f53e34983aa2 bytes=344404
+fall_and_get_up take cache inputs=1c97a41f3af8ca036f75fe264feb6e5e options=200bce0829a46e0438d28d1d0afca940 baked=f567d505248690ff05b0bd15d75ff1bd bytes=634816
+geno_bind file cache inputs=5dc6603aa2ebdce05a04a0b4209ca2f3 options=d41d8cd98f00b204e9800998ecf8427e baked=38e66d2e9f2eb595dd845bbc3b970705 bytes=26837
+geno_stance file cache inputs=c4db4e6e5cadca27660e634af7539809 options=d41d8cd98f00b204e9800998ecf8427e baked=239cfa9073650ed10978b944be66dec1 bytes=25458
+helmet_proxy proxy_mesh cache inputs=1bf7d2e9e6c09597a2bc57abc2d6e845 options=5c7ae4d73a003c1dac49cca905f55b8c baked=0908f48ca4563742d3431c95661c184b bytes=239873
+walk take cache inputs=729ab5da935bc06d55ec4e6edc3ed976 options=200bce0829a46e0438d28d1d0afca940 baked=ef979a9dc770ee2942ad00664e14b293 bytes=656384

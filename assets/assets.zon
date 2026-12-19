@@ -1,0 +1,43 @@
+// assets.zon - zimr's asset table: every baked file the build makes, one row each (src/asset_pipeline.zig,
+// src/notes/asset_pipeline_plan.md).
+//
+// A row names a baked file - snake_case, the name a program reads it by: `@import("assets").<name>` - and says what
+// it is made from and how. A program embeds the rows its build names (an app's row in build.zig: `.assets = &.{...}`),
+// each baked by a build step the zig cache keeps: a bake runs again when its baker, its inputs or its options change,
+// and never otherwise. Paths are from the repo's root.
+//
+// `zig build asset-corpus` holds every baked file to assets/asset_corpus.txt (in `tripwires`);
+// `zig build asset-corpus-refresh` pins this build's. A changed row, or a changed baker, shows there as a changed line.
+.{
+    // A proxy mesh (tools/mesh_bake.zig): a .glb or .obj decimated on a lattice of `grid` cells a side, its base
+    // colour boxed down to `texture_edge` texels a side (an .obj has none), written as a .zig file of consts - geometry
+    // for code the compiler runs, the comptime corners of the side-by-side examples.
+    .proxy_meshes = .{
+        // helmet_sw's corner.
+        .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/DamagedHelmet.glb", .grid = 16, .texture_edge = 64 },
+        // shadowmap_sw's corner, and its native check (`zig build shadowmap-sw-verify`).
+        .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
+        // The cel-shaded look's native check (`zig build cel-shading-verify`): finer, so the bands have surface.
+        .{ .name = "cel_bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 14, .texture_edge = 2 },
+    },
+    // A take (tools/bake_take.zig, ZTAKE001): a capture's window, `count` frames from `first` (0: to the end) - its
+    // skeleton as text and its frames as the very floats `codecs.bvh.parse` makes of the capture's text, loaded by
+    // `codecs.bvh.loadBakedTake` as the `Data` the parse returns. A still channel is stored once.
+    .takes = .{
+        // The viewers' dance: 10 s from 20 s in (60 fps), where the dance has got going - bvh_trim's cut before.
+        .{ .name = "dance1_from_20s", .bvh = "assets/lafan1/dance1_subject2.bvh", .first = 1200, .count = 600 },
+        // geno_fit's dance: the second dance's first 10 s.
+        .{ .name = "dance2_first_10s", .bvh = "assets/lafan1/dance2_subject2.bvh", .first = 0, .count = 600 },
+        // The fall and the get-up, whole.
+        .{ .name = "fall_and_get_up", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
+        // Walking, whole.
+        .{ .name = "walk", .bvh = "assets/lafan1/walk1_subject2.bvh" },
+    },
+    // A file embedded as it is - for what reads its text itself: one copy in the tree, however many pages embed it.
+    .files = .{
+        // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
+        .{ .name = "geno_stance", .path = "assets/Geno_stance.bvh" },
+        // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).
+        .{ .name = "geno_bind", .path = "src/tests/fixtures/robot/geno_bind.bvh" },
+    },
+}

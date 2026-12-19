@@ -1,21 +1,29 @@
 //! examples/zimrnum_flow/network_tests.zig - THE TRAINER's CHECKS ON THE CPU TWIN (`src/notes/zimrnum_flow_plan.md`,
 //! 4.11, S2b-ii): network.zig on a `.cpu` pipe - the GPU learning kit's kernels, run as plain loops - built from the
 //! modules a job's kernel wasm is built from, as test-zimrnum-fit is. `zig build test-zimrnum-flow-network` runs the
-//! grid's check, a quick one; `zig build test-zimrnum-flow-learning` the learning check, some 15 s of the twin in
-//! Debug - the slow tier, `test-everything`. Each check's expected value comes from outside the trainer: the grid by
-//! inverting the inputs it laid, and the learning check's field and loss floor in closed form - the Gaussian's, where
-//! both are known exactly.
+//! quick checks ("zimrnum_flow network: ..."), `zig build test-zimrnum-flow-learning` the learning checks
+//! ("zimrnum_flow network learning: ..."), a minute and more of the twin in Debug - the slow tier, `test-everything`.
+//! Each check's expected value comes from outside the trainer: the grid by inverting the inputs it laid, its lines
+//! counted out, a mean flow's derivative by central differences of the network's own forward, and the learning checks'
+//! fields, map and loss floor in closed form or from the exact tables - Gaussians', where they are known exactly.
 
 const std = @import("std");
 const zm = @import("zm");
 const exact = @import("exact.zig");
 const network = @import("network.zig");
+const particles = @import("particles.zig");
 const target = @import("target.zig");
 
+const Random = std.Random;
+const sliceAsBytes = std.mem.sliceAsBytes;
+const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
+const expectEqualSlices = std.testing.expectEqualSlices;
 const testing_allocator = std.testing.allocator;
 const exp = zm.exp;
+const nan = zm.nan;
+const _f32 = zm._f32;
 const _f64 = zm._f64;
 const pi = zm.pi;
 const sqrt = zm.sqrt;
@@ -113,14 +121,14 @@ fn readChunk(trainer: *network.Trainer, chunk_read: u32, out_grid: []f32) !void 
 
 /// The loss of the last step a batch took, brought back.
 fn readLoss(trainer: *network.Trainer) !f64 {
-    var request: network.Pipe.RangeRequest(.loss) = try trainer.requestLoss(testing_allocator);
-    var loss: [1]f32 = undefined;
+    var request: network.LossRequest = try trainer.requestLoss(testing_allocator);
+    var loss: f32 = undefined;
     const has_landed: bool = request.collect(&loss);
     if (!has_landed) {
         request.discard();
         return error.LossDidNotLand;
     }
-    return loss[0];
+    return loss;
 }
 
 /// The exact tables of `mixture`, every row fresh, on the heap: 400 KB, more than a test's stack should hold.
@@ -170,7 +178,7 @@ test "zimrnum_flow network: each batch reads the grid's next chunk, row by row i
     try expectEqual(0, trainer.recordBatch(0));
 }
 
-test "zimrnum_flow network: learning the Gaussian, its field nears c(t) z and its loss the floor, pi / 2" {
+test "zimrnum_flow network learning: the Gaussian, its field nears c(t) z and its loss the floor, pi / 2" {
     const mixture: target.Mixture = try gaussianPreset();
     const target_variance: f64 = mixtureVariance(mixture);
     const quantile_table: target.QuantileTable = .of(mixture);
@@ -207,4 +215,665 @@ test "zimrnum_flow network: learning the Gaussian, its field nears c(t) z and it
     const tables: *exact.Tables = try freshTables(mixture);
     defer testing_allocator.destroy(tables);
     try expectApproxEqAbs(learned_gap, network.fieldGap(grid, tables), readout_tolerance);
+}
+
+/// THE MEAN FLOW THE CHECKS TRAIN: the small network, iMF's share and its floor.
+const mean_flow_settings: network.Settings = .{
+    .hidden_layer_count = 2,
+    .hidden_width = 16,
+    .rate = 1.0e-2,
+    .method = .improved_mean_flow,
+};
+
+/// The two bumps' mixture: a posterior with two modes, where the average velocity and the instant's part most.
+fn twoBumpsMixture() !target.Mixture {
+    return target.Mixture.of(.twoBumps()) orelse error.NothingDrawn;
+}
+
+test "zimrnum_flow network: the field's lines - the grid's, each K's jumps, the chord's, each read once a round" {
+    // The lines a mean flow's network is read on, counted out here: step row j at the kit's j / 64 with no jump; then
+    // for K = 1, 2, 4 .. 64 each step k of K, from the kit's k / K jumping 1/K; then one spare line; then step row j
+    // again, jumping to the chord's end - row 40 here, r = 1 - 40 / 64 - and not at all from row 40 on. A round of
+    // chunks reads every row of them once, in that order - and the sampler's K jumps read K's own lines.
+    var pipe: network.Pipe = .initCpu();
+    defer pipe.deinit();
+    var trainer: network.Trainer = try .init(testing_allocator, &pipe, mean_flow_settings, network.most_chunk_rows);
+    defer trainer.deinit();
+    const quantile_table: target.QuantileTable = .of(try twoBumpsMixture());
+    trainer.setTable(&quantile_table);
+    const chord_end_row: usize = 40;
+    trainer.chord_end_row = chord_end_row;
+    var expected_lines: [network.most_field_lines]network.FieldLine = undefined;
+    var first_lines: [particles.step_choice_count]usize = undefined;
+    var line_count: usize = 0;
+    for (0..exact.step_rows) |step_row| {
+        expected_lines[line_count] = .{ .kit_time = _f64(step_row) / _f64(exact.step_rows), .jump = 0.0 };
+        line_count += 1;
+    }
+    for (0..particles.step_choice_count) |choice_index| {
+        const step_count: usize = @as(usize, 1) << @intCast(choice_index);
+        first_lines[choice_index] = line_count;
+        for (0..step_count) |step_index| {
+            const jump: f64 = 1.0 / _f64(step_count);
+            expected_lines[line_count] = .{ .kit_time = _f64(step_index) * jump, .jump = jump };
+            line_count += 1;
+        }
+    }
+    const spare_line: usize = line_count;
+    line_count += 1;
+    for (0..exact.step_rows) |step_row| {
+        const row_spacing: f64 = 1.0 / _f64(exact.step_rows);
+        const jump: f64 = if (step_row < chord_end_row) _f64(chord_end_row - step_row) * row_spacing else 0.0;
+        expected_lines[line_count] = .{ .kit_time = _f64(step_row) * row_spacing, .jump = jump };
+        line_count += 1;
+    }
+    try expectEqual(network.most_field_lines, line_count);
+    try expectEqual(network.most_field_lines * exact.columns, trainer.chunkCount() * trainer.chunk_rows);
+    var times_read: [network.most_field_rows]u8 = @splat(0);
+    for (0..trainer.chunkCount()) |expected_chunk| {
+        try expectEqual(expected_chunk, trainer.recordBatch(0));
+        for (0..trainer.chunk_rows) |chunk_row| {
+            const field_row: usize = expected_chunk * trainer.chunk_rows + chunk_row;
+            const line_index: usize = field_row / exact.columns;
+            const row_inputs: *const [network.input_count]f32 =
+                trainer.chunk_inputs[chunk_row * network.input_count ..][0..network.input_count];
+            const column_x: f32 = @floatCast(exact.columnX(field_row % exact.columns));
+            try expectEqual(column_x, row_inputs[0]);
+            const is_the_spare: bool = line_index == spare_line;
+            if (!is_the_spare) {
+                const line: network.FieldLine = expected_lines[line_index];
+                try expectEqual(_f32(line.kit_time), row_inputs[1]);
+                try expectEqual(_f32(line.jump), row_inputs[2]);
+            }
+            times_read[field_row] += 1;
+        }
+    }
+    for (times_read) |read_count| {
+        try expectEqual(1, read_count);
+    }
+    // The sampler's K jumps: step k reads K's line k - each line's velocities its own index here.
+    const field: []f32 = try testing_allocator.alloc(f32, network.most_field_rows);
+    defer testing_allocator.free(field);
+    for (field, 0..) |*velocity, field_row| {
+        velocity.* = _f32(field_row / exact.columns);
+    }
+    const step_field: *particles.StepField = try testing_allocator.create(particles.StepField);
+    defer testing_allocator.destroy(step_field);
+    for (first_lines, 0..) |first_line, choice_index| {
+        const steps: particles.Steps = @fromBackingInt(@intCast(choice_index));
+        network.jumpFieldFromLines(field, steps, step_field);
+        try expectEqual(steps.count(), step_field.step_count);
+        for (0..steps.count()) |step_index| {
+            try expectEqual(_f64(first_line + step_index), step_field.velocities[step_index][17]);
+        }
+    }
+}
+
+test "zimrnum_flow network: a mean flow at a share of 0 lays flow matching's rows, bit for bit (D18)" {
+    // Flow matching's step and a mean flow's at a share of 0, one after the other on the twin - whose buffers are one
+    // set: copies taken between - from the same seed: their rows' inputs and targets the same to the bit.
+    var mean_flow_at_zero: network.Settings = mean_flow_settings;
+    mean_flow_at_zero.jump_share = 0.0;
+    const quantile_table: target.QuantileTable = .of(try twoBumpsMixture());
+    var copies: [2][]f32 = undefined;
+    for ([2]network.Settings{ check_settings, mean_flow_at_zero }, &copies) |settings, *copy| {
+        var pipe: network.Pipe = .initCpu();
+        defer pipe.deinit();
+        var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.most_chunk_rows);
+        defer trainer.deinit();
+        trainer.setTable(&quantile_table);
+        pipe.element_count = trainer.network.layout.largestBuffer();
+        _ = trainer.recordBatch(1);
+        const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+        const input_floats: usize = network.rows_per_step * network.input_count;
+        copy.* = try testing_allocator.alloc(f32, input_floats + network.rows_per_step);
+        @memcpy(copy.*[0..input_floats], acts[trainer.network.inputs_offset..][0..input_floats]);
+        @memcpy(copy.*[input_floats..], acts[trainer.network.targets_offset..][0..network.rows_per_step]);
+    }
+    defer for (copies) |copy| testing_allocator.free(copy);
+    try expectEqualSlices(u8, sliceAsBytes(copies[0]), sliceAsBytes(copies[1]));
+}
+
+/// The time left to the data of an input row [z, s, h], 1 - s, floored at the conversion's 1/64.
+fn hostTimeLeft(input_row: []const f32) f64 {
+    return @max(1.0 - _f64(input_row[1]), _f64(network.landing_time_floor));
+}
+
+/// A NETWORK's OUTPUT READ AS A VELOCITY on the host, in f64, for its input row [z, s, h]: itself, or a landing's -
+/// (x_hat - z) / max(1 - s, 1/64), the page's conversion (the plan's 1.12) written apart from the kernels.
+fn hostVelocity(
+    output: network.Output,
+    raw_output: f32,
+    input_row: []const f32,
+) f64 {
+    const value: f64 = raw_output;
+    return switch (output) {
+        .velocity => value,
+        .landing => (value - _f64(input_row[0])) / hostTimeLeft(input_row),
+    };
+}
+
+/// ONE STEP OF iMF AT A RATE OF 0, its network outputting `output` - so the weights it read are the weights after it -
+/// then, row by row, against the network's forward on inputs laid here (`KitMlp.forward`, the twin), each output read
+/// as a velocity on the host (`hostVelocity`) for its own inputs:
+///   a jump row's direction (v^, 1, -1), v^ the forward at the row's start with no jump - the boundary pass's;
+///   every row's error V - (x - e): V = u - h u', u the forward at the row, u' the CENTRAL DIFFERENCE of the forward
+///   along the direction - the network's own derivative, not the tangent's kernels - and x - e the target the rows'
+///   kernel laid in the activations;
+///   the gradient at the output from that error, 2 e / (rows (e^2 + c)) - a landing's divided by its time left;
+///   the loss, the errors' mean square.
+/// A jump row whose time left lies within a step of the conversion's floor is not differenced: the floor's corner
+/// would sit inside the difference.
+fn checkMeanFlowStep(output: network.Output) !void {
+    const mixture: target.Mixture = try twoBumpsMixture();
+    const quantile_table: target.QuantileTable = .of(mixture);
+    var settings: network.Settings = mean_flow_settings;
+    settings.rate = 0.0;
+    settings.loss_floor_log10 = -1.0;
+    settings.output = output;
+    var pipe: network.Pipe = .initCpu();
+    defer pipe.deinit();
+    var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.most_chunk_rows);
+    defer trainer.deinit();
+    trainer.setTable(&quantile_table);
+    pipe.element_count = trainer.network.layout.largestBuffer();
+    _ = trainer.recordBatch(1);
+    const regions: network.MeanFlowRegions = trainer.mean_flow.?;
+    const rows: usize = network.rows_per_step;
+    const jump_rows: usize = trainer.jump_rows;
+    try expectEqual(@as(usize, rows / 2), jump_rows);
+    const width: usize = network.input_count;
+    // The step's numbers, copied before the forwards below write over the twin's buffers.
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const row_inputs: []f32 = try testing_allocator.dupe(f32, acts[trainer.network.inputs_offset..][0 .. rows * width]);
+    defer testing_allocator.free(row_inputs);
+    const directions: []f32 = try testing_allocator.dupe(f32, acts[regions.directions..][0 .. jump_rows * width]);
+    defer testing_allocator.free(directions);
+    const row_targets: []f32 = try testing_allocator.dupe(f32, acts[trainer.network.targets_offset..][0..rows]);
+    defer testing_allocator.free(row_targets);
+    const row_errors: []f32 = try testing_allocator.dupe(f32, dacts[regions.targets..][0..rows]);
+    defer testing_allocator.free(row_errors);
+    const gradients_at: u32 = trainer.network.outputs_gradient_offset;
+    const row_gradients: []f32 = try testing_allocator.dupe(f32, dacts[gradients_at..][0..rows]);
+    defer testing_allocator.free(row_gradients);
+    var loss_request: network.LossRequest = try trainer.requestLoss(testing_allocator);
+    var loss: f32 = undefined;
+    try expect(loss_request.collect(&loss));
+    // The forwards, each on its own inputs: each row as it is, each jump row at its start with no jump, and a step
+    // along its direction each way.
+    const step: f32 = 1.0 / 256.0;
+    var inputs: [4][]f32 = undefined;
+    var outputs: [4][]f32 = undefined;
+    for (&inputs, &outputs) |*forward_inputs, *forward_outputs| {
+        forward_inputs.* = try testing_allocator.dupe(f32, row_inputs);
+        forward_outputs.* = try testing_allocator.alloc(f32, rows);
+    }
+    defer for (inputs, outputs) |forward_inputs, forward_outputs| {
+        testing_allocator.free(forward_inputs);
+        testing_allocator.free(forward_outputs);
+    };
+    for (0..jump_rows) |row| {
+        inputs[1][row * width + 2] = 0.0;
+        for (0..width) |column| {
+            inputs[2][row * width + column] += step * directions[row * width + column];
+            inputs[3][row * width + column] -= step * directions[row * width + column];
+        }
+    }
+    for (inputs, outputs) |forward_inputs, forward_outputs| {
+        try trainer.network.forward(forward_inputs, forward_outputs);
+    }
+    const loss_floor: f64 = settings.lossFloor();
+    var square_sum: f64 = 0.0;
+    var rows_differenced: usize = 0;
+    for (0..rows) |row| {
+        const is_a_jump_row: bool = row < jump_rows;
+        const input_row: []const f32 = row_inputs[row * width ..][0..width];
+        const jump: f64 = input_row[2];
+        try expect(is_a_jump_row == (jump > 0.0));
+        const row_error: f64 = row_errors[row];
+        const velocity: f64 = hostVelocity(output, outputs[0][row], input_row);
+        const time_left: f64 = 1.0 - _f64(input_row[1]);
+        const is_near_the_floor: bool = @abs(time_left - _f64(network.landing_time_floor)) <= _f64(step);
+        const is_differenced: bool = output == .velocity or !is_near_the_floor;
+        if (is_a_jump_row) {
+            const start_velocity: f64 = hostVelocity(output, outputs[1][row], inputs[1][row * width ..][0..width]);
+            try expectApproxEqAbs(start_velocity, _f64(directions[row * width]), 1.0e-5 * (1.0 + @abs(start_velocity)));
+            try expectEqual(1.0, directions[row * width + 1]);
+            try expectEqual(-1.0, directions[row * width + 2]);
+        }
+        if (is_differenced) {
+            var derivative: f64 = 0.0;
+            if (is_a_jump_row) {
+                const ahead: f64 = hostVelocity(output, outputs[2][row], inputs[2][row * width ..][0..width]);
+                const behind: f64 = hostVelocity(output, outputs[3][row], inputs[3][row * width ..][0..width]);
+                derivative = (ahead - behind) / (2.0 * _f64(step));
+                rows_differenced += 1;
+            }
+            const expected_error: f64 = velocity - jump * derivative - _f64(row_targets[row]);
+            try expectApproxEqAbs(expected_error, row_error, 2.0e-3 * (1.0 + @abs(expected_error)));
+        }
+        const velocity_gradient: f64 = 2.0 * row_error / (_f64(rows) * (row_error * row_error + loss_floor));
+        const expected_gradient: f64 = switch (output) {
+            .velocity => velocity_gradient,
+            .landing => velocity_gradient / hostTimeLeft(input_row),
+        };
+        try expectApproxEqAbs(expected_gradient, _f64(row_gradients[row]), 1.0e-5 * (1.0 + @abs(expected_gradient)));
+        square_sum += row_error * row_error;
+    }
+    try expect(rows_differenced > jump_rows * 9 / 10);
+    try expectApproxEqAbs(square_sum / _f64(rows), _f64(loss), 1.0e-6 * square_sum / _f64(rows));
+}
+
+test "zimrnum_flow network: a mean flow's step - directions, tangent and gradient against the network's own forward" {
+    try checkMeanFlowStep(.velocity);
+}
+
+test "zimrnum_flow network: pMF's step - a landing network's mean flow, its conversions against its own forward" {
+    // The same check with the network outputting landings (the plan's 1.12, pMF): every pass's landings read as
+    // velocities, the tangent's too, and the gradient at the output made the landings' - each against the host's
+    // conversion of the network's own forward.
+    try checkMeanFlowStep(.landing);
+}
+
+/// A LANDING NETWORK's FLOW MATCHING STEP, at a rate of 0: the trainer for `settings` on `pipe`, one step taken, and
+/// copies of what it laid and made - the rows' inputs and targets, the outputs as the step left them, the gradient
+/// at the outputs, the loss. Owned by the caller (`LandingStep.deinit`).
+const LandingStep = struct {
+    inputs: []f32,
+    targets: []f32,
+    outputs: []f32,
+    gradients: []f32,
+    loss: f32,
+
+    fn take(settings: network.Settings, quantile_table: *const target.QuantileTable) !LandingStep {
+        var pipe: network.Pipe = .initCpu();
+        defer pipe.deinit();
+        var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.most_chunk_rows);
+        defer trainer.deinit();
+        trainer.setTable(quantile_table);
+        pipe.element_count = trainer.network.layout.largestBuffer();
+        _ = trainer.recordBatch(1);
+        const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+        const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+        const rows: usize = network.rows_per_step;
+        const network_state: *network.Network = trainer.network;
+        var loss_request: network.LossRequest = try trainer.requestLoss(testing_allocator);
+        var loss: f32 = undefined;
+        try expect(loss_request.collect(&loss));
+        const step: LandingStep = .{
+            .inputs = try testing_allocator.dupe(
+                f32,
+                acts[network_state.inputs_offset..][0 .. rows * network.input_count],
+            ),
+            .targets = try testing_allocator.dupe(f32, acts[network_state.targets_offset..][0..rows]),
+            .outputs = try testing_allocator.dupe(f32, acts[network_state.application.outputsOffset()..][0..rows]),
+            .gradients = try testing_allocator.dupe(f32, dacts[network_state.outputs_gradient_offset..][0..rows]),
+            .loss = loss,
+        };
+        return step;
+    }
+
+    fn deinit(step: LandingStep) void {
+        testing_allocator.free(step.inputs);
+        testing_allocator.free(step.targets);
+        testing_allocator.free(step.outputs);
+        testing_allocator.free(step.gradients);
+    }
+};
+
+test "zimrnum_flow network: a landing network's two losses - DynaFlow+'s is t^2 times JiT's, row by row" {
+    // Two landing networks of one seed - so the same weights and the same rows - one step each at a rate of 0, one
+    // after the other on the twin (copies between): DynaFlow+'s loss on landings, its rows' targets the data x and its
+    // outputs left as they are; JiT's on velocities, its targets x - e and its outputs read as velocities. On every
+    // pair's line x - z = t (x - e), so x_hat - x = t (u - (x - e)) with t = 1 - s: each row's squared error of the
+    // one is t^2 times the other's - two code paths, the rows' target kind and the conversion - wherever t lies above
+    // the conversion's floor. And each loss is its rows' mean square.
+    const quantile_table: target.QuantileTable = .of(try twoBumpsMixture());
+    var settings: network.Settings = check_settings;
+    settings.rate = 0.0;
+    settings.output = .landing;
+    settings.loss_on = .landings;
+    const on_landings: LandingStep = try .take(settings, &quantile_table);
+    defer on_landings.deinit();
+    settings.loss_on = .velocities;
+    const on_velocities: LandingStep = try .take(settings, &quantile_table);
+    defer on_velocities.deinit();
+    try expectEqualSlices(f32, on_landings.inputs, on_velocities.inputs);
+    const width: usize = network.input_count;
+    var landing_square_sum: f64 = 0.0;
+    var velocity_square_sum: f64 = 0.0;
+    var rows_above_the_floor: usize = 0;
+    for (0..network.rows_per_step) |row| {
+        const input_row: []const f32 = on_landings.inputs[row * width ..][0..width];
+        const landing_error: f64 = _f64(on_landings.outputs[row]) - _f64(on_landings.targets[row]);
+        const velocity_error: f64 = _f64(on_velocities.outputs[row]) - _f64(on_velocities.targets[row]);
+        landing_square_sum += landing_error * landing_error;
+        velocity_square_sum += velocity_error * velocity_error;
+        const time_left: f64 = 1.0 - _f64(input_row[1]);
+        const is_above_the_floor: bool = time_left > _f64(network.landing_time_floor);
+        if (is_above_the_floor) {
+            rows_above_the_floor += 1;
+            const scaled: f64 = time_left * time_left * velocity_error * velocity_error;
+            try expectApproxEqAbs(scaled, landing_error * landing_error, 1.0e-5 * (1.0e-3 + scaled));
+        }
+    }
+    try expect(rows_above_the_floor > network.rows_per_step * 9 / 10);
+    const rows: f64 = _f64(network.rows_per_step);
+    try expectApproxEqAbs(landing_square_sum / rows, _f64(on_landings.loss), 1.0e-5 * landing_square_sum / rows);
+    try expectApproxEqAbs(velocity_square_sum / rows, _f64(on_velocities.loss), 1.0e-5 * velocity_square_sum / rows);
+}
+
+test "zimrnum_flow network: JiT's step and field - its gradient and its chunk against the host's conversion" {
+    // A landing network with the loss on velocities, one step at a rate of 0, against its own forward on the step's
+    // rows read as velocities on the host (`hostVelocity`): the gradient at each output, 2 (u - (x - e)) / rows,
+    // divided by the row's time left. And its field's chunk - read as velocities on the machine before it comes back -
+    // against the forward on the chunk's inputs read as velocities on the host: a CPU chunk, so that its rows fit a
+    // forward.
+    const quantile_table: target.QuantileTable = .of(try twoBumpsMixture());
+    var settings: network.Settings = check_settings;
+    settings.rate = 0.0;
+    settings.output = .landing;
+    var pipe: network.Pipe = .initCpu();
+    defer pipe.deinit();
+    var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.cpu_chunk_rows);
+    defer trainer.deinit();
+    trainer.setTable(&quantile_table);
+    pipe.element_count = trainer.network.layout.largestBuffer();
+    trainer.next_chunk = 9;
+    _ = trainer.recordBatch(1);
+    const rows: usize = network.rows_per_step;
+    const width: usize = network.input_count;
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const dacts: []const f32 = pipe.readLatest(.dacts) orelse return error.NoReadback;
+    const network_state: *network.Network = trainer.network;
+    const row_inputs: []f32 = try testing_allocator.dupe(f32, acts[network_state.inputs_offset..][0 .. rows * width]);
+    defer testing_allocator.free(row_inputs);
+    const row_targets: []f32 = try testing_allocator.dupe(f32, acts[network_state.targets_offset..][0..rows]);
+    defer testing_allocator.free(row_targets);
+    const gradients_at: u32 = network_state.outputs_gradient_offset;
+    const row_gradients: []f32 = try testing_allocator.dupe(f32, dacts[gradients_at..][0..rows]);
+    defer testing_allocator.free(row_gradients);
+    const chunk_velocities: []f32 = try testing_allocator.alloc(f32, trainer.chunk_rows);
+    defer testing_allocator.free(chunk_velocities);
+    var chunk_request: network.Pipe.RangeRequest(.acts) = try network_state.requestFieldOutputs(testing_allocator);
+    try expect(chunk_request.collect(chunk_velocities));
+    const chunk_inputs: []f32 = try testing_allocator.dupe(f32, trainer.chunk_inputs);
+    defer testing_allocator.free(chunk_inputs);
+    const raw_outputs: []f32 = try testing_allocator.alloc(f32, rows);
+    defer testing_allocator.free(raw_outputs);
+    try network_state.forward(row_inputs, raw_outputs);
+    for (0..rows) |row| {
+        const input_row: []const f32 = row_inputs[row * width ..][0..width];
+        const velocity: f64 = hostVelocity(.landing, raw_outputs[row], input_row);
+        const velocity_gradient: f64 = 2.0 * (velocity - _f64(row_targets[row])) / _f64(rows);
+        const expected_gradient: f64 = velocity_gradient / hostTimeLeft(input_row);
+        try expectApproxEqAbs(expected_gradient, _f64(row_gradients[row]), 1.0e-5 * (1.0 + @abs(expected_gradient)));
+    }
+    const chunk_raw: []f32 = try testing_allocator.alloc(f32, trainer.chunk_rows);
+    defer testing_allocator.free(chunk_raw);
+    try network_state.forward(chunk_inputs, chunk_raw);
+    for (chunk_velocities, chunk_raw, 0..) |kit_velocity, raw_output, chunk_row| {
+        const input_row: []const f32 = chunk_inputs[chunk_row * width ..][0..width];
+        const velocity: f64 = hostVelocity(.landing, raw_output, input_row);
+        try expectApproxEqAbs(velocity, _f64(kit_velocity), 1.0e-5 * (1.0 + @abs(velocity)));
+    }
+}
+
+/// THE MEAN FLOW LEARNING CHECK's TRAINING: 192 batches of 16 steps - 3,072 steps, six times flow matching's, a jump
+/// being slower to learn than an instant - at the page's rate.
+const mean_flow_learning_batches: u32 = 192;
+const mean_flow_learning_rate: f32 = 3.0e-3;
+/// THE BARS ON THE ONE JUMP (the first run, Dec 19 - the twin seeded, so every run's the same): untrained 1.34, after
+/// 3,072 steps 0.057, a 24th; along the way it falls unevenly, 0.18 at 512 steps, 0.13 at 2,048, 0.14 at 2,560. The
+/// bars leave room for a change that moves the training's path, not for a network that ignores its jump: read at
+/// h = 0 its one-jump line would be the instant's velocity at the noise, z - E[x], 0.5 from the map's (RMS over the
+/// noise) - and a step whose tangent is u itself, not u', ended at 3.77, worse than untrained (seen to fail, Dec 19).
+const learned_jump_share_bar: f64 = 0.15;
+const learned_jump_gap_bar: f64 = 0.2;
+/// And on the field at h = 0, which the rows of flow matching - half the batch - teach as S2's do: 1.52 untrained,
+/// 0.153 after 3,072 steps.
+const learned_mean_flow_field_bar: f64 = 0.25;
+
+/// THE ONE JUMP's GAP: the K = 1 line of the field - the network's average velocity over the whole way, from the noise
+/// at each column's place, in the page's convention - against the exact one, z - T(z), T the transport map
+/// (`exact.Tables.transportMap`): the RMS of their difference over the columns, each weighted by the noise's density.
+fn oneJumpGap(field: []const f32, tables: *const exact.Tables) f64 {
+    const line: usize = network.firstJumpLine(.one);
+    const line_velocities: []const f32 = field[line * exact.columns ..][0..exact.columns];
+    var weighted_square_sum: f64 = 0.0;
+    var weight_sum: f64 = 0.0;
+    for (line_velocities, 0..) |line_velocity, column_index| {
+        const x: f64 = exact.columnX(column_index);
+        const gap: f64 = _f64(line_velocity) - (x - tables.transportMap(x));
+        const density: f64 = exp(-0.5 * x * x);
+        weighted_square_sum += density * gap * gap;
+        weight_sum += density;
+    }
+    return sqrt(weighted_square_sum / weight_sum);
+}
+
+/// Every chunk of the field read once, on the weights as they are.
+fn readTheWholeField(trainer: *network.Trainer, out_field: []f32) !void {
+    for (0..trainer.chunkCount()) |_| {
+        try readChunk(trainer, trainer.recordBatch(0), out_field);
+    }
+}
+
+/// A GAUSSIAN DRAWN AWAY FROM THE NOISE, N(1, 0.5^2): its map T(z) = 1 + z / 2 moves every particle, and its
+/// posterior has one mode - where iMF's weight does not lean (the plan's 1.6) and the map has no cliff. (On the two
+/// bumps, at c = 0.01, the field at h = 0 stays near 0.8 from the exact one: the lean, which the page shows.)
+fn movedGaussian() !target.Mixture {
+    var drawing: target.Drawing = .twoBumps();
+    const mean: f64 = 1.0;
+    const spread: f64 = 0.5;
+    for (&drawing.heights, 0..) |*height, sample_index| {
+        const standard: f64 = (target.sampleX(sample_index) - mean) / spread;
+        height.* = exp(-0.5 * standard * standard);
+    }
+    drawing.version +%= 1;
+    return target.Mixture.of(drawing) orelse error.NothingDrawn;
+}
+
+test "zimrnum_flow network learning: iMF on N(1, 0.5^2), its one jump nears the map T(z) = 1 + z / 2" {
+    // iMF as the panel sets it - half the rows jumping, c = 0.01 - at the page's rate: what its one jump from the
+    // noise lands on, against the transport map from the exact tables (`exact.Tables.transportMap`), and its field at
+    // h = 0 against the exact field - each against the untrained network's and under a bar.
+    const mixture: target.Mixture = try movedGaussian();
+    const quantile_table: target.QuantileTable = .of(mixture);
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    var settings: network.Settings = mean_flow_settings;
+    settings.rate = mean_flow_learning_rate;
+    var pipe: network.Pipe = .initCpu();
+    defer pipe.deinit();
+    var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.most_chunk_rows);
+    defer trainer.deinit();
+    trainer.setTable(&quantile_table);
+    const field: []f32 = try testing_allocator.alloc(f32, network.most_field_rows);
+    defer testing_allocator.free(field);
+    try readTheWholeField(&trainer, field);
+    const untrained_jump_gap: f64 = oneJumpGap(field, tables);
+    for (0..mean_flow_learning_batches) |_| {
+        _ = trainer.recordBatch(steps_per_batch);
+    }
+    try readTheWholeField(&trainer, field);
+    const learned_jump_gap: f64 = oneJumpGap(field, tables);
+    const learned_field_gap: f64 = network.fieldGap(field[0..network.grid_rows], tables);
+    try expectApproxEqAbs(0.0, learned_jump_gap / untrained_jump_gap, learned_jump_share_bar);
+    try expectApproxEqAbs(0.0, learned_jump_gap, learned_jump_gap_bar);
+    try expectApproxEqAbs(0.0, learned_field_gap, learned_mean_flow_field_bar);
+}
+
+test "zimrnum_flow network: the rows' times under iMF - the jump rows' start law against draws of it" {
+    // A mean flow's jump row starts at the earlier of two draws sigmoid(0.4 + N(0, 1)) (`zn_mlp.meanFlowRow`). The
+    // weights the loss's floor averages over (`network.rowTimeWeights`) put the jump rows' share there - so at a share
+    // of 1 their mean start must be the draws' own: 200,000 pairs drawn here, with std's generator, against the
+    // weights' mean over the rows. Under flow matching the weights are the trapezoid's, uniform in time.
+    var settings: network.Settings = mean_flow_settings;
+    settings.jump_share = 1.0;
+    var weights: [exact.time_rows]f64 = undefined;
+    network.rowTimeWeights(settings, &weights);
+    var weight_sum: f64 = 0.0;
+    var weighted_start: f64 = 0.0;
+    for (weights, 0..) |weight, row_index| {
+        weight_sum += weight;
+        weighted_start += weight * network.kitTime(exact.rowTime(row_index));
+    }
+    try expectApproxEqAbs(1.0, weight_sum, 1.0e-12);
+    var generator: Random.DefaultPrng = .init(19);
+    const random: Random = generator.random();
+    const draw_count: usize = 200_000;
+    var start_sum: f64 = 0.0;
+    for (0..draw_count) |_| {
+        const first: f64 = 1.0 / (1.0 + exp(-(0.4 + random.floatNorm(f64))));
+        const second: f64 = 1.0 / (1.0 + exp(-(0.4 + random.floatNorm(f64))));
+        start_sum += @min(first, second);
+    }
+    // The draws' mean scatters by about 4e-4; the 65 rows' quadrature of the law errs by a little more.
+    try expectApproxEqAbs(start_sum / _f64(draw_count), weighted_start, 3.0e-3);
+    network.rowTimeWeights(check_settings, &weights);
+    for (weights, 0..) |weight, row_index| {
+        const is_end_row: bool = row_index == 0 or row_index == exact.step_rows;
+        const trapezoid_share: f64 = if (is_end_row) 0.5 else 1.0;
+        try expectEqual(trapezoid_share / _f64(exact.step_rows), weight);
+    }
+}
+
+test "zimrnum_flow network: the probe's reading - u to r from the chord's lines, v at and after r, du/dt on its path" {
+    // A made-up field, each line known: the grid's v = 0.5 + 0.1 z; the chord's lines u = 0.3 t + 0.2 z, read for a
+    // chord ending on row 40 (r = 0.375); the jumps' block NaN, never to be read. Both are straight in t and z, so the
+    // reading's straight lines between rows and columns are exact, and so is the difference along the path:
+    // du/dt = 0.3 + 0.2 dz/dt = 0.3 + 0.2 v^. Before r the chord's lines are read; at and after r, v.
+    const field: *[network.most_field_rows]f32 = try testing_allocator.create([network.most_field_rows]f32);
+    defer testing_allocator.destroy(field);
+    @memset(field, nan(f32));
+    for (0..exact.step_rows) |step_row| {
+        const time: f64 = exact.rowTime(step_row);
+        for (0..exact.columns) |column_index| {
+            const place: f64 = exact.columnX(column_index);
+            field[step_row * exact.columns + column_index] = @floatCast(0.5 + 0.1 * place);
+            const chord_row: usize = network.first_chord_line + step_row;
+            field[chord_row * exact.columns + column_index] = @floatCast(0.3 * time + 0.2 * place);
+        }
+    }
+    const chord_end_row: u32 = 40;
+    const landing_time: f64 = exact.rowTime(chord_end_row);
+    const before_r: network.ProbePoint = .{ .time = 0.8, .place = 0.3, .landing_time = landing_time };
+    const chord: network.NetworkChord = network.chordAt(field, chord_end_row, before_r);
+    const velocity: f64 = 0.5 + 0.1 * before_r.place;
+    const average_velocity: f64 = 0.3 * before_r.time + 0.2 * before_r.place;
+    const rate_along_path: f64 = 0.3 + 0.2 * velocity;
+    const chord_length: f64 = before_r.time - landing_time;
+    try expectApproxEqAbs(velocity, chord.velocity, 1.0e-6);
+    try expectApproxEqAbs(average_velocity, chord.average_velocity, 1.0e-6);
+    try expectApproxEqAbs(rate_along_path, chord.rate_along_path, 1.0e-5);
+    try expectApproxEqAbs(before_r.place - chord_length * average_velocity, chord.landing, 1.0e-6);
+    try expectApproxEqAbs(before_r.place - before_r.time * average_velocity, chord.foot, 1.0e-6);
+    try expectApproxEqAbs(average_velocity + chord_length * rate_along_path, chord.compound_velocity, 1.0e-5);
+    // At and after r the network's u is its v: far past r, and between the end's row and the next - where a rule a
+    // row off would read a chord line.
+    const row_spacing: f64 = 1.0 / _f64(exact.step_rows);
+    for ([2]f64{ 0.2, landing_time - 0.5 * row_spacing }) |time_after| {
+        const place: f64 = -0.7;
+        const after: f64 = network.fieldValueAt(field, chord_end_row, .{ time_after, place }, true);
+        try expectApproxEqAbs(0.5 + 0.1 * place, after, 1.0e-6);
+    }
+    // And between the row before the end and the end's: half the chord line's u, half v.
+    const time_across: f64 = landing_time + 0.5 * row_spacing;
+    const across: f64 = network.fieldValueAt(field, chord_end_row, .{ time_across, 0.4 }, true);
+    const chord_side: f64 = 0.3 * exact.rowTime(chord_end_row - 1) + 0.2 * 0.4;
+    try expectApproxEqAbs(0.5 * (chord_side + (0.5 + 0.1 * 0.4)), across, 1.0e-6);
+}
+
+/// THE MIXTURE's MEAN AND VARIANCE: its atoms' first two moments, and one atom's width squared.
+const MixtureMoments = struct {
+    mean: f64,
+    variance: f64,
+};
+
+fn mixtureMoments(mixture: target.Mixture) MixtureMoments {
+    var first_moment: f64 = 0.0;
+    var second_moment: f64 = 0.0;
+    for (mixture.weights, 0..) |weight, atom_index| {
+        const atom_x: f64 = target.sampleX(atom_index);
+        first_moment += weight * atom_x;
+        second_moment += weight * atom_x * atom_x;
+    }
+    const atom_variance: f64 = target.Mixture.atom_width * target.Mixture.atom_width;
+    return .{ .mean = first_moment, .variance = second_moment - first_moment * first_moment + atom_variance };
+}
+
+/// THE DENOISER's GAP: a grid of velocities read as landings, x_hat = z - t v - the point each one's tangent meets at
+/// t = 0 - against the Gaussian's denoiser in closed form (the plan's 9.10, U7),
+/// E[x | z_t] = m + (1 - t) s^2 (z - (1 - t) m) / ((1 - t)^2 s^2 + t^2): the RMS of their difference over the cells,
+/// each weighted by the path's density there, N((1 - t) m, (1 - t)^2 s^2 + t^2).
+fn denoiserGap(grid: []const f32, moments: MixtureMoments) f64 {
+    var weighted_square_sum: f64 = 0.0;
+    var weight_sum: f64 = 0.0;
+    for (0..exact.step_rows) |step_row| {
+        const time: f64 = exact.rowTime(step_row);
+        const data_share: f64 = 1.0 - time;
+        const path_mean: f64 = data_share * moments.mean;
+        const path_variance: f64 = data_share * data_share * moments.variance + time * time;
+        for (0..exact.columns) |column_index| {
+            const place: f64 = exact.columnX(column_index);
+            const landing: f64 = place - time * _f64(grid[step_row * exact.columns + column_index]);
+            const denoised: f64 = moments.mean + data_share * moments.variance * (place - path_mean) / path_variance;
+            const gap: f64 = landing - denoised;
+            const standard: f64 = (place - path_mean) / sqrt(path_variance);
+            const density: f64 = exp(-0.5 * standard * standard) / sqrt(path_variance);
+            weighted_square_sum += density * gap * gap;
+            weight_sum += density;
+        }
+    }
+    return sqrt(weighted_square_sum / weight_sum);
+}
+
+/// A LANDING NETWORK's LOSS and the bar on its denoiser's gap after the learning check's steps.
+const LandingLossBar = struct {
+    loss_on: network.LossOn,
+    learned_gap_bar: f64,
+};
+
+/// THE LANDING NETWORK's LEARNING CHECK (the first runs, Dec 19 - the twin seeded, so every run's the same), 512 steps
+/// of the small network at flow matching's check's rate: the denoiser's gap untrained 1.368 - each loss's network
+/// starts from the same weights - after 512 steps 0.060 under DynaFlow+'s loss, which compares the landing itself,
+/// and 0.565 under JiT's, whose loss on velocities divides each row's landing error by t - the rows near the data, up
+/// to 64 times, drown the rest (0.43 at 1,024 steps, 0.25 at 2,048). Each bar is its first run and a quarter more.
+const landing_loss_bars = [2]LandingLossBar{
+    .{ .loss_on = .landings, .learned_gap_bar = 0.075 },
+    .{ .loss_on = .velocities, .learned_gap_bar = 0.71 },
+};
+
+test "zimrnum_flow network learning: a landing network on N(1, 0.5^2), its x-hat nears the denoiser E[x | z_t]" {
+    // A landing network (the plan's 1.12, U7) under each of its two losses, 512 steps on N(1, 0.5^2) - drawn in the
+    // check - from the same weights: its field, read as velocities on the machine, read back as landings,
+    // x_hat = z - t v, against the Gaussian's denoiser in closed form (`denoiserGap`) - under the untrained network's
+    // and under each loss's bar.
+    const mixture: target.Mixture = try movedGaussian();
+    const moments: MixtureMoments = mixtureMoments(mixture);
+    const quantile_table: target.QuantileTable = .of(mixture);
+    const grid: []f32 = try testing_allocator.alloc(f32, network.grid_rows);
+    defer testing_allocator.free(grid);
+    for (landing_loss_bars) |loss_bar| {
+        var settings: network.Settings = check_settings;
+        settings.output = .landing;
+        settings.loss_on = loss_bar.loss_on;
+        var pipe: network.Pipe = .initCpu();
+        defer pipe.deinit();
+        var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.most_chunk_rows);
+        defer trainer.deinit();
+        trainer.setTable(&quantile_table);
+        for (0..trainer.chunkCount()) |_| {
+            try readChunk(&trainer, trainer.recordBatch(0), grid);
+        }
+        const untrained_gap: f64 = denoiserGap(grid, moments);
+        for (0..learning_batches) |_| {
+            try readChunk(&trainer, trainer.recordBatch(steps_per_batch), grid);
+        }
+        const learned_gap: f64 = denoiserGap(grid, moments);
+        try expect(learned_gap < untrained_gap);
+        try expectApproxEqAbs(0.0, learned_gap, loss_bar.learned_gap_bar);
+    }
 }

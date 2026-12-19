@@ -25,6 +25,7 @@
 //! the viewer looks broken on the second file it is handed.
 
 const std = @import("std");
+const startsWith = std.mem.startsWith;
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");
 const zm = @import("zm");
@@ -45,18 +46,10 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 /// 1200-1800 (20 s to 30 s in), where the dance has actually got going - the opening seconds
 /// are mostly the performer standing still.
 ///
-/// Trimmed from a 43 MB original, which cannot be embedded: the whole launcher is 13 MB. Cut
-/// reproducibly with `zig build run-bvh-trim` (`tools/bvh_trim.zig`), which runs on zimr's own
-/// bvh codec, so this asset is a product of the parse/encode round trip the tests assert rather
-/// than a blob trimmed by hand.
-///
-///     bvh_trim <source>/dance1_subject2.bvh examples/mocap_viewer/dance1_20s.bvh 1200 600
-///
-/// The 43 MB source is NOT in the repo - it is the one capture nothing reads at runtime, so
-/// vendoring it would cost more than every other fixture combined. Re-cutting this clip means
-/// fetching it from the capture bundle first; `assets/dance1_subject2_300.bvh` is the same take
-/// at 300 frames if all you need is something to parse.
-const embedded_bvh = @embedFile("dance1_20s.bvh");
+/// Baked by the asset pipeline from the capture itself (assets/assets.zon, row `dance1_from_20s`):
+/// the window's frames as the very floats a parse of the capture's text makes, read here without
+/// parsing a number - and a sixth of the text's bytes in the page.
+const embedded_take = @import("assets").dance1_from_20s;
 
 const screen_w: i32 = 1000;
 const screen_h: i32 = 760;
@@ -176,13 +169,19 @@ fn addClip(s: *State, gpa: Allocator, bytes: []const u8, name: []const u8) !void
 
     // * THE FORMAT IS SNIFFED FROM THE BYTES, NOT THE FILE NAME. A dropped file's name is
     // whatever the user called it, and on the web there is no path at all - but an FBX opens
-    // with a 23-byte magic, so the content answers definitively.
+    // with a 23-byte magic, and a baked take with its own eight, so the content answers definitively.
     //
-    // Both branches end at the SAME `bvh.Data`, which is the payoff of normalising FBX into
+    // All three branches end at the SAME `bvh.Data`, which is the payoff of normalising FBX into
     // BVH rather than into a parallel representation: everything below this point - the
     // skeleton conversion, sampling, forward kinematics, the timeline - never learns which
     // format it came from.
-    var data: z.codecs.bvh.Data = if (z.codecs.fbx.isBinary(bytes)) blk: {
+    const is_baked_take: bool = startsWith(u8, bytes, z.codecs.bvh.baked_take_magic);
+    var data: z.codecs.bvh.Data = if (is_baked_take) blk: {
+        break :blk z.codecs.bvh.loadBakedTake(gpa, bytes) catch |err| {
+            setStatus(s, "{s}: {s}", .{ name, @errorName(err) });
+            return;
+        };
+    } else if (z.codecs.fbx.isBinary(bytes)) blk: {
         var scene: z.codecs.fbx.Scene = z.codecs.fbx.loadScene(gpa, bytes) catch |err| {
             setStatus(s, "{s}: {s}", .{ name, @errorName(err) });
             return;
@@ -302,7 +301,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .cam = z.OrbitCamera.init(vec(0, 0.9, 0), 3.6),
         .gpa = gpa,
     };
-    try addClip(s, gpa, embedded_bvh, "dance1_20s.bvh");
+    try addClip(s, gpa, embedded_take, "dance1, from 20 s");
 }
 
 fn deinit(gpa: Allocator, s: *State) void {
