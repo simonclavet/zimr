@@ -15117,8 +15117,10 @@ fn judgeDynaFlow(
 /// GENERATION JUDGED (`robot_dynaflow_trainer.Recipe.judge_generation`; dynaflow_plan.md 12.6's 3a), after the
 /// policy's judgement at `iteration`: each judged clip from its first frame, free and with every site given
 /// (`robot_dynaflow_trainer.Run.judgeGeneration`) - each said in a line and kept as a row of the folder's
-/// generation.csv (`GenerationJudgement.appendRow`), written whole. Nothing where the recipe does not ask for it.
-/// Memory: the judge's scratch in an arena of its own, freed before the return.
+/// generation.csv (`GenerationJudgement.appendRow`), written whole. And where the recipe asks for many rollouts
+/// (`Recipe.generation_rollouts`, robotgpu_plan.md v9's B4): each judged clip from that many noises at once, free -
+/// how many never fell, and their poses' coverage and density - said in a line. Nothing where the recipe asks for
+/// neither. Memory: the judge's scratch in an arena of its own, freed before the return.
 fn judgeDynaFlowGeneration(
     gpa: Allocator,
     io: Io,
@@ -15129,7 +15131,10 @@ fn judgeDynaFlowGeneration(
     iteration: u64,
     training_minutes: f32,
 ) !void {
-    if (!dynaflow_run.recipe.judge_generation) {
+    const judges_generation: bool = dynaflow_run.recipe.judge_generation;
+    const rollouts: u32 = dynaflow_run.recipe.generation_rollouts;
+    const judges_rollouts: bool = rollouts > 0;
+    if (!judges_generation and !judges_rollouts) {
         return;
     }
     var arena_state: ArenaAllocator = .init(gpa);
@@ -15141,8 +15146,27 @@ fn judgeDynaFlowGeneration(
     const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
     const modes = [_]bool{ false, true };
+    const judged_modes: []const bool = if (judges_generation) &modes else &.{};
     for (judged_clips, judged_labels) |clip, clip_label| {
-        for (modes) |sites_given| {
+        if (judges_rollouts) {
+            const many: dynaflow_trainer.GenerationRollouts =
+                try dynaflow_run.judgeGenerationRollouts(gpa, arena, clip, rollouts);
+            const coverage_said: f64 = if (many.coverage) |reached| reached.coverage else -1;
+            const density_said: f64 = if (many.coverage) |reached| reached.density else -1;
+            say(io, "judged at iteration {d}, {s} generated from {d} noises (free): {d} of {d} never fell in " ++
+                "{d:.0} s ({d:.0}%); coverage {d:.3}, density {d:.3}", .{
+                iteration,
+                clip_label,
+                many.rollouts,
+                many.rollouts - many.fell,
+                many.rollouts,
+                dynaflow_trainer.generation_seconds,
+                100 * many.neverFellShare(),
+                coverage_said,
+                density_said,
+            });
+        }
+        for (judged_modes) |sites_given| {
             const judged: dynaflow_trainer.GenerationJudgement =
                 try dynaflow_run.judgeGeneration(gpa, arena, clip, sites_given);
             try judged.appendRow(gpa, generations, iteration, training_minutes, clip_label);

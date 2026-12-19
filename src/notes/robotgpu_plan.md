@@ -234,7 +234,8 @@ as much as possible of the plan"; then "be ambitious today"). Each check a coupl
 TONIGHT, DEC 19 AT 22:00 (D24, DECIDED: Simon, "Maybe A"): about nine hours, one CPU run at a time:
   N14-1  B1 - D21's three ablations, to round 432 each (about 75 minutes)
   N14-2  B4 - GENERATION's FIRST READING: the G1 recipe from the body's own pose, judged as a tracker and as a
-         generator, the critic off, 3 hours
+         generator - from 32 noises at each judgement too (`generation_rollouts`), every 144th round - the critic off,
+         3 hours of training, its queue 4.5 hours
   N14-3  B2 - THE VALUE TAIL's FIRST READING: N14-2 with the chunk learner's critic and the deviation end, 3 hours -
          or, if T2 is not built and dry-run by the evening, N4a's critic on the 14 takes (A3) in its place
 THIS WEEK: B6 (DF9's night) once B1 has chosen the form; A4; A5's second lever and A6; bet D's probe; C on Geno.
@@ -969,3 +970,16 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   foundation's pushes (0.5 a second, 0.5 to 5 m/s opening over 1.5 hours), its fallen starts and its aftermath - 8
   rounds, judged, exit 0. Left: a check that the fallen starts and the aftermath walk back right in the chunk's window
   (G6's work).
+- Dec 19, 10:46: PUSHED 5698e328 on Simon's word ("yes, commit and push both"): this session's files and the flow page
+  session's, at its green point, each staged by path (the sharing rule since this morning: never the whole tree).
+  TONIGHT's TRAINER rebuilt from that commit, the tree clean (`geno_trainer_n14.exe`), and all six runs dry-run again
+  on it: 8 rounds each, exit 0. run_fourteenth.bat waits for Simon's "go" at 22:00.
+- Dec 19, 11:02: B4 COMPLETED FOR G2's MEASURE - GENERATION FROM MANY NOISES (`Recipe.generation_rollouts`, off by
+  default; `Run.judgeGenerationRollouts`): at each judgement, beside the one start a clip `judge_generation` plays, that
+  many characters a judged clip from noise at once, free, each its own noise, watched 10 s - how many never fell (the
+  judge's count over their first episodes) and every rollout's poses against the clip's (coverage, density). CHECK:
+  dry-run at 8 a clip - "dance generated from 8 noises (free): 0 of 8 never fell" (eight rounds' policy), coverage and
+  density said. TONIGHT's GENERATION RUNS take it: 8 rollouts a clip (32 a judgement), judged every 144th round (G1's
+  432 among them), their queues 4.5 hours so the judging cannot cut the three hours of training. Tonight's trainer
+  rebuilt with it before the flow page session's kit edits (it waited, on this session's word), every run dry-run
+  again, exit 0.

@@ -96,6 +96,12 @@ pub const Recipe = struct {
     /// playing the motions' mean, ends where its reference is lost and the critic's targets keep no tail of recoveries
     /// from far off. The paper's failure rule's distance is 0.35 m; tracking RL's usual half a metre. 0: off.
     deviation_end: f32 = 0,
+    /// GENERATION's ROLLOUTS (robotgpu_plan.md v9's B4, G2's measure): at each judgement, beside `judge_generation`'s
+    /// one start a clip, this many characters a judged clip played FROM NOISE at once from its first frame, free (no
+    /// site given), each its own noise (`Run.judgeGenerationRollouts`) - how many never fell in `generation_seconds`,
+    /// and every rollout's poses against the clip's (coverage, density). G2 asks 200 in all. 0: none. Commanded by
+    /// pose only, as `judge_generation`.
+    generation_rollouts: u32 = 0,
     /// A CHUNK POLICY FROM ANOTHER RUN's FILE (`policy_file_name`; `Run.readPolicy`): its path from this run's folder
     /// ("../03_dynaflow_h3/chunk_policy.znet"), read at the run's start - its trained weights trained on, its average
     /// judged - and refused where it was laid out for another policy or commands otherwise. Empty, the policy starts
@@ -121,6 +127,10 @@ pub const Recipe = struct {
         }
         if (recipe.judge_steps == 0) {
             return "learner.supertrack.dynaflow.judge_steps: 1 or more";
+        }
+        if (recipe.generation_rollouts > 0 and !recipe.command.byPose()) {
+            return "learner.supertrack.dynaflow.generation_rollouts: commanded by pose only (command = .pose or " ++
+                ".own_pose) - a tracker's choices are offsets on its reference";
         }
         if (recipe.judge_generation and !recipe.command.byPose()) {
             return "learner.supertrack.dynaflow.judge_generation: commanded by pose only (command = .pose or " ++
@@ -281,6 +291,23 @@ pub const coverage_neighbours: usize = 5;
 
 /// GENERATION's FILE in a run's folder: a row a judged clip and a mode, each judgement (`GenerationJudgement.row`).
 pub const generation_file_name: []const u8 = "generation.csv";
+
+/// HOW A POLICY GENERATES FROM MANY NOISES ON ONE CLIP (`Run.judgeGenerationRollouts`, B4): `rollouts` characters at
+/// the clip's first frame, each from its own noise, free, watched `generation_seconds` at most - how many of their
+/// first episodes ended in a fall within it (the judge's count, `track.Judgement.failures`), the decisions watched in
+/// all, and every rollout's poses against the clip's (null where too few were watched to tell).
+pub const GenerationRollouts = struct {
+    rollouts: u32,
+    fell: u32,
+    watched_decisions: u64,
+    coverage: ?zn.CoverageDensity,
+
+    /// The share of the rollouts that never fell while watched: G2's "at least 90% never fall".
+    pub fn neverFellShare(judged: GenerationRollouts) f32 {
+        const rollouts: f32 = _f32(@max(judged.rollouts, 1));
+        return _f32(judged.rollouts - judged.fell) / rollouts;
+    }
+};
 
 /// HOW A POLICY GENERATES ON ONE CLIP (`Run.judgeGeneration`): one start at the clip's first frame, watched
 /// `generation_seconds` at most - or to a fall, or the clip's end - under one mask: every site masked (free) or every
@@ -867,6 +894,92 @@ pub fn Run(comptime M: type) type {
                 },
                 .coverage = coverage,
                 .failed_chunks = chunk_actor.failed_chunks,
+            };
+            return judged;
+        }
+
+        /// GENERATION FROM MANY NOISES ON `clip` (`Recipe.generation_rollouts`; `GenerationRollouts`): the policy's
+        /// slow average from noise - t0 = 0, `generation_sampler_steps` Euler steps, every site masked - played by
+        /// `rollouts` characters at once from the clip's first frame, each drawing its own noise, watched
+        /// `generation_seconds` at most; each character watched until its first episode ends, a fall or the clip's
+        /// end, the judge counting the falls. The judge's fleet, task and fall are `judgeClip`'s. Memory: the judge's
+        /// fleet in `gpa`, freed; the rest in `arena`.
+        pub fn judgeGenerationRollouts(
+            self: *Self,
+            gpa: Allocator,
+            arena: Allocator,
+            clip: *const dance.Clip,
+            rollouts: u32,
+        ) !GenerationRollouts {
+            const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
+                return error.PoseBodiesMissing;
+            };
+            var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            settings.sampler.start_time = 0;
+            settings.sampler.steps = generation_sampler_steps;
+            settings.replan = false;
+            settings.site_mask = dynaflow.no_site;
+            const starts: []usize = try arena.alloc(usize, rollouts);
+            @memset(starts, 1);
+            var judging: track.Judging = try .init(gpa, self.model, clip, self.judge_options, starts);
+            defer judging.deinit();
+            const fleet: *track.Fleet = judging.fleet;
+            var chunk_actor: Actor = try .init(arena, fleet, self.playedPolicy(), settings);
+            const m: *const rbt.Model = fleet.m;
+            const simulated: *track.State = try arena.create(track.State);
+            simulated.* = try track.State.init(arena, m.body_count);
+            const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
+            reference.* = try track.ReferenceScratch.init(arena, m);
+            const seconds_a_decision: f32 = judging.result.frame_time;
+            const watch_decisions: usize = @round(generation_seconds / seconds_a_decision);
+            const width: usize = dynaflow.pose_point_width;
+            const generated: []f32 = try arena.alloc(f32, rollouts * watch_decisions * width);
+            const watching: []bool = try arena.alloc(bool, rollouts);
+            @memset(watching, true);
+            var points: usize = 0;
+            for (0..watch_decisions) |_| {
+                const every_episode_over: bool = judging.advance(chunk_actor.actor(), 1);
+                for (watching, 0..) |*is_watched, character| {
+                    if (!is_watched.*) {
+                        continue;
+                    }
+                    // Its first episode over - a fall, or the clip's end - the fleet has begun another: not watched.
+                    if (fleet.dones[character]) {
+                        is_watched.* = false;
+                        continue;
+                    }
+                    track.stateOf(m, &fleet.data[character], simulated);
+                    const point: []f32 = generated[points * width ..][0..width];
+                    dynaflow.posePointInto(simulated.*, fleet.root, fleet.root_facing, pose_bodies, point);
+                    points += 1;
+                }
+                if (every_episode_over) {
+                    break;
+                }
+            }
+            // The clip's own poses, a decision's frames apart from its first frame: where the data is.
+            const frames_apart: usize = fleet.options.decide_every;
+            const real_count: usize = (clip.frame_count - 1) / frames_apart;
+            const real: []f32 = try arena.alloc(f32, real_count * width);
+            for (0..real_count) |index| {
+                const frame: u32 = @intCast(1 + index * frames_apart);
+                const clock: rbt.ReferenceClock = .{ .head = .{ .origin = frame } };
+                fleet.referenceOfClock(clip, clock, reference);
+                const point: []f32 = real[index * width ..][0..width];
+                dynaflow.posePointInto(reference.state, fleet.root, fleet.root_facing, pose_bodies, point);
+            }
+            const radii: []f32 = try arena.alloc(f32, real_count);
+            const flags: []f32 = try arena.alloc(f32, real_count);
+            const watched_points: []const f32 = generated[0 .. points * width];
+            const neighbours: usize = coverage_neighbours;
+            const coverage: ?zn.CoverageDensity =
+                zn.coverageDensity(f32, real, watched_points, width, neighbours, radii, flags) catch null;
+            // The falls the judge counted over the starts' first episodes - G2's "never fall".
+            const judged: GenerationRollouts = .{
+                .rollouts = rollouts,
+                .fell = @intCast(judging.result.failures),
+                .watched_decisions = points,
+                .coverage = coverage,
             };
             return judged;
         }

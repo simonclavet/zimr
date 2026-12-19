@@ -8,7 +8,8 @@ rem     night14_critic\02_generation_own_pose_critic     B2: the value tail's fi
 rem
 rem Recipes: examples\geno_lab\recipes\dynaflow_d21 and fourteenth_night (README.md); the trainer Dec 19's
 rem (geno_trainer_n14.exe), every recipe dry-run on it. Each queue gives up at its hours; the GPU's state every five
-rem minutes beside them (night14_gpu_log.csv). Plugged in, THE LID OPEN. Windows Update is not paused tonight.
+rem minutes beside them (night14_gpu_log.csv) - the generation runs' queues 4.5 hours, their judging from noise on
+rem top of three hours of training. Plugged in, THE LID OPEN. Windows Update is not paused tonight.
 setlocal
 cd /d "%~dp0"
 rem The validation layer off: installed, it checks every call and slows the training several times over.
@@ -35,9 +36,9 @@ start "night14_gpu_log" /min cmd /c gpu_log_fourteenth.bat
 echo === D21's ablations: %DATE% %TIME% === >> d21\queue_console.txt
 "%~dp0geno_trainer_n14.exe" --queue=d21 --hours=2.5 >> d21\queue_console.txt 2>&1
 echo === Generation's first reading: %DATE% %TIME% === >> night14_gen\queue_console.txt
-"%~dp0geno_trainer_n14.exe" --queue=night14_gen --hours=3.5 >> night14_gen\queue_console.txt 2>&1
+"%~dp0geno_trainer_n14.exe" --queue=night14_gen --hours=4.5 >> night14_gen\queue_console.txt 2>&1
 echo === The value tail's first reading: %DATE% %TIME% === >> night14_critic\queue_console.txt
-"%~dp0geno_trainer_n14.exe" --queue=night14_critic --hours=3.5 >> night14_critic\queue_console.txt 2>&1
+"%~dp0geno_trainer_n14.exe" --queue=night14_critic --hours=4.5 >> night14_critic\queue_console.txt 2>&1
 nvidia-smi -q -d PERFORMANCE,CLOCK,TEMPERATURE,POWER,MEMORY > night14_gpu_after.txt 2>&1
 echo The night is over: %DATE% %TIME% >> night14_critic\queue_console.txt
 rem The GPU's logger stops at its next sample once this file is there.

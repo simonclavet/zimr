@@ -7,7 +7,8 @@
 // THE QUESTION (dynaflow_plan's turn 3, never run): does generation learn at all on Geno, and how fast beside tracking?
 // THE BAR (written before the run): G1's again in this form - N4a's success on the minute's four clips at t0 = 0.99,
 // every whole clip completed, 0.82 or more, by round 432; generation a reading - its time to a fall and its sites'
-// errors from noise, free and with every site given, judgement by judgement.
+// errors from noise, free and with every site given, and how many of 32 rollouts from noise never fall in 10 s,
+// judgement by judgement.
 .{
     .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
     .learner = .{
@@ -23,6 +24,7 @@
                 .command = .own_pose,
                 .deviation_end = 0.5,
                 .judge_generation = true,
+                .generation_rollouts = 8,
                 .floor_terms = true,
                 .objective = .by_regime,
                 .chunk_exploration = .first_decision,
@@ -64,12 +66,14 @@
             .return_distance_weight = 0,
         },
     },
-    // Three hours. Saved every 10 minutes; judged at every 48th round and at the end - as a tracker and from noise.
+    // Three hours. Saved every 10 minutes; judged at every 144th round (G1's bar at 432 among them) and at the end -
+    // as a tracker, and from noise: each judged clip's first frame free and with every site, and from eight noises at
+    // once, free (B4: how many never fall in 10 s - G2's measure, 32 rollouts a judgement).
     .controls = .{
         .stop_after_training_rounds = 0,
         .stop_after_hours = 3.0,
         .save_minutes = 10,
-        .judge = .{ .at_iterations = .{}, .every_iterations = 48 },
+        .judge = .{ .at_iterations = .{}, .every_iterations = 144 },
         // The push probe off, as in DF8's rungs: the judgements beside the control's are the same.
         .probe = .{ .speeds = .{} },
     },
