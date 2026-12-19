@@ -25714,9 +25714,15 @@ fn trainOnSimulatorGradient(self: *Self, teacher: *SimulatorTeacher) void {
     if (teacher.critic) |window_critic| {
         end_values = self.criticEndValues(teacher, window_critic);
     }
-    teacher.window.backward(self.fleet, shares, end_values) catch {
-        teacher.failed_backwards += 1;
-    };
+    // A window walked back on the device came in walked (`walked_on_device`); one rolled on the CPU's fleet is
+    // walked back here.
+    if (teacher.walked_on_device) {
+        teacher.walked_on_device = false;
+    } else {
+        teacher.window.backward(self.fleet, shares, end_values) catch {
+            teacher.failed_backwards += 1;
+        };
+    }
     teacher.window.addActionRateGradients(shares);
     teacher.statistics = teacher.window.makeTargets();
     teacher.measures = self.measureSimulatorRound(teacher);

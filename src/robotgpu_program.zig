@@ -246,6 +246,18 @@ pub const keep_decision_end_program = [_]Dispatch{
     .{ .kernel = "keep_episode_end", .invocations = .per_world },
 };
 
+/// THE ACTING's ROWS KEPT for the simulator's gradient (nablamimic's N4 on the device; the CPU window's `keepChoice`),
+/// at the window's decision `recorded_decision`: the action given before, ahead of the decision's giving
+/// (`keep_given_before`); then, after it, the decision's choice and its condition (`keep_decision_choice`,
+/// `keep_decision_condition`).
+pub const keep_given_before_program = [_]Dispatch{
+    .{ .kernel = "keep_given_before", .invocations = .per_world_and_action },
+};
+pub const keep_decision_choice_program = [_]Dispatch{
+    .{ .kernel = "keep_decision_choice", .invocations = .per_world_and_action },
+    .{ .kernel = "keep_decision_condition", .invocations = .per_world },
+};
+
 /// THE WINDOW WALKED BACK (nablamimic's N4 on the device; robot_track_gradient's `Window.backward`), its programs
 /// around each decision's backward (`decision_step_backward_program`, `decision_blend_backward_program`): first where
 /// each world stands kept (`keep_window_stood`) and each decision's weights over its piece (`window_survival`); then,

@@ -284,11 +284,14 @@ PHASE C - N3 ON THE 5060 (beside phases A and B; ∇Mimic's N3 to N5)
          `Sim.submitWindowBackward`), against the CPU window's `backward` to the bit. DONE Dec 18.
      C3c the acting's rows kept on the device for the teacher: each decision's condition (`policy_inputs`), the
          policy alone (`clean_chosen_actions`), the choice (`chosen_actions`) and the action given before - what the
-         host's clip, targets and label step read (`Window.makeTargets`, `trainPolicyOnTargets`).
+         host's clip, targets and label step read (`Window.makeTargets`, `trainPolicyOnTargets`). DONE Dec 18.
      C3d the device teacher in the resident learner: a round acted through the device with its record
          (`Sim.stepRecordedDecision` in `actTrainerOnDevice`, lifting `acceptDeviceActing`'s refusal of a teacher),
          walked back on the device, its rows and gradients read back into the window's shape, then N4a's own clip,
-         targets and label step. CHECK: a round on the twin against N4a's round on the CPU fleet.
+         targets and label step. BUILT Dec 18: a round on the 5060 rolled, walked back and trained
+         (vk_host_test, "robotgpu device teacher"); its recipe, recipes/device_teacher/01_gradient_on_the_device.zon.
+         Still to do: a round against N4a's on the CPU fleet (their explorations are drawn apart: the check needs
+         one choice given to both), and the recipe's first run.
      C3e the critic's value and its gradient at the window's end on the device (the critic's input gradient on the
          kit; robot.zig's `superMimicCriticErrorsBackward`, written for a device's storage) - `EndValues` from the
          device; the joint-limit penalty and the action rate in the window's objective, as N4a's options ask.
@@ -1017,3 +1020,54 @@ v7's rules stand (the archive's section 7). Added or restated:
 - Dec 18, 18:57: C11 ENDED (round 1,978 judged, exit 0, 18:56); C13 (no limb stiffness) took its slot at 18:57, its
   2.5 hours ending about 21:30 - before the night. C09 runs to about 20:15. The day's ablations then are C07, C08,
   C09, C11, C12 and C13, read tomorrow against the thirteenth night's noise bar, at equal rounds.
+- Dec 18, 20:00: C3c AND C3d - THE SIMULATOR's GRADIENT TAUGHT THROUGH THE DEVICE, A FIRST ROUND (Simon: "Push
+  everything even things done by the other agent. And continue working on the next steps": pushed c23eced2, the other
+  session's zimrnum_fit layout fix, and 56e829d4, the day's). C3c, robotgpu.zig: the decision record keeps the
+  acting's rows - each decision's condition (`decision_record_conditions`, the policy's inputs, a new item kind), its
+  policy alone, its choice, and the action given before and at it - by three kernels (`keep_given_before` ahead of
+  the giving; `keep_decision_choice`, `keep_decision_condition` after it); the choice before its noise kept wherever a
+  decision record is (`keepsCleanChoice`; the rest of a clean decision stays the pose records'). C3d: robotgpu_host's
+  `actTrainerOnDevice` rolls the teacher's window on an exploring call - each decision's rows kept and its physics
+  recorded (`stepRecordedDecision`) - and `walkTrainerWindow` walks it back on the device and reads every row the
+  training reads into the teacher's own `Window` (the trackings first, so the value of being alive is the CPU
+  window's own `aliveValue`), marking it walked; `Resident.trainOnSimulatorGradient` then skips the CPU fleet's walk
+  and clips, makes targets and fits as N4a. The lab and `acceptDeviceActing` take the simulator's gradient on the
+  device now, refusing by name what its window does not hold yet - the reward's penalties in its objective and a
+  critic - and DynaFlow+ stays the CPU fleet's. geno_trainer gives its simulator the window's record and walks the
+  window after each exploring round's acting. FOUND ON THE 5060, NOT ON THE TWIN: the condition's size asked through
+  `itemsPerCopy` made that function recursive, and a SPIR-V entry point may hold no cycle in its call graph
+  (vkCreateShaderModule refused it); a plain `policyInputCountOf` now. THE CHECK (vk_host_test, "robotgpu device
+  teacher": the tracking scene, the rows' inertia at the reference pose, eight worlds, N4a's teacher on a window of
+  three): one round rolled, walked back and trained - the window whole, 1,800 gradient numbers reached and finite, an
+  episode ended inside it, the targets' rate 0.29, 15,255 weights moved and finite. 1/1. Not yet: a round compared
+  with N4a's on the CPU fleet (their explorations are drawn apart), a trainer's dry run with a recipe of its own.
+- Dec 18, 20:12: THE DEVICE TEACHER IN THE TRAINER, DRY-RUN. A recipe of its own
+  (recipes/device_teacher/01_gradient_on_the_device.zon: the second gradient hour's with `physics = .device`) and a
+  trainer built from today's tree beside the night's (zig-out/windows/ninth/geno_trainer_c3d.exe; the night's three
+  binaries untouched): the dry run took the recipe at 64 characters - the simulator made with the window's record
+  (105 kernels' pipelines in 29.6 s), the run's buffers 5,059 MB of the 5060's 7,899 - and trained 8 rounds in 2.0
+  minutes, exit 0, every round's window walked back on the device and logged in N4a's own words: round 1, tracking
+  4.022 a decision, 10 episodes ended in the window, the gradients' median norm 5.532, 16.3% of the choices clipped,
+  none not finite, the targets' rate 6.95e-3; round 5, 38 episodes ended, 22.1% clipped; the tripwires holding at
+  round 7. Its first run waits on Simon's word. The thirteenth night's batch checked: every binary, take and recipe
+  it names is beside it, its run folders clean.
+- Dec 18, 20:18: THE DEVICE TEACHER's READBACK CHECKED ROW BY ROW, AND ITS WALK TIMED. The device teacher's check now
+  also reads one row of the trainer's window - world 2's second decision, by the window's own `rowOf`, before the
+  training's clip changes any gradient - against the device's record read straight from that world's block at that
+  decision's place: the policy alone, the choice's gradient, the condition and the action given before, to the bit
+  (`windowRowIsTheRecords`). 1/1. And `walkTrainerWindow` runs in the round's physics phase, as the CPU fleet's walk
+  does, so a run's round times show it there. NEXT (tomorrow, in order): C5's first lever - each step's Newton answer
+  and its rows' state kept for the walk, behind a shape option (about 42,000 floats a world for a window of 32, which
+  the trainer's 256 characters fit only in a world arena of 2^26), the forward again skipping the solve, the twin's
+  window check to the bit again and the cost measured again; then the device teacher's first run (its recipe ready,
+  dry-run); then D16's penalties and the critic on the device.
+- Dec 18, 20:19: C5's FIRST LEVER, ITS SHAPE SETTLED BY READING (not built): the device's Newton keeps each row's
+  residual incrementally (`newtonAdvance`: r += alpha J s), so a fresh evaluation of the rows at a recorded answer
+  would not give the solve's own bits. The walk can skip the solve only by keeping, each step, the answer (and so the
+  warm start after it), the joint forces, and each row's residual, force and flag, and remaking the rest - each row's
+  weight, 1 / its regulariser - by the solve's own setup. Then the forward again is the smooth program, the rows and
+  their projection, the setup and the kept state put back; the twin's window check, the CPU fleet's re-solve, says
+  whether the bits are the solve's.
+- Dec 18, 20:24: C09 ENDED (round 1,960, 156.3 minutes trained, exit 0). C13 runs to about 21:30; then the day's six
+  ablations are all in. The device teacher's check prints only where it misses or on a long run (a passing binary
+  prints nothing).

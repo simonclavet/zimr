@@ -3483,13 +3483,16 @@ pub const GenoRun = struct {
                 return "learner.supertrack.phases.enabled: the teacher's labels come from planners on the device " ++
                     "(physics .device)";
             }
-            // The simulator's gradient walks back the CPU's fleet, and teaches alone: the world model trains nothing,
-            // so nothing that reads it - a planner, a phase, a flow - may be asked for beside it.
+            // The simulator's gradient walks back the CPU's fleet or the device's, and teaches alone: the world model
+            // trains nothing, so nothing that reads it - a planner, a phase, a flow - may be asked for beside it. On
+            // the device (robotgpu_plan.md v8, C3d) its window holds no penalty in its objective and no critic yet.
             const teaching: resident.SimulatorGradient = settings.simulator_gradient;
             if (teaching.enabled) {
-                if (settings.physics != .cpu_fleet) {
-                    return "learner.supertrack.simulator_gradient: the simulator's gradient walks back the CPU's " ++
-                        "fleet (physics .cpu_fleet)";
+                const device_window_holds_it: bool = settings.physics == .cpu_fleet or
+                    (!teaching.differentiates_penalties and !teaching.critic);
+                if (!device_window_holds_it) {
+                    return "learner.supertrack.simulator_gradient: on a device (physics .device) no penalty in its " ++
+                        "objective (differentiates_penalties false) and no critic (critic false)";
                 }
                 const teaches_alone: bool = settings.teacher.planners == 0 and !settings.phases.enabled and
                     !settings.planning.enabled and settings.actor == .gaussian;
@@ -3530,6 +3533,9 @@ pub const GenoRun = struct {
             // own numbers in range.
             const dynaflow_recipe: dynaflow_trainer.Recipe = settings.dynaflow;
             if (dynaflow_recipe.enabled) {
+                if (settings.physics != .cpu_fleet) {
+                    return "learner.supertrack.dynaflow: DynaFlow+ walks back the CPU's fleet (physics .cpu_fleet)";
+                }
                 if (!teaching.enabled) {
                     return "learner.supertrack.dynaflow: DynaFlow+ walks back its window as the simulator's " ++
                         "gradient does - simulator_gradient.enabled";

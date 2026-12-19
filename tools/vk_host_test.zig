@@ -4958,6 +4958,203 @@ fn readTrainerParameters(
     try expect(readBufferInto(device, queue, parameters_buffer, sliceAsBytes(out_parameters)));
 }
 
+/// WHAT A ROUND OF THE DEVICE TEACHER LEFT (`runRobotgpuDeviceTeacherRound`): the window's decisions kept, whether a
+/// row of it holds what the device's record holds for its world and decision, whether its gradients are finite and
+/// how many of their numbers are not zero, the episodes it saw end, PODS's targets' rate, and how many of the
+/// trainer's weights moved, all of them finite.
+const DeviceTeacherOutcome = struct {
+    window_kept: u32,
+    rows_read_in_order: bool,
+    gradients_finite: bool,
+    gradients_reached: usize,
+    episodes_ended: usize,
+    target_rate: f32,
+    weights_moved: usize,
+    weights_finite: bool,
+};
+
+/// Whether world `world`'s block of the device's record array `array_name`, from its number `first`, is `expected`, to
+/// the bit (`windowRowIsTheRecords`).
+fn recordNumbersAre(
+    gpa: Allocator,
+    sim: *robotgpu_host.Sim,
+    comptime array_name: [:0]const u8,
+    world: u32,
+    first: usize,
+    expected: []const f32,
+) !bool {
+    const stride: u32 = @field(sim.layout.world_f, array_name).stride;
+    const block: []f32 = try gpa.alloc(f32, stride);
+    defer gpa.free(block);
+    try sim.readWorldBlocks(gpa, array_name, world, 1, block);
+    for (expected, block[first..][0..expected.len]) |wanted, kept| {
+        const same_bits: bool = @as(u32, @bitCast(wanted)) == @as(u32, @bitCast(kept));
+        if (!same_bits) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// WHETHER THE WINDOW's ROW OF WORLD `world`'s DECISION `decision` (`Window.rowOf`) HOLDS WHAT THE DEVICE's RECORD
+/// HOLDS FOR THEM (`robotgpu_host.Sim.walkTrainerWindow`'s readback, read before the training clips the gradients):
+/// the policy alone, the choice's gradient, the condition and the action given before, each read straight from the
+/// world's own block at the decision's place, to the bit.
+fn windowRowIsTheRecords(
+    gpa: Allocator,
+    sim: *robotgpu_host.Sim,
+    window: *const z.robot_track_gradient.Window,
+    world: u32,
+    decision: u32,
+) !bool {
+    const row: usize = window.rowOf(decision, world);
+    const width: usize = window.sizes.action_width;
+    const inputs: usize = window.sizes.condition_width;
+    const at: usize = decision * sim.counts.action_count;
+    const policy_alone: []const f32 = window.policy_alone[row * width ..][0..width];
+    const gradient: []const f32 = window.gradients[row * width ..][0..width];
+    const condition: []const f32 = window.conditions[row * inputs ..][0..inputs];
+    const given_before: []const f32 = window.records[row].given_before;
+    var alike: bool = try recordNumbersAre(gpa, sim, "decision_record_policy_alone", world, at, policy_alone);
+    alike = alike and try recordNumbersAre(gpa, sim, "window_choice_gradients", world, at, gradient);
+    alike = alike and try recordNumbersAre(gpa, sim, "decision_record_conditions", world, decision * inputs, condition);
+    alike = alike and try recordNumbersAre(gpa, sim, "decision_record_given_before", world, at, given_before);
+    return alike;
+}
+
+/// THE SIMULATOR's GRADIENT TAUGHT THROUGH THE DEVICE (nablamimic's N4 on the device; robotgpu_plan.md v8, C3d): the
+/// tracking checks' scene, its rows' inertia held at the reference pose as the backward holds it, eight worlds; a
+/// trainer of N4a's teacher alone, its window the round's three decisions, acting through the device - the
+/// simulator made with the window's record, the decision's blend at the trainer's own filters. One round: the window
+/// rolled on the device (`robotgpu_host.Sim.actTrainerOnDevice`, exploring), walked back there and read into the
+/// trainer's window (`walkTrainerWindow`), then the trainer's own training - the clip, PODS's targets, the
+/// regression (`Resident.train`). What it left is returned (`DeviceTeacherOutcome`).
+fn runRobotgpuDeviceTeacherRound(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) !DeviceTeacherOutcome {
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const world_count: u32 = 8;
+    const physics_steps: u32 = 2;
+    const window_decisions: u32 = 3;
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    // The rows' backward holds each row's inertia: the reference pose's (`robot.contactRowsBackward`).
+    model.opt.constraint_inertia = .reference_pose;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const shape: robotgpu.SimShape = .{
+        .recorded_steps = window_decisions * physics_steps,
+        .recorded_decisions = window_decisions,
+    };
+    var on_device: robotgpu_host.Sim =
+        try .initGpuTracking(gpa, device, queue, &entries, model, world_count, tables.clips, shape);
+    defer on_device.deinit();
+    defer coverage.add(&on_device);
+    // THE TRAINER: N4a's teacher alone, a normaliser of distinct numbers.
+    const feature_count: usize = z.robot_track.localSize(model.body_count);
+    const means: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(means);
+    const spreads: []f32 = try gpa.alloc(f32, feature_count);
+    defer gpa.free(spreads);
+    for (means, spreads, 0..) |*mean, *spread, feature| {
+        const position: f32 = float(feature);
+        mean.* = 0.01 * position;
+        spread.* = 0.5 + 0.001 * position;
+    }
+    const normalizer: z.robot_latent.Normalizer = .{ .mean = means, .spread = spreads };
+    const Trainer: type = z.robot_track_resident.Resident(zn_mlp);
+    const trainer_options: z.robot_track_resident.Options = .{
+        .rows = 4,
+        .window = 4,
+        .hidden = 16,
+        .policy_hidden = 16,
+        .collect = window_decisions,
+        .simulator_gradient = .{ .enabled = true, .regression_steps = 2 },
+    };
+    var kit_pipe: z.Compute(zn_mlp) = try .initGpu(gpa, device, queue, &spirvEntries(zn_mlp, zn_mlp_spirv));
+    defer kit_pipe.deinit();
+    const trainer: *Trainer = try .init(gpa, &kit_pipe, fleet, normalizer, trainer_options);
+    defer trainer.deinit();
+    // The device's settings with the trainer's acting: the decision's blend at the trainer's filters, which its walk
+    // back's shares read (`Resident.trainOnSimulatorGradient`).
+    const trainer_acting: z.robot.TrainerActing = .{
+        .offsets = trainer.options.filter,
+        .stiffness = trainer.options.stiffness_filter,
+    };
+    try on_device.setTracking(gpa, fleet.trackingSettings(trainer_acting));
+    try on_device.uploadStartBins(gpa, fleet);
+    const starts: TrackingStarts = .forWorlds(world_count);
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    try placeTrackingStarts(gpa, &on_device, starts, tables.poses, model.coordinate_count, still);
+    const arrays: robotgpu.WorldStateLayout = on_device.layout.world_f;
+    try trainer.acceptDeviceActing(0, world_count, arrays.policy_inputs.stride, arrays.actions.stride);
+    const weights_before: []f32 = try gpa.alloc(f32, trainer.params_end);
+    defer gpa.free(weights_before);
+    const weights_after: []f32 = try gpa.alloc(f32, trainer.params_end);
+    defer gpa.free(weights_after);
+    try readTrainerParameters(device, queue, trainer, weights_before);
+    // THE ROUND: rolled, walked back, trained.
+    var events: robotgpu_host.DeviceEvents = .{};
+    const exploring: robotgpu_host.ActingNoise = .{ .exploration_spread = 0.3, .flow_scale = 1 };
+    const first_decision_number: u32 = 1;
+    try on_device.actTrainerOnDevice(
+        zn_mlp,
+        gpa,
+        trainer,
+        window_decisions,
+        first_decision_number,
+        physics_steps,
+        exploring,
+        null,
+        &events,
+        null,
+    );
+    trainer.acting_steps += window_decisions;
+    try on_device.walkTrainerWindow(zn_mlp, gpa, trainer, physics_steps);
+    // The rows in the window's order, before the training's clip changes any gradient.
+    const window: *const z.robot_track_gradient.Window = &trainer.simulator_teacher.?.window;
+    const checked_world: u32 = 2;
+    const checked_decision: u32 = 1;
+    const rows_read_in_order: bool =
+        try windowRowIsTheRecords(gpa, &on_device, window, checked_world, checked_decision);
+    trainer.train();
+    try readTrainerParameters(device, queue, trainer, weights_after);
+    // What it left.
+    var outcome: DeviceTeacherOutcome = .{
+        .window_kept = window.kept,
+        .rows_read_in_order = rows_read_in_order,
+        .gradients_finite = true,
+        .gradients_reached = 0,
+        .episodes_ended = 0,
+        .target_rate = trainer.simulator_teacher.?.statistics.target_rate,
+        .weights_moved = 0,
+        .weights_finite = true,
+    };
+    for (window.gradients) |number| {
+        outcome.gradients_finite = outcome.gradients_finite and isFinite(number);
+        outcome.gradients_reached += @intFromBool(number != 0);
+    }
+    for (window.ended) |ended| {
+        outcome.episodes_ended += @intFromBool(ended);
+    }
+    for (weights_before, weights_after) |before, after| {
+        outcome.weights_moved += @intFromBool(before != after);
+        outcome.weights_finite = outcome.weights_finite and isFinite(after);
+    }
+    return outcome;
+}
+
 /// ONE TRAINER's DATA GIVEN TO ANOTHER, so both learn from the same records and draw the same windows: every step
 /// the source's ring still holds, read back from its GPU kit and uploaded into the target's ring in order
 /// (`uploadStep`), and the source's books copied whole. The source acts on the device; the target, of the same
@@ -11262,6 +11459,36 @@ test "robotgpu window cost: windows of 32 and 64 decisions at 1,024 worlds, reco
         const timed: bool = cost.plain_seconds > 0 and cost.recorded_seconds > 0 and cost.walk_seconds > 0;
         try expect(timed);
     }
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu device teacher: a round of the simulator's gradient on the device - rolled, walked back, trained" {
+    const timer: TestTimer = .start("robotgpu device teacher");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const outcome: DeviceTeacherOutcome =
+        try runRobotgpuDeviceTeacherRound(testing.allocator, opened.device, opened.queue, coverage);
+    const window_whole: bool = outcome.window_kept == 3 and outcome.rows_read_in_order;
+    const gradients_hold: bool = outcome.gradients_finite and outcome.gradients_reached > 0;
+    const training_holds: bool = outcome.target_rate > 0 and outcome.weights_moved > 0 and outcome.weights_finite;
+    const holds: bool = window_whole and gradients_hold and training_holds;
+    // Printed where it misses, and on a long run - a passing binary prints nothing.
+    if (!holds or test_options.long_checks) {
+        print("vk-host-test: robotgpu device teacher: window {d} decisions (a row as the record's: {}), " ++
+            "{d} gradient numbers reached (finite {}), {d} episodes ended, the targets' rate {e:.3}, " ++
+            "{d} weights moved (finite {})\n", .{
+            outcome.window_kept,
+            outcome.rows_read_in_order,
+            outcome.gradients_reached,
+            outcome.gradients_finite,
+            outcome.episodes_ended,
+            outcome.target_rate,
+            outcome.weights_moved,
+            outcome.weights_finite,
+        });
+    }
+    try expect(holds);
     try opened.expectNoNewValidationErrors();
 }
 

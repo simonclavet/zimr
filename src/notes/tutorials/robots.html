@@ -7803,8 +7803,17 @@ pub fn acceptDeviceActing(
     const characters: usize = self.fleet.options.envs;
     assertf(worlds == characters, @src(), "{d} worlds for {d} characters", .{ worlds, characters });
     assertf(self.device_acting == null, @src(), "the learner already acts through a simulator", .{});
-    const walks_back: bool = self.simulator_teacher != null;
-    assertf(!walks_back, @src(), "the simulator's gradient walks back the CPU's fleet: no device acting", .{});
+    // The simulator's gradient on the device (robotgpu_plan.md v8, C3d): its window rolled and walked back
+    // there (`robotgpu_host.Sim.actTrainerOnDevice`, `walkTrainerWindow`) - but what the device's window does
+    // not hold yet is refused by name: the reward's penalties in its objective (D16), and a critic at its end.
+    if (self.simulator_teacher) |teacher| {
+        const window_options: gradient.Options = teacher.window.options;
+        const device_holds_it: bool = window_options.action_rate_weight == 0 and
+            !window_options.counts_joint_limit and teacher.critic == null;
+        const refusal: []const u8 = "the simulator's gradient on a device: no penalty in its objective, " ++
+            "no critic at its window's end";
+        assertf(device_holds_it, @src(), "{s}", .{refusal});
+    }
     // The rows go after everything the learner already uses: its buffers as `init` left them, extended.
     var layout_with_rows: kit_mlp.KitLayout = self.buffers_used;
     const policy_rows: Kit.PolicyRows =
@@ -8027,6 +8036,18 @@ pub fn actTrainerOnDevice(
     defer gpa.free(clips_during);
     const counters: robotgpu.WorldIntegersLayout = sim.layout.world_u;
     const judged: bool = exploration_spread == 0;
+    // THE SIMULATOR's GRADIENT's WINDOW (`robot_track_resident.SimulatorTeacher`; nablamimic's N4 on the device):
+    // an exploring call's decisions are its window's, each one's rows and record kept on the device as it is taken
+    // (`keepGivenBefore`, `keepDecisionChoice`, `stepRecordedDecision`), the window walked back after the call
+    // (`walkTrainerWindow`). A judged call keeps nothing.
+    const rolls_window: bool = trainer.simulator_teacher != null and !judged;
+    if (rolls_window) {
+        const window_decisions: u32 = trainer.simulator_teacher.?.window.options.decisions;
+        assertf(decisions == window_decisions, @src(), "a window of {d} decisions, {d} decisions acted", .{
+            window_decisions,
+            decisions,
+        });
+    }
     // How far the pushes' range of speeds has opened, at the training hours the trainer's fleet was told
     // (`robot.PushTop`): 1 throughout for a fleet whose pushes have no line - and whether they have begun, for a
     // fleet whose pushes wait for its training's take-off.
@@ -8190,8 +8211,11 @@ pub fn actTrainerOnDevice(
         recordMomentsFrom(sim.layout.world_u, first_world, world_integers, decisions_since_replan, moments);
         const record_index: u64 = device_acting.books.written[0];
         trainer.appendBooksStep(moments);
-        // 2  Acting, at the decision's clock.
+        // 2  Acting, at the decision's clock - the action given before it kept first, where a window rolls.
         sim.enterTrainerPhase(M, trainer, .acting);
+        if (rolls_window) {
+            sim.keepGivenBefore(decision);
+        }
         const clock: robotgpu.DecisionClock = .{
             .number = decision_number,
             .push_top_share = push_top_share,
@@ -8275,8 +8299,14 @@ pub fn actTrainerOnDevice(
             const pose_stride: u32 = pose_records.stride;
             pose_ring.appendFromSimulator(ring_field, record_index, simulator_numbers, poses_at, pose_stride);
         }
-        // 5  The decision's physics and what follows it.
-        sim.stepDecision(physics_steps, clock);
+        // 5  The decision's physics and what follows it - where a window rolls, the decision's choice and condition
+        //    kept, and its physics recorded and its end measured.
+        if (rolls_window) {
+            sim.keepDecisionChoice(decision);
+            sim.stepRecordedDecision(physics_steps, clock, decision);
+        } else {
+            sim.stepDecision(physics_steps, clock);
+        }
     }
     // The call's last decision in the trainer's counts, from the counters it left.
     if (decisions &gt; 0) {
@@ -8350,7 +8380,7 @@ pub fn explore_actions(invocation: u32) void {
     if (world &gt;= params.counts.world_count) {
         return;
     }
-    const keeps_own_choice: bool = recordsCleanDecisions() and !studentActsIn(world);
+    const keeps_own_choice: bool = keepsCleanChoice() and !studentActsIn(world);
     if (keeps_own_choice) {
         const chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.chosen_actions;
         const clean_chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.clean_chosen_actions;

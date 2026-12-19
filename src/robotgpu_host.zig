@@ -2368,6 +2368,146 @@ pub const Sim = struct {
         sim.pipe.endBatch();
     }
 
+    /// THE ACTION GIVEN BEFORE KEPT, SUBMITTED (nablamimic's N4 on the device; robotgpu_plan.md v8, C3c): the action
+    /// given before the window's decision `recorded_decision` (`robotgpu.keep_given_before_program`), ahead of the
+    /// decision's giving. Returns at once.
+    pub fn keepGivenBefore(sim: *Sim, recorded_decision: u32) void {
+        robotgpu.requireDecisionRecordPlace(sim.counts, recorded_decision);
+        sim.pipe.params.options.recorded_decision = recorded_decision;
+        sim.submitDispatches(&robotgpu.keep_given_before_program);
+    }
+
+    /// THE DECISION's CHOICE KEPT, SUBMITTED (C3c), after the decision's giving: its policy alone, its choice, the
+    /// action it was given as and its condition (`robotgpu.keep_decision_choice_program`) at the window's decision
+    /// `recorded_decision`. Returns at once.
+    pub fn keepDecisionChoice(sim: *Sim, recorded_decision: u32) void {
+        robotgpu.requireDecisionRecordPlace(sim.counts, recorded_decision);
+        sim.pipe.params.options.recorded_decision = recorded_decision;
+        sim.submitDispatches(&robotgpu.keep_decision_choice_program);
+    }
+
+    /// WHERE A WINDOW's ROWS ARE READ FROM (`readDecisionRows`): the trainer's characters - `characters` worlds from
+    /// `first_world` - and the window's decisions, the decision record's first ones.
+    const WindowRowsSource = struct {
+        first_world: u32,
+        characters: u32,
+        decisions: u32,
+    };
+
+    /// THE DECISION RECORD's ROWS, READ INTO A WINDOW's (`walkTrainerWindow`): the decision record's array
+    /// `array_name`, `numbers` a decision, of `source`'s worlds, read back and written into `out_rows` a row at a time
+    /// in the CPU window's order - decision after decision, a row a character - each row the first `row_width` of its
+    /// decision's numbers. Memory: the array's blocks with `gpa`, freed before the return.
+    fn readDecisionRows(
+        sim: *Sim,
+        gpa: Allocator,
+        comptime array_name: [:0]const u8,
+        source: WindowRowsSource,
+        numbers: u32,
+        row_width: usize,
+        out_rows: []f32,
+    ) !void {
+        const stride: u32 = @field(sim.layout.world_f, array_name).stride;
+        const characters: u32 = source.characters;
+        const rows_fit: bool = row_width <= numbers and out_rows.len == source.decisions * characters * row_width and
+            source.decisions * numbers <= stride;
+        assertf(rows_fit, @src(), "{s}: {d} decisions of {d} numbers in a block of {d}, rows of {d} into {d}", .{
+            array_name,
+            source.decisions,
+            numbers,
+            stride,
+            row_width,
+            out_rows.len,
+        });
+        const blocks: []f32 = try gpa.alloc(f32, stride * characters);
+        defer gpa.free(blocks);
+        try sim.readWorldBlocks(gpa, array_name, source.first_world, characters, blocks);
+        for (0..source.decisions) |decision| {
+            for (0..characters) |character| {
+                const row: usize = decision * characters + character;
+                const kept: []const f32 = blocks[character * stride + decision * numbers ..][0..row_width];
+                @memcpy(out_rows[row * row_width ..][0..row_width], kept);
+            }
+        }
+    }
+
+    /// THE SIMULATOR's GRADIENT's WINDOW WALKED BACK ON THE DEVICE (nablamimic's N4; robotgpu_plan.md v8, C3d), after
+    /// the round's acting rolled it (`actTrainerOnDevice`: each decision's rows and record kept on the device): the
+    /// trackings read into the teacher's window first, and the value of being alive taken from them as the CPU window
+    /// takes it (`Window.aliveValue`); the window walked back on the device (`submitWindowBackward`); then every other
+    /// row the round's training reads - the episodes' ends, the terminations and the tracking weights, the conditions,
+    /// the policy alone, the choices, the actions given before and at each decision, each choice's gradient - read into
+    /// the window in the CPU window's row order, the window counted whole and marked walked
+    /// (`SimulatorTeacher.walked_on_device`). The round's training then clips, makes its targets and fits them as N4a's
+    /// does (`Resident.trainOnSimulatorGradient`). The trainer's characters are the worlds from its first
+    /// (`DeviceActing.first_world`). The walk and its readback are the round's physics phase, as the CPU fleet's walk
+    /// is. Memory: one array's blocks and rows at a time with `gpa`, freed before the return.
+    pub fn walkTrainerWindow(
+        sim: *Sim,
+        comptime M: type,
+        gpa: Allocator,
+        trainer: *z.robot_track_resident.Resident(M),
+        physics_steps: u32,
+    ) !void {
+        const teaches_on_device: bool = trainer.device_acting != null and trainer.simulator_teacher != null;
+        assertf(teaches_on_device, @src(), "walkTrainerWindow: a trainer acting on the device, its teacher made", .{});
+        const teacher: *z.robot_track_resident.SimulatorTeacher = trainer.simulator_teacher.?;
+        const window: *z.robot_track_gradient.Window = &teacher.window;
+        const decisions: u32 = window.options.decisions;
+        const source: WindowRowsSource = .{
+            .first_world = trainer.device_acting.?.first_world,
+            .characters = @intCast(window.sizes.characters),
+            .decisions = decisions,
+        };
+        const width: usize = window.sizes.action_width;
+        const action_count: u32 = sim.counts.action_count;
+        const feature_count: u32 = @intCast(robot.localSize(sim.counts.body_count));
+        const input_count: u32 = 2 * feature_count + @as(u32, robot.root_target_size);
+        const shapes_match: bool = window.sizes.condition_width == input_count and width <= action_count;
+        assertf(shapes_match, @src(), "walkTrainerWindow: a window's conditions of {d} for inputs of {d}, actions " ++
+            "of {d} for the device's {d}", .{ window.sizes.condition_width, input_count, width, action_count });
+        sim.enterTrainerPhase(M, trainer, .physics);
+        defer sim.enterTrainerPhase(M, trainer, .other);
+        // The trackings first: the value of being alive is their mean.
+        try sim.readDecisionRows(gpa, "decision_record_tracking", source, 1, 1, window.tracking);
+        try sim.readDecisionRows(gpa, "decision_record_termination", source, 1, 1, window.termination);
+        const ended: []f32 = try gpa.alloc(f32, window.ended.len);
+        defer gpa.free(ended);
+        try sim.readDecisionRows(gpa, "decision_record_ended", source, 1, 1, ended);
+        for (window.ended, ended) |*row_ended, kept| {
+            row_ended.* = kept != 0;
+        }
+        const walk: robotgpu.WindowWalk = .{
+            .decisions = decisions,
+            .discount = window.options.discount,
+            .counts_survival = window.options.counts_survival,
+            .alive_value = window.aliveValue(),
+        };
+        sim.submitWindowBackward(physics_steps, walk);
+        // Every other row, as the CPU window keeps it.
+        try sim.readDecisionRows(gpa, "decision_record_tracking_weights", source, 1, 1, window.tracking_weights);
+        try sim.readDecisionRows(gpa, "window_choice_gradients", source, action_count, width, window.gradients);
+        try sim.readDecisionRows(gpa, "decision_record_policy_alone", source, action_count, width, window.policy_alone);
+        const conditions: []f32 = window.conditions;
+        try sim.readDecisionRows(gpa, "decision_record_conditions", source, input_count, input_count, conditions);
+        const action_rows: []f32 = try gpa.alloc(f32, window.records.len * width);
+        defer gpa.free(action_rows);
+        try sim.readDecisionRows(gpa, "decision_record_chosen", source, action_count, width, action_rows);
+        for (window.records, 0..) |*record, row| {
+            @memcpy(record.chosen, action_rows[row * width ..][0..width]);
+        }
+        try sim.readDecisionRows(gpa, "decision_record_given_before", source, action_count, width, action_rows);
+        for (window.records, 0..) |*record, row| {
+            @memcpy(record.given_before, action_rows[row * width ..][0..width]);
+        }
+        try sim.readDecisionRows(gpa, "decision_record_given", source, action_count, width, action_rows);
+        for (window.records, 0..) |*record, row| {
+            @memcpy(record.given, action_rows[row * width ..][0..width]);
+        }
+        window.kept = decisions;
+        teacher.walked_on_device = true;
+    }
+
     /// A RECORDED DECISION's END SUBMITTED (nablamimic's N3b): `submitDecisionEnd`'s dispatches, then - where the
     /// simulator keeps a decision record (`robotgpu.Counts.recorded_decision_count`) - the decision's end measured and
     /// kept at the window's decision `recorded_decision` (`robotgpu.keep_decision_end_program`), as the twin's
@@ -2983,6 +3123,18 @@ pub const Sim = struct {
         defer gpa.free(clips_during);
         const counters: robotgpu.WorldIntegersLayout = sim.layout.world_u;
         const judged: bool = exploration_spread == 0;
+        // THE SIMULATOR's GRADIENT's WINDOW (`robot_track_resident.SimulatorTeacher`; nablamimic's N4 on the device):
+        // an exploring call's decisions are its window's, each one's rows and record kept on the device as it is taken
+        // (`keepGivenBefore`, `keepDecisionChoice`, `stepRecordedDecision`), the window walked back after the call
+        // (`walkTrainerWindow`). A judged call keeps nothing.
+        const rolls_window: bool = trainer.simulator_teacher != null and !judged;
+        if (rolls_window) {
+            const window_decisions: u32 = trainer.simulator_teacher.?.window.options.decisions;
+            assertf(decisions == window_decisions, @src(), "a window of {d} decisions, {d} decisions acted", .{
+                window_decisions,
+                decisions,
+            });
+        }
         // How far the pushes' range of speeds has opened, at the training hours the trainer's fleet was told
         // (`robot.PushTop`): 1 throughout for a fleet whose pushes have no line - and whether they have begun, for a
         // fleet whose pushes wait for its training's take-off.
@@ -3146,8 +3298,11 @@ pub const Sim = struct {
             recordMomentsFrom(sim.layout.world_u, first_world, world_integers, decisions_since_replan, moments);
             const record_index: u64 = device_acting.books.written[0];
             trainer.appendBooksStep(moments);
-            // 2  Acting, at the decision's clock.
+            // 2  Acting, at the decision's clock - the action given before it kept first, where a window rolls.
             sim.enterTrainerPhase(M, trainer, .acting);
+            if (rolls_window) {
+                sim.keepGivenBefore(decision);
+            }
             const clock: robotgpu.DecisionClock = .{
                 .number = decision_number,
                 .push_top_share = push_top_share,
@@ -3231,8 +3386,14 @@ pub const Sim = struct {
                 const pose_stride: u32 = pose_records.stride;
                 pose_ring.appendFromSimulator(ring_field, record_index, simulator_numbers, poses_at, pose_stride);
             }
-            // 5  The decision's physics and what follows it.
-            sim.stepDecision(physics_steps, clock);
+            // 5  The decision's physics and what follows it - where a window rolls, the decision's choice and condition
+            //    kept, and its physics recorded and its end measured.
+            if (rolls_window) {
+                sim.keepDecisionChoice(decision);
+                sim.stepRecordedDecision(physics_steps, clock, decision);
+            } else {
+                sim.stepDecision(physics_steps, clock);
+            }
         }
         // The call's last decision in the trainer's counts, from the counters it left.
         if (decisions > 0) {

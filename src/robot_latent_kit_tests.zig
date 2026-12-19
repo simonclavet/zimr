@@ -7758,7 +7758,9 @@ const WorldArrayClasses = struct {
         "decision_record_tracking_weights",      "decision_record_termination_weights",
         "window_choice_gradients",               "stood_positions",
         "stood_velocities",                      "stood_warm_accelerations",
-        "stood_applied_actions",
+        "stood_applied_actions",                 "decision_record_conditions",
+        "decision_record_policy_alone",          "decision_record_chosen",
+        "decision_record_given_before",          "decision_record_given",
     };
     const all = carried ++ compared_composed ++ decision_results ++ compared_by_caller ++ twin_scratch ++
         recomputed_each_step ++ step_record ++ step_backward;

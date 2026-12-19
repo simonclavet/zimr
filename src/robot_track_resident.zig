@@ -1178,6 +1178,10 @@ pub const SimulatorTeacher = struct {
     statistics: gradient.Statistics = .{},
     measures: Measures = .{},
     failed_backwards: u64 = 0,
+    /// Whether the round's window was walked back on a device and its rows read in (`robotgpu_host.Sim
+    /// .walkTrainerWindow`, nablamimic's N4 on the device): the round's training then skips the CPU fleet's walk. Set
+    /// by the walk, cleared by the training.
+    walked_on_device: bool = false,
     /// The critic and what it works in, where the options ask for one (`SimulatorGradient.critic`); null, the window's
     /// constant values every piece's end.
     critic: ?*SimulatorCritic = null,
@@ -6171,9 +6175,15 @@ pub fn Resident(comptime M: type) type {
             if (teacher.critic) |window_critic| {
                 end_values = self.criticEndValues(teacher, window_critic);
             }
-            teacher.window.backward(self.fleet, shares, end_values) catch {
-                teacher.failed_backwards += 1;
-            };
+            // A window walked back on the device came in walked (`walked_on_device`); one rolled on the CPU's fleet is
+            // walked back here.
+            if (teacher.walked_on_device) {
+                teacher.walked_on_device = false;
+            } else {
+                teacher.window.backward(self.fleet, shares, end_values) catch {
+                    teacher.failed_backwards += 1;
+                };
+            }
             teacher.window.addActionRateGradients(shares);
             teacher.statistics = teacher.window.makeTargets();
             teacher.measures = self.measureSimulatorRound(teacher);
@@ -6594,8 +6604,17 @@ pub fn Resident(comptime M: type) type {
             const characters: usize = self.fleet.options.envs;
             assertf(worlds == characters, @src(), "{d} worlds for {d} characters", .{ worlds, characters });
             assertf(self.device_acting == null, @src(), "the learner already acts through a simulator", .{});
-            const walks_back: bool = self.simulator_teacher != null;
-            assertf(!walks_back, @src(), "the simulator's gradient walks back the CPU's fleet: no device acting", .{});
+            // The simulator's gradient on the device (robotgpu_plan.md v8, C3d): its window rolled and walked back
+            // there (`robotgpu_host.Sim.actTrainerOnDevice`, `walkTrainerWindow`) - but what the device's window does
+            // not hold yet is refused by name: the reward's penalties in its objective (D16), and a critic at its end.
+            if (self.simulator_teacher) |teacher| {
+                const window_options: gradient.Options = teacher.window.options;
+                const device_holds_it: bool = window_options.action_rate_weight == 0 and
+                    !window_options.counts_joint_limit and teacher.critic == null;
+                const refusal: []const u8 = "the simulator's gradient on a device: no penalty in its objective, " ++
+                    "no critic at its window's end";
+                assertf(device_holds_it, @src(), "{s}", .{refusal});
+            }
             // The rows go after everything the learner already uses: its buffers as `init` left them, extended.
             var layout_with_rows: kit_mlp.KitLayout = self.buffers_used;
             const policy_rows: Kit.PolicyRows =

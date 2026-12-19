@@ -1431,9 +1431,18 @@ const DeviceCharacters = struct {
         // The planners' plan shape is the simulator's from its start: the knots size every world's plan. A pose
         // student learns from the records' pose commands: the simulator keeps a pose record for each world.
         const has_student: bool = learner.options.flow.student;
+        // The simulator's gradient taught through the device (robotgpu_plan.md v8, C3d): each round's window recorded
+        // there, its physics steps and its decisions.
+        const window_decisions: u32 = if (learner.simulator_teacher) |simulator_teacher|
+            simulator_teacher.window.options.decisions
+        else
+            0;
+        const physics_steps: u32 = @intCast(fleet.options.decide_every);
         const simulator_shape: robotgpu.SimShape = .{
             .plan = teacher.planning.shape,
             .records_pose_commands = has_student,
+            .recorded_steps = window_decisions * physics_steps,
+            .recorded_decisions = window_decisions,
         };
         var simulator: robotgpu_host.Sim = try .initGpuTracking(
             gpa,
@@ -1569,6 +1578,11 @@ const DeviceCharacters = struct {
             &characters.events,
             recording,
         );
+        // The simulator's gradient's window, rolled by that call where it explored, walked back on the device.
+        const rolled_a_window: bool = learner.simulator_teacher != null and noise_scale != 0;
+        if (rolled_a_window) {
+            try characters.simulator.walkTrainerWindow(zn_mlp, gpa, learner, physics_steps);
+        }
         learner.acting_steps += decisions;
     }
 };

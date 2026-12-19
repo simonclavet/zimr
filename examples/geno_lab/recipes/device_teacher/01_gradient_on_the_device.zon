@@ -1,0 +1,48 @@
+// DEC 18 (robotgpu_plan.md v8, C3d): N4a's teacher with its window rolled and walked back on the device - the
+// second gradient hour's recipe (zig-out/windows/ninth/gradient_dec9/02_policy_alone) with its physics on the device:
+// each round's 32 decisions of 256 characters acted through the simulator on the GPU, each decision's rows and record
+// kept there, the window walked back there (`robotgpu_host.Sim.walkTrainerWindow`), then N4a's own clip, PODS's
+// targets and the regression. What the device's window does not hold yet is off: the reward's penalties in its
+// objective, a critic at its end.
+// THE QUESTION: does N4a learn through the device's window as it learns through the CPU fleet's - at what pace, and
+// with the CPU left free? Read against the second gradient hour at equal rounds.
+// NOT LAUNCHED: dry-run by day; a run of its own waits on Simon's word.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - targets from the policy alone.
+            .simulator_gradient = .{ .enabled = true },
+            .teacher = .{},
+            .phases = .{},
+            // The characters on the device, a stiffness per limb in each action; decisions at 30 Hz over 60 Hz
+            // physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .device,
+            .physics_threads = 7,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character, then the regression's steps of 1,024 choices.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide; the world model unused, at its smallest.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference, drawn
+            // toward the stretches failing now; no push, no blend, no fallen start, no life after a loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{ .stop_after_hours = 2.5, .stop_after_training_rounds = 2000, .save_minutes = 10 },
+}

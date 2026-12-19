@@ -358,6 +358,13 @@ fn localSizeOf(counts: Counts) u32 {
     return @intCast(robot.localSize(counts.body_count));
 }
 
+/// The policy's inputs of one world for a model of `counts` (`policy_inputs`): the goal's features, the root target's
+/// slots, the state's features. A function of its own, not an item kind's size asked of another: a kernel's call graph
+/// may hold no cycle (`decision_record_inputs`, `keep_decision_condition`).
+fn policyInputCountOf(counts: Counts) u32 {
+    return 2 * localSizeOf(counts) + @as(u32, robot.root_target_size);
+}
+
 /// A pose record's layout for a model of `counts` (`robot.PoseRecordLayout`): its joints' numbers and its limbs.
 /// Read only where the records carry pose commands (`Counts.record_pose_command_numbers` above 0).
 fn poseRecordLayoutOf(counts: Counts) robot.PoseRecordLayout {
@@ -487,10 +494,11 @@ pub const ItemKind = enum {
     /// A number of an action (`Counts.action_count`), where a record is kept.
     adjoint_actions,
     /// THE DECISION RECORD's (nablamimic's N3b, `Counts.recorded_decision_count`): for each recorded decision, decision
-    /// after decision, a number a dof, a number, and a number of the action.
+    /// after decision, a number a dof, a number, a number of the action, and the policy's inputs.
     decision_record_dofs,
     decision_record_numbers,
     decision_record_actions,
+    decision_record_inputs,
     /// WHERE A WORLD STOOD before its window was walked back (`keep_window_stood`), where a decision record is kept:
     /// its coordinates, a number a dof, a number of the action.
     stood_coordinates,
@@ -530,7 +538,7 @@ pub const ItemKind = enum {
             // Two halves of robot_track's `local` each: the character's, and the reference's.
             .observations => 2 * localSizeOf(counts),
             // The policy's inputs (`policy_inputs`): the goal's features, the root target's slots, the state's.
-            .policy_input_numbers => 2 * localSizeOf(counts) + @as(u32, robot.root_target_size),
+            .policy_input_numbers => policyInputCountOf(counts),
             // One record of the learner's ring (`record_rows`): the character's half of an observation, the action,
             // the reference's clock - its playhead, its placement, its blend - and the root's world pose.
             .record_floats => localSizeOf(counts) + counts.action_count + record_clock_numbers +
@@ -571,6 +579,7 @@ pub const ItemKind = enum {
             .decision_record_dofs => counts.recorded_decision_count * counts.dof_count,
             .decision_record_numbers => counts.recorded_decision_count,
             .decision_record_actions => counts.recorded_decision_count * counts.action_count,
+            .decision_record_inputs => counts.recorded_decision_count * policyInputCountOf(counts),
             // Where a world stood: one copy of each, where a decision record is kept.
             .stood_coordinates => if (counts.recorded_decision_count > 0) counts.coordinate_count else 0,
             .stood_dofs => if (counts.recorded_decision_count > 0) counts.dof_count else 0,
@@ -642,6 +651,7 @@ pub const ItemKind = enum {
             .decision_record_dofs,
             .decision_record_numbers,
             .decision_record_actions,
+            .decision_record_inputs,
             .stood_coordinates,
             .stood_dofs,
             .stood_actions,
@@ -1391,6 +1401,16 @@ pub const WorldStateLayout = extern struct {
     /// THE WINDOW's GRADIENT IN EACH CHOICE (`keep_choice_gradient`; the CPU window's `gradients`): the objective's
     /// gradient in the policy's choice at each recorded decision, the action's numbers each.
     window_choice_gradients: WorldArray(.world_f, .decision_record_actions) = .{},
+    /// THE ACTING's ROWS (nablamimic's N4 on the device; the CPU window's `keepChoice`): each recorded decision's
+    /// condition - the policy's inputs it acted from (`policy_inputs`) - its policy alone, the choice before its
+    /// exploration's noise (`clean_chosen_actions`), its choice (`chosen_actions`), and the action given before it and
+    /// at it (`actions`, kept around the decision's giving): what the host's targets and label step read
+    /// (`keep_given_before`, `keep_decision_choice`, `keep_decision_condition`).
+    decision_record_conditions: WorldArray(.world_f, .decision_record_inputs) = .{},
+    decision_record_policy_alone: WorldArray(.world_f, .decision_record_actions) = .{},
+    decision_record_chosen: WorldArray(.world_f, .decision_record_actions) = .{},
+    decision_record_given_before: WorldArray(.world_f, .decision_record_actions) = .{},
+    decision_record_given: WorldArray(.world_f, .decision_record_actions) = .{},
     /// WHERE THE WORLD STOOD before its window was walked back (`keep_window_stood`, `restore_window_stood`; the CPU
     /// window's `stood`): its coordinates, velocities, Newton's warm start and applied action - the walk remakes each
     /// recorded step's start over them.
@@ -6315,6 +6335,8 @@ pub const servo_backward_program = program.servo_backward_program;
 pub const decision_step_backward_program = program.decision_step_backward_program;
 pub const decision_blend_backward_program = program.decision_blend_backward_program;
 pub const keep_decision_end_program = program.keep_decision_end_program;
+pub const keep_given_before_program = program.keep_given_before_program;
+pub const keep_decision_choice_program = program.keep_decision_choice_program;
 pub const window_survival_program = program.window_survival_program;
 pub const window_decision_end_program = program.window_decision_end_program;
 pub const keep_choice_gradient_program = program.keep_choice_gradient_program;
@@ -7438,6 +7460,14 @@ fn planNumberAt(world: u32, point: PlanPoint, number: u32) f32 {
 /// (`Counts.record_pose_command_numbers`). A run without a student keeps none, and does none of the work.
 fn recordsCleanDecisions() bool {
     return params.counts.record_pose_command_numbers > 0;
+}
+
+/// Whether each decision's choice is kept before its exploration's noise (`clean_chosen_actions`): where the records
+/// keep clean decisions (`recordsCleanDecisions`), and where a decision record is kept - the simulator's gradient takes
+/// its targets from the policy alone (`keep_decision_choice`). The rest of a clean decision - its clean action, its
+/// clean aim - is the pose records' alone.
+fn keepsCleanChoice() bool {
+    return recordsCleanDecisions() or params.counts.recorded_decision_count > 0;
 }
 
 /// A WHOLE-ACTION PLAN's ACTION at decision `plan_decision` (`robot.PlanForm.whole_actions`), written into `actions` -
@@ -8747,7 +8777,7 @@ pub fn explore_actions(invocation: u32) void {
     if (world >= params.counts.world_count) {
         return;
     }
-    const keeps_own_choice: bool = recordsCleanDecisions() and !studentActsIn(world);
+    const keeps_own_choice: bool = keepsCleanChoice() and !studentActsIn(world);
     if (keeps_own_choice) {
         const chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.chosen_actions;
         const clean_chosen_actions: WorldArray(.world_f, .actions) = params.layout.world_f.clean_chosen_actions;
@@ -11182,6 +11212,58 @@ pub fn keep_episode_end(invocation: u32) void {
     const episode_ended: bool = flags & episodeFlagBit(.finished) != 0;
     const place: u32 = params.options.recorded_decision;
     params.layout.world_f.decision_record_ended.store(world, place, if (episode_ended) 1.0 else 0.0);
+}
+
+/// THE ACTION GIVEN BEFORE THE RECORDED DECISION, KEPT, one invocation per world and number of the action, before the
+/// decision's giving moves it (`give_program`): `actions` into `decision_record_given_before` at the record's decision
+/// (the CPU window's `Choice.given_before`).
+pub fn keep_given_before(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.action_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const kept: u32 = params.options.recorded_decision * params.counts.action_count + handled.element;
+    state.decision_record_given_before.store(handled.world, kept, state.actions.load(handled.world, handled.element));
+}
+
+/// A number kept in a window's row as the CPU window keeps it (`Window.keepChoice`): one not finite as zero.
+fn finiteOrZero(number: f32) f32 {
+    return if (isFinite(number)) number else 0;
+}
+
+/// THE RECORDED DECISION's CHOICE KEPT, one invocation per world and number of the action, after its giving: the
+/// policy alone - the choice before its exploration's noise (`clean_chosen_actions`, `keepsCleanChoice`) - and the
+/// choice (`chosen_actions`), each a number not finite kept as zero, as the CPU window keeps them; and the action it
+/// was given as (`actions`).
+pub fn keep_decision_choice(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.action_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const number: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const kept: u32 = params.options.recorded_decision * params.counts.action_count + number;
+    state.decision_record_policy_alone.store(world, kept, finiteOrZero(state.clean_chosen_actions.load(world, number)));
+    state.decision_record_chosen.store(world, kept, finiteOrZero(state.chosen_actions.load(world, number)));
+    state.decision_record_given.store(world, kept, state.actions.load(world, number));
+}
+
+/// THE RECORDED DECISION's CONDITION KEPT, one invocation per world: the policy's inputs it acted from
+/// (`policy_inputs`, the goal then the state) into `decision_record_conditions` at the record's decision.
+pub fn keep_decision_condition(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const input_count: u32 = policyInputCountOf(params.counts);
+    const first_kept: u32 = params.options.recorded_decision * input_count;
+    var input: u32 = 0;
+    while (input < input_count) : (input += 1) {
+        state.decision_record_conditions.store(world, first_kept + input, state.policy_inputs.load(world, input));
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------------------
