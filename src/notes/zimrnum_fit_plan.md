@@ -728,3 +728,22 @@ menu, size presets, the hidden units' curves, `Group` fan-out, a job-length slid
       background-pipeline imports, the runner answers them (ready, 0 ms), the census counts a background create as a
       compute pipeline's. And on a trap the runner now prints the wasm's own output (the assert's text, from js_log
       and fd_write) and every import it had no shim for - before, a trap showed only a stack.
+- Dec 18 - Simon, from the S23 FE (the readme's launcher): the UI lint's "'zimrnum fit - training in a job' content
+  (580px) is >3x its viewport (63px)" - "fix this ui sizing error". G7's phone layout, found: the readme's 16:9 frame
+  on an upright S23 FE is 384 x 216 CSS px, and the stacked layout gave the panel 95 px (63 inside) and the drawing
+  none (the loss chart's 90 px floor took the plot window). Reproduced exactly in a browser at 384 x 216. Done:
+    - `pageLayout` stacks only on a narrow canvas taller than it is wide; a narrow one wider than tall goes side by
+      side, the panel at 45% (`narrow_panel_share`; 36% on a desktop, `wide_panel_share`).
+    - A panel shorter than 28 font sizes (`short_panel_font_sizes`) shows one section at a time, picked from a combo
+      (`drawShortPanel`, `PanelSection`): the training (machine and drawing), the network, the readout, the GPU check.
+      Not tabs: four names need about 200 px of bar, the panel has about 150, and ui.zig drops a tab that does not
+      fit - `TabFittingPolicy.resize_down`, the documented default, is not wired (ui.zig:24907).
+    - A plot window shorter than 20 font sizes (`short_plot_font_sizes`) gives the loss chart only its share and
+      draws no legends, which covered half the drawing.
+    - THE SAVE OVERLAY: it was parked on `getItemRectMin/Max` after the button, and a button scrolled out of its
+      window is not laid out - `buttonImpl` returns before writing `last_item_rect` (ui.zig:29624) - so the invisible
+      link sat over the item before it. It is set now only when `getItemID()` is the button's id, hidden otherwise,
+      and hidden while the short panel shows another section.
+    - Checked in the browser pane at 384 x 216, 384 x 400, 384 x 700, 600 x 338, 832 x 468 and 1200 x 720: no lint;
+      the overlay on the button when shown, hidden when not. lint clean, the web and Windows builds green, the
+      smoke (`smoke-test -Dfocus=zimrnum_fit`) passed, live bytes 0 -> 0. The phone itself is still Simon's (G7).

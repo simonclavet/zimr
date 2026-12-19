@@ -64,6 +64,10 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 /// The machines a network trains on, numbered for the panel's radio buttons.
 const Machine = enum(i32) { cpu = 0, gpu = 1 };
 
+/// THE SHORT PANEL's SECTIONS (`drawShortPanel`), one shown at a time, numbered for its combo.
+const PanelSection = enum(i32) { training = 0, network = 1, readout = 2, gpu_check = 3 };
+const panel_section_names = [_][]const u8{ "the training", "the network", "the readout", "the GPU check" };
+
 /// THE GPU's KERNELS: the plain dense network's, its loss and both optimisers - this page's entries in build.zig, each
 /// translated for the device: WGSL in a browser, the kernel file's SPIR-V natively. `dense_fwd`, the forward with no
 /// blocks, is the device check's alone: its forward probe sets it beside the blocked one (`ForwardProbe`).
@@ -124,6 +128,19 @@ const gpu_color: Color = z.colors.violet_400;
 const loss_chart_share: f32 = 0.28;
 const smallest_loss_chart_height: f32 = 90.0;
 const smallest_loss_shown: f64 = 1.0e-12;
+/// THE PANEL's SHARE OF THE WIDTH, side by side with the plot (`pageLayout`): on a desktop, and on a narrow canvas
+/// wider than it is tall - the readme's 16:9 frame on an upright phone, 384 x 216 - where the plot over the panel left
+/// the panel 63 px to show a 580 px list. A narrow canvas gives the panel more, or its lines would be a word or two.
+const wide_panel_share: f32 = 0.36;
+const narrow_panel_share: f32 = 0.45;
+/// THE SHORT PANEL (`drawPanel`): one shorter than this many font sizes shows one section at a time. The list is about
+/// 47 font sizes tall (580 px at 12.3 px) and the GPU check's results add up to 13 lines of 1.4, while the UI's lint
+/// asks a window's content to stay within three times what the window shows.
+const short_panel_font_sizes: f32 = 28.0;
+/// THE SHORT PLOT (`drawPlot`): a plot window shorter than this many font sizes - 200 px beside the short panel on a
+/// 384 x 216 canvas - gives the drawing the room: the loss chart takes its share without its least height, and neither
+/// plot has a legend, whose box would cover half the drawing.
+const short_plot_font_sizes: f32 = 20.0;
 /// How quickly the frames' average follows each frame: a twentieth of the way.
 const frame_average_rate: f32 = 0.05;
 /// THE GPU's BATCH, STEERED ON THE FRAMES (`steerStepsPerBatch`). A frame past this is late - a 60 Hz frame is
@@ -390,6 +407,8 @@ const State = struct {
     speed_log_offered_length: usize,
     /// The GPU measured against the twin, on the panel's request (`DeviceCheck`).
     device_check: DeviceCheck,
+    /// The section a short panel shows (`drawShortPanel`).
+    panel_section: PanelSection,
 };
 
 /// The speed log's head: where it was made - a browser or native, the build's mode, whether jobs had workers at the
@@ -551,6 +570,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .speed_log = speed_log,
         .speed_log_offered_length = 0,
         .device_check = .{ .gpu_numbers = check_gpu_numbers, .twin_numbers = check_twin_numbers },
+        .panel_section = .training,
     };
 }
 
@@ -1369,7 +1389,8 @@ fn takeShape(s: *State, wanted: Settings) void {
     s.fresh_start_due = true;
 }
 
-/// Where the plot and the panel go: side by side on a desktop, the plot over the panel on a narrow screen.
+/// Where the plot and the panel go: the plot over the panel on a narrow canvas taller than it is wide (a phone held
+/// upright, the page its own), side by side on any other.
 const Layout = struct {
     plot_position: Vec2,
     plot_size: Vec2,
@@ -1381,26 +1402,29 @@ const Layout = struct {
 fn pageLayout(viewport_width: f32, viewport_height: f32) Layout {
     const margin: f32 = 8.0;
     const is_narrow: bool = ui.Ui.isNarrow(viewport_width);
-    if (is_narrow) {
+    const is_upright: bool = viewport_height > viewport_width;
+    const stacks: bool = is_narrow and is_upright;
+    if (stacks) {
         const plot_height: f32 = viewport_height * 0.45;
-        const narrow_layout: Layout = .{
+        const stacked_layout: Layout = .{
             .plot_position = .{ margin, margin },
             .plot_size = .{ viewport_width - 2.0 * margin, plot_height },
             .panel_position = .{ margin, plot_height + 2.0 * margin },
             .panel_size = .{ viewport_width - 2.0 * margin, viewport_height - plot_height - 3.0 * margin },
             .panel_characters = 30.0,
         };
-        return narrow_layout;
+        return stacked_layout;
     }
-    const panel_width: f32 = @min(460.0, viewport_width * 0.36);
-    const wide_layout: Layout = .{
+    const panel_share: f32 = if (is_narrow) narrow_panel_share else wide_panel_share;
+    const panel_width: f32 = @min(460.0, viewport_width * panel_share);
+    const side_by_side_layout: Layout = .{
         .plot_position = .{ margin, margin },
         .plot_size = .{ viewport_width - panel_width - 3.0 * margin, viewport_height - 2.0 * margin },
         .panel_position = .{ viewport_width - panel_width - margin, margin },
         .panel_size = .{ panel_width, viewport_height - 2.0 * margin },
         .panel_characters = 28.0,
     };
-    return wide_layout;
+    return side_by_side_layout;
 }
 
 /// THE STROKE: while the plot is held, the drawing takes the line from where the pointer was to where it is. A
@@ -1422,7 +1446,7 @@ fn drawWithThePointer(u: ui.Ui, s: *State) void {
 
 /// THE LOSS OVER THE SECONDS, on a log scale - a point per landing (`recordLoss`) - one line for each machine: its
 /// slope is how fast the network learns, and at a flip the slope changes colour and steepness, never level.
-fn drawLossChart(u: ui.Ui, s: *State, size: Vec2) void {
+fn drawLossChart(u: ui.Ui, s: *State, size: Vec2, has_legend: bool) void {
     const has_a_line: bool = s.loss_count >= 2;
     if (!has_a_line) {
         u.dummy(size);
@@ -1459,6 +1483,7 @@ fn drawLossChart(u: ui.Ui, s: *State, size: Vec2) void {
     defer u.popId();
     plot_ui.show(u, &s.loss_plot_state, size, &loss_series, .{
         .interactive = false,
+        .show_legend = has_legend,
         .auto_fit = true,
         .y_log = true,
         .x_label = "seconds",
@@ -1466,7 +1491,7 @@ fn drawLossChart(u: ui.Ui, s: *State, size: Vec2) void {
     });
 }
 
-fn drawPlot(u: ui.Ui, s: *State, layout: Layout) void {
+fn drawPlot(u: ui.Ui, s: *State, layout: Layout, font_size: f32) void {
     for (&s.drawing_ys, &s.network_ys, s.drawing.targets, s.curve) |*drawing_y, *network_y, target, output| {
         drawing_y.* = target;
         network_y.* = output;
@@ -1491,21 +1516,26 @@ fn drawPlot(u: ui.Ui, s: *State, layout: Layout) void {
     u.setNextWindowPos(layout.plot_position, .{});
     u.setNextWindowSize(layout.plot_size, .{});
     const plot_flags: ui.WindowFlags = .{ .no_title_bar = true, .no_move = true, .no_resize = true };
+    // A short window (`short_plot_font_sizes`) gives the drawing the room.
+    const plot_is_short: bool = layout.plot_size[1] < short_plot_font_sizes * font_size;
+    const least_loss_height: f32 = if (plot_is_short) 0.0 else smallest_loss_chart_height;
+    const has_legends: bool = !plot_is_short;
     if (u.window("the drawing", .{ .flags = plot_flags })) |window| {
         defer window.close();
         // The drawing above, the loss chart under it.
         const available: Vec2 = u.getContentRegionAvail();
-        const loss_height: f32 = @max(smallest_loss_chart_height, available[1] * loss_chart_share);
+        const loss_height: f32 = @max(least_loss_height, available[1] * loss_chart_share);
         const spacing: f32 = u.style().item_spacing[1];
         // A short window leaves the drawing no height rather than a negative one.
         const drawing_size: Vec2 = .{ available[0], @max(0.0, available[1] - loss_height - spacing) };
         plot_ui.show(u, &s.plot_state, drawing_size, shown_series, .{
             .interactive = false,
+            .show_legend = has_legends,
             .x_label = "x - drag across to draw",
             .y_label = "y",
         });
         drawWithThePointer(u, s);
-        drawLossChart(u, s, .{ available[0], loss_height });
+        drawLossChart(u, s, .{ available[0], loss_height }, has_legends);
     }
 }
 
@@ -1673,10 +1703,19 @@ fn drawReadout(u: ui.Ui, s: *State, time: f32) void {
         z.userfile.offerDownload(s.speed_log.items, speed_log_name);
         s.speed_log_offered_length = s.speed_log.items.len;
     }
-    _ = u.button("save the log", .{});
-    const save_min: Vec2 = u.getItemRectMin();
-    const save_max: Vec2 = u.getItemRectMax();
-    z.userfile.setSaveRect(save_min[0], save_min[1], save_max[0] - save_min[0], save_max[1] - save_min[1]);
+    // A button scrolled out of the panel is not laid out, and the last item is then the one before it: the overlay goes
+    // over the button only when the last item is the button, and is hidden otherwise - or it would take that item's
+    // taps.
+    const save_label: []const u8 = "save the log";
+    _ = u.button(save_label, .{});
+    const save_button_is_shown: bool = u.getItemID() == u.getId(save_label);
+    if (save_button_is_shown) {
+        const save_min: Vec2 = u.getItemRectMin();
+        const save_max: Vec2 = u.getItemRectMax();
+        z.userfile.setSaveRect(save_min[0], save_min[1], save_max[0] - save_min[0], save_max[1] - save_min[1]);
+    } else {
+        z.userfile.hideSave();
+    }
     drawOrbitingDot(u, time);
 }
 
@@ -1728,17 +1767,8 @@ fn drawNetwork(u: ui.Ui, s: *State) void {
     }
 }
 
-fn drawPanel(u: ui.Ui, s: *State, layout: Layout, time: f32) void {
-    u.setNextWindowPos(layout.panel_position, .{});
-    u.setNextWindowSize(layout.panel_size, .{});
-    const panel_flags: ui.WindowFlags = .{ .no_move = true, .no_resize = true };
-    const panel_title: []const u8 = "zimrnum fit - training in a job";
-    const window: ui.WindowHandle = u.window(panel_title, .{ .flags = panel_flags }) orelse return;
-    defer window.close();
-    drawMachine(u, s);
-    drawDeviceCheck(u, s);
-    drawAlgorithm(u, s);
-    drawNetwork(u, s);
+/// The drawing's two buttons: wipe it, or start from a sine.
+fn drawDrawing(u: ui.Ui, s: *State) void {
     u.separatorText("Drawing");
     if (u.button("Clear", .{})) {
         s.drawing.clear();
@@ -1747,6 +1777,61 @@ fn drawPanel(u: ui.Ui, s: *State, layout: Layout, time: f32) void {
     if (u.button("Sine", .{})) {
         s.drawing.drawSine();
     }
+}
+
+/// THE SHORT PANEL (`short_panel_font_sizes`): one section at a time, picked from a combo - what a finger reaches for
+/// first, the network, the readout, the GPU check. Not tabs: the four names need about 200 px of tab bar, the panel
+/// beside a 384 px canvas's plot has about 150, and the UI drops a tab that does not fit rather than shrinking it. The
+/// readout's Save overlay is a real link laid over its button, so while another section shows it is hidden - left
+/// where it was, it would take the taps meant for that section's widgets (`z.userfile`).
+fn drawShortPanel(u: ui.Ui, s: *State, time: f32) void {
+    var section_index: i32 = @backingInt(s.panel_section);
+    if (u.combo("shows", &section_index, &panel_section_names, .{})) {
+        s.panel_section = @fromBackingInt(section_index);
+    }
+    switch (s.panel_section) {
+        .training => {
+            drawMachine(u, s);
+            drawDrawing(u, s);
+        },
+        .network => {
+            drawAlgorithm(u, s);
+            drawNetwork(u, s);
+        },
+        .readout => drawReadout(u, s, time),
+        .gpu_check => drawDeviceCheck(u, s),
+    }
+    const readout_is_shown: bool = s.panel_section == .readout;
+    if (!readout_is_shown) {
+        z.userfile.hideSave();
+    }
+}
+
+/// THE PANEL: its sections in a list, or - a panel too short to hold the list (`short_panel_font_sizes`) - one at a
+/// time.
+fn drawPanel(
+    u: ui.Ui,
+    s: *State,
+    layout: Layout,
+    font_size: f32,
+    time: f32,
+) void {
+    u.setNextWindowPos(layout.panel_position, .{});
+    u.setNextWindowSize(layout.panel_size, .{});
+    const panel_flags: ui.WindowFlags = .{ .no_move = true, .no_resize = true };
+    const panel_title: []const u8 = "zimrnum fit - training in a job";
+    const window: ui.WindowHandle = u.window(panel_title, .{ .flags = panel_flags }) orelse return;
+    defer window.close();
+    const panel_is_short: bool = layout.panel_size[1] < short_panel_font_sizes * font_size;
+    if (panel_is_short) {
+        drawShortPanel(u, s, time);
+        return;
+    }
+    drawMachine(u, s);
+    drawDeviceCheck(u, s);
+    drawAlgorithm(u, s);
+    drawNetwork(u, s);
+    drawDrawing(u, s);
     drawReadout(u, s, time);
 }
 
@@ -1774,9 +1859,9 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, z.colors.slate_900);
     const u: ui.Ui = s.ui_host.begin(f);
     const layout: Layout = pageLayout(f.window.widthf(), f.window.heightf());
-    _ = u.scaleToViewport(layout.panel_size[0], layout.panel_characters);
-    drawPlot(u, s, layout);
-    drawPanel(u, s, layout, f.time.time);
+    const font_size: f32 = u.scaleToViewport(layout.panel_size[0], layout.panel_characters);
+    drawPlot(u, s, layout, font_size);
+    drawPanel(u, s, layout, font_size, f.time.time);
     s.ui_host.render(f);
     z.endDrawing(f.gl);
 }
