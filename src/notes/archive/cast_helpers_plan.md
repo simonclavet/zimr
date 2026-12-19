@@ -135,3 +135,8 @@ Then, in order:
   the old names (the type signal, `redundant-cast`'s `int` - which had also caught std.Random's `random.int(u32)`,
   hence a `lint:off` in robot_track_resident.zig that now suppresses nothing - and `renamed-zm`'s reading of
   zimrmath's own identifiers, since zimrmath imports no zm). Both other sessions were told.
+- **Dec 19, the last checks.** After step 4: the lint gate with both rules enforced, the linter's 130 tests, `check`,
+  `zm-gpu` and zimrmath's tests all green; every example's web page built at least once since step 4 - the runs'
+  only failures were Zig failing to read one of its own std files (`unable to load "...": Unexpected`, a different
+  file each time and more often the more builds ran at once, three sessions sharing the machine) and, in the last
+  run, other sessions' files caught mid-edit. Pushed by the robot session in 6c3dad60. Plan archived.

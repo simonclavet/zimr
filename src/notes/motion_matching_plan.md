@@ -1,0 +1,847 @@
+# motion_matching_plan.md - flomo's motion matching, native to zimr
+
+STATUS (Dec 19, v11 DRAFT, under review): written after a full read of flomo and a survey of zimr. NOTHING IS
+IMPLEMENTED.
+  * D1 DECIDED (section 9): motion matching first, no machine learning, the feet included, and the product a page
+    where dropped BVH or FBX becomes a controllable character at once. That settled D8 and D11 too.
+  * D2 DECIDED: any humanoid skeleton; capsules first, then Geno's mesh, then the FBX's own skin.
+  * D3 DECIDED: a starter set on arrival, which a drop replaces.
+  * D4 DECIDED: build on character_flow now, by additions; consolidate the skeleton copies later.
+  * D5 DECIDED: the ball tree in zimrnum, beside its nearest-neighbour measures.
+  * D16 DECIDED: the 2-D ball-tree lab, built with the tree in MM1.
+  * D14 DECIDED: guess the up axis, a units selector (auto by default), FBX's own settings, the stick's speed from
+    the data.
+  * D15 DECIDED: a drop of another skeleton replaces the database; within one drop the first skeleton wins.
+  * D6 DECIDED: one configurable anchor, flomo's and Holden's as presets, the hips and the root motion from one
+    trajectory.
+  * D7 DECIDED: flomo's two blend modes ported and configurable; inertialisation later, as a third mode.
+  * D9 DECIDED: fix flomo's plain bugs, unify its doubled definitions, F8 a switch off by default.
+  * D10 is asked next. The other open decisions are asked one at a time; the plan is revised after each and called
+    final only when Simon agrees with all of them, and implementation waits for his go (claude.md, "MAKE A PLAN").
+  * The robot work (`robotgpu_plan.md`, v8) stays the current plan until Simon names this one.
+
+## 0. In one paragraph
+
+flomo (`C:\dev\tests202601\Flomo`, C++20 + raylib + libtorch, Jan 28 to Mar 22 2026) is Simon's motion-matching
+testbed. Its motion matching:
+  * builds a database over Geno-skeleton clips: 12 kinds of features, normalised per kind;
+  * searches it by brute force every 0.1-0.23 s;
+  * plays up to ten blend cursors, each a copied 0.3 s segment of "pose features", their weights eased by double
+    springs;
+  * filters the blended pose by "lookahead dragging", moves the root from a "magic anchor", and keeps the feet with
+    "virtual toes" (speed clamps, timed unlocking) and a two-bone leg IK.
+Around it sit a GlimpseFlow + GlimpseDecompressor pair that can replace the search by a flow-matching generator,
+and - uncommitted, Mar 22 - a K-ary ball tree meant to make the search sublinear.
+zimr has no motion matching, but has most of what it stands on: BVH and FBX, a skeleton-and-take type with
+mirroring and filters (`character_flow.zig`), the double spring and two-axis rotations (zm), Geno's skinned look
+(`geno_dance`), gamepads, file input (drop and pick, browser and Windows), jobs, and a numerics library. This plan
+builds a page where BVH or FBX takes are dropped and a character, steered by motion matching over them, appears at
+once:
+  * flomo's motion matching ported faithfully - its feet included, no learning - as one engine file and one
+    example, measured;
+  * each generic piece placed where zimr's other code can use it;
+  * then improvements, one measured change at a time.
+
+## 1. The goal, and what done means
+
+THE GOAL (Simon, Dec 19, D1): "I want to focus on motion matching first. No machine learning. Including the clever
+foot ik velocity representation. The end result of this example would be a web app in which we can drop bvh of fbx
+and get a controllable character immediately".
+
+The flow, on the web first and on Windows from the same source:
+  * Drop one or more BVH or FBX takes of one skeleton.
+  * They are read and prepared off the frame, in workers.
+  * A character appears as soon as the first take is ready. Keys, a gamepad or touch sticks steer it - a velocity
+    and an aim direction - by motion matching over what was dropped.
+  * It behaves as flomo does: cursors, lookahead dragging, the anchor, the virtual toes and the leg IK.
+  * Further drops of the same skeleton grow the database; a drop of another skeleton replaces it (D15).
+
+THE GATES (each has its test or measurement in section 8):
+  M-G1  THE PORT DOES WHAT FLOMO DOES. Played back exactly, one cursor at a time, the controller reproduces the
+        database's poses (to 1e-5). The query's current-pose features equal the database row of the frame being
+        played (to 1e-4). The search returns the brute-force answer. Optional (D10): flomo's own numbers for the
+        same clip, matched.
+  M-G2  THE CONTROLLER IS GOOD. On a scripted input course (straight, turns, stops, strafes, an aim held while
+        moving): foot slip, joint jitter, the largest pose pop, and the gap between the root's velocity and the
+        wanted one. Each is read as a ratio to the data's own (`character_flow.MotionMeasures`), and the course is
+        repeated bitwise.
+  M-G3  DROP TO CONTROL. Measured from the drop to a controllable character:
+        * one 4-minute LAFAN1-resolved take (about 80 MB of text) on the laptop's Chrome, within a bar set from
+          the first measurement (MM6);
+        * the page at 60 fps throughout, the reading and preparing in workers;
+        * several takes dropped together: control as soon as the first is ready;
+        * the phone: a smaller take, the same rules, and the search under a millisecond.
+  M-G4  THE TREE. On every query of the course and on every database row, the ball tree returns the brute force's
+        frame; its speed-up is measured on the largest database the native build loads.
+  M-G5  WHAT A DROP MAY BE (D2: any humanoid). Each fixture of MM0 gives a standing, steerable character of the right
+        size and up axis, or a refusal that names what is missing: Geno, a Mixamo FBX, an inch-unit BVH at
+        120 fps, a Z-up file, a skeleton without toe joints.
+
+## 2. Inventory of flomo
+
+### 2.0 Where it is and what state it is in
+* `C:\dev\tests202601` is github.com/simonclavet/tests202601 at `2ac1660` (Feb 26), plus uncommitted work of Mar 22:
+  `Flomo/src/balltree.h` rewritten (648+, 391-), the previous version kept as `balltree_old.h`, and
+  `flomo.cpp:4518-4519` turned on: `TestBallTree(); if (true) return 0;`. **As the tree stands, the GUI never
+  opens** - flomo runs the ball-tree benchmark and exits.
+* `BallTreeTestbed/` (Mar 22): a raylib window that collects clicked points - the start of a 2-D ball-tree
+  visualiser - with an earlier copy of balltree.h and an `array2d.h`.
+* The rest of the repository is not motion matching:
+  * `FlomoGMR` is a GMR retargeter (Xsens to Geno), already mined by zimr's retarget arc (claude.md, "CHECK
+    WHETHER THE REFERENCE ALREADY SOLVED IT").
+  * `goforest` and `gogus` are Go, already zimr's `goban`.
+* Code: about 27,000 lines of C++ in `Flomo/src`. `networksOldExperiments.h` (4,588) is included nowhere and no
+  longer compiles. Much of the non-motion-matching code descends from Holden's BVHView and GenoView (the parser,
+  scrubber, capsule renderer, profiler, geno_renderer, shaders, scripts) - which zimr already ported its own way
+  (`mocap_plan.md`).
+* Data on disk (`Flomo/data`):
+  * `lafan/bvh`: 77 takes of LAFAN1-resolved on Geno - 75 joints (40 of them fingers), 60 fps, 6 channels on
+    every joint; 978,767 frames, 271 minutes (walk 48, run 16, sprint 9, aiming 23, obstacles 62, dance 25, fight
+    20, push 18, fall 15, ground 14, multiple 10, jumps 8). zimr's robot work already reads these
+    (`robotgpu_plan.md` D26; 14 of them copied to `zig-out/windows/ninth/lafan`).
+  * `lafan/fbx`, `motorica-retarget` (Geno.fbx, bind and stance), `Geno.bin`.
+  * `timi/`: about 380 Xsens FBX captures from a game studio's motion-matching shoot (idle, strafing, sprint, jump,
+    dodge, combo, parry, stairs), plus a few converted `xs_*.fbx.bvh`. Their licence is unknown: they stay local,
+    never in a page and never in git (D2).
+* No trained network weights exist anywhere: `saved/` is gitignored and empty. A port of the networks retrains.
+
+### 2.1 The database, built offline (`anim_database.h`, `AnimDatabaseRebuild` :1380-2721)
+All clips must share the first clip's joint count. Joints are found by candidate names (:1470-1496): hips, toes,
+feet, shins, thighs and hands, plus spine3 or chest, spine1 and head. A broken leg chain is only warned about.
+
+| step | lines | what it computes |
+|---|---|---|
+| sample + FK | :1615-1648 | per frame: global positions and two-axis rotations, local positions and rotations (from Euler, every frame) |
+| magic anchor | :1650-1713 | position = Spine1 on the floor (not smoothed); yaw = hips' forward on the floor, or (mode `HeadToRightHand`, the config's) `LerpAngle(hipYaw, head-to-right-hand yaw, 0.5)` |
+| joint velocities | :1715-1760 | forward difference `(p[f+1]-p[f])/dt`, rotated by the inverse of the midpoint anchor yaw |
+| joint accelerations | :1762-1799 | difference of those velocities |
+| lookahead pose | :1803-1902 | `curr + n (next - curr)`, n = lookahead / frame time (0.07 s at 60 fps: n = 4.2), the two axes renormalised |
+| anchor velocity | :1904-1986 | forward difference, then a Gaussian over 0.2 s (sigma = window / 4), per clip |
+| root-space velocity, yaw rate | :1988-2006, :1945 | the smoothed velocity in the anchor's frame; the yaw rate from the wrapped yaw difference |
+| anchor acceleration | :2008-2075 | difference of the smoothed velocity, Gaussian over 0.4 s |
+| lookahead root motion | :2088-2135 | the same extrapolation applied to the root velocity and yaw rate |
+| aim | :2137-2205 | per frame a unit XZ direction (head-to-right-hand, head forward or hips forward) and its yaw rate |
+| hips in the anchor | :2213-2310 | the hips' position and rotation relative to the anchor overwrite joint 0's local transform: the hips become "just another bone" parented to the anchor; the same for the lookahead hips |
+| toes in root space | :2314-2378 | current and lookahead toe positions in the anchor's frame |
+| legal frames | :2382-2404 | at least 0.1 s from a clip's start and 1.0 s from its end (the search uses another rule: F5) |
+| features | :2406-2443 | `ComputeRawFeaturesForFrame` (:935-1375) on every frame |
+| normalisation | :2447-2535 | per-dimension mean, min and max; ONE standard deviation per feature KIND (pooled); then times the kind's weight - the weights are baked into the normalised table |
+| pose features | :2540-2599 | the segment rows cursors play (`PoseFeatures`, `definitions.h:354`): lookahead two-axis rotation per joint (j x 6), hips position (3), lookahead root velocity XZ (2), yaw rate (1), lookahead toe positions (6), toe velocities (6), toe position difference XZ (2), toe speed difference (1) - `6j + 21` numbers |
+| their normalisation | :2601-2715 | per-dimension mean and standard deviation, times hand weights: a bone table keyed by Geno names, times 5; root 0.4; yaw rate 3; toe terms 1 - used only by the networks and PCA |
+
+Optional extras, outside the rebuild:
+  * `CreateAugmentations` (`flomo.cpp:1494`) adds four copies of every clip - aim offset -45 and +45 degrees spread
+    over spine1 to spine3 (`character_data.h:261`), and timescale 0.9 and 1.1 (`:337`) - then rebuilds.
+  * Clustering, PCA and the precomputed training tables, used only by the networks (2.8).
+
+### 2.2 The twelve feature kinds (`definitions.h:112`)
+"pts" is the number of future times, 3 (0.2, 0.4 and 0.8 s). Database values come from `anim_database.h`, query
+values from `motion_matching.h`. Weights are those in `flomo_config.json` (Simon's tuning); 0 turns a kind off.
+
+| kind | dims | database value | query value | weight |
+|---|---|---|---|---|
+| ToePos | 4 | toes in the anchor's frame, XZ | toes of the pre-IK pose | 0 |
+| ToeVel | 4 | BACKWARD difference, rotated by the current yaw | the cursors' blended toe velocities (FORWARD difference, midpoint yaw) - F3 | 1.3 |
+| ToePosDiff | 2 | left minus right, XZ | blended from the segments | 1.3 |
+| FutureVel | 2 x pts | smoothed anchor velocity at f + t | velocity plan: current eased toward wanted at max acceleration 4 m/s^2 (`motion_matching.h:20`) | 0 |
+| FutureVelClamped | 2 x pts | the same, its length clamped to 1 m/s | the same | 0.8 |
+| FutureSpeed | pts | its length | the same | 0.2 |
+| PastPosition | 2 | anchor at f - 0.1 s | the position history (10 ms samples, 0.5 s) - F1 | 0.1 |
+| FutureAimDirection | 2 x pts | aim at f + t | aim plan: from the live bones toward the wanted aim at most 180 degrees per 0.5 s (`:73`) | 0.6 |
+| FutureAimVelocity | pts | aim yaw rate at f + t | the plan's angular velocity | 0.1 |
+| HeadToSlowestToe | 2 | head to the speed-weighted toe | the same from the blended speeds | 0 |
+| HeadToToeAverage | 2 | head to the toes' mean | the same | 0.1 |
+| FutureAccelClamped | 2 x pts | smoothed acceleration, a dead zone of 1 m/s^2, remapped and capped at 3 | the plan's constant acceleration, the same remap | 0.6 |
+
+With these weights the feature vector has 34 numbers.
+
+### 2.3 Normalisation and search (`motion_matching.h:574`)
+* The query is normalised like the table: (x - mean) / kind std x kind weight. A clamping variant exists
+  (`anim_database.h:47`) but only the networks use it.
+* The search is an exact brute-force squared L2 over every frame of every clip, 60 frames in from both ends
+  (`controlled_character.h:485`) - not the legal frames of 2.1 (F5).
+* Nothing biases toward continuing the current clip: every search spawns a cursor, even at the frame already
+  playing. `preventBlendingCloseToExisting` exists but is off (`:503`).
+
+### 2.4 The runtime controller (`controlled_character.h`, `ControlledCharacterUpdate` :318-1368)
+In order, each frame:
+1. VIRTUAL CONTROL (:363-392): a smoothed velocity that chases the wanted velocity at
+   `virtualControlMaxAcceleration` (5.92 m/s^2 in the config) - not the 4.0 the feature plan assumes (F2).
+2. EARLY SEARCH (:396-431): a big input change (velocity jump > 1 m/s or aim jump > 0.5) brings the next search to
+   within 0.02 s, with a 0.2 s cooldown. The "previous input" is sampled every 15 ms so slow motion cannot
+   accumulate a false trigger.
+3. MODES (:433-550):
+   * RandomSwitch: jump to a random legal frame every `switchInterval`.
+   * MotionMatching: query (`ComputeMotionFeatures`), search, spawn a cursor every `mmSearchPeriod` (0.23 s).
+   * GlimpseMode: the network makes the segment (2.9).
+4. CURSORS (:553-637): at most 10. A spawned cursor copies `ceil(0.3 / dt) + 1` rows of pose features
+   (`SpawnBlendCursor` :142) and every other cursor's target weight goes to 0. Two `DoubleSpringDamper`s per cursor:
+   * the weight's, over `blendTime` (0.16 s);
+   * a fast one, 0.07 s, used only for the yaw rate.
+   Weights are clamped to [0, 1] and normalised; cursors whose weights fade are freed.
+5. SAMPLING (:657-741): each cursor interpolates between two rows of its segment - root position, lookahead
+   rotations, root velocity, yaw rate, toe positions, velocities and differences.
+6. BLEND (:765-806): a weighted sum of the two-axis rotations, renormalised. Positions other than the hips are the
+   skeleton's offsets.
+7. CURSOR BLEND MODE (:870-985):
+   * Basic: the blend is shown as it is. The segment rows hold only the LOOKAHEAD rotations and hips position
+     (:692-697), so Basic plays the motion 0.07 s early, extrapolated.
+   * LookaheadDragging (the config's): a running pose moves toward the blended LOOKAHEAD pose by
+     `alpha = dt / max(dt, 0.07 s)`. Because the target is extrapolated by the same 0.07 s the lag eats, the
+     dragged pose tracks the motion and smooths every transition - Simon's alternative to inertialisation. The root
+     velocity is dragged the same way; the yaw rate is NOT, because dragging made turns imprecise (:938-950).
+   * Why it tracks: dragging toward `x + T x'` is, in steady state, the identity - y' = (x + T x' - y) / T holds
+     y = x. Only a jump of the target (a new cursor) is smoothed, over about T. With the ACTUAL pose T ahead as the
+     target instead, y' = (x(t + T) - y) / T follows x with a slight low-pass and no derivative noise (F6).
+8. ROOT MOTION (:987-1009): position += root velocity x dt, yaw += yaw rate x dt (in the anchor's frame), the
+   rotation kept to yaw only, then FK and the world transform.
+9. VIRTUAL TOES (:1067-1146):
+   * A dragged toe target in root space moves toward the blended lookahead toe positions.
+   * The virtual toe chases it, its horizontal step limited to the blended toe speed x 1.1-1.3 (smoothly, by how
+     fast the toe is).
+10. TOE SPEED DIFFERENCE (:1148-1227): the two feet's speed difference is pulled toward the data's `toeSpeedDiff`
+    (soft dead zone 0.2 m/s), speeding a foot up toward its far lookahead target or slowing it back along its step.
+11. TIMED UNLOCKING (:1229-1285): when a virtual toe lags its free target by more than 0.18 m (only one foot at a
+    time), it unlocks for 0.35 s, its allowed lag shrinking along a smootherstep - a shrinking sphere.
+12. HISTORY (:1289-1313): every 10 ms the anchor's position, the last 0.5 s kept (`vector::erase` at the front).
+13. LEG IK (:1329-1347): `SolveLegIKInPlace` toward each virtual toe (2.5); then the toes' velocity after IK.
+
+### 2.5 The leg IK (`leg_ik.h`)
+* The toe is the target. The ankle target is the toe target minus the toe offset rotated by the foot's global
+  rotation, which is kept (:183-205).
+* SOFT HYPEREXTENSION CLAMP (:225-256): the reach allowed is the current extension plus half the slack left to a
+  straight leg, easing in from a quarter of it. `SoftClampDistance` is linear today; its sine ease is commented out.
+* THE KNEE (:88-177): the law of cosines. The bend plane is the animation's own thigh x shin, with blended fallbacks
+  - hip-to-target x foot-forward, then hip-to-knee - before an arbitrary perpendicular.
+* `RecomputeLegFK` (:394) re-poses the four leg joints and then their descendants, in repeated passes.
+* `AlignBone` (:23) uses raylib's `QuaternionFromVector3ToVector3`, which is unsafe for opposite vectors.
+
+### 2.6 Around the controller (`flomo.cpp`)
+* INPUT (:2847-2929): WASD or the left stick (dead zone 0.15 per axis) set a camera-relative velocity, length at
+  most 1, times `maxSpeed` (2 m/s). The right stick sets the aim; without it the aim is the camera's forward. Input
+  is ignored in the fly camera.
+* TIME (:2513-2593): dt clamped to 0.1 s, times a debug timescale. Space pauses; numpad keys give slow motion,
+  frame stepping and reverse. `worldTime` accumulates the scaled dt.
+* CAMERA (`camera.h`): orbit (target on a double spring), Unreal fly, a lazy turret follower; "track hips on the
+  ground".
+* DEBUG DRAWING (:3426-4114), each a toggle:
+  * the lookahead pose and the basic blend as ghosts, every cursor's skeleton faded by its weight;
+  * joint velocities and accelerations, the anchor's axes, root velocities per cursor;
+  * toe velocities, before and after IK; virtual toes, the unlock sphere, the IK's corrections;
+  * the player's input (wanted, virtual and aim arrows) and the past history.
+  * There is NO drawing of the future trajectory - the trajectory features are only numbers in the Features
+    window.
+* UI (Dear ImGui): Rendering, Camera, Characters, Scrubber, Anim Settings (every weight, the future times, the
+  modes, "Rebuild Database"), Player Control, Features (the query beside the database row), Blend Stack,
+  Neural Networks, Saved Configs, Test Augmentations, converter and retarget drop zones, Profile.
+* RENDERING: a BVHView-style capsule skeleton with analytic capsule AO and soft shadows (lookup tables), or Geno's
+  skinned mesh (GPU skinning, a 1024^2 shadow map); a checker ground. GenoView's SSAO, blur, FXAA and lighting
+  shaders are present but unused.
+* PERSISTENCE: `flomo_config.json` (hand-rolled JSON, written at exit). `saved/<date>/` holds the config, the clip
+  list, the derived data and the networks.
+* THREADS: only network training runs off the main thread; database builds, PCA and FBX parsing block the UI.
+
+### 2.7 The ball tree (`balltree.h`, uncommitted)
+* `BallTree<K>` (:89): fixed-size `Node<K>` (:55) - for each of up to K children, the squared radius, the index of
+  a REPRESENTATIVE point (a real data point: the one nearest the cluster's mean) and the child node (-1 at a leaf).
+  The representatives' coordinates are kept contiguously, per node, in `nodeSystemRepPoints`. Every data point is
+  stored exactly once, as a representative somewhere.
+* BUILD (`BuildBallTree` :736): breadth-first.
+  * Fewer than K points: a leaf.
+  * Otherwise `PartitionIntoEqualRadiusClusters` (:426) splits the node into `max(2, min(K, n/K))` clusters by
+    repeatedly cutting the WIDEST cluster in two with a k-means++-seeded 2-means (`SplitClusterBisection` :295).
+    Clusters come out of near-equal radius rather than near-equal size.
+  * Each cluster's representative is pulled out of it, and the rest becomes the child.
+* SEARCH (`BallTreeSearchNearestNeighbor` :597): best-first over a priority queue of lower bounds.
+  * At each node, every representative is a candidate.
+  * A child is queued when `(max(0, d - r))^2 < best`, by the triangle inequality.
+  * An optional point budget makes it approximate.
+  * It prefetches the first child; the radii are `alignas(32)` for a future SIMD pass.
+* TEST (`TestBallTree` :886): 800,000 points in 20 dimensions, eight of them correlated functions of the others.
+  It times brute force against the tree, checks exactness, and sweeps the bisection iterations against build
+  time, search time, accuracy and the budgeted search's distance ratio.
+* NOT YET IN THE MOTION MATCHING: the search above is still brute force. To join it, the tree must cover only the
+  legal frames (an index map), and be rebuilt when a weight changes, since the weights live in the table.
+* The previous version (`balltree_old.h`) built with plain k-means and variable-size nodes.
+
+### 2.8 Clustering, PCA, the derived cache (networks only)
+* `AnimDatabaseClusterFeatures2` (`anim_database.h:475`) makes 500 equal-radius bisection clusters
+  (`kmeans_clustering.h:203`) over the legal frames' features. Training samples a cluster, then a frame, so rare
+  motion is not drowned. `AnimDatabaseClusterFeatures` (:335), a time-budgeted k-means, is dead.
+* PCA by libtorch's SVD: segments (K = 150 of a flattened 0.3 s segment, 19 frames x (6j + 21) numbers - about
+  9,000 with fingers, 4,400 without), features (34 to 20), and the dead toe PCA.
+* Precomputed per-frame tables (`:727`); all of it cached raw in `database_derived.bin` (no version field).
+
+### 2.9 The networks (`networks.h`; full inventory in the session's subagent report, summarised)
+* LIVE: GlimpseFlow + GlimpseDecompressor, used by GlimpseMode.
+  * GlimpseFlow (293k parameters): flow matching from noise to a 16-number "glimpse" - both toes' XZ position and
+    velocity at +0.1 and +0.3 s - conditioned on the 20 feature-PCA numbers and t. The condition is re-injected
+    at every layer. Inference: 8 Euler steps from noise at temperature 0.5.
+  * GlimpseDecompressor (663k): glimpse + feature PCA to the 150 segment-PCA coefficients, so a whole 0.3 s
+    segment. A cursor plays it exactly as it plays a copied one - the database path and the network path share
+    everything downstream.
+  * Training: libtorch on CUDA in a thread, Adam 1e-3, batch 256, from the precomputed tables. Weights handed to
+    the app every 10 s under a mutex.
+* DEAD (`networksOldExperiments.h`, 12 models): autoencoders, latent predictors (they "made mud": regression to
+  the mean), latent and full-segment flows, FridayFlow (a near-transcription of Control Operators' recipe), steppers.
+* AS LEARNED MOTION MATCHING SEES THEM: the decompressor is LMM's decompressor over segments, with a hand-designed
+  z (the glimpse). GlimpseFlow is a GENERATIVE projector, which is how it avoids the mud. There is no stepper:
+  every 0.23 s it re-projects and cross-fades.
+* Bugs for a port: the flow's noise scale is not saved; "continue training" after a load restarts from scratch;
+  loaded and staged models run on different devices; no seeds anywhere.
+
+### 2.10 What the reading found (things a port must settle)
+F1  PastPosition's query reads the wall clock (`GetTime()`, `motion_matching.h:293`), its history the scaled world
+    time (`controlled_character.h:1296`, `flomo.cpp:2593`): in slow motion or reverse the feature reads the wrong
+    sample. A plain bug.
+F2  Two maximum accelerations: the feature plan assumes 4.0 m/s^2 (`motion_matching.h:203`), the virtual control
+    uses the config's 5.92. The query promises a trajectory the virtual control does not follow.
+F3  Toe velocity in the features is a backward difference rotated by the current yaw (`anim_database.h:1034`); the
+    toe velocity the cursors carry, and the query reads, is a forward difference rotated by the midpoint yaw
+    (:1755) - half a frame apart, and a different frame. HeadToSlowestToe has the same split.
+F4  The magic anchor's position uses Spine1 (`:1666`), but only Spine3 and the head are checked to exist
+    (:1589-1598). A skeleton without "Spine1" indexes -1. The comments say spine3.
+F5  Two notions of legal: the legal frames (0.1 s / 1.0 s, used by random switching and training) and the search's
+    60 frames from both ends (1 s at 60 fps, 2 s at 30). A cursor needs 0.3 s ahead of it, nothing more.
+F6  The lookahead pose extrapolates one frame's difference 4.2 times: mocap jitter is amplified 4.2x in the
+    lookahead target, then smoothed by the dragging.
+F7  The hips' offset is relative to the RAW anchor (Spine1 on the floor, unsmoothed), while the root moves by the
+    SMOOTHED anchor velocity. Each frame's offset is exact, so nothing accumulates, but the two disagree by the
+    smoothing's residual inside a segment. (Gone by construction in the configurable anchor, section 7.6, except
+    in its FLOMO preset.)
+F8  Every search spawns a cursor, even onto the frame already playing (2.3).
+(D9 settled F1-F5 and F8: the bugs fixed, the doubles unified, F8 a switch - section 9.)
+F9  `ArgFind` matches by prefix; `SaveConfigToFolder` saves the file on disk, not the UI's state; Clear races the
+    training thread; the scrubber's loop wrap is wrong with a minimum frame; FBX import hard-codes centimetres and
+    30 fps. These are app quirks; the port has its own app.
+
+## 3. What zimr already has (and what it lacks)
+
+| flomo | zimr today | for the port |
+|---|---|---|
+| BVH parse/save (`bvh_parser.h`) | `codecs.bvh` (codecs.zig:16584): lossless parse and encode, any channel layout and order | reuse |
+| FBX via ufbx (`fbx_loader.h`) | `codecs.fbx` (:14040) + `bvh.fromFbx` (:17482); `draw3d.loadFbxModel` (draw3d.zig:8717). Units and up axis are not read from the file | reuse; the data arrives as BVH anyway |
+| Euler-per-frame clips (`BVHData`, its TODO to drop Euler) | `character_flow.readTake` (:636): BVH to local quaternions in metres, fingers dropped by name (`JointRule` :93), signs made continuous | reuse - flomo's TODO, done |
+| skeleton, FK (`transform_data.h`) | `character_flow.Skeleton` (:109), `Take` (:142), `forwardKinematics` (:279), `inverseKinematics` (:302). The survey found 4-5 other copies (draw3d's `BvhSkeletalClip`, `robot_geno`, `robot_dance`) | reuse character_flow's; consolidation is a separate step (D4) |
+| timescale copies (`CreateTimescaleBVH`) | `character_flow.resampleTake` (:1680) | reuse |
+| (no mirroring in flomo) | `character_flow.mirrorTake` (:789) | reuse, as an improvement (8, MM9) |
+| magic anchor | the SIMULATION BONE, `character_flow.prepareTake` (:1010): Spine2 on the floor, Savitzky-Golay over 31 frames, hips' forward smoothed over 61 | a different root (D6) |
+| Gaussian smoothing (inline) | `character_flow.savitzkyGolay` (:462), `medianFilterNearest` (:511) | add a Gaussian beside them |
+| Rot6d (`math_utils.h:466`) | `zm.twoAxis` / `zm.fromTwoAxis` (zimrmath.zig:8059/8096): the same two columns; Gram-Schmidt that never fails | reuse |
+| `DoubleSpringDamper` | `zm.DoubleSpring(T)` (:12244): the same constants (half-life = blend / 4), exact exp instead of FastNegExp | reuse |
+| yaw helpers (SignedAngleY, WrapAngleToPi, LerpAngle, RotateXZByAngle, QuaternionYComponent) | none generic: `character_flow.yawBetween` (:844), Z-up copies in robot code | add to zm (Y-up named in the function) |
+| leg IK (`leg_ik.h`) | `character_flow`'s private `reachHeel` (:2215, Holden's two-joint IK with a soft reach), `robot.solveTwoBoneLimb` (robot.zig:27994) | port flomo's (D8) |
+| foot locking (virtual toes) | `character_flow.lockFeet` (:2282): toe locks by contact, cubic inertialisation, IK | a different method (D8) |
+| feature table, normalisation per kind | `character_flow.PoseStatistics` (:1430): Holden's per-kind scale - the same pooling flomo uses | the motion-matching table is its own |
+| brute-force search | five private scans. `tools/flow_judge.zig:842` `nearestPoint` is the only SIMD one (`@Vector(8, f32)`, early exit) | its pattern for the brute force |
+| ball tree, k-NN, k-means | NONE (`robot.zig:31031`'s `BallTree` is a robot made of ball joints) | new (D5) |
+| PCA / SVD (libtorch) | `zn.eigh` (zimrnum.zig:10430), `zn.svd` (:9491); `character_flow_kit.PrincipalAxes` (:769) | reuse when the networks come |
+| MLPs, flow matching, Adam (libtorch) | zimrnum's `Graph`, `Mlp`, `Optimizer`; the GPU kit: `KitMlp`, `KitSkipNetwork`, `KitFlow`, `NetworkFile` | the networks' later home (D11) |
+| training thread | `jobs.zig`: Web Workers or native threads, `submit`/`poll`; `.lent_to_one_job` for state-carrying chains | database build and tree build off the frame |
+| camera (`camera.h`) | `z.OrbitCamera` (wgpu_app.zig:2529); follow cameras are example-local (flow_player, geno_lab) | example-local follow |
+| gamepad + keys | `z.getGamepadAxisMovement` (runtime.zig:2530; no dead zone), `z.isKeyDown`; scripted input for headless runs (native_input.zig:992) | example-local mapping, scripted course |
+| drag-and-drop, file picker | `z.userfile` (wgpu_app.zig:2056): browser and Windows | reuse: the page's whole input of data |
+| a dropped file to motion: FBX sniffed by its magic, its frame rate read, both formats ending in one `bvh.Data` | `mocap_viewer.addClip` (mocap_viewer.zig:171), example-local | lift into codecs: two pages, one reader |
+| units and up axis of a drop | the viewer's m/cm/inch/feet/auto selector (auto = a 1.8 m figure). The up-axis and unit GUESS was never built (`mocap_plan.md` Phase 6: "the heuristic is provably wrong on 2FeetJump", an inch file). FBX's `UnitScaleFactor` and `UpAxis` are never read | guess + selector, FBX settings read |
+| finding a skeleton's hips, spine, head, hands, legs and toes | `codecs.bvh.mapJointsByName` (:17111, strips prefixes like `mixamorig:`), robot match tables - pairings of two skeletons, not roles | a roles finder: flomo's candidate lists, generalised |
+| a capsule figure | `geno_dance`'s `drawSkeletonCapsules` (:3536), `mocap_viewer`'s line skeleton, `z.drawCapsule` | lift into draw3d (a third user) |
+| config JSON | `z.saveValue`/`loadValue`, `serialize` | reuse |
+| profiler | `z.profiler` zones, `profiler_ui` | reuse |
+| Geno skinned + GenoView look | CPU skinning in draw3d; shadow map, G-buffer, SSAO, bilateral blur inside `examples/geno_dance`; `flow_player` skins Geno from a finger-less skeleton ("carrier" joints) | copy what the page needs, for Geno skeletons (D2) |
+| capsule AO and shadows | none (`mocap_plan.md` section 7a, future) | not ported |
+| packed motion for pages | `tools/flow_pack.zig` (16-bit per channel, "ZFLOWRL1"), `robot_clip_bake.zig` (bake offline, read back and compare) | only for an embedded starter set (D3) |
+| an MM-like chooser | `robot_track` recovery "ways" (`bestWayFrame` :9353), `character_flow_kit.TakeProjection.nearestTake` (:1128) | possible users of the new search |
+| motion-matching data | `assets/lafan1`: four Geno clips (20 s each) and three subject-5 takes on LAFAN's own skeleton "kept for the motion-matching work later" (`tools/lafan_db.zig`) | test fixtures |
+
+Never built, though planned before:
+  * the rl_track plans' T27 and M1 (a feature database, a GPU search, inertialised transitions);
+  * robotgpu v7's B710 to B714 ("motion matching makes the references");
+  * the flow-matching plan's navigation control (F7) and its ZFMDB001 database.
+This plan is the first to build motion matching.
+
+## 4. Brainstorm - every option, by question
+
+A. WHAT FIRST - DECIDED (D1): motion matching with flomo's feet, no learning. The port faithful, plain bugs fixed
+   (A1); a redesign while porting (A2) and the textbook method (A4) are not taken. Simon confirms A1 in the final
+   listing.
+B. WHAT A DROP MAY BE - DECIDED (D2): B1.
+  B1 Any humanoid skeleton whose roles the finder resolves (section 7.5): LAFAN1-resolved on Geno, Mixamo, Xsens,
+     100style, CMU-like.
+  B2 Geno's skeleton only (LAFAN1-resolved, and the other Geno-retargeted sets: motorica, 100style); anything else
+     refused.
+  B3 Any humanoid, retargeted onto Geno at the drop.
+C. BEFORE THE FIRST DROP - DECIDED (D3): C2.
+  C1 An empty stage with a drop hint and a Load button (`z.userfile`'s picker; on the phone, the file chooser).
+  C2 A small embedded LAFAN1-resolved starter set, steerable on arrival; a drop replaces it.
+     * A few minutes of walk, run and aim, fingers dropped.
+     * Packed as `flow_pack` packs: 16 bits a channel, about 290 bytes a frame - about 1.6 MB for three minutes at
+       30 fps.
+     * Read by the same `prepareTake` as a drop.
+  C3 The starter set, which drops of Geno's skeleton ADD to; another skeleton replaces it.
+D. WHERE A DROP IS READ AND PREPARED
+  D1 On the main thread, a slice a frame under an adaptive budget (cartpole's pattern).
+  D2 In `jobs.zig`: one take per job, up to four at once (workers on the web, threads natively). Each job turns
+     bytes into a prepared take - flat arrays - and the main thread merges, normalises and searches.
+  D3 One job for the whole set.
+E. THE SEARCH
+  E1 Brute force over the legal rows (flomo today).
+  E2 The same with `@Vector` and an early exit (flow_judge's pattern), rows padded to a multiple of 8.
+  E3 Holden's AABBs over runs of consecutive frames (16 and 64).
+  E4 Simon's ball tree (K = 64, representatives, equal-radius bisection, best-first, exact or budgeted).
+  E5 A k-d tree.
+  E6 A GPU brute force (a kompute kernel), worth it only for crowds.
+F. THE ROOT - DECIDED (D6): F4.
+  F1 flomo's magic anchor.
+  F2 character_flow's simulation bone.
+  F3 Both behind a switch.
+  F4 One configurable anchor of which F1 and F2 are presets, consistent by construction (section 7.6).
+G. THE BLEND - DECIDED (D7): G1, made configurable (section 7.7); G2 later, as a third mode.
+  G1 Cursors + double springs + lookahead dragging.
+  G2 Inertialisation.
+  G3 Both behind a switch.
+H. THE FEET - DECIDED (D1, "the clever foot ik velocity representation"): the toes' positions and velocities
+   carried in every segment row, the virtual toes speed-clamped by the blended toe velocity, the speed difference
+   held, timed unlocking, flomo's leg IK.
+I. LEARNING - DECIDED (D1): none - no networks, no PCA, no clustering for training. (The ball tree's bisection is
+   part of a search structure, not learning.)
+J. THE PHYSICS: J1 the motion-matching pose as the Geno tracker's reference (robotgpu's Goal II) as a last stage;
+   J2 a separate plan.
+K. HOW THE CHARACTER IS DRAWN - DECIDED (D2): K1, then K2, then K3.
+  K1 Capsules on the skeleton's own bones (flomo's and BVHView's look; any skeleton).
+  K2 Geno's skinned mesh when the skeleton is Geno's: names match; flow_player's carriers stand in for the dropped
+     fingers.
+  K3 The dropped FBX's own skinned mesh when it carries one (`loadFbxModel`, CPU skinning driven by the live pose).
+  K4 Always Geno (needs B3).
+L. SIZE AND UP AXIS OF A DROP - DECIDED (D14): L1 and L3, and the stick's full speed read from the data.
+  L1 Guess, then show the viewer's selector, auto by default: a figure 1.8 m tall. The guess: an up axis from the
+     bone offsets, the root's own offset excluded (`mocap_plan.md` section 2).
+  L2 The selector alone.
+  L3 For FBX, the file's `GlobalSettings` (`UnitScaleFactor`, `UpAxis`) read first.
+M. WHICH JOINTS ARE NEEDED - section 7.5's roles, found by name; a missing role is named in the refusal.
+N. A SECOND SKELETON DROPPED - DECIDED (D15): N2.
+  N1 Refused, the reason listed, a Clear button to start over.
+  N2 It replaces the database.
+  N3 It becomes a second character.
+
+## 5. Preferred choices, and why
+
+* B1 with K1 first, then K2, then K3 - DECIDED (D2). "Drop BVH or FBX" means files nobody prepared, and capsules
+  work for every skeleton. Geno's mesh comes next for the data zimr already uses, and the FBX's own skin last, since
+  driving a skin from a live pose is the newest code. B3 is rejected: retargeting is an arc of its own (the retarget
+  notes), and its errors would land in the database.
+* C2, the starter set that a drop replaces - DECIDED (D3; v0 and v1 had preferred C1). The reasons, found while
+  thinking about D2:
+  * Simon follows and tests from his phone, where a BVH or FBX is rarely at hand.
+  * The starter set is also the page's fixed course: the `check.script` run, M-G2's table and M-G3's phone
+    measurement all need data that does not depend on what was last dropped.
+  The cost is about 1.6 MB of page and a small packer (flow_pack's pattern, read back and compared). C3 mixes data
+  a person did not choose with theirs, for little gain.
+* D2, one job per take. A 4-minute LAFAN1 take is about 80 MB of text, and reading it on the main thread would
+  freeze the page for seconds. Takes are independent until normalisation, so jobs run them in parallel, and the
+  first finished take makes the character.
+* E2 then E4. The SIMD brute force is the oracle and the fallback; the ball tree, Simon's design, is the
+  accelerator, required equal to the oracle (M-G4). E3 is worth an afternoon as a measured comparison.
+* F4, the configurable anchor - DECIDED (D6). Its FLOMO preset keeps the port checkable against flomo, its HOLDEN
+  preset is zimr's simulation bone, and its default is chosen by measurement.
+* G1, flomo's two blend modes made configurable - DECIDED (D7). Inertialisation comes later as a third mode,
+  measured on the course; zimr already holds its pieces.
+* L1 and L3 together, with the stick's full speed read from the data - DECIDED (D14). The guess fails on some files
+  (the inch fixture); the selector makes that recoverable, and FBX can simply say. A fixed 2 m/s is too slow for a
+  sprint set and too fast for a stroll, whatever the units.
+* N2, a later drop of another skeleton replaces what was loaded - DECIDED (D15; v1 to v6 preferred N1, refusal).
+  D3 made a drop replace the starter set, and the same rule for every drop is the one a person can predict. Within
+  ONE drop, the first file's skeleton wins, and the others of that drop are refused with the reason. N3 is a later
+  idea.
+* J2, a separate plan. Simon's word is "motion matching first".
+
+## 6. Where each generic piece goes
+
+The rule: a piece goes where the code that will use it can import it without dragging in what it does not need:
+  * zm for math a shader could use;
+  * zimrnum for numerics;
+  * codecs for reading files;
+  * draw3d for drawing;
+  * character_flow, for now, for skeletal motion data.
+Every new home is an ADDITION first (a new file, or declarations appended), so the other session's work is
+undisturbed.
+
+| piece | home | why |
+|---|---|---|
+| the motion matching itself: the per-take preparation, the database, the one feature function, normalisation, search, controller, virtual toes, leg IK | NEW `src/motion_matching.zig` - one file, its own fast test root (`test-motion_matching`), std + zm + zn + codecs + character_flow | headless and testable; the page and later the physics can import it. One file, because Simon keeps the important logic in plain sight, and zimr's systems are single files (character_flow, 5k lines) |
+| the page | NEW `examples/motion_matching/` (its `kernels.zig` holds the per-take job) | rendering, UI, input and camera are example-local in zimr |
+| a dropped file to motion: BVH or FBX by its bytes, FBX's frame rate, finger joints dropped | codecs (lifted from `mocap_viewer.addClip`), with `character_flow.readTake`'s rule | the viewer and this page read drops the same way |
+| a take read from `bvh.Data` (FBX arrives as one) with a unit scale and an up-axis turn, keeping a foot's end site when there is no toe joint | an addition beside `character_flow.readTake` (:636), which reads text only, assumes centimetres and drops end sites | readTake becomes a wrapper over it; its tests keep holding |
+| unit and up-axis guess; FBX's `GlobalSettings` read | codecs (`bvh` and `fbx`) | `mocap_plan.md`'s Phase 6, never built, now needed |
+| humanoid roles by name: hips, spine, head, hands, the legs down to the toes | codecs.bvh, beside `mapJointsByName` | skeleton knowledge used at import; the retarget helpers live there already |
+| ball tree, brute-force k-NN with early exit, equal-radius bisection | zimrnum, a new layer appended beside L18's nearest-neighbour measures (`zn.BallTree`) - DECIDED (D5) | zimrnum is where its other users already look: character_flow_kit's `nearestTake`, `coverageDensity` (O(n^2) today), flow_judge's scan, robot_track's ways |
+| heading about +y: the yaw of a quaternion, the quaternion of a yaw, wrapping, lerp and signed angle on the floor | zm | "every gap in zimrmath is a workaround somewhere else"; robot code has Z-up copies, character_flow a private Y-up one |
+| a Gaussian smoother of a per-take signal | beside `savitzkyGolay` in character_flow.zig, or private to motion_matching | filters together |
+| flomo's leg IK | in motion_matching for the port; beside `lockFeet` and `reachHeel` once the skeleton code is consolidated | it is tuned together with the virtual toes |
+| capsules on a skeleton's bones | draw3d, lifted from geno_dance's `drawSkeletonCapsules` | geno_dance, this page and mocap_viewer make three users |
+| Skeleton, Take, FK, mirror, resample | stay in character_flow.zig - DECIDED (D4); a later step lifts them, with the 4-5 duplicates, into one skeletal-motion module | the survey's main consolidation; it touches files other work uses |
+| follow camera, stick-to-velocity mapping, dead zone | the page | zimr's convention; promoted when a third example needs them |
+| Geno's mesh and the GenoView look | copied from flow_player and geno_dance as the page needs them; an engine renderer for skinned characters is a separate engine plan | `mocap_plan.md`'s end-state API was never built |
+| a 2-D ball-tree lab (BallTreeTestbed's successor) | `examples/ball_tree_lab`, built with the tree in MM1 - DECIDED (D16) | the generic tree shown and checked by eye |
+
+## 7. The design in zimr
+
+### 7.1 The one feature function (fixes F3 by construction)
+Everything a feature row is made of is gathered first, in the anchor's frame, into one struct, and ONE function
+turns it into the row - for the database and for the query alike:
+
+    FeatureInputs = { toe positions[2], toe velocities[2], head position, past anchor position,
+                      future velocities[pts], future accelerations[pts], future aim directions[pts],
+                      future aim rates[pts] }
+    writeFeatureRow(config, inputs, out_row)       clamps, dead zones, the slowest-toe weighting - all here once
+
+* The database fills `FeatureInputs` from the data; the controller fills it from its pose, cursors, history and
+  plans. Only the gathering differs.
+* The gathering of the CURRENT state is tested against the database (M-G1: play a frame exactly, gather, compare).
+* Toe velocity is defined once, as a central difference (D9), in both places.
+
+### 7.2 A take prepared, then the database
+`prepareTake(bytes, settings) -> PreparedTake` is a pure function: bytes in, flat arrays out, no state - a job can
+run it.
+* Input: the bytes, plus the settings - units, up axis, the roles, the lookahead and future times.
+* Per frame, its output keeps:
+  * the segment row: flomo's `PoseFeatures`, `6j + 21` numbers - 231 for Geno without fingers;
+  * the `FeatureInputs` (about 40 numbers);
+  * the take's legal mask: one rule, from seconds - a full segment ahead, and the farthest future time inside the
+    take.
+On the main thread the database concatenates prepared takes and:
+  * writes the raw features;
+  * normalises them per kind;
+  * builds the search table of the legal rows, with an index map, padded for SIMD;
+  * builds the tree in a job.
+A change of weight or of future times rebuilds the features in milliseconds, without touching poses.
+Sizes, at about 1.3 KB a frame:
+  * a 4-minute take at 60 fps is about 20 MB;
+  * all LAFAN1 locomotion (96 minutes) about 450 MB, which is within wasm32's reach but not a phone's.
+The dropped file's bytes are freed as soon as its take is prepared.
+
+### 7.3 The controller
+`Controller.step(database, input, dt)` does flomo's 13 steps in order (2.4), in one long, visible function as flomo
+does. Its state is one struct:
+  * the cursors, at most 10, each a `DoubleSpring(f32)` pair and a segment slice into the database (no copy);
+  * the dragged pose, the root, the virtual control;
+  * the plans, the toes, the unlock timers;
+  * a ring buffer for the history.
+Angles are radians where they are differentiated (yaw rates); an angle shown to a person is in turns (claude.md).
+The pose comes out as locals and globals for the renderer, with a debug record - query, best frame, cost, cursors -
+for the panels.
+
+### 7.4 The page
+* DROPPING:
+  * Drop zones on the whole canvas, plus a Load button (the phone's file chooser).
+  * A list of takes, each with its state: reading, preparing, ready, or refused - with the reason, such as "no left
+    toe".
+  * The roles found; the units and up-axis selector (auto by default); Clear.
+  * A drop of the loaded skeleton adds its takes; a drop of another replaces the database; within one drop, the
+    first file's skeleton wins (D15).
+* THE CHARACTER: it appears with the first ready take, on a shadowed ground, drawn as capsules - later Geno's mesh,
+  or the FBX's own. A follow camera.
+* STEERING: keys, a gamepad, and on the phone two virtual sticks. The stick's full deflection is the data's fast end
+  - a high percentile of the anchor's smoothed speed over the legal frames (D14) - shown, and adjustable, in the
+  panel.
+* PANELS:
+  * the feature weights and future times, rebuilding live;
+  * the anchor's preset and settings (7.6), re-preparing the takes;
+  * the blend and feet settings;
+  * the debug toggles: flomo's, plus the future trajectory - wanted and matched - which flomo never drew;
+  * a search cost plot, and the blend stack.
+* NATIVELY: the same page, plus files named on the command line.
+
+### 7.5 The roles a skeleton must have
+* Hips; a spine joint for the anchor (flomo: Spine1, falling back to the next spine joint); the head.
+* Each leg's thigh, shin, foot and toe. Without a toe joint, the foot's end site serves; it is a real joint in
+  `codecs.bvh`, which `readTake` drops today - the take reader keeps it in that case.
+* The hands, for the head-to-right-hand aim and anchor modes. Without them, the hips' or head's forward is used.
+* Found by flomo's candidate lists (`anim_database.h:1470-1496`), extended for Mixamo (`mixamorig:` stripped) and
+  Xsens names. Each leg chain's parenting is checked. A missing role refuses the take and names the role.
+
+### 7.6 The anchor, configurable (D6)
+The anchor is the root on the floor: root motion moves it, the hips hang from it, and the features are measured
+in its frame. flomo's magic anchor and Holden's simulation bone are two settings of one thing:
+
+    AnchorSettings = {
+      position_joints           roles and weights, averaged, dropped to the floor    flomo: Spine1    Holden: Spine2
+      position_smoothing        seconds, a zero-phase Gaussian; 0 = raw               flomo: 0         Holden: ~0.5
+      facing_from               hips | chest | head | head-to-right-hand              flomo: hips      Holden: hips
+      facing_toward, share      a second source, and how far toward it               flomo: head-to-right-hand, 0.5
+      facing_smoothing          seconds; the facing DIRECTION smoothed, then          flomo: 0         Holden: ~1.0
+                                normalised (no angle unwrapping)
+      root_velocity_smoothing   seconds, on top of the anchor's own derivative        flomo: 0.2       consistent: 0
+    }
+
+THE IMPROVEMENT - ONE TRAJECTORY:
+* The anchor's position and yaw are computed once per frame, smoothed as set.
+* The hips' offset is taken against that same trajectory.
+* The root motion a cursor plays is that trajectory's own derivative (central differences; the yaw unwrapped).
+Played back exactly, the root lands where the take's hips were, so F7's disagreement is gone by construction.
+Smoothing moves the gait's sway out of the root's velocity and into the hips' local offset, where the pose carries
+it. The FLOMO preset keeps flomo's 0.2 s velocity smoothing on top, so it reproduces flomo for the cross-check
+(D10).
+
+PRESETS:
+* FLOMO.
+* HOLDEN - the simulation bone.
+* THE DEFAULT, chosen on the measured course (MM8: root-velocity error, foot slip, pops, how a stick turn is
+  followed). The first guess: Spine1; 0.25 s; the hips, halfway toward head-to-right-hand; 0.25 s; 0.
+
+FALLBACKS FOR DROPS:
+* No hands: the facing's second source falls back to the hips, and the panel says so.
+* A missing position joint: the next spine role.
+* A smoothed facing direction near zero (a fast spin inside the window): the raw direction for that frame.
+
+THE PAGE: an Anchor section holding the preset combo and the six settings. A change re-prepares the takes in jobs,
+in seconds. The anchor is drawn - its axes, and its trajectory over the playing segment - as flomo's debug view
+drew it.
+
+TESTS:
+* With `root_velocity_smoothing` 0, exact playback lands the root on the take's hips within 1e-4 m over the whole
+  take. Mutation: the offsets taken against the raw anchor fail it.
+* A synthetic take (`bvh_synth`: constant velocity and yaw rate) gives the analytic anchor under every preset.
+* Smoothing 0 equals the raw sources bitwise.
+* A spin in place survives the 1 s facing smoothing.
+
+LATER (D4's consolidation): character_flow's `prepareTake` can become the HOLDEN preset of this one function.
+
+### 7.7 The blend, configurable (D7)
+flomo's two modes, Basic and LookaheadDragging (2.4, step 7), ported with their hard-coded choices made settings:
+
+    BlendSettings = {
+      mode                   basic | lookahead_dragging        (later: inertialised)       flomo: lookahead_dragging
+      blend_seconds          the cursors' weight springs                                  flomo: 0.16
+      yaw_spring_seconds     the fast spring the yaw rate is blended with                 flomo: 0.07
+      lookahead_seconds      how far ahead the segment rows' pose is                      flomo: 0.07
+      lookahead_target       one_frame_extrapolated | smoothed_derivative | actual_future flomo: one_frame
+      drag_root_velocity     drag the root velocity like the pose                         flomo: yes
+      drag_yaw_rate          drag the yaw rate like the pose                              flomo: no
+      cursor_count           at most                                                      flomo: 10
+    }
+
+* `lookahead_target` is F6's answer, chosen when a take is prepared:
+  * one_frame_extrapolated: `curr + n (next - curr)`, flomo's;
+  * smoothed_derivative: `curr + T v`, with v a central difference over a few frames, so less jitter;
+  * actual_future: the pose T later in the take, so no derivative at all, and a slight low-pass (2.4, step 7).
+* A change of `lookahead_seconds` or `lookahead_target` re-prepares the takes. The others apply at once.
+* TESTS:
+  * With constant-velocity motion, dragging toward an exact extrapolation holds the pose exactly (steady-state
+    identity). Mutation: alpha off by a frame.
+  * A target jump settles within about T.
+  * The jitter each target adds is measured on a real take, as frame-to-frame angular acceleration against the
+    take's own.
+* INERTIALISATION, LATER (MM9+): a third mode with one cursor at a time. The pose offset at a transition decays
+  by a critically damped spring - zm's `restSpringShare`, and character_flow's cubic inertialiser as the model.
+  It is read on the course beside dragging.
+
+## 8. The order of the work
+
+Each stage ends green: its tests, a mutation seen red, lint, and its code reread. Stages that touch shared files
+(build.zig, zimr.zig, zimrnum.zig, zimrmath.zig, codecs.zig, draw3d.zig, character_flow.zig) are announced to the
+other session first, as additions.
+
+  MM0  FIXTURES (D10). Mostly in the tree already:
+       * `assets/lafan1/walk1_subject2.bvh` (Geno, 20 s);
+       * `assets/Drop_Kick.fbx` (Mixamo; its first take is empty);
+       * `assets/0005_2FeetJump001.bvh` (inches, 120 fps, XYZ order);
+       * a synthetic Z-up file and a toe-less skeleton (`bvh_synth`);
+       * a short aiming cut (`bvh-trim`);
+       * if D10 chooses it, flomo's golden numbers for the Geno cut.
+  MM1  GENERIC PIECES, each with its tests:
+       * zm's heading helpers; the Gaussian smoother;
+       * the dropped-file reader, with the unit and up-axis guess, FBX's settings and the roles finder - each MM0
+         fixture read, sized and resolved, or refused for its stated reason (M-G5);
+       * the leg IK - reaches every reachable target, keeps the foot's rotation, never extends past the clamp;
+         mutation: the clamp off;
+       * the ball tree and the SIMD brute force (D5) - exact against a plain scan on random correlated data,
+         duplicates, n < K, dimension 1 and all-equal points; the budgeted search's ratio; a timing table under
+         `-Dtest-report`;
+       * the capsule figure in draw3d;
+       * the 2-D ball-tree lab (D16), `examples/ball_tree_lab` - the tree's visual check, on the web and natively.
+  MM2  THE DATABASE: `prepareTake`, the configurable anchor (7.6), the merge, the one feature function,
+       normalisation, the legal mask. Tests:
+       * the anchor transform times the hips' local equals the hips' world;
+       * the anchor's own tests (7.6): exact playback onto the hips, the analytic synthetic take, the presets;
+       * lookahead with n = 0 is the pose;
+       * each kind's pooled standard deviation is 1 before weights;
+       * every number is finite; the dimensions follow the config;
+       * a weight change rebuilds the features bitwise as a fresh build does;
+       * a take prepared in a job equals one prepared inline.
+  MM3  THE SEARCH: brute force over the legal table, then the tree. Test: the tree equals the brute force for every
+       database row with noise added (M-G4). Timings on the fixture and on the largest native set.
+  MM4  THE CONTROLLER, HEADLESS: steps 1-8 and 12, with the configurable blend (7.7) and its tests. Tests:
+       * exact playback (one immediate cursor) reproduces the database poses (M-G1);
+       * the gathered current features equal the row;
+       * the weights sum to 1;
+       * a scripted course is bitwise repeatable.
+  MM5  THE FEET: steps 9-11 and 13. Tests:
+       * the toe speed difference is held;
+       * unlocking happens one foot at a time;
+       * foot slip is lower with the IK than without.
+  MM6  THE PAGE WITH CAPSULES, web and native (section 7.4):
+       * drop to jobs to character;
+       * the first measurement of drop-to-control, which sets M-G3's bar;
+       * the starter set (D3):
+         * a small packer, `tools/mm_pack.zig`, flow_pack's pattern, read back and compared;
+         * the packed minutes beside the page, about 1.6 MB, their choice shown to Simon - which walk, run and aim
+           minutes cover the sticks' range;
+         * on arrival the page prepares them exactly as a drop, and the first drop replaces them;
+       * a `check.script` course for headless runs.
+  MM7  THE MESHES: Geno's for Geno skeletons, then the dropped FBX's own skin.
+  MM8  THE MEASURED COURSE (M-G2): the table every improvement is read against, journalled. Its first use:
+       choosing the anchor's default preset (7.6).
+  MM9+ IMPROVEMENTS, one change each, each read on the course:
+       * the tree on by default, with the bigger drops it allows;
+       * mirrored takes at the drop (left and right paired by name);
+       * flomo's aim and timescale copies;
+       * no transition onto the frame already playing (F8);
+       * inertialisation as the blend's third mode (7.7), read beside dragging;
+       * a GPU batch search for crowds;
+       * the skeleton consolidation (D4).
+
+## 9. Decisions (asked one at a time)
+
+  D1  DECIDED (Simon, Dec 19): "I want to focus on motion matching first. No machine learning. Including the clever
+      foot ik velocity representation. The end result of this example would be a web app in which we can drop bvh
+      of fbx and get a controllable character immediately". Read as:
+      * A1, a faithful port with its plain bugs fixed, without networks, PCA or training clusters;
+      * the feet decided (former D8);
+      * learning decided (former D11);
+      * the platform decided: web first, Windows from the same source, the database built in the page from what
+        is dropped.
+      The former bake stage is gone.
+  D2  DECIDED (Simon, Dec 19): "any humanoid, capsules first, then Geno mesh and FBX skin". Any skeleton the roles
+      finder resolves (section 7.5), drawn first as capsules on its own bones (MM6), then with Geno's skinned mesh
+      when the skeleton is Geno's, then with the dropped FBX's own skin (MM7).
+  D3  DECIDED (Simon, Dec 19): "starter set that a drop replaces". A few minutes of LAFAN1-resolved walk, run and
+      aim on Geno, fingers dropped, packed (about 1.6 MB), steerable on arrival; the first drop replaces it. Built in
+      MM6.
+  D4  DECIDED (Simon, Dec 19): "build on character_flow now, consolidate later".
+      * One `src/motion_matching.zig` on character_flow's Skeleton, Take and FK, extended by ADDITIONS where a drop
+        needs more: a take from `bvh.Data`, with units, an up axis and kept foot end sites.
+      * The consolidation of the 4-5 skeleton copies (draw3d's `BvhSkeletalClip`, character_flow, robot_geno,
+        robot_dance) into one skeletal-motion module is a separate later step (MM9+), agreed with the robot
+        session first.
+  D5  DECIDED (Simon, Dec 19: "A"): zimrnum, a new layer appended beside L18's nearest-neighbour measures -
+      `zn.BallTree`, the SIMD brute force with its early exit, the equal-radius bisection - seeded by `zn.Rng`,
+      tested in zimrnum's own root, announced to the robot session as an addition.
+  D16 DECIDED (Simon, Dec 19: "A"): the 2-D ball-tree lab (BallTreeTestbed's successor), `examples/ball_tree_lab`,
+      built with the tree in MM1 as its visual check:
+      * points clicked or generated in clusters;
+      * each node's balls drawn - representatives and radii, level by level;
+      * the mouse is the query, the visited and pruned nodes coloured;
+      * an exact/budgeted toggle, with nodes visited and points checked.
+  D6  DECIDED (Simon, Dec 19): "Make it a bit better and configurable somehow?" - THE ANCHOR, CONFIGURABLE (section
+      7.6):
+      * flomo's magic anchor and Holden's simulation bone as two presets of one function: position joints and
+        smoothing, facing sources, share and smoothing, root-velocity smoothing;
+      * better than both by one rule - the hips' offsets and the root motion come from the SAME anchor trajectory,
+        so exact playback lands on the take's hips;
+      * the default preset chosen on the measured course (MM8);
+      * every setting in the page's panel.
+  D7  DECIDED (Simon, Dec 19): "configurable blend modes, inertialization later". flomo's two modes ported, their
+      choices made settings (section 7.7): the lookahead target - which answers F6 - and its time, the yaw spring,
+      the dragged root channels, the cursor count. Inertialisation comes as a third mode in MM9+, measured.
+  D8  DECIDED by D1: the virtual toes and flomo's leg IK.
+  D9  DECIDED (Simon, Dec 19: "A"): flomo's remaining inconsistencies (F6 went to D7, F7 to D6):
+      * F1: the past position read on the controller's own clock;
+      * F2: one maximum acceleration, the configured one, for the virtual control and the feature plan;
+      * F4: the anchor's joints from the roles finder, never an unchecked -1;
+      * F3: one toe velocity - a central difference in the anchor's frame - for the features, the segment rows and
+        the query alike;
+      * F5: one legal rule from seconds;
+      * F8: a switch, "no transition onto a frame already playing", off by default as in flomo, measured in MM9+.
+  D10 A CHECK AGAINST flomo ITSELF - asked next:
+      * (a) golden numbers from flomo [recommended]:
+        * a small command-line mode added to flomo.cpp, `-dumpmm <take.bvh> <out>`, placed before Simon's
+          `TestBallTree` lines, which are left as they are;
+        * flomo rebuilt incrementally - the RelWithDebInfo build of Mar 22, libtorch, CUDA 13.1, VS 2022 and CMake
+          are all on this machine;
+        * the dump, for the Geno fixture: the anchor (FLOMO preset), local poses, lookahead rows, the raw and
+          normalised features, and the brute-force answer for about 100 queries;
+        * zimr's tests compare against it everywhere but where D9's fixes differ by design (F3's toe velocity, F5's
+          legal set), and those have tests of their own;
+      * (b) invariants and hand-made fixtures only (synthetic takes with analytic answers);
+      * (c) a visual comparison only, the two side by side on the same take.
+  D11 DECIDED by D1: no learning.
+  D12 THE PHYSICS: a separate plan, later [recommended]; or this plan's last stage.
+  D13 WHEN, AND BY WHOM: after robotgpu v8's current phase, or alongside it in another session (additions only, its
+      own files).
+  D14 DECIDED (Simon, Dec 19: "A"):
+      * BVH: the up axis guessed from the bone offsets, the root's own offset excluded;
+      * the viewer's m/cm/inch/feet/auto selector, auto (a 1.8 m figure) by default, and an up-axis toggle;
+      * FBX: `GlobalSettings` (`UnitScaleFactor`, `UpAxis`) read first;
+      * the stick's full speed read from the data (the fast end of the anchor's speeds over the legal frames), not
+        flomo's fixed 2 m/s.
+  D15 DECIDED (Simon, Dec 19: "B"):
+      * a drop of the loaded skeleton adds its takes;
+      * a later drop of another skeleton replaces what was loaded, as the first drop replaces the starter set;
+      * within one drop, the first file's skeleton wins and the others are refused with the reason.
+
+## 10. Risks
+
+* WHAT PEOPLE DROP: names, units, up axes, missing toes, rates (30, 60, 120), FBX with an empty first take, takes
+  that are not locomotion. Each fixture of MM0 is a known shape of it; a refusal must name its cause rather than
+  draw a broken figure.
+* BROWSER MEMORY AND TIME: a 4-minute LAFAN1 take is 80 MB of text. The page holds the bytes until its job reads
+  them, and jobs copy their input. wasm32's heap is large but a phone's is not. Parse speed in wasm is unmeasured
+  until MM6, which is why M-G3's bar is set from a measurement.
+* TWO PATHS THAT MUST AGREE: the feature function is one, but its inputs are gathered twice. The exact-playback test
+  keeps them honest; it must run on a take whose feet and aim move.
+* THE TREE IN 34 DIMENSIONS: ball trees weaken as the intrinsic dimension grows. Mocap features lie near a
+  low-dimensional manifold, which is why it should work; M-G4 measures it on real tables, not on random data.
+* LOOKAHEAD JITTER (F6): n changes with the take's rate (4.2 at 60 fps, 2.1 at 30, 8.4 at 120), so the dragging's
+  feel depends on the drop. The lookahead may need to come from a smoothed velocity rather than one frame's
+  difference: measured on the course before deciding.
+* SHARED FILES: build.zig, zimr.zig, zimrnum, zimrmath, codecs, draw3d and character_flow are edited by other
+  work; every touch is an announced addition.
+* LICENCES: LAFAN1 is CC BY-NC-ND (zimr already ships cuts of it); the timi captures stay off pages and out of git.
+
+## 11. Journal
+
+- Dec 19: v0 written. flomo read end to end (anim_database.h, motion_matching.h, controlled_character.h,
+  definitions.h, balltree.h, leg_ik.h, the springs and Rot6d); the app, the networks and zimr's coverage read by
+  four read-only subagents, whose reports are sections 2.6, 2.9 and 3. D1 asked.
+- Dec 19: D1 DECIDED (Simon's words in section 9). The product is now a page where dropped BVH or FBX becomes a
+  steerable character at once:
+  * the bake stage is gone; the database is built in the page, one take per job;
+  * new sections 7.4 (the page) and 7.5 (the roles a skeleton must have);
+  * new gate M-G5 (what a drop may be); M-G3 is now drop-to-control;
+  * new decisions D14 (size and up axis) and D15 (a second skeleton);
+  * D8 and D11 settled by D1.
+  v1. D2 asked.
+- Dec 19: D2 DECIDED (Simon: "any humanoid, capsules first, then Geno mesh and FBX skin") - B1 with K1, then K2,
+  then K3. D3's recommendation changed from the empty stage to the starter set:
+  * a page tested from the phone needs data there;
+  * the page's fixed course needs data that does not depend on the last drop.
+  MM6 gains the packer, conditional on D3. v2. D3 asked.
+- Dec 19: D3 DECIDED (Simon: "starter set that a drop replaces"). MM6 builds the packer and the packed minutes
+  unconditionally; which minutes is shown to Simon there. Found while preparing D4: `character_flow.readTake` reads
+  BVH text only, assumes centimetres and drops end sites, so a drop needs a take reader over `bvh.Data` with units,
+  an up axis and kept foot end sites (section 6). v3. D4 asked.
+- Dec 19: D4 DECIDED (Simon: "build on character_flow now, consolidate later"). D5's sub-question split out as D16
+  (the 2-D lab). v4. D5 asked.
+- Dec 19: D5 DECIDED (Simon: "A"): the ball tree in zimrnum, a new layer beside L18. v5. D16 asked.
+- Dec 19: D16 DECIDED (Simon: "A"): the 2-D lab in MM1, with the tree. D14 now carries a proposal found while
+  preparing it: the stick's full speed read from the dropped data, since a fixed 2 m/s is too slow for a sprint set
+  and too fast for a stroll. v6. D14 asked.
+- Dec 19: D14 DECIDED (Simon: "A"). D15's recommendation changed from refusal to replacement: D3 made a drop
+  replace the starter set, and one rule for every drop is the predictable one (section 5). v7. D15 asked.
+- Dec 19: D15 DECIDED (Simon: "B"): another skeleton replaces, the same skeleton adds, the first skeleton of a drop
+  wins. v8. D6 asked.
+- Dec 19: D6 DECIDED (Simon: "Make it a bit better and configurable somehow?"). New section 7.6, the configurable
+  anchor:
+  * six settings, with FLOMO and HOLDEN as presets;
+  * the improvement: one trajectory for the hips' offsets and the root motion, so F7 is gone by construction;
+  * its tests;
+  * the default chosen on the course.
+  v9. D7 asked, in the same spirit.
+- Dec 19: D7 DECIDED (Simon: "configurable blend modes, inertialization later"):
+  * new section 7.7 - eight settings, F6's three lookahead targets, the steady-state identity test;
+  * the inventory corrected: flomo's Basic mode plays the lookahead pose, 0.07 s early (2.4, step 7);
+  * D9 re-scoped, since D6 and D7 answered F6 and F7.
+  v10. D9 asked.
+- Dec 19: D9 DECIDED (Simon: "A"). Found while preparing D10: flomo has been built on this machine
+  (`build/src/RelWithDebInfo/flomo.exe`, Mar 22), with libtorch (14 GB), CUDA 13.1, VS 2022 and CMake present, so
+  a dump mode costs an incremental rebuild. v11. D10 asked.
