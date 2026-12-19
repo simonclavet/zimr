@@ -265,7 +265,9 @@ without saying so):
      each the policy alone read (never carried on, never its critic) and its returns' probe played generating at best
      of 1, 8 and 32, nothing written, its round said from the file: the fallen starts' "got up" and "back" shares. Bet
      D's bar: N = 32 fifteen points above N = 1 - and the gap to G6's (back in place within 6 s). About 12 minutes a
-     run at {1, 8, 32} (one thread; the review's estimate).
+     run at {1, 8, 32} (one thread; the review's estimate). CHECKED Dec 19 on a copy of the critic run's dry run -
+     its file the night's own binary's, no critic block - best of 1 alone: the policy read, its round (8) said, the
+     probe's lines for each clip, every file of the folder the same to the byte.
   Then the day's order and the night's runs are set from R2 to R5 (4.5).
 
 4.4 DEC 20 BY DAY - BUILT AND CHECKED, NO BIG TEST:
@@ -280,27 +282,35 @@ without saying so):
       a single candidate's: N against 1 read on the same draws); the round's terms without the chunks aimed at their
       own targets; the restore's two guards; the device's kept walk against its solving walk, to the bit; five docs.
       LEFT, IN THIS ORDER, each with its check:
-      F1 B3 AS A TERMINATION, behind a recipe switch: today a deviation end is a truncation - its piece's end valued
-         at the window's alive value (robot_track_gradient.zig, the piece's `end_value`; the critic's targets alike),
-         so a drift that ends its episode is paid as if it went on tracking. The switch values it 0 (the paper's
-         failure rule ends an episode). CHECK: a hand-made window whose last row ends at a deviation - its targets and
-         weights against the formula; the B3 test asserting the end lost, not fallen, and the judge's task without
-         the deviation end. Tonight's two generation runs share today's rule: their A/B stands.
-      F2 OWN TARGETS AND THE CRITIC AND THE WORLD POSITIONS, before N15 uses the switches: a jumping or self-taught
-         character's rows given no critic target (NaN; `fit` skips them) - their T is measured against another
-         target; the world positions' term aimed at the own target's (cA posA + cB posB for a jump, the best
-         candidate's for self-teaching) or left out for those chunks - measured first in a dry run (each term's share
-         on own-target rows).
+      F1 DONE Dec 19: B3 AS A TERMINATION, behind a recipe switch (`Recipe.deviation_terminates`, with
+         `deviation_end` alone): the learner flags each end lost with the character up (`Window.keepDeviationEnds`),
+         and one function values every piece's end (`Window.pieceEndValue`) for the walk and the critic alike - 0 at a
+         flagged end, the constant at a cut. CHECKED: the N4a window's targets, survival counted, the flagged piece's
+         last target lower by the constant at its discount and survival, no other row moved; a learner's round with a
+         millimetre's deviation end - 12 ends lost, none fell, 12 rows flagged, none without the switch; the B3 test
+         asserting the end lost and not fallen; the recipe refused without a deviation end. Tonight's runs keep
+         today's rule (the switch is off): their A/B stands.
+      F2 HALF DONE Dec 19: THE CRITIC LEAVES OUT THE OWN TARGETS' ROWS (`Learner.ownTargetRowsLeftOut`: their targets
+         not a number, which the fit passes over). CHECKED: every character jumping, the fit takes no row of the
+         window. LEFT (F2b), before N15 uses the switches: the world positions' term on own-target chunks - aimed at
+         the own target's (cA posA + cB posB for a jump, the best candidate's for self-teaching) or left out for those
+         chunks; measured first in a dry run (each term's share of l on own-target rows).
       F3 DONE Dec 19: `from_window` FOR THE SHORTCUT AND SELF-TEACHING - no jump or self-taught chunk before that
          window: N15's runs start from scratch (Dec 6's rule) and teach them once the policy tracks. CHECKED:
          `isJumping` and `isTeaching` false before it, the same draws after it.
-      F4 D2 AT THE RUN's END ONLY: best of {1, 8, 32} is about 12 minutes a judgement on one thread (estimated) - at
-         the run's end and in `--judge-saved`, not at every judgement; the actor's characters over threads later.
-      F5 A JUDGEMENT's FILES IN ORDER: generation.csv and returns.csv written before the policy's file, or read back
-         filtered by round - a stop between them loses or doubles a round's rows.
-      F6 SMALL: the fingerprint line of `--judge-saved --policy` hashes the learner's weights, not the file's;
-         `--policy`'s refusals named for `--policy`; the lab's best-of table, a row for each N; the restore's
-         row-count guard fired by a hand-made mismatch on the twin.
+      F4 DONE Dec 19: D2 AT THE RUN's LAST JUDGEMENT ONLY, and in `--judge-saved` - one function for both
+         (`probeGeneratingReturns`); the actor's characters over threads later.
+      F5 DONE Dec 19: A JUDGEMENT's FILES IN ORDER - the policy's file saved last (`saveChunkPolicyFile`), and every
+         log read back through the carried round (`lab.appendRowsThrough`: recovery.csv, returns.csv,
+         generation.csv; judge.csv's own filter as before): a stop inside a judgement makes it again, nothing lost or
+         twice. CHECKED: a log of four rounds carried on from the third.
+      F6 SMALL, DONE Dec 19 but the first: the lab's best-of table, a row for each N (LEFT: today the generating
+         lines are kept out of the tracker's rows and read by their label). DONE: `--judge-saved --policy` says the
+         file is judged, no fingerprint of the learner's weights it does not judge; the restore's row-count guard
+         fired on the twin by a hand-made mismatch; `--policy`'s refusals named for `--policy`; four docs an insertion
+         of Dec 6 (7f0fd8dfa) had swallowed into their neighbours' put back - `Task`'s, `DriveScratch`'s,
+         `GenoRunTask`'s, `WholeReturn`'s. READ, NOTHING TO DO: a pose command's range of zero half width - every
+         box is widened by `rotation_box_margin` (10 degrees a side), which no recipe sets; a guard where one does.
   B4b G2's PROBE MADE G2's: from standing frames only (the reference's head above `ReturnProbe.standing_share` of its
       highest - not the get-up's first frame, which lies), watched 20 s, 200 rollouts over the clips, the one-step
       sampler's coverage beside K = 5's (G2: at least twice it), and the 3 m/s push at 4 s (G2: 80% stay up). THE FALL
@@ -404,6 +414,15 @@ MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no deriva
     filter at 1) is a night's run, not a verdict on the form.
   D28 OPEN - THE NIGHT OF DEC 20, asked after R2 to R5: 4.5's three runs (the shortcut, self-teaching, the device
     teacher), or the fallback where generation does not learn.
+  D29 OPEN - THE METRES A JUDGE FALLS IN (found Dec 19, measured): a fleet measures its metres from the median root
+    height of its own clips (`rbt.metresScale`) and puts SuperMimic's fall in them; the judge's fleet holds the one
+    clip it judges. MEASURED on Geno: the whole dance alone 1.0189 (the fall at a root 0.255 m off its reference's),
+    the whole get-up alone 0.4711 (0.118 m), the two together 0.9732 (0.243 m) - so the get-up clip is judged about
+    TWICE AS STRICTLY as training ends its episodes, and every other clip within a few per cent. (a) Judge in the
+    training fleet's metres, as D22 judges in its boxes: a fleet option given the training fleet's (`metres_scale`),
+    `--judge-saved` reading the old way once - get-up judgements become comparable to training's and to the other
+    clips', earlier nights' get-up lines not. (b) Keep each clip's own, said in the judge's line. RECOMMENDED: (a),
+    asked after R2 - G1's and G0's get-up readings so far stood on the stricter rule, so nothing passed would fail.
 
 ## 7. The rules of the work
 
@@ -1252,3 +1271,21 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   generation runs, so their A/B stands. AND THE A5 ENTRY's MEMORY corrected: 47,232 floats a world kept (64 steps of
   2 x 75 + 3 x 196), not 57,000; a device teacher has no candidates; its record about 100,000 floats a world by its
   arrays (not measured). 4.5's N15-1 and N15-2 start from scratch (Simon's Dec 6 rule), the switches from window 144.
+
+- Dec 19, 17:25: THE REVIEW's FIXES CONTINUED (Simon: "Lets work on making our code perfect"). THE MORNING's CHECKS
+  MUTATED, each red on its own line: from_window always begun; the round's terms with the own targets' chunks;
+  candidate 0 on a split stream (red on DF8's actor test - the best-of-N test passed it, its best was candidate 1:
+  DF8's pins candidate 0 to a single candidate's draw); the `.kernels` refusal removed; the generating lines pooled
+  with the plain probe; on the RTX 5060, the accelerations not put back (the kept walk 589,989 epsilons off). BUILT,
+  EACH CHECKED AND MUTATED: F1 (`Recipe.deviation_terminates`: the flagged rows, `Window.pieceEndValue` - 12 ends lost,
+  none fell, 12 rows flagged; the N4a window's flagged piece's last target lower by the constant at its discount and
+  survival, no other row moved); F2's first half (the critic leaves out the own targets' rows - every one jumping, no
+  row taken); F4 (best of N at the run's last judgement, one function with `--judge-saved`'s); F5 (the policy's file
+  saved last; `lab.appendRowsThrough` - a log carried on from its third round); F6 (the guard fired by a corrupted
+  record - on the second decision's step: the window's first step feeds the window's start alone, which no choice
+  reads; without the guard the walk gave finite, wrong gradients); `--judge-saved --policy`'s line; four swallowed
+  docs back. R5 END TO END: the review's trainer on a copy of the critic run's dry run, written by the night's own
+  binary without a critic block - the policy read, its round 8 said, best of 1 probed, every file the same to the
+  byte. MEASURED (D29, open): the get-up clip's judge falls at a root 0.118 m off its reference's where training's
+  rule says 0.243 m. THE ZIG CACHE CLEARED on Simon's word (85 GB; nothing built in this checkout then - Bob's build
+  ran in its own folder): 178 GB free. Charlie fast-forwarded main to 47c172dc meanwhile; none of these files.

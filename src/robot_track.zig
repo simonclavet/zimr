@@ -2203,6 +2203,14 @@ pub fn observationSize(m: *const rbt.Model) usize {
 /// contacts there is between his own bodies.
 pub const ContactSource = enum { robot_floor, physics_engine };
 
+/// WHAT ENDS A FLEET's EPISODES (`Task.termination_rule`, `taskTermination`): the task's own limits, as
+/// `Task.termination` writes them - for Geno, losing the reference - or SuperMimic's fall alone, the two quantities its
+/// training ends an episode on, in the robot's metres, which the fleet measures from its clips (`Fleet.metres_scale`).
+pub const TerminationRule = enum {
+    task_limits,
+    super_mimic_fall,
+};
+
 /// The TASK a fleet trains and judges: everything that decides what the character is asked to do and when it
 /// has failed - its servo, the floor, how every episode starts, the reward and the failure rule. One value, so a
 /// robot's task is defined ONCE (`robot_geno.tracking_task` for Geno) and handed whole to every fleet and trainer
@@ -2212,14 +2220,6 @@ pub const ContactSource = enum { robot_floor, physics_engine };
 /// sizes, the episode cap and the seed. Those are how a run is set up, not what the character is asked to do.
 ///
 /// The defaults are the OLD robot's, whose tests pin its exact behaviour.
-/// WHAT ENDS A FLEET's EPISODES (`Task.termination_rule`, `taskTermination`): the task's own limits, as
-/// `Task.termination` writes them - for Geno, losing the reference - or SuperMimic's fall alone, the two quantities its
-/// training ends an episode on, in the robot's metres, which the fleet measures from its clips (`Fleet.metres_scale`).
-pub const TerminationRule = enum {
-    task_limits,
-    super_mimic_fall,
-};
-
 pub const Task = struct {
     gains: Gains = .{},
     /// The floor's friction - a contact's combined with its shape's by the contact source's own rule (`contacts`):
@@ -2461,12 +2461,6 @@ fn curriculumBinStarts(
     return starts;
 }
 
-/// THE SCRATCH ONE CHARACTER'S PHYSICS STEP WORKS IN (`Fleet.driveOnce`): the servo's targets and the reference's
-/// velocity, the joint accelerations, the dense mass matrix and its factor's row, and the torques. One per task that
-/// steps characters. A step reads the model and the clips, which nothing writes while it runs; writes its character's
-/// own data, collision world and bridge, allocating only from its character's own arena (`Fleet.character_arenas`);
-/// and works in this - so characters stepped at once on different threads share nothing, and each comes out the
-/// number it would have alone.
 /// WHERE THE SERVO AIMS FROM (`Fleet.driveOnce`): the reference's playhead in its clip, and its blend - the motion it
 /// leaves, in `leaving_clip` - while one lasts.
 pub const ReferenceAim = struct {
@@ -2574,6 +2568,12 @@ pub const ReferenceScratch = struct {
     }
 };
 
+/// THE SCRATCH ONE CHARACTER'S PHYSICS STEP WORKS IN (`Fleet.driveOnce`): the servo's targets and the reference's
+/// velocity, the joint accelerations, the dense mass matrix and its factor's row, and the torques. One per task that
+/// steps characters. A step reads the model and the clips, which nothing writes while it runs; writes its character's
+/// own data, collision world and bridge, allocating only from its character's own arena (`Fleet.character_arenas`);
+/// and works in this - so characters stepped at once on different threads share nothing, and each comes out the
+/// number it would have alone.
 pub const DriveScratch = struct {
     /// The reference's coordinates the servo aims at (`Fleet.driveOnce`), between two frames - and, in a blend, the
     /// arriving motion's beside the leaving one's, before the two are blended.

@@ -13188,6 +13188,29 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
         const last_piece_target: f32 = window.tracking[last_row] + discount * end_values[character];
         try expectApproxEqRel(last_piece_target, value_targets[last_row], 1.0e-6);
     }
+    // F1 (robotgpu_plan.md v9): A DEVIATION END KEPT AS A TERMINATION is valued 0, where an episode cut by its cap is
+    // valued at the window's constant of being alive - here not 0, the objective counting survival. Character 0's
+    // first piece read both ways: its last target differs by the constant at the discount and that decision's
+    // survival - and no other target, but the piece's earlier ones through it (lambda), moves.
+    window.options.counts_survival = true;
+    const alive_end: f32 = window.aliveValue();
+    try expect(alive_end > 0);
+    window.valueTargets(start_values, end_values, lambda, value_targets);
+    const cut_targets: []f32 = try gpa.dupe(f32, value_targets);
+    defer gpa.free(cut_targets);
+    const piece_end_row: usize = window.rowOf(episode_cap - 1, 0);
+    window.deviated[piece_end_row] = true;
+    window.valueTargets(start_values, end_values, lambda, value_targets);
+    const survival_after: f32 = 1.0 - window.termination[piece_end_row];
+    const expected_gap: f32 = discount * survival_after * alive_end;
+    try expect(expected_gap > 0);
+    try expectApproxEqRel(expected_gap, cut_targets[piece_end_row] - value_targets[piece_end_row], 1.0e-5);
+    for (cut_targets, value_targets, 0..) |cut, deviated, row| {
+        const is_first_piece_of_zero: bool = row % character_count == 0 and row / character_count < episode_cap;
+        if (!is_first_piece_of_zero) {
+            try expectEqual(cut, deviated);
+        }
+    }
 }
 
 /// A VALUE LINEAR IN THE WINDOW's END STATE (D6's check of `gradient.EndValues`): `value` where the positions are

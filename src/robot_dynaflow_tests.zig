@@ -2257,6 +2257,82 @@ test "robot_dynaflow_learner: the shortcut and self-teaching from a window on - 
     try expect(jumps_after > 0 and jumps_after < 16);
 }
 
+test "robot_dynaflow_learner: the critic leaves out the chunks aimed at their own targets - every one jumping (F2)" {
+    // Two characters on Geno's dance, the critic on and every character jumping (`Shortcut.share` 1): each chunk's
+    // terms are earned against X1*, not the reference whose value the critic learns. One round: every chunk jumped,
+    // and the critic's fit learned from no row - each target not a number - leaving out the window's every row
+    // (`Learner.ownTargetRowsLeftOut`). The critic's own test, without the shortcut, takes every row.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var options: learner.Options = DanceLearning.options;
+    options.window_chunks = 1;
+    options.critic = true;
+    options.critic_options.hidden_widths = .{ 32, 16 };
+    options.shortcut = .{ .share = 1, .levels = 3, .weight = 3 };
+    const own: *Learner = try .init(testing_allocator, &pipe, learning.fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const measures: learner.RoundMeasures = try own.learnRound();
+    try expect(measures.jumped_chunks == measures.chunks and measures.failed_jumps == 0);
+    const fit: robot_critic.FitReport = measures.critic_fit;
+    try expect(fit.rows_used == 0 and fit.rows_left_out == own.window.rowCount());
+}
+
+/// How many of a window's rows flag a deviation end kept as a termination (`gradient.Window.deviated`).
+fn deviatedRows(window: *const gradient.Window) u32 {
+    var flagged: u32 = 0;
+    for (window.deviated[0..window.rowCount()]) |is_deviation| {
+        flagged += @intFromBool(is_deviation);
+    }
+    return flagged;
+}
+
+test "robot_dynaflow_learner: the deviation end kept as a termination - its rows flagged, its ends lost and up (F1)" {
+    // Two characters on Geno's dance, their episodes ending under SuperMimic's fall with a deviation end of a
+    // millimetre and no grace (`track.taskTermination`): a root a millimetre off its reference's ends an episode within
+    // a decision or two, the character up. One round with the deviation end kept as a termination
+    // (`Options.deviation_terminates`): its ends lost the reference and did not fall (`RoundMeasures.lost`, `.fell`),
+    // and the window flags a deviation end in as many rows (`gradient.Window.deviated`) - each lost with the
+    // character up, no other. A round after it without the switch flags none, its ends lost all the same.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    var drifting_task: track.Task = fleet.options.task;
+    drifting_task.termination_rule = .super_mimic_fall;
+    drifting_task.drift_end = 0.001;
+    drifting_task.termination.grace_steps = 0;
+    fleet.options.task.termination = track.taskTermination(drifting_task, fleet.metres_scale);
+    var options: learner.Options = DanceLearning.options;
+    options.deviation_terminates = true;
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const kept: learner.RoundMeasures = try own.learnRound();
+    const kept_flags: u32 = deviatedRows(&own.window);
+    try expect(kept.lost > 0);
+    try expectEqual(kept.lost - kept.fell, kept_flags);
+    own.options.deviation_terminates = false;
+    const unkept: learner.RoundMeasures = try own.learnRound();
+    try expect(unkept.lost > 0);
+    try expectEqual(@as(u32, 0), deviatedRows(&own.window));
+    report.print("\n  F1 deviation end: {d} ends lost, {d} fell, {d} rows flagged; without the switch {d} lost, " ++
+        "none flagged", .{ kept.lost, kept.fell, kept_flags, unkept.lost });
+}
+
 test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, told its jump, aimed at X1* (DF13)" {
     // Two characters on Geno's dance, ONE chunk a window, every character jumping (`Shortcut.share` 1, three levels,
     // weight 3). One round: every chunk jumped, none failed; each chunk's jump one of the ladder's (1, 1/2, 1/4) and
@@ -2890,6 +2966,48 @@ test "robot_dynaflow_learner: generation free - every site masked, the reference
         "largest choice {d:.4}); every site given, {d:.4} apart", .{ largest_choice, largest_gap });
 }
 
+test "robot_dynaflow_trainer: the metres a judge's fleet falls in - each clip's own, against the clips' together" {
+    // A MEASUREMENT (-Dtest-report; the review of Dec 19): a fleet measures its metres from the median root height of
+    // its own clips (`rbt.metresScale`), and SuperMimic's fall - the judge's fall - in them. A judge's fleet holds the
+    // one clip it judges; the training fleet all of them. Geno's whole dance and whole fall-and-get-up, each alone and
+    // the two together: the metres and the fall's root height in each - the gap the judge of the get-up clip may have.
+    if (!report.requested()) {
+        return error.SkipZigTest;
+    }
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const dancing: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(testing_allocator, threaded.io(), .dance)) orelse return error.SkipZigTest;
+    defer dancing.deinit();
+    const rising: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(testing_allocator, threaded.io(), .getup)) orelse return error.SkipZigTest;
+    defer rising.deinit();
+    const m: *rbt.Model = &dancing.imported.model;
+    var falling_task: track.Task = .{};
+    falling_task.termination_rule = .super_mimic_fall;
+    const clip_sets = [_][]const *const dance.Clip{
+        &.{&dancing.clip},
+        &.{&rising.clip},
+        &.{ &dancing.clip, &rising.clip },
+    };
+    const set_names = [_][]const u8{ "the dance alone", "the get-up alone", "both" };
+    for (clip_sets, set_names) |clips, set_name| {
+        const fleet: *track.Fleet = try .init(testing_allocator, m, clips, .{
+            .envs = 1,
+            .capacity = 4,
+            .task = falling_task,
+            .body_names = dancing.imported.names,
+        });
+        defer fleet.deinit();
+        try expect(fleet.metres_scale > 0);
+        report.print("\n  metres of {s}: {d:.4}, the fall at a root {d:.3} m off its reference's", .{
+            set_name,
+            fleet.metres_scale,
+            fleet.fall_limits.root_height,
+        });
+    }
+}
+
 test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a's places (DF8)" {
     // Every shared number distinct from the others, so that one in another's place shows. The window: N4a's 32
     // decisions at H = 3 are 11 chunks (33 decisions), at H = 1 32 chunks, and a recipe's own count wins. The slow
@@ -2953,6 +3071,12 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(recipe.problem() == null);
     const no_chunk: dynaflow_trainer.Recipe = .{ .enabled = true, .chunk_decisions = 0 };
     try expect(no_chunk.problem() != null);
+    // F1: the deviation end kept as a termination wants a deviation end.
+    var terminating: dynaflow_trainer.Recipe = .{ .enabled = true, .deviation_terminates = true };
+    const without_end: []const u8 = terminating.problem() orelse return error.TestUnexpectedResult;
+    try expect(startsWith(u8, without_end, "learner.supertrack.dynaflow.deviation_terminates:"));
+    terminating.deviation_end = 0.5;
+    try expect(terminating.problem() == null);
     // A TARGET OF ITS OWN WANTS THE CHUNK's TERMS (the review of Dec 19): the shortcut under N4a's kernels, which would
     // score every chunk against the reference, is refused by the objective's name. And each step of the jumps judged
     // is one of the ladder's jumps - a power of two, at most 2^(levels - 1): 1, 2 and 4 at three levels; not 3 or 8.

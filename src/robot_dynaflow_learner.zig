@@ -61,6 +61,7 @@ const Random = std.Random;
 const NetworkFile = kit_mlp.NetworkFile;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
+const nan = zm.nan;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const sqrt = zm.sqrt;
@@ -898,6 +899,11 @@ pub const Options = struct {
     /// SELF-TEACHING (`SelfTeaching`, D3): the characters whose chunks' X_1 is the policy's own best generation. Off
     /// by default.
     self_teaching: SelfTeaching = .{},
+    /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): an episode the fleet ended at its deviation end
+    /// (`track.Task.drift_end`: lost, not fallen) is valued 0 past its end, in the walk and the critic's targets
+    /// (`gradient.Window.keepDeviationEnds`). Off: valued as an episode cut short, the window's constant of being
+    /// alive.
+    deviation_terminates: bool = false,
     /// The condition's times ahead, in decisions (F5: [4]).
     times_ahead: []const u32 = &.{4},
     /// The exploration's spread on each choice, in the choice's own units (N4a's sigma), and how a chunk's choices
@@ -1014,6 +1020,8 @@ pub fn Learner(comptime M: type) type {
         /// many chunks it has begun in this window (its noise's counter), and this window's flow time and mask.
         given: []f32,
         needs_chunk: []bool,
+        /// Each character's flag at a decision: its episode ended at a deviation end (`Options.deviation_terminates`).
+        deviated: []bool,
         chunk_of: []u32,
         chunks_begun: []u32,
         flow_times: []f32,
@@ -1235,6 +1243,7 @@ pub fn Learner(comptime M: type) type {
                 .rng = rng,
                 .given = given,
                 .needs_chunk = try arena.alloc(bool, characters),
+                .deviated = try arena.alloc(bool, characters),
                 .chunk_of = try arena.alloc(u32, characters),
                 .chunks_begun = try arena.alloc(u32, characters),
                 .flow_times = try arena.alloc(f32, characters),
@@ -1487,6 +1496,23 @@ pub fn Learner(comptime M: type) type {
             return window_critic.endValues();
         }
 
+        /// THE ROWS OF THE CHUNKS AIMED AT A TARGET OF THEIR OWN left out of the critic's fit (robotgpu_plan.md v9's
+        /// F2): a jumping chunk's terms earned against X1*, a self-taught one's against its own best - not against the
+        /// reference, whose value the critic learns. Their targets in `targets` (a row a decision of each character)
+        /// made not a number, which the fit passes over (`robot_critic.ConditionCritic.fit`). A character jumps or
+        /// self-teaches for its whole window: the pieces the critic learns from are the others' whole.
+        fn ownTargetRowsLeftOut(self: *const Self, targets: []f32) void {
+            for (0..self.chunk_count) |chunk| {
+                if (!self.chunk_own_target[chunk]) {
+                    continue;
+                }
+                const character: usize = self.chunk_characters[chunk];
+                for (0..self.chunk_played[chunk]) |place| {
+                    targets[self.window.rowOf(self.chunk_firsts[chunk] + place, character)] = nan(f32);
+                }
+            }
+        }
+
         /// THE CRITIC FIT TO THE ROUND's WINDOW - the resident's `fitCritic`: V at each decision's start, from the
         /// conditions the window kept; each decision's lambda-return (`gradient.Window.valueTargets`) from those, the
         /// window's own terms and soft terminations, and `end_values` where the window ends (null: its constant);
@@ -1505,6 +1531,7 @@ pub fn Learner(comptime M: type) type {
             };
             const end_numbers: ?[]const f32 = if (end_values) |values| values.values else null;
             window.valueTargets(window_critic.start_values, end_numbers, critic.options.lambda, window_critic.targets);
+            self.ownTargetRowsLeftOut(window_critic.targets);
             window_critic.fit = critic.fit(window.conditions, window_critic.targets, self.critic_prng.random()) catch {
                 window_critic.failed_rounds += 1;
                 return;
@@ -1624,6 +1651,14 @@ pub fn Learner(comptime M: type) type {
                 }
                 self.terms.advance();
                 self.window.keepEnds(decision, fleet.dones);
+                // A deviation end kept as a termination (F1): an episode lost with the character up - its root too
+                // far from its reference's - not a fall, nor a clip's end or the cap.
+                if (self.options.deviation_terminates) {
+                    for (self.deviated, fleet.dones, fleet.failures, fleet.fallen) |*deviated, done, lost, fell| {
+                        deviated.* = done and lost and !fell;
+                    }
+                    self.window.keepDeviationEnds(decision, self.deviated);
+                }
                 for (fleet.dones, 0..) |done, character| {
                     self.chunk_played[self.chunk_of[character]] += 1;
                     if (done) {

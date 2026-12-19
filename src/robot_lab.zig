@@ -472,11 +472,6 @@ pub const PpoRun = struct {
 // A file written before this format, a `PpoRun`, reads as the same run with PPO as its learner, so that no older run
 // folder is stranded.
 
-/// What every learner's run on Geno shares (`GenoRun`), as its `run.zon` writes it: the motion - with Geno's own
-/// failure rule, physics and servo (`tracking_task`), the same for every clip and every learner. That is what the
-/// environment and the judge hold the same for a comparison between runs to mean anything. How often a learner
-/// decides, how it smooths its actions and how far an action reaches are its own - a controller's design, chosen by
-/// its own experiments - and travel with its recipe and its policy.
 /// THE CLIPS' VARIANTS a run trains on beside the clips themselves: each clip's mirror image - left for right, baked
 /// beside it (`robot_geno.copyMirroredClip`), trained beside its clip and logged as its own - and the speed the
 /// references play at, drawn for each training episode between 1 - `speed_range` and 1 + `speed_range`
@@ -1735,6 +1730,11 @@ pub const KeptRises = struct {
     }
 };
 
+/// What every learner's run on Geno shares (`GenoRun`), as its `run.zon` writes it: the motion - with Geno's own
+/// failure rule, physics and servo (`tracking_task`), the same for every clip and every learner. That is what the
+/// environment and the judge hold the same for a comparison between runs to mean anything. How often a learner
+/// decides, how it smooths its actions and how far an action reaches are its own - a controller's design, chosen by
+/// its own experiments - and travel with its recipe and its policy.
 pub const GenoRunTask = struct {
     motion: GenoMotion = .dance,
     /// The variants trained beside the motion's clips: none by default.
@@ -7593,6 +7593,51 @@ pub const KernelTimeLog = struct {
     }
 };
 
+/// A CARRIED-ON RUN's LOG THROUGH ROUND `last_round`, from its file's text - a header line, then a row a line, each
+/// row's round its first number (recovery.csv's batch, returns.csv's, a DynaFlow+ run's generation.csv's
+/// iteration): the header and every row at `last_round` or before, in the file's order, appended to `out`. A row past
+/// the round was written after the policy's file was not (a DynaFlow+ judgement writes it last, geno_trainer's
+/// `saveChunkPolicyFile`): the process ended inside that judgement, which the carried-on run makes again - kept, its
+/// rows would be there twice. A row whose round does not read as a number is no row of the log, and dropped.
+pub fn appendRowsThrough(
+    gpa: Allocator,
+    log_text: []const u8,
+    last_round: u64,
+    out: *ArrayList(u8),
+) !void {
+    var lines: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, log_text, '\n');
+    var is_header: bool = true;
+    while (lines.next()) |line| {
+        if (line.len == 0) {
+            continue;
+        }
+        if (is_header) {
+            is_header = false;
+            try out.appendSlice(gpa, line);
+            try out.append(gpa, '\n');
+            continue;
+        }
+        const round_end: usize = indexOfScalar(u8, line, ',') orelse line.len;
+        const row_round: u64 = parseInt(u64, line[0..round_end], 10) catch continue;
+        if (row_round > last_round) {
+            continue;
+        }
+        try out.appendSlice(gpa, line);
+        try out.append(gpa, '\n');
+    }
+}
+
+test "appendRowsThrough: a carried-on run's log through its round - the header, the rows at it or before, none past" {
+    // A log of four judgements, the last at round 290 written after the policy's file of round 288 was not: carried on
+    // from 288, the header and the first three rows, in order; the half-written line of a stopped process dropped.
+    const log_text: []const u8 = "batch,training_minutes,clip\n0,0.00,dance\n144,30.00,dance\n288,60.00,dance\n" ++
+        "290,60.50,dance\nhalf";
+    var out: ArrayList(u8) = .empty;
+    defer out.deinit(testing_allocator);
+    try appendRowsThrough(testing_allocator, log_text, 288, &out);
+    try expectEqualStrings("batch,training_minutes,clip\n0,0.00,dance\n144,30.00,dance\n288,60.00,dance\n", out.items);
+}
+
 /// The recovery probe's lines (`robot_track.probeRecovery`), one per band - a push speed and a direction against the
 /// heading (`robot_track.PushDirection`, by its name) - as `recovery.csv` holds them, read beside `judge.csv`: the
 /// judge says how long a policy keeps the reference undisturbed, the probe how it comes back when pushed. Raw counts:
@@ -9245,7 +9290,6 @@ pub const PhaseTwo = union(enum) {
 /// What a clip's "/whole" line adds to its name: SuperMimic's evaluation of the clip, one start from its first frame.
 const whole_clip_suffix: []const u8 = "/whole";
 
-/// A judgement's whole-clip lines together (`ReportRun.wholeReturnAt`).
 /// ONE ROW OF THE BAR: BlinkMimic's logs at an iteration - its seed 0, seeds 1 and 2 close at every row - that a run's
 /// own numbers are read beside (`RunsReport.writeBar`). The world model's loss in its units at its window's mean step
 /// and at its last, step 8; the imagined survival after the horizon; the training episodes' mean length, seconds, and
@@ -9262,6 +9306,7 @@ pub const BarRow = struct {
     clips_failing: u32,
 };
 
+/// A judgement's whole-clip lines together (`ReportRun.wholeReturnAt`).
 pub const WholeReturn = struct {
     return_sum: f32 = 0,
     clips: usize = 0,

@@ -1777,6 +1777,12 @@ test "Fleet: the deviation end - a root moved off its reference ends its episode
         const ends_at_a_deviation: bool = drift_end < sideways;
         try expectEqual(ends_at_a_deviation, fleet.dones[0]);
         try expect(!fleet.dones[1]);
+        // A deviation end is the reference lost with the character up - lost, not fallen - as a learner keeping it
+        // as a termination reads it (robotgpu_plan.md v9's F1).
+        if (ends_at_a_deviation) {
+            try expect(fleet.failures[0] and !fleet.fallen[0]);
+            try expect(fleet.ends[0] == .lost);
+        }
     }
 }
 

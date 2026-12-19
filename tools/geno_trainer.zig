@@ -12036,11 +12036,18 @@ fn startSuperTrackJudgement(
     job.lists = lendJudgedLists(progress);
     errdefer returnJudgedLists(&job.lists, progress);
     // The judged policy's fingerprint (`Judging.fingerprint`), taken before the judgement's thread reads the copy: the
-    // same numbers wherever the same policy is judged.
+    // same numbers wherever the same policy is judged. A policy file judged in the learner's place (`--judge-saved
+    // --policy`) is not the learner's copy: its line says so, and gives no fingerprint of weights it does not judge.
     const print: SuperTrackLearner.Judging.Fingerprint = job.snapshot.judging.fingerprint();
+    const judges_a_file: bool = progress.judged_policy_file != null;
     job.thread = try std.Thread.spawn(.{}, runSuperTrackJudgement, .{ job, gpa, io, progress.machine_share });
     progress.judgement_in_flight = job;
     progress.paused_ms += ClockReading.now(progress.machine_share).workingMsSince(snapshot_start);
+    if (judges_a_file) {
+        say(io, "judging iteration {d} on its own thread - the policy file named (--policy), not the learner's " ++
+            "weights", .{job.snapshot.at.iteration});
+        return;
+    }
     say(io, "judging iteration {d} on its own thread - the judged policy's fingerprint: weights {x:0>16}, " ++
         "normaliser {x:0>16}, flow {x:0>16}", .{
         job.snapshot.at.iteration,
@@ -15158,14 +15165,26 @@ fn judgeDynaFlow(
     }
     const judgements_path: []const u8 = try runFilePath(arena, folder, .judgements);
     try writeWhole(arena, io, judgements_path, judgements.items);
-    // The policy it judged, as a file (`robot_dynaflow_trainer.policy_file_name`): what another run starts from, and
-    // with where the run stands, what this run carries on from (`carryDynaFlowOn`). Written after the judge's log: a
-    // process ended between the two leaves a judgement past the file's round, which the carried-on run drops.
-    if (!servo) {
-        const policy_bytes: []u8 = try dynaflow_run.encodePolicy(arena, training_minutes);
-        const policy_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.policy_file_name);
-        try writeWhole(arena, io, policy_path, policy_bytes);
-    }
+}
+
+/// THE POLICY A JUDGEMENT JUDGED, AS A FILE (`robot_dynaflow_trainer.policy_file_name`): what another run starts from,
+/// and with where the run stands, what this run carries on from (`carryDynaFlowOn`). Written LAST, after every file
+/// of its judgement - the judge's log, the probes', generation's: a process ended before it leaves rows past the
+/// file's round, which the carried-on run drops (`appendJudgementsThrough`, `lab.appendRowsThrough`) and makes again.
+/// Memory: the file's bytes in an arena of `gpa`, freed before the return.
+fn saveChunkPolicyFile(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    dynaflow_run: *DynaFlowRun,
+    training_minutes: f32,
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const policy_bytes: []u8 = try dynaflow_run.encodePolicy(arena, training_minutes);
+    const policy_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.policy_file_name);
+    try writeWhole(arena, io, policy_path, policy_bytes);
 }
 
 /// HOW GENERATION's ROLLOUTS ARE SAMPLED (`judgeDynaFlowGeneration`): the Euler steps from the noise, and whether each
@@ -15268,13 +15287,14 @@ fn judgeDynaFlowGeneration(
     try writeWhole(arena, io, generations_path, generations.items);
 }
 
-/// GENERATION's ROWS READ BACK for a carried-on run (`judgeDynaFlowGeneration`): the folder's generation.csv whole,
-/// as the probe's lines are (`readDynaFlowLogsBack`). Memory: the file's bytes in an arena of `gpa`, freed before the
-/// return.
+/// GENERATION's ROWS READ BACK for a carried-on run (`judgeDynaFlowGeneration`): the folder's generation.csv through
+/// `last_round` (`lab.appendRowsThrough`), as the probe's lines are (`readDynaFlowLogsBack`). Memory: the file's bytes
+/// in an arena of `gpa`, freed before the return.
 fn readGenerationsBack(
     gpa: Allocator,
     io: Io,
     folder: []const u8,
+    last_round: u64,
     generations: *ArrayList(u8),
 ) !void {
     var arena_state: ArenaAllocator = .init(gpa);
@@ -15282,7 +15302,7 @@ fn readGenerationsBack(
     const arena: Allocator = arena_state.allocator();
     const generations_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.generation_file_name);
     if (try readWhole(arena, io, generations_path, RunFile.most_bytes)) |saved_generations| {
-        try generations.appendSlice(gpa, saved_generations);
+        try lab.appendRowsThrough(gpa, saved_generations, last_round, generations);
     }
 }
 
@@ -15369,9 +15389,10 @@ fn appendJudgementsThrough(
 }
 
 /// A CARRIED-ON DYNAFLOW+ RUN's LOGS READ BACK from its folder: judge.csv through `last_round`
-/// (`appendJudgementsThrough`) into `judgements`, which holds the header already, and the probe's recovery.csv whole
-/// into `recoveries` - so each grows on from where the folder's left off. A file the folder lacks leaves its list as
-/// it was. Memory: the files' bytes in an arena of `gpa`, freed before the return; the lists `gpa`'s.
+/// (`appendJudgementsThrough`) into `judgements`, which holds the header already, and the probe's recovery.csv through
+/// it too (`lab.appendRowsThrough`) into `recoveries` - so each grows on from where the folder's left off. A file the
+/// folder lacks leaves its list as it was. Memory: the files' bytes in an arena of `gpa`, freed before the return; the
+/// lists `gpa`'s.
 fn readDynaFlowLogsBack(
     gpa: Allocator,
     io: Io,
@@ -15389,32 +15410,34 @@ fn readDynaFlowLogsBack(
     }
     const recoveries_path: []const u8 = try runFilePath(arena, folder, .recoveries);
     if (try readWhole(arena, io, recoveries_path, RunFile.most_bytes)) |saved_recoveries| {
-        try recoveries.appendSlice(gpa, saved_recoveries);
+        try lab.appendRowsThrough(gpa, saved_recoveries, last_round, recoveries);
     }
 }
 
-/// THE RETURNS' PROBE GENERATING, BEST OF N (`robot_dynaflow_trainer.Recipe.return_candidates`; robotgpu_plan.md v9's
-/// D2), after the policy's judgement at `iteration`: on each judged clip - its starts three of the judge's spacings
-/// apart, as the tracker's returns' probe takes them; the fallen ones lying as the run's get-up lies, the first judged
-/// clip whose pose lies (`track.firstLyingClip`) - the probe of the policy generating with every site given, once for
-/// each count of candidates (`Run.probeReturnsGenerating`). Its lines are kept in the folder's returns.csv, labelled
-/// "<clip>/best of N", written whole, and each kind said. Nothing where the recipe lists no count. Memory: the probe's
-/// scratch in an arena of its own, freed before the return.
-fn probeDynaFlowReturns(
+/// WHERE A GENERATING PROBE's LINES ARE KEPT (`probeGeneratingReturns`): the run's returns log, at the round and
+/// minutes of the judgement they follow.
+const KeptReturnLines = struct {
+    returns: *ArrayList(u8),
+    iteration: u64,
+    minutes: f32,
+};
+
+/// THE RETURNS' PROBE GENERATING ON EACH JUDGED CLIP, BEST OF N (robotgpu_plan.md v9's D2) - the run's own, at its
+/// last judgement (`probeDynaFlowReturns`), and `--judge-saved`'s (`judgeSavedDynaFlow`): its starts three of the
+/// judge's spacings apart, as the tracker's returns' probe takes them; the fallen ones lying as the run's get-up lies,
+/// the first judged clip whose pose lies (`track.firstLyingClip`); the policy generating with every site given, once
+/// for each count of `candidate_counts` (`Run.probeReturnsGenerating`). Each kind said a line; where `kept` is given,
+/// the lines appended to its log, labelled "<clip>/best of N". Memory: the probe's scratch in an arena of its own,
+/// freed before the return.
+fn probeGeneratingReturns(
     gpa: Allocator,
     io: Io,
-    folder: []const u8,
     dynaflow_run: *DynaFlowRun,
     run_clips: *const RunClips,
     starts_seconds: f32,
-    returns: *ArrayList(u8),
-    iteration: u64,
-    training_minutes: f32,
+    candidate_counts: []const u32,
+    kept: ?KeptReturnLines,
 ) !void {
-    const candidate_counts: []const u32 = dynaflow_run.recipe.return_candidates;
-    if (candidate_counts.len == 0) {
-        return;
-    }
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -15427,9 +15450,6 @@ fn probeDynaFlowReturns(
     };
     const lying_clip: ?usize =
         try track.firstLyingClip(gpa, dynaflow_run.model, judged_clips, head_options, probe.lying_share);
-    if (returns.items.len == 0) {
-        try returns.appendSlice(gpa, lab.ReturnLog.header);
-    }
     for (judged_clips, judged_labels, 0..) |clip, clip_label, clip_index| {
         const frames_between_starts: f32 = @max(starts_seconds / clip.frame_time, 1);
         const start_spacing: usize = @round(frames_between_starts);
@@ -15448,25 +15468,58 @@ fn probeDynaFlowReturns(
                 candidates,
                 &lines,
             );
-            const label: []const u8 = try allocPrint(arena, "{s}/best of {d}", .{ clip_label, candidates });
-            try lab.ReturnLog.appendLines(gpa, returns, iteration, training_minutes, label, lines.items);
+            if (kept) |log| {
+                const label: []const u8 = try allocPrint(arena, "{s}/best of {d}", .{ clip_label, candidates });
+                try lab.ReturnLog.appendLines(gpa, log.returns, log.iteration, log.minutes, label, lines.items);
+            }
             var controller_buffer: [64]u8 = undefined;
             const controller: []const u8 =
                 try bufPrint(&controller_buffer, "the policy generating, best of {d}", .{candidates});
             sayReturnSummaries(io, controller, clip_label, lines.items);
         }
     }
+}
+
+/// THE RETURNS' PROBE GENERATING, BEST OF N, AT THE RUN's LAST JUDGEMENT (`Recipe.return_candidates`, robotgpu_plan.md
+/// v9's D2 and F4): `probeGeneratingReturns` at the counts the recipe lists,
+/// after the policy's judgement at `iteration`, its lines kept in the folder's returns.csv, written whole. At the last
+/// judgement alone: best of 1, 8 and 32 is some twelve minutes on one thread (the review's estimate, Dec 19), which
+/// every judgement would pay - a queue's stop leaves it time. Nothing where the recipe lists no count.
+fn probeDynaFlowReturns(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    dynaflow_run: *DynaFlowRun,
+    run_clips: *const RunClips,
+    starts_seconds: f32,
+    returns: *ArrayList(u8),
+    iteration: u64,
+    training_minutes: f32,
+) !void {
+    const candidate_counts: []const u32 = dynaflow_run.recipe.return_candidates;
+    if (candidate_counts.len == 0) {
+        return;
+    }
+    if (returns.items.len == 0) {
+        try returns.appendSlice(gpa, lab.ReturnLog.header);
+    }
+    const kept: KeptReturnLines = .{ .returns = returns, .iteration = iteration, .minutes = training_minutes };
+    try probeGeneratingReturns(gpa, io, dynaflow_run, run_clips, starts_seconds, candidate_counts, kept);
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
     const returns_path: []const u8 = try runFilePath(arena, folder, .returns);
     try writeWhole(arena, io, returns_path, returns.items);
 }
 
-/// THE RETURNS' LINES READ BACK for a carried-on run (`probeDynaFlowReturns`): the folder's returns.csv whole, as the
-/// recovery probe's are (`readDynaFlowLogsBack`). Memory: the file's bytes in an arena of `gpa`, freed before the
-/// return.
+/// THE RETURNS' LINES READ BACK for a carried-on run (`probeDynaFlowReturns`): the folder's returns.csv through
+/// `last_round` (`lab.appendRowsThrough`), as the recovery probe's are (`readDynaFlowLogsBack`). Memory: the file's
+/// bytes in an arena of `gpa`, freed before the return.
 fn readReturnsBack(
     gpa: Allocator,
     io: Io,
     folder: []const u8,
+    last_round: u64,
     returns: *ArrayList(u8),
 ) !void {
     var arena_state: ArenaAllocator = .init(gpa);
@@ -15474,7 +15527,7 @@ fn readReturnsBack(
     const arena: Allocator = arena_state.allocator();
     const returns_path: []const u8 = try runFilePath(arena, folder, .returns);
     if (try readWhole(arena, io, returns_path, RunFile.most_bytes)) |saved_returns| {
-        try returns.appendSlice(gpa, saved_returns);
+        try lab.appendRowsThrough(gpa, saved_returns, last_round, returns);
     }
 }
 
@@ -15606,39 +15659,7 @@ fn judgeSavedDynaFlow(
     const candidate_counts: []const u32 = if (listed.len > 0) listed else &d2_counts;
     say(io, "geno_trainer: --judge-saved: the chunk policy {s} ({s}), its returns read generating at best of " ++
         "{any} - nothing trained, nothing written", .{ judged_path, round_said, candidate_counts });
-    const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
-    const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
-    const probe: track.ReturnProbe = dynaflow_trainer.returns_probe;
-    const head_options: track.Fleet.Options = .{
-        .task = geno.tracking_task,
-        .body_names = dynaflow_run.judge_options.body_names,
-    };
-    const lying_clip: ?usize =
-        try track.firstLyingClip(gpa, dynaflow_run.model, judged_clips, head_options, probe.lying_share);
-    for (judged_clips, judged_labels, 0..) |clip, clip_label, clip_index| {
-        const frames_between_starts: f32 = @max(starts_seconds / clip.frame_time, 1);
-        const start_spacing: usize = @round(frames_between_starts);
-        const starts: []usize = try track.evenStarts(arena, clip, 3 * start_spacing);
-        for (candidate_counts) |candidates| {
-            var lines: ArrayList(track.ReturnLine) = .empty;
-            defer lines.deinit(gpa);
-            try dynaflow_run.probeReturnsGenerating(
-                gpa,
-                arena,
-                judged_clips,
-                clip_index,
-                lying_clip,
-                starts,
-                probe,
-                candidates,
-                &lines,
-            );
-            var controller_buffer: [64]u8 = undefined;
-            const controller: []const u8 =
-                try bufPrint(&controller_buffer, "the policy generating, best of {d}", .{candidates});
-            sayReturnSummaries(io, controller, clip_label, lines.items);
-        }
-    }
+    try probeGeneratingReturns(gpa, io, dynaflow_run, run_clips, starts_seconds, candidate_counts, null);
     return .finished;
 }
 
@@ -15774,8 +15795,8 @@ fn runDynaFlow(
         // back - and its probe's lines whole.
         minutes_before = progress.training_minutes;
         try readDynaFlowLogsBack(gpa, io, folder, progress.rounds, &judgements, &recoveries);
-        try readGenerationsBack(gpa, io, folder, &generations);
-        try readReturnsBack(gpa, io, folder, &returns);
+        try readGenerationsBack(gpa, io, folder, progress.rounds, &generations);
+        try readReturnsBack(gpa, io, folder, progress.rounds, &returns);
         const already_done: bool = controls.stop_after_training_rounds > 0 and
             progress.rounds >= controls.stop_after_training_rounds;
         if (already_done) {
@@ -15805,7 +15826,7 @@ fn runDynaFlow(
         );
         if (!servo_first) {
             try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, 0, 0);
-            try probeDynaFlowReturns(gpa, io, folder, &dynaflow_run, run_clips, starts_seconds, &returns, 0, 0);
+            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, 0);
         }
     }
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
@@ -15946,17 +15967,21 @@ fn runDynaFlow(
                 false,
             );
             try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, iteration, minutes);
-            try probeDynaFlowReturns(
-                gpa,
-                io,
-                folder,
-                &dynaflow_run,
-                run_clips,
-                starts_seconds,
-                &returns,
-                iteration,
-                minutes,
-            );
+            // Best of N's probe at the last judgement alone (F4): some twelve minutes a judgement.
+            if (ends) {
+                try probeDynaFlowReturns(
+                    gpa,
+                    io,
+                    folder,
+                    &dynaflow_run,
+                    run_clips,
+                    starts_seconds,
+                    &returns,
+                    iteration,
+                    minutes,
+                );
+            }
+            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, minutes);
             judging_ms += ClockReading.now(machine_share).workingMsSince(judging_start);
             const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
             const success: ?lab.JudgeLog.SuperMimicSuccess =

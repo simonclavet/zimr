@@ -6821,6 +6821,77 @@ test "robot_track_resident: the twin's window walked back is the CPU window's, b
     try expectTwinWindowBackwardIsTheFleets(gpa, .pose, true);
 }
 
+test "robot_track_resident: the kept walk's guard - a step's rows made otherwise, its gradients not a number" {
+    // robotgpu_plan.md v9's A5 guard (`robotgpu.restore_newton_answer`): Geno's matched fleet and twin, the twin
+    // keeping Newton's answers, a window of three decisions recorded, one piece each. World 0's record of the second
+    // decision's first physics step is told one row more than the step made - as if its forward again had made the
+    // step otherwise. Walked back on the twin, world 0's first decision's gradient is not a number: the accelerations
+    // the guard poisoned reach the state's cotangent at that step, and through it every choice before (the window's
+    // first step would not do: what flows back from it is the window's start's, no choice's) - an answer is never put
+    // back on another step's rows without a word. Every other world's every gradient is finite.
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    var clip: dance.Clip = try task.clip.window(0, 120);
+    defer clip.deinit();
+    const physics_steps: u32 = kit_tests.MatchedFleetAndTwin.decision_physics_steps;
+    const window_decisions: u32 = 3;
+    const shape: robotgpu.SimShape = .{
+        .recorded_steps = window_decisions * physics_steps,
+        .recorded_decisions = window_decisions,
+        .keeps_newton_answers = true,
+    };
+    var matched: kit_tests.MatchedFleetAndTwin = undefined;
+    try matched.initOn(gpa, m, &clip, true, .tracker, shape);
+    defer matched.deinit(gpa);
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    const width: usize = fleet.action_width;
+    try twin.setTracking(fleet.trackingSettings(.{}));
+    const actions: []f32 = try gpa.alloc(f32, world_count * width);
+    defer gpa.free(actions);
+    for (0..window_decisions) |decision| {
+        for (0..world_count) |character| {
+            kit_tests.giveBothTheSameAction(fleet, twin, character, decision, 0.5, actions);
+        }
+        kit_tests.stepBothOneRecordedDecision(&matched, actions, @intCast(decision));
+    }
+    const kept_rows: robotgpu.WorldArray(.world_u, .step_record_steps) = twin.layout.world_u.step_record_row_counts;
+    const corrupted_world: u32 = 0;
+    const second_decisions_step: u32 = physics_steps;
+    kept_rows.store(corrupted_world, second_decisions_step, kept_rows.load(corrupted_world, second_decisions_step) + 1);
+    const options: track_gradient.Options = .{};
+    twin.runWindowBackward(physics_steps, .{
+        .decisions = window_decisions,
+        .discount = options.discount,
+        .counts_survival = options.counts_survival,
+        .alive_value = 1.0,
+    });
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    var poisoned_numbers: usize = 0;
+    for (0..window_decisions) |decision| {
+        for (0..world_count) |env| {
+            for (0..twin.counts.action_count) |index| {
+                const kept: u32 = @intCast(decision * twin.counts.action_count + index);
+                const number: f32 = state.window_choice_gradients.load(@intCast(env), kept);
+                const is_corrupted_world: bool = env == corrupted_world;
+                if (is_corrupted_world and decision == 0) {
+                    poisoned_numbers += @intFromBool(!isFinite(number));
+                } else if (!is_corrupted_world) {
+                    try expect(isFinite(number));
+                }
+            }
+        }
+    }
+    try expect(poisoned_numbers > 0);
+}
+
 test "robot_track_resident: the simulator's gradient - a round's window walked back, the policy fit to its targets" {
     // Four of Geno on the dance - the walk back takes a body of one joint at most, which the small test humanoid is
     // not - rounds of four decisions, the simulator's gradient teaching alone (`resident.SimulatorGradient`) with

@@ -96,13 +96,19 @@ pub const Recipe = struct {
     /// playing the motions' mean, ends where its reference is lost and the critic's targets keep no tail of recoveries
     /// from far off. The paper's failure rule's distance is 0.35 m; tracking RL's usual half a metre. 0: off.
     deviation_end: f32 = 0,
+    /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): a piece whose episode ended at the deviation end
+    /// is valued 0 past it - in the walk's weights and the critic's targets alike - as the paper's failure rule ends an
+    /// episode. Off: valued as an episode cut short, the window's constant of being alive (B3 as built: a drift that
+    /// ends its episode is paid as if it went on tracking). With `deviation_end` alone.
+    deviation_terminates: bool = false,
     /// GENERATION's ROLLOUTS (robotgpu_plan.md v9's B4, G2's measure): at each judgement, beside `judge_generation`'s
     /// one start a clip, this many characters a judged clip played FROM NOISE at once from its first frame, free (no
     /// site given), each its own noise (`Run.judgeGenerationRollouts`) - how many never fell in `generation_seconds`,
     /// and every rollout's poses against the clip's (coverage, density). G2 asks 200 in all. 0: none. Commanded by
     /// pose only, as `judge_generation`.
     generation_rollouts: u32 = 0,
-    /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at each judgement, the returns' probe
+    /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at the run's last judgement (F4: best of
+    /// 1, 8 and 32 is some twelve minutes, too long for every judgement) and in `--judge-saved`, the returns' probe
     /// (`track.probeReturns`: fallen and blended starts beside their twins, no drifted ones - `returns_probe`) on each
     /// judged clip, played by the policy from noise with every site given - the keypoints home's, the reference
     /// standing over a fallen start - once for each count of candidates listed (`learner.ActorSettings.candidates`;
@@ -136,6 +142,9 @@ pub const Recipe = struct {
         const deviation_end_usable: bool = recipe.deviation_end >= 0 and recipe.deviation_end < 1.0e3;
         if (!deviation_end_usable) {
             return "learner.supertrack.dynaflow.deviation_end: 0 (off) or a distance in metres";
+        }
+        if (recipe.deviation_terminates and recipe.deviation_end == 0) {
+            return "learner.supertrack.dynaflow.deviation_terminates: with a deviation end (deviation_end above 0)";
         }
         if (recipe.times_ahead.len == 0) {
             return "learner.supertrack.dynaflow.times_ahead: one time ahead at least";
@@ -285,6 +294,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .draws = recipe.draws,
         .shortcut = recipe.shortcut,
         .self_teaching = recipe.self_teaching,
+        .deviation_terminates = recipe.deviation_terminates,
         .times_ahead = recipe.times_ahead,
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,

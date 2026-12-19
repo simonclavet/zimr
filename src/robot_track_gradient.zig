@@ -401,6 +401,10 @@ pub const Window = struct {
     tracking: []f32,
     termination: []f32,
     ended: []bool,
+    /// Of those endings, the ones at a DEVIATION END kept as terminations (`keepDeviationEnds`): the piece ending there
+    /// is valued 0, not the constant of being alive (`pieceEndValue`). False where no learner keeps them - N4a never
+    /// does.
+    deviated: []bool,
     /// Their gradients in the character's positions, along their tangents, and velocities: nv numbers each.
     tracking_positions: []f32,
     tracking_velocities: []f32,
@@ -505,6 +509,8 @@ pub const Window = struct {
         }
         const tracking_weights: []f32 = try arena.alloc(f32, row_count);
         @memset(tracking_weights, 0);
+        const deviated: []bool = try arena.alloc(bool, row_count);
+        @memset(deviated, false);
         const window: Window = .{
             .options = options,
             .sizes = sizes,
@@ -513,6 +519,7 @@ pub const Window = struct {
             .tracking = try arena.alloc(f32, row_count),
             .termination = try arena.alloc(f32, row_count),
             .ended = try arena.alloc(bool, row_count),
+            .deviated = deviated,
             .tracking_positions = try arena.alloc(f32, row_count * dof_count),
             .tracking_velocities = try arena.alloc(f32, row_count * dof_count),
             .termination_positions = try arena.alloc(f32, row_count * dof_count),
@@ -626,6 +633,7 @@ pub const Window = struct {
         assertf(decision == window.kept, @src(), "decision {d} kept after {d} decisions", .{ decision, window.kept });
         const first: usize = window.rowOf(decision, 0);
         @memcpy(window.ended[first..][0..window.sizes.characters], ended);
+        @memset(window.deviated[first..][0..window.sizes.characters], false);
         const rate_weight: f32 = window.options.action_rate_weight;
         if (rate_weight != 0) {
             for (window.records[first..][0..window.sizes.characters], first..) |record, row| {
@@ -633,6 +641,28 @@ pub const Window = struct {
             }
         }
         window.kept += 1;
+    }
+
+    /// THE DEVIATION ENDS AMONG DECISION `decision`'s ENDINGS, kept as terminations (robotgpu_plan.md v9's F1, a
+    /// learner's switch: `robot_dynaflow_learner.Options.deviation_terminates`): each character's flag in `deviated` -
+    /// its episode ended there with its root too far from its reference's (`track.Task.drift_end`), not fallen - once
+    /// the decision's ends are kept (`keepEnds`, which clears them). A piece ending at one is valued 0
+    /// (`pieceEndValue`): the paper's failure rule ends an episode, and nothing after it is earned.
+    pub fn keepDeviationEnds(
+        window: *Window,
+        decision: usize,
+        deviated: []const bool,
+    ) void {
+        const is_newest: bool = decision + 1 == window.kept;
+        assertf(is_newest, @src(), "deviation ends of decision {d}, {d} kept", .{ decision, window.kept });
+        const first: usize = window.rowOf(decision, 0);
+        const characters: usize = window.sizes.characters;
+        for (deviated, window.ended[first..][0..characters], 0..) |is_deviation, ended, character| {
+            assertf(!is_deviation or ended, @src(), "character {d}'s deviation end, its episode going on", .{
+                character,
+            });
+        }
+        @memcpy(window.deviated[first..][0..characters], deviated);
     }
 
     /// Whether the window holds all its decisions.
@@ -668,6 +698,26 @@ pub const Window = struct {
     fn pieceEndsWithWindow(window: *const Window, character: usize, last: usize) bool {
         const ends_with_window: bool = last + 1 == window.kept and !window.ended[window.rowOf(last, character)];
         return ends_with_window;
+    }
+
+    /// THE VALUE THE PIECE THAT STOPS AT DECISION `last` OF CHARACTER `character` ENDS ON: `window_end_value` - a
+    /// critic's value of the state the window ends in - where the piece ends with the window and a critic values it;
+    /// 0 where its episode ended at a deviation end kept as a termination (`keepDeviationEnds`); else `alive_value`,
+    /// the constant of being alive - an episode cut by its cap or its clip goes on, and what a fall loses is its
+    /// termination's (its survival). The walk's weights (`backwardPiece`) and the critic's targets (`valueTargets`)
+    /// both read it.
+    fn pieceEndValue(
+        window: *const Window,
+        character: usize,
+        last: usize,
+        window_end_value: ?f32,
+        alive_value: f32,
+    ) f32 {
+        if (window_end_value) |value| {
+            return value;
+        }
+        const ends_at_deviation: bool = window.deviated[window.rowOf(last, character)];
+        return if (ends_at_deviation) 0 else alive_value;
     }
 
     /// ONE PIECE's BACKWARD: character `character`'s decisions [`first`, `first + count`), all of one episode, in
@@ -715,7 +765,8 @@ pub const Window = struct {
             .termination_gradients = task.termination_gradients[0..count],
             .tracking_weights = task.tracking_weights[0..count],
         };
-        const end_value: f32 = if (piece_end) |valued_end| valued_end.value else alive_value;
+        const window_end_value: ?f32 = if (piece_end) |valued_end| valued_end.value else null;
+        const end_value: f32 = window.pieceEndValue(character, first + count - 1, window_end_value, alive_value);
         const discount_past_end: f32 = pow(discount, _f32(count));
         _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
         for (0..count) |step| {
@@ -1041,12 +1092,13 @@ pub const Window = struct {
                 const last: usize = window.pieceLast(character, first);
                 const count: usize = last + 1 - first;
                 const ends_with_window: bool = window.pieceEndsWithWindow(character, last);
-                var end_value: f32 = alive_value;
+                var window_end_value: ?f32 = null;
                 if (end_values) |values| {
                     if (ends_with_window) {
-                        end_value = values[character];
+                        window_end_value = values[character];
                     }
                 }
+                const end_value: f32 = window.pieceEndValue(character, last, window_end_value, alive_value);
                 for (0..count) |step| {
                     const row: usize = window.rowOf(first + step, character);
                     piece_tracking[step] = window.tracking[row];
