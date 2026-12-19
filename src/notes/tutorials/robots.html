@@ -5186,11 +5186,12 @@ the row for its target acceleration, and the regulariser decides how far it may 
 ///     regulariser         R = (1 - impedance) / impedance x inertia - the row's softness as the solver uses it
 ///     target              the acceleration a damped spring would give the row: -b x velocity - k x impedance x
 ///                         violation, its stiffness k and damping b from the softness's time constant (never shorter
-///                         than two steps) and damping ratio
+///                         than two steps) and damping ratio - a floor contact's stiffness term held within the
+///                         recovery cap (`StepOptions.contact_recovery_cap`), as robot.zig holds it
 ///
-/// Every row is a joint limit's, so its softness and impedance are its joint's. A row's Jacobian is sparse, and its
-/// sums run over its nonzeros alone, in dof order: robot.zig's dense sums add only products of zero besides, which
-/// change no sum, so the two agree to the bit.
+/// A limit's softness and impedance are its joint's, a floor contact's robot.zig's defaults. A row's Jacobian is
+/// sparse, and its sums run over its nonzeros alone, in dof order: robot.zig's dense sums add only products of zero
+/// besides, which change no sum, so the two agree to the bit.
 pub fn project_constraints(invocation: u32) void {
     const handled: WorldElement = worldElementOf(invocation, params.counts.constraint_capacity);
     if (!handled.in_range) {
@@ -5283,7 +5284,12 @@ pub fn project_constraints(invocation: u32) void {
     const stiffness: f32 = 1.0 / @max(robot.min_impedance, stiffness_denominator);
     const damping: f32 = 2.0 / @max(robot.min_impedance, largest_impedance * time_constant);
     const damping_term: f32 = -damping * row_velocity;
-    const stiffness_term: f32 = -stiffness * impedance * violation;
+    // A floor contact's stiffness term held within the recovery cap, as robot.zig's `projectConstraints` holds it
+    // (`StepOptions.contact_recovery_cap`); a joint limit's violation is an angle or a length, and is not held.
+    const raw_stiffness_term: f32 = -stiffness * impedance * violation;
+    const cap: f32 = params.options.contact_recovery_cap;
+    const is_contact: bool = kind == .contact;
+    const stiffness_term: f32 = if (is_contact) clamp(raw_stiffness_term, -cap, cap) else raw_stiffness_term;
     const target_acceleration: f32 = damping_term + stiffness_term;
     if (!uses_reference_inertia) {
         rows.constraint_inertia.store(world, row, row_inertia);
@@ -9277,7 +9283,7 @@ fn storeContactEdgeRow(
     const integers: WorldIntegersLayout = params.layout.world_u;
     const state: WorldStateLayout = params.layout.world_f;
     const rows: ConstraintRowsLayout = params.layout.efc_f;
-    const normal: Vec = vec(0, 0, 1);
+    const normal: Vec = floor_contact_normal;
     const first_nonzero: u32 = row * params.counts.row_nonzero_capacity;
     integers.constraint_row_kind.store(world, row, @backingInt(robot.ConstraintKind.contact));
     integers.constraint_row_source.store(world, row, contact.slot);
@@ -10315,6 +10321,9 @@ the checks compare is what a training run sets.</p>
 /// the fleet and the device's kernels, so the fleet can describe itself without importing the device, and one
 /// definition serves the trainer and every check.
 pub const TrackingSettings = struct {
+    /// The robot's metres against the G1's (`metresScale`): SuperMimic's soft fall in the robot's units
+    /// (`SoftFall.of`).
+    metres_scale: f32 = 1,
     floor: Floor,
     law: ServoLaw,
     servo_mode: ServoMode,

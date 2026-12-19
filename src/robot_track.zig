@@ -2828,10 +2828,9 @@ pub const DecisionStartCotangents = struct {
 
 /// A DECISION's ADJOINT SCRATCH (`Fleet.decisionBackward`): the step's and the servo's own (`rbt.StepAdjointScratch`,
 /// `rbt.ServoAdjointScratch`); per dof the state's cotangents after and before a step, the applied torques', the
-/// servo's own reach to the state, the targets' and their velocities', and a displacement's scratch; the targets
-/// before their holds, a number per coordinate; per action number the applied action's cotangent and the given one's,
-/// the joints' offsets' alone, and each limb's stiffness's. Allocated once for a model and an action's width from
-/// `gpa`, freed by `deinit`.
+/// servo's own reach to the state, the targets' and their velocities'; per action number the applied action's cotangent
+/// and the given one's, the joints' offsets' alone, and each limb's stiffness's. Allocated once for a model and an
+/// action's width from `gpa`, freed by `deinit`.
 pub const DecisionAdjointScratch = struct {
     step: rbt.StepAdjointScratch,
     servo: rbt.ServoAdjointScratch,
@@ -2844,8 +2843,6 @@ pub const DecisionAdjointScratch = struct {
     servo_velocities: []f32,
     targets: []f32,
     target_velocities: []f32,
-    displacement: []f32,
-    unheld_targets: []f32,
     applied: []f32,
     given: []f32,
     offsets: []f32,
@@ -2868,7 +2865,7 @@ pub const DecisionAdjointScratch = struct {
         errdefer servo.deinit(gpa);
         const dof_count: usize = m.dof_count;
         const joint_numbers: usize = actionSize(m);
-        const total: usize = 10 * dof_count + m.coordinate_count + 2 * width + joint_numbers + m.limb_count;
+        const total: usize = 9 * dof_count + 2 * width + joint_numbers + m.limb_count;
         const numbers: []f32 = try gpa.alloc(f32, total);
         var next_free: usize = 0;
         const Carve = struct {
@@ -2891,8 +2888,6 @@ pub const DecisionAdjointScratch = struct {
             .servo_velocities = Carve.take(numbers, &next_free, dof_count),
             .targets = Carve.take(numbers, &next_free, dof_count),
             .target_velocities = Carve.take(numbers, &next_free, dof_count),
-            .displacement = Carve.take(numbers, &next_free, dof_count),
-            .unheld_targets = Carve.take(numbers, &next_free, m.coordinate_count),
             .applied = Carve.take(numbers, &next_free, width),
             .given = Carve.take(numbers, &next_free, width),
             .offsets = Carve.take(numbers, &next_free, joint_numbers),
@@ -3043,6 +3038,12 @@ pub const StepRecording = struct {
     /// (`Fleet.trackingGradientOfState`). Off - the tracking terms alone, as N4a's objective has always been. A
     /// learner's own measure ignores it.
     counts_joint_limit: bool = false,
+    /// WHETHER THE DECISION's END IS MEASURED (`Fleet.keepDecisionEnd`): the tracking and the soft termination with
+    /// their gradients, what a window's objective reads - always, for a learner. Off: the decision's record alone
+    /// (`records`), for a check of the record itself on a model whose bodies hold more than one joint, where the
+    /// measures' backward does not go (`rbt.bodyStatesBackward`) - robotgpu's step record against the CPU fleet's
+    /// (robot_latent_kit_tests' `expectTwinStepRecordIsTheFleets`, on the humanoid).
+    measures_decision_end: bool = true,
 };
 
 /// A fleet of characters tracking clips, stepping together and filling a `Replay`.
@@ -5251,61 +5252,61 @@ pub const Fleet = struct {
     }
 
     /// A TRACKER's TARGETS BACKWARDS (`trackerTargets`): given the cotangent of each target along its tangent
-    /// (`target_bar`, a number per dof, changed in place), that of the offsets `applied_joints` displaced the reference
-    /// by, into `out_offsets` (`actionSize`, overwritten). Each hold reversed first, read on the targets before the
-    /// holds, made again into `unheld`: a hinge or a slide held at its limit stops its cotangent; a ball held in its
-    /// box passes it back through the box (`rbt.ballTargetInBoxBackward`). Then the offsets' own map
-    /// (`rbt.applyActionBackward`).
+    /// (`target_bar`, a number per dof), that of the offsets `applied_joints` displaced the reference by, into
+    /// `out_offsets` (`actionSize`, overwritten) - a joint at a time by robot.zig's arithmetic
+    /// (`rbt.trackerTargetBackwardOf`): its target made again before its hold, the hold reversed (a hinge or a slide
+    /// held at its limit stops its cotangent; a ball held in its box passes it back through the box), then the
+    /// offsets' own map. The root, which no offset reaches, is skipped. robotgpu's `targets_backward` takes each joint
+    /// the same way.
     fn trackerTargetsBackward(
         self: *const Fleet,
         reference_pose: []const f32,
         applied_joints: []const f32,
-        target_bar: []f32,
-        unheld: []f32,
-        displacement: []f32,
+        target_bar: []const f32,
         out_offsets: []f32,
     ) void {
         const m: *const rbt.Model = self.m;
         const scale: f32 = self.options.action_scale;
-        applyAction(m, reference_pose, applied_joints, scale, displacement, unheld);
+        const root: usize = rbt.rootDofCount(m);
         for (0..m.joint_count) |joint| {
             const first_dof: u32 = m.joint_first_dof[joint];
-            switch (m.joint_type[joint]) {
-                .hinge, .slide => {
-                    const range: [2]f32 = m.joint_range[joint] orelse continue;
-                    const position: f32 = unheld[m.joint_first_coordinate[joint]];
-                    const is_held: bool = position < range[0] or position > range[1];
-                    if (is_held) {
-                        target_bar[first_dof] = 0;
-                    }
-                },
-                .ball => {
-                    const box: rbt.RotationBox = self.rotation_boxes[joint] orelse continue;
-                    const rotation: Quat = rbt.readJointCoordinates(m, joint, unheld).ballOrientation();
-                    const bar: Vec = vec(target_bar[first_dof], target_bar[first_dof + 1], target_bar[first_dof + 2]);
-                    const reached: Vec = rbt.ballTargetInBoxBackward(rotation, box, bar);
-                    inline for (0..3) |axis| {
-                        target_bar[first_dof + axis] = reached[axis];
-                    }
-                },
-                .free => {},
+            const is_root: bool = first_dof < root;
+            if (is_root) {
+                continue;
+            }
+            const joint_type: rbt.JointType = m.joint_type[joint];
+            const first_number: usize = first_dof - root;
+            const joint_dofs: u32 = joint_type.dofCount();
+            var applied: rbt.JointVelocity = .{};
+            var joint_target_bar: rbt.JointVelocity = .{};
+            for (0..joint_dofs) |lane| {
+                applied.numbers[lane] = applied_joints[first_number + lane];
+                joint_target_bar.numbers[lane] = target_bar[first_dof + lane];
+            }
+            const reference: rbt.JointCoordinates = rbt.readJointCoordinates(m, joint, reference_pose);
+            const hold: rbt.TargetHold = switch (joint_type) {
+                .hinge, .slide => if (m.joint_range[joint]) |range| .ofRange(range) else .{},
+                .ball => if (self.rotation_boxes[joint]) |box| .ofBox(box) else .{},
+                .free => .{},
+            };
+            const offsets: rbt.JointVelocity =
+                rbt.trackerTargetBackwardOf(joint_type, reference, applied, scale, hold, joint_target_bar);
+            for (0..joint_dofs) |lane| {
+                out_offsets[first_number + lane] = offsets.numbers[lane];
             }
         }
-        rbt.applyActionBackward(m, applied_joints, scale, target_bar, out_offsets);
     }
 
     /// THE SERVO's TARGETS BACKWARDS, IN THE FLEET's COMMAND FORM (`commandTargets`): given the targets' cotangent
     /// along their tangents (`target_bar`), that of the joints' applied numbers `applied_joints`, into `out_offsets`
     /// (`actionSize`, overwritten). A pose command's goes back through its joints' ranges, and a number held at -1
     /// or 1 passes nothing (`rbt.poseCommandTargetsBackward`). A tracker's offsets go back through their holds and
-    /// their map (`trackerTargetsBackward`, which changes `target_bar` and works in `unheld` and `displacement`).
+    /// their map (`trackerTargetsBackward`).
     fn commandTargetsBackward(
         self: *const Fleet,
         reference_pose: []const f32,
         applied_joints: []const f32,
-        target_bar: []f32,
-        unheld: []f32,
-        displacement: []f32,
+        target_bar: []const f32,
         out_offsets: []f32,
     ) void {
         if (self.options.command == .pose) {
@@ -5319,7 +5320,7 @@ pub const Fleet = struct {
                 out_offsets,
             );
         } else {
-            self.trackerTargetsBackward(reference_pose, applied_joints, target_bar, unheld, displacement, out_offsets);
+            self.trackerTargetsBackward(reference_pose, applied_joints, target_bar, out_offsets);
         }
     }
 
@@ -5410,8 +5411,6 @@ pub const Fleet = struct {
                 step_record.reference_pose,
                 step_record.applied[0..joint_numbers],
                 scratch.targets,
-                scratch.unheld_targets,
-                scratch.displacement,
                 scratch.offsets,
             );
             for (scratch.applied[0..joint_numbers], scratch.offsets) |*bar, reach| {
@@ -5948,6 +5947,7 @@ pub const Fleet = struct {
         const pose_worlds: rbt.PoseCommandWorlds = if (commands_pose) every_world else trainer_acting.pose_lane;
         const curriculum: ResetCurriculum = self.options.curriculum;
         const settings: rbt.TrackingSettings = .{
+            .metres_scale = self.metres_scale,
             .floor = .{ .friction = task.floor_friction },
             .law = task.gains.law(),
             .servo_mode = .toward_rest,
@@ -6595,9 +6595,12 @@ pub const Fleet = struct {
             self.steps_total += 1;
             stateOf(self.m, d, &self.sim_state);
             self.referenceAt(clip, env);
-            // The decision's end kept for its backward, before any restart replaces the state (`StepRecording`).
+            // The decision's end kept for its backward, before any restart replaces the state (`StepRecording`), where
+            // the recording measures it.
             if (self.recording) |recording| {
-                self.keepDecisionEnd(env, recording);
+                if (recording.measures_decision_end) {
+                    self.keepDecisionEnd(env, recording);
+                }
             }
             // The quality before the feet are exempted from contact: their lowest points are what it reads.
             self.quality[env] = .{};

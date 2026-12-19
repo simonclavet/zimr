@@ -2171,8 +2171,8 @@ pub const Sim = struct {
     /// The worlds on a device, with a TRACKING TASK's clips (`robotgpu.ClipPoses`): each world follows one of them,
     /// the clip and its frame set by `setWorldClip`, and the decision's kernels (`reference_targets`) form the servo's
     /// targets from it and the world's action. Made with `shape` (`robotgpu.SimShape`): its planners' plans, whose
-    /// knots size every world's plan, and whether its records carry the pose commands a pose student learns from -
-    /// both the simulator's from its start.
+    /// knots size every world's plan, whether its records carry the pose commands a pose student learns from, and the
+    /// physics steps of each world's step record (`submitRecordedDecision`) - all the simulator's from its start.
     pub fn initGpuTracking(
         gpa: Allocator,
         device: wgpu.DeviceHandle,
@@ -2340,6 +2340,95 @@ pub const Sim = struct {
             sim.runDispatches(&robotgpu.step_program);
             sim.runDispatches(&robotgpu.after_step_program);
         }
+        sim.pipe.endBatch();
+    }
+
+    /// ONE RECORDED DECISION SUBMITTED as one batch (nablamimic's N3b): `submitDecision`'s dispatches, each physics
+    /// step's record kept around them (`robotgpu.keep_step_start_program` before the step's first dispatch,
+    /// `robotgpu.keep_step_taken_program` after the step program and before the reference moves on) at the window's
+    /// decision `recorded_decision` (`robotgpu.StepOptions.recorded_decision`) - as the twin's `runRecordedDecision`
+    /// runs them. The simulator is made with a record (`robotgpu.SimShape.recorded_steps`). Returns at once.
+    pub fn submitRecordedDecision(
+        sim: *Sim,
+        physics_steps: u32,
+        recorded_decision: u32,
+    ) void {
+        robotgpu.requireRecordPlace(sim.counts, sim.pipe.params.options, physics_steps, recorded_decision);
+        sim.pipe.params.options.recorded_decision = recorded_decision;
+        sim.pipe.beginBatch(sim.pipe.params);
+        sim.runDispatches(&robotgpu.decision_start_program);
+        var physics_step: u32 = 0;
+        while (physics_step < physics_steps) : (physics_step += 1) {
+            sim.runDispatches(&robotgpu.keep_step_start_program);
+            sim.runDispatches(&robotgpu.before_step_program);
+            sim.runDispatches(&robotgpu.step_program);
+            sim.runDispatches(&robotgpu.keep_step_taken_program);
+            sim.runDispatches(&robotgpu.after_step_program);
+        }
+        sim.pipe.endBatch();
+    }
+
+    /// A RECORDED DECISION's END SUBMITTED (nablamimic's N3b): `submitDecisionEnd`'s dispatches, then - where the
+    /// simulator keeps a decision record (`robotgpu.Counts.recorded_decision_count`) - the decision's end measured and
+    /// kept at the window's decision `recorded_decision` (`robotgpu.keep_decision_end_program`), as the twin's
+    /// `runRecordedDecisionEnd` runs them. Returns at once.
+    pub fn submitRecordedDecisionEnd(sim: *Sim, recorded_decision: u32) void {
+        sim.submitDecisionEnd();
+        if (sim.counts.recorded_decision_count == 0) {
+            return;
+        }
+        robotgpu.requireDecisionRecordPlace(sim.counts, recorded_decision);
+        sim.pipe.params.options.recorded_decision = recorded_decision;
+        sim.pipe.beginBatch(sim.pipe.params);
+        sim.runDispatches(&robotgpu.keep_decision_end_program);
+        sim.pipe.endBatch();
+    }
+
+    /// THE WINDOW WALKED BACK, SUBMITTED (nablamimic's N4; robot_track_gradient's `Window.backward`): the twin's
+    /// `runWindowBackward`, a batch a program where the uniform changes - each decision's end and choice at its own
+    /// `recorded_decision`, each step of its backward at its own `backward_place` (`submitDecisionBackward`). The
+    /// choices' gradients are left in `window_choice_gradients`. Returns at once.
+    pub fn submitWindowBackward(
+        sim: *Sim,
+        physics_steps: u32,
+        walk: robotgpu.WindowWalk,
+    ) void {
+        robotgpu.requireWindowRecorded(sim.counts, walk);
+        walk.applyTo(&sim.pipe.params.options);
+        sim.submitDispatches(&robotgpu.window_survival_program);
+        var decision: u32 = walk.decisions;
+        while (decision > 0) {
+            decision -= 1;
+            sim.pipe.params.options.recorded_decision = decision;
+            sim.submitDispatches(&robotgpu.window_decision_end_program);
+            sim.submitDecisionBackward(physics_steps, decision);
+            sim.submitDispatches(&robotgpu.keep_choice_gradient_program);
+        }
+        sim.submitDispatches(&robotgpu.restore_window_stood_program);
+    }
+
+    /// A RECORDED DECISION BACKWARDS SUBMITTED (nablamimic's N3b): the window's decision `recorded_decision` taken back
+    /// from its record, its `physics_steps` steps last first - `robotgpu.decision_step_backward_program` at each step's
+    /// place (`robotgpu.StepOptions.backward_place`), a batch a step, since a batch holds one uniform - then its blend
+    /// (`robotgpu.decision_blend_backward_program`), as the twin's `runDecisionBackward` runs them. The cotangents at
+    /// the decision's end are the caller's to give first (`robotgpu.CpuTwin.runDecisionBackward` names them). Returns
+    /// at once.
+    pub fn submitDecisionBackward(
+        sim: *Sim,
+        physics_steps: u32,
+        recorded_decision: u32,
+    ) void {
+        robotgpu.requireRecordPlace(sim.counts, sim.pipe.params.options, physics_steps, recorded_decision);
+        var physics_step: u32 = physics_steps;
+        while (physics_step > 0) {
+            physics_step -= 1;
+            sim.pipe.params.options.backward_place = recorded_decision * physics_steps + physics_step;
+            sim.pipe.beginBatch(sim.pipe.params);
+            sim.runDispatches(&robotgpu.decision_step_backward_program);
+            sim.pipe.endBatch();
+        }
+        sim.pipe.beginBatch(sim.pipe.params);
+        sim.runDispatches(&robotgpu.decision_blend_backward_program);
         sim.pipe.endBatch();
     }
 
@@ -4055,6 +4144,26 @@ pub const Sim = struct {
         sim.submitDecision(physics_steps);
         sim.enterPhase(.judgement);
         sim.submitDecisionEnd();
+        sim.enterPhase(.resets);
+        sim.runResets(clock);
+        sim.pipe.submitRecording();
+    }
+
+    /// ONE WHOLE RECORDED DECISION (nablamimic's N3b), as `stepDecision` is one and the twin's
+    /// `CpuTwin.stepRecordedDecision`: its physics steps recorded at the window's decision `recorded_decision`
+    /// (`submitRecordedDecision`), its end measured where a decision record is kept (`submitRecordedDecisionEnd`),
+    /// then its resets at the decision's clock - one submission, as `stepDecision`'s. Returns at once.
+    pub fn stepRecordedDecision(
+        sim: *Sim,
+        physics_steps: u32,
+        clock: robotgpu.DecisionClock,
+        recorded_decision: u32,
+    ) void {
+        sim.pipe.beginRecording();
+        sim.enterPhase(.physics);
+        sim.submitRecordedDecision(physics_steps, recorded_decision);
+        sim.enterPhase(.judgement);
+        sim.submitRecordedDecisionEnd(recorded_decision);
         sim.enterPhase(.resets);
         sim.runResets(clock);
         sim.pipe.submitRecording();

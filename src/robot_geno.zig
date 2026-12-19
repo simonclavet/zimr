@@ -13482,6 +13482,170 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
     }
 }
 
+test "robot_geno: a window commanded by pose - its objective's slope in the choices is its gradient (A2.3)" {
+    // N4a's survival test - Geno lifted 0.29 m off the dance's floor, three decisions in flight, the soft termination
+    // at work - with the fleet COMMANDED BY POSE (DF2): each joint's numbers a place in its range, the start's given
+    // action the start pose's own command (`rbt.poseCommandsOf`, as `startEpisodeAt` sets it) and every choice drawn
+    // round it. Run 24 trained away from its reference (robotgpu_plan.md v8's 2.2): before any other reading, does
+    // the window's backward give the gradient of the objective the probe takes again - central differences along
+    // random directions in every choice at once, N4a's bar?
+    const gpa: Allocator = testing_allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: robot_track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .command = .pose,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    const lift_metres: f32 = 0.29;
+    d.joint_positions[2] += lift_metres;
+    d.stage = .stale;
+    rbt.forward(m, d);
+    const width: usize = fleet.action_width;
+    const joint_numbers: usize = rbt.actionSize(m);
+    const dof_count: usize = m.dof_count;
+    const decision_count: u32 = 3;
+    const discount: f32 = 0.983;
+    const shares: robot_track.DecisionShares = .{ .offsets = 0.25, .stiffnesses = 0.5 };
+    var start: rbt.State = try .init(gpa, m);
+    defer start.deinit();
+    start.save(d);
+    const start_clock: rbt.ReferenceClock = fleet.clockOf(0);
+    const start_applied: []f32 = try gpa.dupe(f32, fleet.applied_actions[0..width]);
+    defer gpa.free(start_applied);
+    const window_sizes: gradient.Sizes = .{
+        .characters = 1,
+        .action_width = width,
+        .condition_width = 0,
+        .physics_steps = fleet.options.decide_every,
+        .tasks = 1,
+    };
+    const window_options: gradient.Options = .{ .decisions = decision_count, .discount = discount };
+    var window: gradient.Window = try .init(gpa, m, window_sizes, window_options);
+    defer window.deinit();
+    var prng: Random.DefaultPrng = .init(101);
+    const random: Random = prng.random();
+    const choice_count: usize = decision_count * width;
+    const numbers: []f32 = try gpa.alloc(f32, 3 * choice_count + width + 2 * dof_count);
+    defer gpa.free(numbers);
+    const choices: []f32 = numbers[0..choice_count];
+    const moved_choices: []f32 = numbers[choice_count..][0..choice_count];
+    const direction: []f32 = numbers[2 * choice_count ..][0..choice_count];
+    const start_command: []f32 = numbers[3 * choice_count ..][0..width];
+    const position_scratch: []f32 = numbers[3 * choice_count + width ..][0..dof_count];
+    const velocity_scratch: []f32 = numbers[3 * choice_count + width + dof_count ..][0..dof_count];
+    // The action given before the window: the start pose's own command, the stiffnesses at zero - what the fleet's
+    // start applied (`startEpisodeAt`). Each choice drawn round it: the joints' numbers 0.1 a unit off it, the
+    // stiffnesses as N2's draw them.
+    @memcpy(start_command, start_applied);
+    for (0..decision_count) |decision| {
+        const choice: []f32 = choices[decision * width ..][0..width];
+        for (choice, start_command, 0..) |*number, commanded, index| {
+            const is_joint_number: bool = index < joint_numbers;
+            number.* = if (is_joint_number) commanded + 0.1 * random.floatNorm(f32) else 0.3 * random.floatNorm(f32);
+        }
+    }
+    var tracking: robot_track.TrackingAdjointScratch = try .init(gpa, m);
+    defer tracking.deinit(gpa);
+    window.begin();
+    var given_last: []const f32 = start_command;
+    var unperturbed_objective: f32 = 0;
+    var alive: f32 = 1;
+    var terminations_at_work: u32 = 0;
+    for (0..decision_count) |decision| {
+        const row: usize = window.rowOf(decision, 0);
+        const record: *robot_track.DecisionRecord = &window.records[row];
+        try fleet.decideRecorded(0, choices[decision * width ..][0..width], given_last, shares, record);
+        const tracking_positions: []f32 = window.tracking_positions[row * dof_count ..][0..dof_count];
+        const tracking_velocities: []f32 = window.tracking_velocities[row * dof_count ..][0..dof_count];
+        const termination_positions: []f32 = window.termination_positions[row * dof_count ..][0..dof_count];
+        const termination_velocities: []f32 = window.termination_velocities[row * dof_count ..][0..dof_count];
+        const tracked: f32 = fleet.trackingGradient(0, &tracking, tracking_positions, tracking_velocities);
+        const fallen: f32 = fleet.softTerminationGradient(0, &tracking, termination_positions, termination_velocities);
+        window.tracking[row] = tracked;
+        window.termination[row] = fallen;
+        window.keepEnds(decision, &.{false});
+        unperturbed_objective += alive * pow(discount, float(decision)) * tracked;
+        alive *= 1.0 - fallen;
+        terminations_at_work += @intFromBool(fallen > 0.02 and fallen < 0.98);
+        given_last = record.given;
+    }
+    try expect(terminations_at_work >= 2);
+    try window.backward(fleet, shares, null);
+    const alive_value: f32 = window.aliveValue();
+    unperturbed_objective += alive * pow(discount, float(decision_count)) * alive_value;
+    var probe_records: [decision_count]robot_track.DecisionRecord = undefined;
+    var records_made: usize = 0;
+    defer {
+        for (probe_records[0..records_made]) |*record| {
+            record.deinit(gpa);
+        }
+    }
+    for (&probe_records) |*record| {
+        record.* = try robot_track.DecisionRecord.init(gpa, m, width, fleet.options.decide_every);
+        records_made += 1;
+    }
+    const probe: SurvivalProbe = .{
+        .fleet = fleet,
+        .start = &start,
+        .start_clock = start_clock,
+        .start_applied = start_applied,
+        .no_action = start_command,
+        .shares = shares,
+        .discount = discount,
+        .alive_value = alive_value,
+        .records = &probe_records,
+        .tracking = &tracking,
+        .position_scratch = position_scratch,
+        .velocity_scratch = velocity_scratch,
+    };
+    try expectEqual(unperturbed_objective, try probe.objective(choices));
+    const directions_each: usize = 2;
+    const step_size: f32 = 1.0e-1;
+    var exacts: [directions_each]f32 = undefined;
+    var differences: [directions_each]f32 = undefined;
+    const slopes: SurvivalSlopes = .{
+        .choices = choices,
+        .direction = direction,
+        .moved_choices = moved_choices,
+        .step_size = step_size,
+    };
+    try slopes.measure(&probe, window.gradients, random, &exacts, &differences);
+    var largest: f32 = 0;
+    for (differences) |value| {
+        largest = @max(largest, @abs(value));
+    }
+    report.print("\n  A2.3 pose window: exact {d:.5} {d:.5}, differences {d:.5} {d:.5}; objective {d:.4}", .{
+        exacts[0],
+        exacts[1],
+        differences[0],
+        differences[1],
+        unperturbed_objective,
+    });
+    const bar: f32 = 5.0e-3;
+    try expect(largest > 1.0e-3);
+    for (exacts, differences) |exact, difference| {
+        try expect(@abs(difference - exact) <= bar * largest);
+    }
+}
+
 test "robot_geno: the reward's joint-limit penalty in the tracking - its own value, its slope by differences (D16)" {
     // Geno at the dance's frame 120 with every boxed ball turned 1.6 rad about its first axis - past its box: the
     // tracking a window measures with the penalty counted (`robot_track.StepRecording.counts_joint_limit`) is the

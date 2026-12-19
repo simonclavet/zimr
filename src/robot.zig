@@ -195,7 +195,7 @@ const maxInt = zm.maxInt;
 const cosTurns = zm.cosTurns;
 const pi = zm.pi;
 const assertf = zm.assertf;
-const assertUnreachable = zm.assertUnreachable;
+const pow = zm.pow;
 
 // =============================================================================
 // Spatial algebra
@@ -5382,7 +5382,7 @@ fn inertiaProductBackward(
 
 /// The cotangents of one body's Newton-Euler force (`bodyNewtonEulerForce`): its acceleration's and its velocity's
 /// (forces), and its inertia's.
-const BodyForceCotangents = struct {
+pub const BodyForceCotangents = struct {
     acceleration: Force,
     velocity: Force,
     inertia: Inertia,
@@ -5390,7 +5390,7 @@ const BodyForceCotangents = struct {
 
 /// THE REVERSE OF `bodyNewtonEulerForce(inertia, acceleration, velocity)`, f = I a + v x* (I v), given the cotangent of
 /// f (a motion): through I a, and through v x* p with p = I v - the velocity reached by both of its paths.
-fn bodyForceBackward(
+pub fn bodyForceBackward(
     inertia: Inertia,
     acceleration: Motion,
     velocity: Motion,
@@ -5508,6 +5508,13 @@ const JointAxesPlacement = struct {
     anchor_force: Vec,
 };
 
+/// ONE JOINT's DOF AXES' COTANGENTS, BY VALUE (`jointAxesBackward`): a force each, its dofs in order, `count` of them -
+/// a CPU's read from its scratch, a device's from its arrays.
+pub const JointAxisCotangents = struct {
+    forces: [JointVelocity.room]Force = @splat(Force.zero),
+    count: u32 = 0,
+};
+
 /// THE REVERSE OF A JOINT's DOF AXES IN ITS TREE's FRAME (`dofMotionAxis`), given each of its dofs' axis cotangents (a
 /// force each, `axis_cotangents`, the joint's dofs in order):
 ///
@@ -5522,11 +5529,12 @@ fn jointAxesBackward(
     joint_axis: Vec,
     body_orientation: Quat,
     offset: Vec,
-    axis_cotangents: []const Force,
+    axis_cotangents: JointAxisCotangents,
 ) JointAxesPlacement {
     var placement: JointAxesPlacement = .{ .torque = vec_zero, .anchor_force = vec_zero };
-    for (axis_cotangents, 0..) |axis_cotangent, index| {
-        const index_in_joint: u32 = @intCast(index);
+    var index_in_joint: u32 = 0;
+    while (index_in_joint < axis_cotangents.count) : (index_in_joint += 1) {
+        const axis_cotangent: Force = axis_cotangents.forces[index_in_joint];
         const is_translation: bool = joint_type == .slide or (joint_type == .free and index_in_joint < 3);
         if (joint_type == .free and is_translation) {
             continue;
@@ -5610,6 +5618,207 @@ pub const TreeAdjointScratch = struct {
     }
 };
 
+/// ONE BODY's DOFS, BY VALUE (nablamimic's N3b): what the inverse dynamics' tree passes read of a body's own dofs, in
+/// order, `count` of them - a body of one joint has a free joint's six at most - each one's motion axis and axis rate
+/// in the tree's frame, its velocity, and the channel's acceleration on it. A CPU's read from its `Data`
+/// (`bodyDofNumbers`), a device's from its arrays.
+pub const BodyDofNumbers = struct {
+    axes: [JointVelocity.room]Motion = @splat(Motion.zero),
+    axis_rates: [JointVelocity.room]Motion = @splat(Motion.zero),
+    velocities: [JointVelocity.room]f32 = @splat(0),
+    accelerations: [JointVelocity.room]f32 = @splat(0),
+    count: u32 = 0,
+};
+
+/// Body `body`'s dofs read from `d` (`BodyDofNumbers`), the channel's `acceleration` on them - none, zero, for a pass
+/// that reads no acceleration.
+fn bodyDofNumbers(
+    m: *const Model,
+    d: *const Data,
+    acceleration: ?[]const f32,
+    body: usize,
+) BodyDofNumbers {
+    const first_dof: u32 = m.body_first_dof[body];
+    const count: u32 = m.body_dof_count[body];
+    assertf(count <= JointVelocity.room, @src(), "body {d} has {d} dofs: one joint's at most", .{ body, count });
+    var dofs: BodyDofNumbers = .{ .count = count };
+    for (0..count) |index| {
+        const dof: usize = first_dof + index;
+        dofs.axes[index] = d.dof_axes[dof];
+        dofs.axis_rates[index] = d.dof_axis_rates[dof];
+        dofs.velocities[index] = d.joint_velocities[dof];
+        if (acceleration) |channel_acceleration| {
+            dofs.accelerations[index] = channel_acceleration[dof];
+        }
+    }
+    return dofs;
+}
+
+/// ONE BODY's ACCELERATION IN A CHANNEL, BY VALUE (`channelBodyAcceleration`'s arithmetic): its parent's, plus each of
+/// its dofs' axis rate times its rate (`with_velocities`: the channel's velocities) and its axis times its
+/// acceleration, in the dofs' order.
+pub fn channelBodyAccelerationOf(
+    dofs: BodyDofNumbers,
+    with_velocities: bool,
+    parent_acceleration: Motion,
+) Motion {
+    var body_acceleration: Motion = parent_acceleration;
+    var index: u32 = 0;
+    while (index < dofs.count) : (index += 1) {
+        if (with_velocities) {
+            body_acceleration = body_acceleration.add(dofs.axis_rates[index].scale(dofs.velocities[index]));
+        }
+        body_acceleration = body_acceleration.add(dofs.axes[index].scale(dofs.accelerations[index]));
+    }
+    return body_acceleration;
+}
+
+/// One body's lanes after the projection backwards (`projectionBackwardOf`): each of its dofs' axis cotangent, and its
+/// own force's cotangent.
+pub const ProjectionLanes = struct {
+    axis_cotangents: [JointVelocity.room]Force = @splat(Force.zero),
+    force_cotangent: Motion = .zero,
+};
+
+/// ONE BODY OF THE PROJECTION BACKWARDS, BY VALUE (`projectionBackwardBody`'s arithmetic): each of its dofs' axis
+/// cotangent its summed force `body_force` times the dof's cotangent, and its force's cotangent `force_cotangent` with
+/// each axis times its cotangent added, in the dofs' order.
+pub fn projectionBackwardOf(
+    dofs: BodyDofNumbers,
+    body_force: Force,
+    cotangents: [JointVelocity.room]f32,
+    force_cotangent: Motion,
+) ProjectionLanes {
+    var lanes: ProjectionLanes = .{ .force_cotangent = force_cotangent };
+    var index: u32 = 0;
+    while (index < dofs.count) : (index += 1) {
+        lanes.axis_cotangents[index] = body_force.scale(cotangents[index]);
+        lanes.force_cotangent = lanes.force_cotangent.add(dofs.axes[index].scale(cotangents[index]));
+    }
+    return lanes;
+}
+
+/// One body's dofs' lanes of the tree's cotangents (`accelerationBackwardOf`, `velocityThroughJointBackwardOf`): each
+/// dof's axis's, its axis rate's and its velocity's.
+pub const BodyDofCotangents = struct {
+    axis_cotangents: [JointVelocity.room]Force = @splat(Force.zero),
+    axis_rate_cotangents: [JointVelocity.room]Force = @splat(Force.zero),
+    velocity_cotangents: [JointVelocity.room]f32 = @splat(0),
+};
+
+/// ONE BODY OF THE ACCELERATIONS BACKWARDS, BY VALUE (`accelerationBackwardBody`'s arithmetic): its acceleration's
+/// cotangent `body_cotangent` added into each of its dofs' axis rate's and velocity's cotangents (`with_velocities`)
+/// and its axis's (times the dof's acceleration), the lanes given and returned.
+pub fn accelerationBackwardOf(
+    dofs: BodyDofNumbers,
+    with_velocities: bool,
+    body_cotangent: Force,
+    lanes_before: BodyDofCotangents,
+) BodyDofCotangents {
+    var lanes: BodyDofCotangents = lanes_before;
+    var index: u32 = 0;
+    while (index < dofs.count) : (index += 1) {
+        if (with_velocities) {
+            const rate_reach: Force = body_cotangent.scale(dofs.velocities[index]);
+            lanes.axis_rate_cotangents[index] = lanes.axis_rate_cotangents[index].add(rate_reach);
+            lanes.velocity_cotangents[index] += dot6(dofs.axis_rates[index], body_cotangent);
+        }
+        const axis_reach: Force = body_cotangent.scale(dofs.accelerations[index]);
+        lanes.axis_cotangents[index] = lanes.axis_cotangents[index].add(axis_reach);
+    }
+    return lanes;
+}
+
+/// What the velocity pass backwards through one joint gives (`velocityThroughJointBackwardOf`): its dofs' lanes, and
+/// the cotangent of the velocity before the joint - the parent's.
+pub const JointVelocityBackward = struct {
+    lanes: BodyDofCotangents,
+    before_cotangent: Force,
+};
+
+/// THE VELOCITY PASS BACKWARDS FOR ONE BODY's JOINT, BY VALUE (`velocityThroughJointBackward`'s arithmetic): a joint of
+/// type `joint_type` whose dofs are `dofs`, the body's velocity before it `velocity_before` and its cotangent after it
+/// `velocity_cotangent`; its dofs' lanes given and returned, with the velocity before's cotangent.
+pub fn velocityThroughJointBackwardOf(
+    joint_type: JointType,
+    dofs: BodyDofNumbers,
+    velocity_before: Motion,
+    velocity_cotangent: Force,
+    lanes_before: BodyDofCotangents,
+) JointVelocityBackward {
+    var lanes: BodyDofCotangents = lanes_before;
+    // The dofs whose axes are dragged, against which velocity: a free joint's rotations see its translations'.
+    const is_free: bool = joint_type == .free;
+    const translations: u32 = if (is_free) 3 else 0;
+    var dragging_velocity: Motion = velocity_before;
+    var index: u32 = 0;
+    while (index < translations) : (index += 1) {
+        dragging_velocity = dragging_velocity.add(dofs.axes[index].scale(dofs.velocities[index]));
+    }
+    // The joint's own motion, velocity += S v, read back for every dof.
+    index = 0;
+    while (index < dofs.count) : (index += 1) {
+        lanes.velocity_cotangents[index] += dot6(dofs.axes[index], velocity_cotangent);
+        const own_motion_reach: Force = velocity_cotangent.scale(dofs.velocities[index]);
+        lanes.axis_cotangents[index] = lanes.axis_cotangents[index].add(own_motion_reach);
+    }
+    // Each dragged axis's rate, dragging_velocity x S: its cotangent to the dragging velocity and to the axis.
+    var dragging_cotangent: Force = velocity_cotangent;
+    index = translations;
+    while (index < dofs.count) : (index += 1) {
+        const reversed: CrossMotionCotangents =
+            crossMotionBackward(dragging_velocity, dofs.axes[index], lanes.axis_rate_cotangents[index]);
+        dragging_cotangent = dragging_cotangent.add(reversed.first);
+        lanes.axis_cotangents[index] = lanes.axis_cotangents[index].add(reversed.second);
+    }
+    // A free joint's translations: their motion's reach back to the velocity before them; their rates are zero.
+    if (is_free) {
+        index = 0;
+        while (index < translations) : (index += 1) {
+            const axis: Motion = dofs.axes[index];
+            lanes.velocity_cotangents[index] += dot6(axis, dragging_cotangent) - dot6(axis, velocity_cotangent);
+            const translation_part: Force = dragging_cotangent.add(velocity_cotangent.scale(-1.0));
+            const translation_reach: Force = translation_part.scale(dofs.velocities[index]);
+            lanes.axis_cotangents[index] = lanes.axis_cotangents[index].add(translation_reach);
+        }
+    }
+    const result: JointVelocityBackward = .{ .lanes = lanes, .before_cotangent = dragging_cotangent };
+    return result;
+}
+
+/// Body `body`'s dofs' lanes of the tree's cotangents, read from `scratch` and `out_velocity_cotangent`.
+fn bodyDofCotangents(
+    m: *const Model,
+    scratch: *const TreeAdjointScratch,
+    out_velocity_cotangent: []const f32,
+    body: usize,
+) BodyDofCotangents {
+    const first_dof: u32 = m.body_first_dof[body];
+    var lanes: BodyDofCotangents = .{};
+    for (0..m.body_dof_count[body]) |index| {
+        lanes.axis_cotangents[index] = scratch.axis_cotangents[first_dof + index];
+        lanes.axis_rate_cotangents[index] = scratch.axis_rate_cotangents[first_dof + index];
+        lanes.velocity_cotangents[index] = out_velocity_cotangent[first_dof + index];
+    }
+    return lanes;
+}
+
+/// Body `body`'s dofs' lanes `lanes` stored back into `scratch` and `out_velocity_cotangent`.
+fn storeBodyDofCotangents(
+    m: *const Model,
+    lanes: BodyDofCotangents,
+    scratch: *TreeAdjointScratch,
+    out_velocity_cotangent: []f32,
+    body: usize,
+) void {
+    const first_dof: u32 = m.body_first_dof[body];
+    for (0..m.body_dof_count[body]) |index| {
+        scratch.axis_cotangents[first_dof + index] = lanes.axis_cotangents[index];
+        scratch.axis_rate_cotangents[first_dof + index] = lanes.axis_rate_cotangents[index];
+        out_velocity_cotangent[first_dof + index] = lanes.velocity_cotangents[index];
+    }
+}
+
 /// THE VELOCITY PASS BACKWARDS FOR ONE BODY's JOINT (`velocityThroughJoint`), given the cotangent of the body's
 /// velocity after the joint and its dofs' axis rates' cotangents: each dof's rate's and axis's cotangents added, and
 /// the cotangent of the velocity before the joint returned - the parent's, which the joint's own motion and every
@@ -5624,41 +5833,13 @@ fn velocityThroughJointBackward(
     scratch: *TreeAdjointScratch,
     out_velocity_cotangent: []f32,
 ) Force {
-    const first_dof: u32 = m.joint_first_dof[joint];
-    const dof_count: u32 = m.joint_type[joint].dofCount();
-    // The dofs whose axes are dragged, against which velocity: a free joint's rotations see its translations'.
-    const is_free: bool = m.joint_type[joint] == .free;
-    const translations: u32 = if (is_free) 3 else 0;
-    var dragging_velocity: Motion = velocity_before;
-    for (first_dof..first_dof + translations) |dof| {
-        dragging_velocity = dragging_velocity.add(d.dof_axes[dof].scale(d.joint_velocities[dof]));
-    }
-    // The joint's own motion, velocity += S v, read back for every dof.
-    for (first_dof..first_dof + dof_count) |dof| {
-        const axis: Motion = d.dof_axes[dof];
-        out_velocity_cotangent[dof] += dot6(axis, velocity_cotangent);
-        const own_motion_reach: Force = velocity_cotangent.scale(d.joint_velocities[dof]);
-        scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(own_motion_reach);
-    }
-    // Each dragged axis's rate, dragging_velocity x S: its cotangent to the dragging velocity and to the axis.
-    var dragging_cotangent: Force = velocity_cotangent;
-    for (first_dof + translations..first_dof + dof_count) |dof| {
-        const reversed: CrossMotionCotangents =
-            crossMotionBackward(dragging_velocity, d.dof_axes[dof], scratch.axis_rate_cotangents[dof]);
-        dragging_cotangent = dragging_cotangent.add(reversed.first);
-        scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(reversed.second);
-    }
-    // A free joint's translations: their motion's reach back to the velocity before them; their rates are zero.
-    if (is_free) {
-        for (first_dof..first_dof + translations) |dof| {
-            const axis: Motion = d.dof_axes[dof];
-            out_velocity_cotangent[dof] += dot6(axis, dragging_cotangent) - dot6(axis, velocity_cotangent);
-            const translation_part: Force = dragging_cotangent.add(velocity_cotangent.scale(-1.0));
-            scratch.axis_cotangents[dof] =
-                scratch.axis_cotangents[dof].add(translation_part.scale(d.joint_velocities[dof]));
-        }
-    }
-    return dragging_cotangent;
+    const body: u32 = m.joint_body[joint];
+    const dofs: BodyDofNumbers = bodyDofNumbers(m, d, null, body);
+    const lanes_before: BodyDofCotangents = bodyDofCotangents(m, scratch, out_velocity_cotangent, body);
+    const reversed: JointVelocityBackward =
+        velocityThroughJointBackwardOf(m.joint_type[joint], dofs, velocity_before, velocity_cotangent, lanes_before);
+    storeBodyDofCotangents(m, reversed.lanes, scratch, out_velocity_cotangent, body);
+    return reversed.before_cotangent;
 }
 
 /// THE VELOCITY PASS BACKWARDS, ONE WORLD (`inverseDynamicsBackward`'s and `bodyStatesBackward`'s; nablamimic's N3a):
@@ -5696,6 +5877,56 @@ pub fn velocityPassBackward(
     }
 }
 
+/// ONE BODY's OWN NUMBERS, as its geometry's backward reads them (`bodyGeometryBackwardOf`): its root's subtree centre
+/// - the frame's origin - and its orientation; its one joint, where it has exactly one - its type, its anchor and its
+/// axis in the world, and its dofs' axis cotangents (a body of no joint, or of several, leaves its axes out, as
+/// robot.zig's tree adjoint holds); its centre of mass, its own inertia and its placed inertia's cotangent.
+pub const BodyGeometryNumbers = struct {
+    origin: Vec,
+    orientation: Quat,
+    has_one_joint: bool,
+    joint_type: JointType,
+    anchor: Vec,
+    joint_axis: Vec,
+    axis_cotangents: JointAxisCotangents,
+    centre: Vec,
+    local_inertia: Inertia,
+    inertia_cotangent: Inertia,
+};
+
+/// ONE BODY OF THE TREE's GEOMETRY BACKWARDS, BY VALUE (nablamimic's N3b; `bodyGeometryBackward`'s arithmetic): its
+/// joint's axes' cotangents and its placed inertia's left on it as a torque and forces at points
+/// (`jointAxesBackward`, `bodyInertiaBackward`), returned as a wrench about the frame's origin. The CPU's body function
+/// and robotgpu's `tree_geometry_backward` both call it.
+pub fn bodyGeometryBackwardOf(numbers: BodyGeometryNumbers) Force {
+    const origin: Vec = numbers.origin;
+    var torque: Vec = vec_zero;
+    var force: Vec = vec_zero;
+    if (numbers.has_one_joint) {
+        const anchor: Vec = numbers.anchor;
+        const axes: JointAxesPlacement = jointAxesBackward(
+            numbers.joint_type,
+            numbers.joint_axis,
+            numbers.orientation,
+            origin - anchor,
+            numbers.axis_cotangents,
+        );
+        torque += axes.torque + cross(anchor - origin, axes.anchor_force);
+        force += axes.anchor_force;
+    }
+    const centre: Vec = numbers.centre;
+    const inertia: BodyInertiaPlacement = bodyInertiaBackward(
+        numbers.local_inertia,
+        numbers.orientation,
+        centre - origin,
+        numbers.inertia_cotangent,
+    );
+    torque += inertia.torque + cross(centre - origin, inertia.centre_force);
+    force += inertia.centre_force;
+    const placed: Force = .{ .ang = torque, .lin = force };
+    return placed;
+}
+
 /// ONE BODY OF THE TREE's GEOMETRY BACKWARDS (`treeGeometryBackward`'s; nablamimic's N3a): body `body`'s joint axes'
 /// cotangents (its own dofs' `TreeAdjointScratch.axis_cotangents`) and its placed inertia's (`inertia_cotangents`)
 /// left on it as a torque and forces at points (`jointAxesBackward`, `bodyInertiaBackward`), returned as a wrench about
@@ -5707,36 +5938,29 @@ pub fn bodyGeometryBackward(
     scratch: *const TreeAdjointScratch,
     body: usize,
 ) Force {
-    const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
-    const orientation: Quat = d.body_orientations[body];
-    var torque: Vec = vec_zero;
-    var force: Vec = vec_zero;
-    if (m.body_joint_count[body] == 1) {
-        const joint: u32 = m.body_first_joint[body];
-        const anchor: Vec = d.joint_anchors[joint];
+    const has_one_joint: bool = m.body_joint_count[body] == 1;
+    const joint: u32 = m.body_first_joint[body];
+    var axis_cotangents: JointAxisCotangents = .{};
+    if (has_one_joint) {
         const first_dof: u32 = m.joint_first_dof[joint];
-        const joint_dofs: u32 = m.joint_type[joint].dofCount();
-        const axes: JointAxesPlacement = jointAxesBackward(
-            m.joint_type[joint],
-            d.joint_axes[joint],
-            orientation,
-            origin - anchor,
-            scratch.axis_cotangents[first_dof..][0..joint_dofs],
-        );
-        torque += axes.torque + cross(anchor - origin, axes.anchor_force);
-        force += axes.anchor_force;
+        axis_cotangents.count = m.joint_type[joint].dofCount();
+        for (0..axis_cotangents.count) |index| {
+            axis_cotangents.forces[index] = scratch.axis_cotangents[first_dof + index];
+        }
     }
-    const centre: Vec = d.body_centres_of_mass[body];
-    const inertia: BodyInertiaPlacement = bodyInertiaBackward(
-        m.body_local_inertia[body],
-        orientation,
-        centre - origin,
-        scratch.inertia_cotangents[body],
-    );
-    torque += inertia.torque + cross(centre - origin, inertia.centre_force);
-    force += inertia.centre_force;
-    const placed: Force = .{ .ang = torque, .lin = force };
-    return placed;
+    const numbers: BodyGeometryNumbers = .{
+        .origin = d.subtree_centres_of_mass[m.body_root[body]],
+        .orientation = d.body_orientations[body],
+        .has_one_joint = has_one_joint,
+        .joint_type = if (has_one_joint) m.joint_type[joint] else .free,
+        .anchor = if (has_one_joint) d.joint_anchors[joint] else vec_zero,
+        .joint_axis = if (has_one_joint) d.joint_axes[joint] else vec_zero,
+        .axis_cotangents = axis_cotangents,
+        .centre = d.body_centres_of_mass[body],
+        .local_inertia = m.body_local_inertia[body],
+        .inertia_cotangent = scratch.inertia_cotangents[body],
+    };
+    return bodyGeometryBackwardOf(numbers);
 }
 
 /// THE TREE's GEOMETRY BACKWARDS: every dof axis's cotangent (`TreeAdjointScratch.axis_cotangents`) and every body's
@@ -5794,15 +6018,8 @@ pub fn channelBodyAcceleration(
     parent_acceleration: Motion,
     body: usize,
 ) Motion {
-    var body_acceleration: Motion = parent_acceleration;
-    const first_dof: u32 = m.body_first_dof[body];
-    for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
-        if (channel.velocities) {
-            body_acceleration = body_acceleration.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));
-        }
-        body_acceleration = body_acceleration.add(d.dof_axes[dof].scale(acceleration[dof]));
-    }
-    return body_acceleration;
+    const dofs: BodyDofNumbers = bodyDofNumbers(m, d, acceleration, body);
+    return channelBodyAccelerationOf(dofs, channel.velocities, parent_acceleration);
 }
 
 /// ONE BODY OF THE PROJECTION BACKWARDS (`inverseDynamicsBackward`'s ID_i = S_i . F_body(i) reversed; nablamimic's
@@ -5817,11 +6034,18 @@ pub fn projectionBackwardBody(
     scratch: *TreeAdjointScratch,
     body: usize,
 ) void {
+    const dofs: BodyDofNumbers = bodyDofNumbers(m, d, null, body);
     const first_dof: u32 = m.body_first_dof[body];
-    for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
-        scratch.axis_cotangents[dof] = scratch.forces[body].scale(cotangent[dof]);
-        scratch.force_cotangents[body] = scratch.force_cotangents[body].add(d.dof_axes[dof].scale(cotangent[dof]));
+    var dof_cotangents: [JointVelocity.room]f32 = @splat(0);
+    for (0..dofs.count) |index| {
+        dof_cotangents[index] = cotangent[first_dof + index];
     }
+    const lanes: ProjectionLanes =
+        projectionBackwardOf(dofs, scratch.forces[body], dof_cotangents, scratch.force_cotangents[body]);
+    for (0..dofs.count) |index| {
+        scratch.axis_cotangents[first_dof + index] = lanes.axis_cotangents[index];
+    }
+    scratch.force_cotangents[body] = lanes.force_cotangent;
 }
 
 /// ONE BODY OF THE ACCELERATIONS BACKWARDS (`inverseDynamicsBackward`'s; nablamimic's N3a): body `body`'s acceleration
@@ -5839,15 +6063,10 @@ pub fn accelerationBackwardBody(
     scratch: *TreeAdjointScratch,
     out_velocity_cotangent: []f32,
 ) void {
-    const first_dof: u32 = m.body_first_dof[body];
-    for (first_dof..first_dof + m.body_dof_count[body]) |dof| {
-        if (channel.velocities) {
-            const rate_reach: Force = body_cotangent.scale(d.joint_velocities[dof]);
-            scratch.axis_rate_cotangents[dof] = scratch.axis_rate_cotangents[dof].add(rate_reach);
-            out_velocity_cotangent[dof] += dot6(d.dof_axis_rates[dof], body_cotangent);
-        }
-        scratch.axis_cotangents[dof] = scratch.axis_cotangents[dof].add(body_cotangent.scale(acceleration[dof]));
-    }
+    const dofs: BodyDofNumbers = bodyDofNumbers(m, d, acceleration, body);
+    const lanes_before: BodyDofCotangents = bodyDofCotangents(m, scratch, out_velocity_cotangent, body);
+    const lanes: BodyDofCotangents = accelerationBackwardOf(dofs, channel.velocities, body_cotangent, lanes_before);
+    storeBodyDofCotangents(m, lanes, scratch, out_velocity_cotangent, body);
 }
 
 /// THE GRADIENT OF lambda' ID(q, v, a) - the tree's inverse dynamics, gravity in and armature out (`inverseDynamics`
@@ -6015,6 +6234,32 @@ pub const BodyStateAdjoint = struct {
     twist: Force,
 };
 
+/// ONE BODY's STATE's FOUR COTANGENTS (`BodyStateCotangents`, one body's): its position's, its rotation's as a rotation
+/// vector, its frame origin's point velocity's and its angular velocity's, each in the world's axes.
+pub const BodyStateBars = struct {
+    position: Vec,
+    rotation: Vec,
+    velocity: Vec,
+    angular: Vec,
+};
+
+/// ONE BODY's STATE BACKWARDS, BY VALUE (`bodyStateBackward`'s arithmetic): from `arm`, the body's position less the
+/// frame's origin, its angular velocity and its state's cotangents (`bars`), its pose's wrench and its twist's
+/// cotangent (`BodyStateAdjoint`). The CPU's `bodyStateBackward` and robotgpu's `body_states_backward` both call it.
+pub fn bodyStateBackwardOf(
+    arm: Vec,
+    angular_velocity: Vec,
+    bars: BodyStateBars,
+) BodyStateAdjoint {
+    const force: Vec = bars.position + cross(bars.velocity, angular_velocity);
+    const twist_torque: Vec = cross(arm, bars.velocity) + bars.angular;
+    const adjoint: BodyStateAdjoint = .{
+        .wrench = .{ .ang = cross(arm, force) + bars.rotation, .lin = force },
+        .twist = .{ .ang = twist_torque, .lin = bars.velocity },
+    };
+    return adjoint;
+}
+
 /// ONE BODY OF THE BODIES' STATES BACKWARDS (`bodyStatesBackward`'s; nablamimic's N3a): body `body`'s four cotangents
 /// (`cotangents`) as its pose's wrench and its twist's cotangent (`BodyStateAdjoint`) - `bodyStatesBackward`'s first
 /// two lines of arithmetic, for one body. It writes nothing, so the bodies may be taken in any order: the shape a
@@ -6027,15 +6272,13 @@ pub fn bodyStateBackward(
 ) BodyStateAdjoint {
     const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
     const arm: Vec = d.body_positions[body] - origin;
-    const angular_velocity: Vec = d.body_velocities[body].ang;
-    const point_velocity_bar: Vec = cotangents.velocities[body];
-    const force: Vec = cotangents.positions[body] + cross(point_velocity_bar, angular_velocity);
-    const twist_torque: Vec = cross(arm, point_velocity_bar) + cotangents.angular[body];
-    const adjoint: BodyStateAdjoint = .{
-        .wrench = .{ .ang = cross(arm, force) + cotangents.rotations[body], .lin = force },
-        .twist = .{ .ang = twist_torque, .lin = point_velocity_bar },
+    const bars: BodyStateBars = .{
+        .position = cotangents.positions[body],
+        .rotation = cotangents.rotations[body],
+        .velocity = cotangents.velocities[body],
+        .angular = cotangents.angular[body],
     };
-    return adjoint;
+    return bodyStateBackwardOf(arm, d.body_velocities[body].ang, bars);
 }
 
 /// THE BODIES' STATES BACKWARDS - the plan's B5, the tree's two sweeps reversed (`nablamimic_plan.md`, 3.2): given each
@@ -6128,9 +6371,64 @@ fn turnedByRotationVector(phi: Vec, vector: Vec) Vec {
     return rotate(turn, vector);
 }
 
+/// One joint's lanes after the positions' step backwards (`positionStepBackwardLanes`), a number a dof from its first
+/// each: its old positions' cotangent along their tangents, and its velocities' cotangent with the step's reach added.
+pub const PositionStepLanes = struct {
+    positions: JointVelocity = .{},
+    velocities: JointVelocity = .{},
+};
+
+/// ONE JOINT's POSITIONS' STEP BACKWARDS, BY VALUE (nablamimic's N3b): `positionStepBackwardJoint`'s arithmetic for a
+/// joint of type `joint_type`, its lanes given a number a dof from its first (`JointVelocity`) - its dofs' new
+/// velocities `velocities`, its new positions' cotangent along their tangents `next_tangent`, and its velocities'
+/// cotangent so far `velocity_cotangent` - and returned (`PositionStepLanes`). The CPU's joint function and robotgpu's
+/// `position_step_backward` both call it, so the device's lanes are the CPU's to the bit.
+pub fn positionStepBackwardLanes(
+    joint_type: JointType,
+    velocities: JointVelocity,
+    dt: f32,
+    next_tangent: JointVelocity,
+    velocity_cotangent: JointVelocity,
+) PositionStepLanes {
+    var lanes: PositionStepLanes = .{ .velocities = velocity_cotangent };
+    const translations: u32 = switch (joint_type) {
+        .slide, .hinge => 1,
+        .ball => 0,
+        .free => 3,
+    };
+    var lane: u32 = 0;
+    while (lane < translations) : (lane += 1) {
+        lanes.positions.numbers[lane] = next_tangent.numbers[lane];
+        lanes.velocities.numbers[lane] += dt * next_tangent.numbers[lane];
+    }
+    const turns: bool = joint_type == .ball or joint_type == .free;
+    if (turns) {
+        const first: u32 = translations;
+        const angular: Vec = vec(
+            velocities.numbers[first],
+            velocities.numbers[first + 1],
+            velocities.numbers[first + 2],
+        );
+        const phi: Vec = angular * splat(dt);
+        const next_turn: Vec = vec(
+            next_tangent.numbers[first],
+            next_tangent.numbers[first + 1],
+            next_tangent.numbers[first + 2],
+        );
+        const old_turn: Vec = turnedByRotationVector(phi, next_turn);
+        const angular_reach: Vec = rightJacobianTransposed(phi, next_turn) * splat(dt);
+        inline for (0..3) |axis| {
+            lanes.positions.numbers[first + axis] = old_turn[axis];
+            lanes.velocities.numbers[first + axis] += angular_reach[axis];
+        }
+    }
+    return lanes;
+}
+
 /// ONE JOINT OF THE POSITIONS' STEP BACKWARDS (`positionStepBackward`'s; nablamimic's N3a): joint `joint`'s own lanes
 /// alone - its dofs' cotangents written, its velocities' added into - so the joints may be taken in any order, or one
-/// a device invocation (world x joint, the shape of the forward's `next_positions`).
+/// a device invocation (world x joint, the shape of the forward's `next_positions`), by the same arithmetic
+/// (`positionStepBackwardLanes`).
 pub fn positionStepBackwardJoint(
     m: *const Model,
     joint: usize,
@@ -6142,31 +6440,20 @@ pub fn positionStepBackwardJoint(
 ) void {
     const first_dof: u32 = m.joint_first_dof[joint];
     const joint_type: JointType = m.joint_type[joint];
-    const translations: u32 = switch (joint_type) {
-        .slide, .hinge => 1,
-        .ball => 0,
-        .free => 3,
-    };
-    for (first_dof..first_dof + translations) |dof| {
-        out_position_cotangent[dof] = next_position_cotangent[dof];
-        velocity_cotangent[dof] += dt * next_position_cotangent[dof];
+    const joint_dofs: u32 = joint_type.dofCount();
+    var joint_velocities: JointVelocity = .{};
+    var next_tangent: JointVelocity = .{};
+    var joint_velocity_cotangent: JointVelocity = .{};
+    for (0..joint_dofs) |lane| {
+        joint_velocities.numbers[lane] = velocities[first_dof + lane];
+        next_tangent.numbers[lane] = next_position_cotangent[first_dof + lane];
+        joint_velocity_cotangent.numbers[lane] = velocity_cotangent[first_dof + lane];
     }
-    const turns: bool = joint_type == .ball or joint_type == .free;
-    if (turns) {
-        const first: u32 = first_dof + translations;
-        const angular: Vec = vec(velocities[first], velocities[first + 1], velocities[first + 2]);
-        const phi: Vec = angular * splat(dt);
-        const next_tangent: Vec = vec(
-            next_position_cotangent[first],
-            next_position_cotangent[first + 1],
-            next_position_cotangent[first + 2],
-        );
-        const old_tangent: Vec = turnedByRotationVector(phi, next_tangent);
-        const angular_reach: Vec = rightJacobianTransposed(phi, next_tangent) * splat(dt);
-        inline for (0..3) |axis| {
-            out_position_cotangent[first + axis] = old_tangent[axis];
-            velocity_cotangent[first + axis] += angular_reach[axis];
-        }
+    const lanes: PositionStepLanes =
+        positionStepBackwardLanes(joint_type, joint_velocities, dt, next_tangent, joint_velocity_cotangent);
+    for (0..joint_dofs) |lane| {
+        out_position_cotangent[first_dof + lane] = lanes.positions.numbers[lane];
+        velocity_cotangent[first_dof + lane] = lanes.velocities.numbers[lane];
     }
 }
 
@@ -7503,7 +7790,7 @@ pub fn referenceGains(
 
 /// The most a contact's stiffness term may ask, in m/s^2: `max_recovery_velocity` of separation per step - the bound
 /// `projectConstraints` explains, and the step's backward holds (`contactRowsBackward`).
-fn contactRecoveryCap(m: *const Model) f32 {
+pub fn contactRecoveryCap(m: *const Model) f32 {
     return m.opt.solver.max_recovery_velocity / @max(m.opt.timestep, 1.0e-9);
 }
 
@@ -7698,49 +7985,106 @@ const min_constraint_diag: f32 = 1.0e-10;
 // --------------------------------------------------------------------------
 // =============================================================================
 
-/// In-place Cholesky, `A = L*L^T`, lower triangle. False if `A` is not positive definite. Public so robotgpu's
-/// CPU twin factors with this very function: its workgroup Cholesky subtracts the same products in the same order.
-pub fn choleskyFactor(a: []f32, n: usize) bool {
-    for (0..n) |i| {
-        const row_i: []f32 = a[i * n ..][0..n];
-        for (0..i + 1) |j| {
-            const row_j: []const f32 = a[j * n ..][0..n];
-            var sum: f32 = row_i[j];
-            for (row_i[0..j], row_j[0..j]) |l_ik, l_jk| {
-                sum -= l_ik * l_jk;
+/// Refuse, at compile time, a storage for the dense Cholesky (`choleskyFactorOver`, `choleskySolveOver`) that lacks
+/// one of the methods they call: the square matrix's entries (`entry`, `setEntry`) and the vector solved in place
+/// (`solution`, `setSolution`). Two storages provide them: robot.zig's slices (`DenseSquareArrays`) and one world of
+/// robotgpu's arenas (its Newton's Hessian backwards).
+fn requireDenseSquareStorage(comptime Storage: type) void {
+    const methods = [_][]const u8{ "entry", "setEntry", "solution", "setSolution" };
+    for (methods) |method| {
+        if (!@hasDecl(Storage, method)) {
+            @compileError(@typeName(Storage) ++ " lacks `" ++ method ++ "`, which the dense Cholesky reads its " ++
+                "storage through (see robot.zig's DenseSquareArrays)");
+        }
+    }
+}
+
+/// robot.zig's slices as a dense Cholesky's storage: an n x n matrix row-major in `square`, and the vector solved in
+/// place in `vector` (empty where only the factor is made).
+const DenseSquareArrays = struct {
+    square: []f32,
+    vector: []f32,
+    size: u32,
+
+    pub fn entry(arrays: DenseSquareArrays, row: u32, column: u32) f32 {
+        return arrays.square[row * arrays.size + column];
+    }
+    pub fn setEntry(arrays: DenseSquareArrays, row: u32, column: u32, value: f32) void {
+        arrays.square[row * arrays.size + column] = value;
+    }
+    pub fn solution(arrays: DenseSquareArrays, index: u32) f32 {
+        return arrays.vector[index];
+    }
+    pub fn setSolution(arrays: DenseSquareArrays, index: u32, value: f32) void {
+        arrays.vector[index] = value;
+    }
+};
+
+/// THE DENSE CHOLESKY FACTORISATION, `A = L*L^T` in place over the lower triangle of `storage`'s n x n matrix -
+/// robot.zig's slices (`choleskyFactor`), or one world of robotgpu's, so both engines factor Newton's Hessian with one
+/// arithmetic in one order. False if `A` is not positive definite. Each entry of row i's L: its own number less the
+/// products of the two rows' earlier entries, in column order, then the root on the diagonal or the division by the
+/// column's.
+pub inline fn choleskyFactorOver(storage: anytype, n: u32) bool {
+    comptime requireDenseSquareStorage(@TypeOf(storage));
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        var j: u32 = 0;
+        while (j <= i) : (j += 1) {
+            var sum: f32 = storage.entry(i, j);
+            var k: u32 = 0;
+            while (k < j) : (k += 1) {
+                sum -= storage.entry(i, k) * storage.entry(j, k);
             }
             if (i == j) {
                 if (sum <= 0) {
                     return false;
                 }
-                a[i * n + j] = @sqrt(sum);
+                storage.setEntry(i, j, @sqrt(sum));
             } else {
-                a[i * n + j] = sum / a[j * n + j];
+                storage.setEntry(i, j, sum / storage.entry(j, j));
             }
         }
     }
     return true;
 }
 
-/// Solve `L*L^T*x = b` in place, given `choleskyFactor`'s output.
-fn choleskySolve(a: []const f32, n: usize, b: []f32) void {
-    for (0..n) |i| {
-        const row_i: []const f32 = a[i * n ..][0..n];
-        var sum: f32 = b[i];
-        for (row_i[0..i], b[0..i]) |l_ik, b_k| {
-            sum -= l_ik * b_k;
+/// THE SOLVE `L*L^T*x = b` in place over `storage`'s vector, given `choleskyFactorOver`'s factor: L forward, then L^T
+/// backward, each entry its own number less the products already solved, in order.
+pub inline fn choleskySolveOver(storage: anytype, n: u32) void {
+    comptime requireDenseSquareStorage(@TypeOf(storage));
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        var sum: f32 = storage.solution(i);
+        var k: u32 = 0;
+        while (k < i) : (k += 1) {
+            sum -= storage.entry(i, k) * storage.solution(k);
         }
-        b[i] = sum / row_i[i];
+        storage.setSolution(i, sum / storage.entry(i, i));
     }
-    var i: usize = n;
+    i = n;
     while (i > 0) {
         i -= 1;
-        var sum: f32 = b[i];
-        for (i + 1..n) |k| {
-            sum -= a[k * n + i] * b[k];
+        var sum: f32 = storage.solution(i);
+        var k: u32 = i + 1;
+        while (k < n) : (k += 1) {
+            sum -= storage.entry(k, i) * storage.solution(k);
         }
-        b[i] = sum / a[i * n + i];
+        storage.setSolution(i, sum / storage.entry(i, i));
     }
+}
+
+/// In-place Cholesky, `A = L*L^T`, lower triangle (`choleskyFactorOver` on robot.zig's slice). False if `A` is not
+/// positive definite. robotgpu's workgroup Cholesky (Newton's) subtracts the same products in the same order.
+pub fn choleskyFactor(a: []f32, n: usize) bool {
+    const arrays: DenseSquareArrays = .{ .square = a, .vector = &.{}, .size = @intCast(n) };
+    return choleskyFactorOver(arrays, @intCast(n));
+}
+
+/// Solve `L*L^T*x = b` in place, given `choleskyFactor`'s output (`choleskySolveOver` on robot.zig's slices).
+fn choleskySolve(a: []f32, n: usize, b: []f32) void {
+    const arrays: DenseSquareArrays = .{ .square = a, .vector = b, .size = @intCast(n) };
+    choleskySolveOver(arrays, @intCast(n));
 }
 
 /// A POINT ON NEWTON'S SEARCH LINE a + alpha s: how much the cost there differs from the cost at alpha = 0, and the
@@ -8955,7 +9299,7 @@ pub const ContactAdjointScratch = struct {
 ///                a-bar = across-bar - (n . across-bar) n; torque = a x a-bar
 ///
 /// The axis is a unit vector off the normal (`contactFrame` takes a hint of a squared length of at least 1/4).
-fn turnedFrameBackward(normal: Vec, axis: Vec, tangent_cotangents: [2]Vec) Vec {
+pub fn turnedFrameBackward(normal: Vec, axis: Vec, tangent_cotangents: [2]Vec) Vec {
     const first_tangent_bar: Vec = tangent_cotangents[0] + cross(tangent_cotangents[1], normal);
     const across: Vec = axis - splat(dot3(normal, axis)) * normal;
     const across_length: f32 = length3(across);
@@ -9000,48 +9344,53 @@ pub const RowAdjoint = struct {
     }
 };
 
-/// ONE ACTIVE FLOOR ROW BACKWARDS, ALONE (`RowAdjoint`): its Jacobian's, its reference's and its weight's dependence,
-/// as `contactRowsBackward` sets them out, read from the row's own numbers in `d`, its contact, the dofs above its
-/// body and lambda (`multipliers`). It writes nothing, so the rows may be taken in any order - the shape a device
-/// invocation takes (world x row, as the forward's `constraint_rows`); what they share is added after, in the rows'
-/// order. `recovery_cap` is `contactRecoveryCap(m)`; `d` as `contactRowsBackward` has it.
-pub fn contactRowAdjoint(
-    m: *const Model,
-    d: *const Data,
-    multipliers: []const f32,
-    row: usize,
+/// ONE FLOOR ROW's OWN NUMBERS, as its backward reads them (`contactRowAdjointOf`, `contactRowBars`): where it came
+/// from - its contact and the body the contact holds; its edge of the pyramid, n + s mu_k t_k (s the edge's sign,
+/// `edge_friction` s mu_k, `tangent_index` k); u = J lambda over its Jacobian; Newton's weight D, force f and residual
+/// r at the iterate; its softness and impedance curve, its distance inside its margin and its inertia, as the
+/// projection read them; the contact's point, and its body's root's subtree centre - the frame its edge's wrench is
+/// taken about. A CPU's row reads them from `Data` (`contactRowNumbers`), a device's from its arrays.
+pub const ContactRowNumbers = struct {
+    contact_index: u32,
+    body: u32,
+    tangent_index: u32,
+    edge_friction: f32,
+    edge_direction: Vec,
+    multiplier_along: f32,
+    weight: f32,
+    force: f32,
+    residual: f32,
+    softness: Softness,
+    impedance_curve: Impedance,
+    violation: f32,
+    inertia: f32,
+    point: Vec,
+    origin: Vec,
+};
+
+/// ONE ACTIVE FLOOR ROW BACKWARDS, BY VALUE (nablamimic's N3b): `contactRowAdjoint`'s arithmetic from the row's own
+/// numbers (`ContactRowNumbers`) and the model's `timestep` and `recovery_cap` (`contactRecoveryCap`) - the row's
+/// shares of the distance and the velocity, its edge's wrench and w's numbers; its contact's bars, which need the
+/// motion its body's chain reaches at w, after (`contactRowBars`). The CPU's row function and robotgpu's
+/// `contact_row_backward` both call it, so a device's row is the CPU's to the bit.
+pub fn contactRowAdjointOf(
+    row: ContactRowNumbers,
+    timestep: f32,
     recovery_cap: f32,
 ) RowAdjoint {
-    const dof_count: usize = m.dof_count;
-    const contact_index: u32 = d.constraint_source[row];
-    const contact: Contact = d.contacts[contact_index];
-    assertf(contact.body_a == world_body, @src(), "contact {d} is not against the floor", .{contact_index});
-    const body: u32 = contact.body_b;
-    const jacobian: []const f32 = d.constraint_jacobian[row * dof_count ..][0..dof_count];
-    // The row's edge of the pyramid, from its key (`addContactRows`): n + mu t_k, then n - mu t_k.
-    const edge: u64 = keyDiscriminator(d.constraint_key[row]);
-    const tangent_index: usize = @intCast(edge / 2);
-    const edge_sign: f32 = if (edge % 2 == 0) 1.0 else -1.0;
-    const edge_friction: f32 = edge_sign * contact.friction[tangent_index];
-    const edge_direction: Vec = contact.normal + splat(edge_friction) * contact.tangent[tangent_index];
-    // u = J lambda, and the row's weight D, force f and residual r = J a* - aref at Newton's iterate.
-    var multiplier_along: f32 = 0;
-    for (jacobian, multipliers) |entry, multiplier| {
-        multiplier_along += entry * multiplier;
-    }
-    const weight: f32 = d.newton_row_weight[row];
-    const force: f32 = d.constraint_force[row];
-    const residual: f32 = d.newton_residual[row];
+    const multiplier_along: f32 = row.multiplier_along;
+    const weight: f32 = row.weight;
+    const residual: f32 = row.residual;
     // The row's softness as `projectConstraints` read it, and each piece's slope in the distance x - zero where the
     // piece sits at its bound.
-    const curve: Impedance = d.constraint_impedance[row];
-    const gains: ReferenceGains = referenceGains(m.opt.timestep, d.constraint_softness[row], curve);
-    const violation: f32 = d.constraint_violation[row];
+    const curve: Impedance = row.impedance_curve;
+    const gains: ReferenceGains = referenceGains(timestep, row.softness, curve);
+    const violation: f32 = row.violation;
     const unbounded_impedance: f32 = curve.at(violation);
     const impedance: f32 = clamp(unbounded_impedance, min_impedance, max_impedance);
     const impedance_is_free: bool = unbounded_impedance > min_impedance and unbounded_impedance < max_impedance;
     const impedance_slope: f32 = if (impedance_is_free) curve.slopeAt(violation) else 0;
-    const inertia: f32 = d.constraint_inertia[row];
+    const inertia: f32 = row.inertia;
     const unbounded_regularizer: f32 = (1.0 - impedance) / impedance * inertia;
     const regularizer_is_free: bool = unbounded_regularizer > min_regularizer;
     // D = imp / ((1 - imp) inertia): dD/dimp = D^2 inertia / imp^2.
@@ -9058,68 +9407,166 @@ pub fn contactRowAdjoint(
         0;
     const through_reference: f32 = weight * multiplier_along * residual_slope;
     const through_weight: f32 = multiplier_along * residual * weight_slope;
-    const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
-    const lever: Vec = contact.position - origin;
-    var adjoint: RowAdjoint = .{
-        .contact_index = contact_index,
-        .body = body,
-        .tangent_index = @intCast(tangent_index),
+    const lever: Vec = row.point - row.origin;
+    const adjoint: RowAdjoint = .{
+        .contact_index = row.contact_index,
+        .body = row.body,
+        .tangent_index = row.tangent_index,
         .distance_share = through_reference + through_weight,
         .velocity_reach = weight * multiplier_along * gains.damping,
-        .force = force,
+        .force = row.force,
         .weighted_along = weight * multiplier_along,
         .damping = gains.damping,
-        .edge_wrench = .{ .ang = cross(lever, edge_direction), .lin = edge_direction },
+        .edge_wrench = .{ .ang = cross(lever, row.edge_direction), .lin = row.edge_direction },
         .point_bar = vec_zero,
         .tangent_bar = vec_zero,
     };
+    return adjoint;
+}
+
+/// ONE ROW's CONTACT BARS, BY VALUE (nablamimic's N3b; `contactRowAdjoint`'s last part): J's own dependence on q,
+/// reached through w on the dofs above the row's body - `reached_motion`, the body's turn and its frame's velocity were
+/// those joints to move at w (each dof's axis times w there, summed up the chain) - into what the row adds to its
+/// contact's point's cotangent and to its tangent's (`adjoint.point_bar`, `adjoint.tangent_bar`).
+pub fn contactRowBars(
+    adjoint: *RowAdjoint,
+    row: ContactRowNumbers,
+    reached_motion: Motion,
+) void {
+    const lever: Vec = row.point - row.origin;
+    const point_velocity: Vec = reached_motion.lin + cross(reached_motion.ang, lever);
+    adjoint.point_bar = cross(row.edge_direction, reached_motion.ang);
+    adjoint.tangent_bar = splat(row.edge_friction) * point_velocity;
+}
+
+/// A FLOOR ROW's OWN NUMBERS, READ FROM `d` (`ContactRowNumbers`): its contact and its edge, from its key
+/// (`addContactRows`: n + mu t_k, then n - mu t_k); u = J lambda over its dense Jacobian (a device's sparse sum over
+/// the row's nonzeros in dof order is this sum to the bit: the products of zero change nothing); Newton's weight,
+/// force and residual; its softness, impedance, violation and inertia; the contact's point and its body's root's
+/// subtree centre.
+fn contactRowNumbers(
+    m: *const Model,
+    d: *const Data,
+    multipliers: []const f32,
+    row: usize,
+) ContactRowNumbers {
+    const dof_count: usize = m.dof_count;
+    const contact_index: u32 = d.constraint_source[row];
+    const contact: Contact = d.contacts[contact_index];
+    assertf(contact.body_a == world_body, @src(), "contact {d} is not against the floor", .{contact_index});
+    const body: u32 = contact.body_b;
+    const jacobian: []const f32 = d.constraint_jacobian[row * dof_count ..][0..dof_count];
+    const edge: u64 = keyDiscriminator(d.constraint_key[row]);
+    const tangent_index: usize = @intCast(edge / 2);
+    const edge_sign: f32 = if (edge % 2 == 0) 1.0 else -1.0;
+    const edge_friction: f32 = edge_sign * contact.friction[tangent_index];
+    var multiplier_along: f32 = 0;
+    for (jacobian, multipliers) |entry, multiplier| {
+        multiplier_along += entry * multiplier;
+    }
+    const numbers: ContactRowNumbers = .{
+        .contact_index = contact_index,
+        .body = body,
+        .tangent_index = @intCast(tangent_index),
+        .edge_friction = edge_friction,
+        .edge_direction = contact.normal + splat(edge_friction) * contact.tangent[tangent_index],
+        .multiplier_along = multiplier_along,
+        .weight = d.newton_row_weight[row],
+        .force = d.constraint_force[row],
+        .residual = d.newton_residual[row],
+        .softness = d.constraint_softness[row],
+        .impedance_curve = d.constraint_impedance[row],
+        .violation = d.constraint_violation[row],
+        .inertia = d.constraint_inertia[row],
+        .point = contact.position,
+        .origin = d.subtree_centres_of_mass[m.body_root[body]],
+    };
+    return numbers;
+}
+
+/// ONE ACTIVE FLOOR ROW BACKWARDS, ALONE (`RowAdjoint`): its Jacobian's, its reference's and its weight's dependence,
+/// as `contactRowsBackward` sets them out, read from the row's own numbers in `d`, its contact, the dofs above its
+/// body and lambda (`multipliers`). It writes nothing, so the rows may be taken in any order - the shape a device
+/// invocation takes (world x row, as the forward's `constraint_rows`); what they share is added after, in the rows'
+/// order. `recovery_cap` is `contactRecoveryCap(m)`; `d` as `contactRowsBackward` has it. Its arithmetic is
+/// `contactRowAdjointOf` and `contactRowBars`, a device's too.
+pub fn contactRowAdjoint(
+    m: *const Model,
+    d: *const Data,
+    multipliers: []const f32,
+    row: usize,
+    recovery_cap: f32,
+) RowAdjoint {
+    const numbers: ContactRowNumbers = contactRowNumbers(m, d, multipliers, row);
+    var adjoint: RowAdjoint = contactRowAdjointOf(numbers, m.opt.timestep, recovery_cap);
     // J's own dependence on q, reached through w on the dofs above the body: the body's turn and the point's velocity
     // were the joints to move at w.
     var reached_motion: Motion = .zero;
-    var dof: u32 = lastDofOf(m, body);
+    var dof: u32 = lastDofOf(m, numbers.body);
     while (dof != no_dof) : (dof = m.dof_parent[dof]) {
         const reached: f32 = adjoint.reachOn(multipliers[dof], d.joint_accelerations[dof], d.joint_velocities[dof]);
         reached_motion = reached_motion.add(d.dof_axes[dof].scale(reached));
     }
-    const point_velocity: Vec = reached_motion.lin + cross(reached_motion.ang, lever);
-    adjoint.point_bar = cross(edge_direction, reached_motion.ang);
-    adjoint.tangent_bar = splat(edge_friction) * point_velocity;
+    contactRowBars(&adjoint, numbers, reached_motion);
     return adjoint;
 }
 
-/// THE FLOOR's ROWS BACKWARDS, their share of the step's implicit function theorem (`stepBackward`): with
-/// lambda = H^-1 a*-bar, minus the gradient of the rows' term of lambda' G(a*, theta) - G the gradient of Newton's
-/// objective, a* held at the iterate Newton returned - in the positions (along their tangents) and the velocities,
-/// into `out_position_cotangent` and `out_velocity_cotangent` (nv each, overwritten). The rows active at a* stay
-/// active (a row turning on or off is a jump, with no derivative); an inactive row adds nothing. Each active row i -
-/// its Jacobian J_i = e_i' J_p(p), the pyramid's edge e_i = n +- mu t_k at the contact's point p on its body, its
-/// weight D_i = 1 / R_i, its residual r_i = J_i a* - aref_i and its force f_i = -D_i r_i:
+/// ONE CONTACT's GEOMETRY, as its backward reads it (`contactGeometryBackward`): its point, its distance past the
+/// floor, its geom's radius (a sphere's or a capsule's; a box's corner has none), the floor's normal, its body's root's
+/// subtree centre - the frame the wrench is taken about - and, for a capsule, the axis its frame is turned to.
+pub const ContactGeometry = struct {
+    position: Vec,
+    distance: f32,
+    radius: f32,
+    normal: Vec,
+    origin: Vec,
+    is_capsule: bool,
+    axis: Vec,
+};
+
+/// ONE CONTACT's COTANGENTS, what its rows gave it (`contactRowsIntoTree`): its point's, its frame's two tangents' and
+/// its distance's.
+pub const ContactBars = struct {
+    point: Vec,
+    tangents: [2]Vec,
+    distance: f32,
+};
+
+/// ONE CONTACT's GEOMETRY BACKWARDS, BY VALUE (nablamimic's N3b; `contactRowsIntoTree`'s second pass): its point and
+/// distance taken back to the point fixed in its body, a force at c,
 ///
-///     the term     sum D_i (J_i lambda) r_i,   aref_i = -b J_i v - k imp(x_i) x_i,  x_i the contact's distance
-///     backward     u_i = J_i lambda; J_i's own dependence reached through w_i = f_i lambda - D_i u_i (a* + b v):
-///                  each dof above the body its axis's cotangent w_dof (r x e_i, e_i) (r = p - the frame's origin),
-///                  the point's e_i x omega_w and the tangent's s mu v_p(w) - omega_w and v_p(w) the body's turn and
-///                  the point's velocity were the joints to move at w; v-bar -= D_i u_i b J_i;
-///                  x-bar_i = -D_i u_i dr_i/dx - u_i r_i dD_i/dx, with dr/dx = k (imp + x imp') and
-///                  dD/dx = D^2 inertia imp' / imp^2 (imp' = `Impedance.slopeAt`)
-///     geometry     a contact's point p = c - (x / 2 + radius) n, c the sphere's centre, the capsule's end or the
-///                  box's corner - a point fixed in its body: c-bar = p-bar - (n . p-bar) n / 2 + x-bar n, a force at
-///                  c; a capsule's frame turned to its axis, the tangents' cotangents back to the axis as a torque;
-///                  every body's forces and torques summed up the tree (`treeGeometryBackward`)
+///     p = c - (x / 2 + radius) n,   so   c-bar = p-bar - (n . p-bar) n / 2 + x-bar n
 ///
-/// Held constant, and the backward with them: the floor, each row's friction, b and k (`referenceGains`), the
-/// reference-pose inertia (`ConstraintInertia.reference_pose`: the exact one moves with q, a channel this does not
-/// have, so it is refused), a stiffness term at its recovery cap, an impedance or a regularizer at its bound. Only the
-/// floor's contacts (`pushFloorContacts`: spheres, capsules, boxes) - a cylinder's rim point slides round its rim, not
-/// a point fixed in the body, and is refused. `d` is forward-current at the step's start, its accelerations Newton's
-/// iterate.
-pub fn contactRowsBackward(
+/// and a capsule's frame turned to its axis, its tangents' cotangents back to the body as a torque
+/// (`turnedFrameBackward`): the wrench the contact leaves on its body, about the frame's origin. The CPU's pass and
+/// robotgpu's `contact_rows_backward` both call it.
+pub fn contactGeometryBackward(geometry: ContactGeometry, bars: ContactBars) Force {
+    const normal: Vec = geometry.normal;
+    // p = c - (x / 2 + radius) n with x = n . (c - plane) - radius: dp = dc - (n . dc) n / 2, dx = n . dc.
+    const centre: Vec = geometry.position + splat(geometry.distance / 2.0 + geometry.radius) * normal;
+    const half_along: f32 = 0.5 * dot3(normal, bars.point);
+    const centre_bar: Vec = bars.point - splat(half_along) * normal + splat(bars.distance) * normal;
+    var torque: Vec = cross(centre - geometry.origin, centre_bar);
+    if (geometry.is_capsule) {
+        // The frame turned to the capsule's axis, its cotangent back to the body as a torque.
+        torque += turnedFrameBackward(normal, geometry.axis, bars.tangents);
+    }
+    const placed: Force = .{ .ang = torque, .lin = centre_bar };
+    return placed;
+}
+
+/// THE FLOOR's ROWS INTO THE TREE (`contactRowsBackward`'s first pass, nablamimic's N3b): every active row's share
+/// (`contactRowAdjoint`) added in the rows' order - its contact's distance, point and tangent cotangents, the
+/// velocities' (`out_velocity_cotangent`, nv, overwritten), the axes' up its body's chain (`tree.axis_cotangents`) -
+/// then each contact's geometry taken back to its body (`contactGeometryBackward`, into `tree.wrenches`); the tree's
+/// placed inertias' cotangents zero. What `treeGeometryBackward` then carries to the positions. robotgpu's
+/// `contact_rows_backward` is this pass on a device, to the bit.
+pub fn contactRowsIntoTree(
     m: *const Model,
     d: *const Data,
     multipliers: []const f32,
     scratch: *ContactAdjointScratch,
     tree: *TreeAdjointScratch,
-    out_position_cotangent: []f32,
     out_velocity_cotangent: []f32,
 ) void {
     const dof_count: usize = m.dof_count;
@@ -9185,23 +9632,62 @@ pub fn contactRowsBackward(
             .capsule => |capsule| capsule.radius,
             else => 0,
         };
-        const normal: Vec = contact.normal;
-        // p = c - (x / 2 + radius) n with x = n . (c - plane) - radius: dp = dc - (n . dc) n / 2, dx = n . dc.
-        const centre: Vec = contact.position + splat(contact.distance / 2.0 + radius) * normal;
-        const half_along: f32 = 0.5 * dot3(normal, point_bar);
-        const centre_bar: Vec = point_bar - splat(half_along) * normal + splat(distance_bar) * normal;
-        const origin: Vec = d.subtree_centres_of_mass[m.body_root[body]];
-        var torque: Vec = cross(centre - origin, centre_bar);
-        if (shape == .capsule) {
-            // The frame turned to the capsule's axis, its cotangent back to the body as a torque.
-            const body_pose: Pose = .{ .pos = d.body_positions[body], .rot = d.body_orientations[body] };
-            const offset_from_body: Pose = .{ .pos = m.geom_local_position[geom], .rot = m.geom_local_rotation[geom] };
-            const axis: Vec = rotate(body_pose.compose(offset_from_body).rot, vec(0, 1, 0));
-            torque += turnedFrameBackward(normal, axis, tangent_bar);
-        }
-        const placed: Force = .{ .ang = torque, .lin = centre_bar };
-        tree.wrenches[body] = tree.wrenches[body].add(placed);
+        const is_capsule: bool = shape == .capsule;
+        // A capsule's contacts take their frame from its axis: its body's pose composed with the geom's.
+        const body_pose: Pose = .{ .pos = d.body_positions[body], .rot = d.body_orientations[body] };
+        const offset_from_body: Pose = .{ .pos = m.geom_local_position[geom], .rot = m.geom_local_rotation[geom] };
+        const axis: Vec = if (is_capsule) rotate(body_pose.compose(offset_from_body).rot, vec(0, 1, 0)) else vec_zero;
+        const geometry: ContactGeometry = .{
+            .position = contact.position,
+            .distance = contact.distance,
+            .radius = radius,
+            .normal = contact.normal,
+            .origin = d.subtree_centres_of_mass[m.body_root[body]],
+            .is_capsule = is_capsule,
+            .axis = axis,
+        };
+        const bars: ContactBars = .{ .point = point_bar, .tangents = tangent_bar, .distance = distance_bar };
+        tree.wrenches[body] = tree.wrenches[body].add(contactGeometryBackward(geometry, bars));
     }
+}
+
+/// THE FLOOR's ROWS BACKWARDS, their share of the step's implicit function theorem (`stepBackward`): with
+/// lambda = H^-1 a*-bar, minus the gradient of the rows' term of lambda' G(a*, theta) - G the gradient of Newton's
+/// objective, a* held at the iterate Newton returned - in the positions (along their tangents) and the velocities,
+/// into `out_position_cotangent` and `out_velocity_cotangent` (nv each, overwritten). The rows active at a* stay
+/// active (a row turning on or off is a jump, with no derivative); an inactive row adds nothing. Each active row i -
+/// its Jacobian J_i = e_i' J_p(p), the pyramid's edge e_i = n +- mu t_k at the contact's point p on its body, its
+/// weight D_i = 1 / R_i, its residual r_i = J_i a* - aref_i and its force f_i = -D_i r_i:
+///
+///     the term     sum D_i (J_i lambda) r_i,   aref_i = -b J_i v - k imp(x_i) x_i,  x_i the contact's distance
+///     backward     u_i = J_i lambda; J_i's own dependence reached through w_i = f_i lambda - D_i u_i (a* + b v):
+///                  each dof above the body its axis's cotangent w_dof (r x e_i, e_i) (r = p - the frame's origin),
+///                  the point's e_i x omega_w and the tangent's s mu v_p(w) - omega_w and v_p(w) the body's turn and
+///                  the point's velocity were the joints to move at w; v-bar -= D_i u_i b J_i;
+///                  x-bar_i = -D_i u_i dr_i/dx - u_i r_i dD_i/dx, with dr/dx = k (imp + x imp') and
+///                  dD/dx = D^2 inertia imp' / imp^2 (imp' = `Impedance.slopeAt`)
+///     geometry     a contact's point p = c - (x / 2 + radius) n, c the sphere's centre, the capsule's end or the
+///                  box's corner - a point fixed in its body: c-bar = p-bar - (n . p-bar) n / 2 + x-bar n, a force at
+///                  c; a capsule's frame turned to its axis, the tangents' cotangents back to the axis as a torque;
+///                  every body's forces and torques summed up the tree (`treeGeometryBackward`)
+///
+/// Held constant, and the backward with them: the floor, each row's friction, b and k (`referenceGains`), the
+/// reference-pose inertia (`ConstraintInertia.reference_pose`: the exact one moves with q, a channel this does not
+/// have, so it is refused), a stiffness term at its recovery cap, an impedance or a regularizer at its bound. Only the
+/// floor's contacts (`pushFloorContacts`: spheres, capsules, boxes) - a cylinder's rim point slides round its rim, not
+/// a point fixed in the body, and is refused. `d` is forward-current at the step's start, its accelerations Newton's
+/// iterate. In two passes: the rows and their contacts' geometry into the tree (`contactRowsIntoTree`), then the tree's
+/// geometry back to the positions (`treeGeometryBackward`).
+pub fn contactRowsBackward(
+    m: *const Model,
+    d: *const Data,
+    multipliers: []const f32,
+    scratch: *ContactAdjointScratch,
+    tree: *TreeAdjointScratch,
+    out_position_cotangent: []f32,
+    out_velocity_cotangent: []f32,
+) void {
+    contactRowsIntoTree(m, d, multipliers, scratch, tree, out_velocity_cotangent);
     treeGeometryBackward(m, d, tree, out_position_cotangent);
 }
 
@@ -9291,10 +9777,43 @@ pub fn velocityBoundBackwardDof(
     return if (is_bounded) 0 else next_velocity_bar;
 }
 
+/// One joint's lanes after the passive forces' reach backwards (`passiveForcesBackwardLanes`), a number a dof from its
+/// first each: its positions' cotangent along their tangents, and its velocities'.
+pub const PassiveForceLanes = struct {
+    positions: JointVelocity = .{},
+    velocities: JointVelocity = .{},
+};
+
+/// ONE JOINT's PASSIVE FORCES' REACH BACKWARDS, BY VALUE (nablamimic's N3b): `passiveForcesBackwardJoint`'s arithmetic
+/// for a joint of type `joint_type` with `damping` and `stiffness`, its lanes given a number a dof from its first
+/// (`JointVelocity`) - lambda's (`multipliers`), its positions' and its velocities' cotangents so far - and returned
+/// (`PassiveForceLanes`): B lambda taken from every velocity lane, a hinge's or a slide's K lambda from its position's.
+/// The CPU's joint function and robotgpu's `passive_forces_backward` both call it.
+pub fn passiveForcesBackwardLanes(
+    joint_type: JointType,
+    damping: f32,
+    stiffness: f32,
+    multipliers: JointVelocity,
+    position_cotangent: JointVelocity,
+    velocity_cotangent: JointVelocity,
+) PassiveForceLanes {
+    var lanes: PassiveForceLanes = .{ .positions = position_cotangent, .velocities = velocity_cotangent };
+    var lane: u32 = 0;
+    while (lane < joint_type.dofCount()) : (lane += 1) {
+        lanes.velocities.numbers[lane] -= damping * multipliers.numbers[lane];
+    }
+    const has_spring: bool = stiffness != 0 and (joint_type == .hinge or joint_type == .slide);
+    if (has_spring) {
+        lanes.positions.numbers[0] -= stiffness * multipliers.numbers[0];
+    }
+    return lanes;
+}
+
 /// THE PASSIVE FORCES' OWN REACH BACKWARDS, ONE JOINT (`stepBackward`, lambda = H^-1 a*-bar): the damping's -B v takes
 /// B lambda from each of the joint's dofs' velocity cotangents, a hinge's or a slide's spring's -K (q - reference)
 /// K lambda from its position cotangent - its own dofs' lanes alone, so the joints may be taken in any order: the
-/// shape a device invocation takes (world x joint, as the forward's `passive_joint_forces`).
+/// shape a device invocation takes (world x joint, as the forward's `passive_joint_forces`), by the same arithmetic
+/// (`passiveForcesBackwardLanes`).
 pub fn passiveForcesBackwardJoint(
     m: *const Model,
     joint: usize,
@@ -9303,15 +9822,23 @@ pub fn passiveForcesBackwardJoint(
     out_velocity_cotangent: []f32,
 ) void {
     const first_dof: u32 = m.joint_first_dof[joint];
-    const joint_dofs: u32 = m.joint_type[joint].dofCount();
-    const damping: f32 = m.joint_damping[joint];
-    for (first_dof..first_dof + joint_dofs) |dof| {
-        out_velocity_cotangent[dof] -= damping * multipliers[dof];
+    const joint_type: JointType = m.joint_type[joint];
+    const joint_dofs: u32 = joint_type.dofCount();
+    var joint_multipliers: JointVelocity = .{};
+    var position_lanes: JointVelocity = .{};
+    var velocity_lanes: JointVelocity = .{};
+    for (0..joint_dofs) |lane| {
+        joint_multipliers.numbers[lane] = multipliers[first_dof + lane];
+        position_lanes.numbers[lane] = out_position_cotangent[first_dof + lane];
+        velocity_lanes.numbers[lane] = out_velocity_cotangent[first_dof + lane];
     }
-    const has_spring: bool = m.joint_stiffness[joint] != 0 and
-        (m.joint_type[joint] == .hinge or m.joint_type[joint] == .slide);
-    if (has_spring) {
-        out_position_cotangent[first_dof] -= m.joint_stiffness[joint] * multipliers[first_dof];
+    const damping: f32 = m.joint_damping[joint];
+    const stiffness: f32 = m.joint_stiffness[joint];
+    const lanes: PassiveForceLanes =
+        passiveForcesBackwardLanes(joint_type, damping, stiffness, joint_multipliers, position_lanes, velocity_lanes);
+    for (0..joint_dofs) |lane| {
+        out_position_cotangent[first_dof + lane] = lanes.positions.numbers[lane];
+        out_velocity_cotangent[first_dof + lane] = lanes.velocities.numbers[lane];
     }
 }
 
@@ -9856,7 +10383,7 @@ pub fn rotationVectorOfBackward(rotation_vector: Vec, gradient: Vec) Vec {
 }
 
 /// The cotangents a ball's error's leaves on the pose's tangent and on the target's (`ballErrorBackward`).
-const ErrorCotangents = struct {
+pub const ErrorCotangents = struct {
     pose: Vec,
     target: Vec,
 };
@@ -9956,15 +10483,14 @@ pub const ServoLawCotangents = struct {
     stiffness_bar: f32,
 };
 
-/// THE SERVO's LAW BACKWARDS, ONE DOF its clamp left free (`servoTorquesBackward`): from that dof's acceleration
-/// cotangent `acceleration_bar`, its error `error_now` and velocity at the step's start, its target's velocity and its
-/// spring's frequency (`limbs`' for its limb, or the law's) - the dof alone, the shape a device invocation takes (world
-/// x dof, as the forward's `servo_torques`).
-pub fn servoLawBackwardDof(
+/// THE SERVO's LAW BACKWARDS, ONE DOF, BY VALUE (nablamimic's N3b; `servoLawBackwardDof`'s arithmetic): its spring's
+/// `frequency` and its `limb` (`no_limb`: none, its stiffness takes no share) given as numbers, the rest as there. The
+/// CPU's dof function and robotgpu's `servo_backward` both call it.
+pub fn servoLawBackwardOf(
     law: ServoLaw,
-    limbs: ?LimbStiffness,
+    frequency: f32,
+    limb: u32,
     dt: f32,
-    dof: usize,
     error_now: f32,
     velocity: f32,
     moving_target: f32,
@@ -9972,10 +10498,6 @@ pub fn servoLawBackwardDof(
 ) ServoLawCotangents {
     const radians_per_turn: f32 = 2.0 * pi;
     const log_three_quarter: f32 = @log(@as(f32, 3.0)) / 4.0;
-    const frequency: f32 = if (limbs) |limb_stiffness|
-        limb_stiffness.dofFrequency(law.frequency, dof)
-    else
-        law.frequency;
     const angular_frequency: f32 = radians_per_turn * frequency;
     const zeta: f32 = law.damping;
     const error_at_end: f32 = error_now - dt * velocity;
@@ -9992,29 +10514,89 @@ pub fn servoLawBackwardDof(
         .limb = no_limb,
         .stiffness_bar = 0,
     };
-    if (limbs) |limb_stiffness| {
-        const limb: u32 = limb_stiffness.limb_of_dof[dof];
-        if (limb != no_limb) {
-            const numerator_slope: f32 = 2.0 * angular_frequency * error_at_end - 2.0 * zeta * relative_velocity;
-            const divisor_slope: f32 = 2.0 * zeta * dt + 2.0 * dt * dt * angular_frequency;
-            const quotient_slope: f32 = numerator_slope * divisor - numerator * divisor_slope;
-            const frequency_slope: f32 = quotient_slope / (divisor * divisor);
-            // w = 2 pi f, f = f0 3^(s/4): dw/ds = 2 pi f ln(3) / 4.
-            const stiffness_slope: f32 = frequency_slope * radians_per_turn * frequency * log_three_quarter;
-            share.limb = limb;
-            share.stiffness_bar = acceleration_bar * stiffness_slope;
-        }
+    if (limb != no_limb) {
+        const numerator_slope: f32 = 2.0 * angular_frequency * error_at_end - 2.0 * zeta * relative_velocity;
+        const divisor_slope: f32 = 2.0 * zeta * dt + 2.0 * dt * dt * angular_frequency;
+        const quotient_slope: f32 = numerator_slope * divisor - numerator * divisor_slope;
+        const frequency_slope: f32 = quotient_slope / (divisor * divisor);
+        // w = 2 pi f, f = f0 3^(s/4): dw/ds = 2 pi f ln(3) / 4.
+        const stiffness_slope: f32 = frequency_slope * radians_per_turn * frequency * log_three_quarter;
+        share.limb = limb;
+        share.stiffness_bar = acceleration_bar * stiffness_slope;
     }
     return share;
+}
+
+/// THE SERVO's LAW BACKWARDS, ONE DOF its clamp left free (`servoTorquesBackward`): from that dof's acceleration
+/// cotangent `acceleration_bar`, its error `error_now` and velocity at the step's start, its target's velocity and its
+/// spring's frequency (`limbs`' for its limb, or the law's) - the dof alone, the shape a device invocation takes (world
+/// x dof, as the forward's `servo_torques`), by the same arithmetic (`servoLawBackwardOf`).
+pub fn servoLawBackwardDof(
+    law: ServoLaw,
+    limbs: ?LimbStiffness,
+    dt: f32,
+    dof: usize,
+    error_now: f32,
+    velocity: f32,
+    moving_target: f32,
+    acceleration_bar: f32,
+) ServoLawCotangents {
+    const frequency: f32 = if (limbs) |limb_stiffness|
+        limb_stiffness.dofFrequency(law.frequency, dof)
+    else
+        law.frequency;
+    const limb: u32 = if (limbs) |limb_stiffness| limb_stiffness.limb_of_dof[dof] else no_limb;
+    return servoLawBackwardOf(law, frequency, limb, dt, error_now, velocity, moving_target, acceleration_bar);
+}
+
+/// One joint's lanes after its error backwards (`servoErrorBackwardOf`), a number a dof each: its pose's cotangent
+/// along its tangent - the lanes given, the error's reach added - and its target's.
+pub const ServoErrorLanes = struct {
+    positions: JointVelocity = .{},
+    target: JointVelocity = .{},
+};
+
+/// ONE JOINT's ERROR BACKWARDS, BY VALUE (nablamimic's N3b; `servoErrorBackwardJoint`'s arithmetic): a joint of type
+/// `joint_type`, its error `errors` and the error's cotangent `error_cotangents` and its pose's cotangent so far
+/// `positions`, a number a dof each. A hinge's or a slide's error is its target less its position: -1 and +1; a ball's,
+/// e = log(q^-1 target), through `ballErrorBackward`. A free joint is the root, whose error the servo takes none of:
+/// its lanes come back as given. The CPU's joint function and robotgpu's `servo_backward` both call it.
+pub fn servoErrorBackwardOf(
+    joint_type: JointType,
+    errors: JointVelocity,
+    error_cotangents: JointVelocity,
+    positions: JointVelocity,
+) ServoErrorLanes {
+    var lanes: ServoErrorLanes = .{ .positions = positions };
+    switch (joint_type) {
+        .slide, .hinge => {
+            lanes.positions.numbers[0] -= error_cotangents.numbers[0];
+            lanes.target.numbers[0] = error_cotangents.numbers[0];
+        },
+        .ball => {
+            const error_vector: Vec = vec(errors.numbers[0], errors.numbers[1], errors.numbers[2]);
+            const error_bar: Vec = vec(
+                error_cotangents.numbers[0],
+                error_cotangents.numbers[1],
+                error_cotangents.numbers[2],
+            );
+            const reached: ErrorCotangents = ballErrorBackward(error_vector, error_bar);
+            inline for (0..3) |axis| {
+                lanes.positions.numbers[axis] += reached.pose[axis];
+                lanes.target.numbers[axis] = reached.target[axis];
+            }
+        },
+        .free => {},
+    }
+    return lanes;
 }
 
 /// ONE JOINT's ERROR BACKWARDS (`servoTorquesBackward`'s last pass): from the cotangent of joint `joint`'s error
 /// (`error_cotangents`, a number per dof - the law's, `servoLawBackwardDof`), that of its pose along its tangent,
 /// ADDED to the joint's lanes of `out_positions` (the inverse dynamics' reach is there already), and that of its
-/// target along its own, WRITTEN to the joint's lanes of `out_target`. A hinge's or a slide's error is its target
-/// less its position: -1 and +1. A ball's is e = log(q^-1 target), through `ballErrorBackward` at the joint's own
-/// error (`errors`). THE JOINT ALONE - its own dofs' lanes read and written, no other joint's - the shape a device
-/// invocation takes (world x joint), in any order. Not for a free joint: it is the root, which the pass skips.
+/// target along its own, WRITTEN to the joint's lanes of `out_target` (`servoErrorBackwardOf`). THE JOINT ALONE - its
+/// own dofs' lanes read and written, no other joint's - the shape a device invocation takes (world x joint), in any
+/// order. Not for a free joint: it is the root, which the pass skips.
 pub fn servoErrorBackwardJoint(
     m: *const Model,
     joint: usize,
@@ -10023,26 +10605,22 @@ pub fn servoErrorBackwardJoint(
     out_positions: []f32,
     out_target: []f32,
 ) void {
+    const joint_type: JointType = m.joint_type[joint];
+    assertf(joint_type != .free, @src(), "joint {d} is free: the servo's errors skip the root", .{joint});
     const first_dof: u32 = m.joint_first_dof[joint];
-    switch (m.joint_type[joint]) {
-        .slide, .hinge => {
-            out_positions[first_dof] -= error_cotangents[first_dof];
-            out_target[first_dof] = error_cotangents[first_dof];
-        },
-        .ball => {
-            const error_vector: Vec = vec(errors[first_dof], errors[first_dof + 1], errors[first_dof + 2]);
-            const error_bar: Vec = vec(
-                error_cotangents[first_dof],
-                error_cotangents[first_dof + 1],
-                error_cotangents[first_dof + 2],
-            );
-            const reached: ErrorCotangents = ballErrorBackward(error_vector, error_bar);
-            inline for (0..3) |axis| {
-                out_positions[first_dof + axis] += reached.pose[axis];
-                out_target[first_dof + axis] = reached.target[axis];
-            }
-        },
-        .free => assertUnreachable(@src(), "joint {d} is free: the servo's errors skip the root", .{joint}),
+    const joint_dofs: u32 = joint_type.dofCount();
+    var joint_errors: JointVelocity = .{};
+    var joint_error_bars: JointVelocity = .{};
+    var joint_positions: JointVelocity = .{};
+    for (0..joint_dofs) |lane| {
+        joint_errors.numbers[lane] = errors[first_dof + lane];
+        joint_error_bars.numbers[lane] = error_cotangents[first_dof + lane];
+        joint_positions.numbers[lane] = out_positions[first_dof + lane];
+    }
+    const lanes: ServoErrorLanes = servoErrorBackwardOf(joint_type, joint_errors, joint_error_bars, joint_positions);
+    for (0..joint_dofs) |lane| {
+        out_positions[first_dof + lane] = lanes.positions.numbers[lane];
+        out_target[first_dof + lane] = lanes.target.numbers[lane];
     }
 }
 
@@ -10241,6 +10819,39 @@ pub fn applyAction(
     integratePos(m, out, scratch, 1.0);
 }
 
+/// ONE JOINT's OFFSET BACKWARDS, BY VALUE (nablamimic's N3b; `applyActionBackwardJoint`'s arithmetic): a joint of type
+/// `joint_type` displaced by its applied numbers `applied` at `scale`, the cotangent of its target along its tangent
+/// `target_bar` - a number a dof each - gives its numbers' cotangent: a hinge's or a slide's the target's times the
+/// scale, a ball's scale J_r(phi)' target-bar at phi = scale x its numbers. A free joint's: none, no action reaching
+/// it.
+pub fn applyActionBackwardOf(
+    joint_type: JointType,
+    applied: JointVelocity,
+    scale: f32,
+    target_bar: JointVelocity,
+) JointVelocity {
+    var action_bar: JointVelocity = .{};
+    switch (joint_type) {
+        .hinge, .slide => {
+            action_bar.numbers[0] = scale * target_bar.numbers[0];
+        },
+        .ball => {
+            const offset: Vec = vec(
+                scale * applied.numbers[0],
+                scale * applied.numbers[1],
+                scale * applied.numbers[2],
+            );
+            const turn_bar: Vec = vec(target_bar.numbers[0], target_bar.numbers[1], target_bar.numbers[2]);
+            const reached: Vec = rightJacobianTransposed(offset, turn_bar) * splat(scale);
+            inline for (0..3) |axis| {
+                action_bar.numbers[axis] = reached[axis];
+            }
+        },
+        .free => {},
+    }
+    return action_bar;
+}
+
 /// ONE JOINT's OFFSET BACKWARDS (`applyActionBackward`, which has the rule): from the cotangent of joint `joint`'s
 /// target along its tangent (`target_cotangent`, a number per dof), that of its action's numbers, WRITTEN to its
 /// lanes of `out_action_cotangent` (`actionSize`). THE JOINT ALONE - its own dofs' lanes read, its own numbers
@@ -10254,27 +10865,21 @@ pub fn applyActionBackwardJoint(
     target_cotangent: []const f32,
     out_action_cotangent: []f32,
 ) void {
+    const joint_type: JointType = m.joint_type[joint];
+    assertf(joint_type != .free, @src(), "joint {d} is free and not the root: no action reaches it", .{joint});
     const root: usize = rootDofCount(m);
     const first_dof: u32 = m.joint_first_dof[joint];
     const first_number: usize = first_dof - root;
-    switch (m.joint_type[joint]) {
-        .hinge, .slide => {
-            out_action_cotangent[first_number] = scale * target_cotangent[first_dof];
-        },
-        .ball => {
-            const numbers: []const f32 = action[first_number..][0..3];
-            const offset: Vec = vec(scale * numbers[0], scale * numbers[1], scale * numbers[2]);
-            const turn_bar: Vec = vec(
-                target_cotangent[first_dof],
-                target_cotangent[first_dof + 1],
-                target_cotangent[first_dof + 2],
-            );
-            const reached: Vec = rightJacobianTransposed(offset, turn_bar) * splat(scale);
-            inline for (0..3) |axis| {
-                out_action_cotangent[first_number + axis] = reached[axis];
-            }
-        },
-        .free => assertUnreachable(@src(), "joint {d} is free and not the root: no action reaches it", .{joint}),
+    const joint_dofs: u32 = joint_type.dofCount();
+    var applied: JointVelocity = .{};
+    var target_bar: JointVelocity = .{};
+    for (0..joint_dofs) |lane| {
+        applied.numbers[lane] = action[first_number + lane];
+        target_bar.numbers[lane] = target_cotangent[first_dof + lane];
+    }
+    const action_bar: JointVelocity = applyActionBackwardOf(joint_type, applied, scale, target_bar);
+    for (0..joint_dofs) |lane| {
+        out_action_cotangent[first_number + lane] = action_bar.numbers[lane];
     }
 }
 
@@ -12218,6 +12823,65 @@ pub fn ballTargetInBoxBackward(
     return ballErrorBackward(rotation_vector, vector_bar).target;
 }
 
+/// A TRACKER JOINT's HOLD - what keeps its target where a capture went (`clampHinges`, `clampBalls`): a hinge's or a
+/// slide's range, a ball's rotation box, or none (`kind`). A plain struct rather than a union, so a device's kernel
+/// may hold one.
+pub const TargetHold = struct {
+    kind: Kind = .none,
+    range: [2]f32 = .{ 0, 0 },
+    box: RotationBox = .{ .low = vec_zero, .high = vec_zero },
+
+    pub const Kind = enum { none, range, box };
+
+    pub fn ofRange(range: [2]f32) TargetHold {
+        return .{ .kind = .range, .range = range };
+    }
+
+    pub fn ofBox(box: RotationBox) TargetHold {
+        return .{ .kind = .box, .box = box };
+    }
+};
+
+/// ONE JOINT OF A TRACKER's TARGETS BACKWARDS, BY VALUE (nablamimic's N3b; robot_track's `trackerTargetsBackward` for a
+/// joint): its target made again before its hold - its reference `reference` displaced by its applied numbers at
+/// `scale` (`integrateJointPosition`, as `applyAction`) - its hold reversed on it (a hinge or a slide past its range
+/// stops its cotangent; a ball held in its box passes it back through the box, `ballTargetInBoxBackward`), then the
+/// offsets' own map (`applyActionBackwardOf`): from its target's cotangent `target_bar`, its applied numbers'. The CPU
+/// fleet's and robotgpu's `targets_backward` both call it.
+pub fn trackerTargetBackwardOf(
+    joint_type: JointType,
+    reference: JointCoordinates,
+    applied: JointVelocity,
+    scale: f32,
+    hold: TargetHold,
+    target_bar: JointVelocity,
+) JointVelocity {
+    var displacement: JointVelocity = .{};
+    for (0..joint_type.dofCount()) |lane| {
+        displacement.numbers[lane] = scale * applied.numbers[lane];
+    }
+    const unheld: JointCoordinates = integrateJointPosition(joint_type, reference, displacement, 1.0);
+    var held_bar: JointVelocity = target_bar;
+    switch (hold.kind) {
+        .none => {},
+        .range => {
+            const position: f32 = unheld.numbers[0];
+            const is_held: bool = position < hold.range[0] or position > hold.range[1];
+            if (is_held) {
+                held_bar.numbers[0] = 0;
+            }
+        },
+        .box => {
+            const bar: Vec = vec(target_bar.numbers[0], target_bar.numbers[1], target_bar.numbers[2]);
+            const reached: Vec = ballTargetInBoxBackward(unheld.ballOrientation(), hold.box, bar);
+            inline for (0..3) |axis| {
+                held_bar.numbers[axis] = reached[axis];
+            }
+        },
+    }
+    return applyActionBackwardOf(joint_type, applied, scale, held_bar);
+}
+
 /// EVERY BALL's TARGET CLAMPED INTO ITS BOX, as `clampHinges` clamps a hinge's: a target outside has its rotation
 /// vector clamped component by component and written back; a target inside is left as it is, to the bit.
 pub fn clampBalls(m: *const Model, boxes: []const ?RotationBox, pose: []f32) void {
@@ -12510,6 +13174,28 @@ pub fn poseCommandTargets(
     }
 }
 
+/// ONE JOINT's POSE COMMAND BACKWARDS, BY VALUE (nablamimic's N3b; `poseCommandTargetBackwardJoint`'s arithmetic): a
+/// joint of type `joint_type` in its range `range`, its command's numbers `command` and its target's cotangent along
+/// its tangent `target_bar` (a lane a dof) give its command's cotangent - a lane its range holds stopped. The CPU's
+/// joint function and robotgpu's `targets_backward` both call it.
+pub fn poseCommandTargetBackwardOf(
+    joint_type: JointType,
+    range: PoseCommandRange,
+    command: Vec,
+    target_bar: Vec,
+) [4]f32 {
+    // The forward's own value (`poseCommandTarget`); a lane the clamp left as it was is a lane that moves.
+    const held_command: Vec = if (range.held) clamp(command, splat(-1), splat(1)) else command;
+    const value: Vec = range.middle + range.half_width * held_command;
+    const lane_moves: @Vector(4, bool) = held_command == command;
+    const value_bar: Vec = switch (joint_type) {
+        .ball => rightJacobianTransposed(value, target_bar),
+        .slide, .hinge, .free => target_bar,
+    };
+    const command_bar: [4]f32 = @select(f32, lane_moves, range.half_width * value_bar, splat(0));
+    return command_bar;
+}
+
 /// ONE JOINT's POSE COMMAND BACKWARDS (`poseCommandTargetsBackward`, which has the lanes' rule): from the cotangent
 /// of joint `joint`'s target along its tangent (`target_cotangent`, a number per dof), that of its command's numbers,
 /// WRITTEN to its lanes of `out_command_cotangent` (`actionSize`) - a lane its range holds stopped. THE JOINT ALONE -
@@ -12537,17 +13223,7 @@ pub fn poseCommandTargetBackwardJoint(
     var target_bar_numbers: [4]f32 = @splat(0);
     @memcpy(command_numbers[0..dof_count], commands[first_number..][0..dof_count]);
     @memcpy(target_bar_numbers[0..dof_count], target_cotangent[first_dof..][0..dof_count]);
-    const command: Vec = command_numbers;
-    const target_bar: Vec = target_bar_numbers;
-    // The forward's own value (`poseCommandTarget`); a lane the clamp left as it was is a lane that moves.
-    const held_command: Vec = if (range.held) clamp(command, splat(-1), splat(1)) else command;
-    const value: Vec = range.middle + range.half_width * held_command;
-    const lane_moves: @Vector(4, bool) = held_command == command;
-    const value_bar: Vec = switch (joint_type) {
-        .ball => rightJacobianTransposed(value, target_bar),
-        .slide, .hinge, .free => target_bar,
-    };
-    const command_bar: [4]f32 = @select(f32, lane_moves, range.half_width * value_bar, splat(0));
+    const command_bar: [4]f32 = poseCommandTargetBackwardOf(joint_type, range, command_numbers, target_bar_numbers);
     @memcpy(out_command_cotangent[first_number..][0..dof_count], command_bar[0..dof_count]);
 }
 
@@ -13091,6 +13767,39 @@ pub fn survivalOver(comptime Steps: type, steps: Steps, bootstrap: f32) f32 {
         state -= 1;
         steps.setTerminationGradient(state, -steps.survival(state) * still_to_come);
         still_to_come = steps.discountedReward(state) + (1.0 - steps.softTermination(state)) * still_to_come;
+    }
+    return alive;
+}
+
+/// THE WEIGHTS OF ONE PIECE OF A WINDOW (nablamimic's N4: a stretch of one character's decisions inside one episode;
+/// robot_track_gradient's `Window.backwardPiece` on the CPU, robotgpu's `window_survival` on a device - both call
+/// this): SuperMimic's survival over the piece (`survivalOver`), bootstrapped by `end_value` - the value of being alive
+/// at the piece's end - at the discount past its last decision; then each decision's TRACKING WEIGHT, its survival at
+/// the discount from the piece's first, written by `steps.setTrackingWeight`, and its TERMINATION WEIGHT, the
+/// objective's gradient in its soft termination where a fall counts (`counts_survival`), else none - written over the
+/// gradient `survivalOver` left (`setTerminationGradient`). `Steps` as `requireSurvivalSteps` says, plus
+/// `setTrackingWeight`; its discounted rewards and terminations are the caller's, a termination of none where a fall
+/// does not count. Returns the survival past the piece's last decision.
+pub fn pieceWeightsOver(
+    comptime Steps: type,
+    steps: Steps,
+    discount: f32,
+    end_value: f32,
+    counts_survival: bool,
+) f32 {
+    comptime requireSurvivalSteps(Steps);
+    if (!@hasDecl(Steps, "setTrackingWeight")) {
+        @compileError(@typeName(Steps) ++ " lacks `setTrackingWeight`, which a piece's weights write");
+    }
+    const count: u32 = steps.count();
+    const value_at_end: f32 = pow(discount, float(count)) * end_value;
+    const alive: f32 = survivalOver(Steps, steps, value_at_end);
+    var state: u32 = 0;
+    while (state < count) : (state += 1) {
+        steps.setTrackingWeight(state, steps.survival(state) * pow(discount, float(state)));
+        if (!counts_survival) {
+            steps.setTerminationGradient(state, 0);
+        }
     }
     return alive;
 }
@@ -15101,6 +15810,9 @@ pub const BlendSettings = struct {
 /// the fleet and the device's kernels, so the fleet can describe itself without importing the device, and one
 /// definition serves the trainer and every check.
 pub const TrackingSettings = struct {
+    /// The robot's metres against the G1's (`metresScale`): SuperMimic's soft fall in the robot's units
+    /// (`SoftFall.of`).
+    metres_scale: f32 = 1,
     floor: Floor,
     law: ServoLaw,
     servo_mode: ServoMode,

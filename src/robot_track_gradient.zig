@@ -181,6 +181,7 @@ const PieceSteps = struct {
     terminations: []const f32,
     survivals: []f32,
     termination_gradients: []f32,
+    tracking_weights: []f32,
 
     pub fn count(steps: PieceSteps) u32 {
         return @intCast(steps.discounted.len);
@@ -205,6 +206,10 @@ const PieceSteps = struct {
     pub fn setTerminationGradient(steps: PieceSteps, state: u32, gradient: f32) void {
         steps.termination_gradients[state] = gradient;
     }
+
+    pub fn setTrackingWeight(steps: PieceSteps, state: u32, weight: f32) void {
+        steps.tracking_weights[state] = weight;
+    }
 };
 
 /// ONE TASK OF THE BACKWARD (`Window.backward`), its scratch: the window's adjoint scratch, working in this task's
@@ -218,6 +223,7 @@ const BackwardTask = struct {
     terminations: []f32,
     survivals: []f32,
     termination_gradients: []f32,
+    tracking_weights: []f32,
     end_positions: []f32,
     end_velocities: []f32,
     choices: []f32,
@@ -487,6 +493,7 @@ pub const Window = struct {
                 .terminations = try arena.alloc(f32, decisions),
                 .survivals = try arena.alloc(f32, decisions),
                 .termination_gradients = try arena.alloc(f32, decisions),
+                .tracking_weights = try arena.alloc(f32, decisions),
                 .end_positions = try arena.alloc(f32, decisions * dof_count),
                 .end_velocities = try arena.alloc(f32, decisions * dof_count),
                 .choices = try arena.alloc(f32, decisions * width),
@@ -706,16 +713,16 @@ pub const Window = struct {
             .terminations = task.terminations[0..count],
             .survivals = task.survivals[0..count],
             .termination_gradients = task.termination_gradients[0..count],
+            .tracking_weights = task.tracking_weights[0..count],
         };
         const end_value: f32 = if (piece_end) |valued_end| valued_end.value else alive_value;
         const discount_past_end: f32 = pow(discount, float(count));
-        const value_at_end: f32 = discount_past_end * end_value;
-        _ = rbt.survivalOver(PieceSteps, steps, value_at_end);
+        _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
-            const tracking_weight: f32 = task.survivals[step] * pow(discount, float(step));
+            const tracking_weight: f32 = task.tracking_weights[step];
             window.tracking_weights[row] = tracking_weight;
-            const termination_weight: f32 = if (counts_survival) task.termination_gradients[step] else 0;
+            const termination_weight: f32 = task.termination_gradients[step];
             const tracking_positions: []const f32 = rowNumbers(window.tracking_positions, row, dof_count);
             const tracking_velocities: []const f32 = rowNumbers(window.tracking_velocities, row, dof_count);
             const termination_positions: []const f32 = rowNumbers(window.termination_positions, row, dof_count);
@@ -1104,11 +1111,13 @@ test "robot_track_gradient: a piece's weights - SuperMimic's survival over disco
     const terminations: [3]f32 = .{ 0.1, 0.5, 0.2 };
     var survivals: [3]f32 = undefined;
     var termination_gradients: [3]f32 = undefined;
+    var tracking_weights: [3]f32 = undefined;
     const steps: PieceSteps = .{
         .discounted = &discounted,
         .terminations = &terminations,
         .survivals = &survivals,
         .termination_gradients = &termination_gradients,
+        .tracking_weights = &tracking_weights,
     };
     const alive: f32 = rbt.survivalOver(PieceSteps, steps, 4.0);
     try expectApproxEqAbs(@as(f32, 0.36), alive, 1.0e-6);
@@ -1118,6 +1127,24 @@ test "robot_track_gradient: a piece's weights - SuperMimic's survival over disco
     try expectApproxEqAbs(@as(f32, -5.1), termination_gradients[0], 1.0e-5);
     try expectApproxEqAbs(@as(f32, -5.58), termination_gradients[1], 1.0e-5);
     try expectApproxEqAbs(@as(f32, -1.8), termination_gradients[2], 1.0e-5);
+    // THE PIECE's WEIGHTS (`rbt.pieceWeightsOver`, the CPU's and the device's one rule), the same steps at a discount
+    // of 0.5 and an end value of 4: bootstrapped at 0.5^3 x 4 = 0.5, the walk back R = 3.7, 3.4, 0.5 gives termination
+    // gradients -3.7, -3.06, -0.225; the tracking weights are the survivals at the discount from the piece's first: 1,
+    // 0.45, 0.1125. Where a fall does not count, the termination weights are none.
+    const discount: f32 = 0.5;
+    const end_value: f32 = 4.0;
+    const piece_alive: f32 = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, true);
+    try expectApproxEqAbs(@as(f32, 0.36), piece_alive, 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 1.0), tracking_weights[0], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.45), tracking_weights[1], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.1125), tracking_weights[2], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, -3.7), termination_gradients[0], 1.0e-5);
+    try expectApproxEqAbs(@as(f32, -3.06), termination_gradients[1], 1.0e-5);
+    try expectApproxEqAbs(@as(f32, -0.225), termination_gradients[2], 1.0e-5);
+    _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, false);
+    for (termination_gradients) |weight| {
+        try expectEqual(@as(f32, 0), weight);
+    }
 }
 
 test "robot_track_gradient: the reward's action rate through the blend - its walk back against differences (D16)" {

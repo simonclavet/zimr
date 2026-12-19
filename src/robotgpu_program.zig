@@ -6,7 +6,9 @@
 //! THE PROGRAMS, in the order a decision runs them: `before_step_program` (the action filtered, the servo's targets
 //! from the clip), `step_program`, `after_step_program` (each world's clip frame advanced) - those three once per
 //! physics step, the decision program (`robotgpu_host`'s `submitDecision`) - then `observe_program` once the
-//! decision's steps are done, and `judge_program` after it - both through `submitDecisionEnd`.
+//! decision's steps are done, and `judge_program` after it - both through `submitDecisionEnd`. A RECORDED decision
+//! (`submitRecordedDecision`) runs the same, with each physics step's record kept around it
+//! (`keep_step_start_program` before the step, `keep_step_taken_program` before `after_step_program`).
 //!
 //! A file of its own, depending on nothing, for one reason: the build script reads it, to compile and translate
 //! exactly robotgpu's kernels (`kernel_names`), and a build script cannot import robotgpu.zig itself, which needs
@@ -122,6 +124,151 @@ pub const before_step_program = [_]Dispatch{
 };
 pub const after_step_program = [_]Dispatch{
     .{ .kernel = "advance_frames", .invocations = .per_world },
+};
+
+/// THE STEP RECORD (nablamimic's N3b), around each physics step of a RECORDED decision - robot_track's
+/// `DecisionRecord.StepRecord`, kept by the device for the step's backward: before the step's first dispatch
+/// (`before_step_program`), where it begins - each world's state, Newton's warm start and the filter's state
+/// (`keep_step_start`); after the step program and before `after_step_program` moves the reference on, what it aimed
+/// at and met - the action applied, the reference a step ahead, the rows and which of them pushed (`keep_step_taken`).
+/// The forward's dispatches between them are the unrecorded decision's own.
+pub const keep_step_start_program = [_]Dispatch{
+    .{ .kernel = "keep_step_start", .invocations = .per_world },
+};
+pub const keep_step_taken_program = [_]Dispatch{
+    .{ .kernel = "keep_step_taken", .invocations = .per_world },
+};
+
+/// THE STEP's BACKWARD (nablamimic's N3b), as far as it is built, a program a section - each run and checked on its own
+/// against robot.zig's function of one element: the positions' step, the velocity's bound, the passive forces' own
+/// reach, in `stepBackward`'s order. The damped solve, Newton's optimum and the tree passes come between the bound and
+/// the passive forces (robotgpu_plan.md v8, C2); with them the sections become one program.
+pub const position_step_backward_program = [_]Dispatch{
+    .{ .kernel = "position_step_backward", .invocations = .per_world_and_joint },
+};
+pub const velocity_bound_backward_program = [_]Dispatch{
+    .{ .kernel = "velocity_bound_backward", .invocations = .per_world_and_dof },
+};
+pub const passive_forces_backward_program = [_]Dispatch{
+    .{ .kernel = "passive_forces_backward", .invocations = .per_world_and_joint },
+};
+/// The floor's rows into the tree (robot.zig's `contactRowsIntoTree`): every active row of a world, and its contacts'
+/// geometry, in one invocation a world - what they share is added in the rows' order.
+pub const contact_rows_backward_program = [_]Dispatch{
+    .{ .kernel = "contact_rows_backward", .invocations = .per_world },
+};
+/// The tree's geometry backwards (robot.zig's `treeGeometryBackward`): each body's axes and inertia as a wrench, the
+/// wrenches summed up the tree, each dof's position reading its body's - one invocation a world.
+pub const tree_geometry_backward_program = [_]Dispatch{
+    .{ .kernel = "tree_geometry_backward", .invocations = .per_world },
+};
+/// The inverse dynamics' tree backwards (robot.zig's `inverseDynamicsBackward`, lambda' ID's channel): its passes down
+/// and up the tree, one invocation a world.
+pub const inverse_dynamics_backward_program = [_]Dispatch{
+    .{ .kernel = "inverse_dynamics_backward", .invocations = .per_world },
+};
+
+/// THE FORWARD AGAIN, TO NEWTON's ANSWER AND THE STEP's DAMPED CHANGE (nablamimic's N3b): the step program but its
+/// advance - the smooth dynamics, the constraint program and the damped velocity change - so each world stands where
+/// its step's backward reads it: its bodies posed, its rows made and solved, its accelerations Newton's answer, the
+/// damped matrix factored, its positions and velocities still the step's start's (robot.zig's `forward`, at which
+/// `stepBackward` takes `d`, and the change `stepBackward` makes again).
+pub const forward_again_program = smooth_program ++ constraint_program ++ [_]Dispatch{
+    .{ .kernel = "damped_velocity_changes", .invocations = .per_world },
+};
+/// The step's own end made again (`step_velocities_again`): its velocity change and its new velocities, bounded.
+pub const step_velocities_again_program = [_]Dispatch{
+    .{ .kernel = "step_velocities_again", .invocations = .per_world_and_dof },
+};
+/// The damped solve backwards (`damped_solve_backward`): y, a*-bar, and M(q)'s channel into the positions.
+pub const damped_solve_backward_program = [_]Dispatch{
+    .{ .kernel = "damped_solve_backward", .invocations = .per_world },
+};
+/// Newton's optimum backwards (`newton_backward`): lambda = H^-1 a*-bar.
+pub const newton_backward_program = [_]Dispatch{
+    .{ .kernel = "newton_backward", .invocations = .per_world },
+};
+/// The servo backwards (`servo_backward`): from the torques' cotangent, the servo's reach to the state, the target's
+/// and the limbs' stiffnesses' cotangents.
+pub const servo_backward_program = [_]Dispatch{
+    .{ .kernel = "servo_backward", .invocations = .per_world },
+};
+
+/// THE STEP BACKWARD's SECTIONS (`step_backward_program` but the forward again): from a world standing where the
+/// forward again leaves it - so a check can give a device and its twin the same forward state and run these alone.
+pub const step_backward_sections_program = step_velocities_again_program ++ position_step_backward_program ++
+    velocity_bound_backward_program ++ damped_solve_backward_program ++ newton_backward_program ++
+    inverse_dynamics_backward_program ++ [_]Dispatch{
+    .{ .kernel = "take_channels_off", .invocations = .per_world_and_dof },
+} ++ passive_forces_backward_program ++ contact_rows_backward_program ++ tree_geometry_backward_program ++ [_]Dispatch{
+    .{ .kernel = "add_rows_channels", .invocations = .per_world_and_dof },
+};
+
+/// THE STEP BACKWARDS (nablamimic's N3b; robot.zig's `stepBackward`, its sections in its order): the forward again; the
+/// step's own end made again; the positions' step; the velocity's bound; the damped solve; Newton's optimum; lambda'
+/// ID's gradient, its channels taken off; the passive forces' own reach; the floor's rows into the tree and the tree's
+/// geometry, their channels added where the world has rows. Given each world's new positions' and new velocities'
+/// cotangents (`adjoint_next_position_cotangents`, `adjoint_next_velocity_cotangents`), it leaves the old positions'
+/// and velocities' (`adjoint_position_cotangents`, `adjoint_velocity_cotangents`) and the applied forces' - lambda
+/// (`adjoint_multipliers`).
+pub const step_backward_program = forward_again_program ++ step_backward_sections_program;
+
+/// A DECISION's PHYSICS STEP BACKWARDS (robot_track's `decisionBackward`, one step of it): its start made again from
+/// its record at `backward_place` (`remake_step_start`), the step backwards (`step_backward_program`), the servo's
+/// (`servo_backward`) and its reach added (`add_servo_channels`), the targets' (`targets_backward`), the physics-rate
+/// filter's (`filter_backward`), the cotangents carried to the step before (`carry_cotangents_back`). A decision's
+/// steps are taken back last first, this program at each one's place; then the decision's blend.
+pub const decision_step_backward_program = [_]Dispatch{
+    .{ .kernel = "remake_step_start", .invocations = .per_world },
+} ++ step_backward_program ++ servo_backward_program ++ [_]Dispatch{
+    .{ .kernel = "add_servo_channels", .invocations = .per_world_and_dof },
+    .{ .kernel = "targets_backward", .invocations = .per_world_and_joint },
+    .{ .kernel = "filter_backward", .invocations = .per_world_and_action },
+    .{ .kernel = "carry_cotangents_back", .invocations = .per_world_and_dof },
+};
+/// The decision's blend backwards (`decision_blend_backward`): the choice's and the given before's cotangents.
+pub const decision_blend_backward_program = [_]Dispatch{
+    .{ .kernel = "decision_blend_backward", .invocations = .per_world_and_action },
+};
+
+/// A RECORDED DECISION's END MEASURED (nablamimic's N3b; robot_track's `keepDecisionEnd`), after the decision's end
+/// (`observe_program`, `judge_program`) and before its resets: SuperMimic's tracking and soft termination of each world
+/// against its reference, and their gradients in its state - each in the bodies (`tracking_backward`,
+/// `soft_termination_backward`), then read back through the tree (`body_states_backward`) - kept at the window's
+/// decision `recorded_decision` (`keep_tracking_gradient`, `keep_termination_gradient`).
+pub const keep_decision_end_program = [_]Dispatch{
+    .{ .kernel = "tracking_backward", .invocations = .per_world },
+    .{ .kernel = "body_states_backward", .invocations = .per_world },
+    .{ .kernel = "keep_tracking_gradient", .invocations = .per_world_and_dof },
+    .{ .kernel = "soft_termination_backward", .invocations = .per_world },
+    .{ .kernel = "body_states_backward", .invocations = .per_world },
+    .{ .kernel = "keep_termination_gradient", .invocations = .per_world_and_dof },
+    .{ .kernel = "keep_episode_end", .invocations = .per_world },
+};
+
+/// THE WINDOW WALKED BACK (nablamimic's N4 on the device; robot_track_gradient's `Window.backward`), its programs
+/// around each decision's backward (`decision_step_backward_program`, `decision_blend_backward_program`): first where
+/// each world stands kept (`keep_window_stood`) and each decision's weights over its piece (`window_survival`); then,
+/// decision by decision from the last, its end - the cotangents it ends with (`window_decision_end`,
+/// `window_action_end`) - and after its backward its choice's gradient kept (`keep_choice_gradient`); last, each world
+/// put back where it stood (`restore_window_stood`) and its bodies brought forward (`observe_program`'s kinematics).
+pub const window_survival_program = [_]Dispatch{
+    .{ .kernel = "keep_window_stood", .invocations = .per_world },
+    .{ .kernel = "window_survival", .invocations = .per_world },
+};
+pub const window_decision_end_program = [_]Dispatch{
+    .{ .kernel = "window_decision_end", .invocations = .per_world_and_dof },
+    .{ .kernel = "window_action_end", .invocations = .per_world_and_action },
+};
+pub const keep_choice_gradient_program = [_]Dispatch{
+    .{ .kernel = "keep_choice_gradient", .invocations = .per_world_and_action },
+};
+pub const restore_window_stood_program = [_]Dispatch{
+    .{ .kernel = "restore_window_stood", .invocations = .per_world },
+    .{ .kernel = "kinematics_branch", .invocations = .per_world_and_branch },
+    .{ .kernel = "subtree_centres_of_mass", .invocations = .per_world },
+    .{ .kernel = "dof_axes", .invocations = .per_world_and_dof },
+    .{ .kernel = "body_velocities_branch", .invocations = .per_world_and_branch },
 };
 
 /// THE OBSERVATION, once a decision, after its last physics step: the derived quantities it reads brought forward to

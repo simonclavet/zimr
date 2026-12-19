@@ -270,12 +270,36 @@ PHASE B - G1 READ
 PHASE C - N3 ON THE 5060 (beside phases A and B; ∇Mimic's N3 to N5)
   C1 N3b's record (12.6's 3b): two kernels around the step program - the start before `filter_actions`, the end
      after the step program and before `advance_frames` - against the CPU window's record, to the bit. On the 5060
-     here; on lavapipe in the cloud.
+     here; on lavapipe in the cloud. DONE Dec 18.
   C2 N3b's backward kernels in 12.5's order - the positions' step, the velocity's bound, the passive forces, then
-     the rows, the tree passes, the two solves - each against N3a's function on the twin, to the bit.
+     the rows, the tree passes, the two solves - each against N3a's function on the twin, to the bit. DONE Dec 18:
+     the step's, the servo's, the targets', the filter's and the blend's, a recorded decision taken back whole
+     (`decision_step_backward_program`), against the CPU fleet's `decisionBackward` to the bit and on the 5060.
   C3 N4's device learner with the chunk and the critic in it from the start (DF11's code): one device learner for
-     both plans.
-  C4 ∇Mimic's G2: N3's cost and memory on the 5060 (1,024 windows of 32 and of 64 decisions).
+     both plans. In its pieces:
+     C3a each decision's end measured on the device - SuperMimic's tracking and soft termination and their gradients
+         in the state (`keep_decision_end_program`). DONE Dec 18.
+     C3b the window walked back on the device - each piece's survival, each decision's ends, its backward, each
+         choice's gradient, every world put back where it stood (`CpuTwin.runWindowBackward`,
+         `Sim.submitWindowBackward`), against the CPU window's `backward` to the bit. DONE Dec 18.
+     C3c the acting's rows kept on the device for the teacher: each decision's condition (`policy_inputs`), the
+         policy alone (`clean_chosen_actions`), the choice (`chosen_actions`) and the action given before - what the
+         host's clip, targets and label step read (`Window.makeTargets`, `trainPolicyOnTargets`).
+     C3d the device teacher in the resident learner: a round acted through the device with its record
+         (`Sim.stepRecordedDecision` in `actTrainerOnDevice`, lifting `acceptDeviceActing`'s refusal of a teacher),
+         walked back on the device, its rows and gradients read back into the window's shape, then N4a's own clip,
+         targets and label step. CHECK: a round on the twin against N4a's round on the CPU fleet.
+     C3e the critic's value and its gradient at the window's end on the device (the critic's input gradient on the
+         kit; robot.zig's `superMimicCriticErrorsBackward`, written for a device's storage) - `EndValues` from the
+         device; the joint-limit penalty and the action rate in the window's objective, as N4a's options ask.
+     C3f the chunk (DF11): the chunk policy's window on the device.
+  C4 ∇Mimic's G2: N3's cost and memory on the 5060 (1,024 windows of 32 and of 64 decisions). The device's gradient
+     is the CPU's, to the bit on the twin (C2, C3a, C3b): G2's first half. Its cost, MEASURED Dec 18 (vk_host_test's
+     "robotgpu window cost", `-Dhost-test-sizes=src/robotgpu_sizes_window.zig -Dlong-checks=true`; two ablations on
+     the CPU beside it): the record free (x0.98), the walk back x1.27 to x1.30 the forward - a window of 32 decisions
+     at 1,024 worlds 4.85 s forward and 6.28 s back, about 69,000 floats a world; of 64, 9.84 s and 13.06 s, 113,000.
+     The forward itself is the cost: 154 ms a decision of 1,024 worlds, so the device's window runs about as many
+     character-decisions a second (about 2,950) as N4a's CPU fleet (about 3,000) - C5's speed starts there.
   C5 ∇Mimic's N5 (the night on the device's adjoint, its G3) and DF11's speed; G5.
 
 PHASE D - AFTER G2
@@ -286,20 +310,23 @@ PHASE D - AFTER G2
 4.1 THE THIRTEENTH NIGHT - TONIGHT, DEC 18 AT 22:00 (D15, DECIDED: Simon, "Tonight at 10pm we will launch 3 3h runs to
 test what you think will be the most useful things to test ... I guess the answer is 1? But i also want to progress
 along the plan quickly"). Launched outside the Claude app on his "go"; touched by nothing once started; read with
-him. Every recipe dry-run first, on the trainers built with dev.1829 from the committed tree. THREE RUNS OF 3 HOURS,
-ONE AFTER ANOTHER, EACH ON THE WHOLE CPU (every run here is CPU-bound, and side by side each would get a third of
-the rounds) - about 22:00 to 07:00 with the judgements:
+him. Every recipe dry-run first, on the trainer it runs on. THREE RUNS OF 3 HOURS, ONE AFTER ANOTHER, EACH ON THE WHOLE
+CPU (every run here is CPU-bound, and side by side each would get a third of the rounds) - about 22:00 to 07:00 with
+the judgements. Runs 1 and 3 are read against the twelfth night's runs, so they run on THAT NIGHT's BUILDS (Dec 9,
+commit ee705e02): a noise bar between two seeds must differ in the seed alone, not in a compiler and nine days of code.
+Run 2 needs D20, so it runs on Dec 18's (commit fe28c955, Zig dev.1829):
 
-    run    trainer    what                                         the question
-    N13-1  full       G0's SCALE HALF: N4a on the 14 takes with    does the exact gradient track a database a hundred
-                      mirrors (the twelfth night's gpu_b/04, its   times the minute with the same 256 characters - and
-                      hours 3, threads 14)                         reach the minute's success while it does?
-    N13-2  portable   G1's ATTEMPT: DynaFlow+'s run 16 from        G1 itself: N4a's success on the minute's four clips
-                      scratch, with what the day's rungs favour    within 432 rounds (the bar written in its recipe's
-                      (A2: 23's objective, 25's exploration, the   head before it runs)
-                      floor; not commanded by pose)
-    N13-3  portable   THE NOISE BAR: C01's recipe at seed 2        how far one recipe's two seeds differ, bin by bin -
-                      (the twelfth night's C10)                    so the twelfth night's ablation marks can be read,
+    run    trainer        what                                     the question
+    N13-1  Dec 9's full   G0's SCALE HALF: N4a on the 14 takes     does the exact gradient track a database a hundred
+                          with mirrors (the twelfth night's        times the minute with the same 256 characters - and
+                          gpu_b/04, its hours 3, threads 14)       reach the minute's success while it does?
+    N13-2  Dec 18's       G1's ATTEMPT: DynaFlow+'s run 16 from    G1 itself: N4a's success on the minute's four clips
+           portable       scratch, with what the day's rungs       within 432 rounds (the bar written in its recipe's
+                          favoured - by regime (30), a chunk's     head before it runs)
+                          first choice alone explored at half
+                          sigma (31), the floor; not by pose
+    N13-3  Dec 9's        THE NOISE BAR: C01's recipe at seed 2    how far one recipe's two seeds differ, bin by bin -
+           portable       (the twelfth night's C10)                so the twelfth night's ablation marks can be read,
                                                                    and the PODS step doubled adopted or not
 
   NOT IN IT, AND WHY: the rate's gradient under pushes (D16) - C02 turned after 9 hours, which a 3-hour run cannot
@@ -469,6 +496,22 @@ they are among the day runs of 4.1. Closed as stale: v7's Q12 (the ninth night's
     For (a): 2.4's argument holds at small t and has no force near t = 1, where X_t is X_1 but for 5% of noise; the
     tracking regime is the one G1 judges; and the change is one switch, off by default. Against: two objectives in one
     policy, meeting at t = 0.95.
+
+  D21 THE POSE COMMAND's ZERO - DECIDED (Simon, Dec 18: "Relative to own pose"): (a), a switch off by default, then a
+    run beside 24 (raised Dec 18 by A2.3: DF2's adjoint is right over a whole window, yet 24 trains away from its
+    reference; it revisits DynaFlow+'s D3 for the action's zero alone). A pose command places each joint's
+    target in its range - a zero command is every range's middle, a pose no body is in, where a tracker's zero is the
+    reference's own pose; 24 at round 48 fell below its own servo holding the start pose (0.095 against 0.172).
+    (a) RECOMMENDED: the command relative to the body's own pose - a joint's target is where the joint stands, moved
+        by the command and held inside the range - so a zero command holds the body as it is; still no reference in
+        the servo, so generation keeps D3's form.
+    (b) The command's zero the noisy reference's own pose (X_t's first state): the tracker's zero near t = 1, noise
+        near t = 0.
+    (c) A warm start: the policy first regressed onto the clip's own pose commands for some rounds, then the gradient
+        - D3's absolute form kept.
+    (d) As is: the learner left to find the poses.
+    For (a): the zero is a pose the body holds, at every flow time, with nothing added to the policy's input. Against:
+    a relative command reaches a pose by steps, a decision at a time.
 
 6.3 SMALL QUESTIONS - asked when their work comes up, each with its recommendation then:
   * C5's learner half - one options struct for the learner too (v7 1783-1787).
@@ -649,3 +692,328 @@ v7's rules stand (the archive's section 7). Added or restated:
   log, sinh, valgrind; WriteFile, sparc, pbkdf2 earlier). The new compiler on this machine, under many processes
   loading its library at once - an unmapped Windows error, perhaps the antivirus holding the files (6.3). Nothing
   of today's code is in that step. Committed and pushed on Simon's "Gate, commit, push", this said with it.
+- Dec 18, 13:35: A2.3, 24's POSE PATH - ITS FIRST READING: DF2's ADJOINT IS RIGHT OVER A WHOLE WINDOW. robot_geno's
+  new check "a window commanded by pose": N4a's survival test - Geno lifted 0.29 m, three decisions in flight, the
+  soft termination at work - with the fleet commanded by pose, the action given before the window the start pose's own
+  command and every choice drawn round it: the backward's slope along two random directions -0.2489 and -0.8367, the
+  central differences -0.2482 and -0.8353 - inside N4a's bar (1/1). RED with the joints' command cotangent doubled
+  (-0.4958 against -0.2482); a first mutation - the reach doubled - moved not a digit, and rightly: every Geno joint is
+  a boxed ball, whose half-width is its box's, never the reach, so that mutation was off the path. So 24 trains away
+  from its reference with a right gradient: what is left of 12.6's order is the command's zero (a zero command is
+  each range's middle, the tracker's zero the reference's pose - the policy starts far, every joint at once), the
+  ramp, the ranges' margin. The next reading is a run, not a check.
+- Dec 18, 13:45: D21 ASKED, ANSWERED, THEN REOPENED BY SIMON before any code: "Actually i am not sure? Actions being
+  relative to current pose seems like a bad idea ... We still want target poses to be a bit independent of weird
+  details of the current pose, right? Else we will mostly learn to counteranimate?" - rightly: a target relative to
+  the body's pose carries every perturbation into the command (the policy must cancel the body's own state), takes the
+  servo's restoring pull away (a push re-anchors the target where it bent the joint), drifts with the noise, and
+  loops the state into every decision's target. And a correction to the question's framing: a boxed ball's zero is
+  its box's middle about the captures' mean rotation, so a zero command is a joint-by-joint average pose, not a pose
+  far out. D21 is open again, its options in 6.2.
+- Dec 18, 14:00: 31 AND 32 READ - HALF THE SIGMA CARRIES G1's ATTEMPT; TONIGHT's RUN 2 EXPLORES SO.
+                                          round 48     96           144          192
+    31  30, a chunk's first choice        0.424  40    0.555  26    0.605  25    0.687  21   (whole 0.804)
+        alone at half sigma
+    32  30, every choice at half sigma    0.484  36    0.517  32    0.616  22    0.662  20   (whole 0.738)
+  The mean of 144 and 192: 31 at 0.646, 32 at 0.639, against 30's 0.558 - the rule's "best of the three": 31, and
+  tonight's run 2 is 30 explored at 0.05 (its recipe and the night's folder; dry-run again, green). The two forms of
+  half the exploration agree with each other within 0.007 and with 21's finding on the all-tracking rung: at H = 3 the
+  exploration's size is the chunk's cost, the form of it hardly. Still short of N4a's control (0.825 on those rounds).
+- Dec 18, 14:15: TONIGHT ON THREE TRAINERS, AND THE TWELFTH NIGHT's ABLATIONS BY DAY ON ITS OWN BUILD. Found while
+  setting up the ablations: run 3 - the noise bar, seed 2 against the twelfth night's seed 1 - was to run on Dec 18's
+  trainer, while seed 1 and every ablation it is the bar for ran on Dec 9's (commit ee705e02, Zig dev.1452): the two
+  seeds would have differed in their compiler and nine days of code too. So runs 1 and 3, both read against the
+  twelfth night, run on that night's own builds (`geno_trainer_night11.exe`, `geno_trainer_night11_portable.exe`) and
+  run 2 on Dec 18's (D20 needs it): three queues - `night13_full`, `night13_portable`, `night13_noise` - in
+  `run_thirteenth.bat`; runs 1 and 3 dry-run on the old builds, green. And the six ablations the twelfth night never
+  began run today on that same build, two at a time on 7 threads, to 2,000 rounds or 2.5 hours each
+  (`zig-out/windows/ninth/day18_ablations`): C08 (half the exploration) and C12 (windows of 16) first, then C07
+  (windows of 64) and C11 (half the PODS step), then C09 (labels in the choice's space) and C13 (no stiffness) - all
+  done before 22:00, and read tomorrow against tonight's noise bar.
+- Dec 18, 14:40: C1 BUILT - N3b's STEP RECORD, THE TWIN's TO THE BIT. Simon: "Continue. We still have 8 hours before the
+  test." robotgpu.zig, a section of its own: two kernels around each physics step of a RECORDED decision -
+  `keep_step_start` before `filter_actions`, `keep_step_taken` after the step program and before `advance_frames` -
+  writing robot_track's `DecisionRecord.StepRecord` world-major, step-major: where the step began (the coordinates,
+  the velocities, Newton's warm start, the filter's state before it) and what it aimed at and met (the action applied;
+  the reference a step ahead, recomputed by the same `referenceCoordinatesAhead` `reference_targets` aims with, before
+  the playhead moves; the rows' count and which of them pushed). Six arrays in `world_f`, two in `world_u` - before
+  the counters, so no decision's books read them back - sized by `SimShape.recorded_steps` (0, none: no run's memory
+  or work changes); the window's decision in the uniform (`StepOptions.recorded_decision`), checked before a recorded
+  decision runs (`requireRecordPlace`: its steps the rules' `decision_physics_steps`, all inside the record);
+  `CpuTwin.runRecordedDecision`, `Sim.submitRecordedDecision`. ONE CHANGE TO THE FORWARD: Newton's active flags, its
+  workgroup's own memory until now, stored beside its forces (`constraint_row_active`, MuJoCo's `efc_state`) - a flag
+  read from a stored force would differ where a GPU flushes a tiny force to zero. NOT KEPT: the velocity a servo feeds
+  forward, which the CPU record keeps for a task whose gains feed one; no task on the device does. A record of 1,024
+  worlds and windows of 64 steps is about 33 million floats (Geno: 99 coordinates, 75 dofs, about 500 floats a step)
+  beside the state in `world_f`'s 32 million: C4 grows the desktop sizes; an arena of its own would be a ninth storage
+  buffer, past WebGPU's eight.
+  THE CHECK (robot_latent_kit_tests, "the twin's step record is the CPU fleet's"): the matched fleet and twin, three
+  decisions recorded on both - the fleet into the CPU learner's window (`Window.recordingOf`) - every step's eight
+  fields alike to the bit, for a tracker, a tracker with the limbs' stiffness, and commanded by pose; rows kept, some
+  pushing, the filter moving numbers, or it compared nothing: 1/1 passed. MUTATIONS, each red on the test's own line:
+  the reference kept 0 steps ahead ("step_record_reference_poses[0] fleet 0.025576353 twin 0.027361948"); the flags
+  not stored ("row 0 pushes, fleet true twin false"). The first run found the test's own slip - the twin keeps room for
+  the limbs' stiffnesses in every action, the fleet's narrower without them, so the record's step is the twin's width.
+  THE HUMANOID's BODIES HOLD SEVERAL JOINTS, where the decision end's measures do not go (`rbt.bodyStatesBackward`), so
+  the CPU recording has a switch, on by default: `StepRecording.measures_decision_end`, off in this check alone.
+  Suites: robotgpu_tests, robot_track and robot_latent_kit_tests unfiltered, 404/421 passed (17 skipped).
+  ON THE 5060 (vk_host_test, "robotgpu step record"): the decision check's Geno worlds, shared now
+  (`GenoDecisionWorlds`), 32 of them - 64 with a record are past the tests' `world_f` - three decisions recorded on
+  both: every float array within its carried array's bar (positions 83 epsilons of 256, velocities 1,060 of 4,096,
+  warm starts 1,255 of 16,384, the filter's states 0.5 of 4, the references 0); the last step's 484 rows, 307 of
+  them pushing, the device's own live rows exactly; every kept step's rows' count the twin's (192 of 192). The rows
+  are held to the device itself because a contact at its margin may part device and twin. 1/1, 28 s; the decision
+  check after the setup was shared, 1/1. C1 is done; C2 next - the backward kernels, the positions' step first.
+  C12 ENDED at round 2,000 (14:58); C07 (windows of 64) took its place at 15:06.
+- Dec 18, 15:15: C2's FIRST THREE SECTIONS - THE POSITIONS' STEP, THE VELOCITY's BOUND, THE PASSIVE FORCES - ON THE
+  TWIN TO THE BIT. Simon, mid-turn: "Dont spend too much time testing. Each test you do to make sure the code works
+  should only take a couple minutes. Make progress on the plan. Make the code robust and understandable." - each piece
+  now one filtered check and one mutation; the suites wait for the commit. robot.zig, by addition: each section's
+  arithmetic for one joint BY VALUE (`positionStepBackwardLanes`, `passiveForcesBackwardLanes`: a joint's lanes in, a
+  number a dof each, `JointVelocity`; its lanes out), which N3a's joint functions now call - so the CPU and the device
+  run one arithmetic, down to a zero's sign; the bound's (`velocityBoundBackwardDof`) was one already. robot.zig's
+  backward tests, N1a's differences among them: 17/17. robotgpu.zig: the backward's arrays, a number a dof each and only
+  where a step record is kept (`adjoint_dofs`: the step's change and new velocities, the cotangents given and given
+  back, lambda); three kernels in the forward's shapes - `position_step_backward` (world x joint),
+  `velocity_bound_backward` (world x dof), `passive_forces_backward` (world x joint) - a program each until the solves
+  between the bound and the passive forces join them. THE CHECK (robotgpu_tests): Geno and a sprung chain (a slide and
+  a hinge with springs and dampers, a damped ball), three worlds each with inputs of their own, every section against
+  robot.zig's whole function on the same inputs, each reading what the one before left: 1/1, 0.2 s; the bound stopped
+  dofs in both models. MUTATION, red on the test's own line: the bound handing on the unstopped cotangent ("the bound:
+  old velocities' cotangent differs in world 0 at 0"). On the 5060 with the rest of C2's sections. Next: the rows.
+- Dec 18, 15:22: A FORWARD DISCREPANCY FOUND AND FIXED - THE DEVICE NEVER HELD A CONTACT's STIFFNESS AT THE RECOVERY
+  CAP. Found reading the rows' backward: robot.zig's `projectConstraints` holds a floor contact's stiffness term within
+  `max_recovery_velocity` of separation per step (`contactRecoveryCap`, 2 m/s), the device's `project_constraints`
+  never did - written when every device row was a limit's, the floor's contacts joined later without it. Where a
+  contact is buried deep the two parted at once; at a settled contact's millimetre the cap is orders of magnitude away,
+  which is why no twin check saw it (at the trainer's 60 Hz it binds past some 13 cm of depth: a hard landing, a start
+  in the floor). Now a row of the uniform (`StepOptions.contact_recovery_cap`, set from the model by robot.zig's own
+  function, the largest float where nothing set it) and the projection's hold, contacts only, as robot.zig's.
+  CHECK (robotgpu_tests): Geno with a floor half a metre above his lowest point, three steps on the twin and on
+  robot.zig, every coordinate and velocity to the bit: 1/1; the floor checks take the floor's depth as a parameter
+  now. MUTATION, the hold removed: red ("expected 0.052661903, found 0.052515626"). Tonight's runs step their
+  characters on the CPU fleet (N4a, DynaFlow+) and are built already: untouched by it.
+- Dec 18, 15:32: C2's FOURTH SECTION - THE FLOOR's ROWS BACKWARDS INTO THE TREE - ON THE TWIN TO THE BIT. robot.zig, by
+  addition and a split that keeps every bit: a row's own numbers as a value (`ContactRowNumbers`, read from `Data` by
+  `contactRowNumbers`), its share by value (`contactRowAdjointOf`), its contact's bars by value once its chain's motion
+  is known (`contactRowBars`), a contact's geometry by value (`ContactGeometry`, `ContactBars`,
+  `contactGeometryBackward`); `contactRowsBackward` is now its first pass (`contactRowsIntoTree`: the rows and the
+  contacts' geometry into the tree) then `treeGeometryBackward`, so the device's rows are checked before the tree
+  passes exist. robot.zig's 17 backward tests, unchanged. robotgpu.zig: Newton's last residual and weight stored per
+  row beside its force (`constraint_residual`, `constraint_weight` - robot.zig's backward reads Newton's own, kept
+  between rounds, not J a - aref made again); the floor's normal named once (`floor_contact_normal`); the slot reader
+  split (`floorContactIn`, the unconditional read a row's source slot takes); `contact_rows_backward`, ONE INVOCATION
+  A WORLD, robot.zig's loop as it is: each active floor row's numbers (its edge its place among its contact's rows,
+  u = J lambda over its nonzeros in dof order), its share, the motion its chain reaches from its last dof up, its
+  bars, what the rows share in the rows' order (`addRowShare`), then each contact's geometry slot by slot - one
+  invocation a world is how the sums keep robot.zig's order; C4 measures what it costs. And the backward's own
+  forward: `forward_to_acceleration_program` - the step program but its integration, robot.zig's `forward`.
+  THE CHECK (robotgpu_tests): Geno standing a centimetre in the floor, three worlds of their own lambda: the rows'
+  velocity channel, every axis's cotangent and every body's wrench to the bit; active rows taken back: 1/1, 0.2 s.
+  Geno alone: the humanoid's hinges make limit rows, which robot.zig's rows' backward refuses. MUTATION, the row's
+  tangent read from its edge's sign: red ("an axis's cotangent differs in world 0 at 0"). Next: the tree passes -
+  `treeGeometryBackward`, the inverse dynamics' tree, the bodies' states.
+- Dec 18, 15:38: C2's FIFTH SECTION - THE TREE's GEOMETRY BACKWARDS - ON THE TWIN TO THE BIT. robot.zig, a split that
+  keeps every bit: one body's numbers as a value (`BodyGeometryNumbers`, its joint's axis cotangents a small array,
+  `JointAxisCotangents`, where `jointAxesBackward` took a slice no kernel can hold) and its arithmetic by value
+  (`bodyGeometryBackwardOf`), which `bodyGeometryBackward` now calls: 17/17 of robot.zig's backward tests.
+  robotgpu.zig: the placed inertias' cotangents and the positions' channel as arrays (the rows' pass clears the
+  inertias', as robot.zig's does); `tree_geometry_backward`, one invocation a world - each body's wrench by
+  robot.zig's arithmetic, the sum up the tree leaf to root, each dof reading its body's - as the forward's
+  `subtree_bias_forces` sums. THE CHECK: Geno's worlds forward on both, each side given the same nonzero axis, inertia
+  and held-wrench cotangents (the rows leave the inertias' at zero, which would test that branch with nothing), both
+  tree passes run: the positions' channel and every summed wrench to the bit, 1/1, 0.3 s. MUTATION, the wrenches
+  summed into the root instead of the parent: red ("the positions' channel differs in world 0 at 0: robot.zig
+  -35.546204, twin -71.0924"). With it the floor's rows go all the way to the positions (`contactRowsBackward`'s two
+  passes). Next: the inverse dynamics' tree passes (`inverseDynamicsBackward`), then the two solves.
+- Dec 18, 15:46: C2's SIXTH SECTION - THE INVERSE DYNAMICS' TREE BACKWARDS - ON THE TWIN TO THE BIT. robot.zig, four
+  more cores by value, the CPU's per-body functions now calling them (17/17 of robot.zig's backward tests): a body's
+  dofs as a value (`BodyDofNumbers`; read from `Data` by `bodyDofNumbers`, the channel's acceleration optional), the
+  channel's acceleration (`channelBodyAccelerationOf`), the projection (`projectionBackwardOf`), the accelerations'
+  reverse (`accelerationBackwardOf`), the velocity pass through a joint (`velocityThroughJointBackwardOf`), each body's
+  dofs' lanes in and out (`BodyDofCotangents`); `bodyForceBackward` public. robotgpu.zig: the tree's scratch as a
+  world's arrays (each body's acceleration and force in the channel, the cotangents of its summed force, its
+  acceleration and its velocity, each dof's axis rate's); `inverseDynamicsBackwardInWorld`, robot.zig's passes in its
+  order for either channel (comptime: lambda' ID with velocities and gravity, or y' M(q) a at rest), the tree's
+  geometry its last pass (`treeGeometryBackwardInWorld`, shared with `tree_geometry_backward`);
+  `inverse_dynamics_backward`, the constraint solve's channel at Newton's answer against lambda. robotgpu_tests: the
+  three checks that read a world at Newton's answer now share its setup (`WorldsAtNewton`: Geno a centimetre in the
+  floor, three worlds, both sides taken forward). THE CHECK: both channels' outputs, positions and velocities, to the
+  bit: 1/1 beside the rows' and the tree's, 3/3 in 0.5 s. MUTATION, the velocity before a joint read from the body
+  instead of its parent: red ("the positions' channel differs in world 0 at 0: robot.zig -0.00018310547, twin
+  -1.8787384"). Next: the two solves - the damped one (and its mass channel), and Newton's Hessian.
+- Dec 18, 15:52: C2's SECTIONS DONE - THE WHOLE STEP BACKWARDS ON THE TWIN IS robot.zig's `stepBackward`, TO THE BIT.
+  The two solves, and what joins the sections. robot.zig: the dense Cholesky over a storage, as the LDL already was
+  (`choleskyFactorOver`, `choleskySolveOver`, `requireDenseSquareStorage`; `choleskyFactor`/`choleskySolve` now call
+  them on robot.zig's slices: robot.zig's 17 backward and 6 Newton tests unchanged). robotgpu.zig: the backward's
+  forward now includes the damped change (`forward_again_program`: the step program but its advance); four kernels -
+  `step_velocities_again` (dv and the bounded v', `stepBackward`'s first lines), `damped_solve_backward` (y through
+  the forward's own damped factor, a*-bar, the mass channel through `inverseDynamicsBackwardInWorld` at rest, its
+  positions added), `newton_backward` (Newton's Hessian at its answer assembled over the rows' nonzeros - robot.zig's
+  dense loop adds only zero products, which change no entry - factored and solved by robot.zig's own Cholesky; a world
+  with no row through M's factor; a Hessian that will not factor leaves lambda NaN, where robot.zig asserts),
+  `take_channels_off` and `add_rows_channels`; and `step_backward_program`, every section in `stepBackward`'s order,
+  from each world's new positions' and velocities' cotangents to its old ones and the applied forces' (lambda).
+  THE CHECK (robotgpu_tests, "the step backwards on the twin"): Geno a centimetre in the floor, damped, three worlds of
+  their own cotangents, warm starts forgotten on both: the three outputs to the bit, 1/1; the four backward checks
+  together 4/4 in 0.6 s. MUTATION, Newton's solve skipped: red ("the old positions' cotangent differs in world 0 at 0:
+  robot.zig 0.14112175, twin 0.14112036"); a first attempt (`_ = storage;`) did not compile - Zig refuses a pointless
+  discard - and counted for nothing. THE BACKWARD's WARM START: the forward again must begin Newton where the step
+  began it, or its answer is another; C3's flow restores each step's recorded warm start (`step_record_warm_accelerations`)
+  before the forward again, as the CPU window's `decisionBackward` sets `d`'s. Next: the step backward on the 5060
+  (device against twin, with bars), then C3 - the window's flow: each step's start restored from its record, its
+  backward, the servo's and the action's backward (`decisionBackward`'s), decision after decision.
+- Dec 18, 16:20: THE STEP BACKWARD ON THE 5060. vk_host_test, "robotgpu step backward": Geno's decision worlds, 32 made
+  with a record, each its own action and cotangents. A first run, each side taking its own forward: the positions
+  22,267 epsilons from the twin, the velocities 8,094, lambda 1,512 - mostly the forwards' own parting (Newton's
+  answers differ in their last bits) amplified through Newton's Hessian. So the check now gives both one forward state:
+  the device taken forward again, its world arenas copied into the twin (`copyDeviceWorldsToTwin`), then the
+  sections alone on both (`step_backward_sections_program`; `step_backward_program` is the forward again and the
+  sections): 9,928, 5,960 and 1,160 - the backward's own rounding, a 75 x 75 Cholesky's conditioning on a GPU's fused
+  multiply-adds. Bars about four times those (40,960, 24,576, 4,608); a section missed or a number misplaced misses by
+  millions. 1/1, 39 s. No validation error. C08 ENDED at round 2,000 (16:12); C11 (half the PODS step) took its slot.
+- Dec 18, 16:27: THE SERVO BACKWARDS ON THE TWIN, TO THE BIT - the decision's own backward begins. robot.zig, two
+  cores by value, the CPU's per-element functions calling them (robot.zig's 5 servo tests unchanged): the law
+  (`servoLawBackwardOf`: the spring's frequency and limb as numbers, where `servoLawBackwardDof` took the limbs'
+  struct of slices) and a joint's error (`servoErrorBackwardOf`, `ServoErrorLanes`). robotgpu.zig: `servo_backward`,
+  one invocation a world, `servoTorquesBackward`'s passes in its order - nu, the root's multipliers solved from the
+  forward's own reading of M's root block (`rootBlockMultiplierSystem`, `robot.rootBlockAcceleration`); nu' ID's
+  gradient at the servo's accelerations (the inverse dynamics' backward, a third channel); M nu (robot.zig's product);
+  the law where the clamp left each dof free (the request made again by robot.zig's own spring); the errors joint by
+  joint. THE CHECK: Geno's worlds, the servo on toward each world's own pose turned a tenth of a radian, its bound
+  low enough that some dofs clamp: the servo's reach to the positions and velocities and the target's cotangent to
+  the bit, both branches met: 1/1; every twin check together 12/12. MUTATION, the clamp's skip removed: red ("its
+  reach to the positions differs in world 0 at 6: robot.zig 95.99159, twin 14828.216"). Next: the targets' backward
+  (the holds, then the offsets - or a pose command's ranges), the physics-rate filter's, and each step's start made
+  again from its record - `decisionBackward`'s every piece.
+- Dec 18, 16:45: THE DECISION BACKWARDS ON THE TWIN, TO THE BIT. robot.zig: the targets' cores by value -
+  `applyActionBackwardOf`, `trackerTargetBackwardOf` (the target made again before its hold, the hold reversed, the
+  offsets' map) with its hold as a plain struct (`TargetHold`: none, a range, a box - a struct, not a union, so a
+  kernel holds one), `poseCommandTargetBackwardOf`; robot.zig's backward and pose command tests unchanged (17/17,
+  8/8). robot_track: `Fleet.trackerTargetsBackward` now goes joint by joint through `trackerTargetBackwardOf`, as
+  the device does; `DecisionAdjointScratch` lost its displacement and unheld targets (robot_geno "backward" 2/2,
+  "window" 4/4; robot_track "backward" 1/1). robotgpu.zig: `StepOptions.backward_place` (the record's step a
+  backward reads); four action-wide cotangents (`adjoint_applied_cotangents`, `adjoint_given_cotangents`,
+  `adjoint_chosen_cotangents`, `adjoint_given_before_cotangents`, a new item kind, `adjoint_actions`); the
+  tracker's target from a reference in hand (`trackerTargetFrom`, `targetHoldOf` - the forward's `trackerTargetOf`
+  now calls them); six kernels - `remake_step_start` (the record's state, warm start and applied action put back,
+  each joint's target made again from the record's reference), `add_servo_channels`, `targets_backward`,
+  `filter_backward` (a pose world's ramp share at the step's place), `carry_cotangents_back`,
+  `decision_blend_backward` - and two programs: `decision_step_backward_program` (the start remade, the step
+  backward, the servo's, the targets', the filter's, the cotangents carried) and `decision_blend_backward_program`;
+  `CpuTwin.runDecisionBackward` takes a recorded decision back, last step first. THE CHECK (robot_track_resident_tests,
+  "the twin's decision backward is the CPU fleet's"): Geno on the dance's first two seconds (the whole ten would not
+  fit the tests' model arena), two worlds matched to a fleet (`MatchedFleetAndTwin.initOn`, the helper now taking a
+  caller's model), one recorded decision, the second character's targets held; the same end cotangents on both; the
+  start's positions', velocities', applied-before's, choice's and given-before's cotangents to the bit, a tracker and
+  a pose: 1/1. MUTATION, the tracker's hold dropped: red ("world 1: applied before's cotangents[0] fleet -1.0546887
+  twin -0.9857696"). Next: the decision backward on the 5060 (device against twin, from the device's own record),
+  then C3's window flow.
+- Dec 18, 17:10: THE DECISION BACKWARD ON THE 5060, AND EACH DECISION's END MEASURED ON THE DEVICE - C3 begins.
+  (1) `robotgpu_host.Sim.submitDecisionBackward`: a recorded decision taken back, a batch a step (a batch holds one
+  uniform, and each step reads its own `backward_place`), then the blend. vk_host_test, "robotgpu decision backward":
+  Geno's decision worlds, 32 with a record of one decision of two steps, the decision recorded on the device, the
+  same end cotangents given, the device's worlds copied into the twin, then the backward on both (each taking its own
+  forward again): the start's positions 10,230 epsilons, velocities 5,771, the applied action's 8,995, the choice's
+  4,424 - the step backward's own scale; bars about four times (40,960, 24,576, 36,864, 18,432). 1/1, no validation
+  error. (2) EACH DECISION's END, as robot_track's `keepDecisionEnd` measures it: `SimShape.recorded_decisions`
+  (`Counts.recorded_decision_count`; a decision record needs a step record, whose backward arrays its tree pass
+  uses), a uniform row for the fleet's `metres_scale` (`robot.TrackingSettings.metres_scale`, set by
+  `Fleet.trackingSettings`), and five kernels in `keep_decision_end_program`: `tracking_backward` and
+  `soft_termination_backward` (robot.zig's backwards over the judge's own `DeviceBodies`, written through a device
+  sink, `DeviceBodyStateSink`, into two body arrays), `body_states_backward` (robot.zig's `bodyStatesBackward`: a
+  new by-value core per body, `robot.bodyStateBackwardOf`, the CPU's function now calling it; the velocity pass
+  factored out of the inverse dynamics' backward, `velocityPassBackwardInWorld`, reading the dofs with no
+  acceleration as robot.zig does, `bodyDofMotionsOf`; then the tree's geometry), `keep_tracking_gradient`,
+  `keep_termination_gradient`. `CpuTwin.runRecordedDecisionEnd` and `Sim.submitRecordedDecisionEnd` run it after the
+  judge and before the resets, where a decision record is kept. THE CHECK (robot_track_resident_tests, "the twin's
+  decision end and backward are the CPU fleet's", the Geno check above extended): tracking, soft termination and
+  their four gradients to the bit, tracker and pose: 1/1. MUTATION, the velocity pass skipped: red ("tracking's
+  position gradient[0] fleet 0.17984001 twin 0.44527856"). The refactors rechecked: every twin section 12/12,
+  robot.zig's backwards 17/17, the kit's record 1/1. ON THE 5060 (vk_host_test, "robotgpu decision end": the tracking
+  checks' scene, eight worlds, two knocked): the tracking 0.99 epsilons, its position gradient 27.88, its velocity
+  gradient 2.00, the termination's three to the bit; bars 8, 128, 8, 8, 8, 8. The three device checks share one
+  helper now (`worldArrayGaps`, onto the file's `MeasuredGap`, `gapsHold`, `reportGaps`). Next, C3's walk: each
+  piece's survival weights (robot.zig's `survivalOver`, written for "a device's buffers"), then the window walked
+  back decision by decision, last first - the ends' weighted gradients added, a piece's end starting afresh - into
+  each choice's gradient, against the CPU window's `backward` to the bit.
+- Dec 18, 17:20: THE WINDOW WALKED BACK ON THE DEVICE - C3's adjoint whole. robotgpu.zig: each decision's episode end
+  kept in its record (`keep_episode_end`, the judge's `finished`, in `keep_decision_end_program`); the window's
+  settings in a uniform row and one value (`WindowWalk`: decisions, discount, whether a fall counts, the value of
+  being alive, which only the host sees whole - the mean of every world's trackings); `window_survival` (each world's
+  window cut into pieces where its episodes ended, robot.zig's `survivalOver` over each through a device storage,
+  `DeviceWindowPiece`, as the CPU window's `backwardPiece` weighs them); `window_decision_end` and
+  `window_action_end` (the walk's decision ends with what its successor began from - or with nothing, where a piece
+  ends - plus its tracking's and termination's gradients at their weights); `keep_choice_gradient`
+  (`window_choice_gradients`); `keep_window_stood` and `restore_window_stood` (each world put back where it stood, as
+  the CPU window does, and its bodies brought forward). `CpuTwin.runWindowBackward` and
+  `robotgpu_host.Sim.submitWindowBackward`: the survival, then each decision last first - its end, its backward, its
+  choice's gradient - then the worlds put back. THE CHECK (robot_track_resident_tests, "the twin's window walked back
+  is the CPU window's"): Geno's matched pair, a window of three decisions recorded on both, the CPU window's
+  `backward` against the twin's walk at the blend's own shares, the value of being alive taken from the twin's own
+  record: each row's tracking weight and each choice's gradient to the bit, tracker and pose; every world back where
+  it stood, to the bit. 1/1. MUTATION, the tracking weight's discount dropped: red ("choice's gradient[0] fleet
+  -0.2167563 twin -0.21751407"). Not yet met by the check: an episode ending inside the window (a piece's end before
+  the window's). ON THE 5060 (vk_host_test, "robotgpu window backward": the tracking scene, three recorded decisions,
+  copied into the twin): the weights to the bit, the choices' gradients 550 epsilons, the worlds put back to the bit;
+  bars 8, 2,304, 0, 0. What the device does not do yet: the joint-limit penalty and the action rate in the window's
+  objective (both off by default on the CPU too), a critic's value at a piece's end, and the clip and the targets -
+  which stay on the host, as robot_track_gradient's head says. Next: the device learner - the resident learner's
+  simulator teacher fed by the device's window in place of the CPU fleet's.
+- Dec 18, 17:50: G2's COST, MEASURED ON THE 5060 (C4), AND AN EPISODE's END INSIDE A WINDOW CHECKED. (1) The window
+  check now caps every episode at two decisions (`Fleet.options.max_steps`, mirrored on the twin), so both worlds'
+  episodes end at the window's second decision and begin again for its third: two pieces, the second walked back
+  from nothing. Asserted met; to the bit, tracker and pose, 1/1. MUTATION, a piece's end never starting afresh: red
+  ("choice's gradient[0] fleet -0.19013081 twin -0.27262315"). (2) `robotgpu_host.Sim.stepRecordedDecision` (one
+  recorded decision whole - its steps recorded, its end measured, its resets - one submission, as `stepDecision`).
+  (3) vk_host_test, "robotgpu window cost" - a long check in its own build (`src/robotgpu_sizes_window.zig`: the
+  tests' twin kept, since the program builds one, world arenas of 512 MB and 128 MB): the tracking scene at 1,024
+  worlds, the window's decisions unrecorded, then recorded, then walked back, each ended by a read that waits. A
+  first measure warmed by one decision alone put the walk at 43 s and 48 s - the backward's pipelines made inside
+  the clock; warmed by one decision walked back, ReleaseSafe: 32 decisions unrecorded 4.93 s (154 ms a decision),
+  recorded 4.85 s (x0.98), walked back 6.28 s (196 ms, x1.27); 64 decisions 10.05 s, 9.84 s and 13.06 s (x1.30).
+  A world holds 69,020 floats and 19,456 integers with a window of 32 recorded, 113,084 and 32,064 with 64. Read:
+  the record costs nothing; the walk back is 1.3 forwards (against NablaEngine's 1.5); but the forward is 154 ms a
+  decision of 1,024 worlds, so a window forward and back runs about 2,950 character-decisions a second - N4a's CPU
+  fleet's own rate (about 3,000, its rounds of 256 characters and 32 decisions at about 2.8 s). The forward's speed is
+  the one already known: about 6,650 world-decisions a second, against the RTX 5070's 8,010 on Nov 12 (v3's journal),
+  when Newton's solve took 113 of a decision's 125 ms - C5's lever, for the walk too. The world model's update on the
+  5060 is about 1.0 to 1.4 s a round. Two ablations shared the CPU (load 15 of 16) and the GPU
+  (lightly) through every measure. C07 ENDED at its 2.5 hours (17:44, exit 0); C09 (labels in the choice's space)
+  took its slot at 17:45.
+- Dec 18, 18:50: A REVIEW OF THE SYSTEM AS IT STANDS (Simon: "Try to spend less time testing. Review and improve our
+  system. What are the next steps?"). Long test runs stop here: a change gets the one check that can see it, a couple
+  of minutes - the full device suite outlasted 50 minutes in Debug and was cut. WHAT THE SYSTEM IS: robot.zig the
+  oracle; robotgpu its device form, every kernel calling robot.zig's by-value cores, the twin robot.zig to the bit; the
+  CPU fleet's learners (N4a's simulator gradient on 16 threads at about 3,000 decisions a second; DF8's chunk) and the
+  device's (the world-model tracker); and since today the device's adjoint whole - record, decision ends, window walked
+  back - the CPU window's gradient to the bit, its cost 1.3 forwards. WHAT IT FOUND:
+  (1) NEWTON IS THE COST OF EVERYTHING ON THE DEVICE: about 90% of a decision (113 of 125 ms on the RTX 5070), and the
+      walk solves again at every step it takes back. Keeping each step's answer would skip that solve - but the
+      backward reads the rows' state at the answer too (force, active, residual, weight: `newtonStore`), so either the
+      record keeps them (about 2 x 75 + 3 x rows floats a step) or one evaluation at the recorded answer remakes them
+      with the solve's own arithmetic. The forward's solve itself is the larger lever: every device run pays it.
+  (2) THE BACKWARD's KERNELS RUN A THREAD A WORLD (`per_world`): 1,024 worlds are 32 warps a kernel. A workgroup a
+      world, as the forward's Newton has, is the second lever.
+  (3) THE DEVICE's ADJOINT TEACHES NOTHING YET: C3c (the acting's rows kept) and C3d (the device teacher in the
+      resident learner) connect it. Until then its worth is a CPU left free, at the CPU fleet's own rate.
+  (4) ONE RULE, TWO SPELLINGS - FIXED: a piece's weights were the CPU window's (`backwardPiece`) and the device's
+      (`window_survival`), written twice. Now one core in robot.zig, `pieceWeightsOver` (SuperMimic's survival over
+      the piece, its tracking and termination weights), through each side's storage (`PieceSteps`,
+      `DeviceWindowPiece`); its worked example checked by hand in robot_track_gradient's test ("a piece's weights":
+      a discount of 0.5, a fall counting and not), the window check to the bit again. 1/1, 1/1.
+  (5) SILENT MISMATCHES TO REFUSE BY NAME, at C3d where the learner's options meet the device: the window's action
+      rate (D16) and its joint-limit penalty are not on the device; a learner asking for either must be refused, not
+      half-mirrored. A world whose walk breaks needs no guard of its own: its gradients are not finite, and the host's
+      clip already zeroes such a row (`clipRowsToMedian`).
+  (6) THE TRAINER's ARENAS: a window of 32 decisions at 1,024 worlds is 69,000 floats a world - the desktop sizes
+      (world_f 2^25) hold no such record; the device teacher's trainer needs 2^27 (512 MB, beside the 4.1 GB a trainer
+      holds today).
+  (7) THE ABLATIONS BY DAY SHARED THE CPU with the day's builds: read them at equal rounds, not equal hours.
+  NEXT, IN ORDER: the thirteenth night (22:00, on Simon's go); C3c and C3d (the device teacher, its check a round on
+  the twin against N4a's on the CPU fleet); C5's two levers (Newton's answer kept for the walk; then the forward's
+  solve, a workgroup a world for the backward's kernels); C3e (the critic's value at the window's end) and C3f (the
+  chunk); D21 waits on Simon.
+- Dec 18, 18:57: C11 ENDED (round 1,978 judged, exit 0, 18:56); C13 (no limb stiffness) took its slot at 18:57, its
+  2.5 hours ending about 21:30 - before the night. C09 runs to about 20:15. The day's ablations then are C07, C08,
+  C09, C11, C12 and C13, read tomorrow against the thirteenth night's noise bar, at equal rounds.

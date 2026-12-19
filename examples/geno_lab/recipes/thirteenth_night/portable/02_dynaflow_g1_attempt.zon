@@ -4,11 +4,13 @@
 // run 16). Rung 3 - chunks of H = 3 decisions, every chunk of the window learning, DynaFlow+'s own chunk terms (its
 // squared term is what generation needs, dynaflow_plan.md 2.4) - with every switch DF8's rungs favoured, each by its
 // rule written before its run: half the windows' flow times tracking ([0.95, 1); 14), T's floor on (18), a chunk's
-// first choice alone explored at N4a's sigma (25, on the laptop Dec 18: 0.547 against its line of 0.532), and SCORED
+// first choice alone explored (25, on the laptop Dec 18: 0.547 against its line of 0.532), and SCORED
 // BY REGIME (robotgpu_plan.md v8, D20: a chunk in the tracking regime earns N4a's kernels, every other the chunk
 // terms) - by the rule of DF8's 29 and 30, this recipe both ways to round 192: by regime ahead on the mean of rounds
-// 144 and 192, 0.558 against 0.546 - by 0.011, the rule's verdict more than the data's. Not commanded by pose (24's
-// path is read first), so no generation is judged. From nothing; the CPU to itself.
+// 144 and 192, 0.558 against 0.546 - by 0.011, the rule's verdict more than the data's - and explored at HALF N4a's
+// SIGMA (0.05), by the rule of DF8's 31 and 32: 31 (this recipe's first choice alone at half sigma) 0.646, 32 (every
+// choice at half sigma) 0.639, both well ahead of 30's 0.558. Not commanded by pose (24's path is read first), so no
+// generation is judged. From nothing; the CPU to itself.
 // THE QUESTION (G1, dynaflow_plan.md section 1): does the tracking regime of one policy that also learns to generate
 // cost nothing against N4a's tracker?
 // THE BAR (written before the run): N4a's success on the minute's four clips at t0 = 0.99 - every whole clip completed
@@ -35,6 +37,8 @@
             },
             .teacher = .{},
             .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
             // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
             // 60 Hz physics, episodes of 10 s at most.
             .characters = 256,

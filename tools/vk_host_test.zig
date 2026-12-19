@@ -1718,89 +1718,144 @@ fn stepArrayGap(verdict: robotgpu_host.StepVerdict, comptime name: []const u8) S
     @compileError("stepArrayGap: no step array named " ++ name);
 }
 
-/// THE DECISION, DEVICE AGAINST TWIN: Geno at his training physics, 64 worlds tracking one clip on both - his
-/// reference pose carried a little further each frame - each world at its own frame with its own action, on the floor,
-/// its servo driven by `reference_targets` through the filter at 0.5. One decision of two physics steps
-/// submitted to each (`Sim.submitDecision`), then every step array compared (`StepComparison`), and the decision's own
-/// two arrays read back from both.
+/// GENO's DECISION WORLDS, ON A DEVICE AND ON ITS TWIN (`runRobotgpuDecision`, `runRobotgpuStepRecord`): Geno at his
+/// training physics, `world_count` worlds tracking one clip on both - his reference pose carried a little further each
+/// frame, every frame a valid pose standing on the floor - each world at its own frame, on the floor, its servo driven
+/// by `reference_targets` through the filter at 0.5. Both simulators made with one shape (`robotgpu.SimShape`); each
+/// world given its own action at each decision (`giveActions`).
+const GenoDecisionWorlds = struct {
+    geno: z.robot_mjcf.Imported,
+    poses: []f32,
+    on_device: robotgpu_host.Sim,
+    twin: robotgpu_host.Sim,
+    world_count: u32,
+
+    const frame_count: u32 = 20;
+
+    fn init(
+        gpa: Allocator,
+        device: wgpu.DeviceHandle,
+        queue: wgpu.QueueHandle,
+        world_count: u32,
+        shape: robotgpu.SimShape,
+    ) !GenoDecisionWorlds {
+        const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+        const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+        var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+        errdefer geno.deinit();
+        const model: *const z.robot.Model = &geno.model;
+        const coordinate_count: usize = model.coordinate_count;
+        // The clip: the reference pose carried along a fixed velocity a little further each frame - every frame a
+        // valid pose, standing on the floor.
+        const poses: []f32 = try gpa.alloc(f32, frame_count * coordinate_count);
+        errdefer gpa.free(poses);
+        const carried: []f32 = try gpa.alloc(f32, model.dof_count);
+        defer gpa.free(carried);
+        for (carried, 0..) |*rate, dof| {
+            const dof_factor: f32 = @floatFromInt(@as(i32, @intCast(dof % 7)) - 3);
+            rate.* = if (dof < z.robot.rootDofCount(model)) 0 else 0.2 * dof_factor;
+        }
+        for (0..frame_count) |frame| {
+            const pose: []f32 = poses[frame * coordinate_count ..][0..coordinate_count];
+            @memcpy(pose, model.reference_joint_positions);
+            const elapsed: f32 = 0.05 * float(frame);
+            z.robot.integratePos(model, pose, carried, elapsed);
+        }
+        const clips = [_]robotgpu.ClipPoses{.{ .poses = poses, .frame_count = frame_count, .frame_time = 0.05 }};
+        var on_device: robotgpu_host.Sim = try .initGpuTracking(
+            gpa,
+            device,
+            queue,
+            &entries,
+            model,
+            world_count,
+            &clips,
+            shape,
+        );
+        errdefer on_device.deinit();
+        var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, &clips, shape);
+        errdefer twin.deinit();
+        const ground: z.robot.Floor = .{ .friction = 1.0 };
+        const law: z.robot.ServoLaw = .{ .frequency = 20.0, .damping = 1.0, .max_acceleration = 3000.0 };
+        const still: []f32 = try gpa.alloc(f32, model.dof_count);
+        defer gpa.free(still);
+        @memset(still, 0);
+        const sims = [2]*robotgpu_host.Sim{ &on_device, &twin };
+        for (sims) |sim| {
+            try sim.setFloor(ground);
+            sim.setServo(law, .toward_rest);
+            sim.setActionScale(0.2);
+            sim.setActionFilter(0.5, 0.5);
+            var world: u32 = 0;
+            while (world < world_count) : (world += 1) {
+                const frame: u32 = world % (frame_count - 1);
+                sim.uploadWorldPositions(world, poses[frame * coordinate_count ..][0..coordinate_count]);
+                sim.uploadWorldArray("joint_velocities", world, still);
+                sim.setWorldClip(world, 0, frame);
+            }
+        }
+        const worlds: GenoDecisionWorlds = .{
+            .geno = geno,
+            .poses = poses,
+            .on_device = on_device,
+            .twin = twin,
+            .world_count = world_count,
+        };
+        return worlds;
+    }
+
+    /// The simulators freed - the device's dispatches first counted for the run's coverage - then the clip and Geno.
+    fn deinit(
+        worlds: *GenoDecisionWorlds,
+        gpa: Allocator,
+        coverage: *DeviceCoverage,
+    ) void {
+        coverage.add(&worlds.on_device);
+        worlds.twin.deinit();
+        worlds.on_device.deinit();
+        gpa.free(worlds.poses);
+        worlds.geno.deinit();
+    }
+
+    /// Each world's action at decision `decision`, the same on both: its numbers in [-1, 1], different in every
+    /// world, number and decision.
+    fn giveActions(worlds: *GenoDecisionWorlds, gpa: Allocator, decision: u32) !void {
+        const actions: []f32 = try gpa.alloc(f32, z.robot.actionSize(&worlds.geno.model));
+        defer gpa.free(actions);
+        const sims = [2]*robotgpu_host.Sim{ &worlds.on_device, &worlds.twin };
+        for (sims) |sim| {
+            var world: u32 = 0;
+            while (world < worlds.world_count) : (world += 1) {
+                for (actions, 0..) |*action, number| {
+                    const phase: f32 = 0.7 * float(number + 1) + float(world) + float(decision);
+                    action.* = @sin(phase);
+                }
+                sim.uploadWorldArray("actions", world, actions);
+            }
+        }
+    }
+};
+
+/// THE DECISION, DEVICE AGAINST TWIN: Geno's decision worlds (`GenoDecisionWorlds`), each with its own action. One
+/// decision of two physics steps submitted to each (`Sim.submitDecision`), then every step array compared
+/// (`StepComparison`), and the decision's own two arrays read back from both.
 fn runRobotgpuDecision(
     gpa: Allocator,
     device: wgpu.DeviceHandle,
     queue: wgpu.QueueHandle,
     coverage: *DeviceCoverage,
 ) !DecisionOutcome {
-    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
-    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
-    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
-    defer geno.deinit();
-    const model: *const z.robot.Model = &geno.model;
-    const coordinate_count: usize = model.coordinate_count;
-    // The clip: the reference pose carried along a fixed velocity a little further each frame - every frame a valid
-    // pose, standing on the floor.
-    const frame_count: u32 = 20;
-    const poses: []f32 = try gpa.alloc(f32, frame_count * coordinate_count);
-    defer gpa.free(poses);
-    const carried: []f32 = try gpa.alloc(f32, model.dof_count);
-    defer gpa.free(carried);
-    for (carried, 0..) |*rate, dof| {
-        const dof_factor: f32 = @floatFromInt(@as(i32, @intCast(dof % 7)) - 3);
-        rate.* = if (dof < z.robot.rootDofCount(model)) 0 else 0.2 * dof_factor;
-    }
-    for (0..frame_count) |frame| {
-        const pose: []f32 = poses[frame * coordinate_count ..][0..coordinate_count];
-        @memcpy(pose, model.reference_joint_positions);
-        const elapsed: f32 = 0.05 * float(frame);
-        z.robot.integratePos(model, pose, carried, elapsed);
-    }
-    const clips = [_]robotgpu.ClipPoses{.{ .poses = poses, .frame_count = frame_count, .frame_time = 0.05 }};
+    const default_shape: robotgpu.SimShape = .{};
     const world_count: u32 = 64;
-    var on_device: robotgpu_host.Sim = try .initGpuTracking(
-        gpa,
-        device,
-        queue,
-        &entries,
-        model,
-        world_count,
-        &clips,
-        .{},
-    );
-    defer on_device.deinit();
-    // This simulator's dispatches counted for the run's coverage, before it is freed.
-    defer coverage.add(&on_device);
-    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, &clips, .{});
-    defer twin.deinit();
-    const ground: z.robot.Floor = .{ .friction = 1.0 };
-    const law: z.robot.ServoLaw = .{ .frequency = 20.0, .damping = 1.0, .max_acceleration = 3000.0 };
-    const action_count: usize = z.robot.actionSize(model);
-    const actions: []f32 = try gpa.alloc(f32, action_count);
-    defer gpa.free(actions);
-    const still: []f32 = try gpa.alloc(f32, model.dof_count);
-    defer gpa.free(still);
-    @memset(still, 0);
-    const sims = [2]*robotgpu_host.Sim{ &on_device, &twin };
-    for (sims) |sim| {
-        try sim.setFloor(ground);
-        sim.setServo(law, .toward_rest);
-        sim.setActionScale(0.2);
-        sim.setActionFilter(0.5, 0.5);
-        var world: u32 = 0;
-        while (world < world_count) : (world += 1) {
-            const frame: u32 = world % (frame_count - 1);
-            sim.uploadWorldPositions(world, poses[frame * coordinate_count ..][0..coordinate_count]);
-            sim.uploadWorldArray("joint_velocities", world, still);
-            sim.setWorldClip(world, 0, frame);
-            for (actions, 0..) |*action, number| {
-                // In [-1, 1], different in every world and number.
-                const phase: f32 = 0.7 * float(number + 1) + float(world);
-                action.* = @sin(phase);
-            }
-            sim.uploadWorldArray("actions", world, actions);
-        }
-    }
+    var worlds: GenoDecisionWorlds = try .init(gpa, device, queue, world_count, default_shape);
+    defer worlds.deinit(gpa, coverage);
+    try worlds.giveActions(gpa, 0);
+    const on_device: *robotgpu_host.Sim = &worlds.on_device;
+    const twin: *robotgpu_host.Sim = &worlds.twin;
     const physics_steps: u32 = 2;
     on_device.submitDecision(physics_steps);
     twin.submitDecision(physics_steps);
-    var comparison: robotgpu_host.StepComparison = try .request(gpa, &on_device, &twin);
+    var comparison: robotgpu_host.StepComparison = try .request(gpa, on_device, twin);
     defer comparison.deinit(gpa);
     while (!comparison.collect()) {
         std.atomic.spinLoopHint();
@@ -1810,8 +1865,8 @@ fn runRobotgpuDecision(
     const applied_stride: u32 = state.applied_actions.stride;
     const targets_offset: u32 = state.servo_targets.offset;
     const targets_stride: u32 = state.servo_targets.stride;
-    const applied_gap: f32 = try worldArrayGap(gpa, &on_device, &twin, applied_offset, applied_stride, world_count);
-    const targets_gap: f32 = try worldArrayGap(gpa, &on_device, &twin, targets_offset, targets_stride, world_count);
+    const applied_gap: f32 = try worldArrayGap(gpa, on_device, twin, applied_offset, applied_stride, world_count);
+    const targets_gap: f32 = try worldArrayGap(gpa, on_device, twin, targets_offset, targets_stride, world_count);
     const outcome: DecisionOutcome = .{
         .verdict = comparison.verdict,
         .applied_actions_gap_epsilons = applied_gap,
@@ -1875,6 +1930,346 @@ const tracking_float_arrays = [_]TrackedFloatArray{
     .{ .name = "reference_placement", .bar_epsilons = 256 },
     .{ .name = "blend_trajectory", .bar_epsilons = 256 },
     .{ .name = "blend_leaving_speed", .bar_epsilons = 0 },
+};
+
+/// THE STEP RECORD's FLOAT ARRAYS (nablamimic's N3b), each with its bar against the twin's: each holds, a step at a
+/// time, what a world carries from one decision to the next, so each takes that array's bar
+/// (`tracking_float_arrays`) - the reference a step ahead the servo's targets' kind, the clip's rows taken between
+/// through a device's own sine and cosine.
+const step_record_float_arrays = [_]TrackedFloatArray{
+    .{ .name = "step_record_positions", .bar_epsilons = 256 },
+    .{ .name = "step_record_velocities", .bar_epsilons = 4096 },
+    .{ .name = "step_record_warm_accelerations", .bar_epsilons = 16384 },
+    .{ .name = "step_record_applied_before", .bar_epsilons = 4 },
+    .{ .name = "step_record_applied", .bar_epsilons = 4 },
+    .{ .name = "step_record_reference_poses", .bar_epsilons = 256 },
+};
+
+/// WHAT THE STEP RECORD's CHECK FOUND (`runRobotgpuStepRecord`): each float array's gap from the twin's
+/// (`step_record_float_arrays`, in order); the device's last kept step against its own rows left after it - every
+/// world's count and every flag the same (`last_rows_alike`), and how many rows that step had and how many pushed
+/// over the worlds; and, reported, in how many of the worlds' kept steps the device's rows' count is not the twin's.
+const StepRecordOutcome = struct {
+    float_gaps_epsilons: [step_record_float_arrays.len]f32,
+    last_rows_alike: bool,
+    last_rows: u32,
+    last_pushing_rows: u32,
+    steps_whose_rows_differ: u32,
+};
+
+/// THE STEP RECORD, DEVICE AGAINST TWIN (nablamimic's N3b; robotgpu_plan.md v8, C1): Geno's decision worlds
+/// (`GenoDecisionWorlds`), both made with a record of three decisions of two physics steps
+/// (`robotgpu.SimShape.recorded_steps`), the episode's rules at the same two (`decision_physics_steps`, which places
+/// each step in the record); each decision given its own actions and submitted recorded to both
+/// (`Sim.submitRecordedDecision`). Then each float array of the record read back from both, every world's whole
+/// record (`worldArrayGap`). The rows' count and flags may differ between the two where a contact's distance stands
+/// at its margin, so the device is held to itself: its last kept step against its own rows the step left
+/// (`constraint_row_count`, `constraint_row_active`), exactly; how often its counts differ from the twin's, reported.
+fn runRobotgpuStepRecord(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) !StepRecordOutcome {
+    const recorded_decisions: u32 = 3;
+    const physics_steps: u32 = 2;
+    const recorded_steps: u32 = recorded_decisions * physics_steps;
+    const shape: robotgpu.SimShape = .{ .recorded_steps = recorded_steps };
+    // 32 worlds: the record beside 64 worlds' state is past the tests' arena (`robotgpu_sizes_test`).
+    const world_count: u32 = 32;
+    var worlds: GenoDecisionWorlds = try .init(gpa, device, queue, world_count, shape);
+    defer worlds.deinit(gpa, coverage);
+    const on_device: *robotgpu_host.Sim = &worlds.on_device;
+    const twin: *robotgpu_host.Sim = &worlds.twin;
+    const rules: robotgpu.EpisodeOptions = .{
+        .grace_steps = 0,
+        .aftermath_steps = 0,
+        .return_steps = 0,
+        .max_steps = 1000,
+        .aftermath_world_count = 0,
+        .decision_physics_steps = physics_steps,
+    };
+    on_device.setEpisodeRules(rules);
+    twin.setEpisodeRules(rules);
+    var decision: u32 = 0;
+    while (decision < recorded_decisions) : (decision += 1) {
+        try worlds.giveActions(gpa, decision);
+        on_device.submitRecordedDecision(physics_steps, decision);
+        twin.submitRecordedDecision(physics_steps, decision);
+    }
+    var outcome: StepRecordOutcome = undefined;
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    inline for (step_record_float_arrays, 0..) |kept, index| {
+        const array: @FieldType(robotgpu.WorldStateLayout, kept.name) = @field(state, kept.name);
+        outcome.float_gaps_epsilons[index] =
+            try worldArrayGap(gpa, on_device, twin, array.offset, array.stride, world_count);
+    }
+    // The rows: every world's kept counts and flags read from both, and the device's rows as its last step left them.
+    const integers: robotgpu.WorldIntegersLayout = twin.layout.world_u;
+    const capacity: u32 = twin.counts.constraint_capacity;
+    const device_counts: []u32 = try gpa.alloc(u32, integers.step_record_row_counts.stride * world_count);
+    defer gpa.free(device_counts);
+    const twin_counts: []u32 = try gpa.alloc(u32, device_counts.len);
+    defer gpa.free(twin_counts);
+    const device_flags: []u32 = try gpa.alloc(u32, integers.step_record_active_rows.stride * world_count);
+    defer gpa.free(device_flags);
+    const live_counts: []u32 = try gpa.alloc(u32, integers.constraint_row_count.stride * world_count);
+    defer gpa.free(live_counts);
+    const live_flags: []u32 = try gpa.alloc(u32, integers.constraint_row_active.stride * world_count);
+    defer gpa.free(live_flags);
+    try readWorldIntegers(gpa, on_device, integers.step_record_row_counts.offset, device_counts);
+    try readWorldIntegers(gpa, twin, integers.step_record_row_counts.offset, twin_counts);
+    try readWorldIntegers(gpa, on_device, integers.step_record_active_rows.offset, device_flags);
+    try readWorldIntegers(gpa, on_device, integers.constraint_row_count.offset, live_counts);
+    try readWorldIntegers(gpa, on_device, integers.constraint_row_active.offset, live_flags);
+    outcome.steps_whose_rows_differ = 0;
+    for (device_counts, twin_counts) |device_count, twin_count| {
+        outcome.steps_whose_rows_differ += @intFromBool(device_count != twin_count);
+    }
+    outcome.last_rows_alike = true;
+    outcome.last_rows = 0;
+    outcome.last_pushing_rows = 0;
+    const last_place: u32 = recorded_steps - 1;
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        const kept_count: u32 = device_counts[world * integers.step_record_row_counts.stride + last_place];
+        const live_count: u32 = live_counts[world * integers.constraint_row_count.stride];
+        outcome.last_rows_alike = outcome.last_rows_alike and kept_count == live_count;
+        outcome.last_rows += kept_count;
+        const kept_first: u32 = world * integers.step_record_active_rows.stride + last_place * capacity;
+        const live_first: u32 = world * integers.constraint_row_active.stride;
+        const rows_compared: u32 = @min(kept_count, live_count);
+        for (device_flags[kept_first..][0..rows_compared], live_flags[live_first..][0..rows_compared]) |kept, live| {
+            outcome.last_rows_alike = outcome.last_rows_alike and kept == live;
+            outcome.last_pushing_rows += @intFromBool(kept != 0);
+        }
+    }
+    return outcome;
+}
+
+/// THE STEP RECORD HOLDS: every float array within its bar of the twin's; the device's last kept step its own rows,
+/// counts and flags alike; and rows in that step, some of them pushing - or the rows' comparison compared nothing.
+fn stepRecordHolds(outcome: StepRecordOutcome) bool {
+    var floats_within: bool = true;
+    inline for (step_record_float_arrays, 0..) |kept, index| {
+        floats_within = floats_within and outcome.float_gaps_epsilons[index] <= kept.bar_epsilons;
+    }
+    const rows_kept: bool = outcome.last_rows > 0 and outcome.last_pushing_rows > 0;
+    return floats_within and outcome.last_rows_alike and rows_kept;
+}
+
+/// THE STEP RECORD CHECK's NUMBERS, PRINTED: each float array's gap beside its bar, the last step's rows, and the
+/// steps whose rows' count is not the twin's.
+fn reportStepRecord(outcome: StepRecordOutcome) void {
+    inline for (step_record_float_arrays, 0..) |kept, index| {
+        std.debug.print("vk-host-test: robotgpu step record: {s} {d:.2} epsilons from the twin (bar {d:.0})\n", .{
+            kept.name,
+            outcome.float_gaps_epsilons[index],
+            kept.bar_epsilons,
+        });
+    }
+    std.debug.print("vk-host-test: robotgpu step record: last step {d} rows, {d} pushing, alike {}; " ++
+        "{d} kept steps' row counts not the twin's\n", .{
+        outcome.last_rows,
+        outcome.last_pushing_rows,
+        outcome.last_rows_alike,
+        outcome.steps_whose_rows_differ,
+    });
+}
+
+/// THE STEP BACKWARD's OUTPUTS (nablamimic's N3b), each with its bar against the twin's: the old positions' and
+/// velocities' cotangents and the applied forces' (lambda), from one forward state on both
+/// (`copyDeviceWorldsToTwin`). Each output passes through Newton's Hessian, a 75 x 75 Cholesky whose conditioning
+/// amplifies a last bit's rounding - a GPU's fused multiply-adds, its own square root - and the positions' through the
+/// tree passes after lambda. Measured on an RTX 5060 (Dec 18): the positions 9,928 epsilons, the velocities 5,960,
+/// lambda 1,160 - and 22,267, 8,094 and 1,512 where each side took its own forward, whose answers part first. The bars
+/// are about four times the first: a section missed or a number misplaced misses by millions.
+const step_backward_float_arrays = [_]TrackedFloatArray{
+    .{ .name = "adjoint_position_cotangents", .bar_epsilons = 40960 },
+    .{ .name = "adjoint_velocity_cotangents", .bar_epsilons = 24576 },
+    .{ .name = "adjoint_multipliers", .bar_epsilons = 4608 },
+};
+
+/// ONE ARRAY's GAP BESIDE ITS BAR: how far a device's array is from the twin's, in epsilons at a world's scale
+/// (`largestGapEpsilons`), and the most it may be.
+const MeasuredGap = struct {
+    array_name: []const u8,
+    gap_epsilons: f32,
+    bar_epsilons: f32,
+};
+
+/// Each of `arrays`' gap beside its bar (`MeasuredGap`): its largest between the device and the twin over `world_count`
+/// worlds, in epsilons, each world's block at its own scale (`worldArrayGap`) - for `gapsHold` and `reportGaps`.
+fn worldArrayGaps(
+    gpa: Allocator,
+    on_device: *robotgpu_host.Sim,
+    twin: *robotgpu_host.Sim,
+    comptime arrays: []const TrackedFloatArray,
+    world_count: u32,
+) ![arrays.len]MeasuredGap {
+    var gaps: [arrays.len]MeasuredGap = undefined;
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    inline for (arrays, 0..) |tracked, index| {
+        const array: @FieldType(robotgpu.WorldStateLayout, tracked.name) = @field(state, tracked.name);
+        gaps[index] = .{
+            .array_name = tracked.name,
+            .gap_epsilons = try worldArrayGap(gpa, on_device, twin, array.offset, array.stride, world_count),
+            .bar_epsilons = tracked.bar_epsilons,
+        };
+    }
+    return gaps;
+}
+
+/// THE DEVICE's WORLDS COPIED INTO THE TWIN: every world arena - the state's floats, the constraint rows', the
+/// integers - read back from `on_device` and uploaded whole into `twin`, so a pass run on both from here starts from
+/// the same numbers to the bit (`runRobotgpuStepBackward`).
+fn copyDeviceWorldsToTwin(
+    gpa: Allocator,
+    on_device: *robotgpu_host.Sim,
+    twin: *robotgpu_host.Sim,
+) !void {
+    inline for ([_]robotgpu.Arena{ .world_f, .efc_f, .world_u }) |arena| {
+        const count: u32 = on_device.worldArenaEnd(arena);
+        const numbers: []robotgpu.ArenaElement(arena) = try gpa.alloc(robotgpu.ArenaElement(arena), count);
+        defer gpa.free(numbers);
+        var request: robotgpu_host.Pipe.RangeRequest(arena) = try on_device.pipe.requestRange(gpa, arena, 0, count);
+        while (!request.collect(numbers)) {
+            std.atomic.spinLoopHint();
+        }
+        twin.pipe.uploadAt(arena, 0, numbers);
+    }
+}
+
+/// THE STEP BACKWARDS, DEVICE AGAINST TWIN (nablamimic's N3b; robotgpu_plan.md v8, C2): Geno's decision worlds
+/// (`GenoDecisionWorlds`), 32 of them made with a record - which sizes the backward's arrays - each given its
+/// decision's action and new positions' and velocities' cotangents of its own. The device taken forward again
+/// (`robotgpu.forward_again_program`) and its worlds copied into the twin (`copyDeviceWorldsToTwin`): the two part in
+/// their forwards' last bits, which Newton's Hessian would amplify, and the check is of the backward's own arithmetic.
+/// Then the step backward's sections (`robotgpu.step_backward_sections_program`) on both, and its three outputs read
+/// back from both, every world's block at its own scale (`worldArrayGap`).
+fn runRobotgpuStepBackward(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) ![step_backward_float_arrays.len]MeasuredGap {
+    const world_count: u32 = 32;
+    const shape: robotgpu.SimShape = .{ .recorded_steps = 1 };
+    var worlds: GenoDecisionWorlds = try .init(gpa, device, queue, world_count, shape);
+    defer worlds.deinit(gpa, coverage);
+    try worlds.giveActions(gpa, 0);
+    const dof_count: usize = worlds.geno.model.dof_count;
+    const cotangents: []f32 = try gpa.alloc(f32, 2 * dof_count);
+    defer gpa.free(cotangents);
+    const positions_bar: []f32 = cotangents[0..dof_count];
+    const velocities_bar: []f32 = cotangents[dof_count..][0..dof_count];
+    const sims = [2]*robotgpu_host.Sim{ &worlds.on_device, &worlds.twin };
+    for (sims) |sim| {
+        var world: u32 = 0;
+        while (world < world_count) : (world += 1) {
+            for (positions_bar, velocities_bar, 0..) |*position_bar, *velocity_bar, dof| {
+                const phase: f32 = 0.37 * float(dof + 1) + 1.3 * float(world);
+                position_bar.* = @sin(phase);
+                velocity_bar.* = @cos(phase);
+            }
+            sim.uploadWorldArray("adjoint_next_position_cotangents", world, positions_bar);
+            sim.uploadWorldArray("adjoint_next_velocity_cotangents", world, velocities_bar);
+        }
+    }
+    worlds.on_device.submitDispatches(&robotgpu.forward_again_program);
+    try copyDeviceWorldsToTwin(gpa, &worlds.on_device, &worlds.twin);
+    for (sims) |sim| {
+        sim.submitDispatches(&robotgpu.step_backward_sections_program);
+    }
+    return worldArrayGaps(gpa, &worlds.on_device, &worlds.twin, &step_backward_float_arrays, world_count);
+}
+
+/// THE DECISION BACKWARD's OUTPUTS (nablamimic's N3b), each with its bar against the twin's: the cotangents at the
+/// decision's start - the positions' and velocities', the applied action's before it, the choice's - from one record on
+/// both (`copyDeviceWorldsToTwin`). Each side takes its own forward again at each step (`remake_step_start`, then
+/// `robotgpu.step_backward_program`), so the two part in their forwards' last bits as well as in the backward's own
+/// rounding, through Newton's Hessian twice. Measured on an RTX 5060 (Dec 18): the positions 10,230 epsilons, the
+/// velocities 5,771, the applied action's 8,995, the choice's 4,424 - the step backward's own scale. The bars are
+/// about four times those: a piece missed or a number misplaced misses by millions.
+const decision_backward_float_arrays = [_]TrackedFloatArray{
+    .{ .name = "adjoint_next_position_cotangents", .bar_epsilons = 40960 },
+    .{ .name = "adjoint_next_velocity_cotangents", .bar_epsilons = 24576 },
+    .{ .name = "adjoint_applied_cotangents", .bar_epsilons = 36864 },
+    .{ .name = "adjoint_chosen_cotangents", .bar_epsilons = 18432 },
+};
+
+/// THE DECISION BACKWARDS, DEVICE AGAINST TWIN (nablamimic's N3b; robotgpu_plan.md v8, C2): Geno's decision worlds
+/// (`GenoDecisionWorlds`), 32 made with a record of one decision of two physics steps, each world its own action. The
+/// decision recorded on the device; each world given the same cotangents at its end - the new positions' and
+/// velocities', the applied action's and the given one's; the device's worlds, its record among them, copied into the
+/// twin (`copyDeviceWorldsToTwin`); then the decision taken back on both (`robotgpu_host.Sim.submitDecisionBackward`)
+/// and its outputs read back, every world's block at its own scale (`worldArrayGap`).
+fn runRobotgpuDecisionBackward(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) ![decision_backward_float_arrays.len]MeasuredGap {
+    const world_count: u32 = 32;
+    const physics_steps: u32 = 2;
+    const shape: robotgpu.SimShape = .{ .recorded_steps = physics_steps };
+    var worlds: GenoDecisionWorlds = try .init(gpa, device, queue, world_count, shape);
+    defer worlds.deinit(gpa, coverage);
+    const on_device: *robotgpu_host.Sim = &worlds.on_device;
+    const twin: *robotgpu_host.Sim = &worlds.twin;
+    const rules: robotgpu.EpisodeOptions = .{
+        .grace_steps = 0,
+        .aftermath_steps = 0,
+        .return_steps = 0,
+        .max_steps = 1000,
+        .aftermath_world_count = 0,
+        .decision_physics_steps = physics_steps,
+    };
+    on_device.setEpisodeRules(rules);
+    twin.setEpisodeRules(rules);
+    try worlds.giveActions(gpa, 0);
+    on_device.submitRecordedDecision(physics_steps, 0);
+    // The cotangents at the decision's end, each world's its own.
+    const dof_count: usize = worlds.geno.model.dof_count;
+    const action_count: usize = on_device.counts.action_count;
+    const cotangents: []f32 = try gpa.alloc(f32, 2 * dof_count + 2 * action_count);
+    defer gpa.free(cotangents);
+    const positions_bar: []f32 = cotangents[0..dof_count];
+    const velocities_bar: []f32 = cotangents[dof_count..][0..dof_count];
+    const applied_bar: []f32 = cotangents[2 * dof_count ..][0..action_count];
+    const given_bar: []f32 = cotangents[2 * dof_count + action_count ..][0..action_count];
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        for (cotangents, 0..) |*number, index| {
+            number.* = @sin(0.37 * float(index + 1) + 1.3 * float(world));
+        }
+        on_device.uploadWorldArray("adjoint_next_position_cotangents", world, positions_bar);
+        on_device.uploadWorldArray("adjoint_next_velocity_cotangents", world, velocities_bar);
+        on_device.uploadWorldArray("adjoint_applied_cotangents", world, applied_bar);
+        on_device.uploadWorldArray("adjoint_given_cotangents", world, given_bar);
+    }
+    try copyDeviceWorldsToTwin(gpa, on_device, twin);
+    const sims = [2]*robotgpu_host.Sim{ on_device, twin };
+    for (sims) |sim| {
+        sim.submitDecisionBackward(physics_steps, 0);
+    }
+    return worldArrayGaps(gpa, on_device, twin, &decision_backward_float_arrays, world_count);
+}
+
+/// A RECORDED DECISION END's MEASURES (nablamimic's N3b), each with its bar against the twin's: SuperMimic's tracking
+/// and soft termination, and each one's gradient in the positions and the velocities (`keep_decision_end_program`),
+/// from one state on both (`copyDeviceWorldsToTwin`) - each side bringing its bodies forward itself
+/// (`observe_program`). Measured on an RTX 5060 (Dec 18): the tracking 0.99 epsilons, its gradient in the positions
+/// 27.88 - through the tree's two passes - and in the velocities 2.00; the soft termination and its two gradients, the
+/// root's alone, to the bit. The bars are about four times those, eight at least: a term or a pass missed misses by
+/// millions.
+const decision_end_float_arrays = [_]TrackedFloatArray{
+    .{ .name = "decision_record_tracking", .bar_epsilons = 8 },
+    .{ .name = "decision_record_tracking_positions", .bar_epsilons = 128 },
+    .{ .name = "decision_record_tracking_velocities", .bar_epsilons = 8 },
+    .{ .name = "decision_record_termination", .bar_epsilons = 8 },
+    .{ .name = "decision_record_termination_positions", .bar_epsilons = 8 },
+    .{ .name = "decision_record_termination_velocities", .bar_epsilons = 8 },
 };
 
 /// THE TRACKING TASK's INTEGER ARRAYS A WHOLE DECISION LEAVES: each world's clip and frame, its episode's number,
@@ -2255,6 +2650,299 @@ fn placeTrackingStarts(
         twin.uploadWorldArray("joint_velocities", world, still);
         twin.setWorldClip(world, 0, frame);
     }
+}
+
+/// A RECORDED DECISION's END, DEVICE AGAINST TWIN (nablamimic's N3b; robotgpu_plan.md v8, C3): the tracking checks'
+/// scene (`runRobotgpuTracking`'s: Geno, the get-up clip with its reference tables, a fleet's settings, eight worlds
+/// placed at their starts, two of them knocked off their references), both simulators made with a record of one
+/// decision. The decision taken on the device and recorded; its worlds copied into the twin; then the decision's end
+/// on both (`robotgpu_host.Sim.submitRecordedDecisionEnd`) and its measures read back, every world's block at its own
+/// scale.
+fn runRobotgpuDecisionEnd(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) ![decision_end_float_arrays.len]MeasuredGap {
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const world_count: u32 = 8;
+    const physics_steps: u32 = 2;
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const shape: robotgpu.SimShape = .{ .recorded_steps = physics_steps, .recorded_decisions = 1 };
+    var on_device: robotgpu_host.Sim =
+        try .initGpuTracking(gpa, device, queue, &entries, model, world_count, tables.clips, shape);
+    defer on_device.deinit();
+    defer coverage.add(&on_device);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, shape);
+    defer twin.deinit();
+    const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{});
+    try on_device.setTracking(gpa, settings);
+    try twin.setTracking(gpa, settings);
+    try on_device.uploadStartBins(gpa, fleet);
+    try twin.uploadStartBins(gpa, fleet);
+    const starts: TrackingStarts = .forWorlds(world_count);
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    try placeTrackingStarts(gpa, &twin, starts, tables.poses, model.coordinate_count, still);
+    const actions: []f32 = try gpa.alloc(f32, twin.counts.action_count);
+    defer gpa.free(actions);
+    uploadTrackingActions(&twin, world_count, 0, actions);
+    try copyDeviceWorldsToTwin(gpa, &twin, &on_device);
+    on_device.submitRecordedDecision(physics_steps, 0);
+    try copyDeviceWorldsToTwin(gpa, &on_device, &twin);
+    const sims = [2]*robotgpu_host.Sim{ &on_device, &twin };
+    for (sims) |sim| {
+        sim.submitRecordedDecisionEnd(0);
+    }
+    return worldArrayGaps(gpa, &on_device, &twin, &decision_end_float_arrays, world_count);
+}
+
+/// THE WINDOW WALKED BACK (nablamimic's N4 on the device), each output with its bar against the twin's: each
+/// decision's tracking weight, each choice's gradient, and where each world stands after the walk - put back from
+/// what both kept, so to the bit. Measured on an RTX 5060 (Dec 18): the weights to the bit (the survival's arithmetic
+/// on one record), the choices' gradients 550 epsilons - each side's forwards again and backwards through three
+/// decisions - the worlds put back to the bit. The bars: eight for the weights, about four times the gradients'.
+const window_backward_float_arrays = [_]TrackedFloatArray{
+    .{ .name = "decision_record_tracking_weights", .bar_epsilons = 8 },
+    .{ .name = "window_choice_gradients", .bar_epsilons = 2304 },
+    .{ .name = "joint_positions", .bar_epsilons = 0 },
+    .{ .name = "joint_velocities", .bar_epsilons = 0 },
+};
+
+/// A WINDOW WALKED BACK, DEVICE AGAINST TWIN (nablamimic's N4 on the device; robotgpu_plan.md v8, C3): the tracking
+/// checks' scene, as the decision end's check takes it, both simulators made with a record of a window of three
+/// decisions. Each decision given its actions, taken on the device and recorded, its end measured
+/// (`robotgpu_host.Sim.submitRecordedDecisionEnd`); the device's worlds, the whole record among them, copied into the
+/// twin; the value of being alive taken from the device's record of the trackings, the CPU window's way
+/// (`robot_track_gradient.finiteMeanOf`); then the window walked back on both (`Sim.submitWindowBackward`), each
+/// taking its own forwards again, and its outputs read back, every world's block at its own scale.
+fn runRobotgpuWindowBackward(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+) ![window_backward_float_arrays.len]MeasuredGap {
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const world_count: u32 = 8;
+    const physics_steps: u32 = 2;
+    const window_decisions: u32 = 3;
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const shape: robotgpu.SimShape = .{
+        .recorded_steps = window_decisions * physics_steps,
+        .recorded_decisions = window_decisions,
+    };
+    var on_device: robotgpu_host.Sim =
+        try .initGpuTracking(gpa, device, queue, &entries, model, world_count, tables.clips, shape);
+    defer on_device.deinit();
+    defer coverage.add(&on_device);
+    var twin: robotgpu_host.Sim = try .initTwinTracking(gpa, model, world_count, tables.clips, shape);
+    defer twin.deinit();
+    const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{ .offsets = 0.7, .stiffness = 0.4 });
+    try on_device.setTracking(gpa, settings);
+    try twin.setTracking(gpa, settings);
+    try on_device.uploadStartBins(gpa, fleet);
+    try twin.uploadStartBins(gpa, fleet);
+    const starts: TrackingStarts = .forWorlds(world_count);
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    try placeTrackingStarts(gpa, &twin, starts, tables.poses, model.coordinate_count, still);
+    try copyDeviceWorldsToTwin(gpa, &twin, &on_device);
+    const actions: []f32 = try gpa.alloc(f32, twin.counts.action_count);
+    defer gpa.free(actions);
+    var decision: u32 = 0;
+    while (decision < window_decisions) : (decision += 1) {
+        uploadTrackingActions(&on_device, world_count, decision, actions);
+        on_device.submitRecordedDecision(physics_steps, decision);
+        on_device.submitRecordedDecisionEnd(decision);
+    }
+    try copyDeviceWorldsToTwin(gpa, &on_device, &twin);
+    // The value of being alive, from the record's trackings in the CPU window's row order.
+    const tracking_record: robotgpu.WorldArray(.world_f, .decision_record_numbers) =
+        twin.layout.world_f.decision_record_tracking;
+    const kept: []f32 = try gpa.alloc(f32, tracking_record.stride * world_count);
+    defer gpa.free(kept);
+    try readWorldFloats(gpa, &twin, tracking_record.offset, kept);
+    const trackings: []f32 = try gpa.alloc(f32, window_decisions * world_count);
+    defer gpa.free(trackings);
+    for (0..window_decisions) |row_decision| {
+        for (0..world_count) |world| {
+            trackings[row_decision * world_count + world] = kept[world * tracking_record.stride + row_decision];
+        }
+    }
+    const window_options: z.robot_track_gradient.Options = .{};
+    const walk: robotgpu.WindowWalk = .{
+        .decisions = window_decisions,
+        .discount = window_options.discount,
+        .counts_survival = window_options.counts_survival,
+        .alive_value = z.robot_track_gradient.finiteMeanOf(trackings) / (1.0 - window_options.discount),
+    };
+    const sims = [2]*robotgpu_host.Sim{ &on_device, &twin };
+    for (sims) |sim| {
+        sim.submitWindowBackward(physics_steps, walk);
+    }
+    return worldArrayGaps(gpa, &on_device, &twin, &window_backward_float_arrays, world_count);
+}
+
+/// WHAT A WINDOW COSTS ON THE DEVICE (nablamimic's G2; robotgpu_plan.md v8, C4), at `world_count` worlds and
+/// `window_decisions` decisions of two physics steps (`runRobotgpuWindowCost`): the window's decisions as a trainer
+/// takes them today, unrecorded; the same decisions recorded, each one's end measured; and the window walked back -
+/// each in wall seconds, the GPU waited for once at the end of each - with what a world holds beside its records.
+const WindowCost = struct {
+    world_count: u32,
+    window_decisions: u32,
+    plain_seconds: f64,
+    recorded_seconds: f64,
+    walk_seconds: f64,
+    world_floats: u32,
+    world_integers: u32,
+};
+
+/// A WINDOW's COST, TIMED ON THE DEVICE ALONE (`WindowCost`): the tracking checks' scene at `world_count` worlds, the
+/// simulator made with a record of `window_decisions` decisions, every world given an action once. After a warm-up -
+/// one recorded decision walked back, so every kernel's pipeline is made before the clock starts (the first measure,
+/// warmed by a decision alone, timed a window of 32 walked back at 43 s and one of 64 at 48 s), and a read that waits
+/// for it - three timed runs, each ended by a read that waits for the GPU: the window's decisions unrecorded
+/// (`Sim.stepDecision`), the same number recorded (`Sim.stepRecordedDecision`), and the recorded window walked back
+/// (`Sim.submitWindowBackward`). No twin is made: nothing is compared, only timed - the device checks above compare.
+fn runRobotgpuWindowCost(
+    gpa: Allocator,
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    coverage: *DeviceCoverage,
+    world_count: u32,
+    window_decisions: u32,
+) !WindowCost {
+    const entries: [robotgpu.kernels.len]robotgpu_host.Pipe.KernelWgsl = spirvEntries(robotgpu, robotgpu_spirv);
+    const physics_steps: u32 = 2;
+    const training_physics: z.robot.Options = z.robot_geno.physicsOptions();
+    var geno: z.robot_mjcf.Imported = try z.robot_mjcf.importSource(gpa, z.robot_geno_model, training_physics);
+    defer geno.deinit();
+    const model: *z.robot.Model = &geno.model;
+    var clip: z.robot_dance.Clip = try loadTrackingClip(gpa, model);
+    defer clip.deinit();
+    const fleet: *z.robot_track.Fleet = try initTrackingFleet(gpa, model, &clip, world_count, physics_steps);
+    defer fleet.deinit();
+    const tables: robotgpu_host.RunTables = try .init(gpa, fleet);
+    defer tables.deinit(gpa);
+    const shape: robotgpu.SimShape = .{
+        .recorded_steps = window_decisions * physics_steps,
+        .recorded_decisions = window_decisions,
+    };
+    var on_device: robotgpu_host.Sim =
+        try .initGpuTracking(gpa, device, queue, &entries, model, world_count, tables.clips, shape);
+    defer on_device.deinit();
+    defer coverage.add(&on_device);
+    const settings: z.robot.TrackingSettings = fleet.trackingSettings(.{ .offsets = 0.7, .stiffness = 0.4 });
+    try on_device.setTracking(gpa, settings);
+    try on_device.uploadStartBins(gpa, fleet);
+    const starts: TrackingStarts = .forWorlds(world_count);
+    const still: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(still);
+    @memset(still, 0);
+    try placeTrackingStarts(gpa, &on_device, starts, tables.poses, model.coordinate_count, still);
+    const actions: []f32 = try gpa.alloc(f32, on_device.counts.action_count);
+    defer gpa.free(actions);
+    uploadTrackingActions(&on_device, world_count, 0, actions);
+    // A read that waits for the device: every world's flags.
+    const flags: robotgpu.WorldArray(.world_u, .single) = on_device.layout.world_u.episode_flags;
+    const flags_read: []u32 = try gpa.alloc(u32, flags.stride * world_count);
+    defer gpa.free(flags_read);
+    const window_options: z.robot_track_gradient.Options = .{};
+    var clock_number: u32 = 1;
+    on_device.stepRecordedDecision(physics_steps, .{ .number = clock_number, .push_top_share = 1.0 }, 0);
+    clock_number += 1;
+    const warmup_walk: robotgpu.WindowWalk = .{
+        .decisions = 1,
+        .discount = window_options.discount,
+        .counts_survival = window_options.counts_survival,
+        .alive_value = 1.0,
+    };
+    on_device.submitWindowBackward(physics_steps, warmup_walk);
+    try readWorldIntegers(gpa, &on_device, flags.offset, flags_read);
+    // The window's decisions as a trainer takes them today.
+    const plain_started_ms: f64 = z.native_os.monotonicMilliseconds();
+    var decision: u32 = 0;
+    while (decision < window_decisions) : (decision += 1) {
+        on_device.stepDecision(physics_steps, .{ .number = clock_number, .push_top_share = 1.0 });
+        clock_number += 1;
+    }
+    try readWorldIntegers(gpa, &on_device, flags.offset, flags_read);
+    const plain_ms: f64 = z.native_os.monotonicMilliseconds() - plain_started_ms;
+    // The same number recorded, each one's end measured.
+    const recorded_started_ms: f64 = z.native_os.monotonicMilliseconds();
+    decision = 0;
+    while (decision < window_decisions) : (decision += 1) {
+        on_device.stepRecordedDecision(physics_steps, .{ .number = clock_number, .push_top_share = 1.0 }, decision);
+        clock_number += 1;
+    }
+    try readWorldIntegers(gpa, &on_device, flags.offset, flags_read);
+    const recorded_ms: f64 = z.native_os.monotonicMilliseconds() - recorded_started_ms;
+    // The window walked back.
+    const walk: robotgpu.WindowWalk = .{
+        .decisions = window_decisions,
+        .discount = window_options.discount,
+        .counts_survival = window_options.counts_survival,
+        .alive_value = 1.0,
+    };
+    const walk_started_ms: f64 = z.native_os.monotonicMilliseconds();
+    on_device.submitWindowBackward(physics_steps, walk);
+    try readWorldIntegers(gpa, &on_device, flags.offset, flags_read);
+    const walk_ms: f64 = z.native_os.monotonicMilliseconds() - walk_started_ms;
+    const cost: WindowCost = .{
+        .world_count = world_count,
+        .window_decisions = window_decisions,
+        .plain_seconds = plain_ms / 1000.0,
+        .recorded_seconds = recorded_ms / 1000.0,
+        .walk_seconds = walk_ms / 1000.0,
+        .world_floats = on_device.worldArenaEnd(.world_f) / world_count,
+        .world_integers = on_device.worldArenaEnd(.world_u) / world_count,
+    };
+    return cost;
+}
+
+/// A WINDOW's COST, PRINTED: each part's seconds and its milliseconds a decision, the record's and the walk's against
+/// the plain decisions', and what a world holds.
+fn reportWindowCost(cost: WindowCost) void {
+    const decisions: f64 = @floatFromInt(cost.window_decisions);
+    print("vk-host-test: robotgpu window cost: {d} worlds, a window of {d} decisions of 2 physics steps\n", .{
+        cost.world_count,
+        cost.window_decisions,
+    });
+    print("vk-host-test:   unrecorded {d:.3} s ({d:.2} ms a decision); recorded {d:.3} s ({d:.2} ms, x{d:.2}); " ++
+        "walked back {d:.3} s ({d:.2} ms a decision, x{d:.2} the unrecorded)\n", .{
+        cost.plain_seconds,
+        1000.0 * cost.plain_seconds / decisions,
+        cost.recorded_seconds,
+        1000.0 * cost.recorded_seconds / decisions,
+        cost.recorded_seconds / cost.plain_seconds,
+        cost.walk_seconds,
+        1000.0 * cost.walk_seconds / decisions,
+        cost.walk_seconds / cost.plain_seconds,
+    });
+    print("vk-host-test:   a world holds {d} floats and {d} integers with its records\n", .{
+        cost.world_floats,
+        cost.world_integers,
+    });
 }
 
 /// THE TRACKING TASK's ARRAYS, DEVICE AGAINST TWIN, after one decision on each from one state. Every float array of
@@ -2802,14 +3490,6 @@ fn runRobotgpuGiving(
     }
     return outcome;
 }
-
-/// ONE ARRAY's GAP BESIDE ITS BAR: how far a device's array is from the twin's, in epsilons at a world's scale
-/// (`largestGapEpsilons`), and the most it may be.
-const MeasuredGap = struct {
-    array_name: []const u8,
-    gap_epsilons: f32,
-    bar_epsilons: f32,
-};
 
 /// Whether every gap of `gaps` is within its bar. A miss is named with its numbers, under the check's name.
 fn gapsHold(check_name: []const u8, gaps: []const MeasuredGap) bool {
@@ -10502,6 +11182,117 @@ test "robotgpu decision: the filter, the clip's targets and two physics steps ar
     const coverage: *DeviceCoverage = &tests_device_coverage;
     const decision: DecisionOutcome = try runRobotgpuDecision(testing.allocator, opened.device, opened.queue, coverage);
     try expect(decisionHolds(decision));
+}
+
+test "robotgpu step record: each physics step's start and aim kept on the device, the twin's within the bars" {
+    const timer: TestTimer = .start("robotgpu step record");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const outcome: StepRecordOutcome =
+        try runRobotgpuStepRecord(testing.allocator, opened.device, opened.queue, coverage);
+    // Its numbers printed where it fails, and on a long run, where a new GPU's gaps are read.
+    const holds: bool = stepRecordHolds(outcome);
+    if (!holds or test_options.long_checks) {
+        reportStepRecord(outcome);
+    }
+    try expect(holds);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu step backward: the whole step backwards on the device is the twin's within the bars" {
+    const timer: TestTimer = .start("robotgpu step backward");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const gaps: [step_backward_float_arrays.len]MeasuredGap =
+        try runRobotgpuStepBackward(testing.allocator, opened.device, opened.queue, coverage);
+    // On a long run, where a new GPU's gaps are read, printed pass or not; a miss is named either way (`gapsHold`).
+    if (test_options.long_checks) {
+        reportGaps("step backward", &gaps);
+    }
+    try expect(gapsHold("step backward", &gaps));
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu decision backward: a recorded decision taken back on the device is the twin's within the bars" {
+    const timer: TestTimer = .start("robotgpu decision backward");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const gaps: [decision_backward_float_arrays.len]MeasuredGap =
+        try runRobotgpuDecisionBackward(testing.allocator, opened.device, opened.queue, coverage);
+    // On a long run, where a new GPU's gaps are read, printed pass or not; a miss is named either way (`gapsHold`).
+    if (test_options.long_checks) {
+        reportGaps("decision backward", &gaps);
+    }
+    try expect(gapsHold("decision backward", &gaps));
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu window cost: windows of 32 and 64 decisions at 1,024 worlds, recorded and walked back - timed" {
+    // A measurement (nablamimic's G2): a long check, in a build whose arenas hold 1,024 worlds' records
+    // (`-Dhost-test-sizes=src/robotgpu_sizes_window.zig`); elsewhere it says so and skips.
+    if (!test_options.long_checks) {
+        return error.SkipZigTest;
+    }
+    const timer: TestTimer = .start("robotgpu window cost");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const world_count: u32 = 1024;
+    const windows = [_]u32{ 32, 64 };
+    for (windows) |window_decisions| {
+        const cost: WindowCost = runRobotgpuWindowCost(
+            testing.allocator,
+            opened.device,
+            opened.queue,
+            coverage,
+            world_count,
+            window_decisions,
+        ) catch |err| switch (err) {
+            error.WorldStateTooSmall, error.WorldIntegersTooSmall => {
+                print("vk-host-test: robotgpu window cost: the arenas hold no {d} worlds with a window of {d} - " ++
+                    "build with -Dhost-test-sizes=src/robotgpu_sizes_window.zig\n", .{ world_count, window_decisions });
+                return error.SkipZigTest;
+            },
+            else => return err,
+        };
+        reportWindowCost(cost);
+        const timed: bool = cost.plain_seconds > 0 and cost.recorded_seconds > 0 and cost.walk_seconds > 0;
+        try expect(timed);
+    }
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu window backward: a window walked back on the device is the twin's within the bars" {
+    const timer: TestTimer = .start("robotgpu window backward");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const gaps: [window_backward_float_arrays.len]MeasuredGap =
+        try runRobotgpuWindowBackward(testing.allocator, opened.device, opened.queue, coverage);
+    // On a long run, where a new GPU's gaps are read, printed pass or not; a miss is named either way (`gapsHold`).
+    if (test_options.long_checks) {
+        reportGaps("window backward", &gaps);
+    }
+    try expect(gapsHold("window backward", &gaps));
+    try opened.expectNoNewValidationErrors();
+}
+
+test "robotgpu decision end: a recorded decision's end measured on the device is the twin's within the bars" {
+    const timer: TestTimer = .start("robotgpu decision end");
+    defer timer.report();
+    const opened: TestDevice = try .open();
+    const coverage: *DeviceCoverage = &tests_device_coverage;
+    const gaps: [decision_end_float_arrays.len]MeasuredGap =
+        try runRobotgpuDecisionEnd(testing.allocator, opened.device, opened.queue, coverage);
+    // On a long run, where a new GPU's gaps are read, printed pass or not; a miss is named either way (`gapsHold`).
+    if (test_options.long_checks) {
+        reportGaps("decision end", &gaps);
+    }
+    try expect(gapsHold("decision end", &gaps));
+    try opened.expectNoNewValidationErrors();
 }
 
 test "robotgpu tracking: whole decisions on the device are the twin's - a loss, an end and a new start, pushes" {

@@ -85,6 +85,25 @@ const ball_chain_xml =
     \\</worldbody></mujoco>
 ;
 
+/// A SPRUNG CHAIN, for the passive forces' backward (nablamimic's N3b): a slide and a hinge, each with a spring and a
+/// damper, then a damped ball - every branch of `robot.passiveForcesBackwardLanes`, which Geno's balls never reach.
+const sprung_chain_xml =
+    \\<mujoco><worldbody>
+    \\  <body pos="0 0 1">
+    \\    <joint type="slide" axis="1 0 0" stiffness="30" damping="0.7"/>
+    \\    <geom type="box" size=".1 .1 .1"/>
+    \\    <body pos="0 0 .2">
+    \\      <joint type="hinge" axis="0 1 0" stiffness="12" damping="0.3"/>
+    \\      <geom type="capsule" fromto="0 0 0 0 0 .5" size=".05"/>
+    \\      <body pos="0 0 .5">
+    \\        <joint type="ball" damping="0.2"/>
+    \\        <geom type="sphere" size=".05"/>
+    \\      </body>
+    \\    </body>
+    \\  </body>
+    \\</worldbody></mujoco>
+;
+
 /// A robot from an MJCF fixture, through the importer the robot family uses.
 fn modelFromMjcf(gpa: Allocator, source: []const u8) !robot_import.Imported {
     const options: robot.Options = .{
@@ -1801,8 +1820,44 @@ fn expectTwinStepsOnLimits(
     return seen;
 }
 
+/// A FLOOR `floor_depth` ABOVE THE FIRST WORLD's LOWEST POINT (world 0 as `giveRobotWorldInputs` poses it), found under
+/// a floor high above everything - where every geom's contact distance is how far its lowest point lies below that
+/// floor - with a friction of 1: the robot stands in it from the first step. `data` is left posed as world 0, no
+/// contact kept.
+fn floorUnderFirstWorld(
+    model: *const robot.Model,
+    data: *robot.Data,
+    floor_depth: f32,
+) !robot.Floor {
+    giveRobotWorldInputs(model, data, 0);
+    robot.kinematics(model, data);
+    const probe_height: f32 = 10.0;
+    const probe: robot.Floor = .{ .plane = .{ .point = vec(0, 0, probe_height), .normal = vec(0, 0, 1) } };
+    data.clearContacts();
+    try robot.pushFloorContacts(model, data, probe);
+    var lowest_distance: f32 = 0;
+    for (data.contacts[0..data.contact_count]) |contact| {
+        lowest_distance = @min(lowest_distance, contact.distance);
+    }
+    data.clearContacts();
+    const floor_height: f32 = probe_height + lowest_distance + floor_depth;
+    const ground: robot.Floor = .{
+        .plane = .{ .point = vec(0, 0, floor_height), .normal = vec(0, 0, 1) },
+        .friction = 1.0,
+    };
+    return ground;
+}
+
+/// The twin's worlds given the floor `ground` - its height, friction and margin - for the steps after.
+fn giveTwinFloor(ground: robot.Floor) void {
+    robotgpu.g.P.options.floor_contacts = .enabled;
+    robotgpu.g.P.options.floor_height = ground.plane.point[2];
+    robotgpu.g.P.options.floor_friction = ground.friction;
+    robotgpu.g.P.options.floor_margin = ground.margin;
+}
+
 /// THE TWIN STEPPED ON THE FLOOR AGAINST robot.zig, STEP AFTER STEP: four worlds of `model` given their inputs, a
-/// floor a centimetre above the first world's lowest point - so the robot stands in it from the first step - the
+/// floor `floor_depth` above the first world's lowest point - so the robot stands in it from the first step - the
 /// constraints on or off (`constraints`: off, robot.zig makes no row, its floor's included) and Newton cold or warm
 /// (`warm_start`), stepped `step_count` times: the twin by the whole step
 /// program with its floor, robot.zig by posing its bodies, pushing its floor's contacts (`pushFloorContacts`) and
@@ -1815,6 +1870,7 @@ fn expectTwinStepsOnFloor(
     step_count: u32,
     warm_start: bool,
     constraints: robotgpu.Switch,
+    floor_depth: f32,
 ) !ConstrainedStepsSeen {
     var model: robot.Model = simulated.*;
     model.opt.disable_constraints = constraints == .disabled;
@@ -1823,29 +1879,9 @@ fn expectTwinStepsOnFloor(
     const world_count: u32 = 4;
     var data: robot.Data = try .init(gpa, &model);
     defer data.deinit();
-    // The floor: a centimetre above world 0's lowest point, found under a floor high above everything - where every
-    // geom's contact distance is how far its lowest point lies below that floor.
-    giveRobotWorldInputs(&model, &data, 0);
-    robot.kinematics(&model, &data);
-    const probe_height: f32 = 10.0;
-    const probe: robot.Floor = .{ .plane = .{ .point = vec(0, 0, probe_height), .normal = vec(0, 0, 1) } };
-    data.clearContacts();
-    try robot.pushFloorContacts(&model, &data, probe);
-    var lowest_distance: f32 = 0;
-    for (data.contacts[0..data.contact_count]) |contact| {
-        lowest_distance = @min(lowest_distance, contact.distance);
-    }
-    const floor_height: f32 = probe_height + lowest_distance + 0.01;
-    const ground: robot.Floor = .{
-        .plane = .{ .point = vec(0, 0, floor_height), .normal = vec(0, 0, 1) },
-        .friction = 1.0,
-    };
-    data.clearContacts();
+    const ground: robot.Floor = try floorUnderFirstWorld(&model, &data, floor_depth);
     const twin: Twin = try .init(&model, world_count);
-    robotgpu.g.P.options.floor_contacts = .enabled;
-    robotgpu.g.P.options.floor_height = floor_height;
-    robotgpu.g.P.options.floor_friction = ground.friction;
-    robotgpu.g.P.options.floor_margin = ground.margin;
+    giveTwinFloor(ground);
     const state: robotgpu.WorldStateLayout = twin.layout.world_f;
     giveTwinWorldsInputs(&model, twin, world_count);
     var twin_step: u32 = 0;
@@ -1888,20 +1924,36 @@ fn expectTwinStepsOnFloor(
 
 test "robotgpu: the twin's step on the floor is robot.zig's, step after step - Geno and the humanoid, warm and cold" {
     const gpa: Allocator = testing_allocator;
+    const one_centimetre: f32 = 0.01;
     var fixtures: Fixtures = try .load(gpa);
     defer fixtures.deinit();
     const models = [_]*const robot.Model{ &fixtures.geno.model, &fixtures.humanoid.model };
     for (models) |model| {
         for ([_]bool{ false, true }) |warm_start| {
-            const seen: ConstrainedStepsSeen = try expectTwinStepsOnFloor(gpa, model, 10, warm_start, .enabled);
+            const seen: ConstrainedStepsSeen =
+                try expectTwinStepsOnFloor(gpa, model, 10, warm_start, .enabled, one_centimetre);
             // Contact rows were made and solved along the way, over rounds of Newton's - on robot.zig, step by step;
             // the twin's trajectory equal to its own says it solved the same.
             try expect(seen.rows > 0 and seen.rounds > 0);
         }
         // The model's constraints disabled: a floor makes no row, on either.
-        const unconstrained: ConstrainedStepsSeen = try expectTwinStepsOnFloor(gpa, model, 10, true, .disabled);
+        const unconstrained: ConstrainedStepsSeen =
+            try expectTwinStepsOnFloor(gpa, model, 10, true, .disabled, one_centimetre);
         try expectEqual(@as(u32, 0), unconstrained.rows);
     }
+}
+
+test "robotgpu: the twin's contacts buried deep are held at robot.zig's recovery cap - Geno half a metre down" {
+    // A floor half a metre above Geno's lowest point buries his legs: his contacts' stiffness terms ask more than
+    // `max_recovery_velocity` of separation per step (2 m/s, 1,000 m/s^2 at his 500 Hz), and robot.zig holds each
+    // at that cap (`contactRecoveryCap`); the twin's projection holds it the same (`StepOptions.contact_recovery_cap`),
+    // or its steps part from robot.zig's at once.
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    defer geno.deinit();
+    const half_a_metre: f32 = 0.5;
+    const seen: ConstrainedStepsSeen = try expectTwinStepsOnFloor(gpa, &geno.model, 3, true, .enabled, half_a_metre);
+    try expect(seen.rows > 0);
 }
 
 test "robotgpu: the twin's constrained step is robot.zig's, step after step - the KUKA and humanoid at limits" {
@@ -3307,4 +3359,657 @@ test "robotgpu: a world commanded by pose, given a tracker's decisions re-expres
     try expect(floor_ramp.meanBody() < floor_gaps[2].meanBody());
     try expect(floor_ramp.meanJoint() < floor_gaps[1].meanJoint());
     try expect(floor_ramp.meanJoint() < floor_gaps[2].meanJoint());
+}
+
+/// THE STEP's BACKWARD SECTIONS' INPUTS FOR ONE WORLD, drawn from sines - different in every world, dof and array,
+/// each a few units: the step's new velocities and its starting ones, the change between, the cotangents of the new
+/// positions and velocities, and lambda. Every third dof's change is pushed past the model's velocity bound, so the
+/// bound's backward stops it.
+const StepBackwardInputs = struct {
+    /// Every array below, in one block - what `deinit` frees.
+    numbers: []f32,
+    next_velocities: []f32,
+    velocities: []f32,
+    changes: []f32,
+    next_position_cotangents: []f32,
+    next_velocity_cotangents: []f32,
+    multipliers: []f32,
+
+    const array_count: usize = 6;
+
+    fn init(gpa: Allocator, model: *const robot.Model, world: u32) !StepBackwardInputs {
+        const dof_count: usize = model.dof_count;
+        const numbers: []f32 = try gpa.alloc(f32, array_count * dof_count);
+        for (numbers, 0..) |*number, index| {
+            const phase: f32 = 0.37 * float(index + 1) + 1.3 * float(world);
+            number.* = 2.0 * @sin(phase);
+        }
+        const inputs: StepBackwardInputs = .{
+            .numbers = numbers,
+            .next_velocities = numbers[0 * dof_count ..][0..dof_count],
+            .velocities = numbers[1 * dof_count ..][0..dof_count],
+            .changes = numbers[2 * dof_count ..][0..dof_count],
+            .next_position_cotangents = numbers[3 * dof_count ..][0..dof_count],
+            .next_velocity_cotangents = numbers[4 * dof_count ..][0..dof_count],
+            .multipliers = numbers[5 * dof_count ..][0..dof_count],
+        };
+        const bound: f32 = model.opt.max_velocity;
+        var dof: usize = 0;
+        while (dof < dof_count) : (dof += 3) {
+            inputs.changes[dof] = 3.0 * bound;
+        }
+        return inputs;
+    }
+
+    fn deinit(inputs: StepBackwardInputs, gpa: Allocator) void {
+        gpa.free(inputs.numbers);
+    }
+};
+
+/// `got` against `expected`, number by number by bit pattern, the first difference named with its world and index.
+fn expectBitwiseAlike(
+    name: []const u8,
+    world: u32,
+    expected: []const f32,
+    got: []const f32,
+) !void {
+    for (expected, got, 0..) |expected_number, got_number, index| {
+        const expected_bits: u32 = @bitCast(expected_number);
+        const got_bits: u32 = @bitCast(got_number);
+        if (expected_bits != got_bits) {
+            report.failure("\n{s} differs in world {d} at {d}: robot.zig {d}, twin {d}\n", .{
+                name,
+                world,
+                index,
+                expected_number,
+                got_number,
+            });
+            return error.TwinDiffers;
+        }
+    }
+}
+
+/// THE STEP's BACKWARD SECTIONS ON THE TWIN, AGAINST ROBOT.ZIG's (nablamimic's N3b; robotgpu_plan.md v8, C2): `model`'s
+/// worlds made with a record - which sizes the backward's arrays - each given its own inputs (`StepBackwardInputs`),
+/// then each section run alone on the twin and its numbers held to robot.zig's whole-model function on the same
+/// inputs, to the bit: the positions' step (`robot.positionStepBackward`), the bound (`robot.velocityBoundBackwardDof`,
+/// dof by dof, as `stepBackward` takes it), the passive forces' reach (`robot.passiveForcesBackwardJoint` over the
+/// joints). Each section reads what the one before it left, as `stepBackward` hands it on. Returns how many dofs the
+/// bound stopped, over the worlds - a check that never stops one has not reached the bound's branch.
+fn expectTwinStepBackwardSections(gpa: Allocator, model: *const robot.Model) !usize {
+    const world_count: u32 = 3;
+    const shape: robotgpu.SimShape = .{ .recorded_steps = 1 };
+    const twin: Twin = try .initTrackingShaped(model, world_count, &.{}, shape);
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const dof_count: usize = model.dof_count;
+    const timestep: f32 = model.opt.timestep;
+    const bound: f32 = model.opt.max_velocity;
+    // Robot.zig's numbers, a world's at a time, and the twin's read back into `got`.
+    const position_cotangents: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(position_cotangents);
+    const velocity_cotangents: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(velocity_cotangents);
+    const got: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(got);
+    var stopped: usize = 0;
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        const inputs: StepBackwardInputs = try .init(gpa, model, world);
+        defer inputs.deinit(gpa);
+        state.adjoint_next_velocities.storeAll(world, inputs.next_velocities);
+        state.joint_velocities.storeAll(world, inputs.velocities);
+        state.adjoint_velocity_changes.storeAll(world, inputs.changes);
+        state.adjoint_next_position_cotangents.storeAll(world, inputs.next_position_cotangents);
+        state.adjoint_next_velocity_cotangents.storeAll(world, inputs.next_velocity_cotangents);
+        state.adjoint_multipliers.storeAll(world, inputs.multipliers);
+        // THE POSITIONS' STEP: the old positions' cotangent, and the step's reach added into the new velocities'.
+        twin.runProgram(&robotgpu.position_step_backward_program);
+        @memcpy(velocity_cotangents, inputs.next_velocity_cotangents);
+        robot.positionStepBackward(
+            model,
+            inputs.next_velocities,
+            timestep,
+            inputs.next_position_cotangents,
+            position_cotangents,
+            velocity_cotangents,
+        );
+        state.adjoint_position_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the positions' step: old positions' cotangent", world, position_cotangents, got);
+        state.adjoint_next_velocity_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the positions' step: new velocities' cotangent", world, velocity_cotangents, got);
+        // THE BOUND: the new velocities' cotangent passed where the step left v + dv as it was, stopped elsewhere.
+        twin.runProgram(&robotgpu.velocity_bound_backward_program);
+        for (velocity_cotangents, inputs.velocities, inputs.changes) |*bar, velocity, change| {
+            const passed: f32 = robot.velocityBoundBackwardDof(velocity, change, bound, bar.*);
+            const was_stopped: bool = passed == 0 and bar.* != 0;
+            stopped += @intFromBool(was_stopped);
+            bar.* = passed;
+        }
+        state.adjoint_next_velocity_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the bound: new velocities' cotangent", world, velocity_cotangents, got);
+        state.adjoint_velocity_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the bound: old velocities' cotangent", world, velocity_cotangents, got);
+        // THE PASSIVE FORCES: lambda's damping and springs taken from what the sections before left.
+        twin.runProgram(&robotgpu.passive_forces_backward_program);
+        for (0..model.joint_count) |joint| {
+            const multipliers: []const f32 = inputs.multipliers;
+            robot.passiveForcesBackwardJoint(model, joint, multipliers, position_cotangents, velocity_cotangents);
+        }
+        state.adjoint_position_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the passive forces: positions' cotangent", world, position_cotangents, got);
+        state.adjoint_velocity_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the passive forces: velocities' cotangent", world, velocity_cotangents, got);
+    }
+    return stopped;
+}
+
+test "robotgpu: the step's backward sections on the twin are robot.zig's, bit for bit - Geno and a sprung chain" {
+    // nablamimic's N3b, robotgpu_plan.md v8's C2: the positions' step, the velocity's bound and the passive forces'
+    // reach, each section alone. Geno: his free root and his balls, the turns' lanes; the sprung chain: a slide's and a
+    // hinge's springs and dampers, and a damped ball.
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    defer geno.deinit();
+    const geno_stopped: usize = try expectTwinStepBackwardSections(gpa, &geno.model);
+    try expect(geno_stopped > 0);
+    var sprung: robot_import.Imported = try modelFromMjcf(gpa, sprung_chain_xml);
+    defer sprung.deinit();
+    const sprung_stopped: usize = try expectTwinStepBackwardSections(gpa, &sprung.model);
+    try expect(sprung_stopped > 0);
+    const has_springs: bool = sprung.model.joint_stiffness[0] != 0 and sprung.model.joint_stiffness[1] != 0;
+    try expect(has_springs);
+}
+
+/// A WORLD's LAMBDA FOR A CHECK of the step's backward: a number a dof from a sine, different in every world and dof.
+fn testMultiplier(world: u32, dof: u32) f32 {
+    const phase: f32 = 0.53 * float(dof + 1) + 1.7 * float(world);
+    return 2.0 * @sin(phase);
+}
+
+/// `got` against `expected`, a wrench's six numbers by bit pattern - its torque's, then its force's - the first
+/// difference named with its world and index.
+fn expectForcesAlike(
+    name: []const u8,
+    world: u32,
+    index: usize,
+    expected: robot.Force,
+    got: robot.Force,
+) !void {
+    const expected_numbers = [6]f32{
+        expected.ang[0], expected.ang[1], expected.ang[2],
+        expected.lin[0], expected.lin[1], expected.lin[2],
+    };
+    const got_numbers = [6]f32{ got.ang[0], got.ang[1], got.ang[2], got.lin[0], got.lin[1], got.lin[2] };
+    for (expected_numbers, got_numbers, 0..) |expected_number, got_number, lane| {
+        const expected_bits: u32 = @bitCast(expected_number);
+        const got_bits: u32 = @bitCast(got_number);
+        if (expected_bits != got_bits) {
+            report.failure("\n{s} differs in world {d} at {d}, lane {d}: robot.zig {d}, twin {d}\n", .{
+                name,
+                world,
+                index,
+                lane,
+                expected_number,
+                got_number,
+            });
+            return error.TwinDiffers;
+        }
+    }
+}
+
+/// GENO's WORLDS AT NEWTON's ANSWER, ON THE TWIN AND ON ROBOT.ZIG - where the step's backward sections read a world
+/// (nablamimic's N3b): `model` under Newton and the reference pose's inertia, which the rows' backward holds; three
+/// worlds of the floor checks' inputs standing a centimetre in the floor (`floorUnderFirstWorld`); the twin made with a
+/// record - which sizes the backward's arrays - and taken forward to Newton's answer (`forward_again_program`);
+/// robot.zig's world taken there a world at a time (`forwardAt`).
+const WorldsAtNewton = struct {
+    model: robot.Model,
+    data: robot.Data,
+    ground: robot.Floor,
+    twin: Twin,
+
+    const world_count: u32 = 3;
+
+    fn init(gpa: Allocator, simulated: *const robot.Model) !WorldsAtNewton {
+        var model: robot.Model = simulated.*;
+        model.opt.solver.algorithm = .newton;
+        model.opt.constraint_inertia = .reference_pose;
+        var data: robot.Data = try .init(gpa, &model);
+        errdefer data.deinit();
+        const ground: robot.Floor = try floorUnderFirstWorld(&model, &data, 0.01);
+        const shape: robotgpu.SimShape = .{ .recorded_steps = 1 };
+        const twin: Twin = try .initTrackingShaped(&model, world_count, &.{}, shape);
+        giveTwinFloor(ground);
+        giveTwinWorldsInputs(&model, twin, world_count);
+        twin.runProgram(&robotgpu.forward_again_program);
+        const worlds: WorldsAtNewton = .{ .model = model, .data = data, .ground = ground, .twin = twin };
+        return worlds;
+    }
+
+    fn deinit(worlds: *WorldsAtNewton) void {
+        worlds.data.deinit();
+    }
+
+    /// robot.zig's world `world` taken to Newton's answer, from no warm start as each of the twin's begins: given its
+    /// inputs, posed, its floor's contacts pushed, forward (`robot.forward`).
+    fn forwardAt(worlds: *WorldsAtNewton, world: u32) !void {
+        giveRobotWorldInputs(&worlds.model, &worlds.data, world);
+        worlds.data.forgetWarmStart();
+        robot.kinematics(&worlds.model, &worlds.data);
+        worlds.data.clearContacts();
+        try robot.pushFloorContacts(&worlds.model, &worlds.data, worlds.ground);
+        robot.forward(&worlds.model, &worlds.data);
+    }
+};
+
+/// Every world's lambda (`testMultiplier`) given to the twin (`adjoint_multipliers`).
+fn giveTwinMultipliers(twin: Twin, dof_count: usize) void {
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    var world: u32 = 0;
+    while (world < WorldsAtNewton.world_count) : (world += 1) {
+        for (0..dof_count) |dof| {
+            state.adjoint_multipliers.store(world, @intCast(dof), testMultiplier(world, @intCast(dof)));
+        }
+    }
+}
+
+/// THE FLOOR's ROWS BACKWARDS ON THE TWIN, AGAINST ROBOT.ZIG's (nablamimic's N3b; robotgpu_plan.md v8, C2): `model`'s
+/// worlds standing in the floor checks' floor, a centimetre above the first world's lowest point, each with its own
+/// lambda (`testMultiplier`). The twin taken forward to Newton's answer (`forward_again_program`), then its
+/// rows backwards into the tree (`contact_rows_backward_program`); robot.zig's world posed, its contacts pushed, taken
+/// forward (`robot.forward`) from no warm start - as each twin's world begins - and its rows into the tree
+/// (`robot.contactRowsIntoTree`). The rows' velocity channel, every axis's cotangent and every body's wrench alike, to
+/// the bit. Under the reference pose's inertia, which the rows' backward holds. Returns the active rows taken back,
+/// over the worlds - a check over none compared nothing.
+fn expectTwinContactRowsBackward(gpa: Allocator, simulated: *const robot.Model) !u32 {
+    var worlds: WorldsAtNewton = try .init(gpa, simulated);
+    defer worlds.deinit();
+    const model: *const robot.Model = &worlds.model;
+    const dof_count: usize = model.dof_count;
+    const state: robotgpu.WorldStateLayout = worlds.twin.layout.world_f;
+    giveTwinMultipliers(worlds.twin, dof_count);
+    worlds.twin.runProgram(&robotgpu.contact_rows_backward_program);
+    var contacts: robot.ContactAdjointScratch = try .init(gpa, model);
+    defer contacts.deinit(gpa);
+    var tree: robot.TreeAdjointScratch = try .init(gpa, model);
+    defer tree.deinit(gpa);
+    const numbers: []f32 = try gpa.alloc(f32, 3 * dof_count);
+    defer gpa.free(numbers);
+    const multipliers: []f32 = numbers[0..dof_count];
+    const velocity_channel: []f32 = numbers[dof_count..][0..dof_count];
+    const got: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    var active_rows: u32 = 0;
+    var world: u32 = 0;
+    while (world < WorldsAtNewton.world_count) : (world += 1) {
+        for (multipliers, 0..) |*multiplier, dof| {
+            multiplier.* = testMultiplier(world, @intCast(dof));
+        }
+        try worlds.forwardAt(world);
+        const data: *const robot.Data = &worlds.data;
+        robot.contactRowsIntoTree(model, data, multipliers, &contacts, &tree, velocity_channel);
+        for (data.newton_active[0..data.constraint_count]) |is_active| {
+            active_rows += @intFromBool(is_active);
+        }
+        state.adjoint_channel_velocities.loadAll(world, got);
+        try expectBitwiseAlike("the rows: the velocities' channel", world, velocity_channel, got);
+        for (tree.axis_cotangents, 0..) |axis_bar, dof| {
+            const twin_bar: robot.Force = state.adjoint_axis_cotangents.loadForce(world, @intCast(dof));
+            try expectForcesAlike("the rows: an axis's cotangent", world, dof, axis_bar, twin_bar);
+        }
+        for (tree.wrenches, 0..) |wrench, body| {
+            const twin_wrench: robot.Force = state.adjoint_body_wrenches.loadForce(world, @intCast(body));
+            try expectForcesAlike("the rows: a body's wrench", world, body, wrench, twin_wrench);
+        }
+    }
+    return active_rows;
+}
+
+test "robotgpu: the floor's rows backwards on the twin are robot.zig's, bit for bit - Geno standing in the floor" {
+    // nablamimic's N3b, robotgpu_plan.md v8's C2: each active floor row's share, what the rows share and each contact's
+    // geometry - Geno's sixteen capsules turn their frames to their axes, his boxes' corners and his sphere do not.
+    // Geno alone: his joints are balls, with no limit rows, which robot.zig's rows' backward refuses (the humanoid's
+    // hinges have them).
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    defer geno.deinit();
+    const active_rows: u32 = try expectTwinContactRowsBackward(gpa, &geno.model);
+    try expect(active_rows > 0);
+}
+
+/// A NUMBER FOR A CHECK of the tree's backward, from a sine - different in every world, item, lane and array (`salt`).
+fn testTreeNumber(world: u32, item: usize, lane: u32, salt: f32) f32 {
+    const phase: f32 = 0.41 * float(item + 1) + 0.29 * float(lane + 1) + 1.3 * float(world) + salt;
+    return @sin(phase);
+}
+
+/// Three numbers for a check of the tree's backward (`testTreeNumber`), lanes `first_lane` on, as a vector.
+fn testTreeVector(world: u32, item: usize, first_lane: u32, salt: f32) Vec {
+    const x: f32 = testTreeNumber(world, item, first_lane, salt);
+    const y: f32 = testTreeNumber(world, item, first_lane + 1, salt);
+    const z: f32 = testTreeNumber(world, item, first_lane + 2, salt);
+    return vec(x, y, z);
+}
+
+/// A WRENCH FOR A CHECK of the tree's backward (`testTreeNumber`): its torque's three numbers, then its force's.
+fn testWrench(world: u32, item: usize, salt: f32) robot.Force {
+    const wrench: robot.Force = .{
+        .ang = testTreeVector(world, item, 0, salt),
+        .lin = testTreeVector(world, item, 3, salt),
+    };
+    return wrench;
+}
+
+/// A PLACED INERTIA's COTANGENT FOR A CHECK of the tree's backward (`testTreeNumber`): its diagonal's, its
+/// off-diagonal's and its first moment's numbers; its mass takes none.
+fn testInertiaCotangent(world: u32, body: usize) robot.Inertia {
+    const salt: f32 = 0.7;
+    const cotangent: robot.Inertia = .{
+        .diag = testTreeVector(world, body, 0, salt),
+        .off = testTreeVector(world, body, 3, salt),
+        .h = testTreeVector(world, body, 6, salt),
+    };
+    return cotangent;
+}
+
+/// THE TREE's GEOMETRY BACKWARDS ON THE TWIN, AGAINST ROBOT.ZIG's (nablamimic's N3b; robotgpu_plan.md v8, C2): Geno's
+/// worlds standing in the floor, taken forward to Newton's answer on both, as the rows' check takes them; then each
+/// side given the same tree cotangents of its own - every dof axis's and every body's held wrench (`testWrench`), every
+/// body's placed inertia's (`testInertiaCotangent`) - and its tree pass run: the twin's
+/// (`tree_geometry_backward_program`) against robot.zig's (`robot.treeGeometryBackward`). The positions' channel and
+/// every body's wrench summed up the tree, to the bit.
+fn expectTwinTreeGeometryBackward(gpa: Allocator, simulated: *const robot.Model) !void {
+    var worlds: WorldsAtNewton = try .init(gpa, simulated);
+    defer worlds.deinit();
+    const model: *const robot.Model = &worlds.model;
+    const world_count: u32 = WorldsAtNewton.world_count;
+    const dof_count: usize = model.dof_count;
+    const twin: Twin = worlds.twin;
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const axis_salt: f32 = 0.3;
+    const wrench_salt: f32 = 1.9;
+    var world: u32 = 0;
+    while (world < world_count) : (world += 1) {
+        for (0..dof_count) |dof| {
+            state.adjoint_axis_cotangents.storeForce(world, @intCast(dof), testWrench(world, dof, axis_salt));
+        }
+        for (0..model.body_count) |body| {
+            state.adjoint_inertia_cotangents.storeInertia(world, @intCast(body), testInertiaCotangent(world, body));
+            state.adjoint_body_wrenches.storeForce(world, @intCast(body), testWrench(world, body, wrench_salt));
+        }
+    }
+    twin.runProgram(&robotgpu.tree_geometry_backward_program);
+    var tree: robot.TreeAdjointScratch = try .init(gpa, model);
+    defer tree.deinit(gpa);
+    const numbers: []f32 = try gpa.alloc(f32, 2 * dof_count);
+    defer gpa.free(numbers);
+    const positions_channel: []f32 = numbers[0..dof_count];
+    const got: []f32 = numbers[dof_count..][0..dof_count];
+    world = 0;
+    while (world < world_count) : (world += 1) {
+        try worlds.forwardAt(world);
+        for (tree.axis_cotangents, 0..) |*axis_bar, dof| {
+            axis_bar.* = testWrench(world, dof, axis_salt);
+        }
+        for (tree.inertia_cotangents, tree.wrenches, 0..) |*inertia_bar, *wrench, body| {
+            inertia_bar.* = testInertiaCotangent(world, body);
+            wrench.* = testWrench(world, body, wrench_salt);
+        }
+        robot.treeGeometryBackward(model, &worlds.data, &tree, positions_channel);
+        state.adjoint_channel_positions.loadAll(world, got);
+        try expectBitwiseAlike("the tree's geometry: the positions' channel", world, positions_channel, got);
+        for (tree.wrenches, 0..) |wrench, body| {
+            const twin_wrench: robot.Force = state.adjoint_body_wrenches.loadForce(world, @intCast(body));
+            try expectForcesAlike("the tree's geometry: a body's wrench", world, body, wrench, twin_wrench);
+        }
+    }
+}
+
+test "robotgpu: the tree's geometry backwards on the twin is robot.zig's, bit for bit - axes, inertias, wrenches" {
+    // nablamimic's N3b, robotgpu_plan.md v8's C2: each body's axes and placed inertia as a wrench, the wrenches summed
+    // up the tree, each dof reading its body's - Geno's free root and his balls, each body of one joint.
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    defer geno.deinit();
+    try expectTwinTreeGeometryBackward(gpa, &geno.model);
+}
+
+/// THE INVERSE DYNAMICS' TREE BACKWARDS ON THE TWIN, AGAINST ROBOT.ZIG's (nablamimic's N3b; robotgpu_plan.md v8, C2):
+/// Geno's worlds at Newton's answer (`WorldsAtNewton`), each with its own lambda (`testMultiplier`); the twin's pass
+/// (`inverse_dynamics_backward_program`) against robot.zig's (`robot.inverseDynamicsBackward` in its `inverse_dynamics`
+/// channel, at Newton's answer): the positions' and the velocities' channels, to the bit.
+fn expectTwinInverseDynamicsBackward(gpa: Allocator, simulated: *const robot.Model) !void {
+    var worlds: WorldsAtNewton = try .init(gpa, simulated);
+    defer worlds.deinit();
+    const model: *const robot.Model = &worlds.model;
+    const dof_count: usize = model.dof_count;
+    const state: robotgpu.WorldStateLayout = worlds.twin.layout.world_f;
+    giveTwinMultipliers(worlds.twin, dof_count);
+    worlds.twin.runProgram(&robotgpu.inverse_dynamics_backward_program);
+    var tree: robot.TreeAdjointScratch = try .init(gpa, model);
+    defer tree.deinit(gpa);
+    const numbers: []f32 = try gpa.alloc(f32, 4 * dof_count);
+    defer gpa.free(numbers);
+    const multipliers: []f32 = numbers[0..dof_count];
+    const positions_channel: []f32 = numbers[dof_count..][0..dof_count];
+    const velocities_channel: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    const got: []f32 = numbers[3 * dof_count ..][0..dof_count];
+    var world: u32 = 0;
+    while (world < WorldsAtNewton.world_count) : (world += 1) {
+        for (multipliers, 0..) |*multiplier, dof| {
+            multiplier.* = testMultiplier(world, @intCast(dof));
+        }
+        try worlds.forwardAt(world);
+        const data: *const robot.Data = &worlds.data;
+        const channel: robot.DynamicsChannel = .inverse_dynamics;
+        const accelerations: []const f32 = data.joint_accelerations;
+        robot.inverseDynamicsBackward(
+            model,
+            data,
+            channel,
+            accelerations,
+            multipliers,
+            &tree,
+            positions_channel,
+            velocities_channel,
+        );
+        state.adjoint_channel_positions.loadAll(world, got);
+        try expectBitwiseAlike("the inverse dynamics: the positions' channel", world, positions_channel, got);
+        state.adjoint_channel_velocities.loadAll(world, got);
+        try expectBitwiseAlike("the inverse dynamics: the velocities' channel", world, velocities_channel, got);
+    }
+}
+
+test "robotgpu: the inverse dynamics' tree backwards on the twin is robot.zig's, bit for bit - Geno at Newton's" {
+    // nablamimic's N3b, robotgpu_plan.md v8's C2: lambda' ID(q, v, a*)'s gradient - the channel forward, the
+    // projection, the forces down the tree, each body's force, the accelerations up, the velocity pass, the tree's
+    // geometry.
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    defer geno.deinit();
+    try expectTwinInverseDynamicsBackward(gpa, &geno.model);
+}
+
+/// THE STEP BACKWARDS ON THE TWIN, AGAINST ROBOT.ZIG's (nablamimic's N3b; robotgpu_plan.md v8, C2): Geno's worlds at
+/// a step's start (`WorldsAtNewton`), each given new positions' and new velocities' cotangents of its own
+/// (`testTreeNumber`), its warm start forgotten as robot.zig's is; the twin's whole step backwards
+/// (`step_backward_program`: the forward again, then every section in robot.zig's order) against robot.zig's
+/// (`robot.stepBackward`, `d` forward-current at the step's start): the old positions', the old velocities' and the
+/// applied forces' cotangents, to the bit.
+fn expectTwinStepBackward(gpa: Allocator, simulated: *const robot.Model) !void {
+    var worlds: WorldsAtNewton = try .init(gpa, simulated);
+    defer worlds.deinit();
+    const model: *const robot.Model = &worlds.model;
+    const dof_count: usize = model.dof_count;
+    const state: robotgpu.WorldStateLayout = worlds.twin.layout.world_f;
+    const position_salt: f32 = 2.3;
+    const velocity_salt: f32 = 0.9;
+    var world: u32 = 0;
+    while (world < WorldsAtNewton.world_count) : (world += 1) {
+        for (0..dof_count) |dof| {
+            const position_bar: f32 = testTreeNumber(world, dof, 0, position_salt);
+            const velocity_bar: f32 = testTreeNumber(world, dof, 0, velocity_salt);
+            state.adjoint_next_position_cotangents.store(world, @intCast(dof), position_bar);
+            state.adjoint_next_velocity_cotangents.store(world, @intCast(dof), velocity_bar);
+            // Newton begins where robot.zig's does: from no warm start (`forwardAt`).
+            state.warmstart_accelerations.store(world, @intCast(dof), 0);
+        }
+    }
+    worlds.twin.runProgram(&robotgpu.step_backward_program);
+    var scratch: robot.StepAdjointScratch = try .init(gpa, model);
+    defer scratch.deinit(gpa);
+    const numbers: []f32 = try gpa.alloc(f32, 6 * dof_count);
+    defer gpa.free(numbers);
+    const next_positions_bar: []f32 = numbers[0..dof_count];
+    const next_velocities_bar: []f32 = numbers[dof_count..][0..dof_count];
+    const positions_bar: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    const velocities_bar: []f32 = numbers[3 * dof_count ..][0..dof_count];
+    const applied_bar: []f32 = numbers[4 * dof_count ..][0..dof_count];
+    const got: []f32 = numbers[5 * dof_count ..][0..dof_count];
+    world = 0;
+    while (world < WorldsAtNewton.world_count) : (world += 1) {
+        for (next_positions_bar, next_velocities_bar, 0..) |*position_bar, *velocity_bar, dof| {
+            position_bar.* = testTreeNumber(world, dof, 0, position_salt);
+            velocity_bar.* = testTreeNumber(world, dof, 0, velocity_salt);
+        }
+        try worlds.forwardAt(world);
+        robot.stepBackward(
+            model,
+            &worlds.data,
+            next_positions_bar,
+            next_velocities_bar,
+            &scratch,
+            positions_bar,
+            velocities_bar,
+            applied_bar,
+        );
+        state.adjoint_position_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the step backwards: the old positions' cotangent", world, positions_bar, got);
+        state.adjoint_velocity_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the step backwards: the old velocities' cotangent", world, velocities_bar, got);
+        state.adjoint_multipliers.loadAll(world, got);
+        try expectBitwiseAlike("the step backwards: the applied forces' cotangent", world, applied_bar, got);
+    }
+}
+
+test "robotgpu: the step backwards on the twin is robot.zig's, bit for bit - Geno standing in the floor, damped" {
+    // nablamimic's N3b, robotgpu_plan.md v8's C2, whole: the step's every section in robot.zig's order, Geno's damped
+    // joints through the damped solve and its mass channel, his floor's rows through Newton's Hessian.
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    defer geno.deinit();
+    try expect(geno.model.has_dof_damping);
+    try expectTwinStepBackward(gpa, &geno.model);
+}
+
+/// THE SERVO's TARGET FOR A CHECK of its backward: world `world`'s pose as the floor checks give it
+/// (`giveRobotWorldInputs`), its joints turned a little - a displacement in velocity space of a tenth of a radian at
+/// most, none on a free root - into `out_target` (the model's coordinates).
+fn servoTargetFor(
+    model: *const robot.Model,
+    data: *robot.Data,
+    world: u32,
+    displacement: []f32,
+    out_target: []f32,
+) void {
+    giveRobotWorldInputs(model, data, world);
+    @memcpy(out_target, data.joint_positions);
+    const root_dofs: usize = robot.rootDofCount(model);
+    for (displacement, 0..) |*number, dof| {
+        const phase: f32 = 0.61 * float(dof + 1) + 2.1 * float(world);
+        number.* = if (dof < root_dofs) 0 else 0.1 * @sin(phase);
+    }
+    robot.integratePos(model, out_target, displacement, 1.0);
+}
+
+/// THE SERVO BACKWARDS ON THE TWIN, AGAINST ROBOT.ZIG's (nablamimic's N3b; the decision's backward after the step's):
+/// Geno's worlds at a step's start (`WorldsAtNewton`), the servo on toward each world's own target (`servoTargetFor`)
+/// at a bound low enough that some dofs' requests are clamped, the twin taken forward again with it (its errors, its
+/// accelerations, the root's solved), each world given its torques' cotangent (`testMultiplier`). The twin's servo
+/// backward (`servo_backward_program`) against robot.zig's (`robot.servoTorquesBackward`, `d` forward-current at the
+/// step's start, the same targets): the servo's reach to the positions and velocities (the channels) and the target's
+/// cotangent, to the bit. Returns the dofs clamped and those left free, over the worlds - both branches met, or the
+/// check compared one.
+fn expectTwinServoBackward(gpa: Allocator, simulated: *const robot.Model) ![2]usize {
+    var worlds: WorldsAtNewton = try .init(gpa, simulated);
+    defer worlds.deinit();
+    const model: *const robot.Model = &worlds.model;
+    const dof_count: usize = model.dof_count;
+    const twin: Twin = worlds.twin;
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const law: robot.ServoLaw = .{ .frequency = 20.0, .damping = 1.0, .max_acceleration = 150.0 };
+    robotgpu.g.P.options.servo = .toward_rest;
+    robotgpu.g.P.options.servo_frequency = law.frequency;
+    robotgpu.g.P.options.servo_damping = law.damping;
+    robotgpu.g.P.options.servo_max_acceleration = law.max_acceleration;
+    const numbers: []f32 = try gpa.alloc(f32, 7 * dof_count + model.coordinate_count);
+    defer gpa.free(numbers);
+    const displacement: []f32 = numbers[0..dof_count];
+    const torque_bar: []f32 = numbers[dof_count..][0..dof_count];
+    const positions_bar: []f32 = numbers[2 * dof_count ..][0..dof_count];
+    const velocities_bar: []f32 = numbers[3 * dof_count ..][0..dof_count];
+    const target_bar: []f32 = numbers[4 * dof_count ..][0..dof_count];
+    const target_velocity_bar: []f32 = numbers[5 * dof_count ..][0..dof_count];
+    const got: []f32 = numbers[6 * dof_count ..][0..dof_count];
+    const target: []f32 = numbers[7 * dof_count ..][0..model.coordinate_count];
+    var world: u32 = 0;
+    while (world < WorldsAtNewton.world_count) : (world += 1) {
+        servoTargetFor(model, &worlds.data, world, displacement, target);
+        state.servo_targets.storeAll(world, target);
+    }
+    twin.runProgram(&robotgpu.forward_again_program);
+    giveTwinMultipliers(twin, dof_count);
+    twin.runProgram(&robotgpu.servo_backward_program);
+    var scratch: robot.ServoAdjointScratch = try .init(gpa, model);
+    defer scratch.deinit(gpa);
+    var branches: [2]usize = .{ 0, 0 };
+    world = 0;
+    while (world < WorldsAtNewton.world_count) : (world += 1) {
+        servoTargetFor(model, &worlds.data, world, displacement, target);
+        for (torque_bar, 0..) |*bar, dof| {
+            bar.* = testMultiplier(world, @intCast(dof));
+        }
+        try worlds.forwardAt(world);
+        const outputs: robot.ServoCotangents = .{
+            .positions = positions_bar,
+            .velocities = velocities_bar,
+            .target = target_bar,
+            .target_velocity = target_velocity_bar,
+            .stiffness = &.{},
+        };
+        const timestep: f32 = model.opt.timestep;
+        robot.servoTorquesBackward(
+            model,
+            &worlds.data,
+            target,
+            null,
+            law,
+            null,
+            timestep,
+            torque_bar,
+            &scratch,
+            outputs,
+        );
+        for (scratch.clamped[robot.rootDofCount(model)..]) |is_clamped| {
+            branches[@intFromBool(!is_clamped)] += 1;
+        }
+        state.adjoint_channel_positions.loadAll(world, got);
+        try expectBitwiseAlike("the servo: its reach to the positions", world, positions_bar, got);
+        state.adjoint_channel_velocities.loadAll(world, got);
+        try expectBitwiseAlike("the servo: its reach to the velocities", world, velocities_bar, got);
+        state.adjoint_target_cotangents.loadAll(world, got);
+        try expectBitwiseAlike("the servo: the target's cotangent", world, target_bar, got);
+    }
+    return branches;
+}
+
+test "robotgpu: the servo backwards on the twin is robot.zig's, bit for bit - Geno, some dofs clamped, most free" {
+    // nablamimic's N3b, the decision's backward: the root's multipliers, nu' ID's gradient, M nu, the law dof by dof
+    // where its clamp left it free, the errors joint by joint.
+    const gpa: Allocator = testing_allocator;
+    var geno: robot_import.Imported = try modelFromMjcf(gpa, geno_xml);
+    defer geno.deinit();
+    const branches: [2]usize = try expectTwinServoBackward(gpa, &geno.model);
+    const clamped_dofs: usize = branches[0];
+    const free_dofs: usize = branches[1];
+    try expect(clamped_dofs > 0 and free_dofs > 0);
 }

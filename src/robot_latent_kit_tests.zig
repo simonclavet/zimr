@@ -37,6 +37,7 @@ const dot4 = zm.dot4;
 const rbt = @import("robot");
 const track = @import("robot_track.zig");
 const track_resident = @import("robot_track_resident.zig");
+const track_gradient = @import("robot_track_gradient.zig");
 const robotgpu = @import("robotgpu.zig");
 const dance = @import("robot_dance.zig");
 const latent = @import("robot_latent.zig");
@@ -7576,7 +7577,7 @@ fn giveTwinStartBins(
 /// WHERE A FLEET AND THE DEVICE's TWIN FIRST DIFFER, named: one quantity of one world, compared number by number by
 /// bit pattern (a negative zero is not a positive one), the first difference printed with the decision, the world, the
 /// quantity's name, the index and both values - so a mismatch says what it is the moment it appears.
-fn expectWorldNumbersAlike(
+pub fn expectWorldNumbersAlike(
     name: []const u8,
     decision: usize,
     env: usize,
@@ -7718,9 +7719,49 @@ const WorldArrayClasses = struct {
         "limit_candidate_active",              "floor_slot_filled",          "constraint_row_kind",
         "constraint_row_source",               "constraint_row_count",       "constraint_jacobian_dofs",
         "constraint_jacobian_nonzero_count",   "newton_iterations",          "newton_line_evaluations",
+        "constraint_row_active",
+    };
+    /// THE STEP RECORD (nablamimic's N3b): each recorded physics step's start and aim, kept for its backward - compared
+    /// with the CPU fleet's window record, step by step, where a recorded decision keeps them
+    /// (`expectTwinStepRecordIsTheFleets`); never copied, and nothing a world carries.
+    const step_record = [_][]const u8{
+        "step_record_positions",      "step_record_velocities",  "step_record_warm_accelerations",
+        "step_record_applied_before", "step_record_applied",     "step_record_reference_poses",
+        "step_record_row_counts",     "step_record_active_rows",
+    };
+    /// THE STEP's BACKWARD (nablamimic's N3b): its own numbers, a dof each - checked against robot.zig's functions
+    /// where its kernels are (robotgpu_tests); nothing a world carries, and never copied.
+    const step_backward = [_][]const u8{
+        "adjoint_velocity_changes",              "adjoint_next_velocities",
+        "adjoint_next_position_cotangents",      "adjoint_next_velocity_cotangents",
+        "adjoint_position_cotangents",           "adjoint_velocity_cotangents",
+        "adjoint_multipliers",                   "adjoint_contact_distance_bars",
+        "adjoint_contact_point_bars",            "adjoint_contact_first_tangent_bars",
+        "adjoint_contact_second_tangent_bars",   "adjoint_channel_velocities",
+        "adjoint_axis_cotangents",               "adjoint_body_wrenches",
+        "adjoint_inertia_cotangents",            "adjoint_channel_positions",
+        "adjoint_tree_accelerations",            "adjoint_tree_forces",
+        "adjoint_force_cotangents",              "adjoint_acceleration_cotangents",
+        "adjoint_body_velocity_cotangents",      "adjoint_axis_rate_cotangents",
+        "adjoint_damped_solutions",              "adjoint_answer_cotangents",
+        "adjoint_mass_accelerations",            "adjoint_hessian",
+        "adjoint_servo_multipliers",             "adjoint_servo_mass_multipliers",
+        "adjoint_error_cotangents",              "adjoint_target_cotangents",
+        "adjoint_target_velocity_cotangents",    "adjoint_stiffness_cotangents",
+        "adjoint_applied_cotangents",            "adjoint_given_cotangents",
+        "adjoint_chosen_cotangents",             "adjoint_given_before_cotangents",
+        "adjoint_body_state_poses",              "adjoint_body_state_motions",
+        "decision_record_tracking",              "decision_record_tracking_positions",
+        "decision_record_tracking_velocities",   "decision_record_termination",
+        "decision_record_termination_positions", "decision_record_termination_velocities",
+        "decision_record_ended",                 "decision_record_survivals",
+        "decision_record_tracking_weights",      "decision_record_termination_weights",
+        "window_choice_gradients",               "stood_positions",
+        "stood_velocities",                      "stood_warm_accelerations",
+        "stood_applied_actions",
     };
     const all = carried ++ compared_composed ++ decision_results ++ compared_by_caller ++ twin_scratch ++
-        recomputed_each_step;
+        recomputed_each_step ++ step_record ++ step_backward;
 
     /// How many lists name `name`.
     fn timesNamed(comptime name: []const u8) usize {
@@ -8117,8 +8158,11 @@ fn expectTrackingAlike(
 /// the same reference features and bodies, and every setting the fleet's options and task say - with `command` the
 /// fleet's command form (`track.CommandForm`), every world of the twin commanded by pose with a fleet commanded so.
 /// `init` works in place, as the fleet holds pointers into `setup`; `deinit` frees everything it made.
-const MatchedFleetAndTwin = struct {
+pub const MatchedFleetAndTwin = struct {
+    /// The test humanoid and its clip, when `init` or `initShaped` loaded them (`owns_setup`); left as it was when the
+    /// caller gave its own model and clip (`initOn`).
     setup: FleetSetup,
+    owns_setup: bool,
     fleet: *track.Fleet,
     poses: []f32,
     features: []f32,
@@ -8131,6 +8175,8 @@ const MatchedFleetAndTwin = struct {
     /// starts' check being that both sides begin on the same one. A fleet with fallen starts is given the same table
     /// (`expectTwinRestartsAreTheFleets`); with none, the table is never drawn from.
     const lying_frame_numbers = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    /// The physics steps of each decision, on both sides (`physics_steps`): what a step record's window is sized by.
+    pub const decision_physics_steps: u32 = 2;
 
     fn init(
         matched: *MatchedFleetAndTwin,
@@ -8138,15 +8184,41 @@ const MatchedFleetAndTwin = struct {
         limb_stiffness: bool,
         command: track.CommandForm,
     ) !void {
+        const default_shape: robotgpu.SimShape = .{};
+        try matched.initShaped(gpa, limb_stiffness, command, default_shape);
+    }
+
+    /// `init`, the twin made with `shape` (`robotgpu.SimShape`) - a step record's physics steps among it.
+    fn initShaped(
+        matched: *MatchedFleetAndTwin,
+        gpa: Allocator,
+        limb_stiffness: bool,
+        command: track.CommandForm,
+        shape: robotgpu.SimShape,
+    ) !void {
         try matched.setup.init(gpa);
         errdefer matched.setup.deinit();
-        const setup: *FleetSetup = &matched.setup;
-        const m: *rbt.Model = &setup.imported.model;
+        const m: *rbt.Model = &matched.setup.imported.model;
+        try matched.initOn(gpa, m, &matched.setup.clip, limb_stiffness, command, shape);
+        matched.owns_setup = true;
+    }
+
+    /// `initShaped` on the caller's model and clip - Geno's (`robot_geno.GenoTask`), say - which outlive the pair;
+    /// `setup` is left as it was, not owned.
+    pub fn initOn(
+        matched: *MatchedFleetAndTwin,
+        gpa: Allocator,
+        m: *rbt.Model,
+        clip: *dance.Clip,
+        limb_stiffness: bool,
+        command: track.CommandForm,
+        shape: robotgpu.SimShape,
+    ) !void {
         // The device's servo steps at the model's timestep, the fleet's at its clip's frame time: the two made one.
-        setup.clip.frame_time = m.opt.timestep;
+        clip.frame_time = m.opt.timestep;
         const world_count: u32 = 2;
-        const physics_steps: u32 = 2;
-        const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &.{&setup.clip}, .{
+        const physics_steps: u32 = decision_physics_steps;
+        const fleet: *track.Fleet = try track.Fleet.init(gpa, m, &.{clip}, .{
             .envs = world_count,
             .capacity = 32,
             .decide_every = physics_steps,
@@ -8176,7 +8248,6 @@ const MatchedFleetAndTwin = struct {
             fleet.startAt(env, 0, frame);
         }
         // The clip as the device takes it: each frame the model's coordinates (the pose `applyAction` reads).
-        const clip: *const dance.Clip = &setup.clip;
         const root_len: usize = clip.nq - m.coordinate_count;
         const poses: []f32 = try gpa.alloc(f32, clip.frame_count * m.coordinate_count);
         errdefer gpa.free(poses);
@@ -8206,7 +8277,7 @@ const MatchedFleetAndTwin = struct {
             .reference_bodies = reference_bodies,
             .lying_frames = &lying_frame_numbers,
         }};
-        const twin: robotgpu.CpuTwin = try .initTracking(m, world_count, &clips);
+        const twin: robotgpu.CpuTwin = try .initTrackingShaped(m, world_count, &clips, shape);
         // Every setting the fleet's options and task say, mirrored in one call.
         try twin.setTracking(fleet.trackingSettings(.{}));
         // The twin's worlds where the fleet's characters start, everything they carry, and checked so at once - nothing
@@ -8217,6 +8288,7 @@ const MatchedFleetAndTwin = struct {
         try expectWorldsAlike(fleet, twin, .before_any_decision, 0, scratch);
         matched.* = .{
             .setup = matched.setup,
+            .owns_setup = false,
             .fleet = fleet,
             .poses = poses,
             .features = features,
@@ -8227,12 +8299,14 @@ const MatchedFleetAndTwin = struct {
         };
     }
 
-    fn deinit(matched: *MatchedFleetAndTwin, gpa: Allocator) void {
+    pub fn deinit(matched: *MatchedFleetAndTwin, gpa: Allocator) void {
         gpa.free(matched.reference_bodies);
         gpa.free(matched.features);
         gpa.free(matched.poses);
         matched.fleet.deinit();
-        matched.setup.deinit();
+        if (matched.owns_setup) {
+            matched.setup.deinit();
+        }
     }
 };
 
@@ -8324,7 +8398,7 @@ fn holdCharacterOnItsReference(
 /// in every character, number and decision - written into its row of `actions` (the fleet's step reads it) and stored
 /// into the twin's world. `actions` holds the fleet's width per character: with the limbs' stiffness off, the twin's
 /// room for the limbs is left as it is.
-fn giveBothTheSameAction(
+pub fn giveBothTheSameAction(
     fleet: *const track.Fleet,
     twin: robotgpu.CpuTwin,
     character: usize,
@@ -8496,6 +8570,209 @@ test "the twin's decision commanded by pose is the CPU fleet's, bit for bit - be
     const gpa: Allocator = testing_allocator;
     try expectTwinDecisionsAreTheFleets(gpa, false, .pose);
     try expectTwinDecisionsAreTheFleets(gpa, true, .pose);
+}
+
+/// ONE WHOLE RECORDED DECISION ON BOTH SIDES (`stepBothOneDecision`, recorded): the fleet's step keeping its
+/// recording, which the caller set (`track.Fleet.recording`), and the twin's at the window's decision
+/// `recorded_decision` (`CpuTwin.stepRecordedDecision`).
+pub fn stepBothOneRecordedDecision(
+    matched: *const MatchedFleetAndTwin,
+    actions: []const f32,
+    recorded_decision: u32,
+) void {
+    const fleet: *track.Fleet = matched.fleet;
+    _ = fleet.step(actions);
+    const decided_clock: robotgpu.DecisionClock = .{
+        .number = fleet.decision_number,
+        .push_top_share = fleet.pushTopShare(),
+    };
+    matched.twin.stepRecordedDecision(matched.physics_steps, decided_clock, recorded_decision);
+}
+
+/// World `world`'s step `place` of the twin's step record `record`, `step_numbers` numbers a step, its first
+/// `out.len` into `out` - an action's, where the twin keeps room for the limbs' stiffnesses the fleet's action has not.
+fn loadRecordedStep(
+    comptime record_kind: robotgpu.ItemKind,
+    record: robotgpu.WorldArray(.world_f, record_kind),
+    world: u32,
+    place: u32,
+    step_numbers: u32,
+    out: []f32,
+) void {
+    for (out, 0..) |*number, offset| {
+        const item: u32 = place * step_numbers + @as(u32, @intCast(offset));
+        number.* = record.load(world, item);
+    }
+}
+
+/// THE ROWS THAT PUSHED, ALIKE: a recorded step's flags as the fleet keeps them (`StepRecord.active_rows`, its count's
+/// worth) against the twin's (`step_record_active_rows`, from `first_kept_row`), the first difference named. Returns
+/// how many pushed.
+fn expectPushingRowsAlike(
+    decision: usize,
+    env: usize,
+    fleet_flags: []const bool,
+    twin_flags: robotgpu.WorldArray(.world_u, .step_record_rows),
+    first_kept_row: u32,
+) !usize {
+    var pushing: usize = 0;
+    for (fleet_flags, 0..) |fleet_pushes, row| {
+        const twin_flag: u32 = twin_flags.load(@intCast(env), first_kept_row + @as(u32, @intCast(row)));
+        const twin_pushes: bool = twin_flag != 0;
+        if (fleet_pushes != twin_pushes) {
+            report.failure("\nrecords differ at decision {d}, world {d}: row {d} pushes, fleet {} twin {}\n", .{
+                decision,
+                env,
+                row,
+                fleet_pushes,
+                twin_pushes,
+            });
+            return error.WorldsDiffer;
+        }
+        pushing += @intFromBool(fleet_pushes);
+    }
+    return pushing;
+}
+
+/// THE TWIN's STEP RECORD AGAINST THE CPU FLEET's (nablamimic's N3b; robotgpu_plan.md v8, C1): the matched fleet and
+/// twin of `expectTwinDecisionsAreTheFleets` (`MatchedFleetAndTwin`), the twin made with a record of a window of three
+/// decisions, the fleet keeping each into a window of the CPU learner's (`track_gradient.Window.recordingOf`). Each
+/// decision given the same actions on both - the last large enough for one character's targets to be clamped in their
+/// boxes, or, commanded by pose, to run past every range's ends - and after each, every physics step's record alike to
+/// the bit: where it began (the coordinates and velocities, Newton's warm start, the filter's state before it) and what
+/// it aimed at and met (the action applied, the reference a step ahead, the rows' count and which of them pushed). And
+/// the record holds what the comparison needs, or it compared nothing: rows in some step, some row pushing, and the
+/// filter moving some number between a step's start and its end.
+fn expectTwinStepRecordIsTheFleets(
+    gpa: Allocator,
+    limb_stiffness: bool,
+    command: track.CommandForm,
+) !void {
+    const recorded_decisions: u32 = 3;
+    const shape: robotgpu.SimShape = .{
+        .recorded_steps = recorded_decisions * MatchedFleetAndTwin.decision_physics_steps,
+    };
+    var matched: MatchedFleetAndTwin = undefined;
+    try matched.initShaped(gpa, limb_stiffness, command, shape);
+    defer matched.deinit(gpa);
+    const m: *rbt.Model = &matched.setup.imported.model;
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    const physics_steps: u32 = matched.physics_steps;
+    const width: usize = fleet.action_width;
+    var window: track_gradient.Window = try .init(gpa, m, .{
+        .characters = world_count,
+        .action_width = width,
+        .condition_width = 1,
+        .physics_steps = physics_steps,
+        .tasks = 1,
+    }, .{ .decisions = recorded_decisions });
+    defer window.deinit();
+    const actions: []f32 = try gpa.alloc(f32, world_count * width);
+    defer gpa.free(actions);
+    // One step of one of the twin's record arrays at a time: the longest, an action or a pose's coordinates.
+    const twin_numbers: []f32 = try gpa.alloc(f32, @max(m.coordinate_count, width));
+    defer gpa.free(twin_numbers);
+    const positions: []f32 = twin_numbers[0..m.coordinate_count];
+    const dof_numbers: []f32 = twin_numbers[0..m.dof_count];
+    const action_numbers: []f32 = twin_numbers[0..width];
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const integers: robotgpu.WorldIntegersLayout = twin.layout.world_u;
+    // The twin's record, each array's numbers a step: an action's with the limbs' room, whatever the fleet's width.
+    const coordinate_step: u32 = twin.counts.coordinate_count;
+    const dof_step: u32 = twin.counts.dof_count;
+    const action_step: u32 = twin.counts.action_count;
+    const row_capacity: u32 = twin.counts.constraint_capacity;
+    var rows_kept: usize = 0;
+    var pushing_rows_kept: usize = 0;
+    var numbers_filtered: usize = 0;
+    const clamped_character: usize = 1;
+    for (0..recorded_decisions) |decision| {
+        const clamps_now: bool = decision + 1 == recorded_decisions;
+        for (0..world_count) |character| {
+            const asks_past_its_boxes: bool = clamps_now and character == clamped_character;
+            const size: f32 = if (asks_past_its_boxes) 6.0 else 0.5;
+            giveBothTheSameAction(fleet, twin, character, decision, size, actions);
+        }
+        // The decision's record alone: the humanoid's bodies hold several joints each, where the decision end's
+        // measures do not go (`track.StepRecording.measures_decision_end`).
+        var recording: track.StepRecording = window.recordingOf(decision);
+        recording.measures_decision_end = false;
+        fleet.recording = recording;
+        stepBothOneRecordedDecision(&matched, actions, @intCast(decision));
+        fleet.recording = null;
+        // No episode ends in these decisions: every record is of a character in its own episode.
+        for (fleet.dones[0..world_count]) |done| {
+            try expect(!done);
+        }
+        for (0..world_count) |env| {
+            const world: u32 = @intCast(env);
+            const record: *const track.DecisionRecord = &window.records[window.rowOf(decision, env)];
+            for (record.steps, 0..) |kept, step| {
+                const place: u32 = @as(u32, @intCast(decision)) * physics_steps + @as(u32, @intCast(step));
+                const positions_record = state.step_record_positions;
+                loadRecordedStep(.step_record_coordinates, positions_record, world, place, coordinate_step, positions);
+                try expectWorldNumbersAlike("step_record_positions", decision, env, kept.positions, positions);
+                const velocities_record = state.step_record_velocities;
+                loadRecordedStep(.step_record_dofs, velocities_record, world, place, dof_step, dof_numbers);
+                try expectWorldNumbersAlike("step_record_velocities", decision, env, kept.velocities, dof_numbers);
+                const warm_record = state.step_record_warm_accelerations;
+                loadRecordedStep(.step_record_dofs, warm_record, world, place, dof_step, dof_numbers);
+                try expectWorldNumbersAlike(
+                    "step_record_warm_accelerations",
+                    decision,
+                    env,
+                    kept.warm_accelerations,
+                    dof_numbers,
+                );
+                const before_record = state.step_record_applied_before;
+                loadRecordedStep(.step_record_actions, before_record, world, place, action_step, action_numbers);
+                try expectWorldNumbersAlike(
+                    "step_record_applied_before",
+                    decision,
+                    env,
+                    kept.applied_before,
+                    action_numbers,
+                );
+                const applied_record = state.step_record_applied;
+                loadRecordedStep(.step_record_actions, applied_record, world, place, action_step, action_numbers);
+                try expectWorldNumbersAlike("step_record_applied", decision, env, kept.applied, action_numbers);
+                const reference_record = state.step_record_reference_poses;
+                loadRecordedStep(.step_record_coordinates, reference_record, world, place, coordinate_step, positions);
+                try expectWorldNumbersAlike(
+                    "step_record_reference_poses",
+                    decision,
+                    env,
+                    kept.reference_pose,
+                    positions,
+                );
+                const row_count: u32 = integers.step_record_row_counts.load(world, place);
+                try expectWorldCountAlike("step_record_row_counts", decision, env, kept.row_count, row_count);
+                const fleet_flags: []const bool = kept.active_rows[0..row_count];
+                const twin_flags = integers.step_record_active_rows;
+                const first_kept_row: u32 = place * row_capacity;
+                pushing_rows_kept += try expectPushingRowsAlike(decision, env, fleet_flags, twin_flags, first_kept_row);
+                rows_kept += row_count;
+                for (kept.applied_before, kept.applied) |before, applied| {
+                    numbers_filtered += @intFromBool(before != applied);
+                }
+            }
+        }
+    }
+    // What the comparisons compared: rows, a row that pushed, a filter that moved.
+    try expect(rows_kept > 0);
+    try expect(pushing_rows_kept > 0);
+    try expect(numbers_filtered > 0);
+}
+
+test "the twin's step record is the CPU fleet's, bit for bit - three decisions of a window, each step's start and aim" {
+    // nablamimic's N3b record: each physics step kept on the device as the CPU learner's window keeps it - the offsets
+    // alone, the offsets with a stiffness per limb, and commanded by pose, along its ramp.
+    const gpa: Allocator = testing_allocator;
+    try expectTwinStepRecordIsTheFleets(gpa, false, .tracker);
+    try expectTwinStepRecordIsTheFleets(gpa, true, .tracker);
+    try expectTwinStepRecordIsTheFleets(gpa, true, .pose);
 }
 
 test "the twin's action before, as a tracker's: a tracker's own action; a pose world's, the host's offsets for it" {

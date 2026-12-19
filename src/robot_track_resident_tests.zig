@@ -32,6 +32,7 @@ const track_gradient = @import("robot_track_gradient.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const lab = @import("robot_lab.zig");
 const robot_geno = @import("robot_geno.zig");
+const robotgpu = @import("robotgpu.zig");
 const rbt = @import("robot");
 const robot_policy = @import("robot_policy.zig");
 
@@ -6440,6 +6441,373 @@ test "robot_track_resident: the candidates' batches at their share of the world 
         try expect(!resident.dueAtShare(update, 0.0));
         try expect(resident.dueAtShare(update, 1.0));
     }
+}
+
+/// World `world`'s numbers of `array`, its first `out.len`, into `out`.
+fn loadWorldRow(
+    comptime kind: robotgpu.ItemKind,
+    array: robotgpu.WorldArray(.world_f, kind),
+    world: u32,
+    out: []f32,
+) void {
+    for (out, 0..) |*number, index| {
+        number.* = array.load(world, @intCast(index));
+    }
+}
+
+/// A SINE's NUMBERS FOR A CHECK: `numbers[i]` = `size` sin(0.9 i + `phase`) - different in every number, the same
+/// on both sides of a comparison.
+fn fillWithSine(numbers: []f32, size: f32, phase: f32) void {
+    for (numbers, 0..) |*number, index| {
+        number.* = size * @sin(0.9 * float(index) + phase);
+    }
+}
+
+/// THE TWIN's DECISION END AND BACKWARD AGAINST THE CPU FLEET's (nablamimic's N3b; robotgpu_plan.md v8, C2 and C3):
+/// Geno on the dance, two worlds - the rows' backward takes the floor's contacts alone and a body of one joint at most,
+/// which the small test humanoid is not - its fleet and twin matched (`kit_tests.MatchedFleetAndTwin`), the twin made
+/// with a record of one decision. The decision given the same actions on both and recorded, the second character's
+/// large enough for its targets to be held (in their boxes and ranges; commanded by pose, past every range's ends):
+///
+///     its end       measured on both (the fleet's `keepDecisionEnd`, the twin's `keep_decision_end_program`):
+///                   SuperMimic's tracking and soft termination, and each one's gradient in the positions and the
+///                   velocities, alike to the bit, every world - the joint-limit penalty left out, as the window's
+///                   default leaves it
+///     its backward  taken on both from the same cotangents at its end, a sine's numbers: the fleet's
+///                   `decisionBackward`, the twin's `runDecisionBackward`. The cotangents at the decision's start
+///                   alike to the bit, every world: the positions' and the velocities', the applied action's before
+///                   it, the choice's and the given action's before
+///
+/// And the comparison compared something: some row pushed in the decision, the choice's cotangent is not all zero, and
+/// neither are the two gradients at its end.
+fn expectTwinDecisionBackwardIsTheFleets(gpa: Allocator, command: track.CommandForm) !void {
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    // The rows' backward holds each row's inertia: the reference pose's (`rbt.contactRowsBackward`).
+    m.opt.constraint_inertia = .reference_pose;
+    // The dance's first two seconds: the whole ten would not fit the tests' model arena beside Geno.
+    var clip: dance.Clip = try task.clip.window(0, 120);
+    defer clip.deinit();
+    const physics_steps: u32 = kit_tests.MatchedFleetAndTwin.decision_physics_steps;
+    const shape: robotgpu.SimShape = .{ .recorded_steps = physics_steps, .recorded_decisions = 1 };
+    var matched: kit_tests.MatchedFleetAndTwin = undefined;
+    try matched.initOn(gpa, m, &clip, true, command, shape);
+    defer matched.deinit(gpa);
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    const width: usize = fleet.action_width;
+    try expectEqual(@as(usize, twin.counts.action_count), width);
+    var window: track_gradient.Window = try .init(gpa, m, .{
+        .characters = world_count,
+        .action_width = width,
+        .condition_width = 1,
+        .physics_steps = physics_steps,
+        .tasks = 1,
+    }, .{ .decisions = 1 });
+    defer window.deinit();
+    // The decision, recorded on both sides.
+    const actions: []f32 = try gpa.alloc(f32, world_count * width);
+    defer gpa.free(actions);
+    const held_character: usize = 1;
+    for (0..world_count) |character| {
+        const size: f32 = if (character == held_character) 6.0 else 0.5;
+        kit_tests.giveBothTheSameAction(fleet, twin, character, 0, size, actions);
+    }
+    const recording: track.StepRecording = window.recordingOf(0);
+    try expect(recording.measures_decision_end and !recording.counts_joint_limit);
+    fleet.recording = recording;
+    kit_tests.stepBothOneRecordedDecision(&matched, actions, 0);
+    fleet.recording = null;
+    for (fleet.dones[0..world_count]) |done| {
+        try expect(!done);
+    }
+    // Its end, measured on both.
+    const dof_count: usize = m.dof_count;
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const end_numbers_twin: []f32 = try gpa.alloc(f32, dof_count);
+    defer gpa.free(end_numbers_twin);
+    var gradients_reached: usize = 0;
+    for (0..world_count) |env| {
+        const world: u32 = @intCast(env);
+        const row: usize = window.rowOf(0, env);
+        const twin_tracking: [1]f32 = .{state.decision_record_tracking.load(world, 0)};
+        try kit_tests.expectWorldNumbersAlike("end's tracking", 0, env, window.tracking[row..][0..1], &twin_tracking);
+        const twin_termination: [1]f32 = .{state.decision_record_termination.load(world, 0)};
+        const fleet_termination: []const f32 = window.termination[row..][0..1];
+        try kit_tests.expectWorldNumbersAlike("end's termination", 0, env, fleet_termination, &twin_termination);
+        const gradients = [_]struct { name: []const u8, fleet: []const f32, twin: robotgpu.DecisionRecordDofs }{
+            .{
+                .name = "tracking's position gradient",
+                .fleet = window.tracking_positions,
+                .twin = state.decision_record_tracking_positions,
+            },
+            .{
+                .name = "tracking's velocity gradient",
+                .fleet = window.tracking_velocities,
+                .twin = state.decision_record_tracking_velocities,
+            },
+            .{
+                .name = "termination's position gradient",
+                .fleet = window.termination_positions,
+                .twin = state.decision_record_termination_positions,
+            },
+            .{
+                .name = "termination's velocity gradient",
+                .fleet = window.termination_velocities,
+                .twin = state.decision_record_termination_velocities,
+            },
+        };
+        for (gradients) |gradient| {
+            const fleet_numbers: []const f32 = gradient.fleet[row * dof_count ..][0..dof_count];
+            loadWorldRow(.decision_record_dofs, gradient.twin, world, end_numbers_twin);
+            try kit_tests.expectWorldNumbersAlike(gradient.name, 0, env, fleet_numbers, end_numbers_twin);
+            for (fleet_numbers) |number| {
+                gradients_reached += @intFromBool(number != 0);
+            }
+        }
+    }
+    try expect(gradients_reached > 0);
+    // The decision's blend at shares of its own on both sides.
+    const shares: track.DecisionShares = .{ .offsets = 0.7, .stiffnesses = 0.4 };
+    try twin.setTracking(fleet.trackingSettings(.{ .offsets = shares.offsets, .stiffness = shares.stiffnesses }));
+    // The cotangents at the decision's end, a sine's: the fleet's, and the same into each of the twin's worlds.
+    const end_numbers: []f32 = try gpa.alloc(f32, 2 * dof_count + 2 * width);
+    defer gpa.free(end_numbers);
+    const at_end: track.DecisionEndCotangents = .{
+        .positions = end_numbers[0..dof_count],
+        .velocities = end_numbers[dof_count..][0..dof_count],
+        .applied = end_numbers[2 * dof_count ..][0..width],
+        .given = end_numbers[2 * dof_count + width ..][0..width],
+    };
+    fillWithSine(end_numbers, 1.0, 0.3);
+    for (0..world_count) |env| {
+        const world: u32 = @intCast(env);
+        for (at_end.positions, at_end.velocities, 0..) |position_bar, velocity_bar, dof| {
+            state.adjoint_next_position_cotangents.store(world, @intCast(dof), position_bar);
+            state.adjoint_next_velocity_cotangents.store(world, @intCast(dof), velocity_bar);
+        }
+        for (at_end.applied, at_end.given, 0..) |applied_bar, given_bar, number| {
+            state.adjoint_applied_cotangents.store(world, @intCast(number), applied_bar);
+            state.adjoint_given_cotangents.store(world, @intCast(number), given_bar);
+        }
+    }
+    twin.runDecisionBackward(physics_steps, 0);
+    // The fleet's, a world at a time, against the twin's.
+    var scratch: track.DecisionAdjointScratch = try .init(gpa, m, width);
+    defer scratch.deinit(gpa);
+    const start_numbers: []f32 = try gpa.alloc(f32, 2 * dof_count + 3 * width);
+    defer gpa.free(start_numbers);
+    const out: track.DecisionStartCotangents = .{
+        .positions = start_numbers[0..dof_count],
+        .velocities = start_numbers[dof_count..][0..dof_count],
+        .chosen = start_numbers[2 * dof_count ..][0..width],
+        .given_before = start_numbers[2 * dof_count + width ..][0..width],
+        .applied_before = start_numbers[2 * dof_count + 2 * width ..][0..width],
+    };
+    const twin_numbers: []f32 = try gpa.alloc(f32, @max(dof_count, width));
+    defer gpa.free(twin_numbers);
+    var pushing_rows: usize = 0;
+    var chosen_reached: usize = 0;
+    for (0..world_count) |env| {
+        const world: u32 = @intCast(env);
+        const record: *const track.DecisionRecord = &window.records[window.rowOf(0, env)];
+        for (record.steps) |kept| {
+            for (kept.active_rows[0..kept.row_count]) |pushes| {
+                pushing_rows += @intFromBool(pushes);
+            }
+        }
+        try fleet.decisionBackward(env, record, shares, at_end, &scratch, out);
+        const twin_dofs: []f32 = twin_numbers[0..dof_count];
+        const twin_actions: []f32 = twin_numbers[0..width];
+        loadWorldRow(.adjoint_dofs, state.adjoint_next_position_cotangents, world, twin_dofs);
+        try kit_tests.expectWorldNumbersAlike("start's position cotangents", 0, env, out.positions, twin_dofs);
+        loadWorldRow(.adjoint_dofs, state.adjoint_next_velocity_cotangents, world, twin_dofs);
+        try kit_tests.expectWorldNumbersAlike("start's velocity cotangents", 0, env, out.velocities, twin_dofs);
+        loadWorldRow(.adjoint_actions, state.adjoint_applied_cotangents, world, twin_actions);
+        try kit_tests.expectWorldNumbersAlike("applied before's cotangents", 0, env, out.applied_before, twin_actions);
+        loadWorldRow(.adjoint_actions, state.adjoint_chosen_cotangents, world, twin_actions);
+        try kit_tests.expectWorldNumbersAlike("choice's cotangents", 0, env, out.chosen, twin_actions);
+        loadWorldRow(.adjoint_actions, state.adjoint_given_before_cotangents, world, twin_actions);
+        try kit_tests.expectWorldNumbersAlike("given before's cotangents", 0, env, out.given_before, twin_actions);
+        for (out.chosen) |chosen_bar| {
+            chosen_reached += @intFromBool(chosen_bar != 0);
+        }
+    }
+    try expect(pushing_rows > 0);
+    try expect(chosen_reached > 0);
+}
+
+test "robot_track_resident: the twin's decision end and backward are the CPU fleet's, bit for bit - Geno" {
+    // nablamimic's N3b, a recorded decision measured at its end and taken back on the device's twin by robot.zig's own
+    // arithmetic: its end's tracking and termination with their gradients; its steps last first from their record, the
+    // servo, the targets through their holds, the physics-rate filter, the blend.
+    const gpa: Allocator = testing_allocator;
+    try expectTwinDecisionBackwardIsTheFleets(gpa, .tracker);
+    try expectTwinDecisionBackwardIsTheFleets(gpa, .pose);
+}
+
+/// Where each of the twin's first `world_count` worlds stands - its coordinates, velocities, warm start and applied
+/// action, one after another - a world's block after another, into `out`.
+fn loadStoodWorlds(twin: robotgpu.CpuTwin, world_count: u32, out: []f32) void {
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const counts: robotgpu.Counts = twin.counts;
+    const block: usize = counts.coordinate_count + 2 * counts.dof_count + counts.action_count;
+    for (0..world_count) |env| {
+        const world: u32 = @intCast(env);
+        var numbers: []f32 = out[env * block ..][0..block];
+        loadWorldRow(.coordinates, state.joint_positions, world, numbers[0..counts.coordinate_count]);
+        numbers = numbers[counts.coordinate_count..];
+        loadWorldRow(.dofs, state.joint_velocities, world, numbers[0..counts.dof_count]);
+        numbers = numbers[counts.dof_count..];
+        loadWorldRow(.dofs, state.warmstart_accelerations, world, numbers[0..counts.dof_count]);
+        numbers = numbers[counts.dof_count..];
+        loadWorldRow(.actions, state.applied_actions, world, numbers[0..counts.action_count]);
+    }
+}
+
+/// THE TWIN's WINDOW WALKED BACK AGAINST THE CPU WINDOW's (nablamimic's N4 on the device; robotgpu_plan.md v8, C3):
+/// Geno's matched fleet and twin as above, the twin made with a record of a window of three decisions, every episode
+/// capped at two decisions - so each world's episode ends at the window's second decision and begins again for its
+/// third: two pieces, the second walked back from nothing. Each decision given the same actions on both - the last
+/// one's large for the second character - recorded, its end measured, its episode's end kept
+/// (`track_gradient.Window.keepEnds`). Then the window walked back on both, at the decision's blend's own shares: the
+/// CPU window's `backward` (its pieces, SuperMimic's survival over each, the ends weighted, `Fleet.windowBackward`),
+/// and the twin's `runWindowBackward`, its value of being alive taken from the twin's own record as the window takes
+/// its own (`finiteMeanOf` over the rows, in the window's row order). Alike to the bit, every row: each decision's
+/// tracking weight, and each choice's gradient. And each world is put back where it stood: its coordinates, velocities,
+/// warm start and applied action after the walk are those before it, to the bit.
+fn expectTwinWindowBackwardIsTheFleets(gpa: Allocator, command: track.CommandForm) !void {
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask =
+        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    // The rows' backward holds each row's inertia: the reference pose's (`rbt.contactRowsBackward`).
+    m.opt.constraint_inertia = .reference_pose;
+    var clip: dance.Clip = try task.clip.window(0, 120);
+    defer clip.deinit();
+    const physics_steps: u32 = kit_tests.MatchedFleetAndTwin.decision_physics_steps;
+    const window_decisions: u32 = 3;
+    const shape: robotgpu.SimShape = .{
+        .recorded_steps = window_decisions * physics_steps,
+        .recorded_decisions = window_decisions,
+    };
+    var matched: kit_tests.MatchedFleetAndTwin = undefined;
+    try matched.initOn(gpa, m, &clip, true, command, shape);
+    defer matched.deinit(gpa);
+    const fleet: *track.Fleet = matched.fleet;
+    const twin: robotgpu.CpuTwin = matched.twin;
+    const world_count: u32 = matched.world_count;
+    const width: usize = fleet.action_width;
+    // Every episode capped at two decisions, on both: a piece ends inside the window.
+    const capped_decision: usize = 1;
+    fleet.options.max_steps = capped_decision + 1;
+    try twin.setTracking(fleet.trackingSettings(.{}));
+    var window: track_gradient.Window = try .init(gpa, m, .{
+        .characters = world_count,
+        .action_width = width,
+        .condition_width = 1,
+        .physics_steps = physics_steps,
+        .tasks = 1,
+    }, .{ .decisions = window_decisions });
+    defer window.deinit();
+    // The window, recorded on both.
+    const actions: []f32 = try gpa.alloc(f32, world_count * width);
+    defer gpa.free(actions);
+    const held_character: usize = 1;
+    for (0..window_decisions) |decision| {
+        const holds_now: bool = decision + 1 == window_decisions;
+        for (0..world_count) |character| {
+            const size: f32 = if (holds_now and character == held_character) 6.0 else 0.5;
+            kit_tests.giveBothTheSameAction(fleet, twin, character, decision, size, actions);
+        }
+        fleet.recording = window.recordingOf(decision);
+        kit_tests.stepBothOneRecordedDecision(&matched, actions, @intCast(decision));
+        fleet.recording = null;
+        window.keepEnds(decision, fleet.dones[0..world_count]);
+    }
+    // The case is met: each world's episode ended at the capped decision, and only there.
+    for (0..window_decisions) |decision| {
+        for (0..world_count) |env| {
+            const ended_here: bool = window.ended[window.rowOf(decision, env)];
+            try expectEqual(decision == capped_decision, ended_here);
+        }
+    }
+    // Where the twin's worlds stand before the walk.
+    const state: robotgpu.WorldStateLayout = twin.layout.world_f;
+    const stood_numbers: usize = m.coordinate_count + 2 * m.dof_count + twin.counts.action_count;
+    const stood_before: []f32 = try gpa.alloc(f32, world_count * stood_numbers);
+    defer gpa.free(stood_before);
+    const stood_after: []f32 = try gpa.alloc(f32, world_count * stood_numbers);
+    defer gpa.free(stood_after);
+    loadStoodWorlds(twin, world_count, stood_before);
+    // The walk on both, at the blend's shares.
+    const shares: track.DecisionShares = .{ .offsets = 0.7, .stiffnesses = 0.4 };
+    try twin.setTracking(fleet.trackingSettings(.{ .offsets = shares.offsets, .stiffness = shares.stiffnesses }));
+    try window.backward(fleet, shares, null);
+    const options: track_gradient.Options = window.options;
+    const trackings: []f32 = try gpa.alloc(f32, window.rowCount());
+    defer gpa.free(trackings);
+    for (0..window_decisions) |decision| {
+        for (0..world_count) |env| {
+            const kept: f32 = state.decision_record_tracking.load(@intCast(env), @intCast(decision));
+            trackings[window.rowOf(decision, env)] = kept;
+        }
+    }
+    const alive_value: f32 = if (options.counts_survival)
+        track_gradient.finiteMeanOf(trackings) / (1.0 - options.discount)
+    else
+        0;
+    twin.runWindowBackward(physics_steps, .{
+        .decisions = window_decisions,
+        .discount = options.discount,
+        .counts_survival = options.counts_survival,
+        .alive_value = alive_value,
+    });
+    // Each row's weight and gradient alike.
+    const twin_gradient: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(twin_gradient);
+    var gradients_reached: usize = 0;
+    for (0..window_decisions) |decision| {
+        for (0..world_count) |env| {
+            const world: u32 = @intCast(env);
+            const row: usize = window.rowOf(decision, env);
+            const twin_weight: [1]f32 = .{state.decision_record_tracking_weights.load(world, @intCast(decision))};
+            const fleet_weight: []const f32 = window.tracking_weights[row..][0..1];
+            try kit_tests.expectWorldNumbersAlike("tracking weight", decision, env, fleet_weight, &twin_weight);
+            for (twin_gradient, 0..) |*number, index| {
+                const kept: u32 = @intCast(decision * twin.counts.action_count + index);
+                number.* = state.window_choice_gradients.load(world, kept);
+            }
+            const fleet_gradient: []const f32 = window.gradients[row * width ..][0..width];
+            try kit_tests.expectWorldNumbersAlike("choice's gradient", decision, env, fleet_gradient, twin_gradient);
+            for (fleet_gradient) |number| {
+                gradients_reached += @intFromBool(number != 0);
+            }
+        }
+    }
+    try expect(gradients_reached > 0);
+    // Each world where it stood.
+    loadStoodWorlds(twin, world_count, stood_after);
+    for (0..world_count) |env| {
+        const before: []const f32 = stood_before[env * stood_numbers ..][0..stood_numbers];
+        const after: []const f32 = stood_after[env * stood_numbers ..][0..stood_numbers];
+        try kit_tests.expectWorldNumbersAlike("where it stood", window_decisions, env, before, after);
+    }
+}
+
+test "robot_track_resident: the twin's window walked back is the CPU window's, bit for bit - Geno, three decisions" {
+    // nablamimic's N4 on the device: a window of recorded decisions walked back on the twin - each decision's weights
+    // over its piece by SuperMimic's survival, its ends weighted, its backward - into each choice's gradient.
+    const gpa: Allocator = testing_allocator;
+    try expectTwinWindowBackwardIsTheFleets(gpa, .tracker);
+    try expectTwinWindowBackwardIsTheFleets(gpa, .pose);
 }
 
 test "robot_track_resident: the simulator's gradient - a round's window walked back, the policy fit to its targets" {

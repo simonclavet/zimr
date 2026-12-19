@@ -58,6 +58,8 @@ the return, then the falls of 60.
 | `28_dynaflow_h1_all_tracking_no_aux` | 20 with every aux term off | 0.332 46 | 0.572 22 | 0.612 22 | 0.686 12 | | | |
 | `29_dynaflow_h3_g1_attempt` | G1's attempt as the thirteenth night's run 2 has it, on the chunk terms | 0.364 49 | 0.480 31 | 0.522 25 | 0.570 24 | | | |
 | `30_dynaflow_h3_g1_attempt_by_regime` | 29 scored by regime (D20: N4a's kernels in the tracking regime) | 0.403 39 | 0.484 32 | 0.517 26 | 0.598 24 | | | |
+| `31_dynaflow_h3_g1_attempt_by_regime_first_half_sigma` | 30, a chunk's first choice alone explored at half sigma | 0.424 40 | 0.555 26 | 0.605 25 | 0.687 21 | | | |
+| `32_dynaflow_h3_g1_attempt_by_regime_every_half_sigma` | 30, every choice explored at half sigma | 0.484 36 | 0.517 32 | 0.616 22 | 0.662 20 | | | |
 
 From Dec 18 the runs are read on the laptop (16 threads; the container's rounds took about ten times as long) and
 journaled in `src/notes/robotgpu_plan.md` v8's section 10 (its D19: one journal). What 23 to 30 found: 23's rule

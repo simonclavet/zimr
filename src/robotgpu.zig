@@ -99,8 +99,10 @@ const dot3 = zm.dot3;
 const cross = zm.cross;
 const clamp = zm.clamp;
 const float = zm.float;
+const pow = zm.pow;
 const assertf = zm.assertf;
 const isFinite = zm.isFinite;
+const nan = zm.nan;
 const maxInt = zm.maxInt;
 const vec = zm.vec;
 const poseSeenFrom = zm.poseSeenFrom;
@@ -289,10 +291,18 @@ pub const Counts = extern struct {
     /// joints' numbers of each of its two - the decision as it was taken (`aimed_pose_commands`) and the decision
     /// without its exploration's noise (`clean_pose_commands`) - where the run teaches a pose student
     /// (`SimShape.records_pose_commands`): `action_count - limb_count`, else 0, and no pose record. Set when the
-    /// simulator is made (`countsWithShape`). A row with its padding.
+    /// simulator is made (`countsWithShape`).
     record_pose_command_numbers: u32 = 0,
-    _padding_record_0: u32 = 0,
-    _padding_record_1: u32 = 0,
+    /// THE PHYSICS STEPS EACH WORLD's STEP RECORD HOLDS (nablamimic's N3b; `keep_step_start`, `keep_step_taken`): a
+    /// window's decisions times a decision's physics steps, each step's start and aim kept for its backward
+    /// (`SimShape.recorded_steps`) - 0, and no world keeps one. Set when the simulator is made (`countsWithShape`).
+    /// With the pose records' count, a row with its padding.
+    recorded_step_count: u32 = 0,
+    /// THE DECISIONS EACH WORLD's DECISION RECORD HOLDS (nablamimic's N3b; `keep_decision_end_program`): a window's
+    /// decisions, each one's end measured - SuperMimic's tracking and soft termination, and their gradients in the
+    /// state (`SimShape.recorded_decisions`) - 0, and no world keeps one. Set when the simulator is made
+    /// (`countsWithShape`).
+    recorded_decision_count: u32 = 0,
     _padding_record_2: u32 = 0,
 };
 
@@ -338,8 +348,11 @@ pub fn maskWords(dof_count: u32) u32 {
 ///                        observation                 the reference's
 ///     clip_reference     number of a clip        1   frame-major: a frame's         clip_reference_features
 ///     _numbers           frame's reference half      half together
+///     step_record_       recorded physics step   1   step-major: a step's           step_record_positions
+///     coordinates        and coordinate              coordinates together
 ///
-/// and so on for actuators, activations, geoms, sites, the dof chains, the dof masks and the branches.
+/// and so on for actuators, activations, geoms, sites, the dof chains, the dof masks, the branches, and the step
+/// record's dofs, actions, steps and rows.
 /// One half of an observation's numbers for a model of `counts` - robot_track's `local` (`robot.localSize`).
 fn localSizeOf(counts: Counts) u32 {
     return @intCast(robot.localSize(counts.body_count));
@@ -447,6 +460,42 @@ pub const ItemKind = enum {
     /// A blended reference's bodies (`blend_reference_now`): each body's five vectors - position, rotation, velocity,
     /// angular velocity, lowest point - four numbers each.
     reference_body_vectors,
+    /// THE STEP RECORD's (nablamimic's N3b, `Counts.recorded_step_count`): for each recorded physics step, step after
+    /// step, its coordinates, its dofs, its action's numbers, the step itself (its rows' count), and its constraint
+    /// rows (their flags).
+    step_record_coordinates,
+    step_record_dofs,
+    step_record_actions,
+    step_record_steps,
+    step_record_rows,
+    /// THE STEP's BACKWARD (nablamimic's N3b; `position_step_backward` and its kin), where the simulator keeps a step
+    /// record to take backwards (`Counts.recorded_step_count` above 0), else none: a number a dof; a floor slot's
+    /// number and vector; a wrench a dof and a body (torque, then force: `robot.Force`).
+    adjoint_dofs,
+    adjoint_floor_slots,
+    adjoint_floor_slot_vectors,
+    adjoint_dof_forces,
+    adjoint_body_forces,
+    /// A body's placed inertia's cotangent (`robot.Inertia`'s sixteen numbers), where a record is kept.
+    adjoint_body_inertias,
+    /// A body's motion (`robot.Motion`: angular, then linear), where a record is kept.
+    adjoint_body_motions,
+    /// A dense square of dofs, row-major (Newton's Hessian), where a record is kept.
+    adjoint_dof_squares,
+    /// A number a limb (`Counts.limb_count`), where a record is kept.
+    adjoint_limbs,
+    /// A number of an action (`Counts.action_count`), where a record is kept.
+    adjoint_actions,
+    /// THE DECISION RECORD's (nablamimic's N3b, `Counts.recorded_decision_count`): for each recorded decision, decision
+    /// after decision, a number a dof, a number, and a number of the action.
+    decision_record_dofs,
+    decision_record_numbers,
+    decision_record_actions,
+    /// WHERE A WORLD STOOD before its window was walked back (`keep_window_stood`), where a decision record is kept:
+    /// its coordinates, a number a dof, a number of the action.
+    stood_coordinates,
+    stood_dofs,
+    stood_actions,
 
     /// How many items one copy holds, for a model of `counts`.
     fn itemsPerCopy(item_kind: ItemKind, counts: Counts) u32 {
@@ -507,6 +556,33 @@ pub const ItemKind = enum {
             .tracking_error_terms => @intCast(@typeInfo(robot.TrackingError).@"struct".field_names.len),
             // A character's gap from home, one number each (`robot.ReturnGap`'s fields, in their order).
             .return_gap_terms => robot.ReturnGap.number_count,
+            // The step record's: each recorded physics step's block, step after step.
+            .step_record_coordinates => counts.recorded_step_count * counts.coordinate_count,
+            .step_record_dofs => counts.recorded_step_count * counts.dof_count,
+            .step_record_actions => counts.recorded_step_count * counts.action_count,
+            .step_record_steps => counts.recorded_step_count,
+            .step_record_rows => counts.recorded_step_count * counts.constraint_capacity,
+            // The step's backward: a dof's, a floor slot's and a body's, where there is a record to take backwards.
+            .adjoint_dofs, .adjoint_dof_forces => if (counts.recorded_step_count > 0) counts.dof_count else 0,
+            .adjoint_dof_squares => if (counts.recorded_step_count > 0) counts.dof_count * counts.dof_count else 0,
+            .adjoint_limbs => if (counts.recorded_step_count > 0) counts.limb_count else 0,
+            .adjoint_actions => if (counts.recorded_step_count > 0) counts.action_count else 0,
+            // The decision record's: each recorded decision's block, decision after decision.
+            .decision_record_dofs => counts.recorded_decision_count * counts.dof_count,
+            .decision_record_numbers => counts.recorded_decision_count,
+            .decision_record_actions => counts.recorded_decision_count * counts.action_count,
+            // Where a world stood: one copy of each, where a decision record is kept.
+            .stood_coordinates => if (counts.recorded_decision_count > 0) counts.coordinate_count else 0,
+            .stood_dofs => if (counts.recorded_decision_count > 0) counts.dof_count else 0,
+            .stood_actions => if (counts.recorded_decision_count > 0) counts.action_count else 0,
+            .adjoint_floor_slots, .adjoint_floor_slot_vectors => if (counts.recorded_step_count > 0)
+                counts.floor_slot_count
+            else
+                0,
+            .adjoint_body_forces, .adjoint_body_inertias, .adjoint_body_motions => if (counts.recorded_step_count > 0)
+                counts.body_count
+            else
+                0,
         };
     }
 
@@ -553,14 +629,32 @@ pub const ItemKind = enum {
             .record_floats,
             .pose_record_floats,
             .plan_knot_numbers,
+            .step_record_coordinates,
+            .step_record_dofs,
+            .step_record_actions,
+            .step_record_steps,
+            .step_record_rows,
+            .adjoint_dofs,
+            .adjoint_floor_slots,
+            .adjoint_dof_squares,
+            .adjoint_limbs,
+            .adjoint_actions,
+            .decision_record_dofs,
+            .decision_record_numbers,
+            .decision_record_actions,
+            .stood_coordinates,
+            .stood_dofs,
+            .stood_actions,
             => 1,
             .joint_pairs, .actuator_pairs => 2,
             .body_vectors, .joint_vectors, .geom_vectors, .site_vectors, .actuator_vectors, .floor_slot_vectors => 4,
+            .adjoint_floor_slot_vectors => 4,
+            .adjoint_dof_forces, .adjoint_body_forces, .adjoint_body_motions => 8,
             .placement => robot.ReferencePlacement.numbers,
             .reference_body_vectors => 4,
             .joint_impedances => 5,
             .dof_motions, .body_motions, .body_forces => 8,
-            .body_inertias => 16,
+            .body_inertias, .adjoint_body_inertias => 16,
         };
     }
 
@@ -1185,6 +1279,125 @@ pub const WorldStateLayout = extern struct {
     /// torques' squares against the character's weight - zeroed at each decision's start (`begin_decision`).
     effort_energy: WorldArray(.world_f, .single) = .{},
     effort_torque_squares: WorldArray(.world_f, .single) = .{},
+    /// THE STEP RECORD (nablamimic's N3b): each recorded physics step of a window, kept for its backward as
+    /// robot_track's `DecisionRecord.StepRecord` keeps a CPU fleet's - where the step began (`keep_step_start`): the
+    /// world's coordinates and velocities, Newton's warm start, the physics-rate filter's state before it; and what it
+    /// aimed at (`keep_step_taken`): the action it applied, the reference a physics step ahead its targets were made on
+    /// - and, in `world_u`, its rows' count and which of them pushed. Not the velocity a servo feeds forward, which the
+    /// CPU record keeps for a task whose gains feed one: no task on the device does. `Counts.recorded_step_count` steps
+    /// a world, step-major; none where the simulator keeps no record. Copied with the rest of a world's state
+    /// (`copy_world_state`), as every array is.
+    step_record_positions: WorldArray(.world_f, .step_record_coordinates) = .{},
+    step_record_velocities: WorldArray(.world_f, .step_record_dofs) = .{},
+    step_record_warm_accelerations: WorldArray(.world_f, .step_record_dofs) = .{},
+    step_record_applied_before: WorldArray(.world_f, .step_record_actions) = .{},
+    step_record_applied: WorldArray(.world_f, .step_record_actions) = .{},
+    step_record_reference_poses: WorldArray(.world_f, .step_record_coordinates) = .{},
+    /// THE STEP's BACKWARD (nablamimic's N3b), a number a dof each where the simulator keeps a step record
+    /// (`adjoint_dofs`): robot.zig's `stepBackward`, section by section (`position_step_backward` and its kin). What it
+    /// remakes of the step's end - the step's velocity change and its new velocities, bounded
+    /// (`adjoint_velocity_changes`, `adjoint_next_velocities`); the cotangents it is given - the new positions' along
+    /// their tangents, and the new velocities', which the positions' step adds into and the bound stops
+    /// (`adjoint_next_position_cotangents`, `adjoint_next_velocity_cotangents`); those it gives - the old positions'
+    /// and velocities' (`adjoint_position_cotangents`, `adjoint_velocity_cotangents`); and lambda, H^-1 a*-bar, which
+    /// the passive forces' reach reads (`adjoint_multipliers`).
+    adjoint_velocity_changes: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_next_velocities: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_next_position_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_next_velocity_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_position_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_velocity_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_multipliers: WorldArray(.world_f, .adjoint_dofs) = .{},
+    /// THE FLOOR's ROWS INTO THE TREE (`contact_rows_backward`, robot.zig's `contactRowsIntoTree`), where the simulator
+    /// keeps a step record: what each floor slot's contact was given by its rows - its distance's, its point's and its
+    /// frame's two tangents' cotangents; the rows' channel of the velocities' cotangent, a number a dof; each dof
+    /// axis's cotangent, a wrench; and the wrench each contact leaves on its body about the frame's origin - what the
+    /// tree's geometry backwards carries on to the positions.
+    adjoint_contact_distance_bars: WorldArray(.world_f, .adjoint_floor_slots) = .{},
+    adjoint_contact_point_bars: WorldArray(.world_f, .adjoint_floor_slot_vectors) = .{},
+    adjoint_contact_first_tangent_bars: WorldArray(.world_f, .adjoint_floor_slot_vectors) = .{},
+    adjoint_contact_second_tangent_bars: WorldArray(.world_f, .adjoint_floor_slot_vectors) = .{},
+    adjoint_channel_velocities: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_axis_cotangents: WorldArray(.world_f, .adjoint_dof_forces) = .{},
+    adjoint_body_wrenches: WorldArray(.world_f, .adjoint_body_forces) = .{},
+    /// THE TREE's GEOMETRY BACKWARDS (`tree_geometry_backward`, robot.zig's `treeGeometryBackward`), where a record is
+    /// kept: each body's placed inertia's cotangent, which it leaves on its body beside its joint's axes'
+    /// (`adjoint_axis_cotangents`) and the wrench it holds already (`adjoint_body_wrenches`); and what the tree's
+    /// geometry gives the positions, a number a dof - the positions' channel.
+    adjoint_inertia_cotangents: WorldArray(.world_f, .adjoint_body_inertias) = .{},
+    adjoint_channel_positions: WorldArray(.world_f, .adjoint_dofs) = .{},
+    /// THE INVERSE DYNAMICS' TREE BACKWARDS (`inverse_dynamics_backward`, robot.zig's `inverseDynamicsBackward`), where
+    /// a record is kept - robot.zig's `TreeAdjointScratch`, a world's: each body's acceleration and Newton-Euler force
+    /// in the channel, summed up the tree; the cotangents its sweeps carry - of each body's summed force, its
+    /// acceleration and its velocity - and of each dof's axis rate.
+    adjoint_tree_accelerations: WorldArray(.world_f, .adjoint_body_motions) = .{},
+    adjoint_tree_forces: WorldArray(.world_f, .adjoint_body_forces) = .{},
+    adjoint_force_cotangents: WorldArray(.world_f, .adjoint_body_motions) = .{},
+    adjoint_acceleration_cotangents: WorldArray(.world_f, .adjoint_body_forces) = .{},
+    adjoint_body_velocity_cotangents: WorldArray(.world_f, .adjoint_body_forces) = .{},
+    adjoint_axis_rate_cotangents: WorldArray(.world_f, .adjoint_dof_forces) = .{},
+    /// THE TWO SOLVES BACKWARDS (`damped_solve_backward`, `newton_backward`), where a record is kept: y, the damped
+    /// matrix's solve of h dv-bar; a*-bar, Newton's answer's cotangent; the mass channel's acceleration, a* - dv / h;
+    /// and Newton's Hessian at the answer, assembled and factored in place (dense, row-major).
+    adjoint_damped_solutions: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_answer_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_mass_accelerations: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_hessian: WorldArray(.world_f, .adjoint_dof_squares) = .{},
+    /// THE SERVO BACKWARDS (`servo_backward`, robot.zig's `servoTorquesBackward`), where a record is kept: nu = [mu;
+    /// tau-bar_j], the root's multipliers solved; M nu; each dof's error's cotangent; and what the servo gives back
+    /// besides its reach to the state (the channels): the target pose's cotangent along its tangents, the targets'
+    /// velocities', each limb's stiffness's.
+    adjoint_servo_multipliers: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_servo_mass_multipliers: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_error_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_target_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_target_velocity_cotangents: WorldArray(.world_f, .adjoint_dofs) = .{},
+    adjoint_stiffness_cotangents: WorldArray(.world_f, .adjoint_limbs) = .{},
+    /// THE DECISION BACKWARDS (`decision_step_backward_program`, robot_track's `Fleet.decisionBackward`), where a
+    /// record is kept, a number of the action each: the applied action's cotangent - the physics-rate filter's
+    /// state - and the given action's, carried through the decision's steps; then what the decision's blend gives
+    /// back: the policy's choice's and the action given before's.
+    adjoint_applied_cotangents: WorldArray(.world_f, .adjoint_actions) = .{},
+    adjoint_given_cotangents: WorldArray(.world_f, .adjoint_actions) = .{},
+    adjoint_chosen_cotangents: WorldArray(.world_f, .adjoint_actions) = .{},
+    adjoint_given_before_cotangents: WorldArray(.world_f, .adjoint_actions) = .{},
+    /// A DECISION END's BODY-STATE COTANGENTS (`tracking_backward`, `soft_termination_backward`; robot.zig's
+    /// `BodyStateCotangents`), where a record is kept, each in the world's axes: a body's pose's - its position's
+    /// (linear) and its rotation's as a rotation vector (angular) - and its motion's - its frame origin's point
+    /// velocity's (linear) and its angular velocity's (angular). `body_states_backward` reads them back through the
+    /// tree.
+    adjoint_body_state_poses: WorldArray(.world_f, .adjoint_body_forces) = .{},
+    adjoint_body_state_motions: WorldArray(.world_f, .adjoint_body_forces) = .{},
+    /// THE DECISION RECORD (nablamimic's N3b; `keep_decision_end_program`, robot_track's `keepDecisionEnd`): each
+    /// recorded decision's end measured against its reference - SuperMimic's tracking total and its gradient in the
+    /// positions, along their tangents, and in the velocities; the soft termination and its gradient alike - at the
+    /// window's decision `StepOptions.recorded_decision`.
+    decision_record_tracking: WorldArray(.world_f, .decision_record_numbers) = .{},
+    decision_record_tracking_positions: WorldArray(.world_f, .decision_record_dofs) = .{},
+    decision_record_tracking_velocities: WorldArray(.world_f, .decision_record_dofs) = .{},
+    decision_record_termination: WorldArray(.world_f, .decision_record_numbers) = .{},
+    decision_record_termination_positions: WorldArray(.world_f, .decision_record_dofs) = .{},
+    decision_record_termination_velocities: WorldArray(.world_f, .decision_record_dofs) = .{},
+    /// Whether the recorded decision ended its world's episode (`EpisodeFlag.finished`), 1 or 0 - the window's
+    /// `ended`: a piece of the window ends there (`keep_episode_end`).
+    decision_record_ended: WorldArray(.world_f, .decision_record_numbers) = .{},
+    /// THE WINDOW's WEIGHTS (`window_survival`; robot_track_gradient's `Window.backwardPiece`): each decision's
+    /// survival in its piece (SuperMimic's equation 1, `robot.survivalOver`), the weight its tracking's gradient takes
+    /// - the survival times the discount from the piece's first decision - and its soft termination's, the objective's
+    /// gradient in it.
+    decision_record_survivals: WorldArray(.world_f, .decision_record_numbers) = .{},
+    decision_record_tracking_weights: WorldArray(.world_f, .decision_record_numbers) = .{},
+    decision_record_termination_weights: WorldArray(.world_f, .decision_record_numbers) = .{},
+    /// THE WINDOW's GRADIENT IN EACH CHOICE (`keep_choice_gradient`; the CPU window's `gradients`): the objective's
+    /// gradient in the policy's choice at each recorded decision, the action's numbers each.
+    window_choice_gradients: WorldArray(.world_f, .decision_record_actions) = .{},
+    /// WHERE THE WORLD STOOD before its window was walked back (`keep_window_stood`, `restore_window_stood`; the CPU
+    /// window's `stood`): its coordinates, velocities, Newton's warm start and applied action - the walk remakes each
+    /// recorded step's start over them.
+    stood_positions: WorldArray(.world_f, .stood_coordinates) = .{},
+    stood_velocities: WorldArray(.world_f, .stood_dofs) = .{},
+    stood_warm_accelerations: WorldArray(.world_f, .stood_dofs) = .{},
+    stood_applied_actions: WorldArray(.world_f, .stood_actions) = .{},
 };
 
 /// HOW A PLANNING WORLD FOLLOWS ITS PLAN until its next replan (`follow_plans`): set for each planner at each
@@ -1297,6 +1510,16 @@ pub const WorldIntegersLayout = extern struct {
     /// The points Newton's line searches evaluated this step, each a pass over the rows. robot.zig's name:
     /// `solver_line_evaluations` (MuJoCo's `neval`, summed).
     newton_line_evaluations: WorldArray(.world_u, .single) = .{},
+    /// Each row active at Newton's answer (1) or not (0) - one that may pull always, one that may only push while it
+    /// pushes - the last round's, as its force is (`newtonStore`, `constraint_force`). Rows past the count hold
+    /// whatever an earlier step left. robot.zig's name: `newton_active`; MuJoCo's `efc_state`, QUADRATIC where 1.
+    constraint_row_active: WorldArray(.world_u, .constraint_rows) = .{},
+    /// THE STEP RECORD's ROWS (nablamimic's N3b; `keep_step_taken`, with `world_f`'s `step_record_positions` and the
+    /// rest): each recorded step's rows' count, and which of them pushed - `constraint_row_active` at the step's end,
+    /// as many as the count - as robot_track's `StepRecord.row_count` and `active_rows` keep them. Before the counters
+    /// (`countersFirst`), so no decision's books read them back.
+    step_record_row_counts: WorldArray(.world_u, .step_record_steps) = .{},
+    step_record_active_rows: WorldArray(.world_u, .step_record_rows) = .{},
     /// The physics steps each world has taken in its current decision: zero at the decision's start
     /// (`begin_decision`), one more after each step (`advance_frames`) - where a world commanded by pose is on its
     /// ramp (`filter_actions`).
@@ -1414,6 +1637,11 @@ pub const ConstraintRowsLayout = extern struct {
     /// The force the solver found along each row: -r / R for the row's residual r at the answer, held at zero or
     /// above for a row that may only push. MuJoCo's name: `efc_force`.
     constraint_force: WorldArray(.efc_f, .constraint_rows) = .{},
+    /// EACH ROW's RESIDUAL AND WEIGHT AT NEWTON's ANSWER, the last round's as its force is (`newtonStore`): r = J a -
+    /// aref, kept between rounds as robot.zig's Newton keeps it, and D = 1 / R - what the step's backward reads of each
+    /// row (`contact_rows_backward`; robot.zig's `newton_residual`, `newton_row_weight`).
+    constraint_residual: WorldArray(.efc_f, .constraint_rows) = .{},
+    constraint_weight: WorldArray(.efc_f, .constraint_rows) = .{},
 };
 
 /// THE TOPOLOGY AND INDEX TABLES OF `model_u` (`pack` writes them): robot.zig's own tables, then what the GPU derives
@@ -2001,6 +2229,40 @@ pub const StepOptions = extern struct {
     pose_command_worlds: u32 = 0,
     lane_student_acts: Switch = .disabled,
     lane_action_hold: f32 = 0,
+    /// THE WINDOW's DECISION A RECORDED DECISION IS KEPT AT (nablamimic's N3b; `keep_step_start`, `keep_step_taken`),
+    /// and THE RECORD's STEP A STEP's BACKWARD READS (`backward_place`; `remake_step_start` and the decision's
+    /// backward), a row with its padding: each recorded physics step kept at the record's step `recorded_decision`
+    /// times `decision_physics_steps`, plus the steps its decision has taken (`decision_steps`) - robot_track's
+    /// `DecisionRecord.steps` of the window's decision - and each step taken back from the place its host names. Set by
+    /// whoever records or takes back (`CpuTwin.runRecordedDecision`, `robotgpu_host.Sim.submitRecordedDecision`).
+    recorded_decision: u32 = 0,
+    backward_place: u32 = 0,
+    _padding_recorded_decision_1: u32 = 0,
+    _padding_recorded_decision_2: u32 = 0,
+    /// THE MOST A FLOOR CONTACT's STIFFNESS TERM MAY ASK, in m/s^2 (robot.zig's `contactRecoveryCap`:
+    /// `max_recovery_velocity` of separation per step), a row with its padding: geometry arriving late can bury a
+    /// contact deep, and its stiffness alone would fire it apart in one step, so the projection holds the term within
+    /// it (`project_constraints`) as robot.zig's `projectConstraints` does - a joint limit's row is not held. Set from
+    /// the model (`of`); the largest float, no hold, where nothing set it.
+    contact_recovery_cap: f32 = zm.floatMax(f32),
+    _padding_recovery_cap_0: u32 = 0,
+    _padding_recovery_cap_1: u32 = 0,
+    _padding_recovery_cap_2: u32 = 0,
+    /// THE ROBOT's METRES AGAINST THE G1's (robot_track's `Fleet.metres_scale`, `robot.metresScale`), a row with its
+    /// padding: SuperMimic's soft fall in the robot's units (`robot.SoftFall.of`), as a decision end's termination
+    /// reads it (`soft_termination_backward`). Set from the fleet's settings (`applyTrackingSettings`).
+    metres_scale: f32 = 1,
+    _padding_metres_scale_0: u32 = 0,
+    _padding_metres_scale_1: u32 = 0,
+    _padding_metres_scale_2: u32 = 0,
+    /// THE WINDOW's WALK BACK (nablamimic's N4 on the device; robot_track_gradient's `Window.backward`), a row: its
+    /// decisions, the decision record's first ones; the objective's discount a decision; whether a fall counts
+    /// (SuperMimic's survival); and the value of being alive at a piece's end (the window's `aliveValue`, which the
+    /// host takes from the record's trackings). Set by whoever walks a window back (`WindowWalk.applyTo`).
+    window_decisions: u32 = 0,
+    window_discount: f32 = 0,
+    window_counts_survival: Switch = .disabled,
+    window_alive_value: f32 = 0,
 
     /// The options of `model`, as a step reads them.
     pub fn of(model: *const robot.Model) StepOptions {
@@ -2018,6 +2280,7 @@ pub const StepOptions = extern struct {
             .newton_line_search_tolerance = model.opt.solver.line_search_tolerance,
             .constraints = if (model.opt.disable_constraints) .disabled else .enabled,
             .warm_start = if (model.opt.warm_start) .enabled else .disabled,
+            .contact_recovery_cap = robot.contactRecoveryCap(model),
         };
         return options;
     }
@@ -2904,18 +3167,24 @@ pub fn countsWithClips(counts: Counts, clips: []const ClipPoses) Counts {
 }
 
 /// THE SHAPES A SIMULATOR IS MADE WITH, beside its model and its clips (`countsWithShape`): its planners' plans
-/// (`robot.PlanShape`), and whether each world keeps a pose record beside its record, the two pose commands a pose
-/// student learns from (`pose_records`, `Counts.record_pose_command_numbers`). Both size its worlds' arrays, so both
-/// are fixed when it is made.
+/// (`robot.PlanShape`), whether each world keeps a pose record beside its record, the two pose commands a pose student
+/// learns from (`pose_records`, `Counts.record_pose_command_numbers`), and the physics steps of each world's step
+/// record (nablamimic's N3b, `Counts.recorded_step_count`): a window's decisions times a decision's physics steps, 0
+/// for none. All three size its worlds' arrays, so all three are fixed when it is made.
 pub const SimShape = struct {
     plan: robot.PlanShape = .{},
     records_pose_commands: bool = false,
+    recorded_steps: u32 = 0,
+    /// The decisions of each world's decision record (`Counts.recorded_decision_count`): a window's decisions, 0 for
+    /// none.
+    recorded_decisions: u32 = 0,
 };
 
 /// THE COUNTS WITH A RUN's SHAPE (`SimShape`), before the layout is made from them: the plan's knots and horizon in
 /// place of the counts' own - the knots size every world's plan (`plan_knot_numbers`), two knots at least and a
-/// horizon of a decision at least, a plan being a line over some time - and the pose records' commands, the joints'
-/// numbers of each or none (`pose_record_floats`).
+/// horizon of a decision at least, a plan being a line over some time - the pose records' commands, the joints'
+/// numbers of each or none (`pose_record_floats`), and the step record's physics steps (`step_record_coordinates`
+/// and its kin).
 pub fn countsWithShape(counts: Counts, shape: SimShape) Counts {
     const plan: robot.PlanShape = shape.plan;
     const is_line: bool = plan.knot_count >= 2 and plan.horizon >= 1;
@@ -2928,6 +3197,13 @@ pub fn countsWithShape(counts: Counts, shape: SimShape) Counts {
     with_shape.plan_horizon = plan.horizon;
     const joint_numbers: u32 = counts.action_count - counts.limb_count;
     with_shape.record_pose_command_numbers = if (shape.records_pose_commands) joint_numbers else 0;
+    with_shape.recorded_step_count = shape.recorded_steps;
+    // A decision record's ends are read back through the tree in the step backward's arrays, which a step record sizes.
+    const decisions_have_steps: bool = shape.recorded_decisions == 0 or shape.recorded_steps > 0;
+    assertf(decisions_have_steps, @src(), "a decision record of {d} decisions without a step record", .{
+        shape.recorded_decisions,
+    });
+    with_shape.recorded_decision_count = shape.recorded_decisions;
     return with_shape;
 }
 
@@ -3655,6 +3931,44 @@ const VelocityChangeSolve = WorldMassMatrix(
     "velocity_changes",
 );
 
+/// A world's DAMPED matrix solving into the step backward's y (`damped_solve_backward`): the factor the forward's
+/// damped velocity change made (`damped_velocity_changes`), h dv-bar solved in place.
+const DampedSolutionSolve = WorldMassMatrix(
+    "damped_mass_factor",
+    "damped_mass_factor_inverse_diagonal",
+    .world_f,
+    "adjoint_damped_solutions",
+);
+
+/// A world's mass matrix solving into lambda (`newton_backward`, a world with no row): M^-1 a*-bar in place.
+const MultiplierSolve = WorldMassMatrix(
+    "mass_factor",
+    "mass_factor_inverse_diagonal",
+    .world_f,
+    "adjoint_multipliers",
+);
+
+/// ONE WORLD's NEWTON HESSIAN AS THE DENSE CHOLESKY READS IT (`robot.choleskyFactorOver`, `robot.choleskySolveOver`):
+/// the world's `adjoint_hessian`, n x n row-major, and lambda solved in place (`adjoint_multipliers`).
+const HessianSolve = struct {
+    world: u32,
+
+    pub fn entry(storage: HessianSolve, row: u32, column: u32) f32 {
+        const item: u32 = row * params.counts.dof_count + column;
+        return params.layout.world_f.adjoint_hessian.load(storage.world, item);
+    }
+    pub fn setEntry(storage: HessianSolve, row: u32, column: u32, value: f32) void {
+        const item: u32 = row * params.counts.dof_count + column;
+        params.layout.world_f.adjoint_hessian.store(storage.world, item, value);
+    }
+    pub fn solution(storage: HessianSolve, index: u32) f32 {
+        return params.layout.world_f.adjoint_multipliers.load(storage.world, index);
+    }
+    pub fn setSolution(storage: HessianSolve, index: u32, value: f32) void {
+        params.layout.world_f.adjoint_multipliers.store(storage.world, index, value);
+    }
+};
+
 /// A world's mass matrix solving into one constraint row's M^-1 J^T (`project_constraints`): the row's vector is its
 /// run of `constraint_inverse_inertia_jacobian`, so the storage's `solution_first` is `row x dof_count`.
 const ConstraintRowSolve = WorldMassMatrix(
@@ -4175,6 +4489,65 @@ const ServoMassProduct = struct {
     }
 };
 
+/// ONE WORLD'S MASS-MATRIX PRODUCT for the servo's backward (`robot.multiplyByMassMatrix`): the world's `mass_matrix`
+/// times nu (`adjoint_servo_multipliers`), the product built in `adjoint_servo_mass_multipliers` - robot.zig's `mulM`
+/// in its order.
+const ServoMultiplierMassProduct = struct {
+    world: u32,
+
+    pub fn rowStart(storage: ServoMultiplierMassProduct, dof: u32) u32 {
+        _ = storage;
+        return params.layout.model_u.mass_row_start.load(dof);
+    }
+    pub fn rowEntries(storage: ServoMultiplierMassProduct, dof: u32) u32 {
+        _ = storage;
+        return params.layout.model_u.mass_row_entry_count.load(dof);
+    }
+    pub fn column(storage: ServoMultiplierMassProduct, entry: u32) u32 {
+        _ = storage;
+        return params.layout.model_u.mass_entry_column.load(entry);
+    }
+    pub fn massEntry(storage: ServoMultiplierMassProduct, entry: u32) f32 {
+        return params.layout.world_f.mass_matrix.load(storage.world, entry);
+    }
+    pub fn input(storage: ServoMultiplierMassProduct, dof: u32) f32 {
+        return params.layout.world_f.adjoint_servo_multipliers.load(storage.world, dof);
+    }
+    pub fn output(storage: ServoMultiplierMassProduct, dof: u32) f32 {
+        return params.layout.world_f.adjoint_servo_mass_multipliers.load(storage.world, dof);
+    }
+    pub fn setOutput(storage: ServoMultiplierMassProduct, dof: u32, value: f32) void {
+        params.layout.world_f.adjoint_servo_mass_multipliers.store(storage.world, dof, value);
+    }
+};
+
+/// A FREE ROOT's 6 x 6 BLOCK SYSTEM FOR ITS MULTIPLIERS in world `world`, as robot.zig's `servoTorquesBackward` builds
+/// it: each row r the mass matrix's root entries M[r][c], then its right-hand side -M_rj tau-bar_j, the joints' torque
+/// cotangents (`adjoint_multipliers`) through their coupling to the root, taken over the joint dofs in order - the
+/// forward's block (`rootBlockSystem`) with tau-bar in the joints' accelerations' place and no bias.
+fn rootBlockMultiplierSystem(world: u32) [6][7]f32 {
+    const state: WorldStateLayout = params.layout.world_f;
+    const dof_count: u32 = params.counts.dof_count;
+    var system: [6][7]f32 = undefined;
+    var row: u32 = 0;
+    while (row < 6) : (row += 1) {
+        var right_hand_side: f32 = 0;
+        var joint_dof: u32 = 6;
+        while (joint_dof < dof_count) : (joint_dof += 1) {
+            const coupling: f32 = massMatrixEntry(world, joint_dof, row);
+            right_hand_side -= coupling * state.adjoint_multipliers.load(world, joint_dof);
+        }
+        var column: u32 = 0;
+        while (column < 6) : (column += 1) {
+            const higher: u32 = @max(row, column);
+            const lower: u32 = @min(row, column);
+            system[row][column] = massMatrixEntry(world, higher, lower);
+        }
+        system[row][6] = right_hand_side;
+    }
+    return system;
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // THE SERVO: each dof's error toward its target, its spring's acceleration (a stiffness per limb where on), and
 // the torques inverse dynamics gives for them
@@ -4582,20 +4955,18 @@ const FloorContact = struct {
     translation_weight: f32,
 };
 
-/// World `world`'s contact in floor slot `slot` (`FloorContact`) - none when the slot is empty, or when its contact is
-/// at its margin or beyond: not touching, and not close enough to matter (robot.zig's `addContactRows`).
-fn floorContactAt(world: u32, slot: u32) ?FloorContact {
+/// THE FLOOR's NORMAL: the device's floor faces up (`StepOptions.setFloor` refuses another), and every floor contact's
+/// frame, its rows' edges and their backward stand on it.
+const floor_contact_normal: Vec = vec(0, 0, 1);
+
+/// World `world`'s contact in floor slot `slot`, read as the slot stands (`FloorContact`): a slot `floorContactAt`
+/// finds a contact in - as a floor row's source slot is, the rows kernel having packed the row from it this step.
+fn floorContactIn(world: u32, slot: u32) FloorContact {
     const tables: ModelTablesLayout = params.layout.model_u;
     const constants: ModelConstantsLayout = params.layout.model_f;
     const state: WorldStateLayout = params.layout.world_f;
-    if (params.layout.world_u.floor_slot_filled.load(world, slot) == 0) {
-        return null;
-    }
     const margin: f32 = params.options.floor_margin;
     const distance: f32 = state.floor_slot_distances.load(world, slot);
-    if (distance >= margin) {
-        return null;
-    }
     const geom: u32 = tables.floor_slot_geom.load(slot);
     const body: u32 = tables.geom_body.load(geom);
     const root: u32 = tables.body_root.load(body);
@@ -4619,6 +4990,21 @@ fn floorContactAt(world: u32, slot: u32) ?FloorContact {
     return contact;
 }
 
+/// World `world`'s contact in floor slot `slot` (`FloorContact`) - none when the slot is empty, or when its contact is
+/// at its margin or beyond: not touching, and not close enough to matter (robot.zig's `addContactRows`).
+fn floorContactAt(world: u32, slot: u32) ?FloorContact {
+    const state: WorldStateLayout = params.layout.world_f;
+    if (params.layout.world_u.floor_slot_filled.load(world, slot) == 0) {
+        return null;
+    }
+    const margin: f32 = params.options.floor_margin;
+    const distance: f32 = state.floor_slot_distances.load(world, slot);
+    if (distance >= margin) {
+        return null;
+    }
+    return floorContactIn(world, slot);
+}
+
 /// ONE EDGE OF A CONTACT's FRICTION PYRAMID, as row `row` of `world` (robot.zig's `addContactRows`): pushing along the
 /// edge is pushing along the normal while sliding along `tangent` in the direction of `sign`, so its Jacobian is the
 /// normal's plus sign x mu x the tangent's. Each is the contact point's motion along that direction per unit of each
@@ -4635,7 +5021,7 @@ fn storeContactEdgeRow(
     const integers: WorldIntegersLayout = params.layout.world_u;
     const state: WorldStateLayout = params.layout.world_f;
     const rows: ConstraintRowsLayout = params.layout.efc_f;
-    const normal: Vec = vec(0, 0, 1);
+    const normal: Vec = floor_contact_normal;
     const first_nonzero: u32 = row * params.counts.row_nonzero_capacity;
     integers.constraint_row_kind.store(world, row, @backingInt(robot.ConstraintKind.contact));
     integers.constraint_row_source.store(world, row, contact.slot);
@@ -4743,11 +5129,12 @@ pub fn constraint_rows(invocation: u32) void {
 ///     regulariser         R = (1 - impedance) / impedance x inertia - the row's softness as the solver uses it
 ///     target              the acceleration a damped spring would give the row: -b x velocity - k x impedance x
 ///                         violation, its stiffness k and damping b from the softness's time constant (never shorter
-///                         than two steps) and damping ratio
+///                         than two steps) and damping ratio - a floor contact's stiffness term held within the
+///                         recovery cap (`StepOptions.contact_recovery_cap`), as robot.zig holds it
 ///
-/// Every row is a joint limit's, so its softness and impedance are its joint's. A row's Jacobian is sparse, and its
-/// sums run over its nonzeros alone, in dof order: robot.zig's dense sums add only products of zero besides, which
-/// change no sum, so the two agree to the bit.
+/// A limit's softness and impedance are its joint's, a floor contact's robot.zig's defaults. A row's Jacobian is
+/// sparse, and its sums run over its nonzeros alone, in dof order: robot.zig's dense sums add only products of zero
+/// besides, which change no sum, so the two agree to the bit.
 pub fn project_constraints(invocation: u32) void {
     const handled: WorldElement = worldElementOf(invocation, params.counts.constraint_capacity);
     if (!handled.in_range) {
@@ -4840,7 +5227,12 @@ pub fn project_constraints(invocation: u32) void {
     const stiffness: f32 = 1.0 / @max(robot.min_impedance, stiffness_denominator);
     const damping: f32 = 2.0 / @max(robot.min_impedance, largest_impedance * time_constant);
     const damping_term: f32 = -damping * row_velocity;
-    const stiffness_term: f32 = -stiffness * impedance * violation;
+    // A floor contact's stiffness term held within the recovery cap, as robot.zig's `projectConstraints` holds it
+    // (`StepOptions.contact_recovery_cap`); a joint limit's violation is an angle or a length, and is not held.
+    const raw_stiffness_term: f32 = -stiffness * impedance * violation;
+    const cap: f32 = params.options.contact_recovery_cap;
+    const is_contact: bool = kind == .contact;
+    const stiffness_term: f32 = if (is_contact) clamp(raw_stiffness_term, -cap, cap) else raw_stiffness_term;
     const target_acceleration: f32 = damping_term + stiffness_term;
     if (!uses_reference_inertia) {
         rows.constraint_inertia.store(world, row, row_inertia);
@@ -4892,7 +5284,8 @@ pub fn project_constraints(invocation: u32) void {
 // and the 48 KB of a desktop GPU - the Hessian 23 KB of it, the 256 rows 6 KB.
 //
 // Read: the world's smooth acceleration, mass matrix and rows (Jacobians, regularisers, target accelerations).
-// Written: joint_accelerations, constraint_force, constraint_joint_forces, newton_iterations, newton_line_evaluations.
+// Written: joint_accelerations, warmstart_accelerations, constraint_force, constraint_row_active,
+// constraint_residual, constraint_weight, constraint_joint_forces, newton_iterations, newton_line_evaluations.
 
 /// Newton's working set, in workgroup memory: the Hessian (factored in place, row-major at the model's own order); the
 /// round's dof vectors - the accelerations a, the inertia's gradient M (a - a_free) kept between rounds, the gradient,
@@ -5555,7 +5948,8 @@ fn newtonDecideRound(context: NewtonContext, lane: u32) void {
     newton_decision[0] = @intFromBool(!is_done);
 }
 /// The answer stored for the world: the accelerations - also the next step's warm start, as robot.zig's `step` saves
-/// them - and the joint forces per dof, each row's force, all the last round's; the rounds and line evaluations.
+/// them - and the joint forces per dof, each row's force, whether it is active, its residual and its weight, all the
+/// last round's; the rounds and line evaluations.
 fn newtonStore(context: NewtonContext, lane: u32) void {
     var dof: u32 = lane;
     while (dof < params.counts.dof_count) : (dof += config.workgroup) {
@@ -5567,6 +5961,9 @@ fn newtonStore(context: NewtonContext, lane: u32) void {
     var row: u32 = lane;
     while (row < row_count) : (row += config.workgroup) {
         params.layout.efc_f.constraint_force.store(context.world, row, newton_row_force[row]);
+        params.layout.world_u.constraint_row_active.store(context.world, row, newton_row_active[row]);
+        params.layout.efc_f.constraint_residual.store(context.world, row, newton_residual[row]);
+        params.layout.efc_f.constraint_weight.store(context.world, row, newton_row_weight[row]);
     }
     if (lane == 0) {
         params.layout.world_u.newton_iterations.store(context.world, 0, context.iterations);
@@ -5900,6 +6297,28 @@ pub const step_program = program.step_program;
 pub const constraint_program = program.constraint_program;
 pub const before_step_program = program.before_step_program;
 pub const after_step_program = program.after_step_program;
+pub const keep_step_start_program = program.keep_step_start_program;
+pub const keep_step_taken_program = program.keep_step_taken_program;
+pub const position_step_backward_program = program.position_step_backward_program;
+pub const velocity_bound_backward_program = program.velocity_bound_backward_program;
+pub const passive_forces_backward_program = program.passive_forces_backward_program;
+pub const contact_rows_backward_program = program.contact_rows_backward_program;
+pub const tree_geometry_backward_program = program.tree_geometry_backward_program;
+pub const inverse_dynamics_backward_program = program.inverse_dynamics_backward_program;
+pub const forward_again_program = program.forward_again_program;
+pub const step_velocities_again_program = program.step_velocities_again_program;
+pub const damped_solve_backward_program = program.damped_solve_backward_program;
+pub const newton_backward_program = program.newton_backward_program;
+pub const step_backward_program = program.step_backward_program;
+pub const step_backward_sections_program = program.step_backward_sections_program;
+pub const servo_backward_program = program.servo_backward_program;
+pub const decision_step_backward_program = program.decision_step_backward_program;
+pub const decision_blend_backward_program = program.decision_blend_backward_program;
+pub const keep_decision_end_program = program.keep_decision_end_program;
+pub const window_survival_program = program.window_survival_program;
+pub const window_decision_end_program = program.window_decision_end_program;
+pub const keep_choice_gradient_program = program.keep_choice_gradient_program;
+pub const restore_window_stood_program = program.restore_window_stood_program;
 pub const observe_program = program.observe_program;
 pub const decision_start_program = program.decision_start_program;
 pub const judge_program = program.judge_program;
@@ -8645,6 +9064,49 @@ fn referenceCoordinatesAhead(
     return robot.interpolateJointCoordinates(joint_type, leaving, arriving, weight);
 }
 
+/// JOINT `joint`'s HOLD (`robot.TargetHold`): a hinge's or a slide's range where it has one, a boxed ball's rotation
+/// box, else none - what `robot.clampHinges` and `robot.clampBalls` hold a tracker's target in.
+fn targetHoldOf(joint: u32, joint_type: robot.JointType) robot.TargetHold {
+    const constants: ModelConstantsLayout = params.layout.model_f;
+    const has_range: bool = params.layout.model_u.jnt_limited.load(joint) != 0;
+    const held_in_range: bool = (joint_type == .hinge or joint_type == .slide) and has_range;
+    if (held_in_range) {
+        return .ofRange(constants.joint_range.loadPair(joint));
+    }
+    const boxes: ModelTable(.model_f, .joint_box_numbers) = constants.ball_boxes;
+    if (isBoxedBall(boxes, joint, joint_type)) {
+        return .ofBox(loadBallBox(boxes, joint));
+    }
+    return .{};
+}
+
+/// A JOINT's TARGET UNDER A TRACKER's ACTION FROM A REFERENCE IN HAND (`trackerTargetOf`'s, and the backward's from a
+/// step's record, `remake_step_start`): `reference` displaced by `applied`, scaled and integrated over a step of one
+/// (`robot.integrateJointPosition`), then held (`targetHoldOf`): a hinge's or a slide's inside its range, a boxed
+/// ball's inside its box (`robot.ballTargetInBox`).
+fn trackerTargetFrom(
+    joint: u32,
+    joint_type: robot.JointType,
+    reference: robot.JointCoordinates,
+    applied: robot.JointVelocity,
+) robot.JointCoordinates {
+    // The action as a displacement in velocity space, scaled (the free root's numbers are none: `jointActionNumbers`).
+    const scale: f32 = params.options.action_scale;
+    var displacement: robot.JointVelocity = .{};
+    var dof_offset: u32 = 0;
+    while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
+        displacement.numbers[dof_offset] = scale * applied.numbers[dof_offset];
+    }
+    const displaced: robot.JointCoordinates = robot.integrateJointPosition(joint_type, reference, displacement, 1.0);
+    const hold: robot.TargetHold = targetHoldOf(joint, joint_type);
+    const target: robot.JointCoordinates = switch (hold.kind) {
+        .none => displaced,
+        .range => .ofSingle(clamp(displaced.single(), hold.range[0], hold.range[1])),
+        .box => .ofBall(robot.ballTargetInBox(displaced.ballOrientation(), hold.box)),
+    };
+    return target;
+}
+
 /// A JOINT's TARGET UNDER A TRACKER's ACTION: the reference `steps` physics steps ahead of world `world`'s playhead,
 /// displaced by `applied` - the joint's numbers of the applied action - as robot_track's `Fleet.driveOnce` forms a
 /// target each physics step (`robot.applyAction`, then `robot.clampBalls` and `robot.clampHinges`):
@@ -8668,31 +9130,8 @@ fn trackerTargetOf(
     steps: u32,
     applied: robot.JointVelocity,
 ) robot.JointCoordinates {
-    const tables: ModelTablesLayout = params.layout.model_u;
-    const constants: ModelConstantsLayout = params.layout.model_f;
     const reference: robot.JointCoordinates = referenceCoordinatesAhead(world, joint, joint_type, steps);
-    // The action as a displacement in velocity space, scaled (the free root's numbers are none: `jointActionNumbers`).
-    const scale: f32 = params.options.action_scale;
-    var displacement: robot.JointVelocity = .{};
-    var dof_offset: u32 = 0;
-    while (dof_offset < joint_type.dofCount()) : (dof_offset += 1) {
-        displacement.numbers[dof_offset] = scale * applied.numbers[dof_offset];
-    }
-    const displaced: robot.JointCoordinates = robot.integrateJointPosition(joint_type, reference, displacement, 1.0);
-    // A hinge's or a slide's target inside its range, as `robot.clampHinges` holds it.
-    const has_range: bool = tables.jnt_limited.load(joint) != 0;
-    const held_in_range: bool = (joint_type == .hinge or joint_type == .slide) and has_range;
-    // A ball's target inside its rotation box, as `robot.clampBalls` holds it (`robot.ballTargetInBox`).
-    const boxes: ModelTable(.model_f, .joint_box_numbers) = constants.ball_boxes;
-    const boxed: bool = isBoxedBall(boxes, joint, joint_type);
-    const target: robot.JointCoordinates = if (held_in_range) blk: {
-        const range: [2]f32 = constants.joint_range.loadPair(joint);
-        break :blk .ofSingle(clamp(displaced.single(), range[0], range[1]));
-    } else if (boxed) blk: {
-        const box: robot.RotationBox = loadBallBox(boxes, joint);
-        break :blk .ofBall(robot.ballTargetInBox(displaced.ballOrientation(), box));
-    } else displaced;
-    return target;
+    return trackerTargetFrom(joint, joint_type, reference, applied);
 }
 
 /// A JOINT's TARGET UNDER A POSE COMMAND (`robot.poseCommandTarget`): `applied`, the joint's numbers of the applied
@@ -9085,6 +9524,1877 @@ pub fn record_rows(invocation: u32) void {
     }
 }
 
+// ------------------------------------------------------------------------------------------------------------------
+// THE STEP RECORD (nablamimic's N3b): each physics step of a recorded decision kept for its backward, as robot_track's
+// `DecisionRecord.StepRecord` keeps a CPU fleet's (`Fleet.driveOnce`'s `keepStart` before the step, `keepTaken` after
+// it) - the recompute form of dynaflow_plan.md 3.3: what the step began from and aimed at, from which the backward runs
+// the forward again. Two kernels around the step (`keep_step_start_program`, `keep_step_taken_program`), the forward's
+// own dispatches between them as they are - its one addition, Newton's active flags stored beside its forces
+// (`constraint_row_active`, `newtonStore`); a world a step's block of each array (`step_record_positions` and its kin),
+// at its place in the window (`stepRecordPlace`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// WHERE WORLD `world`'s PHYSICS STEP NOW IS KEPT in its step record: the recorded decision's place in the window
+/// (`recorded_decision`), a decision's physics steps each, then the steps its decision has taken (`decision_steps`) -
+/// robot_track's `DecisionRecord.steps[decision_steps_taken]` of the window's decision. At or past
+/// `Counts.recorded_step_count`, the step is kept nowhere.
+fn stepRecordPlace(world: u32) u32 {
+    const steps_taken: u32 = params.layout.world_u.decision_steps.load(world, 0);
+    return params.options.recorded_decision * params.options.decision_physics_steps + steps_taken;
+}
+
+/// `count` numbers of world `world`'s `source` kept in its step record `record` at step `place`, `count` numbers a
+/// step.
+fn keepWorldNumbers(
+    comptime source_kind: ItemKind,
+    comptime record_kind: ItemKind,
+    source: WorldArray(.world_f, source_kind),
+    record: WorldArray(.world_f, record_kind),
+    world: u32,
+    place: u32,
+    count: u32,
+) void {
+    const first_kept: u32 = place * count;
+    var number: u32 = 0;
+    while (number < count) : (number += 1) {
+        record.store(world, first_kept + number, source.load(world, number));
+    }
+}
+
+/// WHERE A PHYSICS STEP BEGINS, KEPT - one invocation per world, before the step's first dispatch (robot_track's
+/// `StepRecord.keepStart`): the world's coordinates and velocities, Newton's warm start - the last step's answer
+/// (`newtonStore`) - and the physics-rate filter's state before the step filters it (`applied_actions`, before
+/// `filter_actions`). A world whose step has no place in its record (`stepRecordPlace`) keeps nothing.
+pub fn keep_step_start(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const place: u32 = stepRecordPlace(world);
+    const has_a_place: bool = place < params.counts.recorded_step_count;
+    if (!has_a_place) {
+        return;
+    }
+    const counts: Counts = params.counts;
+    const state: WorldStateLayout = params.layout.world_f;
+    keepWorldNumbers(
+        .coordinates,
+        .step_record_coordinates,
+        state.joint_positions,
+        state.step_record_positions,
+        world,
+        place,
+        counts.coordinate_count,
+    );
+    keepWorldNumbers(
+        .dofs,
+        .step_record_dofs,
+        state.joint_velocities,
+        state.step_record_velocities,
+        world,
+        place,
+        counts.dof_count,
+    );
+    keepWorldNumbers(
+        .dofs,
+        .step_record_dofs,
+        state.warmstart_accelerations,
+        state.step_record_warm_accelerations,
+        world,
+        place,
+        counts.dof_count,
+    );
+    keepWorldNumbers(
+        .actions,
+        .step_record_actions,
+        state.applied_actions,
+        state.step_record_applied_before,
+        world,
+        place,
+        counts.action_count,
+    );
+}
+
+/// WHAT A PHYSICS STEP AIMED AT AND MET, KEPT - one invocation per world, after the step program and before
+/// `advance_frames` moves the reference on (robot_track's `StepRecord.keepTaken`): the action the step applied
+/// (`applied_actions`, as `filter_actions` left it); the reference a physics step ahead of the playhead, joint by joint
+/// (`referenceCoordinatesAhead`) - the pose a tracker's targets were made on (`reference_targets`), the free root's
+/// among it, and kept for a world commanded by pose too, as the CPU fleet keeps it; and how many rows the step had and
+/// which of them pushed at Newton's answer (`constraint_row_count`, `constraint_row_active`), as many flags as rows.
+pub fn keep_step_taken(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const place: u32 = stepRecordPlace(world);
+    const has_a_place: bool = place < params.counts.recorded_step_count;
+    if (!has_a_place) {
+        return;
+    }
+    const counts: Counts = params.counts;
+    const state: WorldStateLayout = params.layout.world_f;
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    keepWorldNumbers(
+        .actions,
+        .step_record_actions,
+        state.applied_actions,
+        state.step_record_applied,
+        world,
+        place,
+        counts.action_count,
+    );
+    const first_kept_coordinate: u32 = place * counts.coordinate_count;
+    var joint: u32 = 0;
+    while (joint < counts.joint_count) : (joint += 1) {
+        const joint_type: robot.JointType = typeOfJoint(joint);
+        const first_coordinate: u32 = params.layout.model_u.joint_first_coordinate.load(joint);
+        const reference: robot.JointCoordinates = referenceCoordinatesAhead(world, joint, joint_type, 1);
+        var offset: u32 = 0;
+        while (offset < joint_type.posCount()) : (offset += 1) {
+            const kept_at: u32 = first_kept_coordinate + first_coordinate + offset;
+            state.step_record_reference_poses.store(world, kept_at, reference.numbers[offset]);
+        }
+    }
+    const row_count: u32 = integers.constraint_row_count.load(world, 0);
+    integers.step_record_row_counts.store(world, place, row_count);
+    const first_kept_row: u32 = place * counts.constraint_capacity;
+    var row: u32 = 0;
+    while (row < row_count) : (row += 1) {
+        const pushed: u32 = integers.constraint_row_active.load(world, row);
+        integers.step_record_active_rows.store(world, first_kept_row + row, pushed);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE STEP's BACKWARD (nablamimic's N3b): robot.zig's `stepBackward`, section by section, each a kernel in the shape of
+// the forward kernel it reverses (dynaflow_plan.md 12.5's map), each element's arithmetic robot.zig's own function of
+// one element - so the twin's numbers are the CPU's to the bit:
+//
+//     the positions' step      `position_step_backward`    world x joint   reverses `next_positions`
+//     the velocity's bound     `velocity_bound_backward`   world x dof     reverses `next_velocities` and the bound
+//     the passive forces       `passive_forces_backward`   world x joint   reverses `passive_joint_forces`
+//     the floor's rows         `contact_rows_backward`     a world         reverses `constraint_rows`, the projection
+//     the tree's geometry      `tree_geometry_backward`    a world         reverses the kinematics' placing
+//     the inverse dynamics     `inverse_dynamics_backward` a world         reverses the forward's RNE
+//     the servo                `servo_backward`            a world         reverses `servo_torques` and its kin
+//
+// Their numbers in the `adjoint_` arrays, a number a dof each. Between the bound and the passive forces, `stepBackward`
+// takes the damped solve, Newton's optimum and the tree passes backwards: the next kernels (robotgpu_plan.md v8, C2).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// World `world`'s joint's lanes of the dof array `array` (`robot.JointVelocity`): a number a dof, from the joint's
+/// first dof `first_dof`, as many as a joint of type `joint_type` has.
+fn loadJointLanes(
+    comptime kind_of_item: ItemKind,
+    array: WorldArray(.world_f, kind_of_item),
+    world: u32,
+    joint_type: robot.JointType,
+    first_dof: u32,
+) robot.JointVelocity {
+    var lanes: robot.JointVelocity = .{};
+    var lane: u32 = 0;
+    while (lane < joint_type.dofCount()) : (lane += 1) {
+        lanes.numbers[lane] = array.load(world, first_dof + lane);
+    }
+    return lanes;
+}
+
+/// `lanes` stored into world `world`'s joint's lanes of the dof array `array`, from the joint's first dof `first_dof`
+/// (`loadJointLanes`'s inverse).
+fn storeJointLanes(
+    comptime kind_of_item: ItemKind,
+    array: WorldArray(.world_f, kind_of_item),
+    world: u32,
+    joint_type: robot.JointType,
+    first_dof: u32,
+    lanes: robot.JointVelocity,
+) void {
+    var lane: u32 = 0;
+    while (lane < joint_type.dofCount()) : (lane += 1) {
+        array.store(world, first_dof + lane, lanes.numbers[lane]);
+    }
+}
+
+/// THE POSITIONS' STEP BACKWARDS, one invocation per world and joint (robot.zig's `positionStepBackwardJoint`, by its
+/// arithmetic `robot.positionStepBackwardLanes`): from the step's new velocities (`adjoint_next_velocities`) and the
+/// new positions' cotangent along their tangents (`adjoint_next_position_cotangents`), the old positions' cotangent
+/// (`adjoint_position_cotangents`, the joint's lanes written) and the step's reach added into the new velocities'
+/// (`adjoint_next_velocity_cotangents`). Each joint reads and writes its own lanes alone, so no joint waits for
+/// another.
+pub fn position_step_backward(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.joint_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const joint: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const joint_type: robot.JointType = typeOfJoint(joint);
+    const first_dof: u32 = params.layout.model_u.joint_first_dof.load(joint);
+    const velocities: robot.JointVelocity =
+        loadJointLanes(.adjoint_dofs, state.adjoint_next_velocities, world, joint_type, first_dof);
+    const next_tangent: robot.JointVelocity =
+        loadJointLanes(.adjoint_dofs, state.adjoint_next_position_cotangents, world, joint_type, first_dof);
+    const velocity_cotangent: robot.JointVelocity =
+        loadJointLanes(.adjoint_dofs, state.adjoint_next_velocity_cotangents, world, joint_type, first_dof);
+    const timestep: f32 = params.options.timestep;
+    const lanes: robot.PositionStepLanes =
+        robot.positionStepBackwardLanes(joint_type, velocities, timestep, next_tangent, velocity_cotangent);
+    storeJointLanes(.adjoint_dofs, state.adjoint_position_cotangents, world, joint_type, first_dof, lanes.positions);
+    const next_velocity_cotangents: WorldArray(.world_f, .adjoint_dofs) = state.adjoint_next_velocity_cotangents;
+    storeJointLanes(.adjoint_dofs, next_velocity_cotangents, world, joint_type, first_dof, lanes.velocities);
+}
+
+/// THE VELOCITY's BOUND BACKWARDS, one invocation per world and dof (robot.zig's `velocityBoundBackwardDof`): the new
+/// velocity's cotangent passed to v + dv where the step left that sum as it was, stopped where it bounded it - from
+/// the step's starting velocity (`joint_velocities`: the backward's forward runs to Newton's answer, never on to the
+/// integration that would move it) and its change (`adjoint_velocity_changes`). Into the new velocity's cotangent, in
+/// place (`adjoint_next_velocity_cotangents`, the damped solve's input), and the old velocity's
+/// (`adjoint_velocity_cotangents`): v' = v + dv hands it on whole.
+pub fn velocity_bound_backward(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const dof: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const velocity: f32 = state.joint_velocities.load(world, dof);
+    const change: f32 = state.adjoint_velocity_changes.load(world, dof);
+    const next_velocity_bar: f32 = state.adjoint_next_velocity_cotangents.load(world, dof);
+    const bound: f32 = params.options.max_velocity;
+    const passed: f32 = robot.velocityBoundBackwardDof(velocity, change, bound, next_velocity_bar);
+    state.adjoint_next_velocity_cotangents.store(world, dof, passed);
+    state.adjoint_velocity_cotangents.store(world, dof, passed);
+}
+
+/// THE PASSIVE FORCES' OWN REACH BACKWARDS, one invocation per world and joint (robot.zig's
+/// `passiveForcesBackwardJoint`, by its arithmetic `robot.passiveForcesBackwardLanes`): lambda (`adjoint_multipliers`)
+/// times the joint's damping taken from its velocities' cotangent, and - a hinge's or a slide's spring - times its
+/// stiffness from its position's (`adjoint_velocity_cotangents`, `adjoint_position_cotangents`, the joint's lanes in
+/// place).
+pub fn passive_forces_backward(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.joint_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const joint: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const constants: ModelConstantsLayout = params.layout.model_f;
+    const joint_type: robot.JointType = typeOfJoint(joint);
+    const first_dof: u32 = params.layout.model_u.joint_first_dof.load(joint);
+    const multipliers: robot.JointVelocity =
+        loadJointLanes(.adjoint_dofs, state.adjoint_multipliers, world, joint_type, first_dof);
+    const position_cotangent: robot.JointVelocity =
+        loadJointLanes(.adjoint_dofs, state.adjoint_position_cotangents, world, joint_type, first_dof);
+    const velocity_cotangent: robot.JointVelocity =
+        loadJointLanes(.adjoint_dofs, state.adjoint_velocity_cotangents, world, joint_type, first_dof);
+    const damping: f32 = constants.joint_damping.load(joint);
+    const stiffness: f32 = constants.joint_stiffness.load(joint);
+    const lanes: robot.PassiveForceLanes = robot.passiveForcesBackwardLanes(
+        joint_type,
+        damping,
+        stiffness,
+        multipliers,
+        position_cotangent,
+        velocity_cotangent,
+    );
+    storeJointLanes(.adjoint_dofs, state.adjoint_position_cotangents, world, joint_type, first_dof, lanes.positions);
+    storeJointLanes(.adjoint_dofs, state.adjoint_velocity_cotangents, world, joint_type, first_dof, lanes.velocities);
+}
+
+/// FLOOR ROW `row`'s EDGE OF ITS CONTACT's PYRAMID - robot.zig's edge key: n + mu t_k, then n - mu t_k, k the edge
+/// over two: the row's place among its contact's four rows, which the rows kernel packs together, tangent by tangent
+/// and sign by sign (`packContactRows`) - the rows just before it from the same floor slot.
+fn contactEdgeOf(world: u32, row: u32) u32 {
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const slot: u32 = integers.constraint_row_source.load(world, row);
+    var edge: u32 = 0;
+    while (edge < row) {
+        const earlier: u32 = row - 1 - edge;
+        const earlier_kind: u32 = integers.constraint_row_kind.load(world, earlier);
+        const earlier_is_contact: bool = earlier_kind == @backingInt(robot.ConstraintKind.contact);
+        const same_contact: bool = earlier_is_contact and integers.constraint_row_source.load(world, earlier) == slot;
+        if (!same_contact) {
+            break;
+        }
+        edge += 1;
+    }
+    return edge;
+}
+
+/// FLOOR ROW `row`'s OWN NUMBERS ON THE DEVICE (`robot.ContactRowNumbers`), as robot.zig reads a CPU's from its `Data`
+/// (`contactRowNumbers`): its contact - the floor slot it came from (`floorContactIn`) - and its edge of the pyramid
+/// (`contactEdgeOf`); u = J lambda over its nonzeros, in dof order (lambda: `adjoint_multipliers`); Newton's weight,
+/// force and residual (`newtonStore`); robot.zig's contact defaults for its softness and impedance, as the projection
+/// reads them; its violation and inertia; the contact's point and its body's root's subtree centre.
+fn contactRowNumbersOf(world: u32, row: u32) robot.ContactRowNumbers {
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const rows: ConstraintRowsLayout = params.layout.efc_f;
+    const state: WorldStateLayout = params.layout.world_f;
+    const slot: u32 = integers.constraint_row_source.load(world, row);
+    const contact: FloorContact = floorContactIn(world, slot);
+    const edge: u32 = contactEdgeOf(world, row);
+    const tangent_index: u32 = edge / 2;
+    const edge_sign: f32 = if (edge % 2 == 0) 1.0 else -1.0;
+    const edge_friction: f32 = edge_sign * contact.friction;
+    const first_nonzero: u32 = row * params.counts.row_nonzero_capacity;
+    const nonzero_count: u32 = integers.constraint_jacobian_nonzero_count.load(world, row);
+    var multiplier_along: f32 = 0;
+    var nonzero: u32 = 0;
+    while (nonzero < nonzero_count) : (nonzero += 1) {
+        const dof: u32 = integers.constraint_jacobian_dofs.load(world, first_nonzero + nonzero);
+        const entry: f32 = rows.constraint_jacobian_values.load(world, first_nonzero + nonzero);
+        multiplier_along += entry * state.adjoint_multipliers.load(world, dof);
+    }
+    const root: u32 = params.layout.model_u.body_root.load(contact.body);
+    const numbers: robot.ContactRowNumbers = .{
+        .contact_index = slot,
+        .body = contact.body,
+        .tangent_index = tangent_index,
+        .edge_friction = edge_friction,
+        .edge_direction = floor_contact_normal + splat(edge_friction) * contact.tangents[tangent_index],
+        .multiplier_along = multiplier_along,
+        .weight = rows.constraint_weight.load(world, row),
+        .force = rows.constraint_force.load(world, row),
+        .residual = rows.constraint_residual.load(world, row),
+        .softness = .{},
+        .impedance_curve = .{},
+        .violation = rows.constraint_violation.load(world, row),
+        .inertia = rows.constraint_inertia.load(world, row),
+        .point = state.floor_slot_positions.loadVec(world, slot),
+        .origin = state.subtree_centres_of_mass.loadVec(world, root),
+    };
+    return numbers;
+}
+
+/// w on dof `dof` of world `world` for a row (`robot.RowAdjoint.reachOn`): from the dof's lambda, its acceleration -
+/// Newton's answer - and its velocity at the step's start.
+fn rowReachOn(adjoint: robot.RowAdjoint, world: u32, dof: u32) f32 {
+    const state: WorldStateLayout = params.layout.world_f;
+    const multiplier: f32 = state.adjoint_multipliers.load(world, dof);
+    const acceleration: f32 = state.joint_accelerations.load(world, dof);
+    const velocity: f32 = state.joint_velocities.load(world, dof);
+    return adjoint.reachOn(multiplier, acceleration, velocity);
+}
+
+/// The rows' backward of world `world` begun at nothing: its contacts' cotangents, its rows' velocity channel, its
+/// axes' and its bodies' wrenches and inertias' cotangents zero - as robot.zig's `contactRowsIntoTree` clears its
+/// scratch first.
+fn clearRowsBackward(world: u32) void {
+    const counts: Counts = params.counts;
+    const state: WorldStateLayout = params.layout.world_f;
+    const zero_vector: Vec = vec(0, 0, 0);
+    var slot: u32 = 0;
+    while (slot < counts.floor_slot_count) : (slot += 1) {
+        state.adjoint_contact_distance_bars.store(world, slot, 0);
+        state.adjoint_contact_point_bars.storeVec(world, slot, zero_vector);
+        state.adjoint_contact_first_tangent_bars.storeVec(world, slot, zero_vector);
+        state.adjoint_contact_second_tangent_bars.storeVec(world, slot, zero_vector);
+    }
+    var dof: u32 = 0;
+    while (dof < counts.dof_count) : (dof += 1) {
+        state.adjoint_channel_velocities.store(world, dof, 0);
+        state.adjoint_axis_cotangents.storeForce(world, dof, .zero);
+    }
+    var body: u32 = 0;
+    while (body < counts.body_count) : (body += 1) {
+        state.adjoint_body_wrenches.storeForce(world, body, .zero);
+        state.adjoint_inertia_cotangents.storeInertia(world, body, .zero);
+    }
+}
+
+/// A body's chain of dofs - itself and every ancestor's - as the model's tables pack it, in dof order
+/// (`body_chain_start`, `body_chain_length`, `chain_dofs`).
+const BodyChain = struct {
+    start: u32,
+    length: u32,
+
+    fn of(body: u32) BodyChain {
+        const tables: ModelTablesLayout = params.layout.model_u;
+        const chain: BodyChain = .{
+            .start = tables.body_chain_start.load(body),
+            .length = tables.body_chain_length.load(body),
+        };
+        return chain;
+    }
+};
+
+/// One active floor row's share added to what the rows share, as robot.zig's `contactRowsIntoTree` adds it in the rows'
+/// order: its contact's distance, point and tangent cotangents; the rows' velocity channel, over the row's nonzeros in
+/// dof order (robot.zig's dense sum adds only products of zero besides, which change none of these); each axis's
+/// cotangent up its body's chain, at w on that dof.
+fn addRowShare(world: u32, row: u32, adjoint: robot.RowAdjoint, chain: BodyChain) void {
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const rows: ConstraintRowsLayout = params.layout.efc_f;
+    const state: WorldStateLayout = params.layout.world_f;
+    const slot: u32 = adjoint.contact_index;
+    const distance_bar: f32 = state.adjoint_contact_distance_bars.load(world, slot);
+    state.adjoint_contact_distance_bars.store(world, slot, distance_bar - adjoint.distance_share);
+    // aref's damping, -b J v: v-bar -= D u b J.
+    const first_nonzero: u32 = row * params.counts.row_nonzero_capacity;
+    const nonzero_count: u32 = integers.constraint_jacobian_nonzero_count.load(world, row);
+    var nonzero: u32 = 0;
+    while (nonzero < nonzero_count) : (nonzero += 1) {
+        const dof: u32 = integers.constraint_jacobian_dofs.load(world, first_nonzero + nonzero);
+        const entry: f32 = rows.constraint_jacobian_values.load(world, first_nonzero + nonzero);
+        const velocity_bar: f32 = state.adjoint_channel_velocities.load(world, dof);
+        state.adjoint_channel_velocities.store(world, dof, velocity_bar - adjoint.velocity_reach * entry);
+    }
+    // J's own dependence on q: each dof above the body takes the edge's wrench times w - from its last dof up.
+    var link: u32 = chain.length;
+    while (link > 0) {
+        link -= 1;
+        const dof: u32 = params.layout.model_u.chain_dofs.load(chain.start + link);
+        const reached: f32 = rowReachOn(adjoint, world, dof);
+        const axis_bar: robot.Force = state.adjoint_axis_cotangents.loadForce(world, dof);
+        state.adjoint_axis_cotangents.storeForce(world, dof, axis_bar.add(adjoint.edge_wrench.scale(reached)));
+    }
+    const point_bar: Vec = state.adjoint_contact_point_bars.loadVec(world, slot);
+    state.adjoint_contact_point_bars.storeVec(world, slot, point_bar + adjoint.point_bar);
+    const tangent_bars: WorldArray(.world_f, .adjoint_floor_slot_vectors) = if (adjoint.tangent_index == 0)
+        state.adjoint_contact_first_tangent_bars
+    else
+        state.adjoint_contact_second_tangent_bars;
+    const tangent_bar: Vec = tangent_bars.loadVec(world, slot);
+    tangent_bars.storeVec(world, slot, tangent_bar + adjoint.tangent_bar);
+}
+
+/// THE FLOOR's ROWS BACKWARDS INTO THE TREE, one invocation per world (robot.zig's `contactRowsIntoTree`, to the bit):
+/// every active floor row, in the rows' order - its own share by robot.zig's arithmetic (`robot.contactRowAdjointOf`,
+/// then the motion its body's chain reaches at w, from its last dof up, and `robot.contactRowBars`), added to what the
+/// rows share as robot.zig adds it (`addRowShare`) - then each contact's geometry, slot by slot in robot.zig's contact
+/// order, taken back to its body (`robot.contactGeometryBackward`, into `adjoint_body_wrenches`). A world's rows share
+/// its dofs and bodies, so one invocation adds them all, in order. lambda is the world's `adjoint_multipliers`; the
+/// world stands where the step's forward left it at Newton's answer, its velocities the step's starting ones. A
+/// limit's row has no backward here: robot.zig's refuses one.
+pub fn contact_rows_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    clearRowsBackward(world);
+    const timestep: f32 = params.options.timestep;
+    const recovery_cap: f32 = params.options.contact_recovery_cap;
+    const row_count: u32 = integers.constraint_row_count.load(world, 0);
+    var row: u32 = 0;
+    while (row < row_count) : (row += 1) {
+        const kind: u32 = integers.constraint_row_kind.load(world, row);
+        const is_contact: bool = kind == @backingInt(robot.ConstraintKind.contact);
+        const is_active: bool = integers.constraint_row_active.load(world, row) != 0;
+        if (!is_contact or !is_active) {
+            continue;
+        }
+        const numbers: robot.ContactRowNumbers = contactRowNumbersOf(world, row);
+        var adjoint: robot.RowAdjoint = robot.contactRowAdjointOf(numbers, timestep, recovery_cap);
+        const chain: BodyChain = .of(numbers.body);
+        var reached_motion: robot.Motion = .zero;
+        var link: u32 = chain.length;
+        while (link > 0) {
+            link -= 1;
+            const dof: u32 = params.layout.model_u.chain_dofs.load(chain.start + link);
+            const reached: f32 = rowReachOn(adjoint, world, dof);
+            reached_motion = reached_motion.add(state.dof_axes.loadMotion(world, dof).scale(reached));
+        }
+        robot.contactRowBars(&adjoint, numbers, reached_motion);
+        addRowShare(world, row, adjoint, chain);
+    }
+    // Each contact's geometry, slot by slot; a slot with no contact this step has none on robot.zig either.
+    var slot: u32 = 0;
+    while (slot < params.counts.floor_slot_count) : (slot += 1) {
+        const contact: FloorContact = floorContactAt(world, slot) orelse continue;
+        const geom: u32 = params.layout.model_u.floor_slot_geom.load(slot);
+        const geom_type: GeomType = typeOfGeom(geom);
+        const size: Vec = params.layout.model_f.geom_size.loadVec(geom);
+        const has_radius: bool = geom_type == .sphere or geom_type == .capsule;
+        const is_capsule: bool = geom_type == .capsule;
+        // A capsule's frame turned to its axis, its local y in the world (`floor_contacts`).
+        const geom_orientation: Vec = state.geom_orientations.loadVec(world, geom);
+        const axis: Vec = if (is_capsule) rotate(geom_orientation, vec(0, 1, 0)) else vec(0, 0, 0);
+        const root: u32 = params.layout.model_u.body_root.load(contact.body);
+        const geometry: robot.ContactGeometry = .{
+            .position = state.floor_slot_positions.loadVec(world, slot),
+            .distance = state.floor_slot_distances.load(world, slot),
+            .radius = if (has_radius) size[0] else 0,
+            .normal = floor_contact_normal,
+            .origin = state.subtree_centres_of_mass.loadVec(world, root),
+            .is_capsule = is_capsule,
+            .axis = axis,
+        };
+        const bars: robot.ContactBars = .{
+            .point = state.adjoint_contact_point_bars.loadVec(world, slot),
+            .tangents = .{
+                state.adjoint_contact_first_tangent_bars.loadVec(world, slot),
+                state.adjoint_contact_second_tangent_bars.loadVec(world, slot),
+            },
+            .distance = state.adjoint_contact_distance_bars.load(world, slot),
+        };
+        const wrench: robot.Force = state.adjoint_body_wrenches.loadForce(world, contact.body);
+        const left_on_body: robot.Force = robot.contactGeometryBackward(geometry, bars);
+        state.adjoint_body_wrenches.storeForce(world, contact.body, wrench.add(left_on_body));
+    }
+}
+
+/// ONE BODY's OWN NUMBERS ON THE DEVICE, for its geometry's backward (`robot.BodyGeometryNumbers`), as robot.zig reads
+/// a CPU's from its `Data` and its tree scratch (`bodyGeometryBackward`): its root's subtree centre and its
+/// orientation; its one joint, where it has exactly one - its type, its anchor and axis in the world, its dofs' axis
+/// cotangents (`adjoint_axis_cotangents`); its centre of mass, its own inertia and its placed inertia's cotangent
+/// (`adjoint_inertia_cotangents`).
+fn bodyGeometryNumbersOf(world: u32, body: u32) robot.BodyGeometryNumbers {
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const has_one_joint: bool = tables.body_joint_count.load(body) == 1;
+    const joint: u32 = tables.body_first_joint.load(body);
+    var joint_type: robot.JointType = .free;
+    var anchor: Vec = vec(0, 0, 0);
+    var joint_axis: Vec = vec(0, 0, 0);
+    var axis_cotangents: robot.JointAxisCotangents = .{};
+    if (has_one_joint) {
+        joint_type = typeOfJoint(joint);
+        anchor = state.joint_anchors.loadVec(world, joint);
+        joint_axis = state.joint_axes.loadVec(world, joint);
+        const first_dof: u32 = tables.joint_first_dof.load(joint);
+        axis_cotangents.count = joint_type.dofCount();
+        var index: u32 = 0;
+        while (index < axis_cotangents.count) : (index += 1) {
+            axis_cotangents.forces[index] = state.adjoint_axis_cotangents.loadForce(world, first_dof + index);
+        }
+    }
+    const root: u32 = tables.body_root.load(body);
+    const numbers: robot.BodyGeometryNumbers = .{
+        .origin = state.subtree_centres_of_mass.loadVec(world, root),
+        .orientation = state.body_orientations.loadVec(world, body),
+        .has_one_joint = has_one_joint,
+        .joint_type = joint_type,
+        .anchor = anchor,
+        .joint_axis = joint_axis,
+        .axis_cotangents = axis_cotangents,
+        .centre = state.body_centres_of_mass.loadVec(world, body),
+        .local_inertia = params.layout.model_f.body_local_inertia.loadInertia(body),
+        .inertia_cotangent = state.adjoint_inertia_cotangents.loadInertia(world, body),
+    };
+    return numbers;
+}
+
+/// THE TREE's GEOMETRY BACKWARDS IN WORLD `world` (`tree_geometry_backward`'s, and the inverse dynamics' last pass).
+fn treeGeometryBackwardInWorld(world: u32) void {
+    const counts: Counts = params.counts;
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    var body: u32 = 1;
+    while (body < counts.body_count) : (body += 1) {
+        const placed: robot.Force = robot.bodyGeometryBackwardOf(bodyGeometryNumbersOf(world, body));
+        const wrench: robot.Force = state.adjoint_body_wrenches.loadForce(world, body);
+        state.adjoint_body_wrenches.storeForce(world, body, wrench.add(placed));
+    }
+    var leaf: u32 = counts.body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const parent: u32 = tables.body_parent.load(leaf);
+        if (parent != robot.world_body) {
+            const parent_wrench: robot.Force = state.adjoint_body_wrenches.loadForce(world, parent);
+            const leaf_wrench: robot.Force = state.adjoint_body_wrenches.loadForce(world, leaf);
+            state.adjoint_body_wrenches.storeForce(world, parent, parent_wrench.add(leaf_wrench));
+        }
+    }
+    var dof: u32 = 0;
+    while (dof < counts.dof_count) : (dof += 1) {
+        const axis: robot.Motion = state.dof_axes.loadMotion(world, dof);
+        const wrench: robot.Force = state.adjoint_body_wrenches.loadForce(world, tables.dof_body.load(dof));
+        state.adjoint_channel_positions.store(world, dof, robot.dot6(axis, wrench));
+    }
+}
+
+/// THE TREE's GEOMETRY BACKWARDS, one invocation per world (robot.zig's `treeGeometryBackward`, to the bit): each
+/// body's joint axes' and placed inertia's cotangents left on it as a wrench about the frame's origin
+/// (`robot.bodyGeometryBackwardOf`), added to the wrench it holds already (`adjoint_body_wrenches`: the contacts'); the
+/// wrenches summed up the tree, leaf to root; then each dof reading its body's, q-bar_i = S_i . W_subtree(i), into the
+/// positions' channel (`adjoint_channel_positions`). One invocation a world: the sum up the tree is a world's, in
+/// robot.zig's order, as the forward's `subtree_bias_forces` sums its forces.
+pub fn tree_geometry_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    treeGeometryBackwardInWorld(world);
+}
+
+/// World `world`'s body `body`'s dofs as the velocity pass reads them (robot.zig's `bodyDofNumbers` with no
+/// acceleration): each one's motion axis and axis rate in the tree's frame and its velocity, its acceleration none.
+fn bodyDofMotionsOf(world: u32, body: u32) robot.BodyDofNumbers {
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const first_dof: u32 = tables.body_first_dof.load(body);
+    var dofs: robot.BodyDofNumbers = .{ .count = tables.body_dof_count.load(body) };
+    var index: u32 = 0;
+    while (index < dofs.count) : (index += 1) {
+        const dof: u32 = first_dof + index;
+        dofs.axes[index] = state.dof_axes.loadMotion(world, dof);
+        dofs.axis_rates[index] = state.dof_axis_rates.loadMotion(world, dof);
+        dofs.velocities[index] = state.joint_velocities.load(world, dof);
+    }
+    return dofs;
+}
+
+/// World `world`'s body `body`'s dofs (`robot.BodyDofNumbers`), as robot.zig reads a CPU's (`bodyDofNumbers`): each
+/// one's motion axis and axis rate in the tree's frame, its velocity, and the channel's acceleration on it, from
+/// `acceleration`.
+fn bodyDofNumbersOf(
+    world: u32,
+    body: u32,
+    comptime acceleration_kind: ItemKind,
+    acceleration: WorldArray(.world_f, acceleration_kind),
+) robot.BodyDofNumbers {
+    const first_dof: u32 = params.layout.model_u.body_first_dof.load(body);
+    var dofs: robot.BodyDofNumbers = bodyDofMotionsOf(world, body);
+    var index: u32 = 0;
+    while (index < dofs.count) : (index += 1) {
+        dofs.accelerations[index] = acceleration.load(world, first_dof + index);
+    }
+    return dofs;
+}
+
+/// World `world`'s body `body`'s dofs' lanes of the tree's cotangents (`robot.BodyDofCotangents`): each dof's axis's,
+/// its axis rate's, and the velocities' channel's.
+fn bodyDofCotangentsOf(world: u32, body: u32) robot.BodyDofCotangents {
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const first_dof: u32 = tables.body_first_dof.load(body);
+    const count: u32 = tables.body_dof_count.load(body);
+    var lanes: robot.BodyDofCotangents = .{};
+    var index: u32 = 0;
+    while (index < count) : (index += 1) {
+        lanes.axis_cotangents[index] = state.adjoint_axis_cotangents.loadForce(world, first_dof + index);
+        lanes.axis_rate_cotangents[index] = state.adjoint_axis_rate_cotangents.loadForce(world, first_dof + index);
+        lanes.velocity_cotangents[index] = state.adjoint_channel_velocities.load(world, first_dof + index);
+    }
+    return lanes;
+}
+
+/// `lanes` stored back into world `world`'s body `body`'s dofs (`bodyDofCotangentsOf`'s inverse).
+fn storeBodyDofCotangents(world: u32, body: u32, lanes: robot.BodyDofCotangents) void {
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const first_dof: u32 = tables.body_first_dof.load(body);
+    const count: u32 = tables.body_dof_count.load(body);
+    var index: u32 = 0;
+    while (index < count) : (index += 1) {
+        state.adjoint_axis_cotangents.storeForce(world, first_dof + index, lanes.axis_cotangents[index]);
+        state.adjoint_axis_rate_cotangents.storeForce(world, first_dof + index, lanes.axis_rate_cotangents[index]);
+        state.adjoint_channel_velocities.store(world, first_dof + index, lanes.velocity_cotangents[index]);
+    }
+}
+
+/// The inverse dynamics' backward of world `world` begun at nothing, as robot.zig's `inverseDynamicsBackward` clears
+/// its outputs and its sweeps' cotangents: the channels, the forces', accelerations' and bodies' velocities'
+/// cotangents, the wrenches and the axis rates' cotangents zero.
+fn clearInverseDynamicsBackward(world: u32) void {
+    const counts: Counts = params.counts;
+    const state: WorldStateLayout = params.layout.world_f;
+    var dof: u32 = 0;
+    while (dof < counts.dof_count) : (dof += 1) {
+        state.adjoint_channel_positions.store(world, dof, 0);
+        state.adjoint_channel_velocities.store(world, dof, 0);
+        state.adjoint_axis_rate_cotangents.storeForce(world, dof, .zero);
+    }
+    var body: u32 = 0;
+    while (body < counts.body_count) : (body += 1) {
+        state.adjoint_force_cotangents.storeMotion(world, body, .zero);
+        state.adjoint_acceleration_cotangents.storeForce(world, body, .zero);
+        state.adjoint_body_velocity_cotangents.storeForce(world, body, .zero);
+        state.adjoint_body_wrenches.storeForce(world, body, .zero);
+    }
+}
+
+/// A body's velocity in the channel: the world's (`body_velocities`) where the channel reads the velocities, none at
+/// rest.
+fn channelBodyVelocity(
+    world: u32,
+    body: u32,
+    comptime channel: robot.DynamicsChannel,
+) robot.Motion {
+    if (!channel.velocities) {
+        return .zero;
+    }
+    return params.layout.world_f.body_velocities.loadMotion(world, body);
+}
+
+/// THE VELOCITY PASS BACKWARDS IN WORLD `world` (robot.zig's `velocityPassBackward`, to the bit): each body's twist's
+/// cotangent (`adjoint_body_velocity_cotangents`) read back through its joint (`robot.velocityThroughJointBackwardOf`:
+/// its dofs' velocity cotangents into the velocities' channel, `adjoint_channel_velocities`, its axes' and axis rates'
+/// into theirs) and what is left carried to its parent, last body first. The inverse dynamics' backward and the
+/// bodies' states' (`body_states_backward`) both end with it, then the tree's geometry.
+fn velocityPassBackwardInWorld(world: u32) void {
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    var leaf: u32 = params.counts.body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const parent: u32 = tables.body_parent.load(leaf);
+        const velocity_cotangent: robot.Force = state.adjoint_body_velocity_cotangents.loadForce(world, leaf);
+        var before_cotangent: robot.Force = velocity_cotangent;
+        const has_one_joint: bool = tables.body_joint_count.load(leaf) == 1;
+        if (has_one_joint) {
+            const joint: u32 = tables.body_first_joint.load(leaf);
+            const velocity_before: robot.Motion = state.body_velocities.loadMotion(world, parent);
+            const reversed: robot.JointVelocityBackward = robot.velocityThroughJointBackwardOf(
+                typeOfJoint(joint),
+                bodyDofMotionsOf(world, leaf),
+                velocity_before,
+                velocity_cotangent,
+                bodyDofCotangentsOf(world, leaf),
+            );
+            storeBodyDofCotangents(world, leaf, reversed.lanes);
+            before_cotangent = reversed.before_cotangent;
+        }
+        if (parent != robot.world_body) {
+            const parents: robot.Force = state.adjoint_body_velocity_cotangents.loadForce(world, parent);
+            state.adjoint_body_velocity_cotangents.storeForce(world, parent, parents.add(before_cotangent));
+        }
+    }
+}
+
+/// THE INVERSE DYNAMICS' TREE BACKWARDS IN WORLD `world` (robot.zig's `inverseDynamicsBackward`, to the bit), in the
+/// channel `channel` - lambda' ID(q, v, a), with the bodies' velocities and gravity, or y' M(q) a, at rest and
+/// weightless - the channel's acceleration `acceleration` read against the cotangent `cotangent`, robot.zig's passes in
+/// its order: the channel forward - each body's acceleration down the tree and its Newton-Euler force, the forces
+/// summed up the tree; the projection backwards, a body's dofs at a time; the forces' cotangents down the tree; each
+/// body's force backwards; the accelerations backwards, leaf to root, each carried to its parent; the velocity pass
+/// backwards, leaf to root (the channel's velocities); then the tree's geometry (`treeGeometryBackwardInWorld`). Into
+/// the channels: the positions' and the velocities' (`adjoint_channel_positions`, `adjoint_channel_velocities`), each
+/// begun at zero. Every body holds one joint at most, as robot.zig's asserts.
+fn inverseDynamicsBackwardInWorld(
+    world: u32,
+    comptime channel: robot.DynamicsChannel,
+    comptime acceleration_kind: ItemKind,
+    acceleration: WorldArray(.world_f, acceleration_kind),
+    comptime cotangent_kind: ItemKind,
+    cotangent: WorldArray(.world_f, cotangent_kind),
+) void {
+    const body_count: u32 = params.counts.body_count;
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    // ---- the channel forward: each body's acceleration and force, then the forces summed up the tree ----
+    const world_acceleration: Vec = if (channel.gravity) -params.options.gravityVector() else vec(0, 0, 0);
+    const world_motion: robot.Motion = .{ .ang = vec(0, 0, 0), .lin = world_acceleration };
+    state.adjoint_tree_accelerations.storeMotion(world, robot.world_body, world_motion);
+    state.adjoint_tree_forces.storeForce(world, robot.world_body, .zero);
+    var body: u32 = 1;
+    while (body < body_count) : (body += 1) {
+        const parent: u32 = tables.body_parent.load(body);
+        const parent_acceleration: robot.Motion = state.adjoint_tree_accelerations.loadMotion(world, parent);
+        const dofs: robot.BodyDofNumbers = bodyDofNumbersOf(world, body, acceleration_kind, acceleration);
+        const body_acceleration: robot.Motion =
+            robot.channelBodyAccelerationOf(dofs, channel.velocities, parent_acceleration);
+        state.adjoint_tree_accelerations.storeMotion(world, body, body_acceleration);
+        const inertia: robot.Inertia = state.body_inertias.loadInertia(world, body);
+        const body_velocity: robot.Motion = channelBodyVelocity(world, body, channel);
+        const force: robot.Force = robot.bodyNewtonEulerForce(inertia, body_acceleration, body_velocity);
+        state.adjoint_tree_forces.storeForce(world, body, force);
+    }
+    var leaf: u32 = body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const parent: u32 = tables.body_parent.load(leaf);
+        if (parent != robot.world_body) {
+            const parent_force: robot.Force = state.adjoint_tree_forces.loadForce(world, parent);
+            const leaf_force: robot.Force = state.adjoint_tree_forces.loadForce(world, leaf);
+            state.adjoint_tree_forces.storeForce(world, parent, parent_force.add(leaf_force));
+        }
+    }
+    // ---- the projection backwards: each dof's axis and its body's summed force, a body at a time ----
+    clearInverseDynamicsBackward(world);
+    body = 1;
+    while (body < body_count) : (body += 1) {
+        const dofs: robot.BodyDofNumbers = bodyDofNumbersOf(world, body, acceleration_kind, acceleration);
+        const first_dof: u32 = tables.body_first_dof.load(body);
+        var dof_cotangents: [robot.JointVelocity.room]f32 = @splat(0);
+        var index: u32 = 0;
+        while (index < dofs.count) : (index += 1) {
+            dof_cotangents[index] = cotangent.load(world, first_dof + index);
+        }
+        const body_force: robot.Force = state.adjoint_tree_forces.loadForce(world, body);
+        const force_cotangent: robot.Motion = state.adjoint_force_cotangents.loadMotion(world, body);
+        const lanes: robot.ProjectionLanes =
+            robot.projectionBackwardOf(dofs, body_force, dof_cotangents, force_cotangent);
+        index = 0;
+        while (index < dofs.count) : (index += 1) {
+            state.adjoint_axis_cotangents.storeForce(world, first_dof + index, lanes.axis_cotangents[index]);
+        }
+        state.adjoint_force_cotangents.storeMotion(world, body, lanes.force_cotangent);
+    }
+    // ---- the sum up the tree backwards: a child's summed force reads its parent's cotangent ----
+    body = 1;
+    while (body < body_count) : (body += 1) {
+        const parent: u32 = tables.body_parent.load(body);
+        if (parent != robot.world_body) {
+            const own: robot.Motion = state.adjoint_force_cotangents.loadMotion(world, body);
+            const parents: robot.Motion = state.adjoint_force_cotangents.loadMotion(world, parent);
+            state.adjoint_force_cotangents.storeMotion(world, body, own.add(parents));
+        }
+    }
+    // ---- each body's force backwards ----
+    body = 1;
+    while (body < body_count) : (body += 1) {
+        const reversed: robot.BodyForceCotangents = robot.bodyForceBackward(
+            state.body_inertias.loadInertia(world, body),
+            state.adjoint_tree_accelerations.loadMotion(world, body),
+            channelBodyVelocity(world, body, channel),
+            state.adjoint_force_cotangents.loadMotion(world, body),
+        );
+        state.adjoint_acceleration_cotangents.storeForce(world, body, reversed.acceleration);
+        state.adjoint_body_velocity_cotangents.storeForce(world, body, reversed.velocity);
+        state.adjoint_inertia_cotangents.storeInertia(world, body, reversed.inertia);
+    }
+    // ---- the accelerations backwards, leaf to root: into each dof's rate, axis and velocity, and the parent ----
+    leaf = body_count;
+    while (leaf > 1) {
+        leaf -= 1;
+        const body_cotangent: robot.Force = state.adjoint_acceleration_cotangents.loadForce(world, leaf);
+        const dofs: robot.BodyDofNumbers = bodyDofNumbersOf(world, leaf, acceleration_kind, acceleration);
+        const lanes_before: robot.BodyDofCotangents = bodyDofCotangentsOf(world, leaf);
+        const lanes: robot.BodyDofCotangents =
+            robot.accelerationBackwardOf(dofs, channel.velocities, body_cotangent, lanes_before);
+        storeBodyDofCotangents(world, leaf, lanes);
+        const parent: u32 = tables.body_parent.load(leaf);
+        if (parent != robot.world_body) {
+            const parents: robot.Force = state.adjoint_acceleration_cotangents.loadForce(world, parent);
+            state.adjoint_acceleration_cotangents.storeForce(world, parent, parents.add(body_cotangent));
+        }
+    }
+    // ---- the velocity pass backwards, leaf to root: none at rest ----
+    if (channel.velocities) {
+        velocityPassBackwardInWorld(world);
+    }
+    treeGeometryBackwardInWorld(world);
+}
+
+/// THE INVERSE DYNAMICS' TREE BACKWARDS, one invocation per world (`inverseDynamicsBackwardInWorld`): lambda' ID(q, v,
+/// a*) - the constraint solve's channel, with the bodies' velocities and gravity - at Newton's answer
+/// (`joint_accelerations`) against lambda (`adjoint_multipliers`), into the channels.
+pub fn inverse_dynamics_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const channel: robot.DynamicsChannel = robot.DynamicsChannel.inverse_dynamics;
+    const lambda: WorldArray(.world_f, .adjoint_dofs) = state.adjoint_multipliers;
+    inverseDynamicsBackwardInWorld(world, channel, .dofs, state.joint_accelerations, .adjoint_dofs, lambda);
+}
+
+/// THE STEP's OWN END MADE AGAIN, one invocation per world and dof (robot.zig's `stepBackward`, its first lines): the
+/// step's velocity change - the damped one the forward again made (`velocity_changes`), or dt times Newton's answer -
+/// and its new velocity, v + dv bounded as the advance bounds it: not finite, zero; else held within the model's bound
+/// (`adjoint_velocity_changes`, `adjoint_next_velocities`).
+pub fn step_velocities_again(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const dof: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const timestep: f32 = params.options.timestep;
+    const has_damping: bool = params.layout.model_u.has_dof_damping.load(0) != 0;
+    const change: f32 = if (has_damping)
+        state.velocity_changes.load(world, dof)
+    else
+        timestep * state.joint_accelerations.load(world, dof);
+    const unbounded: f32 = state.joint_velocities.load(world, dof) + change;
+    const bound: f32 = params.options.max_velocity;
+    const next_velocity: f32 = if (isFinite(unbounded)) clamp(unbounded, -bound, bound) else 0;
+    state.adjoint_velocity_changes.store(world, dof, change);
+    state.adjoint_next_velocities.store(world, dof, next_velocity);
+}
+
+/// THE DAMPED SOLVE BACKWARDS, one invocation per world (robot.zig's `stepBackward`, its damped solve): for a model
+/// with damping, y = (M + h B)^-1 h dv-bar, the forward's damped factor solving (`DampedSolutionSolve`); a*-bar = h
+/// dv-bar - h B y; the mass channel's acceleration a* - dv / h; and M(q)'s own dependence, y' M(q) (a* - dv / h)'s
+/// gradient (`inverseDynamicsBackwardInWorld`, the mass channel), added into the old positions' cotangent. Without
+/// damping, a*-bar = h dv-bar alone. dv-bar is the new velocities' cotangent as the bound left it.
+pub fn damped_solve_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const dof_count: u32 = params.counts.dof_count;
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const timestep: f32 = params.options.timestep;
+    const has_damping: bool = tables.has_dof_damping.load(0) != 0;
+    var dof: u32 = 0;
+    if (!has_damping) {
+        while (dof < dof_count) : (dof += 1) {
+            const velocity_bar: f32 = state.adjoint_next_velocity_cotangents.load(world, dof);
+            state.adjoint_answer_cotangents.store(world, dof, timestep * velocity_bar);
+        }
+        return;
+    }
+    while (dof < dof_count) : (dof += 1) {
+        const velocity_bar: f32 = state.adjoint_next_velocity_cotangents.load(world, dof);
+        state.adjoint_damped_solutions.store(world, dof, timestep * velocity_bar);
+    }
+    const storage: DampedSolutionSolve = .{ .world = world };
+    robot.solveLdl(storage, dof_count);
+    dof = 0;
+    while (dof < dof_count) : (dof += 1) {
+        const damping: f32 = params.layout.model_f.joint_damping.load(tables.dof_joint.load(dof));
+        const velocity_bar: f32 = state.adjoint_next_velocity_cotangents.load(world, dof);
+        const damped: f32 = state.adjoint_damped_solutions.load(world, dof);
+        state.adjoint_answer_cotangents.store(world, dof, timestep * velocity_bar - timestep * damping * damped);
+        const acceleration: f32 = state.joint_accelerations.load(world, dof);
+        const change: f32 = state.adjoint_velocity_changes.load(world, dof);
+        state.adjoint_mass_accelerations.store(world, dof, acceleration - change / timestep);
+    }
+    const channel: robot.DynamicsChannel = robot.DynamicsChannel.mass_product;
+    const mass_accelerations: WorldArray(.world_f, .adjoint_dofs) = state.adjoint_mass_accelerations;
+    const damped_solutions: WorldArray(.world_f, .adjoint_dofs) = state.adjoint_damped_solutions;
+    inverseDynamicsBackwardInWorld(world, channel, .adjoint_dofs, mass_accelerations, .adjoint_dofs, damped_solutions);
+    dof = 0;
+    while (dof < dof_count) : (dof += 1) {
+        const position_bar: f32 = state.adjoint_position_cotangents.load(world, dof);
+        const reach: f32 = state.adjoint_channel_positions.load(world, dof);
+        state.adjoint_position_cotangents.store(world, dof, position_bar + reach);
+    }
+}
+
+/// NEWTON's HESSIAN AT ITS ANSWER, H = M + J_A' D_A J_A, dense into world `world`'s `adjoint_hessian` (robot.zig's
+/// `assembleNewtonHessian`, to the bit): the mass matrix's stored half mirrored, then each active row's weight times
+/// its Jacobian's outer product, over its nonzeros in dof order - robot.zig's dense loop adds only products of zero
+/// besides, which change no entry (an entry starts at +0, and none ever becomes -0).
+fn assembleNewtonHessianInWorld(world: u32) void {
+    const dof_count: u32 = params.counts.dof_count;
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const integers: WorldIntegersLayout = params.layout.world_u;
+    const rows: ConstraintRowsLayout = params.layout.efc_f;
+    const state: WorldStateLayout = params.layout.world_f;
+    const storage: HessianSolve = .{ .world = world };
+    var row_index: u32 = 0;
+    while (row_index < dof_count * dof_count) : (row_index += 1) {
+        state.adjoint_hessian.store(world, row_index, 0);
+    }
+    var i: u32 = 0;
+    while (i < dof_count) : (i += 1) {
+        const row_start: u32 = tables.mass_row_start.load(i);
+        var entry: u32 = 0;
+        while (entry < tables.mass_row_entry_count.load(i)) : (entry += 1) {
+            const j: u32 = tables.mass_entry_column.load(row_start + entry);
+            const value: f32 = state.mass_matrix.load(world, row_start + entry);
+            storage.setEntry(i, j, storage.entry(i, j) + value);
+            if (j != i) {
+                storage.setEntry(j, i, storage.entry(j, i) + value);
+            }
+        }
+    }
+    const row_count: u32 = integers.constraint_row_count.load(world, 0);
+    var row: u32 = 0;
+    while (row < row_count) : (row += 1) {
+        if (integers.constraint_row_active.load(world, row) == 0) {
+            continue;
+        }
+        const weight: f32 = rows.constraint_weight.load(world, row);
+        const first_nonzero: u32 = row * params.counts.row_nonzero_capacity;
+        const nonzero_count: u32 = integers.constraint_jacobian_nonzero_count.load(world, row);
+        var first: u32 = 0;
+        while (first < nonzero_count) : (first += 1) {
+            const jacobian_i: f32 = rows.constraint_jacobian_values.load(world, first_nonzero + first);
+            if (jacobian_i == 0) {
+                continue;
+            }
+            const dof_i: u32 = integers.constraint_jacobian_dofs.load(world, first_nonzero + first);
+            const weighted: f32 = jacobian_i * weight;
+            var second: u32 = 0;
+            while (second < nonzero_count) : (second += 1) {
+                const jacobian_j: f32 = rows.constraint_jacobian_values.load(world, first_nonzero + second);
+                const dof_j: u32 = integers.constraint_jacobian_dofs.load(world, first_nonzero + second);
+                storage.setEntry(dof_i, dof_j, storage.entry(dof_i, dof_j) + weighted * jacobian_j);
+            }
+        }
+    }
+}
+
+/// NEWTON's OPTIMUM BACKWARDS, one invocation per world (robot.zig's `stepBackward`, by the implicit function theorem
+/// at Newton's answer): lambda = H^-1 a*-bar, H Newton's Hessian at the answer, its active rows held
+/// (`assembleNewtonHessianInWorld`), factored and solved by robot.zig's own dense Cholesky (`robot.choleskyFactorOver`,
+/// `robot.choleskySolveOver`); a world with no row, M^-1 a*-bar through the mass matrix's factor (`MultiplierSolve`).
+/// lambda is also the applied forces' cotangent. A Hessian that will not factor - robot.zig asserts one never does at
+/// Newton's own answer, whose rounds factored it - leaves lambda not a number, which no learner takes for a gradient.
+pub fn newton_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const dof_count: u32 = params.counts.dof_count;
+    const state: WorldStateLayout = params.layout.world_f;
+    var dof: u32 = 0;
+    while (dof < dof_count) : (dof += 1) {
+        state.adjoint_multipliers.store(world, dof, state.adjoint_answer_cotangents.load(world, dof));
+    }
+    const has_rows: bool = params.layout.world_u.constraint_row_count.load(world, 0) > 0;
+    if (!has_rows) {
+        const storage: MultiplierSolve = .{ .world = world };
+        robot.solveLdl(storage, dof_count);
+        return;
+    }
+    assembleNewtonHessianInWorld(world);
+    const storage: HessianSolve = .{ .world = world };
+    const factored: bool = robot.choleskyFactorOver(storage, dof_count);
+    if (!factored) {
+        dof = 0;
+        while (dof < dof_count) : (dof += 1) {
+            state.adjoint_multipliers.store(world, dof, nan(f32));
+        }
+        return;
+    }
+    robot.choleskySolveOver(storage, dof_count);
+}
+
+/// THE CONSTRAINT SOLVE's CHANNELS TAKEN OFF, one invocation per world and dof (robot.zig's `stepBackward`, after
+/// lambda' ID's gradient): the old positions' and velocities' cotangents less the channels'.
+pub fn take_channels_off(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const dof: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const position_bar: f32 = state.adjoint_position_cotangents.load(world, dof);
+    const velocity_bar: f32 = state.adjoint_velocity_cotangents.load(world, dof);
+    const position_reach: f32 = state.adjoint_channel_positions.load(world, dof);
+    const velocity_reach: f32 = state.adjoint_channel_velocities.load(world, dof);
+    state.adjoint_position_cotangents.store(world, dof, position_bar - position_reach);
+    state.adjoint_velocity_cotangents.store(world, dof, velocity_bar - velocity_reach);
+}
+
+/// THE FLOOR's ROWS' CHANNELS ADDED, one invocation per world and dof (robot.zig's `stepBackward`, after the rows'
+/// backward, where the world has rows): the old positions' and velocities' cotangents plus the channels'.
+pub fn add_rows_channels(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const dof: u32 = handled.element;
+    const has_rows: bool = params.layout.world_u.constraint_row_count.load(world, 0) > 0;
+    if (!has_rows) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const position_bar: f32 = state.adjoint_position_cotangents.load(world, dof);
+    const velocity_bar: f32 = state.adjoint_velocity_cotangents.load(world, dof);
+    const position_reach: f32 = state.adjoint_channel_positions.load(world, dof);
+    const velocity_reach: f32 = state.adjoint_channel_velocities.load(world, dof);
+    state.adjoint_position_cotangents.store(world, dof, position_bar + position_reach);
+    state.adjoint_velocity_cotangents.store(world, dof, velocity_bar + velocity_reach);
+}
+
+/// World `world`'s servo law, as its options hold it (`robot.ServoLaw`).
+fn servoLawOf() robot.ServoLaw {
+    const options: StepOptions = params.options;
+    const law: robot.ServoLaw = .{
+        .frequency = options.servo_frequency,
+        .damping = options.servo_damping,
+        .max_acceleration = options.servo_max_acceleration,
+    };
+    return law;
+}
+
+/// The servo's backward of world `world` begun at nothing, as robot.zig's `servoTorquesBackward` clears its outputs:
+/// the target's, its velocities' and the limbs' stiffnesses' cotangents, and the errors'.
+fn clearServoBackward(world: u32) void {
+    const state: WorldStateLayout = params.layout.world_f;
+    var dof: u32 = 0;
+    while (dof < params.counts.dof_count) : (dof += 1) {
+        state.adjoint_target_cotangents.store(world, dof, 0);
+        state.adjoint_target_velocity_cotangents.store(world, dof, 0);
+        state.adjoint_error_cotangents.store(world, dof, 0);
+    }
+    var limb: u32 = 0;
+    while (limb < params.counts.limb_count) : (limb += 1) {
+        state.adjoint_stiffness_cotangents.store(world, limb, 0);
+    }
+}
+
+/// THE SERVO BACKWARDS, one invocation per world (robot.zig's `servoTorquesBackward`, to the bit), from the torques'
+/// cotangent - the applied forces', lambda (`adjoint_multipliers`) - at the servo's own forward, which the forward
+/// again made (`servo_errors`; `servo_accelerations`, the root's solved). robot.zig's passes in its order: nu = [mu;
+/// tau-bar_j], the root's multipliers solved from its 6 x 6 block (`rootBlockMultiplierSystem`,
+/// `robot.rootBlockAcceleration`); nu' ID(q, v, a)'s gradient at the servo's accelerations
+/// (`inverseDynamicsBackwardInWorld`) - the servo's reach to the state, in the channels; M nu; the law backwards, each
+/// dof its clamp left free (`robot.servoLawBackwardOf`) - its error's cotangent, its velocity's added to the
+/// velocities' channel, its moving target's, its limb's stiffness's summed over the limb in dof order; then the errors
+/// backwards a joint at a time (`robot.servoErrorBackwardOf`), the pose's added to the positions' channel and the
+/// target's written. With the servo off, no torque came from it, and its outputs stay zero.
+pub fn servo_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    clearServoBackward(world);
+    if (params.options.servo == .off) {
+        return;
+    }
+    const dof_count: u32 = params.counts.dof_count;
+    const root_dofs: u32 = servoRootDofCount();
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    const options: StepOptions = params.options;
+    // ---- the floating base backwards: nu = [mu; tau-bar_j], M_rr mu = -M_rj tau-bar_j ----
+    var dof: u32 = 0;
+    while (dof < dof_count) : (dof += 1) {
+        state.adjoint_servo_multipliers.store(world, dof, state.adjoint_multipliers.load(world, dof));
+    }
+    if (root_dofs == 6) {
+        const root_multipliers: [6]f32 = robot.rootBlockAcceleration(rootBlockMultiplierSystem(world));
+        var root_dof: u32 = 0;
+        while (root_dof < 6) : (root_dof += 1) {
+            state.adjoint_servo_multipliers.store(world, root_dof, root_multipliers[root_dof]);
+        }
+    }
+    const channel: robot.DynamicsChannel = robot.DynamicsChannel.inverse_dynamics;
+    const nu: WorldArray(.world_f, .adjoint_dofs) = state.adjoint_servo_multipliers;
+    inverseDynamicsBackwardInWorld(world, channel, .dofs, state.servo_accelerations, .adjoint_dofs, nu);
+    const product: ServoMultiplierMassProduct = .{ .world = world };
+    robot.multiplyByMassMatrix(product, dof_count);
+    // ---- the law backwards, dof by dof ----
+    const law: robot.ServoLaw = servoLawOf();
+    const timestep: f32 = options.timestep;
+    dof = root_dofs;
+    while (dof < dof_count) : (dof += 1) {
+        const moving_target: f32 = if (options.servo == .toward_motion)
+            state.servo_target_velocities.load(world, dof)
+        else
+            0.0;
+        const frequency: f32 = dofSpringFrequency(world, dof);
+        const error_now: f32 = state.servo_errors.load(world, dof);
+        const velocity: f32 = state.joint_velocities.load(world, dof);
+        const request: f32 =
+            robot.stableSpringAccelToward(error_now, velocity, moving_target, frequency, law.damping, timestep);
+        const is_clamped: bool = @abs(request) > law.max_acceleration;
+        if (is_clamped) {
+            continue;
+        }
+        const limb: u32 = if (options.limb_stiffness == .enabled) tables.dof_limb.load(dof) else robot.no_limb;
+        const acceleration_bar: f32 = state.adjoint_servo_mass_multipliers.load(world, dof);
+        const share: robot.ServoLawCotangents = robot.servoLawBackwardOf(
+            law,
+            frequency,
+            limb,
+            timestep,
+            error_now,
+            velocity,
+            moving_target,
+            acceleration_bar,
+        );
+        state.adjoint_error_cotangents.store(world, dof, share.error_bar);
+        const velocity_bar: f32 = state.adjoint_channel_velocities.load(world, dof);
+        state.adjoint_channel_velocities.store(world, dof, velocity_bar + share.velocity_bar);
+        state.adjoint_target_velocity_cotangents.store(world, dof, share.target_velocity_bar);
+        if (share.limb != robot.no_limb) {
+            const stiffness_bar: f32 = state.adjoint_stiffness_cotangents.load(world, share.limb);
+            state.adjoint_stiffness_cotangents.store(world, share.limb, stiffness_bar + share.stiffness_bar);
+        }
+    }
+    // ---- the errors backwards, a joint at a time: to the pose's tangent and the target's ----
+    var joint: u32 = 0;
+    while (joint < params.counts.joint_count) : (joint += 1) {
+        const first_dof: u32 = tables.joint_first_dof.load(joint);
+        const is_root: bool = first_dof < root_dofs;
+        if (is_root) {
+            continue;
+        }
+        const joint_type: robot.JointType = typeOfJoint(joint);
+        const errors: robot.JointVelocity = loadJointLanes(.dofs, state.servo_errors, world, joint_type, first_dof);
+        const error_bars: robot.JointVelocity =
+            loadJointLanes(.adjoint_dofs, state.adjoint_error_cotangents, world, joint_type, first_dof);
+        const positions: robot.JointVelocity =
+            loadJointLanes(.adjoint_dofs, state.adjoint_channel_positions, world, joint_type, first_dof);
+        const lanes: robot.ServoErrorLanes = robot.servoErrorBackwardOf(joint_type, errors, error_bars, positions);
+        storeJointLanes(.adjoint_dofs, state.adjoint_channel_positions, world, joint_type, first_dof, lanes.positions);
+        storeJointLanes(.adjoint_dofs, state.adjoint_target_cotangents, world, joint_type, first_dof, lanes.target);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE DECISION BACKWARDS (nablamimic's N3b; robot_track's `Fleet.decisionBackward`): each physics step of a recorded
+// decision taken back, last first, from its record at `backward_place` - its start made again, the step, the servo,
+// the targets, the physics-rate filter, the cotangents carried to the step before (`decision_step_backward_program`) -
+// then the decision's blend (`decision_blend_backward_program`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// World `world`'s joint `joint`'s reference coordinates as step `place` of its record keeps them
+/// (`step_record_reference_poses`): the reference a step ahead its targets were made on.
+fn recordedReferenceOf(
+    world: u32,
+    place: u32,
+    joint: u32,
+    joint_type: robot.JointType,
+) robot.JointCoordinates {
+    const first_coordinate: u32 = params.layout.model_u.joint_first_coordinate.load(joint);
+    const first_kept: u32 = place * params.counts.coordinate_count + first_coordinate;
+    const record: WorldArray(.world_f, .step_record_coordinates) = params.layout.world_f.step_record_reference_poses;
+    var coordinates: robot.JointCoordinates = .{};
+    var offset: u32 = 0;
+    while (offset < joint_type.posCount()) : (offset += 1) {
+        coordinates.numbers[offset] = record.load(world, first_kept + offset);
+    }
+    return coordinates;
+}
+
+/// `count` numbers of world `world`'s step record `record` at step `place` put back into `destination`
+/// (`keepWorldNumbers`' inverse).
+fn restoreWorldNumbers(
+    comptime record_kind: ItemKind,
+    comptime destination_kind: ItemKind,
+    record: WorldArray(.world_f, record_kind),
+    destination: WorldArray(.world_f, destination_kind),
+    world: u32,
+    place: u32,
+    count: u32,
+) void {
+    const first_kept: u32 = place * count;
+    var number: u32 = 0;
+    while (number < count) : (number += 1) {
+        destination.store(world, number, record.load(world, first_kept + number));
+    }
+}
+
+/// A STEP's START MADE AGAIN FROM ITS RECORD, one invocation per world (robot_track's `Fleet.stepStartRemade`): the
+/// record's step `backward_place` - the world's coordinates, velocities, Newton's warm start and the action the step
+/// applied - put back into the world's state, and each joint's servo target made again as the step made it: a world
+/// commanded by pose, its applied command placed in the joint's range (`poseTargetOf`); a tracker's joint, the
+/// record's reference displaced by its applied offsets and held (`trackerTargetFrom`). The forward again
+/// (`forward_again_program`) then stands the world where the step began, its servo's torques among it.
+pub fn remake_step_start(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const place: u32 = params.options.backward_place;
+    const counts: Counts = params.counts;
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    restoreWorldNumbers(
+        .step_record_coordinates,
+        .coordinates,
+        state.step_record_positions,
+        state.joint_positions,
+        world,
+        place,
+        counts.coordinate_count,
+    );
+    restoreWorldNumbers(
+        .step_record_dofs,
+        .dofs,
+        state.step_record_velocities,
+        state.joint_velocities,
+        world,
+        place,
+        counts.dof_count,
+    );
+    restoreWorldNumbers(
+        .step_record_dofs,
+        .dofs,
+        state.step_record_warm_accelerations,
+        state.warmstart_accelerations,
+        world,
+        place,
+        counts.dof_count,
+    );
+    restoreWorldNumbers(
+        .step_record_actions,
+        .actions,
+        state.step_record_applied,
+        state.applied_actions,
+        world,
+        place,
+        counts.action_count,
+    );
+    var joint: u32 = 0;
+    while (joint < counts.joint_count) : (joint += 1) {
+        const joint_type: robot.JointType = typeOfJoint(joint);
+        const first_dof: u32 = tables.joint_first_dof.load(joint);
+        const applied: robot.JointVelocity = jointActionNumbers(state.applied_actions, world, joint_type, first_dof);
+        const target: robot.JointCoordinates = if (commandsPose(world, joint_type))
+            poseTargetOf(joint, joint_type, applied)
+        else
+            trackerTargetFrom(joint, joint_type, recordedReferenceOf(world, place, joint, joint_type), applied);
+        const first_coordinate: u32 = tables.joint_first_coordinate.load(joint);
+        storeJointCoordinates(state.servo_targets, world, joint_type, first_coordinate, target);
+    }
+}
+
+/// THE SERVO's REACH ADDED, one invocation per world and dof (robot_track's `decisionBackward`, after the servo's
+/// backward): the old positions' and velocities' cotangents plus the servo's channels.
+pub fn add_servo_channels(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const dof: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const position_bar: f32 = state.adjoint_position_cotangents.load(world, dof);
+    const velocity_bar: f32 = state.adjoint_velocity_cotangents.load(world, dof);
+    const position_reach: f32 = state.adjoint_channel_positions.load(world, dof);
+    const velocity_reach: f32 = state.adjoint_channel_velocities.load(world, dof);
+    state.adjoint_position_cotangents.store(world, dof, position_bar + position_reach);
+    state.adjoint_velocity_cotangents.store(world, dof, velocity_bar + velocity_reach);
+}
+
+/// THE TARGETS BACKWARDS, one invocation per world and joint (robot_track's `commandTargetsBackward`, by robot.zig's
+/// arithmetic): from the joint's target's cotangent along its tangent (`adjoint_target_cotangents`, the servo's), its
+/// applied numbers' - a world commanded by pose through the joint's range (`robot.poseCommandTargetBackwardOf`), a
+/// tracker's through its hold and its offsets' map from the record's reference (`robot.trackerTargetBackwardOf`) -
+/// added into the applied action's cotangent (`adjoint_applied_cotangents`). The root, which no number reaches, is
+/// skipped.
+pub fn targets_backward(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.joint_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const joint: u32 = handled.element;
+    const root_dofs: u32 = servoRootDofCount();
+    const first_dof: u32 = params.layout.model_u.joint_first_dof.load(joint);
+    const is_root: bool = first_dof < root_dofs;
+    if (is_root) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const joint_type: robot.JointType = typeOfJoint(joint);
+    const applied: robot.JointVelocity = jointActionNumbers(state.applied_actions, world, joint_type, first_dof);
+    const target_bar: robot.JointVelocity =
+        loadJointLanes(.adjoint_dofs, state.adjoint_target_cotangents, world, joint_type, first_dof);
+    var offsets: robot.JointVelocity = .{};
+    if (commandsPose(world, joint_type)) {
+        const range: robot.PoseCommandRange = poseCommandRangeOfJoint(joint, joint_type);
+        const command: Vec = vec(applied.numbers[0], applied.numbers[1], applied.numbers[2]);
+        const bar: Vec = vec(target_bar.numbers[0], target_bar.numbers[1], target_bar.numbers[2]);
+        const command_bar: [4]f32 = robot.poseCommandTargetBackwardOf(joint_type, range, command, bar);
+        var lane: u32 = 0;
+        while (lane < joint_type.dofCount()) : (lane += 1) {
+            offsets.numbers[lane] = command_bar[lane];
+        }
+    } else {
+        const place: u32 = params.options.backward_place;
+        const reference: robot.JointCoordinates = recordedReferenceOf(world, place, joint, joint_type);
+        const scale: f32 = params.options.action_scale;
+        const hold: robot.TargetHold = targetHoldOf(joint, joint_type);
+        offsets = robot.trackerTargetBackwardOf(joint_type, reference, applied, scale, hold, target_bar);
+    }
+    const first_number: u32 = first_dof - root_dofs;
+    var lane: u32 = 0;
+    while (lane < joint_type.dofCount()) : (lane += 1) {
+        const applied_bar: f32 = state.adjoint_applied_cotangents.load(world, first_number + lane);
+        state.adjoint_applied_cotangents.store(world, first_number + lane, applied_bar + offsets.numbers[lane]);
+    }
+}
+
+/// THE PHYSICS-RATE FILTER BACKWARDS, one invocation per world and number of the action (robot_track's
+/// `decisionBackward`, after the targets): a limb's stiffness's cotangent added to its number first, where the task's
+/// limb stiffness is on; then what reached the applied action splits - the given action's gains the share the step
+/// filtered at, the applied action before it keeps the rest. The joints' numbers' share: a world commanded by pose
+/// along its ramp at the step taken back (`robot.poseRampShare`), a tracker's the task's filter; a limb's stiffness at
+/// its own.
+pub fn filter_backward(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.action_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const number: u32 = handled.element;
+    const options: StepOptions = params.options;
+    const state: WorldStateLayout = params.layout.world_f;
+    const joint_numbers: u32 = params.counts.action_count - params.counts.limb_count;
+    const is_offset: bool = number < joint_numbers;
+    var applied_bar: f32 = state.adjoint_applied_cotangents.load(world, number);
+    const takes_stiffness: bool = !is_offset and options.limb_stiffness == .enabled;
+    if (takes_stiffness) {
+        applied_bar += state.adjoint_stiffness_cotangents.load(world, number - joint_numbers);
+    }
+    const steps_taken: u32 = options.backward_place % options.decision_physics_steps;
+    const joints_share: f32 = if (isPoseWorld(world))
+        robot.poseRampShare(steps_taken, options.decision_physics_steps)
+    else
+        options.action_filter;
+    const share: f32 = if (is_offset) joints_share else options.stiffness_filter;
+    const given_bar: f32 = state.adjoint_given_cotangents.load(world, number);
+    state.adjoint_given_cotangents.store(world, number, given_bar + share * applied_bar);
+    state.adjoint_applied_cotangents.store(world, number, applied_bar * (1.0 - share));
+}
+
+/// THE COTANGENTS CARRIED TO THE STEP BEFORE, one invocation per world and dof (robot_track's `decisionBackward`:
+/// after = before): what the step taken back gave its start - the old positions' and velocities' cotangents - becomes
+/// the end's of the step before it.
+pub fn carry_cotangents_back(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const dof: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    state.adjoint_next_position_cotangents.store(world, dof, state.adjoint_position_cotangents.load(world, dof));
+    state.adjoint_next_velocity_cotangents.store(world, dof, state.adjoint_velocity_cotangents.load(world, dof));
+}
+
+/// THE DECISION's BLEND BACKWARDS, one invocation per world and number of the action (robot_track's
+/// `decisionBackward`, its last lines): given = f chosen + (1 - f) given before, at the decision's shares
+/// (`decision_filter` for the joints' numbers, `decision_stiffness_filter` for a limb's): the choice's cotangent f of
+/// the given's, the given before's 1 - f.
+pub fn decision_blend_backward(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.action_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const number: u32 = handled.element;
+    const options: StepOptions = params.options;
+    const state: WorldStateLayout = params.layout.world_f;
+    const joint_numbers: u32 = params.counts.action_count - params.counts.limb_count;
+    const is_offset: bool = number < joint_numbers;
+    const share: f32 = if (is_offset) options.decision_filter else options.decision_stiffness_filter;
+    const given_bar: f32 = state.adjoint_given_cotangents.load(world, number);
+    state.adjoint_chosen_cotangents.store(world, number, share * given_bar);
+    state.adjoint_given_before_cotangents.store(world, number, (1.0 - share) * given_bar);
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// A RECORDED DECISION's END MEASURED (nablamimic's N3b; robot_track's `keepDecisionEnd`): SuperMimic's tracking and
+// soft termination of each world against its reference, each with its gradient in the world's state - first in its
+// bodies (`tracking_backward`, `soft_termination_backward`), then read back through the tree (`body_states_backward`)
+// - kept in the decision record (`keep_decision_end_program`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// A DECISION END's GRADIENT IN ONE WORLD's BODIES, as robot.zig's tracking and termination gradients write it
+/// (`robot.requireTrackingGradientSink`; robot.zig's `BodyStateCotangents` on the CPU): each kind added into its
+/// body's place - a pose's in `adjoint_body_state_poses` (the position's linear, the rotation's angular), a motion's
+/// in `adjoint_body_state_motions` (the point velocity's linear, the angular velocity's angular).
+const DeviceBodyStateSink = struct {
+    world: u32,
+
+    pub fn addPosition(sink: DeviceBodyStateSink, body: usize, gradient: Vec) void {
+        const poses: WorldArray(.world_f, .adjoint_body_forces) = params.layout.world_f.adjoint_body_state_poses;
+        const index: u32 = @intCast(body);
+        const pose: robot.Force = poses.loadForce(sink.world, index);
+        poses.storeForce(sink.world, index, .{ .ang = pose.ang, .lin = pose.lin + gradient });
+    }
+
+    pub fn addRotation(sink: DeviceBodyStateSink, body: usize, gradient: Vec) void {
+        const poses: WorldArray(.world_f, .adjoint_body_forces) = params.layout.world_f.adjoint_body_state_poses;
+        const index: u32 = @intCast(body);
+        const pose: robot.Force = poses.loadForce(sink.world, index);
+        poses.storeForce(sink.world, index, .{ .ang = pose.ang + gradient, .lin = pose.lin });
+    }
+
+    pub fn addVelocity(sink: DeviceBodyStateSink, body: usize, gradient: Vec) void {
+        const motions: WorldArray(.world_f, .adjoint_body_forces) = params.layout.world_f.adjoint_body_state_motions;
+        const index: u32 = @intCast(body);
+        const motion: robot.Force = motions.loadForce(sink.world, index);
+        motions.storeForce(sink.world, index, .{ .ang = motion.ang, .lin = motion.lin + gradient });
+    }
+
+    pub fn addAngular(sink: DeviceBodyStateSink, body: usize, gradient: Vec) void {
+        const motions: WorldArray(.world_f, .adjoint_body_forces) = params.layout.world_f.adjoint_body_state_motions;
+        const index: u32 = @intCast(body);
+        const motion: robot.Force = motions.loadForce(sink.world, index);
+        motions.storeForce(sink.world, index, .{ .ang = motion.ang + gradient, .lin = motion.lin });
+    }
+};
+
+/// World `world`'s body-state cotangents at nothing, as robot.zig's `BodyStateCotangents.clear` leaves them.
+fn clearBodyStateBars(world: u32) void {
+    const state: WorldStateLayout = params.layout.world_f;
+    var body: u32 = 0;
+    while (body < params.counts.body_count) : (body += 1) {
+        state.adjoint_body_state_poses.storeForce(world, body, .zero);
+        state.adjoint_body_state_motions.storeForce(world, body, .zero);
+    }
+}
+
+/// THE DECISION END's TRACKING IN THE BODIES, one invocation per world (robot_track's `trackingGradientOfState`, its
+/// first half): SuperMimic's tracking total of the world against its reference where its playhead stands
+/// (`robot.superMimicTrackingOver`, as the judge reads it) kept at the record's decision (`decision_record_tracking`),
+/// and the total's gradient in each body's state (`robot.superMimicTrackingBackward`, the total's own gradient 1) into
+/// the body-state cotangents, begun at nothing.
+pub fn tracking_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const sim: DeviceBodies = .{ .source = .world, .world = world };
+    const reference: DeviceBodies = .{ .source = .reference, .reference = worldReference(world, 0) };
+    const root: usize = params.counts.root_body;
+    const scales: robot.SuperMimicScales = loadJudgementWeights().scales;
+    const tracking: robot.SuperMimicTracking = robot.superMimicTrackingOver(DeviceBodies, sim, reference, root, scales);
+    const place: u32 = params.options.recorded_decision;
+    params.layout.world_f.decision_record_tracking.store(world, place, tracking.total);
+    clearBodyStateBars(world);
+    const sink: DeviceBodyStateSink = .{ .world = world };
+    const total_gradient: f32 = 1.0;
+    robot.superMimicTrackingBackward(
+        DeviceBodies,
+        DeviceBodyStateSink,
+        sim,
+        reference,
+        root,
+        scales,
+        total_gradient,
+        sink,
+    );
+}
+
+/// THE DECISION END's SOFT TERMINATION IN THE BODIES, one invocation per world (robot_track's
+/// `softTerminationGradientOfState`, its first half): how far the world's character has fallen against its reference
+/// (`robot.superMimicSoftTermination`, the fall in the robot's metres, `StepOptions.metres_scale`, along the root's
+/// up axis) kept at the record's decision (`decision_record_termination`), and its gradient in the root's state
+/// (`robot.superMimicSoftTerminationBackward`, its own gradient 1) into the body-state cotangents, begun at nothing.
+pub fn soft_termination_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const sim: DeviceBodies = .{ .source = .world, .world = world };
+    const reference: DeviceBodies = .{ .source = .reference, .reference = worldReference(world, 0) };
+    const root: usize = params.counts.root_body;
+    const scales: robot.SuperMimicScales = loadJudgementWeights().scales;
+    const root_rest: robot.Quat = params.layout.model_f.body_rest_rotation.loadVec(params.counts.root_body);
+    const fall: robot.SoftFall = .of(scales, params.options.metres_scale, robot.rootUpAxis(root_rest));
+    const termination: f32 = robot.superMimicSoftTermination(DeviceBodies, sim, reference, root, fall);
+    const place: u32 = params.options.recorded_decision;
+    params.layout.world_f.decision_record_termination.store(world, place, termination);
+    clearBodyStateBars(world);
+    const sink: DeviceBodyStateSink = .{ .world = world };
+    const termination_gradient: f32 = 1.0;
+    robot.superMimicSoftTerminationBackward(
+        DeviceBodies,
+        DeviceBodyStateSink,
+        sim,
+        reference,
+        root,
+        fall,
+        termination_gradient,
+        sink,
+    );
+}
+
+/// THE BODIES' STATES BACKWARDS, one invocation per world (robot.zig's `bodyStatesBackward`, to the bit): from each
+/// body's state's cotangents (`adjoint_body_state_poses`, `adjoint_body_state_motions`), those of the positions along
+/// their tangents (`adjoint_channel_positions`) and of the velocities (`adjoint_channel_velocities`). Begun at nothing;
+/// each body's pose as a wrench about the frame's origin and its twist's cotangent (`robot.bodyStateBackwardOf`), the
+/// velocity pass backwards (`velocityPassBackwardInWorld`), then the tree's geometry (`treeGeometryBackwardInWorld`).
+/// The world stands forward-current at its state, as a decision's end leaves it (`observe_program`).
+pub fn body_states_backward(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const counts: Counts = params.counts;
+    const tables: ModelTablesLayout = params.layout.model_u;
+    const state: WorldStateLayout = params.layout.world_f;
+    var dof: u32 = 0;
+    while (dof < counts.dof_count) : (dof += 1) {
+        state.adjoint_channel_positions.store(world, dof, 0);
+        state.adjoint_channel_velocities.store(world, dof, 0);
+        state.adjoint_axis_cotangents.storeForce(world, dof, .zero);
+        state.adjoint_axis_rate_cotangents.storeForce(world, dof, .zero);
+    }
+    state.adjoint_body_wrenches.storeForce(world, 0, .zero);
+    state.adjoint_body_velocity_cotangents.storeForce(world, 0, .zero);
+    state.adjoint_inertia_cotangents.storeInertia(world, 0, .zero);
+    var body: u32 = 1;
+    while (body < counts.body_count) : (body += 1) {
+        const origin: Vec = state.subtree_centres_of_mass.loadVec(world, tables.body_root.load(body));
+        const arm: Vec = state.body_positions.loadVec(world, body) - origin;
+        const angular_velocity: Vec = state.body_velocities.loadMotion(world, body).ang;
+        const pose_bars: robot.Force = state.adjoint_body_state_poses.loadForce(world, body);
+        const motion_bars: robot.Force = state.adjoint_body_state_motions.loadForce(world, body);
+        const bars: robot.BodyStateBars = .{
+            .position = pose_bars.lin,
+            .rotation = pose_bars.ang,
+            .velocity = motion_bars.lin,
+            .angular = motion_bars.ang,
+        };
+        const adjoint: robot.BodyStateAdjoint = robot.bodyStateBackwardOf(arm, angular_velocity, bars);
+        state.adjoint_body_wrenches.storeForce(world, body, adjoint.wrench);
+        state.adjoint_body_velocity_cotangents.storeForce(world, body, adjoint.twist);
+        state.adjoint_inertia_cotangents.storeInertia(world, body, .zero);
+    }
+    velocityPassBackwardInWorld(world);
+    treeGeometryBackwardInWorld(world);
+}
+
+/// A DECISION END's GRADIENT KEPT, world `world`'s dof `dof`: the positions' and velocities' channels
+/// (`body_states_backward`'s) into the decision record's `positions` and `velocities` at the record's decision.
+fn keepDecisionEndGradient(
+    world: u32,
+    dof: u32,
+    positions: WorldArray(.world_f, .decision_record_dofs),
+    velocities: WorldArray(.world_f, .decision_record_dofs),
+) void {
+    const state: WorldStateLayout = params.layout.world_f;
+    const kept: u32 = params.options.recorded_decision * params.counts.dof_count + dof;
+    positions.store(world, kept, state.adjoint_channel_positions.load(world, dof));
+    velocities.store(world, kept, state.adjoint_channel_velocities.load(world, dof));
+}
+
+/// THE TRACKING's GRADIENT KEPT, one invocation per world and dof (`keepDecisionEndGradient`): into
+/// `decision_record_tracking_positions` and `decision_record_tracking_velocities`.
+pub fn keep_tracking_gradient(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const positions: WorldArray(.world_f, .decision_record_dofs) = state.decision_record_tracking_positions;
+    const velocities: WorldArray(.world_f, .decision_record_dofs) = state.decision_record_tracking_velocities;
+    keepDecisionEndGradient(handled.world, handled.element, positions, velocities);
+}
+
+/// THE SOFT TERMINATION's GRADIENT KEPT, one invocation per world and dof (`keepDecisionEndGradient`): into
+/// `decision_record_termination_positions` and `decision_record_termination_velocities`.
+pub fn keep_termination_gradient(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const state: WorldStateLayout = params.layout.world_f;
+    const positions: WorldArray(.world_f, .decision_record_dofs) = state.decision_record_termination_positions;
+    const velocities: WorldArray(.world_f, .decision_record_dofs) = state.decision_record_termination_velocities;
+    keepDecisionEndGradient(handled.world, handled.element, positions, velocities);
+}
+
+/// WHETHER THE RECORDED DECISION ENDED ITS EPISODE, one invocation per world: the judge's verdict (`finished` in
+/// `episode_flags`), 1 or 0, kept at the record's decision (`decision_record_ended`) - where a piece of the window
+/// ends.
+pub fn keep_episode_end(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const flags: u32 = params.layout.world_u.episode_flags.load(world, 0);
+    const episode_ended: bool = flags & episodeFlagBit(.finished) != 0;
+    const place: u32 = params.options.recorded_decision;
+    params.layout.world_f.decision_record_ended.store(world, place, if (episode_ended) 1.0 else 0.0);
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE WINDOW WALKED BACK (nablamimic's N4 on the device; robot_track_gradient's `Window.backward`): each world's window
+// of recorded decisions cut into pieces where its episodes ended, each decision's weights over its piece
+// (`window_survival`); then decision after decision, last first, the end's weighted gradients added - a piece's end
+// starting afresh (`window_decision_end`, `window_action_end`) - the decision taken back
+// (`decision_step_backward_program`, `decision_blend_backward_program`), and its choice's gradient kept
+// (`keep_choice_gradient`). Where each world stood is kept first and put back last (`keep_window_stood`,
+// `restore_window_stood`).
+// ------------------------------------------------------------------------------------------------------------------
+
+/// ONE PIECE OF A WORLD's WINDOW AS SUPERMIMIC's SURVIVAL READS IT (`robot.requireSurvivalSteps`; the CPU window's
+/// `PieceSteps`): `decisions` decisions from the window's `first`, all of one episode. A decision's discounted reward
+/// is its tracking (`decision_record_tracking`) at the discount from the piece's first; its soft termination the
+/// record's where a fall counts (`StepOptions.window_counts_survival`), else none; its survival and its termination's
+/// gradient written into the window's weights (`decision_record_survivals`, `decision_record_termination_weights`).
+const DeviceWindowPiece = struct {
+    world: u32,
+    first: u32,
+    decisions: u32,
+
+    pub fn count(piece: DeviceWindowPiece) u32 {
+        return piece.decisions;
+    }
+
+    pub fn discountedReward(piece: DeviceWindowPiece, state: u32) f32 {
+        const tracking: f32 = params.layout.world_f.decision_record_tracking.load(piece.world, piece.first + state);
+        return pow(params.options.window_discount, float(state)) * tracking;
+    }
+
+    pub fn softTermination(piece: DeviceWindowPiece, state: u32) f32 {
+        if (params.options.window_counts_survival != .enabled) {
+            return 0;
+        }
+        return params.layout.world_f.decision_record_termination.load(piece.world, piece.first + state);
+    }
+
+    pub fn survival(piece: DeviceWindowPiece, state: u32) f32 {
+        return params.layout.world_f.decision_record_survivals.load(piece.world, piece.first + state);
+    }
+
+    pub fn setSurvival(piece: DeviceWindowPiece, state: u32, alive: f32) void {
+        params.layout.world_f.decision_record_survivals.store(piece.world, piece.first + state, alive);
+    }
+
+    pub fn setTerminationGradient(
+        piece: DeviceWindowPiece,
+        state: u32,
+        gradient: f32,
+    ) void {
+        params.layout.world_f.decision_record_termination_weights.store(piece.world, piece.first + state, gradient);
+    }
+
+    pub fn setTrackingWeight(piece: DeviceWindowPiece, state: u32, weight: f32) void {
+        params.layout.world_f.decision_record_tracking_weights.store(piece.world, piece.first + state, weight);
+    }
+};
+
+/// Whether world `world`'s window has a piece end at its decision `decision`: its episode ended there, or the window
+/// does (the CPU window's `pieceLast`).
+fn windowPieceEndsAt(world: u32, decision: u32) bool {
+    const is_windows_last: bool = decision + 1 == params.options.window_decisions;
+    const episode_ended: bool = params.layout.world_f.decision_record_ended.load(world, decision) != 0;
+    return is_windows_last or episode_ended;
+}
+
+/// THE WINDOW's WEIGHTS, one invocation per world (the CPU window's `backwardPiece`, its first half): the window cut
+/// into pieces where the world's episodes ended (`windowPieceEndsAt`), each piece's weights by robot.zig's own rule
+/// (`robot.pieceWeightsOver`, over `DeviceWindowPiece`) - SuperMimic's survival bootstrapped by the value of being
+/// alive at the piece's end, the window's constant (`StepOptions.window_alive_value`), then each decision's tracking
+/// and termination weights.
+pub fn window_survival(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const options: StepOptions = params.options;
+    const counts_survival: bool = options.window_counts_survival == .enabled;
+    var first: u32 = 0;
+    while (first < options.window_decisions) {
+        var last: u32 = first;
+        while (!windowPieceEndsAt(world, last)) {
+            last += 1;
+        }
+        const piece: DeviceWindowPiece = .{ .world = world, .first = first, .decisions = last + 1 - first };
+        const discount: f32 = options.window_discount;
+        _ = robot.pieceWeightsOver(DeviceWindowPiece, piece, discount, options.window_alive_value, counts_survival);
+        first = last + 1;
+    }
+}
+
+/// THE END OF THE WALK's DECISION, one invocation per world and dof (the CPU window's `backwardPiece`'s ends and
+/// `Fleet.windowBackward`'s sum): the window's decision `StepOptions.recorded_decision` ends with the cotangents its
+/// successor began from (`adjoint_next_position_cotangents`, `adjoint_next_velocity_cotangents`, as the decision
+/// backward after it left them) - or with none, where a piece ends there - plus its own tracking's and termination's
+/// gradients at their weights.
+pub fn window_decision_end(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.dof_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const dof: u32 = handled.element;
+    const decision: u32 = params.options.recorded_decision;
+    const state: WorldStateLayout = params.layout.world_f;
+    const piece_ends_here: bool = windowPieceEndsAt(world, decision);
+    const tracking_weight: f32 = state.decision_record_tracking_weights.load(world, decision);
+    const termination_weight: f32 = state.decision_record_termination_weights.load(world, decision);
+    const kept: u32 = decision * params.counts.dof_count + dof;
+    const tracked_position: f32 = state.decision_record_tracking_positions.load(world, kept);
+    const terminated_position: f32 = state.decision_record_termination_positions.load(world, kept);
+    const tracked_velocity: f32 = state.decision_record_tracking_velocities.load(world, kept);
+    const terminated_velocity: f32 = state.decision_record_termination_velocities.load(world, kept);
+    const end_position: f32 = tracking_weight * tracked_position + termination_weight * terminated_position;
+    const end_velocity: f32 = tracking_weight * tracked_velocity + termination_weight * terminated_velocity;
+    const carried_position: f32 = if (piece_ends_here) 0 else state.adjoint_next_position_cotangents.load(world, dof);
+    const carried_velocity: f32 = if (piece_ends_here) 0 else state.adjoint_next_velocity_cotangents.load(world, dof);
+    // The ends carry their weights already: the walk adds them at no further discount, as the CPU's does.
+    const no_further_discount: f32 = 1.0;
+    state.adjoint_next_position_cotangents.store(world, dof, carried_position + no_further_discount * end_position);
+    state.adjoint_next_velocity_cotangents.store(world, dof, carried_velocity + no_further_discount * end_velocity);
+}
+
+/// THE END OF THE WALK's DECISION, ITS ACTION's NUMBERS, one invocation per world and number of the action
+/// (`Fleet.windowBackward`'s hand-over): the window's decision `StepOptions.recorded_decision` ends with the action
+/// cotangents its successor began from - the applied action's (`adjoint_applied_cotangents`, left in place) and the
+/// given one's before it (`adjoint_given_before_cotangents`, into `adjoint_given_cotangents`) - or with none, where a
+/// piece ends there.
+pub fn window_action_end(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.action_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const number: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    if (windowPieceEndsAt(world, params.options.recorded_decision)) {
+        state.adjoint_applied_cotangents.store(world, number, 0);
+        state.adjoint_given_cotangents.store(world, number, 0);
+        return;
+    }
+    state.adjoint_given_cotangents.store(world, number, state.adjoint_given_before_cotangents.load(world, number));
+}
+
+/// THE CHOICE's GRADIENT KEPT, one invocation per world and number of the action: the walk's decision's choice
+/// cotangent (`adjoint_chosen_cotangents`, the blend's) into the window's gradients at the decision
+/// (`window_choice_gradients`).
+pub fn keep_choice_gradient(invocation: u32) void {
+    const handled: WorldElement = worldElementOf(invocation, params.counts.action_count);
+    if (!handled.in_range) {
+        return;
+    }
+    const world: u32 = handled.world;
+    const number: u32 = handled.element;
+    const state: WorldStateLayout = params.layout.world_f;
+    const kept: u32 = params.options.recorded_decision * params.counts.action_count + number;
+    state.window_choice_gradients.store(world, kept, state.adjoint_chosen_cotangents.load(world, number));
+}
+
+/// `count` numbers of world `world`'s array `from` into its array `to` (`keep_window_stood`, `restore_window_stood`).
+fn copyWorldNumbers(
+    comptime from_kind: ItemKind,
+    comptime to_kind: ItemKind,
+    from: WorldArray(.world_f, from_kind),
+    to: WorldArray(.world_f, to_kind),
+    world: u32,
+    count: u32,
+) void {
+    var number: u32 = 0;
+    while (number < count) : (number += 1) {
+        to.store(world, number, from.load(world, number));
+    }
+}
+
+/// WHERE THE WORLD STANDS, KEPT before its window is walked back, one invocation per world: its coordinates,
+/// velocities, Newton's warm start and applied action (`stood_positions` and its kin).
+pub fn keep_window_stood(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const counts: Counts = params.counts;
+    const state: WorldStateLayout = params.layout.world_f;
+    const positions: u32 = counts.coordinate_count;
+    const dofs: u32 = counts.dof_count;
+    const actions: u32 = counts.action_count;
+    copyWorldNumbers(.coordinates, .stood_coordinates, state.joint_positions, state.stood_positions, world, positions);
+    copyWorldNumbers(.dofs, .stood_dofs, state.joint_velocities, state.stood_velocities, world, dofs);
+    const warm_start: WorldArray(.world_f, .dofs) = state.warmstart_accelerations;
+    copyWorldNumbers(.dofs, .stood_dofs, warm_start, state.stood_warm_accelerations, world, dofs);
+    copyWorldNumbers(.actions, .stood_actions, state.applied_actions, state.stood_applied_actions, world, actions);
+}
+
+/// WHERE THE WORLD STOOD, PUT BACK after its window was walked back, one invocation per world
+/// (`keep_window_stood`'s inverse); `restore_window_stood_program` then brings its bodies forward.
+pub fn restore_window_stood(invocation: u32) void {
+    const world: u32 = worldOf(invocation);
+    if (world >= params.counts.world_count) {
+        return;
+    }
+    const counts: Counts = params.counts;
+    const state: WorldStateLayout = params.layout.world_f;
+    const positions: u32 = counts.coordinate_count;
+    const dofs: u32 = counts.dof_count;
+    const actions: u32 = counts.action_count;
+    copyWorldNumbers(.stood_coordinates, .coordinates, state.stood_positions, state.joint_positions, world, positions);
+    copyWorldNumbers(.stood_dofs, .dofs, state.stood_velocities, state.joint_velocities, world, dofs);
+    const warm_start: WorldArray(.world_f, .dofs) = state.warmstart_accelerations;
+    copyWorldNumbers(.stood_dofs, .dofs, state.stood_warm_accelerations, warm_start, world, dofs);
+    copyWorldNumbers(.stood_actions, .actions, state.stood_applied_actions, state.applied_actions, world, actions);
+}
+
 /// EACH WORLD's REFERENCE A PHYSICS STEP ON, one invocation per world, after each physics step: the clock of
 /// robot_track's `Fleet.step`, which moves every character's playhead a step after each of a decision's physics steps -
 /// a frame at the clips' own speed, `reference_speed` of one at another. Through a blend, its trajectory frame stepped
@@ -9210,6 +11520,72 @@ pub fn rotationBoxNumbers(boxes: []const ?robot.RotationBox, out: []f32) void {
     }
 }
 
+/// A RECORDED DECISION's PLACE, CHECKED before it is run (`CpuTwin.runRecordedDecision`,
+/// `robotgpu_host.Sim.submitRecordedDecision`): its physics steps the ones the episode's rules count
+/// (`StepOptions.decision_physics_steps`), which the kernels place each step by (`stepRecordPlace`), and every one of
+/// them inside the record (`Counts.recorded_step_count`) - a step past it would be kept nowhere, silently.
+pub fn requireRecordPlace(
+    counts: Counts,
+    options: StepOptions,
+    physics_steps: u32,
+    recorded_decision: u32,
+) void {
+    const steps_are_the_rules: bool = physics_steps == options.decision_physics_steps;
+    assertf(steps_are_the_rules, @src(), "a recorded decision of {d} physics steps where the rules count {d}", .{
+        physics_steps,
+        options.decision_physics_steps,
+    });
+    const steps_end: u32 = (recorded_decision + 1) * physics_steps;
+    const record_holds_them: bool = steps_end <= counts.recorded_step_count;
+    assertf(record_holds_them, @src(), "the window's decision {d} of {d} physics steps, past a record of {d}", .{
+        recorded_decision,
+        physics_steps,
+        counts.recorded_step_count,
+    });
+}
+
+/// THE WINDOW's WALK BACK, as its host sets it (`CpuTwin.runWindowBackward`, `robotgpu_host.Sim.submitWindowBackward`;
+/// robot_track_gradient's `Options`): the window's decisions, the decision record's first ones; the objective's
+/// discount a decision; whether a fall counts (SuperMimic's survival); and the value of being alive at a piece's end,
+/// the window's `aliveValue` - the mean of every world's trackings over the window, which only the host sees whole.
+pub const WindowWalk = struct {
+    decisions: u32,
+    discount: f32,
+    counts_survival: bool,
+    alive_value: f32,
+
+    /// The walk written into the uniform (`StepOptions.window_decisions` and its row).
+    pub fn applyTo(walk: WindowWalk, options: *StepOptions) void {
+        options.window_decisions = walk.decisions;
+        options.window_discount = walk.discount;
+        options.window_counts_survival = if (walk.counts_survival) .enabled else .disabled;
+        options.window_alive_value = walk.alive_value;
+    }
+};
+
+/// A decision record's array of a number a dof (`WorldStateLayout.decision_record_tracking_positions` and its kin).
+pub const DecisionRecordDofs = WorldArray(.world_f, .decision_record_dofs);
+
+/// Asserts a window walk's decisions (`WindowWalk.decisions`) are recorded in a decision record of `counts`: one at
+/// least, and no more than the record holds.
+pub fn requireWindowRecorded(counts: Counts, walk: WindowWalk) void {
+    const recorded: bool = walk.decisions > 0 and walk.decisions <= counts.recorded_decision_count;
+    assertf(recorded, @src(), "a window of {d} decisions walked back, in a decision record of {d}", .{
+        walk.decisions,
+        counts.recorded_decision_count,
+    });
+}
+
+/// Asserts the window's decision `recorded_decision` has a place in a decision record of `counts`
+/// (`Counts.recorded_decision_count`).
+pub fn requireDecisionRecordPlace(counts: Counts, recorded_decision: u32) void {
+    const record_holds_it: bool = recorded_decision < counts.recorded_decision_count;
+    assertf(record_holds_it, @src(), "the window's decision {d}, past a decision record of {d}", .{
+        recorded_decision,
+        counts.recorded_decision_count,
+    });
+}
+
 /// A DECISION's CLOCK, what changes from one decision to the next: its number (the counter of its draws - its pushes'
 /// and its exploration's), how far the pushes' range of speeds has opened by then (`robot.PushTop`: 1 for the full
 /// range) and whether they have begun at all, and the exploration's spread, which training anneals. Every program
@@ -9247,6 +11623,7 @@ pub fn applyTrackingSettings(settings: TrackingSettings, options: *StepOptions) 
     options.setActionFilter(settings.action_filter, settings.stiffness_filter);
     options.decision_filter = settings.decision_filter;
     options.decision_stiffness_filter = settings.decision_stiffness_filter;
+    options.metres_scale = settings.metres_scale;
     const noise_filter: robot.NoiseFilter = .ofShare(settings.decision_noise_filter);
     options.exploration_noise_share = noise_filter.share;
     options.exploration_noise_terms = noise_filter.terms;
@@ -9602,6 +11979,97 @@ pub const CpuTwin = struct {
             twin.runProgram(&step_program);
             twin.runProgram(&after_step_program);
         }
+    }
+
+    /// ONE RECORDED DECISION of `physics_steps` steps (nablamimic's N3b): `runDecision`'s dispatches, each physics
+    /// step's record kept around them - where it begins, before its first dispatch (`keep_step_start_program`); what it
+    /// aimed at and met, after the step program and before the reference moves on (`keep_step_taken_program`) - at the
+    /// window's decision `recorded_decision`, as `Sim.submitRecordedDecision` submits them.
+    pub fn runRecordedDecision(
+        twin: CpuTwin,
+        physics_steps: u32,
+        recorded_decision: u32,
+    ) void {
+        requireRecordPlace(twin.counts, g.P.options, physics_steps, recorded_decision);
+        g.P.options.recorded_decision = recorded_decision;
+        twin.runProgram(&decision_start_program);
+        var physics_step: u32 = 0;
+        while (physics_step < physics_steps) : (physics_step += 1) {
+            twin.runProgram(&keep_step_start_program);
+            twin.runProgram(&before_step_program);
+            twin.runProgram(&step_program);
+            twin.runProgram(&keep_step_taken_program);
+            twin.runProgram(&after_step_program);
+        }
+    }
+
+    /// ONE WHOLE RECORDED DECISION on the twin: `stepDecision`'s, its physics steps recorded at the window's decision
+    /// `recorded_decision` (`runRecordedDecision`).
+    pub fn stepRecordedDecision(
+        twin: CpuTwin,
+        physics_steps: u32,
+        clock: DecisionClock,
+        recorded_decision: u32,
+    ) void {
+        twin.runRecordedDecision(physics_steps, recorded_decision);
+        twin.runRecordedDecisionEnd(recorded_decision);
+        twin.runResets(clock);
+    }
+
+    /// A RECORDED DECISION's END on the twin: the decision's end (`runDecisionEnd`), then - where the twin keeps a
+    /// decision record (`Counts.recorded_decision_count`) - its measures kept at the window's decision
+    /// `recorded_decision` (`keep_decision_end_program`), before any reset, as `Sim.submitRecordedDecisionEnd` submits
+    /// them.
+    pub fn runRecordedDecisionEnd(twin: CpuTwin, recorded_decision: u32) void {
+        twin.runDecisionEnd();
+        if (twin.counts.recorded_decision_count == 0) {
+            return;
+        }
+        requireDecisionRecordPlace(twin.counts, recorded_decision);
+        g.P.options.recorded_decision = recorded_decision;
+        twin.runProgram(&keep_decision_end_program);
+    }
+
+    /// THE WINDOW WALKED BACK on the twin (nablamimic's N4; robot_track_gradient's `Window.backward`): where each
+    /// world stands kept and each decision's weights over its piece (`window_survival_program`); then the window's
+    /// decisions, last first - each one's end (`window_decision_end_program`), its backward (`runDecisionBackward`) and
+    /// its choice's gradient kept (`keep_choice_gradient_program`) - and each world put back where it stood
+    /// (`restore_window_stood_program`). Every decision of `walk` recorded, its end measured, in a record of
+    /// `physics_steps` steps a decision. The choices' gradients are left in `window_choice_gradients`.
+    pub fn runWindowBackward(twin: CpuTwin, physics_steps: u32, walk: WindowWalk) void {
+        requireWindowRecorded(twin.counts, walk);
+        walk.applyTo(&g.P.options);
+        twin.runProgram(&window_survival_program);
+        var decision: u32 = walk.decisions;
+        while (decision > 0) {
+            decision -= 1;
+            g.P.options.recorded_decision = decision;
+            twin.runProgram(&window_decision_end_program);
+            twin.runDecisionBackward(physics_steps, decision);
+            twin.runProgram(&keep_choice_gradient_program);
+        }
+        twin.runProgram(&restore_window_stood_program);
+    }
+
+    /// ONE RECORDED DECISION BACKWARDS on the twin (nablamimic's N3b; robot_track's `Fleet.decisionBackward`): the
+    /// window's decision `recorded_decision`, its `physics_steps` steps taken back last first from their record
+    /// (`decision_step_backward_program` at each step's place, `StepOptions.backward_place`), then its blend. The
+    /// cotangents at the decision's end are the caller's to give first: the new positions' and velocities' (each
+    /// world's `adjoint_next_position_cotangents`, `adjoint_next_velocity_cotangents`), the applied action's and the
+    /// given one's (`adjoint_applied_cotangents`, `adjoint_given_cotangents`).
+    pub fn runDecisionBackward(
+        twin: CpuTwin,
+        physics_steps: u32,
+        recorded_decision: u32,
+    ) void {
+        requireRecordPlace(twin.counts, g.P.options, physics_steps, recorded_decision);
+        var step: u32 = physics_steps;
+        while (step > 0) {
+            step -= 1;
+            g.P.options.backward_place = recorded_decision * physics_steps + step;
+            twin.runProgram(&decision_step_backward_program);
+        }
+        twin.runProgram(&decision_blend_backward_program);
     }
 };
 
