@@ -832,6 +832,43 @@ fn wayCodeDirectionsOf(
     return directions;
 }
 
+/// THE RETURNS' PROBE's LINES SAID, a line a kind of start its starts pooled (`track.ReturnSummary`): how many came
+/// back and when, stayed up, got up, had their pose and their place back, and the path and the jerk on the way -
+/// `probed_controller` and `clip_label` naming what was probed where. A kind with no starts is not said.
+fn sayReturnSummaries(
+    io: Io,
+    probed_controller: []const u8,
+    clip_label: []const u8,
+    lines: []const track.ReturnLine,
+) void {
+    const kinds = [_]track.ReturnKind{ .fallen, .drifted, .blended, .on_reference };
+    for (kinds) |kind| {
+        const summary: track.ReturnSummary = .of(lines, kind);
+        if (summary.starts == 0) {
+            continue;
+        }
+        const returns_format: []const u8 = "returns' probe, {s}, {s}: {t} - {d} starts, back {d:.2} in {d:.2} s;" ++
+            " stayed up {d:.2}, got up {d:.2} in {d:.2} s, pose back {d:.2}, place back {d:.2} in {d:.2} s; the" ++
+            " path {d:.2} of the straight line, the jerk {d:.2} of the reference's";
+        say(io, returns_format, .{
+            probed_controller,
+            clip_label,
+            kind,
+            summary.starts,
+            summary.share(summary.back),
+            summary.meanSeconds(summary.back_steps_sum, summary.back),
+            summary.share(summary.stayed_up),
+            summary.share(summary.got_up),
+            summary.meanSeconds(summary.got_up_steps_sum, summary.got_up),
+            summary.share(summary.pose_back),
+            summary.share(summary.place_back),
+            summary.meanSeconds(summary.place_back_steps_sum, summary.place_back),
+            summary.pathRatio(),
+            summary.excessJerk(),
+        });
+    }
+}
+
 /// The returns' probe of `probed` - or of the servo alone - on `clips[judged_clip]` (`lab.probePolicyReturns`,
 /// `track.probeReturns`): every clip of `clips` in the probe's fleet, the fallen starts lying as `clips[lying_clip]`
 /// lies, from the starts of `judge_settings`. Its lines are added to `returns` (the header first, when it is empty),
@@ -906,32 +943,7 @@ fn probeReturnsAndRecord(
         .learner_actor => "the learner's actor",
         .student => "the student flow",
     };
-    const kinds = [_]track.ReturnKind{ .fallen, .drifted, .blended, .on_reference };
-    for (kinds) |kind| {
-        const summary: track.ReturnSummary = .of(lines.items, kind);
-        if (summary.starts == 0) {
-            continue;
-        }
-        const returns_format: []const u8 = "returns' probe, {s}, {s}: {t} - {d} starts, back {d:.2} in {d:.2} s;" ++
-            " stayed up {d:.2}, got up {d:.2} in {d:.2} s, pose back {d:.2}, place back {d:.2} in {d:.2} s; the" ++
-            " path {d:.2} of the straight line, the jerk {d:.2} of the reference's";
-        say(io, returns_format, .{
-            probed_controller,
-            clip_label,
-            kind,
-            summary.starts,
-            summary.share(summary.back),
-            summary.meanSeconds(summary.back_steps_sum, summary.back),
-            summary.share(summary.stayed_up),
-            summary.share(summary.got_up),
-            summary.meanSeconds(summary.got_up_steps_sum, summary.got_up),
-            summary.share(summary.pose_back),
-            summary.share(summary.place_back),
-            summary.meanSeconds(summary.place_back_steps_sum, summary.place_back),
-            summary.pathRatio(),
-            summary.excessJerk(),
-        });
-    }
+    sayReturnSummaries(io, probed_controller, clip_label, lines.items);
     // The live probe's get-ups (`track.ReturnProbe.live_rises`): how many its fallen starts asked for, and were given.
     if (probe.live_rises != null) {
         const fallen: track.ReturnSummary = .of(lines.items, .fallen);
@@ -1675,12 +1687,15 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
                 "its policy's slow average, as every judgement reads it, then its live policy, the weights its " ++
                 "characters act with - each judgement's lines on the console; a state saved at a checkpoint is " ++
                 "judged by copying it into a folder of its own as its supertrack_state; a folder with no state, " ++
-                "the tracker its recipe starts from (start_from)",
+                "the tracker its recipe starts from (start_from). A DynaFlow+ run's: its chunk policy's returns " ++
+                "read generating at best of its recipe's return_candidates (1, 8 and 32 where it lists none), each " ++
+                "line on the console",
         },
         .@"--policy" = .{
             .description = "with --judge-saved: a policy file judged in place of the saved policy - a checkpoint's, " ++
                 "policy_i0003000 - in the training fleet's boxes alone (its judgement in each clip's own is the " ++
-                "run's judge.csv), the folder's recipe making the fleet and the judge",
+                "run's judge.csv), the folder's recipe making the fleet and the judge; for a DynaFlow+ run, a chunk " ++
+                "policy's file (chunk_policy.znet)",
         },
         .@"--flow-views" = .{
             .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
@@ -11571,17 +11586,6 @@ fn snapshotSuperTrackJudgement(
     return snapshot;
 }
 
-/// The newest SuperTrack policy judged on EACH of the run's clips (`lab.judgePolicy`), from its snapshot
-/// (`JudgementSnapshot`): a line per clip added to `judge.csv` and a probe per clip to `recovery.csv` and
-/// `returns.csv` - and, before the first, the servo alone on the same starts. The judge is every learner's: Geno's
-/// task, its episodes ending at SuperMimic's fall with Geno's own limits watched beside it (`track.judgeTask`),
-/// DReCon's bodies, starts a second apart across each clip, the policy's mean action - so its servo lines are a PPO
-/// run's, and the two runs' judgements can be read against each other. Each clip on its own: a run on the dance and
-/// the get-up must not let the one's numbers hide the other's. It reads only the snapshot and writes only `lists`
-/// and the five files, so it runs on any thread - its live probe's batches alone are sampled elsewhere, on the
-/// training's pipe through the job's desk (`LiveRiseDesk`), which the training's thread serves. Memory: the starts and
-/// the files' text in `arena`; the judge's fleets and the live probe's making with `gpa`, freed before it returns;
-/// the lines grow in `lists` with `gpa`.
 /// EVERY TRAINED CLIP JUDGED WHOLE (robotgpu_plan.md v9's A1; `lab.JudgeSchedule.every_trained_clip`): each clip a run
 /// trains on past the judged ones - their mirror images, a database's takes and theirs - played from its first frame
 /// by the judged policy, as the judged clips' "/whole" lines are, each a "<label>/whole" line of judge.csv (a whole
@@ -11666,6 +11670,17 @@ fn judgeEveryTrainedClip(
         "return {d:.3} - {s}", .{ iteration, completed_count, clip_count, mean_return, verdict });
 }
 
+/// The newest SuperTrack policy judged on EACH of the run's clips (`lab.judgePolicy`), from its snapshot
+/// (`JudgementSnapshot`): a line per clip added to `judge.csv` and a probe per clip to `recovery.csv` and
+/// `returns.csv` - and, before the first, the servo alone on the same starts. The judge is every learner's: Geno's
+/// task, its episodes ending at SuperMimic's fall with Geno's own limits watched beside it (`track.judgeTask`),
+/// DReCon's bodies, starts a second apart across each clip, the policy's mean action - so its servo lines are a PPO
+/// run's, and the two runs' judgements can be read against each other. Each clip on its own: a run on the dance and
+/// the get-up must not let the one's numbers hide the other's. It reads only the snapshot and writes only `lists`
+/// and the five files, so it runs on any thread - its live probe's batches alone are sampled elsewhere, on the
+/// training's pipe through the job's desk (`LiveRiseDesk`), which the training's thread serves. Memory: the starts and
+/// the files' text in `arena`; the judge's fleets and the live probe's making with `gpa`, freed before it returns;
+/// the lines grow in `lists` with `gpa`.
 fn judgeSuperTrackSnapshot(
     gpa: Allocator,
     arena: Allocator,
@@ -15114,6 +15129,13 @@ fn judgeDynaFlow(
     }
 }
 
+/// HOW GENERATION's ROLLOUTS ARE SAMPLED (`judgeDynaFlowGeneration`): the Euler steps from the noise, and whether each
+/// step's row is told its size - the shortcut's sampler (`robot_dynaflow_learner.SamplerSettings.tells_jump`).
+const GenerationSampler = struct {
+    steps: u32,
+    tells_jump: bool = false,
+};
+
 /// GENERATION JUDGED (`robot_dynaflow_trainer.Recipe.judge_generation`; dynaflow_plan.md 12.6's 3a), after the
 /// policy's judgement at `iteration`: each judged clip from its first frame, free and with every site given
 /// (`robot_dynaflow_trainer.Run.judgeGeneration`) - each said in a line and kept as a row of the folder's
@@ -15149,22 +15171,38 @@ fn judgeDynaFlowGeneration(
     const judged_modes: []const bool = if (judges_generation) &modes else &.{};
     for (judged_clips, judged_labels) |clip, clip_label| {
         if (judges_rollouts) {
-            const many: dynaflow_trainer.GenerationRollouts =
-                try dynaflow_run.judgeGenerationRollouts(gpa, arena, clip, rollouts);
-            const coverage_said: f64 = if (many.coverage) |reached| reached.coverage else -1;
-            const density_said: f64 = if (many.coverage) |reached| reached.density else -1;
-            say(io, "judged at iteration {d}, {s} generated from {d} noises (free): {d} of {d} never fell in " ++
-                "{d:.0} s ({d:.0}%); coverage {d:.3}, density {d:.3}", .{
-                iteration,
-                clip_label,
-                many.rollouts,
-                many.rollouts - many.fell,
-                many.rollouts,
-                dynaflow_trainer.generation_seconds,
-                100 * many.neverFellShare(),
-                coverage_said,
-                density_said,
-            });
+            // The five Euler steps, and - where the recipe asks (DF13) - the steps told their sizes, the shortcut's.
+            const five_steps: GenerationSampler = .{ .steps = dynaflow_trainer.generation_sampler_steps };
+            const in_jumps: GenerationSampler = .{ .steps = dynaflow_run.recipe.generation_jumps, .tells_jump = true };
+            const samplers = [_]GenerationSampler{ five_steps, in_jumps };
+            const judged_samplers: []const GenerationSampler = if (in_jumps.steps > 0) &samplers else samplers[0..1];
+            for (judged_samplers) |sampler| {
+                const many: dynaflow_trainer.GenerationRollouts = try dynaflow_run.judgeGenerationRollouts(
+                    gpa,
+                    arena,
+                    clip,
+                    rollouts,
+                    sampler.steps,
+                    sampler.tells_jump,
+                );
+                const coverage_said: f64 = if (many.coverage) |reached| reached.coverage else -1;
+                const density_said: f64 = if (many.coverage) |reached| reached.density else -1;
+                const told: []const u8 = if (sampler.tells_jump) ", told their sizes" else "";
+                say(io, "judged at iteration {d}, {s} generated from {d} noises (free, {d} step(s){s}): {d} of {d} " ++
+                    "never fell in {d:.0} s ({d:.0}%); coverage {d:.3}, density {d:.3}", .{
+                    iteration,
+                    clip_label,
+                    many.rollouts,
+                    sampler.steps,
+                    told,
+                    many.rollouts - many.fell,
+                    many.rollouts,
+                    dynaflow_trainer.generation_seconds,
+                    100 * many.neverFellShare(),
+                    coverage_said,
+                    density_said,
+                });
+            }
         }
         for (judged_modes) |sites_given| {
             const judged: dynaflow_trainer.GenerationJudgement =
@@ -15299,6 +15337,91 @@ fn readDynaFlowLogsBack(
     }
 }
 
+/// THE RETURNS' PROBE GENERATING, BEST OF N (`robot_dynaflow_trainer.Recipe.return_candidates`; robotgpu_plan.md v9's
+/// D2), after the policy's judgement at `iteration`: on each judged clip - its starts three of the judge's spacings
+/// apart, as the tracker's returns' probe takes them; the fallen ones lying as the run's get-up lies, the first judged
+/// clip whose pose lies (`track.firstLyingClip`) - the probe of the policy generating with every site given, once for
+/// each count of candidates (`Run.probeReturnsGenerating`). Its lines are kept in the folder's returns.csv, labelled
+/// "<clip>/best of N", written whole, and each kind said. Nothing where the recipe lists no count. Memory: the probe's
+/// scratch in an arena of its own, freed before the return.
+fn probeDynaFlowReturns(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    dynaflow_run: *DynaFlowRun,
+    run_clips: *const RunClips,
+    starts_seconds: f32,
+    returns: *ArrayList(u8),
+    iteration: u64,
+    training_minutes: f32,
+) !void {
+    const candidate_counts: []const u32 = dynaflow_run.recipe.return_candidates;
+    if (candidate_counts.len == 0) {
+        return;
+    }
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
+    const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
+    const probe: track.ReturnProbe = dynaflow_trainer.returns_probe;
+    const head_options: track.Fleet.Options = .{
+        .task = geno.tracking_task,
+        .body_names = dynaflow_run.judge_options.body_names,
+    };
+    const lying_clip: ?usize =
+        try track.firstLyingClip(gpa, dynaflow_run.model, judged_clips, head_options, probe.lying_share);
+    if (returns.items.len == 0) {
+        try returns.appendSlice(gpa, lab.ReturnLog.header);
+    }
+    for (judged_clips, judged_labels, 0..) |clip, clip_label, clip_index| {
+        const frames_between_starts: f32 = @max(starts_seconds / clip.frame_time, 1);
+        const start_spacing: usize = @round(frames_between_starts);
+        const starts: []usize = try track.evenStarts(arena, clip, 3 * start_spacing);
+        for (candidate_counts) |candidates| {
+            var lines: ArrayList(track.ReturnLine) = .empty;
+            defer lines.deinit(gpa);
+            try dynaflow_run.probeReturnsGenerating(
+                gpa,
+                arena,
+                judged_clips,
+                clip_index,
+                lying_clip,
+                starts,
+                probe,
+                candidates,
+                &lines,
+            );
+            const label: []const u8 = try allocPrint(arena, "{s}/best of {d}", .{ clip_label, candidates });
+            try lab.ReturnLog.appendLines(gpa, returns, iteration, training_minutes, label, lines.items);
+            var controller_buffer: [64]u8 = undefined;
+            const controller: []const u8 =
+                try bufPrint(&controller_buffer, "the policy generating, best of {d}", .{candidates});
+            sayReturnSummaries(io, controller, clip_label, lines.items);
+        }
+    }
+    const returns_path: []const u8 = try runFilePath(arena, folder, .returns);
+    try writeWhole(arena, io, returns_path, returns.items);
+}
+
+/// THE RETURNS' LINES READ BACK for a carried-on run (`probeDynaFlowReturns`): the folder's returns.csv whole, as the
+/// recovery probe's are (`readDynaFlowLogsBack`). Memory: the file's bytes in an arena of `gpa`, freed before the
+/// return.
+fn readReturnsBack(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    returns: *ArrayList(u8),
+) !void {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const returns_path: []const u8 = try runFilePath(arena, folder, .returns);
+    if (try readWhole(arena, io, returns_path, RunFile.most_bytes)) |saved_returns| {
+        try returns.appendSlice(gpa, saved_returns);
+    }
+}
+
 /// A DYNAFLOW+ RUN CARRIED ON FROM ITS FOLDER (`robot_dynaflow_trainer.Run.carryOn`), at the run's start: where the
 /// folder holds the run's own policy file with its progress, the policy, the rounds and the draws' counter become the
 /// file's, and where the run stood is returned and said - with what is not carried. Null where the folder holds no
@@ -15335,8 +15458,9 @@ fn carryDynaFlowOn(
             error.ChunkPolicyNotFinite => "its policy holds numbers that are not finite",
             error.PolicyMeaningNotFinite => "its normaliser holds numbers that are not finite",
             error.ProgressNotWhole => "its progress does not read as rounds, minutes and updates",
-            error.CriticNotCarried => "the critic's weights are not kept in it - a run with the critic on is not " ++
-                "carried on yet",
+            error.CriticNotCarried => "it keeps no critic - written by a run with the critic off, or before the " ++
+                "critic was kept - and this recipe's run has one",
+            error.CriticNotWhole => "its critic holds numbers that are not finite, or fits that are not a count",
             else => return err,
         };
         say(io, "geno_trainer: refused: the folder's {s} cannot be carried on from: {s}", .{ file_name, why });
@@ -15347,13 +15471,105 @@ fn carryDynaFlowOn(
             "before a run could be carried on. Move it away to start this run over", .{file_name});
         return error.CarryOnRefused;
     };
+    const critic_said: []const u8 = if (dynaflow_run.chunk_learner.critic != null)
+        ", and the critic's network and fits"
+    else
+        "";
     say(io, "geno_trainer: carried on from round {d}, {d:.1} minutes trained - the chunk policy and its slow " ++
-        "average the folder's, the next window's draws an uninterrupted run's. NOT carried: the optimiser's " ++
+        "average the folder's{s}, the next window's draws an uninterrupted run's. NOT carried: the optimisers' " ++
         "moments; the fleet's episodes - every character starts on its reference", .{
         progress.rounds,
         progress.training_minutes,
+        critic_said,
     });
     return progress;
+}
+
+/// WHICH POLICY A DYNAFLOW+ RUN's `--judge-saved` READS (`judgeSavedDynaFlow`): where the folder's own file carried
+/// the run on, its progress; the file its recipe starts from, read already; and the file `--policy` names, if any -
+/// read in place of the other two.
+const SavedDynaFlowPolicy = struct {
+    carried: ?dynaflow_trainer.Progress,
+    start_from: []const u8,
+    policy_path: []const u8,
+};
+
+/// THE SAVED POLICY's RETURNS READ, NOTHING TRAINED (`--judge-saved` on a DynaFlow+ run; robotgpu_plan.md v9's D2):
+/// the policy the folder's file carried the run on to - or the file its recipe starts from, or the file `--policy`
+/// names, read here in their place (refused, said, where its rows were made otherwise) - played generating in the
+/// returns' probe on each judged clip (`Run.probeReturnsGenerating`; its starts and its lying clip as
+/// `probeDynaFlowReturns` takes them) once for each count of candidates the recipe lists
+/// (`Recipe.return_candidates`), or at best of 1, 8 and 32 where it lists none. Each kind said a line; nothing
+/// written. Refused where there is no policy to read. Memory: the probe's scratch in an arena of its own, freed.
+fn judgeSavedDynaFlow(
+    gpa: Allocator,
+    io: Io,
+    dynaflow_run: *DynaFlowRun,
+    run_clips: *const RunClips,
+    starts_seconds: f32,
+    saved: SavedDynaFlowPolicy,
+) !Exit {
+    const names_file: bool = saved.policy_path.len > 0;
+    if (names_file) {
+        startChunkPolicyFromFile(gpa, io, dynaflow_run, saved.policy_path) catch |err| switch (err) {
+            error.StartFileRefused => return .refused,
+            else => return err,
+        };
+    }
+    const holds_policy: bool = names_file or saved.carried != null or saved.start_from.len > 0;
+    if (!holds_policy) {
+        say(io, "geno_trainer: refused: --judge-saved - the folder holds no policy file with its progress, its " ++
+            "recipe starts from no file, and no policy file is named (--policy)", .{});
+        return .refused;
+    }
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const d2_counts = [_]u32{ 1, 8, 32 };
+    const listed: []const u32 = dynaflow_run.recipe.return_candidates;
+    const candidate_counts: []const u32 = if (listed.len > 0) listed else &d2_counts;
+    const judged_policy: []const u8 = if (names_file)
+        saved.policy_path
+    else if (saved.carried != null)
+        "the folder's own"
+    else
+        saved.start_from;
+    say(io, "geno_trainer: --judge-saved: the chunk policy {s} (round {d}), its returns read generating at best of " ++
+        "{any} - nothing trained, nothing written", .{ judged_policy, dynaflow_run.rounds, candidate_counts });
+    const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
+    const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
+    const probe: track.ReturnProbe = dynaflow_trainer.returns_probe;
+    const head_options: track.Fleet.Options = .{
+        .task = geno.tracking_task,
+        .body_names = dynaflow_run.judge_options.body_names,
+    };
+    const lying_clip: ?usize =
+        try track.firstLyingClip(gpa, dynaflow_run.model, judged_clips, head_options, probe.lying_share);
+    for (judged_clips, judged_labels, 0..) |clip, clip_label, clip_index| {
+        const frames_between_starts: f32 = @max(starts_seconds / clip.frame_time, 1);
+        const start_spacing: usize = @round(frames_between_starts);
+        const starts: []usize = try track.evenStarts(arena, clip, 3 * start_spacing);
+        for (candidate_counts) |candidates| {
+            var lines: ArrayList(track.ReturnLine) = .empty;
+            defer lines.deinit(gpa);
+            try dynaflow_run.probeReturnsGenerating(
+                gpa,
+                arena,
+                judged_clips,
+                clip_index,
+                lying_clip,
+                starts,
+                probe,
+                candidates,
+                &lines,
+            );
+            var controller_buffer: [64]u8 = undefined;
+            const controller: []const u8 =
+                try bufPrint(&controller_buffer, "the policy generating, best of {d}", .{candidates});
+            sayReturnSummaries(io, controller, clip_label, lines.items);
+        }
+    }
+    return .finished;
 }
 
 /// DYNAFLOW+'s RUN (this section's head), on the fleet `runSuperTrack` made for `run` and the clips' `normalizer`, its
@@ -15362,7 +15578,8 @@ fn carryDynaFlowOn(
 /// the episodes it ended and the falls they make, the regression's loss, the clip's statistics - judged at the
 /// controls' schedule and at the end, the servo alone first; until the controls' rounds, hours or the folder's stop
 /// file. A run started again in its folder carries on from its policy's file (`carryDynaFlowOn`). The clock counts
-/// training: the judgements' minutes are left out, as N4a's thread leaves them out.
+/// training: the judgements' minutes are left out, as N4a's thread leaves them out. With `.judge_saved`
+/// (`--judge-saved`), nothing is trained: the saved policy's returns are read (`judgeSavedDynaFlow`).
 fn runDynaFlow(
     gpa: Allocator,
     io: Io,
@@ -15374,6 +15591,8 @@ fn runDynaFlow(
     normalizer: latent.Normalizer,
     run_clips: *const RunClips,
     machine_share: *z.MachineShare,
+    start_mode: SuperTrackStart,
+    judged_policy_path: []const u8,
 ) !Exit {
     const settings: lab.SuperTrackLearner = run.learner.supertrack;
     const controls: lab.GenoControls = run.controls;
@@ -15443,6 +15662,14 @@ fn runDynaFlow(
             else => return err,
         };
     }
+    if (start_mode == .judge_saved) {
+        const saved: SavedDynaFlowPolicy = .{
+            .carried = carried,
+            .start_from = policy_start,
+            .policy_path = judged_policy_path,
+        };
+        return judgeSavedDynaFlow(gpa, io, &dynaflow_run, run_clips, controls.judge.starts_seconds, saved);
+    }
     const options: dynaflow_learner.Options = dynaflow_run.chunk_learner.options;
     say(io, "geno_trainer: DynaFlow+ in SuperTrack's place (dynaflow_plan.md DF8): H = {d}, {d} chunks a window " ++
         "({d} decisions a round), beta {d}, the policy {d} wide on {d} rows, judged at t0 = {d} in {d} step(s)", .{
@@ -15461,9 +15688,12 @@ fn runDynaFlow(
     // The recovery probe's lines, as N4a's (`probeAndRecord`): its header with the first.
     var recoveries: ArrayList(u8) = .empty;
     defer recoveries.deinit(gpa);
-    // Generation's rows, where the recipe judges it (`judgeDynaFlowGeneration`): its header with the first.
+    // Generation's rows, where the recipe judges it (`judgeDynaFlowGeneration`): its header with the first. And the
+    // returns' probe generating, where the recipe lists its candidates (`probeDynaFlowReturns`).
     var generations: ArrayList(u8) = .empty;
     defer generations.deinit(gpa);
+    var returns: ArrayList(u8) = .empty;
+    defer returns.deinit(gpa);
     const probe: track.RecoveryProbe = controls.probe;
     const starts_seconds: f32 = controls.judge.starts_seconds;
     var minutes_before: f32 = 0;
@@ -15473,6 +15703,7 @@ fn runDynaFlow(
         minutes_before = progress.training_minutes;
         try readDynaFlowLogsBack(gpa, io, folder, progress.rounds, &judgements, &recoveries);
         try readGenerationsBack(gpa, io, folder, &generations);
+        try readReturnsBack(gpa, io, folder, &returns);
         const already_done: bool = controls.stop_after_training_rounds > 0 and
             progress.rounds >= controls.stop_after_training_rounds;
         if (already_done) {
@@ -15502,6 +15733,7 @@ fn runDynaFlow(
         );
         if (!servo_first) {
             try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, 0, 0);
+            try probeDynaFlowReturns(gpa, io, folder, &dynaflow_run, run_clips, starts_seconds, &returns, 0, 0);
         }
     }
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
@@ -15582,6 +15814,26 @@ fn runDynaFlow(
             statistics.clipped,
             statistics.nonfinite,
         });
+        // The shortcut's line, where the recipe teaches the policy to jump (DF13): the chunks that jumped, and those
+        // whose target a broken roll left unmade.
+        if (dynaflow_run.recipe.shortcut.share > 0) {
+            say(io, "geno_trainer: DynaFlow+'s shortcut - {d} of the {d} chunks jumped, {d} played as ordinary " ++
+                "chunks (a target's roll broke)", .{
+                measures.jumped_chunks,
+                measures.chunks,
+                measures.failed_jumps,
+            });
+        }
+        // Self-teaching's line, where the recipe asks for it (D3): the chunks whose X_1 was the policy's own best.
+        if (dynaflow_run.recipe.self_teaching.share > 0) {
+            say(io, "geno_trainer: DynaFlow+'s self-teaching - {d} of the {d} chunks taught by the policy's own " ++
+                "best of {d}, {d} kept the reference's (no candidate made)", .{
+                measures.self_taught_chunks,
+                measures.chunks,
+                dynaflow_run.recipe.self_teaching.candidates,
+                measures.failed_self_teaching,
+            });
+        }
         // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.
         if (dynaflow_run.chunk_learner.critic) |window_critic| {
             say(io, "geno_trainer: DynaFlow+'s critic - the window's ends valued {d:.2} on average (the window's " ++
@@ -15618,6 +15870,17 @@ fn runDynaFlow(
                 false,
             );
             try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, iteration, minutes);
+            try probeDynaFlowReturns(
+                gpa,
+                io,
+                folder,
+                &dynaflow_run,
+                run_clips,
+                starts_seconds,
+                &returns,
+                iteration,
+                minutes,
+            );
             judging_ms += ClockReading.now(machine_share).workingMsSince(judging_start);
             const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
             const success: ?lab.JudgeLog.SuperMimicSuccess =
@@ -15866,11 +16129,20 @@ fn runSuperTrack(
     // DYNAFLOW+ IN THE LEARNER's PLACE where the recipe's switch is on (dynaflow_plan.md DF8): the same fleet, clips
     // and normaliser, the chunk learner on the pipe (`runDynaFlow`).
     if (settings.dynaflow.enabled) {
-        if (start_mode == .judge_saved) {
-            say(io, "geno_trainer: refused: --judge-saved judges a SuperTrack learner's state, not DynaFlow+'s", .{});
-            return .refused;
-        }
-        return runDynaFlow(gpa, io, folder, run, &pipe, model, fleet, normalizer, &run_clips, machine_share);
+        return runDynaFlow(
+            gpa,
+            io,
+            folder,
+            run,
+            &pipe,
+            model,
+            fleet,
+            normalizer,
+            &run_clips,
+            machine_share,
+            start_mode,
+            judged_policy_path,
+        );
     }
     // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
     // and in a flow's run the flow's phase and the flow kept for the live get-ups - each laying its regions from offset

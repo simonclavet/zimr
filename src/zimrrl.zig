@@ -6256,6 +6256,14 @@ fn SiluNetwork(comptime T: type) type {
     };
 }
 
+/// WHERE THE TOY's JUMPING ROWS ARE PULLED (`DynaFlowToy.Options.shortcut_target`):
+///
+///     two_halves   THE SHORTCUT (the plan's 11.2a): where two jumps of D / 2 of the slow average land
+///     mean_flow    AN IMPROVED MEAN FLOW THROUGH THE PHYSICS (robotgpu_plan.md v9's C(b), D25): where the mean flow's
+///                  identity says one jump lands - X_t + D V, V = v + D du/dt - its derivative along the flow taken by
+///                  central differences of the slow average's rollouts (`DynaFlowToy.meanFlowTargets`)
+pub const ShortcutTarget = enum { two_halves, mean_flow };
+
 /// DynaFlow+ on `DiscDetour` (R01), whole: a chunk policy and its critic, trained on windows that continue (`train`),
 /// and the one sampler that tracks and generates (`Sampler`). Memory: the allocator given to `init`, held until the
 /// caller frees it - an arena. `T` is the float.
@@ -6329,6 +6337,15 @@ pub fn DynaFlowToy(comptime T: type) type {
             shortcut_levels: usize = 3,
             /// The shortcut term's weight beside the windows' return.
             shortcut_weight: T = 1,
+            /// Where the jumping rows are pulled (`ShortcutTarget`): two half jumps of the slow average - the shortcut
+            /// - or the mean flow's identity; and the mean flow's step along the flow, in flow time, for its
+            /// differences.
+            shortcut_target: ShortcutTarget = .two_halves,
+            mean_flow_step: T = 1.0e-3,
+            /// THE MEAN FLOW's v: the slow average's own instantaneous velocity (the improved mean flow's), or - set -
+            /// the data's, (X_1 - X_t) / (1 - t) from the take's chunk the row was noised from (the first mean flow's),
+            /// du/dt differenced along it either way.
+            mean_flow_data_velocity: bool = false,
 
             /// A chunk's numbers: H decisions' states.
             fn chunkWidth(options: Options) usize {
@@ -6498,6 +6515,12 @@ pub fn DynaFlowToy(comptime T: type) type {
             seams: []Slot,
             /// Whether `seams` holds a step's yet: not before the first step's window is played.
             seams_kept: bool,
+            /// THE MEAN FLOW's (`ShortcutTarget.mean_flow`), [rows x chunk] each: the take's chunk each row was noised
+            /// from (X_1), the instantaneous velocity v at each row's X_t, and the slow average's average velocity u
+            /// over the jump from a step ahead along the flow.
+            mean_references: []T,
+            mean_velocities: []T,
+            mean_ahead: []T,
             /// On the graph: each row's chunk's squared distance to its target, the rows' mean.
             loss: Var,
         };
@@ -7126,6 +7149,9 @@ pub fn DynaFlowToy(comptime T: type) type {
                 .jumps = try allocator.alloc(T, rows),
                 .seams = try allocator.alloc(Slot, rows * (options.window_chunks - 1)),
                 .seams_kept = false,
+                .mean_references = try allocator.alloc(T, rows * options.chunkWidth()),
+                .mean_velocities = try allocator.alloc(T, rows * options.chunkWidth()),
+                .mean_ahead = try allocator.alloc(T, rows * options.chunkWidth()),
                 .loss = undefined,
             };
             var state: GraphState = .{
@@ -7191,6 +7217,7 @@ pub fn DynaFlowToy(comptime T: type) type {
                 // X_t: the take's chunk noised to t - the teacher's first point and the student's input.
                 const point_row: []T = teacher.points.data[row * chunk_width ..][0..chunk_width];
                 options.fillReferenceChunk(slot.way, slot.decision, point_row);
+                @memcpy(shortcut.mean_references[row * chunk_width ..][0..chunk_width], point_row);
                 for (point_row, 0..) |*point, component| {
                     const noise: T = shortcut_rng.split(3).normal(T, @intCast(row * chunk_width + component));
                     point.* = flowPathPoint(T, noise, point.*, flow_time);
@@ -7207,6 +7234,10 @@ pub fn DynaFlowToy(comptime T: type) type {
                 fillFlowTimes(row_times_from, jump, input_row[chunk_width..times_end]);
                 @memcpy(input_row[times_end..][0..condition_width], condition_row);
             }
+            if (options.shortcut_target == .mean_flow) {
+                try learner.meanFlowTargets(shortcut);
+                return;
+            }
             try teacher.eulerStep(shortcut.states, shortcut.conditions, shortcut.teacher_actions);
             // The second half jump: from t + D / 2 to t + D.
             for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
@@ -7220,6 +7251,105 @@ pub fn DynaFlowToy(comptime T: type) type {
                 const landing_row: []const T = teacher.points.data[row * chunk_width ..][0..chunk_width];
                 const target_row: []T = shortcut.targets.data[row * chunk_width ..][0..chunk_width];
                 for (target_row, start_row, landing_row) |*target, start, landing| {
+                    target.* = xPredictionTarget(T, start, landing, flow_time, flow_time + jump);
+                }
+            }
+        }
+
+        /// THE MEAN FLOW's TARGETS for the jumping rows (`ShortcutTarget.mean_flow`; robotgpu_plan.md v9's C(b), D25 -
+        /// an improved mean flow through the physics, never tried through a simulator). Each row's average velocity
+        /// over its jump, from X_t at t to t + D, is pulled to
+        ///
+        ///     V = v + D du/dt        the mean flow's identity: u(z_t, t, t + D) = v(z_t, t) + D d/dt u along the flow
+        ///
+        /// v the slow average's instantaneous velocity at X_t (a step told d = 0, as the windows train it) and du/dt
+        /// the slow average's own u differenced along (v, 1), the jump's end held: from X_t + eps v at t + eps told
+        /// D - eps, and from X_t - eps' v at t - eps' told D + eps' - eps' = min(eps, t): central where t allows,
+        /// forward at t = 0. Each u is a policy call and its chunk rolled by the physics from the row's state (a
+        /// teacher's Euler step): the tangent the adjoint does not give, bought with rollouts. The target: the clean
+        /// point one jump of D from X_t must aim at to land at X_t + D V (`zn.xPredictionTarget`). The rows' X_t,
+        /// times, jumps, states and conditions are `fillShortcut`'s.
+        fn meanFlowTargets(learner: *Self, shortcut: *ShortcutRows) Error!void {
+            const options: Options = learner.options;
+            const decisions: usize = options.chunk_decisions;
+            const chunk_width: usize = options.chunkWidth();
+            const context_width: usize = options.policyInputWidth() - state_width;
+            const step: T = options.mean_flow_step;
+            const teacher: *Sampler = &shortcut.teacher;
+            // v: X_t stepped by its jump, told 0 - the instantaneous flow, whatever the step's size.
+            for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
+                const start_row: []const T = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+                @memcpy(teacher.points.data[row * chunk_width ..][0..chunk_width], start_row);
+                @memset(teacher.times_from[row * decisions ..][0..decisions], flow_time);
+                @memset(teacher.times_to[row * decisions ..][0..decisions], flow_time + jump);
+                teacher.jumps[row] = 0;
+            }
+            try teacher.eulerStep(shortcut.states, shortcut.conditions, shortcut.teacher_actions);
+            for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
+                const start_row: []const T = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+                const landed_row: []const T = teacher.points.data[row * chunk_width ..][0..chunk_width];
+                const reference_row: []const T = shortcut.mean_references[row * chunk_width ..][0..chunk_width];
+                const velocity_row: []T = shortcut.mean_velocities[row * chunk_width ..][0..chunk_width];
+                for (velocity_row, start_row, landed_row, reference_row) |*velocity, start, landed, reference| {
+                    velocity.* = if (options.mean_flow_data_velocity)
+                        (reference - start) / (1 - flow_time)
+                    else
+                        (landed - start) / jump;
+                }
+            }
+            // u a step ahead along the flow: from X_t + eps v at t + eps, told the jump left, D - eps.
+            for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
+                const start_row: []const T = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+                const velocity_row: []const T = shortcut.mean_velocities[row * chunk_width ..][0..chunk_width];
+                const point_row: []T = teacher.points.data[row * chunk_width ..][0..chunk_width];
+                for (point_row, start_row, velocity_row) |*point, start, velocity| {
+                    point.* = start + step * velocity;
+                }
+                @memset(teacher.times_from[row * decisions ..][0..decisions], flow_time + step);
+                @memset(teacher.times_to[row * decisions ..][0..decisions], flow_time + jump);
+                teacher.jumps[row] = jump - step;
+            }
+            try teacher.eulerStep(shortcut.states, shortcut.conditions, shortcut.teacher_actions);
+            for (shortcut.jumps, 0..) |jump, row| {
+                const start_row: []const T = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+                const velocity_row: []const T = shortcut.mean_velocities[row * chunk_width ..][0..chunk_width];
+                const landed_row: []const T = teacher.points.data[row * chunk_width ..][0..chunk_width];
+                const ahead_row: []T = shortcut.mean_ahead[row * chunk_width ..][0..chunk_width];
+                for (ahead_row, start_row, velocity_row, landed_row) |*ahead, start, velocity, landed| {
+                    ahead.* = (landed - (start + step * velocity)) / (jump - step);
+                }
+            }
+            // u a step behind, where t allows one: from X_t - eps' v at t - eps', told D + eps'.
+            for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
+                const step_behind: T = @min(step, flow_time);
+                const start_row: []const T = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+                const velocity_row: []const T = shortcut.mean_velocities[row * chunk_width ..][0..chunk_width];
+                const point_row: []T = teacher.points.data[row * chunk_width ..][0..chunk_width];
+                for (point_row, start_row, velocity_row) |*point, start, velocity| {
+                    point.* = start - step_behind * velocity;
+                }
+                @memset(teacher.times_from[row * decisions ..][0..decisions], flow_time - step_behind);
+                @memset(teacher.times_to[row * decisions ..][0..decisions], flow_time + jump);
+                teacher.jumps[row] = jump + step_behind;
+            }
+            try teacher.eulerStep(shortcut.states, shortcut.conditions, shortcut.teacher_actions);
+            // V, the landing it says, and the clean point one jump of D must aim at to land there.
+            for (shortcut.flow_times, shortcut.jumps, 0..) |flow_time, jump, row| {
+                const step_behind: T = @min(step, flow_time);
+                const start_row: []const T = shortcut.inputs.data[row * context_width ..][0..chunk_width];
+                const velocity_row: []const T = shortcut.mean_velocities[row * chunk_width ..][0..chunk_width];
+                const ahead_row: []const T = shortcut.mean_ahead[row * chunk_width ..][0..chunk_width];
+                const landed_row: []const T = teacher.points.data[row * chunk_width ..][0..chunk_width];
+                const target_row: []T = shortcut.targets.data[row * chunk_width ..][0..chunk_width];
+                for (target_row, 0..) |*target, number| {
+                    const start: T = start_row[number];
+                    const velocity: T = velocity_row[number];
+                    const ahead: T = ahead_row[number];
+                    const landed: T = landed_row[number];
+                    const behind: T = (landed - (start - step_behind * velocity)) / (jump + step_behind);
+                    const along_flow: T = (ahead - behind) / (step + step_behind);
+                    const mean_velocity: T = velocity + jump * along_flow;
+                    const landing: T = start + jump * mean_velocity;
                     target.* = xPredictionTarget(T, start, landing, flow_time, flow_time + jump);
                 }
             }
@@ -13774,10 +13904,12 @@ test "zimrrl DynaFlowToy: the policy's gradient is its loss's finite difference,
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    // The plain learner, and one whose windows all ramp and whose steps teach the shortcut beside them.
+    // The plain learner, one whose windows all ramp and whose steps teach the shortcut beside them, and one whose
+    // jumping rows are pulled by the mean flow's identity (C(b)).
     const all_options = [_]DynaFlowToy(f64).Options{
         .{ .chunk_decisions = 2 },
         .{ .chunk_decisions = 2, .ramp_share = 1, .ramp_carried = 1, .shortcut_rows = 3, .shortcut_weight = 0.7 },
+        .{ .chunk_decisions = 2, .shortcut_rows = 3, .shortcut_weight = 0.7, .shortcut_target = .mean_flow },
     };
     for (all_options) |options| {
         var learner: DynaFlowToy(f64) = try smallToy(arena, options);
@@ -14328,31 +14460,49 @@ test "zimrrl DynaFlowToy (DF0): it tracks either way, generates both ways from n
     try expect(measures.one_step_through_disc >= 180);
 }
 
-/// DF0b's shortcut check (the test below), from the learner's seed `seed`: the toy taught to jump, trained to its
-/// first measurement that passes, then each claim checked.
-fn checkShortcut(seed: u32) !void {
-    var arena_state: ArenaAllocator = .init(testing_allocator);
-    defer arena_state.deinit();
-    const arena: Allocator = arena_state.allocator();
-    // THE SHORTCUT (the plan's 11.2a): 16 rows of every step taught jumps of 1, 1/2 and 1/4, beside the windows,
-    // weighed 3 to their return's 1 - at 1, the one jump hovers about the bar (the plan's journal, Dec 17).
-    const shortcut_options: DynaFlowToy(f64).Options = .{ .shortcut_rows = 16, .shortcut_weight = 3 };
+/// WHAT DF0b's JUMP TRAINING ENDS AT (`trainToJump`): DF0's measures and the one jump's motions.
+const JumpReading = struct {
+    measures: ToyMeasures,
+    jumped: MotionCounts,
+};
+
+/// THE TOY TAUGHT TO JUMP (DF0b; the tests below), from the learner's seed `seed`: 16 rows of every step taught jumps
+/// of 1, 1/2 and 1/4 beside the windows, weighed 3 to their return's 1 - at 1, the one jump hovers about the bar (the
+/// plan's journal, Dec 17) - each row pulled as `target` says (`ShortcutTarget`: the shortcut's two half jumps, or the
+/// mean flow's identity, its v the data's where `data_velocity` - robotgpu_plan.md v9's C(b)). Trained in blocks of
+/// 5,000 steps, each measured and said, to the first measurement that passes every check of the shortcut's - or
+/// 50,000 steps. Memory: `arena`'s.
+fn trainToJump(
+    arena: Allocator,
+    seed: u32,
+    target: ShortcutTarget,
+    data_velocity: bool,
+) !JumpReading {
+    const shortcut_options: DynaFlowToy(f64).Options = .{
+        .shortcut_rows = 16,
+        .shortcut_weight = 3,
+        .shortcut_target = target,
+        .mean_flow_data_velocity = data_velocity,
+    };
     var learner: DynaFlowToy(f64) = try .init(arena, Rng.init(seed), shortcut_options);
     var motions: ToyMotions = try .init(arena, &learner);
     // One policy call a chunk, from fresh noise, told the jump to t = 1.
     const one_jump: DynaFlowToy(f64).Sampler.Rollout = .{ .cold = .{ .euler_steps = 1, .jump = 1 }, .played = 4 };
-    // Trained in blocks and measured after each, stopped at the first measurement that passes every check, as DF0.
     const block_steps: usize = 5000;
     const most_steps: usize = 50000;
-    var measures: ToyMeasures = undefined;
-    var jumped: MotionCounts = undefined;
+    const velocity_said: []const u8 = if (data_velocity) " (v the data's)" else "";
+    var reading: JumpReading = undefined;
     while (true) {
         try learner.train(block_steps);
-        measures = try measureToy(arena, &learner);
+        reading.measures = try measureToy(arena, &learner);
         _ = try motions.play(one_jump, false, 2);
-        jumped = motions.counts();
-        reportLine("DF0b shortcut, seed {d}, @{d}: one jump follows left {d} right {d}, through the disc {d}; " ++
+        reading.jumped = motions.counts();
+        const measures: ToyMeasures = reading.measures;
+        const jumped: MotionCounts = reading.jumped;
+        reportLine("DF0b {t}{s}, seed {d}, @{d}: one jump follows left {d} right {d}, through the disc {d}; " ++
             "DF0's tracking {d:.4} {d:.4} m, five steps follow {d} {d}, d = 0's one step through the disc {d}\n", .{
+            target,
+            velocity_said,
             seed,
             learner.steps_taken,
             jumped.follows[0],
@@ -14370,9 +14520,20 @@ fn checkShortcut(seed: u32) !void {
             break;
         }
     }
+    return reading;
+}
+
+test "zimrrl DynaFlowToy (DF0b): taught to jump, one jump from noise follows both ways; d = 0 is still the mean" {
+    if (!slowTestsRequested()) {
+        return error.SkipZigTest;
+    }
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const reading: JumpReading = try trainToJump(arena_state.allocator(), 2612, .two_halves, false);
+    const measures: ToyMeasures = reading.measures;
     // ONE JUMP: each way followed by at least 30% of the motions - a fifth of five Euler steps' policy calls.
-    try expect(jumped.follows[0] >= 60);
-    try expect(jumped.follows[1] >= 60);
+    try expect(reading.jumped.follows[0] >= 60);
+    try expect(reading.jumped.follows[1] >= 60);
     // DF0's checks, still: tracking, five Euler steps, and the one step at d = 0 - the mean, through the disc.
     try expect(measures.tracking_error[0] < 0.02);
     try expect(measures.tracking_error[1] < 0.02);
@@ -14381,11 +14542,21 @@ fn checkShortcut(seed: u32) !void {
     try expect(measures.one_step_through_disc >= 180);
 }
 
-test "zimrrl DynaFlowToy (DF0b): taught to jump, one jump from noise follows both ways; d = 0 is still the mean" {
-    if (!slowTestsRequested()) {
+test "zimrrl DynaFlowToy (C(b)) measured: taught to jump by the mean flow's identity - v its own, then the data's" {
+    // A MEASUREMENT (read, not gated: -Dslow-tests -Dtest-report). An improved mean flow through the physics
+    // (robotgpu_plan.md v9's C(b), D25): the shortcut's rows, ladder and weight, each row pulled to X_t + D V,
+    // V = v + D du/dt, du/dt differenced from the slow average's rollouts (`ShortcutTarget.mean_flow`) - v the slow
+    // average's own (the improved mean flow's), then the data's (the first mean flow's). Dec 19, seed 2612: both
+    // DIVERGE - its own at once (tracking 3.7 m at 5,000 steps, 1e20 m after), the data's from 5,000 steps (0.08 m
+    // there, 2.7 m at 10,000) - where the shortcut passes at 20,000.
+    if (!(slowTestsRequested() and reportRequested())) {
         return error.SkipZigTest;
     }
-    try checkShortcut(2612);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    for ([_]bool{ false, true }) |data_velocity| {
+        _ = try trainToJump(arena_state.allocator(), 2612, .mean_flow, data_velocity);
+    }
 }
 
 /// DF0b's rolling check (the test below), from the learner's seed `seed`.

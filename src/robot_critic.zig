@@ -82,6 +82,7 @@ const floatMax = zm.floatMax;
 const assertf = zm.assertf;
 const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
+const expectEqualSlices = std.testing.expectEqualSlices;
 
 /// THE CRITIC's SETTINGS - numbers alone, so that a learner's state file can hold them
 /// (`robot_track_resident.SimulatorGradient.critic_options`).
@@ -347,6 +348,80 @@ pub const ConditionCritic = struct {
         }
     }
 
+    /// How many tensors the network has: four in each of its two hidden layers, two in its head.
+    const network_tensor_count: usize = 4 * 2 + 2;
+
+    /// THE NETWORK's TENSORS in `Mlp.params`' order - each hidden layer's four, then the head's weight and bias - each
+    /// dense from its store's start, as `Mlp.init` allocates them: what the critic's numbers are, end to end. The
+    /// tensors share the network's storage: a number written through one is the network's.
+    fn networkTensors(critic: *const ConditionCritic) [network_tensor_count]Tensor {
+        const network: Mlp = critic.network;
+        const counted: bool = network.hidden.len == 2 and network.tensorCount() == network_tensor_count;
+        assertf(counted, @src(), "a critic of {d} hidden layers and {d} tensors", .{
+            network.hidden.len,
+            network.tensorCount(),
+        });
+        var tensors: [network_tensor_count]Tensor = undefined;
+        for (network.hidden, 0..) |layer, layer_index| {
+            tensors[layer_index * 4 ..][0..4].* = layer.tensors();
+        }
+        switch (network.last) {
+            .plain => |head| tensors[8..10].* = .{ head.weight, head.bias },
+            .normed => unreachable,
+        }
+        for (tensors) |tensor| {
+            const is_dense: bool = tensor.base == 0 and tensor.isContiguous() and tensor.data.len == tensor.size();
+            assertf(is_dense, @src(), "a critic's tensor of {d} numbers held as a view", .{tensor.size()});
+        }
+        return tensors;
+    }
+
+    /// HOW MANY NUMBERS THE NETWORK HOLDS: every tensor's (`copyNumbers`).
+    pub fn numberCount(critic: *const ConditionCritic) usize {
+        const tensors: [network_tensor_count]Tensor = critic.networkTensors();
+        var count: usize = 0;
+        for (tensors) |tensor| {
+            count += tensor.data.len;
+        }
+        return count;
+    }
+
+    /// THE NETWORK's NUMBERS, every tensor's laid end to end in `Mlp.params`' order, into `out_numbers`
+    /// (`numberCount` of them): what a run's file keeps of the critic, `setNumbers` reading them back.
+    pub fn copyNumbers(critic: *const ConditionCritic, out_numbers: []f32) void {
+        const count: usize = critic.numberCount();
+        assertf(out_numbers.len == count, @src(), "a critic of {d} numbers copied into {d}", .{
+            count,
+            out_numbers.len,
+        });
+        const tensors: [network_tensor_count]Tensor = critic.networkTensors();
+        var written: usize = 0;
+        for (tensors) |tensor| {
+            @memcpy(out_numbers[written..][0..tensor.data.len], tensor.data);
+            written += tensor.data.len;
+        }
+    }
+
+    /// A CRITIC CARRIED ON from a run's file: the network's numbers set from `numbers` (`copyNumbers`' layout, as
+    /// many), and its fits counted `fit_count` - so a critic that had fit is not started again at the window's
+    /// constant (`startAt`). The three passes read the network's own tensors, so each reads the numbers at once.
+    /// Adam's moments are left as they are: in the fresh process a run is carried on in, zero, as a fresh critic's.
+    pub fn setNumbers(
+        critic: *ConditionCritic,
+        numbers: []const f32,
+        fit_count: u64,
+    ) void {
+        const count: usize = critic.numberCount();
+        assertf(numbers.len == count, @src(), "a critic of {d} numbers set from {d}", .{ count, numbers.len });
+        const tensors: [network_tensor_count]Tensor = critic.networkTensors();
+        var read: usize = 0;
+        for (tensors) |tensor| {
+            @memcpy(tensor.data, numbers[read..][0..tensor.data.len]);
+            read += tensor.data.len;
+        }
+        critic.fit_count = fit_count;
+    }
+
     /// A value for a shortfall: V = ceiling x (1 - shortfall).
     fn valueOf(critic: *const ConditionCritic, shortfall: f32) f32 {
         return critic.ceiling * (1.0 - shortfall);
@@ -601,4 +676,62 @@ test "robot_critic: V's gradient in each condition is its slope - against centra
     }
     // The slopes are not all nothing: the fit gave V a shape.
     try expect(smallest_slope > 1.0e-2);
+}
+
+test "robot_critic: a critic carried on - another critic set from its numbers values every condition as it does" {
+    // A critic given a shape by a few rounds of the fit; a second, of another seed and fresh - a constant, so the two
+    // value the window's rows and the end's apart. The second set from the first's numbers and fits
+    // (`copyNumbers`, `setNumbers`): every value and every gradient the first's to the bit, the fits counted on, and
+    // the second no longer fresh - the window's constant would not start it again.
+    const gpa: Allocator = testing_allocator;
+    const sizes: Sizes = .{ .condition_width = 6, .window_rows = 64, .end_rows = 4 };
+    const options: Options = .{ .hidden_widths = .{ 16, 8 }, .learning_rate = 3.0e-3 };
+    const ceiling: f32 = 50;
+    const shaped: *ConditionCritic = try .init(gpa, sizes, options, ceiling, 3);
+    defer shaped.deinit();
+    const carried: *ConditionCritic = try .init(gpa, sizes, options, ceiling, 9);
+    defer carried.deinit();
+    var prng: Random.DefaultPrng = .init(5);
+    const random: Random = prng.random();
+    var window_conditions: [64 * 6]f32 = undefined;
+    for (&window_conditions) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    var targets: [64]f32 = undefined;
+    for (&targets, 0..) |*target, row| {
+        target.* = ceiling * (1.0 - knownShortfall(window_conditions[row * 6 ..][0..6]));
+    }
+    for (0..10) |_| {
+        _ = try shaped.fit(&window_conditions, &targets, random);
+    }
+    var end_conditions: [4 * 6]f32 = undefined;
+    for (&end_conditions) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    var shaped_values: [64]f32 = undefined;
+    var carried_values: [64]f32 = undefined;
+    var shaped_ends: [4]f32 = undefined;
+    var carried_ends: [4]f32 = undefined;
+    var shaped_gradients: [4 * 6]f32 = undefined;
+    var carried_gradients: [4 * 6]f32 = undefined;
+    try shaped.values(&window_conditions, &shaped_values);
+    try shaped.valuesAndGradients(&end_conditions, &shaped_ends, &shaped_gradients);
+    // Apart before: the fresh critic is a constant.
+    try carried.values(&window_conditions, &carried_values);
+    var values_apart: u32 = 0;
+    for (shaped_values, carried_values) |shaped_value, carried_value| {
+        values_apart += @intFromBool(@abs(shaped_value - carried_value) > 1.0e-3);
+    }
+    try expect(values_apart > 32 and carried.isFresh() and shaped.fit_count == 10);
+    // Carried on.
+    const numbers: []f32 = try gpa.alloc(f32, shaped.numberCount());
+    defer gpa.free(numbers);
+    shaped.copyNumbers(numbers);
+    carried.setNumbers(numbers, shaped.fit_count);
+    try carried.values(&window_conditions, &carried_values);
+    try carried.valuesAndGradients(&end_conditions, &carried_ends, &carried_gradients);
+    try expectEqualSlices(f32, &shaped_values, &carried_values);
+    try expectEqualSlices(f32, &shaped_ends, &carried_ends);
+    try expectEqualSlices(f32, &shaped_gradients, &carried_gradients);
+    try expect(carried.fit_count == 10 and !carried.isFresh());
 }

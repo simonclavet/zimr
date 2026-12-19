@@ -32,6 +32,7 @@ const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectError = std.testing.expectError;
 const startsWith = std.mem.startsWith;
+const eql = std.mem.eql;
 const testing_allocator = std.testing.allocator;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
@@ -2097,6 +2098,305 @@ test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy 
     });
 }
 
+/// A CHUNK ROLLED BY HAND on a copy of its own of character `character` of `fleet` (`track.CharacterApart`), as a
+/// look-ahead rolls one: `choices` through the decision's filter (`shares`) from `given_before`, each decision's block
+/// read from `viewer` (`dynaflow.rolledBlockOfData`), into `out_rolled`. Memory: the copy in `arena`.
+fn rollChunkByHand(
+    arena: Allocator,
+    fleet: *track.Fleet,
+    character: usize,
+    rule: dynaflow.BlockRule,
+    scratch: dynaflow.BlockScratch,
+    layout: dynaflow.ChunkLayout,
+    shares: track.DecisionShares,
+    viewer: rbt.Pose,
+    given_before: []const f32,
+    choices: []const f32,
+    out_rolled: []f32,
+) !void {
+    var apart: track.CharacterApart = try .init(arena, fleet);
+    apart.take(fleet, character, given_before);
+    var clock: rbt.ReferenceClock = fleet.clockOf(character);
+    const clip_index: usize = fleet.clip_of[character];
+    const width: usize = layout.action_width;
+    const block_width: usize = dynaflow.blockWidth(layout.feature_count);
+    for (0..layout.decisions) |decision| {
+        const chosen: []const f32 = choices[decision * width ..][0..width];
+        clock = try apart.decide(fleet, clip_index, clock, chosen, shares);
+        const block: []f32 = out_rolled[decision * block_width ..][0..block_width];
+        dynaflow.rolledBlockOfData(fleet, apart.data, rule, scratch, viewer, block);
+    }
+}
+
+test "robot_dynaflow_learner: the shortcut's target - two half jumps rolled, X1* aimed where they land (DF13)" {
+    // Character 0 of the sampling fleet, a small policy of random weights, a point X_t of random numbers at t = 0.25:
+    // the target of one jump of D = 0.5, its halves told 0.25 (`ChunkSampler.shortcutTarget`), against the same made
+    // by hand - each half the policy's chunk on the row at the point, told 0.25, rolled on a copy of its own
+    // (`rollChunkByHand`) and read from the character's root, the point moved half a jump toward it; then
+    // X1* = X_t + (1 - t) (X'' - X_t) / D - to the bit. X1* is neither X_t nor the first half's landing, and the
+    // fleet's character stands where it stood.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(151);
+    const random: Random = prng.random();
+    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    defer sampling.deinit();
+    const fleet: *track.Fleet = sampling.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const times_ahead = [_]u32{4};
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 3,
+        .feature_count = track.localSize(m.body_count),
+        .condition_width = dynaflow.conditionWidth(&times_ahead),
+        .action_width = fleet.action_width,
+    };
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const Sampler: type = learner.ChunkSampler(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var policy: Policy = try .init(testing_allocator, &pipe, layout, .{ .hidden = 16, .rows = 8 });
+    defer policy.deinit();
+    const weights: []f32 = try arena.alloc(f32, policy.mirror.len);
+    for (weights) |*number| {
+        number.* = 0.05 * random.floatNorm(f32);
+    }
+    policy.setWeights(weights);
+    var sampler: Sampler = try .init(arena, fleet, sampling.rule, layout, .{});
+    const hand: Sampler = try .init(arena, fleet, sampling.rule, layout, .{});
+    const point: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    for (point) |*number| {
+        number.* = random.floatNorm(f32);
+    }
+    const condition: []f32 = try arena.alloc(f32, layout.condition_width);
+    const masks = [_]dynaflow.SiteMask{dynaflow.every_site};
+    const scratch: dynaflow.BlockScratch = hand.scratch;
+    dynaflow.conditionInto(fleet, 0, sampling.rule, sampling.sites, scratch, &times_ahead, &masks, condition);
+    const given: []f32 = try arena.alloc(f32, layout.action_width);
+    for (given) |*number| {
+        number.* = 0.1 * random.floatNorm(f32);
+    }
+    const time: f32 = 0.25;
+    const jump: f32 = 0.5;
+    const half: f32 = 0.25;
+    const positions_before: []f32 = try arena.dupe(f32, fleet.data[0].joint_positions);
+    const target: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    const made: bool =
+        try sampler.shortcutTarget(fleet, &policy, policy.mirror, 0, point, time, jump, half, condition, given, target);
+    try expect(made);
+    try expectEqualSlices(f32, positions_before, fleet.data[0].joint_positions);
+    // By hand.
+    track.stateOf(m, &fleet.data[0], scratch.simulated);
+    const viewer: rbt.Pose = dynaflow.bodyPose(scratch.simulated.*, fleet.root);
+    const shares: track.DecisionShares = (learner.SamplerSettings{}).shares;
+    const moving: []f32 = try arena.dupe(f32, point);
+    const row: []f32 = try arena.alloc(f32, layout.inputWidth());
+    const chunk: []f32 = try arena.alloc(f32, layout.outputWidth());
+    const rolled: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    const first_landing: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    const times: []f32 = try arena.alloc(f32, layout.decisions);
+    const half_starts = [2]f32{ time, time + half };
+    for (half_starts, 0..) |time_from, half_index| {
+        @memset(times, time_from);
+        const rule: dynaflow.BlockRule = sampling.rule;
+        dynaflow.chunkRowAtPointInto(fleet, 0, rule, scratch, layout, moving, times, half, condition, given, row);
+        policy.act(policy.mirror, row, chunk);
+        try rollChunkByHand(arena, fleet, 0, sampling.rule, scratch, layout, shares, viewer, given, chunk, rolled);
+        if (half_index == 0) {
+            @memcpy(first_landing, rolled);
+        }
+        for (moving, rolled) |*number, landed| {
+            number.* = zn.xPredictionStep(f32, number.*, landed, time_from, time_from + half);
+        }
+    }
+    const scale: f32 = (1 - time) / jump;
+    const expected: []f32 = try arena.alloc(f32, layout.chunkWidth());
+    for (expected, point, moving) |*aimed, start, landed| {
+        aimed.* = start + scale * (landed - start);
+    }
+    try expectEqualSlices(f32, expected, target);
+    var from_point: f32 = 0;
+    var from_first: f32 = 0;
+    for (target, point, first_landing) |aimed, start, landing| {
+        from_point = @max(from_point, @abs(aimed - start));
+        from_first = @max(from_first, @abs(aimed - landing));
+    }
+    try expect(from_point > 1.0e-2 and from_first > 1.0e-2);
+    report.print("\n  DF13 target: the hand's to the bit; X1* at most {d:.3} from X_t, {d:.3} from A", .{
+        from_point,
+        from_first,
+    });
+}
+
+test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, told its jump, aimed at X1* (DF13)" {
+    // Two characters on Geno's dance, ONE chunk a window, every character jumping (`Shortcut.share` 1, three levels,
+    // weight 3). One round: every chunk jumped, none failed; each chunk's jump one of the ladder's (1, 1/2, 1/4) and
+    // its flow time on that jump's grid; its row says its time at each decision and its jump after them
+    // (`zn.flowTimeFeatures`), to the bit; the regression draws each chunk three times; and the squared term's target
+    // each character played is no longer its reference's chunk X_1 at the window's start (`dynaflow.targetChunk`,
+    // made here before the round) - it is X1*.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const characters: usize = fleet.options.envs;
+    var options: learner.Options = DanceLearning.options;
+    options.window_chunks = 1;
+    options.shortcut = .{ .share = 1, .levels = 3, .weight = 3 };
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    // Each character's X_1 where the window begins, as its chunk's terms will make it.
+    const chunk_width: usize = own.layout.chunkWidth();
+    const references: []f32 = try arena.alloc(f32, characters * chunk_width);
+    for (0..characters) |character| {
+        track.stateOf(fleet.m, &fleet.data[character], own.scratch.simulated);
+        const viewer: rbt.Pose = dynaflow.bodyPose(own.scratch.simulated.*, fleet.root);
+        const reference: []f32 = references[character * chunk_width ..][0..chunk_width];
+        dynaflow.targetChunk(fleet, character, learning.rule, own.scratch, viewer, reference);
+    }
+    const measures: learner.RoundMeasures = try own.learnRound();
+    try expect(measures.ended == 0 and measures.chunks == characters);
+    try expect(measures.jumped_chunks == characters and measures.failed_jumps == 0);
+    const input_width: usize = own.layout.inputWidth();
+    const width: usize = dynaflow.time_feature_width;
+    const decisions: usize = own.layout.decisions;
+    var features: [dynaflow.time_feature_width]f32 = undefined;
+    for (0..measures.chunks) |chunk| {
+        const jump: f32 = own.chunk_jumps[chunk];
+        const time: f32 = own.chunk_times[chunk];
+        const on_the_ladder: bool = jump == 1 or jump == 0.5 or jump == 0.25;
+        const grid_steps: f32 = time / jump;
+        const on_the_grid: bool = grid_steps == @floor(grid_steps) and time + jump <= 1;
+        try expect(on_the_ladder and on_the_grid);
+        const row: []const f32 = own.rows[chunk * input_width ..][0..input_width];
+        const row_times: []const f32 = row[own.layout.timesAt()..own.layout.conditionAt()];
+        zn.flowTimeFeatures(f32, time, &features);
+        for (0..decisions) |decision| {
+            try expectEqualSlices(f32, &features, row_times[decision * width ..][0..width]);
+        }
+        zn.flowTimeFeatures(f32, jump, &features);
+        try expectEqualSlices(f32, &features, row_times[decisions * width ..][0..width]);
+    }
+    try expect(own.draw_count == 3 * measures.chunks);
+    var largest_move: f32 = 0;
+    for (0..characters) |character| {
+        const aimed: []const f32 = own.terms.chunkOf(character);
+        const reference: []const f32 = references[character * chunk_width ..][0..chunk_width];
+        var moved: f32 = 0;
+        for (aimed, reference) |aimed_number, reference_number| {
+            moved = @max(moved, @abs(aimed_number - reference_number));
+        }
+        try expect(moved > 1.0e-3);
+        largest_move = @max(largest_move, moved);
+    }
+    report.print("\n  DF13 learner: {d} chunks jumped (jumps {d:.2} and {d:.2} from t = {d:.2} and {d:.2}); X1* " ++
+        "at most {d:.3} from X_1", .{
+        measures.jumped_chunks,
+        own.chunk_jumps[0],
+        own.chunk_jumps[1],
+        own.chunk_times[0],
+        own.chunk_times[1],
+        largest_move,
+    });
+}
+
+test "robot_dynaflow_learner: self-teaching - a chunk's X_1 the policy's own best generation, made apart (D3)" {
+    // Two characters on Geno's dance, ONE chunk a window, every character self-teaching (`SelfTeaching`: share 1,
+    // three candidates of two Euler steps), every site given. Made apart before the round, for each character: its
+    // three candidates - each its noise (`Learner.selfTeachingNoise`), generated by a sampler of its own from the
+    // slow average under the condition, rolled by hand on a copy of its own (`rollChunkByHand`) and scored
+    // (`ChunkSampler.chunkScore`) - and the best's rolled states. After the round, the squared term's target each
+    // character played is that, to the bit, and not its reference's chunk.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const characters: usize = fleet.options.envs;
+    var options: learner.Options = DanceLearning.options;
+    options.window_chunks = 1;
+    options.draws.mask_draw = .{ .keep = 1, .none_given = 0 };
+    options.self_teaching = .{ .share = 1, .candidates = 3, .steps = 2 };
+    const Learner: type = learner.Learner(zn_mlp);
+    const Sampler: type = learner.ChunkSampler(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const layout: dynaflow.ChunkLayout = own.layout;
+    const chunk_width: usize = layout.chunkWidth();
+    const shares: track.DecisionShares = .{ .offsets = options.filter, .stiffnesses = options.stiffness_filter };
+    const generator_settings: learner.SamplerSettings = .{ .start_time = 0, .steps = 2, .shares = shares };
+    var generator: Sampler = try .init(arena, fleet, learning.rule, layout, generator_settings);
+    const hand: Sampler = try .init(arena, fleet, learning.rule, layout, .{});
+    const scratch: dynaflow.BlockScratch = hand.scratch;
+    const masks = [_]dynaflow.SiteMask{dynaflow.every_site};
+    const condition: []f32 = try arena.alloc(f32, layout.condition_width);
+    const noise: []f32 = try arena.alloc(f32, chunk_width);
+    const chunk: []f32 = try arena.alloc(f32, layout.outputWidth());
+    const rolled: []f32 = try arena.alloc(f32, chunk_width);
+    const expected: []f32 = try arena.alloc(f32, characters * chunk_width);
+    const references: []f32 = try arena.alloc(f32, characters * chunk_width);
+    const width: usize = layout.action_width;
+    var chosen = [_]u32{ 0, 0 };
+    for (0..characters) |character| {
+        track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+        const viewer: rbt.Pose = dynaflow.bodyPose(scratch.simulated.*, fleet.root);
+        const reference: []f32 = references[character * chunk_width ..][0..chunk_width];
+        dynaflow.targetChunk(fleet, character, learning.rule, scratch, viewer, reference);
+        const times_ahead: []const u32 = options.times_ahead;
+        const sites: dynaflow.ConditionSites = learning.sites;
+        dynaflow.conditionInto(fleet, character, learning.rule, sites, scratch, times_ahead, &masks, condition);
+        const given: []const f32 = own.given[character * width ..][0..width];
+        const best: []f32 = expected[character * chunk_width ..][0..chunk_width];
+        var best_score: f32 = 0;
+        for (0..options.self_teaching.candidates) |candidate| {
+            const counter: u32 = @intCast(candidate);
+            own.selfTeachingNoise(character, 0, counter, noise);
+            const weights: []const f32 = own.policy.average;
+            try generator.chunkFor(fleet, &own.policy, weights, character, noise, condition, given, chunk);
+            const rule: dynaflow.BlockRule = learning.rule;
+            try rollChunkByHand(arena, fleet, character, rule, scratch, layout, shares, viewer, given, chunk, rolled);
+            const score: f32 = try generator.chunkScore(fleet, character, given, chunk);
+            const is_best: bool = candidate == 0 or score > best_score;
+            if (is_best) {
+                best_score = score;
+                chosen[character] = counter;
+                @memcpy(best, rolled);
+            }
+        }
+    }
+    const measures: learner.RoundMeasures = try own.learnRound();
+    try expect(measures.ended == 0 and measures.chunks == characters);
+    try expect(measures.self_taught_chunks == characters and measures.failed_self_teaching == 0);
+    var largest_move: f32 = 0;
+    for (0..characters) |character| {
+        const aimed: []const f32 = own.terms.chunkOf(character);
+        try expectEqualSlices(f32, expected[character * chunk_width ..][0..chunk_width], aimed);
+        const reference: []const f32 = references[character * chunk_width ..][0..chunk_width];
+        for (aimed, reference) |aimed_number, reference_number| {
+            largest_move = @max(largest_move, @abs(aimed_number - reference_number));
+        }
+    }
+    try expect(largest_move > 1.0e-3);
+    report.print("\n  D3 self-teaching: candidates {d} and {d} chosen, X_1 at most {d:.3} from the reference's", .{
+        chosen[0],
+        chosen[1],
+        largest_move,
+    });
+}
+
 /// WHAT A CHUNK ACTOR PLAYS AT A CHUNK's FIRST DECISION, made apart: character `character`'s chunk number `chunk` -
 /// the sampler on its noise (window 0, its own stream) and its condition under every site - and the first choice
 /// blended into `given_before` by the actor's filter, into `out_given`. The whole chunk into `out_chunk`.
@@ -2299,6 +2599,117 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
         pushes,
         bands[0].kept + bands[1].kept + bands[2].kept + bands[3].kept,
         probe_chunks,
+    });
+}
+
+test "robot_dynaflow_learner: the chunk actor, best of N - the chunk played is the one kept furthest from a fall (D1)" {
+    // The DF8 actor's fleet and policy, generation's sampler (t0 = 0, two steps), FOUR CANDIDATES a chunk
+    // (`ActorSettings.candidates`). Each character's first action is made apart here: its four noises (counters 0 to
+    // 3), each candidate's chunk by the sampler and its score on the copy (`ChunkSampler.chunkScore`), the best's
+    // first choice through the filter from a zero action - and the actor's is that, to the bit, four noises counted a
+    // character. Each character's four scores are not one: the actor chose. Its fleet's characters stand where they
+    // stood - the scores were taken on the copy.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var prng: Random.DefaultPrng = .init(139);
+    const random: Random = prng.random();
+    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    defer sampling.deinit();
+    const m: *rbt.Model = &sampling.task.imported.model;
+    const clip: *const dance.Clip = &sampling.task.clip;
+    const options: track.Fleet.Options = sampling.fleet.options;
+    const times_ahead = [_]u32{4};
+    const layout: dynaflow.ChunkLayout = .{
+        .decisions = 3,
+        .feature_count = track.localSize(m.body_count),
+        .condition_width = dynaflow.conditionWidth(&times_ahead),
+        .action_width = sampling.fleet.action_width,
+    };
+    const Policy: type = learner.ChunkPolicy(zn_mlp);
+    const Actor: type = learner.ChunkActor(zn_mlp);
+    const Sampler: type = learner.ChunkSampler(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var policy: Policy = try .init(testing_allocator, &pipe, layout, .{ .hidden = 16, .rows = 8 });
+    defer policy.deinit();
+    const weights: []f32 = try arena.alloc(f32, policy.mirror.len);
+    for (weights) |*number| {
+        number.* = 0.05 * random.floatNorm(f32);
+    }
+    policy.setWeights(weights);
+    const played: Actor.Played = .{
+        .policy = &policy,
+        .weights = policy.mirror,
+        .rule = sampling.rule,
+        .layout = layout,
+        .sites = sampling.sites,
+    };
+    const candidates: u32 = 4;
+    const settings: learner.ActorSettings = .{
+        .sampler = .{ .start_time = 0, .steps = 2 },
+        .times_ahead = &times_ahead,
+        .candidates = candidates,
+    };
+    const starts = [_]usize{ 120, 200 };
+    var judging: track.Judging = try .init(testing_allocator, m, clip, options, &starts);
+    defer judging.deinit();
+    const fleet: *track.Fleet = judging.fleet;
+    var chunk_actor: Actor = try .init(arena, fleet, played, settings);
+    var sampler: Sampler = try .init(arena, fleet, sampling.rule, layout, settings.sampler);
+    const width: usize = layout.action_width;
+    const zeros: []f32 = try arena.alloc(f32, width);
+    @memset(zeros, 0);
+    const expected: []f32 = try arena.alloc(f32, starts.len * width);
+    const candidate_chunk: []f32 = try arena.alloc(f32, layout.outputWidth());
+    const candidate_given: []f32 = try arena.alloc(f32, width);
+    const positions_before: []f32 = try arena.dupe(f32, fleet.data[0].joint_positions);
+    var chosen = [_]u32{ 0, 0 };
+    var score_spans = [_]f32{ 0, 0 };
+    for (0..starts.len) |character| {
+        var best_score: f32 = 0;
+        var lowest_score: f32 = 0;
+        for (0..candidates) |candidate| {
+            const counter: u32 = @intCast(candidate);
+            try chunkActorFirstChoice(
+                arena,
+                &sampler,
+                fleet,
+                played,
+                settings,
+                character,
+                counter,
+                zeros,
+                candidate_chunk,
+                candidate_given,
+            );
+            const score: f32 = try sampler.chunkScore(fleet, character, zeros, candidate_chunk);
+            try expect(isFinite(score) and score <= 0);
+            const is_best: bool = candidate == 0 or score > best_score;
+            if (is_best) {
+                best_score = score;
+                chosen[character] = counter;
+                @memcpy(expected[character * width ..][0..width], candidate_given);
+            }
+            lowest_score = if (candidate == 0) score else @min(lowest_score, score);
+        }
+        score_spans[character] = best_score - lowest_score;
+        try expect(score_spans[character] > 0);
+    }
+    try expectEqualSlices(f32, positions_before, fleet.data[0].joint_positions);
+    try expect(!judging.advance(chunk_actor.actor(), 1));
+    try expectEqualSlices(f32, expected, judging.actions);
+    for (chunk_actor.chunks_drawn) |drawn| {
+        try expect(drawn == candidates);
+    }
+    try expect(chunk_actor.failed_chunks == 0);
+    report.print("\n  D1 best of {d}: candidates {d} and {d} chosen, the scores {d:.4} and {d:.4} apart", .{
+        candidates,
+        chosen[0],
+        chosen[1],
+        score_spans[0],
+        score_spans[1],
     });
 }
 
@@ -2652,6 +3063,110 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
         second.chunk_learner.flow_times[0],
         second.chunk_learner.flow_times[1],
     });
+}
+
+test "robot_dynaflow_trainer: a run with the critic on carried on - its critic's network and fits the file's (B2)" {
+    // Two characters on Geno's dance, a small run with the chunk learner's critic on (`Shared.critic`), its network
+    // small. TWO ROUNDS, then the run's file: it keeps the critic (`KeptCritic`). ANOTHER RUN on the same fleet, its
+    // critic fresh - drawn from the same seed, never fit - carries on from the bytes: its critic's numbers are the
+    // first's to the bit, its fits counted on. Before it, the same run's file WITHOUT the critic's block - what a run
+    // with the critic off writes - is refused (`error.CriticNotCarried`) and leaves the run as it was.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const shared: dynaflow_trainer.Shared = .{
+        .collect = 6,
+        .policy_hidden = 32,
+        .rows = 16,
+        .policy_rate = 1.0e-3,
+        .policy_average_decay = 0.995,
+        .policy_gradient_clip = 1,
+        .policy_element_clip = 0.1,
+        .policy_beta2 = 0.95,
+        .policy_muon = true,
+        .sigma = 0.1,
+        .filter = 0.25,
+        .stiffness_filter = 0.5,
+        .policy_discount = 0.983,
+        .clip_ratio = 3,
+        .target_step = 0.05,
+        .counts_survival = true,
+        .regression_steps = 8,
+        .root_target = true,
+        .seed = 2612,
+        .critic = true,
+        .critic_options = .{ .hidden_widths = .{ 16, 8 } },
+    };
+    const recipe: dynaflow_trainer.Recipe = .{ .enabled = true };
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    const judge_task: track.Task = robot_geno.tracking_task;
+    var first_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var second_pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var first: Run = (try Run.init(
+        testing_allocator,
+        &first_pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer first.deinit();
+    _ = try first.learnRound();
+    _ = try first.learnRound();
+    const first_window_critic: *resident.SimulatorCritic = first.chunk_learner.critic orelse
+        return error.TestUnexpectedResult;
+    const first_critic: *robot_critic.ConditionCritic = first_window_critic.critic;
+    try expect(first_critic.fit_count == 2);
+    const file_bytes: []u8 = try first.encodePolicy(testing_allocator, 1.5);
+    defer testing_allocator.free(file_bytes);
+    // The same run's file as a run with the critic off writes it: no critic's block.
+    const without_critic: []u8 = without: {
+        first.chunk_learner.critic = null;
+        defer first.chunk_learner.critic = first_window_critic;
+        break :without try first.encodePolicy(testing_allocator, 1.5);
+    };
+    defer testing_allocator.free(without_critic);
+    var second: Run = (try Run.init(
+        testing_allocator,
+        &second_pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer second.deinit();
+    const second_window_critic: *resident.SimulatorCritic = second.chunk_learner.critic orelse
+        return error.TestUnexpectedResult;
+    const second_critic: *robot_critic.ConditionCritic = second_window_critic.critic;
+    const first_numbers: []f32 = try arena.alloc(f32, first_critic.numberCount());
+    first_critic.copyNumbers(first_numbers);
+    const fresh_numbers: []f32 = try arena.alloc(f32, second_critic.numberCount());
+    second_critic.copyNumbers(fresh_numbers);
+    try expect(!eql(f32, first_numbers, fresh_numbers) and second_critic.isFresh());
+    // WITHOUT THE CRITIC's BLOCK: refused, the run as it was.
+    try expectError(error.CriticNotCarried, second.carryOn(testing_allocator, without_critic));
+    const numbers_after_refusal: []f32 = try arena.alloc(f32, second_critic.numberCount());
+    second_critic.copyNumbers(numbers_after_refusal);
+    try expectEqualSlices(f32, fresh_numbers, numbers_after_refusal);
+    try expect(second.rounds == 0 and second_critic.isFresh());
+    // THE RUN's OWN FILE: the critic carried on with the policy.
+    const carried: ?dynaflow_trainer.Progress = try second.carryOn(testing_allocator, file_bytes);
+    try expect(carried != null and second.rounds == 2);
+    const carried_numbers: []f32 = try arena.alloc(f32, second_critic.numberCount());
+    second_critic.copyNumbers(carried_numbers);
+    try expectEqualSlices(f32, first_numbers, carried_numbers);
+    try expect(second_critic.fit_count == 2 and !second_critic.isFresh());
+    try expectEqualSlices(f32, first.chunk_learner.policy.mirror, second.chunk_learner.policy.mirror);
 }
 
 test "robot_dynaflow_trainer: a policy's file says what its rows mean - its normaliser adopted, another rule refused" {

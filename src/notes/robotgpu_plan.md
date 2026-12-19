@@ -983,3 +983,96 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   432 among them), their queues 4.5 hours so the judging cannot cut the three hours of training. Tonight's trainer
   rebuilt with it before the flow page session's kit edits (it waited, on this session's word), every run dry-run
   again, exit 0.
+- Dec 19, 11:16: B2 COMPLETED - THE CHUNK LEARNER's CRITIC CARRIED ON. A run with the critic on keeps it in its file:
+  one block, `dynaflow_critic` (`robot_dynaflow_trainer.KeptCritic`) - its fits, then its network's numbers
+  (`robot_critic.ConditionCritic.copyNumbers` / `setNumbers`: the ten tensors end to end, no allocation; every pass
+  reads the network's own tensors, so setting them sets all three) - laid out for the network's shape. `Run.carryOn`
+  reads it with the rest, before anything is written; a file without it is refused (`error.CriticNotCarried`, said by
+  the trainer as "written with the critic off, or before the critic was kept"); a run without a critic leaves a file's
+  unread. Not carried: the critic's Adam moments and its shuffles' stream (as the policy's optimiser). CHECKS:
+  robot_critic's "a critic carried on" (a shaped critic's numbers set into a fresh one of another seed: every value
+  and gradient to the bit, the two apart before); robot_dynaflow_tests' "a run with the critic on carried on" (two
+  rounds, the file; a second run refused by the same run's file without the block and left fresh, then carried on:
+  the critic the first's to the bit, fits 2); the run carried on without a critic still passes - 3/3. MUTATION: the
+  carry-on's `setInto` dropped - the run-level check red on its own line (0/1). Lint clean tree-wide (two of these
+  files' findings had blocked the flow page session's builds for a few minutes; fixed on its word).
+- Dec 19, 11:33: T6 BUILT - D1, BEST OF N, AND D2, THE RETURNS' PROBE GENERATING. D1: `learner.ActorSettings.candidates`
+  (1 by default - today's actor, unscored): at each of a character's chunk starts, N chunks from N noises of its own
+  (the noise counter advancing a candidate), each rolled on the sampler's copy and scored by `ChunkSampler.chunkScore`
+  - minus the mean over the chunk's decisions of the copy's loss fraction of SuperMimic's fall
+  (`rbt.lossFraction(err, fleet.fall_limits)`: 0 at the reference's root height and lean, 1 where the fall fires),
+  against the reference the copy's drive aims at; minus infinity where its physics broke - and the best played. It
+  reads the reference only as the judge's fall does (the height and the lean), never a site the condition did not
+  give; the critic's value at the chunk's end is NOT in the score yet (the judge's actor has no critic - D1b, once a
+  run's file carries one to the judge). D2: `Recipe.return_candidates` (a list, empty by default) - at each judgement,
+  the returns' probe (`track.probeReturns`, no drifted starts: `returns_probe`) on each judged clip, played by the
+  policy generating (t0 = 0, five Euler steps, every site given - the keypoints home's) once per count
+  (`Run.probeReturnsGenerating`), said a kind a line ("the policy generating, best of N") and kept in returns.csv as
+  "<clip>/best of N" (read back on a carry-on). The tracker's summary lines now come from one function
+  (`sayReturnSummaries`). CHECKS: the DF8 actor check passes unchanged (one candidate: the sampler's chunks to the bit);
+  new "the chunk actor, best of N" - four candidates made apart by the sampler and scored on the copy, the actor's
+  first actions the best's to the bit, four noises a character, the scores apart (0.0009 and 0.0012), the fleet's
+  character untouched - 2/2. MUTATION: the worst kept - red on its own line (0/1). DRY RUN (the generation recipe with
+  `return_candidates = .{ 1, 2 }`, a scratch trainer, tonight's untouched): exit 0, every clip's fallen, blended and
+  twin lines at best of 1 and 2, 84 s for the queue. COST, ESTIMATED: at N = 32 a few minutes a clip - too much at
+  every judgement; the reading belongs to a saved policy (D2's judge-saved, next) or a run's end.
+- Dec 19, 11:45: D2's READING OF A SAVED POLICY - `--judge-saved` ON A DYNAFLOW+ RUN (refused until now): the policy
+  the folder's own file carries the run on to - or its recipe's start_from, or `--policy=<chunk_policy.znet>` read in
+  their place - played generating in the returns' probe on each judged clip at best of the recipe's
+  `return_candidates`, or 1, 8 and 32 where it lists none (`judgeSavedDynaFlow`); each kind said, nothing written.
+  CHECK: the D2 dry run's folder read so - "carried on from round 8 ... at best of { 1, 2 }", every clip's lines, the
+  folder untouched; its walk lines the dry run's own final judgement's to the digit (the same policy and seeds read
+  again). TOMORROW's USE: tonight's N14-2 and N14-3 policies read at N = 1, 8, 32 - bet D's bar (N = 32 fifteen points
+  above N = 1 on the fallen starts' return) - minutes a policy, by day.
+- Dec 19, 12:05: T7's C(a) BUILT - THE SHORTCUT ON THE CHUNK LEARNER (DF13; D25's first form). `learner.Shortcut`
+  (`Options.shortcut`, the recipe's `.shortcut = .{ .share, .levels = 3, .weight = 3 }`, off by default): each window,
+  a share of the characters JUMP - each of their chunks drawn on the toy's ladder (a jump D = 2^-level, t on its grid,
+  t + D at most 1), its row X_t told D (F2's slot), and its squared term's target X1* in X_1's place (F3): where the
+  slow average's two half jumps land, each its chunk at the point - told D/2, or 0 at the ladder's smallest jump -
+  rolled on the copy (`ChunkSampler.shortcutTarget`: X1* = X_t + (1 - t)(X'' - X_t)/D). A jumping chunk is played and
+  walked back as every other - the jump's loss is the squared term through the physics - never scored by N4a's
+  kernels, and drawn `weight` times in the regression (`makeDrawOrder`; without one, every draw as before). A target
+  whose roll broke leaves its chunk an ordinary one, counted. The sampler tells each step its size where asked
+  (`SamplerSettings.tells_jump`: one jump of 1 from the noise); the recipe's `generation_jumps` judges the generation
+  rollouts again so (DF13's measure: one jump's coverage against the five steps'). The sampler's section moved above
+  the learner's (the learner holds one: declarations before use). CHECKS: "the shortcut's target" - against the same
+  made by hand from public calls (each half rolled on a fresh copy), to the bit, X1* 4.8 from X_t; "the shortcut in
+  the learner" - share 1, one chunk a window: every chunk jumped, on the ladder and its grid, its row's times and jump
+  to the bit, three draws a chunk, the target no longer the reference's chunk (4.4 from it); the 16 other learner
+  checks unchanged - 18/18. MUTATION: the target never put in X_1's place - red on its own line. DRY RUN (the
+  generation recipe, share 0.25, `generation_jumps = 1`): exit 0; "149 of the 738 chunks jumped, 0 played as
+  ordinary"; generation said at 5 steps and at 1 step told its size; 8 rounds in 0.2 min against 0.1 (the teacher's
+  rolls). NEXT FOR IT (THIS WEEK, a night): fine-tune N14-2's policy with the shortcut (DF13: from a trained policy),
+  read one jump's coverage against K = 5's - the bar 0.8.
+- Dec 19, 12:25: T7's C(b) - THE IMPROVED MEAN FLOW THROUGH THE PHYSICS, ON THE TOY: RED, in both forms.
+  `zimrrl.ShortcutTarget.mean_flow`: the toy's jumping rows (the shortcut's 16 a step, its ladder 1, 1/2, 1/4, weight
+  3) each pulled to the clean point one jump of D must aim at to land at X_t + D V, V = v + D du/dt (the mean flow's
+  identity in our forward time, u(z_t, t, t + D) = v + D d/dt u along the flow), du/dt differenced from the slow
+  average's rollouts along (v, 1), the jump's end held - ahead by eps = 1e-3, behind by min(eps, t): central where t
+  allows, forward at t = 0 - three teacher steps a row (`meanFlowTargets`). The quick checks pass (the policy's
+  gradient through it against differences). THE READING, seed 2612, beside the shortcut (two halves: one jump follows
+  61 and 70 at 20,000 steps, DF0's checks passing - green as Dec 17): v THE SLOW AVERAGE's OWN (the improved mean
+  flow's) diverges at once - tracking 3.7 m at 5,000 steps (the shortcut's 0.035), 1e20 m after; v THE DATA's (the
+  first mean flow's, `mean_flow_data_velocity`) holds to 5,000 steps (tracking 0.08 m, the one d = 0 step through the
+  disc 196 of 200, five steps following 15 and 33) and diverges after (2.7 m at 10,000, thousands of metres on). READ:
+  the target is unbounded where the shortcut's is not - D du/dt at D = 1 multiplies a derivative of a moving,
+  untrained teacher, and the student can only chase it through the physics, the tracking windows' shared network
+  breaking with it. The shortcut's target is two of the teacher's own rollouts, bounded by construction. NOT TRIED
+  (the next if C(b) is taken up again): MeanFlow's adaptive weight (1 / (|error|^2 + c)), weight 1, the small jumps
+  first, a share of rows with no derivative. The slow check is now a MEASUREMENT (-Dslow-tests -Dtest-report, both
+  forms); the shortcut's stays a check. D25's form stands: THE SHORTCUT is the one pass (C(a), built on Geno).
+- Dec 19, 12:25: T10 BUILT - D3, SELF-TEACHING. `learner.SelfTeaching` (`Options.self_teaching`, the recipe's
+  `.self_teaching = .{ .share, .candidates = 8, .steps = 5 }`, off by default): each window a share of the characters
+  (never a jumping one) take as X_1 the policy's own best generation where they stand - `candidates` chunks generated
+  from noises of their own (`Learner.selfTeachingNoise`) by the slow average under the chunk's condition (t0 = 0,
+  `steps` Euler steps), each rolled on the copy and scored by best of N's score (`ChunkSampler.rollScored`: the roll,
+  its blocks read from the character's root, and the fall's loss fraction in one pass; `chunkScore` is its score
+  alone now), the best's rolled states in the reference's chunk's place before the row reads it - and are never
+  scored by N4a's kernels (`chunk_own_target`). CHECK: "self-teaching" - every character self-teaching, three
+  candidates of two steps, every site given (`MaskDraw{ keep = 1, none_given = 0 }`): made apart before the round -
+  each candidate's noise, a sampler of the test's own, a hand roll on a fresh copy, `chunkScore` - the target each
+  character played after the round is the best's to the bit, 4.4 from its reference's; the other 18 learner checks
+  unchanged (DF4's numbers the same to the digit) - 19/19. MUTATION: the best never put in X_1's place - red on its
+  own line. DRY RUN (the generation recipe, share 0.125): exit 0, "80 of the 731 chunks taught by the policy's own
+  best of 8, 0 kept the reference's"; 8 rounds in 0.8 min against 0.1 - forty rolls a self-taught chunk: its share
+  must stay small, or the candidates few.

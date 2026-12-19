@@ -102,6 +102,25 @@ pub const Recipe = struct {
     /// and every rollout's poses against the clip's (coverage, density). G2 asks 200 in all. 0: none. Commanded by
     /// pose only, as `judge_generation`.
     generation_rollouts: u32 = 0,
+    /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at each judgement, the returns' probe
+    /// (`track.probeReturns`: fallen and blended starts beside their twins, no drifted ones - `returns_probe`) on each
+    /// judged clip, played by the policy from noise with every site given - the keypoints home's, the reference
+    /// standing over a fallen start - once for each count of candidates listed (`learner.ActorSettings.candidates`;
+    /// `Run.probeReturnsGenerating`): bet D's reading, at N = 1, 8 and 32. Empty: none. Commanded by pose only, as
+    /// `judge_generation`.
+    return_candidates: []const u32 = &.{},
+    /// THE SHORTCUT (robotgpu_plan.md v9's C(a), DF13; `learner.Shortcut`): the share of each window's characters
+    /// whose chunks are taught to jump, the ladder's levels, and a jumping row's weight in the regression - written
+    /// `.shortcut = .{ .share = 0.25 }`. Off by default.
+    shortcut: learner.Shortcut = .{},
+    /// SELF-TEACHING (robotgpu_plan.md v9's D3; `learner.SelfTeaching`): the share of each window's characters whose
+    /// chunks' X_1 is the policy's own best generation of `candidates`, each in `steps` Euler steps - written
+    /// `.self_teaching = .{ .share = 0.125 }`. Off by default.
+    self_teaching: learner.SelfTeaching = .{},
+    /// GENERATION IN JUMPS (DF13's measure): beside the five Euler steps, the generation rollouts
+    /// (`generation_rollouts`) judged again in this many steps, each told its own size (`learner.SamplerSettings.
+    /// tells_jump`) - 1: one jump from the noise, the shortcut's sampler. 0: not judged so.
+    generation_jumps: u32 = 0,
     /// A CHUNK POLICY FROM ANOTHER RUN's FILE (`policy_file_name`; `Run.readPolicy`): its path from this run's folder
     /// ("../03_dynaflow_h3/chunk_policy.znet"), read at the run's start - its trained weights trained on, its average
     /// judged - and refused where it was laid out for another policy or commands otherwise. Empty, the policy starts
@@ -127,6 +146,36 @@ pub const Recipe = struct {
         }
         if (recipe.judge_steps == 0) {
             return "learner.supertrack.dynaflow.judge_steps: 1 or more";
+        }
+        const shortcut: learner.Shortcut = recipe.shortcut;
+        if (shortcut.share < 0 or shortcut.share > 1) {
+            return "learner.supertrack.dynaflow.shortcut.share: a share, from 0 (off) to 1";
+        }
+        if (shortcut.levels < 1 or shortcut.levels > 16) {
+            return "learner.supertrack.dynaflow.shortcut.levels: from 1 to 16";
+        }
+        if (shortcut.weight < 1) {
+            return "learner.supertrack.dynaflow.shortcut.weight: 1 or more";
+        }
+        const teaching: learner.SelfTeaching = recipe.self_teaching;
+        if (teaching.share < 0 or teaching.share > 1) {
+            return "learner.supertrack.dynaflow.self_teaching.share: a share, from 0 (off) to 1";
+        }
+        if (teaching.candidates < 1 or teaching.steps < 1) {
+            return "learner.supertrack.dynaflow.self_teaching: one candidate and one Euler step at least";
+        }
+        if (recipe.generation_jumps > 0 and recipe.generation_rollouts == 0) {
+            return "learner.supertrack.dynaflow.generation_jumps: judges the generation rollouts again - " ++
+                "generation_rollouts must be 1 or more";
+        }
+        for (recipe.return_candidates) |candidates| {
+            if (candidates == 0) {
+                return "learner.supertrack.dynaflow.return_candidates: each count 1 or more";
+            }
+        }
+        if (recipe.return_candidates.len > 0 and !recipe.command.byPose()) {
+            return "learner.supertrack.dynaflow.return_candidates: commanded by pose only (command = .pose or " ++
+                ".own_pose) - a tracker's choices are offsets on its reference";
         }
         if (recipe.generation_rollouts > 0 and !recipe.command.byPose()) {
             return "learner.supertrack.dynaflow.generation_rollouts: commanded by pose only (command = .pose or " ++
@@ -217,6 +266,8 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .weights = recipe.weights,
         .aux = recipe.aux,
         .draws = recipe.draws,
+        .shortcut = recipe.shortcut,
+        .self_teaching = recipe.self_teaching,
         .times_ahead = recipe.times_ahead,
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,
@@ -288,6 +339,10 @@ pub const generation_seconds: f32 = 10;
 
 /// Coverage's and density's neighbours (5.9: k = 5, Naeem et al.'s).
 pub const coverage_neighbours: usize = 5;
+
+/// THE RETURNS' PROBE GENERATING (`Recipe.return_candidates`, v9's D2): the probe's own settings but for the drifted
+/// starts - none: what bet D asks is the fallen starts' return, and each variant costs a character a start.
+pub const returns_probe: track.ReturnProbe = .{ .drift_metres = &.{} };
 
 /// GENERATION's FILE in a run's folder: a row a judged clip and a mode, each judgement (`GenerationJudgement.row`).
 pub const generation_file_name: []const u8 = "generation.csv";
@@ -481,6 +536,86 @@ pub const Progress = struct {
     }
 };
 
+/// THE CHUNK LEARNER's CRITIC KEPT IN ITS RUN's FILE (robotgpu_plan.md v9's B2), where the run has one
+/// (`learner.Options.critic`): one block - the fits it has taken, then its network's numbers
+/// (`robot_critic.ConditionCritic.copyNumbers`) - laid out for the network's shape. A run carried on reads it back
+/// (`Run.carryOn`); the critic's optimiser and its shuffles start again, as the policy's optimiser does.
+pub const KeptCritic = struct {
+    /// The block's shape: its layout's version, the condition's width, the two hidden widths, and how many numbers it
+    /// holds - the fits, then the network's.
+    shape: [5]u32,
+    /// The block's numbers. Memory: the `gpa` of whoever made it (`of`, `read`), the caller's.
+    numbers: []f32,
+
+    pub const block_name: []const u8 = "dynaflow_critic";
+    const version: u32 = 1;
+
+    /// The block's shape for `critic`.
+    fn shapeFor(critic: *const robot_critic.ConditionCritic) [5]u32 {
+        const shape: [5]u32 = .{
+            version,
+            @intCast(critic.sizes.condition_width),
+            @intCast(critic.hidden_widths[0]),
+            @intCast(critic.hidden_widths[1]),
+            @intCast(1 + critic.numberCount()),
+        };
+        return shape;
+    }
+
+    /// THE BLOCK `critic` MAKES: refused where its fits are past what an f32 holds exactly
+    /// (`error.CriticFitsPastAnF32`). Memory: `numbers` with `gpa`, the caller's.
+    pub fn of(gpa: Allocator, critic: *const robot_critic.ConditionCritic) !KeptCritic {
+        if (critic.fit_count > Progress.most_whole) {
+            return error.CriticFitsPastAnF32;
+        }
+        const numbers: []f32 = try gpa.alloc(f32, 1 + critic.numberCount());
+        numbers[0] = _f32(critic.fit_count);
+        critic.copyNumbers(numbers[1..]);
+        const kept: KeptCritic = .{ .shape = shapeFor(critic), .numbers = numbers };
+        return kept;
+    }
+
+    /// THE BLOCK FOR `critic` READ FROM A FILE's `bytes`, refused where the file holds none (`error.CriticNotCarried`:
+    /// written by a run with the critic off, or before the critic was kept), where it was laid out for another network
+    /// (`error.BlockShapeDiffers`), or where a number is not finite or the fits not a whole count
+    /// (`error.CriticNotWhole`). Nothing is written to the critic (`setInto` does). Memory: `numbers` with `gpa`, the
+    /// caller's.
+    pub fn read(
+        gpa: Allocator,
+        bytes: []const u8,
+        critic: *const robot_critic.ConditionCritic,
+    ) !KeptCritic {
+        const has_block: bool = try NetworkFile.hasBlock(bytes, block_name);
+        if (!has_block) {
+            return error.CriticNotCarried;
+        }
+        const shape: [5]u32 = shapeFor(critic);
+        const numbers: []f32 = try gpa.alloc(f32, 1 + critic.numberCount());
+        errdefer gpa.free(numbers);
+        try NetworkFile.readBlock(bytes, block_name, &shape, numbers);
+        const fits: f32 = numbers[0];
+        const fits_whole: bool = fits == @floor(fits) and fits >= 0 and fits <= _f32(Progress.most_whole);
+        const usable: bool = robot_critic.allFinite(numbers) and fits_whole;
+        if (!usable) {
+            return error.CriticNotWhole;
+        }
+        const kept: KeptCritic = .{ .shape = shape, .numbers = numbers };
+        return kept;
+    }
+
+    /// The block as the file's writer takes it: slices of `kept`'s.
+    pub fn block(kept: *const KeptCritic) NetworkFile.Block {
+        const made: NetworkFile.Block = .{ .name = block_name, .shape = &kept.shape, .numbers = kept.numbers };
+        return made;
+    }
+
+    /// The critic carried on from the block: its network's numbers and its fits (`ConditionCritic.setNumbers`).
+    pub fn setInto(kept: *const KeptCritic, critic: *robot_critic.ConditionCritic) void {
+        const fit_count: u64 = @trunc(kept.numbers[0]);
+        critic.setNumbers(kept.numbers[1..], fit_count);
+    }
+};
+
 /// DYNAFLOW+'s RUN (this file's head). Borrowed: the trainer's fleet, its model and the kit's pipe. Owned: the learner.
 /// Generic over the kit's kernel module.
 pub fn Run(comptime M: type) type {
@@ -585,7 +720,18 @@ pub fn Run(comptime M: type) type {
             const box_numbers: []f32 = try self.boxNumbers(gpa);
             defer gpa.free(box_numbers);
             const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
-            const blocks: [7]NetworkFile.Block = .{
+            // The critic's block last, where the run has one (`KeptCritic`, B2).
+            const kept_critic: ?KeptCritic = if (chunk_learner.critic) |window_critic|
+                try KeptCritic.of(gpa, window_critic.critic)
+            else
+                null;
+            defer if (kept_critic) |kept| gpa.free(kept.numbers);
+            const critic_block: NetworkFile.Block = if (kept_critic) |*kept| kept.block() else .{
+                .name = KeptCritic.block_name,
+                .shape = &.{},
+                .numbers = &.{},
+            };
+            const blocks: [8]NetworkFile.Block = .{
                 policy_blocks[0],
                 policy_blocks[1],
                 .{ .name = Progress.block_name, .shape = &Progress.shape, .numbers = &progress_numbers },
@@ -593,8 +739,11 @@ pub fn Run(comptime M: type) type {
                 .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
                 .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
                 .{ .name = Meaning.boxes_block, .shape = &boxes_shape, .numbers = box_numbers },
+                critic_block,
             };
-            return NetworkFile.encode(gpa, &blocks);
+            const has_critic: bool = kept_critic != null;
+            const written: []const NetworkFile.Block = if (has_critic) &blocks else blocks[0 .. blocks.len - 1];
+            return NetworkFile.encode(gpa, written);
         }
 
         /// THE RULE's NUMBERS, as the file keeps them (`Meaning.rule_names`, then the condition's times ahead): what
@@ -714,11 +863,14 @@ pub fn Run(comptime M: type) type {
         /// carried on - the run left as it was. Everything is read and checked before anything is written: a refused
         /// file leaves the run as it was too.
         ///
-        /// NOT CARRIED: the optimiser's moments (the kit's step count starts at zero: Adam's bias correction begins
-        /// again, Muon's momentum empty); the fleet's episodes (every character where the caller's fleet has it - on
-        /// its reference, in a fresh process); the critic's weights - a run with the critic on is refused
-        /// (`error.CriticNotCarried`) until they are a block of the file. Memory: `gpa` holds the file's numbers
-        /// while they are checked.
+        /// WITH THE CRITIC, where the run has one (B2): its network's numbers and its fits, the file's (`KeptCritic`)
+        /// - a file without them, written with the critic off or before it was kept, is refused
+        /// (`error.CriticNotCarried`). A file's critic is left unread by a run without one.
+        ///
+        /// NOT CARRIED: the optimisers' moments (the kit's step count starts at zero: Adam's bias correction begins
+        /// again, Muon's momentum empty; the critic's Adam starts again too, and its shuffles' stream); the fleet's
+        /// episodes (every character where the caller's fleet has it - on its reference, in a fresh process). Memory:
+        /// `gpa` holds the file's numbers while they are checked.
         pub fn carryOn(self: *Self, gpa: Allocator, bytes: []const u8) !?Progress {
             const chunk_learner: *Learner = self.chunk_learner;
             const has_progress: bool = try NetworkFile.hasBlock(bytes, Progress.block_name);
@@ -730,10 +882,17 @@ pub fn Run(comptime M: type) type {
             const progress: Progress = Progress.fromNumbers(progress_numbers) orelse {
                 return error.ProgressNotWhole;
             };
-            if (chunk_learner.critic != null) {
-                return error.CriticNotCarried;
-            }
+            const kept_critic: ?KeptCritic = if (chunk_learner.critic) |window_critic|
+                try KeptCritic.read(gpa, bytes, window_critic.critic)
+            else
+                null;
+            defer if (kept_critic) |kept| gpa.free(kept.numbers);
             try self.readPolicy(gpa, bytes);
+            if (chunk_learner.critic) |window_critic| {
+                if (kept_critic) |*kept| {
+                    kept.setInto(window_critic.critic);
+                }
+            }
             chunk_learner.policy.average_is_warm = progress.average_is_warm;
             chunk_learner.policy.carried_updates = progress.updates;
             chunk_learner.window_number = @intCast(progress.rounds);
@@ -898,8 +1057,61 @@ pub fn Run(comptime M: type) type {
             return judged;
         }
 
+        /// THE RETURNS' PROBE OF THE POLICY GENERATING, BEST OF `candidates` (`Recipe.return_candidates`, v9's D2):
+        /// the policy's slow average from noise - t0 = 0, `generation_sampler_steps` Euler steps - every site given,
+        /// `candidates` chunks drawn at each chunk start and the best by the copy played
+        /// (`learner.ActorSettings.candidates`), in `track.probeReturns`' fleet on `clips[judged_clip]` from `starts`
+        /// - the fallen starts lying as `clips[lying_clip]` lies - under `probe`, the judge's fleet options. Its lines
+        /// are appended to `lines` (`gpa`). Memory: the probe's fleet and the actor's sizing fleet in `gpa`, freed;
+        /// the actor in `arena`.
+        pub fn probeReturnsGenerating(
+            self: *const Self,
+            gpa: Allocator,
+            arena: Allocator,
+            clips: []const *const dance.Clip,
+            judged_clip: usize,
+            lying_clip: ?usize,
+            starts: []const usize,
+            probe: track.ReturnProbe,
+            candidates: u32,
+            lines: *ArrayList(track.ReturnLine),
+        ) !void {
+            var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            settings.sampler.start_time = 0;
+            settings.sampler.steps = generation_sampler_steps;
+            settings.replan = false;
+            settings.site_mask = dynaflow.every_site;
+            settings.candidates = candidates;
+            // Sized for every variant of every start: the probe's fleet keeps no more.
+            const characters: usize = @max(starts.len * probe.variantCount(true), 1);
+            const chunk_actor: *Actor = try arena.create(Actor);
+            chunk_actor.* = try Actor.initSized(
+                gpa,
+                arena,
+                self.model,
+                clips[judged_clip],
+                self.judge_options,
+                characters,
+                self.playedPolicy(),
+                settings,
+            );
+            try track.probeReturns(
+                gpa,
+                self.model,
+                clips,
+                judged_clip,
+                lying_clip,
+                self.judge_options,
+                starts,
+                chunk_actor.actor(),
+                probe,
+                lines,
+            );
+        }
+
         /// GENERATION FROM MANY NOISES ON `clip` (`Recipe.generation_rollouts`; `GenerationRollouts`): the policy's
-        /// slow average from noise - t0 = 0, `generation_sampler_steps` Euler steps, every site masked - played by
+        /// slow average from noise - t0 = 0, `steps` Euler steps, each told its size where `tells_jump`
+        /// (`Recipe.generation_jumps`, the shortcut's sampler) and otherwise 0, every site masked - played by
         /// `rollouts` characters at once from the clip's first frame, each drawing its own noise, watched
         /// `generation_seconds` at most; each character watched until its first episode ends, a fall or the clip's
         /// end, the judge counting the falls. The judge's fleet, task and fall are `judgeClip`'s. Memory: the judge's
@@ -910,13 +1122,16 @@ pub fn Run(comptime M: type) type {
             arena: Allocator,
             clip: *const dance.Clip,
             rollouts: u32,
+            steps: u32,
+            tells_jump: bool,
         ) !GenerationRollouts {
             const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
                 return error.PoseBodiesMissing;
             };
             var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
             settings.sampler.start_time = 0;
-            settings.sampler.steps = generation_sampler_steps;
+            settings.sampler.steps = steps;
+            settings.sampler.tells_jump = tells_jump;
             settings.replan = false;
             settings.site_mask = dynaflow.no_site;
             const starts: []usize = try arena.alloc(usize, rollouts);

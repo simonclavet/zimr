@@ -1068,7 +1068,8 @@ pub const Options = struct {
 ///     over the window, [decision][character]    each decision's start value, and its lambda-return
 ///
 /// and the road's scratch from the bodies to the joints. The critic's tensors and its passes are its own; the rest
-/// lives in one arena. A state file does not hold the critic: a run started again from one starts its critic afresh.
+/// lives in one arena. The resident's state file does not hold the critic - a resident run started again from one
+/// starts its critic afresh; a DynaFlow+ run's file does (`robot_dynaflow_trainer.KeptCritic`).
 pub const SimulatorCritic = struct {
     critic: *robot_critic.ConditionCritic,
     /// [character][condition]: each character's condition where the window ends, and V's gradient in it.
