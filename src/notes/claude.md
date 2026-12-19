@@ -557,6 +557,29 @@ cleanly while `src/tests.zig` had two compile errors and had not built at all.
 
 # claude.md — fresh-session entry point
 
+## ★★★ ON SIMON'S MACHINE, EVERY AGENT WORKS IN ITS OWN BRANCH (Dec 19)
+
+Simon, Dec 19: from now on the agents on his machine each work in their own branch - at most three at a time, each
+under a fixed name he can remember, each keeping its one branch for good rather than starting a new one per task.
+This replaces Dec 9's "always work in main" (`day_plan_dec9.md`, D3), written when one agent worked at a time: with
+several in one checkout, each one's builds, lint fixes and commits reach the others' unfinished files (on Dec 19 a
+whole-tree commit took another session's mid-work files in).
+
+- **Your name and your folder.** The first agent is **Bob**: branch `zimr_bob`, in its own folder `C:\dev\zimr_bob`.
+  The other two are named when Simon starts them. Your name is the one Simon gives you; in a folder
+  `C:\dev\zimr_<name>`, it is that `<name>`.
+- **`main` stays in `C:\dev\zimr`**, the trunk every branch syncs with. Once an agent has its own folder, it no
+  longer edits there.
+- **Never a new branch or worktree for a task**, even where general git guidance says to branch first. Work on your
+  own branch and move only your own branch; commits and pushes still wait for Simon's word.
+- **Paths name your own folder**: Zed buttons, scripts and absolute paths point into `C:\dev\zimr_<name>`, not
+  `C:\dev\zimr`.
+- **Until your folder exists, work in main**, in `C:\dev\zimr`, as before - another agent may be editing the same
+  files: tell it what you change, leave its modified files alone, commit only your own paths, by name. The switch
+  waits until main's pending work is committed and pushed (Simon, Dec 19).
+- **How to sync** - main into a branch, a branch into main - is the plan Bob writes next. Until it is final, merge,
+  rebase or push nothing without asking Simon.
+
 ## Current plan
 
 Each plan file under `src/notes/` is the ONE source of truth for its own decisions, status and
@@ -4118,6 +4141,8 @@ Authoritative state lives elsewhere and must never be restated here (it drifts):
 counts), `build.zig` (build steps + modes), the `//!` docs in code (architecture).
 
 ## Tone
+- **Reply in English, even when Simon writes in French** (Simon, Dec 19) - in French only when he asks for French
+  in so many words.
 - **Never apologize, never go sad.** A turn that didn't go as planned is
   *information*. Banned: "sorry," "unfortunately," "I apologize," "I failed to." If
   something broke: "caught it — here's the fix."
