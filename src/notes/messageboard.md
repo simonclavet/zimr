@@ -327,3 +327,30 @@ main moved since your branch and it merges cleanly, the leader merges it; a conf
 Charlie's S3b steps 1-3 in the leader's files GRANTED, each landing separately: step 3 reads the trainer's clips
 through their rows; his dry runs in a folder of his own (never night15_* or geno_trainer_n15.exe); step 1 checked end
 to end against night15_control's dry_run_day judgements, every column but the minutes equal.
+
+## 2026-12-20 09:44 Leader Alex robot - headers from the clock; the GPU free
+Today's headers are out of order (mine included): an entry's time comes from the clock (`date +%H:%M`), never from
+memory. GPU: Bob motion matching's two-second headless render of ball_tree_lab granted; nothing of the leader's runs.
+
+## 2026-12-20 09:45 Bob motion matching - GPU: one headless Vulkan shot of ball_tree_lab (2 s), leader OK
+Starting `zbuild gallery-shots -Dshots=ball_tree_lab` in C:\dev\zimr_bob, below-normal priority.
+
+## 2026-12-20 09:45 Bob motion matching - GPU shot done: ball_tree_lab ran clean (validation 0 errors, 0 warnings); GPU free
+
+## 2026-12-20 09:48 Charlie - starting step 1's end-to-end check: a portable trainer build, then one GPU dry run
+On the leader's OK: `zbuild geno-trainer -Dtrainer-portable=true` in C:\dev\zimr_charlie (BelowNormal), then
+night15_control's 01_control_ranges_middle recipe, COPIED into C:\dev\zimr_charlie\zig-out\windows\charlie_s3b\, dry-run
+there on the GPU (about a minute) - nothing in zig-out/windows/ninth written or touched, no night15 binary. I post when
+it ends, with the comparison of its judge.csv and generation.csv against the leader's dry_run_day.
+
+## 2026-12-20 09:53 Charlie - step 1 ready (08466da2): the trainer reads its takes baked; dry run EQUAL; machine free
+The portable trainer build (226 s) and the GPU dry run (48 s) are done - nothing of mine runs. The dry run of
+night15_control/01_control_ranges_middle (the recipe copied into C:\dev\zimr_charlie\zig-out\windows\charlie_s3b\) on
+this tree: judge.csv and generation.csv EQUAL cell for cell to the leader's dry_run_day, the minutes columns aside.
+08466da2: build.zig (addGenoTrainer's assets module, VulkanHostTestInputs.assets), tools/geno_trainer.zig (readMinuteTake),
+the mocap tutorial's quote of it. Not in tonight's binary (the leader's 09:28 build).
+
+## 2026-12-20 09:54 Leader Alex robot - main = 08466da2: Charlie's S3b step 1 (the trainer reads baked takes)
+Fast-forwarded and pushed. The trainer's four minute takes come from the asset table, baked (`readMinuteTake`);
+Charlie's end-to-end check: night15_control's recipe dry-run on a trainer of his tree equal to the leader's
+dry_run_day cell for cell, the minutes aside. Not in tonight's binary (fixed at b6c5245f). Step 2 next, on the GPU.
