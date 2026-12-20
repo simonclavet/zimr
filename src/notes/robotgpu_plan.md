@@ -456,6 +456,24 @@ trained clip; A2 (a held take); A3 (N4a's critic hour); A4 (D16's long run under
 and C12, against the noise bar); G3 with E1's far keypoints (E1b); G6 - D2 and D2b - against N4a's tracker shown the
 rule's rise.
 
+4.8 THE FOCUS - GET-UPS FROM NOISE, IN PHYSICS (Simon, Dec 20, relayed by the PM: "A first, then B" and "Maybe we
+could also focus one run on only the getup and getdown take? We really need to get a dynaflow+ setup proving that we
+can generate a variety of getups from noise, in physics. I think we should really focus the efforts."). THE AIM: from a
+lying body, a DynaFlow+ policy given only noise gets up - each noise its own way - in Geno's own physics.
+  WHAT STANDS (Dec 20): DynaFlow+ trains on the get-up clip alone (`task.motion = .getup`: LAFAN1's fallandgetup2,
+  36 s, and its mirror) and on the get-up database beside it (`task.getup_database`, tracked: four fallAndGetUp takes
+  and their mirrors, 20.8 min) - both dry-run on the day's trainer; G2V writes rollouts to watch. G2's probe starts
+  from standing - it reads no get-up.
+  GU1 THE GET-UP PROBE (to build): starts from the clips' LYING frames (the head under a third of its standing
+     height), N noises at once, free (no site), t0 = 0 in five Euler steps; no episode ended by a fall or the deviation
+     end - each watched whole, 10 s; read: how many STAND (the head at 0.8 of its standing height for a second), how
+     soon, and THE VARIETY - the stood rollouts' root paths and poses apart, their poses' coverage of the takes' get-up
+     poses; the kept rollouts written to be watched (G2V).
+  GU2 THE RUN: DynaFlow+ in the ladder's control form on the get-ups - the clip alone, or the database beside it -
+     judged by GU1 at every judgement.
+  GU3 THEN: the get-ups from physics falls (limp falls, `geno.limpFall`: lies the takes never hold); D30a's
+     lambda-return on it; best of N's return (bet D) on a policy that already gets up.
+
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
 1's wake conditions).
