@@ -16,6 +16,7 @@
 const std = @import("std");
 const zm = @import("zm");
 const character_flow = @import("character_flow.zig");
+const codecs = @import("codecs.zig");
 
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
@@ -53,6 +54,13 @@ const quat_identity = zm.quat_identity;
 const _f32 = zm._f32;
 const floatMax = zm.floatMax;
 const exp = zm.exp;
+const sinRad = zm.sinRad;
+const cosRad = zm.cosRad;
+const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
+const lerpAngleRad = zm.lerpAngleRad;
+const wrapAngleRad = zm.wrapAngleRad;
+const twoAxis = zm.twoAxis;
+const quatFromYawYUp = zm.quatFromYawYUp;
 
 // ------------------------------------------------------------------------------------------------------------------
 // FLOMO's OWN NUMBERS
@@ -529,6 +537,285 @@ pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReac
 }
 
 // ------------------------------------------------------------------------------------------------------------------
+// A TAKE PREPARED: ITS ROLES, ITS POSES, ITS ANCHOR (MM2; the plan's 7.2, 7.5 and 7.6)
+// ------------------------------------------------------------------------------------------------------------------
+
+/// A TAKE's ROLES AS JOINTS OF THE TAKE (`takeWithRoles`): the capture's roles (`codecs.bvh.findRoles`) carried through
+/// the take reader's map (`character_flow.takeOfCapture`).
+pub const TakeRoles = struct {
+    hips: usize,
+    /// The spine joint the anchor stands on (flomo's Spine1), or the chest where there is none.
+    spine: usize,
+    /// flomo's "spine3" (Spine2 on Geno), or the spine joint where there is none.
+    chest: usize,
+    head: usize,
+    /// The left leg, then the right; each `LegJoints.hips` is the joint its thigh hangs from, which the leg IK reads.
+    legs: [2]LegJoints,
+    /// The left hand, then the right; null where the capture has none.
+    hands: [2]?usize,
+};
+
+/// A CAPTURE MADE A TAKE, WITH ITS ROLES (`takeWithRoles`).
+pub const RoledTake = struct {
+    take: character_flow.Take,
+    roles: TakeRoles,
+
+    pub fn deinit(roled: *RoledTake, gpa: Allocator) void {
+        roled.take.deinit(gpa);
+        roled.* = undefined;
+    }
+};
+
+/// WHAT READING A CAPTURE AS A CHARACTER GIVES (`takeWithRoles`): the take and its roles, or the role that is missing
+/// or out of its leg's chain - the reason a page gives when it refuses a drop (M-G5).
+pub const TakeReading = union(enum) {
+    ready: RoledTake,
+    missing: codecs.bvh.Role,
+    not_in_chain: codecs.bvh.Role,
+};
+
+/// The capture's roles as the take's joints. A required role left out of the take - a name the finger rule drops -
+/// is `error.RoleLeftOut`; a hand left out is no hand.
+fn takeRolesOf(
+    roles: codecs.bvh.SkeletonRoles,
+    take_joint_of: []const ?usize,
+    take_parents: []const i32,
+) error{RoleLeftOut}!TakeRoles {
+    var legs: [2]LegJoints = undefined;
+    var hands: [2]?usize = undefined;
+    for (roles.legs, roles.hands, 0..) |leg, hand, side| {
+        const thigh: usize = take_joint_of[leg.thigh] orelse return error.RoleLeftOut;
+        legs[side] = .{
+            .hips = _usize(take_parents[thigh]),
+            .thigh = thigh,
+            .shin = take_joint_of[leg.shin] orelse return error.RoleLeftOut,
+            .foot = take_joint_of[leg.foot] orelse return error.RoleLeftOut,
+            .toe = take_joint_of[leg.toe] orelse return error.RoleLeftOut,
+        };
+        hands[side] = if (hand) |capture_hand| take_joint_of[capture_hand] else null;
+    }
+    return .{
+        .hips = take_joint_of[roles.hips] orelse return error.RoleLeftOut,
+        .spine = take_joint_of[roles.spine] orelse return error.RoleLeftOut,
+        .chest = take_joint_of[roles.chest] orelse return error.RoleLeftOut,
+        .head = take_joint_of[roles.head] orelse return error.RoleLeftOut,
+        .legs = legs,
+        .hands = hands,
+    };
+}
+
+/// A CAPTURE READ AS A CHARACTER: its roles found by name (`codecs.bvh.findRoles`); then its take (`character_flow
+/// .takeOfCapture`, every joint but the fingers) at `units_per_metre` and turned from `up_axis`, a foot's end site
+/// kept where the skeleton has no toe joint; then the roles as the take's joints. The take is the caller's
+/// (`RoledTake.deinit`).
+pub fn takeWithRoles(
+    gpa: Allocator,
+    data: codecs.bvh.Data,
+    units_per_metre: f32,
+    up_axis: codecs.bvh.UpAxis,
+) !TakeReading {
+    const capture_roles: codecs.bvh.SkeletonRoles = switch (codecs.bvh.findRoles(data.joints)) {
+        .found => |found| found,
+        .missing => |role| return .{ .missing = role },
+        .not_in_chain => |role| return .{ .not_in_chain = role },
+    };
+    var kept_end_sites: [2]usize = undefined;
+    var kept_count: usize = 0;
+    for (capture_roles.legs) |leg| {
+        if (leg.toe_is_end_site) {
+            kept_end_sites[kept_count] = leg.toe;
+            kept_count += 1;
+        }
+    }
+    const take_joint_of: []?usize = try gpa.alloc(?usize, data.joints.len);
+    defer gpa.free(take_joint_of);
+    const reading: character_flow.CaptureReading = .{
+        .units_per_metre = units_per_metre,
+        .up_axis = up_axis,
+        .kept_end_sites = kept_end_sites[0..kept_count],
+    };
+    var take: character_flow.Take = try character_flow.takeOfCapture(gpa, data, .{}, reading, take_joint_of);
+    errdefer take.deinit(gpa);
+    const roles: TakeRoles = try takeRolesOf(capture_roles, take_joint_of, take.skeleton.parents);
+    return .{ .ready = .{ .take = take, .roles = roles } };
+}
+
+/// A TAKE's POSES IN THE WORLD (`posesOfTake`): every frame's global joint positions and rotations, frame-major as the
+/// take's own arrays are.
+pub const TakePoses = struct {
+    joint_count: usize,
+    frame_count: usize,
+    global_positions: []Vec,
+    global_rotations: []Quat,
+
+    /// Where joint `joint` of frame `frame` is in the arrays.
+    pub fn at(poses: TakePoses, frame: usize, joint: usize) usize {
+        return frame * poses.joint_count + joint;
+    }
+
+    pub fn deinit(poses: *TakePoses, gpa: Allocator) void {
+        gpa.free(poses.global_positions);
+        gpa.free(poses.global_rotations);
+        poses.* = undefined;
+    }
+};
+
+/// Every frame of `take` through forward kinematics (`character_flow.forwardKinematics`). The poses are the caller's
+/// (`TakePoses.deinit`).
+pub fn posesOfTake(gpa: Allocator, take: character_flow.Take) !TakePoses {
+    const joint_count: usize = take.skeleton.jointCount();
+    const global_positions: []Vec = try gpa.alloc(Vec, take.frame_count * joint_count);
+    errdefer gpa.free(global_positions);
+    const global_rotations: []Quat = try gpa.alloc(Quat, take.frame_count * joint_count);
+    for (0..take.frame_count) |frame| {
+        const first: usize = take.at(frame, 0);
+        character_flow.forwardKinematics(
+            take.skeleton.parents,
+            take.local_positions[first..][0..joint_count],
+            take.local_rotations[first..][0..joint_count],
+            global_positions[first..][0..joint_count],
+            global_rotations[first..][0..joint_count],
+        );
+    }
+    return .{
+        .joint_count = joint_count,
+        .frame_count = take.frame_count,
+        .global_positions = global_positions,
+        .global_rotations = global_rotations,
+    };
+}
+
+/// WHERE THE ANCHOR's POSITION COMES FROM (`AnchorSettings`): a weighted mean of the hips, the spine joint and the
+/// chest, dropped to the floor. The weights are divided by their sum.
+pub const AnchorPosition = struct {
+    hips: f32 = 0,
+    spine: f32 = 1,
+    chest: f32 = 0,
+};
+
+/// WHERE THE ANCHOR's FACING COMES FROM (`AnchorSettings`): the hips' forward - their +z turned by their rotation, as
+/// flomo takes it - or the direction from the head to the right hand; each seen on the floor.
+pub const FacingSource = enum {
+    hips,
+    head_to_right_hand,
+};
+
+/// THE ANCHOR, CONFIGURABLE (the plan's 7.6, D6): the root on the floor that root motion moves, that the hips hang
+/// from, and that the features are measured in. flomo's magic anchor and Holden's simulation bone are two of its
+/// settings (`flomo`, `holden`).
+pub const AnchorSettings = struct {
+    position: AnchorPosition = .{},
+    /// Seconds of zero-phase Gaussian smoothing on the position (`gaussianSmooth`); 0 leaves it raw.
+    position_smoothing_seconds: f32 = 0,
+    facing_from: FacingSource = .hips,
+    /// A second facing, and the share of the way toward it the facing turns, the shorter way (`lerpAngleRad`).
+    facing_toward: FacingSource = .head_to_right_hand,
+    facing_share: f32 = 0,
+    /// Seconds of smoothing on the facing's DIRECTION, which is then made a yaw again: no angle is ever unwrapped, so
+    /// a turn through half a turn is smoothed as any other. 0 leaves it raw.
+    facing_smoothing_seconds: f32 = 0,
+    /// Seconds of smoothing on the root's velocity, on top of the anchor's own derivative (read by the controller).
+    root_velocity_smoothing_seconds: f32 = 0,
+
+    /// flomo's magic anchor: Spine1 on the floor, raw; the hips' forward halfway toward head-to-right-hand, raw; the
+    /// root's velocity smoothed over 0.2 s.
+    pub const flomo: AnchorSettings = .{ .facing_share = 0.5, .root_velocity_smoothing_seconds = 0.2 };
+    /// Holden's simulation bone: the chest (Spine2 on Geno) on the floor, smoothed over about half a second; the hips'
+    /// forward, smoothed over about a second.
+    pub const holden: AnchorSettings = .{
+        .position = .{ .spine = 0, .chest = 1 },
+        .position_smoothing_seconds = 0.5,
+        .facing_smoothing_seconds = 1,
+    };
+};
+
+/// THE ANCHOR OVER A TAKE (`anchorOfTake`): where it stands at every frame, on the floor, and its yaw (`
+/// yawOfDirectionYUpRad`), wrapped into [-pi, pi).
+pub const AnchorTrack = struct {
+    positions: []Vec,
+    yaws: []f32,
+
+    pub fn deinit(track: *AnchorTrack, gpa: Allocator) void {
+        gpa.free(track.positions);
+        gpa.free(track.yaws);
+        track.* = undefined;
+    }
+};
+
+/// The yaw `source` gives at frame `frame`. The hips' forward too close to vertical to have a heading gives 0, as in
+/// flomo; a skeleton without a right hand faces with its hips (the plan's 7.6, its fallbacks).
+fn facingYaw(source: FacingSource, poses: TakePoses, roles: TakeRoles, frame: usize) f32 {
+    const right_hand: ?usize = roles.hands[1];
+    const facing_from_hips: bool = source == .hips or right_hand == null;
+    if (facing_from_hips) {
+        const hips_forward: Vec = rotate(poses.global_rotations[poses.at(frame, roles.hips)], vec(0, 0, 1));
+        const on_the_floor: Vec = vec(hips_forward[0], 0, hips_forward[2]);
+        const has_a_heading: bool = length3(on_the_floor) > 1.0e-6;
+        return if (has_a_heading) yawOfDirectionYUpRad(on_the_floor) else 0;
+    }
+    const head: Vec = poses.global_positions[poses.at(frame, roles.head)];
+    const hand: Vec = poses.global_positions[poses.at(frame, right_hand.?)];
+    return yawOfDirectionYUpRad(hand - head);
+}
+
+/// THE ANCHOR OF A TAKE, AS `settings` SAY: at each frame, the weighted mean of its position joints dropped to the
+/// floor, and its facing - from one source, a share of the way toward the other; then each smoothed as set, the
+/// position as a position and the facing as a direction on the floor (`gaussianSmooth`). A smoothed direction too short
+/// to have a heading - a spin faster than the window - keeps that frame's raw facing. The track is the caller's.
+pub fn anchorOfTake(
+    gpa: Allocator,
+    poses: TakePoses,
+    roles: TakeRoles,
+    settings: AnchorSettings,
+    frame_seconds: f32,
+) !AnchorTrack {
+    const frame_count: usize = poses.frame_count;
+    const positions: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(positions);
+    const yaws: []f32 = try gpa.alloc(f32, frame_count);
+    errdefer gpa.free(yaws);
+    const weights: AnchorPosition = settings.position;
+    const weight_sum: f32 = weights.hips + weights.spine + weights.chest;
+    assertf(weight_sum > 0, @src(), "anchorOfTake: the position weights sum to {d}", .{weight_sum});
+    for (positions, yaws, 0..) |*position, *yaw, frame| {
+        const weighted: Vec = poses.global_positions[poses.at(frame, roles.hips)] * splat(weights.hips) +
+            poses.global_positions[poses.at(frame, roles.spine)] * splat(weights.spine) +
+            poses.global_positions[poses.at(frame, roles.chest)] * splat(weights.chest);
+        const mean: Vec = weighted / splat(weight_sum);
+        position.* = vec(mean[0], 0, mean[2]);
+        const yaw_from: f32 = facingYaw(settings.facing_from, poses, roles, frame);
+        const turns_toward: bool = settings.facing_share != 0;
+        const yaw_toward: f32 = if (turns_toward) facingYaw(settings.facing_toward, poses, roles, frame) else yaw_from;
+        yaw.* = wrapAngleRad(lerpAngleRad(yaw_from, yaw_toward, settings.facing_share));
+    }
+    const smooths_position: bool = settings.position_smoothing_seconds > 0;
+    const smooths_facing: bool = settings.facing_smoothing_seconds > 0;
+    if (smooths_position or smooths_facing) {
+        const raw: []Vec = try gpa.alloc(Vec, frame_count);
+        defer gpa.free(raw);
+        if (smooths_position) {
+            @memcpy(raw, positions);
+            gaussianSmooth(raw, frame_seconds, settings.position_smoothing_seconds, positions);
+        }
+        if (smooths_facing) {
+            const smoothed_directions: []Vec = try gpa.alloc(Vec, frame_count);
+            defer gpa.free(smoothed_directions);
+            for (raw, yaws) |*direction, yaw| {
+                direction.* = vec(sinRad(yaw), 0, cosRad(yaw));
+            }
+            gaussianSmooth(raw, frame_seconds, settings.facing_smoothing_seconds, smoothed_directions);
+            for (yaws, smoothed_directions) |*yaw, direction| {
+                const has_a_heading: bool = length3(direction) > 1.0e-4;
+                if (has_a_heading) {
+                    yaw.* = yawOfDirectionYUpRad(direction);
+                }
+            }
+        }
+    }
+    return .{ .positions = positions, .yaws = yaws };
+}
+
+// ------------------------------------------------------------------------------------------------------------------
 // TESTS
 // ------------------------------------------------------------------------------------------------------------------
 
@@ -908,4 +1195,152 @@ test "gaussianSmooth: a constant stays itself, a ramp stays itself inside, and a
     // inside, a symmetric kernel leaves a straight line where it was; at the ends it pulls toward the inside only
     try expect(@abs(smoothed[20][0] - 20) < 1.0e-3);
     try expect(smoothed[0][0] > 0 and smoothed[0][0] < 6);
+}
+
+/// The captures the tests read (`test_assets` in build.zig): the walk is the take flomo's walk dump was made from.
+const assets = @import("assets");
+
+/// LAFAN1's walk on Geno (`assets/lafan1/walk1_subject2.bvh`), read as a dropped capture and made a take with its
+/// roles, in centimetres and y up as flomo read it.
+fn testWalkTake(gpa: Allocator) !RoledTake {
+    var capture: codecs.bvh.DroppedCapture = try codecs.bvh.readDroppedCapture(gpa, assets.walk_bvh.bytes(), null);
+    defer capture.deinit();
+    const reading: TakeReading = try takeWithRoles(gpa, capture.data, 100, .y);
+    return reading.ready;
+}
+
+/// The index, among the dump's joints (`joint_names`, one a line), of the joint named `name`.
+fn testDumpJointNamed(dump: FlomoDump, name: []const u8) !usize {
+    const names: []const u8 = try dump.text("joint_names");
+    var line_iterator: SplitIterator(u8, .scalar) = splitScalar(u8, names, '\n');
+    var index: usize = 0;
+    while (line_iterator.next()) |line| : (index += 1) {
+        if (eql(u8, line, name)) {
+            return index;
+        }
+    }
+    return error.NoSuchJoint;
+}
+
+test "the walk read as a drop: flomo's roles, and flomo's poses at its sampled frames, joint by joint" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    // the roles, on the capture's joints - end sites among them, as flomo keeps them
+    var capture: codecs.bvh.DroppedCapture = try codecs.bvh.readDroppedCapture(gpa, assets.walk_bvh.bytes(), null);
+    defer capture.deinit();
+    try expectEqual(_usize(try dump.integer("joint_count")), capture.data.joints.len);
+    const roles: codecs.bvh.SkeletonRoles = codecs.bvh.findRoles(capture.data.joints).found;
+    try expectEqual(_usize(try dump.integer("role_hips")), roles.hips);
+    try expectEqual(_usize(try dump.integer("role_spine1")), roles.spine);
+    try expectEqual(_usize(try dump.integer("role_spine3")), roles.chest);
+    try expectEqual(_usize(try dump.integer("role_head")), roles.head);
+    const sides: [4]FlomoDump.IntTable = .{
+        try dump.ints("role_thighs"),
+        try dump.ints("role_shins"),
+        try dump.ints("role_feet"),
+        try dump.ints("role_toes"),
+    };
+    const hands: FlomoDump.IntTable = try dump.ints("role_hands");
+    for (roles.legs, 0..) |leg, side| {
+        try expectEqual(_usize(sides[0].at(0, side)), leg.thigh);
+        try expectEqual(_usize(sides[1].at(0, side)), leg.shin);
+        try expectEqual(_usize(sides[2].at(0, side)), leg.foot);
+        try expectEqual(_usize(sides[3].at(0, side)), leg.toe);
+        try expectEqual(_usize(hands.at(0, side)), roles.hands[side].?);
+    }
+    // the poses: every joint of the take at every sampled frame, against flomo's, found by name
+    var roled: RoledTake = try testWalkTake(gpa);
+    defer roled.deinit(gpa);
+    var poses: TakePoses = try posesOfTake(gpa, roled.take);
+    defer poses.deinit(gpa);
+    const joint_count: usize = _usize(try dump.integer("joint_count"));
+    const sample_frames: FlomoDump.IntTable = try dump.ints("sample_frames");
+    const sample_count: usize = sample_frames.cols;
+    const positions: FlomoDump.FloatTable =
+        try dump.floatsShaped("joint_positions_anim", sample_count, 3 * joint_count);
+    const rotations: FlomoDump.FloatTable =
+        try dump.floatsShaped("joint_rotations_anim", sample_count, 6 * joint_count);
+    try expectEqual(_usize(try dump.integer("frame_count")), poses.frame_count);
+    var largest_position_gap: f32 = 0;
+    var largest_rotation_gap: f32 = 0;
+    for (roled.take.skeleton.names, 0..) |name, joint| {
+        const flomo_joint: usize = try testDumpJointNamed(dump, name);
+        for (0..sample_count) |sample| {
+            const frame: usize = _usize(sample_frames.at(0, sample));
+            const flomo_position: Vec = vec(
+                positions.at(sample, 3 * flomo_joint),
+                positions.at(sample, 3 * flomo_joint + 1),
+                positions.at(sample, 3 * flomo_joint + 2),
+            );
+            const position_gap: f32 = length3(poses.global_positions[poses.at(frame, joint)] - flomo_position);
+            largest_position_gap = @max(largest_position_gap, position_gap);
+            const two_axis: [6]f32 = twoAxis(poses.global_rotations[poses.at(frame, joint)]);
+            for (two_axis, 0..) |number, column| {
+                const rotation_gap: f32 = @abs(number - rotations.at(sample, 6 * flomo_joint + column));
+                largest_rotation_gap = @max(largest_rotation_gap, rotation_gap);
+            }
+        }
+    }
+    try expect(largest_position_gap < 1.0e-4);
+    try expect(largest_rotation_gap < 1.0e-4);
+}
+
+test "the FLOMO anchor on the walk is flomo's magic anchor: Spine1 on the floor, the hips halfway to the right hand" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    var roled: RoledTake = try testWalkTake(gpa);
+    defer roled.deinit(gpa);
+    var poses: TakePoses = try posesOfTake(gpa, roled.take);
+    defer poses.deinit(gpa);
+    var anchor: AnchorTrack = try anchorOfTake(gpa, poses, roled.roles, .flomo, roled.take.frame_seconds);
+    defer anchor.deinit(gpa);
+    const frame_count: usize = poses.frame_count;
+    const flomo_positions: FlomoDump.FloatTable = try dump.floatsShaped("magic_position", frame_count, 3);
+    const flomo_yaws: FlomoDump.FloatTable = try dump.floatsShaped("magic_yaw", frame_count, 1);
+    var largest_position_gap: f32 = 0;
+    var largest_yaw_gap: f32 = 0;
+    for (anchor.positions, anchor.yaws, 0..) |position, yaw, frame| {
+        largest_position_gap = @max(largest_position_gap, length3(position - dumpVector(flomo_positions, frame)));
+        largest_yaw_gap = @max(largest_yaw_gap, @abs(wrapAngleRad(yaw - flomo_yaws.at(frame, 0))));
+    }
+    try expect(largest_position_gap < 1.0e-4);
+    try expect(largest_yaw_gap < 1.0e-4);
+}
+
+test "the anchor's facing smoothed as a direction: a spin in place keeps its heading through half a turn and back" {
+    const gpa: Allocator = testing_allocator;
+    // one joint plays every role; it spins at 3 rad/s for 4 s, crossing half a turn three times
+    const frame_count: usize = 240;
+    const frame_seconds: f32 = 1.0 / 60.0;
+    const spin_per_second: f32 = 3;
+    const global_positions: []Vec = try gpa.alloc(Vec, frame_count);
+    defer gpa.free(global_positions);
+    const global_rotations: []Quat = try gpa.alloc(Quat, frame_count);
+    defer gpa.free(global_rotations);
+    for (global_positions, global_rotations, 0..) |*position, *rotation, frame| {
+        position.* = vec(0, 1, 0);
+        rotation.* = quatFromYawYUp(spin_per_second * _f32(frame) * frame_seconds);
+    }
+    const poses: TakePoses = .{
+        .joint_count = 1,
+        .frame_count = frame_count,
+        .global_positions = global_positions,
+        .global_rotations = global_rotations,
+    };
+    const one_joint: LegJoints = .{ .hips = 0, .thigh = 0, .shin = 0, .foot = 0, .toe = 0 };
+    const roles: TakeRoles = .{
+        .hips = 0,
+        .spine = 0,
+        .chest = 0,
+        .head = 0,
+        .legs = .{ one_joint, one_joint },
+        .hands = .{ null, null },
+    };
+    var smoothed: AnchorTrack = try anchorOfTake(gpa, poses, roles, .{ .facing_smoothing_seconds = 1 }, frame_seconds);
+    defer smoothed.deinit(gpa);
+    // away from the ends, a symmetric window over a steady spin points where the spin points
+    for (30..frame_count - 30) |frame| {
+        const raw_yaw: f32 = wrapAngleRad(spin_per_second * _f32(frame) * frame_seconds);
+        try expect(@abs(wrapAngleRad(smoothed.yaws[frame] - raw_yaw)) < 2.0e-3);
+    }
 }
