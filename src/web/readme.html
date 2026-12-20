@@ -1431,7 +1431,9 @@ var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_take);</c
                 holds every baked file to <code>assets/asset_corpus.txt</code>,
                 so a baker that starts making other bytes fails the build;
                 <code>zig build asset-corpus-refresh</code> pins the new ones.
-                A project has a table of its own
+                It also notes every file under <code>assets/</code> that no
+                row names - a source read around the table, or one nothing
+                reads. A project has a table of its own
                 (<code>template/assets/assets.zon</code>). The design and its
                 decisions: <code>src/notes/asset_pipeline_plan.md</code>.
             </p>

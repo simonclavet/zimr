@@ -13,6 +13,10 @@
 //!   * the same inputs and options, and other bytes: a FAILURE - the baker changed what it makes;
 //!   * a `tree` row whose file in the tree is not this build's bake: a FAILURE - the file is stale.
 //!
+//! After the rows, `named=<path>` for every path the table names, the table's own with them: each file in the table's
+//! folder that none of them names is a note - a source read around the table, or one nothing reads (the plan's 3.3).
+//! A README.md, a licence and the corpus need no row.
+//!
 //! `--refresh` writes the corpus from this build, and copies each `tree` row's bake over its file in the tree.
 //!
 //! Exit codes: 0 nothing failed, 1 something did, 2 a corpus line this tool does not write, or a row the build
@@ -47,6 +51,14 @@ const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
+const replaceScalar = std.mem.replaceScalar;
+const allocPrint = std.fmt.allocPrint;
+const eqlIgnoreCase = std.ascii.eqlIgnoreCase;
+const findIgnoreCase = std.ascii.findIgnoreCase;
+const dirname = std.fs.path.dirname;
+
+/// The field that names a path of the table, apart from its rows.
+const named_prefix: []const u8 = "named=";
 
 /// A baked file's bytes are read whole; the largest any kind makes is far below this.
 const max_file_bytes: usize = 1 << 30;
@@ -294,13 +306,65 @@ fn corpusText(arena: Allocator, pins: []Pin) ![]const u8 {
     return text.written();
 }
 
-/// Holds every row to the corpus; returns the exit code.
+/// A file beside the sources that is no asset: a collection's README.md, a licence.
+fn needsNoRow(basename: []const u8) bool {
+    const is_readme: bool = eqlIgnoreCase(basename, "README.md");
+    const is_licence: bool = findIgnoreCase(basename, "license") != null or findIgnoreCase(basename, "licence") != null;
+    return is_readme or is_licence;
+}
+
+fn pathLessThan(context: void, left: []const u8, right: []const u8) bool {
+    _ = context;
+    return lessThan(u8, left, right);
+}
+
+/// The files under `folder`, in `root`, that no path of `named` names - with the corpus beside them aside, and what
+/// `needsNoRow` lets be - as `<folder>/...` with `/` between the parts, sorted. Compared exactly: a file the table
+/// names in another case is listed, so a row that only Windows can open shows on Windows too.
+fn filesNoRowNames(
+    arena: Allocator,
+    io: Io,
+    root: Io.Dir,
+    folder: []const u8,
+    corpus_path: []const u8,
+    named: []const []const u8,
+) ![]const []const u8 {
+    var named_paths: StringHashMap(void) = .empty;
+    for (named) |path| {
+        try named_paths.put(arena, path, {});
+    }
+    try named_paths.put(arena, corpus_path, {});
+    var dir: Io.Dir = try root.openDir(io, folder, .{ .iterate = true });
+    defer dir.close(io);
+    var walker: Io.Dir.Walker = try dir.walk(arena);
+    defer walker.deinit(io);
+    var unnamed: ArrayList([]const u8) = .empty;
+    while (try walker.next(io)) |entry| {
+        const is_file: bool = entry.kind == .file;
+        if (!is_file or needsNoRow(entry.basename)) {
+            continue;
+        }
+        const path: []u8 = try allocPrint(arena, "{s}/{s}", .{ folder, entry.path });
+        // The walk joins a path's parts with the machine's separator; the table's paths have `/`.
+        replaceScalar(u8, path, '\\', '/');
+        const is_named: bool = named_paths.contains(path);
+        if (!is_named) {
+            try unnamed.append(arena, path);
+        }
+    }
+    sortSlice([]const u8, unnamed.items, {}, pathLessThan);
+    return unnamed.items;
+}
+
+/// Holds every row to the corpus, and notes `unnamed` - the files beside the table that no row names; returns the
+/// exit code.
 fn checkCorpus(
     arena: Allocator,
     io: Io,
     corpus_path: []const u8,
     pinned: StringHashMap(Pin),
     rows: []const Row,
+    unnamed: []const []const u8,
     out: *Writer,
 ) !u8 {
     var failures: usize = 0;
@@ -360,6 +424,10 @@ fn checkCorpus(
             try out.print("note: {s} is pinned but has no row any more - a refresh drops it\n", .{name.*});
         }
     }
+    for (unnamed) |path| {
+        notes += 1;
+        try out.print("note: {s}: no row names it - a source read around the table, or one nothing reads\n", .{path});
+    }
     if (failures > 0) {
         try out.print("FAIL asset corpus: {d} of {d} baked files not as {s} holds them\n", .{
             failures,
@@ -406,13 +474,26 @@ const corpus_cli: cli.Config(CorpusArgs) = .{
     .args = .{
         .@"--refresh" = .{ .description = "pin this build's baked files in the corpus instead of checking them" },
         .corpus = .{ .description = "the corpus, beside the table: assets/asset_corpus.txt" },
-        .fields = .{ .description = "every row: row=<name> kind= store= options= input=... baked= [tree=]" },
+        .fields = .{
+            .description = "every row: row=<name> kind= store= options= input=... baked= [tree=]; and named=<path> " ++
+                "for each path the table names",
+        },
     },
 };
 
 fn runCorpus(arena: Allocator, io: Io, args: CorpusArgs, out: *Writer) !u8 {
+    var row_fields: ArrayList([:0]const u8) = .empty;
+    var named: ArrayList([]const u8) = .empty;
+    for (args.fields) |field| {
+        const names_a_path: bool = startsWith(u8, field, named_prefix);
+        if (names_a_path) {
+            try named.append(arena, field[named_prefix.len..]);
+        } else {
+            try row_fields.append(arena, field);
+        }
+    }
     var bad_field: []const u8 = "";
-    const rows: []Row = parseRows(arena, args.fields, &bad_field) catch |err| switch (err) {
+    const rows: []Row = parseRows(arena, row_fields.items, &bad_field) catch |err| switch (err) {
         error.RowNotUnderstood => {
             try out.print("FAIL asset corpus: the build described a row wrong, at '{s}'\n", .{bad_field});
             return 2;
@@ -438,7 +519,9 @@ fn runCorpus(arena: Allocator, io: Io, args: CorpusArgs, out: *Writer) !u8 {
         },
         else => return err,
     };
-    return checkCorpus(arena, io, args.corpus, pinned, rows, out);
+    const folder: []const u8 = dirname(args.corpus) orelse ".";
+    const unnamed: []const []const u8 = try filesNoRowNames(arena, io, Io.Dir.cwd(), folder, args.corpus, named.items);
+    return checkCorpus(arena, io, args.corpus, pinned, rows, unnamed, out);
 }
 
 pub fn main(init: std.process.Init) !u8 {
@@ -532,4 +615,38 @@ test "parseRows: fields gather into rows, and a field before any row or a row mi
     try expectError(error.RowNotUnderstood, parseRows(arena, &orphan, &bad_field));
     const tree_without_file = [_][:0]const u8{ "row=clip", "kind=clip", "store=tree", "input=a", "baked=b" };
     try expectError(error.RowNotUnderstood, parseRows(arena, &tree_without_file, &bad_field));
+}
+
+test "needsNoRow: a README.md and a licence, in any case, and nothing else" {
+    try expect(needsNoRow("README.md"));
+    try expect(needsNoRow("readme.md"));
+    try expect(needsNoRow("AtkinsonHyperlegibleMono-LICENSE.txt"));
+    try expect(needsNoRow("licence.txt"));
+    try expect(!needsNoRow("README.txt"));
+    try expect(!needsNoRow("dance1_subject2.bvh"));
+    try expect(!needsNoRow("asset_corpus.txt"));
+}
+
+test "filesNoRowNames: what the table names, a README, a licence and the corpus are let be; the rest is listed" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const io: Io = std.testing.io;
+    var tmp: std.testing.TmpDir = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "assets/mocap");
+    const files = [_][]const u8{
+        "assets/assets.zon",       "assets/asset_corpus.txt", "assets/mocap/README.md", "assets/mocap/dance.bvh",
+        "assets/Font-LICENSE.txt", "assets/stray.ogg",        "assets/mocap/Walk.bvh",
+    };
+    for (files) |path| {
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "x" });
+    }
+    // `walk.bvh` is named in another case than the file's: listed, as Linux would refuse to open it.
+    const named = [_][]const u8{ "assets/assets.zon", "assets/mocap/dance.bvh", "assets/mocap/walk.bvh" };
+    const unnamed: []const []const u8 =
+        try filesNoRowNames(arena, io, tmp.dir, "assets", "assets/asset_corpus.txt", &named);
+    try expectEqual(@as(usize, 2), unnamed.len);
+    try expectEqualStrings("assets/mocap/Walk.bvh", unnamed[0]);
+    try expectEqualStrings("assets/stray.ogg", unnamed[1]);
 }

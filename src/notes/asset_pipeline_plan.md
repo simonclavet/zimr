@@ -1,10 +1,9 @@
 # asset_pipeline_plan.md - zimr's assets baked by the build, one table, one mechanism
 
-STATUS (Dec 20, v1 FINAL, BEING IMPLEMENTED; v1.1 LISTED BACK): every v1 decision agreed ("Agree, final. Implement"
-- Simon, Dec 19); S0 to S3 done. Dec 20: the reference compared again, difference by difference (section 3), what is
-left reordered by the phone's numbers (section 6), and D8 decided ("Helmet maps first, Geno's character when his pages
-feel slow"). v1.1's decisions are listed back for Simon's agreement (section 7); nothing new starts before it. The
-journal (section 10) says what is next.
+STATUS (Dec 20, v1.1 FINAL, BEING IMPLEMENTED): every v1 decision agreed ("Agree, final. Implement" - Simon, Dec 19);
+v1.1's - the reference compared again (section 3), what is left reordered by the phone's numbers (section 6), D8 and
+what it brought (section 7) - listed back and agreed on Dec 20 ("Start", to "Do you agree with all nine, making v1.1
+final, and may I start S3b?"). S0 to S3 done, S3b under way; the journal (section 10) says where.
   * D1 DECIDED (section 7): measure first, then the mechanism and mocap - version 1 is S0 to S4. PBR models and
     textures are version 2.
   * D2 DECIDED: split by baker - the codec bakers' files in the cache, the clips checked in, one corpus over both.
@@ -564,7 +563,8 @@ maps come next, Geno's character once his pages feel slow.
      `src/tests/fixtures/robot/geno_stance.bvh` deleted. Each move posted on the board before it lands (9).
   4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line.
   5. The table's completeness (3.3), in `asset-corpus`. EXIT: a file planted under `assets/` is listed; the eight of
-     3.2 are listed, each with its reader - and the font nothing reads goes, on Simon's word.
+     3.2 are listed (3.2 names their readers) - and the font nothing reads goes, on Simon's word. DONE Dec 20, but
+     the font.
   6. S1's two open checks: `asset-corpus` in the sandbox holding the same lines (R3); `template-check` whole.
   7. asset_costs rebuilt and read on the phone once more, with the get-up's baked take.
   EXIT of version 1: every EXIT above met; each source of version 1's kinds once in the tree, at a lowercase path.
@@ -587,9 +587,9 @@ maps come next, Geno's character once his pages feel slow.
 
 ## 7. Decisions
 
-**Open:** none - D8 decided, and v1.1's decisions listed back for Simon's agreement (Dec 20).
+**Open:** none - D8 decided, v1.1 listed back and agreed (Dec 20: "Start").
 
-**Proposed with D8, taken unless Simon says otherwise at its read-back:** what 3.3 takes - the path rule at the
+**Proposed with D8, and agreed at its read-back (Dec 20):** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
 when a kind needs them; and a page's change compiled for the web before it merges (9).
 

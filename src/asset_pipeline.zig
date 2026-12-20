@@ -507,6 +507,23 @@ pub const AssetPipeline = struct {
         for (pipeline.table.clips) |row| {
             pipeline.addTreeCorpusRow(run, row);
         }
+        // Every path the table names, its own with them, as the table spells it: the corpus lists each file beside the
+        // table that none of them names (the plan's 3.3).
+        run.addArg(b.fmt("named={s}", .{pipeline.table_path}));
+        for (pipeline.table.proxy_meshes) |row| {
+            run.addArg(b.fmt("named={s}", .{row.mesh}));
+        }
+        for (pipeline.table.takes) |row| {
+            run.addArg(b.fmt("named={s}", .{row.bvh}));
+        }
+        for (pipeline.table.clips) |row| {
+            for ([_][]const u8{ row.bvh, row.robot, row.pose, row.tree }) |path| {
+                run.addArg(b.fmt("named={s}", .{path}));
+            }
+        }
+        for (pipeline.table.files) |row| {
+            run.addArg(b.fmt("named={s}", .{row.path}));
+        }
         return run;
     }
 
