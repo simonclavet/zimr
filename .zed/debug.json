@@ -1530,6 +1530,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: motion-matching",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/motion_matching/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build motion-matching"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: mpc-cartpole",
         "type": "chrome",
         "request": "launch",
@@ -5362,6 +5373,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build monitors (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: motion-matching (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/motion_matching.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build motion-matching (windows)"
     },
     {
         "adapter": "CodeLLDB",
