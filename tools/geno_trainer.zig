@@ -1644,6 +1644,7 @@ const TrainerArgs = struct {
     @"--dry-run": bool = false,
     @"--judge-saved": bool = false,
     @"--policy": []const u8 = "",
+    @"--g2-captures": []const u8 = "",
     @"--flow-views": []const u8 = "",
     @"--keep-flow": []const u8 = "",
     @"--compare": []const u8 = "",
@@ -1711,6 +1712,11 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
                 "policy_i0003000 - in the training fleet's boxes alone (its judgement in each clip's own is the " ++
                 "run's judge.csv), the folder's recipe making the fleet and the judge; for a DynaFlow+ run, a chunk " ++
                 "policy's file (chunk_policy.znet)",
+        },
+        .@"--g2-captures" = .{
+            .description = "with --judge-saved on a DynaFlow+ run: a folder (made where missing) for G2's kept " ++
+                "rollouts, to be watched - each as a clip of Geno's robot (g2_<play>_NN.zclip) and as a capture on " ++
+                "the takes' skeleton (g2_<play>_NN.bvh); without it --judge-saved writes nothing",
         },
         .@"--flow-views" = .{
             .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
@@ -15198,11 +15204,112 @@ fn saveChunkPolicyFile(
     try writeWhole(arena, io, policy_path, policy_bytes);
 }
 
+/// WHAT G2's KEPT ROLLOUTS ARE WRITTEN WITH, TO BE WATCHED (`writeG2Captures`): the copy turned around
+/// (`geno.takeOfRagdollPoses`) - Geno's bind pose and the copier of Geno's robot from it, and the minute's dance take,
+/// whose skeleton the captures are laid on and whose first frame poses the joints no body carries (`bind_capture`; the
+/// copier reads its joints' names alone). Built once a run; `deinit` frees it.
+const G2Captures = struct {
+    bind: geno.Posed,
+    take: z.character_flow.Take,
+    bind_capture: codecs.bvh.Data,
+    copier: geno.Copier,
+
+    fn init(gpa: Allocator, imported: *const rmj.Imported) !G2Captures {
+        var bind: geno.Posed = try geno.readPose(gpa, geno.bind_bvh);
+        errdefer bind.deinit(gpa);
+        var take: z.character_flow.Take = try readMinuteTake(gpa, 0);
+        errdefer take.deinit(gpa);
+        var bind_capture: codecs.bvh.Data = try z.character_flow.captureOfTake(gpa, take);
+        errdefer bind_capture.deinit();
+        const copier: geno.Copier = try .init(gpa, imported, bind, bind_capture);
+        const captures: G2Captures = .{
+            .bind = bind,
+            .take = take,
+            .bind_capture = bind_capture,
+            .copier = copier,
+        };
+        return captures;
+    }
+
+    fn deinit(captures: *G2Captures, gpa: Allocator) void {
+        captures.copier.deinit(gpa);
+        captures.bind_capture.deinit();
+        captures.take.deinit(gpa);
+        captures.bind.deinit(gpa);
+    }
+};
+
+/// G2's KEPT ROLLOUTS WRITTEN TO BE WATCHED (`dynaflow_trainer.GenerationRollouts.kept`): each as a clip of Geno's
+/// robot - its own positions, a frame a decision, which the pages play (`g2_<play>_NN.zclip`) - and as a capture on the
+/// takes' skeleton, the copy turned around (`G2Captures`; `g2_<play>_NN.bvh`, to open in any viewer), into `folder`:
+/// a judgement's over the one before. Memory: `gpa`'s, freed before the return.
+fn writeG2Captures(
+    gpa: Allocator,
+    io: Io,
+    folder: []const u8,
+    captures: *const G2Captures,
+    play_name: []const u8,
+    many: dynaflow_trainer.GenerationRollouts,
+) !void {
+    const coordinate_count: usize = many.coordinate_count;
+    for (many.kept, 0..) |kept, index| {
+        const frame_count: usize = kept.frame_count;
+        const positions: []const f32 = kept.positions[0 .. frame_count * coordinate_count];
+        // The clip: the robot's own positions, no IK behind them - every residual 0.
+        var clip: dance.Clip = clip: {
+            const targets: []f32 = try gpa.dupe(f32, positions);
+            errdefer gpa.free(targets);
+            const residual: []f32 = try gpa.alloc(f32, frame_count);
+            errdefer gpa.free(residual);
+            const residual_body: []u32 = try gpa.alloc(u32, frame_count);
+            @memset(residual, 0);
+            @memset(residual_body, 0);
+            break :clip .{
+                .gpa = gpa,
+                .frame_count = frame_count,
+                .frame_time = many.frame_seconds,
+                .nq = coordinate_count,
+                .targets = targets,
+                .residual = residual,
+                .residual_body = residual_body,
+            };
+        };
+        defer clip.deinit();
+        const clip_bytes: []u8 = try clip.toBytes(gpa);
+        defer gpa.free(clip_bytes);
+        var name_buffer: [64]u8 = undefined;
+        const clip_name: []const u8 = try bufPrint(&name_buffer, "g2_{s}_{d:0>2}.zclip", .{ play_name, index });
+        const clip_path: []const u8 = try pathIn(gpa, folder, clip_name);
+        defer gpa.free(clip_path);
+        try writeWhole(gpa, io, clip_path, clip_bytes);
+        // The capture: the robot's positions read back onto the takes' skeleton.
+        var take: z.character_flow.Take = try geno.takeOfRagdollPoses(
+            gpa,
+            captures.copier,
+            captures.bind_capture,
+            captures.take.skeleton,
+            positions,
+            coordinate_count,
+            many.frame_seconds,
+        );
+        defer take.deinit(gpa);
+        var capture: codecs.bvh.Data = try z.character_flow.captureOfTake(gpa, take);
+        defer capture.deinit();
+        const capture_text: []u8 = try codecs.bvh.encode(gpa, capture);
+        defer gpa.free(capture_text);
+        const capture_name: []const u8 = try bufPrint(&name_buffer, "g2_{s}_{d:0>2}.bvh", .{ play_name, index });
+        const capture_path: []const u8 = try pathIn(gpa, folder, capture_name);
+        defer gpa.free(capture_path);
+        try writeWhole(gpa, io, capture_path, capture_text);
+    }
+}
+
 /// G2's ROLLOUTS SAID (robotgpu_plan.md v9's B4b in the paper's protocol, 4.4's P1; `judgeDynaFlowGeneration`,
 /// `judgeSavedDynaFlow`): `rollouts` noises at once from one standing pose, free, the reference held, their poses
 /// against the judged clips' pooled (`Run.judgeGenerationRollouts`) - in five Euler steps, in one, each pushed, and in
 /// the shortcut's jumps where the recipe asks (`Recipe.generation_jumps`) - a line a play; then G2's three numbers
-/// (`G2Reading`), in G2's words, at `iteration`. Writes nothing. Memory: the judge's scratch in `arena`.
+/// (`G2Reading`), in G2's words, at `iteration`. Each play's kept rollouts written to be watched where `captures` is
+/// given (`writeG2Captures`), into `captures_folder`; else nothing written. Memory: the judge's scratch in `arena`.
 fn sayG2Rollouts(
     gpa: Allocator,
     io: Io,
@@ -15211,6 +15318,8 @@ fn sayG2Rollouts(
     run_clips: *const RunClips,
     rollouts: u32,
     iteration: u64,
+    captures: ?*const G2Captures,
+    captures_folder: []const u8,
 ) !void {
     const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
     const first_label: []const u8 = run_clips.labels[0];
@@ -15229,6 +15338,14 @@ fn sayG2Rollouts(
             return;
         };
         g2.add(play, many);
+        if (captures) |written_with| {
+            const plural: []const u8 = if (play.steps == 1) "" else "s";
+            const told_name: []const u8 = if (play.tells_jump) "_told" else "";
+            const pushed_name: []const u8 = if (play.pushed) "_pushed" else "";
+            const play_name: []const u8 =
+                try allocPrint(arena, "{d}_step{s}{s}{s}", .{ play.steps, plural, told_name, pushed_name });
+            try writeG2Captures(gpa, io, captures_folder, written_with, play_name, many);
+        }
         const coverage_said: f64 = if (many.coverage) |reached| reached.coverage else -1;
         const density_said: f64 = if (many.coverage) |reached| reached.density else -1;
         const told: []const u8 = if (play.tells_jump) ", told their sizes" else "";
@@ -15290,6 +15407,7 @@ fn judgeDynaFlowGeneration(
     generations: *ArrayList(u8),
     iteration: u64,
     training_minutes: f32,
+    captures: ?*const G2Captures,
 ) !void {
     const judges_generation: bool = dynaflow_run.recipe.judge_generation;
     const rollouts: u32 = dynaflow_run.recipe.generation_rollouts;
@@ -15308,7 +15426,7 @@ fn judgeDynaFlowGeneration(
     const modes = [_]bool{ false, true };
     const judged_modes: []const bool = if (judges_generation) &modes else &.{};
     if (judges_rollouts) {
-        try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, rollouts, iteration);
+        try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, rollouts, iteration, captures, folder);
     }
     for (judged_clips, judged_labels) |clip, clip_label| {
         for (judged_modes) |sites_given| {
@@ -15652,6 +15770,8 @@ const SavedDynaFlowPolicy = struct {
     folder: []const u8,
     start_from: []const u8,
     policy_path: []const u8,
+    /// Where G2's kept rollouts are written to be watched (`--g2-captures`); empty, nothing is written.
+    g2_captures: []const u8,
 };
 
 /// THE SAVED POLICY's RETURNS READ, NOTHING TRAINED (`--judge-saved` on a DynaFlow+ run; robotgpu_plan.md v9's D2):
@@ -15670,6 +15790,7 @@ fn judgeSavedDynaFlow(
     run_clips: *const RunClips,
     starts_seconds: f32,
     saved: SavedDynaFlowPolicy,
+    captures: ?*const G2Captures,
 ) !Exit {
     if (!dynaflow_run.recipe.command.byPose()) {
         say(io, "geno_trainer: refused: --judge-saved - the returns are read generating, by a run commanded by pose " ++
@@ -15716,7 +15837,14 @@ fn judgeSavedDynaFlow(
     });
     // G2's three numbers (B4b) on the saved policy, said at its round.
     const saved_round: u64 = if (kept_progress) |progress| progress.rounds else 0;
-    try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, g2_rollouts, saved_round);
+    // Its kept rollouts written to be watched only where `--g2-captures` names a folder - else nothing is written.
+    const writes_captures: bool = saved.g2_captures.len > 0;
+    if (writes_captures) {
+        try native_os.makeFolder(io, saved.g2_captures);
+    }
+    const written_with: ?*const G2Captures = if (writes_captures) captures else null;
+    const captures_folder: []const u8 = saved.g2_captures;
+    try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, g2_rollouts, saved_round, written_with, captures_folder);
     try probeGeneratingReturns(gpa, io, dynaflow_run, run_clips, starts_seconds, candidate_counts, null);
     return .finished;
 }
@@ -15742,6 +15870,8 @@ fn runDynaFlow(
     machine_share: *z.MachineShare,
     start_mode: SuperTrackStart,
     judged_policy_path: []const u8,
+    imported: *const rmj.Imported,
+    g2_captures_folder: []const u8,
 ) !Exit {
     const settings: lab.SuperTrackLearner = run.learner.supertrack;
     const controls: lab.GenoControls = run.controls;
@@ -15795,14 +15925,23 @@ fn runDynaFlow(
         return .refused;
     };
     defer dynaflow_run.deinit();
+    // G2's kept rollouts written to be watched (`G2Captures`): where the recipe plays G2's probe, or `--judge-saved` is
+    // given a folder for them (`--g2-captures`).
+    const writes_captures: bool = settings.dynaflow.generation_rollouts > 0 or g2_captures_folder.len > 0;
+    var g2_captures: ?G2Captures = if (writes_captures) try G2Captures.init(gpa, imported) else null;
+    defer if (g2_captures) |*built| {
+        built.deinit(gpa);
+    };
+    const captures: ?*const G2Captures = if (g2_captures) |*built| built else null;
     // `--judge-saved`: a saved policy read alone - never the folder's run carried on, never its critic.
     if (start_mode == .judge_saved) {
         const saved: SavedDynaFlowPolicy = .{
             .folder = folder,
             .start_from = settings.dynaflow.start_from,
             .policy_path = judged_policy_path,
+            .g2_captures = g2_captures_folder,
         };
-        return judgeSavedDynaFlow(gpa, io, &dynaflow_run, run_clips, controls.judge.starts_seconds, saved);
+        return judgeSavedDynaFlow(gpa, io, &dynaflow_run, run_clips, controls.judge.starts_seconds, saved, captures);
     }
     // THE RUN CARRIED ON where its folder holds its own policy's file (`carryDynaFlowOn`): its rounds, its minutes and
     // its judge's log the folder's. Else its first start - the chunk policy from another run's file, where the recipe
@@ -15883,7 +16022,7 @@ fn runDynaFlow(
             servo_first,
         );
         if (!servo_first) {
-            try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, 0, 0);
+            try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, 0, 0, captures);
             try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, 0);
         }
     }
@@ -16045,7 +16184,17 @@ fn runDynaFlow(
                 minutes,
                 false,
             );
-            try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, iteration, minutes);
+            try judgeDynaFlowGeneration(
+                gpa,
+                io,
+                folder,
+                &dynaflow_run,
+                run_clips,
+                &generations,
+                iteration,
+                minutes,
+                captures,
+            );
             // Best of N's probe at the last judgement alone (F4): some twelve minutes a judgement.
             if (ends) {
                 try probeDynaFlowReturns(
@@ -16109,6 +16258,7 @@ fn runSuperTrack(
     kernel_check: KernelCheckAtStart,
     start_mode: SuperTrackStart,
     judged_policy_path: []const u8,
+    g2_captures_folder: []const u8,
 ) !Exit {
     const arena: Allocator = arena_state.allocator();
     // A stop file left from an earlier run, cleared before training - never by `--judge-saved`, which trains nothing
@@ -16327,6 +16477,8 @@ fn runSuperTrack(
             machine_share,
             start_mode,
             judged_policy_path,
+            &body.imported,
+            g2_captures_folder,
         );
     }
     // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
@@ -17517,6 +17669,7 @@ pub fn main(init: std.process.Init) !u8 {
             kernel_check,
             supertrack_start,
             arguments.@"--policy",
+            arguments.@"--g2-captures",
         ),
         .efficient_tdmpc => {
             say(io, "geno_trainer: refused: run.zon: learner.efficient_tdmpc is not in the trainer yet", .{});

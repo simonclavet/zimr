@@ -325,7 +325,24 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
      rounds a minute at lambda 1, 6.5 at 0.95 - a round 1.29 times as long, 2.1 s more than the critic's 7.2; without
      the critic 2.5 s (N14-2's 23.6 a minute). The extra is the road from V's gradient to the joints, 33 x 256
      characters a round on one thread; the critic's own fit, 5 passes of 4 minibatches on the host, is most of the 4.7
-     s the critic costs. Its explained variance at full scale 0.75 to 0.80 from round 5 on, at either lambda.
+     s the critic costs. Its explained variance at full scale 0.75 to 0.80 from round 5 on, at either lambda. THE
+     ROAD THREADED (Simon: "Yes, thread the per-character work"): the critic's road to the joints split among the
+     fleet's physics tasks (`Learner.valuesToJoints`, a `CriticRoadTask` each), the lambda dry run on 14 threads equal
+     to the one loop's in every column but the minutes and in every critic line - and NO MEASURABLE GAIN: 20 rounds in
+     3.1 training minutes again. The guess that the road was the cost was wrong: it is at most ~0.4 s a round (the
+     reading's resolution), so most of the 2.1 s is the critic's own network passes, 33 a round on the host, about
+     50 ms each. The levers left, measured first when they matter: values at each chunk's start only (11 passes a
+     round, the weights already take a lambda a step), the passes batched, or the critic on the device.
+  G2V GENERATION WATCHED (Simon, Dec 20: "Yes, start with the G2 rollouts as clips and BVH"). DONE Dec 20: G2's
+     probe keeps each play's first rollouts (`G2Probe.kept_rollouts`, 4: `GenerationRollouts.kept`, the model's
+     positions from the standing start to the fall), and the trainer writes each as a clip of Geno's robot
+     (`g2_<play>_NN.zclip`, which the pages play) and as a capture on the takes' skeleton, the copy turned around
+     (`g2_<play>_NN.bvh`; `G2Captures`, `writeG2Captures`) - into the run's folder at every judgement, and for
+     `--judge-saved` into the folder `--g2-captures` names (else it still writes nothing). CHECKED: a dry run writes
+     its 24 files, each clip's frames, frame time and coordinates its BVH's (35 of Geno's joints), the root standing at
+     0.848 m before the untrained policy's fall; the DynaFlow+ suite. FIRST LOOK (N14-2's last policy, the own pose,
+     `zig-out/windows/ninth/g2_view/n14_2_own_pose`): every kept rollout stands and moves for 1.8 to 8.2 s - the root
+     at 0.79 to 0.86 m, 0.6 to 1.7 m travelled - before it falls; it does not topple from the start.
   THEN, AS BEFORE (D2b and D1b after the rest - best of N gave nothing on policies that do not stand, R5):
   F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
       learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:
@@ -438,6 +455,24 @@ data ladder, its ablations) once generation stands; A7 (D26, LAFAN1 whole - Q7's
 trained clip; A2 (a held take); A3 (N4a's critic hour); A4 (D16's long run under pushes); E2 (the windows' lengths, C07
 and C12, against the noise bar); G3 with E1's far keypoints (E1b); G6 - D2 and D2b - against N4a's tracker shown the
 rule's rise.
+
+4.8 THE FOCUS - GET-UPS FROM NOISE, IN PHYSICS (Simon, Dec 20, relayed by the PM: "A first, then B" and "Maybe we
+could also focus one run on only the getup and getdown take? We really need to get a dynaflow+ setup proving that we
+can generate a variety of getups from noise, in physics. I think we should really focus the efforts."). THE AIM: from a
+lying body, a DynaFlow+ policy given only noise gets up - each noise its own way - in Geno's own physics.
+  WHAT STANDS (Dec 20): DynaFlow+ trains on the get-up clip alone (`task.motion = .getup`: LAFAN1's fallandgetup2,
+  36 s, and its mirror) and on the get-up database beside it (`task.getup_database`, tracked: four fallAndGetUp takes
+  and their mirrors, 20.8 min) - both dry-run on the day's trainer; G2V writes rollouts to watch. G2's probe starts
+  from standing - it reads no get-up.
+  GU1 THE GET-UP PROBE (to build): starts from the clips' LYING frames (the head under a third of its standing
+     height), N noises at once, free (no site), t0 = 0 in five Euler steps; no episode ended by a fall or the deviation
+     end - each watched whole, 10 s; read: how many STAND (the head at 0.8 of its standing height for a second), how
+     soon, and THE VARIETY - the stood rollouts' root paths and poses apart, their poses' coverage of the takes' get-up
+     poses; the kept rollouts written to be watched (G2V).
+  GU2 THE RUN: DynaFlow+ in the ladder's control form on the get-ups - the clip alone, or the database beside it -
+     judged by GU1 at every judgement.
+  GU3 THEN: the get-ups from physics falls (limp falls, `geno.limpFall`: lies the takes never hold); D30a's
+     lambda-return on it; best of N's return (bet D) on a policy that already gets up.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
@@ -1549,3 +1584,9 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   rounds - it carries signal, so the lambda-return has something to read; and a linear value is too weak a stand-in to
   test where the walk reads V (a mutation went green until it was quadratic). Tonight's trainer stays this morning's
   build; the switch's night is tomorrow's, against the ladder's best form, the critic on, with and without it.
+
+- Dec 20, 13:40: G2V BUILT (4.4) - generation can be watched. On the fourteenth night's own-pose policy (N14-2, its
+  last), G2's probe in the paper's protocol: 0 of 200 never fell in 20 s; coverage 0.084 at five steps, 0.054 at one
+  (a ratio of 1.56; G2 asks 2); its kept rollouts stand and move for 1.8 to 8.2 s before they fall - balance lost in
+  motion, not a body that cannot hold a pose. The captures in `zig-out/windows/ninth/g2_view/n14_2_own_pose`.
+
