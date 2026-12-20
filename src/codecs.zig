@@ -2273,10 +2273,16 @@ pub const jpeg = struct {
             const p1a: i32 = (s2 + s6) * f2f(0.5411961);
             const t2: i32 = p1a + s6 * f2f(-1.847759065);
             const t3: i32 = p1a + s2 * f2f(0.765366865);
-            // Note the +(128 << 17) bias: this absorbs the JPEG mid-gray
-            // level shift here so we don't need a separate add-128 pass.
-            const t0: i32 = ((s0 + s4) * 4096) + (128 << 17);
-            const t1: i32 = ((s0 - s4) * 4096) + (128 << 17);
+            // The JPEG mid-gray level shift (+128) and half of the final
+            // step, both at the output's scale (2^17), ride in t0 and t1:
+            // each of the eight outputs below holds exactly one of them,
+            // once. The shift saves a separate add-128 pass; the half makes
+            // the `>> 17` round to nearest. Without it (until Dec 20) every
+            // sample was floored, half a step low on average - red a step
+            // low and blue 1.25 through JFIF's matrix.
+            const level_shift_and_half: i32 = (128 << 17) + (1 << 16);
+            const t0: i32 = ((s0 + s4) * 4096) + level_shift_and_half;
+            const t1: i32 = ((s0 - s4) * 4096) + level_shift_and_half;
             const x0: i32 = t0 + t3;
             const x3: i32 = t0 - t3;
             const x1: i32 = t1 + t2;
@@ -2302,8 +2308,8 @@ pub const jpeg = struct {
             const tt3: i32 = m3 + r1 + r4;
 
             // >>17 to peel off both the 4096 scale and the 8x = 2^3 we
-            // accumulated across the two passes; result is the final u8
-            // sample after clamp.
+            // accumulated across the two passes, rounded to nearest by the
+            // half in t0 and t1; result is the final u8 sample after clamp.
             block[row * 8 + 0] = (x0 + tt3) >> 17;
             block[row * 8 + 1] = (x1 + tt2) >> 17;
             block[row * 8 + 2] = (x2 + tt1) >> 17;
@@ -3596,6 +3602,26 @@ pub const jpeg = struct {
         return .{ .mean = _f64(total) / _f64(compared), .largest = largest };
     }
 
+    /// Each colour channel's mean signed difference, `decoded` less `original`: a bias, where `pictureDifference`
+    /// measures a spread.
+    fn channelBias(original: []const u8, decoded: []const u8) [3]f64 {
+        var sums: [3]i64 = @splat(0);
+        var pixel: usize = 0;
+        while (pixel < original.len) : (pixel += 4) {
+            for (0..3) |channel| {
+                const original_value: i64 = original[pixel + channel];
+                const decoded_value: i64 = decoded[pixel + channel];
+                sums[channel] += decoded_value - original_value;
+            }
+        }
+        const pixel_count: f64 = _f64(original.len / 4);
+        var bias: [3]f64 = undefined;
+        for (&bias, sums) |*channel_bias, sum| {
+            channel_bias.* = _f64(sum) / pixel_count;
+        }
+        return bias;
+    }
+
     /// FNV-1a over `bytes`: the encoder's output pinned with no hashing module.
     fn fnv1a64(bytes: []const u8) u64 {
         var hash: u64 = 0xcbf29ce484222325;
@@ -3706,6 +3732,26 @@ pub const jpeg = struct {
         defer gpa.free(bytes);
         try expectEqual(@as(usize, 1104), bytes.len);
         try expectEqual(@as(u64, 0x47fa985cda18a158), fnv1a64(bytes));
+    }
+
+    test "jpeg: decoding is unbiased - at quality 100, full chroma, no channel's mean moves darker or lighter" {
+        // The encoder rounds every coefficient to nearest, and .NET's decoder reads its files with no channel's mean
+        // off by more than 0.03 (helmet_maps_plan.md, Dec 20). Our inverse DCT floored its last step until Dec 20:
+        // every sample half a step low on average - red a step low and blue 1.25 through JFIF's matrix. Measured
+        // here: R -1.06, G +0.03, B -1.27 before the fix, R -0.03, G +0.02, B +0.00 after.
+        const gpa: Allocator = testing_allocator;
+        const width: u32 = 64;
+        const height: u32 = 48;
+        const picture: []u8 = try encodeTestPicture(gpa, width, height);
+        defer gpa.free(picture);
+        const bytes: []u8 = try encode(gpa, picture, width, height, .{ .quality = 100, .chroma = .full });
+        defer gpa.free(bytes);
+        const decoded: Image = try decode(gpa, bytes);
+        defer decoded.deinit(gpa);
+        const bias: [3]f64 = channelBias(picture, decoded.pixels);
+        for (bias) |channel_bias| {
+            try std.testing.expect(@abs(channel_bias) < 0.25);
+        }
     }
 
     test "jpeg: rejects empty input" {

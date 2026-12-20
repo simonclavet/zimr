@@ -223,3 +223,15 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   a sample 0.42 low on average makes red -1.0, green +0.02 and blue -1.16 through JFIF's matrix. Not fixed: it is older
   than today, and fixing it moves every JPEG the engine decodes by about half a step - Simon is asked. For M2 it
   matters: the baker decodes the maps with our decoder before re-encoding them, so a baked map would carry it twice.
+* Dec 20 (15:40) - THE DECODER'S ROUNDING FIXED, on Simon's word in this session: "Yes, fix the rounding now, before
+  M2: add the rounding half in idctBlock in src/codecs.zig, rebake and re-pin helmet_proxy in assets/asset_corpus.txt,
+  and land it the usual way." `idctBlock`'s second pass adds half its last step (`1 << 16`) beside the level shift in
+  t0 and t1 - each of the eight outputs holds exactly one of them, once - so its `>> 17` rounds to nearest. A new test
+  (the test picture at q100 with full chroma, through our encoder and decoder: every channel's mean within 0.25)
+  failed on its own line before the fix (R -1.06, G +0.03, B -1.27) and passes after it (R -0.03, G +0.02, B +0.00).
+  Against .NET's decoder on the three real cats, no encoder involved: the mean difference 1.06 / 0.93 / 1.32 before,
+  0.20 / 0.07 / 0.33 after; red's and blue's bias -1.0 to -1.7 before, every channel's under 0.01 after. The largest
+  differences left (7 to 28) sit at colour edges: we repeat the halved chroma where .NET interpolates it. The one baked
+  file it moves is helmet_proxy, whose baker decodes the base colour: the same inputs and options, other bytes (239,873
+  -> 239,983; its texture is decimal text, and brighter values carry more digits), re-pinned. The corpus's other 21
+  are as they were. test-codecs 231/236 (5 skipped).
