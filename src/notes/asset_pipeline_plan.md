@@ -1,9 +1,10 @@
 # asset_pipeline_plan.md - zimr's assets baked by the build, one table, one mechanism
 
-STATUS (Dec 20, v1 FINAL, BEING IMPLEMENTED; v1.1 PROPOSED): every v1 decision agreed ("Agree, final. Implement" -
-Simon, Dec 19); S0 to S3 done. Dec 20: the reference compared again, difference by difference (section 3), and what is
-left reordered by the phone's numbers (section 6) - PROPOSED, D8 open (section 7). v1's own remaining steps (S3b 1-3,
-6, 7) go on; what is new (S3b 4-5, the order after S3b) waits for D8. The journal (section 10) says what is next.
+STATUS (Dec 20, v1 FINAL, BEING IMPLEMENTED; v1.1 LISTED BACK): every v1 decision agreed ("Agree, final. Implement"
+- Simon, Dec 19); S0 to S3 done. Dec 20: the reference compared again, difference by difference (section 3), what is
+left reordered by the phone's numbers (section 6), and D8 decided ("Helmet maps first, Geno's character when his pages
+feel slow"). v1.1's decisions are listed back for Simon's agreement (section 7); nothing new starts before it. The
+journal (section 10) says what is next.
   * D1 DECIDED (section 7): measure first, then the mechanism and mocap - version 1 is S0 to S4. PBR models and
     textures are version 2.
   * D2 DECIDED: split by baker - the codec bakers' files in the cache, the clips checked in, one corpus over both.
@@ -524,8 +525,8 @@ One copy of each source, under `assets/` by kind, each moved in the stage that b
 
 Each stage ends green - lint, the tests its change reaches, the pages it touches compiled for the web, every replaced
 file proved equal - and is reread before the next begins. S0 to S3 are done (the journal holds each one's checks);
-what is left is ordered by what the phone measured (2.3) - PROPOSED Dec 20, D8 open (section 7). D1's order, S4 before
-version 2, holds until D8 is answered.
+what is left is ordered by what the phone measured (2.3), as D8 decided (Dec 20): S3b closes version 1, the helmet's
+maps come next, Geno's character once his pages feel slow.
 
 * **S0 MEASURE - DONE (Dec 19).** No pipeline yet. A native program (ReleaseFast) and a page (ReleaseSmall, on Simon's
   phone) that run every embedded asset's real loader and print milliseconds and bytes: BVH -> take, FBX -> skinned
@@ -558,7 +559,7 @@ version 2, holds until D8 is answered.
   2. vk_host_test's embedded getup.zclip read through its row (`flex2_getup`). EXIT: vk-host-test's clip checks pass.
   3. D5's moves for version 1's kinds, lowercased, a README beside each collection keeping the old names: the captures
      to `assets/mocap/lafan1/` and `assets/mocap/<collection>/`, the robot models to `assets/robots/`, the checked-in
-     clips to `assets/baked/`; with D8 (a) or (c), Geno's FBX, stance and bind pose to `assets/characters/geno/` and
+     clips to `assets/baked/`; and, with D8, Geno's FBX, stance and bind pose to `assets/characters/geno/` and
      the Mixamo files to `assets/characters/mixamo/` too (moved now, baked in S4 or never). The copy
      `src/tests/fixtures/robot/geno_stance.bvh` deleted. Each move posted on the board before it lands (9).
   4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line.
@@ -586,11 +587,7 @@ version 2, holds until D8 is answered.
 
 ## 7. Decisions
 
-**Open (Dec 20), asked one at a time:**
-* **D8: what follows S3.** (a) S3b, then S5's maps; S4 once the pages that load Geno are felt to start slowly -
-  RECOMMENDED: the phone's order, the largest cost first (565 ms against 59). (b) S3b, then S4, then version 2 - D1's
-  order. (c) S3b, then the asset work rests - the robot plan is the current one - until a page's start is felt. With
-  (a) or (c), Geno's and the Mixamo files move in S3b (D5), not in S4.
+**Open:** none - D8 decided, and v1.1's decisions listed back for Simon's agreement (Dec 20).
 
 **Proposed with D8, taken unless Simon says otherwise at its read-back:** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
@@ -610,7 +607,8 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * **D1 (Dec 19): (a)** - "Measure first, then the mechanism and mocap." Version 1 is S0 to S4: the measurements, the
   mechanism on what is baked already, takes, clips and Geno's skinned mesh. PBR models (S5) and textures (5.8) are
   version 2, planned again once S0 has measured the helmet's decode on the phone. Rejected: every kind at once (b),
-  models and textures first (c), the mechanism alone (d).
+  models and textures first (c), the mechanism alone (d). Its order AMENDED by D8 (Dec 20), once S0 had measured:
+  version 1 ends at S3b, and Geno's skinned mesh waits for his pages to feel slow.
 * **D2 (Dec 19): (a)** - "Split by baker: cache for codec bakers, clips checked in." Takes, Geno's skinned mesh and
   the proxy meshes are baked into the zig cache and never enter git; the clips, whose baker needs the robot family,
   stay in the tree, embedded from it; one corpus (5.4) pins both, and its refresh rebakes the clips in place.
@@ -640,6 +638,11 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   `Project.App.assets` from S1, the same code zimr's examples run; each package's corpus and `tree` store beside its
   own table; zimr's bakers published to projects; `Project.bakeMesh` kept on a row; the template gains `assets/`
   (5.7). Rejected: zimr's own examples first (b).
+* **D8 (Dec 20): (a)** - "Helmet maps first, Geno's character when his pages feel slow." After S3, S3b closes version 1
+  - version 1 is S0 to S3b - and version 2 begins with the helmet's maps (S5), the largest cost a page pays at its
+  start (565 ms on the phone). Geno's character (S4: 59 ms, three pages) waits until his pages feel slow; his files and
+  the Mixamo files move in S3b with the other sources (D5). Amends D1's order. Rejected: S4 before version 2, as D1
+  had it (b); the asset work resting after S3b (c).
 
 ## 8. Risks
 
@@ -929,3 +932,7 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   paths unchecked, files no row names unseen - both taken, with their dep files and per-kind defaults for later (3.3).
   Section 6 reordered by the phone's numbers: S3b closes version 1, S5 becomes the helmet's maps and comes before S4,
   the sound's decode is the sound plan's. 5.8 gained the wasm memory's side of T2 against T3. PROPOSED, D8 asked first.
+* Dec 20 - D8 DECIDED (a): "Helmet maps first, Geno's character when his pages feel slow." Section 6's order is the
+  plan's, D1's order amended, the character files' move in S3b confirmed. v1.1's decisions listed back for Simon's
+  agreement: D8, what 3.3 takes with its defaults, S5 as the maps alone, the Vorbis decode handed on, section 9's two
+  new rules.
