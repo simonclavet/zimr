@@ -1628,3 +1628,17 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   restart, the GPU's cap) still holds it. Each run starts from scratch: nothing else changes. `run_fifteenth.bat`
   reordered in the recipes and beside the trainer (CRLF kept), the night's end written in the filter's console.
 
+- Dec 20, 16:48: GU1 FIXED TWICE, GU3's FIRST ITEM BUILT, TONIGHT's TRAINER FINAL. (1) The probe's episodes did not run
+  whole: `track.Judging` gives every judged fleet the judge's task, whose episodes end at SuperMimic's fall against the
+  held reference - a body rising off the lying reference was ended as fallen, so no stand could ever be counted. Found
+  by the probe's new count of early ends: last night's policy had 18 of 32 ended, the first at 7.3 s, and every limp
+  fall ended at its first decision (the falls clip's metres measured from lying). The probe now puts the judged
+  fleet's own limits past reach once it is made. (2) A stand is held on the floor (some body's lowest point within
+  5 cm): bodies flung 2 m up had counted. GET-UPS FROM LIMP FALLS (`judgeGetUpsFromFalls`, `limpFallsClip`): 32 seeded
+  limp falls off the first judged clip's standing frames, on in tonight's get-up run and in every `--judge-saved`.
+  THE BASELINE, last night's N14-2 policy on the fixed probes: 0 of 32 stood from lying (its roots never above
+  0.33 m), 0 of 32 from the falls - where two of the four kept bodies were THROWN 2 m UP. OPEN: why - the servo on a
+  limp pose, joints left past their ranges snapped back? To look at with the captures (g2_view/n14_2_final). Tonight's
+  trainer (sha256 8a09f997...) gated again 16:35-16:41: the three unchanged runs equal to the morning's, the get-up
+  run whole; the get-up run first in the queue (Simon: "(a) Get-up first").
+
