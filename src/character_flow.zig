@@ -40,6 +40,8 @@ const indexOf = std.mem.indexOf;
 const eql = std.mem.eql;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const asBytes = std.mem.asBytes;
+const Md5 = std.crypto.hash.Md5;
+const bytesToHex = std.fmt.bytesToHex;
 const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -3879,23 +3881,50 @@ fn takesAreBitwiseEqual(left: Take, right: Take) bool {
     return same_parents and same_offsets and same_clock and same_positions and same_rotations;
 }
 
-test "the trainer's four minute takes, baked, make the very take their BVH text makes - bit for bit, every frame" {
+/// The MD5 of everything a take holds, as bytes: each name with a zero after it, the parents, the offsets, the clock,
+/// every frame's positions and rotations.
+fn takeDigest(take: Take) [32]u8 {
+    var hash: Md5 = .init(.{});
+    for (take.skeleton.names) |name| {
+        hash.update(name);
+        hash.update("\x00");
+    }
+    hash.update(sliceAsBytes(take.skeleton.parents));
+    hash.update(sliceAsBytes(take.skeleton.offsets));
+    hash.update(asBytes(&take.frame_count));
+    hash.update(asBytes(&take.frame_seconds));
+    hash.update(sliceAsBytes(take.local_positions));
+    hash.update(sliceAsBytes(take.local_rotations));
+    var digest: [Md5.digest_length]u8 = undefined;
+    hash.final(&digest);
+    return bytesToHex(digest, .lower);
+}
+
+test "the trainer's four minute takes, baked, make the take their BVH text made before takeFromCapture - bit for bit" {
     const gpa: Allocator = testing_allocator;
-    // Each capture's text, and its whole-file take from the table: what readTake reads today, what it would read baked.
-    const captures = [_][2]assets.Asset{
-        .{ assets.dance1_bvh, assets.dance1 },
-        .{ assets.fall_and_get_up_bvh, assets.fall_and_get_up },
-        .{ assets.walk_bvh, assets.walk },
-        .{ assets.run_bvh, assets.run },
+    // Each capture's text, its whole-file take from the table, and `takeDigest` of readTake's take of the text as
+    // readTake was at c2790470, before it was split into the parse and takeFromCapture - measured there, Dec 20, the
+    // night's takes until then: the split must leave the trainer's numbers where they were, and so must the bake.
+    const Capture = struct { text: assets.Asset, baked: assets.Asset, before_the_split: []const u8 };
+    const captures = [_]Capture{
+        .{ .text = assets.dance1_bvh, .baked = assets.dance1, .before_the_split = "b30feda2ffab0e68297141f3f42b3741" },
+        .{
+            .text = assets.fall_and_get_up_bvh,
+            .baked = assets.fall_and_get_up,
+            .before_the_split = "8662073e4974a4fd059abfc8b7ceb013",
+        },
+        .{ .text = assets.walk_bvh, .baked = assets.walk, .before_the_split = "2403b34886f4d83c3c1781bbcbc3c238" },
+        .{ .text = assets.run_bvh, .baked = assets.run, .before_the_split = "7e6ae583202863ba4a3869392ecae220" },
     };
     for (captures) |capture| {
-        var from_text: Take = try readTake(gpa, capture[0].bytes(), .{});
+        var from_text: Take = try readTake(gpa, capture.text.bytes(), .{});
         defer from_text.deinit(gpa);
-        var baked: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, capture[1].bytes());
+        var baked: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, capture.baked.bytes());
         defer baked.deinit();
         var from_baked: Take = try takeFromCapture(gpa, baked, .{});
         defer from_baked.deinit(gpa);
         try expect(from_text.frame_count > 0);
+        try expectEqualStrings(capture.before_the_split, &takeDigest(from_text));
         try expect(takesAreBitwiseEqual(from_text, from_baked));
         // And the comparison sees one bit: the last rotation's lowest bit flipped is another take.
         const last_rotation: *Quat = &from_baked.local_rotations[from_baked.local_rotations.len - 1];
