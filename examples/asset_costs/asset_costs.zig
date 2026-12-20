@@ -1,10 +1,12 @@
 //! asset_costs - what each kind of asset costs to load, measured where the code runs (asset_pipeline_plan.md, S0).
 //!
 //! Every row is a loader a page or the trainer runs today, on the very bytes they embed: a PNG decoded, the UI's font
-//! baked into an atlas, the PBR helmet's glTF parsed, its mesh given tangents and each of its five maps decoded, BVH
-//! captures parsed and one read as a take, Geno's FBX made a skinned model, two robots' MJCF built into models, the
-//! sample's Vorbis decoded whole, the get-up capture copied onto Geno, and the same capture retargeted onto
-//! humanoid_flex2 by inverse kinematics. One row a frame, so the page keeps drawing between them; a row's clock covers
+//! baked into an atlas, the PBR helmet's glTF parsed, its mesh given tangents and each of its five maps decoded - then
+//! the base colour decoded again, one map uploaded, the helmet pages' renderer made and their whole glTF load, so the
+//! helmet's start is measured whole and in its parts (helmet_maps_plan.md, M0) - BVH captures parsed and one read as a
+//! take, Geno's FBX made a skinned model, two robots' MJCF built into models, the sample's Vorbis decoded whole, the
+//! get-up capture copied onto Geno, and the same capture retargeted onto humanoid_flex2 by inverse kinematics. One row
+//! a frame, so the page keeps drawing between them; a row's clock covers
 //! its loader alone - what the loader needs first (a parsed document, a built robot) is made before the clock starts.
 //!
 //! Built for the phone (`zig build asset-costs -Dplatform=web -Dmode=release`) the table says what a page pays; built
@@ -39,6 +41,9 @@ const helmet_glb = @embedFile("costs_helmet.glb");
 const tiles_png = @embedFile("costs_tiles.png");
 const flex2_xml = @embedFile("costs_humanoid_flex2.xml");
 const geno_xml = @embedFile("costs_geno.xml");
+/// The PBR shaders the helmet pages' renderer is made with (the engine's WGSL, `wireEngineShaders` in build.zig).
+const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
+const pbr_fs_wgsl = @embedFile("pbr_fs.wgsl");
 /// The 20 s dance the pages embed since S2, baked by the asset pipeline (assets/assets.zon), and the get-up baked: the
 /// one beside its text (`getup_bvh`), so a text's parse and a take's load are measured on one capture.
 const dance_20s_take = @import("assets").dance1_from_20s.bytes();
@@ -127,6 +132,75 @@ fn decodeHelmetOcclusion(gpa: Allocator, f: *z.Frame) !f64 {
 fn decodeHelmetEmissive(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
     return decodeHelmetMap(gpa, .emissive);
+}
+
+/// The base colour decoded a second time, right after the five: the table's first JPEG decode pays the decoder's first
+/// touch of its code and its memory, and this one does not - the difference is that touch (helmet_maps_plan.md, M0).
+fn decodeHelmetBaseColorAgain(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return decodeHelmetMap(gpa, .base_color);
+}
+
+/// One decoded map uploaded as `pbr3d.Renderer.loadGltf` uploads it - a texture made and written, one level, 16 MB at
+/// 2048 x 2048 - its decode made before the clock starts.
+fn uploadHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, helmet_glb);
+    defer document.deinit();
+    const material: ?codecs.gltf.Material = pbr3d.firstPrimitiveMaterial(document);
+    const decoded: pbr3d.DecodedMap = pbr3d.decodeMaterialMap(gpa, document, material, .base_color) orelse
+        return error.MapNotDecoded;
+    defer decoded.deinit(gpa);
+    const started: f64 = z.monotonicMilliseconds();
+    var texture: z.WgpuTexture = .createFromPixels(f.gpu.device, f.gpu.queue, .{
+        .pixels = decoded.pixels,
+        .width = decoded.width,
+        .height = decoded.height,
+        .format = .rgba8_unorm_srgb,
+        .mag_filter_linear = true,
+        .min_filter_linear = true,
+        .address_mode = .repeat,
+        .label = "asset_costs_map",
+    });
+    const finished: f64 = z.monotonicMilliseconds();
+    texture.deinit();
+    return finished - started;
+}
+
+/// The PBR renderer the helmet pages make at their start (damaged_helmet's and pbr_demo's `initState`).
+fn helmetRenderer(gpa: Allocator, f: *z.Frame) !pbr3d.Renderer {
+    const gpu: *z.GpuFrame = f.gpu;
+    return pbr3d.Renderer.init(.{
+        .device = gpu.device,
+        .queue = gpu.queue,
+        .gpa = gpa,
+        .surface_format = gpu.backbuffer_format,
+        .depth_format = .depth24_plus,
+        .vs_wgsl = pbr_vs_wgsl,
+        .fs_wgsl = pbr_fs_wgsl,
+        .cull_mode = .back,
+    });
+}
+
+/// The renderer's own start: its pipelines, uniform buffers and fallback textures - the first half of a helmet page's
+/// start.
+fn makeHelmetRenderer(gpa: Allocator, f: *z.Frame) !f64 {
+    const started: f64 = z.monotonicMilliseconds();
+    var renderer: pbr3d.Renderer = try helmetRenderer(gpa, f);
+    const finished: f64 = z.monotonicMilliseconds();
+    renderer.deinit();
+    return finished - started;
+}
+
+/// Everything `loadGltf` does at a helmet page's start - the glTF parsed, its mesh built, its five maps decoded and
+/// uploaded - the second half of that start; the renderer made before the clock starts.
+fn loadHelmetWhole(gpa: Allocator, f: *z.Frame) !f64 {
+    var renderer: pbr3d.Renderer = try helmetRenderer(gpa, f);
+    defer renderer.deinit();
+    const started: f64 = z.monotonicMilliseconds();
+    var model: pbr3d.Model = try renderer.loadGltf(helmet_glb);
+    const finished: f64 = z.monotonicMilliseconds();
+    model.deinit();
+    return finished - started;
 }
 
 /// A capture's text parsed, as every page and the trainer parse theirs at start.
@@ -302,6 +376,10 @@ const page_measurements = [_]Measurement{
     .{ .label = "JPEG decode - helmet normal", .asset_bytes = helmet_glb.len, .run = decodeHelmetNormal },
     .{ .label = "JPEG decode - helmet occlusion", .asset_bytes = helmet_glb.len, .run = decodeHelmetOcclusion },
     .{ .label = "JPEG decode - helmet emissive", .asset_bytes = helmet_glb.len, .run = decodeHelmetEmissive },
+    .{ .label = "JPEG decode - base colour, again", .asset_bytes = helmet_glb.len, .run = decodeHelmetBaseColorAgain },
+    .{ .label = "map upload - 2048 x 2048, one level", .asset_bytes = helmet_glb.len, .run = uploadHelmetMap },
+    .{ .label = "PBR renderer - the helmet pages'", .asset_bytes = 0, .run = makeHelmetRenderer },
+    .{ .label = "glTF load, whole - helmet + 5 maps", .asset_bytes = helmet_glb.len, .run = loadHelmetWhole },
     .{ .label = "baked take load - 20 s dance (pages)", .asset_bytes = dance_20s_take.len, .run = loadDance20sBaked },
     .{ .label = "BVH parse - get-up", .asset_bytes = getup_bvh.len, .run = parseGetup },
     .{ .label = "baked take load - get-up", .asset_bytes = getup_take.len, .run = loadGetupBaked },

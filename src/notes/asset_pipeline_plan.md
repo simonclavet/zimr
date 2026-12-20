@@ -561,8 +561,8 @@ maps come next, Geno's character once his pages feel slow.
      clips to `assets/baked/`; and, with D8, Geno's FBX, stance and bind pose to `assets/characters/geno/` and
      the Mixamo files to `assets/characters/mixamo/` too (moved now, baked in S4 or never). The copy
      `src/tests/fixtures/robot/geno_stance.bvh` deleted. Each move posted on the board before it lands (9).
-  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line. DONE
-     Dec 20, with step 3.
+  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its
+     line. DONE Dec 20, with step 3.
   5. The table's completeness (3.3), in `asset-corpus`. EXIT: a file planted under `assets/` is listed; the eight of
      3.2 are listed (3.2 names their readers) - and the font nothing reads goes, on Simon's word. DONE Dec 20, but
      the font.
@@ -571,11 +571,11 @@ maps come next, Geno's character once his pages feel slow.
      sandbox") - its next session runs `zig build asset-corpus` there; WSL's Zig is too old (0.18.0-dev.753).
   7. asset_costs rebuilt and read on the phone once more, with the get-up's baked take.
   EXIT of version 1: every EXIT above met; each source of version 1's kinds once in the tree, at a lowercase path.
-* **S5 THE HELMET's MAPS (version 2's first stage; it was "models").** 565 ms on the phone, the largest cost a page
-  pays at its start. Planned again before it starts, with the plan's procedure, from 2.3 and 5.8: its first decision
-  is T2 or T3 (5.8), then T1 where a page draws the maps small, T4 or T5 only for a need measured after those. The
-  glTF's own parse and mesh (9.5 ms together) ask for no model format: ZMODL001 waits for a model that does. EXIT: the
-  helmet page's start on the phone, against 565 ms.
+* **S5 THE HELMET's MAPS (version 2's first stage; it was "models"; its own plan: `helmet_maps_plan.md`).** 565 ms on
+  the phone, the largest cost a page pays at its start. Planned again before it starts, with the plan's procedure, from
+  2.3 and 5.8: its first decision is T2 or T3 (5.8), then T1 where a page draws the maps small, T4 or T5 only for a need
+  measured after those. The glTF's own parse and mesh (9.5 ms together) ask for no model format: ZMODL001 waits for a
+  model that does. EXIT: the helmet page's start on the phone, against 565 ms.
 * **S4 CHARACTERS, once the start of the pages that load Geno is felt** (his FBX: 59 ms on the phone, three pages):
   `bake_character`, ZCHAR001, `SkinnedModel.fromBaked`. EXIT: the skinned mesh's vertices, weights and bind pose equal
   to the FBX path's; geno_dance on the phone, side by side with the build before.
@@ -651,6 +651,14 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   go. Not moved to `assets/robots/`: the tests' 41 `@embedFile`s inside `src/` cannot reach `assets/`, and rewriting
   them would touch 22 files of the robot family. Refines D5 for the robot models. Rejected: all of them under
   `assets/robots/`, the 41 reads rewritten (b); the copies kept (c).
+* **D10 (Dec 20)** - "I think I am willing to try to make our system as simple and uniform as possible, and use
+  assets everywhere, even if sometimes it does not really give anything." Every file a program or a test reads goes
+  through the table, baked or not: uniformity is reason enough. Read as (to confirm at the next read-back): S6 - the
+  rest of the sources read through the table - is the plan's, no longer waiting for a measured need, and the
+  completeness notes become failures when it ends; a file that stays where its tests hold it (D9's robot models) is
+  still read through its row - the robot family's 41 `@embedFile`s included, in the robotgpu session's files, with
+  its agreement and at a time it chooses. Bakes made for SPEED (S7) still wait for a measured need: D10 is about where
+  every file is read from, not about baking.
 
 ## 8. Risks
 
@@ -913,7 +921,8 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * Dec 19 (23:10) - S0's PHONE COLUMN (Simon's screenshot of asset_costs.html, the 16:31 build): in section 2.3 with
   the line a kind - bake it or not. Takes vindicated (4.8 ms baked against 69.8 parsed); the helmet's maps (565 ms) are
   version 2's first target; Geno's FBX (59 ms) waits; the whole-sample Vorbis decode (813 ms) is the sound plan's.
-* Dec 20 (04:10) - CORRECTION: the 15 pages whose reads became `@import("assets").<row>.bytes()` in 64102890 (asset_costs,
+* Dec 20 (04:10) - CORRECTION: the 15 pages whose reads became `@import("assets").<row>.bytes()` in 64102890
+  (asset_costs,
   dance_track, flow_player, geno_dance, geno_fit, geno_lab, geno_mirror, geno_ppo, geno_track, geno_train,
   getup_frames, getup_train, mocap_viewer, robotgpu_sidebyside, track_train) were NOT compiled before the merge, though
   its commit and the entries above say "check with the 17 pages". `check -Dfocus` compiles an example's page only when
@@ -1015,3 +1024,5 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * Dec 20 - Simon: "Leave the Linux check for the cloud sandbox." R3 (step 6) waits for a sandbox session: there,
   `zig build asset-corpus` must hold the 22 rows as on Windows. Left of S3b: step 7, the asset_costs page read on the
   phone (sent 12:17). Version 1 closes with those two; S5, the helmet's maps, is planned next.
+* Dec 20 - D10 (Simon, with the helmet plan's H1): assets everywhere, uniformity reason enough - recorded in section 7
+  with how it reads; the helmet plan (`helmet_maps_plan.md`) asks H2 next.
