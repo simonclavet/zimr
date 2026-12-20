@@ -3165,9 +3165,9 @@ fn addVulkanHostTest(
     const test_options: *Options = b.addOptions();
     test_options.addOption(bool, "long_checks", inputs.long_checks);
     test_mod.addOptions("vk_host_test_options", test_options);
-    // Geno's get-up clip, embedded: the tracking check then runs wherever the test does - a machine that is handed the
-    // executable alone has no examples folder beside it.
-    test_mod.addAnonymousImport("geno_getup_zclip", .{ .root_source_file = b.path("examples/geno_ppo/getup.zclip") });
+    // Geno's get-up clip, embedded from the asset table's row (`geno_getup`): the tracking check then runs wherever the
+    // test does - a machine that is handed the executable alone has no examples folder beside it.
+    test_mod.addImport("assets", inputs.assets.module("vk_host_test", &.{"geno_getup"}));
     // The checks are the file's `test` blocks, run by zimr's test runner: some alone with `--filter=TEXT`, chosen when
     // the binary runs - one compiled test serves every filter (`-Dtest-filter` passes it) - each one's time recorded
     // by the build, and each one's leaks found by the testing allocator.
@@ -8025,7 +8025,14 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "geno_dance",
             .title = "zimr - geno + mocap",
-            .assets = &.{ "dance1_from_20s", "geno_stance", "geno_fbx", "drop_kick_fbx", "humanoid_xml" },
+            .assets = &.{
+                "dance1_from_20s",
+                "geno_stance",
+                "geno_fbx",
+                "drop_kick_fbx",
+                "humanoid_xml",
+                "humanoid_flex2_xml",
+            },
             .configure = configureGenoDance,
         },
         .{

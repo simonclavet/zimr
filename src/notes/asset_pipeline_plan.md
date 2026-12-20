@@ -987,3 +987,7 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   and dry-run on the GPU on a portable trainer of this tree: its judge.csv (24 rows x 29 columns) and generation.csv
   (16 x 10) EQUAL, cell for cell, to the leader's dry run on b6c5245f (only the minutes columns left out, as the leader
   asked). Checks: test-character_flow, geno-trainer-layout, check, lint.
+* Dec 20 (10:14) - Simon: "Switch geno_dance to the fixed flex2 fixture." geno_dance's flex robot is the table's
+  `humanoid_flex2_xml` (the fixture, with Sep 26's lowered soles and heels), its own older copy deleted - geno_dance
+  keeps no robot file of its own. Step 2 written (vk_host_test's clip through the `geno_getup` row); its first device
+  run, unfiltered, ran every check for 18 minutes before I stopped it - the two checks that read the clip run instead.

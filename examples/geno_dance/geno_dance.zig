@@ -70,6 +70,9 @@ const geno_fbx = @import("assets").geno_fbx.bytes();
 const dance_take = @import("assets").dance1_from_20s.bytes();
 /// The stock MJCF humanoid, the robot the retarget panel can switch to (`robot_use_stock`).
 const stock_humanoid_xml: []const u8 = @import("assets").humanoid_xml.bytes();
+/// humanoid_flex2, the Geno-shaped robot the panel shows by default - the fixture every page and test reads, its
+/// soles below the ankles and a heel on each foot (the Sep 26 fix).
+const flex2_humanoid_xml: []const u8 = @import("assets").humanoid_flex2_xml.bytes();
 /// Character two: a Mixamo export that is SELF-CONTAINED - two skinned meshes, a 65-joint
 /// `mixamorig:` skeleton, and its own animation in its second take.
 ///
@@ -1763,7 +1766,7 @@ fn initRobot(gpa: Allocator, s: *State) !void {
     s.robot_doc = try z.codecs.xml.parse(gpa, if (s.robot_use_stock)
         stock_humanoid_xml
     else
-        @embedFile("humanoid_flex2.xml"), null);
+        flex2_humanoid_xml, null);
     s.robot_spec = try mjcf.readRobot(gpa, &s.robot_doc);
     s.robot = try z.robot_mjcf.build(gpa, &s.robot_spec, .{});
     s.robot_data = try z.robot.Data.init(gpa, &s.robot.model);
