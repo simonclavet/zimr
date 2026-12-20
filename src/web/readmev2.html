@@ -106,6 +106,9 @@
                 <a href="#fluid">a fluid on the gpu</a>
                 <a href="#robot">a robot</a>
                 <a href="#mocap">motion capture</a>
+                <a href="#fit">a network learns</a>
+                <a href="#flow">flow matching</a>
+                <a href="#sound">sound</a>
                 <a href="#launcher">every flagship, one page</a>
                 <a href="#docs">tutorials</a>
                 <a href="#limits">status</a>
@@ -490,6 +493,87 @@ while (s.accumulator &gt;= timestep) : (s.accumulator -= timestep) {
             <figure class="demo-embed" data-demo="geno_dance/">
                 <iframe title="geno_dance - a capture on a skinned character and on a MuJoCo robot"></iframe>
                 <figcaption>Live: a dance capture on Geno and on the robot. <a href="geno_dance/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="fit">A network learns what you draw</h3>
+
+            <p>
+                Draw a curve and a small network learns it as you watch. A toggle trains it on the GPU or on the CPU;
+                on the CPU, the GPU's own kernels run through their CPU twin inside a job - a Web Worker in a browser, a
+                thread natively - so the page keeps its sixty frames a second, and a breakpoint in a kernel stops in the
+                very code the GPU runs. The job, on the CPU's side:
+            </p>
+
+            <pre><code class="language-zig">pub fn trainSteps(
+    gpa: Allocator,
+    header: TrainHeader,
+    payload: []const u8,
+    out: *Io.Writer,
+) !void {
+    ...
+    var pipe: Pipe = .initCpu();
+    const network: *Network = try Network.init(gpa, &amp;pipe, spec);
+    defer network.deinit();
+    ...
+    network.setBatch(&amp;inputs, payload_floats[state_floats..][0..sketch.sample_count]);
+    network.trainSteps(header.step_count);
+    ...
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="zimrnum_fit/">
+                <iframe title="zimrnum_fit - draw a curve, a network learns it"></iframe>
+                <figcaption>Live: draw with the pointer; the network fits your curve. <a href="zimrnum_fit/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="flow">Noise flowing into a drawing</h3>
+
+            <p>
+                Draw a density and watch Gaussian noise flow into it: flow matching in one dimension, its velocity
+                field worked out exactly, counted from noise-to-data pairs, or learned by a network - and the mean
+                flows beside it (Improved Mean Flows, MeanFlow), each checked against the exact answer. The exact mean
+                flow is a chord's slope, and its limit the velocity:
+            </p>
+
+            <pre><code class="language-zig">pub fn averageVelocity(mixture: Mixture, time: f64, place: f64, landing_time: f64) f64 {
+    const chord_length: f64 = time - landing_time;
+    const is_the_boundary: bool = chord_length &lt; shortest_chord;
+    if (is_the_boundary) {
+        return answerAt(mixture, time, place).velocity;
+    }
+    const landing: f64 = pathPlace(mixture, time, place, landing_time);
+    return (place - landing) / chord_length;
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="zimrnum_flow/">
+                <iframe title="zimrnum_flow - noise flowing into a drawn density"></iframe>
+                <figcaption>Live: the noise flows into the drawing. <a href="zimrnum_flow/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="sound">Sound</h3>
+
+            <p>
+                The mixer is zimr's own: voices with their volume, pan and pitch, rendered on Windows' audio thread, in
+                a browser's audio worklet running a second copy of the app's module, or headless into a WAV file. This
+                keyboard lays the notes out so that a chord has one shape in every key - fifths to the right, thirds on
+                the diagonals - and plays them in Shepard tones.
+            </p>
+
+            <pre><code class="language-zig">f.mixer.setInstrument(z.mixer.shepard_instrument);
+...
+switch (after) {
+    .silent => _ = f.mixer.sendNote(.{ .key = sound_key, .is_down = false }),
+    ...
+    .full => _ = f.mixer.sendNote(.{
+        .key = sound_key,
+        .is_down = true,
+        .velocity = full_velocity,
+        .pressed_at_ms = pressed_at_ms,
+    }),
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="magic_isomorphic_keyboard/">
+                <iframe title="magic_isomorphic_keyboard - the computer keyboard as an instrument"></iframe>
+                <figcaption>Live: click into it for sound, then play the keys. <a href="magic_isomorphic_keyboard/">open &#8599;</a></figcaption>
             </figure>
 
             <h3 id="launcher">Every flagship, one page</h3>

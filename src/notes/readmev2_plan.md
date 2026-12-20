@@ -508,3 +508,13 @@ posted on the board first); the browser check posted on the board, since it runs
   "controls" content taller than its viewport); fluid_sort's counter reads 0 fps in the hidden pane; geno_dance's
   panel and a white inset crowd its box, and its skinned mesh is off by default.
 - **Dec 20 - P3 to be committed on Simon's word** ("Commit Phase 3 now"): `ready` sent to the leader.
+- **Dec 20, 16:34 - P3 in main** (2d7f30a1, pushed). **P4 begun:** zimrnum_fit, zimrnum_flow and
+  magic_isomorphic_keyboard put in place before the launcher, three links, three sources in doc-sync's row: all fifteen
+  demos on the page, 3,219 words (950 in code) - under a quarter of the old page. Building the three in release.
+- **Dec 20, 16:35 - P4's build and browser check:** 474/474 steps (the three in release); doc-gate 19 pages;
+  doc-sync readmev2.html 194 lines, 0 drifted. In the preview pane all three run in their boxes: zimrnum_fit (its
+  drawing, the network's curve, its loss, "the training runs on a Web Worker"), zimrnum_flow (the noise flowing into
+  the drawing), magic_isomorphic_keyboard (its start screen, as audio needs a gesture; pressed, the keyboard, "output:
+  zimr's renderer, in the audio worklet" - no key played). FOR THE TWEAKS: zimrnum_flow prints the same small-window
+  ui.window warning as physics_sidebyside.
+- **Dec 20 - P4 to be committed on Simon's word** ("Do it", to "commit Phase 4 now?"): `ready` sent to the leader.

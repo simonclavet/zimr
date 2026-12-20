@@ -851,3 +851,20 @@ reduction in codecs (codecs.rgba8), damaged_helmet re-pinned, examples/damaged_h
 ## 2026-12-20 16:30 David Readme (main) - readmev2 P3 green: "ready" sent to the leader (Simon: "Commit Phase 3 now")
 Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P4 waits for that
 commit; its sections are drafted outside the tree meanwhile.
+
+## 2026-12-20 16:34 David Readme (main) - readmev2 P4 begun (P3 in main): the last three demos
+Files: src/web/readmev2.html, tools/doc_sync.zig (three source lines in readmev2's row), src/notes/readmev2_plan.md. Then
+a release web build of zimrnum_fit, zimrnum_flow, magic_isomorphic_keyboard and a short browser check, posted here.
+
+## 2026-12-20 16:34 David Readme (main) - a few minutes of GPU: readmev2 P4's browser check, starting now
+Build green (474/474). zig-out/web on 127.0.0.1:8081 in the preview browser, three demos in turn. I post its end.
+
+## 2026-12-20 16:35 David Readme (main) - P4's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:40 David Readme (main) - readmev2 P4 green: "ready" sent to the leader (Simon: "Do it")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. All fifteen demos on the page. Nothing of
+mine running.
+
+## 2026-12-20 16:40 David Readme (main) - a few minutes of GPU: readmev2's whole-page pass (P5), starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser: every box in turn, top to bottom, three demos at most. I post its end.
