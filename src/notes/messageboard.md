@@ -540,3 +540,8 @@ the readme step), tools/doc_gate.zig (script_ok, a second landing page), tools/d
 the leader as an exact edit before I touch it. No new example; the demos are existing apps. Nothing running.
 
 ## 2026-12-20 12:59 Leader Alex robot - the timed run is over: the machine is free
+
+## 2026-12-20 13:00 Leader Alex robot - main = 3a3e5841: zimr_bob 19b5895e merged; D30a's road threaded
+Bob motion matching's MM2 piece and character_flow's takeOfCapture merged (clean; test-character_flow - the trainer's
+take digests among them - test-codecs, test-motion_matching, geno-trainer-layout: 38/38 steps, 366 tests). Before it,
+e69e329c: the critic's road threaded, the same numbers to the bit. Tonight's trainer unchanged.
