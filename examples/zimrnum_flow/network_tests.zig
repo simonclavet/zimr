@@ -9,10 +9,12 @@
 
 const std = @import("std");
 const zm = @import("zm");
+const choices = @import("choices.zig");
 const exact = @import("exact.zig");
 const network = @import("network.zig");
 const particles = @import("particles.zig");
 const target = @import("target.zig");
+const tour = @import("tour.zig");
 
 const Random = std.Random;
 const sliceAsBytes = std.mem.sliceAsBytes;
@@ -522,6 +524,45 @@ test "zimrnum_flow network: the batch's rows read back - jump rows first, (r, t)
         shown_jump_rows += @intFromBool(shows_a_jump);
     }
     try expectEqual(jump_rows / network.shown_batch_row_stride, shown_jump_rows);
+}
+
+test "zimrnum_flow network: the tour - each stop's board the panel's own values, the same each time it is asked" {
+    // Every stop, in the order "Next" takes them from the first (`tour.next`), once each: its board a pure function -
+    // asked twice, the same - and nothing on it the panel would not set by hand: the probe on the board, between its
+    // earliest time and t = 1, as a drag leaves it; r at or before t and on the 64ths, where the handle snaps; jumps
+    // only through a field that has them (`choices.jumpsAreOffered`) - the network's only when the stop sets its
+    // method, and to a mean flow's - and a method's output with it. Each with its title, figure and paragraph.
+    var stop: ?tour.Stop = .pairs;
+    var stops_taken: usize = 0;
+    while (stop) |current| : (stop = tour.next(current)) {
+        try expectEqual(stops_taken, @backingInt(current));
+        stops_taken += 1;
+        const board: tour.Board = tour.board(current);
+        try expect(std.meta.eql(board, tour.board(current)));
+        const time_is_on_the_board: bool = board.probe_time >= choices.probe_earliest_time and board.probe_time <= 1.0;
+        try expect(time_is_on_the_board);
+        const place_is_on_the_board: bool = board.probe_place >= target.lowest_x and
+            board.probe_place <= target.highest_x;
+        try expect(place_is_on_the_board);
+        const landing_is_before_the_point: bool = board.probe_landing_time >= 0.0 and
+            board.probe_landing_time <= board.probe_time;
+        try expect(landing_is_before_the_point);
+        try expect(choices.isOnTheSixtyFourths(board.probe_landing_time));
+        const network_learns_a_mean_flow: bool = if (board.method) |method| method.isAMeanFlow() else false;
+        const jumps: bool = board.along == .average_velocity;
+        if (jumps) {
+            try expect(choices.jumpsAreOffered(board.source, network_learns_a_mean_flow));
+        }
+        const reads_the_network: bool = board.source == .network;
+        if (reads_the_network) {
+            try expect(board.method != null);
+        }
+        try expectEqual(board.method == null, board.output == null);
+        try expect(tour.title(current).len > 0);
+        try expect(tour.figure(current).len > 0);
+        try expect(tour.paragraph(current).len > 0);
+    }
+    try expectEqual(tour.stop_count, stops_taken);
 }
 
 test "zimrnum_flow network: a mean flow at a share of 0 lays flow matching's rows, bit for bit (D18)" {

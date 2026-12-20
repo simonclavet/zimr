@@ -18,12 +18,14 @@ const std = @import("std");
 const z = @import("zimr");
 const zm = @import("zm");
 const common = @import("example_common");
+const choices = @import("choices.zig");
 const counting = @import("counting.zig");
 const exact = @import("exact.zig");
 const kernels = @import("kernels.zig");
 const particles = @import("particles.zig");
 const network = @import("network.zig");
 const target = @import("target.zig");
+const tour = @import("tour.zig");
 
 /// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line (claude.md).
 pub const panic = std.debug.FullPanic(common.reportPanic);
@@ -53,6 +55,14 @@ const ui = z.ui;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
+/// The panel's choices, read by its tour as well (`choices.zig`).
+const Background = choices.Background;
+const FieldSource = choices.FieldSource;
+const Pairing = choices.Pairing;
+const background_names = choices.background_names;
+const probe_earliest_time: f64 = choices.probe_earliest_time;
+const chord_end_steps: f64 = choices.chord_end_steps;
+
 /// The frame's share for refreshing the exact answer (the plan's 4.4): a row costs milliseconds, the whole grid far
 /// more than a frame.
 const exact_budget_ms: f64 = 3.0;
@@ -80,19 +90,21 @@ const drawing_strip_share_narrow: f64 = 0.25;
 const noise_strip_share: f64 = 0.1;
 const noise_strip_fill: f64 = 0.85;
 const strip_name_lift: f64 = 0.35;
+/// A PHONE's BOARD: this share of the page's height, the panel under it the rest - half, so that a section of the
+/// panel stays within a few heights of its window (U10; 0.55 until then).
+const narrow_board_share: f32 = 0.5;
 /// The board's time axis: ticks between the strips alone, and a label with the drawing's hint - shorter on a phone,
 /// where the long one is cut at both ends.
 const time_tick_values = [_]f64{ 0.0, 0.25, 0.5, 0.75, 1.0 };
 const time_tick_labels = [_][]const u8{ "0", "1/4", "1/2", "3/4", "1" };
 const time_label: []const u8 = "time t - drag in your drawing's strip to draw; its bars: where the dots landed";
 const time_label_narrow: []const u8 = "time t - drag in the left strip to draw";
-/// THE PROBE (the plan's section 8, R3a): where it starts - on the noise, the explainer's opening picture - the
-/// earliest time it can be dragged to (the pairs through a point at t = 0 say nothing), how many of the pairs through
-/// it are drawn, and its colours: the path white, the tangent - the velocity, where one Euler step lands - green, the
-/// chord - the average velocity to t = 0, where one jump lands - pink, the pairs violet, faint.
+/// THE PROBE (the plan's section 8, R3a): where it starts - on the noise, the explainer's opening picture - how many of
+/// the pairs through it are drawn, and its colours: the path white, the tangent - the velocity, where one Euler step
+/// lands - green, the chord - the average velocity to t = 0, where one jump lands - pink, the pairs violet, faint. The
+/// earliest time it is dragged to is the panel's (`choices.probe_earliest_time`).
 const probe_start_time: f64 = 1.0;
 const probe_start_place: f64 = 0.5;
-const probe_earliest_time: f64 = 1.0 / 64.0;
 const probe_pair_count: usize = 13;
 const probe_path_color: Color = z.colors.white;
 const tangent_color: Color = z.colors.emerald_400;
@@ -104,11 +116,10 @@ const probe_marker_radius: f32 = 5.0;
 /// Where one jump and one Euler step land together, the jump's marker rings the step's.
 const jump_marker_radius: f32 = 7.0;
 /// THE CHORD's END (the plan's 9.5, P1): a press this near its handle, in pixels, drags it; it snaps to the board's
-/// 64ths. The chord prolonged to t = 0 is drawn in this many dashes, its foot a diamond this wide (P1b); the
-/// derivative's legs (P4) this long in time; the identity's third term - (t - r) du/dt, the JVP's - in plum, the
-/// explainer's colour for it.
+/// 64ths (`choices.chord_end_steps`). The chord prolonged to t = 0 is drawn in this many dashes, its foot a diamond
+/// this wide (P1b); the derivative's legs (P4) this long in time; the identity's third term - (t - r) du/dt, the
+/// JVP's - in plum, the explainer's colour for it.
 const chord_grab_radius: f32 = 16.0;
-const chord_end_steps: f64 = 64.0;
 const foot_dash_count: usize = 12;
 const foot_marker_radius: f32 = 6.0;
 const leg_length: f64 = 0.08;
@@ -225,6 +236,10 @@ const network_color: Color = .{ .r = 251, .g = 146, .b = 60, .a = 255 };
 /// sky blue, the run before in faint grey, and a switch of machine as a violet line across.
 const chart_room: usize = 1024;
 const chart_height: f32 = 140.0;
+/// A phone's learning chart and jumps' triangle, smaller: there one section and the panel's headers share a few
+/// heights of its small window (`keepOneSectionOpen`).
+const chart_height_narrow: f32 = 100.0;
+const triangle_widest_side_narrow: f32 = 180.0;
 const smallest_measure_shown: f64 = 1.0e-4;
 const most_switches_shown: usize = 32;
 const field_gap_color: Color = network_color;
@@ -284,53 +299,15 @@ const activation_names = [_][]const u8{ "relu", "tanh" };
 const optimizer_names = [_][]const u8{ "Adam", "SGD" };
 /// The drawing's colour, as zimrnum_fit's.
 const drawing_color: Color = .{ .r = 96, .g = 165, .b = 250, .a = 255 };
-/// THE GUIDE's TEXT (`drawGuide`): what the board shows, why the colours matter, what flow matching is, what to try.
-const guide_the_dots: []const u8 = "Each dot starts on the right (t = 1) as a random draw of the bell curve " ++
-    "N(0, 1) - the noise, in the right strip - and travels left to t = 0, carried up or down by a velocity field: " ++
-    "a path's slope is its velocity. The bars in the left strip, beside your drawing, are where the dots land: the " ++
-    "field is right when they fill your curve. Drag in that strip to draw.";
-const guide_the_colours: []const u8 = "A dot's colour is where it started: blue at the noise's bottom, red at its " ++
-    "top. No dot ever passes another, so the colours land in order - in one dimension that order is the optimal " ++
-    "transport map, plotted under 'How well they landed'.";
-const guide_flow_matching: []const u8 = "Flow matching makes the field from pairs: a start e from the noise and " ++
-    "an end x from your drawing, joined by a straight line - tick 'the pairs' to see some. The velocity at a point " ++
-    "is the average slope e - x of the lines through it. The lines cross freely; the flow they average never " ++
-    "lets one dot pass another. Exact works that average out; counted averages random pairs in a grid; the " ++
-    "network learns it from the same pairs, its squared error at its least where it gives their average.";
-const guide_what_to_try: []const u8 = "Try 1 step with Euler: every dot lands on your drawing's mean - tick " ++
-    "'the sampler's paths' to see each road run straight there. Then jumps: each lands where it should. Then sort " ++
-    "the pairs: the paths go straight, and even 1 Euler step lands right. " ++
-    "Drag the white probe across the board: from it, one Euler step goes along the green tangent, one jump along " ++
-    "the pink chord to where its white path lands; the violet pairs through it average to the tangent's slope.";
+/// THE GUIDE's TEXT (`drawGuide`, U10): what the board shows and what the field is, in two short paragraphs - the
+/// tour carries the rest, a stop at a time, and a phone's panel has little room.
+const guide_the_board: []const u8 = "Each dot starts on the right as a draw of the noise and travels left to " ++
+    "t = 0 through a velocity field, into the bars beside your drawing - drag there to draw. Its colour is where " ++
+    "it started: no dot passes another, so the colours land in order - the optimal transport map.";
+const guide_the_field: []const u8 = "Flow matching makes the field from straight noise-to-data pairs, as their " ++
+    "average slope; a mean flow learns the average velocity over a whole jump, so that one jump crosses the " ++
+    "board. Take the tour, or drag the white probe and its pink handle.";
 
-/// WHAT THE BOARD SHOWS BEHIND ITS DOTS of the field it reads (the plan's 4.2, 9.6).
-const Background = enum(i32) {
-    density = 0,
-    velocity = 1,
-    /// The plan's 9.6: u to the probe's chord end r, where each point lands (x_hat), the jump's stretch - the exact
-    /// field's, r clamped to each cell's own time.
-    average_velocity = 2,
-    landing = 3,
-    stretch = 4,
-    /// |u_network - u_exact| to min(r, t), weighted by p_t (U6).
-    network_error = 5,
-    none = 6,
-};
-/// The backgrounds as the panel's list names them, in the order of `Background`.
-const background_names = [_][]const u8{
-    "density",
-    "velocity v",
-    "average velocity u to r",
-    "where it lands, x-hat",
-    "the jump's stretch",
-    "the network's error",
-    "none",
-};
-/// WHERE THE DOTS' FIELD COMES FROM (the plan's 4.10): the exact answer, counting, or the network.
-const FieldSource = enum(i32) { exact = 0, counted = 1, network = 2 };
-/// HOW THE PAIRS ARE MADE (the plan's 4.4, D7): each start with any end of the drawing - flow matching as it is
-/// trained - or with its own landing, T(e).
-const Pairing = enum(i32) { independent = 0, sorted = 1 };
 /// WHAT A PRESS ON THE BOARD DOES, decided where it starts (`drawWithThePointer`): in the drawing's strip it draws,
 /// between t = 0 and 1 it moves the probe - or, on its chord's handle, the chord's end - in the noise's strip
 /// nothing.
@@ -419,6 +396,20 @@ const State = struct {
     shows_exact_paths: bool,
     shows_sampler_paths: bool,
     shows_guide: bool,
+    /// THE PANEL's SECTIONS (the plan's D26), each open or shut, one at a time (`keepOneSectionOpen`) - the network's
+    /// is `shows_network`, the result area's a phone's alone - and THE TOUR's stop (`tour.zig`), none while it is not
+    /// running.
+    shows_results_section: bool,
+    shows_drawing_section: bool,
+    shows_field_section: bool,
+    shows_sampler_section: bool,
+    shows_probe_section: bool,
+    shows_behind_section: bool,
+    shows_learning_section: bool,
+    shows_workings_section: bool,
+    tour_stop: ?tour.Stop,
+    /// Whether the panel is a phone's, under the board (`Layout.is_narrow`): set as it is drawn, read by the tour.
+    panel_is_narrow: bool,
     /// THE PAIRS ON SHOW: the newest few counted pairs' e and x, in a ring - the next slot is the number taken so
     /// far, modulo the ring's size - and whether to draw them.
     shown_noise_xs: [shown_pair_capacity]f64,
@@ -821,6 +812,16 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .shows_exact_paths = true,
         .shows_sampler_paths = false,
         .shows_guide = true,
+        .shows_results_section = false,
+        .shows_drawing_section = false,
+        .shows_field_section = false,
+        .shows_sampler_section = false,
+        .shows_probe_section = false,
+        .shows_behind_section = false,
+        .shows_learning_section = false,
+        .shows_workings_section = false,
+        .tour_stop = null,
+        .panel_is_narrow = false,
         .shown_noise_xs = undefined,
         .shown_data_xs = undefined,
         .shown_pairs_taken = 0,
@@ -920,7 +921,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .network_fresh_start_due = false,
         .rate_exponent = log10(network_settings.rate),
         .shape_notice = null,
-        .shows_network = true,
+        .shows_network = false,
         .run_started_ms = z.wgpu.nowMs(),
         .chart_seconds = @splat(0.0),
         .chart_gaps = @splat(0.0),
@@ -1993,7 +1994,7 @@ fn pageLayout(viewport_width: f32, viewport_height: f32) Layout {
     const margin: f32 = 8.0;
     const is_narrow: bool = ui.Ui.isNarrow(viewport_width);
     if (is_narrow) {
-        const board_height: f32 = viewport_height * 0.55;
+        const board_height: f32 = viewport_height * narrow_board_share;
         const panel_width: f32 = viewport_width - 2.0 * margin;
         const narrow_layout: Layout = .{
             .board_position = .{ margin, margin },
@@ -3373,7 +3374,10 @@ fn drawR8(u: ui.Ui, s: *State) void {
 /// each along the velocity or the average velocity, with a line saying which. Only a wish: `runTheCloud` takes it up
 /// on the next frame.
 fn drawSampler(u: ui.Ui, s: *State) void {
-    u.separatorText("How the dots cross");
+    const is_open: bool = u.collapsingHeader("How the dots cross", &s.shows_sampler_section);
+    if (!is_open) {
+        return;
+    }
     var steps_index: i32 = @backingInt(s.wanted_steps);
     if (u.combo("steps", &steps_index, &step_labels, .{})) {
         s.wanted_steps = @fromBackingInt(@intCast(steps_index));
@@ -3385,7 +3389,7 @@ fn drawSampler(u: ui.Ui, s: *State) void {
     u.sameLine(.{});
     // Counting keeps no average velocity: jumps are the exact field's, and a mean flow's network's.
     const network_has_jumps: bool = s.wanted_source == .network and networkHasJumps(s);
-    const jumps_are_offered: bool = s.wanted_source == .exact or network_has_jumps;
+    const jumps_are_offered: bool = choices.jumpsAreOffered(s.wanted_source, networkHasJumps(s));
     u.beginDisabled(!jumps_are_offered);
     _ = u.radioButton("jumps", &along_choice, @backingInt(particles.Along.average_velocity));
     u.endDisabled();
@@ -3423,7 +3427,10 @@ fn drawNetworkStatus(u: ui.Ui, s: *State) void {
 /// offered once its field is whole - the pairs made at random or sorted - either change starts the cloud afresh - and,
 /// while counted or learned, how far the field is from the exact one; while counted, a button to empty the counts.
 fn drawFieldSource(u: ui.Ui, s: *State) void {
-    u.separatorText("Velocity field");
+    const is_open: bool = u.collapsingHeader("The field", &s.shows_field_section);
+    if (!is_open) {
+        return;
+    }
     var source_choice: i32 = @backingInt(s.wanted_source);
     _ = u.radioButton("exact (worked out)", &source_choice, @backingInt(FieldSource.exact));
     u.setItemTooltip("the average slope E[e - x | z_t = z] of the pairs' lines, worked out in closed form", .{});
@@ -3572,7 +3579,8 @@ fn drawLearningChart(u: ui.Ui, s: *State) void {
     defer u.popId();
     // No legend inside: wherever it sat it covered a line. The readout's coloured numbers above name the lines
     // (`drawNetworkReadout`).
-    plot_ui.show(u, &s.chart_plot_state, .{ available[0], chart_height }, &chart_series, .{
+    const height: f32 = if (s.panel_is_narrow) chart_height_narrow else chart_height;
+    plot_ui.show(u, &s.chart_plot_state, .{ available[0], height }, &chart_series, .{
         .interactive = false,
         .auto_fit = true,
         .y_log = true,
@@ -3660,7 +3668,8 @@ fn drawTriangle(u: ui.Ui, s: *State) void {
         "(yellow); the white lines hold a quarter, a half and three quarters of the rows a step jumps; the " ++
         "diagonal r = t is flow matching's rows; the ring at t = 1, r = 0 the one jump. Where training draws its " ++
         "rows, and where the network is still wrong", .{});
-    const side: f32 = @min(u.getContentRegionAvail()[0] - colorbar_width, triangle_widest_side);
+    const widest_side: f32 = if (s.panel_is_narrow) triangle_widest_side_narrow else triangle_widest_side;
+    const side: f32 = @min(u.getContentRegionAvail()[0] - colorbar_width, widest_side);
     // An untitled plot's hit target has one id, which the board's plots have: this one is pushed apart.
     u.pushId("jumps' triangle");
     defer u.popId();
@@ -3921,10 +3930,7 @@ fn drawMethodChoice(u: ui.Ui, wanted: *network.Settings) bool {
     wanted.method = @fromBackingInt(@intCast(method_choice));
     const method_moved: bool = wanted.method != method_before;
     if (method_moved) {
-        if (wanted.method.papersKnobs()) |knobs| {
-            wanted.jump_share = knobs.jump_share;
-            wanted.loss_floor_log10 = knobs.loss_floor_log10;
-        }
+        wanted.* = wanted.withPapersKnobs();
     }
     return method_moved;
 }
@@ -3949,7 +3955,7 @@ fn drawMeanFlowKnobs(u: ui.Ui, s: *State) void {
 
 /// THE NETWORK's SECTION (the plan's 4.10 and 9.7): train or pause, start afresh; its shape, activation, optimiser and
 /// method - a change of any makes a fresh network, if the kit can hold its shape - its rate and SGD's momentum, and a
-/// mean flow's knobs, which the next batch takes up; then its readout.
+/// mean flow's knobs, which the next batch takes up; then its state in a line - its readout is Learning's (U10).
 fn drawNetworkSection(u: ui.Ui, s: *State) void {
     const is_open: bool = u.collapsingHeader("The network", &s.shows_network);
     if (!is_open) {
@@ -3999,6 +4005,21 @@ fn drawNetworkSection(u: ui.Ui, s: *State) void {
     u.endDisabled();
     if (networkHasJumps(s)) {
         drawMeanFlowKnobs(u, s);
+    }
+    drawNetworkStatus(u, s);
+}
+
+/// LEARNING (the plan's 9.8, D26): the network's readout - its loss against the floor, its speed, the chart's measures
+/// now - the learning chart, and under a mean flow the jumps' triangle; a line until the network has taken a step.
+fn drawLearning(u: ui.Ui, s: *State) void {
+    const is_open: bool = u.collapsingHeader("Learning", &s.shows_learning_section);
+    if (!is_open) {
+        return;
+    }
+    const has_trained: bool = s.network_steps > 0;
+    if (!has_trained) {
+        u.textDisabled("  the network has not taken a step yet", .{});
+        return;
     }
     drawNetworkReadout(u, s);
 }
@@ -4182,10 +4203,14 @@ fn drawProbeReadout(u: ui.Ui, s: *State) void {
     }
 }
 
-/// BEHIND THE DOTS (the plan's 4.10): the field's density, its velocity - with which colour carries which way - or
-/// nothing; the exact paths, the pairs and the probe, or not - and the probe's readout.
+/// BEHIND THE DOTS (the plan's 4.10): the field's density, its velocity - with which colour carries which way - the
+/// chord's backgrounds, the network's error, or nothing; the exact paths, the pairs, the sampler's paths and the
+/// batch, or not.
 fn drawShow(u: ui.Ui, s: *State) void {
-    u.separatorText("Behind the dots");
+    const is_open: bool = u.collapsingHeader("Behind the dots", &s.shows_behind_section);
+    if (!is_open) {
+        return;
+    }
     var background_choice: i32 = @backingInt(s.background);
     _ = u.combo("behind", &background_choice, &background_names, .{});
     u.setItemTooltip("density: p_t, where the dots should be. velocity: v, a path's slope. Then the exact field's " ++
@@ -4231,35 +4256,188 @@ fn drawShow(u: ui.Ui, s: *State) void {
     u.setItemTooltip("the roads the sampler's K steps take from 21 ranks of the noise, in their colours, beside the " ++
         "grey exact ones: drop the steps to 1 and they run straight to your drawing's mean; under jumps they cut " ++
         "the curves' chords and still land on them", .{});
+    _ = u.checkbox("the batch", &s.shows_batch);
+    u.setItemTooltip("what the network was shown last: 64 of the last training step's 1,024 rows, read back from " ++
+        "the machine that drew them - a white dot at (t, z) for a row of flow matching; under a mean flow, for a " ++
+        "row that jumps, a pink bracket from t back to r at the row's height: a chord, as the probe's", .{});
+}
+
+/// THE PROBE (the plan's 9.5, D26): shown or not, and its readout - v, u and its landing and foot, the network's, the
+/// derivative and the identity - the chord's buttons, the identity's sliver and the two wires.
+fn drawProbeSection(u: ui.Ui, s: *State) void {
+    const is_open: bool = u.collapsingHeader("The probe", &s.shows_probe_section);
+    if (!is_open) {
+        return;
+    }
     _ = u.checkbox("the probe", &s.shows_probe);
     u.setItemTooltip("a point on the board - press between t = 0 and 1 to move it - with the exact path through " ++
         "it (white), the pairs through it (violet), the velocity v carried on to t = 0 (green: where one Euler step " ++
         "lands) and the chord back to its pink handle on the path at r (the average velocity u: where one jump to r " ++
         "lands) - drag the handle to move r - prolonged to its foot at t = 0, the diamond", .{});
-    u.sameLine(.{});
-    _ = u.checkbox("the batch", &s.shows_batch);
-    u.setItemTooltip("what the network was shown last: 64 of the last training step's 1,024 rows, read back from " ++
-        "the machine that drew them - a white dot at (t, z) for a row of flow matching; under a mean flow, for a " ++
-        "row that jumps, a pink bracket from t back to r at the row's height: a chord, as the probe's", .{});
     drawProbeReadout(u, s);
 }
 
-/// WHAT YOU SEE (for a learner): what the board shows and what to try first, at the top of the panel - open until
-/// closed.
+/// THE PANEL's SECTIONS, in its order (D26) - the result area among them on a phone, where it leads the panel - each
+/// shown or shut by its header, one at a time (`keepOneSectionOpen`).
+const PanelSection = enum { results, guide, drawing, field, network, sampler, probe, behind, learning, workings };
+
+/// SECTION `section`'s FLAG in `s`: open or shut.
+fn sectionFlag(s: *State, section: PanelSection) *bool {
+    return switch (section) {
+        .results => &s.shows_results_section,
+        .guide => &s.shows_guide,
+        .drawing => &s.shows_drawing_section,
+        .field => &s.shows_field_section,
+        .network => &s.shows_network,
+        .sampler => &s.shows_sampler_section,
+        .probe => &s.shows_probe_section,
+        .behind => &s.shows_behind_section,
+        .learning => &s.shows_learning_section,
+        .workings => &s.shows_workings_section,
+    };
+}
+
+/// SECTION `section` OPEN AND EVERY OTHER SHUT - the accordion's rule (`keepOneSectionOpen`), and the tour's for the
+/// section a stop is about (`stopSection`).
+fn openOnly(s: *State, section: PanelSection) void {
+    for (std.enums.values(PanelSection)) |each| {
+        sectionFlag(s, each).* = each == section;
+    }
+}
+
+/// Which sections are open, before the panel's headers are drawn.
+fn openSections(s: *State) std.EnumArray(PanelSection, bool) {
+    var open: std.EnumArray(PanelSection, bool) = .initFill(false);
+    for (std.enums.values(PanelSection)) |section| {
+        open.set(section, sectionFlag(s, section).*);
+    }
+    return open;
+}
+
+/// THE ACCORDION (D26, U10): a section opened this frame - its header pressed, or a tour's stop - shuts the others,
+/// so that the panel holds one at a time and its content stays within a few heights of its window (the runtime check
+/// warns past three: Simon's phone, Dec 19).
+fn keepOneSectionOpen(s: *State, open_before: std.EnumArray(PanelSection, bool)) void {
+    for (std.enums.values(PanelSection)) |section| {
+        const has_opened: bool = sectionFlag(s, section).* and !open_before.get(section);
+        if (has_opened) {
+            openOnly(s, section);
+            return;
+        }
+    }
+}
+
+/// THE SECTION A STOP IS ABOUT, opened as the tour takes it: the probe's, whose readout reads the board's point, at
+/// every stop but the network's two - learning's when a network trains, the network's when it predicts landings.
+fn stopSection(stop: tour.Stop) PanelSection {
+    return switch (stop) {
+        .train_it => .learning,
+        .landing => .network,
+        .pairs, .one_euler_step, .one_jump, .boundary, .area, .identity, .two_wires => .probe,
+    };
+}
+
+/// THE TOUR's STOP `stop` TAKEN (`tour.board`): the probe shown at its point and its r, what is behind the dots and
+/// the boxes, as the stop has them; the sampler, the field and the pairing as the panel's wishes, which the next frame
+/// takes up as it takes the panel's; the network's method and output, where the stop sets them and they differ, a
+/// fresh network with its paper's knobs - as the panel's switches make one; and the section the stop is about opened,
+/// the others shut - on a phone, what you see, which holds the stop's paragraph there (`drawGuide`).
+fn takeTourStop(s: *State, stop: tour.Stop) void {
+    const board: tour.Board = tour.board(stop);
+    s.tour_stop = stop;
+    s.shows_probe = true;
+    s.probe_time = board.probe_time;
+    s.probe_place = board.probe_place;
+    s.probe_landing_time = board.probe_landing_time;
+    s.background = board.background;
+    s.wanted_steps = board.steps;
+    s.wanted_along = board.along;
+    s.wanted_source = board.source;
+    s.wanted_pairing = board.pairing;
+    s.shows_exact_paths = board.shows_exact_paths;
+    s.shows_pairs = board.shows_pairs;
+    s.shows_sampler_paths = board.shows_sampler_paths;
+    s.shows_identity = board.shows_identity;
+    s.shows_wires = board.shows_wires;
+    if (board.method) |method| {
+        var wanted: network.Settings = s.network_settings;
+        wanted.method = method;
+        wanted.output = board.output orelse wanted.output;
+        const is_another_network: bool = wanted.method != s.network_settings.method or
+            wanted.output != s.network_settings.output;
+        if (is_another_network) {
+            takeNetworkSettings(s, wanted.withPapersKnobs());
+        }
+    }
+    const opened_section: PanelSection = if (s.panel_is_narrow) .guide else stopSection(stop);
+    openOnly(s, opened_section);
+}
+
+/// A TOUR STOP's FIGURE AND PARAGRAPH: the tour card's on a wide page, what you see's on a phone.
+fn drawTourParagraph(u: ui.Ui, stop: tour.Stop) void {
+    u.textDisabled("{s}", .{tour.figure(stop)});
+    u.textWrapped("{s}", .{tour.paragraph(stop)});
+}
+
+/// THE TOUR's CARD, at the panel's head while the tour runs - above the sections, so that it stays in view whichever
+/// one a stop opens: which of the nine, with "Next" - the next stop's board - and "End" beside it, where a finger
+/// finds them at every stop whatever the paragraph's length; then the stop's title, and on a wide page the explainer's
+/// figure and its paragraph - a phone's panel has room for the paragraph or a section, not both: there what you see
+/// holds it (`drawGuide`).
+fn drawTourCard(u: ui.Ui, s: *State) void {
+    const stop: tour.Stop = s.tour_stop orelse return;
+    u.textColored(chord_color, "Stop {d} of {d}", .{ @backingInt(stop) + 1, tour.stop_count });
+    if (tour.next(stop)) |next_stop| {
+        u.sameLine(.{});
+        if (u.button("Next", .{})) {
+            takeTourStop(s, next_stop);
+        }
+        u.setItemTooltip("the next stop: it sets the board for what it shows - play with this one first", .{});
+    }
+    u.sameLine(.{});
+    if (u.button("End", .{})) {
+        s.tour_stop = null;
+    }
+    u.setItemTooltip("the end of the tour - the board as it is", .{});
+    u.textWrapped("{s}", .{tour.title(stop)});
+    if (!s.panel_is_narrow) {
+        drawTourParagraph(u, stop);
+    }
+    u.separator();
+}
+
+/// WHAT YOU SEE (for a learner, U10): the Tour - nine stops, each setting the board - while it is not running, then
+/// what the board shows and what the field is; on a phone while the tour runs, its stop's figure and paragraph
+/// instead. Open at the start.
 fn drawGuide(u: ui.Ui, s: *State) void {
     const is_open: bool = u.collapsingHeader("What you see", &s.shows_guide);
     if (!is_open) {
         return;
     }
-    u.textWrapped("{s}", .{guide_the_dots});
-    u.textWrapped("{s}", .{guide_the_colours});
-    u.textWrapped("{s}", .{guide_flow_matching});
-    u.textWrapped("{s}", .{guide_what_to_try});
+    if (s.tour_stop) |stop| {
+        if (s.panel_is_narrow) {
+            drawTourParagraph(u, stop);
+            return;
+        }
+    }
+    const tour_is_running: bool = s.tour_stop != null;
+    if (!tour_is_running) {
+        if (u.button("Tour", .{})) {
+            takeTourStop(s, .pairs);
+        }
+        u.setItemTooltip("nine stops, from the pairs and their average to a network predicting the landing - each " ++
+            "sets the board for what it shows, and you may play at any", .{});
+    }
+    u.textWrapped("{s}", .{guide_the_board});
+    u.textWrapped("{s}", .{guide_the_field});
 }
 
 /// YOUR DRAWING: the presets - or drag in its strip - and a word when the drawing has been wiped to nothing.
 fn drawDrawingChoices(u: ui.Ui, s: *State) void {
-    u.separatorText("Your drawing");
+    const is_open: bool = u.collapsingHeader("Your drawing", &s.shows_drawing_section);
+    if (!is_open) {
+        return;
+    }
     if (u.button("Two bumps", .{})) {
         s.drawing.drawTwoBumps();
     }
@@ -4364,9 +4542,17 @@ fn drawCumulativeGap(u: ui.Ui, s: *State, width: f32) void {
 /// HOW WELL THE DOTS LANDED (the plan's 4.7; the result area, 9.9): the map's square, and beside it W1 against what
 /// true samples score and the rank gap to the optimal map - once the ring holds `landing_capacity` landings: fewer
 /// would read W1 high against a floor measured on that many. Short lines: the tooltips say what each is. The numbers
-/// stand in a column right of the map, each line put there (`atNumberColumn`): a group keeps no indent here.
-fn drawResults(u: ui.Ui, s: *State, width: f32) void {
-    u.separatorText("How well they landed");
+/// stand in a column right of the map, each line put there (`atNumberColumn`): a group keeps no indent here. Under a
+/// heading of its own in its window; on a phone its section's header heads it.
+fn drawResults(
+    u: ui.Ui,
+    s: *State,
+    width: f32,
+    has_heading: bool,
+) void {
+    if (has_heading) {
+        u.separatorText("How well they landed");
+    }
     const map_side: f32 = map_share * width;
     const map_top_left: Vec2 = u.getCursorPos();
     drawMap(u, s, map_side);
@@ -4392,12 +4578,15 @@ fn drawResultsWindow(u: ui.Ui, s: *State, layout: Layout) void {
     };
     const window: ui.WindowHandle = u.window("how well they landed", .{ .flags = results_flags }) orelse return;
     defer window.close();
-    drawResults(u, s, u.getContentRegionAvail()[0]);
+    drawResults(u, s, u.getContentRegionAvail()[0], true);
 }
 
 /// THE PAGE's WORKINGS, dim: how much of the exact field is worked out for this drawing, and the frames' time.
-fn drawWorkings(u: ui.Ui, s: *const State) void {
-    u.separatorText("Workings");
+fn drawWorkings(u: ui.Ui, s: *State) void {
+    const is_open: bool = u.collapsingHeader("Workings", &s.shows_workings_section);
+    if (!is_open) {
+        return;
+    }
     const fresh_rows: usize = s.tables.freshRowCount(s.mixture.version);
     u.textDisabled("exact field: {d} of {d} time rows", .{ fresh_rows, exact.time_rows });
     u.setItemTooltip("after a stroke the exact field catches up a few time rows a frame", .{});
@@ -4410,27 +4599,39 @@ fn drawWorkings(u: ui.Ui, s: *const State) void {
         "field", .{});
 }
 
-/// THE PANEL, in the order a learner meets things: what you see, your drawing, how the field is made, the network that
-/// learns it, how the dots cross, what is behind them, and the workings - led, on a phone, by the result area, which
-/// a wide page shows in a window of its own above the panel (`drawResultsWindow`).
+/// THE PANEL (D26), its sections in the order a learner meets things - iMF's: what you see, with the tour; your
+/// drawing; how the field is made; the network that learns it; how the dots cross; the probe; what is behind the dots;
+/// learning; the workings - one open at a time (`keepOneSectionOpen`), what you see at the start; led by the tour's
+/// card while it runs, and on a phone by the result area as a section, which a wide page shows in a window of its own
+/// above the panel (`drawResultsWindow`).
 fn drawPanel(u: ui.Ui, s: *State, layout: Layout) void {
     u.setNextWindowPos(layout.panel_position, .{});
     u.setNextWindowSize(layout.panel_size, .{});
-    const panel_flags: ui.WindowFlags = .{ .no_move = true, .no_resize = true };
+    // A phone's panel spends no line on a title: the board says what the page is, and every line counts there.
+    s.panel_is_narrow = layout.is_narrow;
+    const panel_flags: ui.WindowFlags = .{ .no_move = true, .no_resize = true, .no_title_bar = layout.is_narrow };
     const panel_title: []const u8 = "Flow matching: noise into your drawing";
     const window: ui.WindowHandle = u.window(panel_title, .{ .flags = panel_flags }) orelse return;
     defer window.close();
+    const open_before: std.EnumArray(PanelSection, bool) = openSections(s);
+    drawTourCard(u, s);
     const results_lead_the_panel: bool = layout.results_position == null;
     if (results_lead_the_panel) {
-        drawResults(u, s, u.getContentRegionAvail()[0]);
+        const results_are_open: bool = u.collapsingHeader("How well they landed", &s.shows_results_section);
+        if (results_are_open) {
+            drawResults(u, s, u.getContentRegionAvail()[0], false);
+        }
     }
     drawGuide(u, s);
     drawDrawingChoices(u, s);
     drawFieldSource(u, s);
     drawNetworkSection(u, s);
     drawSampler(u, s);
+    drawProbeSection(u, s);
     drawShow(u, s);
+    drawLearning(u, s);
     drawWorkings(u, s);
+    keepOneSectionOpen(s, open_before);
 }
 
 fn update(f: *z.Frame, s: *State) void {

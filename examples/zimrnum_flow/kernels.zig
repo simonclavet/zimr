@@ -185,9 +185,11 @@ pub fn trainSteps(
     try out.writeAll(sliceAsBytes(result_floats));
 }
 
-/// The kernel table, exposed as every example's is, so that a page bundling several (the launcher) can merge them.
+/// The kernel table, exposed as every example's is, so that a page bundling several (the launcher) can merge them -
+/// its job named for this page, `trainFlowSteps`: a merged kernel wasm exports each job by its name, and zimrnum_fit's
+/// is `trainSteps`.
 pub const job_kernels = .{
-    .{ "trainSteps", trainSteps },
+    .{ "trainFlowSteps", trainSteps },
 };
 
 /// THE PAGE's REGISTRY. Its jobs work in the kit's CPU-twin buffers - the kernel module's globals - and the page LENDS

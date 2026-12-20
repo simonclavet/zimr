@@ -1086,6 +1086,17 @@ const dw = try graph.gradOf(out.weight);      // gradients for anything reachabl
             </p>
 
             <p>
+                The <code>zimrnum_flow</code> example does it for flow matching in one dimension:
+                draw a density and watch the noise flow into it, the velocity field worked out
+                exactly, counted from noise-to-data pairs, or learned by the same kit's network.
+                It learns the mean flows too &mdash; Improved Mean Flows, the original MeanFlow,
+                and x-prediction &mdash; each checked against the exact answer: a probe reads the
+                average velocity's chord back to any time, the identity it trains, and its two
+                ways to differentiate; a triangle shows which jumps the network has learned. A
+                tour of nine stops walks through the mathematics on your own drawing.
+            </p>
+
+            <p>
                 Around a hundred operations have GPU kernels, each checked against its CPU twin on
                 the same input with a per-operation tolerance. Operations whose arithmetic cannot
                 drift &mdash; comparisons, counts, <code>all</code>, <code>any</code> &mdash;

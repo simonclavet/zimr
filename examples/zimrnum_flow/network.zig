@@ -210,6 +210,18 @@ pub const Settings = extern struct {
         return pow(10.0, settings.loss_floor_log10);
     }
 
+    /// THE SETTINGS WITH THEIR METHOD's PAPER's KNOBS (`Method.papersKnobs`): a mean flow's share of jump rows and its
+    /// floor c as its paper has them, set whenever the method is chosen - by the panel's switch or the tour's stop;
+    /// flow matching's settings as they are.
+    pub fn withPapersKnobs(settings: Settings) Settings {
+        var with_knobs: Settings = settings;
+        if (settings.method.papersKnobs()) |knobs| {
+            with_knobs.jump_share = knobs.jump_share;
+            with_knobs.loss_floor_log10 = knobs.loss_floor_log10;
+        }
+        return with_knobs;
+    }
+
     /// The lines the network is read on: the grid alone, or the grid and the two blocks of jumps (`fieldLine`).
     pub fn fieldLineCount(settings: Settings) u32 {
         const is_a_mean_flow: bool = settings.method.isAMeanFlow();

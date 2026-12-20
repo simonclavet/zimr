@@ -28,8 +28,8 @@ pMF's); learning shown by the field's gap and W1 instead of a flat loss. S3 is f
 and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 to U6 DONE
 Dec 19, U7 (the journal, 09:30 to 14:55) and U8 (17:30 - the page Bob's from there, in the branch `zimr_bob`, on
 Simon's word); the stages go on in order, each green before the next - U9, the jumps' triangle and the batch on the
-board, under way: its code and checks green and committed (Dec 19, 19:15) - its headless look and its improvement next
-(the journal).
+board, DONE Dec 19 (22:10, seen headless and improved); U10, the tour, the panel's sections and S4, DONE Dec 19 (23:40)
+but for the launcher, which waits on a build.zig change (the journal) - and the phone's screenshots, Simon's.
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -2569,3 +2569,47 @@ D32 LEFT FOR LATER: 9.12's list.
   error 1.25, 0.05% of the jump rows in its square. The batch on the board: its brackets in the chord's pink, the
   flow rows' dots white; drawn alone (the exact paths and the probe off) the brackets span t from about 0.05 to 0.9,
   as the logit-normal pairs do. 0 validation errors in every run.
+- Dec 19, 22:30 - U10 BEGUN (Simon: "Go"): ITS DESIGN AND ITS GATE. THE TOUR as a pure function of its stop, in a file
+  of its own (`tour.zig`): nine stops in iMF's order (9.10's list), each a title, a paragraph, the explainer's figure
+  it draws and its board - the probe's point and r, the background, the sampler, the field's source, the boxes, and
+  at stops 8 and 9 the method and the output. The panel's choices it sets move to a file both read (`choices.zig`:
+  `Background`, `FieldSource`, `Pairing`, the probe's earliest time and r's 64ths, and the rule that offers jumps -
+  the exact field, or a network learning a mean flow - which the sampler's radio and the tour's check share). THE
+  PANEL (D26): collapsing sections in iMF's order - what you see (the guide, the Tour at its head), your drawing, the
+  field, the network, how the dots cross (R8 with it), the probe (its readout, the chord's buttons, the identity, the
+  two wires), behind the dots, learning (the readout, the chart, the triangle), the workings - the long ones shut at
+  the start, so that the content stays within three of its window (the runtime check's warning, Simon's phone, Dec
+  19). THE GUIDE rewritten for the mean flow, shorter: the tour carries the rest. S4: the card's text, the catalog's
+  row, the readme's paragraph, the launcher's flagship. GATE: every stop's board among the panel's own values (its
+  probe on the board, r at or before t on the 64ths, jumps only where the panel offers them), a pure function -
+  each stop's board the same twice; a headless run through all nine stops on the desktop and at a phone's 412 x 915
+  (the app's window set so for the run), no 3x warning, 0 validation errors; lint-check, the four test steps, the
+  page native and for the web. The phone's screenshots, Simon's (G7).
+- Dec 19, 23:40 - U10 DONE BUT THE LAUNCHER. THE TOUR (`tour.zig`): nine stops - the pairs and their average (the
+  explainer's Figure 2), one Euler step lands on the mean (3), one jump lands where the path does (1), the chord
+  shrinks to the tangent (1, r dragged), an average is an area (4), the identity is a sliver (5), which way to
+  differentiate (7 and 8), train it: iMF against MeanFlow (8), predict the landing (pMF) - each a pure function of
+  its stop; the panel's choices it sets in `choices.zig` (`Background`, `FieldSource`, `Pairing`, the probe's earliest
+  time, r's 64ths, and `jumpsAreOffered`, which the sampler's radio now reads too); the method's paper's knobs one
+  home, `Settings.withPapersKnobs` (the panel's switch and the tour). A "Tour" button at the guide's head; a CARD at
+  the panel's head while it runs - "Stop k of 9", "Next" and "End" on its first line, where a finger finds them
+  whatever the paragraph's length - then the title, and on a wide page the figure and the paragraph. THE PANEL (D26):
+  sections in iMF's order - what you see, your drawing, the field, the network, how the dots cross, the probe,
+  behind the dots, learning (the readout, the chart and the triangle, moved out of the network's), the workings -
+  ONE OPEN AT A TIME (`keepOneSectionOpen`: a section opened shuts the others), what you see at the start; a stop
+  opens the section it is about (the probe's, learning's at stop 8, the network's at 9). THE GUIDE shortened to two
+  paragraphs. THE PHONE (G7, from Simon's screenshot of the 3x warning): the board half the height (0.55 before), the
+  panel without a title bar, the result area a section of its own ("How well they landed", shut at the start), the
+  chart 100 px and the triangle 180 at most; the stop's paragraph in what you see, which a stop opens there - the
+  first try, the card holding it beside the probe's section, warned at 970 px against 312. S4: the card's text (3
+  stars), the catalog's row, the readme's paragraph. THE LAUNCHER, LEFT: with zimrnum_flow on its roster the
+  launcher's compile refuses `src/gpu/zn_mlp.zig` for belonging to `zn_mlp` and `zn_mlp0` - `wireComputeKernels`
+  mints a module per app for each compute kernel, and zimrnum_fit's and this page's both take the kit's file: the
+  twin of the `kompute0` fix (claude.md), for the kernels' own modules - memoize them in the app's context by their
+  source. A change of build.zig's shared wiring, beside the other sessions' work there: left for Simon's word; the
+  job renamed `trainFlowSteps` meanwhile, for the merged kernel wasm, which exports jobs by name (fit's is
+  `trainSteps`). CHECKS: the tour's - each stop's board twice the same, the probe on the board, r at or before t on
+  the 64ths, jumps only where offered, a method with its output - seen to pass; headless, the tour's nine stops on the
+  desktop and at a phone's 412 x 740 (the window set so for the run, then back), 1,617 frames each, 0 validation
+  errors, no 3x warning; lint-check, test-zimrnum-flow, -network (13 checks), -learning, -job, the page for the web.
+  The phone's screenshots, Simon's.
