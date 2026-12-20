@@ -98,32 +98,50 @@ how much of each standalone is embedded data rather than code.
 
 **S0's table** (`examples/asset_costs`, one loader a row, its clock around the loader alone, Dec 19). Native: the
 Windows build in `-Dmode=release` - ReleaseSafe, the trainer's own mode - on Simon's laptop. Phone: the page, in
-ReleaseSmall wasm - waiting on Simon's run.
+ReleaseSmall wasm, on Simon's phone (Dec 19, 23:08; the page as built at 16:31). One run a row, so a kind's first row
+carries the first touch of its code and memory - humanoid_flex2's MJCF at 14.4 ms against Geno's 1.7 is that more than
+the files.
 
 | row | asset KB | native ms | phone ms |
 |---|---|---|---|
-| PNG decode - tiles, 512 x 512 | 541 | 10.3 | |
-| TTF -> atlas + upload - UI font, 32 px | 34 | 2.8 | |
-| glTF parse - helmet | 3,774 | 0.1 | |
-| glTF -> mesh + tangents - helmet | | 1.2 | |
-| JPEG decode - helmet base colour | | 51.0 | |
-| JPEG decode - helmet metallic/roughness | | 121.9 | |
-| JPEG decode - helmet normal | | 47.0 | |
-| JPEG decode - helmet occlusion | | 38.6 | |
-| JPEG decode - helmet emissive | | 32.5 | |
-| BVH parse - the 20 s dance (pages) | 3,796 | 17.6 | |
-| BVH -> take - the 20 s dance | | 15.7 | |
-| BVH parse - the get-up take (pages) | 3,247 | 15.5 | |
+| PNG decode - tiles, 512 x 512 | 541 | 10.3 | 40.7 |
+| TTF -> atlas + upload - UI font, 32 px | 34 | 2.8 | 19.3 |
+| glTF parse - helmet | 3,774 | 0.1 | 7.4 |
+| glTF -> mesh + tangents - helmet | | 1.2 | 2.1 |
+| JPEG decode - helmet base colour | | 51.0 | 148.8 |
+| JPEG decode - helmet metallic/roughness | | 121.9 | 221.5 |
+| JPEG decode - helmet normal | | 47.0 | 70.9 |
+| JPEG decode - helmet occlusion | | 38.6 | 66.5 |
+| JPEG decode - helmet emissive | | 32.5 | 57.7 |
+| BVH parse - the 20 s dance (pages) | 3,796 | 17.6 | 69.8 |
+| baked take load - the 20 s dance (S2's) | 602 | - | 4.8 |
+| BVH -> take - the 20 s dance | | 15.7 | 78.1 |
+| BVH parse - the get-up take (pages) | 3,247 | 15.5 | 61.0 |
 | BVH parse - the minute's dance (trainer; native only) | 10,340 | 36.3 | - |
-| FBX -> skinned model - Geno | 1,206 | 13.9 | |
-| MJCF -> model - humanoid_flex2 | 24 | 0.5 | |
-| MJCF -> model - Geno | 23 | 0.6 | |
-| Vorbis decode - sample.ogg, whole | 2,329 | 230.1 | |
-| copy onto Geno - the get-up, 18 s | | 5.6 | |
-| IK retarget onto flex2 - the get-up | | 302.2 | |
+| FBX -> skinned model - Geno | 1,206 | 13.9 | 59.2 |
+| MJCF -> model - humanoid_flex2 | 24 | 0.5 | 14.4 |
+| MJCF -> model - Geno | 23 | 0.6 | 1.7 |
+| Vorbis decode - sample.ogg, whole | 2,329 | 230.1 | 813.1 |
+| copy onto Geno - the get-up, 18 s | | 5.6 | 26.1 |
+| IK retarget onto flex2 - the get-up | | 302.2 | 539.6 |
 
 Natively nothing in a page's load is slow but the helmet's five maps (291 ms together), the whole sample's Vorbis
-(230 ms) and the IK retarget (302 ms). The trainer's four takes parse in about 80 ms - nothing beside its 19 s check of
+(230 ms) and the IK retarget (302 ms).
+
+**S0's EXIT, on the phone** - one line a kind, bake it or not:
+* **take: BAKED (S2), and the phone says it was right** - 4.8 ms against the text's 69.8, fourteen times, every page
+  that plays a capture.
+* **clip: BAKED (S3)** - the retarget it replaces is 540 ms on the phone.
+* **character (S4): NOT YET** - Geno's FBX is 59 ms; a baked character would save about 55 ms on the three pages that
+  load him. Worth it when those pages' start is felt, not before.
+* **model and textures (S5, version 2): THE NEXT TARGET** - the helmet's five maps are 565 ms, the largest asset cost
+  a page pays at start. Not by storing the maps decoded (five 2048 x 2048 RGBA maps are 80 MB): first by decoding them
+  on the workers at once (jobs.zig; about the slowest map's 222 ms), then maps baked smaller where a page draws them
+  small, then a GPU-compressed format if that is still not enough - planned again with these numbers (5.8).
+* **audio: not this pipeline's** - decoding the whole sample is 813 ms, the largest cost of all; the answer is decoding
+  as it plays (the sound plan's mixer), not a baked file several times the Ogg's size.
+* **font atlas (S7): later** - 19 ms on every UI page; small, but paid by nearly every page.
+* **PNG** - 41 ms a 512 x 512; with S5's textures. The trainer's four takes parse in about 80 ms - nothing beside its 19 s check of
 the kernels: for the trainer, baking buys size and freshness, not time.
 
 **The pages' wasm, code against data** (the served builds in zig-out/web, Dec 19): data is most of every page.
@@ -768,3 +786,6 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
     baker and robot_geno's baking test are gone, and no capture or clip is in the tree twice. LEFT of version 1: S2's
     trainer half (the trainer's minute takes onto baked takes - with the robotgpu session, not on a night's eve) and
     S4 if the phone's column asks for it; then the moves of assets/lafan1 and the robots (D5).
+* Dec 19 (23:10) - S0's PHONE COLUMN (Simon's screenshot of asset_costs.html, the 16:31 build): in section 2.3 with
+  the line a kind - bake it or not. Takes vindicated (4.8 ms baked against 69.8 parsed); the helmet's maps (565 ms) are
+  version 2's first target; Geno's FBX (59 ms) waits; the whole-sample Vorbis decode (813 ms) is the sound plan's.
