@@ -1,6 +1,7 @@
 # helmet_maps_plan.md - the helmet's maps: S5 of the asset pipeline
 
-STATUS (Dec 20, v1 DRAFT): written on Simon's "plan the helmet maps"; H1 asked first (section 6). Nothing implemented.
+STATUS (Dec 20, v1.1 DRAFT): H1 decided - bake smaller maps; H2 asked next; H3 and H4 proposed defaults (section 6).
+Nothing implemented.
 The asset pipeline's plan (`asset_pipeline_plan.md`, D8) put this first in version 2: the largest cost a page pays at
 its start. Its 5.8 (the texture options T1-T6) is the brainstorm this plan starts from.
 
@@ -122,14 +123,22 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 ## 6. Decisions
 
 **Open, asked one at a time:**
-* **H1: the approach.** (a) W3, bake smaller maps, with the encoder - RECOMMENDED: the largest cut on the phone and in
-  the page, no waiting state, one decoder. (b) W2, the browser's decoder: the fastest on the web, but asynchronous,
-  web-only, new bridge work, no mips. (c) W1, workers: no new decoder, but asynchronous and limited to about 3x. (d) W4,
-  scaled decode: no encoder, but half the cost stays and the page keeps its 3.1 MB.
-* **H2: the maps' size.** (a) 1024 for every helmet page - RECOMMENDED. (b) 1024 on the phone, 2048 on a laptop - two
-  copies in the page, or a choice at load. (c) Base colour at 2048, the rest at 1024.
-* **H3: mips.** (a) Built at load, trilinear - RECOMMENDED. (b) Baked into the GLB (KTX2's job; not glTF's). (c) None.
-* **H4: the helmet's copies.** (a) One source under assets/models/ now - RECOMMENDED. (b) Left for S6.
+* **H2: the maps' size.** (a) 1024 for every helmet page - RECOMMENDED, and the uniform one: one baked helmet for
+  every page and platform; M4 shows both sizes side by side, on the phone and the laptop, before it is called done.
+  (b) 1024 on the phone, 2048 on a laptop - two copies in the page, or a choice at load. (c) Base colour at 2048, the
+  rest at 1024.
+
+**Proposed, taken unless Simon says otherwise at the read-back:**
+* **H3 (a): mips built at load**, sampled trilinear - not baked into the GLB (that is KTX2's job, not glTF's), and not
+  left out (the shimmer stays).
+* **H4 (a): one helmet** - its three copies made one source under assets/models/ now; the asset plan's D10 (assets
+  everywhere) asks for it anyway.
+
+**Decided:**
+* **H1 (Dec 20): (a)** - "Bake smaller maps, I guess." W3: the model's images re-encoded smaller by a baker, the page's
+  loader unchanged. With it, Simon's direction for the whole system, the asset plan's D10: "make our system as simple
+  and uniform as possible, and use assets everywhere, even if sometimes it does not really give anything." Rejected:
+  the browser's decoder (b), workers (c), scaled decode (d).
 
 ## 7. Risks
 
@@ -143,3 +152,5 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 * Dec 20 - v1 drafted from the study: the five maps' kinds and sizes read from the GLB (one progressive 4:4:4, four
   baseline 4:2:0), loadGltf's sequential decode and mip-less upload, jobs.zig's measured worker scaling, the codec
   (a progressive decoder; no JPEG encoder).
+* Dec 20 - H1 DECIDED (a), with Simon's direction for the whole asset system (the asset plan's D10). H3 and H4 become
+  proposed defaults - H4 follows from D10 - and H2, the maps' size, is asked next.

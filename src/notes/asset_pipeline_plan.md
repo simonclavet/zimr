@@ -651,6 +651,14 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   go. Not moved to `assets/robots/`: the tests' 41 `@embedFile`s inside `src/` cannot reach `assets/`, and rewriting
   them would touch 22 files of the robot family. Refines D5 for the robot models. Rejected: all of them under
   `assets/robots/`, the 41 reads rewritten (b); the copies kept (c).
+* **D10 (Dec 20)** - "I think I am willing to try to make our system as simple and uniform as possible, and use
+  assets everywhere, even if sometimes it does not really give anything." Every file a program or a test reads goes
+  through the table, baked or not: uniformity is reason enough. Read as (to confirm at the next read-back): S6 - the
+  rest of the sources read through the table - is the plan's, no longer waiting for a measured need, and the
+  completeness notes become failures when it ends; a file that stays where its tests hold it (D9's robot models) is
+  still read through its row - the robot family's 41 `@embedFile`s included, in the robotgpu session's files, with
+  its agreement and at a time it chooses. Bakes made for SPEED (S7) still wait for a measured need: D10 is about where
+  every file is read from, not about baking.
 
 ## 8. Risks
 
@@ -1016,3 +1024,5 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * Dec 20 - Simon: "Leave the Linux check for the cloud sandbox." R3 (step 6) waits for a sandbox session: there,
   `zig build asset-corpus` must hold the 22 rows as on Windows. Left of S3b: step 7, the asset_costs page read on the
   phone (sent 12:17). Version 1 closes with those two; S5, the helmet's maps, is planned next.
+* Dec 20 - D10 (Simon, with the helmet plan's H1): assets everywhere, uniformity reason enough - recorded in section 7
+  with how it reads; the helmet plan (`helmet_maps_plan.md`) asks H2 next.
