@@ -1,7 +1,7 @@
 # helmet_maps_plan.md - the helmet's maps: S5 of the asset pipeline
 
-STATUS (Dec 20, v1.1 DRAFT): H1 decided - bake smaller maps; H2 asked next; H3 and H4 proposed defaults (section 6).
-Nothing implemented.
+STATUS (Dec 20, v1.2, LISTED BACK): H1 and H2 decided - bake smaller maps, 1024 for every helmet page; H3 and H4
+proposed defaults; every decision listed back for Simon's agreement (section 6). Nothing implemented.
 The asset pipeline's plan (`asset_pipeline_plan.md`, D8) put this first in version 2: the largest cost a page pays at
 its start. Its 5.8 (the texture options T1-T6) is the brainstorm this plan starts from.
 
@@ -122,11 +122,7 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 
 ## 6. Decisions
 
-**Open, asked one at a time:**
-* **H2: the maps' size.** (a) 1024 for every helmet page - RECOMMENDED, and the uniform one: one baked helmet for
-  every page and platform; M4 shows both sizes side by side, on the phone and the laptop, before it is called done.
-  (b) 1024 on the phone, 2048 on a laptop - two copies in the page, or a choice at load. (c) Base colour at 2048, the
-  rest at 1024.
+**Open:** none - H2 decided; the decisions listed back for agreement (Dec 20).
 
 **Proposed, taken unless Simon says otherwise at the read-back:**
 * **H3 (a): mips built at load**, sampled trilinear - not baked into the GLB (that is KTX2's job, not glTF's), and not
@@ -139,6 +135,9 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   loader unchanged. With it, Simon's direction for the whole system, the asset plan's D10: "make our system as simple
   and uniform as possible, and use assets everywhere, even if sometimes it does not really give anything." Rejected:
   the browser's decoder (b), workers (c), scaled decode (d).
+* **H2 (Dec 20): (a)** - "1024 for every helmet page." One baked helmet for every page and platform; before it is
+  called done, M4 shows 1024 and 2048 side by side on the phone and the laptop. Rejected: 2048 on laptops (b); the
+  base colour kept at 2048 (c).
 
 ## 7. Risks
 
@@ -154,3 +153,5 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   (a progressive decoder; no JPEG encoder).
 * Dec 20 - H1 DECIDED (a), with Simon's direction for the whole asset system (the asset plan's D10). H3 and H4 become
   proposed defaults - H4 follows from D10 - and H2, the maps' size, is asked next.
+* Dec 20 - H2 DECIDED (a): "1024 for every helmet page." Every decision listed back: H1, H2, H3 (a), H4 (a), and the
+  asset plan's D10 as read.
