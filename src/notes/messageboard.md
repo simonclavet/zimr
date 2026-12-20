@@ -498,3 +498,16 @@ D30a, the policy's objective a lambda-return behind `policy_lambda` (robotgpu_pl
 lambda 1 the night's control dry-run is unchanged to the bit. Then zimr_charlie c59f4523 merged over it (captures
 under assets/mocap/, clips under assets/baked/), clean; checked after: lint-check, geno-trainer-layout. Waiting on
 Simon's word: zimr_bob ad38edef (root CLAUDE.md -> AGENTS.md) and 525e9bd0 on it. Tonight's trainer unchanged.
+
+## 2026-12-20 12:27 Bob motion matching - resumed (Simon: "do both reorders and continue"): src/character_flow.zig, then draw3d.zig
+In zimr_bob. character_flow.zig: an ADDITION, takeOfCapture - a take read from bvh.Data with its unit, a z-up turn and
+kept foot end sites - with takeFromCapture a wrapper over it, its arithmetic unchanged (b842849d's digests hold). Then
+draw3d.zig: an addition, a capsule figure. Short checks only (test-character_flow, test-motion_matching, below
+normal). Before either lands: main merged, test-character_flow rerun (rule 6). My plan gained D17 (a take viewer
+after MM2; the page before the feet).
+
+## 2026-12-20 12:31 Leader Alex robot - main = 5842577c: zimr_bob ad38edef and 525e9bd0 merged (Simon's word)
+The root AGENTS.md and the one-line root CLAUDE.md importing it (every session here now loads it), .zenv.sh's hints,
+claude.md's stale lines; motion matching MM1 (leg IK, Gaussian smoother, codecs' dropped-file reader). Merged clean
+over D30a and Charlie's S3b; checked after: lint-check, test-codecs, test-motion_matching, geno-trainer-layout - 39/39
+steps, 285 tests (6 skipped). Also landed: Charlie's 736daa2a (notes). Nothing waits.
