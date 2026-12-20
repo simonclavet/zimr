@@ -963,3 +963,10 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
 - Dec 20: for the lab, `BallTreeSearch.node_states`: each node's part in one search (untouched, waited, visited),
   told into a slice the caller lends - tested with the tree's every search (the root visited, as many visited as the
   search counted). Committed and pushed on Simon's word ("Commit and push as soon as possible").
+- Dec 20: THE 2-D LAB (D16), `examples/ball_tree_lab`: points clicked or scattered (six clusters of fifty), the tree
+  (K = 8) rebuilt at each change, its balls drawn down to a chosen level and coloured by the mouse-query's search -
+  visited, set waiting then left, never reached (`node_states`) - exact or within a budget of points read, the brute
+  force's answer beside it (a red ring when the two differ). In the gallery's catalog (`src/web/manifest.json`, which
+  the build checks against its app table) and the app list. Web standalone built (3.4 MB); smoke test clean (live
+  bytes 0 -> 0 for both sides). Not seen yet: the built-in browser has no WebGPU, so the look is Simon's verdict (or
+  a headless Vulkan shot, on the leader's OK).

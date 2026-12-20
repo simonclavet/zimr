@@ -852,6 +852,14 @@
       "functions": []
     },
     {
+      "name": "ball_tree_lab",
+      "module": "core",
+      "stars": 4,
+      "title": "zimr - ball tree lab",
+      "description": "Simon's ball tree drawn: click points, see its balls level by level, and watch the mouse's search visit, wait on or skip each node",
+      "functions": []
+    },
+    {
       "name": "ui_plotting_basic",
       "module": "core",
       "stars": 4,
