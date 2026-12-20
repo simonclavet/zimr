@@ -492,3 +492,9 @@ examples/helmet_sw/DamagedHelmet.glb -> damaged_helmet.glb. Bob motion matching:
 src/tests/fixtures/motion_matching/README.md name assets/lafan1/walk1_subject2.bvh - now assets/mocap/lafan1/walk1_
 subject2.bvh (same bytes); tools/lafan_db.zig's output folder is an argument (the README's command now says
 assets/mocap/lafan1). A table path with a capital or a space now stops the build at its row.
+
+## 2026-12-20 12:24 Leader Alex robot - main = ab7b4799: D30a pushed (e210bbe6); Charlie's S3b 3-4 merged
+D30a, the policy's objective a lambda-return behind `policy_lambda` (robotgpu_plan.md 4.4), pushed as e210bbe6: at
+lambda 1 the night's control dry-run is unchanged to the bit. Then zimr_charlie c59f4523 merged over it (captures
+under assets/mocap/, clips under assets/baked/), clean; checked after: lint-check, geno-trainer-layout. Waiting on
+Simon's word: zimr_bob ad38edef (root CLAUDE.md -> AGENTS.md) and 525e9bd0 on it. Tonight's trainer unchanged.
