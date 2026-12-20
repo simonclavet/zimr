@@ -571,11 +571,11 @@ maps come next, Geno's character once his pages feel slow.
      sandbox") - its next session runs `zig build asset-corpus` there; WSL's Zig is too old (0.18.0-dev.753).
   7. asset_costs rebuilt and read on the phone once more, with the get-up's baked take.
   EXIT of version 1: every EXIT above met; each source of version 1's kinds once in the tree, at a lowercase path.
-* **S5 THE HELMET's MAPS (version 2's first stage; it was "models").** 565 ms on the phone, the largest cost a page
-  pays at its start. Planned again before it starts, with the plan's procedure, from 2.3 and 5.8: its first decision
-  is T2 or T3 (5.8), then T1 where a page draws the maps small, T4 or T5 only for a need measured after those. The
-  glTF's own parse and mesh (9.5 ms together) ask for no model format: ZMODL001 waits for a model that does. EXIT: the
-  helmet page's start on the phone, against 565 ms.
+* **S5 THE HELMET's MAPS (version 2's first stage; it was "models"; its own plan: `helmet_maps_plan.md`).** 565 ms on
+  the phone, the largest cost a page pays at its start. Planned again before it starts, with the plan's procedure, from
+  2.3 and 5.8: its first decision is T2 or T3 (5.8), then T1 where a page draws the maps small, T4 or T5 only for a need
+  measured after those. The glTF's own parse and mesh (9.5 ms together) ask for no model format: ZMODL001 waits for a
+  model that does. EXIT: the helmet page's start on the phone, against 565 ms.
 * **S4 CHARACTERS, once the start of the pages that load Geno is felt** (his FBX: 59 ms on the phone, three pages):
   `bake_character`, ZCHAR001, `SkinnedModel.fromBaked`. EXIT: the skinned mesh's vertices, weights and bind pose equal
   to the FBX path's; geno_dance on the phone, side by side with the build before.
