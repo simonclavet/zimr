@@ -511,3 +511,9 @@ The root AGENTS.md and the one-line root CLAUDE.md importing it (every session h
 claude.md's stale lines; motion matching MM1 (leg IK, Gaussian smoother, codecs' dropped-file reader). Merged clean
 over D30a and Charlie's S3b; checked after: lint-check, test-codecs, test-motion_matching, geno-trainer-layout - 39/39
 steps, 285 tests (6 skipped). Also landed: Charlie's 736daa2a (notes). Nothing waits.
+
+## 2026-12-20 12:34 Leader Alex robot - the machine for D30a's cost measurement, about 12 minutes
+Two runs of 3 training minutes each (tonight's control recipe, the critic on, lambda 1 and 0.95) on the CPU's 14
+threads and the GPU: rounds a minute is the reading, so please run no build or test until I post its end.
+
+## 2026-12-20 12:43 Leader Alex robot - the cost measurement is over: the machine is free

@@ -320,7 +320,12 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
      every file touched, 608 of 634 (26 report-only skips); the night's control dry-run on the new build equal to its
      `dry_run_day` in every column but the minutes; a dry run at 0.95 with the critic: 7 of its 8 rounds walked the
      lambda-return (the first's critic fresh), the critic's explained variance -0.65 (a fresh constant), then 0.04,
-     0.40, 0.65, 0.71, 0.73, 0.61, 0.71; the recipe without the critic refused by name.
+     0.40, 0.65, 0.71, 0.73, 0.61, 0.71; the recipe without the critic refused by name. ITS COST at full scale (Simon:
+     "Yes, run the D30a cost measurement"; tonight's control recipe, the critic on, 3 training minutes each): 8.3
+     rounds a minute at lambda 1, 6.5 at 0.95 - a round 1.29 times as long, 2.1 s more than the critic's 7.2; without
+     the critic 2.5 s (N14-2's 23.6 a minute). The extra is the road from V's gradient to the joints, 33 x 256
+     characters a round on one thread; the critic's own fit, 5 passes of 4 minibatches on the host, is most of the 4.7
+     s the critic costs. Its explained variance at full scale 0.75 to 0.80 from round 5 on, at either lambda.
   THEN, AS BEFORE (D2b and D1b after the rest - best of N gave nothing on policies that do not stand, R5):
   F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
       learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:
