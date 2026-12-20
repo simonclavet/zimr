@@ -463,20 +463,20 @@ rule's rise.
 could also focus one run on only the getup and getdown take? We really need to get a dynaflow+ setup proving that we
 can generate a variety of getups from noise, in physics. I think we should really focus the efforts."). THE AIM: from a
 lying body, a DynaFlow+ policy given only noise gets up - each noise its own way - in Geno's own physics.
-  WHAT STANDS (Dec 20): DynaFlow+ trains on the get-up clip alone (`task.motion = .getup`: LAFAN1's fallandgetup2,
-  36 s, and its mirror) and on the get-up database beside it (`task.getup_database`, tracked: four fallAndGetUp takes
-  and their mirrors, 20.8 min) - both dry-run on the day's trainer; G2V writes rollouts to watch. G2's probe starts
-  from standing - it reads no get-up.
+  WHAT STANDS (Dec 20): DynaFlow+ trains on the get-up clip alone (`task.motion = .getup`: LAFAN1's fallandgetup2, 18 s,
+  and its mirror - until Dec 20's fix the trainer gave that motion the dance) and on the get-up database beside it
+  (`task.getup_database`, tracked: four fallAndGetUp takes and their mirrors, 20.8 min) - both dry-run on the day's
+  trainer; G2V writes rollouts to watch. G2's probe starts from standing - it reads no get-up.
   GU1 THE GET-UP PROBE - BUILT Dec 20 (`Run.judgeGetUps`, `GetUpProbe`, `Recipe.getup_rollouts`; the trainer's
      `sayGetUps`, first in `--judge-saved`): starts from the clips' LYING frames (the head under a third of its standing
      height), N noises at once, free (no site), t0 = 0 in five Euler steps; no episode ended by a fall or the deviation
-     end - each watched whole, 20 s (the paper's, as G2's; 10 s as first written); read: how many STAND (the head at 0.8 of its standing height for a second), how
-     soon, and THE VARIETY - the stood rollouts' root paths and poses apart, their poses' coverage of the takes' get-up
-     poses; the kept rollouts written to be watched (G2V). As built: the median lying frame of the first judged clip
-     that lies (the get-up's frame 411); the variety the mean distance between the stood ones' roots where each stood;
-     its captures `g2_getup_NN`. CHECKED: the dry runs (32 rollouts from frame 411; the untrained policy 0 of 32
-     stood); the night's gate (4.5). FOUND ON THE WAY: `task.motion = .getup` trained on the dance, labelled the get-up
-     - fixed (`GenoMotion.clipPlaces`, its test).
+     end - each watched whole, 20 s (the paper's, as G2's; 10 s as first written); read: how many STAND (the head at 0.8
+     of its standing height for a second), how soon, and THE VARIETY - the stood rollouts' root paths and poses apart,
+     their poses' coverage of the takes' get-up poses; the kept rollouts written to be watched (G2V). As built: the
+     median lying frame of the first judged clip that lies (the get-up's frame 411); the variety the mean distance
+     between the stood ones' roots where each stood; its captures `g2_getup_NN`. CHECKED: the dry runs (32 rollouts from
+     frame 411; the untrained policy 0 of 32 stood); the night's gate (4.5). FOUND ON THE WAY: `task.motion = .getup`
+     trained on the dance, labelled the get-up - fixed (`GenoMotion.clipPlaces`, its test).
   GU2 THE RUN: DynaFlow+ in the ladder's control form on the get-ups - the clip alone, or the database beside it -
      judged by GU1 at every judgement.
   GU3 THEN: the get-ups from physics falls (limp falls, `geno.limpFall`: lies the takes never hold); D30a's
