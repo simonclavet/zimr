@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>zimr</title>
+        <meta
+            name="description"
+            content="Zig ports of raylib, Dear ImGui, ImPlot, Box2D, Jolt and MuJoCo, with a numpy/pandas/PyTorch-style numerics library, for WebGPU and native Windows."
+        />
+<!--docfmt:style-->
+    </head>
+    <body>
+        <div class="blog-container">
+            <h1 class="title">zimr</h1>
+            <h2 class="subtitle">
+                A Zig port of many things.
+            </h2>
+
+            <p class="lede">
+
+                This is a zig port of all the c and c++ code I like and used in my hobby projects and professional career.
+                I tried to unify everything in a consistent style in
+                a giant monorepo, so there is no dependency management, and it all
+                fits together without having to deal with version mismatch or anything annoying like that.
+                Compiling everything at the same time also allows some optimizations, since there is no boundaries between libraries.
+            </p>
+                I spend most my free time on this,
+                so even if AI writes most the code (following my directions), I feel like it reflects what
+                I think good code could look like. You are welcome to call it slop, but still, I have fun architecting that
+                and I think it can be interesting to know that this type of project can now exist.
+            </p>
+                Porting code I almost understand into
+                my favorite language (and asking the AI to write a tutorial for me about it, with lots of nice diagrams)
+                makes me understand it a bit more.
+            </p>
+                I do most of that on my phone
+                during my commute to work, and while watching TV. This is a bit crazy. I spend 150$ per month on AI, which
+                is a number I am comfortable defending when my wife asks about it. I
+                think it is reasonable for the time I spend playing with it. Hopefully it makes sense somehow,
+                and I am not just too deep into AI psychosis.
+            </p>
+                Anyways,
+            </p>
+                Zimr includes zig-idiomatic equivalents of:
+            </p>
+                Raylib, Dear ImGui, ImPlot, ImPlot3D,
+                Box2D, Jolt (efficient 3D physics), MuJoCo (reduced coordinates sim), MuJoCo Warp (robot sim on gpu).
+            </p>
+                We can read and write tens of file formats including fbx.
+                We have a complete sound library, a single file opinonated math library that works unchanged
+                on cpu and gpu, and a complete numerics libraries in the style of numpy, pandas, pytorch, jax.
+            </p>
+                We have a reinforcement
+                learning library that includes diffusion, transformers, etc, and
+                for training robots to follow motion capture, following recent papers, all resident on gpu.
+            </p>
+                The same code runs in the browser on WebGPU and
+                natively on Vulkan, (Windows and Linux), and on Android using WebView. I will support ios and consoles eventually.
+            </p>
+                Everything is Zig, down to the shaders. We have a spv2wgsl
+                transpiler for webgpu (because the browser wants wgsl and not the spirv shader bytecode that the zig compiler emits),
+                and a zig port of spirv-opt to optimize them.
+            </p>
+                I also don't want to read or write javascript, so
+                we made a transpiler from zig into javascript. Most of the system is compiled to wasm and put in the webpage,
+                but some javascript glue is still needed to call browser functions from wasm. (More precisely, there is a c2js
+                transpiler using the compiler's c target). So, the compiler is the only dependency, and all code
+                including web and shader is in the same style.
+            </p>
+                I think this is the coolest idea, and to my knowledge it is only possible in zig, which is why I like this language.
+            </p>
+                To reiterate: A shader written in Zig runs unchanged on the GPU, on the CPU in a software renderer,
+                and even at compile time.
+            </p>
+                The demos include ray
+                tracing, physically based rendering and fractals.
+                Neural networks work the same way: debug
+                the training on the CPU, then run the same code on the GPU.
+            </p>
+                I wrote this part of the readme myself, but the rest is claude's words.... There is definitely some
+                AI mistakes and weird phrasings everywhere...
+            </p>
+                (By the way Zimr stands for zig imgui raylib, because I started with these two libraries, which I love particularly)
+
+            </p>
+
+            <nav class="toplinks">
+                <a class="offsite" href="index.html">example gallery &rarr;</a>
+                <a href="#contents">contents</a>
+                <a href="#docs">tutorials</a>
+                <a href="cheatsheet.html">cheatsheet</a>
+                <a href="#limits">status</a>
+            </nav>
+
+            <nav class="toplinks" id="contents">
+                <a href="#pbr">one shader, three machines</a>
+                <a href="#launcher">every flagship, one page</a>
+                <a href="#docs">tutorials</a>
+                <a href="#limits">status</a>
+            </nav>
+
+            <h3 id="pbr">One shader, three machines</h3>
+
+            <p>
+                A shader in zimr is an ordinary Zig function, <code>shaderMain</code>, over typed inputs and outputs.
+                The build compiles it to SPIR-V and translates that to WGSL for the browser's GPU. The same function
+                runs on the CPU too, once per pixel, in zimr's software rasterizer - and in the compiler, which runs
+                it while compiling a constant:
+            </p>
+
+            <pre><code class="language-zig">const corner_image: [corner_size * corner_size * 4]u8 = blk: {
+    @setEvalBranchQuota(2_000_000_000);
+    ...
+        out.* = pbr.vs.shaderMain(vs_io);
+    ...
+    const img: [corner_size * corner_size][4]u8 = z.raster_shader.rasterizeToImage(
+        pbr.vs,
+        pbr.fs,
+        ...
+    );
+    break :blk @bitCast(img);
+};</code></pre>
+
+            <p>
+                Below, one physically based shader draws the Damaged Helmet three ways: the left half on the CPU, the
+                right half on the GPU, and the corner from that constant, baked into the program by the compiler.
+                Every snippet on this page is real code, checked against its source by the build, and the script
+                that starts each demo as you reach it is Zig too, carried to JavaScript by c2js.
+            </p>
+
+            <figure class="demo-embed" data-demo="helmet_sw/">
+                <iframe title="helmet_sw - one PBR shader on the CPU, on the GPU and at compile time"></iframe>
+                <figcaption>
+                    Live: drag to orbit, pinch or scroll to zoom; the split follows the pointer. Its own button makes
+                    it fullscreen. <a href="helmet_sw/">open &#8599;</a>
+                </figcaption>
+            </figure>
+
+            <h3 id="launcher">Every flagship, one page</h3>
+
+            <p>
+                The launcher is the big one: thirty-seven flagship examples compiled into one wasm module, each
+                booting the first time you reach it. Switch with the pill at the bottom of its frame
+                (&#9666;&nbsp;&#9656;), or with Page Up and Page Down. The <a href="index.html">example gallery</a>
+                has every example, each with its source beside it.
+            </p>
+
+            <figure class="demo-embed" data-demo="launcher/">
+                <iframe title="zimr launcher - the flagship examples in one page"></iframe>
+                <figcaption>Live: the launcher. <a href="launcher/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="docs">Tutorials</h3>
+            <p>
+                Standalone pages, each teaching one part of zimr from its first
+                principles to its code, which every page shows as it ships. Within
+                each group, the pages are in reading order.
+            </p>
+            <h4>Graphics</h4>
+            <ul class="tut-index">
+                <li><a href="tutorial.html">Graphics from scratch</a> &mdash; from a first triangle to reading a raymarched shader, for a reader new to GPUs</li>
+                <li><a href="shader-authoring-tutorial.html">Writing shaders</a> &mdash; a shader's bindings, wired by hand or derived from a typed schema</li>
+                <li><a href="rtt-tutorial.html">Render to texture</a> &mdash; drawing into an offscreen image, then using it as a texture</li>
+                <li><a href="wgpu-ports-tutorial.html">The WebGPU ports</a> &mdash; the example programs, and what the host layer had to provide for them</li>
+                <li><a href="backends-tutorial.html">Graphics backends</a> &mdash; how zimr reaches the GPU: WebGPU in the browser, Vulkan on Windows and Linux</li>
+                <li><a href="native-bootstrap-tutorial.html">Native bootstrap</a> &mdash; a Windows program from its first instruction to the app's <code>update</code>, line by line</li>
+            </ul>
+            <h4>Sound</h4>
+            <ul class="tut-index">
+                <li><a href="sound_tutorial.html">Sound</a> &mdash; samples, the mixer and its two sides, each platform's output, latency from a key to its sound, and instruments</li>
+            </ul>
+            <h4>Games</h4>
+            <ul class="tut-index">
+                <li><a href="goban_tutorial.html">goban</a> &mdash; a Go board: naming the points, the disjoint-set forest that keeps the groups, and the rules on top of it</li>
+            </ul>
+            <h4>Compute and learning</h4>
+            <ul class="tut-index">
+                <li><a href="gpu-compute-tutorial.html">GPU compute</a> &mdash; kernels written once in Zig, run on the GPU and on the CPU, and a fluid of 20,000 particles built from them</li>
+                <li><a href="zimrnum-tutorial.html">zimrnum</a> &mdash; numerics, statistics and neural networks, on the CPU and the GPU</li>
+                <li><a href="zimrrl-tutorial.html">zimrrl</a> &mdash; reinforcement learning, built on zimrnum</li>
+            </ul>
+            <h4>Robotics</h4>
+            <ul class="tut-index">
+                <li><a href="robots.html">Robot dynamics</a> &mdash; articulated-body simulation, built up through <code>src/robot.zig</code></li>
+                <li><a href="mujoco-tutorial.html">MuJoCo and robot.zig</a> &mdash; what MuJoCo's model and data contain, and how each part maps onto the Zig port</li>
+                <li><a href="robot-mocap-tutorial.html">Robot motion capture</a> &mdash; from a capture file to a simulated body that performs it</li>
+            </ul>
+            <p>
+                Reference: the <a href="cheatsheet.html">cheatsheet</a> lists the API as
+                it is, generated from the source on every build; the
+                <a href="files.html">file atlas</a> lists every file, its size, and what
+                imports it.
+            </p>
+
+            <h3 id="limits">Status</h3>
+            <p>
+                zimr is exploratory. It exists to find out how far one language can carry a whole stack - engine,
+                shaders, compute kernels, the SPIR-V&rarr;WGSL and C&rarr;JavaScript transpilers, the browser host and
+                the UI - and to record what breaks along the way.
+            </p>
+            <p>
+                Zig moves fast, so one monorepo moves to each new Zig at once. The toolchain is pinned to one build,
+                <code>0.18.0-dev.1829+2d368e17e</code> (the <code>minimum_zig_version</code> in
+                <code>build.zig.zon</code>); other versions are not expected to work. For calibration, on Dec 20 2026:
+                about 589,000 lines of Zig in <code>src/</code>, 184,000 in 342 examples and 140,000 in
+                <code>tools/</code>, with some 4,500 <code>test</code> blocks.
+            </p>
+        </div>
+        <script src="demo_loader.js" defer></script>
+    </body>
+</html>

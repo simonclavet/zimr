@@ -2222,6 +2222,27 @@ fn buildWorkerJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
+/// THE LANDING PAGE'S DEMO LOADER - Zig, compiled to JavaScript as the web worker's program is (`buildWorkerJs`):
+///
+///     src/web/demo_loader.zig --(build-obj -ofmt=c)--> .c --(c2js --start-on-load)--> demo_loader.js
+///
+/// readmev2.html loads it from beside itself (`<script src="demo_loader.js" defer>`); `--start-on-load` ends it with
+/// a call of its `start()` once the page's document has been read. What it does is the file's own doc.
+fn demoLoaderJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
+    const to_c: *Run = b.addSystemCommand(&.{
+        b.graph.zig_exe,       "build-obj",
+        "-ofmt=c",             "-target",
+        "wasm32-freestanding", "-OReleaseSmall",
+    });
+    to_c.addFileArg(b.path("src/web/demo_loader.zig"));
+    const demo_loader_c: LazyPath = to_c.addPrefixedOutputFileArg("-femit-bin=", "demo_loader.c");
+
+    const to_js: *Run = b.addRunArtifact(c2js_exe);
+    to_js.addArg("--start-on-load");
+    to_js.setStdIn(.{ .lazy_path = demo_loader_c });
+    return to_js.captureStdOut(.{});
+}
+
 /// THE AUDIO WORKLET'S PROGRAM - Zig, compiled to JavaScript as the web worker's is.
 ///
 ///     src/audio_worklet.zig --(build-obj -ofmt=c, with zm)--> .c --(c2js)--> .js
@@ -7647,6 +7668,9 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/web/index.html"), .name = "index.html" },
         // The project landing page, with the launcher running live in an iframe.
         .{ .source = b.path("src/web/readme.html"), .name = "readme.html" },
+        // Its second version, built beside it until Simon switches (src/notes/readmev2_plan.md): live demos between
+        // the sections, started and stopped as the reader scrolls by `demo_loader.js` (`demoLoaderJs`).
+        .{ .source = b.path("src/web/readmev2.html"), .name = "readmev2.html" },
         .{ .source = cheatsheet_html, .name = "cheatsheet.html" },
         // The from-scratch graphics tutorial readme.html links to.
         .{ .source = b.path("src/web/tutorial.html"), .name = "tutorial.html" },
@@ -7687,7 +7711,8 @@ pub fn build(b: *std.Build) void {
         const inst_smoke: *InstallFile = b.addInstallFileWithDir(page_out, smoke_install, page.name);
         smoke_install_step.dependOn(&inst_smoke.step);
         doc_pages_step.dependOn(&inst.step);
-        if (eql(u8, page.name, "readme.html")) {
+        const is_landing_page: bool = eql(u8, page.name, "readme.html") or eql(u8, page.name, "readmev2.html");
+        if (is_landing_page) {
             // Standalone step so you can regenerate just the landing page
             // without triggering the full install graph (shader pipeline, lint,
             // every example).
@@ -7697,6 +7722,13 @@ pub fn build(b: *std.Build) void {
             cheatsheet_step.dependOn(&inst.step);
         }
     }
+
+    // readmev2.html's demo loader, installed beside it: Zig made JavaScript by c2js (`demoLoaderJs`).
+    const demo_loader_js: LazyPath = demoLoaderJs(b, c2js_exe);
+    const demo_loader_install: *InstallFile = b.addInstallFileWithDir(demo_loader_js, web_install, "demo_loader.js");
+    b.getInstallStep().dependOn(&demo_loader_install.step);
+    readme_step.dependOn(&demo_loader_install.step);
+    doc_pages_step.dependOn(&demo_loader_install.step);
 
     // (readme.html is produced by the docfmt loop above, along with every other
     // doc page; `zig build readme` still regenerates just that one.)
@@ -10089,6 +10121,18 @@ pub fn build(b: *std.Build) void {
     audio_page_test_run.addArtifactArg(audio_test_exe);
     audio_page_test_step.dependOn(&audio_page_test_run.step);
 
+    // THE LANDING PAGE'S DEMO LOADER, run in Node as readmev2.html loads it (`demoLoaderJs`) against stand-ins for the
+    // document, its observers and its timers: a demo starts once the page holds still, never more than the most run
+    // at once, and the room goes by the loader's rule. See `tools/c2js_cases/demo_loader_test.cjs`.
+    const demo_loader_test_step: *Step = steps.check(
+        "demo-loader-test",
+        "run the landing page's demo loader in Node: what starts, what stops, and never more than the most at once",
+        .{ .tier = .gate },
+    );
+    const demo_loader_test_run: *Run = b.addSystemCommand(&.{ "node", "tools/c2js_cases/demo_loader_test.cjs" });
+    demo_loader_test_run.addFileArg(demo_loader_js);
+    demo_loader_test_step.dependOn(&demo_loader_test_run.step);
+
     // ---- corpus: spv2wgsl's regression corpus (tools/wgsl_corpus.zig) ----
     // Every graphics shader the pipeline translated (`wgsl_corpus`, filled as each one is added), held to
     // tests/fixtures/wgsl_corpus.txt: no unresolved ids; the interface each shows the host - entry point, inputs,
@@ -11249,6 +11293,10 @@ pub fn build(b: *std.Build) void {
             // tests touch no JavaScript handle (the panel's text builder), so they run here; what does touch them runs
             // in Node (`audio-page-test`). `zig build test-page_audio` runs it alone.
             "src/page_audio.zig",
+            // `web/demo_loader.zig` - the landing page's demo loader, a c2js program like page audio: its tests (which
+            // demo makes room) touch no JavaScript handle, so they run here; the loader whole runs in Node
+            // (`demo-loader-test`). `zig build test-demo_loader` runs it alone.
+            "src/web/demo_loader.zig",
             // `gpu.zig` - the descriptor encoders, whose tests round-trip every blob through `gpu_abi.zig`'s decoders
             // (the Vulkan host's reading). Its closure (`wgpu.zig`, `shader_introspect.zig`, `shader_interface`) is
             // shader-free.
@@ -12299,6 +12347,8 @@ pub fn build(b: *std.Build) void {
     gate_step.dependOn(audio_worklet_test_step);
     // The page's side of it, against a stand-in browser as strict as Chrome.
     gate_step.dependOn(audio_page_test_step);
+    // The landing page's demo loader, as the page loads it, against stand-ins for the page.
+    gate_step.dependOn(demo_loader_test_step);
     // c2js, which turns the page's own code - the bridge, page audio, the worklet's program - into JavaScript, against
     // its corpus: every case agrees with the same Zig compiled natively. A change in the C that Zig emits can break the
     // transpiler in forms the page's own tests never meet; the corpus holds those forms. About 100 s.

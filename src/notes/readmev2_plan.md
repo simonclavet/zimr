@@ -1,0 +1,481 @@
+# readmev2 - the landing page rebuilt around fifteen live demos - the plan (v1, Dec 20 2026)
+
+STATUS: FINAL (Dec 20) - every decision in section 6 agreed one at a time, listed back, and agreed whole: "agree,
+final, and start working". P1 UNDER WAY (section 5); the journal (section 8) says where it stands. Written under
+claude.md's "MAKE A PLAN" procedure (claude.md:146). Worked by the session "Delta Readme (main)" in `C:\dev\zimr` on
+main, under the leader (Leader Alex robot): git, `build.zig`, `tools/c2js.zig`, `tools/doc_gate.zig`,
+`tools/doc_sync.zig` and any existing example only through it. `src/web/readme.html` stays untouched until Simon
+switches.
+
+Simon's request (Dec 20, through the Delta session): a new version of the landing page, built beside it as
+`src/web/readmev2.html`. The launcher moves to the bottom. About fifteen small inline demos run through the page, each
+showing one main feature, each a small window with a button that makes it fullscreen. PBR on the CPU, the GPU and at
+comptime sits right where the page says zimr runs the same Zig code in those three places. At least one demo each for
+2D, 3D, the physics comparison, 2D drawing, procedural 3D shapes, fractals, the raytracer, sound, neural network
+training, flow matching, the robot, mocap and the fluid sim. Half the current word count: code and results, not the
+boring details - each section a little snippet of beautiful code from the repo, a bit of prose, and its demo right
+there.
+
+## 0. The goals, stated so they can fail
+
+- **G1 - a second page, the first untouched.** `zig-out/web/readmev2.html` is made by the docs build from
+  `src/web/readmev2.html` and published with the site; `git diff src/web/readme.html` stays empty until the switch.
+- **G2 - one live demo per feature.** Fifteen sections, each with a demo running in the page: the thirteen features
+  above, PBR three ways, and the Dear ImGui port (the "imgui" in zimr's name). Fails if a box does not draw.
+- **G3 - half the words.** At most 6,569 words by the counter of 1.1 (the current page: 13,138), code included.
+- **G4 - real code.** Every snippet is code that is in the repo now; the build fails when one drifts.
+- **G5 - fifteen demos cost what three do.** Never more than three apps alive at once (two on a phone); a demo
+  scrolled well away is not running and holds no memory.
+- **G6 - fullscreen.** Each demo's window has a button that makes it fullscreen, and a link to its own page where
+  a browser has no fullscreen (an iPhone).
+- **G7 - every phase publishable.** Each phase ends with `doc-gate` and `doc-sync` green and every demo then on the
+  page checked in a browser.
+- **G8 - the launcher last.** The full launcher is the page's last demo, after the fifteen.
+
+## 1. What exists - verified in the code
+
+### 1.1 The current page, measured
+
+`src/web/readme.html`, 2,272 lines. Words counted with the tags stripped and the entities decoded (a Python split on
+whitespace, per `<h3>` section; `<pre>` blocks counted as code):
+
+| section | prose | code |
+|---|---|---|
+| intro: title, Simon's lede, the launcher | 684 | 0 |
+| What this is | 330 | 0 |
+| One language, several outputs | 419 | 34 |
+| The application model | 413 | 109 |
+| Coming from raylib or ImGui | 235 | 0 |
+| 2D drawing | 584 | 165 |
+| Input, time, and the math vocabulary | 295 | 0 |
+| Shaders in Zig | 398 | 181 |
+| Under the hood: how a schema becomes bindings | 303 | 0 |
+| Known edges | 175 | 0 |
+| Building the graphics demos | 1,062 | 212 |
+| GPU compute (kompute) | 312 | 144 |
+| Numerics, deep learning and RL | 844 | 99 |
+| Web workers, written in Zig | 886 | 325 |
+| 3D and assets | 367 | 70 |
+| Procedural shapes and mesh editing | 207 | 212 |
+| The Dear ImGui port | 195 | 84 |
+| Plotting | 196 | 66 |
+| The physics engines | 921 | 28 |
+| Motion capture and retargeting | 412 | 15 |
+| The profiler, entities, and audio | 244 | 0 |
+| Peer-to-peer multiplayer | 466 | 0 |
+| Under the hood: host, WebGPU layer, rasterizer | 391 | 0 |
+| Tutorials | 310 | 0 |
+| More walkthroughs | 366 | 0 |
+| Examples | 203 | 0 |
+| Status | 176 | 0 |
+| **total** | **11,394** | **1,744** |
+
+13,138 words; half is 6,569. One live demo today: the launcher, in an iframe right after the lede
+(readme.html:88-101).
+
+### 1.2 How a page is published
+
+- `build.zig:7641-7697`: every published page is a row of `doc_pages`; each goes through `tools/docfmt.zig` (the
+  shared stylesheet at the `<!--docfmt:style-->` marker, Zig highlighting of `<code class="language-zig">` at build
+  time) into `zig-out/web/<name>`. `zig build readme` makes readme.html alone (`build.zig:7688-7693`).
+- `dist` mirrors `zig-out/web` into `prebuilt/` (`tools/buildaux.zig:12`), every example's web build included;
+  `zig build publish -Dmode=release` force-pushes it to the `pages` branch (`build.zig:11888-11917`), served at
+  https://simonclavet.github.io/zimr/. A page in `doc_pages` is published with no other step.
+
+### 1.3 The doc gate (`tools/doc_gate.zig`)
+
+Seven rules over every published page. Three decide this plan:
+
+- **No `<script>`** except in `index.html`, the gallery, named in `script_ok` (`doc_gate.zig:44-47`).
+- **The landing page reaches every page** (`doc_gate.zig:84-96`, `:277-295`): `readme.html` must link every other
+  published page and no unpublished `.html`. So once `readmev2.html` is published, the gate fails unless
+  `readme.html` links it - which G1 forbids - or the gate knows a second landing page.
+- **No `<style>`**: the stylesheet in `tools/docfmt.zig` is the only one.
+
+### 1.4 The stylesheet already has a demo window
+
+`tools/docfmt.zig:172-174`: `.demo-embed iframe{display:block;width:100%;aspect-ratio:16/9;}` - the full column
+(860 px at most), 16:9, black (`iframe{...background:#000}`, `:169`). An empty frame is a black box of the right
+size. The minimal page needs no new CSS.
+
+### 1.5 Every app has a page of its own, with a fullscreen button
+
+- An app built for the web is `web/<name>/index.html` streaming its `<name>.wasm` and loading `../zimr.js` - one
+  runtime for every app, fetched once (`build.zig:5031-5047`, `:2295-2298`).
+- Every app page carries a fullscreen button unless the app leaves it out (`build.zig:2288-2293`; only
+  `go_puzzles_hero` does, `:8394`). It works in a frame that allows fullscreen (the gallery's frames do,
+  `src/web/index.html:248`). Safari on iPhone has no fullscreen for anything but a video (`src/bridge.zig:2230-2244`)
+  - hence a link to the demo's own page beside every box.
+
+### 1.6 The gallery already runs one app per frame, and tears it down with the frame
+
+`src/web/index.html:238-253`: "A fresh frame per example, so the previous app (its wasm, its GPU device, its audio)
+is torn down with its document - and so the frame's own navigations never land in this page's history." This page's
+loader is that pattern applied to several frames.
+
+### 1.7 Code on a page can be checked against its source
+
+`tools/doc_sync.zig`: every line of every `<pre><code>` block of a page must appear verbatim (indentation ignored)
+in one of its source files; a line ending in `...` is an elision; `<pre class="sketch">` is exempt. A page is a row of
+`pairs` (`doc_sync.zig:48`). `zig build doc-sync` runs it (a gate check).
+
+### 1.8 The demos, measured
+
+Wasm sizes in `zig-out/web` (built Dec 20, 11:14), uncompressed (GitHub Pages sends them gzipped, about a third):
+
+    helmet_sw 4.9 MB   hello_world 1.3   fractal_tree 1.1   bone_socket 1.4   shapes_gallery 1.0   mandel_julia 1.0
+    raytracer 1.0      ui_full_showcase 1.4   physics_sidebyside 1.6   fluid_sort 1.5   quadruped 1.7
+    geno_dance 5.5     zimrnum_fit 2.3   zimrnum_flow 2.6   magic_isomorphic_keyboard 2.2        launcher 38.4
+
+The fifteen: 30.5 MB in all, about 10 MB on the wire, and never more than three at once in memory (G5).
+
+### 1.9 Checking in a browser
+
+`.claude/launch.json`: `zimr-web-python` serves `zig-out/web` on 127.0.0.1:8081 (`zimr-web`, the repo's own
+`serve.exe`, on 8080). The preview browser opens `/readmev2.html` there, scrolls, reads the page and its console,
+and takes screenshots.
+
+## 2. The decisions - what was considered, and what is proposed
+
+### 2.1 How a demo is embedded (D1)
+
+- (a) **One frame per demo: the example's own page, `<name>/`.** Nothing new to build; each demo is the app the
+  gallery and the launcher already run.
+- (b) One wasm hosting every demo, launcher-style, drawing into boxes that follow the scroll (one GPU device). Rejected:
+  `pushViewport` remaps rendering but not input (`examples/launcher/launcher.zig:13-15`), so a child's own UI would
+  mis-hit; and the launcher's wasm is 38 MB.
+- (c) The launcher in every box, a hash naming its app: 38 MB a box.
+- (d) New small demos written for the page: fifteen new apps with their build rows, smoke runs and checks - weeks -
+  each repeating an example that exists.
+
+**Proposed: (a)**, the examples as they are. A new small demo only for a section no example serves, on Simon's word
+(none so far).
+
+**AGREED (Simon, Dec 20): "Agree with D1. We will then tweak the demos to be better. The launcher is still the big
+hero app that tests many things, but I now want to be able to write prose and code between the demo windows. But yes,
+we show existing examples, like in the launcher."** So: the page shows the existing examples, as the launcher does,
+with prose and code between their windows; the launcher stays the hero app, whole, at the bottom; and the demos are
+improved later for their windows (section 5, after P5) - each an edit of an existing example.
+
+### 2.2 How fifteen demos share one page (D2)
+
+- (a) `<iframe loading="lazy">`, no script: each starts as it nears the screen and never stops. Scroll to the end and
+  fifteen apps run at once - fifteen GPU devices and frame loops (the raytracer alone fills a core).
+- (b) **A small loader script:** a demo's frame is created when its box scrolls into view and removed when it scrolls
+  well away; never more than three alive (two on a phone), the least recently seen stopped first. Removing the frame
+  is the one pause that also frees the app's memory, GPU device and audio (1.6).
+- (c) Click to run, no script: a play link that loads the demo into its box's named frame. Nothing runs unless asked -
+  but nothing stops either, and the page shows nothing live by itself.
+- (d) The runtime pauses itself off-screen (an IntersectionObserver in `src/bridge.zig`): the frames stop, but nothing
+  is freed - fifteen apps still held in memory - and it is an engine change.
+
+**Proposed: (b).** Its cost, said when asked: a demo scrolled away and back starts again from its beginning (a
+network's training, say, starts over).
+
+**AGREED (Simon, Dec 20): "Agree with D2".**
+
+### 2.3 The loader's language (D3)
+
+- (a) **About fifty lines of JavaScript in the page**, as the gallery has (`src/web/index.html:60-453`, about 390
+  lines). The doc gate's `script_ok` gains `readmev2.html`.
+- (b) Zig, carried to JavaScript by c2js as the worker's program is (`build.zig:2211-2223`, `src/jobs_worker.zig`).
+  On message with the lede ("I also don't want to read or write javascript"), but jobs_worker's JS layer is private
+  to it, so the loader needs its own, plus a build step to make the script and a docfmt marker to inline it: four
+  shared files for fifty lines.
+
+**Proposed: (a) now**, (b) left out as a later option (section 7).
+
+**AGREED (Simon, Dec 20): (b), from the start - "Lets try zig from the start. Lets be ambitious!"** (He wrote "the
+gallery loader": read as this page's demo loader. The gallery's own script, `src/web/index.html`, stays JavaScript -
+in section 7 as a later option.) The design, studied after the answer:
+
+- **`src/web/demo_loader.zig`** (new, mine): a c2js program like the worker's and the worklet's. It declares the c2js
+  primitives it uses as `extern fn` - `js_global`, `js_get`, `js_set`, `js_call*`, `js_str`, `js_func`, `js_free`,
+  `js_pin`... (`tools/c2js.zig:330-366`; the pattern of `src/page_audio.zig:36-141`, the smallest such layer) -
+  with a handful of helpers over them, and `export fn start()`. Callbacks are plain Zig functions of handles, wrapped
+  by `js_func` (`page_audio.zig:693`). About 150 lines with its doc.
+- **Built** as the worker's program is (`buildWorkerJs`, `build.zig:2211-2223`): `zig build-obj -ofmt=c -target
+  wasm32-freestanding -OReleaseSmall`, then c2js; the JavaScript installed as `zig-out/web/demo_loader.js`, so `dist`
+  and `publish` carry it with the page.
+- **Started**: c2js writes a program's functions and calls none of them - the bridge appends `;start();` to the
+  worker's program (`src/bridge.zig:4748`), and c2js's own pages call `start()` once the document is ready
+  (`tools/c2js.zig:11519-11536`). Proposed: a c2js flag, `--start-on-load`, ending the program with that same call -
+  additive, read by no other build. The page then holds only `<script src="demo_loader.js" defer></script>`: no
+  JavaScript written by hand anywhere. (Without the flag, the tag's `onload="start()"` would be the one call written
+  by hand.)
+- **Checked**: lint (`zig build lint-check -Dlint-files=src/web/demo_loader.zig`); in the browser, the frames counted
+  from the page (P1). The choice of which demo to stop is a pure function of the boxes' last-seen counters, so it can
+  carry a `test` of its own.
+- **Its cost in memory**: every c2js program's heap is a 16 MB `ArrayBuffer` (`tools/c2js.zig:2324`) - the page pays
+  that once, as each demo pays it for its bridge.
+
+### 2.4 The fullscreen button (D4)
+
+**Proposed: the app's own** (1.5), in every frame (`allow="autoplay; fullscreen"`, as the gallery's), and an
+"open ↗" link to the demo's own page in each caption. No button of the page's own: it would need new CSS, and a
+second button beside the app's.
+
+**AGREED (Simon, Dec 20, his answer relayed from another of his sessions): "(a) app button + link".**
+
+### 2.5 The snippets (D5)
+
+**Proposed:** real code, five to fifteen lines, from the file the demo runs or the engine function it shows, in
+`<pre><code class="language-zig">` (docfmt highlights it). Checked by doc-sync: one row of `pairs`, `readmev2.html`
+against every file it quotes. The page says once, in a line, that its code is checked against the source.
+
+**AGREED (Simon, Dec 20): "Agree with D5".** A snippet is tidied only by cutting (`...`), never rewritten; no
+`sketch` blocks on this page.
+
+### 2.6 The words (D6)
+
+**Proposed:** the ceiling of G3 (6,569) by the counter of 1.1; the aim about 4,000 (section 3.1's estimates).
+Simon's lede - 684 words, "I wrote this part of the readme myself" (readme.html:81) - kept as he wrote it, unless he
+trims it.
+
+**AGREED (Simon, Dec 20): "Agree with D6".** The lede is copied into readmev2.html word for word.
+
+### 2.7 Phones (D7)
+
+**Proposed:** a phone starts demos as they scroll in, like a desktop, two alive at most. To check in P1 on Simon's
+phone: whether a live demo traps the page's scroll under a finger (a canvas takes its touches). If it does: tap to
+start, on phones only.
+
+**AGREED (Simon, Dec 20): "Agree with D7".** P1's phone check decides whether phones move to tap-to-start.
+
+### 2.8 The gate (D8)
+
+**Proposed:** until the switch, `readmev2.html` is a second landing page: it must link every published page, as
+`readme.html` must, and no landing page has to be linked from the other. At the switch both exceptions go.
+
+**AGREED (Simon, Dec 20): "Agree with D8".**
+
+### 2.9 The switch (D9, later, on Simon's word)
+
+**Proposed:** v2's content goes into `src/web/readme.html` - the same name, so every link to `readme.html` keeps working
+(the gallery's, `src/web/index.html:16`) - and `readmev2.html` and the gate's exceptions are removed.
+
+Two things go with it, written down at the switch for Simon's word:
+- **What leaves the site.** Most of the old page's detail has a tutorial (section 17 links them), but some has none:
+  multiplayer, the profiler, entities, the asset table, the jobs' internals, the walkthroughs. Each is listed at the
+  switch with a home proposed (a tutorial's section, or nowhere); the old page stays in git's history either way.
+- **claude.md's rule for the readme** (claude.md:905-910: "Keep it current: any change to a path, type, namespace,
+  build step, or behavior it describes gets reflected in readme.html the same turn") was written for the long page.
+  It is re-worded for the short one: its snippets are held by doc-sync, its demos by the page check.
+
+The other way, considered: keep the old page published as `readme_v1.html`, linked from v2 - nothing leaves the
+site, but two long descriptions to keep current, and the old one would drift.
+
+**AGREED (Simon, Dec 20): "Agree with D9".** The switch itself waits for his word that v2 is complete.
+
+## 3. The page
+
+### 3.1 The outline
+
+| # | section | feature | demo | snippet from | words |
+|---|---|---|---|---|---|
+| - | title, Simon's lede, links, contents | - | - | - | 750 |
+| 1 | One shader, three machines | PBR on the CPU, the GPU and at comptime | `helmet_sw` | `src/shaders/pbr_fs.zig:60-70` (`distributionGgx`), `examples/helmet_sw/helmet_sw.zig:137-195` (the comptime corner, elided) | 260 |
+| 2 | An app is a struct and three functions | 2D | `hello_world` | `examples/hello_world/hello_world.zig` (`app`, part of `update`) | 200 |
+| 3 | One drawing routine, any target | 2D drawing | `fractal_tree` | `examples/fractal_tree/fractal_tree.zig:29-60` (`branch`, over any sink) | 200 |
+| 4 | Models, skeletons, animation | 3D | `bone_socket` | `examples/bone_socket/bone_socket.zig` (the animation and the socket) | 180 |
+| 5 | Shapes from functions | procedural 3D shapes | `shapes_gallery` | `src/draw3d.zig:793` (`kleinUv`), `parametricMesh` | 170 |
+| 6 | Fractals | fractals | `mandel_julia` | `examples/mandel_julia_fs.zig:53-90` (the escape loop) | 170 |
+| 7 | A path tracer | the raytracer | `raytracer` | `examples/raytracer/raytracer.zig:587-615` (`rayColor`) | 170 |
+| 8 | Dear ImGui, ported | the UI | `ui_full_showcase` | `examples/ui_full_showcase/ui_full_showcase.zig` (one window's widgets) | 180 |
+| 9 | Two physics engines, one scene | the physics comparison | `physics_sidebyside` | `examples/physics_sidebyside/physics_sidebyside.zig:100-147, 196-197` | 190 |
+| 10 | A fluid on the GPU | the fluid sim | `fluid_sort` | `examples/fluid_sort/sort_kernels.zig:320-377` (`density`, a kernel) | 190 |
+| 11 | A robot from MuJoCo's files | the robot | `quadruped` | `examples/quadruped/quadruped.zig:416-418` and its step | 190 |
+| 12 | Motion capture on a robot | mocap | `geno_dance` | `src/robot.zig`: `captureScale`, `buildPointSamples`, `solvePointCloud` | 190 |
+| 13 | A network learns what you draw | neural network training | `zimrnum_fit` | `examples/zimrnum_fit/kernels.zig:126` (`trainSteps`) | 190 |
+| 14 | Noise flowing into a drawing | flow matching | `zimrnum_flow` | `examples/zimrnum_flow/exact.zig:79` (`answerAt`, the exact velocity) | 190 |
+| 15 | Sound | sound | `magic_isomorphic_keyboard` | its `:588` (the instrument) and a note struck | 170 |
+| 16 | Everything else, in one page | the launcher | `launcher` | - | 60 |
+| 17 | Tutorials | every published page linked (1.3) | - | - | 260 |
+| 18 | Status | the toolchain pin, the size | - | - | 120 |
+| | | | | **total** | **about 4,000** |
+
+Alternatives, if a pick reads wrong once it runs in its box: 2D - `snake`, `ecs_boids`, `goban`; 3D -
+`deferred_render`, `cel_shading`; the physics comparison - `ragdoll_compare` (reduced against maximal coordinates);
+fractals - `four_ways` (one function at comptime, on the main thread, a worker and the GPU); sound -
+`audio_scale_star_hands`, `composer_drum`; mocap - `flow_player`, `mocap_viewer`.
+
+What goes: the application model's details, coming from raylib, input, the shader internals and known edges, the
+graphics demos' boilerplate, kompute's and the jobs' internals, the asset table, the mesh ops, plotting, the physics
+tables, the retargeting mathematics, the profiler, multiplayer, under the hood, the walkthroughs and the examples
+table. Most of it lives on in a tutorial, which section 17 links; what no tutorial holds is listed at the switch
+(2.9).
+
+**AGREED (Simon, Dec 20): "Agree with D10"** - the fifteen demos above, in this order; an alternative only if a pick
+reads wrong once it runs in its box, on his word.
+
+### 3.2 A section
+
+    <h3 id="pbr">One shader, three machines</h3>
+    <p>... one to three sentences ...</p>
+    <pre><code class="language-zig">... the snippet ...</code></pre>
+    <figure class="demo-embed" data-demo="helmet_sw">
+        <iframe title="helmet_sw - PBR on the CPU, the GPU and at compile time"></iframe>
+        <figcaption>Live: the left half on the CPU, the right on the GPU, the corner baked by the compiler.
+            <a href="helmet_sw/">open &#8599;</a></figcaption>
+    </figure>
+
+The empty frame is the black 16:9 box of 1.4 until the loader starts the app in it.
+
+### 3.3 The loader
+
+- Each `figure[data-demo]` holds an empty frame.
+- When a third of a box is on the screen, its app starts: a new frame (`src="<name>/"`,
+  `allow="autoplay; fullscreen"`) replaces the empty one - a new frame, so its navigations never enter the page's
+  history (1.6).
+- When a box is more than a screen's height away, its app stops: an empty frame replaces it.
+- Never more than three alive, two where the pointer is coarse; starting one more stops the one seen least recently.
+- Without JavaScript the boxes stay black, and each caption's "open ↗" still runs the demo on its own page.
+
+Zig (D3): `src/web/demo_loader.zig`, about 150 lines with its doc, written in P1 and shown whole. Its `start()` reads
+the limit from `matchMedia("(pointer: coarse)")`, pins each box's handle (`js_pin`), and makes two
+IntersectionObservers - one at a third of a box on screen (start), one with a screen's margin around the view
+(stop) - each calling back into Zig through `js_func`. Each callback frees what it made (`js_mark` / `js_reset`). The
+page loads it with `<script src="demo_loader.js" defer></script>`.
+
+## 4. Wiring - each edit named, each shared file on Alex's OK
+
+- **`src/web/demo_loader.zig`** (new, mine): the loader (D3, 3.3).
+- **`build.zig`**: `doc_pages` gains `.{ .source = b.path("src/web/readmev2.html"), .name = "readmev2.html" }`
+  beside readme.html's row (`:7647`), and `zig build readme` makes it too (the test at `:7688` gains
+  `or eql(u8, page.name, "readmev2.html")`). A `demoLoaderJs` beside `buildWorkerJs` (`:2211`): the loader to C,
+  then to JavaScript with `--start-on-load`, installed as `web/demo_loader.js` and made by `zig build readme` too. No
+  app row: every demo is an example that exists.
+- **`tools/c2js.zig`**: the flag `--start-on-load` (2.3), ending a plain program with the call of `start()` its own
+  pages make once the document is ready (`:11519-11536`). Additive: no build passes it but the loader's.
+- **`tools/doc_gate.zig`**: `script_ok` gains `readmev2.html` (D3); the landing page becomes a list, `readme.html`
+  and `readmev2.html`, each required to link every published page but the other (D8), with a test case.
+- **`tools/doc_sync.zig`**: one row of `pairs` (D5).
+- Nothing else in `src/`, and nothing in `examples/`, changes. Publishing stays Simon's `zig build publish
+  -Dmode=release`.
+
+## 5. Phases - each leaves the page publishable (G7)
+
+- **P1 - the skeleton, and the riskiest part first.** readmev2.html with the lede, the contents, section 1
+  (`helmet_sw`), the launcher at the bottom, the tutorials and the status; the loader in Zig (D3) and its c2js
+  flag; the wiring edits of section 4. Checks: `zbuild doc-gate doc-sync readme`, and lint over the loader; the
+  c2js steps the flag could reach (`c2js-canary`, `c2js-diff`), to show the other programs unchanged; in the browser,
+  `helmet_sw` starts when scrolled to, draws in its box,
+  goes fullscreen from its button and stops when scrolled away, and the launcher likewise; never more than three
+  frames alive (counted from the page); no console error. Measured: the tab's memory with one app alive, then three
+  (Simon reads Chrome's task manager), and the page's frame times. Then Simon's phone: does a live demo trap the
+  scroll (D7)? The limits (three, two) are confirmed or changed here.
+- **P2 - graphics:** `hello_world`, `fractal_tree`, `bone_socket`, `shapes_gallery`, `mandel_julia`, `raytracer`.
+- **P3 - UI and simulation:** `ui_full_showcase`, `physics_sidebyside`, `fluid_sort`, `quadruped`, `geno_dance`.
+- **P4 - learning and sound:** `zimrnum_fit`, `zimrnum_flow`, `magic_isomorphic_keyboard`.
+- **P5 - the whole page.** The word count against G3; the page scrolled top to bottom in one pass (every demo starts,
+  never more than three alive); Simon's phone pass; the switch's edits written down for his word.
+
+- **Then - the demos made better for their windows** (Simon, D1: "We will then tweak the demos to be better"):
+  what each one's window shows (a panel too big for a small box, a first screen that is not the point), listed
+  after P5 from the page itself; each tweak an edit of an existing example, so each on Alex's OK and Simon's word.
+
+In every phase: the phase's apps built for the web in release
+(`zbuild --complete <app> ... -Dplatform=web -Dmode=release`, about a minute each; anything over ten minutes is
+posted on the board first); the browser check posted on the board, since it runs the GPU, and run on Alex's OK; then
+`ready: <paths> - <checks>` to Alex. A commit needs Simon's word in this session.
+
+**AGREED (Simon, Dec 20): "Agree with D11".**
+
+## 6. Decisions - for Simon's agreement, asked one at a time
+
+| | decision | proposed | status |
+|---|---|---|---|
+| D1 | how a demo is embedded | the example's own page in a frame (2.1 a) | AGREED Dec 20 |
+| D2 | fifteen demos on one page | the loader: start in view, stop when away, three alive (2.2 b) | AGREED Dec 20 |
+| D3 | the loader's language | Zig through c2js, from the start (2.3 b, Simon's pick) | AGREED Dec 20 |
+| D4 | the fullscreen button | the app's own, and an "open" link (2.4) | AGREED Dec 20 |
+| D5 | the snippets | real code, checked by doc-sync (2.5) | AGREED Dec 20 |
+| D6 | the words | at most 6,569, about 4,000; the lede as Simon wrote it (2.6) | AGREED Dec 20 |
+| D7 | phones | start on scroll, two alive; tap to start if a demo traps the scroll (2.7) | AGREED Dec 20 |
+| D8 | the gate | readmev2.html a second landing page until the switch (2.8) | AGREED Dec 20 |
+| D9 | the switch | v2 into readme.html, readmev2.html removed - on Simon's word, later (2.9) | AGREED Dec 20 |
+| D10 | the outline | the fifteen demos and their order (3.1) | AGREED Dec 20 |
+| D11 | the phases | P1 to P5, then the demos improved (section 5) | AGREED Dec 20 |
+
+## 7. Left out on purpose - each a later option, on its own go
+
+- The gallery's own script (`src/web/index.html`, about 390 lines of JavaScript) in Zig too, on the loader's road
+  (D3 chose Zig for this page's loader).
+- Posters: a still of each demo in its box before it starts (the gallery's shots are 224 px wide, too small; a
+  larger size from `gallery-shots`, which runs every demo headless on the GPU).
+- A fullscreen button of the page's own beside each box (new CSS in docfmt).
+- The runtime pausing itself off-screen (2.2 d) - for the gallery and every embed, not only this page.
+- New small demos written for the page (2.1 d) - D1 chose the existing examples.
+- More sections: `four_ways`, `plot_demo`, `worker_png`, `goban`, `ragdoll_compare`.
+
+## 8. Journal
+
+- **Dec 20, 13:00 - v1 written.** Read: readme.html whole (measured: 1.1), the docs build (`build.zig:7577-7700`), the
+  doc gate, docfmt's stylesheet, doc_sync, the gallery's frames (`src/web/index.html`), the app page and its
+  fullscreen button (`bridgePage`, `bridge.zig`), `dist` and `publish`, the launcher, and the candidate demos (their
+  thumbnails in `zig-out/gallery_shots`, their wasm sizes in `zig-out/web`). Every demo in 3.1 is an example that
+  exists and is built; no new demo is needed. Nothing built or run.
+- **Dec 20, 13:20 - D1 agreed**, with Simon's note recorded under 2.1: the existing examples, as in the launcher, with
+  prose and code between their windows; the launcher stays the hero app; the demos tweaked later (section 5, "Then").
+  D2 asked.
+- **Dec 20 - D2 agreed** ("Agree with D2"): the loader - a demo starts in view, stops when a screen away, three
+  alive at most (two on a phone). D3 asked.
+- **Dec 20 - D3 agreed: (b), Zig from the start** ("Lets try zig from the start. Lets be ambitious!"). Studied after
+  the answer: c2js's primitives and how a program reaches the DOM (`tools/c2js.zig:330-366`, `src/page_audio.zig`),
+  and how a program is started - nothing calls `start()` in a plain program (the bridge appends it to the worker's,
+  `bridge.zig:4748`). So the plan gained `src/web/demo_loader.zig` (2.3, 3.3), a c2js flag `--start-on-load`, and a
+  build step for `demo_loader.js` (section 4). D4 asked.
+- **Dec 20, 13:30 - D4 agreed: (a)**, "(a) app button + link" - Simon's words, relayed from another of his sessions:
+  each app's own fullscreen button, and an "open ↗" link to the demo's own page. D5 asked.
+- **Dec 20 - D5 agreed** ("Agree with D5"): every snippet real code, checked by doc-sync; cut with `...`, never
+  rewritten. D6 asked.
+- **Dec 20 - D6 agreed** ("Agree with D6"): the page under 6,569 words, about 4,000 aimed at; the lede word for
+  word. D7 asked.
+- **Dec 20 - D7 agreed** ("Agree with D7"): phones start demos on scroll, two alive at most; P1's check on Simon's
+  phone decides whether they move to tap-to-start. D8 asked.
+- **Dec 20 - D8 agreed** ("Agree with D8"): readmev2.html a second landing page in the doc gate until the switch.
+  D9 asked, with what leaves the site and claude.md's readme rule written into 2.9 first.
+- **Dec 20 - D9 agreed** ("Agree with D9"): at the switch, v2 replaces readme.html under its name; what no tutorial
+  holds is listed then with a home proposed; claude.md's readme rule re-worded. D10 asked.
+- **Dec 20 - D10 agreed** ("Agree with D10"): the outline of 3.1 as written. 3.1's "what goes" corrected: not every
+  cut part has a tutorial (2.9). D11 asked.
+- **Dec 20 - D11 agreed** ("Agree with D11"): P1 to P5, then the demos improved for their windows. Every decision
+  answered; all eleven listed back for Simon's final agreement.
+- **Dec 20 - FINAL** ("agree, final, and start working"): P1 begun - the loader and the page written first (mine),
+  the shared files' exact edits sent to the leader.
+- **Dec 20, 14:45 - P1, the files of my own written and checked outside the build:**
+  - `src/web/demo_loader.zig` (404 lines): two IntersectionObservers - in view is the middle half of the screen
+    (`rootMargin "-25% 0px"`), far is more than a screen away (`"100% 0px"`); a demo starts 300 ms after the page holds
+    still; the room goes to the running demo out of view that came into view least recently, never one in view
+    (`demoToStop`, two tests); a far stop arms the settle timer, so a box waiting in view gets the room (found while
+    writing the Node checks). zig fmt, ast-check and zimrlint's 62 rules clean; to C, then c2js: 56 KB of JS.
+  - `tools/c2js_cases/demo_loader_test.cjs`: the program as the page loads it, against stand-ins for the document,
+    the observers and the timers - 8 checks pass; with the stop rule reversed (a planted bug) it fails.
+  - `src/web/readmev2.html`: the lede and the tutorials index copied byte for byte (diffed), section 1 (`helmet_sw`),
+    the launcher last, the status re-measured (589,000 lines of Zig in `src/` - the old page said 308,000). 1,287 words.
+  - The four shared edits (section 4) made on scratch copies and checked there: fmt, lint, and the edited c2js run
+    outside the build - without the flag it gives the bridge's JavaScript byte for byte (1,232,256 bytes), with it the
+    old output plus the start call; `--html` with it is refused. Sent to the leader as an exact diff; waiting for its
+    OK before any of them is touched.
+- **Dec 20, 14:48 - the leader's OK** ("yes, apply the four edits now"; uncommitted until Simon's word; per-phase
+  additions - a source line in doc_sync's row, sections in readmev2.html - on the board, no asking each time; the
+  browser check by day, done by 21:30). Applied against main 89fd9f48 (Bob's build.zig line in): the three tools
+  byte-identical to the checked copies, build.zig the same changes. The configure and the checks run next.
+- **Dec 20, 14:50 - P1's checks.** `zbuild --complete readme doc-gate doc-sync test-demo_loader demo-loader-test
+  tools-test lint-check -Dlint-files=<the five Zig files>`, 36 s: 63/65 steps, 34/34 tests; doc-gate 19 pages clean
+  (readmev2.html a landing page with its script); demo-loader-test 8/8 on the build's own `demo_loader.js`;
+  readmev2.html 9 snippet lines, 0 drifted. The one failure was not this plan's: 4 quotes in robots.html left in the
+  old cast form by the leader's sweep - the leader fixed them (doc-sync 0 drifted).
+- **Dec 20, 14:52 - P1 in the browser** (the preview pane, zig-out/web served on 8081, 1024 x 768): at the top of the
+  page nothing runs; the helmet's box scrolled to the middle - nothing at 200 ms, its frame running at 1.7 s, title
+  kept, `allow="autoplay; fullscreen"`; it draws its three images (CPU, GPU, the compiler's corner); at the launcher
+  both run (the helmet still within a screen); at the bottom both are stopped; no console error. NOT SHOWN HERE:
+  fullscreen - the pane never answers `requestFullscreen` (pending, neither granted nor refused), on the helmet's own
+  page as in the frame, while the frame's policy allows it (`fullscreenEnabled` true inside) - so it waits for Simon's
+  Chrome. Frame times read in the pane while the launcher booted and ran: median 35 ms, worst 1,021 ms (the 38 MB
+  launcher's start on the page's own thread - same-origin frames share it); the pane was hidden, which throttles, so
+  the reading that counts is Simon's in Chrome. Seen for the demos' tweaks: the app's fullscreen button covers part
+  of the helmet's compile-time corner; the launcher opens on the helmet, the demo the page showed just above.
+- **Dec 20, 15:06 - P1 to be committed on Simon's word** ("Commit Phase 1 now"), through the leader: `ready` sent
+  with the paths and the checks. Still open from P1: fullscreen, the phone (D7) and Chrome's figures - Simon's look in
+  Chrome.

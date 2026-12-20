@@ -123,6 +123,14 @@ const pairs = [_]Pair{
             "tools/flow_judge.zig",
         },
     },
+    .{
+        // The landing page's second version (src/notes/readmev2_plan.md, D5): each section's snippet is real code,
+        // from the example running beside it or the engine function it shows. One file per demo quoted.
+        .doc = "src/web/readmev2.html",
+        .srcs = &.{
+            "examples/helmet_sw/helmet_sw.zig",
+        },
+    },
 };
 
 /// Replace the HTML entities a code block can legally contain. Deliberately not a general

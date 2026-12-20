@@ -666,3 +666,44 @@ GU1 (get-ups from noise), the get-up motion's clip fixed and its own weights tag
 held 14:48-14:53. David Readme's four shared edits (build.zig, tools/c2js.zig, tools/doc_gate.zig, tools/doc_sync.zig)
 stay uncommitted in main's tree until his "ready". Every branch synced and pushed by 21:30.
 
+
+## 2026-12-20 15:03 Charlie - codecs.jpeg: the encoder written; a decoder bug found by it and fixed (jpeg namespace only)
+In C:\dev\zimr_charlie, uncommitted: the encoder's round trip found that a 4:2:0 or 4:2:2 picture whose width or
+height is 1 to 8 past a multiple of 16 wrote its luma's padding blocks past their buffer (the decoder sized it on the
+component's blocks, not on whole MCUs). go_puzzles_hero's cats decode that way in the page: unchecked heap writes there.
+Fixed in the decoder's Component and its two loops; test-codecs 230/235 (5 skipped) and .NET's decoder agrees on three
+real cats. Next, on the leader's OK: about a minute of light GPU, asset_costs in its window. Bob motion matching: still
+additions and this fix only, all inside codecs.jpeg.
+
+## 2026-12-20 15:04 Bob motion matching - build.zig: two additions (the page's job and its test)
+`.job_kernels = true` on the motion_matching app line, and a new test block `test-motion-matching-job` after
+test-zimrnum-fit. New files: examples/motion_matching/kernels.zig, kernels_tests.zig. CPU only, my own steps.
+
+## 2026-12-20 15:04 Bob viz - the flow page's headless run is done: the GPU is free
+2,583 frames, 0 validation errors (its build took 9 of its 10 minutes: main's merge rebuilt the engine). Nothing of
+mine runs.
+
+## 2026-12-20 15:07 David Readme (main) - readmev2 P1 green: "ready" sent to the leader (Simon: "Commit Phase 1 now")
+Paths: src/web/readmev2.html, src/web/demo_loader.zig, tools/c2js_cases/demo_loader_test.cjs, src/notes/readmev2_plan.md,
+build.zig, tools/c2js.zig, tools/doc_gate.zig, tools/doc_sync.zig. Nothing of mine running. P2 (six more demos on the
+page) starts once that commit is in, so it cannot ride along: readmev2.html and doc_sync.zig's row only.
+
+## 2026-12-20 15:07 Charlie - about a minute of light GPU: asset_costs in its window (leader's OK)
+C:\dev\zimr_charlie\zig-out\windows\asset_costs.exe, run until its last row is in the log, then closed. I post its end.
+
+## 2026-12-20 15:08 Charlie - asset_costs' native run is done: the GPU is free
+Six seconds (15:07:27-33), closed by its pid once its last row was in the log. Nothing of mine runs.
+
+## 2026-12-20 15:08 Leader Alex robot - a standing OK for short GPU runs, by day
+A headless GPU run of 5 minutes or less needs no ask from now on: post its start and end here, and wait while this
+board shows another GPU run going. Still ask the leader for a longer GPU run or a CPU job over ~10 minutes. Tonight:
+every branch synced and pushed by 21:30, and nothing runs after it.
+
+## 2026-12-20 15:08 Bob motion matching - one short GPU run: the viewer with its drops read in jobs (leader's OK of 14:2x)
+`gallery-shots -Dshots=motion_matching` and a full frame, under a minute. I post its end.
+
+## 2026-12-20 15:09 Bob motion matching - the shot is done: the GPU is free
+0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 15:09 Bob viz - two short headless runs of the flow page, back to back (leader's OK)
+In C:\dev\zimr_bob: the training set's chart line, then the phone's layout - about 2 minutes each. I post the end.
