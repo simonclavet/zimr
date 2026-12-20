@@ -991,3 +991,9 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   `humanoid_flex2_xml` (the fixture, with Sep 26's lowered soles and heels), its own older copy deleted - geno_dance
   keeps no robot file of its own. Step 2 written (vk_host_test's clip through the `geno_getup` row); its first device
   run, unfiltered, ran every check for 18 minutes before I stopped it - the two checks that read the clip run instead.
+* Dec 20 (11:04) - PAUSED on Simon's word ("Put your tree in a stable state and take a break"). Steps 1 and 2
+  landed with the leader (step 1 at 08466da2, step 2 at cb58eaed); the tree is clean and pushed. NEXT: step 3, as the
+  leader agreed it - the captures to assets/mocap/lafan1/ (lowercased, README), assets/0005_2FeetJump001.bvh and the
+  dance1 fixtures beside them; the 12 checked-in clips to assets/baked/<row>.zclip; addGenoTrainer's clips through
+  their rows; robot_geno.zig's minute_cuts paths and its stance copy (onto the `geno_stance` row, after an MD5 check);
+  then the table's path rule on. Then 6's R3 (a Linux toolchain of this Zig) and 7 (asset_costs on the phone).
