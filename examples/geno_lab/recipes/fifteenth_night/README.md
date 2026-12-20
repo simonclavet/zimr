@@ -26,20 +26,28 @@ reference held there, in five Euler steps, in one, and in five pushed at 3 m/s a
 their poses' coverage of the four clips' pooled against the one-step sampler's, how many stay up under the push.
 Three hours of training each, the judging on top; their queues 4.5 hours.
 
-The trainer, `geno_trainer_n15.exe` (sha256 1fa1c672f3818771...): GU1, the get-up probe, its rollouts watched 20 s;
-the get-up motion's clip fixed (below) and its weights tag its own - built at 14:47 from main 44ff3397 and this commit's
-changes to `robot_lab.zig` and `robot_dynaflow_trainer.zig`, on Simon's "(a) New build" and "(a) Swap it in", relayed
-by the PM. Each run writes its G2 rollouts to watch (`g2_<play>_NN.zclip` and `.bvh` in its folder, the last
-judgement's kept), and the get-up run its get-ups from noise (`g2_getup_NN`). Its gates held at 14:48 to 14:53: the
+The trainer, `geno_trainer_n15.exe` (sha256 8a09f997f12cab34...): the get-up probe from lying (GU1) and from 32
+limp falls (GU3's first item, `getup_fall_rollouts`), each rollout watched 20 s whole and a stand held on the floor;
+the get-up motion's clip fixed (below) and its weights tag its own - built at 16:32 from main d8a2c164 and this
+commit's changes to the trainer's files, on Simon's "(a) New build" and "(a) Swap it in", relayed by the PM. Each run
+writes its G2 rollouts to watch (`g2_<play>_NN.zclip` and `.bvh` in its folder, the last judgement's kept), and the
+get-up run its get-ups (`g2_getup_NN` from lying, `g2_fallen_NN` from the falls). Its gates held at 16:35 to 16:41: the
 three unchanged recipes' dry runs equal to the morning's (`dry_run_day` beside each `dry_run`) in every column but the
-minutes, and the get-up run's dry run whole (its probe 32 rollouts of 20 s from the get-up's frame 411). Kept beside
-it, FOR THE FIRST THREE RUNS ONLY - on either, the get-up run would train on the dance: the G2V build
-(`geno_trainer_g2view.exe`, sha256 bb73c6d99f02f2d6..., the three equal on it too) and the morning's
+minutes, and the get-up run's dry run whole (both probes, every rollout watched its 20 s, the untrained policy 0 of 32
+from each). Kept beside it: the build before the probe's two fixes (`geno_trainer_n15_1fa1c672.exe`, whose probe
+could not count a stand - below) and, FOR THE FIRST THREE RUNS ONLY - on either, the get-up run would train on the
+dance - the G2V build (`geno_trainer_g2view.exe`, sha256 bb73c6d99f02f2d6...) and the morning's
 (`geno_trainer_n15_morning.exe`, b6c5245f, sha256 8186b5e41b3e342d...).
+THE PROBE's TWO FIXES (Dec 20, 15:40 to 16:35): (1) `track.Judging` gives every judged fleet the judge's task, whose
+episodes end at SuperMimic's fall measured against the held reference - so a body rising off the lying reference was
+ended as fallen and the probe could never count a stand (last night's policy: 18 of 32 ended so), and a clip of limp
+falls, whose metres are measured from lying, ended every fall at its first decision; the probe now puts every limit
+past reach on the judged fleet itself, after it is made. (2) A stand is held on the floor (some body's lowest point
+within 5 cm of it): an untrained policy flung limp-fallen bodies 2 m into the air, and their heads counted.
 THE GET-UP MOTION's CLIP, FIXED: `task.motion = .getup` had trained on the DANCE labelled the get-up - the trainer took
-a motion's clips as the first of Geno's four (`lab.GenoMotion.clipPlaces` now says where each sits, and the get-up's weights tag is its own); no recipe before
-tonight's get-up run had asked for that motion alone. The dry run is deterministic: the control's, run twice on one
-binary, differed only in `training_minutes` and `minutes`.
+a motion's clips as the first of Geno's four (`lab.GenoMotion.clipPlaces` now says where each sits, and the get-up's
+weights tag is its own); no recipe before tonight's get-up run had asked for that motion alone. The dry run is
+deterministic: the control's, run twice on one binary, differed only in `training_minutes` and `minutes`.
 
 ## Read
 

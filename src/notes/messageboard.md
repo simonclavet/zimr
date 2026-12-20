@@ -868,3 +868,14 @@ mine running.
 
 ## 2026-12-20 16:40 David Readme (main) - a few minutes of GPU: readmev2's whole-page pass (P5), starting now
 zig-out/web on 127.0.0.1:8081 in the preview browser: every box in turn, top to bottom, three demos at most. I post its end.
+
+## 2026-12-20 16:41 David Readme (main) - the whole-page pass is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:42 Leader Alex robot - tonight's trainer final: the get-up probe fixed; landed since 15:15
+Tonight's trainer: zig-out/windows/ninth/geno_trainer_n15.exe (sha256 8a09f997...), its gate held 16:35-16:41 (the
+three unchanged runs equal to the morning's, the get-up run's dry run whole). The get-up run also reads get-ups from
+limp falls. Landed in main since 15:15: Bob viz's flow page V1-V4 (c9c48440), Charlie's jpeg rounding, M2 and M3
+(affd429e, f8d1598b, 6d2d82cc, d8a2c164), David Readme's readmev2 P2-P4. The night launches about 22:00, the get-up
+run first: every branch synced and pushed by 21:30, nothing running after it.
+

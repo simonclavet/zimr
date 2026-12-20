@@ -3,11 +3,13 @@
 // pose from the ranges' middle, the deviation end) on the get-ups alone: the get-up clip (LAFAN1's fallandgetup2, 18 s)
 // and the get-up database beside it (four fallAndGetUp takes, 20.8 min), each with its mirror. Judged at every 144th
 // round as a tracker, by G2's probe from standing, and by GET-UPS FROM NOISE (GU1, `getup_rollouts`): 32 noises from
-// one lying pose, each watched 20 s whole - how many stand, how soon, how far apart - its kept rollouts written to be
-// watched (g2_getup_NN.zclip and .bvh).
+// one lying pose, each watched 20 s whole, a stand held on the floor - how many stand, how soon, how far apart - its
+// kept rollouts written to be watched (g2_getup_NN.zclip and .bvh); and the same from 32 LIMP FALLS (GU3's first item,
+// `getup_fall_rollouts`: each body shoved off a standing frame and left limp, lies no take holds; g2_fallen_NN).
 // THE QUESTION (Simon): can DynaFlow+ generate a variety of get-ups from noise, in Geno's physics?
-// THE BAR (written before the run): a reading - at the last judgement, how many of the 32 stand within 20 s, their
-// variety (the places they stood apart, the times' spread), and the captures watched.
+// THE BAR (written before the run): a reading - at the last judgement, how many of the 32 stand within 20 s, from
+// lying and from the limp falls, their variety (the places they stood apart, the times' spread), and the captures
+// watched.
 .{
     .task = .{
         .motion = .getup,
@@ -39,6 +41,7 @@
                 .judge_generation = true,
                 .generation_rollouts = 32,
                 .getup_rollouts = 32,
+                .getup_fall_rollouts = 32,
                 .floor_terms = true,
                 .objective = .by_regime,
                 .chunk_exploration = .first_decision,
