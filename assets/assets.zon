@@ -77,8 +77,23 @@
         .{ .name = "drop_kick_fbx", .path = "assets/Drop_Kick.fbx" },
         // humanoid_flex2, the robot the getting-up pages train and draw (MJCF, read by the pages' importer).
         .{ .name = "humanoid_flex2_xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
-        // humanoid, the MJCF robot the retarget tests pose (robot_mjcf's).
+        // humanoid, the MJCF robot the retarget tests pose (robot_mjcf's), and the humanoid, ragdoll_compare,
+        // rl_humanoid and geno_dance pages' robot.
         .{ .name = "humanoid_xml", .path = "src/tests/fixtures/robot/humanoid.xml" },
+        // The robot models the robot pages load, each where its tests hold it (asset_pipeline_plan.md, D9): one copy
+        // a model, where the pages had one each beside them.
+        // humanoid_flex: humanoid with one more degree of freedom an arm, adapted to Geno - dance_track's robot.
+        .{ .name = "humanoid_flex_xml", .path = "src/tests/fixtures/robot/humanoid_flex.xml" },
+        // Unitree's Go1 - the quadruped, friction_slope and three_leg pages'.
+        .{ .name = "go1_xml", .path = "src/tests/fixtures/robot/go1/go1.xml" },
+        // The arm and its coupled gripper - the gripper page's.
+        .{ .name = "arm_gripper_xml", .path = "src/tests/fixtures/robot/arm_gripper.xml" },
+        // Ten hinges in a chain - the chain_ik page's.
+        .{ .name = "chain_xml", .path = "src/tests/fixtures/robot/chain.xml" },
+        // The goalkeeper arm - the catch page's.
+        .{ .name = "keeper_xml", .path = "src/tests/fixtures/robot/keeper.xml" },
+        // The tracking arm - the tracking page's.
+        .{ .name = "tracker_xml", .path = "src/tests/fixtures/robot/tracker.xml" },
         // Geno's own model, the MJCF robot made from his skeleton (robot_geno's tests).
         .{ .name = "geno_xml", .path = "src/tests/fixtures/robot/geno.xml" },
         // Geno's stance on LAFAN's skeleton, the T-pose the humanoid_flex2 retargets start from - not the same file as

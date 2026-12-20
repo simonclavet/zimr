@@ -68,6 +68,8 @@ const geno_fbx = @import("assets").geno_fbx.bytes();
 /// Ten seconds of `dance1_subject2` - the same production as Geno, and the reason no
 /// retargeting is needed: 96 bones, same names, same order.
 const dance_take = @import("assets").dance1_from_20s.bytes();
+/// The stock MJCF humanoid, the robot the retarget panel can switch to (`robot_use_stock`).
+const stock_humanoid_xml: []const u8 = @import("assets").humanoid_xml.bytes();
 /// Character two: a Mixamo export that is SELF-CONTAINED - two skinned meshes, a 65-joint
 /// `mixamorig:` skeleton, and its own animation in its second take.
 ///
@@ -1759,7 +1761,7 @@ fn initRobot(gpa: Allocator, s: *State) !void {
     // a stock one, on a Mixamo capture - should be one click, not a rebuild**, because a test
     // that requires a rebuild is a test nobody runs.
     s.robot_doc = try z.codecs.xml.parse(gpa, if (s.robot_use_stock)
-        @embedFile("humanoid.xml")
+        stock_humanoid_xml
     else
         @embedFile("humanoid_flex2.xml"), null);
     s.robot_spec = try mjcf.readRobot(gpa, &s.robot_doc);

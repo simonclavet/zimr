@@ -963,3 +963,11 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   it, bitwise equal frame by frame to `readTake` of its BVH bytes, then the dry run; any difference, even rounding,
   and step 1 waits for the morning. Overlaps settled by it: character_flow.zig - I land first, Bob motion matching
   merges main after; codecs.zig - whoever lands second merges main first and runs test-codecs.
+* Dec 20 (09:30) - D9's part of step 3 DONE: the 14 robot-model copies in example folders deleted, each byte-equal to
+  its fixture (checked file by file before `git rm`): ten pages read their model through new `files` rows
+  (`humanoid_flex_xml`, `go1_xml`, `arm_gripper_xml`, `chain_xml`, `keeper_xml`, `tracker_xml`, and `humanoid_xml`
+  for four), two of the copies read by nothing. Not touched, for Simon: examples/geno_dance/humanoid_flex2.xml - NOT a
+  copy: the fixture's older version, before Sep 26's foot fix (the sole lowered, a heel), which geno_dance still
+  embeds as its flex robot. And the stance copy (robot_geno's) waits for step 1. Checks: the 12 pages compiled for the
+  web (each named in `--summary all`), humanoid and quadruped built for Windows, check and tripwires 1621/1621, the
+  corpus's notes unchanged (8). The count in D9's text: 14 model copies; the 15th was the stance.

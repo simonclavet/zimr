@@ -70,7 +70,7 @@ const _usize = zm._usize;
 // `humanoid_flex` is the model the match table was written against and the one the in-file
 // retarget test uses. Its joints are hinges, so a rotation has to be DECOMPOSED onto their axes
 // - see `hingeAnglesFromLocal`.
-const humanoid_xml = @embedFile("humanoid_flex.xml");
+const humanoid_xml: []const u8 = @import("assets").humanoid_flex_xml.bytes();
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 const dance_take = @import("assets").dance1_from_20s.bytes();
 const tpose_bvh = @import("assets").geno_stance.bytes();

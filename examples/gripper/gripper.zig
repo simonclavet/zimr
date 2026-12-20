@@ -30,6 +30,8 @@
 //! cannot hold.
 
 const std = @import("std");
+/// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
+const assets = @import("assets");
 const common = @import("example_common");
 
 /// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
@@ -148,7 +150,7 @@ const State = struct {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
-    s.doc = try z.codecs.xml.parse(gpa, @embedFile("arm.xml"), null);
+    s.doc = try z.codecs.xml.parse(gpa, assets.arm_gripper_xml.bytes(), null);
     s.robot = try mjcf.readRobot(gpa, &s.doc);
     const cube_body = [_]z.robot_scene.FreeBody{.{
         .name = "cube",
