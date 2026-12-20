@@ -60,8 +60,8 @@ const Pipe = robotgpu_host.Pipe;
 const PoseArrayRequest = Pipe.RangeRequest(.world_f);
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
-const bind_bvh = @import("assets").geno_bind;
-const dance_take = @import("assets").dance1_from_20s;
+const bind_bvh = @import("assets").geno_bind.bytes();
+const dance_take = @import("assets").dance1_from_20s.bytes();
 
 /// The engine's z-up world turned into the page's y-up one: a quarter turn about x.
 const to_y_up: Quat = .{ -0.70710678, 0.0, 0.0, 0.70710678 };

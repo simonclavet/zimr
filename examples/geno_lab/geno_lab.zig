@@ -73,7 +73,7 @@ const isAlphanumeric = std.ascii.isAlphanumeric;
 const is_browser: bool = z.host.is_browser;
 const log = std.log.scoped(.lab);
 
-const dance_zclip = @import("assets").geno_dance;
+const dance_zclip = @import("assets").geno_dance.bytes();
 /// THE KIT AT THE LAB's SIZES, native only (`build.zig`'s `configureGenoLab`, `src/gpu/zn_mlp_sizes_lab.zig`): a run's
 /// kept flow laid on the lab's own device to sample the shown character's get-ups (`LabGetUps`). A page has no run
 /// folders, so it has neither.

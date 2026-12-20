@@ -64,14 +64,14 @@ const matFromQuat = zm.matFromQuat;
 const translationV = zm.translationV;
 const _usize = zm._usize;
 
-const bind_bvh = @import("assets").geno_bind;
+const bind_bvh = @import("assets").geno_bind.bytes();
 /// Geno's own mesh and skin weights, from the same FBX the retargeting demo shows. Only the mesh is
 /// taken from it: the pose comes from the capture, and each bone's bind frame from this page's own
 /// kinematics of the bind file - the very frames the shapes are attached in, so the mesh and the
 /// shapes can never disagree about where a bone is.
-const geno_fbx = @import("assets").geno_fbx;
-const getup_take = @import("assets").fall_and_get_up;
-const dance_take = @import("assets").dance2_first_10s;
+const geno_fbx = @import("assets").geno_fbx.bytes();
+const getup_take = @import("assets").fall_and_get_up.bytes();
+const dance_take = @import("assets").dance2_first_10s.bytes();
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };

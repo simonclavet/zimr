@@ -1395,6 +1395,36 @@ z.drawModelWires(f.gl, s.model, .{ 0, 0, 0 }, 1.0, zm.Color.darkgray);</code></p
                 <code>genMesh*</code> generators.
             </p>
 
+            <p>
+                <strong>The asset table.</strong> A file that pages and tests
+                share is a row of <code>assets/assets.zon</code>: a file as it
+                is, or one the build bakes from its sources &mdash; a mesh
+                decimated into a comptime proxy, a motion capture as a
+                <em>take</em> (its frames already floats, so it loads without
+                parsing text), a capture put onto a robot's joints as a
+                <em>clip</em>. A program lists the rows it embeds in its row of
+                <code>build.zig</code>, and reads each by its name:
+            </p>
+
+            <pre><code class="language-zig">// build.zig, the app's row: .assets = &amp;.{ "geno_fbx", "dance1_from_20s" }
+const geno_fbx: []const u8 = @import("assets").geno_fbx.bytes();
+const dance_take: []const u8 = @import("assets").dance1_from_20s.bytes();
+// ... in init:
+var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_take);</code></pre>
+
+            <p>
+                A test reads a row with the same call; its bytes come from the
+                path the build gives instead of the binary. A bake is redone
+                only when its sources, its options or its baker change.
+                <code>zig build asset-corpus</code> (in <code>tripwires</code>)
+                holds every baked file to <code>assets/asset_corpus.txt</code>,
+                so a baker that starts making other bytes fails the build;
+                <code>zig build asset-corpus-refresh</code> pins the new ones.
+                A project has a table of its own
+                (<code>template/assets/assets.zon</code>). The design and its
+                decisions: <code>src/notes/asset_pipeline_plan.md</code>.
+            </p>
+
             <h3 id="shapes">Procedural shapes and mesh editing</h3>
 
             <p>

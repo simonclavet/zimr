@@ -25,7 +25,7 @@
 //! A batch of experience is too much for one frame, so each frame collects a FEW decisions
 //! (`Trainer.collect`), adapted to the frame time the device achieves, and goes back to drawing.
 //! When a batch is full, `Trainer.learn` dispatches the update to the GPU, which trains while the
-//! next batch is collected. The clips arrive BAKED (`zig build clip-bake`): retargeted, filtered,
+//! next batch is collected. The clips arrive BAKED (their rows in assets/assets.zon): retargeted, filtered,
 //! windowed and lifted offline into a few hundred kilobytes, so startup does no inverse kinematics.
 
 const std = @import("std");
@@ -60,9 +60,9 @@ const bufPrint = std.fmt.bufPrint;
 
 const Trainer = ppo_track.Trainer(zn_mlp);
 
-const humanoid_xml = @import("assets").humanoid_flex2_xml;
-const getup_zclip = @import("assets").flex2_getup;
-const dance_zclip = @import("assets").flex2_dance;
+const humanoid_xml = @import("assets").humanoid_flex2_xml.bytes();
+const getup_zclip = @import("assets").flex2_getup.bytes();
+const dance_zclip = @import("assets").flex2_dance.bytes();
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };

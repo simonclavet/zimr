@@ -62,23 +62,23 @@ const ClipPair = struct { label: []const u8, original: []const u8, mirrored: []c
 const clip_pairs = [_]ClipPair{
     .{
         .label = "dance",
-        .original = assets.geno_dance,
-        .mirrored = assets.geno_dance_mirrored,
+        .original = assets.geno_dance.bytes(),
+        .mirrored = assets.geno_dance_mirrored.bytes(),
     },
     .{
         .label = "get-up",
-        .original = assets.geno_getup,
-        .mirrored = assets.geno_getup_mirrored,
+        .original = assets.geno_getup.bytes(),
+        .mirrored = assets.geno_getup_mirrored.bytes(),
     },
     .{
         .label = "walk",
-        .original = assets.geno_walk,
-        .mirrored = assets.geno_walk_mirrored,
+        .original = assets.geno_walk.bytes(),
+        .mirrored = assets.geno_walk_mirrored.bytes(),
     },
     .{
         .label = "run",
-        .original = assets.geno_run,
-        .mirrored = assets.geno_run_mirrored,
+        .original = assets.geno_run.bytes(),
+        .mirrored = assets.geno_run_mirrored.bytes(),
     },
 };
 

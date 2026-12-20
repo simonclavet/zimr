@@ -17021,8 +17021,6 @@ pub const bvh = struct {
     //
     // The file, little-endian:
     //   "ZTAKE001"
-    //   32 hexadecimal digits, the MD5 of the row's options; then 32, the MD5 of its inputs (as the asset corpus takes
-    //   it: each input's length, then its bytes)
     //   u32 encoding (0: f32), u32 frames, u32 channels, u32 moving channels, f32 seconds a frame
     //   u32 the skeleton text's length, the skeleton text, zeros to a multiple of four bytes
     //   per channel, an f32: its value in the first frame - every frame's value of a channel that never moves
@@ -17031,17 +17029,8 @@ pub const bvh = struct {
 
     /// A baked take's first eight bytes, the format's version its last digits.
     pub const baked_take_magic: *const [8]u8 = "ZTAKE001";
-    /// Where the options' MD5 begins in a baked file, as 32 hexadecimal digits: the same place in every kind the
-    /// asset pipeline makes, so the generated `assets` module checks it as the program compiles.
-    pub const baked_options_md5_offset: usize = 8;
-    /// The header before the skeleton text: the magic, two MD5s and six words.
-    const baked_take_fixed_bytes: usize = 8 + 32 + 32 + 6 * 4;
-
-    /// The two MD5s a baked file carries, each as 32 lowercase hexadecimal digits.
-    pub const BakedMd5s = struct {
-        options_hex: [32]u8,
-        inputs_hex: [32]u8,
-    };
+    /// The header before the skeleton text: the magic and six words.
+    const baked_take_fixed_bytes: usize = 8 + 6 * 4;
 
     fn appendLittleU32(out: *ArrayList(u8), gpa: Allocator, value: u32) Error!void {
         var word: [4]u8 = undefined;
@@ -17071,7 +17060,7 @@ pub const bvh = struct {
     }
 
     /// `data` - a capture as `parse` made it, or a window of one - baked as a ZTAKE001 file. Caller owns the bytes.
-    pub fn bakeTake(gpa: Allocator, data: Data, md5s: BakedMd5s) Error![]u8 {
+    pub fn bakeTake(gpa: Allocator, data: Data) Error![]u8 {
         const has_frames: bool = data.frame_count > 0 and data.motion.len == data.frame_count * data.channel_count;
         if (!has_frames) {
             return Error.BadMotion;
@@ -17098,8 +17087,6 @@ pub const bvh = struct {
         var out: ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
         try out.appendSlice(gpa, baked_take_magic);
-        try out.appendSlice(gpa, &md5s.options_hex);
-        try out.appendSlice(gpa, &md5s.inputs_hex);
         const f32_encoding: u32 = 0;
         try appendLittleU32(&out, gpa, f32_encoding);
         try appendLittleU32(&out, gpa, _u32(data.frame_count));
@@ -17145,12 +17132,12 @@ pub const bvh = struct {
         if (!has_header) {
             return Error.NotABakedTake;
         }
-        const encoding: u32 = readLittleU32(bytes, 72);
-        const frame_count: usize = readLittleU32(bytes, 76);
-        const channel_count: usize = readLittleU32(bytes, 80);
-        const moving_count: usize = readLittleU32(bytes, 84);
-        const frame_time: f32 = @bitCast(readLittleU32(bytes, 88));
-        const skeleton_length: usize = readLittleU32(bytes, 92);
+        const encoding: u32 = readLittleU32(bytes, 8);
+        const frame_count: usize = readLittleU32(bytes, 12);
+        const channel_count: usize = readLittleU32(bytes, 16);
+        const moving_count: usize = readLittleU32(bytes, 20);
+        const frame_time: f32 = @bitCast(readLittleU32(bytes, 24));
+        const skeleton_length: usize = readLittleU32(bytes, 28);
         const skeleton_start: usize = baked_take_fixed_bytes;
         const first_frame_start: usize = skeleton_start + skeleton_length + paddingToFour(skeleton_length);
         const moving_start: usize = first_frame_start + 4 * channel_count;
@@ -18195,11 +18182,6 @@ const bvh_baked_take_text: []const u8 =
     \\
 ;
 
-const bvh_test_md5s: bvh.BakedMd5s = .{
-    .options_hex = "0123456789abcdef0123456789abcdef".*,
-    .inputs_hex = "fedcba9876543210fedcba9876543210".*,
-};
-
 /// Whether two captures are one: the same skeleton, joint for joint, and the same frames, bit for bit.
 fn bvh_expectSameCapture(expected: bvh.Data, actual: bvh.Data) !void {
     try bvh_expectEqual(expected.joints.len, actual.joints.len);
@@ -18224,16 +18206,14 @@ test "bvh: a baked take loads back as the capture its text parses to, its still 
     const gpa: Allocator = testing_allocator;
     var parsed: bvh.Data = try bvh.parse(gpa, bvh_baked_take_text, null);
     defer parsed.deinit();
-    const baked: []u8 = try bvh.bakeTake(gpa, parsed, bvh_test_md5s);
+    const baked: []u8 = try bvh.bakeTake(gpa, parsed);
     defer gpa.free(baked);
     var loaded: bvh.Data = try bvh.loadBakedTake(gpa, baked);
     defer loaded.deinit();
     try bvh_expectSameCapture(parsed, loaded);
-    // The MD5s where the asset pipeline reads them, and the still channels once: four of nine move (the root's x and
-    // its y turn, the spine's z and x turns), so three frames add 3 x 4 floats past the first frame's nine.
-    const options_at: usize = bvh.baked_options_md5_offset;
-    try bvh_expectEqualSlices(u8, &bvh_test_md5s.options_hex, baked[options_at..][0..32]);
-    try bvh_expectEqual(@as(u32, 4), readInt(u32, baked[84..88], .little));
+    // The still channels once: four of nine move (the root's x and its y turn, the spine's z and x turns), so three
+    // frames add 3 x 4 floats past the first frame's nine.
+    try bvh_expectEqual(@as(u32, 4), readInt(u32, baked[20..24], .little));
 }
 
 test "bvh: a window of a capture bakes and loads back as those frames alone" {
@@ -18243,7 +18223,7 @@ test "bvh: a window of a capture bakes and loads back as those frames alone" {
     var window: bvh.Data = parsed;
     window.frame_count = 2;
     window.motion = parsed.motion[parsed.channel_count..][0 .. 2 * parsed.channel_count];
-    const baked: []u8 = try bvh.bakeTake(gpa, window, bvh_test_md5s);
+    const baked: []u8 = try bvh.bakeTake(gpa, window);
     defer gpa.free(baked);
     var loaded: bvh.Data = try bvh.loadBakedTake(gpa, baked);
     defer loaded.deinit();
@@ -18254,7 +18234,7 @@ test "bvh: a baked take refuses other bytes - another magic, a cut file - and a 
     const gpa: Allocator = testing_allocator;
     var parsed: bvh.Data = try bvh.parse(gpa, bvh_baked_take_text, null);
     defer parsed.deinit();
-    const baked: []u8 = try bvh.bakeTake(gpa, parsed, bvh_test_md5s);
+    const baked: []u8 = try bvh.bakeTake(gpa, parsed);
     defer gpa.free(baked);
     try bvh_expectError(bvh.Error.NotABakedTake, bvh.loadBakedTake(gpa, baked[0 .. baked.len - 4]));
     const other_magic: []u8 = try gpa.dupe(u8, baked);
@@ -18264,7 +18244,7 @@ test "bvh: a baked take refuses other bytes - another magic, a cut file - and a 
     var no_frames: bvh.Data = parsed;
     no_frames.frame_count = 0;
     no_frames.motion = &.{};
-    try bvh_expectError(bvh.Error.BadMotion, bvh.bakeTake(gpa, no_frames, bvh_test_md5s));
+    try bvh_expectError(bvh.Error.BadMotion, bvh.bakeTake(gpa, no_frames));
 }
 
 test "bvh: 2FeetJump baked - 2575 frames at 120 fps load back value for value" {
@@ -18272,7 +18252,7 @@ test "bvh: 2FeetJump baked - 2575 frames at 120 fps load back value for value" {
     const bytes: []const u8 = assets.two_feet_jump_bvh.bytes();
     var parsed: bvh.Data = try bvh.parse(gpa, bytes, null);
     defer parsed.deinit();
-    const baked: []u8 = try bvh.bakeTake(gpa, parsed, bvh_test_md5s);
+    const baked: []u8 = try bvh.bakeTake(gpa, parsed);
     defer gpa.free(baked);
     var loaded: bvh.Data = try bvh.loadBakedTake(gpa, baked);
     defer loaded.deinit();

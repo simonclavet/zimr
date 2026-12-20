@@ -4291,7 +4291,6 @@ fn configureGenoDance(ctx: AppContext, mod: *Module) void {
 fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
     const EmbeddedAsset = struct { import_name: []const u8, path: []const u8 };
     const embedded_assets = [_]EmbeddedAsset{
-        .{ .import_name = "costs_dance_20s.bvh", .path = "examples/geno_dance/dance1_20s.bvh" },
         .{ .import_name = "costs_minute_dance.bvh", .path = "assets/lafan1/dance1_subject2.bvh" },
         .{ .import_name = "costs_getup.bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
         .{ .import_name = "costs_geno_stance.bvh", .path = "assets/lafan1/Geno_stance.bvh" },
@@ -6516,7 +6515,7 @@ pub fn build(b: *std.Build) void {
     take_bake_exe.root_module.addImport("cli", cli_mod);
     take_bake_exe.root_module.addImport("codecs", take_bake_codecs_mod);
     // The clip baker (src/robot_bake_clip.zig): a capture copied onto Geno or retargeted onto a robot, as a clip.
-    // Rooted in src/ to reach the robot files, as robot_clip_bake is; ReleaseFast for the baseline CPU, as the take
+    // Rooted in src/ to reach the robot files; ReleaseFast for the baseline CPU, as the take
     // baker is.
     const clip_bake_pipeline_exe: *Compile = b.addExecutable(.{
         .name = "robot_bake_clip",
@@ -6535,23 +6534,10 @@ pub fn build(b: *std.Build) void {
         .clip_bake = clip_bake_pipeline_exe,
     };
     const zimr_assets: *AssetPipeline = .init(b, "assets/assets.zon", asset_bakers);
-    // The assets the tests read, by `@import("assets")` inside their `test` blocks: one module, handed to every test
-    // binary that compiles those tests - the fast roots', the engine's (`src/tests.zig`) and the clip baker's - so no
-    // test names a path of its own, and none passes in silence when a file is missing (asset_pipeline_plan.md, 5.5).
-    // Read when a test asks, from the paths the build gives (`AssetPipeline.testModule`), not embedded: embedded, the
-    // quick tests' binaries grew past what Windows will start. A program that reaches the same files builds no `test`
-    // block, so it needs no `assets` of its own.
-    const test_asset_rows = [_][]const u8{
-        "dance1_from_20s",     "walk",              "run",                   "dance2",
-        "fall_and_get_up",     "geno_stance",       "lafan1_geno_stance",    "geno_bind",
-        "geno_fbx",            "drop_kick_fbx",     "humanoid_xml",          "humanoid_flex2_xml",
-        "geno_xml",            "flex2_getup",       "flex2_walk",            "flex2_dance",
-        "geno_train_dance",    "geno_dance",        "geno_dance_mirrored",   "geno_getup",
-        "geno_getup_mirrored", "geno_walk",         "geno_walk_mirrored",    "geno_run",
-        "geno_run_mirrored",   "two_feet_jump_bvh", "dance1_300_frames_bvh", "dance1_fbx",
-        "static_mesh_fbx",     "walk_bvh",          "fall_and_get_up_bvh",
-    };
-    const test_assets: *Module = zimr_assets.testModule(&test_asset_rows);
+    // The assets the tests read (`assets.<row>.bytes()` inside their `test` blocks): one module of the whole table,
+    // handed to every test binary that compiles those tests - the fast roots', the engine's (`src/tests.zig`) and the
+    // clip baker's. A program that reaches the same files builds no `test` block, so it needs no `assets` of its own.
+    const test_assets: *Module = zimr_assets.testModule();
     // tools/asset_corpus.zig: holds each baked file to the corpus beside its table (`asset-corpus`, below) - zimr's,
     // and every project's.
     const asset_corpus_exe: *Compile = b.addExecutable(.{
@@ -6625,28 +6611,9 @@ pub fn build(b: *std.Build) void {
     );
     robot_bench_step.dependOn(&robot_bench_run.step);
 
-    // clip-bake: the tracking clips retargeted, filtered, windowed and lifted ONCE, into the
-    // compact binaries the training pages embed (`examples/getup_train/*.zclip`). Every file is
-    // read back and compared with the clip it came from before the tool reports it written.
-    // `zig build clip-bake` - rerun it whenever the retarget, the filter or the lift changes.
-    const clip_bake_exe: *Compile = b.addExecutable(.{
-        .name = "clip_bake",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/robot_clip_bake.zig"),
-            .target = host_target,
-            .optimize = .ReleaseFast,
-        }),
-    });
-    clip_bake_exe.root_module.addImport("zm", zimrmath_mod);
-    _ = addEngineOptionsAndRobot(b, clip_bake_exe.root_module, build_opts_wgpu, zimrmath_mod);
-    const clip_bake_run: *Run = b.addRunArtifact(clip_bake_exe);
-    clip_bake_run.has_side_effects = true;
-    const clip_bake_step: *Step = steps.writes("clip-bake", "Bake the tracking clips into the pages' compact binaries");
-    clip_bake_step.dependOn(&clip_bake_run.step);
-
     // st-bench (plan B1): SuperTrack's learning curve on Geno's 10-second dance, deterministic, on the CPU - the rig
-    // every remaining recipe decision is measured on. Rooted in `src/` like robot-bench and clip-bake, because a root
-    // under `tools/` cannot reach the robot files. TWO builds of the one file: `st_bench`
+    // every remaining recipe decision is measured on. Rooted in `src/` like robot-bench and the clip baker, because a
+    // root under `tools/` cannot reach the robot files. TWO builds of the one file: `st_bench`
     // ReleaseFast for long runs, `st_bench_safe` ReleaseSafe - 1.7x the time, every index checked - to clear a
     // configuration first. The rows are bitwise identical between them, which is what makes the Fast one checkable
     // (`st_bench --compare=safe.csv,fast.csv`). INSTALLED like `measure`, since a step cannot forward arguments:
@@ -7990,7 +7957,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "asset_costs",
             .title = "zimr - asset costs",
-            .assets = &.{"dance1_from_20s"},
+            .assets = &.{ "dance1_from_20s", "fall_and_get_up" },
             .configure = configureAssetCosts,
         },
         .{ .name = "plot3d_gallery", .title = "zimr - 3D plot gallery" },

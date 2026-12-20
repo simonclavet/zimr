@@ -5,9 +5,7 @@
 //! The options are the row's, as the asset table gives them - `first=<frame> count=<frames>`, `count=0` for every
 //! frame from `first` on - and the same text the asset corpus hashes. The capture is parsed as every page parses it
 //! (`codecs.bvh.parse`), its window kept, and the window baked (`codecs.bvh.bakeTake`): the skeleton as text, the
-//! frames as the very floats the parse made of them, each still channel once. The header carries the MD5 of the options
-//! - which the generated `assets` module checks as the program compiles - and of the capture, taken as the corpus takes
-//! an input: its length, then its bytes.
+//! frames as the very floats the parse made of them, each still channel once.
 //!
 //! Before writing, the take is read back (`codecs.bvh.loadBakedTake`) and held to the window, joint for joint and
 //! float for float, bit for bit: a take this writes is the capture's window, or it is not written.
@@ -19,18 +17,14 @@ const codecs = @import("codecs");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
-const Md5 = std.crypto.hash.Md5;
 const eql = std.mem.eql;
 const startsWith = std.mem.startsWith;
 const tokenizeScalar = std.mem.tokenizeScalar;
 const TokenIterator = std.mem.TokenIterator;
 const parseInt = std.fmt.parseInt;
-const bytesToHex = std.fmt.bytesToHex;
-const writeInt = std.mem.writeInt;
 const bvh = codecs.bvh;
 const expectEqual = std.testing.expectEqual;
 const expectError = std.testing.expectError;
-const expectEqualSlices = std.testing.expectEqualSlices;
 
 /// The frames a row keeps: `count` from `first`, or every one from `first` on when `count` is 0.
 const Window = struct {
@@ -52,30 +46,6 @@ fn parseWindow(options: []const u8) !Window {
         }
     }
     return window;
-}
-
-fn hexOf(hash: *Md5) [32]u8 {
-    var digest: [Md5.digest_length]u8 = undefined;
-    hash.final(&digest);
-    return bytesToHex(digest, .lower);
-}
-
-/// The MD5 of the options' text.
-fn optionsMd5(options: []const u8) [32]u8 {
-    var hash: Md5 = .init(.{});
-    hash.update(options);
-    return hexOf(&hash);
-}
-
-/// The MD5 of one input as the asset corpus takes it (tools/asset_corpus.zig, `md5OfInputs`): its length as eight
-/// little-endian bytes, then its bytes.
-fn inputMd5(bytes: []const u8) [32]u8 {
-    var hash: Md5 = .init(.{});
-    var length: [8]u8 = undefined;
-    writeInt(u64, &length, bytes.len, .little);
-    hash.update(&length);
-    hash.update(bytes);
-    return hexOf(&hash);
 }
 
 /// Whether `loaded` is `expected`: every joint's name, parent, offset and channels, and every frame's floats, bit for
@@ -145,11 +115,7 @@ pub fn main(init: std.process.Init) !void {
     const kept_values: usize = kept_count * capture.channel_count;
     window.motion = capture.motion[first_value..][0..kept_values];
 
-    const md5s: bvh.BakedMd5s = .{
-        .options_hex = optionsMd5(args.options),
-        .inputs_hex = inputMd5(capture_bytes),
-    };
-    const baked: []u8 = try bvh.bakeTake(gpa, window, md5s);
+    const baked: []u8 = try bvh.bakeTake(gpa, window);
     const loaded: bvh.Data = try bvh.loadBakedTake(gpa, baked);
     if (!isSameCapture(window, loaded)) {
         return error.TakeDoesNotReadBack;
@@ -166,13 +132,4 @@ test "parseWindow: first and count in either order, and nothing else" {
     const empty: Window = try parseWindow("");
     try expectEqual(@as(usize, 0), empty.count);
     try expectError(error.UnknownTakeOption, parseWindow("first=1 mirrored=true"));
-}
-
-test "inputMd5: the corpus's form - the length, then the bytes" {
-    const direct: [32]u8 = inputMd5("ab");
-    var hash: Md5 = .init(.{});
-    hash.update(&[_]u8{ 2, 0, 0, 0, 0, 0, 0, 0 });
-    hash.update("ab");
-    const by_hand: [32]u8 = hexOf(&hash);
-    try expectEqualSlices(u8, &by_hand, &direct);
 }

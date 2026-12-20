@@ -337,21 +337,17 @@ filter it, and servo a copy of the humanoid along it while measuring how closely
 follows. Everything later in this document takes one of its steps apart.</p>
 
 <h3 id="complete">2.1 A complete program<a class="anchor" href="#complete">#</a></h3>
-<p>Two small helpers come first. <code>readFile</code> reads a file into memory, and <code>Robot</code> reads
-a model from MJCF in the three steps every model goes through: parse the XML, read it as an MJCF
-robot description, and build the simulator's model from that — stepping at 60 Hz, the capture's
-frame rate.</p>
-<pre data-src="src/robot_mocap_tutorial.zig" data-decl="fn readFile("><code class="zig">/// Read a whole file into memory. The captures are a few megabytes at most, so there's no point
-/// streaming them.
-fn readFile(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}</code></pre>
+<p>The captures come from the asset table, <code>assets/assets.zon</code> (the readme's "3D and assets"), so the
+program names no file. The dance is baked there as a <em>take</em>: its text parsed once, when the build made it, and
+<code>codecs.bvh.loadBakedTake</code> gives back the very <code>bvh.Data</code> that parsing the text gives (section
+3). Geno's stance stays text, read by <code>codecs.bvh.parse</code>.</p>
+<pre data-src="src/robot_mocap_tutorial.zig" data-decl="const assets ="><code class="zig">/// The captures, from the asset table (assets/assets.zon): `assets.dance1_from_20s` is ten seconds of a dance baked as
+/// a take - its skeleton as BVH text, its frames already the floats that text parses to - and `assets.geno_stance` the
+/// pose the performer's skeleton was built in, as BVH text.
+const assets = @import("assets");</code></pre>
+<p>One small helper comes first: <code>Robot</code> reads a model from MJCF in the three steps every model goes
+through: parse the XML, read it as an MJCF robot description, and build the simulator's model from that — stepping at
+60 Hz, the capture's frame rate.</p>
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="const Robot ="><code class="zig">/// A robot, read from MJCF. Every model goes through the same three steps: parse the XML, read it
 /// as an MJCF robot description, then build the simulator's model from that description.
 ///
@@ -399,16 +395,11 @@ const Robot = struct {
 <p>The program itself:</p>
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 2:"><code class="zig">test "tutorial 2: a dance, retargeted onto a humanoid and servoed along" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
 
     // The capture: a dance, and the performer standing in the pose the skeleton was built in.
-    const dance_bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(dance_bytes);
-    const rest_bytes: []u8 = try readFile(gpa, io, "assets/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
 
     // The robot, floating: what the dance is retargeted onto.
@@ -530,7 +521,10 @@ Frame Time: 0.016667
 
 <h3 id="parse">3.2 Reading one<a class="anchor" href="#parse">#</a></h3>
 <p><code>codecs.bvh.parse</code> reads the text into a <code>bvh.Data</code>. Everything inside is owned by
-one arena, so a single <code>deinit</code> frees it.</p>
+one arena, so a single <code>deinit</code> frees it. The tests here read the dance <em>baked</em> instead: the build
+parses its text once and stores the skeleton as text and the frames as those floats, and
+<code>codecs.bvh.loadBakedTake</code> returns the same <code>bvh.Data</code>, value for value, without reading
+megabytes of numbers as text.</p>
 <details class="src-fold" data-src="src/codecs.zig" data-decl="pub const Data =" data-in="pub const bvh ="><summary><code>bvh.Data</code></summary><pre><code class="zig">/// A parsed document. Everything inside is arena-owned, so `deinit` is one call - the same
 /// shape as `xml.Document`, and for the same reason: a document is freed all at once or not
 /// at all, and per-field frees are a source of leaks nobody notices.
@@ -705,10 +699,7 @@ retarget uses it to relate each robot body to the capture joints it follows (<a 
 <h3 id="capturex">3.7 Example<a class="anchor" href="#capturex">#</a></h3>
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 3:"><code class="zig">test "tutorial 3: a capture - its skeleton, its channels, one frame's joints" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
-    const bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
 
     // Ten seconds at 60 frames a second.
@@ -901,7 +892,6 @@ one. Handedness has to be checked directly.</p>
 <h3 id="framesx">4.5 Example<a class="anchor" href="#framesx">#</a></h3>
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 4:"><code class="zig">test "tutorial 4: into the robot's frame - a rotation, never a swizzle" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
 
     // The capture's Y-up space becomes the robot's Z-up one by a quarter turn about X, and
     // centimetres become metres: a capture's "one metre up" is the robot's.
@@ -911,9 +901,7 @@ one. Handedness has to be checked directly.</p>
 
     // Handedness: (left arm - right arm) x (head - hips) . (left toe - left foot). A rotation
     // keeps its sign; a swizzle - swapping Y and Z - is a reflection, and flips it.
-    const bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
     const n: usize = capture.joints.len;
     const local: []Quat = try gpa.alloc(Quat, n);
@@ -6124,14 +6112,9 @@ pub fn auditClip(m: *const rbt.Model, clip: *const Clip) ClipAudit {
 <h3 id="retargetx">6.9 Example<a class="anchor" href="#retargetx">#</a></h3>
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 6:"><code class="zig">test "tutorial 6: retargeting - one second of the dance, and what the IK achieved" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
-    const dance_bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(dance_bytes);
-    const rest_bytes: []u8 = try readFile(gpa, io, "assets/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
     try r.load(gpa, flex2_xml, false);
@@ -6550,14 +6533,9 @@ the first six rows of the result are the force and torque the world would have t
 to perform the frame exactly. On a floor, that is the floor's job.</p>
 <pre data-src="src/robot_mocap_tutorial.zig" data-decl="test &quot;tutorial 8:"><code class="zig">test "tutorial 8: what the floor must supply to perform a clip" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
-    const dance_bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(dance_bytes);
-    const rest_bytes: []u8 = try readFile(gpa, io, "assets/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
     try r.load(gpa, flex2_xml, false);
@@ -9966,7 +9944,7 @@ way, on the device, before learning starts — and because the measure does not 
 length, both motions share milestones: the minutes of training until characters lose the reference
 only every 2, 5, 10 and 20 seconds, counted only once the helping hand has faded.</p>
 <p>The clips arrive <em>baked</em>: retargeted, filtered, cut and lifted once, offline, by
-<code>zig build clip-bake</code>, into a few hundred kilobytes of floats. The page loads them instantly —
+the build (their rows in <code>assets/assets.zon</code>), into a few hundred kilobytes of floats. The page loads them instantly —
 no inverse kinematics at startup — and they are exactly the numbers the page used to compute,
 because the baker runs the same functions and checks what it wrote against them.</p>
 <p>Two buttons keep a run: <strong>save</strong> downloads the newest weights as a file named by motion

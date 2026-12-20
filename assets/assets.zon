@@ -1,13 +1,18 @@
-// assets.zon - zimr's asset table: every baked file the build makes, one row each (src/asset_pipeline.zig,
-// src/notes/asset_pipeline_plan.md).
+// assets.zon - zimr's asset table: every file the programs and the tests read, one row each (src/asset_pipeline.zig,
+// src/notes/asset_pipeline_plan.md). Paths are from the repo's root.
 //
-// A row names a baked file - snake_case, the name a program reads it by: `@import("assets").<name>` - and says what
-// it is made from and how. A program embeds the rows its build names (an app's row in build.zig: `.assets = &.{...}`),
-// each baked by a build step the zig cache keeps: a bake runs again when its baker, its inputs or its options change,
-// and never otherwise. Paths are from the repo's root.
+// A row names a file - snake_case - and says what it is made from and how: a file as it is, or one a baker makes from
+// its inputs (a proxy mesh, a take, a clip). Code reads a row by its name, the same way in a program and in a test:
 //
-// `zig build asset-corpus` holds every baked file to assets/asset_corpus.txt (in `tripwires`);
-// `zig build asset-corpus-refresh` pins this build's. A changed row, or a changed baker, shows there as a changed line.
+//     const geno_fbx: []const u8 = @import("assets").geno_fbx.bytes();
+//
+// A program embeds the rows its row in build.zig lists (`.assets = &.{"geno_fbx"}`); the tests read any row from the
+// path the build gives. A proxy mesh is Zig source, `@import("assets").<name>` its module. A bake runs again when its
+// baker, its inputs or its options change, and never otherwise (the zig cache keeps it).
+//
+// `zig build asset-corpus` (in `tripwires`) holds every baked file to assets/asset_corpus.txt - a baker that now makes
+// other bytes of the same inputs fails it, and so does a checked-in clip that is not its row's bake;
+// `zig build asset-corpus-refresh` pins this build's bakes and rewrites the checked-in clips.
 .{
     // A proxy mesh (tools/mesh_bake.zig): a .glb or .obj decimated on a lattice of `grid` cells a side, its base
     // colour boxed down to `texture_edge` texels a side (an .obj has none), written as a .zig file of consts - geometry
@@ -51,12 +56,13 @@
         .{ .name = "geno_walk_mirrored", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "examples/geno_ppo/walk_mirrored.zclip" },
         .{ .name = "geno_run", .bvh = "assets/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 120, .count = 660, .tree = "examples/geno_ppo/run.zclip" },
         .{ .name = "geno_run_mirrored", .bvh = "assets/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "examples/geno_ppo/run_mirrored.zclip" },
-        // Onto humanoid_flex2 by inverse kinematics, smoothed and lifted (robot_clip_bake's jobs).
+        // Onto humanoid_flex2 by inverse kinematics, smoothed and lifted.
         .{ .name = "flex2_getup", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 14.5, .first = 540, .count = 300, .tree = "examples/getup_train/getup.zclip" },
         .{ .name = "flex2_walk", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 12.0, .tree = "assets/lafan1/walk1_subject2.zclip" },
         .{ .name = "flex2_dance", .bvh = "assets/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "examples/getup_train/dance.zclip" },
     },
-    // A file embedded as it is - for what reads its text itself: one copy in the tree, however many pages embed it.
+    // A file read as it is, by what reads its text itself: one copy in the tree, however many programs and tests read
+    // it. No baker makes it, so it has no line in the corpus.
     .files = .{
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/Geno_stance.bvh" },

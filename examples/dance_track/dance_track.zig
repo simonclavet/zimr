@@ -72,8 +72,8 @@ const _usize = zm._usize;
 // - see `hingeAnglesFromLocal`.
 const humanoid_xml = @embedFile("humanoid_flex.xml");
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
-const dance_take = @import("assets").dance1_from_20s;
-const tpose_bvh = @import("assets").geno_stance;
+const dance_take = @import("assets").dance1_from_20s.bytes();
+const tpose_bvh = @import("assets").geno_stance.bytes();
 
 /// ---- WHAT THE BISECTION LEFT BEHIND ----
 ///

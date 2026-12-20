@@ -12,6 +12,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: asset-costs",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/asset_costs/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build asset-costs"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: audio-amp-envelope",
         "type": "chrome",
         "request": "launch",
@@ -3684,6 +3695,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build 3d-probe (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: asset-costs (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/asset_costs.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build asset-costs (windows)"
     },
     {
         "adapter": "CodeLLDB",

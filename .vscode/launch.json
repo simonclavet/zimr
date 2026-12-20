@@ -13,6 +13,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: asset-costs",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/asset_costs/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build asset-costs",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: audio-amp-envelope",
             "type": "chrome",
             "request": "launch",
@@ -3685,6 +3696,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build 3d-probe (windows)"
+        },
+        {
+            "name": "Debug: asset-costs (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/asset_costs.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build asset-costs (windows)"
         },
         {
             "name": "Debug: audio-amp-envelope (windows)",

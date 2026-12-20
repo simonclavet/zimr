@@ -49,7 +49,7 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 /// Baked by the asset pipeline from the capture itself (assets/assets.zon, row `dance1_from_20s`):
 /// the window's frames as the very floats a parse of the capture's text makes, read here without
 /// parsing a number - and a sixth of the text's bytes in the page.
-const embedded_take = @import("assets").dance1_from_20s;
+const embedded_take = @import("assets").dance1_from_20s.bytes();
 
 const screen_w: i32 = 1000;
 const screen_h: i32 = 760;

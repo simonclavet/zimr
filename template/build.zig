@@ -56,7 +56,7 @@
 // Assets: a row each in assets/assets.zon - a file as it is, or a mesh baked into a proxy - which an app names in its
 // row and reads from its `assets` module:
 //   _ = project.addApp(.{ .name = "game", .title = "Game", .assets = &.{"level1_png"} });
-//   const level1_png: []const u8 = @import("assets").level1_png;
+//   const level1_png: []const u8 = @import("assets").level1_png.bytes();
 // Extra imports go on the module `addApp` returns:
 //   const game = project.addApp(.{ .name = "game", .title = "Game" });
 //   game.module.addAnonymousImport("notes.txt", .{ .root_source_file = b.path("notes.txt") });

@@ -34,6 +34,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build asset-costs",
+        "command": "zig",
+        "args": [
+            "build",
+            "asset-costs",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release asset-costs",
+        "command": "zig",
+        "args": [
+            "build",
+            "asset-costs",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build audio-amp-envelope",
         "command": "zig",
         "args": [
@@ -7698,6 +7721,17 @@
         "args": [
             "build",
             "3d-probe",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build asset-costs (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "asset-costs",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

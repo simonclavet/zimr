@@ -50,11 +50,11 @@ const translation = zm.translation;
 const scaling = zm.scaling;
 const length3 = zm.length3;
 
-const bind_bvh = @import("assets").geno_bind;
-const walk_take = @import("assets").walk;
-const getup_take = @import("assets").fall_and_get_up;
+const bind_bvh = @import("assets").geno_bind.bytes();
+const walk_take = @import("assets").walk.bytes();
+const getup_take = @import("assets").fall_and_get_up.bytes();
 /// Geno's T-pose - the pose the page can hold still, with or without a small bend at the knees.
-const stance_bvh = @import("assets").geno_stance;
+const stance_bvh = @import("assets").geno_stance.bytes();
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };

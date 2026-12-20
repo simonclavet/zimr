@@ -41,7 +41,6 @@ const _f32 = zm._f32;
 const _i32 = zm._i32;
 const expect = std.testing.expect;
 const expectError = std.testing.expectError;
-const Io = std.Io;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
 const indexOf = std.mem.indexOf;
@@ -51,18 +50,10 @@ const sortSlice = std.mem.sort;
 const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
 /// An older humanoid with hinge joints only - what the maximal ragdoll can build.
 const flex_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
-
-/// Read a whole file into memory. The captures are a few megabytes at most, so there's no point
-/// streaming them.
-fn readFile(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
+/// The captures, from the asset table (assets/assets.zon): `assets.dance1_from_20s` is ten seconds of a dance baked as
+/// a take - its skeleton as BVH text, its frames already the floats that text parses to - and `assets.geno_stance` the
+/// pose the performer's skeleton was built in, as BVH text.
+const assets = @import("assets");
 
 /// A robot, read from MJCF. Every model goes through the same three steps: parse the XML, read it
 /// as an MJCF robot description, then build the simulator's model from that description.
@@ -121,16 +112,11 @@ fn jointNamed(capture: *const codecs.bvh.Data, name: []const u8) ?usize {
 
 test "tutorial 2: a dance, retargeted onto a humanoid and servoed along" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
 
     // The capture: a dance, and the performer standing in the pose the skeleton was built in.
-    const dance_bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(dance_bytes);
-    const rest_bytes: []u8 = try readFile(gpa, io, "assets/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
 
     // The robot, floating: what the dance is retargeted onto.
@@ -198,10 +184,7 @@ test "tutorial 2: a dance, retargeted onto a humanoid and servoed along" {
 
 test "tutorial 3: a capture - its skeleton, its channels, one frame's joints" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
-    const bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
 
     // Ten seconds at 60 frames a second.
@@ -254,7 +237,6 @@ test "tutorial 3: a capture - its skeleton, its channels, one frame's joints" {
 
 test "tutorial 4: into the robot's frame - a rotation, never a swizzle" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
 
     // The capture's Y-up space becomes the robot's Z-up one by a quarter turn about X, and
     // centimetres become metres: a capture's "one metre up" is the robot's.
@@ -264,9 +246,7 @@ test "tutorial 4: into the robot's frame - a rotation, never a swizzle" {
 
     // Handedness: (left arm - right arm) x (head - hips) . (left toe - left foot). A rotation
     // keeps its sign; a swizzle - swapping Y and Z - is a reflection, and flips it.
-    const bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
     const n: usize = capture.joints.len;
     const local: []Quat = try gpa.alloc(Quat, n);
@@ -385,14 +365,9 @@ fn peakAcceleration(gpa: Allocator, m: *const rbt.Model, clip: *const dance.Clip
 
 test "tutorial 6: retargeting - one second of the dance, and what the IK achieved" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
-    const dance_bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(dance_bytes);
-    const rest_bytes: []u8 = try readFile(gpa, io, "assets/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
     try r.load(gpa, flex2_xml, false);
@@ -562,14 +537,9 @@ test "tutorial 7b: a moving target followed exactly - and what passive forces do
 
 test "tutorial 8: what the floor must supply to perform a clip" {
     const gpa: Allocator = testing_allocator;
-    const io: Io = std.testing.io;
-    const dance_bytes: []u8 = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-    defer gpa.free(dance_bytes);
-    const rest_bytes: []u8 = try readFile(gpa, io, "assets/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer rest.deinit();
     var r: Robot = undefined;
     try r.load(gpa, flex2_xml, false);

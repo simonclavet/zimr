@@ -31,7 +31,6 @@ const robot_geno = z.robot_geno;
 // in build.zig names the files).
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const sample_ogg = @embedFile("sample_ogg");
-const dance_20s_bvh = @embedFile("costs_dance_20s.bvh");
 const minute_dance_bvh = @embedFile("costs_minute_dance.bvh");
 const getup_bvh = @embedFile("costs_getup.bvh");
 const geno_stance_bvh = @embedFile("costs_geno_stance.bvh");
@@ -40,8 +39,10 @@ const helmet_glb = @embedFile("costs_helmet.glb");
 const tiles_png = @embedFile("costs_tiles.png");
 const flex2_xml = @embedFile("costs_humanoid_flex2.xml");
 const geno_xml = @embedFile("costs_geno.xml");
-/// The same 20 s dance, baked by the asset pipeline (assets/assets.zon): what the pages embed since S2.
-const dance_20s_take = @import("assets").dance1_from_20s;
+/// The 20 s dance the pages embed since S2, baked by the asset pipeline (assets/assets.zon), and the get-up baked: the
+/// one beside its text (`getup_bvh`), so a text's parse and a take's load are measured on one capture.
+const dance_20s_take = @import("assets").dance1_from_20s.bytes();
+const getup_take = @import("assets").fall_and_get_up.bytes();
 
 /// One row of the table: what is loaded, how many bytes the asset is, and the loader, which returns the milliseconds
 /// its own work took.
@@ -137,25 +138,29 @@ fn parseBvh(gpa: Allocator, bvh_text: []const u8) !f64 {
     return finished - started;
 }
 
-fn parseDance20s(gpa: Allocator, f: *z.Frame) !f64 {
-    _ = f;
-    return parseBvh(gpa, dance_20s_bvh);
-}
-
-/// The baked 20 s dance loaded as the `Data` the text's parse returns - the pages' load since S2.
-fn loadDance20sBaked(gpa: Allocator, f: *z.Frame) !f64 {
-    _ = f;
+/// A baked take loaded as the `Data` its text's parse returns - the pages' load since S2.
+fn loadBakedTake(gpa: Allocator, baked_take: []const u8) !f64 {
     const started: f64 = z.monotonicMilliseconds();
-    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_20s_take);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, baked_take);
     const finished: f64 = z.monotonicMilliseconds();
     capture.deinit();
     return finished - started;
 }
 
-fn readDance20sTake(gpa: Allocator, f: *z.Frame) !f64 {
+fn loadDance20sBaked(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return loadBakedTake(gpa, dance_20s_take);
+}
+
+fn loadGetupBaked(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return loadBakedTake(gpa, getup_take);
+}
+
+fn readGetupTake(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
     const started: f64 = z.monotonicMilliseconds();
-    var take: z.character_flow.Take = try z.character_flow.readTake(gpa, dance_20s_bvh, .{});
+    var take: z.character_flow.Take = try z.character_flow.readTake(gpa, getup_bvh, .{});
     const finished: f64 = z.monotonicMilliseconds();
     take.deinit(gpa);
     return finished - started;
@@ -256,8 +261,8 @@ fn copyGetupOntoGeno(gpa: Allocator, f: *z.Frame) !f64 {
     return z.monotonicMilliseconds() - started;
 }
 
-/// The get-up retargeted onto humanoid_flex2 by inverse kinematics, smoothed, cut and lifted - robot_clip_bake's
-/// get-up job, the work a page did at start before that clip was baked.
+/// The get-up retargeted onto humanoid_flex2 by inverse kinematics, smoothed, cut and lifted - the `flex2_getup` row's
+/// bake, the work a page did at start before that clip was baked.
 fn retargetGetupOntoFlex2(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
@@ -297,10 +302,10 @@ const page_measurements = [_]Measurement{
     .{ .label = "JPEG decode - helmet normal", .asset_bytes = helmet_glb.len, .run = decodeHelmetNormal },
     .{ .label = "JPEG decode - helmet occlusion", .asset_bytes = helmet_glb.len, .run = decodeHelmetOcclusion },
     .{ .label = "JPEG decode - helmet emissive", .asset_bytes = helmet_glb.len, .run = decodeHelmetEmissive },
-    .{ .label = "BVH parse - 20 s dance (pages)", .asset_bytes = dance_20s_bvh.len, .run = parseDance20s },
-    .{ .label = "baked take load - 20 s dance", .asset_bytes = dance_20s_take.len, .run = loadDance20sBaked },
-    .{ .label = "BVH -> take - 20 s dance", .asset_bytes = dance_20s_bvh.len, .run = readDance20sTake },
-    .{ .label = "BVH parse - get-up take (pages)", .asset_bytes = getup_bvh.len, .run = parseGetup },
+    .{ .label = "baked take load - 20 s dance (pages)", .asset_bytes = dance_20s_take.len, .run = loadDance20sBaked },
+    .{ .label = "BVH parse - get-up", .asset_bytes = getup_bvh.len, .run = parseGetup },
+    .{ .label = "baked take load - get-up", .asset_bytes = getup_take.len, .run = loadGetupBaked },
+    .{ .label = "BVH -> take - get-up", .asset_bytes = getup_bvh.len, .run = readGetupTake },
     .{ .label = "FBX -> skinned model - Geno", .asset_bytes = geno_fbx.len, .run = loadGenoFbx },
     .{ .label = "MJCF -> model - humanoid_flex2", .asset_bytes = flex2_xml.len, .run = buildFlex2Model },
     .{ .label = "MJCF -> model - Geno", .asset_bytes = geno_xml.len, .run = buildGenoModel },

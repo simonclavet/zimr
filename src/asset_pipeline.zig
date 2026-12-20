@@ -1,20 +1,26 @@
-//! asset_pipeline - the build side of zimr's assets: one table, `assets/assets.zon`, each row baked by a build step,
-//! and each app given a generated module, `assets`, that embeds the rows it names (src/notes/asset_pipeline_plan.md).
+//! asset_pipeline - the build side of zimr's assets (src/notes/asset_pipeline_plan.md). One table, `assets/assets.zon`,
+//! names every file the programs and the tests read; the build makes each, and code reads it by its row's name:
 //!
-//! build.zig imports this file; nothing in it runs in an app. Its parts, in the order a build meets them:
+//!     const geno_fbx: []const u8 = @import("assets").geno_fbx.bytes();
 //!
-//!   * `readTable` reads the table when the build configures: `std.zon.parse` makes it a `Table`, and a mistake
-//!     stops the build at its line. The file is registered with `dependOnFileContents`, so an edit reconfigures the
-//!     build without recompiling the build runner.
-//!   * `AssetPipeline.bakedFile` makes a row's bake: one build step running the row's baker on the row's inputs. The
-//!     zig cache keeps the output, keyed by the baker's own binary, the inputs' bytes and the options - so a bake runs
-//!     again when, and only when, one of those changes, and its output never goes stale.
-//!   * `AssetPipeline.module` gathers the baked files a program names into one folder, beside a generated
-//!     `assets.zig` that embeds them, and makes that the program's `assets` module: `@import("assets").helmet_proxy`.
-//!   * `AssetPipeline.testModule` is the tests' `assets`: each row an `Asset` whose `bytes()` reads the baked file
-//!     from the path the build gives - embedded, the quick tests' binaries grew past what Windows will start.
-//!   * `AssetPipeline.addCorpusRun` runs `tools/asset_corpus.zig` over every row - the check `tripwires` runs, or the
-//!     refresh that pins this build's outputs in the corpus beside the table.
+//! The same call in a program and in a test. A program's `assets` module EMBEDS the rows its build lists (`.assets`
+//! in its row of build.zig), so a page needs no files beside it; the tests' module READS each row's file from the path
+//! the build gives, the first time a test asks for it (embedded, the quick tests' binaries grew past what Windows will
+//! start). A proxy mesh is the one row that is not bytes: it is baked into Zig source, and `@import("assets").<row>`
+//! is that module.
+//!
+//! build.zig imports this file; nothing in it runs in a program. Its parts, in the order a build meets them:
+//!
+//!   * `readTable` reads the table when the build configures: `std.zon.parse` makes it a `Table`, and a mistake stops
+//!     the build at its line. The file is registered with `dependOnFileContents`, so an edit reconfigures the build
+//!     without recompiling the build runner.
+//!   * `AssetPipeline.bakedFile` is a row's file: a file row's own, a clip's checked-in one, or a bake - one build step
+//!     running the row's baker on the row's inputs. The zig cache keeps a bake, keyed by the baker's own binary, the
+//!     inputs' bytes and the options, so it runs again when, and only when, one of those changes.
+//!   * `AssetPipeline.module` is a program's `assets`; `AssetPipeline.testModule` the tests'.
+//!   * `AssetPipeline.addCorpusRun` runs `tools/asset_corpus.zig` over every row a baker makes - the check `tripwires`
+//!     runs (a baker that now makes other bytes of the same inputs fails it, and so does a stale checked-in clip), or
+//!     the refresh that pins this build's bakes in the corpus beside the table.
 //!
 //! Every input a baker reads is one of its arguments: a file a baker opened without declaring it would be invisible
 //! to the cache, and its output could go stale.
@@ -26,6 +32,7 @@ const Module = Build.Module;
 const Compile = Build.Step.Compile;
 const Run = Build.Step.Run;
 const WriteFile = Build.Step.WriteFile;
+const Options = Build.Step.Options;
 const StringHashMap = std.StringHashMap;
 const Io = std.Io;
 const Dir = Io.Dir;
@@ -36,8 +43,6 @@ const dirname = std.fs.path.dirname;
 const isLower = std.ascii.isLower;
 const isDigit = std.ascii.isDigit;
 const expect = std.testing.expect;
-const Md5 = std.crypto.hash.Md5;
-const bytesToHex = std.fmt.bytesToHex;
 
 /// A proxy mesh (`tools/mesh_bake.zig`): a .glb or .obj decimated to a few hundred triangles and its base colour
 /// boxed down to a small block, written as a `.zig` file of consts - geometry for code the compiler runs.
@@ -92,7 +97,7 @@ pub const ClipRow = struct {
     tree: []const u8,
 };
 
-/// A file embedded as it is: no baker, one copy in the tree for every program that embeds it.
+/// A file read as it is: no baker, one copy in the tree for every program and test that reads it.
 pub const FileRow = struct {
     name: []const u8,
     /// The file, from the root of the table's package.
@@ -107,7 +112,7 @@ pub const Table = struct {
     files: []const FileRow = &.{},
 };
 
-/// What a baked file is, and so which baker makes it and how a program embeds it.
+/// What a row's file is, and so which baker makes it and how a module gives it.
 pub const Kind = enum { proxy_mesh, take, clip, file };
 
 /// A row of the table, found by its name: its kind, and its place in its kind's list.
@@ -142,52 +147,34 @@ fn takeOptions(owner: *Build, row: TakeRow) []const u8 {
     return owner.fmt("first={d} count={d}", .{ row.first, row.count });
 }
 
-/// The MD5 of `text` as 32 lowercase hexadecimal digits - a baked file's header gives its options' MD5 so.
-fn md5Hex(text: []const u8) [32]u8 {
-    var hash: Md5 = .init(.{});
-    hash.update(text);
-    var digest: [Md5.digest_length]u8 = undefined;
-    hash.final(&digest);
-    return bytesToHex(digest, .lower);
-}
-
-/// The check every generated `assets` module ends with: a baked file's header gives the MD5 of the options it was
-/// baked from (bytes 8 to 40, `codecs.bvh.baked_options_md5_offset`), and a file a row has moved on from - a checked-in
-/// one not yet rebaked - fails the build as the program compiles, naming the row.
-const baked_check_source: []const u8 =
+/// The `Asset` a program's module declares (`AssetPipeline.module`): a row's file, embedded.
+const embedded_asset_source: []const u8 =
     \\
-    \\fn bakedFromItsRow(
-    \\    comptime bytes: []const u8,
-    \\    comptime name: []const u8,
-    \\    comptime options_md5: []const u8,
-    \\) []const u8 {
-    \\    @setEvalBranchQuota(10_000);
-    \\    const baked_md5: []const u8 = bytes[8..40];
-    \\    for (baked_md5, options_md5) |baked_digit, row_digit| {
-    \\        if (baked_digit != row_digit) {
-    \\            @compileError(name ++ " was baked from other options than its row: zig build asset-corpus-refresh");
-    \\        }
+    \\/// A row's file, embedded in the program - read as a test reads its own: `assets.<row>.bytes()`.
+    \\pub const Asset = struct {
+    \\    embedded: []const u8,
+    \\
+    \\    pub fn bytes(asset: Asset) []const u8 {
+    \\        return asset.embedded;
     \\    }
-    \\    return bytes;
-    \\}
+    \\};
     \\
 ;
 
-/// The tests' module's `Asset` (`AssetPipeline.testModule`): a row's file, read when a test first asks for it. One
-/// process reads each file once; the bytes live until it exits, from the page allocator, so a test's leak check never
-/// counts them. Not for threads: the tests ask for their assets on the thread that runs them.
-const test_asset_source: []const u8 =
+/// The `Asset` the tests' module declares (`AssetPipeline.testModule`): a row's file, read the first time a test asks
+/// for it. One process reads each file once; the bytes live until it exits, from the page allocator, so a test's leak
+/// check never counts them. Not for threads: the tests ask for their assets on the thread that runs them.
+const read_asset_source: []const u8 =
     \\
     \\const std = @import("std");
     \\
+    \\/// A row's file, read from the path the build gives - read as a program reads its own: `assets.<row>.bytes()`.
     \\pub const Asset = struct {
     \\    name: []const u8,
     \\    path: []const u8,
     \\    cache: *?[]const u8,
-    \\    /// A take's: the options MD5 its row bakes it with, which its header must name.
-    \\    options_md5: ?*const [32]u8 = null,
     \\
-    \\    /// The file's bytes, read the first time they are asked for.
+    \\    /// The file's bytes, read the first time they are asked for. A file that cannot be read stops the test.
     \\    pub fn bytes(asset: Asset) []const u8 {
     \\        if (asset.cache.*) |known| {
     \\            return known;
@@ -200,14 +187,6 @@ const test_asset_source: []const u8 =
     \\            const why: []const u8 = @errorName(err);
     \\            std.debug.panic("asset {s}: {s} cannot be read ({s})", .{ asset.name, asset.path, why });
     \\        };
-    \\        if (asset.options_md5) |row_md5| {
-    \\            const names_its_row: bool = read.len >= 40 and std.mem.eql(u8, read[8..40], row_md5);
-    \\            if (!names_its_row) {
-    \\                const refresh: []const u8 = "zig build asset-corpus-refresh";
-    \\                const why: []const u8 = "was baked from other options than its row";
-    \\                std.debug.panic("asset {s} {s}: {s}", .{ asset.name, why, refresh });
-    \\            }
-    \\        }
     \\        asset.cache.* = read;
     \\        return read;
     \\    }
@@ -257,8 +236,8 @@ pub fn readTable(owner: *Build, table_path: []const u8) Table {
     return table;
 }
 
-/// One table's bakes and the modules that embed them. zimr's build makes one for `assets/assets.zon`; a project
-/// makes one for its own table, with zimr's bakers.
+/// One table's files and the modules that give them. zimr's build makes one for `assets/assets.zon`; a project makes
+/// one for its own table, with zimr's bakers.
 pub const AssetPipeline = struct {
     /// The builder the table belongs to - zimr's, or a project's - from whose root the table's paths are read.
     owner: *Build,
@@ -266,11 +245,13 @@ pub const AssetPipeline = struct {
     table: Table,
     bakers: Bakers,
     rows: StringHashMap(RowPlace),
-    /// Each row's bake, made the first time something asks for it.
+    /// Each row's file, its bake made the first time something asks for it.
     baked_files: StringHashMap(LazyPath),
     /// Each program's `assets` module, made once: a program built for several targets, or imported into the
     /// launcher, embeds the one module.
     modules: StringHashMap(*Module),
+    /// The tests' `assets` module, made once.
+    test_module: ?*Module,
 
     pub fn init(owner: *Build, table_path: []const u8, bakers: Bakers) *AssetPipeline {
         const pipeline: *AssetPipeline = owner.allocator.create(AssetPipeline) catch @panic("OOM");
@@ -282,6 +263,7 @@ pub const AssetPipeline = struct {
             .rows = .empty,
             .baked_files = .empty,
             .modules = .empty,
+            .test_module = null,
         };
         for (pipeline.table.proxy_meshes, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .proxy_mesh, .index = index });
@@ -328,7 +310,8 @@ pub const AssetPipeline = struct {
             });
     }
 
-    /// The baked file of the row named `name`, its bake made the first time it is asked for.
+    /// The file of the row named `name`: a file row's own, a clip's checked-in one, or a bake, made the first time it
+    /// is asked for.
     pub fn bakedFile(pipeline: *AssetPipeline, name: []const u8) LazyPath {
         if (pipeline.baked_files.get(name)) |known| {
             return known;
@@ -345,8 +328,33 @@ pub const AssetPipeline = struct {
         return baked;
     }
 
+    /// The name a row's file takes beside the generated `assets.zig`: the row's name and its kind's extension.
+    fn fileNameOf(
+        pipeline: *const AssetPipeline,
+        name: []const u8,
+        place: RowPlace,
+    ) []const u8 {
+        const file_extension: []const u8 = switch (place.kind) {
+            .proxy_mesh => ".zig",
+            .take => ".ztake",
+            .clip => ".zclip",
+            .file => extension(pipeline.table.files[place.index].path),
+        };
+        return pipeline.owner.fmt("{s}{s}", .{ name, file_extension });
+    }
+
     /// `tools/mesh_bake.zig <mesh> <out.zig> <grid> <texture edge>`: the arguments build.zig's `bakeMesh` gives it,
     /// and the output named for the row, as `bakeMesh` names it for its import - so a row bakes the same bytes.
+    fn bakeProxyMesh(pipeline: *AssetPipeline, row: ProxyMeshRow) LazyPath {
+        const b: *Build = pipeline.owner;
+        const bake: *Run = b.addRunArtifact(pipeline.bakers.mesh_bake);
+        bake.addFileArg(b.path(row.mesh));
+        const baked: LazyPath = bake.addOutputFileArg(b.fmt("{s}.zig", .{row.name}));
+        bake.addArg(b.fmt("{d}", .{row.grid}));
+        bake.addArg(b.fmt("{d}", .{row.texture_edge}));
+        return baked;
+    }
+
     /// `tools/bake_take.zig <capture> <out.ztake> <options>`, the options the corpus hashes too.
     fn bakeTake(pipeline: *AssetPipeline, row: TakeRow) LazyPath {
         const b: *Build = pipeline.owner;
@@ -358,7 +366,7 @@ pub const AssetPipeline = struct {
     }
 
     /// `src/robot_bake_clip.zig <capture> <robot> <pose> <out.zclip> <options>`: a fresh bake of a clip row, which only
-    /// the corpus asks for - programs embed the clip in the tree.
+    /// the corpus asks for - programs and tests read the clip in the tree.
     fn bakeClip(pipeline: *AssetPipeline, row: ClipRow) LazyPath {
         const b: *Build = pipeline.owner;
         const bake: *Run = b.addRunArtifact(pipeline.bakers.clip_bake);
@@ -370,20 +378,10 @@ pub const AssetPipeline = struct {
         return baked;
     }
 
-    fn bakeProxyMesh(pipeline: *AssetPipeline, row: ProxyMeshRow) LazyPath {
-        const b: *Build = pipeline.owner;
-        const bake: *Run = b.addRunArtifact(pipeline.bakers.mesh_bake);
-        bake.addFileArg(b.path(row.mesh));
-        const baked: LazyPath = bake.addOutputFileArg(b.fmt("{s}.zig", .{row.name}));
-        bake.addArg(b.fmt("{d}", .{row.grid}));
-        bake.addArg(b.fmt("{d}", .{row.texture_edge}));
-        return baked;
-    }
-
-    /// The `assets` module of the program `program_name`, holding the rows `names`: their baked files copied into one
+    /// The `assets` module of the program `program_name`, holding the rows `names`: their files copied into one
     /// folder, beside a generated `assets.zig` that declares each by its row's name - a proxy mesh as its `.zig`
-    /// module (`@import`), a file as its bytes (`@embedFile`). Lazy, as every Zig declaration is: a row the program
-    /// lists but never mentions is baked, and not embedded.
+    /// module, every other row as an `Asset` embedding its file. Lazy, as every Zig declaration is: a row the program
+    /// lists but never reads is made, and not embedded.
     pub fn module(
         pipeline: *AssetPipeline,
         program_name: []const u8,
@@ -403,56 +401,34 @@ pub const AssetPipeline = struct {
         ) catch @panic("OOM");
         for (names) |name| {
             const place: RowPlace = pipeline.rowNamed(name, program_name);
-            const baked: LazyPath = pipeline.bakedFile(name);
-            switch (place.kind) {
-                .proxy_mesh => {
-                    const file_name: []const u8 = b.fmt("{s}.zig", .{name});
-                    _ = folder.addCopyFile(baked, file_name);
-                    out.print("pub const {s} = @import(\"{s}\");\n", .{ name, file_name }) catch @panic("OOM");
-                },
-                .take => {
-                    const file_name: []const u8 = b.fmt("{s}.ztake", .{name});
-                    _ = folder.addCopyFile(baked, file_name);
-                    const options_md5: [32]u8 = md5Hex(takeOptions(b, pipeline.table.takes[place.index]));
-                    out.print(
-                        "pub const {s}: []const u8 = bakedFromItsRow(@embedFile(\"{s}\"), \"{s}\", \"{s}\");\n",
-                        .{ name, file_name, name, &options_md5 },
-                    ) catch @panic("OOM");
-                },
-                .clip => {
-                    // ZCLIP001 keeps the format its pages and the trainer read, byte for byte: no options MD5 in its
-                    // header to check; the corpus holds the file to a fresh bake instead.
-                    const file_name: []const u8 = b.fmt("{s}.zclip", .{name});
-                    _ = folder.addCopyFile(baked, file_name);
-                    out.print("pub const {s}: []const u8 = @embedFile(\"{s}\");\n", .{ name, file_name }) catch
-                        @panic("OOM");
-                },
-                .file => {
-                    const source_path: []const u8 = pipeline.table.files[place.index].path;
-                    const file_name: []const u8 = b.fmt("{s}{s}", .{ name, extension(source_path) });
-                    _ = folder.addCopyFile(baked, file_name);
-                    out.print("pub const {s}: []const u8 = @embedFile(\"{s}\");\n", .{ name, file_name }) catch
-                        @panic("OOM");
-                },
+            const file_name: []const u8 = pipeline.fileNameOf(name, place);
+            _ = folder.addCopyFile(pipeline.bakedFile(name), file_name);
+            if (place.kind == .proxy_mesh) {
+                out.print("pub const {s} = @import(\"{s}\");\n", .{ name, file_name }) catch @panic("OOM");
+            } else {
+                const declaration: []const u8 = "pub const {s}: Asset = .{{ .embedded = @embedFile(\"{s}\") }};\n";
+                out.print(declaration, .{ name, file_name }) catch @panic("OOM");
             }
         }
-        out.writeAll(baked_check_source) catch @panic("OOM");
+        out.writeAll(embedded_asset_source) catch @panic("OOM");
         const root: LazyPath = folder.add("assets.zig", source.written());
         const assets_module: *Module = b.createModule(.{ .root_source_file = root });
         pipeline.modules.put(b.allocator, program_name, assets_module) catch @panic("OOM");
         return assets_module;
     }
 
-    /// The tests' `assets` module, holding the rows `names`: each an `Asset` whose `bytes()` reads its baked file from
-    /// the path the build gives it, the first time it is asked for, and keeps it for the process - where a program's
-    /// module (`module`) embeds them. Measured Dec 19: Zig's own x86-64 backend, the quick tests' (Debug), made a 9 MB
-    /// embedded file cost 59 MB of test binary (LLVM: 2 MB), and the robot family's binary with every test's assets in
-    /// it came to 1.6 GB, which Windows refused to start. The paths come from an options module (`addOptionPath`), so
-    /// a test binary is rebuilt, and its tests run again, when a file it reads changes - and a file that cannot be
-    /// read stops the test with its row's name and its path, never a skip.
-    pub fn testModule(pipeline: *AssetPipeline, names: []const []const u8) *Module {
+    /// The tests' `assets` module: every row but the proxy meshes (code for programs, which no test reads), each an
+    /// `Asset` that reads its file from the path the build gives - not embedded, as a program's are. Measured Dec 19:
+    /// Zig's own x86-64 backend, the quick tests' (Debug), made a 9 MB embedded file cost 59 MB of test binary (LLVM:
+    /// 2 MB), and the robot family's binary with every test's files in it came to 1.6 GB, which Windows refused to
+    /// start. The paths come from an options module (`addOptionPath`): the build records each file's contents, so a
+    /// test binary is rebuilt, and its tests run again, when a file it reads changes.
+    pub fn testModule(pipeline: *AssetPipeline) *Module {
+        if (pipeline.test_module) |known| {
+            return known;
+        }
         const b: *Build = pipeline.owner;
-        const paths: *Build.Step.Options = b.addOptions();
+        const paths: *Options = b.addOptions();
         var source: Writer.Allocating = .init(b.allocator);
         const out: *Writer = &source.writer;
         out.print(
@@ -460,31 +436,37 @@ pub const AssetPipeline = struct {
                 "(src/asset_pipeline.zig); do not edit.\n\nconst paths = @import(\"asset_paths\");\n\n",
             .{pipeline.table_path},
         ) catch @panic("OOM");
-        for (names) |name| {
-            const place: RowPlace = pipeline.rowNamed(name, "the tests");
-            paths.addOptionPath(name, pipeline.bakedFile(name));
-            // A take's header names the options it was baked from: `bytes()` holds them to its row's.
-            const options_md5: ?[32]u8 = switch (place.kind) {
-                .take => md5Hex(takeOptions(b, pipeline.table.takes[place.index])),
-                .proxy_mesh, .clip, .file => null,
-            };
-            out.print("var {s}_bytes: ?[]const u8 = null;\npub const {s}: Asset = .{{ .name = \"{s}\", ", .{
-                name,
-                name,
-                name,
-            }) catch @panic("OOM");
-            out.print(".path = paths.{s}, .cache = &{s}_bytes", .{ name, name }) catch @panic("OOM");
-            if (options_md5) |md5| {
-                out.print(", .options_md5 = \"{s}\"", .{&md5}) catch @panic("OOM");
-            }
-            out.writeAll(" };\n") catch @panic("OOM");
+        for (pipeline.table.takes) |row| {
+            pipeline.addReadAsset(paths, out, row.name);
         }
-        out.writeAll(test_asset_source) catch @panic("OOM");
+        for (pipeline.table.clips) |row| {
+            pipeline.addReadAsset(paths, out, row.name);
+        }
+        for (pipeline.table.files) |row| {
+            pipeline.addReadAsset(paths, out, row.name);
+        }
+        out.writeAll(read_asset_source) catch @panic("OOM");
         const folder: *WriteFile = b.addWriteFiles();
         const root: LazyPath = folder.add("assets.zig", source.written());
         const assets_module: *Module = b.createModule(.{ .root_source_file = root });
         assets_module.addImport("asset_paths", paths.createModule());
+        pipeline.test_module = assets_module;
         return assets_module;
+    }
+
+    /// One row of the tests' module: its file's path among `paths`, and its `Asset`, with the cache it reads into.
+    fn addReadAsset(
+        pipeline: *AssetPipeline,
+        paths: *Options,
+        out: *Writer,
+        name: []const u8,
+    ) void {
+        paths.addOptionPath(name, pipeline.bakedFile(name));
+        out.print(
+            "var {s}_bytes: ?[]const u8 = null;\n" ++
+                "pub const {s}: Asset = .{{ .name = \"{s}\", .path = paths.{s}, .cache = &{s}_bytes }};\n",
+            .{ name, name, name, name, name },
+        ) catch @panic("OOM");
     }
 
     /// The corpus beside the table: `assets/asset_corpus.txt` for `assets/assets.zon`.
@@ -495,9 +477,10 @@ pub const AssetPipeline = struct {
 
     pub const CorpusMode = enum { check, refresh };
 
-    /// `tools/asset_corpus.zig` over every row of the table, from the root of the table's package: `check` holds each
-    /// baked file to the corpus beside the table, `refresh` pins this build's in it. Each row is a run of arguments the
-    /// tool reads in order - `row=<name> kind=<kind> store=<store> options=<text> input=<file>... baked=<file>`.
+    /// `tools/asset_corpus.zig` over every row a baker makes, from the root of the table's package: `check` holds each
+    /// bake to the corpus beside the table, `refresh` pins this build's in it. A file row has no baker, so nothing of
+    /// it can drift, and it has no line. Each row is a run of arguments the tool reads in order -
+    /// `row=<name> kind=<kind> store=<store> options=<text> input=<file>... baked=<file>`.
     pub fn addCorpusRun(
         pipeline: *AssetPipeline,
         corpus_exe: *Compile,
@@ -523,9 +506,6 @@ pub const AssetPipeline = struct {
         }
         for (pipeline.table.clips) |row| {
             pipeline.addTreeCorpusRow(run, row);
-        }
-        for (pipeline.table.files) |row| {
-            pipeline.addCorpusRow(run, row.name, .file, "", &.{row.path});
         }
         return run;
     }

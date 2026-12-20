@@ -3,7 +3,7 @@
 //! The payoff of the mocap arc, and the smallest program that shows the pipeline is general
 //! rather than tuned to one file:
 //!
-//!   Geno.fbx      + dance1_20s.bvh   75+21 bones, 1 mesh,  10 s, motion BORROWED
+//!   Geno.fbx      + dance1_from_20s  75+21 bones, 1 mesh,  10 s, motion BORROWED (a take, assets/assets.zon)
 //!   Drop_Kick.fbx (Mixamo)           65 bones,    2 meshes, 2.9 s, motion its OWN take
 //!
 //! They share nothing - bone count, naming, mesh count, frame rate, and even how the motion
@@ -64,17 +64,17 @@ const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 /// Character one: mesh, skin weights, and the rig its clusters were bound to. Its own take is
 /// only a bind pose, so its motion comes from the BVH below.
-const geno_fbx = @import("assets").geno_fbx;
+const geno_fbx = @import("assets").geno_fbx.bytes();
 /// Ten seconds of `dance1_subject2` - the same production as Geno, and the reason no
 /// retargeting is needed: 96 bones, same names, same order.
-const dance_take = @import("assets").dance1_from_20s;
+const dance_take = @import("assets").dance1_from_20s.bytes();
 /// Character two: a Mixamo export that is SELF-CONTAINED - two skinned meshes, a 65-joint
 /// `mixamorig:` skeleton, and its own animation in its second take.
 ///
 /// * It shares nothing with Geno: different bone count, different naming, different mesh
 /// count, different frame rate, and its motion arrives by a different route. Standing them
 /// side by side is the demo AND the proof that none of this is tuned to one file.
-const mixamo_fbx = @import("assets").drop_kick_fbx;
+const mixamo_fbx = @import("assets").drop_kick_fbx.bytes();
 
 /// *** GENO'S T-POSE, AND WHY IT IS A SEPARATE FILE.
 ///
@@ -91,7 +91,7 @@ const mixamo_fbx = @import("assets").drop_kick_fbx;
 /// GenoView ships `Geno_stance.bvh` for exactly this: the SAME 75-joint skeleton in a T-pose.
 /// Its rotation channels are identical to `Geno_bind.bvh`'s and only the positions differ,
 /// which is what makes it a genuinely separate artifact rather than something derivable.
-const geno_tpose_bvh = @import("assets").geno_stance;
+const geno_tpose_bvh = @import("assets").geno_stance.bytes();
 
 const screen_w: i32 = 1000;
 const screen_h: i32 = 760;

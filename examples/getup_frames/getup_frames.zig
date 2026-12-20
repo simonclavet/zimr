@@ -16,7 +16,7 @@
 //! standing on an edge: the reference is asking for something the robot cannot do, and every
 //! tracker built on top of it inherits that.
 //!
-//! The clip is the BAKED one the training pages use (`zig build clip-bake`), so what is drawn here
+//! The clip is the BAKED one the training pages use (`flex2_getup` in assets/assets.zon), so what is drawn here
 //! is exactly what they train against - not a fresh retarget that might differ.
 
 const std = @import("std");
@@ -53,11 +53,11 @@ const length3 = zm.length3;
 const asinRad = zm.asinRad;
 const deg_per_rad = zm.deg_per_rad;
 
-const humanoid_xml = @import("assets").humanoid_flex2_xml;
-const getup_zclip = @import("assets").flex2_getup;
+const humanoid_xml = @import("assets").humanoid_flex2_xml.bytes();
+const getup_zclip = @import("assets").flex2_getup.bytes();
 /// The capture the clip was retargeted FROM, so the two can be compared frame for frame. The baked
-/// clip is frames 540..839 of it (`robot_clip_bake`'s get-up job), which is the whole alignment.
-const getup_take = @import("assets").fall_and_get_up;
+/// clip is frames 540..839 of it (`flex2_getup`'s window in assets/assets.zon), which is the whole alignment.
+const getup_take = @import("assets").fall_and_get_up.bytes();
 const capture_first: usize = 540;
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
