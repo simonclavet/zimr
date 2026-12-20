@@ -419,10 +419,11 @@ const Reencoding = struct {
     chroma: codecs.jpeg.Chroma,
 };
 
-/// The base colour's pixels encoded and decoded again at each of these. Down one chroma's rows the decode's time is a
-/// line in its bytes: where the line meets no bytes is the decoder's pixel work (the inverse DCT, the colour, the
-/// upsampling, the writes), its slope the entropy decoding per KB - and the two chromas' lines differ by the chroma's
-/// own work.
+/// The base colour's pixels encoded and decoded again at each of these. Down one chroma's rows the decode's time rises
+/// with its bytes, and carried back to no bytes it is the decoder's pixel work (the inverse DCT, the colour, the
+/// upsampling, the writes); the rise is the entropy decoding. Not quite a line: a high quality's codes carry more bits
+/// each, so its KB cost less (helmet_maps_plan.md's journal, Dec 20). The two chromas differ by the chroma's own
+/// work.
 const reencodings = [_]Reencoding{
     .{ .quality = 25, .chroma = .halved },
     .{ .quality = 50, .chroma = .halved },

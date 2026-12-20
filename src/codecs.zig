@@ -2513,11 +2513,12 @@ pub const jpeg = struct {
                     // resolution is (image_w * h / max_h, image_h * v / max_v),
                     // rounded up to the nearest 8x8 block boundary - and the
                     // buffer holds whole MCUs, the blocks an interleaved scan
-                    // codes past the picture's edge included (T.81, A.2.3):
-                    // sized on the component's own blocks alone, a picture
-                    // that is not a whole number of MCUs (a 4:2:0 one whose
-                    // width or height is no multiple of 16) was written past
-                    // its buffer's end.
+                    // codes past the picture's edge included (T.81, A.2.3).
+                    // Sized on the component's own blocks alone (until Dec
+                    // 20), a 4:2:0 or 4:2:2 picture whose width is 1 to 8
+                    // past a multiple of 16 wrapped its luma's padding block
+                    // over its own left edge, and a 4:2:0 picture whose
+                    // height is 1 to 8 past one wrote past its buffer's end.
                     const mcus_across: usize = @divCeil(@as(usize, width), max_h * 8);
                     const mcus_down: usize = @divCeil(@as(usize, height), max_v * 8);
                     var i: usize = 0;
