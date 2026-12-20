@@ -30,8 +30,8 @@ const png = codecs.png;
 const expectEqual = std.testing.expectEqual;
 const expectError = std.testing.expectError;
 
-/// The row's options, `map_edge=<texels> quality=<1 to 100>`, in either order, each at most once; the edge must be
-/// given.
+/// The row's options, `map_edge=<texels> quality=<1 to 100>`, in either order - an option given twice keeps its
+/// last value - and the edge must be given.
 fn parseBake(options: []const u8) !gltf.ImageBake {
     var bake: gltf.ImageBake = .{ .map_edge = 0 };
     var tokens: TokenIterator(u8, .scalar) = tokenizeScalar(u8, options, ' ');
