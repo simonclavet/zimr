@@ -36,6 +36,8 @@
 //! the interception rather than 0.88 s past it - which alone was worth 6x in distance.
 
 const std = @import("std");
+/// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
+const assets = @import("assets");
 const common = @import("example_common");
 
 /// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
@@ -295,7 +297,7 @@ fn throwBall(s: *State) void {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
-    s.doc = try z.codecs.xml.parse(gpa, @embedFile("keeper.xml"), null);
+    s.doc = try z.codecs.xml.parse(gpa, assets.keeper_xml.bytes(), null);
     s.robot = try mjcf.readRobot(gpa, &s.doc);
     s.imported = try rmj.build(gpa, &s.robot, .{
         .max_contacts = 16,

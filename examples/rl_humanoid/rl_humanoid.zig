@@ -14,6 +14,8 @@
 //! Standard wgpu example contract: a `pub const app: z.AppSpec(State)`.
 
 const std = @import("std");
+/// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
+const assets = @import("assets");
 const copyForwards = std.mem.copyForwards;
 const common = @import("example_common");
 pub const panic = std.debug.FullPanic(common.reportPanic);
@@ -107,9 +109,9 @@ const State = struct {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
-    s.env = try gym.HumanoidEnv.init(gpa, @embedFile("humanoid.xml"), .{});
+    s.env = try gym.HumanoidEnv.init(gpa, assets.humanoid_xml.bytes(), .{});
     s.trainer = try gym.PpoTrainer.init(gpa, s.env, .{});
-    s.watch_env = try gym.HumanoidEnv.init(gpa, @embedFile("humanoid.xml"), .{});
+    s.watch_env = try gym.HumanoidEnv.init(gpa, assets.humanoid_xml.bytes(), .{});
     s.watch_obs = try gpa.alloc(f32, s.watch_env.observationSize());
     s.watch_act = try gpa.alloc(f32, s.watch_env.actionSize());
     s.watch_seed = 1;

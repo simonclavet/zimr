@@ -557,7 +557,7 @@ maps come next, Geno's character once his pages feel slow.
      reader beside `readTake`; never on a night's eve. EXIT: the trainer's dry run reads the same numbers.
   2. vk_host_test's embedded getup.zclip read through its row (`flex2_getup`). EXIT: vk-host-test's clip checks pass.
   3. D5's moves for version 1's kinds, lowercased, a README beside each collection keeping the old names: the captures
-     to `assets/mocap/lafan1/` and `assets/mocap/<collection>/`, the robot models to `assets/robots/`, the checked-in
+     to `assets/mocap/lafan1/` and `assets/mocap/<collection>/`, the robot models' copies deleted (D9), the checked-in
      clips to `assets/baked/`; and, with D8, Geno's FBX, stance and bind pose to `assets/characters/geno/` and
      the Mixamo files to `assets/characters/mixamo/` too (moved now, baked in S4 or never). The copy
      `src/tests/fixtures/robot/geno_stance.bvh` deleted. Each move posted on the board before it lands (9).
@@ -588,16 +588,7 @@ maps come next, Geno's character once his pages feel slow.
 
 ## 7. Decisions
 
-**Open (Dec 20), found in S3b:**
-* **D9: the robot models' one copy.** D5 moves them to `assets/robots/`; but the tests' 41 reads of them, in 22 files
-  of the robot family, are `@embedFile`s inside `src/`, which cannot reach `assets/` - the move rewrites every one -
-  while their 15 second copies all sit in example folders (`humanoid.xml` five times, `go1.xml` four, `humanoid_flex`,
-  `humanoid_ball`, `chain`, `keeper`, `tracker`, the gripper's arm), read by 12 pages. (a) RECOMMENDED: each model
-  stays where its tests hold it, `src/tests/fixtures/robot/` - as 5.9 already keeps Geno's - and the 12 pages read it
-  through a `files` row; the 15 copies go. One copy each, the robot family's files untouched. (b) As D5: all of them
-  to `assets/robots/`, the 41 reads rewritten. (c) The copies stay.
-
-**Until D9:** none open - D8 decided, v1.1 listed back and agreed (Dec 20: "Start").
+**Open:** none - D9 decided (Dec 20).
 
 **Proposed with D8, and agreed at its read-back (Dec 20):** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
@@ -653,6 +644,11 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   start (565 ms on the phone). Geno's character (S4: 59 ms, three pages) waits until his pages feel slow; his files and
   the Mixamo files move in S3b with the other sources (D5). Amends D1's order. Rejected: S4 before version 2, as D1
   had it (b); the asset work resting after S3b (c).
+* **D9 (Dec 20): (a)** - "A". Each robot model keeps one copy, where its tests hold it (`src/tests/fixtures/robot/`,
+  as 5.9 keeps Geno's); the 12 pages that embedded a copy beside them read it through a `files` row, and the 15 copies
+  go. Not moved to `assets/robots/`: the tests' 41 `@embedFile`s inside `src/` cannot reach `assets/`, and rewriting
+  them would touch 22 files of the robot family. Refines D5 for the robot models. Rejected: all of them under
+  `assets/robots/`, the 41 reads rewritten (b); the copies kept (c).
 
 ## 8. Risks
 
@@ -962,3 +958,16 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   night, about 22:00, CPU-bound); nothing of mine builds after the launch. Its correction to step 3: the trainer
   EMBEDS the minute's captures (geno_trainer.zig ~2847), so their move is felt by a build, never by a running night;
   what reads a folder at run time is the get-up database (`lab.GetUpDatabase`), flow runs only, none tonight.
+* Dec 20 (09:55) - D9 DECIDED (a): "A". And the leader's bar for step 1: the trainer's takes stay the same TO THE BIT
+  (tonight is read against last night at equal rounds) - a test holding each baked take, read as the trainer reads
+  it, bitwise equal frame by frame to `readTake` of its BVH bytes, then the dry run; any difference, even rounding,
+  and step 1 waits for the morning. Overlaps settled by it: character_flow.zig - I land first, Bob motion matching
+  merges main after; codecs.zig - whoever lands second merges main first and runs test-codecs.
+* Dec 20 (09:30) - D9's part of step 3 DONE: the 14 robot-model copies in example folders deleted, each byte-equal to
+  its fixture (checked file by file before `git rm`): ten pages read their model through new `files` rows
+  (`humanoid_flex_xml`, `go1_xml`, `arm_gripper_xml`, `chain_xml`, `keeper_xml`, `tracker_xml`, and `humanoid_xml`
+  for four), two of the copies read by nothing. Not touched, for Simon: examples/geno_dance/humanoid_flex2.xml - NOT a
+  copy: the fixture's older version, before Sep 26's foot fix (the sole lowered, a heel), which geno_dance still
+  embeds as its flex robot. And the stance copy (robot_geno's) waits for step 1. Checks: the 12 pages compiled for the
+  web (each named in `--summary all`), humanoid and quadruped built for Windows, check and tripwires 1621/1621, the
+  corpus's notes unchanged (8). The count in D9's text: 14 model copies; the 15th was the stance.

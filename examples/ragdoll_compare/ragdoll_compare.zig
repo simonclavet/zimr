@@ -25,6 +25,8 @@
 //! Standard wgpu example contract: a `pub const app: z.AppSpec(State)`.
 
 const std = @import("std");
+/// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
+const assets = @import("assets");
 const common = @import("example_common");
 pub const panic = std.debug.FullPanic(common.reportPanic);
 const Allocator = std.mem.Allocator;
@@ -206,7 +208,7 @@ fn buildWorlds(gpa: Allocator, s: *State) !void {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
-    s.doc = try z.codecs.xml.parse(gpa, @embedFile("humanoid.xml"), null);
+    s.doc = try z.codecs.xml.parse(gpa, assets.humanoid_xml.bytes(), null);
     s.robot = try mjcf.readRobot(gpa, &s.doc);
     // Newton, because a limp body is the coupled-contact regime where PGS keeps twitching
     // (`robot_physics`' ragdoll test measured it). Z-up, because MJCF is.

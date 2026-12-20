@@ -38,6 +38,10 @@ const sort = sortSlice;
 const ascending = std.sort.asc;
 const indexOf = std.mem.indexOf;
 const eql = std.mem.eql;
+const sliceAsBytes = std.mem.sliceAsBytes;
+const asBytes = std.mem.asBytes;
+const Md5 = std.crypto.hash.Md5;
+const bytesToHex = std.fmt.bytesToHex;
 const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -625,17 +629,16 @@ fn angularVelocitiesOverFrames(
 /// The number of centimetres in a metre: a BVH's positions and offsets are in centimetres.
 const centimetres_per_metre: f32 = 100;
 
-/// A TAKE READ FROM A BVH's TEXT `bvh_source` (`Take`): the joints `rule` keeps, in the file's order, each with its
-/// bind offset; and for every frame, each kept joint's local position - its position channels where it has them (every
-/// LAFAN joint has six channels), its offset where not - in metres, and its local rotation: its rotation channels
-/// composed in the order the file lists them, each a turn about its own axis applied after the ones before it on the
-/// right (Z, Y, X listed is q_z q_y q_x - zimrmath's XYZ Euler order). Then each joint's rotations are made
-/// continuous in sign: a frame's quaternion is negated where it lies in the opposite hemisphere from the frame
-/// before's (the reference's `quat.unroll`) - the same rotations, numbers that change smoothly. Everything returned
-/// is allocated from `gpa` and owned by the caller (`Take.deinit`).
-pub fn readTake(gpa: Allocator, bvh_source: []const u8, rule: JointRule) !Take {
-    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, bvh_source, null);
-    defer data.deinit();
+/// A TAKE MADE FROM A PARSED CAPTURE `data` - a BVH's text parsed, or a baked take loaded (`codecs.bvh.loadBakedTake`,
+/// the same numbers): the joints `rule` keeps, in the file's order, each with its bind offset; and for every frame,
+/// each kept joint's local position - its position channels where it has them (every LAFAN joint has six channels),
+/// its offset where not - in metres, and its local rotation: its rotation channels composed in the order the file
+/// lists them, each a turn about its own axis applied after the ones before it on the right (Z, Y, X listed is
+/// q_z q_y q_x - zimrmath's XYZ Euler order). Then each joint's rotations are made continuous in sign: a frame's
+/// quaternion is negated where it lies in the opposite hemisphere from the frame before's (the reference's
+/// `quat.unroll`) - the same rotations, numbers that change smoothly. Everything returned is allocated from `gpa` and
+/// owned by the caller (`Take.deinit`); `data` stays the caller's.
+pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !Take {
     const file_joint_count: usize = data.joints.len;
     // Which of the file's joints are kept, and each kept joint's index among the kept: a joint is kept if it is no
     // end site, its name is not dropped, and its parent was kept.
@@ -728,6 +731,14 @@ pub fn readTake(gpa: Allocator, bvh_source: []const u8, rule: JointRule) !Take {
         .local_rotations = local_rotations,
     };
     return take;
+}
+
+/// A TAKE READ FROM A BVH's TEXT `bvh_source` - parsed, then made a take (`takeFromCapture`). Everything returned is
+/// allocated from `gpa` and owned by the caller (`Take.deinit`).
+pub fn readTake(gpa: Allocator, bvh_source: []const u8, rule: JointRule) !Take {
+    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, bvh_source, null);
+    defer data.deinit();
+    return takeFromCapture(gpa, data, rule);
 }
 
 /// A copy of `skeleton`, every part allocated from `gpa` and owned by the caller.
@@ -3848,6 +3859,80 @@ const test_walk: assets.Asset = assets.walk_bvh;
 /// The get-up of the tracking set: LAFAN1's fallAndGetUp2_subject2 on Geno - falls, lying, rolling and rising - its
 /// text.
 const test_getup: assets.Asset = assets.fall_and_get_up_bvh;
+
+/// Whether two takes hold the same skeleton and the same numbers, bit for bit: names, parents, offsets, the clock, and
+/// every frame's positions and rotations, compared as bytes (a `Vec` is four f32 lanes, no padding).
+fn takesAreBitwiseEqual(left: Take, right: Take) bool {
+    const same_joint_count: bool = left.skeleton.names.len == right.skeleton.names.len;
+    if (!same_joint_count) {
+        return false;
+    }
+    for (left.skeleton.names, right.skeleton.names) |left_name, right_name| {
+        if (!eql(u8, left_name, right_name)) {
+            return false;
+        }
+    }
+    const same_parents: bool = eql(i32, left.skeleton.parents, right.skeleton.parents);
+    const same_offsets: bool = eql(u8, sliceAsBytes(left.skeleton.offsets), sliceAsBytes(right.skeleton.offsets));
+    const same_clock: bool = left.frame_count == right.frame_count and
+        eql(u8, asBytes(&left.frame_seconds), asBytes(&right.frame_seconds));
+    const same_positions: bool = eql(u8, sliceAsBytes(left.local_positions), sliceAsBytes(right.local_positions));
+    const same_rotations: bool = eql(u8, sliceAsBytes(left.local_rotations), sliceAsBytes(right.local_rotations));
+    return same_parents and same_offsets and same_clock and same_positions and same_rotations;
+}
+
+/// The MD5 of everything a take holds, as bytes: each name with a zero after it, the parents, the offsets, the clock,
+/// every frame's positions and rotations.
+fn takeDigest(take: Take) [32]u8 {
+    var hash: Md5 = .init(.{});
+    for (take.skeleton.names) |name| {
+        hash.update(name);
+        hash.update("\x00");
+    }
+    hash.update(sliceAsBytes(take.skeleton.parents));
+    hash.update(sliceAsBytes(take.skeleton.offsets));
+    hash.update(asBytes(&take.frame_count));
+    hash.update(asBytes(&take.frame_seconds));
+    hash.update(sliceAsBytes(take.local_positions));
+    hash.update(sliceAsBytes(take.local_rotations));
+    var digest: [Md5.digest_length]u8 = undefined;
+    hash.final(&digest);
+    return bytesToHex(digest, .lower);
+}
+
+test "the trainer's four minute takes, baked, make the take their BVH text made before takeFromCapture - bit for bit" {
+    const gpa: Allocator = testing_allocator;
+    // Each capture's text, its whole-file take from the table, and `takeDigest` of readTake's take of the text as
+    // readTake was at c2790470, before it was split into the parse and takeFromCapture - measured there, Dec 20, the
+    // night's takes until then: the split must leave the trainer's numbers where they were, and so must the bake.
+    const Capture = struct { text: assets.Asset, baked: assets.Asset, before_the_split: []const u8 };
+    const captures = [_]Capture{
+        .{ .text = assets.dance1_bvh, .baked = assets.dance1, .before_the_split = "b30feda2ffab0e68297141f3f42b3741" },
+        .{
+            .text = assets.fall_and_get_up_bvh,
+            .baked = assets.fall_and_get_up,
+            .before_the_split = "8662073e4974a4fd059abfc8b7ceb013",
+        },
+        .{ .text = assets.walk_bvh, .baked = assets.walk, .before_the_split = "2403b34886f4d83c3c1781bbcbc3c238" },
+        .{ .text = assets.run_bvh, .baked = assets.run, .before_the_split = "7e6ae583202863ba4a3869392ecae220" },
+    };
+    for (captures) |capture| {
+        var from_text: Take = try readTake(gpa, capture.text.bytes(), .{});
+        defer from_text.deinit(gpa);
+        var baked: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, capture.baked.bytes());
+        defer baked.deinit();
+        var from_baked: Take = try takeFromCapture(gpa, baked, .{});
+        defer from_baked.deinit(gpa);
+        try expect(from_text.frame_count > 0);
+        try expectEqualStrings(capture.before_the_split, &takeDigest(from_text));
+        try expect(takesAreBitwiseEqual(from_text, from_baked));
+        // And the comparison sees one bit: the last rotation's lowest bit flipped is another take.
+        const last_rotation: *Quat = &from_baked.local_rotations[from_baked.local_rotations.len - 1];
+        const last_lanes: *[4]u32 = @ptrCast(last_rotation);
+        last_lanes[3] ^= 1;
+        try expect(!takesAreBitwiseEqual(from_text, from_baked));
+    }
+}
 
 test "a get-up read from the head: the worked example, the lying rows kept apart, and the get-up take rising again" {
     const gpa: Allocator = testing_allocator;

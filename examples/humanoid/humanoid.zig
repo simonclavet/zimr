@@ -21,6 +21,8 @@
 //! **Shove** it, and pick a keyframe - the model ships four, including standing on one leg.
 
 const std = @import("std");
+/// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
+const assets = @import("assets");
 const copyForwards = std.mem.copyForwards;
 const eql = std.mem.eql;
 const common = @import("example_common");
@@ -241,7 +243,7 @@ const State = struct {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
-    s.doc = try z.codecs.xml.parse(gpa, @embedFile("humanoid.xml"), null);
+    s.doc = try z.codecs.xml.parse(gpa, assets.humanoid_xml.bytes(), null);
     s.robot = try mjcf.readRobot(gpa, &s.doc);
     // * THE PROJECTILES JOIN THE ROBOT'S TREE, which is what makes them able to hit it.
     // A ball in zimrphysics alone would be resolved by a different solver treating the robot

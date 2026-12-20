@@ -18,6 +18,8 @@
 //! from `<position kp="100" forcerange="-35.55 35.55">` in `go1.xml`).
 
 const std = @import("std");
+/// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
+const assets = @import("assets");
 const eql = std.mem.eql;
 const indexOf = std.mem.indexOf;
 const indexOfScalar = std.mem.indexOfScalar;
@@ -108,7 +110,7 @@ const arm_motors =
 
 /// Splice the arm into the Go1's MJCF text. Caller owns the result.
 fn mjcfWithArm(gpa: Allocator) ![]u8 {
-    const base: []const u8 = @embedFile("go1.xml");
+    const base: []const u8 = assets.go1_xml.bytes();
     var out: ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     // -- *** THE ARM GOES AFTER THE LEGS, AND THE POSITION IS THE WHOLE BUG --

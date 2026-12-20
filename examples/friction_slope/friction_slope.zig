@@ -22,6 +22,8 @@
 //! * THE SLOPE SEPARATES THEM, and nothing else measured so far does.
 
 const std = @import("std");
+/// The page's files from the asset table (assets/assets.zon, this app's row in build.zig): its robot model.
+const assets = @import("assets");
 const eql = std.mem.eql;
 const common = @import("example_common");
 
@@ -148,7 +150,7 @@ fn restart(s: *State) void {
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
-    s.doc = try z.codecs.xml.parse(gpa, @embedFile("go1.xml"), null);
+    s.doc = try z.codecs.xml.parse(gpa, assets.go1_xml.bytes(), null);
     s.robot = try mjcf.readRobot(gpa, &s.doc);
     s.imported = try rmj.build(gpa, &s.robot, .{
         .max_contacts = 64,
