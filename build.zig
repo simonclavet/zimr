@@ -1754,6 +1754,33 @@ fn buildNativeExamples(
 /// Debug, for `geno-trainer-layout` - so it cannot rot unseen either.
 const tools_left_out_of_gate = [_][]const u8{"tools/geno_trainer.zig"};
 
+/// Tools that compile only on Linux, left out of `tools` and `check` elsewhere: the shader probe opens the Vulkan
+/// loader with `std.DynLib`, which this Zig has only where there is `dlopen`. Its own step (`vk-shader-probe`) fails
+/// on Windows with the compile errors that say so.
+const tools_only_on_linux = [_][]const u8{"tools/vk_shader_probe.zig"};
+
+/// Whether the tool rooted at `path` (from `slashedPath`) compiles on the machine running the build.
+fn toolCompilesHere(path: []const u8) bool {
+    if (builtin.os.tag == .linux) {
+        return true;
+    }
+    for (tools_only_on_linux) |linux_path| {
+        if (eql(u8, path, linux_path)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// A module's root path with `/` between its parts on every machine, as the walks below compare it - `tools/`,
+/// `examples/`, `src/wgpu_runner.zig`. A module keeps its root with the machine's separator (std.Build's `dupePath`
+/// writes `\` on Windows), so before this no Windows path matched: there `tools` compiled no tool and `check` no page.
+fn slashedPath(b: *std.Build, sub_path: []const u8) []const u8 {
+    const path: []u8 = b.allocator.dupe(u8, sub_path) catch @panic("OOM");
+    std.mem.replaceScalar(u8, path, '\\', '/');
+    return path;
+}
+
 /// `zig build tools`: COMPILE every tool the build knows - every executable rooted in `tools/` - without running
 /// any. A tool nothing compiles rots unseen: `physics_audit` stopped compiling
 /// the day `World.addBody` went, and nobody knew. Found by walking the build graph from every top-level step rather
@@ -1790,10 +1817,10 @@ fn gateEveryTool(b: *std.Build, steps: *StepRegistry, gate_step: *Step) void {
         }
         const source: LazyPath = compile.root_module.root_source_file orelse continue;
         const path: []const u8 = switch (source) {
-            .src_path => |src| src.sub_path,
+            .src_path => |src| slashedPath(b, src.sub_path),
             else => continue,
         };
-        const in_tools: bool = startsWith(u8, path, "tools/");
+        const in_tools: bool = startsWith(u8, path, "tools/") and toolCompilesHere(path);
         const left_out: bool = for (tools_left_out_of_gate) |left_out_path| {
             if (eql(u8, path, left_out_path)) {
                 break true;
@@ -5217,7 +5244,7 @@ fn addCompileCheck(b: *std.Build, steps: *StepRegistry, focus: []const u8) void 
         const compile: *Compile = step.cast(Compile) orelse continue;
         const source: LazyPath = compile.root_module.root_source_file orelse continue;
         const root_path: []const u8 = switch (source) {
-            .src_path => |src| src.sub_path,
+            .src_path => |src| slashedPath(b, src.sub_path),
             else => continue,
         };
         const target: std.Target = compile.rootModuleTarget();
@@ -5228,7 +5255,8 @@ fn addCompileCheck(b: *std.Build, steps: *StepRegistry, focus: []const u8) void 
             }
         }
         const is_test: bool = compile.kind == .@"test" and !is_robot_tests_member;
-        const is_tool: bool = compile.kind == .exe and startsWith(u8, root_path, "tools/");
+        const is_tool: bool = compile.kind == .exe and startsWith(u8, root_path, "tools/") and
+            toolCompilesHere(root_path);
         // An example's page: its wasm, rooted at the runner (or at the example itself when it runs its own frames).
         const is_example_page: bool = compile.kind == .exe and target.cpu.arch == .wasm32 and
             (eql(u8, root_path, "src/wgpu_runner.zig") or startsWith(u8, root_path, "examples/"));
