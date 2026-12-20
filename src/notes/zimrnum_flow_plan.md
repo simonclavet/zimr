@@ -1388,8 +1388,9 @@ D32 LEFT FOR LATER: 9.12's list.
 STATUS: FINAL Dec 20 - Simon: "Agree with all six, the plan is final. Don't implement yet." Written by the plan
 procedure: studied, every idea brainstormed (10.2), Claude's preferences given with their reasons (10.3), the design
 (10.4 to 10.7), the stages (10.8). D33 to D38 (10.9) decided by Simon one at a time, the plan revised after each -
-each as Claude recommended. NOT STARTED: each stage on Simon's go. (V1 had been built, on his "Agree, and start V1"
-relayed through another session before this word; it waits uncommitted in zimr_bob for his say.)
+each as Claude recommended. UNDER WAY since Simon's "continue with your plan" (Dec 20): V1 to V4 built, each green,
+and committed on zimr_bob on his "(a) Commit and land" (Dec 20, relayed by the PM); V5 next. (V1 had been built on his
+"Agree, and start V1", relayed through another session, before "Don't implement yet".)
 
 ### 10.1 Where it starts
 
@@ -2856,3 +2857,101 @@ D38 THE FLOOR's LESSON - DECIDED Dec 20, (a) (Simon: "say it on the page, leave 
   lines - and the split-floor question sent to the leader, for the robot's mean flow (the drift's entry above, its
   experiment: the floor on the flow rows alone or the jump rows alone, in `mean_flow_gradient`). The plan's two lines
   naming a "floor's stop" corrected: the tour has none. Listed back to Simon for agreement; nothing implemented.
+- Dec 20 - V1 DONE: THE NOISE IN THE STEPS, ON THE EXACT FIELD (Simon: "Agree, and start V1"). particles.zig:
+  `scoreFromVelocity` (10.4.1); `noisyStepEnd` (10.4.2: z - h (v - eta t s) + sqrt(2 eta t h) xi, the score at the
+  step's start); the cloud's `restart` and `advance` take eta, a step at eta = 0 being `StepField.stepEnd`'s own with no
+  draw (`stepFrom`); `rankCorrelation` and its `RankRoom` (10.4.3: Spearman's rho of the landings' noises and places,
+  ties at their mean rank, NaN for landings collapsed onto one place, as one Euler step leaves them). choices.zig:
+  `noiseIsOffered` - under Euler (D35) and, until V2, through the exact field alone. The page: "noise eta", 0 to 2, in
+  how the dots cross, with a line saying what it does; "order" under the map's gap in the results; a new eta starts the
+  cloud afresh; a tour stop sets eta (0 at every stop until V2's). CHECKS (tests.zig): eta = 0 lands every particle to
+  the bit where `samplerPath` ends from its noise; the score from the tables' v against the mixture's closed form, worst
+  3.2e-12 over 10,812 places (bar 1e-9); dots carried to t = 1/2 against p_(1/2), Kolmogorov-Smirnov 0.0114 without
+  noise and 0.0124 with eta 1 (20,000 dots, bar 0.02); the cloud at K = 64, eta 1: order under 0.6 and W1 under 0.08
+  (ten seeds: order at most 0.48, exactly 1 without noise; W1 at most 0.0545 without noise and 0.0687 with); the rank
+  correlation on hand-built landings (1, -1, ties 2 / sqrt(5), NaN collapsed); the tour's check - noise only where
+  offered. SEEN TO FAIL, each on its own lines: the score's pull of the wrong sign (halfway 0.188, 16 steps' W1 1.24,
+  the cloud's 1.39), no pull at all (0.090, 0.34, 0.41).
+  FOUND: NOISE CORRECTS EULER's ERROR (20,000 dots, two bumps; true draws' W1 0.0059):
+      K    eta 0    eta 0.5   eta 1    eta 2
+      16   0.0748   0.0406    0.0214   0.0180
+      32   0.0458   0.0169    0.0160   0.0106
+      64   0.0321   0.0293    0.0226   0.0138
+  - the score's pull draws back what each step overshoots, as stochastic samplers are known to; a check of it at K = 16
+  (W1 with eta 1 under half the ODE's). A last step without noise (the ODE's, which lands on E[x | z]) helps at K = 64
+  (0.0183 and 0.0063 at eta 1 and 2) but hurts at 16 and 32 (0.0328, 0.0195 at eta 1): D34's plain step kept.
+  A LESSON PAID FOR: the cloud check's first W1 bar, 0.06, was a guess, and a seed read 0.0656 - W1 on 2,000 landings of
+  two bumps far apart swings by about 0.02 with the share that lands on each side of the gap (32% against the drawing's
+  30%, a 2-sigma draw); a loop at 20,000 dots, and the cloud advanced frame by frame, read 0.0127 and 0.0135. The bars
+  are measured now, over ten seeds. SEEN HEADLESS (540 frames at eta 1 - a default set for the run, then put back - 0
+  validation errors): the colours mix in the bins and the map scatters around its line; order 0.458, map 0.300, W1
+  0.0135 against true draws' 0.0232. ALSO in zimrnum_flow.zig: the probe's path 4 px over a 7 px dark edge (Simon:
+  "make the white curve thicker"). GATE: lint, test-zimrnum-flow, -network, -job, the page for the web. NEXT: V2.
+- Dec 20 - V2 DONE (Simon: "continue with your plan"): THE NOISE FOR EVERY SOURCE, ITS TOUR STOP, THE FLOOR's LESSON.
+  `choices.noiseIsOffered(along)`: under Euler, through any field - the score read from the counts' or the network's
+  own velocity, its pull as good as that field. CHECKED: through a counted field of a million pairs, the dots at
+  t = 1/2 against p_(1/2), Kolmogorov-Smirnov 0.0119 without noise and 0.0123 with eta 1 - the exact field's 0.0114 and
+  0.0124 (bar 0.02). The network's has no check of its own: its step is the same function of its v. THE TOUR, ten
+  stops: the fourth, "Noise in the steps: the order lost" - 64 Euler steps through the exact field at eta 1, how the
+  dots cross opened (on a phone, what you see, as every stop). T4 (a) in "train it"'s paragraph: "iMF's floor c = 0.01
+  leans u toward the heavier bump: the one jump swings, and in a long run climbs back as the long jumps are lost - set
+  log10 of c to 4 under The network and it settles" - what the page's own network showed (U6's look) and P-A's drift.
+  "Ten stops" in the page, its card, the readme and the catalog (V6 rewrites them for the whole revision). SEEN
+  HEADLESS (the leader's OK; 807 frames on the desktop, 687 at a phone's 412 x 740 - the window set for the run, then
+  back): 0 validation errors, no 3x warning; stop 4 of 10 whole on both, order 0.4597 and W1 0.0183 against true
+  draws' 0.0213 on the desktop; "train it"'s longer paragraph fits the phone. GATE: lint, test-zimrnum-flow, -network
+  (the tour's ten), -job, the page for the web - 395/395 steps, 57/57 tests. NEXT: V3, the training set.
+- Dec 20 - V3 DONE: THE TRAINING SET. target.zig: `training_set_sizes` (4 to 512, D36) and `trainingSet` - N seeded
+  draws of the drawing through its quantile table, each snapped to its sample, kept as a drawing of spikes (each
+  sample's height its draws), so its mixture holds N atoms and every closed form gives the set's own field (10.4.4).
+  The page: "a training set" under your drawing - off at the start; 16 draws when on, from 4 to 512; "Another set"
+  - and white ticks at its points in the drawing's strip. The field's mixture is the set's when it is on
+  (`fieldMixture`, the set drawn afresh from the drawing on every change of it); a change of the set moves the
+  drawing's version (`fieldDrawingHasChanged`), so the exact tables, counting's quantile table and the network's pairs
+  are made again - the network trains on the set from then (its own start afresh and readouts are V4's). CHECKS: the
+  same set for one seed and size, another for another seed, all N draws counted, and 512 draws against the drawing's
+  cumulative by Kolmogorov-Smirnov under 0.086 (the 0.1% level) - a reference from outside the set, seen to fail with
+  the draws shifted by 0.3; the set's exact field lands 99% of 20,000 dots within four atom widths of its points
+  (measured 99.9%; 94.6% within two), while the drawing's field lands 59.5% there (bar 75%). A PLAN's SLIP: 10.6 asked
+  for "99% within two spacings" - but each point is a Gaussian atom one sample wide, which holds only 95.4% of itself
+  within two of its widths; four is the right reach. And one exact jump lands 3% of the dots between points: the jump
+  field is read between columns, and a start between two columns heading for two points lands between them (64 Euler
+  steps: none past 0.12). GATE: lint, test-zimrnum-flow, -network, -job, the page for the web - 395/395, 61/61.
+- Dec 20 - V4 DONE: THE NETWORK ON THE SET. The page: a change of the set - on or off, its size, another set -
+  starts the network afresh (`fieldDrawingHasChanged`), so that its chart is a run on the set alone; the mixture keeps
+  whether it is the set's (`field_is_training_set`, kept with it as a drawing wiped to nothing keeps it), and the set's
+  readouts read only then. THE READOUTS, in the results: "W1 set" (the W1 there was, against the set's t = 0 row), "W1
+  drawn" (the same landings against the drawing's own t = 0 row, worked out with the set: `exact.computeRow` at t = 0)
+  and "on points" (`particles.shareOnPoints`: one walk over the sorted landings and the set's points, within four atom
+  widths of one) - the labels padded to one column, six lines where the drawing has four. THE CHART's LINE: "off the
+  points", one less the share, white as the set's ticks - on the log chart a share near 1 sits flat at the top, while
+  the share off falls as the network learns the set, as the chart's other lines fall; the run before's kept faint. THE
+  TOUR's ELEVENTH STOP, "A training set: sixteen points": 16 draws, seed 1, the dots crossing the network's field -
+  flow matching, 64 Euler steps - and Learning opened; the board carries the set's size and seed, so that every visit
+  draws the same points, and the page takes them only where they change the field's drawing
+  (`takeTourTrainingSet`); the tour's check holds the size to the panel's. "Eleven stops" in the page, the manifest,
+  the readme and the catalog. A FIX TO V3's SET: a draw through the quantile table could fall in the drawing's empty
+  gap - the table runs straight between its knots, and the knot interval that straddles a gap spans it: V3's own look
+  showed sixteen draws of two bumps with a point at 0.07, where the drawing weighs 1.7e-7. `trainingSet` draws atoms by
+  their weights now (`Mixture.atomAt`, halving over the weights below), so a draw falls only where the drawing has
+  mass; its check refuses a draw on an atom weighing under 1e-6, which the old draw failed. MEASURED: the set's
+  quantile table - counting's data and the network's - puts 0.3% to 0.6% of a million draws over four atom widths from
+  every point (sets of 4 to 512 draws), where the set's exact field lands 0.1% there: the floor of "off the points"
+  for counting and the network, said in the table's doc. CHECKS: `shareOnPoints` equal to the count of every place
+  against every point, on 20,000 landings of both fields; a set switched off gives the drawing's tables back bit for
+  bit (drawing, set, drawing, through the page's `refreshStalestRow`, each switch a new version) - seen to fail with a
+  row's freshness blind to the version; the tour's sizes. THE MEASUREMENT AS A TEST was stopped at 15 minutes of CPU:
+  its step builds in Debug, and the page's network (3 x 64) is about thirty times P-A's (2 x 16, 9.7 minutes) - the
+  question was answered where the page runs instead, below.
+  THE LOOK (headless, the leader's OK; 2,583 frames, 0 validation errors): the tour's eleventh stop on two bumps -
+  its set of 16 (seed 1) holds 7 draws in the smaller bump, where the drawing has 30% - and the page's network (flow
+  matching, 3 x 64, on the CPU's job) lands 0.88 of the dots on the points after half a minute, 0.96 after a minute,
+  0.97 after two: it learns to repeat the set. W1 to the set 0.03 to 0.05; W1 to the drawing 0.48 to 0.55, where the
+  set's own exact field reads 0.53 - a few draws miss the drawing's shares, a draw too many in a bump moving W1 by
+  tenths across the gap, and the network keeps the set's (sets of 16 under seeds 1 to 3: 0.50 to 0.85; of 64: 0.08 to
+  0.40; of 512: 0.03 to 0.06). The paragraph and "W1 drawn"'s tooltip say so.
+  Two more looks (the leader's OK): the chart scrolled into view - "off the points", white, falls from 1 to 0.04 in a
+  minute beside the field's gap and W1 (1,343 frames); the phone at 412 x 740 - the stop's paragraph whole under What
+  you see (903 frames); 0 validation errors in each. GATE: lint, test-zimrnum-flow, -network, -job, the page for the
+  web - 396/396 steps, 62/62 tests. NEXT: V5, the minibatch pairing's kernel - in src/gpu/zn_mlp.zig, after a word to
+  the leader.

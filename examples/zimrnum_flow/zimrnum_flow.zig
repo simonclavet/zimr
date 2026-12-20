@@ -41,6 +41,7 @@ const exp10 = zm.exp10;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const _u32 = zm._u32;
+const isNan = zm.isNan;
 const lerp = zm.lerp;
 const maxInt = zm.maxInt;
 const log10 = zm.log10;
@@ -48,6 +49,7 @@ const nan = zm.nan;
 const sqrt = zm.sqrt;
 const asBytes = std.mem.asBytes;
 const sliceAsBytes = std.mem.sliceAsBytes;
+const indexOfScalar = std.mem.indexOfScalar;
 const jobs = z.jobs;
 const kit_mlp = z.kit_mlp;
 const plot_ui = z.plot_ui;
@@ -102,11 +104,16 @@ const time_label_narrow: []const u8 = "time t - drag in the left strip to draw";
 /// THE PROBE (the plan's section 8, R3a): where it starts - on the noise, the explainer's opening picture - how many of
 /// the pairs through it are drawn, and its colours: the path white, the tangent - the velocity, where one Euler step
 /// lands - green, the chord - the average velocity to t = 0, where one jump lands - pink, the pairs violet, faint. The
-/// earliest time it is dragged to is the panel's (`choices.probe_earliest_time`).
+/// earliest time it is dragged to is the panel's (`choices.probe_earliest_time`). The path is thick, over a wider dark
+/// edge, so that it reads apart from the faint exact paths it runs beside and crosses (Simon, Dec 20) - as the
+/// triangle's contours do over its colours.
 const probe_start_time: f64 = 1.0;
 const probe_start_place: f64 = 0.5;
 const probe_pair_count: usize = 13;
 const probe_path_color: Color = z.colors.white;
+const probe_path_thickness: f32 = 4.0;
+const probe_path_edge_thickness: f32 = 7.0;
+const probe_path_edge_color: Color = .{ .r = 15, .g = 23, .b = 42, .a = 190 };
 const tangent_color: Color = z.colors.emerald_400;
 const chord_color: Color = z.colors.pink_400;
 const probe_pair_alpha: u8 = 170;
@@ -253,6 +260,8 @@ const one_jump_color: Color = z.colors.rose_400;
 /// (`averageLoss`) - where the plan's P-A is read, whether MeanFlow's loss stays flat while its one jump improves and
 /// iMF's falls (1.13). Flow matching's loss stays a number (D25).
 const loss_color: Color = z.colors.amber_300;
+/// A TRAINING SET's SHARE OFF ITS POINTS on the learning chart (V4), white, as the set's ticks.
+const off_point_share_color: Color = z.colors.white;
 /// THE JUMPS' TRIANGLE (the plan's 9.8, U9): its square's widest side, and the colorbar's strip plot_ui keeps right of
 /// it; a cell's RMS error on a log scale through a colormap, from `triangle_least_error` to `triangle_most_error` - a
 /// jump's error spans decades, from the diagonal's short jumps to the one jump of a network that has just begun - its
@@ -299,6 +308,13 @@ const activation_names = [_][]const u8{ "relu", "tanh" };
 const optimizer_names = [_][]const u8{ "Adam", "SGD" };
 /// The drawing's colour, as zimrnum_fit's.
 const drawing_color: Color = .{ .r = 96, .g = 165, .b = 250, .a = 255 };
+/// THE TRAINING SET (the plan's 10.6): its sizes as the panel lists them, in `target.training_set_sizes`' order; the
+/// one it starts at, 16 - the tour's; its points marked in the drawing's strip by ticks this share of the strip long,
+/// white over the bars.
+const training_set_size_labels = [_][]const u8{ "4", "8", "16", "32", "64", "128", "256", "512" };
+const default_training_set_size_index: i32 = 2;
+const training_tick_share: f64 = 0.25;
+const training_tick_color: Color = z.colors.white;
 /// THE GUIDE's TEXT (`drawGuide`, U10): what the board shows and what the field is, in two short paragraphs - the
 /// tour carries the rest, a stop at a time, and a phone's panel has little room.
 const guide_the_board: []const u8 = "Each dot starts on the right as a draw of the noise and travels left to " ++
@@ -362,6 +378,20 @@ const State = struct {
     drawing: target.Drawing,
     mixture: target.Mixture,
     drawing_is_empty: bool,
+    /// THE TRAINING SET (the plan's 10.6, T2): whether the field is made for N draws of the drawing rather than for
+    /// the drawing - the exact field, counting and the network all reading the set - their count's index in
+    /// `target.training_set_sizes`, the seed that draws them, and the set itself, a drawing of spikes made for the
+    /// drawing's version (`fieldMixture`). A change to any of them moves the drawing's version, so that everything
+    /// made from the field's drawing is made again.
+    uses_training_set: bool,
+    training_set_size_index: i32,
+    training_set_seed: u64,
+    training_set: target.Drawing,
+    /// Whether the mixture is the training set's (V4): the panel's choice when the mixture was last made - kept with
+    /// it, as a drawing wiped to nothing keeps the mixture before (`keepExactFresh`). Then the set and the drawing's
+    /// own t = 0 row are the mixture's: W1 to the drawing while the field is the set's.
+    field_is_training_set: bool,
+    drawing_end_row: exact.Row,
     /// The exact answer, refreshed a few rows a frame (`keepExactFresh`) - and the sorted pairing's, made whole from
     /// its t = 0 row whenever that row changes (`keepSortedFresh`).
     tables: exact.Tables,
@@ -373,12 +403,16 @@ const State = struct {
     cloud: particles.Cloud,
     cloud_has_started: bool,
     generator: Random.DefaultPrng,
-    /// THE SAMPLER the field is made for - K steps, along the velocity or the average velocity - and the one the
-    /// panel wants, taken up by `runTheCloud` on the next frame: a change starts the cloud afresh.
+    /// THE SAMPLER the field is made for - K steps, along the velocity or the average velocity, the noise in the steps
+    /// (the plan's 10.4.2: eta, 0 the ODE) - and the one the panel wants, taken up by `runTheCloud` on the next frame:
+    /// a change starts the cloud afresh. The noise wanted is the slider's; the noise taken, 0 wherever the panel does
+    /// not offer it (`wantedNoiseScale`).
     steps: particles.Steps,
     along: particles.Along,
+    noise_scale: f64,
     wanted_steps: particles.Steps,
     wanted_along: particles.Along,
+    wanted_noise_scale: f64,
     /// The field's source and the pairing, and the panel's wishes for them, taken up as the sampler's is.
     source: FieldSource,
     wanted_source: FieldSource,
@@ -417,10 +451,16 @@ const State = struct {
     shown_pairs_taken: usize,
     shows_pairs: bool,
     /// The landings read against the exact answer (`particles.readLandings`), the room it sorts them in, and the frames
-    /// since the last reading.
+    /// since the last reading; the order they kept (`particles.rankCorrelation`, the plan's 10.4.3) and its room.
     readout: particles.Readout,
     readout_scratch: [particles.landing_capacity]f64,
     frames_since_readout: u32,
+    rank_correlation: f64,
+    rank_room: particles.RankRoom,
+    /// With a training set on (the plan's 10.6, V4): the landings' W1 to the drawing itself and their share on a
+    /// training point (`particles.shareOnPoints`), read with the landings.
+    readout_drawing_distance: f64,
+    readout_point_share: f64,
     /// W1's NOISE FLOOR (`measureTheFloor`): its sets of true draws summed, and their squares, how many, and for which
     /// drawing - their mean is what perfect landings read, their spread how far one reading wanders from it.
     floor_sum: f64,
@@ -560,6 +600,11 @@ const State = struct {
     /// Each point's loss, the last batches' mean (`averageLoss`) - drawn for a mean flow's run, beside its one jump.
     chart_losses: [chart_room]f64,
     chart_has_jumps: bool,
+    /// With a training set on (the plan's 10.6, V4), each point's share of the fixed noises landing OFF the set's
+    /// points (one less `NetworkMeasures.point_share`) - falling as the network learns to repeat the set, as the
+    /// chart's other lines fall toward the field it learns - and whether the run has them.
+    chart_off_point_shares: [chart_room]f64,
+    chart_has_point_shares: bool,
     /// The network the chart's run is of, and the run before's - their names label the lines (`networkName`).
     chart_run_settings: network.Settings,
     previous_run_settings: network.Settings,
@@ -574,6 +619,8 @@ const State = struct {
     previous_one_jumps: [chart_room]f64,
     previous_losses: [chart_room]f64,
     previous_had_jumps: bool,
+    previous_off_point_shares: [chart_room]f64,
+    previous_had_point_shares: bool,
     previous_count: usize,
     chart_plot_state: plot_ui.PlotState,
     /// THE SAMPLER's MEASURE (`particles.distanceAfterSteps`): its starts, made once, the room it sorts in, and the
@@ -791,6 +838,12 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .drawing = drawing,
         .mixture = mixture,
         .drawing_is_empty = false,
+        .uses_training_set = false,
+        .training_set_size_index = default_training_set_size_index,
+        .training_set_seed = 1,
+        .training_set = .{ .heights = @splat(0.0), .version = 0 },
+        .field_is_training_set = false,
+        .drawing_end_row = undefined,
         .tables = undefined,
         .sorted_tables = undefined,
         .field = undefined,
@@ -799,8 +852,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .generator = generator,
         .steps = .sixty_four,
         .along = .velocity,
+        .noise_scale = 0.0,
         .wanted_steps = .sixty_four,
         .wanted_along = .velocity,
+        .wanted_noise_scale = 0.0,
         .source = .exact,
         .wanted_source = .exact,
         .pairing = .independent,
@@ -835,6 +890,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         },
         .readout_scratch = undefined,
         .frames_since_readout = 0,
+        .rank_correlation = nan(f64),
+        .rank_room = undefined,
+        .readout_drawing_distance = 0.0,
+        .readout_point_share = 0.0,
         .floor_sum = 0.0,
         .floor_square_sum = 0.0,
         .floor_count = 0,
@@ -930,6 +989,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .chart_one_jumps = @splat(0.0),
         .chart_losses = @splat(0.0),
         .chart_has_jumps = false,
+        .chart_off_point_shares = @splat(0.0),
+        .chart_has_point_shares = false,
         .chart_run_settings = network_settings,
         .previous_run_settings = network_settings,
         .chart_count = 0,
@@ -943,6 +1004,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .previous_one_jumps = @splat(0.0),
         .previous_losses = @splat(0.0),
         .previous_had_jumps = false,
+        .previous_off_point_shares = @splat(0.0),
+        .previous_had_point_shares = false,
         .previous_count = 0,
         .chart_plot_state = .{},
         .measure_starts = undefined,
@@ -1012,16 +1075,45 @@ fn deinit(gpa: Allocator, s: *State) void {
     z.unloadFont(gpa, s.font);
 }
 
-/// THE EXACT ANSWER KEPT UP (the plan's 4.4): the mixture made again when the drawing has changed - unless nothing is
-/// left drawn, when the last one stays - then the stalest rows refreshed until the frame's budget is spent. Says
-/// whether any row changed.
+/// THE TRAINING SET's SIZE, N (the plan's 10.6): the panel's choice of `target.training_set_sizes`.
+fn trainingSetSize(s: *const State) u32 {
+    return target.training_set_sizes[@intCast(s.training_set_size_index)];
+}
+
+/// THE MIXTURE THE FIELD IS MADE FOR (the plan's 10.6): the drawing's - or, with a training set on, the set's, drawn
+/// afresh from the drawing with the set's size and seed (`target.trainingSet`) and kept for its ticks and the share
+/// landed on its points, beside the drawing's own t = 0 row for W1 to the drawing (V4) - null when nothing is drawn.
+/// The set carries the drawing's version, so the mixture's version is the drawing's either way.
+fn fieldMixture(s: *State) ?target.Mixture {
+    const drawing_mixture: target.Mixture = target.Mixture.of(s.drawing) orelse return null;
+    if (!s.uses_training_set) {
+        return drawing_mixture;
+    }
+    s.training_set = target.trainingSet(drawing_mixture, trainingSetSize(s), s.training_set_seed, s.drawing.version);
+    exact.computeRow(drawing_mixture, 0.0, &s.drawing_end_row);
+    return target.Mixture.of(s.training_set);
+}
+
+/// THE FIELD's DRAWING CHANGED BY THE PANEL, not by a stroke - a training set on or off, another size or another
+/// seed: the drawing's version moved on, so that the mixture, the exact tables, counting's quantile table and the
+/// network's pairs are all made again for it - and the network starts afresh (V4), so that its chart is a run on the
+/// set alone.
+fn fieldDrawingHasChanged(s: *State) void {
+    s.drawing.version +%= 1;
+    s.network_fresh_start_due = true;
+}
+
+/// THE EXACT ANSWER KEPT UP (the plan's 4.4): the mixture made again when the drawing has changed - the drawing's, or
+/// its training set's (`fieldMixture`) - unless nothing is left drawn, when the last one stays; then the stalest rows
+/// refreshed until the frame's budget is spent. Says whether any row changed.
 fn keepExactFresh(s: *State) bool {
     const drawing_has_changed: bool = s.drawing.version != s.mixture.version;
     if (drawing_has_changed) {
-        const new_mixture: ?target.Mixture = target.Mixture.of(s.drawing);
+        const new_mixture: ?target.Mixture = fieldMixture(s);
         s.drawing_is_empty = new_mixture == null;
         if (new_mixture) |mixture| {
             s.mixture = mixture;
+            s.field_is_training_set = s.uses_training_set;
         }
     }
     var has_refreshed: bool = false;
@@ -1192,12 +1284,14 @@ fn runSeconds(s: *const State) f64 {
 /// weighted by where the dots are (`network.fieldGap`); the sampler's measure through the network's field - W1 of
 /// fixed noises carried by the sampler's K steps (`particles.distanceAfterSteps`), Euler or, under a mean flow, jumps
 /// as the sampler takes them - the number the bins would read without the ring's scatter; and under a mean flow the
-/// same in ONE jump, through u(z, 1, 0): what one-step generation lands on (the plan's 9.8).
+/// same in ONE jump, through u(z, 1, 0): what one-step generation lands on (the plan's 9.8). With a training set on,
+/// the share of the sampler's landings on the set's points (`particles.shareOnPoints`; V4).
 const NetworkMeasures = struct {
     field_gap: f64,
     field_gap_near_the_data: f64,
     distance: f64,
     one_jump: ?f64,
+    point_share: ?f64,
 };
 
 /// Whether the network learns a mean flow, iMF or MeanFlow, so its field holds the jumps' lines.
@@ -1224,6 +1318,11 @@ fn measureTheNetwork(s: *State) NetworkMeasures {
     networkStepField(s, s.steps, s.along, &s.measure_field);
     const distance: f64 =
         particles.distanceAfterSteps(&s.measure_field, &s.measure_starts, &s.tables, &s.measure_scratch);
+    // The landings stand sorted in the scratch until the one jump's take it.
+    const point_share: ?f64 = if (s.field_is_training_set)
+        particles.shareOnPoints(&s.training_set, &s.measure_scratch)
+    else
+        null;
     var one_jump: ?f64 = null;
     if (networkHasJumps(s)) {
         network.jumpFieldFromLines(&s.network_field, .one, &s.measure_field);
@@ -1234,6 +1333,7 @@ fn measureTheNetwork(s: *State) NetworkMeasures {
         .field_gap_near_the_data = network.fieldGapNearTheData(networkGrid(s), pairingTables(s)),
         .distance = distance,
         .one_jump = one_jump,
+        .point_share = point_share,
     };
     return measures;
 }
@@ -1262,6 +1362,7 @@ fn recordChartPoint(s: *State) void {
             s.chart_gaps_near_the_data[kept_index] = s.chart_gaps_near_the_data[2 * kept_index + 1];
             s.chart_one_jumps[kept_index] = s.chart_one_jumps[2 * kept_index + 1];
             s.chart_losses[kept_index] = s.chart_losses[2 * kept_index + 1];
+            s.chart_off_point_shares[kept_index] = s.chart_off_point_shares[2 * kept_index + 1];
         }
         s.chart_count = chart_room / 2;
         s.chart_stride *= 2;
@@ -1275,6 +1376,10 @@ fn recordChartPoint(s: *State) void {
     if (measures.one_jump) |one_jump| {
         s.chart_one_jumps[s.chart_count] = @max(one_jump, smallest_measure_shown);
         s.chart_has_jumps = true;
+    }
+    if (measures.point_share) |point_share| {
+        s.chart_off_point_shares[s.chart_count] = @max(1.0 - point_share, smallest_measure_shown);
+        s.chart_has_point_shares = true;
     }
     s.chart_count += 1;
 }
@@ -1605,10 +1710,13 @@ fn startTheChartAfresh(s: *State) void {
         s.previous_one_jumps = s.chart_one_jumps;
         s.previous_losses = s.chart_losses;
         s.previous_had_jumps = s.chart_has_jumps;
+        s.previous_off_point_shares = s.chart_off_point_shares;
+        s.previous_had_point_shares = s.chart_has_point_shares;
         s.previous_run_settings = s.chart_run_settings;
         s.previous_count = s.chart_count;
     }
     s.chart_has_jumps = false;
+    s.chart_has_point_shares = false;
     s.chart_run_settings = s.network_settings;
     s.chart_count = 0;
     s.chart_stride = 1;
@@ -1844,13 +1952,24 @@ fn makeTheField(s: *State) void {
     }
 }
 
+/// THE NOISE THE STEPS WILL CARRY (the plan's 10.4.2): the slider's, where the panel offers noise for the sampler it
+/// wants (`choices.noiseIsOffered`: Euler's); under jumps none - the slider keeps its place for when it is offered
+/// again.
+fn wantedNoiseScale(s: *const State) f64 {
+    const noise_is_offered: bool = choices.noiseIsOffered(s.wanted_along);
+    return if (noise_is_offered) s.wanted_noise_scale else 0.0;
+}
+
 /// THE CLOUD RUN (the plan's 4.6): started once every exact row has been computed for the drawing - before that, rows
-/// hold no numbers - and started afresh when the panel wants another sampler, source or pairing, as the landings
-/// belong to the old one; its field made again whenever its source has changed - an exact row refreshed, or a frame
-/// counted; every particle advanced to `now_seconds`; the landings read every few frames.
+/// hold no numbers - and started afresh when the panel wants another sampler, noise, source or pairing, as the
+/// landings belong to the old one; its field made again whenever its source has changed - an exact row refreshed, or a
+/// frame counted; every particle advanced to `now_seconds`; the landings read every few frames, with the order they
+/// kept.
 fn runTheCloud(s: *State, rows_have_changed: bool, now_seconds: f64) void {
     const every_row_is_computed: bool = s.tables.freshRowCount(s.mixture.version) == exact.time_rows;
-    const sampler_is_wanted_otherwise: bool = s.wanted_steps != s.steps or s.wanted_along != s.along;
+    const wanted_noise_scale: f64 = wantedNoiseScale(s);
+    const sampler_is_wanted_otherwise: bool = s.wanted_steps != s.steps or s.wanted_along != s.along or
+        wanted_noise_scale != s.noise_scale;
     const field_is_wanted_otherwise: bool = s.wanted_source != s.source or s.wanted_pairing != s.pairing;
     const cloud_is_wanted_otherwise: bool = sampler_is_wanted_otherwise or field_is_wanted_otherwise;
     const is_time_to_start: bool = !s.cloud_has_started and every_row_is_computed;
@@ -1866,10 +1985,11 @@ fn runTheCloud(s: *State, rows_have_changed: bool, now_seconds: f64) void {
         }
         s.steps = s.wanted_steps;
         s.along = s.wanted_along;
+        s.noise_scale = wanted_noise_scale;
         s.source = s.wanted_source;
         s.pairing = s.wanted_pairing;
         makeTheField(s);
-        s.cloud.restart(&s.field, s.generator.random(), now_seconds);
+        s.cloud.restart(&s.field, s.noise_scale, s.generator.random(), now_seconds);
         s.cloud_has_started = true;
         // The worst frame since the sampler changed, as zimrnum_fit's since its box changed: a hitch before the
         // change says nothing about this sampler.
@@ -1880,11 +2000,21 @@ fn runTheCloud(s: *State, rows_have_changed: bool, now_seconds: f64) void {
     if (!s.cloud_has_started) {
         return;
     }
-    s.cloud.advance(&s.field, s.generator.random(), now_seconds);
+    s.cloud.advance(&s.field, s.noise_scale, s.generator.random(), now_seconds);
     s.frames_since_readout += 1;
     const is_time_to_read: bool = s.frames_since_readout >= frames_per_readout;
     if (is_time_to_read) {
         particles.readLandings(&s.cloud.landings, &s.tables, &s.readout_scratch, &s.readout);
+        s.rank_correlation = particles.rankCorrelation(&s.cloud.landings, &s.rank_room);
+        // With a training set, the landings - left sorted in the scratch - against the drawing itself too, and their
+        // share on the set's points (V4); before the floor's draws take the scratch.
+        const landed_count: usize = s.cloud.landings.count;
+        const can_read_the_set: bool = s.field_is_training_set and landed_count > 0;
+        if (can_read_the_set) {
+            const sorted_landings: []const f64 = s.readout_scratch[0..landed_count];
+            s.readout_drawing_distance = particles.distanceToDrawing(sorted_landings, &s.drawing_end_row);
+            s.readout_point_share = particles.shareOnPoints(&s.training_set, sorted_landings);
+        }
         measureTheFloor(s);
         switch (s.source) {
             .exact => {},
@@ -2770,16 +2900,18 @@ fn drawProbe(u: ui.Ui, s: *State, draw_list: *ui.DrawList) void {
         }
     }
     const tables: *const exact.Tables = pairingTables(s);
-    var previous_pixel: Vec2 = s.board_plot_state.plotToPixels(.{
-        exact.rowTime(0),
-        exact.quantileOfRow(&tables.rows[0], reading.rank),
-    });
-    for (1..exact.time_rows) |row_index| {
+    var path_pixels: [exact.time_rows]Vec2 = undefined;
+    for (&path_pixels, 0..) |*path_pixel, row_index| {
         const path_x: f64 = exact.quantileOfRow(&tables.rows[row_index], reading.rank);
-        const pixel: Vec2 = s.board_plot_state.plotToPixels(.{ exact.rowTime(row_index), path_x });
-        draw_list.addLine(u.drawListAllocator(), previous_pixel, pixel, probe_path_color.toWire(), 2.0);
-        previous_pixel = pixel;
+        path_pixel.* = s.board_plot_state.plotToPixels(.{ exact.rowTime(row_index), path_x });
     }
+    // The whole edge first, then the white over it: drawn a segment at a time, each edge would cover its neighbour's
+    // white at the bends.
+    const allocator: Allocator = u.drawListAllocator();
+    const path_is_closed: bool = false;
+    const edge_wire: u32 = probe_path_edge_color.toWire();
+    draw_list.addPolyline(allocator, &path_pixels, edge_wire, probe_path_edge_thickness, path_is_closed);
+    draw_list.addPolyline(allocator, &path_pixels, probe_path_color.toWire(), probe_path_thickness, path_is_closed);
     const chord: exact.ChordAnswer = reading.chord;
     const chord_end: [2]f64 = .{ s.probe_landing_time, chord.landing };
     const euler_landing: [2]f64 = .{ 0.0, s.probe_place - s.probe_time * reading.velocity };
@@ -2849,6 +2981,31 @@ fn drawLandingBars(
         var color: Color = rankColor(rank_sum / _f64(landed_in_bin));
         color.a = bar_alpha;
         draw_list.addRectFilled(u.drawListAllocator(), bar, color.toWire());
+    }
+}
+
+/// THE TRAINING SET's POINTS (the plan's 10.6) in the drawing's strip: a white tick at each sample a draw of the set
+/// fell on, reaching left from t = 0 over the bars - where its exact field lands every dot.
+fn drawTrainingTicks(
+    u: ui.Ui,
+    s: *const State,
+    drawing_width: f64,
+    draw_list: *ui.DrawList,
+) void {
+    if (!s.uses_training_set) {
+        return;
+    }
+    const tick_wire: u32 = training_tick_color.toWire();
+    const tick_reach: f64 = training_tick_share * drawing_width;
+    for (s.training_set.heights, 0..) |draws_here, sample_index| {
+        const has_a_draw: bool = draws_here > 0.0;
+        if (!has_a_draw) {
+            continue;
+        }
+        const place: f64 = target.sampleX(sample_index);
+        const tick_start: Vec2 = s.board_plot_state.plotToPixels(.{ -tick_reach, place });
+        const tick_end: Vec2 = s.board_plot_state.plotToPixels(.{ 0.0, place });
+        draw_list.addLine(u.drawListAllocator(), tick_start, tick_end, tick_wire, 2.0);
     }
 }
 
@@ -2942,6 +3099,7 @@ fn drawBoardPlot(
     drawWithThePointer(u, s, strips.drawing_width);
     const draw_list: *ui.DrawList = u.getDrawList() orelse return;
     drawLandingBars(u, s, strips.drawing_width, draw_list);
+    drawTrainingTicks(u, s, strips.drawing_width, draw_list);
     drawNoiseStrip(u, s, strips.noise_width, draw_list);
     if (!s.cloud_has_started) {
         return;
@@ -3369,6 +3527,27 @@ fn drawR8(u: ui.Ui, s: *State) void {
     });
 }
 
+/// THE NOISE IN THE STEPS (the plan's 10.5, T1): eta's slider - offered under Euler, through any field
+/// (`choices.noiseIsOffered`) - and a line saying what it does.
+fn drawNoiseSlider(u: ui.Ui, s: *State) void {
+    const noise_is_offered: bool = choices.noiseIsOffered(s.wanted_along);
+    u.beginDisabled(!noise_is_offered);
+    const noise_range: ui.SliderOpts = .{ .min = 0.0, .max = particles.most_noise_scale };
+    _ = u.slider("noise eta", &s.wanted_noise_scale, noise_range);
+    u.endDisabled();
+    u.setItemTooltip("noise in each Euler step, its variance 2 eta t a unit of time - none left at the data. A pull " ++
+        "toward where the dots should be, read from the field's own velocity, keeps every moment's spread as it " ++
+        "was: the bins still fill as drawn, but the dots no longer keep their order", .{});
+    const steps_carry_noise: bool = noise_is_offered and s.wanted_noise_scale > 0.0;
+    const noise_hint: []const u8 = if (!noise_is_offered)
+        "no noise under jumps: Euler steps only"
+    else if (steps_carry_noise)
+        "random steps: the bins hold, the colours mix ('order' in the results)"
+    else
+        "no noise: every dot keeps its rank";
+    u.textDisabled("{s}", .{noise_hint});
+}
+
 /// HOW THE DOTS CROSS - the sampler (the plan's 4.10): K steps from a list of the powers of two - a slider would show
 /// the power, not K, as `SliderOpts.fmt` is not honoured, and seven radio buttons would not fit across the panel -
 /// each along the velocity or the average velocity, with a line saying which. Only a wish: `runTheCloud` takes it up
@@ -3409,6 +3588,7 @@ fn drawSampler(u: ui.Ui, s: *State) void {
             "each step lands on the true path",
     };
     u.textDisabled("{s}", .{along_hint});
+    drawNoiseSlider(u, s);
     drawR8(u, s);
 }
 
@@ -3525,6 +3705,8 @@ fn drawLearningChart(u: ui.Ui, s: *State) void {
     const previous_count: usize = if (has_previous_run) s.previous_count else 0;
     const previous_jump_count: usize = if (s.previous_had_jumps) previous_count else 0;
     const jump_count: usize = if (s.chart_has_jumps) s.chart_count else 0;
+    const previous_share_count: usize = if (s.previous_had_point_shares) previous_count else 0;
+    const share_count: usize = if (s.chart_has_point_shares) s.chart_count else 0;
     const chart_series = [_]plot_ui.Series{
         .{
             .xs = s.previous_seconds[0..previous_count],
@@ -3565,6 +3747,16 @@ fn drawLearningChart(u: ui.Ui, s: *State) void {
             .xs = s.chart_seconds[0..jump_count],
             .ys = s.chart_losses[0..jump_count],
             .spec = .{ .color = loss_color, .thickness = 2.0 },
+        },
+        .{
+            .xs = s.previous_seconds[0..previous_share_count],
+            .ys = s.previous_off_point_shares[0..previous_share_count],
+            .spec = .{ .color = previous_run_color, .thickness = 1.5 },
+        },
+        .{
+            .xs = s.chart_seconds[0..share_count],
+            .ys = s.chart_off_point_shares[0..share_count],
+            .spec = .{ .color = off_point_share_color, .thickness = 2.0 },
         },
         .{
             .kind = .inf_lines,
@@ -3818,6 +4010,12 @@ fn drawNetworkReadout(u: ui.Ui, s: *State) void {
         u.setItemTooltip("the field's gap over t from 1/4 to 0 alone: there the exact velocity in the gaps between " ++
             "bumps grows like 1/t, which a velocity network must output and a landing network need not - compare " ++
             "the two outputs' runs (the plan's P-B)", .{});
+        if (s.chart_has_point_shares) {
+            u.textColored(off_point_share_color, "  off the points {d:.4}", .{s.chart_off_point_shares[newest]});
+            u.setItemTooltip("the share of the same 512 noises the sampler's steps land away from every point of " ++
+                "the training set: 0 when the network only repeats the set, as the set's exact field does; higher " ++
+                "as it fills in between, as your drawing's own field would", .{});
+        }
         u.textDisabled("  this run: {s}", .{networkName(s.chart_run_settings)});
         const has_previous_run: bool = s.previous_count >= 2;
         if (has_previous_run) {
@@ -4331,10 +4529,33 @@ fn keepOneSectionOpen(s: *State, open_before: std.EnumArray(PanelSection, bool))
 /// every stop but the network's two - learning's when a network trains, the network's when it predicts landings.
 fn stopSection(stop: tour.Stop) PanelSection {
     return switch (stop) {
-        .train_it => .learning,
+        .train_it, .training_set => .learning,
         .landing => .network,
+        // Where eta's slider is.
+        .noise_in_the_steps => .sampler,
         .pairs, .one_euler_step, .one_jump, .boundary, .area, .identity, .two_wires => .probe,
     };
+}
+
+/// A STOP's TRAINING SET taken (V4): on with its size and seed, or off - and only where that changes the field's
+/// drawing does it move on (`fieldDrawingHasChanged`), so that the stops without a set leave the tables and the
+/// network as they were.
+fn takeTourTrainingSet(s: *State, board: tour.Board) void {
+    const wants_a_set: bool = board.training_set_size != null;
+    const wanted_size_index: i32 = if (board.training_set_size) |size|
+        @intCast(indexOfScalar(u32, &target.training_set_sizes, size).?)
+    else
+        s.training_set_size_index;
+    const wanted_seed: u64 = if (wants_a_set) board.training_set_seed else s.training_set_seed;
+    const set_is_another: bool = wants_a_set != s.uses_training_set or
+        wanted_size_index != s.training_set_size_index or wanted_seed != s.training_set_seed;
+    if (!set_is_another) {
+        return;
+    }
+    s.uses_training_set = wants_a_set;
+    s.training_set_size_index = wanted_size_index;
+    s.training_set_seed = wanted_seed;
+    fieldDrawingHasChanged(s);
 }
 
 /// THE TOUR's STOP `stop` TAKEN (`tour.board`): the probe shown at its point and its r, what is behind the dots and
@@ -4352,6 +4573,7 @@ fn takeTourStop(s: *State, stop: tour.Stop) void {
     s.background = board.background;
     s.wanted_steps = board.steps;
     s.wanted_along = board.along;
+    s.wanted_noise_scale = board.noise_scale;
     s.wanted_source = board.source;
     s.wanted_pairing = board.pairing;
     s.shows_exact_paths = board.shows_exact_paths;
@@ -4359,6 +4581,7 @@ fn takeTourStop(s: *State, stop: tour.Stop) void {
     s.shows_sampler_paths = board.shows_sampler_paths;
     s.shows_identity = board.shows_identity;
     s.shows_wires = board.shows_wires;
+    takeTourTrainingSet(s, board);
     if (board.method) |method| {
         var wanted: network.Settings = s.network_settings;
         wanted.method = method;
@@ -4380,7 +4603,7 @@ fn drawTourParagraph(u: ui.Ui, stop: tour.Stop) void {
 }
 
 /// THE TOUR's CARD, at the panel's head while the tour runs - above the sections, so that it stays in view whichever
-/// one a stop opens: which of the nine, with "Next" - the next stop's board - and "End" beside it, where a finger
+/// one a stop opens: which of the eleven, with "Next" - the next stop's board - and "End" beside it, where a finger
 /// finds them at every stop whatever the paragraph's length; then the stop's title, and on a wide page the explainer's
 /// figure and its paragraph - a phone's panel has room for the paragraph or a section, not both: there what you see
 /// holds it (`drawGuide`).
@@ -4406,7 +4629,7 @@ fn drawTourCard(u: ui.Ui, s: *State) void {
     u.separator();
 }
 
-/// WHAT YOU SEE (for a learner, U10): the Tour - nine stops, each setting the board - while it is not running, then
+/// WHAT YOU SEE (for a learner, U10): the Tour - eleven stops, each setting the board - while it is not running, then
 /// what the board shows and what the field is; on a phone while the tour runs, its stop's figure and paragraph
 /// instead. Open at the start.
 fn drawGuide(u: ui.Ui, s: *State) void {
@@ -4425,11 +4648,34 @@ fn drawGuide(u: ui.Ui, s: *State) void {
         if (u.button("Tour", .{})) {
             takeTourStop(s, .pairs);
         }
-        u.setItemTooltip("nine stops, from the pairs and their average to a network predicting the landing - each " ++
-            "sets the board for what it shows, and you may play at any", .{});
+        u.setItemTooltip("eleven stops, from the pairs and their average to a network trained on a few points - " ++
+            "each sets the board for what it shows, and you may play at any", .{});
     }
     u.textWrapped("{s}", .{guide_the_board});
     u.textWrapped("{s}", .{guide_the_field});
+}
+
+/// THE TRAINING SET's CHOICES (the plan's 10.6, T2; D36): on or off - off at the start - its size from 4 to 512 in
+/// powers of two, and another set of that size; each a change of the field's drawing (`fieldDrawingHasChanged`).
+fn drawTrainingSetChoices(u: ui.Ui, s: *State) void {
+    if (u.checkbox("a training set", &s.uses_training_set)) {
+        fieldDrawingHasChanged(s);
+    }
+    u.setItemTooltip("the field made for a few draws of your drawing instead of the drawing itself: the exact field " ++
+        "of N points lands every dot on one of them - does a network, shown only those points, do the same?", .{});
+    if (!s.uses_training_set) {
+        return;
+    }
+    if (u.combo("draws", &s.training_set_size_index, &training_set_size_labels, .{})) {
+        fieldDrawingHasChanged(s);
+    }
+    u.setItemTooltip("how many draws of your drawing the set holds", .{});
+    if (u.button("Another set", .{})) {
+        s.training_set_seed +%= 1;
+        fieldDrawingHasChanged(s);
+    }
+    u.setItemTooltip("the same number of draws, drawn again", .{});
+    u.textDisabled("its points: the white ticks in your drawing's strip", .{});
 }
 
 /// YOUR DRAWING: the presets - or drag in its strip - and a word when the drawing has been wiped to nothing.
@@ -4458,15 +4704,46 @@ fn drawDrawingChoices(u: ui.Ui, s: *State) void {
     if (s.drawing_is_empty) {
         u.textColored(z.colors.amber_400, "nothing drawn: the last drawing stays", .{});
     }
+    drawTrainingSetChoices(u, s);
 }
+
+/// THE RESULT AREA's LABELS, each padded to the column its numbers start at: the drawing's four; with a training set
+/// on (V4) six, W1 said to be the set's beside the drawing's and the share on its points - a wider column for all.
+const ResultLabels = struct {
+    distance: []const u8,
+    floor: []const u8,
+    drawing_distance: []const u8,
+    point_share: []const u8,
+    map: []const u8,
+    order: []const u8,
+};
+
+const drawing_result_labels: ResultLabels = .{
+    .distance = "W1    ",
+    .floor = "true  ",
+    .drawing_distance = "",
+    .point_share = "",
+    .map = "map   ",
+    .order = "order ",
+};
+
+const set_result_labels: ResultLabels = .{
+    .distance = "W1 set    ",
+    .floor = "true      ",
+    .drawing_distance = "W1 drawn  ",
+    .point_share = "on points ",
+    .map = "map       ",
+    .order = "order     ",
+};
 
 /// The next line of the result area's numbers at `column_x`, right of the map.
 fn atNumberColumn(u: ui.Ui, column_x: f32) void {
     u.setCursorPos(.{ column_x, u.getCursorPos()[1] });
 }
 
-/// THE RESULT AREA's NUMBERS, a line each at `column_x`: how to read the map, then W1, true samples' W1 and the map's
-/// gap.
+/// THE RESULT AREA's NUMBERS, a line each at `column_x`: how to read the map, then W1, true samples' W1, the map's gap
+/// and the order the dots kept (the plan's 10.4.3) - with a training set, W1 to the set, its true samples', W1 to the
+/// drawing and the share landed on the set's points (V4) before the map's gap and the order.
 fn drawResultNumbers(u: ui.Ui, s: *const State, column_x: f32) void {
     for ([_][]const u8{ "noise e across,", "landing x up;", "the line: the", "optimal map" }) |line| {
         atNumberColumn(u, column_x);
@@ -4483,9 +4760,15 @@ fn drawResultNumbers(u: ui.Ui, s: *const State, column_x: f32) void {
         u.textDisabled("landing: {d}", .{landed_count});
         return;
     }
-    u.text("W1    {d:.4}", .{s.readout.distance_to_drawing});
-    u.setItemTooltip("how far, on average, the last 4,096 landings would have to move to match your drawing " ++
-        "exactly (the 1-Wasserstein distance)", .{});
+    const labels: *const ResultLabels = if (s.field_is_training_set) &set_result_labels else &drawing_result_labels;
+    u.text("{s}{d:.4}", .{ labels.distance, s.readout.distance_to_drawing });
+    if (s.field_is_training_set) {
+        u.setItemTooltip("how far, on average, the last 4,096 landings would have to move to match the training " ++
+            "set exactly - its points as the field has them, each one sample wide (the 1-Wasserstein distance)", .{});
+    } else {
+        u.setItemTooltip("how far, on average, the last 4,096 landings would have to move to match your drawing " ++
+            "exactly (the 1-Wasserstein distance)", .{});
+    }
     atNumberColumn(u, column_x);
     const floor_is_measured: bool = s.floor_count >= 2 and s.floor_version == s.mixture.version;
     if (floor_is_measured) {
@@ -4493,16 +4776,37 @@ fn drawResultNumbers(u: ui.Ui, s: *const State, column_x: f32) void {
         const floor_mean: f64 = s.floor_sum / set_count;
         // A difference of two near sums can round below zero.
         const floor_variance: f64 = @max(0.0, s.floor_square_sum / set_count - floor_mean * floor_mean);
-        u.textDisabled("true  {d:.4}", .{floor_mean});
-        u.setItemTooltip("what 4,096 true samples of your drawing score - give or take {d:.4} from one set to the " ++
-            "next: a perfect field reads about this, never zero", .{sqrt(floor_variance)});
+        u.textDisabled("{s}{d:.4}", .{ labels.floor, floor_mean });
+        u.setItemTooltip("what 4,096 true samples of the field's drawing score - give or take {d:.4} from one set " ++
+            "to the next: a perfect field reads about this, never zero", .{sqrt(floor_variance)});
     } else {
-        u.textDisabled("true  measuring", .{});
+        u.textDisabled("{s}measuring", .{labels.floor});
+    }
+    if (s.field_is_training_set) {
+        atNumberColumn(u, column_x);
+        u.text("{s}{d:.4}", .{ labels.drawing_distance, s.readout_drawing_distance });
+        u.setItemTooltip("the same landings against your drawing itself. A few draws rarely keep your drawing's " ++
+            "shares - one draw too many in a bump moves W1 by tenths across a gap - so a field that repeats the set " ++
+            "reads about what the set itself does here; with hundreds of draws it falls", .{});
+        atNumberColumn(u, column_x);
+        u.text("{s}{d:.4}", .{ labels.point_share, s.readout_point_share });
+        u.setItemTooltip("the share of the landings on one of the set's points - within four atom widths of it: " ++
+            "1 when the field only repeats its training set, lower as it fills in between", .{});
     }
     atNumberColumn(u, column_x);
-    u.text("map   {d:.4}", .{s.readout.map_rank_gap});
+    u.text("{s}{d:.4}", .{ labels.map, s.readout.map_rank_gap });
     u.setItemTooltip("off the optimal map: how far each landing's rank in your drawing is from its start's rank " ++
         "in the noise (RMS) - 0 when every dot keeps its place, the optimal transport map", .{});
+    atNumberColumn(u, column_x);
+    const order_is_read: bool = !isNan(s.rank_correlation);
+    if (order_is_read) {
+        u.text("{s}{d:.4}", .{ labels.order, s.rank_correlation });
+    } else {
+        u.textDisabled("{s}-", .{labels.order});
+    }
+    u.setItemTooltip("the order the dots kept: the rank correlation (Spearman's) between each landing's noise and " ++
+        "its place - 1 when no dot passes another, as the flow's map never lets one; lower as noise in the steps " ++
+        "mixes them, or as one long Euler step carries some past others. '-' when every dot lands on one place", .{});
 }
 
 /// THE CUMULATIVE GAP (the plan's 9.8), under the map: F_landed(x) - F_drawn(x) across the board's places, from the

@@ -1,7 +1,10 @@
 //! examples/zimrnum_flow/choices.zig - THE PANEL's CHOICES (`src/notes/zimrnum_flow_plan.md`, 4.10, 9.9 and U10): what
 //! the board shows behind its dots, where the dots' field comes from, how the pairs are made, how far the probe and
-//! its chord's end may be dragged, and which fields the sampler may jump through - read by the page and by its tour
-//! (`tour.zig`), so that a stop of the tour sets nothing the panel itself would not, and a check can hold it to that.
+//! its chord's end may be dragged, which fields the sampler may jump through and where its steps may carry noise - read
+//! by the page and by its tour (`tour.zig`), so that a stop of the tour sets nothing the panel itself would not, and a
+//! check can hold it to that.
+
+const particles = @import("particles.zig");
 
 /// WHAT THE BOARD SHOWS BEHIND ITS DOTS of the field it reads (the plan's 4.2, 9.6).
 pub const Background = enum(i32) {
@@ -50,6 +53,14 @@ pub fn jumpsAreOffered(source: FieldSource, network_learns_a_mean_flow: bool) bo
         .counted => false,
         .network => network_learns_a_mean_flow,
     };
+}
+
+/// WHETHER THE SAMPLER's STEPS MAY CARRY NOISE (the plan's 10.5, T1, and V2): under Euler alone (D35) - a jump's
+/// velocity is an average over the step, which says nothing of the score - through any field: the score is read from
+/// the field's own velocity, the exact answer's, the counts' or the network's (`particles.scoreFromVelocity`), so its
+/// pull is as good as that field.
+pub fn noiseIsOffered(along: particles.Along) bool {
+    return along == .velocity;
 }
 
 /// Whether `time` is one of the board's 64ths, where the chord's end snaps.

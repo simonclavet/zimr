@@ -1,11 +1,15 @@
 //! examples/zimrnum_flow/target.zig - THE DRAWING AND ITS MIXTURE (`src/notes/zimrnum_flow_plan.md`, 1.3 and 4.3): the
 //! density you draw, kept as a height at each of `sample_count` x values evenly over the board, and the same drawing
 //! read as a mixture of narrow Gaussians - an atom at each sample, weighted by its height - which every mode of the
-//! page carries the noise to. Its quantile table turns a uniform number into a draw of the drawing.
+//! page carries the noise to. Its quantile table turns a uniform number into a draw of the drawing, and a training set
+//! of N such draws is a drawing of its own (the plan's 10.4.4, `trainingSet`).
 //!
 //! Pure - no engine, no allocator - so that the page, the exact tables and the checks all read one drawing.
 
+const std = @import("std");
 const zm = @import("zm");
+
+const Random = std.Random;
 
 const clamp = zm.clamp;
 const exp = zm.exp;
@@ -172,6 +176,24 @@ pub const Mixture = struct {
         return mixture;
     }
 
+    /// THE ATOM HOLDING SHARE `share` OF THE MASS, from 0 up to the whole: the one whose weights below are at or
+    /// under the share and whose weights below its successor are over it - by halving, the weights below being
+    /// ordered. An atom of no weight holds no share, so it is never the one.
+    pub fn atomAt(mixture: Mixture, share: f64) usize {
+        var low_atom: usize = 0;
+        var high_atom: usize = sample_count;
+        while (high_atom - low_atom > 1) {
+            const middle_atom: usize = (low_atom + high_atom) / 2;
+            const middle_is_at_or_under: bool = mixture.weights_below[middle_atom] <= share;
+            if (middle_is_at_or_under) {
+                low_atom = middle_atom;
+            } else {
+                high_atom = middle_atom;
+            }
+        }
+        return low_atom;
+    }
+
     /// E[x] - where a single Euler step lands every particle (the plan's 1.5).
     pub fn mean(mixture: Mixture) f64 {
         var weighted_sum: f64 = 0.0;
@@ -204,7 +226,10 @@ pub const quantile_knot_count: usize = 1025;
 /// counting's data now, and the network's later (S2), so that both draw one distribution. Read at u = Phi(e) it is
 /// the optimal transport map T(e) itself (the plan's 1.2). Its ends are the mixture's support:
 /// `Mixture.reach_in_widths` atom widths past its outermost atoms. Where the drawing has a gap, the share of the mass
-/// one knot spans - a 1024th - is smeared across it: below the bins' noise.
+/// one knot spans - a 1024th - is smeared across it: below the bins' noise. A training set (10.6) has a gap between
+/// every two points, each a knot's share or two: measured Dec 20 on two bumps' sets of 4 to 512 draws, 0.3% to 0.6%
+/// of a million draws fell over four atom widths from every point - the floor of the share off the points that its
+/// counting and its network can reach, where its exact field reaches 0.1%.
 pub const QuantileTable = struct {
     knots: [quantile_knot_count]f64,
     /// The version of the drawing it was made from.
@@ -264,3 +289,25 @@ pub const QuantileTable = struct {
         return lower_x + (table.knots[lower_knot + 1] - lower_x) * along;
     }
 };
+
+/// THE TRAINING SET's SIZES (the plan's 10.6, D36): 4 to 512 draws, in powers of two.
+pub const training_set_sizes = [_]u32{ 4, 8, 16, 32, 64, 128, 256, 512 };
+
+/// A TRAINING SET OF `size` DRAWS of `mixture`'s drawing, `seed` choosing them (the plan's 10.4.4): each draw an atom
+/// of the mixture - a sample - chosen with its weight (`Mixture.atomAt`), so a draw falls only where the drawing has
+/// mass. (A draw through the quantile table, read straight between its knots, can fall in an empty gap: the one knot
+/// interval that straddles it spans the gap - two bumps' set of 16 drew a point at 0.07, where the drawing weighs
+/// 1.7e-7.) The set is kept as a drawing of spikes - each sample's height the number of draws on it - so that its
+/// mixture (`Mixture.of`) holds N atoms one sample wide, a draw's weight 1 / N, and every closed form of the page
+/// (1.3) gives the set's own exact field unchanged. Its version is `version`, the drawing's it was drawn from.
+pub fn trainingSet(mixture: Mixture, size: u32, seed: u64, version: u32) Drawing {
+    var set: Drawing = .{ .heights = @splat(0.0), .version = version };
+    var generator: Random.DefaultPrng = .init(seed);
+    const random: Random = generator.random();
+    const whole_mass: f64 = mixture.weights_below[sample_count];
+    for (0..size) |_| {
+        const share: f64 = random.float(f64) * whole_mass;
+        set.heights[mixture.atomAt(share)] += 1.0;
+    }
+    return set;
+}
