@@ -979,3 +979,11 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   engine's "fbx model" tests 14/15 (1 skip, as before), check and tripwires 1629/1629. And the leader: tonight's
   trainer is the 09:28 build of b6c5245f, so nothing landing today reaches tonight's binary; steps 1-3 land any time
   today, each asked first.
+* Dec 20 (09:53) - Step 1 DONE: the trainer reads the minute's four takes baked - build.zig's addGenoTrainer
+  gives it an `assets` module of the rows dance1, fall_and_get_up, walk and run (the four anonymous imports of BVH
+  text gone), and geno_trainer.zig's `readMinuteTake` loads each and makes it a take with `takeFromCapture`. Proved
+  bitwise neutral twice: character_flow's test (each take equal to readTake's of the text, and readTake's equal to
+  c2790470's), and end to end - the leader's recipe night15_control/01_control_ranges_middle, copied into my folder
+  and dry-run on the GPU on a portable trainer of this tree: its judge.csv (24 rows x 29 columns) and generation.csv
+  (16 x 10) EQUAL, cell for cell, to the leader's dry run on b6c5245f (only the minutes columns left out, as the leader
+  asked). Checks: test-character_flow, geno-trainer-layout, check, lint.

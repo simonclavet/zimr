@@ -40615,11 +40615,10 @@ const FlowTakes = struct {
         };
         // The minute's, embedded, each holding its cut.
         for (0..minute_count) |index| {
-            const capture: []const u8 = minute_take_captures[index];
             const minute_cut: geno.MinuteCut = geno.minute_cuts[index];
             const take: *z.character_flow.Take = &amp;takes[index];
             const cut: *Cut = &amp;cuts[index];
-            take.* = try z.character_flow.readTake(gpa, capture, .{});
+            take.* = try readMinuteTake(gpa, index);
             takes_read += 1;
             const holds_the_cut: bool = minute_cut.first + minute_cut.count &lt;= take.frame_count;
             assertf(holds_the_cut, @src(), "{s}: frames {d} to {d} of {d}", .{
