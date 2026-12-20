@@ -467,7 +467,10 @@ pub const GetUpProbe = struct {
     lying_share: f32 = 1.0 / 3.0,
     stand_share: f32 = (track.ReturnProbe{}).standing_share,
     stand_hold_seconds: f32 = 1,
-    watch_seconds: f32 = 10,
+    /// Watched 20 s, as G2's rollouts and the paper's: the get-up clip's own rise from its median lying frame holds its
+    /// stand 6.6 s in, and a lying pose does not say how long the takes lay there - a free generation may lie a while
+    /// before it rises (10 s as first written; N14-2's last policy lay still through all of them, Dec 20).
+    watch_seconds: f32 = 20,
 };
 
 /// The get-up probe as written.

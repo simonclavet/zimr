@@ -470,7 +470,7 @@ lying body, a DynaFlow+ policy given only noise gets up - each noise its own way
   GU1 THE GET-UP PROBE - BUILT Dec 20 (`Run.judgeGetUps`, `GetUpProbe`, `Recipe.getup_rollouts`; the trainer's
      `sayGetUps`, first in `--judge-saved`): starts from the clips' LYING frames (the head under a third of its standing
      height), N noises at once, free (no site), t0 = 0 in five Euler steps; no episode ended by a fall or the deviation
-     end - each watched whole, 10 s; read: how many STAND (the head at 0.8 of its standing height for a second), how
+     end - each watched whole, 20 s (the paper's, as G2's; 10 s as first written); read: how many STAND (the head at 0.8 of its standing height for a second), how
      soon, and THE VARIETY - the stood rollouts' root paths and poses apart, their poses' coverage of the takes' get-up
      poses; the kept rollouts written to be watched (G2V). As built: the median lying frame of the first judged clip
      that lies (the get-up's frame 411); the variety the mean distance between the stood ones' roots where each stood;
@@ -1604,4 +1604,14 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   trained on the DANCE, labelled the get-up - the trainer took a motion's clips as the first of Geno's four
   (`GenoMotion.clipPlaces` now; no recipe had asked for the get-up alone before tonight's). Tonight's trainer is that
   build: the three unchanged rungs' dry runs equal to the morning's but the minutes, the get-up run's dry run whole.
+
+- Dec 20, 15:02: GU1's WATCH 20 s (was 10), as G2's and the paper's: the get-up clip's own rise from frame 411 holds
+  its stand 6.6 s in (its root measured), and a lying pose does not say how long the takes lay there - a free
+  generation may lie first. THE BASELINE: N14-2's last policy (the minute, own pose) judged from frame 411 over 10 s -
+  0 of 32 stood, its root never above 0.17 m: it lies still. The get-up's weights tag its own (6; it shared the dance's
+  3 while the trainer gave it the dance), and a test that no two motions share one. Tonight's trainer rebuilt so
+  (sha256 1fa1c672...), its gate held again (14:48-14:53): the three unchanged rungs equal to the morning's but the
+  minutes, the get-up run's dry run whole with 20 s rollouts. The fallbacks (the G2V and morning builds) serve the
+  first three rungs only. The robot course's four quotes of robot.zig brought to the cast helpers (6c3dad60 had left
+  them behind; doc-sync 0 drifted).
 

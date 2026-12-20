@@ -1,12 +1,12 @@
 // THE FIFTEENTH NIGHT (Dec 20; robotgpu_plan.md v9, 4.5 and 4.8 - Simon: "(a) Swap it in"), RUN 3 - GET-UPS FROM
 // NOISE (4.8's GU2), in place of the paper's flow times, which move to tomorrow. The ladder's control form (rung 1: the
-// pose from the ranges' middle, the deviation end) on the get-ups alone: the get-up clip (LAFAN1's fallandgetup2, 36 s)
+// pose from the ranges' middle, the deviation end) on the get-ups alone: the get-up clip (LAFAN1's fallandgetup2, 18 s)
 // and the get-up database beside it (four fallAndGetUp takes, 20.8 min), each with its mirror. Judged at every 144th
 // round as a tracker, by G2's probe from standing, and by GET-UPS FROM NOISE (GU1, `getup_rollouts`): 32 noises from
-// one lying pose, each watched 10 s whole - how many stand, how soon, how far apart - its kept rollouts written to be
+// one lying pose, each watched 20 s whole - how many stand, how soon, how far apart - its kept rollouts written to be
 // watched (g2_getup_NN.zclip and .bvh).
 // THE QUESTION (Simon): can DynaFlow+ generate a variety of get-ups from noise, in Geno's physics?
-// THE BAR (written before the run): a reading - at the last judgement, how many of the 32 stand within 10 s, their
+// THE BAR (written before the run): a reading - at the last judgement, how many of the 32 stand within 20 s, their
 // variety (the places they stood apart, the times' spread), and the captures watched.
 .{
     .task = .{

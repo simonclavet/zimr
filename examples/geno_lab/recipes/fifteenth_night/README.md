@@ -25,15 +25,18 @@ reference held there, in five Euler steps, in one, and in five pushed at 3 m/s a
 their poses' coverage of the four clips' pooled against the one-step sampler's, how many stay up under the push.
 Three hours of training each, the judging on top; their queues 4.5 hours.
 
-The trainer, `geno_trainer_n15.exe` (sha256 f024175277a78074...): main with GU1, the get-up probe, and the fix of the
-get-up motion's clip (below), built at 14:22 - on Simon's "(a) New build" and "(a) Swap it in", relayed by the PM. Each
-run writes its G2 rollouts to watch (`g2_<play>_NN.zclip` and `.bvh` in its folder, the last judgement's kept), and the
-get-up run its get-ups from noise (`g2_getup_NN`). Its gates held at 14:25 to 14:30: the three unchanged recipes'
-dry runs equal to the morning's (`dry_run_day` beside each `dry_run`) in every column but the minutes, and the get-up
-run's dry run whole. Kept beside it: the G2V build (`geno_trainer_g2view.exe`, sha256 bb73c6d99f02f2d6..., the four
-recipes equal on it too) and the morning's (`geno_trainer_n15_morning.exe`, b6c5245f, sha256 8186b5e41b3e342d...).
+The trainer, `geno_trainer_n15.exe` (sha256 1fa1c672f3818771...): GU1, the get-up probe, its rollouts watched 20 s;
+the get-up motion's clip fixed (below) and its weights tag its own - built at 14:47 from main 44ff3397 and this commit's
+changes to `robot_lab.zig` and `robot_dynaflow_trainer.zig`, on Simon's "(a) New build" and "(a) Swap it in", relayed
+by the PM. Each run writes its G2 rollouts to watch (`g2_<play>_NN.zclip` and `.bvh` in its folder, the last
+judgement's kept), and the get-up run its get-ups from noise (`g2_getup_NN`). Its gates held at 14:48 to 14:53: the
+three unchanged recipes' dry runs equal to the morning's (`dry_run_day` beside each `dry_run`) in every column but the
+minutes, and the get-up run's dry run whole (its probe 32 rollouts of 20 s from the get-up's frame 411). Kept beside
+it, FOR THE FIRST THREE RUNS ONLY - on either, the get-up run would train on the dance: the G2V build
+(`geno_trainer_g2view.exe`, sha256 bb73c6d99f02f2d6..., the three equal on it too) and the morning's
+(`geno_trainer_n15_morning.exe`, b6c5245f, sha256 8186b5e41b3e342d...).
 THE GET-UP MOTION's CLIP, FIXED: `task.motion = .getup` had trained on the DANCE labelled the get-up - the trainer took
-a motion's clips as the first of Geno's four (`lab.GenoMotion.clipPlaces` now says where each sits); no recipe before
+a motion's clips as the first of Geno's four (`lab.GenoMotion.clipPlaces` now says where each sits, and the get-up's weights tag is its own); no recipe before
 tonight's get-up run had asked for that motion alone. The dry run is deterministic: the control's, run twice on one
 binary, differed only in `training_minutes` and `minutes`.
 

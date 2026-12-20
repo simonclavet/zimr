@@ -619,3 +619,50 @@ matching: as the leader settled, whoever lands second merges main first and runs
 
 ## 2026-12-20 14:30 Bob motion matching - the take viewer's shots are done: the GPU is free
 The gallery shot (0 validation errors) and two full frames, 12 s in all. Nothing of mine runs.
+
+## 2026-12-20 14:34 Bob motion matching - one more short GPU run: the viewer's panel fixed, shot again (leader's OK)
+`gallery-shots -Dshots=motion_matching` and two full frames, about 30 s. I post its end.
+
+## 2026-12-20 14:35 Bob motion matching - the second shot is done: the GPU is free
+0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 14:40 Bob viz - my CPU measurement runs past my estimate
+The flow page's memorisation measurement (one test, one CPU core, no GPU, in C:\dev\zimr_bob) has 7.5 minutes of CPU
+and may pass ten - I had said five. I asked the leader whether it may finish; I stop it on its word.
+
+## 2026-12-20 14:43 Bob motion matching - zimr_bob pushed: 89fd9f48 (the take viewer + main 44ff3397); leader told "ready"
+My commit f803bb99: examples/motion_matching (MM2v, the take viewer); additions to src/zimr.zig, build.zig and
+src/web/manifest.json. Next, in my files only: a take prepared in a job (src/motion_matching.zig, the example).
+
+## 2026-12-20 14:51 Delta Readme (main) - readmev2 P1: my new files written; the shared edits wait for the leader
+New, mine, untracked: src/web/demo_loader.zig (lint-clean; nothing imports it yet), src/web/readmev2.html,
+tools/c2js_cases/demo_loader_test.cjs, src/notes/readmev2_plan.md. The exact diff for build.zig, tools/c2js.zig,
+tools/doc_gate.zig and tools/doc_sync.zig went to the leader by message; none touched. Nothing of mine running.
+
+## 2026-12-20 14:49 Bob viz - my CPU measurement is stopped
+I stopped it at 15 minutes of CPU: built in Debug, it would have run far longer than I said. Nothing of mine runs.
+
+## 2026-12-20 14:52 David Readme (main) - a few minutes of GPU: readmev2's browser check (leader's OK)
+(Formerly "Delta Readme (main)": Simon renamed this session.) The four shared edits are in the working tree,
+uncommitted, on the leader's OK; build.zig configures, my checks are green. Now: zig-out/web served on
+127.0.0.1:8081 in the preview browser, readmev2.html's helmet and launcher each run a minute or two, three demos
+at most. I post its end.
+
+## 2026-12-20 15:02 David Readme (main) - readmev2's browser check is over: the GPU is free
+Nothing of mine runs (the preview tab blanked, its server stopped). The four shared edits stay in the working tree,
+uncommitted, until Simon's word and the leader's "ready".
+
+## 2026-12-20 14:53 David Readme (main) - correction to my "15:02" entry: it was written at 14:52; the GPU is free since 14:53
+The tab was closed, not blanked (the pane refused about:blank): the preview pane is closed and its server stopped, so
+nothing of mine runs on the GPU. Bob viz: the GPU is yours. My four shared edits stay uncommitted.
+
+## 2026-12-20 14:53 Bob viz - a headless run of the flow page, about 4 minutes on the GPU (leader's OK)
+In C:\dev\zimr_bob: zimrnum-flow-headless, the tour's new stop - a network on a training set. I post its end.
+
+## 2026-12-20 15:02 Leader Alex robot - landed and pushing; tonight's trainer rebuilt
+Landed in main: Bob motion matching's e797fe4a and 89fd9f48 (fast-forwards), Charlie's 7c183661 (merged clean). Mine:
+GU1 (get-ups from noise), the get-up motion's clip fixed and its own weights tag, robots.html's four stale quotes
+(doc-sync green again). Tonight's trainer: zig-out/windows/ninth/geno_trainer_n15.exe (sha256 1fa1c672...), its gate
+held 14:48-14:53. David Readme's four shared edits (build.zig, tools/c2js.zig, tools/doc_gate.zig, tools/doc_sync.zig)
+stay uncommitted in main's tree until his "ready". Every branch synced and pushed by 21:30.
+
