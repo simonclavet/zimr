@@ -1458,6 +1458,41 @@ pub const jpeg = struct {
         return bytes.len >= 3 and bytes[0] == 0xFF and bytes[1] == 0xD8 and bytes[2] == 0xFF;
     }
 
+    /// Where `bytes`' frame header starts - its 0xFF - found by walking the segments after SOI: SOF0 to SOF15, but not
+    /// DHT (0xC4), JPG (0xC8) or DAC (0xCC), which share their range. Null when a scan, or the end, comes first.
+    fn frameHeaderAt(bytes: []const u8) ?usize {
+        var cursor: usize = 2;
+        while (cursor + 4 <= bytes.len) {
+            if (bytes[cursor] != 0xFF) {
+                return null;
+            }
+            const marker: u8 = bytes[cursor + 1];
+            const is_fill_byte: bool = marker == 0xFF;
+            if (is_fill_byte) {
+                cursor += 1;
+                continue;
+            }
+            const is_frame_header: bool = marker >= 0xC0 and marker <= 0xCF and marker != 0xC4 and marker != 0xC8 and
+                marker != 0xCC;
+            if (is_frame_header) {
+                return cursor;
+            }
+            const is_scan: bool = marker == 0xDA;
+            if (is_scan) {
+                return null;
+            }
+            const segment_length: usize = (_usize(bytes[cursor + 2]) << 8) | bytes[cursor + 3];
+            cursor += 2 + segment_length;
+        }
+        return null;
+    }
+
+    /// Whether `bytes` - a JPEG - is progressive: its frame header is SOF2.
+    pub fn isProgressive(bytes: []const u8) bool {
+        const frame_at: usize = frameHeaderAt(bytes) orelse return false;
+        return bytes[frame_at + 1] == 0xC2;
+    }
+
     // ------------------------------------------------------------------------
     // Huffman table construction (DHT segment payload -> HuffmanTable)
     // ------------------------------------------------------------------------
@@ -3769,6 +3804,20 @@ pub const jpeg = struct {
         try std.testing.expect(jpeg.isJpeg(&.{ 0xFF, 0xD8, 0xFF, 0xE0 }));
         try std.testing.expect(!jpeg.isJpeg(&.{ 0xFF, 0xD8 })); // too short
         try std.testing.expect(!jpeg.isJpeg(&.{ 0x89, 0x50, 0x4E })); // PNG
+    }
+
+    test "jpeg: isProgressive reads the frame header past the segments before it" {
+        // SOI, an APP0 of 4 bytes, then a frame header: SOF2 is progressive, SOF0 is not.
+        const progressive = [_]u8{ 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC2, 0x00, 0x0B };
+        const baseline = [_]u8{ 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B };
+        // A Huffman table (0xC4) sits in the frame headers' range and is none: the SOF2 after it is the frame.
+        const after_table = [_]u8{ 0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xC2, 0x00, 0x0B };
+        // A scan before any frame header: no frame to read.
+        const scan_first = [_]u8{ 0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xC2, 0x00, 0x0B };
+        try std.testing.expect(isProgressive(&progressive));
+        try std.testing.expect(!isProgressive(&baseline));
+        try std.testing.expect(isProgressive(&after_table));
+        try std.testing.expect(!isProgressive(&scan_first));
     }
 
     test "jpeg: decodes 16x16 progressive (SOF2)" {
@@ -12912,10 +12961,26 @@ pub const gltf = struct {
         try std_mod.testing.expectError(Error.MalformedJson, readAccessor(u16, ta, d, acc));
     }
 
-    fn parseGlb(gpa: std_mod.mem.Allocator, bytes: []const u8) Error!Data {
+    /// A GLB's chunks: its JSON, and its BIN when it has one.
+    const GlbChunks = struct {
+        json: []const u8,
+        bin: ?[]const u8,
+    };
+
+    /// glTF's chunk types: the JSON's and the BIN's.
+    const json_chunk_type: u32 = 0x4E4F534A;
+    const bin_chunk_type: u32 = 0x004E4942;
+
+    /// `bytes` - a GLB, glTF's binary container - split into its chunks: a 12-byte header (the magic "glTF", version
+    /// 2, the length), the JSON chunk, then the BIN chunk if there is one.
+    fn splitGlb(bytes: []const u8) Error!GlbChunks {
         // GLB header: magic (4) + version (4) + length (4) = 12 bytes.
         if (bytes.len < 12) {
             return Error.TruncatedFile;
+        }
+        const is_glb: bool = std_mod.mem.eql(u8, bytes[0..4], "glTF");
+        if (!is_glb) {
+            return Error.InvalidMagic;
         }
         const version = std_mod.mem.readInt(u32, bytes[4..8], .little);
         if (version != 2) {
@@ -12931,8 +12996,8 @@ pub const gltf = struct {
             return Error.TruncatedFile;
         }
         const json_chunk_len = std_mod.mem.readInt(u32, bytes[12..16], .little);
-        const json_chunk_type = std_mod.mem.readInt(u32, bytes[16..20], .little);
-        if (json_chunk_type != 0x4E4F534A) {
+        const json_chunk_type_found = std_mod.mem.readInt(u32, bytes[16..20], .little);
+        if (json_chunk_type_found != json_chunk_type) {
             return Error.InvalidMagic;
         }
         if (20 + json_chunk_len > bytes.len) {
@@ -12948,7 +13013,7 @@ pub const gltf = struct {
         if (after_json + 8 <= bytes.len) {
             const bin_len = std_mod.mem.readInt(u32, bytes[after_json..][0..4], .little);
             const bin_type = std_mod.mem.readInt(u32, bytes[after_json + 4 ..][0..4], .little);
-            if (bin_type == 0x004E4942) { // "BIN\0"
+            if (bin_type == bin_chunk_type) { // "BIN\0"
                 const bin_start: usize = after_json + 8;
                 if (bin_start + bin_len <= bytes.len) {
                     bin_chunk = bytes[bin_start .. bin_start + bin_len];
@@ -12956,7 +13021,307 @@ pub const gltf = struct {
             }
         }
 
-        return parseJsonWithBin(gpa, json_bytes, bin_chunk);
+        return .{ .json = json_bytes, .bin = bin_chunk };
+    }
+
+    fn parseGlb(gpa: std_mod.mem.Allocator, bytes: []const u8) Error!Data {
+        const chunks: GlbChunks = try splitGlb(bytes);
+        return parseJsonWithBin(gpa, chunks.json, chunks.bin);
+    }
+
+    // ------------------------------------------------------------------------
+    // Baking: a GLB's images made smaller and everything else as it was - the asset pipeline's model kind
+    // (tools/bake_model.zig, helmet_maps_plan.md M2). No page bakes.
+    // ------------------------------------------------------------------------
+
+    /// How `bakeImages` makes a model's images smaller.
+    pub const ImageBake = struct {
+        /// The longest edge an image keeps, in texels: one longer is halved - a box filter at 2:1 - until it fits.
+        map_edge: u32,
+        /// The quality its JPEGs are written at (`jpeg.EncodeOptions.quality`, 1 to 100).
+        quality: u8 = 90,
+    };
+
+    pub const BakeError = Error || jpeg.Error || jpeg.EncodeError || png.Error || png.EncodeError || error{
+        /// A `map_edge` of 0: no image fits it.
+        UnsupportedMapEdge,
+    };
+
+    /// A GLB of `json` and `bin`, each chunk padded to 4 bytes - the JSON with spaces, the BIN with zeros - from
+    /// `gpa`, the caller's.
+    fn writeGlb(gpa: Allocator, json: []const u8, bin: []const u8) Allocator.Error![]u8 {
+        const json_padded: usize = std_mod.mem.alignForward(usize, json.len, 4);
+        const bin_padded: usize = std_mod.mem.alignForward(usize, bin.len, 4);
+        const total: usize = 12 + 8 + json_padded + 8 + bin_padded;
+        const out: []u8 = try gpa.alloc(u8, total);
+        @memcpy(out[0..4], "glTF");
+        std_mod.mem.writeInt(u32, out[4..8], 2, .little);
+        std_mod.mem.writeInt(u32, out[8..12], _u32(total), .little);
+        std_mod.mem.writeInt(u32, out[12..16], _u32(json_padded), .little);
+        std_mod.mem.writeInt(u32, out[16..20], json_chunk_type, .little);
+        @memcpy(out[20..][0..json.len], json);
+        @memset(out[20 + json.len ..][0 .. json_padded - json.len], ' ');
+        const bin_header: usize = 20 + json_padded;
+        std_mod.mem.writeInt(u32, out[bin_header..][0..4], _u32(bin_padded), .little);
+        std_mod.mem.writeInt(u32, out[bin_header + 4 ..][0..4], bin_chunk_type, .little);
+        @memcpy(out[bin_header + 8 ..][0..bin.len], bin);
+        @memset(out[bin_header + 8 + bin.len ..][0 .. bin_padded - bin.len], 0);
+        return out;
+    }
+
+    /// `value` as a whole number: its digits, as std.json keeps them with `parse_numbers` off, or an integer put there
+    /// since. Null for anything else, a negative number included.
+    fn jsonWhole(value: ?std_mod.json.Value) ?usize {
+        const known: std_mod.json.Value = value orelse return null;
+        return switch (known) {
+            .integer => |integer| if (integer >= 0) _usize(integer) else null,
+            .number_string => |digits| std_mod.fmt.parseInt(usize, digits, 10) catch null,
+            else => null,
+        };
+    }
+
+    /// The items of `value` when it is an array; none otherwise.
+    fn jsonItems(value: ?std_mod.json.Value) []const std_mod.json.Value {
+        const known: std_mod.json.Value = value orelse return &.{};
+        return if (known == .array) known.array.items else &.{};
+    }
+
+    /// The image a material's texture reference shows: `texture_info` is `{ "index": n }`, the image
+    /// `textures[n].source`.
+    fn textureImage(textures: []const std_mod.json.Value, texture_info: ?std_mod.json.Value) ?usize {
+        const info: std_mod.json.Value = texture_info orelse return null;
+        if (info != .object) {
+            return null;
+        }
+        const texture_index: usize = jsonWhole(info.object.get("index")) orelse return null;
+        if (texture_index >= textures.len or textures[texture_index] != .object) {
+            return null;
+        }
+        return jsonWhole(textures[texture_index].object.get("source"));
+    }
+
+    /// What a material shows an image as: colour - a base colour, an emissive map - or data, whose channels are
+    /// values: a normal map, metallic/roughness, occlusion.
+    const ImageRole = enum { colour, data };
+
+    /// The roles a model's materials show one image in.
+    const ImageUse = struct {
+        colour: bool = false,
+        data: bool = false,
+    };
+
+    fn markImage(
+        uses: []ImageUse,
+        textures: []const std_mod.json.Value,
+        texture_info: ?std_mod.json.Value,
+        role: ImageRole,
+    ) void {
+        const image_index: usize = textureImage(textures, texture_info) orelse return;
+        if (image_index >= uses.len) {
+            return;
+        }
+        switch (role) {
+            .colour => uses[image_index].colour = true,
+            .data => uses[image_index].data = true,
+        }
+    }
+
+    /// How `document`'s materials use each of its `image_count` images, by image: the core glTF references only - an
+    /// image an extension shows is in none, and is written as data is.
+    fn imageUses(
+        arena: Allocator,
+        document: std_mod.json.ObjectMap,
+        image_count: usize,
+    ) Allocator.Error![]ImageUse {
+        const uses: []ImageUse = try arena.alloc(ImageUse, image_count);
+        @memset(uses, .{});
+        const textures: []const std_mod.json.Value = jsonItems(document.get("textures"));
+        for (jsonItems(document.get("materials"))) |material_value| {
+            if (material_value != .object) {
+                continue;
+            }
+            const material: std_mod.json.ObjectMap = material_value.object;
+            markImage(uses, textures, material.get("emissiveTexture"), .colour);
+            markImage(uses, textures, material.get("normalTexture"), .data);
+            markImage(uses, textures, material.get("occlusionTexture"), .data);
+            const metal_rough: std_mod.json.Value = material.get("pbrMetallicRoughness") orelse continue;
+            if (metal_rough != .object) {
+                continue;
+            }
+            markImage(uses, textures, metal_rough.object.get("baseColorTexture"), .colour);
+            markImage(uses, textures, metal_rough.object.get("metallicRoughnessTexture"), .data);
+        }
+        return uses;
+    }
+
+    /// An image's RGBA8 pixels, from the allocator its maker was given.
+    const Pixels = struct {
+        pixels: []u8,
+        width: u32,
+        height: u32,
+    };
+
+    /// `image` at half its width and height, each rounded up: each texel the rounded mean of the two by two it covers,
+    /// an odd last row or column standing in twice for its missing neighbour. From `gpa`, the caller's.
+    fn halvedPixels(gpa: Allocator, image: Pixels) Allocator.Error!Pixels {
+        const width: usize = _usize(image.width);
+        const height: usize = _usize(image.height);
+        const half_width: usize = (width + 1) / 2;
+        const half_height: usize = (height + 1) / 2;
+        const half: []u8 = try gpa.alloc(u8, half_width * half_height * 4);
+        for (0..half_height) |row| {
+            const top: usize = row * 2;
+            const bottom: usize = @min(top + 1, height - 1);
+            for (0..half_width) |column| {
+                const left: usize = column * 2;
+                const right: usize = @min(left + 1, width - 1);
+                for (0..4) |channel| {
+                    const sum: u32 = _u32(image.pixels[(top * width + left) * 4 + channel]) +
+                        image.pixels[(top * width + right) * 4 + channel] +
+                        image.pixels[(bottom * width + left) * 4 + channel] +
+                        image.pixels[(bottom * width + right) * 4 + channel];
+                    half[(row * half_width + column) * 4 + channel] = _u8((sum + 2) / 4);
+                }
+            }
+        }
+        return .{ .pixels = half, .width = _u32(half_width), .height = _u32(half_height) };
+    }
+
+    /// The chroma a JPEG keeps for `use`: halved for an image shown only as colour, full for every other.
+    fn chromaFor(use: ImageUse) jpeg.Chroma {
+        const is_colour_only: bool = use.colour and !use.data;
+        return if (is_colour_only) .halved else .full;
+    }
+
+    /// One image's bytes made smaller as `bake` says: decoded, halved until its longest edge fits `bake.map_edge`, and
+    /// written again in its own format - a JPEG with `chroma`, a PNG as PNG. `original` itself when it fits already and
+    /// is not a progressive JPEG, and when it is neither JPEG nor PNG. The bytes written are from `arena`.
+    fn bakeImage(
+        gpa: Allocator,
+        arena: Allocator,
+        original: []const u8,
+        bake: ImageBake,
+        chroma: jpeg.Chroma,
+    ) BakeError![]const u8 {
+        const is_png: bool = original.len >= png.png_signature.len and
+            std_mod.mem.eql(u8, original[0..png.png_signature.len], &png.png_signature);
+        const is_jpeg: bool = jpeg.isJpeg(original);
+        if (!is_png and !is_jpeg) {
+            return original;
+        }
+        var image: Pixels = if (is_png) png_image: {
+            const decoded: png.Image = try png.decode(gpa, original);
+            break :png_image .{ .pixels = decoded.pixels, .width = decoded.width, .height = decoded.height };
+        } else jpeg_image: {
+            const decoded: jpeg.Image = try jpeg.decode(gpa, original);
+            break :jpeg_image .{ .pixels = decoded.pixels, .width = decoded.width, .height = decoded.height };
+        };
+        defer gpa.free(image.pixels);
+        const fits: bool = @max(image.width, image.height) <= bake.map_edge;
+        const is_progressive: bool = is_jpeg and jpeg.isProgressive(original);
+        if (fits and !is_progressive) {
+            return original;
+        }
+        while (@max(image.width, image.height) > bake.map_edge) {
+            const half: Pixels = try halvedPixels(gpa, image);
+            gpa.free(image.pixels);
+            image = half;
+        }
+        if (is_png) {
+            return png.encode(arena, image.pixels, image.width, image.height);
+        }
+        return jpeg.encode(arena, image.pixels, image.width, image.height, .{
+            .quality = bake.quality,
+            .chroma = chroma,
+        });
+    }
+
+    /// `glb` with its images made smaller as `bake` says (`bakeImage`): a JPEG its materials show only as colour - a
+    /// base colour, an emissive map - keeps its chroma halved (4:2:0), every other gets it full (4:4:4), as normals,
+    /// metallic/roughness and occlusion are values, not colour. The JSON's every other value is as it was, each number
+    /// as its own text, and so is the BIN's every other byte: the BIN is laid out again, its views in their order, each
+    /// one 4-byte aligned, and the views' offsets and lengths and the buffer's length are written to match. A GLB from
+    /// `gpa`, the caller's.
+    pub fn bakeImages(gpa: Allocator, glb: []const u8, bake: ImageBake) BakeError![]u8 {
+        if (bake.map_edge == 0) {
+            return error.UnsupportedMapEdge;
+        }
+        const chunks: GlbChunks = try splitGlb(glb);
+        const bin: []const u8 = chunks.bin orelse return Error.MissingRequiredField;
+        var arena_state: std_mod.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        var root: std_mod.json.Value = std_mod.json.parseFromSliceLeaky(std_mod.json.Value, arena, chunks.json, .{
+            .parse_numbers = false,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return Error.OutOfMemory,
+            else => return Error.MalformedJson,
+        };
+        if (root != .object) {
+            return Error.MalformedJson;
+        }
+        const document: *std_mod.json.ObjectMap = &root.object;
+        const views_value: *std_mod.json.Value = document.getPtr("bufferViews") orelse
+            return Error.MissingRequiredField;
+        if (views_value.* != .array) {
+            return Error.MalformedJson;
+        }
+        const views: []std_mod.json.Value = views_value.array.items;
+        const images: []const std_mod.json.Value = jsonItems(document.get("images"));
+        const uses: []ImageUse = try imageUses(arena, document.*, images.len);
+        // Each view's use, from the images in it: two images in one view share its bake.
+        const view_uses: []?ImageUse = try arena.alloc(?ImageUse, views.len);
+        @memset(view_uses, null);
+        for (images, uses) |image_value, use| {
+            if (image_value != .object) {
+                continue;
+            }
+            const view_index: usize = jsonWhole(image_value.object.get("bufferView")) orelse continue;
+            if (view_index >= views.len) {
+                return Error.MalformedJson;
+            }
+            const known: ImageUse = view_uses[view_index] orelse .{};
+            view_uses[view_index] = .{ .colour = known.colour or use.colour, .data = known.data or use.data };
+        }
+
+        var new_bin: ArrayList(u8) = .empty;
+        for (views, view_uses) |*view_value, view_use| {
+            if (view_value.* != .object) {
+                return Error.MalformedJson;
+            }
+            const view: *std_mod.json.ObjectMap = &view_value.object;
+            const buffer_index: usize = jsonWhole(view.get("buffer")) orelse return Error.MissingRequiredField;
+            const is_in_bin: bool = buffer_index == 0;
+            if (!is_in_bin) {
+                continue;
+            }
+            const offset: usize = jsonWhole(view.get("byteOffset")) orelse 0;
+            const byte_length: usize = jsonWhole(view.get("byteLength")) orelse return Error.MissingRequiredField;
+            const view_fits_bin: bool = offset <= bin.len and byte_length <= bin.len - offset;
+            if (!view_fits_bin) {
+                return Error.TruncatedFile;
+            }
+            const original: []const u8 = bin[offset..][0..byte_length];
+            const bytes: []const u8 = if (view_use) |use|
+                try bakeImage(gpa, arena, original, bake, chromaFor(use))
+            else
+                original;
+            const aligned_offset: usize = std_mod.mem.alignForward(usize, new_bin.items.len, 4);
+            try new_bin.appendNTimes(arena, 0, aligned_offset - new_bin.items.len);
+            try new_bin.appendSlice(arena, bytes);
+            try view.put(arena, "byteOffset", .{ .integer = _i64(aligned_offset) });
+            try view.put(arena, "byteLength", .{ .integer = _i64(bytes.len) });
+        }
+        const buffers_value: *std_mod.json.Value = document.getPtr("buffers") orelse return Error.MissingRequiredField;
+        const has_first_buffer: bool = buffers_value.* == .array and buffers_value.array.items.len > 0 and
+            buffers_value.array.items[0] == .object;
+        if (!has_first_buffer) {
+            return Error.MissingRequiredField;
+        }
+        const first_buffer: *std_mod.json.ObjectMap = &buffers_value.array.items[0].object;
+        try first_buffer.put(arena, "byteLength", .{ .integer = _i64(new_bin.items.len) });
+        const json: []u8 = try std_mod.json.Stringify.valueAlloc(arena, root, .{});
+        return writeGlb(gpa, json, new_bin.items);
     }
 
     test "gltf.parse rejects empty input" {
@@ -13059,6 +13424,121 @@ pub const gltf = struct {
         try std_mod.testing.expectEqual(@as(usize, 4), doc.buffers[0].byte_length);
         try std_mod.testing.expect(doc.buffers[0].data != null);
         try std_mod.testing.expectEqualSlices(u8, &bin_payload, doc.buffers[0].data.?);
+    }
+
+    /// Three positions for the bake's test model.
+    const bake_test_positions = [9]f32{ 0, 0, 0, 1.5, 0, 0, 0, 2.25, -3.125 };
+
+    /// The bake's test model's JSON, in std.json's own minified spelling - its accessor's bounds spelled as no number
+    /// written again would be (`1.50`, `2.25e0`). Its holes: the buffer's length, then each image view's offset and
+    /// length.
+    const bake_test_json: []const u8 = "{{\"asset\":{{\"version\":\"2.0\"}},\"buffers\":[{{\"byteLength\":{d}}}]," ++
+        "\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}}," ++
+        "{{\"buffer\":0,\"byteOffset\":{d},\"byteLength\":{d}}}," ++
+        "{{\"buffer\":0,\"byteOffset\":{d},\"byteLength\":{d}}}]," ++
+        "\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"," ++
+        "\"min\":[0,0,-3.125],\"max\":[1.50,2.25e0,0]}}]," ++
+        "\"images\":[{{\"bufferView\":1,\"mimeType\":\"image/jpeg\"}}," ++
+        "{{\"bufferView\":2,\"mimeType\":\"image/jpeg\"}}]," ++
+        "\"textures\":[{{\"source\":0}},{{\"source\":1}}]," ++
+        "\"materials\":[{{\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":0}}}}," ++
+        "\"normalTexture\":{{\"index\":1}}}}]}}";
+
+    /// The bake's test model: three positions, then the encoder's 64 x 48 test picture twice as JPEG - a base colour
+    /// (4:2:0) and a normal map (4:4:4) - each view 4-byte aligned. From `gpa`, the caller's.
+    fn bakeTestGlb(gpa: Allocator) ![]u8 {
+        const picture: []u8 = try jpeg.encodeTestPicture(gpa, 64, 48);
+        defer gpa.free(picture);
+        const colour_jpeg: []u8 = try jpeg.encode(gpa, picture, 64, 48, .{ .quality = 90, .chroma = .halved });
+        defer gpa.free(colour_jpeg);
+        const normal_jpeg: []u8 = try jpeg.encode(gpa, picture, 64, 48, .{ .quality = 90, .chroma = .full });
+        defer gpa.free(normal_jpeg);
+        var bin: ArrayList(u8) = .empty;
+        defer bin.deinit(gpa);
+        try bin.appendSlice(gpa, std_mod.mem.sliceAsBytes(&bake_test_positions));
+        const colour_offset: usize = bin.items.len;
+        try bin.appendSlice(gpa, colour_jpeg);
+        try bin.appendNTimes(gpa, 0, std_mod.mem.alignForward(usize, bin.items.len, 4) - bin.items.len);
+        const normal_offset: usize = bin.items.len;
+        try bin.appendSlice(gpa, normal_jpeg);
+        const json: []u8 = try std_mod.fmt.allocPrint(gpa, bake_test_json, .{
+            bin.items.len,
+            colour_offset,
+            colour_jpeg.len,
+            normal_offset,
+            normal_jpeg.len,
+        });
+        defer gpa.free(json);
+        return writeGlb(gpa, json, bin.items);
+    }
+
+    test "gltf.bakeImages: a model whose images already fit comes back byte for byte" {
+        const ta: Allocator = std_mod.testing.allocator;
+        const source: []u8 = try bakeTestGlb(ta);
+        defer ta.free(source);
+        const baked: []u8 = try bakeImages(ta, source, .{ .map_edge = 64 });
+        defer ta.free(baked);
+        try std_mod.testing.expectEqualSlices(u8, source, baked);
+    }
+
+    test "gltf.bakeImages: maps halved to the edge, colour 4:2:0 and data 4:4:4, every other byte and number kept" {
+        const ta: Allocator = std_mod.testing.allocator;
+        const source: []u8 = try bakeTestGlb(ta);
+        defer ta.free(source);
+        const baked: []u8 = try bakeImages(ta, source, .{ .map_edge = 32 });
+        defer ta.free(baked);
+        const chunks: GlbChunks = try splitGlb(baked);
+        try std_mod.testing.expect(std_mod.mem.indexOf(u8, chunks.json, "\"max\":[1.50,2.25e0,0]") != null);
+        var document: Data = try parse(ta, baked);
+        defer document.deinit();
+        const bin: []const u8 = document.buffers[0].data.?;
+        const positions_view: BufferView = document.buffer_views[0];
+        const positions_bytes: []const u8 = bin[positions_view.byte_offset..][0..positions_view.byte_length];
+        try std_mod.testing.expectEqualSlices(u8, std_mod.mem.sliceAsBytes(&bake_test_positions), positions_bytes);
+        const last_view: BufferView = document.buffer_views[2];
+        try std_mod.testing.expectEqual(last_view.byte_offset + last_view.byte_length, document.buffers[0].byte_length);
+        // The base colour's luma sampled 2 x 2 (its chroma halved), the normal map's 1 x 1 (its chroma full).
+        const luma_samplings = [2]u8{ 0x22, 0x11 };
+        for (document.images, luma_samplings) |image, luma_sampling| {
+            const view: BufferView = document.buffer_views[image.buffer_view.?];
+            try std_mod.testing.expect(view.byte_offset % 4 == 0);
+            const image_bytes: []const u8 = bin[view.byte_offset..][0..view.byte_length];
+            const decoded: jpeg.Image = try jpeg.decode(ta, image_bytes);
+            defer decoded.deinit(ta);
+            try std_mod.testing.expectEqual(@as(u32, 32), decoded.width);
+            try std_mod.testing.expectEqual(@as(u32, 24), decoded.height);
+            // The frame header: FF C0 (baseline), its length, the precision, height and width, the component count,
+            // then the luma's id and its sampling.
+            const frame_at: usize = jpeg.frameHeaderAt(image_bytes).?;
+            try std_mod.testing.expectEqual(@as(u8, 0xC0), image_bytes[frame_at + 1]);
+            try std_mod.testing.expectEqual(luma_sampling, image_bytes[frame_at + 11]);
+        }
+    }
+
+    test "gltf.bakeImages: refuses a map edge of 0, and a model with no buffer views" {
+        const ta: Allocator = std_mod.testing.allocator;
+        const source: []u8 = try bakeTestGlb(ta);
+        defer ta.free(source);
+        try std_mod.testing.expectError(error.UnsupportedMapEdge, bakeImages(ta, source, .{ .map_edge = 0 }));
+        const viewless: []u8 = try writeGlb(ta, "{\"asset\":{\"version\":\"2.0\"}}", &.{});
+        defer ta.free(viewless);
+        try std_mod.testing.expectError(Error.MissingRequiredField, bakeImages(ta, viewless, .{ .map_edge = 32 }));
+    }
+
+    test "gltf.halvedPixels: each texel the rounded mean of the two by two it covers, an odd edge counted twice" {
+        const ta: Allocator = std_mod.testing.allocator;
+        // 3 x 2: the right column has no neighbour, so it is averaged with itself.
+        var pixels = [_]u8{
+            10, 20, 30, 255, 11, 21, 31, 255, 200, 100, 0, 255,
+            12, 22, 32, 255, 13, 23, 33, 255, 100, 50,  1, 255,
+        };
+        const half: Pixels = try halvedPixels(ta, .{ .pixels = &pixels, .width = 3, .height = 2 });
+        defer ta.free(half.pixels);
+        try std_mod.testing.expectEqual(@as(u32, 2), half.width);
+        try std_mod.testing.expectEqual(@as(u32, 1), half.height);
+        // (10 + 11 + 12 + 13 + 2) / 4 = 12 ... and (200 + 200 + 100 + 100 + 2) / 4 = 150.
+        const expected = [_]u8{ 12, 22, 32, 255, 150, 75, 1, 255 };
+        try std_mod.testing.expectEqualSlices(u8, &expected, half.pixels);
     }
 
     test "gltf.parseJson: bufferViews populated" {

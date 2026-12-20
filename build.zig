@@ -4358,7 +4358,6 @@ fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
         .{ .import_name = "costs_getup.bvh", .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
         .{ .import_name = "costs_geno_stance.bvh", .path = "assets/mocap/lafan1/geno_stance.bvh" },
         .{ .import_name = "costs_geno.fbx", .path = "assets/characters/geno/geno.fbx" },
-        .{ .import_name = "costs_helmet.glb", .path = "examples/assets/DamagedHelmet.glb" },
         .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
         .{ .import_name = "costs_humanoid_flex2.xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
         .{ .import_name = "costs_geno.xml", .path = "src/tests/fixtures/robot/geno.xml" },
@@ -4390,15 +4389,6 @@ fn configureShadowmapSw(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
     mod.addAnonymousImport("bunny.obj", .{
         .root_source_file = ctx.b.path("examples/shadowmap/bunny.obj"),
-    });
-}
-
-/// pbr demo: engine WGSL + the raw helmet glb as a named embed (it lives outside
-/// the demo's package dir).
-fn configurePbr(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("DamagedHelmet.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/DamagedHelmet.glb"),
     });
 }
 
@@ -6593,6 +6583,19 @@ pub fn build(b: *std.Build) void {
     });
     take_bake_exe.root_module.addImport("cli", cli_mod);
     take_bake_exe.root_module.addImport("codecs", take_bake_codecs_mod);
+    // The model baker (tools/bake_model.zig): a .glb with its images made smaller (helmet_maps_plan.md, M2), on the
+    // take baker's codecs module. ReleaseFast for the baseline CPU, as every baker is: the baseline has no fused
+    // multiply-add, and the encoder's f32 sums run in one order, so the bytes it writes do not depend on the machine.
+    const model_bake_exe: *Compile = b.addExecutable(.{
+        .name = "bake_model",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/bake_model.zig"),
+            .target = baker_target,
+            .optimize = .ReleaseFast,
+        }),
+    });
+    model_bake_exe.root_module.addImport("cli", cli_mod);
+    model_bake_exe.root_module.addImport("codecs", take_bake_codecs_mod);
     // The clip baker (src/robot_bake_clip.zig): a capture copied onto Geno or retargeted onto a robot, as a clip.
     // Rooted in src/ to reach the robot files; ReleaseFast for the baseline CPU, as the take
     // baker is.
@@ -6611,6 +6614,7 @@ pub fn build(b: *std.Build) void {
         .mesh_bake = mesh_bake_exe,
         .take_bake = take_bake_exe,
         .clip_bake = clip_bake_pipeline_exe,
+        .model_bake = model_bake_exe,
     };
     const zimr_assets: *AssetPipeline = .init(b, "assets/assets.zon", asset_bakers);
     // The assets the tests read (`assets.<row>.bytes()` inside their `test` blocks): one module of the whole table,
@@ -8071,7 +8075,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "asset_costs",
             .title = "zimr - asset costs",
-            .assets = &.{ "dance1_from_20s", "fall_and_get_up" },
+            .assets = &.{ "dance1_from_20s", "fall_and_get_up", "damaged_helmet", "damaged_helmet_source" },
             .configure = configureAssetCosts,
         },
         .{ .name = "plot3d_gallery", .title = "zimr - 3D plot gallery" },
@@ -8483,7 +8487,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "helmet_sw",
             .title = "zimr - WebGPU - one PBR shader: CPU | GPU",
-            .assets = &.{"helmet_proxy"},
+            .assets = &.{ "helmet_proxy", "damaged_helmet" },
             .configure = configureHelmetSw,
         },
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
@@ -8599,7 +8603,8 @@ pub fn build(b: *std.Build) void {
             .name = "pbr_demo",
             .title = "zimr · WebGPU · PBR-lit cube",
             .own_frame = true,
-            .configure = configurePbr,
+            .assets = &.{"damaged_helmet"},
+            .configure = wireEngineShaders,
         },
         .{
             .name = "shaders_normalmap_rendering",
@@ -8634,6 +8639,7 @@ pub fn build(b: *std.Build) void {
             .name = "damaged_helmet",
             .title = "zimr - WebGPU - damaged helmet",
             .own_frame = true,
+            .assets = &.{"damaged_helmet"},
             .configure = wireEngineShaders,
         },
         // Compute apps: regular examples that opt into GPU compute via
@@ -10231,6 +10237,9 @@ pub fn build(b: *std.Build) void {
     // The take baker's own tests too (its options, its inputs' MD5): every take the check holds was baked by it.
     const take_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.take_bake.root_module });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(take_bake_tests).step);
+    // The model baker's tests too (its options): every model the check holds was baked by it.
+    const model_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.model_bake.root_module });
+    asset_corpus_cmd.step.dependOn(&b.addRunArtifact(model_bake_tests).step);
     // The clip baker's tests on a module of their own: the baker reaches robot_dance, robot_track, robot_geno and
     // robot_mjcf by path, so its test binary compiles their tests too, which read `assets` - and an import on the
     // baker's own module would rebuild the baker whenever a test's asset changed. The filter runs the baker's own two;

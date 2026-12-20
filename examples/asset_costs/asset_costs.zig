@@ -41,7 +41,10 @@ const minute_dance_bvh = @embedFile("costs_minute_dance.bvh");
 const getup_bvh = @embedFile("costs_getup.bvh");
 const geno_stance_bvh = @embedFile("costs_geno_stance.bvh");
 const geno_fbx = @embedFile("costs_geno.fbx");
-const helmet_glb = @embedFile("costs_helmet.glb");
+/// The helmet as Khronos publishes it, its five maps at 2048 - what the helmet pages loaded until the helmet plan's M2
+/// - and as they load it since: baked, its maps at 1024 (assets/models/damaged_helmet; helmet_maps_plan.md).
+const helmet_glb: []const u8 = @import("assets").damaged_helmet_source.bytes();
+const baked_helmet_glb: []const u8 = @import("assets").damaged_helmet.bytes();
 const tiles_png = @embedFile("costs_tiles.png");
 const flex2_xml = @embedFile("costs_humanoid_flex2.xml");
 const geno_xml = @embedFile("costs_geno.xml");
@@ -145,10 +148,10 @@ fn decodeHelmetBaseColorAgain(gpa: Allocator, f: *z.Frame) !f64 {
     return decodeHelmetMap(gpa, .base_color);
 }
 
-/// One decoded map uploaded as `pbr3d.Renderer.loadGltf` uploads it - a texture made and written, one level, 16 MB at
-/// 2048 x 2048 - its decode made before the clock starts.
-fn uploadHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
-    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, helmet_glb);
+/// `glb`'s base colour uploaded as `pbr3d.Renderer.loadGltf` uploads a map - a texture made and written, one level,
+/// 16 MB at 2048 x 2048 - its decode made before the clock starts.
+fn uploadBaseColorOf(gpa: Allocator, f: *z.Frame, glb: []const u8) !f64 {
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, glb);
     defer document.deinit();
     const material: ?codecs.gltf.Material = pbr3d.firstPrimitiveMaterial(document);
     const decoded: pbr3d.DecodedMap = pbr3d.decodeMaterialMap(gpa, document, material, .base_color) orelse
@@ -168,6 +171,14 @@ fn uploadHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
     const finished: f64 = z.monotonicMilliseconds();
     texture.deinit();
     return finished - started;
+}
+
+fn uploadHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
+    return uploadBaseColorOf(gpa, f, helmet_glb);
+}
+
+fn uploadBakedHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
+    return uploadBaseColorOf(gpa, f, baked_helmet_glb);
 }
 
 /// The PBR renderer the helmet pages make at their start (damaged_helmet's and pbr_demo's `initState`).
@@ -195,16 +206,24 @@ fn makeHelmetRenderer(gpa: Allocator, f: *z.Frame) !f64 {
     return finished - started;
 }
 
-/// Everything `loadGltf` does at a helmet page's start - the glTF parsed, its mesh built, its five maps decoded and
-/// uploaded - the second half of that start; the renderer made before the clock starts.
-fn loadHelmetWhole(gpa: Allocator, f: *z.Frame) !f64 {
+/// Everything `loadGltf` does at a helmet page's start with `glb` - the glTF parsed, its mesh built, its five maps
+/// decoded and uploaded - the second half of that start; the renderer made before the clock starts.
+fn loadWholeHelmetOf(gpa: Allocator, f: *z.Frame, glb: []const u8) !f64 {
     var renderer: pbr3d.Renderer = try helmetRenderer(gpa, f);
     defer renderer.deinit();
     const started: f64 = z.monotonicMilliseconds();
-    var model: pbr3d.Model = try renderer.loadGltf(helmet_glb);
+    var model: pbr3d.Model = try renderer.loadGltf(glb);
     const finished: f64 = z.monotonicMilliseconds();
     model.deinit();
     return finished - started;
+}
+
+fn loadHelmetWhole(gpa: Allocator, f: *z.Frame) !f64 {
+    return loadWholeHelmetOf(gpa, f, helmet_glb);
+}
+
+fn loadBakedHelmetWhole(gpa: Allocator, f: *z.Frame) !f64 {
+    return loadWholeHelmetOf(gpa, f, baked_helmet_glb);
 }
 
 /// A capture's text parsed, as every page and the trainer parse theirs at start.
@@ -382,8 +401,14 @@ const page_measurements = [_]Measurement{
     .{ .label = "JPEG decode - helmet emissive", .asset_bytes = helmet_glb.len, .run = decodeHelmetEmissive },
     .{ .label = "JPEG decode - base colour, again", .asset_bytes = helmet_glb.len, .run = decodeHelmetBaseColorAgain },
     .{ .label = "map upload - 2048 x 2048, one level", .asset_bytes = helmet_glb.len, .run = uploadHelmetMap },
+    .{ .label = "map upload - 1024 x 1024, baked", .asset_bytes = baked_helmet_glb.len, .run = uploadBakedHelmetMap },
     .{ .label = "PBR renderer - the helmet pages'", .asset_bytes = 0, .run = makeHelmetRenderer },
-    .{ .label = "glTF load, whole - helmet + 5 maps", .asset_bytes = helmet_glb.len, .run = loadHelmetWhole },
+    .{ .label = "glTF load, whole - maps at 2048", .asset_bytes = helmet_glb.len, .run = loadHelmetWhole },
+    .{
+        .label = "glTF load, whole - baked, maps 1024",
+        .asset_bytes = baked_helmet_glb.len,
+        .run = loadBakedHelmetWhole,
+    },
     .{ .label = "baked take load - 20 s dance (pages)", .asset_bytes = dance_20s_take.len, .run = loadDance20sBaked },
     .{ .label = "BVH parse - get-up", .asset_bytes = getup_bvh.len, .run = parseGetup },
     .{ .label = "baked take load - get-up", .asset_bytes = getup_take.len, .run = loadGetupBaked },

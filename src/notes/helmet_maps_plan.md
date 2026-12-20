@@ -235,3 +235,35 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   file it moves is helmet_proxy, whose baker decodes the base colour: the same inputs and options, other bytes (239,873
   -> 239,983; its texture is decimal text, and brighter values carry more digits), re-pinned. The corpus's other 21
   are as they were. test-codecs 231/236 (5 skipped).
+* Dec 20 (16:30) - M2, THE MODEL KIND, the plan going on after the rounding fix ("before M2"). The table gains a
+  `models` list (src/asset_pipeline.zig: `ModelRow`, its baker, its corpus row) and the helmet its one source, H4:
+  `assets/models/damaged_helmet/damaged_helmet.glb`, the three byte-identical copies (sha256 a1e3b04d...) made one, with
+  a README of where it comes from - Khronos's glTF-Sample-Assets credits ctxwing's rebuild under CC BY 4.0 and
+  theblueturtle_'s earlier version under CC BY-NC 4.0, so the model carries non-commercial terms. Rows: `damaged_helmet`
+  (the model, `map_edge = 1024`, `quality = 90`) for damaged_helmet, pbr_demo, helmet_sw and asset_costs;
+  `damaged_helmet_source` (a file row, the 2048 original) for asset_costs' before; `helmet_proxy` baked from the new
+  path, its bytes held. The baker: `codecs.gltf.bakeImages` - the GLB's JSON read with its numbers kept as their own
+  text, each image a material shows only as colour (base colour, emissive) written 4:2:0 and every other 4:4:4, each
+  one longer than the edge halved by a 2:1 box and written again (a progressive JPEG baseline even when it fits), the
+  BIN laid out again - and `tools/bake_model.zig`, which reads every bake back before writing it: the same views,
+  accessors and images, every geometry view the same bytes, every image within the edge and baseline. Tests: a model
+  whose images fit comes back byte for byte (the JSON as std.json writes it again, numbers verbatim); halved, the colour
+  map 4:2:0 and the data map 4:4:4, positions and the accessor's `1.50` / `2.25e0` kept; the box filter on a 3 x 2 by
+  hand; the frame header found past a Huffman table. Seen to fail: every map given the colour chroma.
+
+  The bake (3,773,916 -> 1,626,780 bytes; the plan expected about 1.4 MB, the data maps' full chroma the difference):
+
+  | map | source | baked |
+  |---|---|---|
+  | base colour | 935.6 KB, 2048, baseline 4:2:0 | 296.2 KB, 1024, baseline 4:2:0 |
+  | metallic/roughness | 1,300.7 KB, 2048, PROGRESSIVE 4:4:4 | 435.7 KB, 1024, baseline 4:4:4 |
+  | emissive | 97.5 KB, 2048, baseline 4:2:0 | 29.8 KB, 1024, baseline 4:2:0 |
+  | occlusion | 361.7 KB, 2048, baseline 4:2:0 | 159.4 KB, 1024, baseline 4:4:4 |
+  | normal | 517.8 KB, 2048, baseline 4:2:0 | 145.0 KB, 1024, baseline 4:4:4 |
+
+  The geometry's four views byte for byte, the accessors and the material as they were (read by Python). .NET's
+  decoder reads all five baked maps; against the source boxed 2:1, both read by .NET, the mean difference is 2.30
+  (base colour), 1.96, 0.11, 0.69 and 0.76 - the largest (19 to 127) at hard edges, the emissive's 127 on thin coloured
+  lines, whose chroma halves twice (the source's 4:2:0, then the bake's at 1024): for M4's side by side to look at.
+  The normal and occlusion maps were 4:2:0 at 2048, their chroma at 1024 - which 4:4:4 at 1024 keeps whole. The pages:
+  damaged_helmet and pbr_demo 4.99 MB, helmet_sw 5.47 MB (web, release).
