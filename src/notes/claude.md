@@ -880,8 +880,11 @@ a cold cache needs more than one turn. Re-run it detached; do not start debuggin
 ★★★ **SET UP THE SANDBOX FIRST - three steps, in this order, before any build (Oct 26).** A fresh sandbox has no
 compiler, no Vulkan driver and no validation layer; the zip carries none of them.
 
-1. **The toolchain.** If `tools/zig-*-*-*/` is missing, Simon uploads the Zig tarball: `tar -xJf <upload> -C tools/`
-   (see "Cold setup" below if it is newer than the tree's last green build).
+1. **The toolchain - nothing to do (Dec 20).** Step 2's `. ./.zenv.sh` fetches the Zig `build.zig.zon` pins
+   (`minimum_zig_version`) when it is not under `tools/`: `tools/get_zig.sh`, from the community mirrors, checked
+   against `tools/zig_toolchain.txt`'s sha256. The environment's network must allow `ziglang.org` and the mirrors
+   (`https://ziglang.org/download/community-mirrors.txt`). Simon moves zimr to another Zig on Windows only, with
+   `tools/zig_bump.ps1`, which writes the pin and the sha256s together.
 2. **The environment, in every new shell:** `. ./.zenv.sh` from the repo root. It puts `zig` and
    `tools/zig-out/bin` (`zbuild`, `measure`) on PATH - the toolchain found by glob, never by version - and CHECKS
    for lavapipe and the validation layer, printing the install command when either is missing. Build `zbuild` once
@@ -3864,10 +3867,10 @@ column holds the translation, which was the assumption that produced the wrong a
   beside the other machine's. A refresh never needs a full `all-examples` build any more.
 - **Cold setup**: the zip does NOT carry the toolchain (`tools/zig-x86_64-*` is
   excluded by the zip recipe), so on a FRESH sandbox there is no compiler at all —
-  Simon uploads the Zig tarball and it goes in as:
-  `tar -xJf <upload> -C tools/` → `tools/zig-x86_64-linux-<ver>/zig`.
-  Then `. ./.zenv.sh` (it GLOB-resolves the toolchain dir; do not pin a version
-  string in it — that file rotted for months naming a `704` build that was gone).
+  since Dec 20 `. ./.zenv.sh` fetches it (`tools/get_zig.sh`: build.zig.zon's pin, the
+  mirrors, tools/zig_toolchain.txt's sha256) into `tools/zig-x86_64-linux-<ver>/zig`.
+  Do not pin a version string in .zenv.sh — that file rotted for months naming a `704`
+  build that was gone; build.zig.zon is the pin.
   **If the uploaded toolchain is NEWER than the tree's last green build, do the
   fmt/API migration BEFORE chasing build errors** — see "SURVIVING A COMPILER
   BUMP" above. A cold sandbox on a bumped compiler spent 3 of its first 4 build
