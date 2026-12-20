@@ -129,6 +129,13 @@ const pairs = [_]Pair{
         .doc = "src/web/readmev2.html",
         .srcs = &.{
             "examples/helmet_sw/helmet_sw.zig",
+            "examples/hello_world/hello_world.zig",
+            "examples/fractal_tree/fractal_tree.zig",
+            "examples/bone_socket/bone_socket.zig",
+            // The parametric shapes shapes_gallery shows: the Klein bottle's function.
+            "src/draw3d.zig",
+            "examples/mandel_julia_fs.zig",
+            "examples/raytracer/raytracer.zig",
         },
     },
 };

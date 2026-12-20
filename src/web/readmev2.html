@@ -95,6 +95,12 @@
 
             <nav class="toplinks" id="contents">
                 <a href="#pbr">one shader, three machines</a>
+                <a href="#app">an app</a>
+                <a href="#sink">one drawing routine</a>
+                <a href="#threed">models and skeletons</a>
+                <a href="#shapes">shapes from functions</a>
+                <a href="#fractals">fractals</a>
+                <a href="#raytracer">a path tracer</a>
                 <a href="#launcher">every flagship, one page</a>
                 <a href="#docs">tutorials</a>
                 <a href="#limits">status</a>
@@ -135,6 +141,201 @@
                     Live: drag to orbit, pinch or scroll to zoom; the split follows the pointer. Its own button makes
                     it fullscreen. <a href="helmet_sw/">open &#8599;</a>
                 </figcaption>
+            </figure>
+
+            <h3 id="app">An app is a struct and three functions</h3>
+
+            <p>
+                An app is a struct of state and three functions - <code>init</code>, <code>update</code> and
+                <code>deinit</code> - named in an <code>AppSpec</code>. The host calls <code>update</code> once a frame
+                with the frame's input, time and drawing context; the same source builds for the browser, Windows,
+                Linux and Android. The slider is the Dear ImGui port's.
+            </p>
+
+            <pre><code class="language-zig">fn update(f: *z.Frame, s: *State) void {
+    z.clearViewport(f, .{ .r = 30, .g = 30, .b = 40, .a = 255 });
+    ...
+    const u: z.ui_real.Ui = s.ui_host.begin(f);
+    if (u.window("Circle", .{})) |w| {
+        defer w.close();
+        _ = u.slider("radius", &amp;s.circle_radius, .{ .min = 4, .max = 120, .fmt = "{d:.0} px" });
+    }
+    ...
+    f.gl.text(.{ cx - 90, cy - 18 }, "Hello, World!", .{ .size = 32, .color = white, .font = &amp;s.font });
+    ...
+        const mouse: Vec2 = z.getMousePosition(f.input);
+        ...
+        f.gl.circle(mouse, s.circle_radius, .{ .color = circle_color });
+    ...
+    s.ui_host.render(f);
+}
+
+pub const app: z.AppSpec(State) = .{
+    ...
+    .init = initState,
+    ...
+    .deinit = deinit,
+    .update = update,
+};</code></pre>
+
+            <figure class="demo-embed" data-demo="hello_world/">
+                <iframe title="hello_world - an app's whole shape"></iframe>
+                <figcaption>Live: move the pointer, drag the slider. <a href="hello_world/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="sink">One drawing routine, any target</h3>
+
+            <p>
+                2D drawing is a set of methods on a sink - <code>line</code>, <code>circle</code>, <code>rect</code>,
+                <code>text</code> and some thirty more. A routine written against one draws through the GPU, through the
+                CPU's software rasterizer, into the UI's draw lists, or into a PNG with no GPU at all: <code>gl</code>
+                below can be any of them. This tree is one recursive function, and the call stack is the tree.
+            </p>
+
+            <pre><code class="language-zig">fn branch(
+    gl: anytype,
+    ...
+) void {
+    ...
+    const ex: f32 = x + @sin(a) * len;
+    const ey: f32 = y - @cos(a) * len;
+    ...
+    gl.line(.{ x, y }, .{ ex, ey }, .{ .color = c.init(r8, g8, b8, 255), .thickness = @max(thick, 1.0) });
+
+    if (depth == 0) {
+        const blossom: Color = z.colorFromHSV(@mod(320.0 + ex * 0.12, 360.0), 0.45, 1.0);
+        gl.circle(.{ ex, ey }, 3.0, .{ .color = blossom, .segments = 16 });
+        return;
+    }
+    branch(gl, ex, ey, a - 0.40, len * 0.76, thick * 0.72, depth - 1, t);
+    branch(gl, ex, ey, a + 0.50, len * 0.76, thick * 0.72, depth - 1, t);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="fractal_tree/">
+                <iframe title="fractal_tree - one recursive function on a sink"></iframe>
+                <figcaption>Live: the tree sways, a ripple running up to its blossoms. <a href="fractal_tree/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="threed">Models, skeletons, animation</h3>
+
+            <p>
+                The 3D side is raylib's: glTF models, skeletal animation, cameras and lights. This rigged character
+                plays its attack - each bone's world matrix taken parent before child, the skin blended on the CPU -
+                and the sword it swings rides its hand bone, found by name.
+            </p>
+
+            <pre><code class="language-zig">var world: [max_nodes]Mat = undefined;
+for (s.order[0..s.node_count]) |ni| {
+    const local: Mat = composeN(scalingV(scal[ni]), matFromQuat(rot[ni]), translationV(trans[ni]));
+    const p: i32 = s.parent[ni];
+    world[ni] = if (p &lt; 0) local else compose(local, world[@intCast(p)]);
+}
+...
+for (0..s.joint_count) |ji| {
+    skin_mat[ji] = compose(s.inverse_bind[ji], world[s.joint_nodes[ji]]);
+}
+...
+const socket: Mat = world[s.socket_node];</code></pre>
+
+            <figure class="demo-embed" data-demo="bone_socket/">
+                <iframe title="bone_socket - a rigged glTF character and a socketed sword"></iframe>
+                <figcaption>Live: raylib's bone socket example, ported. <a href="bone_socket/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="shapes">Shapes from functions</h3>
+
+            <p>
+                Every curved primitive - sphere, torus, trefoil knot, Klein bottle - is a function from two angles to a
+                point, which <code>parametricMesh</code> turns into a mesh with its seams welded and its normals smooth.
+                The angles are in turns, the house unit for angles that are drawn.
+            </p>
+
+            <pre><code class="language-zig">fn kleinUv(uu_turns: f32, vv_turns: f32, ctx: ?*const anyopaque) [3]f32 {
+    const p: *const KleinParams = @ptrCast(@alignCast(ctx.?));
+    const u: f32 = uu_turns;
+    const v: f32 = vv_turns;
+    var x: f32 = 0;
+    var zc: f32 = 0;
+    if (u &lt; 0.5) {
+        x = 3.0 * cosTurns(u) * (1.0 + sinTurns(u)) +
+            (2.0 * (1.0 - cosTurns(u) / 2.0)) * cosTurns(u) * cosTurns(v);
+        zc = -8.0 * sinTurns(u) - 2.0 * (1.0 - cosTurns(u) / 2.0) * sinTurns(u) * cosTurns(v);
+    } else {
+        x = 3.0 * cosTurns(u) * (1.0 + sinTurns(u)) +
+            (2.0 * (1.0 - cosTurns(u) / 2.0)) * cosTurns(v + 0.5);
+        zc = -8.0 * sinTurns(u);
+    }
+    const y: f32 = -2.0 * (1.0 - cosTurns(u) / 2.0) * sinTurns(v);
+    return .{ p.scale * x, p.scale * y, p.scale * zc };
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="shapes_gallery/">
+                <iframe title="shapes_gallery - the parametric primitives"></iframe>
+                <figcaption>Live: the eight parametric primitives and a shape built from parts. <a href="shapes_gallery/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="fractals">Fractals</h3>
+
+            <p>
+                A fragment shader, in Zig: one escape-time loop, its <code>t</code> sliding the picture from the
+                Mandelbrot set to a Julia set. The build carries it to SPIR-V and then WGSL; nothing in the tree is
+                written in a shading language.
+            </p>
+
+            <pre><code class="language-zig">var z: Complex = pixel_complex * t_vec;
+const c: Complex = pixel_complex * one_minus_t + julia_c * t_vec;
+...
+while (i &lt; 1024) : (i +%= 1) {
+    if (_f32(i) &gt;= io_in.u.max_iter) {
+        break;
+    }
+    if (cnorm2(z) &gt; 128.0) {
+        ...
+        escaped = 1;
+        break;
+    }
+    z = cmandelbrotStep(z, c);
+    n += 1.0;
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="mandel_julia/">
+                <iframe title="mandel_julia - a shader morphing between the Mandelbrot and Julia sets"></iframe>
+                <figcaption>Live: the Mandelbrot set turning into a Julia set and back. <a href="mandel_julia/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="raytracer">A path tracer</h3>
+
+            <p>
+                Glass, metal and matte spheres, path traced on the CPU, the image converging while you hold still. Its
+                heart is one recursion: a ray that hits something scatters by its material and goes on; a ray that
+                misses takes the sky's colour.
+            </p>
+
+            <pre><code class="language-zig">fn rayColor(
+    rng: Random,
+    ray: Ray,
+    world: *const ecs.Registry,
+    params: Params,
+    depth: u32,
+) Vec {
+    if (depth == 0) {
+        return vec(0, 0, 0);
+    }
+
+    if (hitScene(ray, world, 0.001, inf(f32))) |rec| {
+        if (scatter(rng, ray, rec)) |scat| {
+            const sub: Vec = rayColor(rng, scat.scattered, world, params, depth - 1);
+            return (scat.attenuation * sub);
+        }
+        return vec(0, 0, 0);
+    }
+
+    return skyColor(ray.direction, params.sky_preset);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="raytracer/">
+                <iframe title="raytracer - a path tracer on the CPU"></iframe>
+                <figcaption>Live: drag to look around; hold still and the image converges. <a href="raytracer/">open &#8599;</a></figcaption>
             </figure>
 
             <h3 id="launcher">Every flagship, one page</h3>
