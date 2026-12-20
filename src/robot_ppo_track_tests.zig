@@ -848,10 +848,7 @@ test "robot_ppo_track: D5 step 3 - PPO's policy cloned from the teacher, judged 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *geno.GenoTask = (try geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse
-        return error.SkipZigTest;
+    const task: *geno.GenoTask = try geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clips = [_]*const dance.Clip{&task.clip};
@@ -1068,10 +1065,7 @@ test "robot_ppo_track: episodes CUT by the step cap are bootstrapped from where 
     // that ended must say CUT and carry a finite, non-zero value of the state they ended in - valued from the
     // fleet's capture, before the restart - and `learn` must run on them.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *geno.GenoTask = (try geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse
-        return error.SkipZigTest;
+    const task: *geno.GenoTask = try geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clips = [_]*const dance.Clip{&task.clip};

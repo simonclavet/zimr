@@ -385,10 +385,8 @@ fn run(
     args: BenchArgs,
     recipe: BenchRecipe,
 ) !void {
-    const task: *geno.GenoTask = (try geno.GenoTask.init(gpa, io, .dance_5_15)) orelse {
-        try say(io, "st_bench: the Geno model or the dance capture is missing - run from the repository root\n");
-        return error.MissingAssets;
-    };
+    // Geno's model and the dance, embedded from the asset table (st_bench's `assets`, build.zig).
+    const task: *geno.GenoTask = try geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clip: *const dance.Clip = &task.clip;

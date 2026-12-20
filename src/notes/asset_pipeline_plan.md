@@ -741,3 +741,30 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   * LEFT for part 2 (the robotgpu session's files, after the night and with its word): robot_geno's reads and
     `GenoTask.init` (and its callers in robot_dynaflow_tests), robot_geno's baking test retired, then
     examples/geno_track/walk.bvh deleted.
+* Dec 19 (branch, late) - Simon: "Find the best way to merge and continue your work and get the robotgpu session to sync
+  with you. It will wait for you." Agreed with that session in two phases, never both in one file: A, the review and
+  the tutorial (none of its files); B, S3's last part (its files, which it left alone until B was in). The night waits
+  for both ("run the night only when everything is clean").
+  * A MERGED as 64102890 (pushed): lint, `check` with the 17 pages that read assets, 13 test roots (1,450 passed, 71
+    skipped), the engine's FBX tests, `asset-corpus` FAILING the six takes as expected (their bytes moved with the
+    header) and noting the 14 file lines gone - then the refresh, 21 rows held, 0 notes, every clip byte-identical to
+    its fresh bake (the trainer's eight with them) - and tripwires 579/579. The editor configs had been stale since
+    asset_costs was added (S0): regenerated.
+  * B: robot_geno's reads onto the table - Geno's model `geno_xml` (31 tests), the captures as takes where they are
+    parsed (`dance1`, a new whole take, `walk`, `run`, `fall_and_get_up`), as text where text is read
+    (`measureRanges`' four, `readTake`'s get-up: new rows `run_bvh`, `dance1_bvh`), the clips by their rows; the
+    model fixture's test reads the stored model from its row and still rewrites the file when stale.
+    `GenoTask.init(gpa, motion) !*GenoTask` - no io, no null - with its 46 callers in robot_geno,
+    robot_dynaflow_tests (and that file's three helpers, which took io only for it), robot_ppo_track_tests and
+    robot_track_resident_tests; st_bench, a program, takes it embedded (`assets` of three rows in its build).
+    `trackTrial`'s capture is a baked take. The baking test and `bakeCut` RETIRED (the clip rows rebake and hold the
+    same files); `minute_cuts` kept, the trainer's. examples/geno_track/walk.bvh DELETED (the `walk` take's capture,
+    byte for byte). With the test gone, lint's `no-qualified-std` reached robot_geno's 25 `std.mem.eql` calls (a second
+    declaration of `eql` had kept it silent) and rewrote them to the file's own `eql`: the same function.
+  * B checked: lint, `check` 982/982 steps with robot_geno, robot_dynaflow_tests, robot_ppo_track_tests,
+    robot_track_resident_tests and robot_latent_kit_tests (572 passed, 78 skipped), st-bench built with its embedded
+    rows, the trainer's quick build (`geno-trainer-layout`), `asset-corpus` 22 rows, 0 notes after pinning `dance1`, no
+    clip file changed, tripwires 580/580. S3 is DONE: no test reads the working directory for an asset, the old clip
+    baker and robot_geno's baking test are gone, and no capture or clip is in the tree twice. LEFT of version 1: S2's
+    trainer half (the trainer's minute takes onto baked takes - with the robotgpu session, not on a night's eve) and
+    S4 if the phone's column asks for it; then the moves of assets/lafan1 and the robots (D5).

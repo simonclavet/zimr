@@ -6640,6 +6640,9 @@ pub fn build(b: *std.Build) void {
         exe.root_module.addImport("zn", zimrnum_mod);
         exe.root_module.addImport("zrl", zimrrl_mod);
         exe.root_module.addImport("cli", cli_mod);
+        // Geno's model and the dance its task copies (`robot_geno.GenoTask`), embedded: the bench runs from anywhere.
+        const st_bench_assets: *Module = zimr_assets.module("st_bench", &.{ "geno_xml", "dance1", "fall_and_get_up" });
+        exe.root_module.addImport("assets", st_bench_assets);
         _ = addEngineOptionsAndRobot(b, exe.root_module, build_opts, zimrmath_mod);
         const install: *Step.InstallArtifact = b.addInstallArtifact(exe, .{
             .dest_dir = .{ .override = .{ .custom = "../tools/zig-out/bin" } },

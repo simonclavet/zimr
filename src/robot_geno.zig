@@ -60,6 +60,10 @@ const rbt = @import("robot");
 const robot_maximal = @import("robot_maximal.zig");
 /// The collision shapes `tools/geno_fit.py` fitted to Geno's mesh (R4), in bind-pose world coordinates.
 const shapes = @import("robot_geno_shapes.zig");
+/// The asset table's rows (assets/assets.zon) this file reads: Geno's model and his captures, by `GenoTask` and the
+/// tests. A program that makes a task gives its build an `assets` module with them (st_bench's, in build.zig); one that
+/// does not - the trainer - needs none, since Zig resolves the import only where code that reads it is compiled.
+const assets = @import("assets");
 
 const Allocator = std.mem.Allocator;
 const bufPrint = std.fmt.bufPrint;
@@ -148,7 +152,7 @@ pub const Posed = struct {
     /// The bone with this exact name, or null. Names are Geno's own ("LeftFoot", "LeftToeBase").
     pub fn find(self: Posed, want: []const u8) ?usize {
         for (self.bones, 0..) |bone, i| {
-            if (std.mem.eql(u8, bone.name, want)) {
+            if (eql(u8, bone.name, want)) {
                 return i;
             }
         }
@@ -398,7 +402,7 @@ pub const Mesh = struct {
     /// The joint with this exact name, or null.
     pub fn joint(self: Mesh, want: []const u8) ?usize {
         for (self.joint_names, 0..) |name, j| {
-            if (std.mem.eql(u8, name, want)) {
+            if (eql(u8, name, want)) {
                 return j;
             }
         }
@@ -915,7 +919,7 @@ const trunk_names = [_][]const u8{ "Hips", "Spine", "Spine1", "Spine2", "Spine3"
 
 fn isTrunk(name: []const u8) bool {
     for (trunk_names) |trunk| {
-        if (std.mem.eql(u8, trunk, name)) {
+        if (eql(u8, trunk, name)) {
             return true;
         }
     }
@@ -924,7 +928,7 @@ fn isTrunk(name: []const u8) bool {
 
 fn isBody(name: []const u8) bool {
     for (body_names) |body| {
-        if (std.mem.eql(u8, body, name)) {
+        if (eql(u8, body, name)) {
             return true;
         }
     }
@@ -942,7 +946,7 @@ fn tipOf(name: []const u8) ?[]const u8 {
         .{ "RightToeBase", "RightToeBaseEnd" },
     };
     for (tips) |pair| {
-        if (std.mem.eql(u8, pair[0], name)) {
+        if (eql(u8, pair[0], name)) {
             return pair[1];
         }
     }
@@ -1388,7 +1392,7 @@ pub fn measureRanges(
             looked += 1;
             for (chain, 0..) |k, c| {
                 found[c] = for (data.joints, 0..) |joint, j| {
-                    if (std.mem.eql(u8, joint.name, rest.bones[k].name)) {
+                    if (eql(u8, joint.name, rest.bones[k].name)) {
                         break j;
                     }
                 } else return error.CaptureMissesJoint;
@@ -1608,7 +1612,7 @@ pub const joint_damping: f32 = 0.2;
 /// head. The chest's own overlaps across shapeless bodies - with the neck, and with the upper arms across
 /// the clavicles - are named in the model's contact exclusions instead (`writeExclusions`).
 pub fn carrierOf(bone: []const u8) []const u8 {
-    return if (std.mem.eql(u8, bone, "Neck")) "Neck1" else bone;
+    return if (eql(u8, bone, "Neck")) "Neck1" else bone;
 }
 
 /// One collision shape of Geno's model in its body's frame, as the model file states it.
@@ -1684,7 +1688,7 @@ fn appendBodyRecords(
     var range_degrees: ?f32 = null;
     if (above != null) {
         const range: Range = for (ranges) |candidate| {
-            if (std.mem.eql(u8, candidate.name, name)) {
+            if (eql(u8, candidate.name, name)) {
                 break candidate;
             }
         } else return error.BodyWithoutRange;
@@ -1719,7 +1723,7 @@ fn appendBodyRecords(
     // The body's collision shape (R4), carried into its frame - at most one: each fitted shape has one carrier.
     var shape: ?ShapeRecord = null;
     for (shapes.geoms) |geom| {
-        if (!std.mem.eql(u8, carrierOf(geom.bone), name)) {
+        if (!eql(u8, carrierOf(geom.bone), name)) {
             continue;
         }
         if (shape != null) {
@@ -1932,7 +1936,7 @@ fn writeExclusions(gpa: Allocator, text: *ArrayList(u8)) !void {
         for (shapes.geoms) |geom| {
             const body: []const u8 = carrierOf(geom.bone);
             const seen: bool = for (carriers[0..count]) |known| {
-                if (std.mem.eql(u8, known, body)) {
+                if (eql(u8, known, body)) {
                     break true;
                 }
             } else false;
@@ -2103,7 +2107,7 @@ pub const Copier = struct {
                 }
             } else return error.BodyWithoutJoint;
             const captured: u16 = @intCast(for (capture.joints, 0..) |candidate, c| {
-                if (std.mem.eql(u8, candidate.name, name)) {
+                if (eql(u8, candidate.name, name)) {
                     break c;
                 }
             } else return error.CaptureMissesBody);
@@ -2130,7 +2134,7 @@ pub const Copier = struct {
                 slot -= 1;
                 const bone_name: []const u8 = rest.bones[@intCast(walk)].name;
                 chain[slot] = @intCast(for (capture.joints, 0..) |candidate, c| {
-                    if (std.mem.eql(u8, candidate.name, bone_name)) {
+                    if (eql(u8, candidate.name, bone_name)) {
                         break c;
                     }
                 } else return error.CaptureMissesJoint);
@@ -2307,7 +2311,7 @@ pub fn copyClip(
         for (body_names) |name| {
             const b: u32 = imported.bodyIndex(name) orelse return error.BodyMissingFromModel;
             const j: usize = for (capture.joints, 0..) |candidate, c| {
-                if (std.mem.eql(u8, candidate.name, name)) {
+                if (eql(u8, candidate.name, name)) {
                     break c;
                 }
             } else return error.CaptureMissesBody;
@@ -2361,7 +2365,7 @@ pub fn takeOfRagdollPoses(
     defer gpa.free(capture_joints);
     for (take_skeleton.names, capture_joints) |name, *capture_joint| {
         capture_joint.* = for (bind_capture.joints, 0..) |joint, index| {
-            if (std.mem.eql(u8, joint.name, name)) {
+            if (eql(u8, joint.name, name)) {
                 break index;
             }
         } else return error.TakeJointNotInCapture;
@@ -4868,13 +4872,13 @@ fn segmentRoot(mesh: Mesh, j: usize) ?[]const u8 {
         const name: []const u8 = mesh.joint_names[@intCast(at)];
         for (anthropometry) |segment| {
             for (segment.roots) |root| {
-                if (std.mem.eql(u8, name, root)) {
+                if (eql(u8, name, root)) {
                     return root;
                 }
             }
         }
         for (right_roots) |root| {
-            if (std.mem.eql(u8, name, root)) {
+            if (eql(u8, name, root)) {
                 return root;
             }
         }
@@ -4889,7 +4893,7 @@ fn segmentShare(mesh: Mesh, body: BodyVolume, segment: Segment) Share {
     for (body.shares, 0..) |joint_share, j| {
         const root: []const u8 = segmentRoot(mesh, j) orelse continue;
         for (segment.roots) |wanted| {
-            if (std.mem.eql(u8, root, wanted)) {
+            if (eql(u8, root, wanted)) {
                 share.merge(joint_share);
             }
         }
@@ -4907,7 +4911,7 @@ fn compareWithTables(mesh: Mesh, body: BodyVolume, total: f32) ![anthropometry.l
         for (body.shares, 0..) |joint_share, j| {
             const root: []const u8 = segmentRoot(mesh, j) orelse continue;
             for (segment.roots) |wanted| {
-                if (std.mem.eql(u8, root, wanted)) {
+                if (eql(u8, root, wanted)) {
                     share.merge(joint_share);
                 }
             }
@@ -5027,18 +5031,6 @@ test "robot_geno: R5b - cut the tables' way, and what it shows about Geno's buil
     }
 }
 
-/// Read a whole file under the working directory - for the tests that use the tracking set in `assets/`,
-/// which `@embedFile` cannot reach from here.
-fn readAsset(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
-
 /// The angle between two turns, in radians - from the turn between them, whose half-angle's sine is its axis part's
 /// length: accurate where the angle is small, as an arccosine of their dot product is not.
 fn angleBetweenTurns(a: Quat, b: Quat) f32 {
@@ -5084,22 +5076,18 @@ test "robot_geno: a capture mirrored - twice the original, and every bone where 
     // The corrections are what makes the bones so: left out, each the identity, they point degrees off - the hands
     // most, by the 4.9 degrees their capsules lie off each other's mirror image.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
     defer robot.deinit();
     var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, .{});
     defer imported.deinit();
-    const paths = [_][]const u8{
-        "assets/lafan1/walk1_subject2.bvh",
-        "assets/lafan1/run1_subject2.bvh",
-        "assets/lafan1/dance1_subject2.bvh",
-        "assets/lafan1/fallAndGetUp2_subject2.bvh",
+    const asset_rows = [_]assets.Asset{
+        assets.walk,
+        assets.run,
+        assets.dance1,
+        assets.fall_and_get_up,
     };
     var worst_twice_turn: f32 = 0;
     var worst_twice_place: f32 = 0;
@@ -5107,10 +5095,9 @@ test "robot_geno: a capture mirrored - twice the original, and every bone where 
     var worst_bone: f32 = 0;
     var worst_bone_uncorrected: f32 = 0;
     var worst_bone_uncorrected_joint: []const u8 = "";
-    for (paths) |path| {
-        const bytes: []u8 = readAsset(gpa, io, path) catch return error.SkipZigTest;
-        defer gpa.free(bytes);
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    for (asset_rows) |asset_row| {
+        const bytes: []const u8 = asset_row.bytes();
+        var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, bytes);
         defer capture.deinit();
         var mirror: CaptureMirror = try .init(gpa, capture, &imported);
         defer mirror.deinit(gpa);
@@ -5270,10 +5257,7 @@ test "robot_geno: the mirror's known answer - a paw turned back, mirrored; and t
     // skeletons spoilt one way each, refused by name: a paw with no partner, partners with different channels, a
     // rotation order the mirror cannot write back, and a hierarchy that does not mirror itself.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
@@ -5360,11 +5344,7 @@ test "robot_geno: Geno's action has a mirror - twice is nothing, M a moves him a
     //     reads the opposite side, the same kind, frame and speed, and a noise with no part along the limbs'
     //     stiffnesses reads the same code: the directions lie in the joints' offsets alone.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
@@ -5460,11 +5440,7 @@ test "robot_geno: each kind of feature's own pace on the minute - the decisions 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
@@ -5472,11 +5448,11 @@ test "robot_geno: each kind of feature's own pace on the minute - the decisions 
     var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
     defer imported.deinit();
     const m: *rbt.Model = &imported.model;
-    const paths = [_][]const u8{
-        "examples/geno_ppo/dance.zclip",
-        "examples/geno_ppo/getup.zclip",
-        "examples/geno_ppo/walk.zclip",
-        "examples/geno_ppo/run.zclip",
+    const asset_rows = [_]assets.Asset{
+        assets.geno_dance,
+        assets.geno_getup,
+        assets.geno_walk,
+        assets.geno_run,
     };
     const feature_count: usize = robot_track.localSize(m.body_count);
     const root: usize = robot_track.rootBody(m);
@@ -5495,9 +5471,8 @@ test "robot_geno: each kind of feature's own pace on the minute - the decisions 
     @memset(sums, .{});
     const frames_a_decision: usize = 2;
     var frame_pairs: f64 = 0;
-    for (paths) |path| {
-        const bytes: []u8 = readAsset(gpa, io, path) catch return error.SkipZigTest;
-        defer gpa.free(bytes);
+    for (asset_rows) |asset_row| {
+        const bytes: []const u8 = asset_row.bytes();
         var clip: dance.Clip = try .fromBytes(gpa, bytes);
         defer clip.deinit();
         // Frame 0 has no frame before it to take its velocities from.
@@ -5575,11 +5550,7 @@ test "robot_geno: Geno stands up along his hips' y, his metres are 1.1 of the G1
     // task's SuperMimic's fall in his metres (`robot_track.taskTermination`) - on the CPU and in the device's settings
     // alike - with the fall watched beside either rule.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
@@ -5587,26 +5558,25 @@ test "robot_geno: Geno stands up along his hips' y, his metres are 1.1 of the G1
     var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
     defer imported.deinit();
     const m: *rbt.Model = &imported.model;
-    const paths = [_][]const u8{
-        "examples/geno_ppo/dance.zclip",
-        "examples/geno_ppo/getup.zclip",
-        "examples/geno_ppo/walk.zclip",
-        "examples/geno_ppo/run.zclip",
+    const asset_rows = [_]assets.Asset{
+        assets.geno_dance,
+        assets.geno_getup,
+        assets.geno_walk,
+        assets.geno_run,
     };
-    var clips: [paths.len]dance.Clip = undefined;
+    var clips: [asset_rows.len]dance.Clip = undefined;
     var loaded: usize = 0;
     defer {
         for (clips[0..loaded]) |*clip| {
             clip.deinit();
         }
     }
-    for (paths, &clips) |path, *clip| {
-        const bytes: []u8 = readAsset(gpa, io, path) catch return error.SkipZigTest;
-        defer gpa.free(bytes);
+    for (asset_rows, &clips) |asset_row, *clip| {
+        const bytes: []const u8 = asset_row.bytes();
         clip.* = try .fromBytes(gpa, bytes);
         loaded += 1;
     }
-    var clip_pointers: [paths.len]*const dance.Clip = undefined;
+    var clip_pointers: [asset_rows.len]*const dance.Clip = undefined;
     for (&clips, &clip_pointers) |*clip, *pointer| {
         pointer.* = clip;
     }
@@ -5742,11 +5712,7 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
@@ -5755,30 +5721,29 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
     var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, physicsOptions());
     defer imported.deinit();
     const m: *rbt.Model = &imported.model;
-    const paths = [_][]const u8{
-        "examples/geno_ppo/dance.zclip",
-        "examples/geno_ppo/getup.zclip",
-        "examples/geno_ppo/walk.zclip",
-        "examples/geno_ppo/run.zclip",
-        "examples/geno_ppo/dance_mirrored.zclip",
-        "examples/geno_ppo/getup_mirrored.zclip",
-        "examples/geno_ppo/walk_mirrored.zclip",
-        "examples/geno_ppo/run_mirrored.zclip",
+    const asset_rows = [_]assets.Asset{
+        assets.geno_dance,
+        assets.geno_getup,
+        assets.geno_walk,
+        assets.geno_run,
+        assets.geno_dance_mirrored,
+        assets.geno_getup_mirrored,
+        assets.geno_walk_mirrored,
+        assets.geno_run_mirrored,
     };
-    var clips: [paths.len]dance.Clip = undefined;
+    var clips: [asset_rows.len]dance.Clip = undefined;
     var loaded: usize = 0;
     defer {
         for (clips[0..loaded]) |*clip| {
             clip.deinit();
         }
     }
-    for (paths, &clips) |path, *clip| {
-        const bytes: []u8 = readAsset(gpa, io, path) catch return error.SkipZigTest;
-        defer gpa.free(bytes);
+    for (asset_rows, &clips) |asset_row, *clip| {
+        const bytes: []const u8 = asset_row.bytes();
         clip.* = try .fromBytes(gpa, bytes);
         loaded += 1;
     }
-    var clip_pointers: [paths.len]*const dance.Clip = undefined;
+    var clip_pointers: [asset_rows.len]*const dance.Clip = undefined;
     for (&clips, &clip_pointers) |*clip, *pointer| {
         pointer.* = clip;
     }
@@ -5793,7 +5758,7 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
     const rule: rbt.ReferenceContactRule = tracking_task.reference_contacts;
     const width: f32 = tracking_task.super_mimic.contact_width;
     // Every clip's frames end to end, a foot's after the other's: heights and the rule's contacts.
-    var clip_starts: [paths.len]usize = undefined;
+    var clip_starts: [asset_rows.len]usize = undefined;
     var total_frames: usize = 0;
     var longest_clip: usize = 0;
     for (clips, &clip_starts) |clip, *start| {
@@ -5813,8 +5778,8 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
     defer state.deinit(gpa);
     var data: rbt.Data = try .init(gpa, m);
     defer data.deinit();
-    var floors: [2 * paths.len]f32 = undefined;
-    var down_shares: [2 * paths.len]f32 = undefined;
+    var floors: [2 * asset_rows.len]f32 = undefined;
+    var down_shares: [2 * asset_rows.len]f32 = undefined;
     for (fleet.clips, clip_starts, 0..) |clip, start, clip_index| {
         const frames: usize = clip.frame_count;
         for (0..frames) |frame| {
@@ -5839,7 +5804,7 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
             down_shares[2 * clip_index + side] = down_count / _f32(frames);
         }
     }
-    var sorted_floors: [2 * paths.len]f32 = undefined;
+    var sorted_floors: [2 * asset_rows.len]f32 = undefined;
     const floor_median: f32 = rbt.quantileOf(&floors, 0.5, &sorted_floors);
     const one_height: f32 = floor_median + rule.margin;
     const lowest_floor: f32 = sorted_floors[0];
@@ -5880,9 +5845,9 @@ test "robot_geno: the feet's floors in the minute's clips - each clip's and foot
     }
     const foot_frames: f64 = _f32(2 * total_frames);
     report.print("\n  the feet's floors, the minute's eight clips (the left foot's, then the right's):\n", .{});
-    for (paths, 0..) |path, clip_index| {
+    for (asset_rows, 0..) |asset_row, clip_index| {
         report.print("    {s:<42} {d:.4} m, down {d:5.1}%   {d:.4} m, down {d:5.1}%\n", .{
-            path,
+            asset_row.name,
             floors[2 * clip_index],
             100 * down_shares[2 * clip_index],
             floors[2 * clip_index + 1],
@@ -5961,25 +5926,14 @@ test "robot_geno: a body's rest bone - its midline child before the others, a le
 
 test "robot_geno: R6 - joint ranges, from the tracking set's four clips" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     // The library: every capture we have on Geno's own skeleton. (The stumble exists only on LaFAN's
     // ORIGINAL 22-joint skeleton, whose rotations mean something else, so it cannot join.)
-    const paths = [_][]const u8{
-        "assets/lafan1/walk1_subject2.bvh",
-        "assets/lafan1/run1_subject2.bvh",
-        "assets/lafan1/dance1_subject2.bvh",
-        "assets/lafan1/fallAndGetUp2_subject2.bvh",
+    const files = [_][]const u8{
+        assets.walk_bvh.bytes(),
+        assets.run_bvh.bytes(),
+        assets.dance1_bvh.bytes(),
+        assets.fall_and_get_up_bvh.bytes(),
     };
-    var files: [paths.len][]const u8 = undefined;
-    var loaded: usize = 0;
-    defer for (files[0..loaded]) |file| {
-        gpa.free(file);
-    };
-    for (paths, 0..) |path, k| {
-        files[k] = readAsset(gpa, threaded.io(), path) catch return error.SkipZigTest;
-        loaded += 1;
-    }
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
     const ranges: []Range = try measureRanges(gpa, bind, &files);
@@ -6031,21 +5985,12 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
     const gpa: Allocator = testing_allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
-    const paths = [_][]const u8{
-        "assets/lafan1/walk1_subject2.bvh",
-        "assets/lafan1/run1_subject2.bvh",
-        "assets/lafan1/dance1_subject2.bvh",
-        "assets/lafan1/fallAndGetUp2_subject2.bvh",
+    const files = [_][]const u8{
+        assets.walk_bvh.bytes(),
+        assets.run_bvh.bytes(),
+        assets.dance1_bvh.bytes(),
+        assets.fall_and_get_up_bvh.bytes(),
     };
-    var files: [paths.len][]const u8 = undefined;
-    var loaded: usize = 0;
-    defer for (files[0..loaded]) |file| {
-        gpa.free(file);
-    };
-    for (paths, 0..) |path, k| {
-        files[k] = readAsset(gpa, threaded.io(), path) catch return error.SkipZigTest;
-        loaded += 1;
-    }
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
     var mesh: Mesh = try readMesh(gpa, mesh_bin);
@@ -6066,16 +6011,14 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
 
     // R8a, PART 1: THE MODEL AS A FIXTURE. The stored model must be this one, byte for byte. If it is missing
     // or stale, it is rewritten here and the test fails once - so a changed model always arrives as a diff.
-    const stored: ?[]u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch null;
-    defer if (stored) |bytes| gpa.free(bytes);
-    const current: bool = if (stored) |bytes| eql(u8, bytes, xml) else false;
+    const stored: []const u8 = assets.geno_xml.bytes();
+    const current: bool = eql(u8, stored, xml);
     if (!current) {
         const file: Io.File = try Io.Dir.cwd().createFile(threaded.io(), model_fixture_path, .{});
         defer file.close(threaded.io());
         try file.writeStreamingAll(threaded.io(), xml);
-        report.print("\n  R8a: {s} was {s} - rewritten from writeSymmetricModel; review the diff and run again\n", .{
+        report.print("\n  R8a: {s} was stale - rewritten from writeSymmetricModel; review the diff and run again\n", .{
             model_fixture_path,
-            if (stored == null) "missing" else "stale",
         });
     }
     try expect(current);
@@ -6121,7 +6064,7 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
         const carrier: []const u8 = carrierOf(fitted.bone);
         const b: u32 = measured_imported.bodyIndex(carrier) orelse return error.ShapeBodyMissing;
         const parsed: mjcf.Body = for (measured_robot.bodies) |candidate| {
-            if (std.mem.eql(u8, candidate.name, carrier)) {
+            if (eql(u8, candidate.name, carrier)) {
                 break candidate;
             }
         } else return error.ShapeBodyNotParsed;
@@ -6331,7 +6274,7 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
     for (feet, 0..) |foot, k| {
         foot_body[k] = imported.bodyIndex(foot) orelse return error.NoFoot;
         const parsed: mjcf.Body = for (robot.bodies) |candidate| {
-            if (std.mem.eql(u8, candidate.name, foot)) {
+            if (eql(u8, candidate.name, foot)) {
                 break candidate;
             }
         } else return error.FootNotParsed;
@@ -6368,7 +6311,7 @@ test "robot_geno: R6b, R6c, R7 - the model: assembled in the bind pose, standing
         var joint_of: [body_names.len]usize = undefined;
         for (body_names, 0..) |name, n| {
             joint_of[n] = for (clip.joints, 0..) |candidate, c| {
-                if (std.mem.eql(u8, candidate.name, name)) {
+                if (eql(u8, candidate.name, name)) {
                     break c;
                 }
             } else return error.CaptureMissesBody;
@@ -6491,13 +6434,8 @@ test "robot_geno: R8a part 3 - the task's servo drives all 23 of Geno's ball joi
     // servo acts. From the bind pose toward the walk's first frame, copied, every joint must close in on
     // its target within half a second.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const walk_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(walk_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const walk_bytes: []const u8 = assets.walk.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
@@ -6519,7 +6457,7 @@ test "robot_geno: R8a part 3 - the task's servo drives all 23 of Geno's ball joi
     // The target: the walk's first frame, copied onto Geno.
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var walk: codecs.bvh.Data = try codecs.bvh.parse(gpa, walk_bytes, null);
+    var walk: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, walk_bytes);
     defer walk.deinit();
     var copier: Copier = try .init(gpa, &imported, bind, walk);
     defer copier.deinit(gpa);
@@ -6575,10 +6513,7 @@ test "robot_geno: R9 and R10, measured early - Geno held and servoed on a floor,
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -6593,11 +6528,10 @@ test "robot_geno: R9 and R10, measured early - Geno held and servoed on a floor,
     defer bind.deinit(gpa);
 
     const names = [_][]const u8{ "walk", "get-up" };
-    const paths = [_][]const u8{ "assets/lafan1/walk1_subject2.bvh", "assets/lafan1/fallAndGetUp2_subject2.bvh" };
-    for (names, paths, 0..) |name, path, k| {
-        const bytes: []u8 = readAsset(gpa, threaded.io(), path) catch return error.SkipZigTest;
-        defer gpa.free(bytes);
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    const asset_rows = [_]assets.Asset{ assets.walk, assets.fall_and_get_up };
+    for (names, asset_rows, 0..) |name, asset_row, k| {
+        const bytes: []const u8 = asset_row.bytes();
+        var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, bytes);
         defer capture.deinit();
         var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
         defer clip.deinit();
@@ -6737,20 +6671,15 @@ test "robot_geno: S1 tuning sweep - which settings keep the get-up up longest" {
     // The model's knobs are set on the parsed model in memory, so the search
     // leaves the fixture alone; the winner is then written into `writeModel` and `servo_gains`.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const getup_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/fallAndGetUp2_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(getup_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const getup_bytes: []const u8 = assets.fall_and_get_up.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
     defer robot.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, getup_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, getup_bytes);
     defer capture.deinit();
 
     const Setting = struct {
@@ -6812,13 +6741,8 @@ test "robot_geno: a restart is a clean start - the same start ends the same way,
     // every body must end exactly where it did. Anything carried across the restart (a warm start, a cached
     // contact) shows up here as a difference.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const walk_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(walk_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const walk_bytes: []const u8 = assets.walk.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -6831,7 +6755,7 @@ test "robot_geno: a restart is a clean start - the same start ends the same way,
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var walk: codecs.bvh.Data = try codecs.bvh.parse(gpa, walk_bytes, null);
+    var walk: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, walk_bytes);
     defer walk.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, walk);
     defer clip.deinit();
@@ -6968,6 +6892,7 @@ fn judgeQuality(
 /// What a trial trains on: the held T-pose, or the first `seconds` of a capture - and, optionally, one armature
 /// for every joint (2 is what let Geno stand).
 const TrialSource = struct {
+    /// The capture, as its baked take (`assets.<row>.bytes()`); null for the held T-pose.
     capture: ?[]const u8 = null,
     /// Where the cut starts in the capture, and how long it runs.
     from_seconds: f32 = 0.0,
@@ -7018,7 +6943,7 @@ fn trackTrial(
     var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh, null);
     defer stance.deinit();
     var held: dance.Clip = if (source.capture) |bytes| blk: {
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+        var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, bytes);
         defer capture.deinit();
         var copied: dance.Clip = try copyClip(gpa, &imported, bind, capture);
         // The cut: `seconds` from `from_seconds` - learning focused where it is wanted.
@@ -7190,10 +7115,7 @@ test "robot_geno: S0 - SuperTrack learns to hold Geno's T-pose, headless" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     for (hold_seeds) |seed| {
         const result: HoldResult = try holdTrial(gpa, model_text, hold_recipe, seed);
         report.print("\n  S0 seed {d}: world loss {d:.3}, policy loss {d:.3}; " ++
@@ -7259,8 +7181,7 @@ test "robot_geno: S2b - SAC holds Geno's T-pose, model-free" {
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7407,10 +7328,7 @@ test "robot_geno: S2c - the T-pose HOLDS: standing armature and the capture-poin
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7458,16 +7376,11 @@ test "robot_geno: the dance's first 5 s - the servo alone, with light joints and
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     for ([_]f32{ joint_armature, 2.0 }) |armature| {
         var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
@@ -7530,13 +7443,8 @@ test "robot_geno: S0 dance - SuperTrack on the dance's first 5 s" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     // First result (Sep 23, seed 1): the servo alone NEVER failed in 20 s x 8 environments by the fleet's fall
     // criterion (judge returns null: printed as 0) - the policy failed 10 times (16 s). In the model it cut the
     // tracking loss 19%: exploitation again. The dance needs a tracking-QUALITY judge, not only falls.
@@ -7568,13 +7476,8 @@ test "robot_geno: D1 - save and restore: two rollouts from one moment are identi
     // two 20-step rollouts from one restore are bit-identical; and the drift from the run that never stopped
     // (restore forgets warm starts and cached contacts) is measured, to know what the planner's rollouts cost.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7587,7 +7490,7 @@ test "robot_geno: D1 - save and restore: two rollouts from one moment are identi
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -7636,10 +7539,7 @@ test "robot_geno: a restart rests on the floor - no jump, no spin" {
     // the penetration before the lift; the lowest point after it exactly 1 mm clear; and the first ten
     // steps' largest vertical speed and spin rate without and with the lift.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7653,10 +7553,8 @@ test "robot_geno: a restart rests on the floor - no jump, no spin" {
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
     // The page's own walk.
-    const walk_bytes: []u8 = readAsset(gpa, threaded.io(), "examples/geno_track/walk.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(walk_bytes);
-    var walk: codecs.bvh.Data = try codecs.bvh.parse(gpa, walk_bytes, null);
+    const walk_bytes: []const u8 = assets.walk.bytes();
+    var walk: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, walk_bytes);
     defer walk.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, walk);
     defer clip.deinit();
@@ -7698,13 +7596,8 @@ test "robot_geno: a launch at a random dance frame - every body onto the next fr
     // launch - one real step, gravity, contacts and servo - against the same next frame, and the same launched
     // at rest: a moving body launched still lags by its own speed times a frame.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7717,7 +7610,7 @@ test "robot_geno: a launch at a random dance frame - every body onto the next fr
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -7824,13 +7717,8 @@ test "robot_geno: the whole 30 s dance - the servo alone, strong joints, with an
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7848,7 +7736,7 @@ test "robot_geno: the whole 30 s dance - the servo alone, strong joints, with an
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -7891,13 +7779,8 @@ test "robot_geno: the dance's contacts - which pairs collide, beyond the feet on
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7915,7 +7798,7 @@ test "robot_geno: the dance's contacts - which pairs collide, beyond the feet on
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -8020,13 +7903,8 @@ test "robot_geno: the clip's per-frame lift - frames resting on the floor, not i
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -8045,7 +7923,7 @@ test "robot_geno: the clip's per-frame lift - frames resting on the floor, not i
     const m: *const rbt.Model = &imported.model;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var probe: rbt.Data = try .init(gpa, m);
     defer probe.deinit();
@@ -8173,13 +8051,8 @@ test "robot_geno: D1 - predictive sampling over the true simulator, against the 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -8197,7 +8070,7 @@ test "robot_geno: D1 - predictive sampling over the true simulator, against the 
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -8335,13 +8208,8 @@ test "robot_geno: D3 data - the planner's steps, recorded in the task's own form
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -8360,7 +8228,7 @@ test "robot_geno: D3 data - the planner's steps, recorded in the task's own form
     const m: *const rbt.Model = &imported.model;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -8446,11 +8314,8 @@ test "robot_geno: D3 - does a world model trained on the teacher's data know wha
     const gpa: Allocator = testing_allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -8466,7 +8331,7 @@ test "robot_geno: D3 - does a world model trained on the teacher's data know wha
     const m: *rbt.Model = &imported.model;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -8680,16 +8545,12 @@ const train_clip_first: usize = 300;
 
 const train_clip_frames: usize = 600;
 
-const train_clip_path: []const u8 = "examples/geno_train/dance.zclip";
-
 /// The training lab's clip (geno_ppo, geno_lab, geno_trainer): the dance from the same 5 s, for twice as long - 20 s.
 const lab_clip_frames: usize = 2 * train_clip_frames;
 
-const lab_clip_path: []const u8 = "examples/geno_ppo/dance.zclip";
 /// The second clip of a two-clip run (`robot_lab.GenoMotion.dance_and_getup`): LAFAN1's fall and get-up, the whole
 /// take - 18 s of standing, falling, lying and getting up again - beside the lab's dance.
 const getup_clip_frames: usize = 1080;
-const getup_clip_path: []const u8 = "examples/geno_ppo/getup.zclip";
 
 /// One of the minute's four cuts: frames [first, first + count) of the capture at `path`.
 pub const MinuteCut = struct {
@@ -8700,144 +8561,14 @@ pub const MinuteCut = struct {
 
 /// THE MINUTE's FOUR CUTS (`robot_lab.GenoMotion.one_minute`), in its clips' order - the dance from 5 s for 20 s, the
 /// whole fall and get-up, 11 s of walking and of running from each take's second second: the captures and frames the
-/// trainer's four clips are baked from (the baking test's cuts), and that a kinematic flow learns the same motion from.
+/// trainer's four clips are baked from (their rows' windows in assets/assets.zon), and that a kinematic flow learns the
+/// same motion from.
 pub const minute_cuts = [4]MinuteCut{
     .{ .path = "assets/lafan1/dance1_subject2.bvh", .first = train_clip_first, .count = lab_clip_frames },
     .{ .path = "assets/lafan1/fallAndGetUp2_subject2.bvh", .first = 0, .count = getup_clip_frames },
     .{ .path = "assets/lafan1/walk1_subject2.bvh", .first = 120, .count = 660 },
     .{ .path = "assets/lafan1/run1_subject2.bvh", .first = 120, .count = 660 },
 };
-
-/// One cut of a copied capture as the runs take it: frames [first, first + count) of `whole`, each rested on the floor
-/// (`restClipOnFloor`), baked (`dance.Clip.toBytes`) and held byte-equal to the file at `path`. A missing or stale file
-/// is rewritten and the cut reported not current, so the test fails once and the new clip arrives as a diff.
-fn bakeCut(
-    gpa: Allocator,
-    io: Io,
-    model: *const rbt.Model,
-    probe: *rbt.Data,
-    whole: *const dance.Clip,
-    first: usize,
-    count: usize,
-    path: []const u8,
-) !bool {
-    var cut: dance.Clip = try whole.window(first, count);
-    defer cut.deinit();
-    _ = restClipOnFloor(model, probe, &cut, 0.001);
-    const baked: []u8 = try cut.toBytes(gpa);
-    defer gpa.free(baked);
-    const stored: ?[]u8 = readAsset(gpa, io, path) catch null;
-    defer if (stored) |bytes| gpa.free(bytes);
-    const current: bool = if (stored) |bytes| eql(u8, bytes, baked) else false;
-    if (current) {
-        return true;
-    }
-    const file: Io.File = try Io.Dir.cwd().createFile(io, path, .{});
-    defer file.close(io);
-    try file.writeStreamingAll(io, baked);
-    report.print("\n  {s} was {s} - rebaked ({d} bytes); review the diff and run again\n", .{
-        path,
-        if (stored == null) "missing" else "stale",
-        baked.len,
-    });
-    return false;
-}
-
-test "robot_geno: Geno's clips - the dance, the whole get-up, walking and running, and their mirror images, baked" {
-    // The GPU page trains SuperTrack on Geno over the stretch where the servo alone falls within a second or so
-    // (its first 5 s it already keeps up with) - so learning has room to show; the training lab trains PPO from
-    // the same moment, for twice as long; and a two-clip run trains SuperTrack on that dance and on the whole fall
-    // and get-up take at once. Each capture copied onto Geno, cut, lifted onto the floor frame by frame, and baked as
-    // the pages and the trainer embed them (`bakeCut`). The trainer's four clips are baked mirrored too - the same cut
-    // of the capture's mirror image (`copyMirroredClip`), one more clip each that a run may train on. Held byte-equal
-    // like the model fixture: when missing or stale a clip is rewritten here and the test fails once, so a changed
-    // clip arrives as a diff.
-    const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
-    defer doc.deinit();
-    var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
-    defer robot.deinit();
-    var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, .{
-        .gravity = vec(0, 0, -9.81),
-        .timestep = 1.0 / 60.0,
-        .max_contacts = 256,
-    });
-    defer imported.deinit();
-    const m: *const rbt.Model = &imported.model;
-    var bind: Posed = try readPose(gpa, bind_bvh);
-    defer bind.deinit(gpa);
-    var probe: rbt.Data = try .init(gpa, m);
-    defer probe.deinit();
-    // Each capture's cuts: frames [first, first + count) of the take copied onto Geno, the file each is baked to, and
-    // the file its mirror image is baked to, for the trainer's clips. The takes are subject 2's, Geno's skeleton, so
-    // one bind pose copies them all.
-    const Cut = struct { first: usize, count: usize, path: []const u8, mirrored_path: ?[]const u8 = null };
-    const Capture = struct { path: []const u8, cuts: []const Cut };
-    const captures = [_]Capture{
-        .{ .path = "assets/lafan1/dance1_subject2.bvh", .cuts = &.{
-            .{ .first = train_clip_first, .count = train_clip_frames, .path = train_clip_path },
-            .{
-                .first = train_clip_first,
-                .count = lab_clip_frames,
-                .path = lab_clip_path,
-                .mirrored_path = "examples/geno_ppo/dance_mirrored.zclip",
-            },
-        } },
-        .{ .path = "assets/lafan1/fallAndGetUp2_subject2.bvh", .cuts = &.{
-            .{
-                .first = 0,
-                .count = getup_clip_frames,
-                .path = getup_clip_path,
-                .mirrored_path = "examples/geno_ppo/getup_mirrored.zclip",
-            },
-        } },
-        // The rest of the minute (`robot_lab.GenoMotion.one_minute`): 11 s of walking and 11 s of running, from the
-        // second second of each take - its first is the capture's start, standing still. With the dance's 20 and
-        // the get-up's 18, sixty seconds of motion.
-        .{ .path = "assets/lafan1/walk1_subject2.bvh", .cuts = &.{
-            .{
-                .first = 120,
-                .count = 660,
-                .path = "examples/geno_ppo/walk.zclip",
-                .mirrored_path = "examples/geno_ppo/walk_mirrored.zclip",
-            },
-        } },
-        .{ .path = "assets/lafan1/run1_subject2.bvh", .cuts = &.{
-            .{
-                .first = 120,
-                .count = 660,
-                .path = "examples/geno_ppo/run.zclip",
-                .mirrored_path = "examples/geno_ppo/run_mirrored.zclip",
-            },
-        } },
-    };
-    var all_current: bool = true;
-    for (captures) |capture_spec| {
-        const capture_bytes: []u8 = readAsset(gpa, threaded.io(), capture_spec.path) catch return error.SkipZigTest;
-        defer gpa.free(capture_bytes);
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, capture_bytes, null);
-        defer capture.deinit();
-        var whole: dance.Clip = try copyClip(gpa, &imported, bind, capture);
-        defer whole.deinit();
-        var whole_mirrored: dance.Clip = try copyMirroredClip(gpa, &imported, bind, capture);
-        defer whole_mirrored.deinit();
-        for (capture_spec.cuts) |cut_spec| {
-            const io: Io = threaded.io();
-            const current: bool =
-                try bakeCut(gpa, io, m, &probe, &whole, cut_spec.first, cut_spec.count, cut_spec.path);
-            all_current = all_current and current;
-            const mirrored_path: []const u8 = cut_spec.mirrored_path orelse continue;
-            const mirrored_current: bool =
-                try bakeCut(gpa, io, m, &probe, &whole_mirrored, cut_spec.first, cut_spec.count, mirrored_path);
-            all_current = all_current and mirrored_current;
-        }
-    }
-    try expect(all_current);
-}
 
 /// A direction or place across the capture's midline, as the test writes it for itself: x to -x. In the robot's world
 /// too - z up, turned there about x (`y_up_to_z_up`), which the reflection leaves alone.
@@ -8861,11 +8592,7 @@ test "robot_geno: a mirrored clip on Geno - every body turned and placed as its 
     //   - each body is where its partner was, reflected: its bones are its partner's, read through the mirror;
     //   - each foot's lowest point is its partner's: its shapes are its partner's too.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var document: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer document.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &document);
@@ -8887,21 +8614,19 @@ test "robot_geno: a mirrored clip on Geno - every body turned and placed as its 
     const left_toe: usize = imported.bodyIndex("LeftToeBase") orelse return error.BodyMissingFromModel;
     const right_foot: usize = imported.bodyIndex("RightFoot") orelse return error.BodyMissingFromModel;
     const right_toe: usize = imported.bodyIndex("RightToeBase") orelse return error.BodyMissingFromModel;
-    const Cut = struct { path: []const u8, first: usize, count: usize };
+    const Cut = struct { take: assets.Asset, first: usize, count: usize };
     const cuts = [_]Cut{
-        .{ .path = "assets/lafan1/dance1_subject2.bvh", .first = train_clip_first, .count = lab_clip_frames },
-        .{ .path = "assets/lafan1/fallAndGetUp2_subject2.bvh", .first = 0, .count = getup_clip_frames },
-        .{ .path = "assets/lafan1/walk1_subject2.bvh", .first = 120, .count = 660 },
-        .{ .path = "assets/lafan1/run1_subject2.bvh", .first = 120, .count = 660 },
+        .{ .take = assets.dance1, .first = train_clip_first, .count = lab_clip_frames },
+        .{ .take = assets.fall_and_get_up, .first = 0, .count = getup_clip_frames },
+        .{ .take = assets.walk, .first = 120, .count = 660 },
+        .{ .take = assets.run, .first = 120, .count = 660 },
     };
     const axes = [3]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) };
     var worst_turn: f32 = 0;
     var worst_place: f32 = 0;
     var worst_foot: f32 = 0;
     for (cuts) |cut| {
-        const bytes: []u8 = readAsset(gpa, io, cut.path) catch return error.SkipZigTest;
-        defer gpa.free(bytes);
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+        var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cut.take.bytes());
         defer capture.deinit();
         // The partners and corrections the mirrored clip was made with: the same capture and model, the same mirror.
         var mirror: CaptureMirror = try .init(gpa, capture, &imported);
@@ -9001,13 +8726,8 @@ test "robot_geno: the GPU page's SuperTrack, on its CPU twin - how jittery is th
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     for ([_]f32{ 0.0, 1.0 }) |smooth| {
         var recipe: HoldRecipe = page_recipe;
         recipe.w_smooth = smooth;
@@ -9074,13 +8794,8 @@ test "robot_geno: D4 - a policy cloned from the teacher, judged in the real simu
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -9096,7 +8811,7 @@ test "robot_geno: D4 - a policy cloned from the teacher, judged in the real simu
     const m: *rbt.Model = &imported.model;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     // The dance from 5 s, for 10 s, lifted onto the floor - geno_train's stretch.
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
@@ -9296,11 +9011,11 @@ pub const Motion = enum {
     /// The whole fall-and-get-up: standing, falling, lying on the floor, and rising again.
     getup,
 
-    /// The capture the motion is copied from.
-    fn capturePath(motion: Motion) []const u8 {
+    /// The capture the motion is copied from: its baked take, from the asset table (assets/assets.zon).
+    fn capture(motion: Motion) assets.Asset {
         return switch (motion) {
-            .dance_5_15, .dance => "assets/lafan1/dance1_subject2.bvh",
-            .getup => "assets/lafan1/fallAndGetUp2_subject2.bvh",
+            .dance_5_15, .dance => assets.dance1,
+            .getup => assets.fall_and_get_up,
         };
     }
 
@@ -9319,20 +9034,18 @@ pub const Motion = enum {
 /// the model's address stays put for everything that borrows it (runs, fleets, trainers).
 pub const GenoTask = struct {
     gpa: Allocator,
-    /// The model's XML text, OWNED: the parsed document - and through it every body and joint name the robot
-    /// and the model hand out - are slices into it, not copies. Freed last.
-    model_text: []u8,
+    /// The model's XML text, the asset table's (`geno_xml`): the parsed document - and through it every body and joint
+    /// name the robot and the model hand out - are slices into it, not copies. It lives as long as the process.
+    model_text: []const u8,
     doc: codecs.xml.Document,
     robot: mjcf.Robot,
     imported: robot_mjcf.Imported,
     clip: dance.Clip,
 
-    /// Null when the model or the motion's capture is not on disk (the tests skip then).
-    pub fn init(gpa: Allocator, io: Io, motion: Motion) !?*GenoTask {
-        const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return null;
-        errdefer gpa.free(model_text);
-        const capture_bytes: []u8 = readAsset(gpa, io, motion.capturePath()) catch return null;
-        defer gpa.free(capture_bytes);
+    /// Geno's model and the motion's capture both come from the asset table, so a program that makes a task embeds them
+    /// (`assets` in its row of build.zig) and a test reads them.
+    pub fn init(gpa: Allocator, motion: Motion) !*GenoTask {
+        const model_text: []const u8 = assets.geno_xml.bytes();
         const self: *GenoTask = try gpa.create(GenoTask);
         errdefer gpa.destroy(self);
         var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
@@ -9361,7 +9074,7 @@ pub const GenoTask = struct {
         const m: *rbt.Model = &self.imported.model;
         var bind: Posed = try readPose(gpa, bind_bvh);
         defer bind.deinit(gpa);
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, capture_bytes, null);
+        var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, motion.capture().bytes());
         defer capture.deinit();
         self.clip = try copyClip(gpa, &self.imported, bind, capture);
         errdefer self.clip.deinit();
@@ -9388,7 +9101,6 @@ pub const GenoTask = struct {
         self.imported.deinit();
         self.robot.deinit();
         self.doc.deinit();
-        gpa.free(self.model_text);
         gpa.destroy(self);
     }
 };
@@ -9658,13 +9370,8 @@ test "robot_geno: D5 recorder - each observation's last action is what DReCon's 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -9680,7 +9387,7 @@ test "robot_geno: D5 recorder - each observation's last action is what DReCon's 
     const m: *rbt.Model = &imported.model;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -9752,13 +9459,8 @@ test "robot_geno: D5 step 2 - the teacher's decisions replayed through DReCon's 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const model_text: []u8 = readAsset(gpa, threaded.io(), model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const dance_bytes: []u8 = readAsset(gpa, threaded.io(), "assets/lafan1/dance1_subject2.bvh") catch
-        return error.SkipZigTest;
-    defer gpa.free(dance_bytes);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const dance_bytes: []const u8 = assets.dance1.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -9774,7 +9476,7 @@ test "robot_geno: D5 step 2 - the teacher's decisions replayed through DReCon's 
     const m: *rbt.Model = &imported.model;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, dance_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_bytes);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
     defer clip.deinit();
@@ -9878,9 +9580,7 @@ test "robot_geno: D5 (i) - the teacher's decisions replayed in the trainer's fle
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
@@ -9995,9 +9695,7 @@ test "robot_geno: D5 (ii) - the teacher's label at a state: how much is signal, 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     var run: ServoRun = undefined;
@@ -10125,9 +9823,7 @@ test "robot_geno: D5 (ii-b) - how much does the teacher's label depend on the pl
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     var run: ServoRun = undefined;
@@ -10238,9 +9934,7 @@ test "robot_geno: D5.5 - calibrating perturbed starts: how often the servo alone
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     var run: ServoRun = undefined;
@@ -10306,16 +10000,14 @@ test "robot_geno: ON.2.1 - feasibility: can the servo alone, or the teacher, tra
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const cap: usize = 240;
     for ([_]Motion{ .getup, .dance }) |motion| {
-        const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), motion)) orelse return error.SkipZigTest;
+        const task: *GenoTask = try GenoTask.init(gpa, motion);
         defer task.deinit();
         const m: *rbt.Model = &task.imported.model;
         const clip: *const dance.Clip = &task.clip;
         const head: usize = for (task.imported.names, 0..) |name, body| {
-            if (std.mem.eql(u8, name, "Head")) {
+            if (eql(u8, name, "Head")) {
                 break body;
             }
         } else return error.NoHead;
@@ -10407,14 +10099,12 @@ test "robot_geno: ON.2.1b - the floor-to-crouch lift: a search problem or a phys
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .getup)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .getup);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clip: *const dance.Clip = &task.clip;
     const head: usize = for (task.imported.names, 0..) |name, body| {
-        if (std.mem.eql(u8, name, "Head")) {
+        if (eql(u8, name, "Head")) {
             break body;
         }
     } else return error.NoHead;
@@ -10546,16 +10236,15 @@ const LiftVariant = struct {
 /// same frames, and how far below the reference's head it runs on average.
 fn floorLift(
     gpa: Allocator,
-    io: Io,
     label: []const u8,
     variants: []const LiftVariant,
 ) !void {
-    const task: *GenoTask = (try GenoTask.init(gpa, io, .getup)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .getup);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clip: *const dance.Clip = &task.clip;
     const head: usize = for (task.imported.names, 0..) |name, body| {
-        if (std.mem.eql(u8, name, "Head")) {
+        if (eql(u8, name, "Head")) {
             break body;
         }
     } else return error.NoHead;
@@ -10656,9 +10345,7 @@ test "robot_geno: ON.2.1c - the floor lift with EVERY joint in the plan" {
     if (!report.requested()) {
         return error.SkipZigTest;
     }
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    try floorLift(testing_allocator, threaded.io(), "ON.2.1c", &.{
+    try floorLift(testing_allocator, "ON.2.1c", &.{
         .{ .name = "E every joint", .every_joint = true, .armature = standing_armature },
         .{ .name = "F every joint + armature 0.5", .every_joint = true, .armature = 0.5 },
     });
@@ -10683,9 +10370,7 @@ test "robot_geno: ON.2.1d - the floor lift with GRAVITY in the teacher's cost" {
     if (!report.requested()) {
         return error.SkipZigTest;
     }
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    try floorLift(testing_allocator, threaded.io(), "ON.2.1d", &.{
+    try floorLift(testing_allocator, "ON.2.1d", &.{
         .{
             .name = "G DReCon's joints + gravity",
             .every_joint = false,
@@ -10717,9 +10402,7 @@ test "robot_geno: ON.2.1e - the floor lift with gravity HINGED (as the teacher n
     if (!report.requested()) {
         return error.SkipZigTest;
     }
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    try floorLift(testing_allocator, threaded.io(), "ON.2.1e", &.{
+    try floorLift(testing_allocator, "ON.2.1e", &.{
         .{
             .name = "G' DReCon's joints + hinged gravity",
             .every_joint = false,
@@ -10757,9 +10440,7 @@ test "robot_geno: ON.2.1f - the floor lift with gravity only where the shape is 
     if (!report.requested()) {
         return error.SkipZigTest;
     }
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    try floorLift(testing_allocator, threaded.io(), "ON.2.1f", &.{
+    try floorLift(testing_allocator, "ON.2.1f", &.{
         .{
             .name = "G'' DReCon's joints + the root's height and tilt",
             .every_joint = false,
@@ -10791,9 +10472,7 @@ test "robot_geno: ON.2.1g - the floor lift with gravity on the body's AXIS (one 
     if (!report.requested()) {
         return error.SkipZigTest;
     }
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    try floorLift(testing_allocator, threaded.io(), "ON.2.1g", &.{
+    try floorLift(testing_allocator, "ON.2.1g", &.{
         .{
             .name = "DReCon's joints + axis gravity",
             .every_joint = false,
@@ -10829,9 +10508,7 @@ test "robot_geno: ON.2.1h - the floor lift with axis gravity GATED by the refere
     if (!report.requested()) {
         return error.SkipZigTest;
     }
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    try floorLift(testing_allocator, threaded.io(), "ON.2.1h", &.{
+    try floorLift(testing_allocator, "ON.2.1h", &.{
         .{
             .name = "DReCon's joints + axis gravity, posture-gated",
             .every_joint = false,
@@ -10861,10 +10538,8 @@ test "robot_geno: ON.0b - which limit of the one failure criterion ends the serv
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     for ([_]Motion{ .dance, .getup }) |motion| {
-        const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), motion)) orelse return error.SkipZigTest;
+        const task: *GenoTask = try GenoTask.init(gpa, motion);
         defer task.deinit();
         const clip: *const dance.Clip = &task.clip;
         var run: ServoRun = undefined;
@@ -10927,9 +10602,7 @@ test "robot_geno: ON.0b - which limit ends the TEACHER's dance runs?" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance);
     defer task.deinit();
     const clip: *const dance.Clip = &task.clip;
     var run: ServoRun = undefined;
@@ -10989,13 +10662,11 @@ test "robot_geno: T2 - where would a worst-body limit end the servo's and the te
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const candidates = [_]f32{ 0.4, 0.5, 0.6, 0.7, 0.8, 1.0 };
     const low_root: f32 = 0.5; // metres: the reference's root below this is "lying low"
     const run_frames: usize = 300; // 5 s at 60 Hz
     for ([_]Motion{ .dance, .getup }) |motion| {
-        const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), motion)) orelse return error.SkipZigTest;
+        const task: *GenoTask = try GenoTask.init(gpa, motion);
         defer task.deinit();
         const clip: *const dance.Clip = &task.clip;
         var run: ServoRun = undefined;
@@ -11110,13 +10781,11 @@ test "robot_geno: T4 - how much should the teacher weigh the root's drift?" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const weights = [_]f32{ 0.3, 1.0, 2.0 };
     const names = [_][]const u8{ "drift weight 0.3", "drift weight 1.0", "drift weight 2.0" };
 
     // The dance.
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance);
     defer task.deinit();
     var run: ServoRun = undefined;
     try run.init(gpa, &task.imported, floor_friction);
@@ -11171,7 +10840,7 @@ test "robot_geno: T4 - how much should the teacher weigh the root's drift?" {
     variants[weights.len] = variants[0];
     variants[weights.len].name = "drift weight 0.3, WITHOUT T2/T3 limits in the teacher's check";
     variants[weights.len].without_t2_t3_limits = true;
-    try floorLift(gpa, threaded.io(), "T4 lift", &variants);
+    try floorLift(gpa, "T4 lift", &variants);
 }
 
 test "robot_geno: F1 - the judge's servo baseline on the 10-second dance" {
@@ -11189,9 +10858,7 @@ test "robot_geno: F1 - the judge's servo baseline on the 10-second dance" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const starts: []usize = try robot_track.evenStarts(gpa, &task.clip, 30);
     defer gpa.free(starts);
@@ -11228,9 +10895,7 @@ test "robot_geno: the servo on robot.zig's floor contacts against the physics en
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const starts: []usize = try robot_track.evenStarts(gpa, &task.clip, 30);
     defer gpa.free(starts);
@@ -11310,8 +10975,6 @@ test "robot_geno: F3b - the paper's failure rule against ours, servo and teacher
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const paper_rule: robot_track.Termination = .{
         .pose_position = 1.0e30,
         .pose_rotation = 1.0e30,
@@ -11324,7 +10987,7 @@ test "robot_geno: F3b - the paper's failure rule against ours, servo and teacher
 
     // The servo alone, both clips.
     for ([_]Motion{ .dance_5_15, .getup }) |motion| {
-        const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), motion)) orelse return error.SkipZigTest;
+        const task: *GenoTask = try GenoTask.init(gpa, motion);
         defer task.deinit();
         const starts: []usize = try robot_track.evenStarts(gpa, &task.clip, 30);
         defer gpa.free(starts);
@@ -11350,7 +11013,7 @@ test "robot_geno: F3b - the paper's failure rule against ours, servo and teacher
     }
 
     // The teacher on the dance.
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     var run: ServoRun = undefined;
     try run.init(gpa, &task.imported, floor_friction);
@@ -11401,9 +11064,7 @@ test "robot_geno: F3 - the servo alone, with and without velocity feedforward" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const starts: []usize = try robot_track.evenStarts(gpa, &task.clip, 30);
     defer gpa.free(starts);
@@ -11446,14 +11107,12 @@ test "robot_geno: T3 revisit - what would end the teacher's rise from the floor?
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .getup)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .getup);
     defer task.deinit();
     const clip: *const dance.Clip = &task.clip;
     const names: []const []const u8 = task.imported.names;
     const head: usize = for (names, 0..) |name, body| {
-        if (std.mem.eql(u8, name, "Head")) {
+        if (eql(u8, name, "Head")) {
             break body;
         }
     } else return error.NoHead;
@@ -11535,9 +11194,7 @@ test "robot_geno: T4b - the teacher's early warning without the event limits" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance);
     defer task.deinit();
     var run: ServoRun = undefined;
     try run.init(gpa, &task.imported, floor_friction);
@@ -11553,7 +11210,7 @@ test "robot_geno: T4b - the teacher's early warning without the event limits" {
         report.print(" {d:.2} s from {d};", .{ _f32(held) / 60.0, from });
     }
     report.print(" mean {d:.2} s", .{_f32(frames) / _f32(planner_starts.len) / 60.0});
-    try floorLift(gpa, threaded.io(), "T4b lift", &.{
+    try floorLift(gpa, "T4b lift", &.{
         .{
             .name = "d5_teacher, warning without the event limits",
             .every_joint = false,
@@ -11572,9 +11229,7 @@ test "robot_geno: FailureCheck's error IS the fleet's - every field, velocities 
     // its reference at the state's frame) and through FailureCheck must agree in EVERY field. Until Sep 26 the
     // check posed only the reference's positions, so its velocity terms read whatever the judge last held.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
@@ -11680,11 +11335,7 @@ test "robot_geno: the copy turned around - the get-up read back is the flow's ow
     // his fall a frame of the flow's (`flowPoseOfRagdoll`) whose head, decoded on the flow's skeleton, is where his
     // is. Geno is built as a trainer builds him: the standing armature on his ball joints, his physics options.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const model_text: []u8 = readAsset(gpa, io, model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -11698,9 +11349,8 @@ test "robot_geno: the copy turned around - the get-up read back is the flow's ow
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    const getup_path: []const u8 = "assets/lafan1/fallAndGetUp2_subject2.bvh";
-    const bytes: []u8 = readAsset(gpa, io, getup_path) catch return error.SkipZigTest;
-    defer gpa.free(bytes);
+    // The get-up's text: copied onto Geno as the clips are, and read as the flow reads a take (`readTake`).
+    const bytes: []const u8 = assets.fall_and_get_up_bvh.bytes();
     var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
     defer capture.deinit();
     var clip: dance.Clip = try copyClip(gpa, &imported, bind, capture);
@@ -11944,9 +11594,7 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
     // before - every step's active rows the same across each difference (`DecisionProbe`). And the record replays its
     // decision to the bit (`stepStartRemade`, then `rbt.step`).
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -12236,9 +11884,7 @@ test "robot_geno: a decision backwards - the state, the choice and the actions b
 /// middle - or, from the own pose, at the start pose's own command: the body held as it is.
 fn expectPoseCommandedDecisionBackward(command: robot_track.CommandForm) !void {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -12552,9 +12198,7 @@ test "robot_geno: a window's action gradient - SuperMimic's tracking after each 
     // random directions in: every choice at once; the first decision's alone, whose gradient crosses every carry; the
     // start's state, the action given before it and the filter's state - each extrapolated from h and 3h as N1d's.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -12874,7 +12518,7 @@ test "robot_geno: a window of the fleet's own steps - kept, cut where episodes e
     const gpa: Allocator = testing_allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     // The model as the backward takes it (N2's test): each row's inertia the reference pose's, the solve converged.
@@ -13346,9 +12990,7 @@ test "robot_geno: a window's objective with survival - its slope in the choices 
     // at the unperturbed window's through the differences). Against central differences of the decisions taken again
     // (`SurvivalProbe`), along random directions in every choice at once, extrapolated from h and 3h as N2's.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -13575,9 +13217,7 @@ test "robot_geno: a window commanded by pose - its objective's slope in the choi
     // the window's backward give the gradient of the objective the probe takes again - central differences along
     // random directions in every choice at once, N4a's bar?
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -13739,9 +13379,7 @@ test "robot_geno: the reward's joint-limit penalty in the tracking - its own val
     // the bit; and the positions' gradients differ by the penalty's slope - central differences of the reward's
     // penalty along random directions in the positions' tangents (`rbt.integratePos`).
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const fleet: *robot_track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
@@ -13824,9 +13462,7 @@ test "robot_geno: the get-up take's lies by its root agree with its lies by its 
     // points up. The two must agree at every lying frame but those at a lie's edge - a front within 0.1 of the half,
     // where two readings a few degrees apart may part.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const task: *GenoTask = (try GenoTask.init(gpa, threaded.io(), .getup)) orelse return error.SkipZigTest;
+    const task: *GenoTask = try GenoTask.init(gpa, .getup);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clip: *const dance.Clip = &task.clip;

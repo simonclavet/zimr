@@ -41,6 +41,8 @@
         .{ .name = "run", .bvh = "assets/lafan1/run1_subject2.bvh" },
         // The second dance, whole.
         .{ .name = "dance2", .bvh = "assets/lafan1/dance2_subject2.bvh" },
+        // The first dance, whole: what Geno's tasks copy (`robot_geno.GenoTask`) - the dance and its 5 s to 15 s.
+        .{ .name = "dance1", .bvh = "assets/lafan1/dance1_subject2.bvh" },
     },
     // A robot's clip (src/robot_bake_clip.zig, ZCLIP001), kept in the tree (store `tree`): programs embed the
     // checked-in file; `asset-corpus` bakes each afresh and fails on a file that is not that bake, and
@@ -90,9 +92,12 @@
         .{ .name = "dance1_fbx", .path = "assets/dance1_subject2.fbx" },
         // A static mesh as FBX, with no skeleton: the FBX reader's fixture for refusing to invent one.
         .{ .name = "static_mesh_fbx", .path = "assets/sample.fbx" },
-        // LAFAN1's walk and its fall and get-up as their text, for the readers of BVH text (character_flow.readTake);
+        // LAFAN1's walk and its fall and get-up as their text, for the readers of BVH text (`character_flow.readTake`);
         // the same captures baked are the takes `walk` and `fall_and_get_up`.
         .{ .name = "walk_bvh", .path = "assets/lafan1/walk1_subject2.bvh" },
         .{ .name = "fall_and_get_up_bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
+        // The running and the first dance as their text, for Geno's joint ranges (`robot_geno.measureRanges`).
+        .{ .name = "run_bvh", .path = "assets/lafan1/run1_subject2.bvh" },
+        .{ .name = "dance1_bvh", .path = "assets/lafan1/dance1_subject2.bvh" },
     },
 }

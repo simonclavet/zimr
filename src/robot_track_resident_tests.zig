@@ -6482,10 +6482,8 @@ fn fillWithSine(numbers: []f32, size: f32, phase: f32) void {
 /// And the comparison compared something: some row pushed in the decision, the choice's cotangent is not all zero, and
 /// neither are the two gradients at its end.
 fn expectTwinDecisionBackwardIsTheFleets(gpa: Allocator, command: track.CommandForm) !void {
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const task: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     // The rows' backward holds each row's inertia: the reference pose's (`rbt.contactRowsBackward`).
@@ -6690,7 +6688,7 @@ fn expectTwinWindowBackwardIsTheFleets(
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const task: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     // The rows' backward holds each row's inertia: the reference pose's (`rbt.contactRowsBackward`).
@@ -6830,10 +6828,8 @@ test "robot_track_resident: the kept walk's guard - a step's rows made otherwise
     // first step would not do: what flows back from it is the window's start's, no choice's) - an answer is never put
     // back on another step's rows without a word. Every other world's every gradient is finite.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const task: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -6908,10 +6904,8 @@ test "robot_track_resident: the simulator's gradient - a round's window walked b
     //                   target blended into the action before at the learner's filters
     //     the weights   the policy's moved and are finite; the world model's are as they were seeded
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const task: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     // The rows' backward holds each row's inertia: the reference pose's (`rbt.contactRowsBackward`).
@@ -7059,10 +7053,8 @@ test "robot_track_resident: the simulator's gradient regressing in the choice's 
     // 1 - every label read back from the kit's rows is the drawn choice's target exactly, not blended into the action
     // before; and the round's labels' distance is the plain mean square of target less policy alone over the window.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const task: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -7155,10 +7147,8 @@ test "robot_track_resident: the condition's backward - the goal and state, back 
     // differences of W along random directions in each. W is linear in the velocities, smooth in the positions; the
     // features are f32, so the bar is a thousandth of the slope.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const task: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const fleet: *track.Fleet = try .init(gpa, m, &.{&task.clip}, .{
@@ -7303,10 +7293,8 @@ test "robot_track_resident: the simulator's gradient with its critic - the ends 
     //                    critic first given a shape, fit to values drawn at random. f32 through a ceiling of 294: the
     //                    bar is a hundredth of the slope
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     const task: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(gpa, threaded.io(), .dance_5_15)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(gpa, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;

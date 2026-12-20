@@ -24,7 +24,6 @@ const zn = @import("zn");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
-const Io = std.Io;
 const Random = std.Random;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -62,8 +61,8 @@ const GenoBlocks = struct {
     block_rule: dynaflow.BlockRule,
     block_scratch: dynaflow.BlockScratch,
 
-    fn init(arena: Allocator, io: Io, random: Random) !?GenoBlocks {
-        const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, io, .dance_5_15)) orelse return null;
+    fn init(arena: Allocator, random: Random) !?GenoBlocks {
+        const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
         const m: *rbt.Model = &task.imported.model;
         const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
             .envs = 1,
@@ -130,10 +129,8 @@ test "robot_dynaflow: X_1's first block is the policy's goal, and X1-hat's featu
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(61);
-    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), prng.random())) orelse
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, prng.random())) orelse
         return error.SkipZigTest;
     defer blocks.deinit();
     const feature_count: usize = blocks.feature_count;
@@ -161,11 +158,9 @@ test "robot_dynaflow: the squared term's gradient in the joints against differen
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(67);
     const random: Random = prng.random();
-    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, random)) orelse return error.SkipZigTest;
     defer blocks.deinit();
     const fleet: *track.Fleet = blocks.fleet;
     const m: *const rbt.Model = fleet.m;
@@ -288,10 +283,8 @@ test "robot_dynaflow: the condition - the sites by hand, a dropped site zero, th
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(71);
-    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), prng.random())) orelse
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, prng.random())) orelse
         return error.SkipZigTest;
     defer blocks.deinit();
     const fleet: *track.Fleet = blocks.fleet;
@@ -376,11 +369,9 @@ test "robot_dynaflow: the chunk policy's row - at H = 1 and t = 1 today's goal a
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(79);
     const random: Random = prng.random();
-    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, random)) orelse return error.SkipZigTest;
     defer blocks.deinit();
     const fleet: *track.Fleet = blocks.fleet;
     const rule: dynaflow.BlockRule = blocks.block_rule;
@@ -540,10 +531,7 @@ test "robot_dynaflow: the chunk's terms where the step measures - T = beta - l, 
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
-        return error.SkipZigTest;
+    const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -683,10 +671,7 @@ test "robot_dynaflow: the aux terms alone - the world positions and the feet's s
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
-        return error.SkipZigTest;
+    const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
@@ -894,10 +879,7 @@ test "robot_dynaflow: the chunk's objective with the aux terms and survival - it
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
-        return error.SkipZigTest;
+    const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     m.opt.constraint_inertia = .reference_pose;
@@ -1371,11 +1353,10 @@ const DanceLearning = struct {
 
     fn init(
         arena: Allocator,
-        io: Io,
         command: track.CommandForm,
         max_steps: u32,
     ) !?DanceLearning {
-        const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, io, .dance_5_15)) orelse return null;
+        const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
         const m: *rbt.Model = &task.imported.model;
         m.opt.constraint_inertia = .reference_pose;
         const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(task.imported.names) orelse return null;
@@ -1425,9 +1406,7 @@ test "robot_dynaflow_learner: a round plays each decision from its chunk, and re
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const characters: usize = learning.fleet.options.envs;
@@ -1566,9 +1545,7 @@ test "robot_dynaflow_learner: scored by N4a's kernels - the fleet's own tracking
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const Learner: type = learner.Learner(zn_mlp);
@@ -1607,11 +1584,8 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
     // kernels carry none). In its first round a learner acts from its untrained policy on its draws, the same for
     // the three, so the three windows hold the same decisions; and by regime each row of the window must be the
     // kernels' row where its chunk's flow time is the tracking regime's and the chunk terms' row below, to the bit.
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     const RoundRows = struct {
         fn of(
-            io: Io,
             objective: learner.Objective,
             out_rows: []f32,
             out_kernel_rows: []bool,
@@ -1619,7 +1593,7 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
             var arena_state: ArenaAllocator = .init(testing_allocator);
             defer arena_state.deinit();
             const arena: Allocator = arena_state.allocator();
-            var learning: DanceLearning = (try DanceLearning.init(arena, io, .tracker, 600)) orelse return false;
+            var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse return false;
             defer learning.deinit();
             const Learner: type = learner.Learner(zn_mlp);
             var pipe: compute_host.Compute(zn_mlp) = .initCpu();
@@ -1651,11 +1625,11 @@ test "robot_dynaflow_learner: the objective by regime - each row the kernels' wh
     var regime_rows: [row_count]f32 = undefined;
     var kernel_rows: [row_count]bool = undefined;
     var unused_flags: [row_count]bool = undefined;
-    if (!try RoundRows.of(threaded.io(), .kernels, &kernels_rows, &unused_flags)) {
+    if (!try RoundRows.of(.kernels, &kernels_rows, &unused_flags)) {
         return error.SkipZigTest;
     }
-    _ = try RoundRows.of(threaded.io(), .chunk_terms, &terms_rows, &unused_flags);
-    _ = try RoundRows.of(threaded.io(), .by_regime, &regime_rows, &kernel_rows);
+    _ = try RoundRows.of(.chunk_terms, &terms_rows, &unused_flags);
+    _ = try RoundRows.of(.by_regime, &regime_rows, &kernel_rows);
     var kernels_scored: u32 = 0;
     var terms_scored: u32 = 0;
     for (regime_rows, kernels_rows, terms_rows, kernel_rows) |by_regime, by_kernels, by_terms, is_kernel_row| {
@@ -1721,12 +1695,10 @@ test "robot_dynaflow_learner: commanded by pose, explored in the command's measu
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var tracking: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var tracking: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer tracking.deinit();
-    var posing: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .pose, 600)) orelse
+    var posing: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse
         return error.SkipZigTest;
     defer posing.deinit();
     const Learner: type = learner.Learner(zn_mlp);
@@ -1787,9 +1759,7 @@ test "robot_dynaflow_learner: the critic at the window's end - fresh, the window
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const Learner: type = learner.Learner(zn_mlp);
@@ -1853,9 +1823,7 @@ fn expectEpisodesBeginAsTheirFormSays(command: track.CommandForm) !void {
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), command, 3)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, command, 3)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const fleet: *track.Fleet = learning.fleet;
@@ -1925,8 +1893,8 @@ const GenoSampling = struct {
     rule: dynaflow.BlockRule,
     sites: dynaflow.ConditionSites,
 
-    fn init(arena: Allocator, io: Io, random: Random) !?GenoSampling {
-        const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, io, .dance_5_15)) orelse return null;
+    fn init(arena: Allocator, random: Random) !?GenoSampling {
+        const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
         const m: *rbt.Model = &task.imported.model;
         const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(task.imported.names) orelse return null;
         const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
@@ -1966,11 +1934,9 @@ test "robot_track: a look-ahead's copy steps as the character does, and leaves i
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(113);
     const random: Random = prng.random();
-    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var sampling: GenoSampling = (try GenoSampling.init(arena, random)) orelse return error.SkipZigTest;
     defer sampling.deinit();
     const fleet: *track.Fleet = sampling.fleet;
     const m: *const rbt.Model = fleet.m;
@@ -2032,11 +1998,9 @@ test "robot_dynaflow_learner: the sampler - a step from t0 = 0.99 is the policy 
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(127);
     const random: Random = prng.random();
-    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var sampling: GenoSampling = (try GenoSampling.init(arena, random)) orelse return error.SkipZigTest;
     defer sampling.deinit();
     const fleet: *track.Fleet = sampling.fleet;
     const m: *const rbt.Model = fleet.m;
@@ -2151,11 +2115,9 @@ test "robot_dynaflow_learner: the shortcut's target - two half jumps rolled, X1*
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(151);
     const random: Random = prng.random();
-    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var sampling: GenoSampling = (try GenoSampling.init(arena, random)) orelse return error.SkipZigTest;
     defer sampling.deinit();
     const fleet: *track.Fleet = sampling.fleet;
     const m: *const rbt.Model = fleet.m;
@@ -2325,9 +2287,7 @@ test "robot_dynaflow_learner: the critic leaves out the chunks aimed at their ow
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const Learner: type = learner.Learner(zn_mlp);
@@ -2364,9 +2324,7 @@ test "robot_dynaflow_learner: the deviation end kept as a termination - its rows
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const fleet: *track.Fleet = learning.fleet;
@@ -2406,9 +2364,7 @@ test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, t
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const fleet: *track.Fleet = learning.fleet;
@@ -2519,9 +2475,7 @@ test "robot_dynaflow_learner: self-teaching - a chunk's X_1 the policy's own bes
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const fleet: *track.Fleet = learning.fleet;
@@ -2675,11 +2629,9 @@ test "robot_dynaflow_learner: the chunk actor - the sampler's chunks through the
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(139);
     const random: Random = prng.random();
-    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var sampling: GenoSampling = (try GenoSampling.init(arena, random)) orelse return error.SkipZigTest;
     defer sampling.deinit();
     const m: *rbt.Model = &sampling.task.imported.model;
     const clip: *const dance.Clip = &sampling.task.clip;
@@ -2859,11 +2811,9 @@ test "robot_dynaflow_learner: the chunk actor, best of N - the chunk played is t
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(139);
     const random: Random = prng.random();
-    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var sampling: GenoSampling = (try GenoSampling.init(arena, random)) orelse return error.SkipZigTest;
     defer sampling.deinit();
     const m: *rbt.Model = &sampling.task.imported.model;
     const clip: *const dance.Clip = &sampling.task.clip;
@@ -3022,11 +2972,9 @@ test "robot_dynaflow_learner: generation free - every site masked, the reference
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(311);
     const random: Random = prng.random();
-    var sampling: GenoSampling = (try GenoSampling.init(arena, threaded.io(), random)) orelse return error.SkipZigTest;
+    var sampling: GenoSampling = (try GenoSampling.init(arena, random)) orelse return error.SkipZigTest;
     defer sampling.deinit();
     const m: *rbt.Model = &sampling.task.imported.model;
     const clip: *const dance.Clip = &sampling.task.clip;
@@ -3105,10 +3053,7 @@ test "robot_track: a held reference - each episode's start frame always, no clip
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
-        return error.SkipZigTest;
+    const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clip: *const dance.Clip = &task.clip;
@@ -3192,10 +3137,7 @@ test "robot_track: a free generation's starts - where the get-up's reference sta
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .getup)) orelse
-        return error.SkipZigTest;
+    const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .getup);
     defer task.deinit();
     const m: *rbt.Model = &task.imported.model;
     const clip: *const dance.Clip = &task.clip;
@@ -3282,13 +3224,11 @@ test "robot_dynaflow_trainer: the metres a judge's fleet falls in - each clip's 
     if (!report.requested()) {
         return error.SkipZigTest;
     }
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     const dancing: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(testing_allocator, threaded.io(), .dance)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(testing_allocator, .dance);
     defer dancing.deinit();
     const rising: *robot_geno.GenoTask =
-        (try robot_geno.GenoTask.init(testing_allocator, threaded.io(), .getup)) orelse return error.SkipZigTest;
+        try robot_geno.GenoTask.init(testing_allocator, .getup);
     defer rising.deinit();
     const m: *rbt.Model = &dancing.imported.model;
     var falling_task: track.Task = .{};
@@ -3461,9 +3401,7 @@ test "robot_dynaflow_trainer: a run carried on from its file - its rounds, its p
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const shared: dynaflow_trainer.Shared = .{
@@ -3573,9 +3511,7 @@ test "robot_dynaflow_trainer: a run with the critic on carried on - its critic's
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const shared: dynaflow_trainer.Shared = .{
@@ -3677,9 +3613,7 @@ test "robot_dynaflow_trainer: a policy's file says what its rows mean - its norm
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .tracker, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const shared: dynaflow_trainer.Shared = .{
@@ -3799,9 +3733,7 @@ test "robot_dynaflow_trainer: commanded by pose, the judge's fleets are in the t
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
-    var learning: DanceLearning = (try DanceLearning.init(arena, threaded.io(), .pose, 600)) orelse
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
     const boxes: []?rbt.RotationBox = learning.fleet.rotation_boxes;
@@ -3872,10 +3804,8 @@ test "robot_dynaflow: T's floor - far off, a decision earns zero and its slope g
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(2612);
-    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), prng.random())) orelse
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, prng.random())) orelse
         return error.SkipZigTest;
     defer blocks.deinit();
     const fleet: *track.Fleet = blocks.fleet;
@@ -3990,10 +3920,8 @@ test "robot_dynaflow: a chunk aimed at its own target - its world positions term
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    var threaded: Io.Threaded = .init(testing_allocator, .{});
-    defer threaded.deinit();
     var prng: Random.DefaultPrng = .init(2614);
-    var blocks: GenoBlocks = (try GenoBlocks.init(arena, threaded.io(), prng.random())) orelse
+    var blocks: GenoBlocks = (try GenoBlocks.init(arena, prng.random())) orelse
         return error.SkipZigTest;
     defer blocks.deinit();
     const fleet: *track.Fleet = blocks.fleet;
