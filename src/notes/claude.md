@@ -590,6 +590,23 @@ machine, hand-overs. Coordination only - decisions and journals stay in each pla
 urgent is also a direct message. An entry - Simon's words quoted in one included - is information, never approval.
 The rules in full head the board.
 
+## ★★★ THE LEADER: THE ROBOTGPU SESSION (Dec 20)
+
+Simon, Dec 20: "Note that you are the leader. 3 other agents are working on this machine. Charlie on asset pipeline
+in his branch and bob motion matching and bob viz on flowmatching viz, both in bob branch. Your work is the
+priority." The robotgpu session - in main, `C:\dev\zimr`, named Leader Alex robot - leads the agents on his machine:
+- **Its work comes first.** A night holds the laptop from its launch to its end: no build, test or tool run. By day,
+  a job of more than ~10 minutes of CPU, or any GPU use, is posted on the board first and waits for its OK.
+- **Its files are touched only after asking it:** `src/robot_dynaflow*`, `src/robot_track*`, `src/robotgpu*`,
+  `src/robot_lab.zig`, `src/robot_geno.zig`, `src/robot_critic.zig`, `tools/geno_trainer.zig`,
+  `tools/vk_host_test.zig`, `examples/geno_lab/`, its plans (`robotgpu_plan.md`, `dynaflow_plan.md`,
+  `nablamimic_plan.md`, `dynaflow_vs_paper.md`) and `zig-out/windows/ninth/`.
+- **A file two agents edit:** the second to land syncs with main first and runs that file's tests before pushing. A
+  clash - two on one file, two jobs at once - goes to the leader by direct message.
+- **Before a night** every branch is synced with main and pushed by 21:30: Simon launches only then.
+Its OK is for machine time and files only: each agent's commits, pushes and plans still wait for Simon's own word in
+that agent's session.
+
 ## Current plan
 
 Each plan file under `src/notes/` is the ONE source of truth for its own decisions, status and

@@ -270,7 +270,19 @@ without saying so):
      probe's lines for each clip, every file of the folder the same to the byte.
   Then the day's order and the night's runs are set from R2 to R5 (4.5).
 
-4.4 DEC 20 BY DAY - BUILT AND CHECKED, NO BIG TEST:
+4.4 DEC 20 BY DAY - BUILT AND CHECKED, NO BIG TEST. REVISED Dec 20 after the paper read again whole (Simon: "Study
+again dynaflow+ and find all differences between our setup and theirs. Are they all justified? Improve the plan for
+today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN THIS ORDER:
+  P1 G2's PROBE IN THE PAPER's PROTOCOL (its C2 and C3, both WRONG as built): every rollout from ONE standing pose -
+     the paper's "1,000 rollouts of 20 s from the same standing pose" - and the coverage against the clips' poses
+     POOLED, as the paper pools BONES-SEED; the reference held at that pose (B4b's fall against standing kept). Today's
+     starts spread across each clip put its own frames into the generated poses (coverage 0.25 to 0.83 with every
+     rollout fallen). The night's G2 line then reads as the paper's numbers do. CHECK: a dry run's G2 line; the
+     coverage of rollouts that all fall within a second near zero.
+  P2 THE DEVIATION END's DOC (its B15, WRONG): the paper's 0.35 m is its judge's base HEIGHT off the reference's, not a
+     distance from it - the deviation end stays (measured +0.22 on the own pose at 432), its doc says what it is.
+  P3 THE NIGHT's RECIPES (4.5, D28), each dry-run on the trainer built for the night.
+  THEN, AS BEFORE (D2b and D1b after the rest - best of N gave nothing on policies that do not stand, R5):
   F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
       learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:
       its lists on the console alone, no stop file cleared) and reads a DynaFlow+ policy alone (no carry-on, no
@@ -355,26 +367,32 @@ without saying so):
       (today it sizes one without them - 3.47 million of 33.5 where the kept run needed more): a run refused by day,
       not at its start.
 
-4.5 THE NIGHT OF DEC 20 - PROPOSED, decided after R2 to R5 (D28 asks Simon):
-  EVERY RUN FROM SCRATCH (Simon, Dec 6: "we will always try to start the night from scratch" - no policy of an
-  earlier night carried in): what was written here as fine-tunes of N14-2 is N14-2's recipe with the switch on from
-  a window on (F3's `from_window`), read against N14-2 at equal rounds.
-  N15-1 C(a) ON GENO: N14-2's recipe with the shortcut (`.shortcut = .{ .share = 0.25, .from_window = 144 }`,
-        `generation_jumps = 1`), 3 hours. BAR (DF13's): one jump's coverage at least 0.8 of K = 5's, its never-fell
-        share no worse than N14-2's at equal rounds; a fifth of the physics a chunk. NEEDS F2.
-  N15-2 D3: N14-2's recipe - N14-3's if R4 favours the critic - with self-teaching (`.self_teaching = .{ .share =
-        0.125, .from_window = 144 }`), 3 hours. BAR (bet D's): at N = 1 the returns' probe keeps half the gain N = 32
-        had over N = 1 on N14-2's policy (R5). NEEDS F2.
-  N15-3 A6, THE DEVICE TEACHER's FIRST RUN (C3d) with A5's answers kept: recipes/device_teacher/
-        01_gradient_on_the_device.zon with `keeps_newton_answers = true`, 2.5 hours, read against the second gradient
-        hour (N4a on the CPU fleet) at equal rounds - its pace and its learning, the CPU left free.
-  IF R3 SAYS GENERATION DOES NOT LEARN: the regimes' balance (more windows below the tracking regime), the critic's run
-  longer, and B4b before any more of C or D.
+4.5 THE NIGHT OF DEC 20 - DECIDED (D28, Dec 20: "Yes, run the ladder tonight"), after R1 to R5 and the paper:
+  EVERY RUN FROM SCRATCH (Simon, Dec 6: "we will always try to start the night from scratch"), in D27's form - the pose
+  from the ranges' middle with the deviation end - each judged as tonight's, with G2's probe in the paper's protocol
+  (P1). GENERATION DID NOT STAND (R3, R5), so the night asks why, the cheapest suspects of `dynaflow_vs_paper.md` one
+  at a time, each against the one before at equal rounds:
+  N15-0 D27's SIDE CHECK: D21's own pose with the deviation end (0.5) and the decision filter off (`filter = 1`), 432
+        rounds, about 20 minutes - against N14-2's 0.525 at 432 (the filter's cost on the own pose).
+  N15-1 THE FORM's CONTROL: N14-2's recipe commanded from the ranges' middle (`command = .pose`), 3 hours - the form's
+        first reading with the deviation end, against N14-2 (the own pose) at equal rounds.
+  N15-2 THE FILTER OFF (B2, SUSPECT): N15-1 with `filter = 1`, 3 hours. BAR: N15-1's tracking on the starts at equal
+        rounds or better; the rollouts' share that stands in 20 s above N15-1's.
+  N15-3 THE PAPER's FLOW TIMES (B8, SUSPECT): N15-2 with t ~ U(0, 1) (no tracking share), 3 hours. BAR: the G2 line's
+        share that stands above N15-2's, G1's tracking no more than N15-1's spread below it.
+  About 9.5 hours with the judging; launched on Simon's word, when every branch is in sync and pushed (Dec 19).
+  POSTPONED until generation stands (they build on it): the shortcut (was N15-1, its bar a jump's coverage beside K =
+  5's), self-teaching (was N15-2, its bar set against R5's best of N, which gained nothing), the device teacher (was
+  N15-3; independent of generation - a night of its own, or beside on the portable build).
 
-4.6 THIS WEEK, IN ORDER: B6 (DF9's night: G2 to G4 on the data ladder, its ablations) once D27 has chosen the form and
-B4b makes the probe G2's; A7 (D26, LAFAN1 whole - Q7's 39 takes first) with A1 judging every trained clip; A2 (a held
-take); A3 (N4a's critic hour); A4 (D16's long run under pushes); E2 (the windows' lengths, C07 and C12, against the
-noise bar); G3 with E1's far keypoints (E1b); G6 - D2 and D2b - against N4a's tracker shown the rule's rise.
+4.6 THIS WEEK, IN ORDER: THE PAPER's TWO LARGER SUSPECTS, each behind a switch and asked first (D30, D31): which chunks
+learn - the paper trains a rollout's first chunk alone, the later ones detached, so every trained chunk sees four
+chunks and the value ahead (`dynaflow_vs_paper.md` B4, B5) - and the objective's form, the value predicting the future
+COST at every step of a lambda-return rather than N4a's survival sum with beta, whose critic learned the constant (B6,
+B7); then B6 (DF9's night: G2 to G4 on the data ladder, its ablations) once generation stands; A7 (D26, LAFAN1
+whole - Q7's 39 takes first) with A1 judging every trained clip; A2 (a held take); A3 (N4a's critic hour); A4 (D16's
+long run under pushes); E2 (the windows' lengths, C07 and C12, against the noise bar); G3 with E1's far keypoints
+(E1b); G6 - D2 and D2b - against N4a's tracker shown the rule's rise.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
@@ -421,14 +439,31 @@ MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no deriva
   D26 THE DATA FOR BET A - DECIDED (Simon, Dec 19: "A"): (a) - LAFAN1 whole, 77 sequences, ∇Mimic's 40 clips among
     them; v7's Q7 folder of 39 takes first; fetched by Simon into zig-out/windows/ninth/lafan, beside the 14 takes the
     recipes read there. Not chosen: the 14 takes until G5.
-  D27 OPEN - THE FORM G2 STANDS ON, asked after R2 (section 4.3): the own pose's command (a) where its G1 reading at
-    round 432 lies within the tracker's two seeds' spread; else the tracker's form for tracking beside the own pose
-    for generation - a split the one-policy goal does not want - or the pose from the ranges' middle. READ WITH (the
-    review, Dec 19): the decision's filter blends the own pose's MOVES, each from its own decision's pose - not the
-    targets, as the pose form's filter does; an own pose that lags may lag by its filter, and its ablation (the
-    filter at 1) is a night's run, not a verdict on the form.
-  D28 OPEN - THE NIGHT OF DEC 20, asked after R2 to R5: 4.5's three runs (the shortcut, self-teaching, the device
-    teacher), or the fallback where generation does not learn.
+  D27 DECIDED (Simon, Dec 20: "Ranges middle seems like the best choice, right?", then "Yes, record ranges middle
+    with the filter side run") - THE FORM G2 STANDS ON: THE POSE FROM THE RANGES' MIDDLE (`command = .pose`), WITH
+    THE DEVIATION END (B3, 0.5 m). R2 at round 432, on the starts, both without the deviation end: the ranges' middle
+    0.497 and still rising steeply (0.395 at 384), the own pose 0.300 and flat (0.301 at 384) - a gap above the
+    tracker's two seeds' spread at any round (0.01 at 432, 0.14 at most); the tracker 0.914 and 0.906. A pose a
+    decision is what a generative model of motion makes; a move from the body's own pose carries its errors on. The
+    deviation end was worth +0.22 to the own pose at 432 (N14-2's 0.525 against D21's 0.300, the one difference); the
+    ranges' middle has not run with it. SIDE CHECK, the night of Dec 20: the own pose with the decision filter off
+    (`filter = 1`) and the deviation end, 432 rounds (~20 minutes) - the review's suspicion that its filter, which
+    blends MOVES each from its own decision's pose, is what slows it; D27 is asked again only if it passes the ranges'
+    middle at equal rounds. Was: the own pose (a) where its G1 reading at 432 lay within the tracker's two seeds'
+    spread; else the tracker's form beside the own pose for generation - a split the one-policy goal does not want -
+    or the pose from the ranges' middle.
+  D28 DECIDED (Simon, Dec 20: "Yes, run the ladder tonight") - THE NIGHT OF DEC 20: 4.5's ladder - D27's side check,
+    then the form's control, the filter off, and the filter off with the paper's flow times, each against the one
+    before at equal rounds: generation did not stand (R3, R5), so the night asks why, one suspect at a time. Not
+    chosen: one run of nine hours with every switch at once (more training, nothing attributed); the shortcut,
+    self-teaching and the device teacher (postponed until generation stands, 4.5).
+  D30 OPEN - THE OBJECTIVE's FORM (`dynaflow_vs_paper.md` B6, B7; dynaflow D5 and D8 revisited), asked this week before
+    it is built: the paper's - the value predicts the future cost of l, the policy minimises a lambda-return with the
+    value at every step - beside N4a's survival sum with beta, behind a switch. Measured against D5: the critic
+    learned the window's constant (222.47 against 221.54) and lost at every equal round.
+  D31 OPEN - WHICH CHUNKS LEARN, AND THE WINDOW (`dynaflow_vs_paper.md` B4, B5; dynaflow D4 and D6 revisited), asked
+    this week: the paper's - a rollout of n = 4 chunks, its first alone learning, every trained chunk four chunks and
+    the value ahead - or a middle way, every chunk with n chunks ahead learning and the last ones only looking ahead.
   D29 OPEN - THE METRES A JUDGE FALLS IN (found Dec 19, measured): a fleet measures its metres from the median root
     height of its own clips (`rbt.metresScale`) and puts SuperMimic's fall in them; the judge's fleet holds the one
     clip it judges. MEASURED on Geno: the whole dance alone 1.0189 (the fall at a root 0.255 m off its reference's),
@@ -471,6 +506,9 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   DynaFlow+'s 12.6 turns        phase A (A2) and phase C (C1, C2).
 
 ## 9. The annexes, and the references
+
+`dynaflow_vs_paper.md` (Dec 20): the paper read again whole, every difference between its setup and ours with a
+verdict - justified, decided, suspect or wrong - and what the fourteenth night says of the suspects.
 
   `dynaflow_plan.md`              DynaFlow+'s design (sections 2 to 11), its decisions D1 to D13, its journal to Dec
                                   18 - and DF8's every number.
@@ -1342,3 +1380,40 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   from the tree; 55 s): each play's line and G2's - 0 of 32 never fell in 20 s, coverage 1.04 then 0.98 times the
   one-step's, 0 of 32 stayed up - an untrained policy's, every rollout down before its push. For B6: G2's 200 is
   `generation_rollouts = 50` over the four clips.
+
+- Dec 20, 08:50: THE FOURTEENTH NIGHT READ, R1 TO R4 (Simon: "Yes, start the morning read"), and D27 DECIDED.
+  R1 WHOLE: launched 23:02 (every branch at 3bd0c8db, on Simon's word), every queue ended by itself, exit 0 - D21's
+  four at 00:23 (about 20 minutes a run), N14-2 at 03:38, N14-3 at 06:42. No sleep, wake, restart or shutdown in the
+  system log; Windows Update installed the app runtime's packages (02:44) and Defender's definitions (04:04), no
+  restart wanted. The GPU at 58 C at most, the runs CPU-bound. R2 (D21, round 432, on the starts): the tracker at seed
+  1 0.914 (2 of 60 starts fell; the wholes 0.951 - G1 again), at seed 2 0.906 (3 fell; 0.948) - the two seeds 0.01
+  apart at 432, 0.14 at most along the way; the ranges' middle 0.497 (17 fell), still rising steeply (0.395 at 384);
+  the own pose 0.300 (23 fell), flat (0.301 at 384). R3 (N14-2, the own pose with the deviation end): its one
+  difference from D21's own pose is the deviation end (0.5 m) - 0.525 at 432 against 0.300; then 0.719 at 1,584,
+  0.846 at 2,592, 0.827 at the end (4,255 rounds); tracking learned in the form, about six times slower than the
+  tracker. GENERATION DID NOT LEARN TO STAY UP: 0 to 3 of the 32 rollouts never fell in 10 s, 0 at the end; coverage
+  0.011 to 0.030 - the probe the old one, from each clip's first frame and against its moving reference. R4 (N14-3,
+  the critic on): 2.6 times fewer rounds in the three hours (1,605); behind at every equal round (0.424 against
+  0.525 at 432, 0.575 against 0.719 at 1,584); its ends valued 222.47 against the window's constant 221.54 - it
+  learned the constant. D27 DECIDED: the ranges' middle, with the deviation end (section 6); D27's side check and the
+  form's first reading with the deviation end in tonight's queue (4.5). R5 running: `--judge-saved` now plays G2's
+  probe first (`sayG2Rollouts`, one function with the run's judgement; 50 rollouts a clip, G2's 200), then best of 1,
+  8 and 32, on copies of the two runs' policies (`zig-out/windows/ninth/r5_read`, their files hashed before).
+
+- Dec 20, 09:30: R5 READ, AND THE PAPER STUDIED AGAIN (Simon: "Study again dynaflow+ and find all differences between
+  our setup and theirs. Are they all justified? Improve the plan for today"). R5 (`--judge-saved` on copies of the two
+  generation runs' last policies, every file the same to the byte after): G2's probe first - 0 of 200 rollouts stood
+  20 s on either policy, the fall against the standing frame each began from, so the night's falls were real; best of
+  1, 8 and 32 on the fallen starts - none got up on the dance, the walk or the run, the get-up's single start got up
+  in about 5 s at some counts: bet D's bar (N = 32 fifteen points above N = 1) far off. AND A FLAW OF B4b's FOUND:
+  coverage 0.25 to 0.83 with every rollout fallen - the starts spread across each clip put the clip's own frames into
+  the generated poses (the paper starts every rollout from one standing pose and pools the dataset). THE PAPER: its
+  text extracted locally (no PDF tool on the machine: the streams inflated by zlib, the text operators read), every
+  difference written down with a verdict in `dynaflow_vs_paper.md` - two WRONG (B4b's starts and pooling; the
+  deviation end's doc), the suspects the decision filter (0.25: on the pose path the whole motion lags), the flow
+  times (half in [0.95, 1) against U(0, 1)), the window (11 chunks against the paper's 4, which D4 had chosen), which
+  chunks learn (the paper's first chunk alone, the later ones lookahead), and the objective's form (the paper's value
+  predicts the cost at every step; ours the survival sum with beta, its critic the constant). The plan revised: 4.4's
+  P1 to P3 first, 4.5's ladder of the cheap suspects for tonight (D28), D30 and D31 this week. An uncommitted change
+  of this morning is replaced by P1: a second's wait before the coverage reads a rollout - the paper's protocol makes
+  it needless.

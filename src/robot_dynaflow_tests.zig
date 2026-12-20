@@ -3199,6 +3199,7 @@ test "robot_dynaflow_trainer: G2's three numbers read over the clips - each play
         var judged: dynaflow_trainer.GenerationRollouts = .{
             .rollouts = 50,
             .fell = fell,
+            .start_frame = 1,
             .watched_seconds = if (play.pushed) 8 else 20,
             .watched_decisions = 1,
             .coverage = null,

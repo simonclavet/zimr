@@ -95,20 +95,22 @@ pub const Recipe = struct {
     /// THE DEVIATION END (dynaflow_plan.md 5.4's 4a; robotgpu_plan.md v9's B3): the training fleet's episodes also end
     /// with the root this far from its reference's, in metres (`track.Task.drift_end`) - so a low flow time's window,
     /// playing the motions' mean, ends where its reference is lost and the critic's targets keep no tail of recoveries
-    /// from far off. The paper's failure rule's distance is 0.35 m; tracking RL's usual half a metre. 0: off.
+    /// from far off. No rule of the paper's: its judge's 0.35 m is the base's HEIGHT off the reference's (or 60 degrees
+    /// of tilt), not this distance (`dynaflow_vs_paper.md` B15). Half a metre, tracking RL's usual, measured Dec 20 on
+    /// the own pose: +0.22 on the starts at round 432 against the same recipe without it. 0: off.
     deviation_end: f32 = 0,
     /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): a piece whose episode ended at the deviation end
     /// is valued 0 past it - in the walk's weights and the critic's targets alike - as the paper's failure rule ends an
     /// episode. Off: valued as an episode cut short, the window's constant of being alive (B3 as built: a drift that
     /// ends its episode is paid as if it went on tracking). With `deviation_end` alone.
     deviation_terminates: bool = false,
-    /// GENERATION's ROLLOUTS (robotgpu_plan.md v9's B4, made G2's by B4b): at each judgement, beside
-    /// `judge_generation`'s one start a clip, this many characters a judged clip played FROM NOISE at once from frames
-    /// where its reference stands, free (no site given), each its own noise, the reference held where each began
+    /// GENERATION's ROLLOUTS (robotgpu_plan.md v9's B4, made G2's by B4b, in the paper's protocol by P1): at each
+    /// judgement, beside `judge_generation`'s one start a clip, this many characters played FROM NOISE at once from
+    /// one standing pose, free (no site given), each its own noise, the reference held there
     /// (`Run.judgeGenerationRollouts`, `G2Probe`) - in five Euler steps, in one, each pushed, and in the shortcut's
     /// jumps where `generation_jumps` asks: how many never fell in 20 s, how many stayed up under the push, and every
-    /// rollout's poses against the clip's (coverage, density) - G2's three numbers over the clips (`G2Reading`). G2
-    /// asks 200 in all: 50 a clip over four. 0: none. Commanded by pose only, as `judge_generation`.
+    /// rollout's poses against the judged clips' pooled (coverage, density) - G2's three numbers (`G2Reading`). G2
+    /// asks 200. 0: none. Commanded by pose only, as `judge_generation`.
     generation_rollouts: u32 = 0,
     /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at the run's last judgement (F4: best of
     /// 1, 8 and 32 is some twelve minutes, too long for every judgement) and in `--judge-saved`, the returns' probe
@@ -377,14 +379,15 @@ pub const returns_probe: track.ReturnProbe = .{ .drift_metres = &.{} };
 /// GENERATION's FILE in a run's folder: a row a judged clip and a mode, each judgement (`GenerationJudgement.row`).
 pub const generation_file_name: []const u8 = "generation.csv";
 
-/// HOW A POLICY GENERATES FROM MANY NOISES ON ONE CLIP (`Run.judgeGenerationRollouts`; v9's B4, made G2's by B4b):
-/// `rollouts` characters from frames where the clip's reference stands, each from its own noise, free, the reference
-/// held - watched `watched_seconds` at most - how many of their first episodes ended in a fall within it (the judge's
-/// count, `track.Judgement.failures`), the decisions watched in all, and every rollout's poses against the clip's (null
-/// where too few were watched to tell).
+/// HOW A POLICY GENERATES FROM MANY NOISES (`Run.judgeGenerationRollouts`; v9's B4, made G2's by B4b, in the paper's
+/// protocol by P1): `rollouts` characters from one standing pose - frame `start_frame` of the first judged clip -
+/// each from its own noise, free, the reference held, watched `watched_seconds` at most: how many of their first
+/// episodes ended in a fall within it (the judge's count, `track.Judgement.failures`), the decisions watched in all,
+/// and every watched pose against the judged clips' poses pooled (null where too few were watched to tell).
 pub const GenerationRollouts = struct {
     rollouts: u32,
     fell: u32,
+    start_frame: usize,
     watched_seconds: f32,
     watched_decisions: u64,
     coverage: ?zn.CoverageDensity,
@@ -399,8 +402,10 @@ pub const GenerationRollouts = struct {
 /// G2's PROBE AS v8 WROTE IT (`archive/robotgpu_plan_v8.md` section 1; v9's B4b): from standing - frames where the
 /// reference's head stands at `standing_share` of its highest, the returns' probe's rule
 /// (`track.ReturnProbe.standing_share`) - each rollout watched `watch_seconds`; the pushed ones given `push_speed` m/s
-/// `push_at_seconds` in, and watched as long again after it.
+/// `push_at_seconds` in, and watched as long again after it. `rollouts`: G2's 200, all from one standing pose (the
+/// paper's 1,000) - what `--judge-saved` plays (a run plays its recipe's `generation_rollouts`).
 pub const G2Probe = struct {
+    rollouts: u32 = 200,
     standing_share: f32 = (track.ReturnProbe{}).standing_share,
     watch_seconds: f32 = 20,
     push_speed: f32 = 3,
@@ -426,11 +431,11 @@ pub const RolloutPlay = struct {
     pub const five_steps_pushed: RolloutPlay = .{ .steps = generation_sampler_steps, .pushed = true };
 };
 
-/// G2's THREE NUMBERS OVER A JUDGEMENT's CLIPS (`archive/robotgpu_plan_v8.md` section 1; v9's B4b): of the rollouts
-/// played in five Euler steps (`RolloutPlay.five_steps`), the share that never fell (G2: 0.9 or more); their poses'
-/// coverage of the clips' over the one-step sampler's (`RolloutPlay.one_step`), each the mean over the clips (G2: 2 or
-/// more); and of the pushed ones (`RolloutPlay.five_steps_pushed`), the share that stayed up (G2: 0.8 or more). Any
-/// other play - the shortcut's sampler - counts in none.
+/// G2's THREE NUMBERS (`archive/robotgpu_plan_v8.md` section 1; v9's B4b): of the rollouts played in five Euler steps
+/// (`RolloutPlay.five_steps`), the share that never fell (G2: 0.9 or more); their poses' coverage of the clips' over
+/// the one-step sampler's (`RolloutPlay.one_step`), each the mean over the plays read (G2: 2 or more); and of the
+/// pushed ones (`RolloutPlay.five_steps_pushed`), the share that stayed up (G2: 0.8 or more). Any other play - the
+/// shortcut's sampler - counts in none.
 pub const G2Reading = struct {
     rollouts: u32 = 0,
     never_fell: u32 = 0,
@@ -1247,22 +1252,25 @@ pub fn Run(comptime M: type) type {
             );
         }
 
-        /// G2's ROLLOUTS ON `clip` (`Recipe.generation_rollouts`; robotgpu_plan.md v9's B4b, `G2Probe`): the policy's
-        /// slow average from noise - t0 = 0, `play.steps` Euler steps, each told its size where `play.tells_jump`
-        /// (`Recipe.generation_jumps`, the shortcut's sampler) and otherwise 0, every site masked - played by
-        /// `rollouts` characters at once from frames where the clip's reference stands (`track.standingStarts`), each
-        /// drawing its own noise. THE REFERENCE HELD at each start (`track.Fleet.Options.reference_held`): a free
-        /// generation follows no clip, so its fall is SuperMimic's against the standing frame it began from, and no
-        /// clip's end comes; no deviation end. Each character watched `G2Probe.watch_seconds` at most, until its first
-        /// episode ends - a fall - the judge counting the falls. Pushed (`play.pushed`): each still watched given
+        /// G2's ROLLOUTS IN THE PAPER's PROTOCOL (`Recipe.generation_rollouts`; robotgpu_plan.md v9's B4b and 4.4's
+        /// P1, `G2Probe`): the policy's slow average from noise - t0 = 0, `play.steps` Euler steps, each told its size
+        /// where `play.tells_jump` (`Recipe.generation_jumps`, the shortcut's sampler) and otherwise 0, every site
+        /// masked - played by `rollouts` characters at once from ONE STANDING POSE, the first frame where the first of
+        /// `clips` stands (`track.standingStarts`), each drawing its own noise: the paper's "rollouts of 20 s from the
+        /// same standing pose". THE REFERENCE HELD there (`track.Fleet.Options.reference_held`): a free generation
+        /// follows no clip, so its fall is SuperMimic's against the standing frame it began from, and no clip's end
+        /// comes; no deviation end. Each character watched `G2Probe.watch_seconds` at most, until its first episode
+        /// ends - a fall - the judge counting the falls. Pushed (`play.pushed`): each still watched given
         /// `G2Probe.push_speed` m/s `push_at_seconds` in, every rollout its own direction round the circle, and watched
-        /// as long again after it. The judge's fleet and task are `judgeClip`'s otherwise. Null where the clip's
-        /// reference never stands. Memory: the judge's fleet in `gpa`, freed; the rest in `arena`.
+        /// as long again after it. THE COVERAGE reads every watched pose against the poses of every clip of `clips`
+        /// POOLED, each a decision's frames apart - the paper pools its dataset. The judge's fleet and task are
+        /// `judgeClip`'s otherwise. Null where the first clip never stands. Memory: the judge's fleet in `gpa`, freed;
+        /// the rest in `arena`.
         pub fn judgeGenerationRollouts(
             self: *Self,
             gpa: Allocator,
             arena: Allocator,
-            clip: *const dance.Clip,
+            clips: []const *const dance.Clip,
             rollouts: u32,
             play: RolloutPlay,
         ) !?GenerationRollouts {
@@ -1276,19 +1284,23 @@ pub fn Run(comptime M: type) type {
             settings.replan = false;
             settings.site_mask = dynaflow.no_site;
             const probe: G2Probe = g2_probe;
+            const start_clip: *const dance.Clip = clips[0];
             var options: track.Fleet.Options = self.judge_options;
             options.reference_held = true;
             options.task.drift_end = (track.Task{}).drift_end;
-            const seconds_a_decision: f32 = track.secondsPerDecision(clip.frame_time, options.decide_every);
+            const seconds_a_decision: f32 = track.secondsPerDecision(start_clip.frame_time, options.decide_every);
             const watched_seconds: f32 = if (play.pushed) 2 * probe.push_at_seconds else probe.watch_seconds;
             const watch_decisions: usize = @round(watched_seconds / seconds_a_decision);
             const push_decision: usize = @round(probe.push_at_seconds / seconds_a_decision);
             // The judge caps no rollout inside its watch: a held reference's episode ends at a fall or the cap alone.
             options.max_steps = @intCast(watch_decisions + 1);
-            const starts: []usize =
-                try track.standingStarts(arena, self.model, clip, options, probe.standing_share, rollouts) orelse
+            const first_standing: []usize =
+                try track.standingStarts(arena, self.model, start_clip, options, probe.standing_share, 1) orelse
                 return null;
-            var judging: track.Judging = try .init(gpa, self.model, clip, options, starts);
+            const start_frame: usize = first_standing[0];
+            const starts: []usize = try arena.alloc(usize, rollouts);
+            @memset(starts, start_frame);
+            var judging: track.Judging = try .init(gpa, self.model, start_clip, options, starts);
             defer judging.deinit();
             const fleet: *track.Fleet = judging.fleet;
             var chunk_actor: Actor = try .init(arena, fleet, self.playedPolicy(), settings);
@@ -1332,16 +1344,24 @@ pub fn Run(comptime M: type) type {
                     break;
                 }
             }
-            // The clip's own poses, a decision's frames apart from its first frame: where the data is.
+            // The data: every clip's own poses, a decision's frames apart from its first frame, pooled.
             const frames_apart: usize = fleet.options.decide_every;
-            const real_count: usize = (clip.frame_count - 1) / frames_apart;
+            var real_count: usize = 0;
+            for (clips) |clip| {
+                real_count += (clip.frame_count - 1) / frames_apart;
+            }
             const real: []f32 = try arena.alloc(f32, real_count * width);
-            for (0..real_count) |index| {
-                const frame: u32 = @intCast(1 + index * frames_apart);
-                const clock: rbt.ReferenceClock = .{ .head = .{ .origin = frame } };
-                fleet.referenceOfClock(clip, clock, reference);
-                const point: []f32 = real[index * width ..][0..width];
-                dynaflow.posePointInto(reference.state, fleet.root, fleet.root_facing, pose_bodies, point);
+            var real_points: usize = 0;
+            for (clips) |clip| {
+                const clip_points: usize = (clip.frame_count - 1) / frames_apart;
+                for (0..clip_points) |index| {
+                    const frame: u32 = @intCast(1 + index * frames_apart);
+                    const clock: rbt.ReferenceClock = .{ .head = .{ .origin = frame } };
+                    fleet.referenceOfClock(clip, clock, reference);
+                    const point: []f32 = real[real_points * width ..][0..width];
+                    dynaflow.posePointInto(reference.state, fleet.root, fleet.root_facing, pose_bodies, point);
+                    real_points += 1;
+                }
             }
             const radii: []f32 = try arena.alloc(f32, real_count);
             const flags: []f32 = try arena.alloc(f32, real_count);
@@ -1353,6 +1373,7 @@ pub fn Run(comptime M: type) type {
             const judged: GenerationRollouts = .{
                 .rollouts = rollouts,
                 .fell = @intCast(judging.result.failures),
+                .start_frame = start_frame,
                 .watched_seconds = watched_seconds,
                 .watched_decisions = points,
                 .coverage = coverage,
