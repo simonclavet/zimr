@@ -4347,7 +4347,7 @@ fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
         .{ .import_name = "costs_minute_dance.bvh", .path = "assets/lafan1/dance1_subject2.bvh" },
         .{ .import_name = "costs_getup.bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
         .{ .import_name = "costs_geno_stance.bvh", .path = "assets/lafan1/Geno_stance.bvh" },
-        .{ .import_name = "costs_geno.fbx", .path = "assets/Geno.fbx" },
+        .{ .import_name = "costs_geno.fbx", .path = "assets/characters/geno/geno.fbx" },
         .{ .import_name = "costs_helmet.glb", .path = "examples/assets/DamagedHelmet.glb" },
         .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
         .{ .import_name = "costs_humanoid_flex2.xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
