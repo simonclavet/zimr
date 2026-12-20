@@ -561,8 +561,8 @@ maps come next, Geno's character once his pages feel slow.
      clips to `assets/baked/`; and, with D8, Geno's FBX, stance and bind pose to `assets/characters/geno/` and
      the Mixamo files to `assets/characters/mixamo/` too (moved now, baked in S4 or never). The copy
      `src/tests/fixtures/robot/geno_stance.bvh` deleted. Each move posted on the board before it lands (9).
-  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line. DONE
-     Dec 20, with step 3.
+  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its
+     line. DONE Dec 20, with step 3.
   5. The table's completeness (3.3), in `asset-corpus`. EXIT: a file planted under `assets/` is listed; the eight of
      3.2 are listed (3.2 names their readers) - and the font nothing reads goes, on Simon's word. DONE Dec 20, but
      the font.
@@ -913,7 +913,8 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * Dec 19 (23:10) - S0's PHONE COLUMN (Simon's screenshot of asset_costs.html, the 16:31 build): in section 2.3 with
   the line a kind - bake it or not. Takes vindicated (4.8 ms baked against 69.8 parsed); the helmet's maps (565 ms) are
   version 2's first target; Geno's FBX (59 ms) waits; the whole-sample Vorbis decode (813 ms) is the sound plan's.
-* Dec 20 (04:10) - CORRECTION: the 15 pages whose reads became `@import("assets").<row>.bytes()` in 64102890 (asset_costs,
+* Dec 20 (04:10) - CORRECTION: the 15 pages whose reads became `@import("assets").<row>.bytes()` in 64102890
+  (asset_costs,
   dance_track, flow_player, geno_dance, geno_fit, geno_lab, geno_mirror, geno_ppo, geno_track, geno_train,
   getup_frames, getup_train, mocap_viewer, robotgpu_sidebyside, track_train) were NOT compiled before the merge, though
   its commit and the entries above say "check with the 17 pages". `check -Dfocus` compiles an example's page only when

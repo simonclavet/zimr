@@ -74,8 +74,8 @@ downsample on the CPU, nearest between levels).
   each, three encoders to write (BC7's is the hard one), and zimr's WebGPU layer has no compressed format today.
 * **W6 - KTX2 with Basis Universal (T5).** One supercompressed file transcoded at load to the GPU's format. A transcoder
   of several thousand lines to port.
-* **W7 - Raw RGBA8, deflated (T6).** No JPEG at all: inflate is fast, but photographic maps deflate poorly - several MB a
-  map. For UI art, not this.
+* **W7 - Raw RGBA8, deflated (T6).** No JPEG at all: inflate is fast, but photographic maps deflate poorly - several
+  MB a map. For UI art, not this.
 * **W8 - A faster JPEG decoder.** Profile it, then the usual: a fast integer IDCT, colour conversion and upsampling with
   wasm SIMD, a faster Huffman. Helps every JPEG everywhere, alone or with W3; its gain unknown until profiled (S0's
   native numbers suggest room: 51 ms for one 2048 map).
@@ -88,7 +88,8 @@ downsample on the CPU, nearest between levels).
 
 **W3, with mips, measured before and after; W8 and W9 later, each on its own measured need; W2, W5 and W6 not now.**
 
-1. **A model kind in the table, baked GLB to GLB.** A row: `.{ .name = "damaged_helmet", .glb = ..., .map_edge = 1024 }`.
+1. **A model kind in the table, baked GLB to GLB.** A row:
+   `.{ .name = "damaged_helmet", .glb = ..., .map_edge = 1024 }`.
    `tools/bake_model.zig` reads the GLB (codecs.gltf), decodes each image, resizes it to `map_edge` (a box filter at
    2:1 - exact and deterministic), encodes it as baseline JPEG, and writes a new GLB: the same JSON and mesh buffers,
    the images replaced, their buffer views re-laid. The output is still glTF: `loadGltf` reads it unchanged, the
