@@ -1,7 +1,7 @@
 # motion_matching_plan.md - flomo's motion matching, native to zimr
 
-STATUS (Dec 19, v11 DRAFT, under review): written after a full read of flomo and a survey of zimr. NOTHING IS
-IMPLEMENTED.
+STATUS (Dec 19, v14 DRAFT - every decision taken, listed back for agreement): written after a full read of flomo
+and a survey of zimr. NOTHING IS IMPLEMENTED.
   * D1 DECIDED (section 9): motion matching first, no machine learning, the feet included, and the product a page
     where dropped BVH or FBX becomes a controllable character at once. That settled D8 and D11 too.
   * D2 DECIDED: any humanoid skeleton; capsules first, then Geno's mesh, then the FBX's own skin.
@@ -16,8 +16,12 @@ IMPLEMENTED.
     trajectory.
   * D7 DECIDED: flomo's two blend modes ported and configurable; inertialisation later, as a third mode.
   * D9 DECIDED: fix flomo's plain bugs, unify its doubled definitions, F8 a switch off by default.
-  * D10 is asked next. The other open decisions are asked one at a time; the plan is revised after each and called
-    final only when Simon agrees with all of them, and implementation waits for his go (claude.md, "MAKE A PLAN").
+  * D10 DECIDED: golden numbers from flomo itself, through a small dump mode added to flomo.cpp.
+  * D12 DECIDED: the physics reference is this plan's last stage, MM10.
+  * D13 DECIDED: this session ("Bob motion matching") does the work, in Bob's branch `zimr_bob` and folder
+    `C:\dev\zimr_bob`, beside Bob's own session, and the plan lives there.
+  * Every decision is now listed back to Simon; the plan is called final only when he agrees with all of them, and
+    implementation waits for his go (claude.md, "MAKE A PLAN"; Simon, Dec 19: "Dont start the work yet").
   * The robot work (`robotgpu_plan.md`, v8) stays the current plan until Simon names this one.
 
 ## 0. In one paragraph
@@ -55,6 +59,8 @@ The flow, on the web first and on Windows from the same source:
     and an aim direction - by motion matching over what was dropped.
   * It behaves as flomo does: cursors, lookahead dragging, the anchor, the virtual toes and the leg IK.
   * Further drops of the same skeleton grow the database; a drop of another skeleton replaces it (D15).
+  * Last (D12, MM10): on Geno's skeleton, the same steering drives Geno's simulated body, whose physics tracker
+    follows the motion-matching pose.
 
 THE GATES (each has its test or measurement in section 8):
   M-G1  THE PORT DOES WHAT FLOMO DOES. Played back exactly, one cursor at a time, the controller reproduces the
@@ -404,8 +410,9 @@ H. THE FEET - DECIDED (D1, "the clever foot ik velocity representation"): the to
    held, timed unlocking, flomo's leg IK.
 I. LEARNING - DECIDED (D1): none - no networks, no PCA, no clustering for training. (The ball tree's bisection is
    part of a search structure, not learning.)
-J. THE PHYSICS: J1 the motion-matching pose as the Geno tracker's reference (robotgpu's Goal II) as a last stage;
-   J2 a separate plan.
+J. THE PHYSICS - DECIDED (D12): J1, as MM10.
+  J1 The motion-matching pose as the Geno tracker's reference (robotgpu's Goal II), as a last stage.
+  J2 A separate plan.
 K. HOW THE CHARACTER IS DRAWN - DECIDED (D2): K1, then K2, then K3.
   K1 Capsules on the skeleton's own bones (flomo's and BVHView's look; any skeleton).
   K2 Geno's skinned mesh when the skeleton is Geno's: names match; flow_player's carriers stand in for the dropped
@@ -452,7 +459,8 @@ N. A SECOND SKELETON DROPPED - DECIDED (D15): N2.
   D3 made a drop replace the starter set, and the same rule for every drop is the one a person can predict. Within
   ONE drop, the first file's skeleton wins, and the others of that drop are refused with the reason. N3 is a later
   idea.
-* J2, a separate plan. Simon's word is "motion matching first".
+* J1, the physics reference as this plan's last stage, MM10 - DECIDED (D12; v1 to v12 preferred J2, a separate
+  plan). It comes after the measured page and is written in detail then, against the robot stack of that day.
 
 ## 6. Where each generic piece goes
 
@@ -637,9 +645,11 @@ flomo's two modes, Basic and LookaheadDragging (2.4, step 7), ported with their 
 
 ## 8. The order of the work
 
-Each stage ends green: its tests, a mutation seen red, lint, and its code reread. Stages that touch shared files
-(build.zig, zimr.zig, zimrnum.zig, zimrmath.zig, codecs.zig, draw3d.zig, character_flow.zig) are announced to the
-other session first, as additions.
+Each stage ends green: its tests, a mutation seen red, lint, and its code reread. The work happens in
+`C:\dev\zimr_bob` on branch `zimr_bob` (D13), beside Bob's own session.
+* Stages that touch shared files (build.zig, zimr.zig, zimrnum.zig, zimrmath.zig, codecs.zig, draw3d.zig,
+  character_flow.zig) are announced to Bob first, as additions.
+* They reach the other branches by Bob's sync plan.
 
   MM0  FIXTURES (D10). Mostly in the tree already:
        * `assets/lafan1/walk1_subject2.bvh` (Geno, 20 s);
@@ -647,7 +657,8 @@ other session first, as additions.
        * `assets/0005_2FeetJump001.bvh` (inches, 120 fps, XYZ order);
        * a synthetic Z-up file and a toe-less skeleton (`bvh_synth`);
        * a short aiming cut (`bvh-trim`);
-       * if D10 chooses it, flomo's golden numbers for the Geno cut.
+       * flomo's golden numbers for the Geno cut (D10): the `-dumpmm` mode added to flomo.cpp, flomo rebuilt, the
+         dump written beside zimr's fixtures.
   MM1  GENERIC PIECES, each with its tests:
        * zm's heading helpers; the Gaussian smoother;
        * the dropped-file reader, with the unit and up-axis guess, FBX's settings and the roles finder - each MM0
@@ -699,6 +710,29 @@ other session first, as additions.
        * inertialisation as the blend's third mode (7.7), read beside dragging;
        * a GPU batch search for crowds;
        * the skeleton consolidation (D4).
+  MM10 THE PHYSICS REFERENCE (D12) - the last stage: Geno's simulated body, steered by the sticks, tracking the
+       motion-matching pose. robotgpu's Goal II (the navigator) by the DReCon pattern - a kinematic controller
+       ahead, a physics tracker behind - which zimr has planned twice and never built. Its pieces:
+       * THE DATA: Geno's skeleton only - the starter set, or a Geno drop. The simulated body is Geno-shaped
+         (`robot_geno`: built from Geno's own skeleton, so a capture needs no retarget). Another skeleton keeps the
+         kinematic page and greys the physics out, saying why.
+       * THE REFERENCE WINDOW: the tracker reads reference frames ahead of now (a chunk of decisions). So the
+         motion matching runs a fixed lead ahead of the physics, writing its poses - through `robot_geno`'s
+         copy onto Geno's coordinates - into the ring the tracker reads. The lead is the input's latency; measured,
+         and kept as short as the tracker's window allows.
+       * NO DRIFT: the kinematic root is pulled toward the simulated root, as DReCon does, so the two never part.
+         The pull's strength is a setting, and its effect on tracking is measured.
+       * THE FEET: the reference keeps its virtual toes and IK - the pose the tracker is asked for. The simulated
+         body's feet are its own.
+       * THE TRACKER: the best one robotgpu has when MM10 starts (today DynaFlow+'s, or the gradient tracker), loaded
+         from its file. Not trained here; a policy trained for references like these is robotgpu's work.
+       * WHERE: natively in geno_lab first, where `robot_lab.LiveFlow` (:17796) already feeds the trainer's tracker
+         live get-ups from the flow character - the precedent for a live kinematic source. Then the page, if the
+         tracker runs there.
+       * MEASURES: tracking error on motion-matching references against the same tracker on clips; falls a minute;
+         the simulated feet's slip; the latency from stick to motion.
+       * WRITTEN IN DETAIL when MM9 ends, against the robot stack as it is then, and agreed with Simon before it
+         starts. The stack changes every night, so its interfaces are not fixed here.
 
 ## 9. Decisions (asked one at a time)
 
@@ -752,22 +786,34 @@ other session first, as additions.
         the query alike;
       * F5: one legal rule from seconds;
       * F8: a switch, "no transition onto a frame already playing", off by default as in flomo, measured in MM9+.
-  D10 A CHECK AGAINST flomo ITSELF - asked next:
-      * (a) golden numbers from flomo [recommended]:
-        * a small command-line mode added to flomo.cpp, `-dumpmm <take.bvh> <out>`, placed before Simon's
-          `TestBallTree` lines, which are left as they are;
-        * flomo rebuilt incrementally - the RelWithDebInfo build of Mar 22, libtorch, CUDA 13.1, VS 2022 and CMake
-          are all on this machine;
-        * the dump, for the Geno fixture: the anchor (FLOMO preset), local poses, lookahead rows, the raw and
-          normalised features, and the brute-force answer for about 100 queries;
-        * zimr's tests compare against it everywhere but where D9's fixes differ by design (F3's toe velocity, F5's
-          legal set), and those have tests of their own;
-      * (b) invariants and hand-made fixtures only (synthetic takes with analytic answers);
-      * (c) a visual comparison only, the two side by side on the same take.
+  D10 DECIDED (Simon, Dec 19: "A"): golden numbers from flomo.
+      * A small command-line mode is added to flomo.cpp, `-dumpmm <take.bvh> <out>`, placed before Simon's
+        `TestBallTree` lines, which are left as they are; an uncommitted addition in his flomo tree.
+      * flomo is rebuilt incrementally: the RelWithDebInfo build of Mar 22, libtorch, CUDA 13.1, VS 2022 and CMake
+        are all on this machine.
+      * The dump, for the Geno fixture, holds the anchor (FLOMO preset), the local poses, the lookahead rows, the
+        raw and normalised features, and the brute-force answer for about 100 queries. Kept small (about 1 MB),
+        beside zimr's fixtures.
+      * zimr's tests compare against it everywhere but where D9's fixes differ by design (F3's toe velocity, F5's
+        legal set), and those have tests of their own.
+      * Built in MM0.
   D11 DECIDED by D1: no learning.
-  D12 THE PHYSICS: a separate plan, later [recommended]; or this plan's last stage.
-  D13 WHEN, AND BY WHOM: after robotgpu v8's current phase, or alongside it in another session (additions only, its
-      own files).
+  D12 DECIDED (Simon, Dec 19: "B"): this plan's last stage, MM10 - the motion-matching pose as the reference of
+      Geno's physics tracker:
+      * Geno's skeleton only;
+      * the motion matching running a measured lead ahead;
+      * the kinematic root pulled toward the simulated one;
+      * the best existing tracker, loaded, not trained here;
+      * geno_lab first, then the page.
+      Its detail is written when MM9 ends, against the robot stack of that day.
+  D13 DECIDED (Simon, Dec 19): "This session, in bob branch because robot and asset is busier ... Dont start the
+      work yet".
+      * This session, "Bob motion matching", works in Bob's branch `zimr_bob`, in `C:\dev\zimr_bob`, beside Bob's
+        own session ("Bob viz").
+      * The rules of a shared folder apply between the two: tell the other what changes, leave its modified files
+        alone, commit only one's own paths by name, additions first.
+      * The plan is committed and pushed on `zimr_bob`.
+      * The work starts on Simon's go, after he agrees with the list of decisions.
   D14 DECIDED (Simon, Dec 19: "A"):
       * BVH: the up axis guessed from the bone offsets, the root's own offset excluded;
       * the viewer's m/cm/inch/feet/auto selector, auto (a 1.8 m figure) by default, and an up-axis toggle;
@@ -845,3 +891,18 @@ other session first, as additions.
 - Dec 19: D9 DECIDED (Simon: "A"). Found while preparing D10: flomo has been built on this machine
   (`build/src/RelWithDebInfo/flomo.exe`, Mar 22), with libtorch (14 GB), CUDA 13.1, VS 2022 and CMake present, so
   a dump mode costs an incremental rebuild. v11. D10 asked.
+- Dec 19: D10 DECIDED (Simon: "A"): the flomo dump, built in MM0. Noted for D13: since Dec 19 every agent on this
+  machine works in its own long-lived branch and folder (claude.md, "ON SIMON'S MACHINE, EVERY AGENT WORKS IN ITS
+  OWN BRANCH"). The other Zimr session committed and pushed this plan as a snapshot in 5eb7b550. v12. D12 asked.
+- Dec 19: D12 DECIDED (Simon: "B"). MM10 added:
+  * Geno's skeleton; the motion matching a measured lead ahead, writing into the tracker's ring;
+  * the kinematic root pulled toward the simulated one;
+  * the best existing tracker, loaded; geno_lab first, beside `robot_lab.LiveFlow`'s precedent;
+  * its detail written when MM9 ends.
+  v13. D13 asked, with the branch-per-agent rule of Dec 19.
+- Dec 19: D13 DECIDED (Simon: "This session, in bob branch because robot and asset is busier. Tell bob viz that you
+  place the plan in bob branch and push it. Dont start the work yet"):
+  * Bob was told; the plan was committed on `zimr_bob` (its own path alone) and the branch pushed;
+  * main's working copy of the plan was put back to its committed snapshot (5eb7b550), so the plan has one live
+    copy, on `zimr_bob`.
+  v14: every decision taken, and listed back to Simon for his agreement. No work started.
