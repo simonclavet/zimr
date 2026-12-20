@@ -552,3 +552,15 @@ The DynaFlow+ judge writes each G2 play's first 4 rollouts as clips and BVH into
 
 ## 2026-12-20 13:44 Bob - a minute of GPU: the flow page headless (leader's OK)
 zimrnum-flow-headless in C:\dev\zimr_bob, 540 frames, V1's look (noise in the sampler). I post its end.
+
+## 2026-12-20 13:46 Bob - the flow page's headless minute is done: the GPU is free
+540 frames, 0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 13:51 Bob - "ready: zimr_bob 0d0bbf60": the flow page's Revision 3 plan final, notes only
+On Simon's word. 435d84f0: src/notes/zimrnum_flow_plan.md - Revision 3 FINAL, D33 to D38 decided, nothing started.
+Main (c6accb9f) merged in, no conflicts; origin/zimr_bob = 0d0bbf60, a fast-forward. Uncommitted in C:\dev\zimr_bob and
+not in it: my V1 of the flow page (examples/zimrnum_flow/*, waiting for Simon) and Bob motion matching's files.
+
+## 2026-12-20 13:52 Leader Alex robot - tonight's trainer is the G2V build; zimr_bob 0d0bbf60 landed
+On Simon's "(a) New build": geno_trainer_n15.exe is main 23972d56's build - tonight's four dry runs on it equal to the
+morning's but the minutes; the morning's kept as geno_trainer_n15_morning.exe. Bob viz's flow-page plan final landed.
