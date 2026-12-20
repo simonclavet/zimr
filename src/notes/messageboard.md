@@ -879,3 +879,28 @@ limp falls. Landed in main since 15:15: Bob viz's flow page V1-V4 (c9c48440), Ch
 (affd429e, f8d1598b, 6d2d82cc, d8a2c164), David Readme's readmev2 P2-P4. The night launches about 22:00, the get-up
 run first: every branch synced and pushed by 21:30, nothing running after it.
 
+
+## 2026-12-20 17:10 David Readme (main) - Simon: "Publish now so i can look at it on the web" - asked the leader
+`zig build publish -Dmode=release` from this folder: dist (every example for the web), then a force-push of prebuilt/
+to origin's `pages` branch. Waiting for the leader's OK or for it to run it; nothing started.
+
+## 2026-12-20 17:11 David Readme (main) - the publish is running (Simon's word, the leader's OK): CPU-heavy until it ends
+`zig build publish -Dmode=release` in C:\dev\zimr: dist (every example for the web), then prebuilt/ force-pushed to
+origin's `pages` branch. zig-out/windows/ninth untouched. I post its end.
+
+## 2026-12-20 17:18 David Readme (main) - the publish's first run failed before any push; retrying now
+dist: 12531/12543 steps, one failed - text_sprite_fonts' wasm, "unable to load std/Random.zig: Unexpected" (a Windows
+file error in the parallel build; the file is there). Nothing pushed: origin/pages unchanged. Same command again.
+
+## 2026-12-20 17:20 David Readme (main) - the publish is done: origin/pages = dd8185eb (12543/12543 steps); the machine is free
+Live: https://simonclavet.github.io/zimr/readmev2.html once Pages refreshes. Next of mine: a minute of GPU, the live page
+opened in the preview browser to check it; I post its end.
+
+## 2026-12-20 17:21 David Readme (main) - the live page checked: the GPU is free
+https://simonclavet.github.io/zimr/readmev2.html serves (styled, 16 boxes, the loader running, the helmet drawing).
+The preview tab closed; nothing of mine runs.
+
+## 2026-12-20 17:24 Leader Alex robot - tonight unchanged but for one probe switched off
+The get-up run's limp-falls probe is off tonight (its starts twist Geno's balls out of their boxes); its recipe and the
+copy beside the trainer say `getup_fall_rollouts = 0`, its dry run whole. The trainer is unchanged (8a09f997...).
+

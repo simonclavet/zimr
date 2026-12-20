@@ -4302,6 +4302,30 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way - no start s
         });
         try expect(start_lies);
     }
+    // REPORTED, NOT ASSERTED: how far each fall's balls lie outside the boxes the clip's own rotations make
+    // (`rbt.rotationBoxes`, the fleet's margin) - a pose command is a place inside its box, so a ball outside is
+    // pulled in by any command.
+    const boxes: []?rbt.RotationBox = try arena.alloc(?rbt.RotationBox, m.joint_count);
+    rbt.rotationBoxes(m, task.clip.targets, task.clip.frame_count, options.rotation_box_margin, boxes);
+    for (falls.starts, 0..) |start, fall| {
+        var widest_excess: f32 = 0;
+        var excess_sum: f32 = 0;
+        var balls_outside: usize = 0;
+        for (boxes, 0..) |maybe_box, joint| {
+            const box: rbt.RotationBox = maybe_box orelse continue;
+            const rotation: Quat = rbt.readJointCoordinates(m, joint, falls.clip.pose(start)).ballOrientation();
+            const excess: f32 = rbt.ballBoxExcess(rotation, box);
+            widest_excess = @max(widest_excess, excess);
+            excess_sum += excess;
+            balls_outside += @intFromBool(excess > 0);
+        }
+        report.print("\n  GU3 limp fall {d}: {d} balls outside the clip's boxes, by {d:.2} rad at most, {d:.2} all", .{
+            fall,
+            balls_outside,
+            widest_excess,
+            excess_sum,
+        });
+    }
     // No two starts one pose: every pair apart by more than a tenth somewhere past the root's seven numbers.
     for (falls.starts, 0..) |first_start, first| {
         for (falls.starts[first + 1 ..]) |second_start| {

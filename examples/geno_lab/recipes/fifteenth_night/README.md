@@ -38,6 +38,11 @@ from each). Kept beside it: the build before the probe's two fixes (`geno_traine
 could not count a stand - below) and, FOR THE FIRST THREE RUNS ONLY - on either, the get-up run would train on the
 dance - the G2V build (`geno_trainer_g2view.exe`, sha256 bb73c6d99f02f2d6...) and the morning's
 (`geno_trainer_n15_morning.exe`, b6c5245f, sha256 8186b5e41b3e342d...).
+THE LIMP FALLS OFF TONIGHT (17:24): the get-up run's recipe has `getup_fall_rollouts = 0`. Measured after the gate: a
+limp fall twists 20 to 23 of Geno's balls out of the rotation boxes the get-up clip makes, the worst by 3.2 to 3.5 rad -
+a pose no body holds, which any pose command (always a place inside the boxes) snaps back: the bodies thrown 2 m up.
+The falls are read tomorrow, eased into the boxes first, on the night's saved policy (`--judge-saved`). The get-up
+run's dry run on tonight's trainer with them off: whole, the lying start's rollouts all watched their 20 s.
 THE PROBE's TWO FIXES (Dec 20, 15:40 to 16:35): (1) `track.Judging` gives every judged fleet the judge's task, whose
 episodes end at SuperMimic's fall measured against the held reference - so a body rising off the lying reference was
 ended as fallen and the probe could never count a stand (last night's policy: 18 of 32 ended so), and a clip of limp
