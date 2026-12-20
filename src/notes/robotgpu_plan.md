@@ -1642,7 +1642,7 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   trainer (sha256 8a09f997...) gated again 16:35-16:41: the three unchanged runs equal to the morning's, the get-up
   run whole; the get-up run first in the queue (Simon: "(a) Get-up first").
 
-- Dec 20, 17:24: THE LIMP FALLS' 2 m LAUNCHES, EXPLAINED: a limp fall twists 20 to 23 of Geno's 2x balls out of the
+- Dec 20, 17:24: THE LIMP FALLS' 2 m LAUNCHES, EXPLAINED: a limp fall twists 20 to 23 of Geno's balls out of the
   rotation boxes the get-up clip makes, the worst by 3.2 to 3.5 rad (the falls test's report, `-Dtest-report`) - poses
   no body holds; a pose command is always a place inside its box, so any command snaps those balls back, and the body
   is thrown. The falls probe is OFF in tonight's get-up run (`getup_fall_rollouts = 0`; its dry run on tonight's
