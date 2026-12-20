@@ -37,6 +37,7 @@ const Io = std.Io;
 const sort = sortSlice;
 const ascending = std.sort.asc;
 const indexOf = std.mem.indexOf;
+const findScalar = std.mem.findScalar;
 const eql = std.mem.eql;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const asBytes = std.mem.asBytes;
@@ -85,6 +86,8 @@ const acosRad = zm.acosRad;
 const normalize3 = zm.normalize3;
 const inf = zm.inf;
 const inf_f32: f32 = inf(f32);
+const pi = zm.pi;
+const angleBetween = zm.angleBetween;
 
 // ------------------------------------------------------------------------------------------------------------------
 // THE VOCABULARY: which joints, a skeleton, a take, how a take is prepared, and the prepared take.
@@ -629,25 +632,72 @@ fn angularVelocitiesOverFrames(
 /// The number of centimetres in a metre: a BVH's positions and offsets are in centimetres.
 const centimetres_per_metre: f32 = 100;
 
-/// A TAKE MADE FROM A PARSED CAPTURE `data` - a BVH's text parsed, or a baked take loaded (`codecs.bvh.loadBakedTake`,
-/// the same numbers): the joints `rule` keeps, in the file's order, each with its bind offset; and for every frame,
-/// each kept joint's local position - its position channels where it has them (every LAFAN joint has six channels),
-/// its offset where not - in metres, and its local rotation: its rotation channels composed in the order the file
-/// lists them, each a turn about its own axis applied after the ones before it on the right (Z, Y, X listed is
-/// q_z q_y q_x - zimrmath's XYZ Euler order). Then each joint's rotations are made continuous in sign: a frame's
-/// quaternion is negated where it lies in the opposite hemisphere from the frame before's (the reference's
-/// `quat.unroll`) - the same rotations, numbers that change smoothly. Everything returned is allocated from `gpa` and
-/// owned by the caller (`Take.deinit`); `data` stays the caller's.
-pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !Take {
+/// HOW A CAPTURE's NUMBERS BECOME A TAKE's (`takeOfCapture`): its unit, its up axis, and the end sites it keeps - what
+/// a dropped file needs (`codecs.bvh.readDroppedCapture`, `codecs.bvh.findRoles`). The defaults read a LAFAN1 BVH:
+/// centimetres, y up, no end site kept - `takeFromCapture`'s reading.
+pub const CaptureReading = struct {
+    /// How many of the capture's units make a metre: 100 for centimetres, 1 for metres, 39.37 for inches. Divided by,
+    /// as `takeFromCapture` always has, so that its takes keep every bit.
+    units_per_metre: f32 = centimetres_per_metre,
+    /// A z-up capture is turned onto y up - a quarter turn about x, (x, y, z) to (x, z, -y) - its every offset and
+    /// position turned, and its every local rotation's axis turned with them (the turn's conjugation, t q t*), so that
+    /// forward kinematics gives the same motion, turned. A quarter turn about an axis only moves numbers about, so no
+    /// number of the capture is rounded on the way.
+    up_axis: codecs.bvh.UpAxis = .y,
+    /// End sites kept as joints, by their index among the capture's joints: a foot's end site where the skeleton has no
+    /// toe joint (`codecs.bvh.LegRoles.toe_is_end_site`). Every other end site is left out, as always.
+    kept_end_sites: []const usize = &.{},
+};
+
+/// A vector of a z-up capture turned onto y up (`CaptureReading.up_axis`): (x, y, z) to (x, z, -y).
+fn turnedOntoYUp(vector: Vec) Vec {
+    return vec(vector[0], vector[2], -vector[1]);
+}
+
+/// A rotation of a z-up capture turned onto y up: its axis turned as `turnedOntoYUp` turns a vector, its angle kept -
+/// the quarter turn's conjugation t q t*, which for a quarter turn about x moves the numbers and rounds none.
+fn rotationTurnedOntoYUp(rotation: Quat) Quat {
+    return .{ rotation[0], rotation[2], -rotation[1], rotation[3] };
+}
+
+/// A capture's position or offset in the take: turned onto y up for a z-up capture, then in metres.
+fn inTakeUnits(vector_in_capture_units: Vec, reading: CaptureReading) Vec {
+    const capture_is_z_up: bool = reading.up_axis == .z;
+    const y_up: Vec = if (capture_is_z_up) turnedOntoYUp(vector_in_capture_units) else vector_in_capture_units;
+    return y_up / splat(reading.units_per_metre);
+}
+
+/// A TAKE MADE FROM A PARSED CAPTURE `data`, READ AS `reading` SAYS: the joints `rule` keeps, in the file's order,
+/// with the end sites `reading` keeps, each with its bind offset; and for every frame, each kept joint's local
+/// position - its position channels where it has them (every LAFAN joint has six channels), its offset where not - in
+/// metres, and its local rotation: its rotation channels composed in the order the file lists them, each a turn about
+/// its own axis applied after the ones before it on the right (Z, Y, X listed is q_z q_y q_x - zimrmath's XYZ Euler
+/// order). A z-up capture is turned onto y up (`CaptureReading.up_axis`). Then each joint's rotations are made
+/// continuous in sign: a frame's quaternion is negated where it lies in the opposite hemisphere from the frame
+/// before's (the reference's `quat.unroll`) - the same rotations, numbers that change smoothly.
+///
+/// `out_take_joint_of`, when given (one entry per joint of `data`), is told each capture joint's index in the take,
+/// null for a joint left out - so that roles found among the capture's joints (`codecs.bvh.findRoles`) name the
+/// take's. Everything returned is allocated from `gpa` and owned by the caller (`Take.deinit`); `data` stays the
+/// caller's.
+pub fn takeOfCapture(
+    gpa: Allocator,
+    data: codecs.bvh.Data,
+    rule: JointRule,
+    reading: CaptureReading,
+    out_take_joint_of: ?[]?usize,
+) !Take {
     const file_joint_count: usize = data.joints.len;
     // Which of the file's joints are kept, and each kept joint's index among the kept: a joint is kept if it is no
-    // end site, its name is not dropped, and its parent was kept.
+    // end site (or an end site `reading` keeps), its name is not dropped, and its parent was kept.
     const kept_index_of: []?usize = try gpa.alloc(?usize, file_joint_count);
     defer gpa.free(kept_index_of);
     var kept_count: usize = 0;
     for (data.joints, 0..) |joint, file_joint| {
         kept_index_of[file_joint] = null;
-        if (joint.end_site or rule.dropsName(joint.name)) {
+        const end_site_kept: bool = joint.end_site and findScalar(usize, reading.kept_end_sites, file_joint) != null;
+        const left_out: bool = (joint.end_site and !end_site_kept) or rule.dropsName(joint.name);
+        if (left_out) {
             continue;
         }
         if (joint.parent >= 0) {
@@ -661,6 +711,13 @@ pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !
     }
     if (kept_count == 0) {
         return error.NoJointKept;
+    }
+    if (out_take_joint_of) |take_joint_of| {
+        assertf(take_joint_of.len == file_joint_count, @src(), "takeOfCapture: {d} slots for {d} joints", .{
+            take_joint_of.len,
+            file_joint_count,
+        });
+        @memcpy(take_joint_of, kept_index_of);
     }
     // The skeleton.
     const names: [][]const u8 = try gpa.alloc([]const u8, kept_count);
@@ -680,8 +737,8 @@ pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !
         names[kept] = try gpa.dupe(u8, joint.name);
         names_made += 1;
         parents[kept] = if (joint.parent < 0) -1 else @intCast(kept_index_of[@intCast(joint.parent)].?);
-        const offset_in_centimetres: Vec = vec(joint.offset[0], joint.offset[1], joint.offset[2]);
-        offsets[kept] = offset_in_centimetres / splat(centimetres_per_metre);
+        const offset_in_capture_units: Vec = vec(joint.offset[0], joint.offset[1], joint.offset[2]);
+        offsets[kept] = inTakeUnits(offset_in_capture_units, reading);
     }
     // Every frame's local transforms, the channels consumed in the file's order whether their joint is kept or not.
     const frame_count: usize = data.frame_count;
@@ -693,15 +750,15 @@ pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !
         const row: []const f32 = data.frame(frame);
         var column: usize = 0;
         for (data.joints, 0..) |joint, file_joint| {
-            var position_in_centimetres: Vec = vec(joint.offset[0], joint.offset[1], joint.offset[2]);
+            var position_in_capture_units: Vec = vec(joint.offset[0], joint.offset[1], joint.offset[2]);
             var rotation: Quat = quat_identity;
             for (joint.channels) |channel| {
                 const value: f32 = row[column];
                 column += 1;
                 switch (channel) {
-                    .x_position => position_in_centimetres[0] = value,
-                    .y_position => position_in_centimetres[1] = value,
-                    .z_position => position_in_centimetres[2] = value,
+                    .x_position => position_in_capture_units[0] = value,
+                    .y_position => position_in_capture_units[1] = value,
+                    .z_position => position_in_capture_units[2] = value,
                     .x_rotation => rotation = qmul(rotation, quatFromAxisAngle(vec(1, 0, 0), radFromDeg(value))),
                     .y_rotation => rotation = qmul(rotation, quatFromAxisAngle(vec(0, 1, 0), radFromDeg(value))),
                     .z_rotation => rotation = qmul(rotation, quatFromAxisAngle(vec(0, 0, 1), radFromDeg(value))),
@@ -709,8 +766,9 @@ pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !
             }
             const kept: usize = kept_index_of[file_joint] orelse continue;
             const index: usize = frame * kept_count + kept;
-            local_positions[index] = position_in_centimetres / splat(centimetres_per_metre);
-            local_rotations[index] = rotation;
+            local_positions[index] = inTakeUnits(position_in_capture_units, reading);
+            const capture_is_z_up: bool = reading.up_axis == .z;
+            local_rotations[index] = if (capture_is_z_up) rotationTurnedOntoYUp(rotation) else rotation;
         }
     }
     // Each joint's rotations continuous in sign, frame after frame.
@@ -731,6 +789,12 @@ pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !
         .local_rotations = local_rotations,
     };
     return take;
+}
+
+/// A TAKE MADE FROM A PARSED CAPTURE `data` - a BVH's text parsed, or a baked take loaded (`codecs.bvh.loadBakedTake`,
+/// the same numbers) - read as a LAFAN1 BVH is: centimetres, y up, no end site (`takeOfCapture`, its defaults).
+pub fn takeFromCapture(gpa: Allocator, data: codecs.bvh.Data, rule: JointRule) !Take {
+    return takeOfCapture(gpa, data, rule, .{}, null);
 }
 
 /// A TAKE READ FROM A BVH's TEXT `bvh_source` - parsed, then made a take (`takeFromCapture`). Everything returned is
@@ -5148,4 +5212,146 @@ test "lockFeet: the walk shaking under its planted toes - each lock's toe within
     var shown_measures: MotionMeasures = .{};
     try shown_measures.addMotion(gpa, shown_motion, skeleton.parents, toe_bones);
     try expect(shown_measures.footSlipCentimetres() < 0.8 * shaken_measures.footSlipCentimetres());
+}
+
+/// One frame of `take` through forward kinematics, into `out_positions` and `out_rotations`.
+fn testFrameOfTake(
+    take: Take,
+    frame: usize,
+    out_positions: []Vec,
+    out_rotations: []Quat,
+) void {
+    const joint_count: usize = take.skeleton.jointCount();
+    forwardKinematics(
+        take.skeleton.parents,
+        take.local_positions[take.at(frame, 0)..][0..joint_count],
+        take.local_rotations[take.at(frame, 0)..][0..joint_count],
+        out_positions,
+        out_rotations,
+    );
+}
+
+test "takeOfCapture: a capture read as z up is the same motion turned onto y up, every joint, every 37th frame" {
+    const gpa: Allocator = testing_allocator;
+    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, test_walk.bytes(), null);
+    defer data.deinit();
+    var as_y_up: Take = try takeOfCapture(gpa, data, .{}, .{}, null);
+    defer as_y_up.deinit(gpa);
+    var as_z_up: Take = try takeOfCapture(gpa, data, .{}, .{ .up_axis = .z }, null);
+    defer as_z_up.deinit(gpa);
+    const joint_count: usize = as_y_up.skeleton.jointCount();
+    const buffers: []Vec = try gpa.alloc(Vec, 2 * joint_count);
+    defer gpa.free(buffers);
+    const rotation_buffers: []Quat = try gpa.alloc(Quat, 2 * joint_count);
+    defer gpa.free(rotation_buffers);
+    // the turn from z up onto y up, made a second way: a quarter turn about x, backwards
+    const turn: Quat = quatFromAxisAngle(vec(1, 0, 0), -0.5 * pi);
+    var frame: usize = 0;
+    while (frame < as_y_up.frame_count) : (frame += 37) {
+        testFrameOfTake(as_y_up, frame, buffers[0..joint_count], rotation_buffers[0..joint_count]);
+        testFrameOfTake(as_z_up, frame, buffers[joint_count..], rotation_buffers[joint_count..]);
+        for (0..joint_count) |joint| {
+            const position_turned: Vec = rotate(turn, buffers[joint]);
+            try expect(length3(position_turned - buffers[joint_count + joint]) < 1.0e-4);
+            const rotation_turned: Quat = qmul(qmul(turn, rotation_buffers[joint]), conjugate(turn));
+            try expect(angleBetween(rotation_turned, rotation_buffers[joint_count + joint]) < 1.0e-3);
+        }
+    }
+}
+
+test "takeOfCapture: 2FeetJump read in inches stands a person's height - every position the centimetres' times 2.54" {
+    const gpa: Allocator = testing_allocator;
+    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.two_feet_jump_bvh.bytes(), null);
+    defer data.deinit();
+    const inches_per_metre: f32 = 1.0 / 0.0254;
+    var in_inches: Take = try takeOfCapture(gpa, data, .{}, .{ .units_per_metre = inches_per_metre }, null);
+    defer in_inches.deinit(gpa);
+    var in_centimetres: Take = try takeFromCapture(gpa, data, .{});
+    defer in_centimetres.deinit(gpa);
+    for (in_inches.local_positions, in_centimetres.local_positions) |inches, centimetres| {
+        try expect(length3(inches - centimetres * splat(2.54)) < 1.0e-5 * (1 + length3(inches)));
+    }
+    // its height as mocap_viewer measured it - the highest of all its joints and end sites at the first frame, 61.7
+    // units (its header): 1.567 m in inches, where centimetres made a 0.62 m dancer
+    var end_sites: [16]usize = undefined;
+    var end_site_count: usize = 0;
+    for (data.joints, 0..) |joint, index| {
+        if (joint.end_site) {
+            end_sites[end_site_count] = index;
+            end_site_count += 1;
+        }
+    }
+    const every_joint: JointRule = .{ .dropped_fragments = &.{} };
+    const whole: CaptureReading = .{
+        .units_per_metre = inches_per_metre,
+        .kept_end_sites = end_sites[0..end_site_count],
+    };
+    var every_joint_in_inches: Take = try takeOfCapture(gpa, data, every_joint, whole, null);
+    defer every_joint_in_inches.deinit(gpa);
+    try expectEqual(data.joints.len, every_joint_in_inches.skeleton.jointCount());
+    const joint_count: usize = data.joints.len;
+    const positions: []Vec = try gpa.alloc(Vec, joint_count);
+    defer gpa.free(positions);
+    const rotations: []Quat = try gpa.alloc(Quat, joint_count);
+    defer gpa.free(rotations);
+    testFrameOfTake(every_joint_in_inches, 0, positions, rotations);
+    var height: f32 = 0;
+    for (positions) |position| {
+        height = @max(height, position[1]);
+    }
+    try expect(@abs(height - 61.7 * 0.0254) < 0.0025);
+}
+
+/// The index of the capture joint named `name`, or null.
+fn testCaptureJointNamed(data: codecs.bvh.Data, name: []const u8) ?usize {
+    for (data.joints, 0..) |joint, index| {
+        if (eql(u8, joint.name, name)) {
+            return index;
+        }
+    }
+    return null;
+}
+
+test "takeOfCapture: an end site kept as a joint, at its offset; every capture joint told its place in the take" {
+    const gpa: Allocator = testing_allocator;
+    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.two_feet_jump_bvh.bytes(), null);
+    defer data.deinit();
+    const end_site: usize = testCaptureJointNamed(data, "LeftToeBase_end").?;
+    const toe: usize = testCaptureJointNamed(data, "LeftToeBase").?;
+    try expect(data.joints[end_site].end_site and data.joints[end_site].parent == toe);
+    const take_joint_of: []?usize = try gpa.alloc(?usize, data.joints.len);
+    defer gpa.free(take_joint_of);
+    var with_end_site: Take = try takeOfCapture(gpa, data, .{}, .{ .kept_end_sites = &.{end_site} }, take_joint_of);
+    defer with_end_site.deinit(gpa);
+    var plain: Take = try takeFromCapture(gpa, data, .{});
+    defer plain.deinit(gpa);
+    const skeleton: Skeleton = with_end_site.skeleton;
+    try expectEqual(plain.skeleton.jointCount() + 1, skeleton.jointCount());
+    // the end site: under the toe, at its offset in metres, its local position the offset at every frame
+    const kept: usize = take_joint_of[end_site].?;
+    try expectEqualStrings("LeftToeBase_end", skeleton.names[kept]);
+    try expect(skeleton.parents[kept] == take_joint_of[toe].?);
+    const offset_in_centimetres: [3]f32 = data.joints[end_site].offset;
+    const offset_in_metres: Vec =
+        vec(offset_in_centimetres[0], offset_in_centimetres[1], offset_in_centimetres[2]) / splat(100);
+    try expect(@reduce(.And, skeleton.offsets[kept] == offset_in_metres));
+    try expect(@reduce(.And, with_end_site.local_positions[with_end_site.at(5, kept)] == offset_in_metres));
+    // every other joint: where the take says, under its own name, with the plain take's numbers bit for bit
+    for (data.joints, take_joint_of) |joint, take_joint| {
+        const joint_kept: usize = take_joint orelse continue;
+        try expectEqualStrings(joint.name, skeleton.names[joint_kept]);
+    }
+    for (plain.skeleton.names, 0..) |name, plain_joint| {
+        const joint: usize = skeleton.jointNamed(name).?;
+        for (0..plain.frame_count) |frame| {
+            const plain_index: usize = plain.at(frame, plain_joint);
+            const index: usize = with_end_site.at(frame, joint);
+            const same_position: bool =
+                @reduce(.And, plain.local_positions[plain_index] == with_end_site.local_positions[index]);
+            const same_rotation: bool =
+                @reduce(.And, plain.local_rotations[plain_index] == with_end_site.local_rotations[index]);
+            try expect(same_position and same_rotation);
+        }
+    }
+    try expect(take_joint_of[testCaptureJointNamed(data, "RightToeBase_end").?] == null);
 }

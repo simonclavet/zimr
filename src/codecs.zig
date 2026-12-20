@@ -17606,24 +17606,24 @@ pub const bvh = struct {
         .{ .right_thigh, .right_shin, .right_foot, .right_toe },
     };
 
-    /// The joint flomo's two passes find for `names` (`FindJointIndexByNames`, bvh_parser.h:692): the first whose name
-    /// - its prefix up to a `:` left out, Mixamo's `mixamorig:` - is one of them, ignoring case; failing that, the
-    /// first whose name holds one. End sites are no role. One change from flomo's: each pass tries the names in their
-    /// order, so a list says which comes first - flomo takes the first JOINT any name matches, and so finds Spine2
-    /// before Spine3 for "spine3".
+    /// The joint flomo's two passes find for `names` (`FindJointIndexByNames`, bvh_parser.h:692): the first joint, in
+    /// the file's order, whose name - its prefix up to a `:` left out, Mixamo's `mixamorig:` - is one of them, ignoring
+    /// case; failing that, the first whose name holds one. End sites are no role. The JOINT's order decides, not the
+    /// list's: "spine3" finds Spine2 on Geno, as flomo's database does (its dump's `role_spine3`) and as Holden's
+    /// simulation bone wants.
     fn jointNamedAny(joints: []const Joint, names: RoleNames) ?usize {
-        for (names) |wanted| {
-            for (joints, 0..) |joint, index| {
-                const bare_name: []const u8 = stripPrefix(joint.name, ":");
+        for (joints, 0..) |joint, index| {
+            const bare_name: []const u8 = stripPrefix(joint.name, ":");
+            for (names) |wanted| {
                 const names_match: bool = !joint.end_site and std.ascii.eqlIgnoreCase(bare_name, wanted);
                 if (names_match) {
                     return index;
                 }
             }
         }
-        for (names) |wanted| {
-            for (joints, 0..) |joint, index| {
-                const bare_name: []const u8 = stripPrefix(joint.name, ":");
+        for (joints, 0..) |joint, index| {
+            const bare_name: []const u8 = stripPrefix(joint.name, ":");
+            for (names) |wanted| {
                 const name_holds_it: bool = !joint.end_site and std.ascii.findIgnoreCase(bare_name, wanted) != null;
                 if (name_holds_it) {
                     return index;
@@ -20271,7 +20271,7 @@ test "bvh guessUpAxis: the test humanoid z up and y up - and y up still with its
 
 test "bvh findRoles: LAFAN1's Geno, 2FeetJump, Mixamo's prefix, Xsens's names, and a foot's end site for a toe" {
     const gpa: Allocator = testing_allocator;
-    // LAFAN1's skeleton, Geno's: Spine1 for the anchor, and "spine3" finds Spine3 - flomo's joint order finds Spine2
+    // LAFAN1's skeleton, Geno's: Spine1 for the anchor, and "spine3" finds Spine2 - the first joint any name matches
     {
         var capture: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, assets.dance1_300_frames_bvh.bytes(), null);
         defer capture.deinit();
@@ -20279,7 +20279,7 @@ test "bvh findRoles: LAFAN1's Geno, 2FeetJump, Mixamo's prefix, Xsens's names, a
         const roles: bvh.SkeletonRoles = bvh.findRoles(data.joints).found;
         try bvh_expectEqual(testJointNamed(data, "Hips"), roles.hips);
         try bvh_expectEqual(testJointNamed(data, "Spine1"), roles.spine);
-        try bvh_expectEqual(testJointNamed(data, "Spine3"), roles.chest);
+        try bvh_expectEqual(testJointNamed(data, "Spine2"), roles.chest);
         try bvh_expectEqual(testJointNamed(data, "Head"), roles.head);
         try bvh_expectEqual(testJointNamed(data, "LeftUpLeg"), roles.legs[0].thigh);
         try bvh_expectEqual(testJointNamed(data, "RightToeBase"), roles.legs[1].toe);
