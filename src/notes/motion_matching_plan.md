@@ -1,7 +1,9 @@
 # motion_matching_plan.md - flomo's motion matching, native to zimr
 
-STATUS (Dec 19, v14 DRAFT - every decision taken, listed back for agreement): written after a full read of flomo
-and a survey of zimr. NOTHING IS IMPLEMENTED.
+STATUS (Dec 20, v15 FINAL - every decision agreed Dec 19 - and UNDER WAY since Simon's go, Dec 20: "You can start
+working on the plan in the bob branch"): written after a full read of flomo and a survey of zimr. MM0 DONE (Dec 20):
+the fixtures, flomo's own numbers for two of them, and their reader (`src/motion_matching.zig`); MM1 next. Where the
+work stands is the journal (section 11).
   * D1 DECIDED (section 9): motion matching first, no machine learning, the feet included, and the product a page
     where dropped BVH or FBX becomes a controllable character at once. That settled D8 and D11 too.
   * D2 DECIDED: any humanoid skeleton; capsules first, then Geno's mesh, then the FBX's own skin.
@@ -20,8 +22,8 @@ and a survey of zimr. NOTHING IS IMPLEMENTED.
   * D12 DECIDED: the physics reference is this plan's last stage, MM10.
   * D13 DECIDED: this session ("Bob motion matching") does the work, in Bob's branch `zimr_bob` and folder
     `C:\dev\zimr_bob`, beside Bob's own session, and the plan lives there.
-  * Every decision is now listed back to Simon; the plan is called final only when he agrees with all of them, and
-    implementation waits for his go (claude.md, "MAKE A PLAN"; Simon, Dec 19: "Dont start the work yet").
+  * FINAL (Dec 19): every decision was listed back to Simon, and he agreed with all of them ("Yes agree on all").
+    Implementation still waits for his go (claude.md, "MAKE A PLAN"; Simon, Dec 19: "Dont start just yet").
   * The robot work (`robotgpu_plan.md`, v8) stays the current plan until Simon names this one.
 
 ## 0. In one paragraph
@@ -368,8 +370,8 @@ This plan is the first to build motion matching.
 ## 4. Brainstorm - every option, by question
 
 A. WHAT FIRST - DECIDED (D1): motion matching with flomo's feet, no learning. The port faithful, plain bugs fixed
-   (A1); a redesign while porting (A2) and the textbook method (A4) are not taken. Simon confirms A1 in the final
-   listing.
+   (A1); a redesign while porting (A2) and the textbook method (A4) are not taken. Simon confirmed A1 in the final
+   listing (Dec 19, "Yes agree on all").
 B. WHAT A DROP MAY BE - DECIDED (D2): B1.
   B1 Any humanoid skeleton whose roles the finder resolves (section 7.5): LAFAN1-resolved on Geno, Mixamo, Xsens,
      100style, CMU-like.
@@ -736,6 +738,8 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
 
 ## 9. Decisions (asked one at a time)
 
+All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on all. Dont start just yet").
+
   D1  DECIDED (Simon, Dec 19): "I want to focus on motion matching first. No machine learning. Including the clever
       foot ik velocity representation. The end result of this example would be a web app in which we can drop bvh
       of fbx and get a controllable character immediately". Read as:
@@ -906,3 +910,56 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
   * main's working copy of the plan was put back to its committed snapshot (5eb7b550), so the plan has one live
     copy, on `zimr_bob`.
   v14: every decision taken, and listed back to Simon for his agreement. No work started.
+- Dec 19: AGREED (Simon: "Yes agree on all. Dont start just yet"): every decision, D1 to D16, as listed back. v15,
+  FINAL. Since v14 the plan has reached main through Bob's sync, as 9863e0ae; its live copy stays here, on
+  `zimr_bob`. No work started: MM0 begins on Simon's go.
+- Dec 20: GO (Simon: "You can start working on the plan in the bob branch. Synchronise with bob viz to avoid
+  stepping on eachothers toes"). Bob told of every file before it was touched (the board, and direct messages).
+  MM0 DONE:
+  * flomo's `-dumpmm` mode, in Simon's `flomo.cpp` before his `TestBallTree` lines (uncommitted, in his tree):
+    one take loaded as the window loads it, then the anchor's tracks, the poses at sampled frames, the features raw
+    and normalised, and 100 brute-force answers with their runners-up, each checked against `MotionMatchingSearch`.
+  * FOUND: flomo's tree does not build as it stands. Simon's uncommitted `balltree.h` (Mar 22, 12:28, after the last
+    build at 12:10) declares `BisectionCluster`, `PointAt` and `FeatureDistSquared`, which `kmeans_clustering.h`
+    declares too: 47 errors, none in the dump. The dumps came from a scratch copy with HEAD's `balltree.h`,
+    tiny-cuda-nn off; Simon's files and his Mar 22 exe are as they were.
+  * The fixtures, in `src/tests/fixtures/motion_matching/` (src's, since `@embedFile` resolves from src/; its README
+    says how each was made): the walk's dump (1.2 MB), a 6 s aiming cut chosen from a dump of 50 s where the aim
+    moves most (1.0 MB), and its dump (0.4 MB). Drop_Kick.fbx and the inch fixture were in the tree already.
+  * FOUND: flomo's "spine3" role is Spine2 on Geno - its candidate search takes the first joint any candidate names.
+    flomo keeps every end site as a joint named "End Site" (46 joints on the fixtures), where character_flow drops
+    them: the cross-checks match joints by name.
+  * `src/motion_matching.zig` begun, a fast test root (`test-motion_matching`): `FlomoDump`, and three tests - sizes,
+    roles and configuration as flomo printed them; the normalised table recomputed from the raw one; a plain scan of
+    the normalised table giving all 100 answers, best and runner-up. Mutation: the table read transposed fails both
+    data tests (expected frame 1086, found 64). 3 tests, 0.3 s.
+  * Left to MM1: the synthetic Z-up and toe-less files, made by `bvh_synth` where the reader's tests need them.
+- Dec 20: MM1 begun - zm's heading helpers about +y, appended after `wrap32` (zimrmath.zig): `wrapAngleRad`,
+  `lerpAngleRad` (its result unwrapped, as flomo's `LerpAngle`), `yawOfDirectionYUpRad`, `quatFromYawYUp`,
+  `rotateAboutYUp`, `signedAngleAboutYUpRad` (flomo's `SignedAngleY`). Three tests on hand-worked values, the
+  matrix and quaternion forms of the turn held to each other; zimrmath's 204 tests green; mutation: the turn's sign
+  flipped fails (expected -1, found 1). The ball tree's design is read (balltree.h, whole) and its port settled -
+  one change: a cluster 2-means cannot split is halved by position. Paused before zimrnum.zig: main moved
+  (Charlie's ae7e13b2), and Bob's rebase of zimr_bob waits on this plan's uncommitted paths - a commit is Simon's
+  word.
+- Dec 20: resumed once Bob had cherry-picked his commits onto main (Simon's choice), so these paths no longer held his
+  sync up. THE BALL TREE (D5), zimrnum's new L19 between L18 and the tutorial gate:
+  * `nearestRow`: every row read eight numbers at a time, each given up once its partial sum reaches the best.
+  * `BallTree(K)`, Simon's design: built breadth first, each node's rows split into clusters of near-equal radius
+    (k-means++-seeded 2-means on the widest), each representative the row nearest its cluster's mean; searched best
+    first, exactly or within a row budget, from a heap `BallTreeScratch` lends, so a search allocates nothing.
+  * One distance function and one tie rule (the lowest row) for both, so the tree answers as the brute force does,
+    to the bit. Changes from flomo's: a cluster the 2-means cannot split is halved by position; a ball's lower bound
+    is lowered by (2 d + 8) eps (distance + radius) against rounding; no empty child node is made.
+  * Tests: the brute force against a plain scan; the tree against the brute force, bit for bit, on correlated rows
+    (flomo's generator, 20 numbers), rows three times over, fewer rows than a node, one number a row and 300 equal
+    rows, at K = 8 and 64, with the tree's shape checked (every row once, every row inside its ball); the budget.
+    Mutation: the radius left out of the bound fails both tree tests (expected row 0, found 2209). zimrnum: 254
+    tests green.
+  * The tutorial's reference table regenerated (`zimrnum-ref`): notes added to `tools/zimrnum_ref.zig` for L19 and
+    for L18's `CoverageDensity` pair, which had rows but no notes. The page's source folds, stale since Dec 19's cast
+    conversion, came back with it; zimrrl's page, which the same run rewrote, was put back as it was.
+  Next in MM1: the 2-D lab (D16), then the dropped-file reader and roles, the leg IK, the capsules.
+- Dec 20: for the lab, `BallTreeSearch.node_states`: each node's part in one search (untouched, waited, visited),
+  told into a slice the caller lends - tested with the tree's every search (the root visited, as many visited as the
+  search counted). Committed and pushed on Simon's word ("Commit and push as soon as possible").

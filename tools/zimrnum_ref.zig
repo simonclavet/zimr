@@ -1784,6 +1784,47 @@ const notes = [_]Note{
     },
     .{ .name = "softCrossEntropy", .text = "Graph op: mean cross-entropy of logits against soft targets." },
     .{ .name = "simNorm", .text = "Graph op: SimNorm with a group size." },
+    .{ .name = "CoverageDensity", .text = "A generated set's density and coverage against a real one." },
+    .{
+        .name = "coverageDensity",
+        .text = "Naeem et al.'s measures: balls round the real samples to their k-th nearest neighbour; density " ++
+            "counts the balls holding each generated sample over k, coverage the share of balls holding any. " ++
+            "Brute force.",
+    },
+    .{ .name = "NearestRow", .text = "The nearest row of a table to a query: its index and its squared distance." },
+    .{
+        .name = "nearestRow",
+        .text = "Brute force, eight numbers at a time, each row given up once its partial sum reaches the best. " ++
+            "Ties: the lowest row.",
+    },
+    .{ .name = "BallTreeBuild", .text = "How a BallTree is built: each split's 2-means rounds, and the seed." },
+    .{ .name = "BallTreeSearch", .text = "How a BallTree is searched: exactly, or within a budget of rows read." },
+    .{
+        .name = "BallTreeNodeState",
+        .text = "A node's part in one BallTree search - untouched, waited, visited - for drawing it.",
+    },
+    .{ .name = "BallTreeAnswer", .text = "A BallTree search's nearest row, and the nodes and rows it read." },
+    .{
+        .name = "BallTreeScratch",
+        .text = "The heap a BallTree's search keeps its waiting nodes in, made once and lent to every search.",
+    },
+    .{
+        .name = "BallTree",
+        .text = "Simon's ball tree (flomo): nodes of K real-row representatives, equal-radius bisection; exact " ++
+            "best-first search, or within a budget.",
+    },
+    .{
+        .name = "BallTree.build",
+        .text = "Breadth first: a node's rows split into clusters of near-equal radius, each one's representative " ++
+            "the row nearest its mean.",
+    },
+    .{ .name = "no_node", .text = "BallTree: the child node of a representative with nothing under it." },
+    .{ .name = "Node", .text = "BallTree: up to K representatives, their balls' squared radii, their child nodes." },
+    .{ .name = "makeScratch", .text = "BallTree: a heap with room for this tree's searches." },
+    .{
+        .name = "nearest",
+        .text = "BallTree: the nearest row, best first; exact without a budget - the row nearestRow finds.",
+    },
 };
 
 /// The index of the note for `name`, declared in `owner` - the type a method belongs to (`topLevelName`), empty for a

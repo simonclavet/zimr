@@ -599,7 +599,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i &gt;= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -630,7 +630,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -655,31 +655,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -801,8 +801,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved &lt; 0) {
                 return Error.OutOfRange;
             }
@@ -3717,7 +3717,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i &gt;= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -3748,7 +3748,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -3773,31 +3773,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -3919,8 +3919,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved &lt; 0) {
                 return Error.OutOfRange;
             }
@@ -5414,7 +5414,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i &gt;= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -5445,7 +5445,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -5470,31 +5470,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -5616,8 +5616,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved &lt; 0) {
                 return Error.OutOfRange;
             }
@@ -7439,7 +7439,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i &gt;= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -7470,7 +7470,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -7495,31 +7495,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -7641,8 +7641,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved &lt; 0) {
                 return Error.OutOfRange;
             }
@@ -8847,7 +8847,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i &gt;= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -8878,7 +8878,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -8903,31 +8903,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -9049,8 +9049,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved &lt; 0) {
                 return Error.OutOfRange;
             }
@@ -12311,14 +12311,14 @@ pub fn conv2d(
             while (i &lt; kh) : (i += 1) {
                 // The tap's row in the unpadded image, or out of range: signed, because the
                 // padding makes the top-left taps land above and left of (0, 0).
-                const iy: isize = @as(isize, @intCast(y * stride[0] + i)) - @as(isize, @intCast(pad[0]));
-                if (iy &lt; 0 or iy &gt;= @as(isize, @intCast(h))) {
+                const iy: isize = zm._isize(y * stride[0] + i) - zm._isize(pad[0]);
+                if (iy &lt; 0 or iy &gt;= zm._isize(h)) {
                     continue;
                 }
                 var j: usize = 0;
                 while (j &lt; kw) : (j += 1) {
-                    const ix: isize = @as(isize, @intCast(x * stride[1] + j)) - @as(isize, @intCast(pad[1]));
-                    if (ix &lt; 0 or ix &gt;= @as(isize, @intCast(w))) {
+                    const ix: isize = zm._isize(x * stride[1] + j) - zm._isize(pad[1]);
+                    if (ix &lt; 0 or ix &gt;= zm._isize(w)) {
                         continue;
                     }
                     acc += (try image.at(&amp;.{ @intCast(iy), @intCast(ix) })) * (try kernel.at(&amp;.{ i, j }));
@@ -14865,7 +14865,7 @@ pub fn fit(
     return .{
         .first_loss = first,
         .final_loss = last,
-        .final_epoch_mean = if (epoch_count == 0) last else epoch_total / float64(epoch_count),
+        .final_epoch_mean = if (epoch_count == 0) last else epoch_total / _f64(epoch_count),
         .steps = step - 1,
     };
 }
@@ -15149,7 +15149,7 @@ pub fn eig(comptime T: type, out: []ComplexNumber(T), a: Tensor(T)) Error!void {
                 const qn: T = q / p;
                 const rn: T = r / p;
                 var j: usize = ku;
-                while (j &lt;= @as(usize, @intCast(hi))) : (j += 1) {
+                while (j &lt;= zm._usize(hi)) : (j += 1) {
                     var sum: T = (try a.at(&amp;.{ ku, j })) + qn * (try a.at(&amp;.{ ku + 1, j }));
                     if (k != hi - 1) {
                         sum += rn * (try a.at(&amp;.{ ku + 2, j }));
@@ -15912,7 +15912,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i &gt;= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -15943,7 +15943,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -15968,31 +15968,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -16114,8 +16114,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved &lt; 0) {
                 return Error.OutOfRange;
             }
@@ -18648,8 +18648,8 @@ pub fn shiftRows(
     var mask: ?[]bool = null;
     errdefer gpa.free(values.data);
     for (0..n) |row| {
-        const from: isize = @as(isize, @intCast(row)) - by;
-        const inside: bool = from &gt;= 0 and from &lt; @as(isize, @intCast(n));
+        const from: isize = zm._isize(row) - by;
+        const inside: bool = from &gt;= 0 and from &lt; zm._isize(n);
         const present: bool = inside and column.isValid(@intCast(from));
         if (present) {
             values.data[row] = column.values.at1(@intCast(from));
@@ -19340,7 +19340,7 @@ pub fn fftFreq(comptime T: type, out: []T, spacing: T) Error!void {
         const signed: isize = if (bin * 2 &lt; n)
             @intCast(bin)
         else
-            @as(isize, @intCast(bin)) - @as(isize, @intCast(n));
+            zm._isize(bin) - zm._isize(n);
         slot.* = @as(T, @floatFromInt(signed)) / denom;
     }
 }
@@ -22360,6 +22360,22 @@ design; for an elementwise or row-wise operation it means a kernel has not been 
 <tr><td><code>draw</code></td><td><code>draw(time_draw: Self, rng: Rng, index: u32) T</code></td><td><span class="host">method</span></td><td>The flow time at an index of an rng's draws: one number in [0, 1].</td></tr>
 <tr><td><code>CoverageDensity</code></td><td><code>CoverageDensity = struct</code></td><td><span class="host">host</span></td><td>A generated set's density and coverage against a real one.</td></tr>
 <tr><td><code>coverageDensity</code></td><td><code>coverageDensity(comptime T: type, real: []const T, generated: []const T, dimension: usize, neighbours: usize, radii: []T, flags: []T) Error!CoverageDensity</code></td><td><span class="host">host</span></td><td>Naeem et al.'s measures: balls round the real samples to their k-th nearest neighbour; density counts the balls holding each generated sample over k, coverage the share of balls holding any. Brute force.</td></tr>
+<tr><td><code>NearestRow</code></td><td><code>NearestRow = struct</code></td><td><span class="host">host</span></td><td>The nearest row of a table to a query: its index and its squared distance.</td></tr>
+<tr><td><code>nearestRow</code></td><td><code>nearestRow(table: []const f32, dimension: usize, query: []const f32) Error!NearestRow</code></td><td><span class="host">host</span></td><td>Brute force, eight numbers at a time, each row given up once its partial sum reaches the best. Ties: the lowest row.</td></tr>
+<tr><td><code>BallTreeBuild</code></td><td><code>BallTreeBuild = struct</code></td><td><span class="host">host</span></td><td>How a BallTree is built: each split's 2-means rounds, and the seed.</td></tr>
+<tr><td><code>BallTreeNodeState</code></td><td><code>BallTreeNodeState = enum(u8)</code></td><td><span class="host">host</span></td><td>A node's part in one BallTree search - untouched, waited, visited - for drawing it.</td></tr>
+<tr><td><code>BallTreeSearch</code></td><td><code>BallTreeSearch = struct</code></td><td><span class="host">host</span></td><td>How a BallTree is searched: exactly, or within a budget of rows read.</td></tr>
+<tr><td><code>BallTreeAnswer</code></td><td><code>BallTreeAnswer = struct</code></td><td><span class="host">host</span></td><td>A BallTree search's nearest row, and the nodes and rows it read.</td></tr>
+<tr><td><code>BallTreeScratch</code></td><td><code>BallTreeScratch = struct</code></td><td><span class="host">host</span></td><td>The heap a BallTree's search keeps its waiting nodes in, made once and lent to every search.</td></tr>
+<tr><td><code>init</code></td><td><code>init(gpa: Allocator, node_count: usize) Error!BallTreeScratch</code></td><td><span class="host">method</span></td><td>Construct: Rng.init(seed), Ctx.init(gpa, seed), and each layer's, network's, planner's and policy's init.</td></tr>
+<tr><td><code>deinit</code></td><td><code>deinit(scratch: *BallTreeScratch, gpa: Allocator) void</code></td><td><span class="host">method</span></td><td>Give back what init (or ActionSynergies.fit) allocated: a masked array's values and mask, a network's or planner's tensors, a replay's rings, a synergy set's directions and shares.</td></tr>
+<tr><td><code>BallTree</code></td><td><code>BallTree(comptime children_per_node: usize) type</code></td><td><span class="host">host</span></td><td>Simon's ball tree (flomo): nodes of K real-row representatives, equal-radius bisection; exact best-first search, or within a budget.</td></tr>
+<tr><td><code>no_node</code></td><td><code>no_node: u32 = maxInt(u32);</code></td><td><span class="host">method</span></td><td>BallTree: the child node of a representative with nothing under it.</td></tr>
+<tr><td><code>Node</code></td><td><code>Node = struct</code></td><td><span class="host">method</span></td><td>BallTree: up to K representatives, their balls' squared radii, their child nodes.</td></tr>
+<tr><td><code>build</code></td><td><code>build(gpa: Allocator, table: []const f32, dimension: usize, options: BallTreeBuild) Error!Tree</code></td><td><span class="host">method</span></td><td>Breadth first: a node's rows split into clusters of near-equal radius, each one's representative the row nearest its mean.</td></tr>
+<tr><td><code>deinit</code></td><td><code>deinit(tree: *Tree, gpa: Allocator) void</code></td><td><span class="host">method</span></td><td>Give back what init (or ActionSynergies.fit) allocated: a masked array's values and mask, a network's or planner's tensors, a replay's rings, a synergy set's directions and shares.</td></tr>
+<tr><td><code>makeScratch</code></td><td><code>makeScratch(tree: *const Tree, gpa: Allocator) Error!BallTreeScratch</code></td><td><span class="host">method</span></td><td>BallTree: a heap with room for this tree's searches.</td></tr>
+<tr><td><code>nearest</code></td><td><code>nearest(tree: *const Tree, query: []const f32, options: BallTreeSearch, scratch: *BallTreeScratch) Error!BallTreeAnswer</code></td><td><span class="host">method</span></td><td>BallTree: the nearest row, best first; exact without a budget - the row nearestRow finds.</td></tr>
 <tr><td><code>expectReferenceTableMatches</code></td><td><code>expectReferenceTableMatches(html: []const u8, source: []const u8) !void</code></td><td><span class="host">host</span></td><td>Tests a tutorial's table against a source's public names.</td></tr>
 </table>
 

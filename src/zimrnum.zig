@@ -20817,6 +20817,1044 @@ pub fn coverageDensity(
 }
 
 // =============================================================================
+// L19  NEAREST NEIGHBOURS - a brute force that gives rows up early, and Simon's ball tree
+// =============================================================================
+//
+// The nearest row of a table to a query, by squared euclidean distance, exactly. Motion matching asks it several
+// times a second over tens of thousands of rows (src/notes/motion_matching_plan.md, D5); L18's measures and the kits'
+// nearest-take lookups scan by hand today.
+//
+//     nearestRow     every row read, eight numbers at a time, each given up the moment its partial sum reaches the
+//                    best so far - every term is a square, so the sum can only grow
+//     BallTree(K)    Simon Clavet's ball tree (flomo's balltree.h, Mar 2026): nodes of up to K children, each a real
+//                    row - the one nearest its cluster's mean - standing for a ball that holds the rows under it.
+//                    Built breadth first, each node's rows split into clusters of near-equal radius (the widest one
+//                    bisected again and again by a 2-means seeded the k-means++ way); searched best first over the
+//                    balls' lower bounds, exactly, or within a budget of rows read
+//
+// ONE ANSWER FROM BOTH, TIES INCLUDED: both measure with `rowSquaredDistance` - one order of summation, so one number
+// for one row - and both answer with the lowest-numbered of the rows at the least distance. A ball is set aside only
+// when its lower bound, lowered a little to absorb rounding, is above the best distance found.
+//
+// ONE CHANGE FROM FLOMO's: a cluster the 2-means cannot split - every row the same point - is halved by position.
+// flomo's leaves one side empty there, each node then gives up just its representative, and a run of equal rows
+// builds a tree as deep as the run is long.
+
+/// THE NEAREST ROW of a table to a query (`nearestRow`, `BallTree`): its index and its squared distance.
+pub const NearestRow = struct {
+    row: usize,
+    squared_distance: f32,
+};
+
+/// Eight numbers at a time: the unit `rowSquaredDistance` sums in.
+const DistanceLanes = @Vector(8, f32);
+const distance_lane_count: usize = 8;
+
+/// THE SQUARED DISTANCE BETWEEN TWO ROWS of one length: their gaps squared eight lanes at a time, the lanes added,
+/// then the rest one by one. The one measure of this section, so that `nearestRow` and `BallTree` sum every row in
+/// the same order and agree on it to the bit.
+fn rowSquaredDistance(a: []const f32, b: []const f32) f32 {
+    var lane_sums: DistanceLanes = @splat(0);
+    var offset: usize = 0;
+    while (offset + distance_lane_count <= a.len) : (offset += distance_lane_count) {
+        const a_lanes: DistanceLanes = a[offset..][0..distance_lane_count].*;
+        const b_lanes: DistanceLanes = b[offset..][0..distance_lane_count].*;
+        const gaps: DistanceLanes = a_lanes - b_lanes;
+        lane_sums += gaps * gaps;
+    }
+    var sum: f32 = @reduce(.Add, lane_sums);
+    while (offset < a.len) : (offset += 1) {
+        const gap: f32 = a[offset] - b[offset];
+        sum += gap * gap;
+    }
+    return sum;
+}
+
+/// `rowSquaredDistance`, or null as soon as the sum so far is no longer below `limit`. Every term is a square and a
+/// float sum never falls below what it adds to, so a row given up would have ended at `limit` or above, and a row kept
+/// is summed exactly as `rowSquaredDistance` sums it. A row holding a NaN is always given up.
+fn rowSquaredDistanceBelow(a: []const f32, b: []const f32, limit: f32) ?f32 {
+    var lane_sums: DistanceLanes = @splat(0);
+    var offset: usize = 0;
+    while (offset + distance_lane_count <= a.len) : (offset += distance_lane_count) {
+        const a_lanes: DistanceLanes = a[offset..][0..distance_lane_count].*;
+        const b_lanes: DistanceLanes = b[offset..][0..distance_lane_count].*;
+        const gaps: DistanceLanes = a_lanes - b_lanes;
+        lane_sums += gaps * gaps;
+        const still_below: bool = @reduce(.Add, lane_sums) < limit;
+        if (!still_below) {
+            return null;
+        }
+    }
+    var sum: f32 = @reduce(.Add, lane_sums);
+    while (offset < a.len) : (offset += 1) {
+        const gap: f32 = a[offset] - b[offset];
+        sum += gap * gap;
+    }
+    const below: bool = sum < limit;
+    return if (below) sum else null;
+}
+
+/// THE NEAREST ROW, BY READING THEM ALL (this section's head): `table` holds whole rows of `dimension` numbers,
+/// `query` one more; the answer is the lowest-numbered of the rows at the least squared distance. The rows hold finite
+/// numbers. Errors: DomainError for a dimension of 0 or an empty table; ShapeMismatch for a table that is not whole
+/// rows, or a query of another length.
+pub fn nearestRow(
+    table: []const f32,
+    dimension: usize,
+    query: []const f32,
+) Error!NearestRow {
+    if (dimension == 0 or table.len == 0) {
+        return error.DomainError;
+    }
+    const whole_rows: bool = table.len % dimension == 0;
+    if (!whole_rows or query.len != dimension) {
+        return error.ShapeMismatch;
+    }
+    const row_count: usize = table.len / dimension;
+    var best: NearestRow = .{ .row = 0, .squared_distance = rowSquaredDistance(table[0..dimension], query) };
+    for (1..row_count) |row| {
+        const numbers: []const f32 = table[row * dimension ..][0..dimension];
+        if (rowSquaredDistanceBelow(numbers, query, best.squared_distance)) |squared_distance| {
+            best = .{ .row = row, .squared_distance = squared_distance };
+        }
+    }
+    return best;
+}
+
+/// HOW A BALL TREE IS BUILT (`BallTree(K).build`).
+pub const BallTreeBuild = struct {
+    /// Each split's 2-means stops after this many rounds, or sooner once no row changes side (flomo's 20).
+    bisection_rounds: u32 = 20,
+    /// The seed of the splits' random choices: one seed, one tree.
+    seed: u32 = 0,
+};
+
+/// A NODE's PART IN ONE SEARCH (`BallTreeSearch.node_states`): never set waiting - its ball was out of reach, or its
+/// parent never visited - set waiting and then left (the best was found nearer than its ball first), or visited.
+pub const BallTreeNodeState = enum(u8) { untouched, waited, visited };
+
+/// HOW A BALL TREE IS SEARCHED (`BallTree(K).nearest`).
+pub const BallTreeSearch = struct {
+    /// Stop once this many rows have been read, or null to search exactly. A search stopped so answers with the
+    /// nearest row it read: approximate, and usually close, the likeliest balls being read first.
+    row_budget: ?u32 = null,
+    /// One entry a node, to be told each node's part in the search - for drawing it (`examples/ball_tree_lab`).
+    /// Null to be told nothing.
+    node_states: ?[]BallTreeNodeState = null,
+};
+
+/// WHAT A BALL TREE's SEARCH FOUND (`BallTree(K).nearest`), and what it read to find it.
+pub const BallTreeAnswer = struct {
+    nearest: NearestRow,
+    nodes_visited: u32,
+    rows_read: u32,
+    stopped_by_budget: bool,
+};
+
+/// A node waiting in a search's heap, with the lower bound on its rows' squared distances.
+const WaitingNode = struct {
+    lower_bound: f32,
+    node: u32,
+};
+
+/// THE NODES A BALL TREE's SEARCH HAS YET TO VISIT, least lower bound first: a binary heap, made once for a tree
+/// (`BallTree(K).makeScratch`) and lent to each of its searches, so that a search allocates nothing. A node waits at
+/// most once - only its parent's visit puts it here - so the tree's node count is room enough.
+pub const BallTreeScratch = struct {
+    lower_bounds: []f32,
+    nodes: []u32,
+    count: usize = 0,
+
+    /// Room for `node_count` waiting nodes.
+    pub fn init(gpa: Allocator, node_count: usize) Error!BallTreeScratch {
+        const lower_bounds: []f32 = try gpa.alloc(f32, node_count);
+        errdefer gpa.free(lower_bounds);
+        const nodes: []u32 = try gpa.alloc(u32, node_count);
+        return .{ .lower_bounds = lower_bounds, .nodes = nodes };
+    }
+
+    pub fn deinit(scratch: *BallTreeScratch, gpa: Allocator) void {
+        gpa.free(scratch.lower_bounds);
+        gpa.free(scratch.nodes);
+        scratch.* = undefined;
+    }
+
+    /// Node `node` waits, its rows no nearer than `lower_bound`: put at the heap's end, then lifted past every parent
+    /// with a greater bound (the parent of slot s is (s - 1) / 2).
+    fn push(scratch: *BallTreeScratch, lower_bound: f32, node: u32) void {
+        var slot: usize = scratch.count;
+        scratch.count += 1;
+        while (slot > 0) {
+            const parent: usize = (slot - 1) / 2;
+            const parent_comes_first: bool = scratch.lower_bounds[parent] <= lower_bound;
+            if (parent_comes_first) {
+                break;
+            }
+            scratch.lower_bounds[slot] = scratch.lower_bounds[parent];
+            scratch.nodes[slot] = scratch.nodes[parent];
+            slot = parent;
+        }
+        scratch.lower_bounds[slot] = lower_bound;
+        scratch.nodes[slot] = node;
+    }
+
+    /// The waiting node of least lower bound, taken out, or null when none waits: the heap's last node then sinks from
+    /// the top past every child with a smaller bound (the children of slot s are 2s + 1 and 2s + 2).
+    fn popNearest(scratch: *BallTreeScratch) ?WaitingNode {
+        if (scratch.count == 0) {
+            return null;
+        }
+        const first: WaitingNode = .{ .lower_bound = scratch.lower_bounds[0], .node = scratch.nodes[0] };
+        scratch.count -= 1;
+        if (scratch.count == 0) {
+            return first;
+        }
+        const last_bound: f32 = scratch.lower_bounds[scratch.count];
+        const last_node: u32 = scratch.nodes[scratch.count];
+        var slot: usize = 0;
+        while (true) {
+            const left: usize = 2 * slot + 1;
+            if (left >= scratch.count) {
+                break;
+            }
+            const right: usize = left + 1;
+            const right_comes_first: bool = right < scratch.count and
+                scratch.lower_bounds[right] < scratch.lower_bounds[left];
+            const child: usize = if (right_comes_first) right else left;
+            const last_comes_first: bool = last_bound <= scratch.lower_bounds[child];
+            if (last_comes_first) {
+                break;
+            }
+            scratch.lower_bounds[slot] = scratch.lower_bounds[child];
+            scratch.nodes[slot] = scratch.nodes[child];
+            slot = child;
+        }
+        scratch.lower_bounds[slot] = last_bound;
+        scratch.nodes[slot] = last_node;
+        return first;
+    }
+};
+
+/// THE LEAST SQUARED DISTANCE a row inside a ball can be from the query: the ball's representative is at squared
+/// distance `squared_distance`, its rows within squared radius `squared_radius` of it, so by the triangle inequality
+/// none is nearer than the distance less the radius. Lowered by a few roundings' worth of both - each squared distance
+/// is a sum of `dimension` rounded terms - so that a ball is never set aside for a rounding.
+fn ballLowerBound(squared_distance: f32, squared_radius: f32, dimension: usize) f32 {
+    const distance: f32 = @sqrt(squared_distance);
+    const radius: f32 = @sqrt(squared_radius);
+    const dimension_float: f32 = @floatFromInt(dimension);
+    const rounding_allowance: f32 = (2 * dimension_float + 8) * floatEps(f32) * (distance + radius);
+    const gap: f32 = distance - radius - rounding_allowance;
+    return if (gap > 0) gap * gap else 0;
+}
+
+/// Row `row` of a table of rows of `dimension` numbers.
+fn rowOf(table: []const f32, dimension: usize, row: u32) []const f32 {
+    const row_index: usize = row;
+    return table[row_index * dimension ..][0..dimension];
+}
+
+/// THE MEAN of rows `rows` of `table`, into `out_mean`.
+fn meanOfRows(
+    table: []const f32,
+    dimension: usize,
+    rows: []const u32,
+    out_mean: []f32,
+) void {
+    @memset(out_mean, 0);
+    for (rows) |row| {
+        for (out_mean, rowOf(table, dimension, row)) |*total, number| {
+            total.* += number;
+        }
+    }
+    const row_count: f32 = @floatFromInt(rows.len);
+    for (out_mean) |*total| {
+        total.* /= row_count;
+    }
+}
+
+/// WHICH OF `rows` IS NEAREST `point`, the first on a tie: its place in `rows`.
+fn nearestOfRows(
+    table: []const f32,
+    dimension: usize,
+    rows: []const u32,
+    point: []const f32,
+) usize {
+    var best_place: usize = 0;
+    var best_squared_distance: f32 = rowSquaredDistance(rowOf(table, dimension, rows[0]), point);
+    for (rows[1..], 1..) |row, place| {
+        const squared_distance: f32 = rowSquaredDistance(rowOf(table, dimension, row), point);
+        if (squared_distance < best_squared_distance) {
+            best_place = place;
+            best_squared_distance = squared_distance;
+        }
+    }
+    return best_place;
+}
+
+/// A RANGE of a ball tree build's row order: `order[start..end]`, or of one node's part of it.
+const RowRange = struct {
+    start: usize,
+    end: usize,
+
+    fn len(range: RowRange) usize {
+        return range.end - range.start;
+    }
+};
+
+/// A NODE STILL TO BUILD, and its rows: a range of the build's row order.
+const BallTreeTask = struct {
+    node: u32,
+    rows: RowRange,
+};
+
+/// THE SPLITTING OF A NODE's ROWS INTO CLUSTERS OF NEAR-EQUAL RADIUS (flomo's `PartitionIntoEqualRadiusClusters` and
+/// `SplitClusterBisection`), with its buffers, made once for a whole build. A cluster is a range of the node's rows,
+/// which the splitting reorders in place.
+const ClusterSplitter = struct {
+    dimension: usize,
+    rounds: u32,
+    rng: Rng,
+    draws: u32 = 0,
+    /// The clusters so far: their ranges of the node's rows, and their squared radii about their own means.
+    clusters: []RowRange,
+    squared_radii: []f32,
+    count: usize = 0,
+    /// A cluster's mean; a 2-means' two centroids and the sums that move them.
+    cluster_mean: []f32,
+    centroid_a: []f32,
+    centroid_b: []f32,
+    sum_a: []f32,
+    sum_b: []f32,
+    /// Each member's side (true for the second), the members reordered, and their weights in the second centroid's
+    /// draw.
+    sides: []bool,
+    reordered: []u32,
+    weights: []f32,
+
+    fn init(
+        arena: Allocator,
+        row_count: usize,
+        dimension: usize,
+        most_clusters: usize,
+        options: BallTreeBuild,
+    ) Error!ClusterSplitter {
+        return .{
+            .dimension = dimension,
+            .rounds = options.bisection_rounds,
+            .rng = Rng.init(options.seed),
+            .clusters = try arena.alloc(RowRange, most_clusters),
+            .squared_radii = try arena.alloc(f32, most_clusters),
+            .cluster_mean = try arena.alloc(f32, dimension),
+            .centroid_a = try arena.alloc(f32, dimension),
+            .centroid_b = try arena.alloc(f32, dimension),
+            .sum_a = try arena.alloc(f32, dimension),
+            .sum_b = try arena.alloc(f32, dimension),
+            .sides = try arena.alloc(bool, row_count),
+            .reordered = try arena.alloc(u32, row_count),
+            .weights = try arena.alloc(f32, row_count),
+        };
+    }
+
+    /// The index of the splitter's next random draw.
+    fn nextDraw(splitter: *ClusterSplitter) u32 {
+        const draw: u32 = splitter.draws;
+        splitter.draws +%= 1;
+        return draw;
+    }
+
+    /// THE SQUARED RADIUS of cluster `cluster` of `rows` about its mean: the farthest of its rows from it.
+    fn measure(
+        splitter: *ClusterSplitter,
+        table: []const f32,
+        rows: []const u32,
+        cluster: usize,
+    ) void {
+        const range: RowRange = splitter.clusters[cluster];
+        const members: []const u32 = rows[range.start..range.end];
+        meanOfRows(table, splitter.dimension, members, splitter.cluster_mean);
+        var farthest: f32 = 0;
+        for (members) |row| {
+            const numbers: []const f32 = rowOf(table, splitter.dimension, row);
+            const squared_distance: f32 = rowSquaredDistance(numbers, splitter.cluster_mean);
+            farthest = @max(farthest, squared_distance);
+        }
+        splitter.squared_radii[cluster] = farthest;
+    }
+
+    /// THE CLUSTERS OF `rows`, at most `wanted` of them, each a range of `rows`, which this reorders: the whole as one,
+    /// then again and again the widest of those with two rows or more cut in two (`bisect`), until there are `wanted`
+    /// or none is left to cut.
+    fn partition(
+        splitter: *ClusterSplitter,
+        table: []const f32,
+        rows: []u32,
+        wanted: usize,
+    ) []const RowRange {
+        splitter.clusters[0] = .{ .start = 0, .end = rows.len };
+        splitter.count = 1;
+        splitter.measure(table, rows, 0);
+        while (splitter.count < wanted) {
+            var widest: ?usize = null;
+            var widest_squared_radius: f32 = -1;
+            for (0..splitter.count) |candidate| {
+                const can_be_cut: bool = splitter.clusters[candidate].len() >= 2;
+                const wider: bool = splitter.squared_radii[candidate] > widest_squared_radius;
+                if (can_be_cut and wider) {
+                    widest = candidate;
+                    widest_squared_radius = splitter.squared_radii[candidate];
+                }
+            }
+            const nothing_left_to_cut: bool = widest == null;
+            if (nothing_left_to_cut) {
+                break;
+            }
+            const cluster: usize = widest.?;
+            const halves: [2]RowRange = splitter.bisect(table, rows, splitter.clusters[cluster]);
+            const second_cluster: usize = splitter.count;
+            splitter.clusters[cluster] = halves[0];
+            splitter.clusters[second_cluster] = halves[1];
+            splitter.count += 1;
+            splitter.measure(table, rows, cluster);
+            splitter.measure(table, rows, second_cluster);
+        }
+        return splitter.clusters[0..splitter.count];
+    }
+
+    /// THE 2-MEANS' CENTROIDS MOVED to the means of their sides' members; a side with no member keeps its centroid.
+    fn moveCentroids(
+        splitter: *ClusterSplitter,
+        table: []const f32,
+        members: []const u32,
+    ) void {
+        @memset(splitter.sum_a, 0);
+        @memset(splitter.sum_b, 0);
+        var count_a: usize = 0;
+        var count_b: usize = 0;
+        for (members, 0..) |row, member| {
+            const numbers: []const f32 = rowOf(table, splitter.dimension, row);
+            if (splitter.sides[member]) {
+                for (splitter.sum_b, numbers) |*total, number| {
+                    total.* += number;
+                }
+                count_b += 1;
+            } else {
+                for (splitter.sum_a, numbers) |*total, number| {
+                    total.* += number;
+                }
+                count_a += 1;
+            }
+        }
+        if (count_a > 0) {
+            const count_a_float: f32 = @floatFromInt(count_a);
+            for (splitter.centroid_a, splitter.sum_a) |*centroid, total| {
+                centroid.* = total / count_a_float;
+            }
+        }
+        if (count_b > 0) {
+            const count_b_float: f32 = @floatFromInt(count_b);
+            for (splitter.centroid_b, splitter.sum_b) |*centroid, total| {
+                centroid.* = total / count_b_float;
+            }
+        }
+    }
+
+    /// ONE CLUSTER CUT IN TWO (flomo's `SplitClusterBisection`): a 2-means from a member drawn at random and a second
+    /// drawn with a chance in proportion to its squared distance from the first - the k-means++ draw - each member then
+    /// sent to the nearer centroid (the first on a tie) and the centroids moved to their members' means, for at most
+    /// `rounds` rounds or until no member changes side. The cluster's rows are reordered, the first side's first, and
+    /// the two ranges returned. Where either side is empty - every member the same point - the cluster is halved by
+    /// position instead, its rows left in their order.
+    fn bisect(
+        splitter: *ClusterSplitter,
+        table: []const f32,
+        rows: []u32,
+        cluster: RowRange,
+    ) [2]RowRange {
+        const dimension: usize = splitter.dimension;
+        const members: []u32 = rows[cluster.start..cluster.end];
+        const member_count: usize = members.len;
+        const member_count_narrow: u32 = @intCast(member_count);
+        // the first centroid: a member drawn at random
+        const first: usize = splitter.rng.intBelow(splitter.nextDraw(), member_count_narrow);
+        @memcpy(splitter.centroid_a, rowOf(table, dimension, members[first]));
+        // the second: a member drawn with a chance in proportion to its squared distance from the first
+        const weights: []f32 = splitter.weights[0..member_count];
+        var total_weight: f32 = 0;
+        for (members, weights) |row, *weight| {
+            weight.* = rowSquaredDistance(rowOf(table, dimension, row), splitter.centroid_a);
+            total_weight += weight.*;
+        }
+        var remaining: f32 = splitter.rng.uniform(f32, splitter.nextDraw(), 0, total_weight);
+        var second: usize = member_count - 1;
+        for (weights, 0..) |weight, member| {
+            remaining -= weight;
+            if (remaining <= 0) {
+                second = member;
+                break;
+            }
+        }
+        @memcpy(splitter.centroid_b, rowOf(table, dimension, members[second]));
+        // the 2-means
+        const sides: []bool = splitter.sides[0..member_count];
+        @memset(sides, false);
+        var round_index: u32 = 0;
+        while (round_index < splitter.rounds) : (round_index += 1) {
+            var changed: bool = false;
+            for (members, sides) |row, *on_second_side| {
+                const numbers: []const f32 = rowOf(table, dimension, row);
+                const to_first: f32 = rowSquaredDistance(numbers, splitter.centroid_a);
+                const to_second: f32 = rowSquaredDistance(numbers, splitter.centroid_b);
+                const nearer_the_second: bool = to_second < to_first;
+                if (nearer_the_second != on_second_side.*) {
+                    changed = true;
+                }
+                on_second_side.* = nearer_the_second;
+            }
+            if (!changed) {
+                break;
+            }
+            splitter.moveCentroids(table, members);
+        }
+        // the members reordered, the first side's first
+        var first_side_count: usize = 0;
+        for (members, sides) |row, on_second_side| {
+            if (!on_second_side) {
+                splitter.reordered[first_side_count] = row;
+                first_side_count += 1;
+            }
+        }
+        var slot: usize = first_side_count;
+        for (members, sides) |row, on_second_side| {
+            if (on_second_side) {
+                splitter.reordered[slot] = row;
+                slot += 1;
+            }
+        }
+        const one_side_empty: bool = first_side_count == 0 or first_side_count == member_count;
+        const cut: usize = if (one_side_empty) member_count / 2 else first_side_count;
+        if (!one_side_empty) {
+            @memcpy(members, splitter.reordered[0..member_count]);
+        }
+        return .{
+            .{ .start = cluster.start, .end = cluster.start + cut },
+            .{ .start = cluster.start + cut, .end = cluster.end },
+        };
+    }
+};
+
+/// SIMON's BALL TREE (this section's head) over a table of rows of `dimension` numbers, its nodes of at most
+/// `children_per_node` children. Each child is a representative - a real row of the table, the one nearest its
+/// cluster's mean - and, unless nothing is under it, the child node holding the rest of its cluster, every row of which
+/// lies in the ball of the child's squared radius around the representative. Every row of the table is the
+/// representative of exactly one child somewhere; the representatives' numbers are copied into `representative_rows`
+/// node by node, so a node's are read in one sweep.
+pub fn BallTree(comptime children_per_node: usize) type {
+    if (children_per_node < 2) {
+        @compileError("a ball tree's node holds at least two children");
+    }
+    return struct {
+        const Tree = @This();
+
+        /// The child node of a representative with nothing under it.
+        pub const no_node: u32 = maxInt(u32);
+
+        /// ONE NODE OF THE TREE: the first `child_count` entries of its arrays are its children.
+        pub const Node = struct {
+            /// Child `c`'s representative is row `first_representative + c` of `representative_rows`, and row
+            /// `representative_of[c]` of the table.
+            first_representative: u32,
+            child_count: u32,
+            representative_of: [children_per_node]u32,
+            /// The squared radius of the ball around child `c`'s representative that holds every row under it - 0
+            /// where there is none.
+            squared_radii: [children_per_node]f32,
+            /// The node holding those rows, or `no_node`.
+            child_nodes: [children_per_node]u32,
+        };
+
+        const empty_node: Node = .{
+            .first_representative = 0,
+            .child_count = 0,
+            .representative_of = @splat(0),
+            .squared_radii = @splat(0),
+            .child_nodes = @splat(no_node),
+        };
+
+        dimension: usize,
+        row_count: usize,
+        nodes: []Node,
+        representative_rows: []f32,
+
+        /// THE TREE OF `table`'s rows (this section's head): breadth first from the root, which holds every row. A
+        /// node of `children_per_node` rows or fewer is a leaf, each row a representative with nothing under it.
+        /// Another's rows are split into clusters of near-equal radius - as many as a node holds, or one for every
+        /// node's worth of rows, and at least two - each cluster's representative the row nearest its mean, its ball
+        /// reaching the farthest of the cluster's other rows, which make the child node. Errors: DomainError for a
+        /// dimension of 0 or an empty table; ShapeMismatch for a table that is not whole rows; UnsupportedShape for
+        /// more rows than a u32 can number; OutOfMemory.
+        pub fn build(
+            gpa: Allocator,
+            table: []const f32,
+            dimension: usize,
+            options: BallTreeBuild,
+        ) Error!Tree {
+            if (dimension == 0 or table.len == 0) {
+                return error.DomainError;
+            }
+            const whole_rows: bool = table.len % dimension == 0;
+            if (!whole_rows) {
+                return error.ShapeMismatch;
+            }
+            const row_count: usize = table.len / dimension;
+            const rows_fit_a_u32: bool = row_count < no_node;
+            if (!rows_fit_a_u32) {
+                return error.UnsupportedShape;
+            }
+            var scratch_arena: ArenaAllocator = .init(gpa);
+            defer scratch_arena.deinit();
+            const scratch: Allocator = scratch_arena.allocator();
+
+            // the rows in the order the nodes take them, every node's rows a range of it
+            const order: []u32 = try scratch.alloc(u32, row_count);
+            for (order, 0..) |*slot, row| {
+                slot.* = @intCast(row);
+            }
+            var splitter: ClusterSplitter = try .init(scratch, row_count, dimension, children_per_node, options);
+            var tasks: ArrayList(BallTreeTask) = .empty;
+            var nodes: ArrayList(Node) = .empty;
+            errdefer nodes.deinit(gpa);
+            const representative_rows: []f32 = try gpa.alloc(f32, table.len);
+            errdefer gpa.free(representative_rows);
+            var representatives_placed: usize = 0;
+
+            try nodes.append(gpa, empty_node);
+            try tasks.append(scratch, .{ .node = 0, .rows = .{ .start = 0, .end = row_count } });
+            var next_task: usize = 0;
+            while (next_task < tasks.items.len) : (next_task += 1) {
+                const task: BallTreeTask = tasks.items[next_task];
+                const task_rows: []u32 = order[task.rows.start..task.rows.end];
+                const first_representative: usize = representatives_placed;
+                const few_enough_for_a_leaf: bool = task_rows.len <= children_per_node;
+                if (few_enough_for_a_leaf) {
+                    const leaf: *Node = &nodes.items[task.node];
+                    leaf.first_representative = @intCast(first_representative);
+                    leaf.child_count = @intCast(task_rows.len);
+                    for (task_rows, 0..) |row, child| {
+                        const slot: usize = first_representative + child;
+                        @memcpy(representative_rows[slot * dimension ..][0..dimension], rowOf(table, dimension, row));
+                        leaf.representative_of[child] = row;
+                    }
+                    representatives_placed += task_rows.len;
+                    continue;
+                }
+                const wanted: usize = scalarClamp(task_rows.len / children_per_node, 2, children_per_node);
+                const clusters: []const RowRange = splitter.partition(table, task_rows, wanted);
+                representatives_placed += clusters.len;
+                for (clusters, 0..) |cluster, child| {
+                    const cluster_rows: []u32 = task_rows[cluster.start..cluster.end];
+                    // the representative: the row nearest the cluster's mean, moved to the cluster's front
+                    meanOfRows(table, dimension, cluster_rows, splitter.cluster_mean);
+                    const nearest_place: usize = nearestOfRows(table, dimension, cluster_rows, splitter.cluster_mean);
+                    const representative: u32 = cluster_rows[nearest_place];
+                    cluster_rows[nearest_place] = cluster_rows[0];
+                    cluster_rows[0] = representative;
+                    // its ball: as far as the farthest of the cluster's other rows
+                    const representative_numbers: []const f32 = rowOf(table, dimension, representative);
+                    var squared_radius: f32 = 0;
+                    for (cluster_rows[1..]) |row| {
+                        const numbers: []const f32 = rowOf(table, dimension, row);
+                        const squared_distance: f32 = rowSquaredDistance(numbers, representative_numbers);
+                        squared_radius = @max(squared_radius, squared_distance);
+                    }
+                    const slot: usize = first_representative + child;
+                    @memcpy(representative_rows[slot * dimension ..][0..dimension], representative_numbers);
+                    // the cluster's other rows, a node of their own
+                    var child_node: u32 = no_node;
+                    const rows_under: bool = cluster_rows.len > 1;
+                    if (rows_under) {
+                        child_node = @intCast(nodes.items.len);
+                        try nodes.append(gpa, empty_node);
+                        const under: RowRange = .{
+                            .start = task.rows.start + cluster.start + 1,
+                            .end = task.rows.start + cluster.end,
+                        };
+                        try tasks.append(scratch, .{ .node = child_node, .rows = under });
+                    }
+                    const parent: *Node = &nodes.items[task.node];
+                    parent.representative_of[child] = representative;
+                    parent.squared_radii[child] = squared_radius;
+                    parent.child_nodes[child] = child_node;
+                }
+                const filled: *Node = &nodes.items[task.node];
+                filled.first_representative = @intCast(first_representative);
+                filled.child_count = @intCast(clusters.len);
+            }
+            return .{
+                .dimension = dimension,
+                .row_count = row_count,
+                .nodes = try nodes.toOwnedSlice(gpa),
+                .representative_rows = representative_rows,
+            };
+        }
+
+        /// Frees the nodes and the representatives' numbers (both from `gpa`).
+        pub fn deinit(tree: *Tree, gpa: Allocator) void {
+            gpa.free(tree.nodes);
+            gpa.free(tree.representative_rows);
+            tree.* = undefined;
+        }
+
+        /// A heap with room for this tree's searches (`nearest`).
+        pub fn makeScratch(tree: *const Tree, gpa: Allocator) Error!BallTreeScratch {
+            return BallTreeScratch.init(gpa, tree.nodes.len);
+        }
+
+        /// THE NEAREST ROW TO `query` (this section's head), best first: the root waits, and the waiting node of least
+        /// lower bound is visited - each of its representatives read, and each child node whose ball may hold a row as
+        /// near as the best so far set waiting - until the least lower bound left is above the best, or the budget is
+        /// spent. Exact without a budget: the lowest-numbered of the rows at the least squared distance, as
+        /// `nearestRow` finds it. Errors: ShapeMismatch for a query of another length, or a scratch made for a smaller
+        /// tree.
+        pub fn nearest(
+            tree: *const Tree,
+            query: []const f32,
+            options: BallTreeSearch,
+            scratch: *BallTreeScratch,
+        ) Error!BallTreeAnswer {
+            const room_for_every_node: bool = scratch.lower_bounds.len >= tree.nodes.len;
+            if (query.len != tree.dimension or !room_for_every_node) {
+                return error.ShapeMismatch;
+            }
+            if (options.node_states) |states| {
+                const a_state_for_every_node: bool = states.len >= tree.nodes.len;
+                if (!a_state_for_every_node) {
+                    return error.ShapeMismatch;
+                }
+                @memset(states[0..tree.nodes.len], .untouched);
+                states[0] = .waited;
+            }
+            scratch.count = 0;
+            var answer: BallTreeAnswer = .{
+                .nearest = .{ .row = 0, .squared_distance = inf(f32) },
+                .nodes_visited = 0,
+                .rows_read = 0,
+                .stopped_by_budget = false,
+            };
+            scratch.push(0, 0);
+            while (scratch.popNearest()) |waiting| {
+                const no_ball_left_as_near: bool = waiting.lower_bound > answer.nearest.squared_distance;
+                if (no_ball_left_as_near) {
+                    break;
+                }
+                if (options.row_budget) |budget| {
+                    const budget_spent: bool = answer.rows_read >= budget;
+                    if (budget_spent) {
+                        answer.stopped_by_budget = true;
+                        break;
+                    }
+                }
+                const node: *const Node = &tree.nodes[waiting.node];
+                answer.nodes_visited += 1;
+                if (options.node_states) |states| {
+                    states[waiting.node] = .visited;
+                }
+                for (0..node.child_count) |child| {
+                    const slot: usize = node.first_representative + child;
+                    const numbers: []const f32 = tree.representative_rows[slot * tree.dimension ..][0..tree.dimension];
+                    const squared_distance: f32 = rowSquaredDistance(numbers, query);
+                    answer.rows_read += 1;
+                    const row: usize = node.representative_of[child];
+                    const nearer: bool = squared_distance < answer.nearest.squared_distance;
+                    const as_near_and_lower: bool = squared_distance == answer.nearest.squared_distance and
+                        row < answer.nearest.row;
+                    if (nearer or as_near_and_lower) {
+                        answer.nearest = .{ .row = row, .squared_distance = squared_distance };
+                    }
+                    const child_node: u32 = node.child_nodes[child];
+                    if (child_node == no_node) {
+                        continue;
+                    }
+                    const squared_radius: f32 = node.squared_radii[child];
+                    const lower_bound: f32 = ballLowerBound(squared_distance, squared_radius, tree.dimension);
+                    const ball_may_hold_one_as_near: bool = lower_bound <= answer.nearest.squared_distance;
+                    if (ball_may_hold_one_as_near) {
+                        scratch.push(lower_bound, child_node);
+                        if (options.node_states) |states| {
+                            states[child_node] = .waited;
+                        }
+                    }
+                }
+            }
+            return answer;
+        }
+    };
+}
+
+/// Simon's test rows (flomo's `GenerateRandomPoint`): numbers uniform in [-1, 1), and with 20 numbers a row or more, a
+/// dozen of them functions of the others - correlated, as motion features are, rather than a uniform cloud.
+fn correlatedTestRows(rng: Rng, dimension: usize, out_table: []f32) void {
+    for (out_table, 0..) |*number, index| {
+        number.* = rng.uniform(f32, @intCast(index), -1, 1);
+    }
+    if (dimension < 20) {
+        return;
+    }
+    const row_count: usize = out_table.len / dimension;
+    for (0..row_count) |row| {
+        const numbers: []f32 = out_table[row * dimension ..][0..dimension];
+        numbers[8] = scalarSin(numbers[5] + numbers[1]);
+        numbers[9] = scalarSin(numbers[0] + numbers[6]);
+        numbers[10] = scalarSin(numbers[0] + numbers[1]);
+        numbers[11] = scalarCos(numbers[2]);
+        numbers[12] = scalarSin(numbers[3] * numbers[4]);
+        numbers[13] = scalarCos(numbers[5] - numbers[6]);
+        numbers[14] = scalarSin(numbers[7]) * scalarCos(numbers[8]);
+        numbers[15] = @sqrt(@abs(numbers[9]));
+        numbers[16] = numbers[0] * numbers[1] + numbers[2] * numbers[3];
+        numbers[17] = numbers[4] * numbers[5] - numbers[6] * numbers[7];
+        numbers[18] = scalarSin(numbers[8]) + scalarCos(numbers[9]);
+        numbers[19] = numbers[0] * numbers[2] + numbers[4] * numbers[6];
+    }
+}
+
+/// `count` queries for a table, allocated from `gpa`: the first half its rows (every so often one) moved a little, the
+/// second half uniform in [-1.5, 1.5), some inside the data and some beyond it.
+fn makeTestQueries(
+    gpa: Allocator,
+    rng: Rng,
+    table: []const f32,
+    dimension: usize,
+    count: usize,
+) Error![]f32 {
+    const queries: []f32 = try gpa.alloc(f32, count * dimension);
+    const row_count: usize = table.len / dimension;
+    for (0..count) |query| {
+        const numbers: []f32 = queries[query * dimension ..][0..dimension];
+        const near_a_row: bool = query < count / 2;
+        for (numbers, 0..) |*number, place| {
+            const draw: u32 = @intCast(query * dimension + place);
+            if (near_a_row) {
+                const row: usize = (query * 7919) % row_count;
+                number.* = table[row * dimension + place] + rng.uniform(f32, draw, -0.01, 0.01);
+            } else {
+                number.* = rng.uniform(f32, draw, -1.5, 1.5);
+            }
+        }
+    }
+    return queries;
+}
+
+/// A ball tree's shape: every row of the table the representative of exactly one child, its numbers copied; and every
+/// row under a child within that child's ball.
+fn expectBallTreeSound(comptime Tree: type, tree: Tree, table: []const f32) !void {
+    const dimension: usize = tree.dimension;
+    const seen: []bool = try testing_allocator.alloc(bool, tree.row_count);
+    defer testing_allocator.free(seen);
+    @memset(seen, false);
+    for (tree.nodes) |node| {
+        for (0..node.child_count) |child| {
+            const row: usize = node.representative_of[child];
+            try expect(!seen[row]);
+            seen[row] = true;
+            const slot: usize = node.first_representative + child;
+            const copied: []const f32 = tree.representative_rows[slot * dimension ..][0..dimension];
+            try expectEqualSlices(f32, table[row * dimension ..][0..dimension], copied);
+        }
+    }
+    for (seen) |row_seen| {
+        try expect(row_seen);
+    }
+    var waiting_nodes: ArrayList(u32) = .empty;
+    defer waiting_nodes.deinit(testing_allocator);
+    for (tree.nodes) |node| {
+        for (0..node.child_count) |child| {
+            const under: u32 = node.child_nodes[child];
+            if (under == Tree.no_node) {
+                continue;
+            }
+            const center: []const f32 = rowOf(table, dimension, node.representative_of[child]);
+            waiting_nodes.clearRetainingCapacity();
+            try waiting_nodes.append(testing_allocator, under);
+            while (waiting_nodes.pop()) |inner| {
+                const inner_node: Tree.Node = tree.nodes[inner];
+                for (0..inner_node.child_count) |grandchild| {
+                    const row: u32 = inner_node.representative_of[grandchild];
+                    const squared_distance: f32 = rowSquaredDistance(rowOf(table, dimension, row), center);
+                    try expect(squared_distance <= node.squared_radii[child]);
+                    const below: u32 = inner_node.child_nodes[grandchild];
+                    if (below != Tree.no_node) {
+                        try waiting_nodes.append(testing_allocator, below);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `Tree` built on `table` answers every query of `queries` as `nearestRow` does - the same row, the same squared
+/// distance to the bit - and its shape is sound (`expectBallTreeSound`).
+fn expectBallTreeMatchesBruteForce(
+    comptime Tree: type,
+    table: []const f32,
+    dimension: usize,
+    queries: []const f32,
+) !void {
+    var tree: Tree = try .build(testing_allocator, table, dimension, .{ .seed = 7 });
+    defer tree.deinit(testing_allocator);
+    var scratch: BallTreeScratch = try tree.makeScratch(testing_allocator);
+    defer scratch.deinit(testing_allocator);
+    try expectBallTreeSound(Tree, tree, table);
+    const states: []BallTreeNodeState = try testing_allocator.alloc(BallTreeNodeState, tree.nodes.len);
+    defer testing_allocator.free(states);
+    const query_count: usize = queries.len / dimension;
+    for (0..query_count) |query| {
+        const numbers: []const f32 = queries[query * dimension ..][0..dimension];
+        const expected: NearestRow = try nearestRow(table, dimension, numbers);
+        const answer: BallTreeAnswer = try tree.nearest(numbers, .{ .node_states = states }, &scratch);
+        try expectEqual(expected.row, answer.nearest.row);
+        try expectEqual(expected.squared_distance, answer.nearest.squared_distance);
+        try expect(!answer.stopped_by_budget);
+        // the states it told: the root visited always, and as many visited as it counted
+        var visited_count: u32 = 0;
+        for (states) |state| {
+            if (state == .visited) {
+                visited_count += 1;
+            }
+        }
+        try expect(states[0] == .visited);
+        try expectEqual(answer.nodes_visited, visited_count);
+    }
+}
+
+test "zn.nearestRow: the nearest of hand-placed rows, the first of two as near, and its refusals" {
+    // three rows in the plane; the query is nearest the second, at a squared distance of 0.1^2 + 0.1^2
+    const table: [6]f32 = .{ 0, 0, 1, 0, 0, 2 };
+    const found: NearestRow = try nearestRow(&table, 2, &.{ 0.9, 0.1 });
+    try expectEqual(1, found.row);
+    try expectApproxEqAbs(@as(f32, 0.02), found.squared_distance, 1.0e-6);
+    // the same row twice: the first of them
+    const twice: [6]f32 = .{ 5, 5, 1, 1, 1, 1 };
+    try expectEqual(1, (try nearestRow(&twice, 2, &.{ 1, 1 })).row);
+    try expectError(Error.DomainError, nearestRow(&table, 0, &.{}));
+    try expectError(Error.ShapeMismatch, nearestRow(table[0..5], 2, &.{ 0, 0 }));
+    try expectError(Error.ShapeMismatch, nearestRow(&table, 2, &.{0}));
+}
+
+test "zn.nearestRow: the row a plain scan finds, over correlated rows of 34 numbers" {
+    const gpa: Allocator = testing_allocator;
+    const dimension: usize = 34;
+    const table: []f32 = try gpa.alloc(f32, 2000 * dimension);
+    defer gpa.free(table);
+    correlatedTestRows(Rng.init(3), dimension, table);
+    const queries: []f32 = try makeTestQueries(gpa, Rng.init(4), table, dimension, 100);
+    defer gpa.free(queries);
+    for (0..100) |query| {
+        const numbers: []const f32 = queries[query * dimension ..][0..dimension];
+        var plain_best_row: usize = 0;
+        var plain_best: f32 = inf(f32);
+        for (0..2000) |row| {
+            const plain: f32 = squaredDistance(f32, table[row * dimension ..][0..dimension], numbers);
+            if (plain < plain_best) {
+                plain_best = plain;
+                plain_best_row = row;
+            }
+        }
+        const found: NearestRow = try nearestRow(table, dimension, numbers);
+        try expectEqual(plain_best_row, found.row);
+        try expectApproxEqRel(plain_best, found.squared_distance, 1.0e-5);
+    }
+}
+
+test "zn.BallTree: the brute force's row to the bit, on correlated rows, repeats, one leaf, one number, equal rows" {
+    const gpa: Allocator = testing_allocator;
+    const rng: Rng = .init(19);
+    // correlated rows: 3000 of 20 numbers, made as flomo's test makes them
+    const correlated: []f32 = try gpa.alloc(f32, 3000 * 20);
+    defer gpa.free(correlated);
+    correlatedTestRows(rng.split(0), 20, correlated);
+    // 400 rows of 6 numbers, each three times over
+    const repeated: []f32 = try gpa.alloc(f32, 1200 * 6);
+    defer gpa.free(repeated);
+    for (0..1200) |row| {
+        const distinct: usize = row / 3;
+        for (0..6) |place| {
+            repeated[row * 6 + place] = rng.split(1).uniform(f32, @intCast(distinct * 6 + place), -1, 1);
+        }
+    }
+    // fewer rows than a node holds
+    var few: [5 * 3]f32 = undefined;
+    correlatedTestRows(rng.split(2), 3, &few);
+    // one number a row
+    const one_number: []f32 = try gpa.alloc(f32, 1000);
+    defer gpa.free(one_number);
+    correlatedTestRows(rng.split(3), 1, one_number);
+    // 300 rows of 4 numbers, all the same point
+    const equal_rows: []f32 = try gpa.alloc(f32, 300 * 4);
+    defer gpa.free(equal_rows);
+    for (0..300) |row| {
+        @memcpy(equal_rows[row * 4 ..][0..4], &[4]f32{ 0.25, -0.5, 1, 2 });
+    }
+    const TestTable = struct { numbers: []const f32, dimension: usize };
+    const tables: [5]TestTable = .{
+        .{ .numbers = correlated, .dimension = 20 },
+        .{ .numbers = repeated, .dimension = 6 },
+        .{ .numbers = &few, .dimension = 3 },
+        .{ .numbers = one_number, .dimension = 1 },
+        .{ .numbers = equal_rows, .dimension = 4 },
+    };
+    for (tables, 0..) |test_table, table_index| {
+        const label: u32 = @intCast(10 + table_index);
+        const queries: []f32 = try makeTestQueries(gpa, rng.split(label), test_table.numbers, test_table.dimension, 60);
+        defer gpa.free(queries);
+        try expectBallTreeMatchesBruteForce(BallTree(8), test_table.numbers, test_table.dimension, queries);
+        try expectBallTreeMatchesBruteForce(BallTree(64), test_table.numbers, test_table.dimension, queries);
+    }
+    // its refusals
+    try expectError(Error.DomainError, BallTree(8).build(gpa, correlated, 0, .{}));
+    try expectError(Error.ShapeMismatch, BallTree(8).build(gpa, correlated[0..7], 2, .{}));
+    var tree: BallTree(8) = try .build(gpa, &few, 3, .{});
+    defer tree.deinit(gpa);
+    var scratch: BallTreeScratch = try tree.makeScratch(gpa);
+    defer scratch.deinit(gpa);
+    try expectError(Error.ShapeMismatch, tree.nearest(&.{ 0, 0 }, .{}, &scratch));
+}
+
+test "zn.BallTree: a budget of rows stops a search near it, never with a row nearer than the exact search's" {
+    const gpa: Allocator = testing_allocator;
+    const dimension: usize = 20;
+    const row_count: usize = 4000;
+    const table: []f32 = try gpa.alloc(f32, row_count * dimension);
+    defer gpa.free(table);
+    correlatedTestRows(Rng.init(23), dimension, table);
+    const queries: []f32 = try makeTestQueries(gpa, Rng.init(24), table, dimension, 50);
+    defer gpa.free(queries);
+    var tree: BallTree(64) = try .build(gpa, table, dimension, .{});
+    defer tree.deinit(gpa);
+    var scratch: BallTreeScratch = try tree.makeScratch(gpa);
+    defer scratch.deinit(gpa);
+    const budget: u32 = 300;
+    var stopped_searches: usize = 0;
+    for (0..50) |query| {
+        const numbers: []const f32 = queries[query * dimension ..][0..dimension];
+        const exact: BallTreeAnswer = try tree.nearest(numbers, .{}, &scratch);
+        const budgeted: BallTreeAnswer = try tree.nearest(numbers, .{ .row_budget = budget }, &scratch);
+        // a node is read whole, so a search can pass its budget by less than a node's children
+        try expect(budgeted.rows_read < budget + 64);
+        try expect(budgeted.nearest.squared_distance >= exact.nearest.squared_distance);
+        if (budgeted.stopped_by_budget) {
+            stopped_searches += 1;
+        }
+        // a budget of every row is no budget at all
+        const unlimited: BallTreeAnswer = try tree.nearest(numbers, .{ .row_budget = row_count }, &scratch);
+        try expectEqual(exact.nearest.row, unlimited.nearest.row);
+    }
+    // the budget bit: an exact search here reads more than it
+    try expect(stopped_searches > 0);
+}
+
+// =============================================================================
 // THE TUTORIAL GATE
 // =============================================================================
 

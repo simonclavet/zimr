@@ -11282,6 +11282,9 @@ pub fn build(b: *std.Build) void {
             // The flow-matching character's motion read and prepared as the reference implementation prepares it
             // (`src/notes/flowmatching_kinematic_character_plan.md`): its closure is `zm` and the codecs alone.
             "src/character_flow.zig",
+            // flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`): its closure is `zm` and
+            // `zn`, the codecs and character_flow - shader-free, so its tests run in seconds here.
+            "src/motion_matching.zig",
             // The GPU sweep's CPU reference and the table that judges it. Its closure is
             // `zm` + `zn`, so it belongs in this tier: the row invariants - no duplicated
             // (kernel, input) pair, no negative tolerance, no out_len past the buffer - are

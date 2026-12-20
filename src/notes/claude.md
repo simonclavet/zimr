@@ -625,6 +625,11 @@ every session - the cloud's included - journals in v8's section 10, never in `dy
 `nablamimic_plan.md`, whose journals end with a pointer there. v7 is `archive/robotgpu_plan_v7.md`, whole; v1 to v6
 beside it. Every other plan here, active or paused, resumes only when Simon names it.
 
+- `motion_matching_plan.md` - **FLOMO's MOTION MATCHING, NATIVE TO ZIMR (v15, FINAL Dec 19), UNDER WAY since Dec 20
+  on Simon's go**, worked by the session "Bob motion matching" in `C:\dev\zimr_bob` beside Bob (D13): Simon's flomo
+  ported, no learning, its feet included, ending in a page where a dropped BVH or FBX becomes a steerable character.
+  Stages MM0 to MM10 (its section 8); its journal (section 11) says which is next.
+
 - `archive/cast_helpers_plan.md` - **NUMERIC CONVERSIONS (Dec 19, on Simon's go): `_f32` `_f64` `_u8`..`_isize`,
   `convert`, `trunci`. DONE and archived:** zimrmath, the linter, the whole tree converted, `as-cast` and
   `renamed-zm` enforced, `float`/`float64`/`int` private stubs (pushed in 6c3dad60).

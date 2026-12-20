@@ -10518,6 +10518,94 @@ test "zm.wrap32" {
     try expectApproxEqAbs(@as(f32, -3.0), wrap32(7.0, -5.0, 5.0), 1.0e-5);
 }
 
+/// AN ANGLE WRAPPED INTO [-pi, pi): the same direction, as the smaller turn either way.
+pub fn wrapAngleRad(angle_rad: f32) f32 {
+    return wrap32(angle_rad, -pi, pi);
+}
+test "zm.wrapAngleRad" {
+    try expectApproxEqAbs(@as(f32, 0.3), wrapAngleRad(0.3), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, -0.5 * pi), wrapAngleRad(1.5 * pi), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.5 * pi), wrapAngleRad(-1.5 * pi), 1.0e-6);
+    // seven half turns and a bit: a whole turn short of eight, so just past -pi
+    try expectApproxEqAbs(@as(f32, -pi + 0.1), wrapAngleRad(7.0 * pi + 0.1), 1.0e-5);
+}
+
+/// THE SHORTER WAY FROM ONE ANGLE TO ANOTHER, A FRACTION `t` OF IT: `from_rad` plus `t` times their difference
+/// wrapped (`wrapAngleRad`), so 3 rad halfway to -3 rad passes through pi rather than through 0. The result is not
+/// wrapped itself - as flomo's `LerpAngle` leaves it - so it can lie up to half a turn outside [-pi, pi).
+pub fn lerpAngleRad(from_rad: f32, to_rad: f32, t: f32) f32 {
+    return from_rad + wrapAngleRad(to_rad - from_rad) * t;
+}
+test "zm.lerpAngleRad: the shorter way round, its result left unwrapped" {
+    // 3 rad halfway to -3 rad: their difference wraps to 2 pi - 6, so the halfway point is pi, not 0
+    try expectApproxEqAbs(@as(f32, 3.0 + 0.5 * (2.0 * pi - 6.0)), lerpAngleRad(3.0, -3.0, 0.5), 1.0e-5);
+    try expectApproxEqAbs(@as(f32, 0.25), lerpAngleRad(0.0, 1.0, 0.25), 1.0e-6);
+    // all the way: -3 rad reached from above, as 2 pi - 3, left unwrapped
+    try expectApproxEqAbs(@as(f32, 2.0 * pi - 3.0), lerpAngleRad(3.0, -3.0, 1.0), 1.0e-5);
+}
+
+/// THE YAW OF A DIRECTION IN A Y-UP WORLD: its heading seen from above, 0 along +z and a quarter turn (pi / 2) along
+/// +x - the angle of the turn about +y (`quatFromYawYUp`) that carries +z onto the direction's shadow on the floor.
+/// Its y is ignored; a vertical direction has no heading, and gives 0.
+pub fn yawOfDirectionYUpRad(direction: Vec) f32 {
+    return atan2Rad(direction[0], direction[2]);
+}
+
+/// THE TURN ABOUT +Y BY `yaw_rad` (y up): it carries +z to (sin yaw, 0, cos yaw) and +x to (cos yaw, 0, -sin yaw).
+pub fn quatFromYawYUp(yaw_rad: f32) Quat {
+    return quatFromNormAxisAngle(vec(0, 1, 0), yaw_rad);
+}
+
+/// A VECTOR TURNED ABOUT +Y BY `yaw_rad` (y up), by `quatFromYawYUp`'s matrix without building the quaternion:
+/// x' = x cos + z sin, y' = y, z' = -x sin + z cos. Its fourth component is kept.
+pub fn rotateAboutYUp(v: Vec, yaw_rad: f32) Vec {
+    const cosine: f32 = cosRad(yaw_rad);
+    const sine: f32 = sinRad(yaw_rad);
+    const turned: Vec = .{ v[0] * cosine + v[2] * sine, v[1], -v[0] * sine + v[2] * cosine, v[3] };
+    return turned;
+}
+
+/// THE SIGNED ANGLE ABOUT +Y FROM ONE DIRECTION TO ANOTHER (y up): the turn about the vertical that carries `from`'s
+/// shadow on the floor onto `to`'s, in [-pi, pi], positive the way +z turns toward +x. flomo's `SignedAngleY`.
+pub fn signedAngleAboutYUpRad(from: Vec, to: Vec) f32 {
+    const cross_along_up: f32 = from[2] * to[0] - from[0] * to[2];
+    const dot_on_floor: f32 = from[0] * to[0] + from[2] * to[2];
+    return atan2Rad(cross_along_up, dot_on_floor);
+}
+test "zm heading about +y: hand-worked yaws, turns and signed angles, and the turn's two forms agree" {
+    // the yaws of the four axes on the floor, and a direction's height ignored
+    try expectApproxEqAbs(@as(f32, 0), yawOfDirectionYUpRad(vec(0, 0, 1)), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.5 * pi), yawOfDirectionYUpRad(vec(1, 0, 0)), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, -0.5 * pi), yawOfDirectionYUpRad(vec(-1, 0, 0)), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, pi), @abs(yawOfDirectionYUpRad(vec(0, 0, -1))), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.5 * pi), yawOfDirectionYUpRad(vec(2, 7, 0)), 1.0e-6);
+    // a quarter turn about +y takes +x to -z, leaving y alone
+    const quarter_turn: f32 = 0.5 * pi;
+    const turned_x: Vec = rotateAboutYUp(vec(1, 2, 0), quarter_turn);
+    try expectApproxEqAbs(@as(f32, 0), turned_x[0], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 2), turned_x[1], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, -1), turned_x[2], 1.0e-6);
+    // the quaternion turns as the matrix does, and carries +z to the direction its own yaw names
+    for ([_]f32{ -3.0, -1.2, 0.0, 0.7, 2.5 }) |yaw| {
+        const by_quaternion: Vec = rotate(quatFromYawYUp(yaw), vec(0.3, -0.4, 0.9));
+        const by_matrix: Vec = rotateAboutYUp(vec(0.3, -0.4, 0.9), yaw);
+        inline for (0..3) |axis| {
+            try expectApproxEqAbs(by_quaternion[axis], by_matrix[axis], 1.0e-5);
+        }
+        const forward: Vec = rotate(quatFromYawYUp(yaw), vec(0, 0, 1));
+        try expectApproxEqAbs(yaw, yawOfDirectionYUpRad(forward), 1.0e-5);
+    }
+    // the signed angle: a quarter turn from +z to +x, a quarter back the other way, heights ignored
+    try expectApproxEqAbs(@as(f32, 0.5 * pi), signedAngleAboutYUpRad(vec(0, 0, 1), vec(1, 0, 0)), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, -0.5 * pi), signedAngleAboutYUpRad(vec(1, 0, 0), vec(0, 0, 1)), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.5 * pi), signedAngleAboutYUpRad(vec(0, 3, 1), vec(1, -2, 0)), 1.0e-6);
+    // and it is the difference of the two yaws, wrapped
+    const from: Vec = vec(-0.6, 0, -0.8);
+    const to: Vec = vec(0.9, 0, -0.4);
+    const yaw_difference: f32 = wrapAngleRad(yawOfDirectionYUpRad(to) - yawOfDirectionYUpRad(from));
+    try expectApproxEqAbs(yaw_difference, signedAngleAboutYUpRad(from, to), 1.0e-5);
+}
+
 /// Scalar reciprocal, `1 / x`.  zmath has vector reciprocal-estimate
 /// ops but no exact scalar one; this exists so call sites can express
 /// reciprocal as intent.  (Note: `mapLinear` and `lerpInverse` already
