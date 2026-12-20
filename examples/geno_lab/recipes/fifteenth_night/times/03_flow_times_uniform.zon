@@ -1,0 +1,80 @@
+// THE FIFTEENTH NIGHT (Dec 20; robotgpu_plan.md v9, 4.5 and D28 - Simon: "Yes, run the ladder tonight"), RUNG 3 OF
+// 3 - THE PAPER's FLOW TIMES (`dynaflow_vs_paper.md` B8, SUSPECT). Rung 2 (../filter/02_filter_off.zon) with every
+// window's flow time uniform in [0, 1) (`time_draw = .uniform`), its one change: half the windows' times were drawn
+// in [0.95, 1) - the tracking regime - and half uniform; the paper draws them all uniform.
+// THE QUESTION: does generation learn faster when the low flow times get the whole of the training?
+// THE BAR (written before the run): more of G2's 32 rollouts standing 20 s than rung 2's at equal rounds, with the
+// tracking on the starts no more than 0.14 below rung 2's (the widest gap Dec 19's two seeds of one recipe showed).
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 3): H = 3, its window N4a's 32
+            // decisions rounded up to 11 chunks (33); every window's flow time uniform in [0, 1) (the paper's), T's
+            // floor on, scored by regime, a chunk's first choice alone explored. Commanded from the ranges' middle.
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                .deviation_end = 0.5,
+                .judge_generation = true,
+                .generation_rollouts = 32,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{ .time_draw = .uniform },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            // THE DECISION FILTER OFF (B2): each decision's chosen offsets given exactly - the default gives 0.25 of
+            // them and 0.75 of the previous decision's; the limbs' stiffness filter stays at its 0.5.
+            .filter = 1,
+            // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
+            // 60 Hz physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the laptop's 16 threads: the night's runs go one after another, each with the CPU to itself.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character - 8,192 choices - then the 8 regression steps of
+            // 1,024 choices each, so each choice is drawn about once.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide: its forward is the host's at every decision, and at 1,024 it would cost what the
+            // physics does. The world model is not trained: at its smallest, with the shortest windows.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task plain, as NablaMimic's: an episode ends at its fall and restarts on the reference, drawn toward
+            // the stretches failing now; no push, no blend, no fallen start, no life after a loss.
+            .pushes = .{},
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    // Three hours of training, the judging on top. Saved every 10 minutes; judged at every 144th round (G1's bar at 432
+    // among them) and at the end - as a tracker, and from noise: each judged clip's first frame free and with every
+    // site, and G2's probe from 32 noises at once from one standing pose (how many never fall in 20 s, their poses'
+    // coverage of the four clips' pooled, how many stay up under a 3 m/s push).
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 3.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 144 },
+        // The push probe off, as in DF8's rungs: the judgements beside the control's are the same.
+        .probe = .{ .speeds = .{} },
+    },
+}
