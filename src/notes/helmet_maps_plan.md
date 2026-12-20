@@ -267,3 +267,9 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   lines, whose chroma halves twice (the source's 4:2:0, then the bake's at 1024): for M4's side by side to look at.
   The normal and occlusion maps were 4:2:0 at 2048, their chroma at 1024 - which 4:4:4 at 1024 keeps whole. The pages:
   damaged_helmet and pbr_demo 4.99 MB, helmet_sw 5.47 MB (web, release).
+* Dec 20 (16:05) - M2's EXIT MET: the baked helmet loads in every helmet page - damaged-helmet-headless,
+  pbr-demo-headless and helmet-sw-headless on the laptop's GPU, 60 frames each under the validation layer, 0 errors
+  (the leader's standing OK) - and helmet_sw's smoke run in node. Gallery shots of damaged_helmet and helmet_sw show it
+  whole: the base colour, the emissive's cyan rings, the normals' relief. Its maps are 1024 and baseline (read by
+  Python and by .NET). Checks: lint-check, test-codecs, check and tripwires 1621/1621, template-check, the corpus 23
+  held. Next, M3 (mips at load), and M4 on the phone; the phone's column of M0 and M1 still waits for Simon.
