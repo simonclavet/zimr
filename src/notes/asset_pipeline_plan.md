@@ -561,12 +561,14 @@ maps come next, Geno's character once his pages feel slow.
      clips to `assets/baked/`; and, with D8, Geno's FBX, stance and bind pose to `assets/characters/geno/` and
      the Mixamo files to `assets/characters/mixamo/` too (moved now, baked in S4 or never). The copy
      `src/tests/fixtures/robot/geno_stance.bvh` deleted. Each move posted on the board before it lands (9).
-  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line.
+  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line. DONE
+     Dec 20, with step 3.
   5. The table's completeness (3.3), in `asset-corpus`. EXIT: a file planted under `assets/` is listed; the eight of
      3.2 are listed (3.2 names their readers) - and the font nothing reads goes, on Simon's word. DONE Dec 20, but
      the font.
   6. S1's two open checks: `asset-corpus` in the sandbox holding the same lines (R3); `template-check` whole. The
-     template's check DONE Dec 20; R3 waits for a Linux toolchain of this Zig (WSL's is 0.18.0-dev.753).
+     template's check DONE Dec 20; R3 is left for the cloud sandbox (Simon, Dec 20: "Leave the Linux check for the cloud
+     sandbox") - its next session runs `zig build asset-corpus` there; WSL's Zig is too old (0.18.0-dev.753).
   7. asset_costs rebuilt and read on the phone once more, with the get-up's baked take.
   EXIT of version 1: every EXIT above met; each source of version 1's kinds once in the tree, at a lowercase path.
 * **S5 THE HELMET's MAPS (version 2's first stage; it was "models").** 565 ms on the phone, the largest cost a page
@@ -991,3 +993,25 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   `humanoid_flex2_xml` (the fixture, with Sep 26's lowered soles and heels), its own older copy deleted - geno_dance
   keeps no robot file of its own. Step 2 written (vk_host_test's clip through the `geno_getup` row); its first device
   run, unfiltered, ran every check for 18 minutes before I stopped it - the two checks that read the clip run instead.
+* Dec 20 (11:04) - PAUSED on Simon's word ("Put your tree in a stable state and take a break"). Steps 1 and 2
+  landed with the leader (step 1 at 08466da2, step 2 at cb58eaed); the tree is clean and pushed. NEXT: step 3, as the
+  leader agreed it - the captures to assets/mocap/lafan1/ (lowercased, README), assets/0005_2FeetJump001.bvh and the
+  dance1 fixtures beside them; the 12 checked-in clips to assets/baked/<row>.zclip; addGenoTrainer's clips through
+  their rows; robot_geno.zig's minute_cuts paths and its stance copy (onto the `geno_stance` row, after an MD5 check);
+  then the table's path rule on. Then 6's R3 (a Linux toolchain of this Zig) and 7 (asset_costs on the phone).
+* Dec 20 (12:16) - Steps 3 and 4 DONE (the leader's OK of the morning). The captures under assets/mocap/lafan1/ -
+  fallandgetup2_subject2.bvh, pushandstumble1_subject5.bvh and geno_stance.bvh lowercased, the first dance's FBX and
+  its 300 frames beside them - and assets/mocap/misc/0005_2feetjump001.bvh; the 12 checked-in clips as
+  assets/baked/<row>.zclip, a README in each new folder keeping the old names. addGenoTrainer's eight clips through
+  their rows (the trainer's `assets` module: twelve rows); robot_geno's minute_cuts paths renamed and its stance copy
+  (MD5-equal to the row's file) deleted, `stance_bvh` the row itself - first written as `.bytes()` at file scope,
+  which the tests' module cannot give at compile time: their check said so. The rule on: every path of the table
+  checked when it is read - a planted `Geno.fbx` stopped the build at its row. One path broke it, the helmet proxy's
+  examples/helmet_sw/DamagedHelmet.glb: renamed damaged_helmet.glb (helmet_sw's embed with it); the helmet is three
+  identical copies (examples/assets, examples/damaged_helmet, examples/helmet_sw) - one for S6. Checks: 27 pages that
+  read rows compiled for the web (each named), test-character_flow, -codecs, -robot_geno, -robot_dance, -robot_mjcf,
+  geno-trainer-layout, check + tripwires 1608/1608 (the editor configs regenerated: main's ball_tree_lab had none), the
+  corpus 22 held; and the trainer end to end again: the leader's recipe dry-run on this tree EQUAL, cell for cell.
+* Dec 20 - Simon: "Leave the Linux check for the cloud sandbox." R3 (step 6) waits for a sandbox session: there,
+  `zig build asset-corpus` must hold the 22 rows as on Windows. Left of S3b: step 7, the asset_costs page read on the
+  phone (sent 12:17). Version 1 closes with those two; S5, the helmet's maps, is planned next.

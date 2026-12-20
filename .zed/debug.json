@@ -144,6 +144,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: ball-tree-lab",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/ball_tree_lab/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build ball-tree-lab"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: basic",
         "type": "chrome",
         "request": "launch",
@@ -3839,6 +3850,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build ball-physics (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: ball-tree-lab (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/ball_tree_lab.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build ball-tree-lab (windows)"
     },
     {
         "adapter": "CodeLLDB",

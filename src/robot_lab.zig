@@ -3572,6 +3572,11 @@ pub const GenoRun = struct {
                 if (dynaflow_recipe.problem()) |why| {
                     return why;
                 }
+                // The lambda-return reads the critic's values at every decision (D30a).
+                if (dynaflow_recipe.policy_lambda < 1 and !teaching.critic) {
+                    return "learner.supertrack.dynaflow.policy_lambda: below 1 with the critic " ++
+                        "(simulator_gradient.critic), whose values the lambda-return reads";
+                }
                 if (dynaflow_trainer.fleetProblem(settings.skips, settings.blends)) |why| {
                     return why;
                 }

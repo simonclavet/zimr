@@ -751,7 +751,7 @@ retarget uses it to relate each robot body to the capture joints it follows (<a 
 }</code></pre>
 
 <h3 id="lafan">3.8 More clips: LAFAN1<a class="anchor" href="#lafan">#</a></h3>
-<p>The dance is one clip. <code>assets/lafan1/</code> holds the rest of the motion this engine learns to
+<p>The dance is one clip. <code>assets/mocap/lafan1/</code> holds the rest of the motion this engine learns to
 track, from Ubisoft La Forge's LAFAN1 dataset: walking, running, another dance, and a
 fall-and-get-up, each about twenty seconds. They are on the <strong>Geno</strong> skeleton, the same one the
 dance capture uses, so they retarget through exactly the path <a href="#retarget">§6</a> describes —
@@ -764,7 +764,7 @@ motion-matching database in Daniel Holden's Motion-Matching demo by <code>tools/
 tool is worth copying from: it reads back every file it writes through <code>codecs.bvh.parse</code>, runs
 forward kinematics from the database's quaternions and from the parsed channels, and refuses to
 write a file whose joints disagree by more than a hundredth of a millimetre on any frame.
-<code>assets/lafan1/README.md</code> has the provenance and the licence (CC BY-NC-ND 4.0).</p>
+<code>assets/mocap/lafan1/README.md</code> has the provenance and the licence (CC BY-NC-ND 4.0).</p>
 <p>Its one delicate step is turning a quaternion into BVH's Z-Y-X Euler angles. Near <em>gimbal
 lock</em> — the middle angle close to ±90° — the first and last angles are each badly determined, and
 computing them independently lets their errors add up. So the middle angle is taken with
@@ -1134,7 +1134,7 @@ pub fn bodyVelocity(m: *const rbt.Model, d: *const rbt.Data, body: usize) rbt.Mo
 }</code></pre>
 
 <h3 id="geno">5.6 A robot built from the character: Geno<a class="anchor" href="#geno">#</a></h3>
-<p>The captures in <code>assets/lafan1/</code> are recorded on Geno's own skeleton. So instead of fitting a different
+<p>The captures in <code>assets/mocap/lafan1/</code> are recorded on Geno's own skeleton. So instead of fitting a different
 robot to them, <code>robot_geno</code> builds the robot <em>from</em> Geno - its skeleton, its skinned mesh, and the
 captures themselves - and copying a capture onto it is exact. Every bone the captures turn becomes a body
 with a ball joint: 24 bodies, from the hips to the toes, the clavicles and both neck bones included.</p>
@@ -25593,11 +25593,20 @@ fn backwardPiece(
     const width: usize = window.sizes.action_width;
     const discount: f32 = window.options.discount;
     const counts_survival: bool = window.options.counts_survival;
+    const lambda_return: bool = window.walksLambdaReturn();
     for (0..count) |step| {
         const row: usize = window.rowOf(first + step, character);
         task.records[step] = window.records[row];
         task.discounted[step] = pow(discount, _f32(step)) * window.tracking[row];
         task.terminations[step] = if (counts_survival) window.termination[row] else 0;
+        if (lambda_return) {
+            // The value after this decision: the next one's start, where the piece goes on; the last's is its end.
+            const goes_on: bool = step + 1 &lt; count;
+            const next_row: usize = if (goes_on) window.rowOf(first + step + 1, character) else row;
+            task.tracking[step] = window.tracking[row];
+            task.values_after[step] = if (goes_on) window.start_values[next_row] else 0;
+            task.lambdas[step] = window.options.policy_lambda;
+        }
     }
     const steps: PieceSteps = .{
         .discounted = task.discounted[0..count],
@@ -25609,7 +25618,25 @@ fn backwardPiece(
     const window_end_value: ?f32 = if (piece_end) |valued_end| valued_end.value else null;
     const end_value: f32 = window.pieceEndValue(character, first + count - 1, window_end_value, alive_value);
     const discount_past_end: f32 = pow(discount, _f32(count));
-    _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
+    if (lambda_return) {
+        _ = lambdaPieceWeights(
+            task.tracking[0..count],
+            task.terminations[0..count],
+            task.values_after[0..count],
+            task.lambdas[0..count],
+            end_value,
+            discount,
+            task.tracking_weights[0..count],
+            task.value_weights[0..count],
+            task.termination_gradients[0..count],
+        );
+        // Without survival a fall loses nothing: no termination's gradient joins the ends.
+        if (!counts_survival) {
+            @memset(task.termination_gradients[0..count], 0);
+        }
+    } else {
+        _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
+    }
     for (0..count) |step| {
         const row: usize = window.rowOf(first + step, character);
         const tracking_weight: f32 = task.tracking_weights[step];
@@ -25627,13 +25654,31 @@ fn backwardPiece(
         for (end_velocities, tracking_velocities, termination_velocities) |*end, tracked, terminated| {
             end.* = tracking_weight * tracked + termination_weight * terminated;
         }
+        // The lambda-return's value after the decision, where the piece goes on: its gradient in the state the
+        // decision left - the next one's start - at its weight.
+        const goes_on: bool = step + 1 &lt; count;
+        if (lambda_return and goes_on) {
+            const next_row: usize = window.rowOf(first + step + 1, character);
+            const value_weight: f32 = task.value_weights[step];
+            const value_positions: []const f32 = rowNumbers(window.start_value_positions, next_row, dof_count);
+            const value_velocities: []const f32 = rowNumbers(window.start_value_velocities, next_row, dof_count);
+            for (end_positions, value_positions) |*end, slope| {
+                end.* += value_weight * slope;
+            }
+            for (end_velocities, value_velocities) |*end, slope| {
+                end.* += value_weight * slope;
+            }
+        }
     }
     // A critic's value where the piece ends with the window: counted at the survival past the last decision and
-    // the discount past it, and so is its gradient in the state the last decision ended in.
+    // the discount past it - under the lambda-return, at the end's own weight - and so is its gradient in the state
+    // the last decision ended in.
     if (piece_end) |valued_end| {
         const last: usize = count - 1;
-        const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
-        const value_weight: f32 = alive_past_end * discount_past_end;
+        const value_weight: f32 = if (lambda_return) task.value_weights[last] else lived: {
+            const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
+            break :lived alive_past_end * discount_past_end;
+        };
         const last_positions: []f32 = rowNumbers(task.end_positions, last, dof_count);
         const last_velocities: []f32 = rowNumbers(task.end_velocities, last, dof_count);
         for (last_positions, valued_end.positions) |*bar, slope| {

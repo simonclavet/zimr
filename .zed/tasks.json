@@ -310,6 +310,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build ball-tree-lab",
+        "command": "zig",
+        "args": [
+            "build",
+            "ball-tree-lab",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release ball-tree-lab",
+        "command": "zig",
+        "args": [
+            "build",
+            "ball-tree-lab",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build basic",
         "command": "zig",
         "args": [
@@ -7853,6 +7876,17 @@
         "args": [
             "build",
             "ball-physics",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build ball-tree-lab (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "ball-tree-lab",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

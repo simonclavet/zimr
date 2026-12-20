@@ -145,6 +145,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: ball-tree-lab",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/ball_tree_lab/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build ball-tree-lab",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: basic",
             "type": "chrome",
             "request": "launch",
@@ -3828,6 +3839,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build ball-physics (windows)"
+        },
+        {
+            "name": "Debug: ball-tree-lab (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/ball_tree_lab.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build ball-tree-lab (windows)"
         },
         {
             "name": "Debug: basic (windows)",

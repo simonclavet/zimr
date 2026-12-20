@@ -1092,6 +1092,12 @@ pub const SimulatorCritic = struct {
     fit: robot_critic.FitReport = .{},
     nonfinite_ends: u64 = 0,
     failed_rounds: u64 = 0,
+    /// THE CRITIC's EXPLAINED VARIANCE (robotgpu_plan.md v9's D30a, piece 5): of the last round's lambda-returns, the
+    /// share its values before the round's fit explained - 1 less their squared errors over the targets' spread, the
+    /// rows whose numbers are finite. 0 where none was measured. And since the run began, the start values not finite
+    /// (`robot_dynaflow_learner`'s lambda-return, D30a's piece 2), each taken as the others' mean, with no gradient.
+    explained_variance: f32 = 0,
+    nonfinite_starts: u64 = 0,
 
     /// The critic of `window`'s conditions for `fleet`'s characters, valuing at most `ceiling`
     /// (`robot_critic.ConditionCritic.ceilingOf`), as `options` say, its network drawn from `seed`. Memory: `gpa`'s,

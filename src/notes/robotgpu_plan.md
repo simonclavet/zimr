@@ -288,6 +288,44 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
   P3 THE NIGHT's RECIPES (4.5, D28), each dry-run on the trainer built for the night. DONE Dec 20:
      `examples/geno_lab/recipes/fifteenth_night` (README), dry-run on `geno_trainer_n15.exe` - main at b6c5245f, built
      09:28 - each recipe's one change seen in the trainer's list of settings away from the foundation.
+  D30a THE POLICY's OBJECTIVE A LAMBDA-RETURN (D30 decided Dec 20: "a"), built after the day's publish, each piece
+     with its check:
+     1 THE WEIGHTS (`gradient.lambdaPieceWeights`, beside `pieceValueTargets` - the CPU's window alone for now; the
+       device's `window_survival` keeps `rbt.pieceWeightsOver` until it walks it too): with a_k = prod_(i<k) gamma
+       lambda (1 - d_i), decision k's tracking weight a_k; the value after it, V_(k+1), a_k gamma (1 - d_k) (1 -
+       lambda), and the piece's end value a_(N-1) gamma (1 - d_(N-1)); its termination weight -a_k gamma ((1 - lambda)
+       V_(k+1) + lambda G_(k+1)), -a_(N-1) gamma V_N at the last. CHECK, worked by hand on the critic targets' piece
+       (tracking 1, 2, 3; terminations 0.1, 0.5, 0.2; gamma 0.9; lambda 0.5; values after 20, 30; end 40): tracking
+       weights 1, 0.405, 0.091125; value weights 0.405, 0.091125, end 0.06561; termination weights -16.15725, -11.26305,
+       -3.2805; sum T w + sum V w = G_0 = 15.541525, `pieceValueTargets`' own.
+     2 THE VALUES ON THE WAY (the learner's acting): at each decision's start, the characters forward-current, the
+       critic's value and input gradient taken to the joints - the end's pass (`criticEndValues`) made a function of
+       where it writes, run at every decision where `policy_lambda` < 1; kept a row a decision in the window.
+     3 THE WALK (`Window.backwardPiece`): at `policy_lambda` < 1, the lambda weights, and at each decision's end the
+       value after it at its weight, its gradient joining the end cotangents; at 1, today's code, untouched.
+     4 EACH DECISION ITS OWN RETURN: a row's choice gradient divided by (gamma lambda)^j, j its place in its piece - the
+       horizon's decay taken out, its survival kept (divided by survival too, a decision just before a likely fall
+       would be blown up). Undivided at lambda 1, as today.
+     5 THE CRITIC's EXPLAINED VARIANCE in its line each round: 1 less its fit's first loss over its targets' variance.
+     6 THE SWITCH: `Recipe.policy_lambda` (1, today's), to the learner and `gradient.Options`; refused below 1 without
+       the critic.
+     CHECKS: 1's numbers; at lambda 1 the night's control dry-run equal to its `dry_run_day` in every column but the
+     minutes (the switch's off path to the bit, end to end); a small window's choice gradient against a finite
+     difference of G_0 with V re-read at the moved states; each mutation red on its own test; a dry run at 0.95.
+     DONE Dec 20 (Simon: "go ahead with D30a"). CHECKED: 1's numbers by hand, and `pieceWeightsOver`'s at lambda 1;
+     the walk against central differences of G_0 on DF4's chunk with a known value standing in for the critic
+     (V = sum_i w_i qvel_i^2 / 2, another gradient at every state): 0.010025 against 0.010035, 0.005056 against
+     0.005047; the division to the bit; six mutations red on their own tests - one at first green (a linear V, the same
+     gradient at every state, cannot tell whose start the walk reads: the test's V made quadratic); the full suites of
+     every file touched, 608 of 634 (26 report-only skips); the night's control dry-run on the new build equal to its
+     `dry_run_day` in every column but the minutes; a dry run at 0.95 with the critic: 7 of its 8 rounds walked the
+     lambda-return (the first's critic fresh), the critic's explained variance -0.65 (a fresh constant), then 0.04,
+     0.40, 0.65, 0.71, 0.73, 0.61, 0.71; the recipe without the critic refused by name. ITS COST at full scale (Simon:
+     "Yes, run the D30a cost measurement"; tonight's control recipe, the critic on, 3 training minutes each): 8.3
+     rounds a minute at lambda 1, 6.5 at 0.95 - a round 1.29 times as long, 2.1 s more than the critic's 7.2; without
+     the critic 2.5 s (N14-2's 23.6 a minute). The extra is the road from V's gradient to the joints, 33 x 256
+     characters a round on one thread; the critic's own fit, 5 passes of 4 minibatches on the host, is most of the 4.7
+     s the critic costs. Its explained variance at full scale 0.75 to 0.80 from round 5 on, at either lambda.
   THEN, AS BEFORE (D2b and D1b after the rest - best of N gave nothing on policies that do not stand, R5):
   F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
       learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:
@@ -487,7 +525,8 @@ MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no deriva
     * A COROLLARY FOR D31. In the lambda-return a choice at decision j moves G_0 by c_j times its own G_j's gradient,
       c_j = prod_(i < j) gamma lambda (1 - d_i), known from the recorded terminations - so one walk back gives EVERY
       decision its own lambda-return's gradient, divided by c_j: each chunk learns with V ahead (D31's middle way),
-      at no cost. Undivided, the window's last chunks would learn (0.95 x 0.983)^30 = 0.13 of its first's.
+      at no cost. Undivided, the window's last chunks would learn (0.95 x 0.983)^30 = 0.13 of its first's. BUILT AS
+      (gamma lambda)^j alone (D30a's piece 4): the survival kept, lest a decision before a likely fall be blown up.
     * THE PAPER NAMES gamma AND lambda WITHOUT VALUES (v1). Its V reads the state and the chunk's reference segment
       S_ref (X1: H states, 0.1 s); ours reads the policy's condition (the reference a decision ahead, 0.033 s).
     THE CHOICES:
@@ -1502,3 +1541,11 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   The paper (v1) names gamma and lambda without values. D30 asked, (a) recommended: the lambda-return behind a switch,
   today's objective its lambda = 1 case, the critic's explained variance said every round.
 
+
+- Dec 20, 12:22: D30a BUILT (Simon: "Publish is done, go ahead with D30a", then "Land Bob's branch and continue with
+  D30a") - the policy's objective a lambda-return behind `policy_lambda` (4.4's D30a: the weights, the values at every
+  decision's start, the walk, each decision's own return, the critic's explained variance, the switch), every piece
+  checked (4.4). FOUND ON THE WAY: the critic of a dry run explains about 70% of its own targets' spread within a few
+  rounds - it carries signal, so the lambda-return has something to read; and a linear value is too weak a stand-in to
+  test where the walk reads V (a mutation went green until it was quadratic). Tonight's trainer stays this morning's
+  build; the switch's night is tomorrow's, against the ladder's best form, the critic on, with and without it.

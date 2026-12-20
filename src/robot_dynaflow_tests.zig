@@ -47,6 +47,7 @@ const nan = zm.nan;
 const isNan = zm.isNan;
 const splat = zm.splat;
 const _f32 = zm._f32;
+const pow = zm.pow;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -519,6 +520,92 @@ const ChunkRoll = struct {
     }
 };
 
+/// ONE CHUNK ROLLED AS `ChunkRoll` ROLLS IT, A KNOWN VALUE OF THE STATE STANDING IN FOR THE CRITIC (robotgpu_plan.md
+/// v9's D30a): V = sum_i w_i qvel_i^2 / 2, w `value_slope` - its gradient w_i qvel_i in the velocities, none in the
+/// positions, another at every state, so a walk that read another decision's would be seen - read at each decision's
+/// start and kept in the window (`gradient.Window.keepStartValues`, the gradient through `value_gradient`), and read
+/// at the window's end (`end_value`, its gradient in `end_gradient`). Returns the lambda-return over the chunk - no
+/// survival - in f64:
+///
+///     G_(N-1) = T_(N-1) + discount V_N        G_k = T_k + discount ((1 - lambda) V_(k+1) + lambda G_(k+1))
+const ValuedChunkRoll = struct {
+    roll: ChunkRoll,
+    value_slope: []const f32,
+    no_slope: []const f32,
+    value_gradient: []f32,
+    end_gradient: []f32,
+    lambda: f32,
+    end_value: *f32,
+
+    fn valueOf(slope: []const f32, d: *const rbt.Data, out_gradient: []f32) f32 {
+        var value: f32 = 0;
+        for (slope, d.joint_velocities[0..slope.len], out_gradient) |weight, velocity, *slope_there| {
+            value += 0.5 * weight * velocity * velocity;
+            slope_there.* = weight * velocity;
+        }
+        return value;
+    }
+
+    fn lambdaReturn(valued: ValuedChunkRoll, choices: []const f32) !f64 {
+        const roll: ChunkRoll = valued.roll;
+        const fleet: *track.Fleet = roll.fleet;
+        const width: usize = fleet.action_width;
+        const joint_numbers: usize = rbt.actionSize(fleet.m);
+        const d: *rbt.Data = &fleet.data[0];
+        roll.start.restore(d);
+        d.stage = .stale;
+        rbt.forward(fleet.m, d);
+        @memcpy(fleet.applied_actions[0..width], roll.start_applied);
+        fleet.placePlayhead(0, roll.start_clock.head);
+        fleet.placements[0] = roll.start_clock.placement;
+        fleet.blends[0] = roll.start_clock.blend;
+        @memset(roll.given, 0);
+        roll.window.begin();
+        roll.terms.startChunk(0);
+        const decisions: usize = roll.terms.decisions;
+        var start_values: [8]f32 = undefined;
+        for (0..decisions) |decision| {
+            const start_value: f32 = valueOf(valued.value_slope, d, valued.value_gradient);
+            start_values[decision] = start_value;
+            roll.window.keepStartValues(decision, &[_]f32{start_value}, valued.no_slope, valued.value_gradient);
+            const chosen: []const f32 = choices[decision * width ..][0..width];
+            roll.window.keepChoice(decision, 0, .{
+                .policy_alone = chosen,
+                .chosen = chosen,
+                .given_before = roll.given,
+                .goal = &.{},
+                .state = &.{},
+            });
+            for (roll.given, chosen, 0..) |*given, choice, number| {
+                given.* = rbt.givenAtDecision(choice, given.*, roll.shares.of(number, joint_numbers));
+            }
+            var recording: track.StepRecording = roll.window.recordingOf(decision);
+            recording.tracking_measure = roll.terms.measure();
+            fleet.recording = recording;
+            _ = fleet.step(roll.given);
+            fleet.recording = null;
+            roll.terms.advance();
+            try expect(!fleet.dones[0]);
+            roll.window.keepEnds(decision, fleet.dones);
+        }
+        const end_value: f32 = valueOf(valued.value_slope, d, valued.end_gradient);
+        valued.end_value.* = end_value;
+        const discount: f64 = roll.discount;
+        const lambda: f64 = valued.lambda;
+        var still_to_come: f64 = end_value;
+        var decision: usize = decisions;
+        while (decision > 0) {
+            decision -= 1;
+            const tracking: f64 = roll.window.tracking[roll.window.rowOf(decision, 0)];
+            const is_last: bool = decision + 1 == decisions;
+            const value_after: f64 = if (is_last) end_value else start_values[decision + 1];
+            const blended: f64 = if (is_last) value_after else (1 - lambda) * value_after + lambda * still_to_come;
+            still_to_come = tracking + discount * blended;
+        }
+        return still_to_come;
+    }
+};
+
 test "robot_dynaflow: the chunk's terms where the step measures - T = beta - l, its slope in the choices (DF4)" {
     // Geno lifted 10 cm off the dance's floor - in flight for the chunk's three decisions, so no contact row appears or
     // leaves and the differences are of a smooth function, and under SuperMimic's fall height, so nothing ends. One
@@ -658,6 +745,176 @@ test "robot_dynaflow: the chunk's terms where the step measures - T = beta - l, 
     }
     try expect(largest_slope > 1.0e-5);
     try expect(worst_gap <= 5.0e-3 * largest_slope);
+}
+
+test "robot_dynaflow: the lambda-return's walk - against differences of G_0, V read again where it moved (D30a)" {
+    // DF4's chunk - Geno 10 cm off the dance's floor, in flight for its three decisions, beta 0, no survival - with the
+    // critic stood in for by a known value of the state, V = sum_i w_i qvel_i^2 / 2 (`ValuedChunkRoll`): read at each
+    // decision's start and at the window's end, its gradient another at each. THE WALK at lambda a half
+    // (`gradient.Options.policy_lambda`), the value's gradient joining each decision's end (`Window.backwardPiece`),
+    // against central differences of the lambda-return G_0 rolled again - V read again where the choices moved the
+    // character - along random directions in every choice at once, extrapolated from h and 3h. THEN EACH DECISION's OWN
+    // RETURN: the walk's row k times 1 / (discount lambda)^k (`Window.takeOutHorizonDecay`), to the bit.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    m.opt.constraint_inertia = .reference_pose;
+    m.opt.solver.max_iterations = 100;
+    m.opt.solver.line_search_iterations = 50;
+    m.opt.solver.tolerance = 1.0e-10;
+    var task_options: track.Task = .{};
+    task_options.gains.max_acceleration = 1.0e6;
+    const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .action_filter = 0.8,
+        .stiffness_filter = 0.6,
+        .task = task_options,
+    });
+    defer fleet.deinit();
+    fleet.startAt(0, 0, 120);
+    const d: *rbt.Data = &fleet.data[0];
+    d.joint_positions[2] += 0.1;
+    d.stage = .stale;
+    rbt.forward(m, d);
+    var prng: Random.DefaultPrng = .init(107);
+    const random: Random = prng.random();
+    const feature_count: usize = track.localSize(m.body_count);
+    const mean: []f32 = try arena.alloc(f32, feature_count);
+    const spread: []f32 = try arena.alloc(f32, feature_count);
+    for (mean, spread) |*middle, *width| {
+        middle.* = 0.1 * random.floatNorm(f32);
+        width.* = 0.5 + random.float(f32);
+    }
+    const rule: dynaflow.BlockRule = .{
+        .normalizer = .{ .mean = mean, .spread = spread },
+        .root_target = true,
+        .decision_steps = 2,
+    };
+    const decisions: usize = 3;
+    const root_weights: dynaflow.SpaceWeights = .{ .root_position = 2 };
+    var terms: dynaflow.ChunkTerms = try .init(arena, fleet, rule, root_weights, dynaflow.no_aux, 0, decisions);
+    const width: usize = fleet.action_width;
+    const window_sizes: gradient.Sizes = .{
+        .characters = 1,
+        .action_width = width,
+        .condition_width = 0,
+        .physics_steps = fleet.options.decide_every,
+        .tasks = 1,
+    };
+    const discount: f32 = 0.983;
+    const lambda: f32 = 0.5;
+    const window_options: gradient.Options = .{
+        .decisions = decisions,
+        .discount = discount,
+        .counts_survival = false,
+        .policy_lambda = lambda,
+    };
+    var window: gradient.Window = try .init(arena, m, window_sizes, window_options);
+    defer window.deinit();
+    var start: rbt.State = try .init(arena, m);
+    start.save(d);
+    const dof_count: usize = m.dof_count;
+    const value_slope: []f32 = try arena.alloc(f32, dof_count);
+    for (value_slope) |*slope| {
+        slope.* = 0.05 * random.floatNorm(f32);
+    }
+    const no_slope: []f32 = try arena.alloc(f32, dof_count);
+    @memset(no_slope, 0);
+    var end_value: f32 = 0;
+    const valued: ValuedChunkRoll = .{
+        .roll = .{
+            .fleet = fleet,
+            .terms = &terms,
+            .window = &window,
+            .start = &start,
+            .start_clock = fleet.clockOf(0),
+            .start_applied = try arena.dupe(f32, fleet.applied_actions[0..width]),
+            .shares = .{ .offsets = 0.25, .stiffnesses = 0.5 },
+            .discount = discount,
+            .given = try arena.alloc(f32, width),
+        },
+        .value_slope = value_slope,
+        .no_slope = no_slope,
+        .value_gradient = try arena.alloc(f32, dof_count),
+        .end_gradient = try arena.alloc(f32, dof_count),
+        .lambda = lambda,
+        .end_value = &end_value,
+    };
+    const choice_count: usize = decisions * width;
+    const choices: []f32 = try arena.alloc(f32, choice_count);
+    for (choices, 0..) |*number, index| {
+        const is_offset: bool = index % width < rbt.actionSize(m);
+        number.* = (if (is_offset) @as(f32, 0.5) else 0.3) * random.floatNorm(f32);
+    }
+    const unperturbed: f64 = try valued.lambdaReturn(choices);
+    try expect(window.walksLambdaReturn());
+    const end_values: gradient.EndValues = .{
+        .values = &[_]f32{end_value},
+        .positions = no_slope,
+        .velocities = valued.end_gradient,
+    };
+    try window.backward(fleet, valued.roll.shares, end_values);
+    const exact_gradient: []f32 = try arena.dupe(f32, window.gradients);
+    const direction: []f32 = try arena.alloc(f32, choice_count);
+    const moved: []f32 = try arena.alloc(f32, choice_count);
+    const step_size: f32 = 1.0e-2;
+    var worst_gap: f64 = 0;
+    var largest_slope: f64 = 0;
+    for (0..2) |_| {
+        var square_sum: f64 = 0;
+        for (direction) |*component| {
+            component.* = random.floatNorm(f32);
+            square_sum += component.* * component.*;
+        }
+        var exact: f64 = 0;
+        for (direction, exact_gradient) |*component, gradient_number| {
+            component.* /= @floatCast(@sqrt(square_sum));
+            exact += component.* * gradient_number;
+        }
+        var central: [2]f64 = undefined;
+        for (&central, [2]f32{ step_size, 3 * step_size }) |*one, size| {
+            for (moved, choices, direction) |*number, choice, component| {
+                number.* = choice + size * component;
+            }
+            const ahead: f64 = try valued.lambdaReturn(moved);
+            for (moved, choices, direction) |*number, choice, component| {
+                number.* = choice - size * component;
+            }
+            const behind: f64 = try valued.lambdaReturn(moved);
+            one.* = (ahead - behind) / (2 * size);
+        }
+        const difference: f64 = (9 * central[0] - central[1]) / 8;
+        worst_gap = @max(worst_gap, @abs(difference - exact));
+        largest_slope = @max(largest_slope, @abs(difference));
+        report.print("\n  D30a: exact {d:.6}, difference {d:.6}; G_0 {d:.6}", .{ exact, difference, unperturbed });
+    }
+    try expect(largest_slope > 1.0e-5);
+    try expect(worst_gap <= 5.0e-3 * largest_slope);
+    // Each decision's own return: the walk's rows, rolled and walked again as they were, then divided.
+    _ = try valued.lambdaReturn(choices);
+    try window.backward(fleet, valued.roll.shares, end_values);
+    const walked: []f32 = try arena.dupe(f32, window.gradients);
+    window.takeOutHorizonDecay();
+    var moved_rows: usize = 0;
+    for (0..decisions) |decision| {
+        const undecayed: f32 = 1 / pow(discount * lambda, _f32(decision));
+        const row: usize = window.rowOf(decision, 0);
+        const was: []const f32 = walked[row * width ..][0..width];
+        const now: []const f32 = window.gradients[row * width ..][0..width];
+        for (was, now) |before, after| {
+            try expect(after == before * undecayed);
+            if (after != 0) {
+                moved_rows += 1;
+            }
+        }
+    }
+    try expect(moved_rows > 0);
 }
 
 test "robot_dynaflow: the aux terms alone - the world positions and the feet's slip, against differences (DF4)" {

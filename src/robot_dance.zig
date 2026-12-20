@@ -3672,7 +3672,7 @@ test "robot_dance: D1 - the right elbow, ranged hinge against ball, on the dance
 
 test "robot_dance: the reference set - four clips retargeted onto flex2 and audited" {
     // THE CLIPS WE ARE GOING TO TRACK, checked before anything learns from them: a walk, a run, a
-    // dance and a fall-and-get-up (LAFAN1 on Geno, in `assets/lafan1/`), plus the old dance as the
+    // dance and a fall-and-get-up (LAFAN1 on Geno, in `assets/mocap/lafan1/`), plus the old dance as the
     // baseline the earlier rungs measured. Each is retargeted and filtered exactly as a tracker
     // will see it, then audited: how well the IK did, whether hinges stayed in range, whether any
     // quaternion flipped, the worst single-frame jump - and how deep the reference puts the body
