@@ -567,7 +567,8 @@ maps come next, Geno's character once his pages feel slow.
      3.2 are listed (3.2 names their readers) - and the font nothing reads goes, on Simon's word. DONE Dec 20, but
      the font.
   6. S1's two open checks: `asset-corpus` in the sandbox holding the same lines (R3); `template-check` whole. The
-     template's check DONE Dec 20; R3 waits for a Linux toolchain of this Zig (WSL's is 0.18.0-dev.753).
+     template's check DONE Dec 20; R3 is left for the cloud sandbox (Simon, Dec 20: "Leave the Linux check for the cloud
+     sandbox") - its next session runs `zig build asset-corpus` there; WSL's Zig is too old (0.18.0-dev.753).
   7. asset_costs rebuilt and read on the phone once more, with the get-up's baked take.
   EXIT of version 1: every EXIT above met; each source of version 1's kinds once in the tree, at a lowercase path.
 * **S5 THE HELMET's MAPS (version 2's first stage; it was "models").** 565 ms on the phone, the largest cost a page
@@ -1011,3 +1012,6 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   read rows compiled for the web (each named), test-character_flow, -codecs, -robot_geno, -robot_dance, -robot_mjcf,
   geno-trainer-layout, check + tripwires 1608/1608 (the editor configs regenerated: main's ball_tree_lab had none), the
   corpus 22 held; and the trainer end to end again: the leader's recipe dry-run on this tree EQUAL, cell for cell.
+* Dec 20 - Simon: "Leave the Linux check for the cloud sandbox." R3 (step 6) waits for a sandbox session: there,
+  `zig build asset-corpus` must hold the 22 rows as on Windows. Left of S3b: step 7, the asset_costs page read on the
+  phone (sent 12:17). Version 1 closes with those two; S5, the helmet's maps, is planned next.
