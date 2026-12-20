@@ -9,6 +9,10 @@
 //! a frame, so the page keeps drawing between them; a row's clock covers
 //! its loader alone - what the loader needs first (a parsed document, a built robot) is made before the clock starts.
 //!
+//! Below the table, the helmet's base colour re-encoded by the engine's own encoder at several qualities and chromas,
+//! then decoded again - the pixels fixed, the bytes varied - so the decoder's time splits into its pixel work and its
+//! entropy decoding with no clock inside it (helmet_maps_plan.md, M1).
+//!
 //! Built for the phone (`zig build asset-costs -Dplatform=web -Dmode=release`) the table says what a page pays; built
 //! for Windows (`-Dplatform=windows -Dmode=release`) what a native program pays - the trainer's own ReleaseSafe - and
 //! the whole table is also written to the log once its last row is in. The plan reads the two tables to decide which
@@ -409,12 +413,105 @@ const Row = struct {
     failure: []const u8 = "",
 };
 
+/// One re-encoding of the helmet's base colour: the encoder's quality and chroma.
+const Reencoding = struct {
+    quality: u8,
+    chroma: codecs.jpeg.Chroma,
+};
+
+/// The base colour's pixels encoded and decoded again at each of these. Down one chroma's rows the decode's time is a
+/// line in its bytes: where the line meets no bytes is the decoder's pixel work (the inverse DCT, the colour, the
+/// upsampling, the writes), its slope the entropy decoding per KB - and the two chromas' lines differ by the chroma's
+/// own work.
+const reencodings = [_]Reencoding{
+    .{ .quality = 25, .chroma = .halved },
+    .{ .quality = 50, .chroma = .halved },
+    .{ .quality = 75, .chroma = .halved },
+    .{ .quality = 90, .chroma = .halved },
+    .{ .quality = 98, .chroma = .halved },
+    .{ .quality = 25, .chroma = .full },
+    .{ .quality = 75, .chroma = .full },
+    .{ .quality = 98, .chroma = .full },
+};
+
+const ReencodedRow = struct {
+    outcome: RowOutcome = .waiting,
+    encoded_bytes: usize = 0,
+    encode_milliseconds: f64 = 0,
+    decode_milliseconds: f64 = 0,
+    /// How far the decoded pixels lie from the source's, over R, G and B: the mean of the differences, 0 to 255.
+    mean_difference: f64 = 0,
+    failure: []const u8 = "",
+};
+
+/// The name a JPEG's chroma goes by: its subsampling.
+fn chromaName(chroma: codecs.jpeg.Chroma) []const u8 {
+    return switch (chroma) {
+        .halved => "4:2:0",
+        .full => "4:4:4",
+    };
+}
+
+/// The base colour decoded as the pages decode it: the re-encodings' one input.
+fn decodeReencodingSource(gpa: Allocator) !pbr3d.DecodedMap {
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, helmet_glb);
+    defer document.deinit();
+    const material: ?codecs.gltf.Material = pbr3d.firstPrimitiveMaterial(document);
+    return pbr3d.decodeMaterialMap(gpa, document, material, .base_color) orelse error.MapNotDecoded;
+}
+
+/// The mean difference of `decoded` from `source` over the colour channels, alpha left out: 0 to 255.
+fn meanColourDifference(source: []const u8, decoded: []const u8) f64 {
+    var total: u64 = 0;
+    var pixel: usize = 0;
+    while (pixel < source.len) : (pixel += 4) {
+        for (0..3) |channel| {
+            const source_value: i32 = source[pixel + channel];
+            const decoded_value: i32 = decoded[pixel + channel];
+            total += @abs(source_value - decoded_value);
+        }
+    }
+    const samples: usize = source.len / 4 * 3;
+    return _f64(total) / _f64(samples);
+}
+
+/// `source` encoded as `reencoding` says, then decoded: each timed on its own.
+fn measureReencoding(
+    gpa: Allocator,
+    source: pbr3d.DecodedMap,
+    reencoding: Reencoding,
+) !ReencodedRow {
+    const encode_started: f64 = z.monotonicMilliseconds();
+    const encoded: []u8 = try codecs.jpeg.encode(gpa, source.pixels, source.width, source.height, .{
+        .quality = reencoding.quality,
+        .chroma = reencoding.chroma,
+    });
+    const encode_finished: f64 = z.monotonicMilliseconds();
+    defer gpa.free(encoded);
+    const decode_started: f64 = z.monotonicMilliseconds();
+    const decoded: codecs.jpeg.Image = try codecs.jpeg.decode(gpa, encoded);
+    const decode_finished: f64 = z.monotonicMilliseconds();
+    defer decoded.deinit(gpa);
+    return .{
+        .outcome = .measured,
+        .encoded_bytes = encoded.len,
+        .encode_milliseconds = encode_finished - encode_started,
+        .decode_milliseconds = decode_finished - decode_started,
+        .mean_difference = meanColourDifference(source.pixels, decoded.pixels),
+    };
+}
+
 const State = struct {
     gpa: Allocator,
     font: z.Font,
     rows: [measurements.len]Row,
     /// The row measured next; `measurements.len` once all of them are in.
     next_row: usize,
+    reencoded_rows: [reencodings.len]ReencodedRow,
+    /// The re-encoding measured next, once the table's rows are in; `reencodings.len` once all of them are.
+    next_reencoding: usize,
+    /// The base colour's pixels while the re-encodings are measured: decoded at the first, freed after the last.
+    reencoding_source: ?pbr3d.DecodedMap,
     /// Frames drawn since the last row was measured: the next waits for two, so the table on screen is current and
     /// the page answers between rows.
     frames_since_last_row: u32,
@@ -428,6 +525,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .font = font,
         .rows = @splat(.{}),
         .next_row = 0,
+        .reencoded_rows = @splat(.{}),
+        .next_reencoding = 0,
+        .reencoding_source = null,
         .frames_since_last_row = 0,
         .table_logged = false,
     };
@@ -435,16 +535,12 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
 fn deinit(gpa: Allocator, s: *State) void {
     z.unloadFont(gpa, s.font);
+    if (s.reencoding_source) |source| {
+        source.deinit(gpa);
+    }
 }
 
-/// One row a frame at most, two frames apart.
-fn measureNextRowWhenDue(f: *z.Frame, s: *State) void {
-    s.frames_since_last_row += 1;
-    const all_measured: bool = s.next_row >= measurements.len;
-    const table_has_been_drawn: bool = s.frames_since_last_row >= 2;
-    if (all_measured or !table_has_been_drawn) {
-        return;
-    }
+fn measureTableRow(f: *z.Frame, s: *State) void {
     const measurement: Measurement = measurements[s.next_row];
     const row: *Row = &s.rows[s.next_row];
     if (measurement.run(s.gpa, f)) |milliseconds| {
@@ -453,10 +549,53 @@ fn measureNextRowWhenDue(f: *z.Frame, s: *State) void {
         row.* = .{ .outcome = .failed, .failure = @errorName(err) };
     }
     s.next_row += 1;
+}
+
+/// The next re-encoding's row: the base colour decoded before the first (outside every clock), freed after the last.
+fn measureReencodedRow(s: *State) void {
+    const row: *ReencodedRow = &s.reencoded_rows[s.next_reencoding];
+    const reencoding: Reencoding = reencodings[s.next_reencoding];
+    s.next_reencoding += 1;
+    if (s.reencoding_source == null) {
+        s.reencoding_source = decodeReencodingSource(s.gpa) catch |err| {
+            row.* = .{ .outcome = .failed, .failure = @errorName(err) };
+            return;
+        };
+    }
+    const source: pbr3d.DecodedMap = s.reencoding_source.?;
+    if (measureReencoding(s.gpa, source, reencoding)) |measured| {
+        row.* = measured;
+    } else |err| {
+        row.* = .{ .outcome = .failed, .failure = @errorName(err) };
+    }
+    const reencodings_are_measured: bool = s.next_reencoding >= reencodings.len;
+    if (reencodings_are_measured) {
+        source.deinit(s.gpa);
+        s.reencoding_source = null;
+    }
+}
+
+/// One row a frame at most, two frames apart: the table's rows, then the re-encodings'.
+fn measureNextRowWhenDue(f: *z.Frame, s: *State) void {
+    s.frames_since_last_row += 1;
+    const table_has_been_drawn: bool = s.frames_since_last_row >= 2;
+    if (!table_has_been_drawn) {
+        return;
+    }
+    const table_is_measured: bool = s.next_row >= measurements.len;
+    const reencodings_are_measured: bool = s.next_reencoding >= reencodings.len;
+    if (!table_is_measured) {
+        measureTableRow(f, s);
+    } else if (!reencodings_are_measured) {
+        measureReencodedRow(s);
+    } else {
+        return;
+    }
     s.frames_since_last_row = 0;
 }
 
-fn drawTable(f: *z.Frame, s: *State) void {
+/// The table, and returns where below it the next line goes.
+fn drawTable(f: *z.Frame, s: *State) f32 {
     const screen_width: f32 = f.window.widthf();
     const is_narrow: bool = screen_width < 600;
     const text_size: f32 = if (is_narrow) 11 else 14;
@@ -505,11 +644,80 @@ fn drawTable(f: *z.Frame, s: *State) void {
         }
         y += line_height;
     }
+    return y;
 }
 
-/// The table, row by row, to the log - the native program's console - once every row is in.
+/// The re-encodings' rows, from `top` down: each one's bytes, its encode's and decode's milliseconds, and how far its
+/// decoded pixels lie from the source's.
+fn drawReencodings(f: *z.Frame, s: *State, top: f32) void {
+    const screen_width: f32 = f.window.widthf();
+    const is_narrow: bool = screen_width < 600;
+    const text_size: f32 = if (is_narrow) 11 else 14;
+    const line_height: f32 = text_size * 1.5;
+    const margin: f32 = 10;
+    const bytes_column_x: f32 = if (is_narrow) screen_width * 0.34 else 150;
+    const encode_column_x: f32 = if (is_narrow) screen_width * 0.5 else 240;
+    const decode_column_x: f32 = if (is_narrow) screen_width * 0.68 else 340;
+    const difference_column_x: f32 = if (is_narrow) screen_width * 0.86 else 440;
+    const bright: Color = .{ .r = 235, .g = 235, .b = 240, .a = 255 };
+    const dim: Color = .{ .r = 140, .g = 140, .b = 150, .a = 255 };
+    const bad: Color = .{ .r = 250, .g = 120, .b = 110, .a = 255 };
+
+    var y: f32 = top + line_height * 0.5;
+    const heading: []const u8 = "the base colour re-encoded, decoded again";
+    f.gl.text(.{ margin, y }, heading, .{ .size = text_size * 1.2, .color = bright, .font = &s.font });
+    y += line_height * 1.5;
+    f.gl.text(.{ margin, y }, "quality", .{ .size = text_size, .color = dim, .font = &s.font });
+    f.gl.text(.{ bytes_column_x, y }, "KB", .{ .size = text_size, .color = dim, .font = &s.font });
+    f.gl.text(.{ encode_column_x, y }, "enc ms", .{ .size = text_size, .color = dim, .font = &s.font });
+    f.gl.text(.{ decode_column_x, y }, "dec ms", .{ .size = text_size, .color = dim, .font = &s.font });
+    f.gl.text(.{ difference_column_x, y }, "diff", .{ .size = text_size, .color = dim, .font = &s.font });
+    y += line_height;
+
+    for (reencodings, s.reencoded_rows) |reencoding, row| {
+        f.gl.textf(.{ margin, y }, "q{d} {s}", .{ reencoding.quality, chromaName(reencoding.chroma) }, .{
+            .size = text_size,
+            .color = bright,
+            .font = &s.font,
+        });
+        switch (row.outcome) {
+            .waiting => f.gl.text(.{ bytes_column_x, y }, "...", .{ .size = text_size, .color = dim, .font = &s.font }),
+            .measured => {
+                const kilobytes: f64 = _f64(row.encoded_bytes) / 1000.0;
+                f.gl.textf(.{ bytes_column_x, y }, "{d:.0}", .{kilobytes}, .{
+                    .size = text_size,
+                    .color = bright,
+                    .font = &s.font,
+                });
+                f.gl.textf(.{ encode_column_x, y }, "{d:.1}", .{row.encode_milliseconds}, .{
+                    .size = text_size,
+                    .color = bright,
+                    .font = &s.font,
+                });
+                f.gl.textf(.{ decode_column_x, y }, "{d:.1}", .{row.decode_milliseconds}, .{
+                    .size = text_size,
+                    .color = bright,
+                    .font = &s.font,
+                });
+                f.gl.textf(.{ difference_column_x, y }, "{d:.2}", .{row.mean_difference}, .{
+                    .size = text_size,
+                    .color = bright,
+                    .font = &s.font,
+                });
+            },
+            .failed => f.gl.text(.{ bytes_column_x, y }, row.failure, .{
+                .size = text_size,
+                .color = bad,
+                .font = &s.font,
+            }),
+        }
+        y += line_height;
+    }
+}
+
+/// The table and the re-encodings, row by row, to the log - the native program's console - once every row is in.
 fn logTableOnceComplete(s: *State) void {
-    const all_measured: bool = s.next_row >= measurements.len;
+    const all_measured: bool = s.next_row >= measurements.len and s.next_reencoding >= reencodings.len;
     if (!all_measured or s.table_logged) {
         return;
     }
@@ -529,12 +737,36 @@ fn logTableOnceComplete(s: *State) void {
             .waiting => {},
         }
     }
+    for (reencodings, s.reencoded_rows) |reencoding, row| {
+        const name: []const u8 = chromaName(reencoding.chroma);
+        switch (row.outcome) {
+            .measured => std.log.info(
+                "asset_costs: base colour re-encoded q{d} {s} | {d} bytes | encode {d:.2} ms | decode {d:.2} ms | " ++
+                    "mean difference {d:.3}",
+                .{
+                    reencoding.quality,
+                    name,
+                    row.encoded_bytes,
+                    row.encode_milliseconds,
+                    row.decode_milliseconds,
+                    row.mean_difference,
+                },
+            ),
+            .failed => std.log.info("asset_costs: base colour re-encoded q{d} {s} | failed: {s}", .{
+                reencoding.quality,
+                name,
+                row.failure,
+            }),
+            .waiting => {},
+        }
+    }
 }
 
 fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, .{ .r = 24, .g = 24, .b = 30, .a = 255 });
     measureNextRowWhenDue(f, s);
-    drawTable(f, s);
+    const below_table: f32 = drawTable(f, s);
+    drawReencodings(f, s, below_table);
     logTableOnceComplete(s);
 }
 
@@ -544,7 +776,7 @@ pub const app: z.AppSpec(State) = .{
         .window = .{
             .title = "zimr - asset costs",
             .width = 640,
-            .height = 560,
+            .height = 780,
             .scale_mode = .responsive,
         },
     },

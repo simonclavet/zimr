@@ -169,3 +169,57 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   the helmet's start natively; the base colour decoded again 51.5 ms (its first touch: about 7 ms). A headless run
   cannot time anything (its clock stands still within a frame, so its frames are the same everywhere): the native
   column was the window's run, closed once its last row was in. The page for the phone sent (built 14:27).
+* Dec 20 (15:05) - M1, THE ENCODER, on Simon's "continue": `codecs.jpeg.encode` (codecs.zig, the jpeg namespace) -
+  baseline JFIF in one scan, the standard's tables (T.81, Annex K) scaled by libjpeg's quality rule, the chroma halved
+  (4:2:0) or full (4:4:4), the planes padded to whole MCUs with the picture's edge pixels. The forward DCT is f32 on a
+  basis made at compile time, every sum in one fixed order: section 7's determinism risk, with no fused operations
+  (Zig's strict float mode). Its tests: the four Huffman tables complete; a 53 x 37 picture (ramps and a disc) through
+  our decoder - halved 4.45 mean and 122 largest, full 2.36 and 48 (bounds 6 / 160 and 3.5 / 64); the sizes ordered by
+  quality (30 < 75 < 95); the refusals; one pixel back within 4; a 61 x 37 picture's q85 bytes pinned (1,104 bytes,
+  FNV-1a 0x47fa985cda18a158). The pin is on the ENCODED bytes - what the corpus pins in M2 - not section 4's "decoded
+  bytes". Seen to fail: `valueBits`' offset for negative values broken, and both round trips fail on their own lines.
+  Independent: .NET's decoder reads our files - first two small ones, then every pixel of a real photo (below).
+* Dec 20 - THE ENCODER FOUND A BUG IN OUR DECODER. It sized each component's buffer on the component's own blocks, but
+  an interleaved scan codes whole MCUs (T.81, A.2.3). So a 4:2:0 or 4:2:2 picture whose width is 1 to 8 past a
+  multiple of 16 wrote its luma's last padding block over its own left edge (the stride a block short), and a 4:2:0
+  one whose height is 1 to 8 past wrote up to eight rows past the buffer's end - unchecked in a release build.
+  go_puzzles_hero's reward cats decode that way in the page (goban's `loadImageFromMemory`, codecs.jpeg.decode): most
+  are 4:2:0 or 4:2:2, 600 on a side (600 = 37 x 16 + 8). Fixed: `Component.padded_blocks_w` and `padded_blocks_h`,
+  whole MCUs, lay out the pixel buffer and the progressive store, and both scans' block index. Measured: the fixed
+  decoder against .NET's on three real cats (cat-02, cat-07, cat-10) - mean difference 0.9 to 1.3, the left 8 columns
+  as close as the rest; with the old stride, the test allocator found cat-02's heap metadata overwritten. Seen to fail:
+  the old stride crashes both encoder round trips, each on its own line. test-codecs 230/235 (5 skipped).
+* Dec 20 (15:08) - M1's SWEEP, NATIVELY: section 2.3's second question, M0's split. asset_costs gains a second table:
+  the base colour's pixels (decoded as the pages decode them) re-encoded by the new encoder at q25, 50, 75, 90 and 98
+  with the chroma halved and at q25, 75 and 98 full, each decoded again and timed apart from its encode. The Windows
+  build on the laptop, a 6 s run (the leader's OK):
+
+  | re-encoded | KB | encode ms | decode ms | mean difference |
+  |---|---|---|---|---|
+  | q25 4:2:0 | 230 | 92.9 | 43.1 | 5.76 |
+  | q50 4:2:0 | 387 | 104.4 | 47.2 | 4.78 |
+  | q75 4:2:0 | 847 | 112.2 | 54.9 | 3.12 |
+  | q90 4:2:0 | 1,129 | 121.3 | 57.2 | 1.63 |
+  | q98 4:2:0 | 1,886 | 123.8 | 63.3 | 0.86 |
+  | q25 4:4:4 | 284 | 145.0 | 65.5 | 5.60 |
+  | q75 4:4:4 | 914 | 165.3 | 78.5 | 3.02 |
+  | q98 4:4:4 | 2,190 | 172.5 | 84.7 | 0.85 |
+
+  The decode is not a straight line in its bytes: a megabyte costs 26.5 ms between q25 and q50 but 8 between q90 and
+  q98 - the entropy decoding goes by codes, one per non-zero coefficient, and a high quality's codes carry more bits
+  each. So the pixel work (the decode at no bytes) lies between 37 ms (the low qualities' slope carried to zero) and
+  42.5 ms (the least-squares line) at 4:2:0, and between 60 and 66 ms at 4:4:4; at equal bytes 4:4:4 costs 18 to 22 ms
+  more, its chroma's blocks doubled. The pages' base colour (914 KB, 57 ms in the same run) is about two thirds pixel
+  work and a third entropy decoding: section 2.1's reading of the phone's rows, measured natively. The encoder takes
+  93 to 124 ms for a 2048 map at 4:2:0 and 145 to 172 at 4:4:4 - the baker's cost, a quarter of it at 1024. For M2: a
+  data map at 4:4:4 (section 4, item 2) decodes about half again as slowly as at 4:2:0. The phone's column: the page,
+  built at 15:02, sent to Simon.
+* Dec 20 - THE INDEPENDENT CHECK, and a second finding in our decoder. cat-02 (600 x 600) re-encoded by our encoder at
+  q90, then decoded by .NET's decoder and by ours, every pixel compared. .NET reads our files 0.52 from the encoded
+  picture on average at 4:2:0 (0.46 at 4:4:4), largest 12 to 13 - the quality's own error - so the files say what the
+  encoder meant. Ours reads them 0.95 off, and that is a bias: red 1.0 and blue 1.25 steps low, green within 0.1, at
+  4:2:0 and 4:4:4 alike, where .NET's is within 0.03 on every channel. The cause, read in the code: `idctBlock`'s second
+  pass descales by `>> 17` with no rounding half (its comment says it rounds), so every Y, Cb and Cr sample is floored;
+  a sample 0.42 low on average makes red -1.0, green +0.02 and blue -1.16 through JFIF's matrix. Not fixed: it is older
+  than today, and fixing it moves every JPEG the engine decodes by about half a step - Simon is asked. For M2 it
+  matters: the baker decodes the maps with our decoder before re-encoding them, so a baked map would carry it twice.
