@@ -5,23 +5,46 @@
 # It puts the Zig toolchain and zimr's own tools on PATH, and checks the two things a fresh Linux sandbox lacks for
 # GPU work - a Vulkan driver (lavapipe) and the Vulkan validation layer - naming the command that installs them.
 #
-# The toolchain is FOUND, never named: `tools/zig-<arch>-<os>-<version>/` as the uploaded tarball unpacks
-# (`tar -xJf <upload> -C tools/`). A version string pinned here rots the day the compiler is bumped. When several
-# toolchains are unpacked, the last in glob order - the newest version - wins.
+# The toolchain is the one build.zig.zon pins (`minimum_zig_version`), in `tools/zig-<arch>-<os>-<version>/`; when it
+# is not there, `tools/get_zig.sh` fetches it - from the community mirrors, checked against tools/zig_toolchain.txt's
+# sha256 - so a fresh cloud box needs nothing uploaded. No version is named here: it would rot the day the compiler is
+# bumped (tools/zig_bump.ps1, on Windows). If the fetch fails, the last toolchain under tools/ in glob order - the
+# newest - is taken, with a warning.
 #
 # POSIX sh: the sandbox's /bin/sh is dash, which sources this too.
 
 zimr_root=$(pwd)
 
 zimr_zig_dir=""
-for zimr_candidate in "$zimr_root"/tools/zig-*-*-*/; do
+zimr_pinned_version=$(sed -n 's/.*\.minimum_zig_version *= *"\([^"]*\)".*/\1/p' "$zimr_root/build.zig.zon")
+for zimr_candidate in "$zimr_root"/tools/zig-*-*-"$zimr_pinned_version"/; do
     if [ -x "${zimr_candidate}zig" ]; then
         zimr_zig_dir=${zimr_candidate%/}
     fi
 done
+if [ -z "$zimr_zig_dir" ] && [ -n "$zimr_pinned_version" ]; then
+    echo ".zenv.sh: Zig $zimr_pinned_version is not under tools/ - fetching it (tools/get_zig.sh)"
+    if sh "$zimr_root/tools/get_zig.sh"; then
+        for zimr_candidate in "$zimr_root"/tools/zig-*-*-"$zimr_pinned_version"/; do
+            if [ -x "${zimr_candidate}zig" ]; then
+                zimr_zig_dir=${zimr_candidate%/}
+            fi
+        done
+    fi
+fi
+if [ -z "$zimr_zig_dir" ]; then
+    for zimr_candidate in "$zimr_root"/tools/zig-*-*-*/; do
+        if [ -x "${zimr_candidate}zig" ]; then
+            zimr_zig_dir=${zimr_candidate%/}
+        fi
+    done
+    if [ -n "$zimr_zig_dir" ]; then
+        echo ".zenv.sh: WARNING - not the pinned Zig $zimr_pinned_version: taking ${zimr_zig_dir#"$zimr_root"/}"
+    fi
+fi
 
 if [ -z "$zimr_zig_dir" ]; then
-    echo ".zenv.sh: no Zig toolchain under tools/ - unpack the uploaded tarball: tar -xJf <upload> -C tools/"
+    echo ".zenv.sh: no Zig toolchain under tools/, and tools/get_zig.sh could not fetch one - see its message"
 else
     # zbuild, measure and the other tools zimr builds land in tools/zig-out/bin (`zig build zbuild`, `zig build
     # measure`).

@@ -30,8 +30,9 @@ Dec 19, U7 (the journal, 09:30 to 14:55) and U8 (17:30 - the page Bob's from the
 Simon's word); the stages go on in order, each green before the next - U9, the jumps' triangle and the batch on the
 board, DONE Dec 19 (22:10, seen headless and improved); U10, the tour, the panel's sections and S4, DONE Dec 20 (08:20,
 the launcher with a build.zig change) - the phone's screenshots are Simon's. P-A's drift measured Dec 20 (08:55): iMF's
-floor c loses the long jumps, the rate only sets the pace - the journal. Revision 2 is done but for the phone's look;
-a Revision 3 waits for Simon's word.
+floor c loses the long jumps, the rate only sets the pace - the journal. Revision 2 is done but for the phone's look.
+REVISION 3 PROPOSED Dec 20 (section 10; Simon: "Start the Revision 3 plan"): the sampler with noise, a training set,
+minibatch OT; its decisions D33 to D38 open, asked one at a time; nothing implemented.
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -1382,7 +1383,171 @@ D32 LEFT FOR LATER: 9.12's list.
     size (C3) with a straightness number.
 
 
-## 10. Journal
+## 10. Revision 3 - what makes it the transport map, and what a network learns from what it is shown (Dec 20)
+
+STATUS: PROPOSED Dec 20 (Simon: "Start the Revision 3 plan"). Written by the plan procedure: studied, every idea
+brainstormed (10.2), Claude's preferences given with their reasons (10.3), the design (10.4 to 10.7), the stages
+(10.8). THE DECISIONS OF 10.9 ARE OPEN - Simon's, asked one at a time, the plan revised after each; then every one
+listed back for his agreement. NOTHING IS IMPLEMENTED, and nothing starts without his go.
+
+### 10.1 Where it starts
+
+Revision 2 is done (U1 to U10, Dec 19-20), but for the phone's look (G7, Simon's screenshots). The page shows flow
+matching, iMF and the original MeanFlow learning on a drawing, every line of iMF's step on the board, the triangle of
+jumps, the tour. Three things are known since that it does not show:
+  (1) P-A's DRIFT (the journal, Dec 20, 08:55): at iMF's floor c = 0.01 the long jumps are learned and then lost, as
+      far as the training has gone and not as fast as it goes; with plain squares, not at all. The page has the c
+      knob and says nothing of it.
+  (2) WHY THE ODE IS THE MAP. The page proves the flow is the quantile map (1.2) by every dot keeping its colour's
+      rank. It never shows the other side: a sampler with noise reaches the same drawing and loses the map - which
+      is what makes the ODE the transport.
+  (3) WHAT THE NETWORK IS SHOWN. Every row is a fresh draw of the drawing: the network never sees a finite training
+      set, so the question every diffusion model raises - does it give back its training points, or the density they
+      came from? - cannot arise.
+Section 7 and 9.12's LATER list, strongest first: X1 (memorisation), S4 (the stochastic sampler), C3 (minibatch OT's
+batch size), X3 (guidance), F7 (the shortcut), X2 (the 2-D page).
+
+### 10.2 The brainstorm - every candidate, its cost and its worth
+
+  T1  THE STOCHASTIC SAMPLER (S4): Euler-Maruyama with the score from v, a noise slider from the ODE (0) up. The dots'
+      colours mix in the bins while the bins keep the drawing. Host-side only - `particles.zig` and the panel - and
+      every source has v, so every source runs it. A readout of rank: the noises' and landings' Spearman correlation,
+      1 for any monotone map. CHEAP, STRONG.
+  T2  MEMORISATION (X1, F9): a training set of N draws of the drawing. Its exact field (1.3 with N atoms) lands every
+      dot on a training point; the network trained on the N - does it? Page-side only: the training set is a drawing
+      of spikes, and the rows kernel already draws from a drawing's quantile table. Readouts: the share of landings
+      on a training point, W1 to the training set and to the drawing. CHEAP, STRONG - the generalisation question.
+  T3  MINIBATCH OT's BATCH SIZE (C3): pairs sorted within minibatches of B, from independent (B = 1) to the map
+      (B large). No closed form between: counting and the network show it, and R8's curve of W1 against steps
+      measures how straight the paths came out. A change of the page's rows kernel (`line_flow_rows`, in the kit's
+      file) and of counting. MEDIUM.
+  T4  THE FLOOR's LESSON (P-A's drift): (a) said on the page - the tour's paragraph at c, the chart's one jump at
+      c = 0.01 against c = 10^4; (b) tested further - the floor on the flow rows alone or on the jump rows alone, to
+      learn which road the lean takes. (b) is a change of `mean_flow_gradient`, the robot's own kernel: the leader's
+      file in spirit, and the robot's question more than the page's. (a) CHEAP; (b) MEDIUM, and not ours alone.
+  T5  R6, RANK INVERSIONS: one long Euler step can carry dots past each other (1 + h dv/dz < 0). T1's rank readout
+      measures it for free, at any K and any source. CHEAP - folded into T1.
+  T6  R7, A PROBE LINE: the dots' histogram at any t against p_t. With T1 it is the check that noise keeps the
+      marginals; on its own it repeats the background. CHEAP - folded into T1's checks, not the panel.
+  T7  THE SHORTCUT (F7): a fourth method, the kit has its rows. Its principle is 1.12's at r = 0; the page would gain a
+      method that looks like the mean flow's. MEDIUM-HIGH, WEAK here.
+  T8  GUIDANCE (X3): two drawn classes, CFG and iMF's gain. A revision of its own, after the robot's KM3. HIGH.
+  T9  THE 2-D PAGE (X2): a plan of its own. HIGH.
+  T10 DRAW THE NOISE TOO (I3): transport between any two drawings. The closed forms rest on Gaussian noise (1.3); a
+      drawn source needs other tables. HIGH, and it loses the score from v that T1 needs.
+  T11 ONE TRAINING MACHINE FOR BOTH PAGES (section 7): a refactor of zimrnum_fit and this page. Nothing to see. LATER.
+  T12 HEUN AND RK4 (S3): better ODE steps; R8 already shows steps against error. WEAK beside T1.
+
+### 10.3 Claude's preference, and why
+
+REVISION 3 IS T1, T2 AND T3, IN THAT ORDER, WITH T4 (a). One theme: what makes the flow the transport map - the ODE
+(T1), the pairing (T3) - and what a network makes of what it is shown (T2). T1 first: host-side, every source, the
+strongest picture for its cost, and its rank readout serves T2 and T3. T2 second: page-side, no kernel. T3 last: the
+one kernel change. T4 (a) rides on T1's tour stop. Left out: T4 (b) - a question for the robot's mean flow, proposed
+to the leader instead; T7, T8, T9, T10, T11, T12 (10.10).
+
+### 10.4 The mathematics added
+
+10.4.1 THE SCORE FROM v. With z = (1 - t) x + t e and v(z, t) = E[e - x | z]: x = (z - t e) / (1 - t), so
+v = (E[e | z] - z) / (1 - t) and E[e | z] = z + (1 - t) v. Tweedie: the score of p_t is -E[e | z] / t:
+    s(z, t) = -(z + (1 - t) v(z, t)) / t.
+Every source has v on its time rows, so every source has s - the exact field's against its closed form (a check).
+
+10.4.2 THE SAMPLER WITH NOISE. Forward in t, dz = (v + g^2 s / 2) dt + g dW has the marginals p_t for any g(t)
+(Fokker-Planck: the s term's flux cancels the diffusion's). Its reverse, t from 1 down to 0, steps
+    z <- z - h (v - g^2 s / 2) + g sqrt(h) xi,     xi ~ N(0, 1).
+s grows as 1 / t near the data, so the noise is taken as g^2 = 2 eta t: the correction
+h eta t s = -h eta (z + (1 - t) v) stays bounded, the noise sqrt(2 eta t h) xi dies at the data, and eta = 0 is the
+page's Euler step bit for bit (D34).
+
+10.4.3 RANK. The flow is the quantile map (1.2): a dot's noise and its landing keep their order, Spearman's rho = 1.
+Noise mixes the order - rho falls with eta - while the landings' law stays the drawing's (W1 under the discretisation's
+bar). One long Euler step can also break the order (1 + h dv/dz < 0, R6): rho < 1 at eta = 0 and small K is that.
+
+10.4.4 A TRAINING SET's EXACT FIELD. N draws of the drawing, each snapped to the page's samples, are a mixture of N
+atoms one sample wide - 1.3's closed form as it stands. Its field lands every dot within an atom of a training point:
+the exact answer to "flow matching on N points" memorises. A network fitted to the same rows lands where its fit puts
+them: on the points (memorised), on the drawing (generalised), or between. The share within two sample spacings of a
+training point measures it.
+
+10.4.5 MINIBATCH OT. Draw B noises and B data, sort both, pair by rank: B = 1 is the independent pairing, and as B
+grows the pairs tend to the map's (D7's sorted pairing). Between, no closed form: counting estimates the field, the
+network learns it. Straighter paths need fewer steps - R8's curve, W1 against K, falls faster.
+
+### 10.5 T1, the sampler with noise
+
+  - particles.zig: a step kind beside Euler and the jump - `Steps` unchanged, the noise a parameter of `Cloud.advance`
+    (eta and the particle's own draws); the score read from the step's velocity row by 10.4.1. Jumps keep no noise
+    (D35).
+  - The panel, "How the dots cross": a slider "noise eta", 0 to 2, 0 by default; at eta > 0 a line of text says the
+    dots now take random steps and the order is lost.
+  - The readout: rho, the noises' and landings' rank correlation, beside W1 in the result area; it reads 1.000 for
+    the exact field at eta = 0 and every K, and under 1 for Euler at K = 1 to 4 on two bumps (R6).
+  - The tour: one stop after the sampler's, "Noise in the steps" - eta at 1, the colours mixing, rho falling, W1 kept.
+  - Checks: eta = 0 is Euler bit for bit; the exact field's score against the closed form's; at eta = 1 and K = 64 on
+    two bumps, W1 against the drawing within a bar measured first, rho under a bar; the dots' cumulative at t = 1/2
+    against p_t's (the probe line's check, T6), its distance under a bar.
+
+### 10.6 T2, memorisation
+
+  - The panel, "Your drawing": a training set, off by default, N from 4 to 512 in powers of two, and "draw another
+    set" (its seed). On: the bins show the training points as ticks; the exact field and counting read the set; the
+    network trains on the set - its rows drawn from the set's quantile table - and starts afresh.
+  - The readouts: the share of landings on a training point; W1 to the set and W1 to the drawing. The chart gains the
+    share as a line, on the network's runs.
+  - The tour: one stop, "A training set" - N = 16, the network learning; does it land on the sixteen?
+  - Checks: the set's exact field lands 99% of the dots within two spacings of a point (N = 16); the set is the same
+    for one seed and N; switching the set off gives the drawing's tables bit for bit.
+  - What it costs: a second drawing (the set) beside the drawn one, and the readouts. No kernel.
+
+### 10.7 T3, minibatch OT
+
+  - `line_flow_rows` (src/gpu/zn_mlp.zig, the page's own rows kernel): pairing by rank within groups of B rows of a
+    step, B = 1, 2, 4 ... 64 - each row ranks its noise and its data draw among its group's (2B comparisons a row,
+    131,072 a step of 1,024 rows at B = 64); the CPU twin runs the same code. The sorted pairing stays as it is
+    (B = the map).
+  - counting.zig: its pairs made the same way, on the CPU, for the counted field.
+  - The panel, "How the pairs are made": independent, minibatch OT of B (a slider), sorted. The exact source offered
+    only for independent and sorted (no closed form between): with B set, the board says so.
+  - The readout: R8's curve per run, the previous run's faint - straighter paths, fewer steps.
+  - Checks: B = 1 is the independent pairing's rows bit for bit; the group's ranks a permutation; at B = 64, the pairs'
+    rank correlation over 1,024 rows above a bar; counting at B large tends to the sorted field (gap under a bar).
+
+### 10.8 Stages - each ending green, each on Simon's go
+
+  V1  T1's sampler and score on the exact field; the slider, the rho readout; its checks. particles.zig, the page.
+  V2  T1 for counting and the network - every source; the tour's stop; T4 (a)'s paragraph at the floor's stop.
+  V3  T2's training set: the second drawing, its exact field, counting on it, the ticks; its checks.
+  V4  T2's network on the set: the rows from the set, the readouts and the chart's share line; the tour's stop.
+  V5  T3's kernel and its CPU twin; counting's minibatch pairs; its checks.
+  V6  T3's panel and readout; the card, the catalog's row, the readme's paragraph for all of Revision 3.
+Each stage's checks of a couple of minutes, nothing on the GPU but the page's headless look, and anything over ten
+minutes of CPU posted on the board first (the leader's rule, Dec 20).
+
+### 10.9 Decisions - OPEN, for Simon, one at a time
+
+D33 SCOPE AND ORDER - DECIDED Dec 20, (a) (Simon: "a"). (a) T1, T2, T3 with T4 (a) - Claude's (10.3); (b) T1 and T2
+    only, T3 later - no kernel change at all; (c) T2 alone, first - the generalisation question before the sampler;
+    (d) another set.
+D34 THE NOISE's SCHEDULE. (a) g^2 = 2 eta t - bounded at the data, eta = 0 the ODE (Claude's); (b) constant g - the
+    textbook's, but the score's 1 / t makes the last steps blow up; (c) the DDPM-matched g, one setting, no slider.
+D35 JUMPS AND NOISE. (a) jumps stay noiseless, the slider shown only under Euler (Claude's: a stochastic mean flow is
+    a research question); (b) noise added after each jump.
+D36 THE TRAINING SET's SIZES. (a) 4 to 512 in powers of two, off by default (Claude's); (b) a free slider; (c) three
+    presets, 8, 64, 512.
+D37 MINIBATCH OT's B. (a) powers of two to 64, by rank within groups in the kernel (Claude's); (b) up to the whole
+    step, 1,024 - two million comparisons a step; (c) an approximation by stratified draws, no sort.
+D38 THE FLOOR's LESSON. (a) T4 (a) only, the split-floor question offered to the leader for the robot (Claude's);
+    (b) T4 (b) in this revision, the kit's kernel changed with the leader's agreement.
+
+### 10.10 Left out of Revision 3, and why
+
+  - T7 the shortcut, T8 guidance, T9 the 2-D page, T10 a drawn noise: 10.2's costs, each a revision of its own.
+  - T11 one training machine for both pages: a refactor, nothing to see.
+  - T12 Heun and RK4: R8 already shows steps against error; T1 is the stronger use of the sampler's panel.
+
+
+## 11. Journal
 
 - Dec 6 - v1 draft, after what section "WHAT WAS READ" lists. Found: the kit already has iMF (Track K's KM2, its
   kernels and recording) and the tangent pass for the skip network (KM1); the tangent for the dense MLP was deferred
@@ -2662,3 +2827,9 @@ D32 LEFT FOR LATER: 9.12's list.
   the floor on the flow rows alone, or on the jump rows alone - is a Revision 3's to weigh (M2, M3). FOR THE ROBOT
   (1.6's last line, before KM4 judges the mean flow): on a target of low dimension with modes, iMF's c = 0.01 learns
   long jumps and then loses them as training goes on, where plain squares keep them.
+- Dec 20, 10:00 - REVISION 3 PROPOSED (section 10; Simon: "Start the Revision 3 plan"). Studied: section 7 and 9.12's
+  LATER list, the drift's entry above, `particles.zig`'s sampler (a step field the host walks - noise fits there),
+  `target.zig`'s mixture (atoms one sample wide at the page's samples - a training set is a drawing of spikes, the
+  closed form unchanged), the rows kernel `line_flow_rows` (the pairing chosen there - minibatch OT is a kernel
+  change), and the kit's shortcut (zn_mlp.zig's `flowShortcutLevels`, its rows in place). Twelve candidates (10.2);
+  Claude's preference T1, T2, T3 with T4 (a) (10.3); D33 to D38 open. D33 asked first.
