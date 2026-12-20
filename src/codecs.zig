@@ -18647,27 +18647,6 @@ test "fbx: non-FBX and truncated input are refused" {
     try fbx_expectError(fbx.Error.Truncated, fbx.parse(gpa, fbx.magic));
 }
 
-/// Read a fixture, or skip when absent. See `bvh_readFixture` for the `assets/` (tracked)
-/// versus `intake/` (not tracked) split that makes the skip path necessary.
-fn fbx_readFixture(gpa: Allocator, path: []const u8) !?[]u8 {
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var f: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch |err| switch (err) {
-        error.FileNotFound => {
-            std.log.warn("(fixture {s} not present; skipping)", .{path});
-            return null;
-        },
-        else => return err,
-    };
-    defer f.close(io);
-    const st: Io.File.Stat = try f.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    errdefer gpa.free(bytes);
-    _ = try f.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
-
 fn fbx_findObject(
     scene: *const fbx.Scene,
     kind: fbx.ObjectKind,
@@ -18683,12 +18662,7 @@ fn fbx_findObject(
 
 test "fbx scene: the real capture resolves into the measured object census" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try fbx_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -18714,12 +18688,7 @@ test "fbx scene: the real capture resolves into the measured object census" {
 
 test "fbx scene: names are split at the \\x00\\x01 separator" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try fbx_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -18732,12 +18701,7 @@ test "fbx scene: names are split at the \\x00\\x01 separator" {
 
 test "fbx scene: static Lcl Translation matches the BVH's golden offsets" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try fbx_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -18760,12 +18724,7 @@ test "fbx scene: static Lcl Translation matches the BVH's golden offsets" {
 
 test "fbx scene: connections resolve the three-hop animation path" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try fbx_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -18807,12 +18766,7 @@ test "fbx scene: connections resolve the three-hop animation path" {
 
 test "fbx scene: a static mesh export resolves with no animation, rather than failing" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try fbx_readFixture(gpa, "assets/sample.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.static_mesh_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -18932,12 +18886,7 @@ fn fbx_restPositionOf(scene: *const fbx.Scene, want: []const u8) ?[3]f64 {
 
 test "fbx transform: FK over the real capture reproduces the BVH, where rest == frame 0" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try fbx_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19064,12 +19013,7 @@ test "fbx curve: cubic passes through its keys and differs from linear between t
 
 test "fbx anim: sampling frame 0 tightens Head to the BVH golden value" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try fbx_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 

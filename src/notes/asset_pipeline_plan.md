@@ -971,3 +971,11 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   embeds as its flex robot. And the stance copy (robot_geno's) waits for step 1. Checks: the 12 pages compiled for the
   web (each named in `--summary all`), humanoid and quadruped built for Windows, check and tripwires 1621/1621, the
   corpus's notes unchanged (8). The count in D9's text: 14 model copies; the 15th was the stance.
+* Dec 20 (09:37) - Step 3's characters DONE: `assets/characters/geno/geno.fbx` and `geno_stance.bvh`,
+  `assets/characters/mixamo/drop_kick.fbx` (was assets/Geno.fbx, Geno_stance.bvh, Drop_Kick.fbx), a README beside
+  each with the old names; the table, build.zig's asset_costs embed, a test's comment and the mocap tutorial follow.
+  codecs.zig's seven FBX tests read their rows (`dance1_fbx`, `static_mesh_fbx`) instead of skipping when a path is
+  missing; `fbx_readFixture` gone. Checks: test-codecs and test-robot_dance (316/332, the 16 skips as before), the
+  engine's "fbx model" tests 14/15 (1 skip, as before), check and tripwires 1629/1629. And the leader: tonight's
+  trainer is the 09:28 build of b6c5245f, so nothing landing today reaches tonight's binary; steps 1-3 land any time
+  today, each asked first.
