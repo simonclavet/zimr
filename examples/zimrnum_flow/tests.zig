@@ -20,6 +20,7 @@ const clamp = zm.clamp;
 const _f64 = zm._f64;
 const inf = zm.inf;
 const pi = zm.pi;
+const isNan = zm.isNan;
 const sqrt = zm.sqrt;
 
 const Drawing = target.Drawing;
@@ -87,8 +88,9 @@ fn endRowsTables(mixture: Mixture) !*exact.Tables {
     return tables;
 }
 
-/// THE CLOUD ON `field` FOR TWO CROSSINGS, every particle landed at least once - on the heap: 160 KB.
-fn crossTwice(field: *const particles.StepField) !*particles.Cloud {
+/// THE CLOUD ON `field` FOR TWO CROSSINGS, every particle landed at least once, its steps' noise at `noise_scale` (the
+/// plan's 10.4.2) - on the heap: 160 KB.
+fn crossTwiceWithNoise(field: *const particles.StepField, noise_scale: f64) !*particles.Cloud {
     const cloud: *particles.Cloud = try testing_allocator.create(particles.Cloud);
     const no_landings: particles.Landings = .{
         .noises = undefined,
@@ -98,9 +100,14 @@ fn crossTwice(field: *const particles.StepField) !*particles.Cloud {
     };
     cloud.* = .{ .particles = undefined, .landings = no_landings };
     var generator: Random.DefaultPrng = .init(7);
-    cloud.restart(field, generator.random(), 0.0);
-    cloud.advance(field, generator.random(), 2.0 * particles.crossing_seconds);
+    cloud.restart(field, noise_scale, generator.random(), 0.0);
+    cloud.advance(field, noise_scale, generator.random(), 2.0 * particles.crossing_seconds);
     return cloud;
+}
+
+/// THE CLOUD ON `field` FOR TWO CROSSINGS without noise.
+fn crossTwice(field: *const particles.StepField) !*particles.Cloud {
+    return crossTwiceWithNoise(field, 0.0);
 }
 
 /// An empty step field, on the heap: 128 KB.
@@ -726,7 +733,7 @@ test "particles far behind the clock start again at their old places in the stre
     defer testing_allocator.destroy(cloud);
     // Ten seconds unseen - four crossings, a hidden tab - then one advance: every particle is far behind.
     var generator: Random.DefaultPrng = .init(19);
-    cloud.advance(field, generator.random(), 2.0 * particles.crossing_seconds + 10.0);
+    cloud.advance(field, 0.0, generator.random(), 2.0 * particles.crossing_seconds + 10.0);
     // The starts still spread over a whole crossing, as `restart` spread them; all at once they would not spread at
     // all.
     var earliest_start: f64 = cloud.particles[0].start_seconds;
@@ -1106,4 +1113,422 @@ test "the sampler's path under jumps puts every vertex on the exact path of its 
             try expect(@abs(vertex.x - exact.quantileOfRow(&tables.rows[row_index], rank)) < 2.0e-3);
         }
     }
+}
+
+/// THE CLOSED FORM's SCORE OF p_t at `place` (the plan's 10.4.1), written here apart from the tables: every atom of
+/// the mixture, at mu_a with weight w_a, moves as z = (1 - t) x + t e to N((1 - t) mu_a, s_t^2), s_t^2 the atom's
+/// width shrunk by 1 - t plus the noise's t^2 - one spread for all of them. So p_t is their weighted sum of Gaussians
+/// and d log p_t / dz is the sum of each one's slope, -(z - (1 - t) mu_a) / s_t^2 times its density, over p_t - with
+/// p_t itself into `out_density`.
+fn closedFormScore(mixture: Mixture, time: f64, place: f64, out_density: *f64) f64 {
+    const atom_width: f64 = Mixture.atom_width;
+    const path_variance: f64 = (1.0 - time) * (1.0 - time) * atom_width * atom_width + time * time;
+    const path_spread: f64 = sqrt(path_variance);
+    var density: f64 = 0.0;
+    var density_slope: f64 = 0.0;
+    for (mixture.weights, 0..) |weight, atom_index| {
+        const offset: f64 = place - (1.0 - time) * target.sampleX(atom_index);
+        const atom_density: f64 = weight * target.normalDensity(offset / path_spread) / path_spread;
+        density += atom_density;
+        density_slope -= atom_density * offset / path_variance;
+    }
+    out_density.* = density;
+    return density_slope / density;
+}
+
+/// DOTS CARRIED BY `field`'s FIRST `steps_taken` STEPS from the noise at t = 1, each step's noise at `noise_scale` -
+/// the cloud's own step (`particles.noisyStepEnd`, or `StepField.stepEnd` without noise), without its clock - into
+/// `out_places`, sorted.
+fn carryDots(
+    field: *const particles.StepField,
+    steps_taken: usize,
+    noise_scale: f64,
+    seed: u64,
+    out_places: []f64,
+) void {
+    var generator: Random.DefaultPrng = .init(seed);
+    const random: Random = generator.random();
+    const has_noise: bool = noise_scale > 0.0;
+    for (out_places) |*place| {
+        var x: f64 = random.floatNorm(f64);
+        for (0..steps_taken) |step_index| {
+            x = if (has_noise)
+                particles.noisyStepEnd(field, step_index, x, noise_scale, random.floatNorm(f64))
+            else
+                field.stepEnd(step_index, x);
+        }
+        place.* = x;
+    }
+    sortSlice(f64, out_places, {}, std.sort.asc(f64));
+}
+
+/// W1 BETWEEN `sorted_places` AND THE DRAWING, the exact t = 0 row's quantiles at (i + 1/2) / n - written here, as the
+/// page's readout reads it.
+fn distanceToTheDrawing(sorted_places: []const f64, tables: *const exact.Tables) f64 {
+    const end_row: *const exact.Row = &tables.rows[exact.step_rows];
+    var distance_sum: f64 = 0.0;
+    for (sorted_places, 0..) |place, place_index| {
+        const rank: f64 = (_f64(place_index) + 0.5) / _f64(sorted_places.len);
+        distance_sum += @abs(place - exact.quantileOfRow(end_row, rank));
+    }
+    return distance_sum / _f64(sorted_places.len);
+}
+
+/// THE DOTS CHECKED FOR THE NOISE's MARGINALS AND ITS DISTANCE: enough that a Kolmogorov-Smirnov distance strays by
+/// about 0.01, and W1 by a few thousandths.
+const dot_count: usize = 20_000;
+
+test "noise in the steps: none is the deterministic sampler to the bit - every landing where its path ends" {
+    // At eta = 0 a step is `StepField.stepEnd`'s own and takes no draw, so each landing of the cloud is where the
+    // sampler's path from its noise ends (`samplerPath`, a second road through the same steps): equal to the bit.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    particles.fieldFromExact(tables, .eight, .velocity, field);
+    const cloud: *particles.Cloud = try crossTwiceWithNoise(field, 0.0);
+    defer testing_allocator.destroy(cloud);
+    const landings: *const particles.Landings = &cloud.landings;
+    try expect(landings.count > 1900);
+    var vertices: [9]particles.BoardPoint = undefined;
+    for (landings.noises[0..landings.count], landings.landed_xs[0..landings.count]) |noise, landed_x| {
+        particles.samplerPath(field, noise, &vertices);
+        try expect(vertices[8].x == landed_x);
+    }
+}
+
+/// The score's worst gap the check below allows, relative to 1 + |s|: measured Dec 20 at 3.2e-12 over 10,812 places -
+/// an identity, so rounding's alone.
+const score_gap_bar: f64 = 1.0e-9;
+
+test "the score read from the exact field's velocity is the closed form's, the mixture's d log p_t / dz" {
+    // 10.4.1's identity, s = -(z + (1 - t) v) / t, on the tables' v at their own columns, against the score summed over
+    // the mixture's Gaussians here (`closedFormScore`), at every row but the data's - wherever p_t holds mass.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    var worst_gap: f64 = 0.0;
+    var places_checked: usize = 0;
+    for (0..exact.step_rows) |row_index| {
+        const time: f64 = exact.rowTime(row_index);
+        for (tables.rows[row_index].velocities, 0..) |velocity, column_index| {
+            const place: f64 = exact.columnX(column_index);
+            var density: f64 = undefined;
+            const expected_score: f64 = closedFormScore(mixture, time, place, &density);
+            const place_holds_mass: bool = density > 1.0e-3;
+            if (!place_holds_mass) {
+                continue;
+            }
+            const score: f64 = particles.scoreFromVelocity(place, time, velocity);
+            worst_gap = @max(worst_gap, @abs(score - expected_score) / (1.0 + @abs(expected_score)));
+            places_checked += 1;
+        }
+    }
+    try expect(places_checked > 10_000);
+    const is_close: bool = worst_gap < score_gap_bar;
+    if (!is_close) {
+        std.debug.print("the score's worst gap {e} over {d} places\n", .{ worst_gap, places_checked });
+    }
+    try expect(is_close);
+}
+
+/// The halfway check's bar: measured Dec 20 at 0.0114 without noise and 0.0124 with, against the 0.01 or so that
+/// 20,000 true draws stray by.
+const halfway_distance_bar: f64 = 0.02;
+
+/// THE DOTS' CUMULATIVE AT t = 1/2 AGAINST p_(1/2)'s (the plan's 10.5's check, T6's probe line): `dot_count` noises
+/// carried by the exact field's 64 Euler steps from t = 1 to t = 1/2 - row 32 - each step's noise at `noise_scale`;
+/// their Kolmogorov-Smirnov distance to the exact row's cumulative.
+fn halfwayDistance(
+    tables: *const exact.Tables,
+    field: *const particles.StepField,
+    noise_scale: f64,
+) !f64 {
+    const halfway_steps: usize = exact.step_rows / 2;
+    const places: []f64 = try testing_allocator.alloc(f64, dot_count);
+    defer testing_allocator.free(places);
+    carryDots(field, halfway_steps, noise_scale, 23, places);
+    const halfway_row: *const exact.Row = &tables.rows[halfway_steps];
+    var worst_gap: f64 = 0.0;
+    for (places, 0..) |place, place_index| {
+        const expected_share: f64 = particles.readColumns(&halfway_row.cumulatives, place);
+        const share_before: f64 = _f64(place_index) / _f64(dot_count);
+        const share_after: f64 = _f64(place_index + 1) / _f64(dot_count);
+        worst_gap = @max(worst_gap, @max(@abs(expected_share - share_before), @abs(expected_share - share_after)));
+    }
+    return worst_gap;
+}
+
+test "noise in the steps keeps the marginals: dots carried to t = 1/2 spread as p_(1/2) does, with noise or without" {
+    // The SDE's drift holds the score's pull (10.4.2), which keeps p_t where the noise alone would widen it: with eta
+    // at 1 the dots at t = 1/2 follow the exact row's cumulative as closely as the ODE's do.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    particles.fieldFromExact(tables, .sixty_four, .velocity, field);
+    const without_noise: f64 = try halfwayDistance(tables, field, 0.0);
+    const with_noise: f64 = try halfwayDistance(tables, field, 1.0);
+    const both_are_close: bool = without_noise < halfway_distance_bar and with_noise < halfway_distance_bar;
+    if (!both_are_close) {
+        std.debug.print("halfway distances: {d:.4} without noise, {d:.4} with\n", .{ without_noise, with_noise });
+    }
+    try expect(both_are_close);
+}
+
+/// The counted field's halfway bar: measured Dec 20 at 0.0119 without noise and 0.0123 with eta 1 - the exact field's
+/// 0.0114 and 0.0124 - so the exact field's bar.
+const counted_halfway_distance_bar: f64 = halfway_distance_bar;
+
+test "noise through the counted field keeps the marginals too: its score read from the counts' own velocities" {
+    // V2 offers the noise over every field: through counting, the score's pull is read from counted velocities -
+    // each cell's mean of e - x, a million pairs' worth (the counting check above: within 0.05 of the exact field) -
+    // and the dots at t = 1/2 must still follow p_(1/2), with eta at 1 as without.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const quantile_table: QuantileTable = .of(mixture);
+    const table: *counting.Table = try emptyCountingTable();
+    defer testing_allocator.destroy(table);
+    var generator: Random.DefaultPrng = .init(13);
+    const random: Random = generator.random();
+    for (0..1_000_000) |_| {
+        table.splatPair(random.floatNorm(f64), quantile_table.draw(random.float(f64)));
+    }
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    counting.eulerFieldFromCounts(table, .sixty_four, field);
+    const without_noise: f64 = try halfwayDistance(tables, field, 0.0);
+    const with_noise: f64 = try halfwayDistance(tables, field, 1.0);
+    const both_are_close: bool = without_noise < counted_halfway_distance_bar and
+        with_noise < counted_halfway_distance_bar;
+    if (!both_are_close) {
+        std.debug.print("counted halfway distances: {d:.4} without noise, {d:.4} with\n", .{
+            without_noise,
+            with_noise,
+        });
+    }
+    try expect(both_are_close);
+}
+
+test "noise in the steps corrects Euler's error: through 16 steps of two bumps, eta 1 lands under half as far" {
+    // Measured Dec 20 over 20,000 dots: W1 to the drawing 0.0748 by the ODE's 16 Euler steps, 0.0214 with eta at 1 -
+    // the score's pull draws back what each long step overshoots, as stochastic samplers are known to (true draws
+    // read 0.006). A drift of the wrong sign, or no pull at all, would land further than the ODE.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    particles.fieldFromExact(tables, .sixteen, .velocity, field);
+    const places: []f64 = try testing_allocator.alloc(f64, dot_count);
+    defer testing_allocator.free(places);
+    carryDots(field, field.step_count, 0.0, 31, places);
+    const without_noise: f64 = distanceToTheDrawing(places, tables);
+    carryDots(field, field.step_count, 1.0, 31, places);
+    const with_noise: f64 = distanceToTheDrawing(places, tables);
+    const noise_lands_nearer: bool = with_noise < 0.5 * without_noise;
+    if (!noise_lands_nearer) {
+        std.debug.print("16 Euler steps: W1 {d:.4} without noise, {d:.4} with\n", .{ without_noise, with_noise });
+    }
+    try expect(noise_lands_nearer);
+}
+
+/// The cloud's readouts, measured Dec 20 over ten seeds of about 2,000 landings each: W1 at most 0.0545 without noise
+/// and 0.0687 with eta at 1 - two bumps far apart, where the share landed on each side of the gap strays by a percent
+/// and W1 with it by about 0.02 - and the order exactly 1 without noise, at most 0.48 with it.
+const cloud_distance_bar: f64 = 0.08;
+const noisy_order_bar: f64 = 0.6;
+
+test "noise in the steps, eta 1 through 64 steps of two bumps: the cloud lands on the drawing, its order lost" {
+    // The page's readouts on the cloud's own landings (`readLandings`, `rankCorrelation`): without noise every dot
+    // keeps its rank, the correlation 1; with eta at 1 the order falls far under 1 while W1 stays within the landings'
+    // scatter of the ODE's.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    particles.fieldFromExact(tables, .sixty_four, .velocity, field);
+    const scratch: []f64 = try testing_allocator.alloc(f64, particles.landing_capacity);
+    defer testing_allocator.free(scratch);
+    const room: *particles.RankRoom = try testing_allocator.create(particles.RankRoom);
+    defer testing_allocator.destroy(room);
+    var readouts: [2]particles.Readout = undefined;
+    var orders: [2]f64 = undefined;
+    for ([_]f64{ 0.0, 1.0 }, &readouts, &orders) |noise_scale, *readout, *order| {
+        const cloud: *particles.Cloud = try crossTwiceWithNoise(field, noise_scale);
+        defer testing_allocator.destroy(cloud);
+        particles.readLandings(&cloud.landings, tables, scratch[0..particles.landing_capacity], readout);
+        order.* = particles.rankCorrelation(&cloud.landings, room);
+    }
+    const results_are_as_said: bool = orders[0] > 0.99999 and orders[1] < noisy_order_bar and
+        readouts[0].distance_to_drawing < cloud_distance_bar and readouts[1].distance_to_drawing < cloud_distance_bar;
+    if (!results_are_as_said) {
+        std.debug.print("eta 0: W1 {d:.4}, order {d:.5}; eta 1: W1 {d:.4}, order {d:.5}\n", .{
+            readouts[0].distance_to_drawing,
+            orders[0],
+            readouts[1].distance_to_drawing,
+            orders[1],
+        });
+    }
+    try expect(results_are_as_said);
+}
+
+test "the rank correlation of hand-built landings: 1 in order, -1 reversed, ties at their mean rank, none on a point" {
+    const room: *particles.RankRoom = try testing_allocator.create(particles.RankRoom);
+    defer testing_allocator.destroy(room);
+    var landings: particles.Landings = .{ .noises = undefined, .landed_xs = undefined, .count = 4, .next_index = 0 };
+    landings.noises[0..4].* = .{ -1.0, 0.5, -0.2, 2.0 };
+    // In order: the places rise with the noises (ranks 1, 3, 2, 4 both ways).
+    landings.landed_xs[0..4].* = .{ 3.0, 7.0, 5.0, 9.0 };
+    try expect(@abs(particles.rankCorrelation(&landings, room) - 1.0) < 1.0e-12);
+    landings.landed_xs[0..4].* = .{ 9.0, 5.0, 7.0, 3.0 };
+    try expect(@abs(particles.rankCorrelation(&landings, room) + 1.0) < 1.0e-12);
+    // Two places shared: the noises' ranks 1, 3, 2, 4 against 1.5, 3.5, 1.5, 3.5 - by hand, offsets from 2.5 of
+    // (-1.5, 0.5, -0.5, 1.5) and (-1, 1, -1, 1): a sum of products 4 over sqrt(5 * 4), 2 / sqrt(5).
+    landings.landed_xs[0..4].* = .{ 1.0, 2.0, 1.0, 2.0 };
+    try expect(@abs(particles.rankCorrelation(&landings, room) - 2.0 / sqrt(5.0)) < 1.0e-12);
+    // Every landing on one place, as one Euler step leaves them - a hair apart by rounding: no order to read.
+    landings.landed_xs[0..4].* = .{ 0.51, 0.51 + 1.0e-12, 0.51, 0.51 - 1.0e-12 };
+    try expect(isNan(particles.rankCorrelation(&landings, room)));
+}
+
+/// HOW FAR `place` IS FROM THE NEAREST POINT of the training set `set` - a sample a draw fell on.
+fn distanceToTheSet(set: *const Drawing, place: f64) f64 {
+    var nearest: f64 = inf(f64);
+    for (set.heights, 0..) |draws_here, sample_index| {
+        const has_a_draw: bool = draws_here > 0.0;
+        if (has_a_draw) {
+            nearest = @min(nearest, @abs(place - target.sampleX(sample_index)));
+        }
+    }
+    return nearest;
+}
+
+test "a training set: draws of the drawing, the same for one seed and size, another for another seed, all N counted" {
+    const drawing_mixture: Mixture = try twoBumpsMixture();
+    for (target.training_set_sizes) |size| {
+        const set: Drawing = target.trainingSet(drawing_mixture, size, 1, 7);
+        // Every draw counted, and each where the drawing has mass: none on an atom weighing under 1e-6 of it - the
+        // quantile table read between its knots put one of 16 draws at 0.07, in the gap, where it weighs 1.7e-7.
+        var draws_counted: f64 = 0.0;
+        for (set.heights, drawing_mixture.weights) |draws_here, drawing_weight| {
+            draws_counted += draws_here;
+            const has_a_draw: bool = draws_here > 0.0;
+            if (has_a_draw) {
+                try expect(drawing_weight >= 1.0e-6);
+            }
+        }
+        try expect(draws_counted == _f64(size));
+        try expect(set.version == 7);
+        try expect(std.meta.eql(set.heights, target.trainingSet(drawing_mixture, size, 1, 7).heights));
+    }
+    const first_set: Drawing = target.trainingSet(drawing_mixture, 16, 1, 7);
+    const second_set: Drawing = target.trainingSet(drawing_mixture, 16, 2, 7);
+    try expect(!std.meta.eql(first_set.heights, second_set.heights));
+    // The draws are the drawing's: the largest set's cumulative against the drawing's own (`Mixture.cumulative`), by
+    // Kolmogorov-Smirnov under 1.95 / sqrt(512) = 0.086, the 0.1% level for 512 draws - each draw a sample's
+    // spacing from where it fell, a shift far under that.
+    const largest_size: u32 = target.training_set_sizes[target.training_set_sizes.len - 1];
+    const largest_set: Drawing = target.trainingSet(drawing_mixture, largest_size, 1, 7);
+    var draws_below: f64 = 0.0;
+    var worst_gap: f64 = 0.0;
+    for (largest_set.heights, 0..) |draws_here, sample_index| {
+        const has_a_draw: bool = draws_here > 0.0;
+        if (!has_a_draw) {
+            continue;
+        }
+        const drawn_share: f64 = drawing_mixture.cumulative(target.sampleX(sample_index));
+        const share_before: f64 = draws_below / _f64(largest_size);
+        draws_below += draws_here;
+        const share_after: f64 = draws_below / _f64(largest_size);
+        worst_gap = @max(worst_gap, @max(@abs(drawn_share - share_before), @abs(drawn_share - share_after)));
+    }
+    try expect(worst_gap < 1.95 / sqrt(_f64(largest_size)));
+}
+
+test "a training set switched off gives back the drawing's exact tables, bit for bit" {
+    // The plan's 10.6: the page's tables, refreshed as its frames refresh them (`refreshStalestRow`, each row stamped
+    // with the version it was made for), go from the drawing to its set and back - each switch moving the version on,
+    // as the panel's `fieldDrawingHasChanged` does - and end where tables made for the drawing alone begin: nothing
+    // of the set left in any row. Between, they are the set's: a row that kept the drawing's numbers would pass the
+    // first comparison and fail this one.
+    const drawing_mixture: Mixture = try twoBumpsMixture();
+    const drawing_tables: *exact.Tables = try freshTables(drawing_mixture);
+    defer testing_allocator.destroy(drawing_tables);
+    const switched_tables: *exact.Tables = try freshTables(drawing_mixture);
+    defer testing_allocator.destroy(switched_tables);
+    var set: Drawing = target.trainingSet(drawing_mixture, 16, 1, drawing_mixture.version +% 1);
+    const set_mixture: Mixture = Mixture.of(set) orelse return error.TestUnexpectedResult;
+    while (switched_tables.refreshStalestRow(set_mixture)) {}
+    const set_tables: *exact.Tables = try freshTables(set_mixture);
+    defer testing_allocator.destroy(set_tables);
+    for (switched_tables.rows, set_tables.rows) |switched_row, set_row| {
+        try expect(std.meta.eql(switched_row, set_row));
+    }
+    set.version +%= 1;
+    var drawing_again: Mixture = drawing_mixture;
+    drawing_again.version = set.version;
+    while (switched_tables.refreshStalestRow(drawing_again)) {}
+    try expect(switched_tables.freshRowCount(drawing_again.version) == exact.time_rows);
+    for (switched_tables.rows, drawing_tables.rows) |switched_row, drawing_row| {
+        try expect(std.meta.eql(switched_row, drawing_row));
+    }
+}
+
+/// THE TRAINING SET's LANDINGS, measured Dec 20 over 20,000 dots through 64 Euler steps of two bumps' set of 16 draws
+/// (15 points): 94.6% within two atom widths of a point and 99.9% within four - each point an atom one sample wide,
+/// a Gaussian, holds 95.4% of itself within two of its widths and all but 0.006% within four - where the drawing's
+/// own field lands 59.6% within four of those points.
+const set_landing_reach: f64 = 4.0 * Mixture.atom_width;
+const set_landing_share_bar: f64 = 0.99;
+const drawing_landing_share_bar: f64 = 0.75;
+
+/// THE SHARE OF `sorted_places` within `set_landing_reach` of one of the training set `set`'s points.
+fn shareNearTheSet(set: *const Drawing, sorted_places: []const f64) f64 {
+    var near_count: usize = 0;
+    for (sorted_places) |place| {
+        const is_near: bool = distanceToTheSet(set, place) <= set_landing_reach;
+        if (is_near) {
+            near_count += 1;
+        }
+    }
+    return _f64(near_count) / _f64(sorted_places.len);
+}
+
+test "the training set's exact field lands its dots on the set's points, where the drawing's field does not" {
+    // The plan's 10.4.4: N draws of the drawing are a mixture of N atoms, and the closed forms give its field - which
+    // lands every dot on a training point, as a Gaussian atom spreads it: 99% within four atom widths of one, while
+    // the drawing's own field lands far fewer there. The page's readout of that share (`particles.shareOnPoints`,
+    // one walk over places and points in order) agrees with the count here, each place against every point.
+    const drawing_mixture: Mixture = try twoBumpsMixture();
+    const set: Drawing = target.trainingSet(drawing_mixture, 16, 1, 0);
+    const set_mixture: Mixture = Mixture.of(set) orelse return error.TestUnexpectedResult;
+    const set_tables: *exact.Tables = try freshTables(set_mixture);
+    defer testing_allocator.destroy(set_tables);
+    const drawing_tables: *exact.Tables = try freshTables(drawing_mixture);
+    defer testing_allocator.destroy(drawing_tables);
+    const field: *particles.StepField = try emptyStepField();
+    defer testing_allocator.destroy(field);
+    const places: []f64 = try testing_allocator.alloc(f64, dot_count);
+    defer testing_allocator.free(places);
+    particles.fieldFromExact(set_tables, .sixty_four, .velocity, field);
+    carryDots(field, field.step_count, 0.0, 41, places);
+    const set_share: f64 = shareNearTheSet(&set, places);
+    try expect(particles.shareOnPoints(&set, places) == set_share);
+    particles.fieldFromExact(drawing_tables, .sixty_four, .velocity, field);
+    carryDots(field, field.step_count, 0.0, 41, places);
+    const drawing_share: f64 = shareNearTheSet(&set, places);
+    try expect(particles.shareOnPoints(&set, places) == drawing_share);
+    const shares_are_as_said: bool = set_share >= set_landing_share_bar and drawing_share <= drawing_landing_share_bar;
+    if (!shares_are_as_said) {
+        std.debug.print("near the set's points: {d:.4} by its field, {d:.4} by the drawing's\n", .{
+            set_share,
+            drawing_share,
+        });
+    }
+    try expect(shares_are_as_said);
 }

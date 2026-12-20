@@ -3,7 +3,8 @@
 //! velocity (Euler) or along the average velocity over the step (a jump), as the field says - and their landings
 //! kept, each beside the noise it started from, for the bins, the map and the readouts. Pure: the page says what time
 //! it is, and which field. In the papers' convention (exact.zig's header): a step back in time from t to t - 1/K takes
-//! z to z - v / K.
+//! z to z - v / K. An Euler step may carry noise (the plan's 10.4, T1): the score read from v, the marginals kept, the
+//! order lost - `noisyStepEnd`, and the order the landings kept, `rankCorrelation`.
 
 const std = @import("std");
 const zm = @import("zm");
@@ -15,6 +16,8 @@ const sortSlice = std.mem.sort;
 const assertf = zm.assertf;
 const clamp = zm.clamp;
 const _f64 = zm._f64;
+const _u32 = zm._u32;
+const nan = zm.nan;
 const sqrt = zm.sqrt;
 
 /// Particles in the air at once: a steady stream, each crossing the board in `crossing_seconds`.
@@ -73,6 +76,57 @@ pub const StepField = struct {
     }
 };
 
+/// THE SCORE FROM THE VELOCITY (the plan's 10.4.1): with z = (1 - t) x + t e and v = E[e - x | z], E[e | z] is
+/// z + (1 - t) v, and Tweedie's formula makes the score of p_t, d log p_t / dz, -E[e | z] / t. Every source has v on
+/// its time rows, so every source has the score. Not at t = 0, where p_t is the drawing itself.
+pub fn scoreFromVelocity(place: f64, time: f64, velocity: f64) f64 {
+    return -(place + (1.0 - time) * velocity) / time;
+}
+
+/// THE NOISE IN THE STEPS (the plan's 10.4.2, D34): its scale eta runs from 0 - the ODE, the page's Euler step - to
+/// this.
+pub const most_noise_scale: f64 = 2.0;
+
+/// WHERE AN EULER STEP WITH NOISE TAKES A PARTICLE STARTING AT `start_x` (the plan's 10.4.2): the reverse of
+/// dz = (v + g^2 s / 2) dt + g dW, whose marginals are p_t for any g, from t_k back to t_k - h -
+/// z - h (v - g^2 s / 2) + g sqrt(h) xi, `standard_draw` its xi ~ N(0, 1). The noise's variance a unit of time is
+/// g^2 = 2 eta t (D34): s grows as 1 / t near the data, and g^2 s / 2 = -eta (z + (1 - t) v) stays bounded where it
+/// does not, while the noise itself dies at the data. Euler's field alone: under jumps the velocity is an average over
+/// the step, which says nothing of the score (D35) - the page gives jumps no noise.
+pub fn noisyStepEnd(
+    field: *const StepField,
+    step_index: usize,
+    start_x: f64,
+    noise_scale: f64,
+    standard_draw: f64,
+) f64 {
+    const step_length: f64 = 1.0 / _f64(field.step_count);
+    const start_time: f64 = 1.0 - _f64(step_index) * step_length;
+    const velocity: f64 = field.velocityAt(step_index, start_x);
+    const score: f64 = scoreFromVelocity(start_x, start_time, velocity);
+    // g^2 / 2 at the step's start, g^2 = 2 eta t.
+    const half_variance_rate: f64 = noise_scale * start_time;
+    const drift: f64 = velocity - half_variance_rate * score;
+    const spread: f64 = sqrt(2.0 * half_variance_rate * step_length);
+    return start_x - drift * step_length + spread * standard_draw;
+}
+
+/// A STEP OF `field` FROM `start_x` with the noise at `noise_scale`: at 0 none - `StepField.stepEnd`'s own step, and no
+/// draw taken, so that a cloud without noise is the deterministic sampler's to the bit.
+fn stepFrom(
+    field: *const StepField,
+    step_index: usize,
+    start_x: f64,
+    noise_scale: f64,
+    random: Random,
+) f64 {
+    const has_noise: bool = noise_scale > 0.0;
+    if (!has_noise) {
+        return field.stepEnd(step_index, start_x);
+    }
+    return noisyStepEnd(field, step_index, start_x, noise_scale, random.floatNorm(f64));
+}
+
 /// A place on the board, for drawing: its time - 1 at the noise, 0 at the drawing - and where across.
 pub const BoardPoint = struct {
     time: f64,
@@ -129,10 +183,12 @@ pub const Landings = struct {
     }
 };
 
-/// A particle's new start at `start_seconds`: fresh noise, and its first step's end from `field`.
+/// A particle's new start at `start_seconds`: fresh noise, and its first step's end from `field`, with the noise in the
+/// steps at `noise_scale`.
 fn launch(
     particle: *Particle,
     field: *const StepField,
+    noise_scale: f64,
     random: Random,
     start_seconds: f64,
 ) void {
@@ -143,7 +199,7 @@ fn launch(
         .start_seconds = start_seconds,
         .step_index = 0,
         .step_start_x = noise,
-        .step_end_x = field.stepEnd(0, noise),
+        .step_end_x = stepFrom(field, 0, noise, noise_scale, random),
     };
 }
 
@@ -173,25 +229,28 @@ pub const Cloud = struct {
     landings: Landings,
 
     /// START AFRESH: every particle's start spread over the next crossing, so the stream is steady from its first
-    /// second, and the landings emptied - they belong to another field, or to another K.
+    /// second, and the landings emptied - they belong to another field, another K, or another noise.
     pub fn restart(
         cloud: *Cloud,
         field: *const StepField,
+        noise_scale: f64,
         random: Random,
         now_seconds: f64,
     ) void {
         for (&cloud.particles, 0..) |*particle, particle_index| {
             const stagger: f64 = crossing_seconds * _f64(particle_index) / _f64(particle_count);
-            launch(particle, field, random, now_seconds + stagger);
+            launch(particle, field, noise_scale, random, now_seconds + stagger);
         }
         cloud.landings.clear();
     }
 
-    /// ADVANCE TO `now_seconds`: each particle takes every step it has reached, its next step's end read from `field`;
-    /// past its last step it lands - its noise and landing kept - and starts again from new noise one crossing later.
+    /// ADVANCE TO `now_seconds`: each particle takes every step it has reached, its next step's end read from `field`,
+    /// with the noise in the steps at `noise_scale` (`noisyStepEnd`; 0 under jumps); past its last step it lands - its
+    /// noise and landing kept - and starts again from new noise one crossing later.
     pub fn advance(
         cloud: *Cloud,
         field: *const StepField,
+        noise_scale: f64,
         random: Random,
         now_seconds: f64,
     ) void {
@@ -201,7 +260,8 @@ pub const Cloud = struct {
             const is_far_behind: bool = crossings_behind > crossings_behind_to_skip;
             if (is_far_behind) {
                 const skipped_crossings: f64 = @floor(crossings_behind);
-                launch(particle, field, random, particle.start_seconds + crossing_seconds * skipped_crossings);
+                const restart_seconds: f64 = particle.start_seconds + crossing_seconds * skipped_crossings;
+                launch(particle, field, noise_scale, random, restart_seconds);
             }
             while (true) {
                 const reached_step: f64 = step_count * (now_seconds - particle.start_seconds) / crossing_seconds;
@@ -214,10 +274,10 @@ pub const Cloud = struct {
                 const has_landed: bool = particle.step_index >= field.step_count;
                 if (has_landed) {
                     cloud.landings.add(particle.noise, particle.step_start_x);
-                    launch(particle, field, random, particle.start_seconds + crossing_seconds);
+                    launch(particle, field, noise_scale, random, particle.start_seconds + crossing_seconds);
                     continue;
                 }
-                particle.step_end_x = field.stepEnd(particle.step_index, particle.step_start_x);
+                particle.step_end_x = stepFrom(field, particle.step_index, particle.step_start_x, noise_scale, random);
             }
         }
     }
@@ -326,8 +386,9 @@ pub fn cumulativeGap(
 }
 
 /// W1 BETWEEN `sorted_xs` AND THE DRAWING: in one dimension, the mean distance between the i-th smallest and the
-/// drawing's quantile at (i + 1/2) / n - the exact t = 0 row's, `end_row`.
-fn distanceToDrawing(sorted_xs: []const f64, end_row: *const exact.Row) f64 {
+/// drawing's quantile at (i + 1/2) / n - the exact t = 0 row's, `end_row` - its tables' drawing, or with a training set
+/// on (the plan's 10.6), the set's or the drawing's own.
+pub fn distanceToDrawing(sorted_xs: []const f64, end_row: *const exact.Row) f64 {
     var distance_sum: f64 = 0.0;
     const count: f64 = _f64(sorted_xs.len);
     for (sorted_xs, 0..) |x, rank_index| {
@@ -381,6 +442,123 @@ pub fn readLandings(
         column_x.* = exact.columnX(column_index);
     }
     cumulativeGap(sorted_xs, end_row, &column_xs, &out_readout.cumulative_gaps);
+}
+
+/// THE ROOM THE RANK CORRELATION WORKS IN (`rankCorrelation`): the landings in order, and their ranks by noise and by
+/// place - 80 KB, kept beside the page's other rooms.
+pub const RankRoom = struct {
+    order: [landing_capacity]u32,
+    noise_ranks: [landing_capacity]f64,
+    landing_ranks: [landing_capacity]f64,
+};
+
+/// Landings this close together, every one, have collapsed onto one place - one Euler step lands every particle on the
+/// drawing's mean (the plan's 1.5) - and keep no order to read: they differ by rounding alone.
+const collapsed_spread: f64 = 1.0e-9;
+
+/// The order `averageRanks` sorts by: the value at one index below the value at the other.
+fn valueIsLess(values: []const f64, left_index: u32, right_index: u32) bool {
+    return values[left_index] < values[right_index];
+}
+
+/// THE AVERAGE RANKS OF `values`, 1 to n, into `out_ranks` - a run of equal values sharing its run's mean rank -
+/// `order` the room the values' indices are sorted in.
+fn averageRanks(values: []const f64, order: []u32, out_ranks: []f64) void {
+    for (order, 0..) |*value_index, position| {
+        value_index.* = _u32(position);
+    }
+    sortSlice(u32, order, values, valueIsLess);
+    var run_start: usize = 0;
+    while (run_start < order.len) {
+        var run_end: usize = run_start + 1;
+        while (run_end < order.len and values[order[run_end]] == values[order[run_start]]) {
+            run_end += 1;
+        }
+        const run_mean_rank: f64 = 0.5 * (_f64(run_start) + _f64(run_end - 1)) + 1.0;
+        for (order[run_start..run_end]) |value_index| {
+            out_ranks[value_index] = run_mean_rank;
+        }
+        run_start = run_end;
+    }
+}
+
+/// THE ORDER THE LANDINGS KEPT (the plan's 10.4.3, T1): Spearman's rank correlation between their noises and their
+/// places - the Pearson correlation of their ranks, a run of equal values sharing its average rank. 1 for any map that
+/// keeps the order, the flow's quantile map among them (the plan's 1.2); lower as noise in the steps mixes the dots,
+/// or as one long Euler step carries some past others (R6). NaN for fewer than two landings, or for landings collapsed
+/// onto one place.
+pub fn rankCorrelation(landings: *const Landings, room: *RankRoom) f64 {
+    const count: usize = landings.count;
+    const has_two_landings: bool = count >= 2;
+    if (!has_two_landings) {
+        return nan(f64);
+    }
+    const noises: []const f64 = landings.noises[0..count];
+    const landed_xs: []const f64 = landings.landed_xs[0..count];
+    var lowest_landing: f64 = landed_xs[0];
+    var highest_landing: f64 = landed_xs[0];
+    for (landed_xs) |landed_x| {
+        lowest_landing = @min(lowest_landing, landed_x);
+        highest_landing = @max(highest_landing, landed_x);
+    }
+    const landings_have_collapsed: bool = highest_landing - lowest_landing < collapsed_spread;
+    if (landings_have_collapsed) {
+        return nan(f64);
+    }
+    averageRanks(noises, room.order[0..count], room.noise_ranks[0..count]);
+    averageRanks(landed_xs, room.order[0..count], room.landing_ranks[0..count]);
+    const mean_rank: f64 = 0.5 * (_f64(count) + 1.0);
+    var product_sum: f64 = 0.0;
+    var noise_square_sum: f64 = 0.0;
+    var landing_square_sum: f64 = 0.0;
+    for (room.noise_ranks[0..count], room.landing_ranks[0..count]) |noise_rank, landing_rank| {
+        const noise_offset: f64 = noise_rank - mean_rank;
+        const landing_offset: f64 = landing_rank - mean_rank;
+        product_sum += noise_offset * landing_offset;
+        noise_square_sum += noise_offset * noise_offset;
+        landing_square_sum += landing_offset * landing_offset;
+    }
+    return product_sum / sqrt(noise_square_sum * landing_square_sum);
+}
+
+/// HOW NEAR A LANDING IS TO A TRAINING POINT TO BE ON IT (the plan's 10.6): four atom widths - each point an atom one
+/// sample wide, a Gaussian, holding all but 0.006% of itself within four of its widths.
+pub const point_reach: f64 = 4.0 * target.Mixture.atom_width;
+
+/// The first sample at or after `start_index` that `points` puts a draw on - `target.sample_count` when none does.
+fn nextPointFrom(points: *const target.Drawing, start_index: usize) usize {
+    var sample_index: usize = start_index;
+    while (sample_index < target.sample_count and points.heights[sample_index] == 0.0) {
+        sample_index += 1;
+    }
+    return sample_index;
+}
+
+/// THE SHARE OF `sorted_places` ON A POINT of `points` - a training set, a drawing of spikes (`target.trainingSet`) -
+/// within `point_reach` of one (the plan's 10.6): one walk over the places and the points together, each place's
+/// nearest point the last at or below it or the first above it. 0 for no places.
+pub fn shareOnPoints(points: *const target.Drawing, sorted_places: []const f64) f64 {
+    const has_places: bool = sorted_places.len > 0;
+    if (!has_places) {
+        return 0.0;
+    }
+    var on_count: usize = 0;
+    var point_below: ?f64 = null;
+    var next_point: usize = nextPointFrom(points, 0);
+    for (sorted_places) |place| {
+        while (next_point < target.sample_count and target.sampleX(next_point) <= place) {
+            point_below = target.sampleX(next_point);
+            next_point = nextPointFrom(points, next_point + 1);
+        }
+        const below_is_near: bool = if (point_below) |below| place - below <= point_reach else false;
+        const above_is_near: bool = next_point < target.sample_count and
+            target.sampleX(next_point) - place <= point_reach;
+        const is_on_a_point: bool = below_is_near or above_is_near;
+        if (is_on_a_point) {
+            on_count += 1;
+        }
+    }
+    return _f64(on_count) / _f64(sorted_places.len);
 }
 
 /// THE NOISE FLOOR OF W1 (the plan's 4.7): the distance to the drawing of `landing_capacity` true draws of it, each the

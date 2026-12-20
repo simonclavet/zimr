@@ -17,6 +17,7 @@ const target = @import("target.zig");
 const tour = @import("tour.zig");
 
 const Random = std.Random;
+const indexOfScalar = std.mem.indexOfScalar;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -531,7 +532,9 @@ test "zimrnum_flow network: the tour - each stop's board the panel's own values,
     // asked twice, the same - and nothing on it the panel would not set by hand: the probe on the board, between its
     // earliest time and t = 1, as a drag leaves it; r at or before t and on the 64ths, where the handle snaps; jumps
     // only through a field that has them (`choices.jumpsAreOffered`) - the network's only when the stop sets its
-    // method, and to a mean flow's - and a method's output with it. Each with its title, figure and paragraph.
+    // method, and to a mean flow's - and a method's output with it; noise in the steps only where the panel offers it
+    // (`choices.noiseIsOffered`), and within its slider; a training set only of a size the panel offers. Each with its
+    // title, figure and paragraph.
     var stop: ?tour.Stop = .pairs;
     var stops_taken: usize = 0;
     while (stop) |current| : (stop = tour.next(current)) {
@@ -552,6 +555,15 @@ test "zimrnum_flow network: the tour - each stop's board the panel's own values,
         const jumps: bool = board.along == .average_velocity;
         if (jumps) {
             try expect(choices.jumpsAreOffered(board.source, network_learns_a_mean_flow));
+        }
+        const steps_carry_noise: bool = board.noise_scale > 0.0;
+        if (steps_carry_noise) {
+            try expect(choices.noiseIsOffered(board.along));
+            try expect(board.noise_scale <= particles.most_noise_scale);
+        }
+        if (board.training_set_size) |size| {
+            const size_is_offered: bool = indexOfScalar(u32, &target.training_set_sizes, size) != null;
+            try expect(size_is_offered);
         }
         const reads_the_network: bool = board.source == .network;
         if (reads_the_network) {
