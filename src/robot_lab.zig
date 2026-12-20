@@ -142,6 +142,19 @@ pub const GenoMotion = enum {
         };
     }
 
+    /// WHERE THE MOTION's CLIPS SIT AMONG GENO's FOUR (the dance, the get-up, walking, running - the trainer's order,
+    /// `geno_trainer`'s `GenoBody.clipsOf`): a place each of `clipLabels`, in its order. The get-up alone is the second
+    /// of the four - the motion's clips are not always the first of them (Dec 20: a run on the get-up was given the
+    /// dance, labelled the get-up).
+    pub fn clipPlaces(motion: GenoMotion) []const usize {
+        return switch (motion) {
+            .getup => &.{1},
+            .dance => &.{0},
+            .dance_and_getup => &.{ 0, 1 },
+            .one_minute => &.{ 0, 1, 2, 3 },
+        };
+    }
+
     /// What the motion's networks are trained for, carried in their weights file (`ppo_track.Options.tag`): a file
     /// for another motion is refused. The two one-clip motions share the dance clip, and so one tag.
     pub fn tag(motion: GenoMotion) u32 {
@@ -19130,4 +19143,21 @@ test "screenOrder: the risen ordered by the worse of their two ranks, then their
     // None risen: none ordered.
     const flat = [2]GetUpScreen{ .{ .has_risen = false }, .{ .has_risen = false } };
     try expectEqual(@as(usize, 0), screenOrder(&flat, &order));
+}
+
+test "robot_lab: each motion's clips are where its labels say among Geno's four - the get-up alone the second" {
+    // Geno's four clips in the trainer's order, by the labels the minute names them with: every motion's place of a
+    // clip holds the clip its label names, and the places are in range.
+    const four: []const []const u8 = GenoMotion.one_minute.clipLabels();
+    inline for (@typeInfo(GenoMotion).@"enum".field_names) |name| {
+        const motion: GenoMotion = @field(GenoMotion, name);
+        const labels: []const []const u8 = motion.clipLabels();
+        const places: []const usize = motion.clipPlaces();
+        try expectEqual(labels.len, places.len);
+        for (labels, places) |label, place| {
+            try expect(place < four.len);
+            try expect(eql(u8, label, four[place]));
+        }
+    }
+    try expectEqual(@as(usize, 1), GenoMotion.getup.clipPlaces()[0]);
 }

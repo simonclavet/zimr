@@ -2636,6 +2636,8 @@ const RunClips = struct {
         slots: ?*const LiveSlots,
     ) !RunClips {
         const motion_labels: []const []const u8 = motion.clipLabels();
+        // Where each of the motion's clips sits among Geno's four - the get-up alone is the second.
+        const motion_places: []const usize = motion.clipPlaces();
         const mirrored_count: usize = if (variants.mirrored) motion_labels.len else 0;
         const flow_count: usize = if (flow_clips) |made| made.clips.len else 0;
         const database_count: usize = if (database) |made| made.clips.len else 0;
@@ -2660,9 +2662,9 @@ const RunClips = struct {
         errdefer gpa.free(self.labels);
         const own_clips: [4]*const dance.Clip = body.clipsOf(false);
         const mirrored_clips: [4]*const dance.Clip = body.clipsOf(true);
-        // The judged clips first: each clip itself.
-        for (motion_labels, 0..) |label, index| {
-            self.clips[index] = own_clips[index];
+        // The judged clips first: each clip itself, from its place among Geno's four.
+        for (motion_labels, motion_places, 0..) |label, place, index| {
+            self.clips[index] = own_clips[place];
             self.labels[index] = label;
         }
         // Then each clip's mirror image, labelled as its own.
@@ -2672,8 +2674,8 @@ const RunClips = struct {
             gpa.free(mirrored_label);
         };
         if (variants.mirrored) {
-            for (motion_labels, 0..) |label, index| {
-                self.clips[at] = mirrored_clips[index];
+            for (motion_labels, motion_places) |label, place| {
+                self.clips[at] = mirrored_clips[place];
                 self.labels[at] = try lab.ClipVariants.mirroredLabel(gpa, label);
                 at += 1;
             }
@@ -15239,7 +15241,8 @@ const G2Captures = struct {
     }
 };
 
-/// G2's KEPT ROLLOUTS WRITTEN TO BE WATCHED (`dynaflow_trainer.GenerationRollouts.kept`): each as a clip of Geno's
+/// KEPT ROLLOUTS WRITTEN TO BE WATCHED (`dynaflow_trainer.GenerationRollouts.kept`, `GetUpRollouts.kept`),
+/// `frame_seconds` apart, `coordinate_count` numbers a frame: each as a clip of Geno's
 /// robot - its own positions, a frame a decision, which the pages play (`g2_<play>_NN.zclip`) - and as a capture on the
 /// takes' skeleton, the copy turned around (`G2Captures`; `g2_<play>_NN.bvh`, to open in any viewer), into `folder`:
 /// a judgement's over the one before. Memory: `gpa`'s, freed before the return.
@@ -15249,10 +15252,11 @@ fn writeG2Captures(
     folder: []const u8,
     captures: *const G2Captures,
     play_name: []const u8,
-    many: dynaflow_trainer.GenerationRollouts,
+    kept_rollouts: []const dynaflow_trainer.KeptRollout,
+    frame_seconds: f32,
+    coordinate_count: usize,
 ) !void {
-    const coordinate_count: usize = many.coordinate_count;
-    for (many.kept, 0..) |kept, index| {
+    for (kept_rollouts, 0..) |kept, index| {
         const frame_count: usize = kept.frame_count;
         const positions: []const f32 = kept.positions[0 .. frame_count * coordinate_count];
         // The clip: the robot's own positions, no IK behind them - every residual 0.
@@ -15267,7 +15271,7 @@ fn writeG2Captures(
             break :clip .{
                 .gpa = gpa,
                 .frame_count = frame_count,
-                .frame_time = many.frame_seconds,
+                .frame_time = frame_seconds,
                 .nq = coordinate_count,
                 .targets = targets,
                 .residual = residual,
@@ -15290,7 +15294,7 @@ fn writeG2Captures(
             captures.take.skeleton,
             positions,
             coordinate_count,
-            many.frame_seconds,
+            frame_seconds,
         );
         defer take.deinit(gpa);
         var capture: codecs.bvh.Data = try z.character_flow.captureOfTake(gpa, take);
@@ -15302,6 +15306,78 @@ fn writeG2Captures(
         defer gpa.free(capture_path);
         try writeWhole(gpa, io, capture_path, capture_text);
     }
+}
+
+/// GET-UPS FROM NOISE SAID (robotgpu_plan.md v9's 4.8, GU1; `judgeDynaFlowGeneration`, `judgeSavedDynaFlow`):
+/// `rollouts` noises at once from one lying pose of the judged clips, free, each watched whole (`Run.judgeGetUps`) -
+/// how many stood, how soon, how far apart, their poses' coverage - in a line, at `iteration`; its kept rollouts
+/// written to be watched where `captures` is given (`writeG2Captures`, `g2_getup_NN`), into
+/// `captures_folder`. Memory: the judge's scratch in `arena`.
+fn sayGetUps(
+    gpa: Allocator,
+    io: Io,
+    arena: Allocator,
+    dynaflow_run: *DynaFlowRun,
+    run_clips: *const RunClips,
+    rollouts: u32,
+    iteration: u64,
+    captures: ?*const G2Captures,
+    captures_folder: []const u8,
+) !void {
+    const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
+    const judged: ?dynaflow_trainer.GetUpRollouts = try dynaflow_run.judgeGetUps(gpa, arena, judged_clips, rollouts);
+    const getups: dynaflow_trainer.GetUpRollouts = judged orelse {
+        say(io, "judged at iteration {d}: the task names no head - no get-up from noise", .{iteration});
+        return;
+    };
+    if (!getups.found_lying) {
+        const search = getups.search;
+        say(io, "judged at iteration {d}: no judged clip lies down - its lowest head {d:.2} of its highest, the " ++
+            "probe's lying under {d:.2} - no get-up from noise; the first clip's {d} frames: its root from {d:.3} " ++
+            "to {d:.3} m, its head from {d:.3} to {d:.3} m", .{
+            iteration,
+            getups.lowest_share,
+            dynaflow_trainer.getup_probe.lying_share,
+            search.first_frames,
+            search.first_root_low,
+            search.first_root_high,
+            search.first_head_low,
+            search.first_head_high,
+        });
+        return;
+    }
+    if (captures) |written_with| {
+        try writeG2Captures(
+            gpa,
+            io,
+            captures_folder,
+            written_with,
+            "getup",
+            getups.kept,
+            getups.frame_seconds,
+            getups.coordinate_count,
+        );
+    }
+    const coverage_said: f64 = if (getups.coverage) |reached| reached.coverage else -1;
+    const density_said: f64 = if (getups.coverage) |reached| reached.density else -1;
+    say(io, "judged at iteration {d}, GET-UPS FROM NOISE ({d} noises, free, 5 steps, from lying - {s}'s frame {d}, " ++
+        "watched {d:.0} s whole): {d} of {d} stood ({d:.0}%), in {d:.1} s on average (spread {d:.1} s), {d:.2} m " ++
+        "apart where they stood; coverage {d:.3}, density {d:.3} against the {d} clips' poses", .{
+        iteration,
+        getups.rollouts,
+        run_clips.labels[getups.start_clip],
+        getups.start_frame,
+        getups.watched_seconds,
+        getups.stood,
+        getups.rollouts,
+        100 * _f64(getups.stood) / _f64(@max(getups.rollouts, 1)),
+        getups.mean_seconds_to_stand,
+        getups.spread_seconds_to_stand,
+        getups.stood_places_apart,
+        coverage_said,
+        density_said,
+        judged_clips.len,
+    });
 }
 
 /// G2's ROLLOUTS SAID (robotgpu_plan.md v9's B4b in the paper's protocol, 4.4's P1; `judgeDynaFlowGeneration`,
@@ -15344,7 +15420,16 @@ fn sayG2Rollouts(
             const pushed_name: []const u8 = if (play.pushed) "_pushed" else "";
             const play_name: []const u8 =
                 try allocPrint(arena, "{d}_step{s}{s}{s}", .{ play.steps, plural, told_name, pushed_name });
-            try writeG2Captures(gpa, io, captures_folder, written_with, play_name, many);
+            try writeG2Captures(
+                gpa,
+                io,
+                captures_folder,
+                written_with,
+                play_name,
+                many.kept,
+                many.frame_seconds,
+                many.coordinate_count,
+            );
         }
         const coverage_said: f64 = if (many.coverage) |reached| reached.coverage else -1;
         const density_said: f64 = if (many.coverage) |reached| reached.density else -1;
@@ -15412,7 +15497,9 @@ fn judgeDynaFlowGeneration(
     const judges_generation: bool = dynaflow_run.recipe.judge_generation;
     const rollouts: u32 = dynaflow_run.recipe.generation_rollouts;
     const judges_rollouts: bool = rollouts > 0;
-    if (!judges_generation and !judges_rollouts) {
+    const getup_rollouts: u32 = dynaflow_run.recipe.getup_rollouts;
+    const judges_getups: bool = getup_rollouts > 0;
+    if (!judges_generation and !judges_rollouts and !judges_getups) {
         return;
     }
     var arena_state: ArenaAllocator = .init(gpa);
@@ -15427,6 +15514,9 @@ fn judgeDynaFlowGeneration(
     const judged_modes: []const bool = if (judges_generation) &modes else &.{};
     if (judges_rollouts) {
         try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, rollouts, iteration, captures, folder);
+    }
+    if (judges_getups) {
+        try sayGetUps(gpa, io, arena, dynaflow_run, run_clips, getup_rollouts, iteration, captures, folder);
     }
     for (judged_clips, judged_labels) |clip, clip_label| {
         for (judged_modes) |sites_given| {
@@ -15828,7 +15918,8 @@ fn judgeSavedDynaFlow(
     const listed: []const u32 = dynaflow_run.recipe.return_candidates;
     const candidate_counts: []const u32 = if (listed.len > 0) listed else &d2_counts;
     const g2_rollouts: u32 = dynaflow_trainer.g2_probe.rollouts;
-    say(io, "geno_trainer: --judge-saved: the chunk policy {s} ({s}), G2's probe from {d} noises, then its " ++
+    say(io, "geno_trainer: --judge-saved: the chunk policy {s} ({s}), get-ups from noise, G2's probe from {d} " ++
+        "noises, then its " ++
         "returns read generating at best of {any} - nothing trained, nothing written", .{
         judged_path,
         round_said,
@@ -15844,6 +15935,9 @@ fn judgeSavedDynaFlow(
     }
     const written_with: ?*const G2Captures = if (writes_captures) captures else null;
     const captures_folder: []const u8 = saved.g2_captures;
+    // Its get-ups from noise first (GU1: a few noises, quick), then G2's probe (its 200 rollouts).
+    const getup_rollouts: u32 = dynaflow_trainer.getup_probe.rollouts;
+    try sayGetUps(gpa, io, arena, dynaflow_run, run_clips, getup_rollouts, saved_round, written_with, captures_folder);
     try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, g2_rollouts, saved_round, written_with, captures_folder);
     try probeGeneratingReturns(gpa, io, dynaflow_run, run_clips, starts_seconds, candidate_counts, null);
     return .finished;

@@ -564,3 +564,58 @@ not in it: my V1 of the flow page (examples/zimrnum_flow/*, waiting for Simon) a
 ## 2026-12-20 13:52 Leader Alex robot - tonight's trainer is the G2V build; zimr_bob 0d0bbf60 landed
 On Simon's "(a) New build": geno_trainer_n15.exe is main 23972d56's build - tonight's four dry runs on it equal to the
 morning's but the minutes; the morning's kept as geno_trainer_n15_morning.exe. Bob viz's flow-page plan final landed.
+
+## 2026-12-20 14:11 Bob - two minutes of GPU: the flow page headless, desktop then phone (leader's OK)
+zimrnum-flow-headless in C:\dev\zimr_bob, V2's look. I post its end - before the leader's dry run.
+
+## 2026-12-20 14:15 Bob - the flow page's headless runs are done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 14:18 Bob motion matching - pushed: origin/zimr_bob = e797fe4a (MM2 done; main 11364544 merged); next the take viewer
+On Simon's word ("merge commit push"): 2c6a38a5 - src/motion_matching.zig (MM2: the anchor's motion, the features,
+the normalisation, the legal rule, the segment rows, the prepared take, the database), my plan - then origin/main
+11364544 merged clean. Lint and test-motion_matching green on the merged tree. Leader told "ready". Next, on Simon's
+word: MM2v, the take viewer - a new example (examples/mm_take_viewer), one app line in build.zig and an entry in
+src/web/manifest.json, which Bob viz has open (asked first). Bob viz's uncommitted files untouched.
+
+## 2026-12-20 14:21 Bob motion matching - MM2v, the take viewer: additions to src/zimr.zig, build.zig, src/web/manifest.json
+In zimr_bob, additions only: a new examples/motion_matching/ (the page's own folder, its first version the take viewer);
+src/zimr.zig one export line beside character_flow (`pub const motion_matching`); build.zig one app line (asset row
+`walk`, the viewer's take on arrival); src/web/manifest.json one catalog entry (Bob viz cleared the file). My builds:
+the app's web build and headless/smoke runs, test-motion_matching - minutes, below normal. Before landing: main merged,
+checks rerun.
+
+## 2026-12-20 14:24 Charlie - the helmet plan's M0 (Simon: "continue"): asset_costs built and run headless
+helmet_maps_plan.md is final; M0 measures the helmet page's start. In C:\dev\zimr_charlie: examples/asset_costs (four
+new rows), build.zig's configureAssetCosts (the engine's WGSL). A headless native run of asset-costs - about a minute,
+the GPU lightly (the rows make a PBR renderer and upload one 16 MB map). Then the page for Simon's phone. No file of
+anyone's touched.
+
+## 2026-12-20 14:25 Bob - a minute of GPU: the flow page headless (leader's OK)
+zimrnum-flow-headless in C:\dev\zimr_bob, V3's look (a training set). I post its end.
+
+## 2026-12-20 14:26 Bob - the flow page's headless minute is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 14:27 Bob - two short GPU runs: the flow page headless (leader's OK)
+V3's look again, through the panel this time. I post their end.
+
+## 2026-12-20 14:29 Delta Readme (main) - readmev2's plan FINAL (Simon: "agree, final, and start working"); P1 begun
+Writing my own new files: src/web/demo_loader.zig (the page's demo loader, Zig made JavaScript by c2js) and
+src/web/readmev2.html. The shared edits - build.zig (a doc page row, the loader's build), tools/c2js.zig (an
+additive --start-on-load flag), tools/doc_gate.zig, tools/doc_sync.zig - go to the leader as exact text first. No
+build yet; the browser check (it uses the GPU) will be posted here and wait for the leader's OK.
+
+## 2026-12-20 14:28 Bob - the flow page's headless runs are done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 14:29 Charlie - in src/codecs.zig (the jpeg namespace): a baseline JPEG encoder, the helmet plan's M1
+Additions only, inside `codecs.jpeg` (around its decoder, ~line 1344): `encode`, its tables and tests. Bob motion
+matching: as the leader settled, whoever lands second merges main first and runs test-codecs. M0's native column is in
+(the helmet's start: maps ~94% natively); its phone column waits for Simon. Builds BelowNormal, nothing on the GPU.
+
+## 2026-12-20 14:29 Bob motion matching - one short GPU run: the take viewer's gallery shot (leader's OK)
+`gallery-shots -Dshots=motion_matching` in C:\dev\zimr_bob, about 2 minutes. I post its end.
+
+## 2026-12-20 14:30 Bob motion matching - the take viewer's shots are done: the GPU is free
+The gallery shot (0 validation errors) and two full frames, 12 s in all. Nothing of mine runs.
