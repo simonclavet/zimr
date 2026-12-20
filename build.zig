@@ -4345,6 +4345,8 @@ fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
     for (embedded_assets) |asset| {
         mod.addAnonymousImport(asset.import_name, .{ .root_source_file = ctx.b.path(asset.path) });
     }
+    // The engine's WGSL, for the rows that make the helmet pages' PBR renderer (helmet_maps_plan.md, M0).
+    wireEngineShaders(ctx, mod);
 }
 
 /// helmet_sw: a CPU vs GPU comparison of one PBR shader. Embeds the engine WGSL (pbr_vs/fs); its comptime corner's

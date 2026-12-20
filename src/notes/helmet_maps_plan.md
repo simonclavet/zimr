@@ -110,8 +110,12 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 
 ## 5. The stages
 
-* **M0 MEASURE.** asset_costs gains rows: the page-start of damaged_helmet (first frame, first frame with maps) and the
-  decoder's split for one map (entropy, IDCT, colour) - natively, then on Simon's phone. EXIT: section 2.3 answered.
+* **M0 MEASURE.** asset_costs gains rows: the helmet pages' start in its two halves - the PBR renderer made, and the
+  whole `loadGltf` (parse, mesh, five maps decoded and uploaded) - one map's upload alone, and the base colour decoded
+  a second time (the first decode's first touch) - natively, then on Simon's phone. The decoder's split (entropy,
+  IDCT, colour) moves to M1: a page's clock is too coarse for a block's time, so the split comes from one map
+  re-encoded at several qualities - the pixels fixed, the bytes varied - once the encoder exists, with no timer in
+  the decoder. EXIT: section 2.3's first question answered on both machines.
 * **M1 THE ENCODER.** `codecs.jpeg.encode` and its tests. EXIT: round trips within the quality's error, bytes pinned.
 * **M2 THE MODEL KIND.** `tools/bake_model.zig`, the `models` list of the table, the corpus over it; the helmet one
   source under assets/models/. EXIT: the baked GLB loads in every helmet page; its maps 1024, baseline.
@@ -158,3 +162,10 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   asset plan's D10 as read.
 * Dec 20 - AGREED, FINAL: "Wait a bit. I agree with the plan. Will tell you when to continue." H3 (a) and H4 (a) taken,
   and the asset plan's D10 as read. M0 waits for his word.
+* Dec 20 (14:28) - M0 on Simon's "continue": asset_costs' four rows (the base colour again, one map's upload, the
+  helmet pages' renderer, the whole glTF load) and the engine's WGSL wired into the page. NATIVE (the Windows build,
+  -Dmode=release, the laptop): the renderer 10.2 ms; the whole loadGltf 334.1 ms - the five decodes 58.7 + 130.7 +
+  46.3 + 40.0 + 34.5 = 310.2 ms, the uploads about 2.8 ms each, parse and mesh 1.7 ms - so the maps are about 94% of
+  the helmet's start natively; the base colour decoded again 51.5 ms (its first touch: about 7 ms). A headless run
+  cannot time anything (its clock stands still within a frame, so its frames are the same everywhere): the native
+  column was the window's run, closed once its last row was in. The page for the phone sent (built 14:27).
