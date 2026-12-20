@@ -101,6 +101,11 @@
                 <a href="#shapes">shapes from functions</a>
                 <a href="#fractals">fractals</a>
                 <a href="#raytracer">a path tracer</a>
+                <a href="#imgui">dear imgui</a>
+                <a href="#physics">two physics engines</a>
+                <a href="#fluid">a fluid on the gpu</a>
+                <a href="#robot">a robot</a>
+                <a href="#mocap">motion capture</a>
                 <a href="#launcher">every flagship, one page</a>
                 <a href="#docs">tutorials</a>
                 <a href="#limits">status</a>
@@ -336,6 +341,155 @@ while (i &lt; 1024) : (i +%= 1) {
             <figure class="demo-embed" data-demo="raytracer/">
                 <iframe title="raytracer - a path tracer on the CPU"></iframe>
                 <figcaption>Live: drag to look around; hold still and the image converges. <a href="raytracer/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="imgui">Dear ImGui, ported</h3>
+
+            <p>
+                <code>src/ui.zig</code> is Dear ImGui rewritten in Zig, not a binding: windows, the ID stack, layout,
+                tables, docking, drag and drop, text editing. A button is an <code>if</code> that is true on the frame
+                it was clicked, and a slider takes a pointer to your own value; the whole UI is rebuilt every frame
+                from the app's state.
+            </p>
+
+            <pre><code class="language-zig">fn panelWidgets(u: ui.Ui, s: *WidgetsState) void {
+    u.text("Buttons + counters + tooltips", .{});
+    if (u.button("Click me", .{})) {
+        s.counter += 1;
+    }
+    if (u.isItemHovered(.{})) {
+        u.setTooltip("Increments the counter below.", .{});
+    }
+    u.sameLine(.{});
+    if (u.button("Reset", .{})) {
+        s.counter = 0;
+    }
+    u.sameLine(.{});
+    u.text("Counter: {d}", .{s.counter});
+    ...
+    _ = u.checkbox("Show advanced", &amp;s.show_advanced);
+    _ = u.slider("Volume (slider)", &amp;s.volume, .{ .max = 1, .fmt = "{d:.2}" });
+    ...
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="ui_full_showcase/">
+                <iframe title="ui_full_showcase - the Dear ImGui port, every widget"></iframe>
+                <figcaption>Live: every widget, table feature, plot and drag-and-drop pattern, a tab each. <a href="ui_full_showcase/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="physics">Two physics engines, one scene</h3>
+
+            <p>
+                Two rigid-body engines, both pure Zig: Box2D v3's for 2D, its soft contacts and four-wide SIMD solver
+                ported term for term, and Jolt's for 3D, collision by GJK and EPA and an island solver. The same ten
+                boxes fall in both, made the same way and stepped the same way.
+            </p>
+
+            <pre><code class="language-zig">const body: p2.BodyHandle = try p2.createBody(world, .{
+    .motion_type = .dynamic,
+    .position = .{ dropX(i), 1.0 + fi * 1.25 },
+});
+...
+const body: p3.BodyHandle = try p3.createBody(world, .{
+    .motion_type = .dynamic,
+    .position = vec(dropX(i), 1.0 + fi * 1.25, dropX(i) * 0.5),
+    .shape = box_geom,
+});
+...
+p2.step(&amp;s.world2d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});
+p3.step(&amp;s.world3d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});</code></pre>
+
+            <figure class="demo-embed" data-demo="physics_sidebyside/">
+                <iframe title="physics_sidebyside - the same falling boxes in the 2D and the 3D engine"></iframe>
+                <figcaption>Live: Box2D's port on the left, Jolt's on the right. <a href="physics_sidebyside/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="fluid">A fluid on the GPU</h3>
+
+            <p>
+                Twenty thousand particles of viscoelastic fluid - double-density relaxation (Clavet et al. 2005) - all
+                on the GPU: eleven compute kernels a step and a counting-sort neighbour grid, drawn straight from the
+                GPU's own buffers. A kernel is a Zig function run once per particle; the same function runs in a loop
+                on the CPU, which is how the simulation is debugged.
+            </p>
+
+            <pre><code class="language-zig">pub fn density(c: k.Ctx(@This())) void {
+    const i: u32 = c.id;
+    ...
+    const my_pos: Vec2 = b_pos[i];
+    ...
+            var kk: u32 = start;
+            while (kk &lt; end) : (kk += 1) {
+                ...
+                const sep: Vec2 = b_pos[kk] - my_pos;
+                const d2: f32 = dot(sep, sep);
+                if (d2 &lt; c.params.h * c.params.h) {
+                    const dist: f32 = @sqrt(d2);
+                    const omq: f32 = 1.0 - dist / c.params.h;
+                    rho += omq * omq;
+                    rho_near += omq * omq * omq;
+                }
+            }
+    ...
+    b_density[i] = .{ rho, rho_near };
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="fluid_sort/">
+                <iframe title="fluid_sort - 20,000 particles of fluid on the GPU"></iframe>
+                <figcaption>Live: twenty thousand particles, every step on the GPU. <a href="fluid_sort/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="robot">A robot from MuJoCo's files</h3>
+
+            <p>
+                <code>src/robot.zig</code> follows MuJoCo's design in Zig - generalized coordinates, the
+                composite-rigid-body mass matrix, one solver for contact, friction and joint limits - and is checked
+                against MuJoCo's own numbers. This Unitree Go1 is read from the MuJoCo Menagerie's MJCF file and
+                stands under its own controller.
+            </p>
+
+            <pre><code class="language-zig">s.doc = try z.codecs.xml.parse(gpa, s.xml_text, null);
+s.robot = try mjcf.readRobot(gpa, &amp;s.doc);
+...
+s.data = try rbt.Data.init(gpa, &amp;s.imported.model);
+...
+while (s.accumulator &gt;= timestep) : (s.accumulator -= timestep) {
+    rbt.forward(&amp;s.imported.model, &amp;s.data);
+    ...
+    control(s);
+    rbt.step(&amp;s.imported.model, &amp;s.data);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="quadruped/">
+                <iframe title="quadruped - Unitree's Go1 from MJCF, standing under its own controller"></iframe>
+                <figcaption>Live: the Go1, its readouts beside it. <a href="quadruped/">open &#8599;</a></figcaption>
+            </figure>
+
+            <h3 id="mocap">Motion capture on a robot</h3>
+
+            <p>
+                A capture read from BVH or FBX plays on a skinned character and drives a MuJoCo robot at the same
+                time. Each frame, one solve over the robot's whole configuration matches points on its bodies to where
+                the capture puts them, with joint limits as soft barriers rather than walls.
+            </p>
+
+            <pre><code class="language-zig">z.robot.solvePointCloud(
+    &amp;s.robot.model,
+    &amp;s.robot_data,
+    s.robot_samples[0..s.robot_sample_count],
+    .{
+        .positions = positions_robot[0..joint_count],
+        .rotations = rotations_robot[0..joint_count],
+        ...
+        .previous_qpos = if (s.robot_has_previous) s.robot_previous_qpos else null,
+        .posture_weight = 0.15,
+        ...
+    },
+);</code></pre>
+
+            <figure class="demo-embed" data-demo="geno_dance/">
+                <iframe title="geno_dance - a capture on a skinned character and on a MuJoCo robot"></iframe>
+                <figcaption>Live: a dance capture on Geno and on the robot. <a href="geno_dance/">open &#8599;</a></figcaption>
             </figure>
 
             <h3 id="launcher">Every flagship, one page</h3>

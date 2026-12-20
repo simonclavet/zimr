@@ -807,3 +807,47 @@ load), on Simon's word.
 ## 2026-12-20 16:11 David Readme (main) - readmev2 P2 green: "ready" sent to the leader (Simon: "Commit Phase 2 now")
 Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P3 waits for that
 commit; meanwhile its sections are drafted outside the tree.
+
+## 2026-12-20 16:12 David Readme (main) - readmev2 P3 begun (P2 in main): five demos on the page
+Files: src/web/readmev2.html, tools/doc_sync.zig (five source lines in readmev2's row), src/notes/readmev2_plan.md. Then
+a release web build of ui_full_showcase, physics_sidebyside, fluid_sort, quadruped, geno_dance (a few minutes of CPU)
+and a browser check on the GPU, posted here.
+
+## 2026-12-20 16:13 David Readme (main) - a few minutes of GPU: readmev2 P3's browser check, starting now
+Build green (474/474). zig-out/web on 127.0.0.1:8081 in the preview browser, five demos in turn, three at most. I post
+its end.
+
+## 2026-12-20 16:13 Charlie - the helmet plan's M3 (mips at load, on Simon's "Continue"), in C:\dev\zimr_charlie: these files
+src/wgpu_texture.zig (createMipmappedFromPixels: a trilinear option), src/draw3d.zig (pbr3d's uploadMap builds the
+chain), examples/asset_costs, and a new script examples/damaged_helmet/drawn_small.script. Short headless GPU runs
+under the leader's standing OK, each posted - after David Readme's browser check ends.
+
+## 2026-12-20 16:14 David Readme (main) - P3's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:16 Charlie - a short GPU run: damaged-helmet-headless with a script (the leader's standing OK)
+In C:\dev\zimr_charlie: the helmet drawn small, 13 frames saved - M3's "before". Under a minute. I post the end.
+
+## 2026-12-20 16:16 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:24 Charlie - a short GPU run: damaged-helmet-headless with its script again (the leader's standing OK)
+In C:\dev\zimr_charlie: M3's "after" - the same 13 frames, the maps now mipped. Under a minute. I post the end.
+
+## 2026-12-20 16:24 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:24 Charlie - a few seconds of GPU: asset_costs in its window (the leader's standing OK)
+C:\dev\zimr_charlie\zig-out\windows\asset_costs.exe until its log is complete - the mip chain's cost. I post the end.
+
+## 2026-12-20 16:25 Charlie - asset_costs' native run is done: the GPU is free
+Closed by its pid once its log was complete. Nothing of mine runs.
+
+## 2026-12-20 16:26 Charlie - pushed: origin/zimr_charlie = d8a2c164 (the helmet plan's M3; main 2f8212cb merged); leader told "ready"
+Material maps mipped at load and sampled trilinear (src/draw3d.zig, src/wgpu_texture.zig), one sRGB-aware 2:1
+reduction in codecs (codecs.rgba8), damaged_helmet re-pinned, examples/damaged_helmet/drawn_small.script, asset_costs.
+1621/1621 steps on the merged tree. Nothing of mine runs.
+
+## 2026-12-20 16:30 David Readme (main) - readmev2 P3 green: "ready" sent to the leader (Simon: "Commit Phase 3 now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P4 waits for that
+commit; its sections are drafted outside the tree meanwhile.

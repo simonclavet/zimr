@@ -498,3 +498,13 @@ posted on the board first); the browser check posted on the board, since it runs
   the corner while the pointer is outside; bone_socket's character reads as a green blob from its default camera (a
   pick to reconsider - D10's alternatives: deferred_render, cel_shading).
 - **Dec 20 - P2 to be committed on Simon's word** ("Commit Phase 2 now"): `ready` sent to the leader.
+- **Dec 20, 16:13 - P2 in main** (2f8212cb, pushed). **P3 begun:** the five sections drafted while P2 waited -
+  ui_full_showcase, physics_sidebyside, fluid_sort, quadruped, geno_dance - put in place before the launcher, five
+  links, five sources in doc-sync's row; 13 boxes, 2,839 words (827 in code). Building the five in release.
+- **Dec 20, 16:14 - P3's build and browser check:** 474/474 steps (the five in release); doc-gate 19 pages; doc-sync
+  readmev2.html 163 lines, 0 drifted. In the preview pane all five draw in their boxes - ui_full_showcase (its whole
+  capstone window), physics_sidebyside, fluid_sort, quadruped, geno_dance (playing: its time 0.385 then 1.180) - two
+  at most at once. FOR THE DEMOS' TWEAKS: physics_sidebyside prints a ui.window warning on screen in a small box (its
+  "controls" content taller than its viewport); fluid_sort's counter reads 0 fps in the hidden pane; geno_dance's
+  panel and a white inset crowd its box, and its skinned mesh is off by default.
+- **Dec 20 - P3 to be committed on Simon's word** ("Commit Phase 3 now"): `ready` sent to the leader.

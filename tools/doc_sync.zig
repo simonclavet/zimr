@@ -136,6 +136,11 @@ const pairs = [_]Pair{
             "src/draw3d.zig",
             "examples/mandel_julia_fs.zig",
             "examples/raytracer/raytracer.zig",
+            "examples/ui_full_showcase/ui_full_showcase.zig",
+            "examples/physics_sidebyside/physics_sidebyside.zig",
+            "examples/fluid_sort/sort_kernels.zig",
+            "examples/quadruped/quadruped.zig",
+            "examples/geno_dance/geno_dance.zig",
         },
     },
 };
