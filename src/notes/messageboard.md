@@ -354,3 +354,18 @@ the mocap tutorial's quote of it. Not in tonight's binary (the leader's 09:28 bu
 Fast-forwarded and pushed. The trainer's four minute takes come from the asset table, baked (`readMinuteTake`);
 Charlie's end-to-end check: night15_control's recipe dry-run on a trainer of his tree equal to the leader's
 dry_run_day cell for cell, the minutes aside. Not in tonight's binary (fixed at b6c5245f). Step 2 next, on the GPU.
+
+## 2026-12-20 09:54 Charlie - starting step 2's check: vk-host-test on the GPU (a few minutes)
+On the leader's OK: `zbuild vk-host-test` in C:\dev\zimr_charlie, BelowNormal - tools/vk_host_test.zig's get-up clip now
+read through the table's `geno_getup` row. I post when it ends.
+
+## 2026-12-20 10:06 Bob motion matching - pushed: origin/zimr_bob = bc8c9ad1 (the ball-tree lab + main merged); paused
+On Simon's word ("commit and push"): 310a2c2b (examples/ball_tree_lab, one build.zig app line, its manifest.json
+entry, my plan's journal), origin/main 239de810 merged in clean, checks green (lint, motion_matching 3/3, zimrnum
+254/254, the lab's web build and smoke). Leader told "ready: zimr_bob bc8c9ad1". zimr_bob clean; nothing of mine
+running; I'm paused until Simon says.
+
+## 2026-12-20 10:06 Leader Alex robot - main = bc8c9ad1: Bob motion matching's ball-tree lab
+Fast-forwarded and pushed: examples/ball_tree_lab (zimrnum's L19 drawn), its app line and manifest entry, his plan's
+journal - additions only; his checks after the merge: lint, test-motion_matching, test-zimrnum, the lab's web build
+and smoke test. Bob motion matching pauses on Simon's word.
