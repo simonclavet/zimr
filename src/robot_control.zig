@@ -21,7 +21,6 @@
 const std = @import("std");
 const report = @import("test_report.zig");
 const Allocator = std.mem.Allocator;
-const Io = std.Io;
 const Random = std.Random;
 const testing_allocator = std.testing.allocator;
 const swap = std.mem.swap;
@@ -618,6 +617,9 @@ const rmj = @import("robot_mjcf.zig");
 const zimrphysics = @import("zimrphysics.zig");
 const robot_physics = @import("robot_physics.zig");
 const kuka = @import("tests/fixtures/robot/kuka_iiwa.zig");
+/// The dance and Geno's stance, the stage-0 test's (`test_assets` in build.zig) - the tests' alone: a program that
+/// reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -2289,33 +2291,7 @@ test "stage 0: how long does open-loop clip playback keep a humanoid upright" {
     }
     const gpa: Allocator = testing_allocator;
 
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-
-    const paths: struct {
-        robot: []const u8,
-        clip: []const u8,
-        tpose: []const u8,
-    } = .{
-        .robot = "src/tests/fixtures/robot/humanoid_ball.xml",
-        .clip = "examples/geno_dance/dance1_20s.bvh",
-        .tpose = "assets/Geno_stance.bvh",
-    };
-
-    const Read = struct {
-        fn all(a: Allocator, w: Io, path: []const u8) ![]u8 {
-            var file: Io.File = Io.Dir.cwd().openFile(w, path, .{}) catch return error.SkipZigTest;
-            defer file.close(w);
-            const info: Io.File.Stat = try file.stat(w);
-            const bytes: []u8 = try a.alloc(u8, info.size);
-            _ = try file.readPositionalAll(w, bytes, 0);
-            return bytes;
-        }
-    };
-
-    const robot_bytes: []u8 = Read.all(gpa, io, paths.robot) catch return;
-    defer gpa.free(robot_bytes);
+    const robot_bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_ball.xml");
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, robot_bytes, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -2344,13 +2320,9 @@ test "stage 0: how long does open-loop clip playback keep a humanoid upright" {
     proxy.listen(&world);
 
     // ---- the clip, retargeted ----
-    const clip_bytes: []u8 = Read.all(gpa, io, paths.clip) catch return;
-    defer gpa.free(clip_bytes);
-    const tpose_bytes: []u8 = Read.all(gpa, io, paths.tpose) catch return;
-    defer gpa.free(tpose_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, clip_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer capture.deinit();
-    var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tpose_bytes, null);
+    var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     defer tpose.deinit();
 
     const human_joints: usize = capture.joints.len;
@@ -2562,23 +2534,7 @@ test "stage 0 debug: does the IK solve wind joints past their limits" {
     // physics**, so the answer costs one test run rather than a device round trip.
     const gpa: Allocator = testing_allocator;
 
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-
-    const Read = struct {
-        fn all(a: Allocator, w: Io, path: []const u8) ![]u8 {
-            var file: Io.File = Io.Dir.cwd().openFile(w, path, .{}) catch return error.SkipZigTest;
-            defer file.close(w);
-            const info: Io.File.Stat = try file.stat(w);
-            const bytes: []u8 = try a.alloc(u8, info.size);
-            _ = try file.readPositionalAll(w, bytes, 0);
-            return bytes;
-        }
-    };
-
-    const robot_bytes: []u8 = Read.all(gpa, io, "src/tests/fixtures/robot/humanoid_flex.xml") catch return;
-    defer gpa.free(robot_bytes);
+    const robot_bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, robot_bytes, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -2629,20 +2585,7 @@ test "stage 0 debug: can a PD servo hold ONE elbow, with everything else frozen"
     }
     const gpa: Allocator = testing_allocator;
 
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-
-    var file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid_flex.xml",
-        .{},
-    ) catch return;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -2843,20 +2786,7 @@ test "stage 0 debug: are excluded body pairs actually colliding" {
     // ask how far the excluded pairs interpenetrate.
     const gpa: Allocator = testing_allocator;
 
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-
-    var file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid_flex.xml",
-        .{},
-    ) catch return;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -2936,20 +2866,7 @@ test "stage 0 debug: one arm free, everything else frozen, watch the motor" {
     }
     const gpa: Allocator = testing_allocator;
 
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-
-    var file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid_flex.xml",
-        .{},
-    ) catch return;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -3103,20 +3020,7 @@ test "stage 0 debug: can one elbow follow a MOVING target, everything else froze
     }
     const gpa: Allocator = testing_allocator;
 
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-
-    var file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid_flex.xml",
-        .{},
-    ) catch return;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -3296,20 +3200,7 @@ test "rung 2: can the full humanoid hold the pose it is already in" {
     }
     const gpa: Allocator = testing_allocator;
 
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-
-    var file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid_flex.xml",
-        .{},
-    ) catch return;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();

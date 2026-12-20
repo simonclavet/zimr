@@ -37,6 +37,8 @@ const zm = @import("zm");
 const normalize3 = zm.normalize3;
 const codecs = @import("codecs");
 const rbt = @import("robot");
+/// The capture and the Mixamo character these tests read (`test_assets` in build.zig).
+const assets = @import("assets");
 
 const Allocator = std.mem.Allocator;
 const Vec = zm.Vec;
@@ -46,7 +48,6 @@ const radFromDeg = zm.radFromDeg;
 const _f32 = zm._f32;
 const splat = zm.splat;
 const expect = std.testing.expect;
-const Io = std.Io;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
 
@@ -74,22 +75,10 @@ fn quatFromChannels(chans: []const codecs.bvh.Channel, values: []const f32) Quat
 
 test "ragdoll: the real Geno skeleton plays the real dance frame exactly" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var fh: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "examples/geno_dance/dance1_20s.bvh",
-        .{},
-    ) catch return;
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.dance1_from_20s.bytes();
 
-    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    var data: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, bytes);
     defer data.deinit();
 
     const n: usize = data.joints.len;
@@ -184,20 +173,8 @@ test "ragdoll: the real Geno skeleton plays the real dance frame exactly" {
 
 test "retarget: a skeleton onto ITSELF reproduces the source pose exactly" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var fh: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "examples/geno_dance/dance1_20s.bvh",
-        .{},
-    ) catch return;
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
-    var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    const bytes: []const u8 = assets.dance1_from_20s.bytes();
+    var data: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, bytes);
     defer data.deinit();
 
     const n: usize = data.joints.len;
@@ -295,49 +272,19 @@ test "retarget: the mixamorig: prefix is stripped, and an unmapped rig is visibl
     try expect(p[2] == codecs.bvh.no_source);
 }
 
-/// Load a BVH file and hand back its parsed data, or null when the fixture is absent.
-fn loadBvhFixture(
-    gpa: Allocator,
-    io: Io,
-    path: []const u8,
-) !?codecs.bvh.Data {
-    var file: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch return null;
-    defer file.close(io);
-    const stat: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, stat.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return try codecs.bvh.parse(gpa, bytes, null);
-}
-
-/// Load an FBX file's SKELETON as BVH-shaped data, or null when the fixture is absent.
-fn loadFbxSkeletonFixture(
-    gpa: Allocator,
-    io: Io,
-    path: []const u8,
-) !?codecs.bvh.Data {
-    var file: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch return null;
-    defer file.close(io);
-    const stat: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, stat.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    var scene: codecs.fbx.Scene = try codecs.fbx.loadScene(gpa, bytes);
+/// An FBX file's SKELETON as BVH-shaped data.
+fn fbxSkeletonOf(gpa: Allocator, fbx_bytes: []const u8) !codecs.bvh.Data {
+    var scene: codecs.fbx.Scene = try codecs.fbx.loadScene(gpa, fbx_bytes);
     defer scene.deinit();
     return try codecs.bvh.fromFbx(gpa, &scene, .{});
 }
 
 test "retarget: LAFAN1 dance onto the Mixamo skeleton keeps bone DIRECTIONS, not lengths" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var source: codecs.bvh.Data =
-        (try loadBvhFixture(gpa, io, "examples/geno_dance/dance1_20s.bvh")) orelse return;
+    var source: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer source.deinit();
-    var target: codecs.bvh.Data =
-        (try loadFbxSkeletonFixture(gpa, io, "assets/Drop_Kick.fbx")) orelse return;
+    var target: codecs.bvh.Data = try fbxSkeletonOf(gpa, assets.drop_kick_fbx.bytes());
     defer target.deinit();
 
     const source_joint_count: usize = source.joints.len;
@@ -498,14 +445,9 @@ test "retarget: LAFAN1 dance onto the Mixamo skeleton keeps bone DIRECTIONS, not
 
 test "retarget: rest alignment puts a target's REST bone where its own rest points" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var source: codecs.bvh.Data =
-        (try loadBvhFixture(gpa, io, "examples/geno_dance/dance1_20s.bvh")) orelse return;
+    var source: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
     defer source.deinit();
-    var target: codecs.bvh.Data =
-        (try loadFbxSkeletonFixture(gpa, io, "assets/Drop_Kick.fbx")) orelse return;
+    var target: codecs.bvh.Data = try fbxSkeletonOf(gpa, assets.drop_kick_fbx.bytes());
     defer target.deinit();
 
     // *** THE BUG THIS EXISTS FOR, MEASURED FROM THE FILES:
@@ -613,11 +555,7 @@ test "retarget: rest alignment puts a target's REST bone where its own rest poin
 
 test "retarget: an FBX's bind orientations describe a real pose, unlike its bare offsets" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var target: codecs.bvh.Data =
-        (try loadFbxSkeletonFixture(gpa, io, "assets/Drop_Kick.fbx")) orelse return;
+    var target: codecs.bvh.Data = try fbxSkeletonOf(gpa, assets.drop_kick_fbx.bytes());
     defer target.deinit();
 
     const joint_count: usize = target.joints.len;

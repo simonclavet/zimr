@@ -5386,6 +5386,8 @@ const HostTestWiring = struct {
     zimrnum_mod: *Module,
     zimrrl_mod: *Module,
     build_opts: *Options,
+    /// The assets the tests read (`test_assets` in `build`): `tests.zig` reaches the robot family and draw3d by path.
+    test_assets: *Module,
 };
 
 /// The geno_lab recipes in the repository, embedded into `mod` for robot_lab's tests that the trainer takes each one as
@@ -5604,6 +5606,8 @@ fn wireHostTestImports(
     _ = addEngineOptionsAndRobot(b, test_mod, wiring.build_opts, wiring.zimrmath_mod);
     // `tests.zig` reaches robot_lab.zig through `zimr.zig`, so its recipe tests compile here too.
     addGenoRecipeEmbeds(b, test_mod);
+    // And the robot family's and draw3d's tests, which read their captures, clips and models from `assets`.
+    test_mod.addImport("assets", wiring.test_assets);
 }
 
 /// `zig build vorbis-reference`: the engine's Vorbis decoder against stb_vorbis, decoding the same file, compared frame
@@ -5686,6 +5690,8 @@ const FastTestWiring = struct {
     kompute_mod: *Module,
     zimrnum_mod: *Module,
     zimrrl_mod: *Module,
+    /// The assets the tests read (`test_assets` in `build`).
+    test_assets: *Module,
 };
 
 /// One fast root's test binary, built against `options`: its module, and the named modules beside it that read the
@@ -5732,6 +5738,8 @@ fn addFastTestCompile(
     fast_mod.addImport("robotgpu_sizes", robotgpu_test_sizes_mod);
     // The geno_lab recipes robot_lab's tests read (`addGenoRecipeEmbeds`).
     addGenoRecipeEmbeds(b, fast_mod);
+    // The captures, clips and models the tests read (`test_assets` in `build`).
+    fast_mod.addImport("assets", wiring.test_assets);
     // The MJCF importer as a MODULE of its own (robot_mjcf.zig and the files it reaches by path), for a root
     // that needs a robot from MJCF text without running the importer's own tests - robotgpu's. A root that
     // imports robot_mjcf.zig by path (the robot family) never names this module, so the two never meet.
@@ -6527,6 +6535,23 @@ pub fn build(b: *std.Build) void {
         .clip_bake = clip_bake_pipeline_exe,
     };
     const zimr_assets: *AssetPipeline = .init(b, "assets/assets.zon", asset_bakers);
+    // The assets the tests read, by `@import("assets")` inside their `test` blocks: one module, handed to every test
+    // binary that compiles those tests - the fast roots', the engine's (`src/tests.zig`) and the clip baker's - so no
+    // test names a path of its own, and none passes in silence when a file is missing (asset_pipeline_plan.md, 5.5).
+    // Read when a test asks, from the paths the build gives (`AssetPipeline.testModule`), not embedded: embedded, the
+    // quick tests' binaries grew past what Windows will start. A program that reaches the same files builds no `test`
+    // block, so it needs no `assets` of its own.
+    const test_asset_rows = [_][]const u8{
+        "dance1_from_20s",     "walk",              "run",                   "dance2",
+        "fall_and_get_up",     "geno_stance",       "lafan1_geno_stance",    "geno_bind",
+        "geno_fbx",            "drop_kick_fbx",     "humanoid_xml",          "humanoid_flex2_xml",
+        "geno_xml",            "flex2_getup",       "flex2_walk",            "flex2_dance",
+        "geno_train_dance",    "geno_dance",        "geno_dance_mirrored",   "geno_getup",
+        "geno_getup_mirrored", "geno_walk",         "geno_walk_mirrored",    "geno_run",
+        "geno_run_mirrored",   "two_feet_jump_bvh", "dance1_300_frames_bvh", "dance1_fbx",
+        "static_mesh_fbx",     "walk_bvh",          "fall_and_get_up_bvh",
+    };
+    const test_assets: *Module = zimr_assets.testModule(&test_asset_rows);
     // tools/asset_corpus.zig: holds each baked file to the corpus beside its table (`asset-corpus`, below) - zimr's,
     // and every project's.
     const asset_corpus_exe: *Compile = b.addExecutable(.{
@@ -10103,7 +10128,23 @@ pub fn build(b: *std.Build) void {
     // The take baker's own tests too (its options, its inputs' MD5): every take the check holds was baked by it.
     const take_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.take_bake.root_module });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(take_bake_tests).step);
-    const clip_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.clip_bake.root_module });
+    // The clip baker's tests on a module of their own: the baker reaches robot_dance, robot_track, robot_geno and
+    // robot_mjcf by path, so its test binary compiles their tests too, which read `assets` - and an import on the
+    // baker's own module would rebuild the baker whenever a test's asset changed. The filter runs the baker's own two;
+    // the others run in their fast roots.
+    const clip_bake_test_mod: *Module = b.createModule(.{
+        .root_source_file = b.path("src/robot_bake_clip.zig"),
+        .target = baker_target,
+        .optimize = .ReleaseFast,
+    });
+    clip_bake_test_mod.addImport("zm", zimrmath_mod);
+    clip_bake_test_mod.addImport("cli", cli_mod);
+    clip_bake_test_mod.addImport("assets", test_assets);
+    _ = addEngineOptionsAndRobot(b, clip_bake_test_mod, build_opts_wgpu, zimrmath_mod);
+    const clip_bake_tests: *Compile = b.addTest(.{
+        .root_module = clip_bake_test_mod,
+        .filters = &.{"robot_bake_clip.test."},
+    });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(clip_bake_tests).step);
     const asset_corpus_step: *Step = steps.check(
         "asset-corpus",
@@ -10503,6 +10544,7 @@ pub fn build(b: *std.Build) void {
         // The recipes robot_lab's tests embed, as test_mod has them: since 0.18.0-dev.1829 the filters below no longer
         // keep the compiler from analyzing those tests, and each one's `@embedFile` fails without its import.
         addGenoRecipeEmbeds(b, diff_mod);
+        diff_mod.addImport("assets", test_assets);
         const t: *Compile = b.addTest(.{
             .root_module = diff_mod,
             .filters = &.{
@@ -11077,6 +11119,7 @@ pub fn build(b: *std.Build) void {
         .zimrnum_mod = zimrnum_mod,
         .zimrrl_mod = zimrrl_mod,
         .build_opts = build_opts,
+        .test_assets = test_assets,
     };
     for (test_files) |tf| {
         const test_mod: *Module = b.createModule(.{
@@ -11316,6 +11359,7 @@ pub fn build(b: *std.Build) void {
             .kompute_mod = kompute_mod,
             .zimrnum_mod = zimrnum_mod,
             .zimrrl_mod = zimrrl_mod,
+            .test_assets = test_assets,
         };
         // The slow twins' (`test-everything`): ReleaseSafe unless `-Dtest-optimize` names a mode, their backend by the
         // same rule as the quick binaries'.

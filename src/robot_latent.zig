@@ -29,7 +29,6 @@ const dance = @import("robot_dance.zig");
 const gym = @import("robot_gym.zig");
 
 const Allocator = std.mem.Allocator;
-const Io = std.Io;
 const Random = std.Random;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
@@ -1872,6 +1871,9 @@ pub const Learner = struct {
 const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
+/// The clips the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has no
+/// `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 
 const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
 
@@ -1880,19 +1882,9 @@ const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xm
 // honestly show - the mechanism works and its gain carries - not how far training can go; the GPU
 // version, with a real budget, answers that.
 
-fn readFile(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
-
 /// The walk the SuperTrack tests train on, a fleet on it, and a first helping of data. The clip is
-/// loaded BAKED (`zig build clip-bake`: retargeted, filtered and lifted exactly as these tests once did
-/// at startup, so the same clip number for number) - a test spends its time learning, not on half a
+/// the BAKED one (`flex2_walk` in assets/assets.zon: retargeted, filtered and lifted exactly as these tests once
+/// did at startup, so the same clip number for number) - a test spends its time learning, not on half a
 /// minute of inverse kinematics.
 const WalkSetup = struct {
     gpa: Allocator,
@@ -1902,7 +1894,7 @@ const WalkSetup = struct {
     walk: dance.Clip,
     fleet: *track.Fleet,
 
-    fn init(self: *WalkSetup, gpa: Allocator, io: Io, envs: usize) !void {
+    fn init(self: *WalkSetup, gpa: Allocator, envs: usize) !void {
         // whole-init-first: the whole struct first - defaults applied, every field named.
         self.* = .{
             .gpa = undefined,
@@ -1925,9 +1917,7 @@ const WalkSetup = struct {
         options.solver.algorithm = .newton;
         self.imported = try robot_mjcf.build(gpa, &self.robot, options);
         errdefer self.imported.deinit();
-        const baked: []u8 = readFile(gpa, io, "assets/lafan1/walk1_subject2.zclip") catch return error.SkipZigTest;
-        defer gpa.free(baked);
-        self.walk = try dance.Clip.fromBytes(gpa, baked);
+        self.walk = try dance.Clip.fromBytes(gpa, assets.flex2_walk.bytes());
         errdefer self.walk.deinit();
         // The policy's authority: 0.3 rad of pose offset per unit of its output.
         const fleet_options: track.Fleet.Options = .{ .envs = envs, .capacity = 256, .action_scale = 0.3 };
@@ -1966,10 +1956,8 @@ test "robot_track_st: past the window - the policy's gain carries beyond what it
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    try setup.init(gpa, threaded.io(), 8);
+    try setup.init(gpa, 8);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const learner: *Learner = try .init(gpa, fleet, .{
@@ -2017,10 +2005,8 @@ test "robot_track_st: the policy learns through the model, and is judged in the 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    try setup.init(gpa, threaded.io(), 8);
+    try setup.init(gpa, 8);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const learner: *Learner = try .init(gpa, fleet, .{
@@ -2081,10 +2067,8 @@ test "robot_latent: diagnose - a silent policy exploits nothing, the numbers rep
     // zero. Two diagnoses are identical; a live policy's real rollout differs from the servo's; and diagnosing
     // borrows only scratch - the learner's own fleet is where it was.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 4) catch return error.SkipZigTest;
+    try setup.init(gpa, 4);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const learner: *Learner = try .init(gpa, fleet, .{
@@ -2124,10 +2108,8 @@ test "robot_latent: the clip's own normaliser makes its frames mean 0, spread 1"
     // frames, gives every feature mean 0 and variance 1 - except features that never move, whose spread is floored
     // (they come out exactly 0). Measured twice, it is identical: nothing in it depends on a fleet's history.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 2) catch return error.SkipZigTest;
+    try setup.init(gpa, 2);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const m: *rbt.Model = fleet.m;
@@ -2179,10 +2161,8 @@ test "robot_latent: the policy's clock - decide on even steps, hold on odd ones,
     // steps), and the next even step is a new one. The judge: asked on an odd step, the actor leaves the buffer as
     // it was - which is how the judge holds.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 3) catch return error.SkipZigTest;
+    try setup.init(gpa, 3);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const learner: *Learner = try .init(gpa, fleet, .{
@@ -2270,10 +2250,8 @@ fn plantBlock(weights: Tensor, seed: u64) void {
 /// prices - where the graph does all three.
 fn expectGraphEqualsRows(variation: Variation) !void {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 3) catch return error.SkipZigTest;
+    try setup.init(gpa, 3);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const steps: usize = 6;
@@ -2423,10 +2401,8 @@ test "robot_latent: a twin from the SAME seed changes nothing, to the bit" {
     // catches: a twin wired to the wrong weights, an average that is not an average, a price on something that
     // is not the gap.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 3) catch return error.SkipZigTest;
+    try setup.init(gpa, 3);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const steps: usize = 6;
@@ -2470,10 +2446,8 @@ test "robot_latent: A1 - at its starting zero the block is invisible: the same a
     // block adds exact zeros forward, and sends exact zeros back to the decisions that made the applied action).
     // Only the block moves: windows start from an applied action that is not rest, so it gets a gradient.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 3) catch return error.SkipZigTest;
+    try setup.init(gpa, 3);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const options: LearnerOptions = .{
@@ -2540,10 +2514,8 @@ test "robot_latent: A1 - a decision reads the action its slot is applying, and r
     // what a decision that ignored the slot (told rest) would have blended, so the equality is not vacuous. On an
     // episode's FIRST step the slot is reset before the policy reads it: whatever was planted, it is told rest.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 3) catch return error.SkipZigTest;
+    try setup.init(gpa, 3);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const learner: *Learner = try .init(gpa, fleet, .{
@@ -2617,10 +2589,8 @@ test "robot_latent: A1 - cloning hands the policy the applied action too" {
     // mean squared error computed row by row with `policyRow`. No filter and no clock: cloning refuses both (its
     // records must be raw decisions - see the test after this one).
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 3) catch return error.SkipZigTest;
+    try setup.init(gpa, 3);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     const batch: usize = 3;
@@ -2677,10 +2647,8 @@ test "robot_latent: what the replay says was applied before a record is what col
     // learner taking over a fleet mid-episode starts its slots from what the fleet was applying, so the first record
     // agrees too. The run must contain shoves, restarts and an unknown, or it proves nothing about them.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 3) catch return error.SkipZigTest;
+    try setup.init(gpa, 3);
     defer setup.deinit();
     const fleet: *track.Fleet = setup.fleet;
     fleet.options.pushes = .{ .every = 7 };
@@ -2773,10 +2741,8 @@ test "robot_latent: cloning refuses records that are not raw decisions - a filte
     // under a clock half the records are held steps - neither is what the policy asked for, so a learner with
     // either refuses to clone rather than teach the policy to ask for what the filter delivers.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: WalkSetup = undefined;
-    setup.init(gpa, threaded.io(), 2) catch return error.SkipZigTest;
+    try setup.init(gpa, 2);
     defer setup.deinit();
     const steps = [2]Learner.Step{ .{ .env = 0, .index = 20 }, .{ .env = 1, .index = 30 } };
     const settings = [2]struct { filter: f32, decide_every: u32 }{

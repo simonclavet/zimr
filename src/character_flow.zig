@@ -3838,25 +3838,16 @@ pub const FlowExamples = struct {
 // TESTS
 // ------------------------------------------------------------------------------------------------------------------
 
-/// The text of the file at `path` from the working directory, allocated from `gpa` - or the test skipped where the
-/// file is not there (the motion is not in every checkout).
-fn readTestFile(gpa: Allocator, path: []const u8) ![]u8 {
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var file: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch return error.SkipZigTest;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
+/// The motion and poses the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this
+/// file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 
-/// The walk of the tracking set: LAFAN1's walk1_subject2 on Geno, twenty seconds, its fingers already stripped.
-const test_walk_path: []const u8 = "assets/lafan1/walk1_subject2.bvh";
-/// The get-up of the tracking set: LAFAN1's fallAndGetUp2_subject2 on Geno - falls, lying, rolling and rising.
-const test_getup_path: []const u8 = "assets/lafan1/fallAndGetUp2_subject2.bvh";
+/// The walk of the tracking set: LAFAN1's walk1_subject2 on Geno, twenty seconds, its fingers already stripped - its
+/// text.
+const test_walk: assets.Asset = assets.walk_bvh;
+/// The get-up of the tracking set: LAFAN1's fallAndGetUp2_subject2 on Geno - falls, lying, rolling and rising - its
+/// text.
+const test_getup: assets.Asset = assets.fall_and_get_up_bvh;
 
 test "a get-up read from the head: the worked example, the lying rows kept apart, and the get-up take rising again" {
     const gpa: Allocator = testing_allocator;
@@ -3898,8 +3889,7 @@ test "a get-up read from the head: the worked example, the lying rows kept apart
     try expectEqual([3]usize{ 1, 3, 5 }, rows[0..3].*);
     // The get-up take: its head upright at a man's height, lying frames in it, and from its first lying frame on, the
     // take itself rising again within a few seconds.
-    const source: []u8 = try readTestFile(gpa, test_getup_path);
-    defer gpa.free(source);
+    const source: []const u8 = test_getup.bytes();
     var take: Take = try readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var prepared: PreparedTake = try prepareTake(gpa, take, .{});
@@ -4252,8 +4242,7 @@ test "medianFilterNearest: six frames voted - three of the window's six over [i 
 
 test "readTake: the walk's 35 joints and 1,200 frames, and the Euler channels composed in the file's order" {
     const gpa: Allocator = testing_allocator;
-    const source: []u8 = try readTestFile(gpa, test_walk_path);
-    defer gpa.free(source);
+    const source: []const u8 = test_walk.bytes();
     var take: Take = try readTake(gpa, source, .{});
     defer take.deinit(gpa);
     try expectEqual(@as(usize, 35), take.skeleton.jointCount());
@@ -4283,8 +4272,7 @@ test "readTake: the walk's 35 joints and 1,200 frames, and the Euler channels co
 
 test "prepareTake: the simulation bone on the floor, turned about the vertical, and the take's own pose rebuilt" {
     const gpa: Allocator = testing_allocator;
-    const source: []u8 = try readTestFile(gpa, test_walk_path);
-    defer gpa.free(source);
+    const source: []const u8 = test_walk.bytes();
     var take: Take = try readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var prepared: PreparedTake = try prepareTake(gpa, take, .{});
@@ -4355,8 +4343,7 @@ test "prepareTake: the simulation bone on the floor, turned about the vertical, 
 
 test "mirrorTake: twice is the take, and the mirrored left toe moves as the right toe did, in the mirror" {
     const gpa: Allocator = testing_allocator;
-    const source: []u8 = try readTestFile(gpa, test_walk_path);
-    defer gpa.free(source);
+    const source: []const u8 = test_walk.bytes();
     var take: Take = try readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var mirrored: Take = try mirrorTake(gpa, take);
@@ -4434,8 +4421,7 @@ const PreparedWalk = struct {
     prepared: PreparedTake,
 
     fn init(gpa: Allocator) !PreparedWalk {
-        const source: []u8 = try readTestFile(gpa, test_walk_path);
-        defer gpa.free(source);
+        const source: []const u8 = test_walk.bytes();
         var take: Take = try readTake(gpa, source, .{});
         errdefer take.deinit(gpa);
         const prepared: PreparedTake = try prepareTake(gpa, take, .{});
@@ -4923,8 +4909,8 @@ test "MotionMeasures: the walk's own, a motion standing still, and a planted toe
     try expect(sliding_by_height > 0.5 - 1.0e-3 and sliding_by_height < 1 + 1.0e-3);
 }
 
-/// Geno's bind pose as a capture: the floor's heights for the feet (`FeetRig.ofSkeleton`).
-const test_bind_path: []const u8 = "src/tests/fixtures/robot/geno_bind.bvh";
+/// Geno's bind pose as a capture: the floor's heights for the feet (`FeetRig.ofSkeleton`) - its text.
+const test_bind: assets.Asset = assets.geno_bind;
 
 /// Frame `frame` of a prepared take as a pose to show: its bones' local transforms, its contacts on above one half.
 fn poseOfPreparedFrame(prepared: PreparedTake, frame: usize, out_pose: *PoseFrame) void {
@@ -4941,8 +4927,7 @@ test "reachHeel: a reachable heel target reached, an unreachable one approached 
     const gpa: Allocator = testing_allocator;
     var walk: PreparedWalk = try .init(gpa);
     defer walk.deinit(gpa);
-    const bind_source: []u8 = try readTestFile(gpa, test_bind_path);
-    defer gpa.free(bind_source);
+    const bind_source: []const u8 = test_bind.bytes();
     const rig: FeetRig = try .ofSkeleton(gpa, walk.prepared.skeleton, bind_source, .{});
     // Geno's floor for his toes and heels: a few centimetres up, the heel above the toe.
     try expect(rig.toe_height > 0 and rig.toe_height < 0.1);
@@ -5026,8 +5011,7 @@ test "lockFeet: the walk shaking under its planted toes - each lock's toe within
     const gpa: Allocator = testing_allocator;
     var walk: PreparedWalk = try .init(gpa);
     defer walk.deinit(gpa);
-    const bind_source: []u8 = try readTestFile(gpa, test_bind_path);
-    defer gpa.free(bind_source);
+    const bind_source: []const u8 = test_bind.bytes();
     const skeleton: Skeleton = walk.prepared.skeleton;
     const rig: FeetRig = try .ofSkeleton(gpa, skeleton, bind_source, .{});
     const bone_count: usize = skeleton.jointCount();

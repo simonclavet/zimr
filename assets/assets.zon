@@ -32,6 +32,10 @@
         .{ .name = "fall_and_get_up", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
         // Walking, whole.
         .{ .name = "walk", .bvh = "assets/lafan1/walk1_subject2.bvh" },
+        // Running, whole: with the walk, the second dance and the get-up, the reference set robot_dance audits.
+        .{ .name = "run", .bvh = "assets/lafan1/run1_subject2.bvh" },
+        // The second dance, whole.
+        .{ .name = "dance2", .bvh = "assets/lafan1/dance2_subject2.bvh" },
     },
     // A robot's clip (src/robot_bake_clip.zig, ZCLIP001), kept in the tree (store `tree`): programs embed the
     // checked-in file; `asset-corpus` bakes each afresh and fails on a file that is not that bake, and
@@ -65,5 +69,24 @@
         .{ .name = "drop_kick_fbx", .path = "assets/Drop_Kick.fbx" },
         // humanoid_flex2, the robot the getting-up pages train and draw (MJCF, read by the pages' importer).
         .{ .name = "humanoid_flex2_xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
+        // humanoid, the MJCF robot the retarget tests pose (robot_mjcf's).
+        .{ .name = "humanoid_xml", .path = "src/tests/fixtures/robot/humanoid.xml" },
+        // Geno's own model, the MJCF robot made from his skeleton (robot_geno's tests).
+        .{ .name = "geno_xml", .path = "src/tests/fixtures/robot/geno.xml" },
+        // Geno's stance on LAFAN's skeleton, the T-pose the humanoid_flex2 retargets start from - not the same file as
+        // geno_stance, which is on Geno's own skeleton.
+        .{ .name = "lafan1_geno_stance", .path = "assets/lafan1/Geno_stance.bvh" },
+        // CMU's two-feet jump (2575 frames at 120 fps, XYZ order): the BVH reader's and the clip conversion's fixture.
+        .{ .name = "two_feet_jump_bvh", .path = "assets/0005_2FeetJump001.bvh" },
+        // LAFAN1's first dance, its first 300 frames as text: the BVH reader's fixture for six channels on every joint.
+        .{ .name = "dance1_300_frames_bvh", .path = "assets/dance1_subject2_300.bvh" },
+        // The same dance as FBX: the FBX reader's fixture, held to the BVH's skeleton and pose.
+        .{ .name = "dance1_fbx", .path = "assets/dance1_subject2.fbx" },
+        // A static mesh as FBX, with no skeleton: the FBX reader's fixture for refusing to invent one.
+        .{ .name = "static_mesh_fbx", .path = "assets/sample.fbx" },
+        // LAFAN1's walk and its fall and get-up as their text, for the readers of BVH text (character_flow.readTake);
+        // the same captures baked are the takes `walk` and `fall_and_get_up`.
+        .{ .name = "walk_bvh", .path = "assets/lafan1/walk1_subject2.bvh" },
+        .{ .name = "fall_and_get_up_bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
     },
 }

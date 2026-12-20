@@ -8343,25 +8343,13 @@ const d3_expectEqual = expectEqual;
 const d3_expectError = expectError;
 const d3_expectApproxEqAbs = expectApproxEqAbs;
 const d3_expectEqualSlices = expectEqualSlices;
+/// The characters and captures the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches
+/// this file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 
 test "bvh clip: a real capture keeps its golden FK values through the conversion" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const path: []const u8 = "assets/0005_2FeetJump001.bvh";
-    var fh: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch |err| switch (err) {
-        error.FileNotFound => {
-            std.log.warn("(fixture {s} not present; skipping)", .{path});
-            return;
-        },
-        else => return err,
-    };
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.two_feet_jump_bvh.bytes();
 
     var data: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
     defer data.deinit();
@@ -9064,22 +9052,7 @@ pub fn skinMeshCpu(
 
 test "fbx model: Geno loads as a skinned Model in one call" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const path: []const u8 = "assets/Geno.fbx";
-    var fh: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch |err| switch (err) {
-        error.FileNotFound => {
-            std.log.warn("(fixture {s} not present; skipping)", .{path});
-            return;
-        },
-        else => return err,
-    };
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
 
     var loaded: FbxModel = try loadFbxModel(gpa, bytes, .{});
     defer unloadFbxModel(gpa, loaded);
@@ -9153,22 +9126,7 @@ test "fbx model: files that are not characters are refused, not half-loaded" {
 
 test "fbx model: the skinned mesh lands on the skeleton, not around it" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const path: []const u8 = "assets/Geno.fbx";
-    var fh: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch |err| switch (err) {
-        error.FileNotFound => {
-            std.log.warn("(fixture {s} not present; skipping)", .{path});
-            return;
-        },
-        else => return err,
-    };
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
 
     var loaded: FbxModel = try loadFbxModel(gpa, bytes, .{});
     defer unloadFbxModel(gpa, loaded);
@@ -9273,33 +9231,13 @@ test "zm: matFromQuat and rotate agree about direction" {
 
 test "fbx model: the character skinned by a FOREIGN clip stays the size of that clip's skeleton" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var fh: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno.fbx", .{}) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => return err,
-    };
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
     var loaded: FbxModel = try loadFbxModel(gpa, bytes, .{});
     defer unloadFbxModel(gpa, loaded);
 
-    const dance_path: []const u8 = "examples/geno_dance/dance1_20s.bvh";
-    var dh: Io.File = Io.Dir.cwd().openFile(io, dance_path, .{}) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => return err,
-    };
-    defer dh.close(io);
-    const dst: Io.File.Stat = try dh.stat(io);
-    const dbytes: []u8 = try gpa.alloc(u8, dst.size);
-    defer gpa.free(dbytes);
-    _ = try dh.readPositionalAll(io, dbytes, 0);
-    var dance_data: codecs.bvh.Data = try codecs.bvh.parse(gpa, dbytes, null);
+    const dbytes: []const u8 = assets.dance1_from_20s.bytes();
+    var dance_data: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dbytes);
     defer dance_data.deinit();
     const dance: BvhSkeletalClip = try loadBvhSkeletalClip(gpa, dance_data);
     defer unloadBvhSkeletalClip(gpa, dance);
@@ -9413,15 +9351,7 @@ test "zm: mulMat and mulMatVec compose in the order the skinning path assumes" {
 
 test "fbx model: the bind pose is the pose the MESH is in" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var fh: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno.fbx", .{}) catch return;
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
     var loaded: FbxModel = try loadFbxModel(gpa, bytes, .{});
     defer unloadFbxModel(gpa, loaded);
 
@@ -9503,15 +9433,7 @@ test "fbx model: the bind pose is the pose the MESH is in" {
 
 test "fbx model: a second, unrelated rig loads and binds correctly too" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var fh: Io.File = Io.Dir.cwd().openFile(io, "assets/Drop_Kick.fbx", .{}) catch return;
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.drop_kick_fbx.bytes();
 
     var loaded: FbxModel = try loadFbxModel(gpa, bytes, .{});
     defer unloadFbxModel(gpa, loaded);
@@ -9608,15 +9530,7 @@ fn countOpposedNormals(mesh: Mesh) usize {
 
 test "fbx model: recomputing normals fixes a mesh whose stored ones oppose their winding" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var fh: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno.fbx", .{}) catch return;
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
 
     // * MEASURED, NOT ASSUMED. `Geno.fbx` stores normals that oppose their triangle's winding
     // on 52.6% of faces; `Drop_Kick.fbx` does so on 0.0%. That renders as dark banding across
@@ -9635,12 +9549,7 @@ test "fbx model: recomputing normals fixes a mesh whose stored ones oppose their
     try d3_expect(countOpposedNormals(fixed.model.meshes[0]) < 10);
 
     // And a mesh whose normals were already consistent must be left alone by the default path.
-    var kh: Io.File = Io.Dir.cwd().openFile(io, "assets/Drop_Kick.fbx", .{}) catch return;
-    defer kh.close(io);
-    const kst: Io.File.Stat = try kh.stat(io);
-    const kbytes: []u8 = try gpa.alloc(u8, kst.size);
-    defer gpa.free(kbytes);
-    _ = try kh.readPositionalAll(io, kbytes, 0);
+    const kbytes: []const u8 = assets.drop_kick_fbx.bytes();
     const mixamo: FbxModel = try loadFbxModel(gpa, kbytes, .{});
     defer unloadFbxModel(gpa, mixamo);
     try d3_expectEqual(@as(usize, 0), countOpposedNormals(mixamo.model.meshes[0]));
@@ -9648,26 +9557,12 @@ test "fbx model: recomputing normals fixes a mesh whose stored ones oppose their
 
 test "skinning: a normal follows its bone's rotation, not just the position" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var fh: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno.fbx", .{}) catch return;
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
     const loaded: FbxModel = try loadFbxModel(gpa, bytes, .{ .recompute_normals = true });
     defer unloadFbxModel(gpa, loaded);
 
-    var dh: Io.File =
-        Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer dh.close(io);
-    const dst: Io.File.Stat = try dh.stat(io);
-    const db: []u8 = try gpa.alloc(u8, dst.size);
-    defer gpa.free(db);
-    _ = try dh.readPositionalAll(io, db, 0);
-    var dd: codecs.bvh.Data = try codecs.bvh.parse(gpa, db, null);
+    const db: []const u8 = assets.dance1_from_20s.bytes();
+    var dd: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, db);
     defer dd.deinit();
     const dance: BvhSkeletalClip = try loadBvhSkeletalClip(gpa, dd);
     defer unloadBvhSkeletalClip(gpa, dance);
@@ -9748,15 +9643,7 @@ test "skinning: a normal follows its bone's rotation, not just the position" {
 
 test "fbx model: load-time scale moves mesh and bind together, not one of them" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var fh: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno.fbx", .{}) catch return;
-    defer fh.close(io);
-    const st: Io.File.Stat = try fh.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, st.size);
-    defer gpa.free(bytes);
-    _ = try fh.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
 
     // ** THE FAILURE THIS EXISTS TO CATCH: scaling the mesh but not the bind pose (or vice
     // versa). Skinning composes mesh, bind and animated pose; scale a subset and the character

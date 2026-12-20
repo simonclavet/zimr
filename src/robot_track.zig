@@ -7321,6 +7321,10 @@ pub fn freeDrift(gpa: Allocator, drift: Drift) void {
 const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
+/// The captures the tests retarget, as their baked takes, and the stance they start from (`test_assets` in
+/// build.zig) - the tests' alone: a program that reaches this file has no `assets` module, and needs none, since it
+/// compiles no `test` block.
+const assets = @import("assets");
 
 const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
 
@@ -11253,25 +11257,11 @@ pub fn evenStarts(gpa: Allocator, clip: *const dance.Clip, every: usize) ![]usiz
     return starts;
 }
 
-fn readAll(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
-
-/// Any clip in `assets/lafan1/`, retargeted onto a floating flex2 and filtered at 5 Hz.
-fn loadClip(gpa: Allocator, io: Io, path: []const u8, seconds: f32) !dance.Clip {
-    const capture_bytes: []u8 = try readAll(gpa, io, path);
-    defer gpa.free(capture_bytes);
-    const rest_bytes: []u8 = try readAll(gpa, io, "assets/lafan1/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, capture_bytes, null);
+/// Any LAFAN1 capture of the tests' `assets`, as its baked take, retargeted onto a floating flex2 and filtered at 5 Hz.
+fn loadClip(gpa: Allocator, baked_take: []const u8, seconds: f32) !dance.Clip {
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, baked_take);
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.lafan1_geno_stance.bytes(), null);
     defer rest.deinit();
     var floating: Rig = undefined;
     try floating.init(gpa, 1.0 / 60.0);
@@ -11645,10 +11635,7 @@ test "robot_track: the judge - the same starts every time, identical twice, ever
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 10.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 10.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -12084,8 +12071,8 @@ test "robot_track: a bounded action moves every body a bounded amount" {
 }
 
 /// The walk clip, retargeted onto flex2 and filtered, as every tracking test wants it.
-fn loadWalk(gpa: Allocator, io: Io) !dance.Clip {
-    return loadClip(gpa, io, "assets/lafan1/walk1_subject2.bvh", 10.0);
+fn loadWalk(gpa: Allocator) !dance.Clip {
+    return loadClip(gpa, assets.walk.bytes(), 10.0);
 }
 
 test "robot_track: the servo on a fixed base - computed torque against the PD law" {
@@ -12099,10 +12086,7 @@ test "robot_track: the servo on a fixed base - computed torque against the PD la
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var clip: dance.Clip = loadWalk(gpa, io) catch return error.SkipZigTest;
+    var clip: dance.Clip = try loadWalk(gpa);
     defer clip.deinit();
 
     var rig: Rig = undefined;
@@ -12420,10 +12404,7 @@ test "robot_track: reference-state initialisation lands on the clip" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var clip: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 4.0) catch
-        return error.SkipZigTest;
+    var clip: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 4.0);
     defer clip.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -12463,9 +12444,6 @@ test "robot_track: the reference through the floor, left alone or lifted clear" 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
     defer rig.deinit();
@@ -12487,17 +12465,17 @@ test "robot_track: the reference through the floor, left alone or lifted clear" 
     const dense: []f32 = try gpa.alloc(f32, m.dof_count * m.dof_count);
     defer gpa.free(dense);
 
-    const walk_path: []const u8 = "assets/lafan1/walk1_subject2.bvh";
-    const get_up_path: []const u8 = "assets/lafan1/fallAndGetUp2_subject2.bvh";
-    for ([_][]const u8{ walk_path, get_up_path }) |path| {
+    const Capture = struct { name: []const u8, baked_take: []const u8 };
+    const get_up: Capture = .{ .name = "fall_and_get_up", .baked_take = assets.fall_and_get_up.bytes() };
+    for ([_]Capture{ .{ .name = "walk", .baked_take = assets.walk.bytes() }, get_up }) |capture| {
         // The decision's premises - left alone the clip is buried, one offset floats it - are the get-up's: it
         // lies on the floor for seconds, so its deepest frames sit far below its typical one. A walk's frames all
         // sit within a centimetre of each other, so one offset lifts it clear without floating it far, and how
         // deep or how far is a fact about the capture, not about lifting.
-        const lies_down: bool = eql(u8, path, get_up_path);
+        const lies_down: bool = eql(u8, capture.name, get_up.name);
         const names = [_][]const u8{ "as retargeted", "lifted clear ", "lifted per frame" };
         for (0..3) |option| {
-            var clip: dance.Clip = loadClip(gpa, io, path, 12.0) catch return error.SkipZigTest;
+            var clip: dance.Clip = try loadClip(gpa, capture.baked_take, 12.0);
             defer clip.deinit();
             var lift: f32 = 0.0;
             if (option == 1) {
@@ -12556,7 +12534,7 @@ test "robot_track: the reference through the floor, left alone or lifted clear" 
             }
             report.print("\n  the floor {s}, {s}: reference deepest {d:.3} m, typical frame {d:.3} m; " ++
                 "sim reaches {d:.3} m; pose error {d:.4} m (lift {d:.3} m)\n", .{
-                std.fs.path.basename(path),
+                capture.name,
                 names[option],
                 reference_deepest,
                 typical,
@@ -12733,10 +12711,7 @@ test "robot_track: a fleet tracks, falls, is shoved, and records all of it" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 10.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 10.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -12834,14 +12809,9 @@ test "robot_track: a record remembers which clip it was tracking" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var short: dance.Clip = loadClip(gpa, io, "assets/lafan1/walk1_subject2.bvh", 3.0) catch
-        return error.SkipZigTest;
+    var short: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 3.0);
     defer short.deinit();
-    var long: dance.Clip = loadClip(gpa, io, "assets/lafan1/run1_subject2.bvh", 12.0) catch
-        return error.SkipZigTest;
+    var long: dance.Clip = try loadClip(gpa, assets.run.bytes(), 12.0);
     defer long.deinit();
     try expect(long.frame_count > short.frame_count + 100);
     var rig: Rig = undefined;
@@ -12910,10 +12880,7 @@ test "robot_track: the drift harness, checked with sources that need no training
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 12.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 12.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -12983,10 +12950,7 @@ test "robot_track: skipping a forward pass that is already current changes nothi
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 6.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 6.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -13037,10 +13001,7 @@ test "robot_track: the root assist holds the character up, and nothing at zero" 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 8.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 8.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -13123,10 +13084,7 @@ test "robot_track: a push changes the whole body's velocity by its speed, in its
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 4.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 4.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -13163,10 +13121,7 @@ test "robot_track: the recovery probe - a nudge kept more often than a hard push
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 10.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 10.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -13229,10 +13184,7 @@ test "robot_track: a fleet that restarts nothing lives on after its losses, and 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 10.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 10.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);
@@ -13291,10 +13243,7 @@ test "robot_track: rows after a loss are flagged, policy windows never start on 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    var walk: dance.Clip = loadClip(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", 10.0) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadClip(gpa, assets.walk.bytes(), 10.0);
     defer walk.deinit();
     var rig: Rig = undefined;
     try rig.init(gpa, 1.0 / 60.0);

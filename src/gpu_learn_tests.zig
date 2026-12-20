@@ -21,6 +21,8 @@ const latent_kit = @import("robot_latent_kit.zig");
 const rbt = @import("robot");
 const kit_mlp = @import("kit_mlp.zig");
 const bmpc = @import("robot_bmpc.zig");
+/// The walk's text and Geno's bind pose the flow tests read (`test_assets` in build.zig).
+const assets = @import("assets");
 
 const Allocator = std.mem.Allocator;
 const expect = std.testing.expect;
@@ -7780,20 +7782,6 @@ test "gpu learn: the pose autoencoder's loss kernels - the reference's four loss
     try expectApproxEqAbs(arriving[2] - zero_change_slope, dacts[latent_gradient_at + 2], 1.0e-6);
 }
 
-/// The text of a file under the working directory, from `gpa` - or the test skipped where it is not there.
-fn readMotionFile(gpa: Allocator, path: []const u8) ![]u8 {
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var file: Io.File = Io.Dir.cwd().openFile(io, path, .{}) catch return error.SkipZigTest;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
-
 /// A ROW OF THE DATA AT ANOTHER SPEED ON THE HOST, as `timescale_rows` reads it: frame `frame` of the window, the
 /// motion `frame` x speed frames' time after its first - between the lower row and the upper where that is not whole,
 /// a contact the nearer's - a pushed window's push still held at that frame added to every number but a contact and
@@ -9284,8 +9272,7 @@ test "gpu learn: the pose autoencoder learns the walk, and a flow over its laten
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
-    defer gpa.free(source);
+    const source: []const u8 = assets.walk_bvh.bytes();
     var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
@@ -9638,8 +9625,7 @@ test "gpu learn: the chunk code learns the walk, and a flow over its codes rolls
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
-    defer gpa.free(source);
+    const source: []const u8 = assets.walk_bvh.bytes();
     var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
@@ -10188,8 +10174,7 @@ test "gpu learn: the weighted PCA latent - the walk's principal axes, its poses 
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
-    defer gpa.free(source);
+    const source: []const u8 = assets.walk_bvh.bytes();
     var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
@@ -10531,8 +10516,7 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
-    defer gpa.free(source);
+    const source: []const u8 = assets.walk_bvh.bytes();
     var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
@@ -10715,8 +10699,7 @@ test "gpu learn: the kinematic flow learns a walk's next frames - its loss falls
     const rollout_frames: usize = rollout_shape.frames;
     var motion: character_flow.Motion = try .init(gpa, prepared.skeleton.jointCount(), rollout_frames, 1.0 / 60.0);
     defer motion.deinit(gpa);
-    const bind_source: []u8 = try readMotionFile(gpa, "src/tests/fixtures/robot/geno_bind.bvh");
-    defer gpa.free(bind_source);
+    const bind_source: []const u8 = assets.geno_bind.bytes();
     const feet: character_flow.FeetRig = try .ofSkeleton(gpa, prepared.skeleton, bind_source, .{});
     const shown: character_flow_kit.PoseDisplay = .{ .smoothing = rollout_noise.smoothing, .feet = feet };
     // Every number inside the takes (above): every frame holds a pose, and every frame is decoded.
@@ -10912,8 +10895,7 @@ test "decodePoseRollout: a rollout that leaves the takes is decoded to its last 
     // axis - this test's first form, which passed on the unfixed decode, showed it; its second form, the hips far
     // away, crashed it with the night's own assert.)
     const gpa: Allocator = testing_allocator;
-    const source: []u8 = try readMotionFile(gpa, "assets/lafan1/walk1_subject2.bvh");
-    defer gpa.free(source);
+    const source: []const u8 = assets.walk_bvh.bytes();
     var take: character_flow.Take = try character_flow.readTake(gpa, source, .{});
     defer take.deinit(gpa);
     var prepared: character_flow.PreparedTake = try character_flow.prepareTake(gpa, take, .{});
@@ -10946,8 +10928,7 @@ test "decodePoseRollout: a rollout that leaves the takes is decoded to its last 
     diverged_pose[hips_first + 1] = -1.0e10;
     diverged_pose[hips_first + 2] = 1.0e10;
     // The two displays: raw, and the tracker's - the reference controller's smoothing, the feet locked on Geno's floor.
-    const bind_source: []u8 = try readMotionFile(gpa, "src/tests/fixtures/robot/geno_bind.bvh");
-    defer gpa.free(bind_source);
+    const bind_source: []const u8 = assets.geno_bind.bytes();
     const feet: character_flow.FeetRig = try .ofSkeleton(gpa, prepared.skeleton, bind_source, .{});
     const rollout_noise: character_flow_kit.RolloutNoise = .{};
     const raw: character_flow_kit.PoseDisplay = .{};

@@ -39,7 +39,6 @@ const _f32 = zm._f32;
 const Vec = zm.Vec;
 const vec = zm.vec;
 const expect = std.testing.expect;
-const Io = std.Io;
 const Random = std.Random;
 const testing_allocator = std.testing.allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -202,21 +201,18 @@ const dance = @import("robot_dance.zig");
 const codecs = @import("codecs.zig");
 const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
+/// The walk the check trains on (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has
+/// no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const Host = compute_host.Compute(zn_mlp);
 
 const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
 
-/// The baked walk (`zig build clip-bake`): retargeted, filtered and lifted exactly as these tests once
+/// The baked walk (`flex2_walk` in assets/assets.zon): retargeted, filtered and lifted exactly as these tests once
 /// did at startup, so the same clip - without half a minute of inverse kinematics before every test.
-fn loadBakedWalk(gpa: Allocator, io: Io) !dance.Clip {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, "assets/lafan1/walk1_subject2.zclip", .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return dance.Clip.fromBytes(gpa, bytes);
+fn loadBakedWalk(gpa: Allocator) !dance.Clip {
+    return dance.Clip.fromBytes(gpa, assets.flex2_walk.bytes());
 }
 
 test "robot_world: the model predicts, and a planner acts through it" {
@@ -231,9 +227,6 @@ test "robot_world: the model predicts, and a planner acts through it" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
     defer doc.deinit();
@@ -245,8 +238,7 @@ test "robot_world: the model predicts, and a planner acts through it" {
     defer imported.deinit();
     const m: *rbt.Model = &imported.model;
 
-    var walk: dance.Clip = loadBakedWalk(gpa, io) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadBakedWalk(gpa);
     defer walk.deinit();
     var scratch_data: rbt.Data = try .init(gpa, m);
     defer scratch_data.deinit();
@@ -727,9 +719,6 @@ test "robot_world: D15 - the latent model against the structured one, on the sam
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);
     defer doc.deinit();
@@ -740,8 +729,7 @@ test "robot_world: D15 - the latent model against the structured one, on the sam
     var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, mjcf_options);
     defer imported.deinit();
     const m: *rbt.Model = &imported.model;
-    var walk: dance.Clip = loadBakedWalk(gpa, io) catch
-        return error.SkipZigTest;
+    var walk: dance.Clip = try loadBakedWalk(gpa);
     defer walk.deinit();
     var scratch_data: rbt.Data = try .init(gpa, m);
     defer scratch_data.deinit();

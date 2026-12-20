@@ -235,7 +235,9 @@ const mjcf = @import("mjcf.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
 const zrl = @import("zrl");
 const report = @import("test_report.zig");
-const Io = std.Io;
+/// Geno's dance clip, the tests' (`test_assets` in build.zig) - the tests' alone: a program that reaches this file has
+/// no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -258,16 +260,7 @@ const GenoDance = struct {
             .imported = undefined,
             .clip = undefined,
         };
-        var threaded: Io.Threaded = .init(gpa, .{});
-        defer threaded.deinit();
-        const io: Io = threaded.io();
-        var clip_file: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_ppo/dance.zclip", .{}) catch
-            return error.SkipZigTest;
-        defer clip_file.close(io);
-        const clip_info: Io.File.Stat = try clip_file.stat(io);
-        const clip_bytes: []u8 = try gpa.alloc(u8, clip_info.size);
-        defer gpa.free(clip_bytes);
-        _ = try clip_file.readPositionalAll(io, clip_bytes, 0);
+        const clip_bytes: []const u8 = assets.geno_dance.bytes();
         setup.document = try codecs.xml.parse(gpa, @embedFile("tests/fixtures/robot/geno.xml"), null);
         errdefer setup.document.deinit();
         setup.robot = try mjcf.readRobot(gpa, &setup.document);

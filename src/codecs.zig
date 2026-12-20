@@ -18044,6 +18044,9 @@ pub const bvh = struct {
 };
 
 const bvh_synth = @import("bvh_synth.zig");
+/// The captures and characters the BVH and FBX tests read (`test_assets` in build.zig) - the tests' alone: a program
+/// that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const bvh_expect = std.testing.expect;
 const bvh_expectError = expectError;
 const bvh_expectApproxEqAbs = expectApproxEqAbs;
@@ -18119,11 +18122,12 @@ fn bvhReferenceKinematics(gpa: Allocator, d: bvh.Data, frame: usize) ![]const [3
     return gp;
 }
 
-/// Read a fixture, or skip the test when it is absent.
+/// Read a fixture, or skip the test when it is absent - left for the three DISABLED tests below.
 ///
-/// Every fixture reached by an ENABLED test is TRACKED, in `assets/` - a fresh clone runs
-/// them with nothing to download. That was not always true: the capture bundle used to sit in
-/// an untracked `intake/`, so a clone had the tests but not the data and most quietly skipped.
+/// Every fixture an ENABLED test reads is a row of `assets/assets.zon`, embedded through the tests' `assets` module
+/// (`test_assets` in build.zig, Dec 19): a missing file stops the build instead of passing a test, and nothing reads
+/// the working directory. Before that, every one was TRACKED in `assets/` and read from here; before THAT, the capture
+/// bundle sat in an untracked `intake/`, so a clone had the tests but not the data and most quietly skipped.
 ///
 /// Three files were judged not worth their size and are NOT vendored. Each cost more than the
 /// rest of `assets/` combined would have:
@@ -18265,12 +18269,7 @@ test "bvh: a baked take refuses other bytes - another magic, a cut file - and a 
 
 test "bvh: 2FeetJump baked - 2575 frames at 120 fps load back value for value" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/0005_2FeetJump001.bvh");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.two_feet_jump_bvh.bytes();
     var parsed: bvh.Data = try bvh.parse(gpa, bytes, null);
     defer parsed.deinit();
     const baked: []u8 = try bvh.bakeTake(gpa, parsed, bvh_test_md5s);
@@ -18283,12 +18282,7 @@ test "bvh: 2FeetJump baked - 2575 frames at 120 fps load back value for value" {
 
 test "bvh: dance1 - 6 channels on every joint, ZYX order" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/dance1_subject2_300.bvh");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_300_frames_bvh.bytes();
     var d: bvh.Data = try bvh.parse(gpa, bytes, null);
     defer d.deinit();
 
@@ -18319,12 +18313,7 @@ test "bvh: dance1 - 6 channels on every joint, ZYX order" {
 
 test "bvh: 2FeetJump - 6/3 layout, XYZ order, 120fps" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/0005_2FeetJump001.bvh");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.two_feet_jump_bvh.bytes();
     var d: bvh.Data = try bvh.parse(gpa, bytes, null);
     defer d.deinit();
 
@@ -18528,12 +18517,7 @@ test "bvh: parse -> encode -> parse is lossless for every generated variant" {
 
 test "bvh: round trip survives a real capture, tiny values and all" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/0005_2FeetJump001.bvh");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.two_feet_jump_bvh.bytes();
     var first: bvh.Data = try bvh.parse(gpa, bytes, null);
     defer first.deinit();
     const text: []u8 = try bvh.encode(gpa, first);
@@ -19133,12 +19117,7 @@ test "fbx anim: sampling frame 0 tightens Head to the BVH golden value" {
 
 test "bvh fromFbx: the FBX of the same capture yields the BVH's own skeleton and pose" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19196,12 +19175,7 @@ test "bvh fromFbx: the FBX of the same capture yields the BVH's own skeleton and
 
 test "bvh fromFbx: the converted clip round-trips through encode, like any other BVH" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19220,12 +19194,7 @@ test "bvh fromFbx: the converted clip round-trips through encode, like any other
 
 test "bvh fromFbx: a static-mesh FBX reports NoSkeleton rather than inventing one" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/sample.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.static_mesh_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19320,12 +19289,7 @@ test "fbx: a deep or cyclic hierarchy cannot run away" {
 
 test "fbx: takes are enumerable, with names and declared bounds" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19340,12 +19304,7 @@ test "fbx: takes are enumerable, with names and declared bounds" {
 
 test "fbx: filtering by take gives the same pose when there is only one" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/dance1_subject2.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.dance1_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19430,12 +19389,7 @@ test "fbx: an optical marker capture is not mistaken for a skeleton" {
 
 test "bvh fromFbx: a bind-pose rig keeps its root joint" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/Geno.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19534,12 +19488,7 @@ test "bvh fromFbx: a blend-shape rig has no skeleton, and group Nulls are not bo
 
 test "fbx: a Mixamo export picks the take that has the animation, not take 0" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/Drop_Kick.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.drop_kick_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19575,12 +19524,7 @@ test "fbx: a Mixamo export picks the take that has the animation, not take 0" {
 
 test "fbx: a Mixamo rig has no container node, and its names nearly overflow BoneInfo" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/Drop_Kick.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.drop_kick_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19639,12 +19583,7 @@ fn fbx_firstGeometry(scene: *const fbx.Scene) ?fbx.Object {
 
 test "fbx mesh: quads triangulate, corners weld, and the counts are exact" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/Geno.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19692,12 +19631,7 @@ test "fbx mesh: quads triangulate, corners weld, and the counts are exact" {
 
 test "fbx mesh: a mixed quad/triangle mesh triangulates to the right count" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/Drop_Kick.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.drop_kick_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19750,12 +19684,7 @@ test "fbx mesh: a malformed geometry is refused rather than half-read" {
 
 test "fbx skin: every vertex gets normalised weights over real joints" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/Geno.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 
@@ -19823,12 +19752,7 @@ test "fbx skin: every vertex gets normalised weights over real joints" {
 
 test "fbx skin: the joint map is the SAME numbering the skeleton uses" {
     const gpa: Allocator = testing_allocator;
-    const maybe: ?[]u8 = try bvh_readFixture(gpa, "assets/Geno.fbx");
-    if (maybe == null) {
-        return;
-    }
-    const bytes: []u8 = maybe.?;
-    defer gpa.free(bytes);
+    const bytes: []const u8 = assets.geno_fbx.bytes();
     var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
     defer scene.deinit();
 

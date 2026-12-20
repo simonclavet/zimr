@@ -656,3 +656,46 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   `assets` modules; robot_clip_bake.zig and robot_geno's baking test retired in favour of the rows; the trainer and
   vk_host_test onto the table (after the night). Then the moves of assets/lafan1 and the robots (D5).
 
+* Dec 19 (branch, evening) - S3's TEST HALF, part 1 (Simon: "Yes, go ahead with the S3 test half"). One `tests` module
+  (`test_assets` in build.zig, 31 rows) handed to every test binary that compiles the files whose tests read assets:
+  the fast roots' (`FastTestWiring.test_assets`), the engine's (`HostTestWiring.test_assets`, and wgpu-diff's), and the
+  clip baker's tests - now on a module of their own, filtered to the baker's two (the baker reaches robot_dance,
+  robot_track, robot_geno and robot_mjcf by path, so `asset-corpus` had been running all their tests in ReleaseFast).
+  An `@import("assets")` that only test code reaches costs a program nothing: Zig resolves it only where a test
+  block is analysed (checked on this compiler: an exe with one builds, its test binary without the module does not).
+  * NOT EMBEDDED, MEASURED: the first version embedded every row as the pages do, and the robot family's test binary
+    came to 1.6 GB (robot_ppo_track_tests' 1.0 GB) - Windows refused to start either (`InvalidExe`). A test binary
+    holds the tests of every file its root reaches by path, so every test's assets were in each. Zig's own x86-64
+    backend, the quick tests' (Debug): a 9 MB file embedded in an empty test made 80 MB of binary against 21 MB
+    without (stripped, 69 MB; LLVM, 11 MB). So the tests' module (`AssetPipeline.testModule`) gives each row as an
+    `Asset` whose `bytes()` reads the baked file from the path the build gives (an options module, `addOptionPath`:
+    the maker records each file's contents, so a changed file reruns its tests), once per process, from the page
+    allocator; a file that cannot be read panics with its row and path, and a take's header is held to its row's
+    options MD5 there, as the pages' module does at compile time.
+  * Rows added: files `humanoid_xml`, `geno_xml`, `lafan1_geno_stance` (not geno_stance: another skeleton),
+    `two_feet_jump_bvh`, `dance1_300_frames_bvh`, `dance1_fbx`, `static_mesh_fbx`, `walk_bvh`, `fall_and_get_up_bvh`
+    (text, for `character_flow.readTake`, which reads text and feeds the trainer - unchanged until after the night);
+    takes `run`, `dance2` (whole, for robot_dance's reference set and robot_track).
+  * dance1_20s.bvh PROVED the `dance1_from_20s` row's window before any test moved to it: a temporary test held its
+    parse to frames 1200 to 1799 of dance1_subject2's, value for value (passed; one frame earlier failed on its own
+    line), and bake_take's read-back holds the baked take to the same window. So the tests that parsed it load the
+    baked take (`codecs.bvh.loadBakedTake`). examples/geno_track/walk.bvh is assets/lafan1/walk1_subject2.bvh byte
+    for byte (one MD5).
+  * Converted: robot_mjcf (38 reads), draw3d (12), codecs (16 - its three disabled tests keep `bvh_readFixture`, for
+    fixtures that are not vendored), ragdoll_bvh_test, robot_dance (`Dance` without its bytes; the reference set on
+    the four takes), robot_latent and robot_world (the baked walk), robot_latent_kit_tests (`FleetSetup.initFrom` takes
+    the clip's bytes; its missing-file test now holds bytes that are no clip to `error.NotABakedClip`, leaking
+    nothing), robot_bmpc_dance, robot_control (its fixtures `@embedFile`d, as the file's other tests do),
+    robot_track and robot_ppo_track_tests (`loadClip` on a baked take), gpu_learn_tests and character_flow (the walk's
+    and get-up's text). Every `catch return error.SkipZigTest` / `catch return` on a missing file went with its read:
+    a missing asset now panics with its row and path. Counts held to the files before conversion: robot_mjcf 81 pass
+    4 skip, codecs 221/5, robot_dance 92/11 - each the same before and after.
+  * Checked: the 13 converted roots and the robot union, 2,144 tests passed, 210 skipped, 203/203 steps; `check`
+    (every test and tool compiled) 853/853; the slow tests that read the new takes - robot_dance's reference set
+    (`run`, `dance2`) and robot_track's "a record remembers which clip" (`run`) - pass; lint clean; `asset-corpus`
+    35 rows, 0 notes after the refresh (no clip file changed).
+  * LEFT for part 2, waiting for the night and the robotgpu session's word (their files): robot_geno's ~50 reads
+    (`readAsset`: geno.xml, the whole LAFAN1 captures, walk.bvh, its clips) and `GenoTask.init` with its callers in
+    robot_dynaflow_tests; robot_geno's baking test and robot_clip_bake.zig retired; robot_mocap_tutorial (its page
+    teaches reading a capture's TEXT - Simon's call: the baked take, or the text through a `files` row); then
+    examples/geno_dance/dance1_20s.bvh and examples/geno_track/walk.bvh deleted.

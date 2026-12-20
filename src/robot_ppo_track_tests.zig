@@ -54,33 +54,21 @@ const Random = std.Random;
 const DefaultPrng = Random.DefaultPrng;
 
 const flex2_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex2.xml");
+/// The captures the tests track, as their baked takes, and Geno's model and poses (`test_assets` in build.zig).
+const assets = @import("assets");
 
-fn readAll(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
-
-/// The capture's first `frame_count` frames (all it has, if fewer), retargeted onto this model and filtered.
+/// The capture's first `frame_count` frames (all it has, if fewer) - a baked take of the tests' `assets` -
+/// retargeted onto this model and filtered.
 fn loadClip(
     gpa: Allocator,
-    io: Io,
     m: *rbt.Model,
     names: []const []const u8,
-    path: []const u8,
+    baked_take: []const u8,
     frame_count: usize,
 ) !dance.Clip {
-    const capture_bytes: []u8 = try readAll(gpa, io, path);
-    defer gpa.free(capture_bytes);
-    const rest_bytes: []u8 = try readAll(gpa, io, "assets/lafan1/Geno_stance.bvh");
-    defer gpa.free(rest_bytes);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, capture_bytes, null);
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, baked_take);
     defer capture.deinit();
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.lafan1_geno_stance.bytes(), null);
     defer rest.deinit();
     // The retarget counts in seconds and rounds down: half a frame more lands it on `frame_count` exactly.
     const seconds: f32 = (_f32(frame_count) + 0.5) * capture.frame_time;
@@ -99,8 +87,7 @@ const Setup = struct {
     fn init(
         setup: *Setup,
         gpa: Allocator,
-        io: Io,
-        path: []const u8,
+        baked_take: []const u8,
         first: usize,
     ) !void {
         // whole-init-first: the whole struct first - defaults applied, every field named.
@@ -124,7 +111,7 @@ const Setup = struct {
         // was most of each test's 6.4 s in Debug (T2b, Dec 9). The clip stands on the median of its frames' lowest
         // foot points (`dance.RetargetOptions.ground`), so the window now stands on those of the frames up to it.
         const retargeted_frames: usize = first + window_frames + 60;
-        var whole: dance.Clip = try loadClip(gpa, io, m, setup.imported.names, path, retargeted_frames);
+        var whole: dance.Clip = try loadClip(gpa, m, setup.imported.names, baked_take, retargeted_frames);
         defer whole.deinit();
         setup.clip = try whole.window(first, window_frames);
         errdefer setup.clip.deinit();
@@ -154,10 +141,8 @@ test "robot_sac_track: every row of SAC's replay is exactly the task's transitio
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -226,10 +211,8 @@ test "robot_sac_track: every row of SAC's replay is exactly the task's transitio
 
 fn expectSacLearns(n_step: usize, normalize: bool) !void {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -284,10 +267,8 @@ test "robot_track_env: PPO through TrackEnv matches a bare TrackEnv, decision fo
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -372,10 +353,8 @@ test "robot_ppo_track: an untrained policy is the servo, and the wiring says so"
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -436,10 +415,8 @@ test "robot_ppo_track: a show lives, a physics step at a time, exactly what eval
     // physics steps acts as `evaluate` does over `decisions` decisions - the same starts, the same mean actions,
     // the same filter - so it must count the same exposure and the same failures, exactly.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -488,7 +465,7 @@ test "robot_ppo_track: a checkpoint carries a run on exactly" {
     defer threaded.deinit();
     const io: Io = threaded.io();
     var setup: Setup = undefined;
-    setup.init(gpa, io, "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -550,10 +527,8 @@ test "robot_ppo_track: a sliced batch, and weights that travel as bytes" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -660,7 +635,7 @@ test "robot_ppo_track: a sliced batch, and weights that travel as bytes" {
 /// One chunk of a long training run: resume, learn for `seconds`, save, and append the learning
 /// curve to a CSV beside the checkpoint so the run's history survives every restart.
 fn trainChunk(
-    clip_path: []const u8,
+    baked_take: []const u8,
     first: usize,
     name: []const u8,
     seconds: f32,
@@ -670,7 +645,7 @@ fn trainChunk(
     defer threaded.deinit();
     const io: Io = threaded.io();
     var setup: Setup = undefined;
-    try setup.init(gpa, io, clip_path, first);
+    try setup.init(gpa, baked_take, first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -756,7 +731,7 @@ test "robot_ppo_track: train chunk - the get-up" {
     if (!enabled) {
         return error.SkipZigTest;
     }
-    try trainChunk("assets/lafan1/fallAndGetUp2_subject2.bvh", getup_first, "ppo_getup", 180.0);
+    try trainChunk(assets.fall_and_get_up.bytes(), getup_first, "ppo_getup", 180.0);
 }
 
 test "robot_ppo_track: train chunk - the walk control" {
@@ -765,7 +740,7 @@ test "robot_ppo_track: train chunk - the walk control" {
     if (!enabled) {
         return error.SkipZigTest;
     }
-    try trainChunk("assets/lafan1/walk1_subject2.bvh", walk_first, "ppo_walk", 180.0);
+    try trainChunk(assets.walk.bytes(), walk_first, "ppo_walk", 180.0);
 }
 
 test "robot_ppo_track: Geno holds the T-pose - the model-free baseline (S2b)" {
@@ -788,12 +763,10 @@ test "robot_ppo_track: Geno holds the T-pose - the model-free baseline (S2b)" {
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const io: Io = threaded.io();
-    const model_text: []u8 = readAll(gpa, io, geno.model_fixture_path) catch return error.SkipZigTest;
-    defer gpa.free(model_text);
-    const bind_text: []u8 = try readAll(gpa, io, "src/tests/fixtures/robot/geno_bind.bvh");
-    defer gpa.free(bind_text);
-    const stance_text: []u8 = try readAll(gpa, io, "src/tests/fixtures/robot/geno_stance.bvh");
-    defer gpa.free(stance_text);
+    const model_text: []const u8 = assets.geno_xml.bytes();
+    const bind_text: []const u8 = assets.geno_bind.bytes();
+    // The fixture's stance is assets/Geno_stance.bvh byte for byte (the same MD5).
+    const stance_text: []const u8 = assets.geno_stance.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1154,10 +1127,8 @@ test "PolicyShow: a PPO trainer's policy, shown without its trainer, lives what 
     // actions, the exposure and the failures must be the same. A trainer that has collected a few decisions first,
     // so its normaliser has statistics to normalise by. CONTROL: one weight changed, the actions differ.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -1260,10 +1231,8 @@ test "PolicyShow: where episodes do not restart, a fall is counted once, however
     // step that lost a reference held at the step before. Ten seconds, two characters: the show's count is the
     // number of such steps, and far fewer than the steps lost.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const names: []const []const u8 = setup.imported.names;
@@ -1310,10 +1279,8 @@ test "judgePolicy: zero weights are judged as the servo alone, twice the same; a
     // the same: nothing is random. And a policy that pushes every joint to its limit must be judged otherwise than the
     // servo: the instrument can tell controllers apart.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const names: []const []const u8 = setup.imported.names;
@@ -1359,10 +1326,8 @@ test "judgePolicy: a judgement's sums are its starts' own - each start judged al
     // sums of the single judgements are the judgement of them all. A start that reached the clip's end tracked a
     // share of exactly one - the check that the steps available from a start are counted right.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const names: []const []const u8 = setup.imported.names;
@@ -1447,10 +1412,8 @@ test "track.judge: its falls, and the reference lost by the task's own limits be
     //
     // And the servo must lose the reference before it falls on some start, or the two counts were never told apart.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const task: track.Task = (Options{}).task;
@@ -1566,10 +1529,8 @@ test "Fleet: a lost character lives on through its aftermath - the failure once,
     // steps - every one in its aftermath, rewarded, no further failure - and ends at the 30th as `.aftermath`, the
     // state it ended in captured, its failures still one; the step after, it is in a fresh episode.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -1644,10 +1605,8 @@ test "Fleet: a fall's own state recorded - one decision lived on after it, then 
     // and the episode ends at that decision (`End.aftermath`), its next record a new segment's. A policy's start is
     // never drawn after a loss.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -1746,10 +1705,8 @@ test "Fleet: the deviation end - a root moved off its reference ends its episode
     // other, whose fall reads only the root's height and tilt, does not; character 1, left on its reference, goes on
     // in both.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const clips = [_]*const dance.Clip{&setup.clip};
@@ -1793,10 +1750,8 @@ test "probePolicy: a policy probed where some starts have no room - it acts on t
     // start's four, must act on the fleet it is given and no more: the probe completes, and every band pushes only
     // starts with room.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var setup: Setup = undefined;
-    setup.init(gpa, threaded.io(), "assets/lafan1/walk1_subject2.bvh", walk_first) catch return error.SkipZigTest;
+    try setup.init(gpa, assets.walk.bytes(), walk_first);
     defer setup.deinit();
     const m: *rbt.Model = &setup.imported.model;
     const names: []const []const u8 = setup.imported.names;

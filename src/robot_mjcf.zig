@@ -21,7 +21,6 @@ const splat = zm.splat;
 const vec_zero = zm.vec_zero;
 const length3 = zm.length3;
 const allocPrint = std.fmt.allocPrint;
-const Io = std.Io;
 const ArrayList = std.ArrayList;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const testing_allocator = std.testing.allocator;
@@ -757,6 +756,9 @@ pub fn applyKeyframe(model: *const rbt.Model, data: *rbt.Data, key: mjcf.Keyfram
 // =============================================================================
 
 const robot_scene = @import("robot_scene.zig");
+/// The captures and models the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this
+/// file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectError = std.testing.expectError;
@@ -1700,20 +1702,8 @@ test "** a standing Go1: PGS stops short of tolerance, Newton reaches it, both s
 
 test "retarget: the LAFAN1 match table resolves against humanoid.xml, and the fit is measurable" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid.xml",
-        .{},
-    ) catch return;
-    defer file.close(io);
-    const stat: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, stat.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.humanoid_xml.bytes();
 
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
@@ -1778,19 +1768,7 @@ test "retarget: the LAFAN1 match table resolves against humanoid.xml, and the fi
 
 test "retarget: humanoid.xml's three-hinge hip fits exactly; its one-hinge knee reports its loss" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid.xml",
-        .{},
-    ) catch return;
-    defer file.close(io);
-    const stat: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, stat.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, bytes, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1928,21 +1906,9 @@ pub fn tPoseGlobalRotations(
 
 test "retarget: the real dance drives humanoid.xml, and every joint reports what it could not do" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
     // ---- the robot ----
-    var xml_file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "src/tests/fixtures/robot/humanoid.xml",
-        .{},
-    ) catch return;
-    defer xml_file.close(io);
-    const xml_stat: Io.File.Stat = try xml_file.stat(io);
-    const xml_bytes: []u8 = try gpa.alloc(u8, xml_stat.size);
-    defer gpa.free(xml_bytes);
-    _ = try xml_file.readPositionalAll(io, xml_bytes, 0);
+    const xml_bytes: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xml_bytes, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -1953,17 +1919,8 @@ test "retarget: the real dance drives humanoid.xml, and every joint reports what
     defer data.deinit();
 
     // ---- the capture ----
-    var bvh_file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "examples/geno_dance/dance1_20s.bvh",
-        .{},
-    ) catch return;
-    defer bvh_file.close(io);
-    const bvh_stat: Io.File.Stat = try bvh_file.stat(io);
-    const bvh_bytes: []u8 = try gpa.alloc(u8, bvh_stat.size);
-    defer gpa.free(bvh_bytes);
-    _ = try bvh_file.readPositionalAll(io, bvh_bytes, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bvh_bytes, null);
+    const bvh_bytes: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, bvh_bytes);
     defer capture.deinit();
 
     const human_joint_count: usize = capture.joints.len;
@@ -1998,16 +1955,7 @@ test "retarget: the real dance drives humanoid.xml, and every joint reports what
     //
     // * `Geno_stance.bvh` is that T-pose - the same 75-joint LAFAN1 skeleton the capture uses,
     // which is precisely why GenoView ships it beside the bind.
-    var tpose_file: Io.File = Io.Dir.cwd().openFile(
-        io,
-        "assets/Geno_stance.bvh",
-        .{},
-    ) catch return;
-    defer tpose_file.close(io);
-    const tpose_stat: Io.File.Stat = try tpose_file.stat(io);
-    const tpose_bytes: []u8 = try gpa.alloc(u8, tpose_stat.size);
-    defer gpa.free(tpose_bytes);
-    _ = try tpose_file.readPositionalAll(io, tpose_bytes, 0);
+    const tpose_bytes: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tpose_bytes, null);
     defer tpose.deinit();
 
@@ -2142,16 +2090,8 @@ test "retarget: the real dance drives humanoid.xml, and every joint reports what
 
 test "humanoid.xml rests its LEGS in a T-pose and its ARMS on a diagonal" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -2163,12 +2103,7 @@ test "humanoid.xml rests its LEGS in a T-pose and its ARMS on a diagonal" {
     @memcpy(data.joint_positions, imported.model.reference_joint_positions);
     rbt.kinematics(&imported.model, &data);
 
-    var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-    defer tf.close(io);
-    const ts: Io.File.Stat = try tf.stat(io);
-    const tb: []u8 = try gpa.alloc(u8, ts.size);
-    defer gpa.free(tb);
-    _ = try tf.readPositionalAll(io, tb, 0);
+    const tb: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
     defer tpose.deinit();
 
@@ -2701,16 +2636,8 @@ fn humanBoneDirection(positions: []const rbt.Vec, from: usize, to: usize) ?rbt.V
 
 test "the robot's RIGHT FOREARM follows the capture's, across the clip" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -2720,21 +2647,11 @@ test "the robot's RIGHT FOREARM follows the capture's, across the clip" {
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
-    var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-    defer tf.close(io);
-    const tsz: Io.File.Stat = try tf.stat(io);
-    const tb: []u8 = try gpa.alloc(u8, tsz.size);
-    defer gpa.free(tb);
-    _ = try tf.readPositionalAll(io, tb, 0);
+    const tb: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
     defer tpose.deinit();
 
@@ -2993,15 +2910,7 @@ test "the robot's RIGHT FOREARM follows the capture's, across the clip" {
 
 test "fitBodyRotation PRESERVES a bone's aim on a 2-DOF shoulder - the hypothesis was wrong" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -3170,16 +3079,8 @@ fn vecLen(v: rbt.Vec) f32 {
 
 test "SCORECARD: torso, then upper arm, then elbow, then twist - in dependency order" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -3189,21 +3090,11 @@ test "SCORECARD: torso, then upper arm, then elbow, then twist - in dependency o
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
-    var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-    defer tf.close(io);
-    const tsz: Io.File.Stat = try tf.stat(io);
-    const tb: []u8 = try gpa.alloc(u8, tsz.size);
-    defer gpa.free(tb);
-    _ = try tf.readPositionalAll(io, tb, 0);
+    const tb: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
     defer tpose.deinit();
 
@@ -3685,16 +3576,8 @@ test "SCORECARD: torso, then upper arm, then elbow, then twist - in dependency o
 
 test "which spine joint should drive the torso: measured by SHOULDER OFFSET, not by name" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -3706,12 +3589,7 @@ test "which spine joint should drive the torso: measured by SHOULDER OFFSET, not
     @memcpy(data.joint_positions, imported.model.reference_joint_positions);
     rbt.kinematics(&imported.model, &data);
 
-    var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-    defer tf.close(io);
-    const tsz: Io.File.Stat = try tf.stat(io);
-    const tb: []u8 = try gpa.alloc(u8, tsz.size);
-    defer gpa.free(tb);
-    _ = try tf.readPositionalAll(io, tb, 0);
+    const tb: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
     defer tpose.deinit();
     const hn: usize = tpose.joints.len;
@@ -3788,16 +3666,8 @@ test "which spine joint should drive the torso: measured by SHOULDER OFFSET, not
 
 test "INVARIANT: world_rot_robot == world_rot_src * R_twist, the reference's own guarantee" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -3807,21 +3677,11 @@ test "INVARIANT: world_rot_robot == world_rot_src * R_twist, the reference's own
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
-    var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-    defer tf.close(io);
-    const tsz: Io.File.Stat = try tf.stat(io);
-    const tb: []u8 = try gpa.alloc(u8, tsz.size);
-    defer gpa.free(tb);
-    _ = try tf.readPositionalAll(io, tb, 0);
+    const tb: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
     defer tpose.deinit();
 
@@ -3971,16 +3831,8 @@ fn bodyRestPosition(m: *const rbt.Model, body: usize) rbt.Vec {
 
 test "ARM FOCUS: five frames, torso and right arm, per-joint and per-frame" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -3990,21 +3842,11 @@ test "ARM FOCUS: five frames, torso and right arm, per-joint and per-frame" {
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
-    var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-    defer tf.close(io);
-    const tsz: Io.File.Stat = try tf.stat(io);
-    const tb: []u8 = try gpa.alloc(u8, tsz.size);
-    defer gpa.free(tb);
-    _ = try tf.readPositionalAll(io, tb, 0);
+    const tb: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
     defer tpose.deinit();
 
@@ -4489,15 +4331,7 @@ test "ARM FOCUS: five frames, torso and right arm, per-joint and per-frame" {
 
 test "MINIMAL: setting the elbow hinge bends the arm by that angle" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -4589,16 +4423,8 @@ test "MINIMAL: setting the elbow hinge bends the arm by that angle" {
 
 test "TORSO FOCUS: spine and shoulder axis, five frames, orientation only" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -4608,13 +4434,8 @@ test "TORSO FOCUS: spine and shoulder axis, five frames, orientation only" {
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
     const hn: usize = capture.joints.len;
@@ -4747,9 +4568,6 @@ test "TORSO FOCUS: spine and shoulder axis, five frames, orientation only" {
 fn runCoreRetarget(flex_model: bool) !void {
     std.log.debug("=== {s} ===", .{if (flex_model) "humanoid_flex.xml" else "humanoid.xml"});
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
 
     // -- *** BOTH MODELS, SAME CODE, SAME CAPTURE --
     //
@@ -4757,16 +4575,7 @@ fn runCoreRetarget(flex_model: bool) !void {
     // number improves, the stock robot's range was the constraint; if it does not, the
     // constraint is structural and no range edit reaches it.** Running both here means the
     // comparison cannot drift.
-    const model_path: []const u8 = if (flex_model)
-        "src/tests/fixtures/robot/humanoid_flex2.xml"
-    else
-        "src/tests/fixtures/robot/humanoid.xml";
-    var xf: Io.File = Io.Dir.cwd().openFile(io, model_path, .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = if (flex_model) assets.humanoid_flex2_xml.bytes() else assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -4776,13 +4585,8 @@ fn runCoreRetarget(flex_model: bool) !void {
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
     const hn: usize = capture.joints.len;
@@ -4913,12 +4717,7 @@ fn runCoreRetarget(flex_model: bool) !void {
     const rest_rot_t: []rbt.Quat = try gpa.alloc(rbt.Quat, hn);
     defer gpa.free(rest_rot_t);
     {
-        var tf2: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-        defer tf2.close(io);
-        const ts2: Io.File.Stat = try tf2.stat(io);
-        const tb2: []u8 = try gpa.alloc(u8, ts2.size);
-        defer gpa.free(tb2);
-        _ = try tf2.readPositionalAll(io, tb2, 0);
+        const tb2: []const u8 = assets.geno_stance.bytes();
         var tpose2: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb2, null);
         defer tpose2.deinit();
         poseFromBvhFrame(&tpose2, 0, rest_pos_t, rest_rot_t);
@@ -5712,15 +5511,7 @@ test "TORSO+PELVIS through the pipeline: two directions each, then IK for positi
 
 test "MINIMAL: two-bone through the shoulder places the hand on the target" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -5818,15 +5609,7 @@ test "MINIMAL: two-bone through the shoulder places the hand on the target" {
 
 test "MINIMAL: what the ankle's two DOF can actually do to the sole" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var xf: Io.File = Io.Dir.cwd().openFile(io, "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -5900,18 +5683,7 @@ test "MINIMAL: what the ankle's two DOF can actually do to the sole" {
 
 fn frame166(flex: bool) !void {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var xf: Io.File = Io.Dir.cwd().openFile(io, if (flex)
-        "src/tests/fixtures/robot/humanoid_flex2.xml"
-    else
-        "src/tests/fixtures/robot/humanoid.xml", .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = if (flex) assets.humanoid_flex2_xml.bytes() else assets.humanoid_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -5921,13 +5693,8 @@ fn frame166(flex: bool) !void {
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
     const hn: usize = capture.joints.len;
@@ -6105,16 +5872,7 @@ fn runWholeBody(
     _ = axis_weight;
     std.log.debug("=== position pull {d:.2} ===", .{position_pull});
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const flex2_path: []const u8 = "src/tests/fixtures/robot/humanoid_flex2.xml";
-    var xf: Io.File = Io.Dir.cwd().openFile(io, flex2_path, .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_flex2_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -6124,13 +5882,8 @@ fn runWholeBody(
     var data: rbt.Data = try .init(gpa, &imported.model);
     defer data.deinit();
 
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
     const hn: usize = capture.joints.len;
@@ -6189,12 +5942,7 @@ fn runWholeBody(
     var rest_sole_world: rbt.Vec = vec(1, 0, 0);
     {
         const yz_r: rbt.Quat = quatFromAxisAngle(vec(1, 0, 0), 1.5707963);
-        var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-        defer tf.close(io);
-        const ts: Io.File.Stat = try tf.stat(io);
-        const tb: []u8 = try gpa.alloc(u8, ts.size);
-        defer gpa.free(tb);
-        _ = try tf.readPositionalAll(io, tb, 0);
+        const tb: []const u8 = assets.geno_stance.bytes();
         var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
         defer tpose.deinit();
         poseFromBvhFrame(&tpose, 0, pos, rot);
@@ -7248,16 +6996,8 @@ test "WHOLE BODY: one point-cloud solve against six sequential mechanisms" {
 
 test "SOURCE: does the capture's forearm rotation carry twist at all?" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var cf: Io.File = Io.Dir.cwd().openFile(io, "examples/geno_dance/dance1_20s.bvh", .{}) catch return;
-    defer cf.close(io);
-    const cs: Io.File.Stat = try cf.stat(io);
-    const cb: []u8 = try gpa.alloc(u8, cs.size);
-    defer gpa.free(cb);
-    _ = try cf.readPositionalAll(io, cb, 0);
-    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, cb, null);
+    const cb: []const u8 = assets.dance1_from_20s.bytes();
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, cb);
     defer capture.deinit();
 
     const hn: usize = capture.joints.len;
@@ -7343,16 +7083,7 @@ test "SOURCE: does the capture's forearm rotation carry twist at all?" {
 
 test "SCALE: is the robot bigger than the scaled capture, bone by bone?" {
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const flex2_path: []const u8 = "src/tests/fixtures/robot/humanoid_flex2.xml";
-    var xf: Io.File = Io.Dir.cwd().openFile(io, flex2_path, .{}) catch return;
-    defer xf.close(io);
-    const xs: Io.File.Stat = try xf.stat(io);
-    const xb: []u8 = try gpa.alloc(u8, xs.size);
-    defer gpa.free(xb);
-    _ = try xf.readPositionalAll(io, xb, 0);
+    const xb: []const u8 = assets.humanoid_flex2_xml.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, xb, null);
     defer doc.deinit();
     var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
@@ -7360,12 +7091,7 @@ test "SCALE: is the robot bigger than the scaled capture, bone by bone?" {
     var imported: Imported = try build(gpa, &robot, .{});
     defer imported.deinit();
 
-    var tf: Io.File = Io.Dir.cwd().openFile(io, "assets/Geno_stance.bvh", .{}) catch return;
-    defer tf.close(io);
-    const ts: Io.File.Stat = try tf.stat(io);
-    const tb: []u8 = try gpa.alloc(u8, ts.size);
-    defer gpa.free(tb);
-    _ = try tf.readPositionalAll(io, tb, 0);
+    const tb: []const u8 = assets.geno_stance.bytes();
     var tpose: codecs.bvh.Data = try codecs.bvh.parse(gpa, tb, null);
     defer tpose.deinit();
 

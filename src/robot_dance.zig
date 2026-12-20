@@ -54,7 +54,6 @@ const cross = zm.cross;
 const _f64 = zm._f64;
 const _isize = zm._isize;
 const expectEqual = std.testing.expectEqual;
-const Io = std.Io;
 const Random = std.Random;
 const testing_allocator = std.testing.allocator;
 const eql = std.mem.eql;
@@ -1361,6 +1360,9 @@ pub fn worstBodyErrorDeg(
 const robot_mjcf = @import("robot_mjcf.zig");
 const mjcf = @import("mjcf.zig");
 const zimrphysics = @import("zimrphysics.zig");
+/// The captures and clips the tests read (`test_assets` in build.zig) - the tests' alone: a program that reaches this
+/// file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const expect = std.testing.expect;
 
 /// A model loaded from MJCF text, optionally with its root welded to the world.
@@ -1418,46 +1420,21 @@ const Loaded = struct {
 
 const flex_xml: []const u8 = @embedFile("tests/fixtures/robot/humanoid_flex.xml");
 
-/// The clip and T-pose the dance examples use, read at test time (skipped when absent).
-fn readFile(
-    gpa: Allocator,
-    io: Io,
-    path: []const u8,
-) ![]u8 {
-    var file: Io.File = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    errdefer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
-    return bytes;
-}
-
+/// The clip and T-pose the dance examples use: the 20 s dance as its baked take, Geno's stance as its text, both from
+/// the tests' `assets`.
 const Dance = struct {
-    clip_bytes: []u8,
-    tpose_bytes: []u8,
     capture: codecs.bvh.Data,
     tpose: codecs.bvh.Data,
 
-    fn load(
-        gpa: Allocator,
-        io: Io,
-        d: *Dance,
-    ) !void {
-        d.clip_bytes = try readFile(gpa, io, "examples/geno_dance/dance1_20s.bvh");
-        errdefer gpa.free(d.clip_bytes);
-        d.tpose_bytes = try readFile(gpa, io, "assets/Geno_stance.bvh");
-        errdefer gpa.free(d.tpose_bytes);
-        d.capture = try codecs.bvh.parse(gpa, d.clip_bytes, null);
+    fn load(gpa: Allocator, d: *Dance) !void {
+        d.capture = try codecs.bvh.loadBakedTake(gpa, assets.dance1_from_20s.bytes());
         errdefer d.capture.deinit();
-        d.tpose = try codecs.bvh.parse(gpa, d.tpose_bytes, null);
+        d.tpose = try codecs.bvh.parse(gpa, assets.geno_stance.bytes(), null);
     }
 
-    fn deinit(d: *Dance, gpa: Allocator) void {
+    fn deinit(d: *Dance) void {
         d.tpose.deinit();
         d.capture.deinit();
-        gpa.free(d.tpose_bytes);
-        gpa.free(d.clip_bytes);
     }
 };
 
@@ -1571,11 +1548,9 @@ test "robot_dance: the retargeted dance's TARGETS - does the IK reach them, are 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     const Case = struct {
         xml: []const u8,
         label: []const u8,
@@ -1642,11 +1617,9 @@ test "robot_dance: following the retargeted dance LOCALLY - fixed base, both eng
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     const dt: f32 = 1.0 / 60.0;
     const frequency: f32 = 20.0;
 
@@ -1994,11 +1967,9 @@ test "robot_dance: B3 the PUPPET - and how much of the balance demand filtering 
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     const dt: f32 = 1.0 / 60.0;
 
     for ([_][]const u8{ flex_xml, flex2_xml }, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
@@ -2073,11 +2044,9 @@ test "robot_dance: are the reference's FEET on the floor?" {
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     for ([_][]const u8{ flex_xml, flex2_xml }, [_][]const u8{ "humanoid_flex", "humanoid_flex2" }) |xml, label| {
         var model: Loaded = undefined;
         try Loaded.load(gpa, &model, xml, false, 1.0 / 60.0);
@@ -2279,11 +2248,9 @@ test "robot_dance: R0 - the free root on a FLOOR, assisted, the assist scaled to
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     var model: Loaded = undefined;
     try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
     defer model.deinit(gpa);
@@ -2505,11 +2472,9 @@ test "robot_dance: W1.0 - the dance reference, audited before anything learns fr
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     var model: Loaded = undefined;
     try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
     defer model.deinit(gpa);
@@ -2691,11 +2656,9 @@ test "robot_dance: T1a - the conversion keeps the capture's handedness in every 
     // of 600 frames - a dancer's foot pointing backwards flips the triple product legitimately,
     // so that measured the choreography, not the conversion. Cheap: no retargeting.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     var model: Loaded = undefined;
     try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
     defer model.deinit(gpa);
@@ -2758,11 +2721,9 @@ test "robot_dance: T1b - the retarget through the old mirror cannot fit; through
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     var model: Loaded = undefined;
     try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
     defer model.deinit(gpa);
@@ -2856,11 +2817,9 @@ test "robot_dance: T0 - the capture's rest pose, retargeted, points every limb w
     // not hard-coded angles, so it holds for a T- or an A-pose alike. Plus the handedness of
     // the result (T1's triple product, on the ROBOT this time).
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     var model: Loaded = undefined;
     try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
     defer model.deinit(gpa);
@@ -3634,11 +3593,9 @@ test "robot_dance: D1 - the right elbow, ranged hinge against ball, on the dance
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
     var dance: Dance = undefined;
-    Dance.load(gpa, threaded.io(), &dance) catch return error.SkipZigTest;
-    defer dance.deinit(gpa);
+    try Dance.load(gpa, &dance);
+    defer dance.deinit();
     const hinge: []const u8 = "<joint name=\"elbow_right\" axis=\"0 -1 1\" class=\"elbow\"/>";
     const ball: []const u8 = "<joint name=\"elbow_right\" type=\"ball\"/>";
     const ball_xml: []u8 = try std.mem.replaceOwned(u8, gpa, flex2_xml, hinge, ball);
@@ -3726,20 +3683,16 @@ test "robot_dance: the reference set - four clips retargeted onto flex2 and audi
         return error.SkipZigTest;
     }
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    const clips = [_][]const u8{
-        "assets/lafan1/walk1_subject2.bvh",
-        "assets/lafan1/run1_subject2.bvh",
-        "assets/lafan1/dance2_subject2.bvh",
-        "assets/lafan1/fallAndGetUp2_subject2.bvh",
+    const Reference = struct { name: []const u8, baked_take: []const u8 };
+    const references = [_]Reference{
+        .{ .name = "walk", .baked_take = assets.walk.bytes() },
+        .{ .name = "run", .baked_take = assets.run.bytes() },
+        .{ .name = "dance2", .baked_take = assets.dance2.bytes() },
+        .{ .name = "fall_and_get_up", .baked_take = assets.fall_and_get_up.bytes() },
     };
     // The stance cut the same way the clips were (fingers dropped), because the rest pose has to be
     // the capture's own skeleton.
-    const rest_bytes: []u8 = readFile(gpa, io, "assets/lafan1/Geno_stance.bvh") catch return error.SkipZigTest;
-    defer gpa.free(rest_bytes);
-    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, rest_bytes, null);
+    var rest: codecs.bvh.Data = try codecs.bvh.parse(gpa, assets.lafan1_geno_stance.bytes(), null);
     defer rest.deinit();
     var model: Loaded = undefined;
     try Loaded.load(gpa, &model, flex2_xml, false, 1.0 / 60.0);
@@ -3748,10 +3701,8 @@ test "robot_dance: the reference set - four clips retargeted onto flex2 and audi
     const names: []const []const u8 = model.imported.names;
     var d: rbt.Data = try .init(gpa, m);
     defer d.deinit();
-    for (clips) |path| {
-        const bytes: []u8 = readFile(gpa, io, path) catch return error.SkipZigTest;
-        defer gpa.free(bytes);
-        var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, bytes, null);
+    for (references) |reference| {
+        var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, reference.baked_take);
         defer capture.deinit();
         var raw: Clip = try retargetClip(gpa, m, names, &capture, &rest, .{ .seconds = 20.0 });
         defer raw.deinit();
@@ -3767,7 +3718,7 @@ test "robot_dance: the reference set - four clips retargeted onto flex2 and audi
         }
         report.print("\n  {s}: {d} frames; residual mean {d:.3} m, worst {d:.3}; range excess {d}; " ++
             "sign flips {d}; worst jump {d:.3} rad ({s}); deepest below the floor {d:.3} m\n", .{
-            std.fs.path.basename(path),
+            reference.name,
             audit.frames,
             audit.residual_mean,
             audit.residual_worst,
@@ -3794,16 +3745,7 @@ test "robot_dance: the get-up reference on the robot - are its feet flat when th
     // 30.3 degrees of foot error, and 11-13 remains on good frames). This says what that leaves in the
     // clip the training page actually uses: the BAKED get-up, lift and all.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var file: Io.File = Io.Dir.cwd().openFile(io, "examples/getup_train/getup.zclip", .{}) catch
-        return error.SkipZigTest;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.flex2_getup.bytes();
     var clip: Clip = try .fromBytes(gpa, bytes);
     defer clip.deinit();
 
@@ -3912,16 +3854,7 @@ test "robot_dance: a clip at another speed - landing frames the clip's own, the 
     //     second (1 - t) times it.
     // Within bars set from this measurement - the worst found: places and hinges 3.7e-7, arcs 6.6e-7 rad.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
-    var file: Io.File = Io.Dir.cwd().openFile(io, "examples/getup_train/getup.zclip", .{}) catch
-        return error.SkipZigTest;
-    defer file.close(io);
-    const info: Io.File.Stat = try file.stat(io);
-    const bytes: []u8 = try gpa.alloc(u8, info.size);
-    defer gpa.free(bytes);
-    _ = try file.readPositionalAll(io, bytes, 0);
+    const bytes: []const u8 = assets.flex2_getup.bytes();
     var clip: Clip = try .fromBytes(gpa, bytes);
     defer clip.deinit();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, flex2_xml, null);

@@ -41,6 +41,8 @@ const track_resident = @import("robot_track_resident.zig");
 const track_gradient = @import("robot_track_gradient.zig");
 const robotgpu = @import("robotgpu.zig");
 const dance = @import("robot_dance.zig");
+/// The baked clips the fleets run on (`test_assets` in build.zig).
+const assets = @import("assets");
 const latent = @import("robot_latent.zig");
 const compute_host = @import("compute_host.zig");
 const kit_mod = @import("robot_latent_kit.zig");
@@ -1170,9 +1172,6 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
     // the same code on the same numbers - what this checks is the ADDRESSING (slots, rows, lockstep),
     // which is where a bug in resident data would hide.
     const gpa: Allocator = testing_allocator;
-    var threaded: Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io: Io = threaded.io();
     const codecs = @import("codecs.zig");
     const mjcf = @import("mjcf.zig");
     const robot_mjcf = @import("robot_mjcf.zig");
@@ -1190,17 +1189,7 @@ test "robot_latent_kit: the resident tables and ring hold exactly what the CPU w
     var imported: robot_mjcf.Imported = try robot_mjcf.build(gpa, &robot, options);
     defer imported.deinit();
     const m: *rbt.Model = &imported.model;
-    const baked: []u8 = blk: {
-        var file: Io.File = Io.Dir.cwd().openFile(io, "examples/getup_train/getup.zclip", .{}) catch
-            return error.SkipZigTest;
-        defer file.close(io);
-        const info: Io.File.Stat = try file.stat(io);
-        const bytes: []u8 = try gpa.alloc(u8, info.size);
-        _ = try file.readPositionalAll(io, bytes, 0);
-        break :blk bytes;
-    };
-    defer gpa.free(baked);
-    var clip: dance.Clip = try .fromBytes(gpa, baked);
+    var clip: dance.Clip = try .fromBytes(gpa, assets.flex2_getup.bytes());
     defer clip.deinit();
     const fleet: *track.Fleet = try .init(gpa, m, &.{&clip}, .{ .envs = 4, .capacity = 32 });
     defer fleet.deinit();
@@ -1319,25 +1308,15 @@ pub const FleetSetup = struct {
     actions_buffer: []f32,
 
     pub fn init(self: *FleetSetup, gpa: Allocator) !void {
-        return self.initFrom(gpa, "examples/getup_train/getup.zclip");
+        return self.initFrom(gpa, assets.flex2_getup.bytes());
     }
 
     /// The same robot on TWO clips - the get-up pages' get-up and their dance - each character keeping one
     /// (`track.ClipAssignment.by_character`): character i on clip i mod 2.
     pub fn initTwoClips(self: *FleetSetup, gpa: Allocator) !void {
-        try self.initFrom(gpa, "examples/getup_train/getup.zclip");
+        try self.initFrom(gpa, assets.flex2_getup.bytes());
         errdefer self.deinit();
-        var threaded: Io.Threaded = .init(gpa, .{});
-        defer threaded.deinit();
-        const io: Io = threaded.io();
-        var file: Io.File = Io.Dir.cwd().openFile(io, "examples/getup_train/dance.zclip", .{}) catch
-            return error.SkipZigTest;
-        defer file.close(io);
-        const info: Io.File.Stat = try file.stat(io);
-        const baked: []u8 = try gpa.alloc(u8, info.size);
-        defer gpa.free(baked);
-        _ = try file.readPositionalAll(io, baked, 0);
-        self.second_clip = try dance.Clip.fromBytes(gpa, baked);
+        self.second_clip = try dance.Clip.fromBytes(gpa, assets.flex2_dance.bytes());
         // A fleet of both, replacing the one-clip fleet.
         self.fleet.deinit();
         const m: *rbt.Model = &self.imported.model;
@@ -1348,16 +1327,13 @@ pub const FleetSetup = struct {
         });
     }
 
-    /// Everything built here is released again if a later step fails - including the skip when the
-    /// baked clip is missing, which would otherwise leak the robot and fail the test on leaks
+    /// Everything built here is released again if a later step fails - including bytes that are not a
+    /// baked clip, which would otherwise leak the robot and fail the test on leaks
     /// instead of skipping it.
-    fn initFrom(self: *FleetSetup, gpa: Allocator, clip_path: []const u8) !void {
+    fn initFrom(self: *FleetSetup, gpa: Allocator, baked_clip: []const u8) !void {
         const codecs = @import("codecs.zig");
         const mjcf = @import("mjcf.zig");
         const robot_mjcf = @import("robot_mjcf.zig");
-        var threaded: Io.Threaded = .init(gpa, .{});
-        defer threaded.deinit();
-        const io: Io = threaded.io();
         // whole-init-first: the whole struct first - defaults applied, every field named.
         self.* = .{
             .gpa = undefined,
@@ -1386,14 +1362,7 @@ pub const FleetSetup = struct {
         self.imported = try robot_mjcf.build(gpa, &self.robot, options);
         errdefer self.imported.deinit();
         const m: *rbt.Model = &self.imported.model;
-        var file: Io.File = Io.Dir.cwd().openFile(io, clip_path, .{}) catch
-            return error.SkipZigTest;
-        defer file.close(io);
-        const info: Io.File.Stat = try file.stat(io);
-        const baked: []u8 = try gpa.alloc(u8, info.size);
-        defer gpa.free(baked);
-        _ = try file.readPositionalAll(io, baked, 0);
-        self.clip = try dance.Clip.fromBytes(gpa, baked);
+        self.clip = try dance.Clip.fromBytes(gpa, baked_clip);
         errdefer self.clip.deinit();
         self.fleet = try track.Fleet.init(gpa, m, &.{&self.clip}, .{ .envs = 4, .capacity = 32 });
         errdefer self.fleet.deinit();
@@ -3225,12 +3194,12 @@ test "robot_latent_kit: the policy's gradient through the root's cost is its los
     try expectRootGradientsAreSlopes(shape, 5e-4);
 }
 
-test "robot_latent_kit: a missing baked clip skips the resident tests cleanly, leaking nothing" {
-    // The error path the setup had no errdefers for: the robot is built, then the clip is not
-    // found. It must come back as a skip with everything released - the testing allocator fails
-    // this test on any leak.
+test "robot_latent_kit: bytes that are not a baked clip fail the setup cleanly, leaking nothing" {
+    // The error path the setup had no errdefers for: the robot is built, then the clip does not
+    // load. It must come back as the clip's own refusal with everything released - the testing
+    // allocator fails this test on any leak.
     var setup: FleetSetup = undefined;
-    try expectError(error.SkipZigTest, setup.initFrom(testing_allocator, "no/such/clip.zclip"));
+    try expectError(error.NotABakedClip, setup.initFrom(testing_allocator, "not a clip"));
 }
 
 test "robot_latent_kit: the exploration noise is centred, has unit spread, and is not correlated" {
