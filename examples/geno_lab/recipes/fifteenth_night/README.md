@@ -3,14 +3,15 @@
 robotgpu_plan.md v9, 4.5 and D28 (Simon, Dec 20: "Yes, run the ladder tonight"). Generation did not stand on the
 fourteenth night (R3; R5: 0 of 200 rollouts stood 20 s), so the night asks why - the cheapest suspects of
 `src/notes/dynaflow_vs_paper.md`, one at a time, each run one change from the one before, read at equal rounds.
-Four queues, one after another (`run_fifteenth.bat`, beside the trainer in zig-out/windows/ninth):
+Four queues, one after another (`run_fifteenth.bat`, beside the trainer in zig-out/windows/ninth) - the get-up run
+FIRST (Simon: "(a) Get-up first", relayed by the PM), so that a night cut short still holds it:
 
 | queue | run | its one change | the question |
 |---|---|---|---|
+| `night15_getup` | 03_getup_database, 3 h | 01's form on the get-ups alone: the get-up clip and the get-up database (four fallAndGetUp takes, 20.8 min), mirrored | 4.8: can DynaFlow+ generate a variety of get-ups from noise, in physics? Judged by GU1, the get-ups from a lying pose |
 | `night15_side` | 00_side_own_pose_filter_off, to round 432 | N14-2 (the own pose, the deviation end) with the filter off | D27's side check: is the filter what the own pose pays for? |
 | `night15_control` | 01_control_ranges_middle, 3 h | N14-2 commanded from the ranges' middle (D27's form) | the form's first reading with the deviation end; the base of 02 and 03 |
 | `night15_filter` | 02_filter_off, 3 h | 01 with the decision filter off (`filter = 1`) | B2: does the filter's lag hold the pose path back? |
-| `night15_getup` | 03_getup_database, 3 h | 01's form on the get-ups alone: the get-up clip and the get-up database (four fallAndGetUp takes, 20.8 min), mirrored | 4.8: can DynaFlow+ generate a variety of get-ups from noise, in physics? Judged by GU1, the get-ups from a lying pose |
 
 THE LAST RUNG SWAPPED (Simon, Dec 20, relayed by the PM: "(a) Swap it in"): the paper's flow times
 (`times/03_flow_times_uniform.zon`, dry-run, kept) move to tomorrow; the get-up run takes their place - the focus Simon

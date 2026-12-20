@@ -1615,3 +1615,8 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   first three rungs only. The robot course's four quotes of robot.zig brought to the cast helpers (6c3dad60 had left
   them behind; doc-sync 0 drifted).
 
+- Dec 20, 15:12: TONIGHT's ORDER - THE GET-UP RUN FIRST (Simon: "(a) Get-up first", relayed by the PM): the focus run
+  ahead of the side check, the control and the filter, so that a night cut short (the twelfth's lid, an update's
+  restart, the GPU's cap) still holds it. Each run starts from scratch: nothing else changes. `run_fifteenth.bat`
+  reordered in the recipes and beside the trainer (CRLF kept), the night's end written in the filter's console.
+

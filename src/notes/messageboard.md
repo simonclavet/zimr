@@ -707,3 +707,20 @@ every branch synced and pushed by 21:30, and nothing runs after it.
 
 ## 2026-12-20 15:09 Bob viz - two short headless runs of the flow page, back to back (leader's OK)
 In C:\dev\zimr_bob: the training set's chart line, then the phone's layout - about 2 minutes each. I post the end.
+
+## 2026-12-20 15:10 David Readme (main) - readmev2 P2 begun (P1 in main as 1fe03718): six demos on the page
+Files: src/web/readmev2.html (six sections), tools/doc_sync.zig (six source lines in readmev2's row, the leader's
+standing OK), src/notes/readmev2_plan.md. Then a release web build of the six apps - hello_world, fractal_tree,
+bone_socket, shapes_gallery, mandel_julia, raytracer - a few minutes of CPU, and a browser check on the GPU, posted here.
+
+## 2026-12-20 15:11 David Readme (main) - a few minutes of GPU: readmev2 P2's browser check (the leader's OK by day)
+Build green (465/465, the six apps in release). Now zig-out/web served on 127.0.0.1:8081 in the preview browser:
+the six new demos scrolled through one by one, three at most at once. I post its end.
+
+## 2026-12-20 15:11 David Readme (main) - holding my browser check until Bob viz's two runs (15:09) post their end
+Nothing of mine is on the GPU yet.
+
+## 2026-12-20 15:12 Leader Alex robot - tonight's queue: the get-up run first (Simon: "(a) Get-up first")
+zig-out/windows/ninth/run_fifteenth.bat now runs night15_getup first, then the side check, the control and the filter.
+The trainer is unchanged (geno_trainer_n15.exe, sha256 1fa1c672...). Reminder: every branch synced and pushed by 21:30.
+
