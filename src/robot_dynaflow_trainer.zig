@@ -52,6 +52,7 @@ const NetworkFile = kit_mlp.NetworkFile;
 const _f32 = zm._f32;
 const assertf = zm.assertf;
 const _f64 = zm._f64;
+const Vec = zm.Vec;
 const pi = zm.pi;
 
 /// DYNAFLOW+ IN A SUPERTRACK RECIPE (DF8): off by default. On, the trainer trains the chunk learner
@@ -118,6 +119,11 @@ pub const Recipe = struct {
     /// rollout's poses against the judged clips' pooled (coverage, density) - G2's three numbers (`G2Reading`). G2
     /// asks 200. 0: none. Commanded by pose only, as `judge_generation`.
     generation_rollouts: u32 = 0,
+    /// GET-UPS FROM NOISE (robotgpu_plan.md v9's 4.8, GU1; `Run.judgeGetUps`, `GetUpProbe`): at each judgement, this
+    /// many characters played FROM NOISE at once from one LYING pose of the judged clips - free, five Euler steps -
+    /// each watched whole, nothing ending its episode: how many stand, how soon, how far apart, and their poses
+    /// against the judged clips'. 0: none.
+    getup_rollouts: u32 = 0,
     /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at the run's last judgement (F4: best of
     /// 1, 8 and 32 is some twelve minutes, too long for every judgement) and in `--judge-saved`, the returns' probe
     /// (`track.probeReturns`: fallen and blended starts beside their twins, no drifted ones - `returns_probe`) on each
@@ -448,6 +454,155 @@ pub const G2Probe = struct {
 
 /// G2's probe as written.
 pub const g2_probe: G2Probe = .{};
+
+/// THE GET-UP PROBE (robotgpu_plan.md v9's 4.8, GU1; `Run.judgeGetUps`): from one LYING pose - the median frame of the
+/// first judged clip that has frames where the reference's head is under `lying_share` of its highest - noises played
+/// free (five Euler steps, no site given), each watched `watch_seconds` WHOLE: nothing ends an episode, neither a fall
+/// nor the deviation end, since a body that gets up leaves every reference it began from. A rollout STANDS where its
+/// head holds `stand_share` of the clip's highest head for `stand_hold_seconds`. `rollouts`: what `--judge-saved`
+/// plays (a run plays its recipe's `getup_rollouts`); `kept_rollouts` of them kept to be watched.
+pub const GetUpProbe = struct {
+    rollouts: u32 = 32,
+    kept_rollouts: u32 = 4,
+    lying_share: f32 = 1.0 / 3.0,
+    stand_share: f32 = (track.ReturnProbe{}).standing_share,
+    stand_hold_seconds: f32 = 1,
+    /// Watched 20 s, as G2's rollouts and the paper's: the get-up clip's own rise from its median lying frame holds its
+    /// stand 6.6 s in, and a lying pose does not say how long the takes lay there - a free generation may lie a while
+    /// before it rises (10 s as first written; N14-2's last policy lay still through all of them, Dec 20).
+    watch_seconds: f32 = 20,
+};
+
+/// The get-up probe as written.
+pub const getup_probe: GetUpProbe = .{};
+
+/// WHERE A GET-UP STARTS (`lyingStart`): the judged clip, its frame, and its reference's highest head.
+const LyingStart = struct {
+    clip: usize,
+    frame: usize,
+    highest_head: f32,
+};
+
+/// WHAT THE SEARCH FOR A LYING START FOUND (`lyingStart`): the start where a clip lies, and in every case the lowest
+/// head the clips' references reach, as a share of each clip's own highest - what a probe that finds none says.
+const LyingSearch = struct {
+    start: ?LyingStart,
+    lowest_share: f32,
+    /// The first clip's reference, as it was read: its frames, its root's lowest and highest place in the model's
+    /// positions (the third number, a free root's height), and its head's lowest and highest.
+    first_frames: usize = 0,
+    first_root_low: f32 = 0,
+    first_root_high: f32 = 0,
+    first_head_low: f32 = 0,
+    first_head_high: f32 = 0,
+};
+
+/// HOW A POLICY GETS UP FROM NOISE (`Run.judgeGetUps`, `GetUpProbe`): `rollouts` characters from one lying pose -
+/// frame `start_frame` of the judged clip `start_clip` - each its own noise, watched `watched_seconds` whole; how many
+/// STOOD, and of those how soon (the mean and the spread of the seconds to the hold's start); THE VARIETY - the mean
+/// distance between the stood ones' roots where each stood, in metres, on the floor; every watched pose against the
+/// judged clips' poses pooled (null where too few were watched to tell); and the first rollouts kept to be watched.
+pub const GetUpRollouts = struct {
+    /// Whether a judged clip lies at all; where none does, nothing was played and `lowest_share` says how low the
+    /// clips' heads go, as a share of their highest.
+    found_lying: bool,
+    lowest_share: f32,
+    search: LyingSearch,
+    rollouts: u32,
+    stood: u32,
+    start_clip: usize,
+    start_frame: usize,
+    watched_seconds: f32,
+    mean_seconds_to_stand: f32,
+    spread_seconds_to_stand: f32,
+    stood_places_apart: f32,
+    coverage: ?zn.CoverageDensity,
+    kept: []KeptRollout,
+    frame_seconds: f32,
+    coordinate_count: usize,
+};
+
+/// LIMITS THAT NEVER END AN EPISODE (`Run.judgeGetUps`): `base` with every distance and angle of `rbt.Termination` past
+/// reach - a body getting up from the floor is far off any reference it began from, and its watch is whole. A body
+/// whose numbers break still ends (`rbt.trackingBroken`).
+fn neverEnding(base: rbt.Termination) rbt.Termination {
+    var never: rbt.Termination = base;
+    const info = @typeInfo(rbt.Termination).@"struct";
+    inline for (info.field_names, info.field_types) |name, field_type| {
+        if (field_type == f32) {
+            @field(never, name) = 1.0e30;
+        }
+    }
+    return never;
+}
+
+/// THE FIRST JUDGED CLIP WITH A LYING REFERENCE, AND ITS MEDIAN LYING FRAME (`GetUpProbe`): of `clips` in order, the
+/// first whose reference's head is under `lying_share` of its highest at a frame an episode may start at (after the
+/// first, a decision before the end) - the median of those frames, the body well down; no start where none lies or the
+/// task names no head, and in every case the lowest head the clips reach (`LyingSearch`). Memory: scratch from `gpa`,
+/// freed.
+fn lyingStart(
+    gpa: Allocator,
+    m: *rbt.Model,
+    clips: []const *const dance.Clip,
+    options: track.Fleet.Options,
+    lying_share: f32,
+) !LyingSearch {
+    var lowest_share: f32 = 1;
+    var first: LyingSearch = .{ .start = null, .lowest_share = 1 };
+    for (clips, 0..) |clip, clip_index| {
+        const no_head: LyingSearch = .{ .start = null, .lowest_share = lowest_share };
+        const heights: []f32 = try track.referenceHeadHeights(gpa, m, clip, options) orelse return no_head;
+        defer gpa.free(heights);
+        var highest_head: f32 = 0;
+        var lowest_head: f32 = zm.floatMax(f32);
+        for (heights) |height| {
+            highest_head = @max(highest_head, height);
+            lowest_head = @min(lowest_head, height);
+        }
+        lowest_share = @min(lowest_share, lowest_head / @max(highest_head, 1.0e-6));
+        if (clip_index == 0) {
+            first.first_frames = clip.frame_count;
+            first.first_head_low = lowest_head;
+            first.first_head_high = highest_head;
+            first.first_root_low = zm.floatMax(f32);
+            first.first_root_high = -zm.floatMax(f32);
+            for (0..clip.frame_count) |frame| {
+                const root_height: f32 = clip.pose(frame)[2];
+                first.first_root_low = @min(first.first_root_low, root_height);
+                first.first_root_high = @max(first.first_root_high, root_height);
+            }
+        }
+        var lying_count: usize = 0;
+        for (heights[1..], 1..) |height, frame| {
+            const is_lying: bool = height < lying_share * highest_head;
+            const leaves_a_decision: bool = frame + options.decide_every < clip.frame_count;
+            if (is_lying and leaves_a_decision) {
+                lying_count += 1;
+            }
+        }
+        if (lying_count == 0) {
+            continue;
+        }
+        // The median lying frame: the (lying_count / 2)-th in order.
+        var seen: usize = 0;
+        for (heights[1..], 1..) |height, frame| {
+            const is_lying: bool = height < lying_share * highest_head;
+            const leaves_a_decision: bool = frame + options.decide_every < clip.frame_count;
+            if (is_lying and leaves_a_decision) {
+                if (seen == lying_count / 2) {
+                    const start: LyingStart = .{ .clip = clip_index, .frame = frame, .highest_head = highest_head };
+                    first.start = start;
+                    first.lowest_share = lowest_share;
+                    return first;
+                }
+                seen += 1;
+            }
+        }
+    }
+    first.lowest_share = lowest_share;
+    return first;
+}
 
 /// HOW G2's ROLLOUTS PLAY (`Run.judgeGenerationRollouts`): `steps` Euler steps from the noise - each told its size
 /// where `tells_jump` (the shortcut's sampler, `Recipe.generation_jumps`) - and whether each rollout is pushed
@@ -1424,6 +1579,203 @@ pub fn Run(comptime M: type) type {
                 .start_frame = start_frame,
                 .watched_seconds = watched_seconds,
                 .watched_decisions = points,
+                .coverage = coverage,
+                .kept = kept,
+                .frame_seconds = seconds_a_decision,
+                .coordinate_count = coordinate_count,
+            };
+            return judged;
+        }
+
+        /// GET-UPS FROM NOISE (robotgpu_plan.md v9's 4.8, GU1; `Recipe.getup_rollouts`, `GetUpProbe`): the policy's
+        /// slow average from noise - t0 = 0, five Euler steps, every site masked - played by `rollouts` characters at
+        /// once from ONE LYING POSE of `clips` (`lyingStart`), each drawing its own noise, the reference held there and
+        /// NOTHING ENDING AN EPISODE (`neverEnding`, no deviation end): each watched `GetUpProbe.watch_seconds` whole.
+        /// A rollout STANDS where its head holds the stand height for the hold; read: how many, how soon, how far apart
+        /// they stood, and every watched pose against `clips`' poses pooled. Null where no clip lies. Memory: the
+        /// judge's fleet in `gpa`, freed; the rest in `arena`.
+        pub fn judgeGetUps(
+            self: *Self,
+            gpa: Allocator,
+            arena: Allocator,
+            clips: []const *const dance.Clip,
+            rollouts: u32,
+        ) !?GetUpRollouts {
+            const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
+                return error.PoseBodiesMissing;
+            };
+            var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            settings.sampler.start_time = 0;
+            settings.sampler.steps = RolloutPlay.five_steps.steps;
+            settings.sampler.tells_jump = false;
+            settings.replan = false;
+            settings.site_mask = dynaflow.no_site;
+            const probe: GetUpProbe = getup_probe;
+            var options: track.Fleet.Options = self.judge_options;
+            options.reference_held = true;
+            options.task.drift_end = (track.Task{}).drift_end;
+            options.task.termination_rule = .task_limits;
+            options.task.termination = neverEnding(options.task.termination);
+            const search: LyingSearch = try lyingStart(arena, self.model, clips, options, probe.lying_share);
+            const lying: LyingStart = search.start orelse {
+                const none_lies: GetUpRollouts = .{
+                    .found_lying = false,
+                    .lowest_share = search.lowest_share,
+                    .search = search,
+                    .rollouts = 0,
+                    .stood = 0,
+                    .start_clip = 0,
+                    .start_frame = 0,
+                    .watched_seconds = 0,
+                    .mean_seconds_to_stand = 0,
+                    .spread_seconds_to_stand = 0,
+                    .stood_places_apart = 0,
+                    .coverage = null,
+                    .kept = &.{},
+                    .frame_seconds = 0,
+                    .coordinate_count = 0,
+                };
+                return none_lies;
+            };
+            const start_clip: *const dance.Clip = clips[lying.clip];
+            const seconds_a_decision: f32 = track.secondsPerDecision(start_clip.frame_time, options.decide_every);
+            const watch_decisions: usize = @round(probe.watch_seconds / seconds_a_decision);
+            const hold_rounded: usize = @round(probe.stand_hold_seconds / seconds_a_decision);
+            const hold_decisions: usize = @max(hold_rounded, 1);
+            options.max_steps = @intCast(watch_decisions + 1);
+            const starts: []usize = try arena.alloc(usize, rollouts);
+            @memset(starts, lying.frame);
+            var judging: track.Judging = try .init(gpa, self.model, start_clip, options, starts);
+            defer judging.deinit();
+            const fleet: *track.Fleet = judging.fleet;
+            var chunk_actor: Actor = try .init(arena, fleet, self.playedPolicy(), settings);
+            const m: *const rbt.Model = fleet.m;
+            const head: usize = try track.headBody(options.task.head_body, options.body_names) orelse return null;
+            const stand_height: f32 = probe.stand_share * lying.highest_head;
+            const simulated: *track.State = try arena.create(track.State);
+            simulated.* = try track.State.init(arena, m.body_count);
+            const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
+            reference.* = try track.ReferenceScratch.init(arena, m);
+            const width: usize = dynaflow.pose_point_width;
+            const generated: []f32 = try arena.alloc(f32, rollouts * watch_decisions * width);
+            const watching: []bool = try arena.alloc(bool, rollouts);
+            @memset(watching, true);
+            // Each rollout's run of decisions with its head up, the decision its hold began where it stood, and its
+            // root's place there.
+            const up_run: []usize = try arena.alloc(usize, rollouts);
+            @memset(up_run, 0);
+            const stood_at: []?usize = try arena.alloc(?usize, rollouts);
+            @memset(stood_at, null);
+            const stood_places: []Vec = try arena.alloc(Vec, rollouts);
+            // The first rollouts kept to be watched, each from its lying start.
+            const coordinate_count: usize = m.coordinate_count;
+            const kept_count: usize = @min(probe.kept_rollouts, rollouts);
+            const kept: []KeptRollout = try arena.alloc(KeptRollout, kept_count);
+            for (kept, 0..) |*one, character| {
+                const room: []f32 = try arena.alloc(f32, (watch_decisions + 1) * coordinate_count);
+                one.* = .{ .positions = room, .frame_count = 0 };
+                one.keep(fleet.data[character].joint_positions[0..coordinate_count]);
+            }
+            var points: usize = 0;
+            for (0..watch_decisions) |decision| {
+                const every_episode_over: bool = judging.advance(chunk_actor.actor(), 1);
+                for (watching, 0..) |*is_watched, character| {
+                    if (!is_watched.*) {
+                        continue;
+                    }
+                    // Only a body whose numbers broke ends: it is watched no more.
+                    if (fleet.dones[character]) {
+                        is_watched.* = false;
+                        continue;
+                    }
+                    track.stateOf(m, &fleet.data[character], simulated);
+                    const point: []f32 = generated[points * width ..][0..width];
+                    dynaflow.posePointInto(simulated.*, fleet.root, fleet.root_facing, pose_bodies, point);
+                    points += 1;
+                    const is_kept: bool = character < kept_count;
+                    if (is_kept) {
+                        kept[character].keep(fleet.data[character].joint_positions[0..coordinate_count]);
+                    }
+                    const head_up: bool = simulated.positions[head][2] >= stand_height;
+                    up_run[character] = if (head_up) up_run[character] + 1 else 0;
+                    const holds_now: bool = up_run[character] >= hold_decisions and stood_at[character] == null;
+                    if (holds_now) {
+                        stood_at[character] = decision + 1 - hold_decisions;
+                        stood_places[character] = simulated.positions[fleet.root];
+                    }
+                }
+                if (every_episode_over) {
+                    break;
+                }
+            }
+            // How many stood, how soon, and how far apart on the floor.
+            var stood: u32 = 0;
+            var seconds_sum: f64 = 0;
+            var seconds_squares: f64 = 0;
+            for (stood_at) |maybe_decision| {
+                if (maybe_decision) |decision| {
+                    const seconds: f64 = _f64(decision + 1) * seconds_a_decision;
+                    stood += 1;
+                    seconds_sum += seconds;
+                    seconds_squares += seconds * seconds;
+                }
+            }
+            const stood_count: f64 = _f64(@max(stood, 1));
+            const mean_seconds: f64 = seconds_sum / stood_count;
+            const spread_squared: f64 = @max(seconds_squares / stood_count - mean_seconds * mean_seconds, 0);
+            var distance_sum: f64 = 0;
+            var pairs: usize = 0;
+            for (stood_at, 0..) |first_at, first| {
+                if (first_at == null) {
+                    continue;
+                }
+                for (stood_at[first + 1 ..], first + 1..) |second_at, second| {
+                    if (second_at == null) {
+                        continue;
+                    }
+                    const apart: Vec = stood_places[first] - stood_places[second];
+                    distance_sum += @sqrt(apart[0] * apart[0] + apart[1] * apart[1]);
+                    pairs += 1;
+                }
+            }
+            const places_apart: f64 = if (pairs > 0) distance_sum / _f64(pairs) else 0;
+            // The data: every judged clip's own poses, a decision's frames apart, pooled.
+            const frames_apart: usize = fleet.options.decide_every;
+            var real_count: usize = 0;
+            for (clips) |clip| {
+                real_count += (clip.frame_count - 1) / frames_apart;
+            }
+            const real: []f32 = try arena.alloc(f32, real_count * width);
+            var real_points: usize = 0;
+            for (clips) |clip| {
+                const clip_points: usize = (clip.frame_count - 1) / frames_apart;
+                for (0..clip_points) |index| {
+                    const frame: u32 = @intCast(1 + index * frames_apart);
+                    const clock: rbt.ReferenceClock = .{ .head = .{ .origin = frame } };
+                    fleet.referenceOfClock(clip, clock, reference);
+                    const point: []f32 = real[real_points * width ..][0..width];
+                    dynaflow.posePointInto(reference.state, fleet.root, fleet.root_facing, pose_bodies, point);
+                    real_points += 1;
+                }
+            }
+            const radii: []f32 = try arena.alloc(f32, real_count);
+            const flags: []f32 = try arena.alloc(f32, real_count);
+            const watched_points: []const f32 = generated[0 .. points * width];
+            const neighbours: usize = coverage_neighbours;
+            const coverage: ?zn.CoverageDensity =
+                zn.coverageDensity(f32, real, watched_points, width, neighbours, radii, flags) catch null;
+            const judged: GetUpRollouts = .{
+                .found_lying = true,
+                .lowest_share = search.lowest_share,
+                .search = search,
+                .rollouts = rollouts,
+                .stood = stood,
+                .start_clip = lying.clip,
+                .start_frame = lying.frame,
+                .watched_seconds = probe.watch_seconds,
+                .mean_seconds_to_stand = @floatCast(mean_seconds),
+                .spread_seconds_to_stand = @floatCast(@sqrt(spread_squared)),
+                .stood_places_apart = @floatCast(places_apart),
                 .coverage = coverage,
                 .kept = kept,
                 .frame_seconds = seconds_a_decision,

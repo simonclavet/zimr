@@ -860,6 +860,14 @@
       "functions": []
     },
     {
+      "name": "motion_matching",
+      "module": "core",
+      "stars": 4,
+      "title": "zimr - motion matching",
+      "description": "flomo's motion matching on any dropped BVH or FBX: today the take viewer - its takes as capsules, their anchor, future path, aim and roles",
+      "functions": []
+    },
+    {
       "name": "ui_plotting_basic",
       "module": "core",
       "stars": 4,

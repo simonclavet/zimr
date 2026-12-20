@@ -440,7 +440,10 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
   N15-2 THE FILTER OFF (B2, SUSPECT): N15-1 with `filter = 1`, 3 hours. BAR: N15-1's tracking on the starts at equal
         rounds or better; the rollouts' share that stands in 20 s above N15-1's.
   N15-3 THE PAPER's FLOW TIMES (B8, SUSPECT): N15-2 with t ~ U(0, 1) (no tracking share), 3 hours. BAR: the G2 line's
-        share that stands above N15-2's, G1's tracking no more than N15-1's spread below it.
+        share that stands above N15-2's, G1's tracking no more than N15-1's spread below it. SWAPPED Dec 20 (Simon: "(a)
+        Swap it in") for 4.8's GU2 - the control's form on the get-ups alone (the get-up clip and the get-up database,
+        mirrored), judged by GU1 (`recipes/fifteenth_night/getup/03_getup_database.zon`); the flow times move to Dec
+        21's night, their recipe dry-run and kept.
   About 9.5 hours with the judging; launched on Simon's word, when every branch is in sync and pushed (Dec 19).
   POSTPONED until generation stands (they build on it): the shortcut (was N15-1, its bar a jump's coverage beside K =
   5's), self-teaching (was N15-2, its bar set against R5's best of N, which gained nothing), the device teacher (was
@@ -460,15 +463,20 @@ rule's rise.
 could also focus one run on only the getup and getdown take? We really need to get a dynaflow+ setup proving that we
 can generate a variety of getups from noise, in physics. I think we should really focus the efforts."). THE AIM: from a
 lying body, a DynaFlow+ policy given only noise gets up - each noise its own way - in Geno's own physics.
-  WHAT STANDS (Dec 20): DynaFlow+ trains on the get-up clip alone (`task.motion = .getup`: LAFAN1's fallandgetup2,
-  36 s, and its mirror) and on the get-up database beside it (`task.getup_database`, tracked: four fallAndGetUp takes
-  and their mirrors, 20.8 min) - both dry-run on the day's trainer; G2V writes rollouts to watch. G2's probe starts
-  from standing - it reads no get-up.
-  GU1 THE GET-UP PROBE (to build): starts from the clips' LYING frames (the head under a third of its standing
+  WHAT STANDS (Dec 20): DynaFlow+ trains on the get-up clip alone (`task.motion = .getup`: LAFAN1's fallandgetup2, 18 s,
+  and its mirror - until Dec 20's fix the trainer gave that motion the dance) and on the get-up database beside it
+  (`task.getup_database`, tracked: four fallAndGetUp takes and their mirrors, 20.8 min) - both dry-run on the day's
+  trainer; G2V writes rollouts to watch. G2's probe starts from standing - it reads no get-up.
+  GU1 THE GET-UP PROBE - BUILT Dec 20 (`Run.judgeGetUps`, `GetUpProbe`, `Recipe.getup_rollouts`; the trainer's
+     `sayGetUps`, first in `--judge-saved`): starts from the clips' LYING frames (the head under a third of its standing
      height), N noises at once, free (no site), t0 = 0 in five Euler steps; no episode ended by a fall or the deviation
-     end - each watched whole, 10 s; read: how many STAND (the head at 0.8 of its standing height for a second), how
-     soon, and THE VARIETY - the stood rollouts' root paths and poses apart, their poses' coverage of the takes' get-up
-     poses; the kept rollouts written to be watched (G2V).
+     end - each watched whole, 20 s (the paper's, as G2's; 10 s as first written); read: how many STAND (the head at 0.8
+     of its standing height for a second), how soon, and THE VARIETY - the stood rollouts' root paths and poses apart,
+     their poses' coverage of the takes' get-up poses; the kept rollouts written to be watched (G2V). As built: the
+     median lying frame of the first judged clip that lies (the get-up's frame 411); the variety the mean distance
+     between the stood ones' roots where each stood; its captures `g2_getup_NN`. CHECKED: the dry runs (32 rollouts from
+     frame 411; the untrained policy 0 of 32 stood); the night's gate (4.5). FOUND ON THE WAY: `task.motion = .getup`
+     trained on the dance, labelled the get-up - fixed (`GenoMotion.clipPlaces`, its test).
   GU2 THE RUN: DynaFlow+ in the ladder's control form on the get-ups - the clip alone, or the database beside it -
      judged by GU1 at every judgement.
   GU3 THEN: the get-ups from physics falls (limp falls, `geno.limpFall`: lies the takes never hold); D30a's
@@ -1589,4 +1597,21 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   last), G2's probe in the paper's protocol: 0 of 200 never fell in 20 s; coverage 0.084 at five steps, 0.054 at one
   (a ratio of 1.56; G2 asks 2); its kept rollouts stand and move for 1.8 to 8.2 s before they fall - balance lost in
   motion, not a body that cannot hold a pose. The captures in `zig-out/windows/ninth/g2_view/n14_2_own_pose`.
+
+- Dec 20, 14:30: GU1 BUILT; THE NIGHT's LAST RUNG SWAPPED (Simon: "(a) Swap it in", relayed by the PM). The get-up
+  probe plays 32 noises from one lying pose (the get-up's frame 411), each watched 10 s whole, and reads how many stand,
+  how soon, how far apart, writing its captures. ON THE WAY a bug as old as the motion's switch: `task.motion = .getup`
+  trained on the DANCE, labelled the get-up - the trainer took a motion's clips as the first of Geno's four
+  (`GenoMotion.clipPlaces` now; no recipe had asked for the get-up alone before tonight's). Tonight's trainer is that
+  build: the three unchanged rungs' dry runs equal to the morning's but the minutes, the get-up run's dry run whole.
+
+- Dec 20, 15:02: GU1's WATCH 20 s (was 10), as G2's and the paper's: the get-up clip's own rise from frame 411 holds
+  its stand 6.6 s in (its root measured), and a lying pose does not say how long the takes lay there - a free
+  generation may lie first. THE BASELINE: N14-2's last policy (the minute, own pose) judged from frame 411 over 10 s -
+  0 of 32 stood, its root never above 0.17 m: it lies still. The get-up's weights tag its own (6; it shared the dance's
+  3 while the trainer gave it the dance), and a test that no two motions share one. Tonight's trainer rebuilt so
+  (sha256 1fa1c672...), its gate held again (14:48-14:53): the three unchanged rungs equal to the morning's but the
+  minutes, the get-up run's dry run whole with 20 s rollouts. The fallbacks (the G2V and morning builds) serve the
+  first three rungs only. The robot course's four quotes of robot.zig brought to the cast helpers (6c3dad60 had left
+  them behind; doc-sync 0 drifted).
 

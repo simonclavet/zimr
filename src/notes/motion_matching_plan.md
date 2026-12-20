@@ -332,6 +332,11 @@ F11 (found in MM1, Dec 20) The anchor's first raw acceleration copies the second
     (`anim_database.h:2028`), so it is zero, and the smoothed acceleration of the take's first 0.2 s leans toward
     zero. A plain bug (D9): the port's database (MM2) fixes it, and its golden check reproduces flomo's raw signal
     where it compares those frames.
+F12 (found in MM2, Dec 20) The hips' position in the anchor's frame is turned by PLUS the anchor's yaw
+    (`anim_database.h:2236`, x cos(-y) - z sin(-y)), where their rotation (:2246) and the toes (:2343) are turned by
+    minus it; the controller places joint 0 by plus the yaw (`controlled_character.h:1004`), so the hips' offset from
+    the anchor comes out turned by twice the heading - a few centimetres wrong whenever the anchor faces away from +z.
+    The walk's dump shows it: flomo's value is the port's turned by twice the yaw, to 1e-4. A plain bug (D9): fixed.
 
 ## 3. What zimr already has (and what it lacks)
 
@@ -596,7 +601,9 @@ in its frame. flomo's magic anchor and Holden's simulation bone are two settings
 THE IMPROVEMENT - ONE TRAJECTORY:
 * The anchor's position and yaw are computed once per frame, smoothed as set.
 * The hips' offset is taken against that same trajectory.
-* The root motion a cursor plays is that trajectory's own derivative (central differences; the yaw unwrapped).
+* The root motion a cursor plays is that trajectory's own derivative (the yaw unwrapped) - a FORWARD difference, as
+  flomo's: the controller integrates forward (position plus velocity times dt), and only the forward difference lands
+  it on the next frame exactly (decided in MM2, Dec 20; the plan said central differences).
 Played back exactly, the root lands where the take's hips were, so F7's disagreement is gone by construction.
 Smoothing moves the gait's sway out of the root's velocity and into the hips' local offset, where the pose carries
 it. The FLOMO preset keeps flomo's 0.2 s velocity smoothing on top, so it reproduces flomo for the cross-check
@@ -693,13 +700,14 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
        * each kind's pooled standard deviation is 1 before weights;
        * every number is finite; the dimensions follow the config;
        * a weight change rebuilds the features bitwise as a fresh build does;
-       * a take prepared in a job equals one prepared inline.
+       * a take prepared in a job equals one prepared inline - moved to MM2v (Dec 20).
   MM2v THE TAKE VIEWER (D17), web and Windows from one source: dropped files (or files named on the command line)
        read, their roles found and prepared exactly as the page will (MM2), each take played as capsules on a
        ground with a follow camera - a timeline, the anchor and its future trajectory drawn, the unit, up axis and
        roles shown with the selector, the capsule figure beside `z.drawCapsule` (from MM1). Its check is by eye: the
        right size, standing up, the anchor under the body.
        It grows into the page (MM6): no second program.
+       Its test: a take prepared in a job (its serialisation) equals one prepared inline, bit for bit.
   MM3  THE SEARCH: brute force over the legal table, then the tree. Test: the tree equals the brute force for every
        database row with noise added (M-G4). Timings on the fixture and on the largest native set.
   MM4  THE CONTROLLER, HEADLESS: steps 1-8 and 12, with the configurable blend (7.7) and its tests. Tests:
@@ -1081,3 +1089,122 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
     test; the facing smoothed as an angle fails the spin; the role search in list order fails the roles.
   test-motion_matching 62 green (1 skipped), test-codecs 226 green, lint clean on the three files.
   Next in MM2: the anchor's velocities and yaw rate, the hips and toes in its frame, the aim; then the features.
+- Dec 20: MM2, SECOND PIECE - THE ANCHOR's MOTION (`anchorMotionOfTake`, `AnchorMotion`): the anchor's velocity
+  (its position's forward difference, smoothed over `root_velocity_smoothing_seconds`), its acceleration (the
+  smoothed velocity's backward difference, smoothed over `acceleration_smoothing_seconds`, F11 fixed), the root
+  velocity (turned by minus the yaw), the yaw rate, the hips in the anchor's frame (F12 fixed), the toes in it, the
+  aim (`AimSource`: flomo's three modes, the head's forward where there is no right hand) and its yaw rate.
+  * A FORWARD difference for the root motion, not 7.6's central one: the controller integrates forward, and only the
+    forward difference plays back exactly. 7.6 now says so.
+  * F12 FOUND (section 2.10): flomo turns the hips' position into the anchor's frame by plus the yaw.
+  * Tests against the walk dump: velocity, root velocity (1e-4), yaw rate (1e-3), acceleration from frame 13 on (5e-4:
+    F11's zero reaches 12 frames in); the aim (1e-4) and its rate (1e-3); the toes (1e-4); the hips placed back by the
+    anchor land on the take's hips (1e-5) and turned back on its rotation (1e-3), and flomo's hips are ours turned by
+    twice the yaw (1e-4), their rotation ours (1e-4). Mutations: the hips turned by plus the yaw, the root velocity
+    turned by plus the yaw, the acceleration smoothed over 0.2 s - each fails its test.
+  test-motion_matching 65 green (1 skipped), lint clean. Next in MM2: the 34 features (`FeatureInputs`, one
+  `writeFeatureRow`), then the normalisation and the legal rule, then the segment rows.
+- Dec 20: MM2, THIRD PIECE - THE FEATURES (7.1): `FeatureKind` (flomo's twelve, in its order), `FeatureSettings`
+  (weights - a kind weighted 0 is left out, as `IsFeatureEnabled` does - future times, past time; Simon's tuning by
+  default, 34 numbers), `FeatureInputs` (everything a row reads, in the anchor's frame), the one `writeFeatureRow`
+  (flomo's `ComputeRawFeaturesForFrame`: the 1 m/s clamp, the slowest toe weighted by the other's speed, the
+  acceleration's dead zone, remap and cap), `featureInputsOfFrame` (the database's gathering: future and past frames
+  rounded half up and kept inside the take, as flomo's; the toes' velocity a central difference, D9) and
+  `featuresOfTake`.
+  * Tests: the walk's 34 columns are flomo's column by column - its weights, future and past times and every
+    column's kind checked against the dump first - to 1e-4 (aim rates 1e-3), but for the toes' velocity (D9's central
+    difference, checked against one built from the poses, 1e-3) and the acceleration's first 13 frames (F11);
+    `writeFeatureRow` on hand-made inputs: the velocity clamp, the dead zone (0.5 to none), the remap (2 to 1.5), the
+    cap (10 to 3), the slowest toe (the planted one whole; halfway when both are still).
+  * Mutations: the slowest toe weighted by its own speed fails the hand-made test; the future frame truncated, not
+    rounded, fails the walk's columns; the velocity clamp at 1.5 m/s fails the hand-made test - and ONLY it: the walk
+    never moves faster than 0.905 m/s (flomo's clamped columns never reach 1), so the dumps cannot see the clamp. A
+    run take's dump would; until then the hand-made test guards it.
+  test-motion_matching 68 green (1 skipped), lint clean. Next in MM2: the normalisation, the legal rule (F5), the
+  segment rows.
+- Dec 20: MM2, FOURTH PIECE - THE NORMALISATION AND THE LEGAL RULE (2.3, 7.2, F5):
+  * `FeatureNormalisation` / `normalisationOfFeatures`: each column's mean and each kind's pooled standard deviation,
+    summed in f64 as flomo sums them (a kind no column holds, or that never varies, spreads 1); `normaliseRow` - (x -
+    mean) / the kind's spread, times its weight - for the database and the query alike. `columnKinds` gives a row's
+    layout.
+  * `frameIsLegal` (F5, D9's one rule from seconds): the past time behind, and a whole segment and the farthest future
+    time ahead, inside the take - so nothing a legal frame is matched on was clamped at the take's ends. On the walk:
+    frames 6 to 1151 (flomo's legal frames, its 0.1 s / 1.0 s rule, run 6 to 1139).
+  * Tests: fed flomo's own raw rows, the normalisation gives back flomo's means (1e-6), kind spreads (1e-6) and all
+    1200 normalised rows (1e-5) - exact where the port's own rows differ by design (D9, F11); on the port's rows every
+    column's mean is 0 and every kind's pooled spread 1 before the weights; the walk's legal frames, at both ends and
+    for a segment longer than the farthest future time. Mutations: the weight left out fails flomo's rows; the past
+    time dropped from the rule fails the legal frames (its first try did not compile - an unused constant - and was
+    redone so the TEST failed).
+  test-motion_matching 71 green (1 skipped), lint clean. Next in MM2: the segment rows (flomo's PoseFeatures), then
+  the prepared take and the database that holds them.
+- Dec 20: MM2, FIFTH PIECE - THE SEGMENT ROWS (7.2, flomo's PoseFeatures): `segmentRowsOfTake` and
+  `segmentRowWidth` (6 j + 21: 231 for Geno without fingers). Each joint's local rotation as two axes, carried 0.07 s
+  ahead along its step to the next frame and made orthonormal again (joint 0 from the anchor); the root's position
+  from the anchor carried ahead (F12 fixed); the root velocity carried ahead and the yaw rate; the toes' positions
+  carried ahead, each frame's in its own anchor frame; the toes' velocities (`toeVelocitiesAtFrame` - now the ONE
+  definition the feature rows and the segment rows both read, D9), their difference and their speed difference.
+  * FOUND: flomo re-normalises its mixed two-axis rotations with the fast inverse square root (math_utils.h:472, the
+    Quake approximation, up to 0.18% off), so its axes are not quite unit; the port normalises exactly. Not a bug of
+    consequence - flomo's quaternion conversion re-normalises - but it bounds the comparison at 4e-3.
+  * Tests: the walk's rows are flomo's at its 125 sampled frames - every joint's rotation by name (4e-3), the root
+    velocity (1e-4), yaw rate (1e-3), the toes' lookahead positions and their difference (1e-4) - but the root
+    position (F12) and the toe velocities and speed difference (D9); with no lookahead a row is the frame's own pose
+    (the plan's "lookahead with n = 0 is the pose", 1e-6). Mutation: the lookahead's weights swapped fails the walk.
+  test-motion_matching 73 green (1 skipped), lint clean. Left in MM2: the prepared take and the database that holds
+  prepared takes - the merge, the search table of legal rows, a weight change rebuilt bitwise as a fresh build, a
+  take prepared in a job equal to one prepared inline.
+- Dec 20: MM2, LAST PIECE - THE PREPARED TAKE AND THE DATABASE (7.2):
+  * `TakePreparation` {anchor, aim, segment seconds, lookahead} and `prepareTake(gpa, take, roles, preparation)` - a
+    pure function, job-ready: poses, anchor, its motion, the head and the toes' velocities in the anchor's frame, the
+    segment rows, the skeleton copied; the poses DROPPED. `PreparedTake` holds the rest, and the feature gathering
+    (`featureInputsOfFrame`, `writeFeatureRowsOfTake`, `featuresOfTake`) now reads only it - so 7.2's "a change of
+    weight or of future times rebuilds the features without touching poses" holds by construction.
+  * `Database`: prepared takes of one skeleton (`addTake` refuses another - `error.OtherSkeleton`, the take staying
+    the caller's, D15), and `rebuild(features)`: every raw row, the normalisation over all takes, every row
+    normalised, and the SEARCH TABLE - the legal rows' normalised features with their (take, frame) - each array
+    made before the old is freed, so a failure leaves the database as it was.
+  * Tests: the walk and the aiming cut together - each take's raw rows its own features bit for bit, the search table
+    exactly the legal frames of each take in order with their normalised rows bit for bit, the walk's first legal
+    frame 6, every number finite (rows, search table, segment rows); a weight and future-time change rebuilt bit for
+    bit as a fresh build (raw rows, means, spreads, normalised rows, search table - the walk's last legal frame moving
+    from 1151 to 1139 with 1.0 s ahead); a take of another skeleton (2FeetJump) refused and the database unchanged.
+    Mutations: the search table copying raw rows, and `rebuild` keeping the old settings, each fail their test.
+  * "A take prepared in a job equals one prepared inline" MOVES TO MM2v: a job's kernel takes bytes and writes bytes
+    (`jobs.zig`), so preparing in a job means a prepared take's serialisation - the drop-to-character path the take
+    viewer builds, where it will be tested.
+  MM2 DONE (but that test, moved). test-motion_matching 76 green (1 skipped), lint clean. Next: MM2v, the take viewer.
+  * FOUND ON REREADING `addTake`: a rebuild that ran out of memory left the take inside the database while the
+    caller, told of the error, would free it - a double free, and rows for fewer takes than listed. Now the take is
+    handed back on any error and the database stays as it was; tested with std's failing allocator failing the
+    rebuild's first allocation (the mutation that keeps the take fails the test's own count, then crashes on the
+    double free it predicted). test-motion_matching 77 green.
+- Dec 20: MM2 committed and pushed (2c6a38a5, main 11364544 merged: e797fe4a; "merge commit push"). MM2v BEGUN on
+  Simon's word ("then start the take viewer"): `examples/motion_matching/` - the page's own folder (section 6), its
+  first version the take viewer.
+  * Shared files, additions only (posted; Bob viz cleared manifest.json): `src/zimr.zig` exports `motion_matching`
+    beside `character_flow`; build.zig's app line (the asset row `walk` - the walk on arrival, read as a drop is);
+    `src/web/manifest.json` its catalog entry.
+  * The viewer: drops (and Load) read with `readDroppedCapture`, the unit chosen (D14: the file's own, else a 1.8 m
+    figure - its highest joint at the first frame - or m / cm / inch / feet) and the up axis (declared or guessed, or
+    picked), roles found, the take prepared and added to the database (another skeleton starts it again, D15); a file
+    that cannot be a character is listed with its reason. The selected take plays as capsules on its bones (the root a
+    ball), the anchor drawn on the floor with its facing, its path a second ahead with the future times marked, the
+    aim from the head; a follow camera; a timeline; the roles named; the database's counts. A unit or up-axis change
+    reads every take again from its kept capture.
+  * Built: the web page (zig-out/standalone/motion_matching.html, 4.5 MB) and the Windows app
+    (zig-out/windows/motion_matching.exe, 3.8 MB); smoke test PASS (live bytes 0 -> 0, both sides). Not yet seen: a
+    headless gallery shot waits on the leader's OK for the GPU; Simon's eye is the check.
+  * Left for MM2v: the take prepared in a job and its test (a prepared take's serialisation, equal to one prepared
+    inline); files named on the command line natively (no app reads its command line today - engine surface); the
+    capsule figure lifted beside `z.drawCapsule` once a second page draws one (today it lives in the viewer).
+  * SEEN (the leader's OK for the GPU, posted): the gallery shot and two full frames, headless on Vulkan, 0 validation
+    errors. The walk stands upright at its 1.8 m, the anchor disc under its feet; from the side its toes, the
+    anchor's arrow and the aim from the head all point one way. The future-time spheres sit within a few centimetres
+    of the anchor - TRUE OF THE TAKE, measured on the BVH itself: over its 20 s the hips stay inside a box about
+    0.5 m across, moving 7.8 cm in the 0.8 s after 2 s and 5.8 cm after 5 s (34 cm at most, after 4 s).
+  * FOUND ON SCREEN, fixed: the panel was 380 px of a fixed font, its long lines cut at its edge; it is now sized to
+    the viewport (`scaleToViewport`, the house rule) and wraps them. And `ui.Ui.button` shows its whole label - "view##0"
+    on screen - since `visibleLabelPart` (Dear ImGui's `##` rule) reaches combos and rows but not buttons: each take's
+    button now gets its own id with `pushIdInt`. The button's gap is an engine note, not fixed here (ui.zig is shared).
+    Rebuilt: web 335/335, smoke PASS (live bytes 0 -> 0), Windows 218/218.

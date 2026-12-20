@@ -511,6 +511,9 @@ pub const kit_mlp = @import("kit_mlp.zig");
 pub const character_flow = @import("character_flow.zig");
 /// The flow-matching character's network on the GPU kit: trained on the kit, sampled on the host.
 pub const character_flow_kit = @import("character_flow_kit.zig");
+/// flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`): a dropped take read with its roles,
+/// prepared as the motion database prepares it, and the database itself.
+pub const motion_matching = @import("motion_matching.zig");
 /// SuperTrack's loop with the data and both networks resident on the GPU - what the training page runs.
 pub const robot_track_resident = @import("robot_track_resident.zig");
 /// SuperTrack (a supervised world model + a policy through it) and its kit driver.

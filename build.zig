@@ -8016,6 +8016,8 @@ pub fn build(b: *std.Build) void {
         // Simon's ball tree (zimrnum's L19) drawn: points, balls level by level, a search's visited nodes
         // (`src/notes/motion_matching_plan.md`, D16).
         .{ .name = "ball_tree_lab", .title = "zimr - ball tree lab" },
+        // flomo's motion matching (motion_matching_plan.md); today its take viewer (MM2v), the walk on arrival
+        .{ .name = "motion_matching", .title = "zimr - motion matching", .assets = &.{"walk"} },
         .{ .name = "ui_custom_rendering", .title = "zimr - UI custom rendering" },
         .{ .name = "ui_plot", .title = "zimr - interactive plot" },
         .{ .name = "plot_demo", .title = "zimr - plot demo" },

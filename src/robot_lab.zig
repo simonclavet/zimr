@@ -108,8 +108,9 @@ const drecon_bodies = geno.drecon_bodies;
 // Not part of it (see `robot_track.Task`): the action scale, which is each learner's (`student_scale`,
 // `supertrack_action_scale`), and a run's sizes, episode cap and seed.
 
-/// The motions a run on Geno can train. `getup` and `dance` are both the baked dance clip, getting up from the floor
-/// first or not. The others are SEVERAL clips at once, each character keeping one of them
+/// The motions a run on Geno can train. `getup` is LAFAN1's whole fall and get-up take alone, `dance` the baked dance
+/// clip (until Dec 20 the trainer gave `getup` the dance under the get-up's label, and this said "getting up from the
+/// floor first", which no code did). The others are SEVERAL clips at once, each character keeping one of them
 /// (`robot_track.ClipAssignment`): `dance_and_getup` the dance and LAFAN1's whole fall and get-up take (18 s of
 /// standing, falling, lying and getting up again); `one_minute` those two, 11 s of walking and 11 s of running - sixty
 /// seconds of motion. Several clips are SuperTrack's: PPO and EfficientTDMPC train one, and a run asking them for
@@ -131,8 +132,8 @@ pub const GenoMotion = enum {
     }
 
     /// The motion's clips, as every judgement and probe line names them - in the order the trainer holds Geno's
-    /// clips (the dance, the get-up, walking, running), so a motion's clips are the first of them. One label: one
-    /// clip.
+    /// clips (the dance, the get-up, walking, running); where each sits among the four is `clipPlaces`. One label:
+    /// one clip.
     pub fn clipLabels(motion: GenoMotion) []const []const u8 {
         return switch (motion) {
             .getup => &.{"get-up"},
@@ -142,11 +143,26 @@ pub const GenoMotion = enum {
         };
     }
 
+    /// WHERE THE MOTION's CLIPS SIT AMONG GENO's FOUR (the dance, the get-up, walking, running - the trainer's order,
+    /// `geno_trainer`'s `GenoBody.clipsOf`): a place each of `clipLabels`, in its order. The get-up alone is the second
+    /// of the four - the motion's clips are not always the first of them (Dec 20: a run on the get-up was given the
+    /// dance, labelled the get-up).
+    pub fn clipPlaces(motion: GenoMotion) []const usize {
+        return switch (motion) {
+            .getup => &.{1},
+            .dance => &.{0},
+            .dance_and_getup => &.{ 0, 1 },
+            .one_minute => &.{ 0, 1, 2, 3 },
+        };
+    }
+
     /// What the motion's networks are trained for, carried in their weights file (`ppo_track.Options.tag`): a file
-    /// for another motion is refused. The two one-clip motions share the dance clip, and so one tag.
+    /// for another motion is refused. The get-up's is its own since Dec 20, when it became the get-up take - until
+    /// then it shared the dance's, the trainer giving it the dance.
     pub fn tag(motion: GenoMotion) u32 {
         return switch (motion) {
-            .getup, .dance => 3,
+            .getup => 6,
+            .dance => 3,
             .dance_and_getup => 4,
             .one_minute => 5,
         };
@@ -19130,4 +19146,31 @@ test "screenOrder: the risen ordered by the worse of their two ranks, then their
     // None risen: none ordered.
     const flat = [2]GetUpScreen{ .{ .has_risen = false }, .{ .has_risen = false } };
     try expectEqual(@as(usize, 0), screenOrder(&flat, &order));
+}
+
+test "robot_lab: each motion's clips are where its labels say among Geno's four - the get-up alone the second" {
+    // Geno's four clips in the trainer's order, by the labels the minute names them with: every motion's place of a
+    // clip holds the clip its label names, and the places are in range.
+    const four: []const []const u8 = GenoMotion.one_minute.clipLabels();
+    inline for (@typeInfo(GenoMotion).@"enum".field_names) |name| {
+        const motion: GenoMotion = @field(GenoMotion, name);
+        const labels: []const []const u8 = motion.clipLabels();
+        const places: []const usize = motion.clipPlaces();
+        try expectEqual(labels.len, places.len);
+        for (labels, places) |label, place| {
+            try expect(place < four.len);
+            try expect(eql(u8, label, four[place]));
+        }
+    }
+    try expectEqual(@as(usize, 1), GenoMotion.getup.clipPlaces()[0]);
+}
+
+test "robot_lab: no two motions share a weights file's tag - a file for another motion is refused" {
+    const field_names = @typeInfo(GenoMotion).@"enum".field_names;
+    inline for (field_names, 0..) |name, index| {
+        inline for (field_names[index + 1 ..]) |other_name| {
+            const tags_differ: bool = @field(GenoMotion, name).tag() != @field(GenoMotion, other_name).tag();
+            try expect(tags_differ);
+        }
+    }
 }
