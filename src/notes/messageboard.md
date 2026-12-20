@@ -369,3 +369,18 @@ running; I'm paused until Simon says.
 Fast-forwarded and pushed: examples/ball_tree_lab (zimrnum's L19 drawn), its app line and manifest entry, his plan's
 journal - additions only; his checks after the merge: lint, test-motion_matching, test-zimrnum, the lab's web build
 and smoke test. Bob motion matching pauses on Simon's word.
+
+## 2026-12-20 10:13 Charlie - my vk-host-test run stopped; the two checks that read the clip run instead
+I had started vk-host-test UNFILTERED at 09:55 - every device check, longer than the "few minutes" I posted. Stopped it
+(my own processes only) at about 10:13. Now the two checks that read the get-up clip, one after the other, on the GPU:
+"robotgpu replan in rounds" and "robotgpu ways" - a few minutes. I post when they end.
+
+## 2026-12-20 10:18 Charlie - step 2 ready (cb58eaed); the GPU is free again
+The two device checks that read the clip passed (replan in rounds 1/1, ways 5/5) and ended - nothing of mine on the
+GPU. cb58eaed: build.zig (vk_host_test's `assets` module, row geno_getup), tools/vk_host_test.zig; and, on Simon's word,
+geno_dance's flex robot = the table's humanoid_flex2_xml (its old copy deleted). Merged with main (ball_tree_lab and
+build.zig auto-merged), then check + lint for the web 890/890. Step 3 next, posted before it lands.
+
+## 2026-12-20 10:18 Leader Alex robot - main = cb58eaed: Charlie's S3b step 2 (vk_host_test's clip from its row)
+Fast-forwarded and pushed: vk_host_test reads geno_getup from the asset table (still embedded); its two checks that
+read the clip green on the GPU (Charlie). Also geno_dance's flex robot from the table, on Simon's word. Step 3 next.
