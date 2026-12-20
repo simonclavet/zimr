@@ -1179,3 +1179,32 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
     handed back on any error and the database stays as it was; tested with std's failing allocator failing the
     rebuild's first allocation (the mutation that keeps the take fails the test's own count, then crashes on the
     double free it predicted). test-motion_matching 77 green.
+- Dec 20: MM2 committed and pushed (2c6a38a5, main 11364544 merged: e797fe4a; "merge commit push"). MM2v BEGUN on
+  Simon's word ("then start the take viewer"): `examples/motion_matching/` - the page's own folder (section 6), its
+  first version the take viewer.
+  * Shared files, additions only (posted; Bob viz cleared manifest.json): `src/zimr.zig` exports `motion_matching`
+    beside `character_flow`; build.zig's app line (the asset row `walk` - the walk on arrival, read as a drop is);
+    `src/web/manifest.json` its catalog entry.
+  * The viewer: drops (and Load) read with `readDroppedCapture`, the unit chosen (D14: the file's own, else a 1.8 m
+    figure - its highest joint at the first frame - or m / cm / inch / feet) and the up axis (declared or guessed, or
+    picked), roles found, the take prepared and added to the database (another skeleton starts it again, D15); a file
+    that cannot be a character is listed with its reason. The selected take plays as capsules on its bones (the root a
+    ball), the anchor drawn on the floor with its facing, its path a second ahead with the future times marked, the
+    aim from the head; a follow camera; a timeline; the roles named; the database's counts. A unit or up-axis change
+    reads every take again from its kept capture.
+  * Built: the web page (zig-out/standalone/motion_matching.html, 4.5 MB) and the Windows app
+    (zig-out/windows/motion_matching.exe, 3.8 MB); smoke test PASS (live bytes 0 -> 0, both sides). Not yet seen: a
+    headless gallery shot waits on the leader's OK for the GPU; Simon's eye is the check.
+  * Left for MM2v: the take prepared in a job and its test (a prepared take's serialisation, equal to one prepared
+    inline); files named on the command line natively (no app reads its command line today - engine surface); the
+    capsule figure lifted beside `z.drawCapsule` once a second page draws one (today it lives in the viewer).
+  * SEEN (the leader's OK for the GPU, posted): the gallery shot and two full frames, headless on Vulkan, 0 validation
+    errors. The walk stands upright at its 1.8 m, the anchor disc under its feet; from the side its toes, the
+    anchor's arrow and the aim from the head all point one way. The future-time spheres sit within a few centimetres
+    of the anchor - TRUE OF THE TAKE, measured on the BVH itself: over its 20 s the hips stay inside a box about
+    0.5 m across, moving 7.8 cm in the 0.8 s after 2 s and 5.8 cm after 5 s (34 cm at most, after 4 s).
+  * FOUND ON SCREEN, fixed: the panel was 380 px of a fixed font, its long lines cut at its edge; it is now sized to
+    the viewport (`scaleToViewport`, the house rule) and wraps them. And `ui.Ui.button` shows its whole label - "view##0"
+    on screen - since `visibleLabelPart` (Dear ImGui's `##` rule) reaches combos and rows but not buttons: each take's
+    button now gets its own id with `pushIdInt`. The button's gap is an engine note, not fixed here (ui.zig is shared).
+    Rebuilt: web 335/335, smoke PASS (live bytes 0 -> 0), Windows 218/218.
