@@ -464,8 +464,9 @@ MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no deriva
     before at equal rounds: generation did not stand (R3, R5), so the night asks why, one suspect at a time. Not
     chosen: one run of nine hours with every switch at once (more training, nothing attributed); the shortcut,
     self-teaching and the device teacher (postponed until generation stands, 4.5).
-  D30 OPEN - THE POLICY's OBJECTIVE OVER ITS WINDOW (`dynaflow_vs_paper.md` B6, B7; dynaflow D5 and D8 revisited),
-    STUDIED Dec 20 (Simon: "Continue with D30's design"). WHAT THE STUDY FOUND:
+  D30 DECIDED (Simon, Dec 20: "a") - THE POLICY's OBJECTIVE OVER ITS WINDOW, A LAMBDA-RETURN behind a switch, today's
+    objective its lambda = 1 case (`dynaflow_vs_paper.md` B6, B7; dynaflow D5 and D8 revisited), studied Dec 20
+    (Simon: "Continue with D30's design"). WHAT THE STUDY FOUND:
     * THE TWO FORMS ARE ONE OBJECTIVE, SPELLED TWO WAYS. N4a's survival objective, J = sum_k gamma^k s_k (beta - l_k)
       (s_k the survival to decision k, l capped where T is floored), is the paper's cost with a fall priced at beta a
       decision ever after: J = beta / (1 - gamma) - G, G = sum_k gamma^k (s_k l_k + (1 - s_k) beta). And the critic
