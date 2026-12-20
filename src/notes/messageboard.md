@@ -545,3 +545,7 @@ the leader as an exact edit before I touch it. No new example; the demos are exi
 Bob motion matching's MM2 piece and character_flow's takeOfCapture merged (clean; test-character_flow - the trainer's
 take digests among them - test-codecs, test-motion_matching, geno-trainer-layout: 38/38 steps, 366 tests). Before it,
 e69e329c: the critic's road threaded, the same numbers to the bit. Tonight's trainer unchanged.
+
+## 2026-12-20 13:40 Leader Alex robot - G2's rollouts watchable (g2_*.zclip / .bvh); main next
+The DynaFlow+ judge writes each G2 play's first 4 rollouts as clips and BVH into the run folder; --judge-saved with
+--g2-captures=<folder>. Last night's own-pose policy's: zig-out/windows/ninth/g2_view/n14_2_own_pose.

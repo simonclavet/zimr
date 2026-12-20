@@ -333,6 +333,16 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
      reading's resolution), so most of the 2.1 s is the critic's own network passes, 33 a round on the host, about
      50 ms each. The levers left, measured first when they matter: values at each chunk's start only (11 passes a
      round, the weights already take a lambda a step), the passes batched, or the critic on the device.
+  G2V GENERATION WATCHED (Simon, Dec 20: "Yes, start with the G2 rollouts as clips and BVH"). DONE Dec 20: G2's
+     probe keeps each play's first rollouts (`G2Probe.kept_rollouts`, 4: `GenerationRollouts.kept`, the model's
+     positions from the standing start to the fall), and the trainer writes each as a clip of Geno's robot
+     (`g2_<play>_NN.zclip`, which the pages play) and as a capture on the takes' skeleton, the copy turned around
+     (`g2_<play>_NN.bvh`; `G2Captures`, `writeG2Captures`) - into the run's folder at every judgement, and for
+     `--judge-saved` into the folder `--g2-captures` names (else it still writes nothing). CHECKED: a dry run writes
+     its 24 files, each clip's frames, frame time and coordinates its BVH's (35 of Geno's joints), the root standing at
+     0.848 m before the untrained policy's fall; the DynaFlow+ suite. FIRST LOOK (N14-2's last policy, the own pose,
+     `zig-out/windows/ninth/g2_view/n14_2_own_pose`): every kept rollout stands and moves for 1.8 to 8.2 s - the root
+     at 0.79 to 0.86 m, 0.6 to 1.7 m travelled - before it falls; it does not topple from the start.
   THEN, AS BEFORE (D2b and D1b after the rest - best of N gave nothing on policies that do not stand, R5):
   F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
       learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:
@@ -1556,3 +1566,9 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   rounds - it carries signal, so the lambda-return has something to read; and a linear value is too weak a stand-in to
   test where the walk reads V (a mutation went green until it was quadratic). Tonight's trainer stays this morning's
   build; the switch's night is tomorrow's, against the ladder's best form, the critic on, with and without it.
+
+- Dec 20, 13:40: G2V BUILT (4.4) - generation can be watched. On the fourteenth night's own-pose policy (N14-2, its
+  last), G2's probe in the paper's protocol: 0 of 200 never fell in 20 s; coverage 0.084 at five steps, 0.054 at one
+  (a ratio of 1.56; G2 asks 2); its kept rollouts stand and move for 1.8 to 8.2 s before they fall - balance lost in
+  motion, not a body that cannot hold a pose. The captures in `zig-out/windows/ninth/g2_view/n14_2_own_pose`.
+
