@@ -957,3 +957,8 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   with step 1, with the robotgpu session; codecs.zig's FBX tests still read `assets/dance1_subject2.fbx` and
   `assets/sample.fbx` by path (`fbx_readFixture`), to go onto their rows when codecs.zig is free (the motion matching
   session posted it would touch codecs.zig).
+* Dec 20 (09:30) - The robotgpu session's window for S3b's steps 1-3: after its push of the trainer work (about 12:00),
+  each step green and posted first, all by 17:00; at 17:30 it builds tonight's trainer from main (the fifteenth
+  night, about 22:00, CPU-bound); nothing of mine builds after the launch. Its correction to step 3: the trainer
+  EMBEDS the minute's captures (geno_trainer.zig ~2847), so their move is felt by a build, never by a running night;
+  what reads a folder at run time is the get-up database (`lab.GetUpDatabase`), flow runs only, none tonight.
