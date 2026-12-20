@@ -53,6 +53,7 @@ const flagships = [_]z.AppVtable{
     z.eraseApp(@import("ex_fluid_sort").app), // GPU SPH fluid (sorted grid)
     z.eraseApp(@import("ex_zimrnum_field").app), // zimrnum on the CPU and the GPU, and their difference
     z.eraseApp(@import("ex_zimrnum_fit").app), // draw a curve, a network learns it: the CPU in a job, or the GPU
+    z.eraseApp(@import("ex_zimrnum_flow").app), // draw a density, noise flows into it: flow matching and mean flows
     z.eraseApp(@import("ex_four_ways").app),
     z.eraseApp(@import("ex_worker_png").app), // PNG encode on a Web Worker (off the main thread)
     z.eraseApp(@import("ex_mandel_julia").app), // fractal explorer

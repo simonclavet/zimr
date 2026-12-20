@@ -1,6 +1,6 @@
 //! examples/launcher/kernels.zig - ONE kernel wasm for a page that bundles many examples.
 //!
-//! A page carries exactly one `ZIMR_KERNEL_WASM`. The launcher carries dozens of examples, four
+//! A page carries exactly one `ZIMR_KERNEL_WASM`. The launcher carries dozens of examples, five
 //! of which have job kernels - so its kernel wasm has to serve all of them at once.
 //!
 //! It can, and cheaply, because the wasm exports are keyed by NAME (`zimr_job_encodePng`,
@@ -37,6 +37,8 @@ const goban = @import("k_goban");
 /// natively its own registry lends to one job at a time (`jobs.Globals.lent_to_one_job`) - the page submits through
 /// that registry, so this table only names the kernel for the kernel wasm, where every worker has buffers of its own.
 const fit = @import("k_zimrnum_fit");
+/// `zimrnum_flow`'s job trains its flow on the same kit's twin, lent alike - named `trainFlowSteps`, apart from fit's.
+const flow = @import("k_zimrnum_flow");
 
 /// The merged table.
 ///
@@ -49,6 +51,7 @@ pub const job_kernels = .{
     .{ "mandel", z.komputeKernel(four.module, "mandel") },
     .{ "searchGoban", goban.job_kernels[0][1] },
     .{ "trainSteps", fit.trainSteps },
+    .{ "trainFlowSteps", flow.trainSteps },
 };
 
 /// The bounds are the MAX over the members: one buffer serves every kernel on the page, so it
@@ -61,11 +64,13 @@ pub const registry = jobs.Registry(job_kernels, .{
         four.registry.max_input,
         goban.registry.max_input,
         fit.registry.max_input,
+        flow.registry.max_input,
     ),
     .max_output = @max(
         png.registry.max_output,
         four.registry.max_output,
         goban.registry.max_output,
         fit.registry.max_output,
+        flow.registry.max_output,
     ),
 });

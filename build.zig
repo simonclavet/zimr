@@ -3978,6 +3978,11 @@ pub const AppContext = struct {
     ogg_mod: *Module,
     wav_mod: *Module,
     shader_cache: *StringHashMap(ShaderDep),
+    /// THE COMPUTE KERNELS' MODULES, one per kernel source in this context (`wireComputeKernels`) - as `kompute` is
+    /// one: two apps taking the same kernel file get the same module, so that a page bundling both (the launcher) sees
+    /// the file in one module, not `zn_mlp` and `zn_mlp0`. Each context its own, as its shader cache: a kernel's module
+    /// imports the context's own `robot`, `kompute` and numerics.
+    compute_kernel_cache: *StringHashMap(*Module),
     /// Needed to build an example's job-kernel wasm: it is a DIFFERENT target
     /// (wasm32-freestanding, not wasi), so it needs its own module instances - and those
     /// need their own `build_options`: the web's, with no host (`build_opts_kernel` in `build`).
@@ -4175,25 +4180,46 @@ pub const AppContext = struct {
             //
             // Exposed here as `@import("<basename>")` so the caller no longer cares where the
             // file sits, which is the entire blocker to moving it.
-            const kernel_mod: *Module = b.createModule(.{ .root_source_file = kernel_src });
-            kernel_mod.addImport("kompute", ctx.kompute_mod);
-            kernel_mod.addImport("zm", ctx.zimrmath_mod);
-            if (k.wants_zimrnum) {
-                kernel_mod.addImport("zn", ctx.zimrnum_mod);
-            }
-            if (k.wants_zimrrl) {
-                kernel_mod.addImport("zrl", ctx.zimrrl_mod);
-            }
-            // The app's own robot module, as its engine imports it.
+            //
+            // ONE MODULE PER SOURCE IN A CONTEXT (`compute_kernel_cache`), as `kompute` is one: made fresh for each
+            // app, two apps taking the same kernel file - zimrnum_fit's and zimrnum_flow's `src/gpu/zn_mlp.zig` -
+            // put it in two modules on a page that bundles both, `zn_mlp` and `zn_mlp0`, and the launcher's compile
+            // refused it (Dec 20). Keyed by the file and by what the kernel asks to import beside the context's own.
             const robot_mod: ?*Module = if (k.wants_robot) ctx.zimr_mod.import_table.get("robot").? else null;
-            if (robot_mod) |robot_module| {
-                kernel_mod.addImport("robot", robot_module);
-            }
             const sizes_file: ?LazyPath = if (k.robotgpu_sizes) |sizes_path| owner.path(sizes_path) else null;
-            if (sizes_file) |sizes_root| {
-                const sizes_mod: *Module = b.createModule(.{ .root_source_file = sizes_root });
-                kernel_mod.addImport("robotgpu_sizes", sizes_mod);
-            }
+            // A source path is the owner's - zimr's or a project's - so the builder that owns it names it with it.
+            const source_name: []const u8 = if (k.source_path) |custom|
+                b.fmt("{x}:{s}", .{ @intFromPtr(owner), custom })
+            else
+                b.fmt("{s}/{s}.zig", .{ app_dir.getDisplayName(), k.basename });
+            const kernel_key: []const u8 = b.fmt("{s}|zn {d}|zrl {d}|robot {d}|sizes {s}", .{
+                source_name,
+                @intFromBool(k.wants_zimrnum),
+                @intFromBool(k.wants_zimrrl),
+                @intFromBool(k.wants_robot),
+                k.robotgpu_sizes orelse "",
+            });
+            const kernel_mod: *Module = ctx.compute_kernel_cache.get(kernel_key) orelse made: {
+                const made_mod: *Module = b.createModule(.{ .root_source_file = kernel_src });
+                made_mod.addImport("kompute", ctx.kompute_mod);
+                made_mod.addImport("zm", ctx.zimrmath_mod);
+                if (k.wants_zimrnum) {
+                    made_mod.addImport("zn", ctx.zimrnum_mod);
+                }
+                if (k.wants_zimrrl) {
+                    made_mod.addImport("zrl", ctx.zimrrl_mod);
+                }
+                // The app's own robot module, as its engine imports it.
+                if (robot_mod) |robot_module| {
+                    made_mod.addImport("robot", robot_module);
+                }
+                if (sizes_file) |sizes_root| {
+                    const sizes_mod: *Module = b.createModule(.{ .root_source_file = sizes_root });
+                    made_mod.addImport("robotgpu_sizes", sizes_mod);
+                }
+                ctx.compute_kernel_cache.put(b.allocator, kernel_key, made_mod) catch @panic("OOM");
+                break :made made_mod;
+            };
             user_mod.addImport(k.basename, kernel_mod);
             if (k.host) |kernel_host| {
                 const host_mod: *Module = b.createModule(.{ .root_source_file = owner.path(kernel_host.source) });
@@ -4476,6 +4502,13 @@ fn newShaderCache(b: *std.Build) *StringHashMap(ShaderDep) {
     return cache;
 }
 
+/// A context's empty cache of compute kernels' modules (`AppContext.compute_kernel_cache`).
+fn newComputeKernelCache(b: *std.Build) *StringHashMap(*Module) {
+    const cache: *StringHashMap(*Module) = b.allocator.create(StringHashMap(*Module)) catch @panic("OOM");
+    cache.* = StringHashMap(*Module).empty;
+    return cache;
+}
+
 /// Publish the example build context for `Project`. `ctx` points at `build()`'s
 /// locals, which are gone by the time a project reads it, so the pipeline is
 /// copied to the heap; the shader cache is left empty for `Project.init` to
@@ -4497,12 +4530,15 @@ fn publishEngine(
     var published: AppContext = ctx;
     published.shader_pipeline = pipeline;
     published.shader_cache = newShaderCache(b);
+    published.compute_kernel_cache = newComputeKernelCache(b);
     var published_windows: AppContext = windows_ctx;
     published_windows.shader_pipeline = pipeline;
     published_windows.shader_cache = newShaderCache(b);
+    published_windows.compute_kernel_cache = newComputeKernelCache(b);
     var published_linux: AppContext = linux_ctx;
     published_linux.shader_pipeline = pipeline;
     published_linux.shader_cache = newShaderCache(b);
+    published_linux.compute_kernel_cache = newComputeKernelCache(b);
     published_engines.append(b.allocator, .{
         .package = b.package,
         .ctx = published,
@@ -4685,10 +4721,13 @@ pub const Project = struct {
         ) orelse hostPlatform();
         var web_ctx: AppContext = engine.ctx;
         web_ctx.shader_cache = newShaderCache(b);
+        web_ctx.compute_kernel_cache = newComputeKernelCache(b);
         var windows_ctx: AppContext = engine.windows_ctx;
         windows_ctx.shader_cache = newShaderCache(b);
+        windows_ctx.compute_kernel_cache = newComputeKernelCache(b);
         var linux_ctx: AppContext = engine.linux_ctx;
         linux_ctx.shader_cache = newShaderCache(b);
+        linux_ctx.compute_kernel_cache = newComputeKernelCache(b);
         // Each native platform builds with its own engine; the web and Android (its page in an app) with the web's.
         const ctx: AppContext = switch (platform orelse .web) {
             .windows => windows_ctx,
@@ -7371,6 +7410,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("assets/sample.ogg"),
     });
     var shader_cache = StringHashMap(ShaderDep).empty;
+    var compute_kernel_cache: StringHashMap(*Module) = .empty;
 
     const wgpu_app_ctx: AppContext = .{
         .b = b,
@@ -7397,6 +7437,7 @@ pub fn build(b: *std.Build) void {
         .ogg_mod = shared_ogg_mod,
         .wav_mod = shared_wav_mod,
         .shader_cache = &shader_cache,
+        .compute_kernel_cache = &compute_kernel_cache,
         .build_opts_kernel = build_opts_kernel,
         .build_opts_zm = build_opts_zm,
         .bridge_import_check = bridge_import_check_exe,
@@ -7417,6 +7458,7 @@ pub fn build(b: *std.Build) void {
         .optimize = native_optimize,
     });
     var windows_shader_cache: StringHashMap(ShaderDep) = .empty;
+    var windows_compute_kernel_cache: StringHashMap(*Module) = .empty;
     var windows_app_ctx: AppContext = wgpu_app_ctx;
     windows_app_ctx.target = windows_target;
     windows_app_ctx.optimize = native_optimize;
@@ -7427,6 +7469,7 @@ pub fn build(b: *std.Build) void {
     windows_app_ctx.zimrnum_mod = windows_numerics.zimrnum;
     windows_app_ctx.zimrrl_mod = windows_numerics.zimrrl;
     windows_app_ctx.shader_cache = &windows_shader_cache;
+    windows_app_ctx.compute_kernel_cache = &windows_compute_kernel_cache;
     windows_app_ctx.vulkan_shaders = true;
     windows_app_ctx.native_wgsl_check = native_wgsl_check_exe;
     windows_app_ctx.pdb_void_workaround = pdb_void_workaround_exe;
@@ -7447,6 +7490,7 @@ pub fn build(b: *std.Build) void {
         .optimize = native_optimize,
     });
     var linux_shader_cache: StringHashMap(ShaderDep) = .empty;
+    var linux_compute_kernel_cache: StringHashMap(*Module) = .empty;
     var linux_app_ctx: AppContext = windows_app_ctx;
     linux_app_ctx.target = linux_target;
     linux_app_ctx.zimr_mod = zimr_linux_mod;
@@ -7456,6 +7500,7 @@ pub fn build(b: *std.Build) void {
     linux_app_ctx.zimrnum_mod = linux_numerics.zimrnum;
     linux_app_ctx.zimrrl_mod = linux_numerics.zimrrl;
     linux_app_ctx.shader_cache = &linux_shader_cache;
+    linux_app_ctx.compute_kernel_cache = &linux_compute_kernel_cache;
     linux_app_ctx.pdb_void_workaround = null;
     // A project's build.zig (see `Project`) runs after this function has returned,
     // and reaches the engine through this handle - so it is published ABOVE the
@@ -7503,6 +7548,7 @@ pub fn build(b: *std.Build) void {
         .optimize = native_optimize,
     });
     var headless_shader_cache: StringHashMap(ShaderDep) = .empty;
+    var headless_compute_kernel_cache: StringHashMap(*Module) = .empty;
     var headless_app_ctx: AppContext = windows_app_ctx;
     headless_app_ctx.target = headless_target;
     headless_app_ctx.zimr_mod = zimr_headless_mod;
@@ -7512,6 +7558,7 @@ pub fn build(b: *std.Build) void {
     headless_app_ctx.zimrnum_mod = headless_numerics.zimrnum;
     headless_app_ctx.zimrrl_mod = headless_numerics.zimrrl;
     headless_app_ctx.shader_cache = &headless_shader_cache;
+    headless_app_ctx.compute_kernel_cache = &headless_compute_kernel_cache;
 
     // Build a map: example-name -> list of shader file paths owned
     // by that example.  Done in one pass so longest-prefix-wins
@@ -9340,6 +9387,7 @@ pub fn build(b: *std.Build) void {
         "fluid_sort",
         "zimrnum_field",
         "zimrnum_fit",
+        "zimrnum_flow",
         "four_ways",
         "worker_png",
         "mandel_julia",
@@ -9436,6 +9484,7 @@ pub fn build(b: *std.Build) void {
             check_ctx.zimrnum_mod = check_engine.numerics.zimrnum;
             check_ctx.zimrrl_mod = check_engine.numerics.zimrrl;
             check_ctx.shader_cache = check_shader_cache;
+            check_ctx.compute_kernel_cache = newComputeKernelCache(b);
             check_ctx.pdb_void_workaround = null;
             const check_launcher_mod: *Module = check_ctx.buildUserModShared("launcher");
             inline for (flagships) |flagship_name| {
@@ -9552,7 +9601,7 @@ pub fn build(b: *std.Build) void {
             b,
             "launcher",
             b.path("examples/launcher/kernels.zig"),
-            &.{ "worker_png", "four_ways", "goban", "zimrnum_fit" },
+            &.{ "worker_png", "four_ways", "goban", "zimrnum_fit", "zimrnum_flow" },
             wasm_optimize,
             build_opts_kernel,
             build_opts_zm,

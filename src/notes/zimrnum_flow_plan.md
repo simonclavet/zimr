@@ -28,8 +28,8 @@ pMF's); learning shown by the field's gap and W1 instead of a flat loss. S3 is f
 and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 to U6 DONE
 Dec 19, U7 (the journal, 09:30 to 14:55) and U8 (17:30 - the page Bob's from there, in the branch `zimr_bob`, on
 Simon's word); the stages go on in order, each green before the next - U9, the jumps' triangle and the batch on the
-board, DONE Dec 19 (22:10, seen headless and improved); U10, the tour, the panel's sections and S4, DONE Dec 19 (23:40)
-but for the launcher, which waits on a build.zig change (the journal) - and the phone's screenshots, Simon's.
+board, DONE Dec 19 (22:10, seen headless and improved); U10, the tour, the panel's sections and S4, DONE Dec 20 (08:40,
+the launcher with a build.zig change) - the phone's screenshots are Simon's. Next: P-A's drift measured (the journal).
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -2613,3 +2613,13 @@ D32 LEFT FOR LATER: 9.12's list.
   desktop and at a phone's 412 x 740 (the window set so for the run, then back), 1,617 frames each, 0 validation
   errors, no 3x warning; lint-check, test-zimrnum-flow, -network (13 checks), -learning, -job, the page for the web.
   The phone's screenshots, Simon's.
+- Dec 20, 08:40 - THE LAUNCHER, U10's LAST ITEM (Simon: "Continue the plan. You are allowed to compile now"). build.zig's
+  `wireComputeKernels` now takes one module per compute kernel's source in a context (`AppContext.compute_kernel_cache`,
+  set beside every context's shader cache), keyed by the file and by what the kernel imports beside the context's own
+  - as `kompute` is one module: made fresh for each app, zimrnum_fit's and this page's `src/gpu/zn_mlp.zig` stood in
+  two modules on the launcher's page, `zn_mlp` and `zn_mlp0`, and its compile refused it. zimrnum_flow is a flagship:
+  the build's flagship list and the launcher's job kernels' (its job `trainFlowSteps`, beside fit's `trainSteps`),
+  the launcher's roster and kernel table; its catalog row a flagship's. CHECKS: the launcher for the web (809 steps);
+  `flagships-check` - every flagship headless in the launcher, this page among them, 1,516 frames, 0 validation
+  errors - and `platforms-check` - the launcher for the web, Windows, Linux, macOS and Android - 2,387 steps green.
+  U10 DONE; the phone's screenshots are Simon's.
