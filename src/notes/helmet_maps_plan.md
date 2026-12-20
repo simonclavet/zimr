@@ -1,7 +1,8 @@
 # helmet_maps_plan.md - the helmet's maps: S5 of the asset pipeline
 
-STATUS (Dec 20, v1.2, LISTED BACK): H1 and H2 decided - bake smaller maps, 1024 for every helmet page; H3 and H4
-proposed defaults; every decision listed back for Simon's agreement (section 6). Nothing implemented.
+STATUS (Dec 20, v1.2 FINAL, WAITING): every decision agreed - H1, H2, H3 (a), H4 (a), and the asset plan's D10 as
+read (Simon, Dec 20: "Wait a bit. I agree with the plan. Will tell you when to continue."). Nothing implemented: M0
+starts on his word.
 The asset pipeline's plan (`asset_pipeline_plan.md`, D8) put this first in version 2: the largest cost a page pays at
 its start. Its 5.8 (the texture options T1-T6) is the brainstorm this plan starts from.
 
@@ -155,3 +156,5 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   proposed defaults - H4 follows from D10 - and H2, the maps' size, is asked next.
 * Dec 20 - H2 DECIDED (a): "1024 for every helmet page." Every decision listed back: H1, H2, H3 (a), H4 (a), and the
   asset plan's D10 as read.
+* Dec 20 - AGREED, FINAL: "Wait a bit. I agree with the plan. Will tell you when to continue." H3 (a) and H4 (a) taken,
+  and the asset plan's D10 as read. M0 waits for his word.
