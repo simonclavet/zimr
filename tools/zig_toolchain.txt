@@ -1,0 +1,4 @@
+# tools/zig_toolchain.txt - the sha256 of each Zig tarball tools/get_zig.sh may fetch, for build.zig.zon's
+# minimum_zig_version: one line each, the file's name and its sha256. Written by tools/zig_bump.ps1; never by hand.
+zig-x86_64-linux-0.18.0-dev.1829+2d368e17e.tar.xz a7d75a2bf7b9d7362de6c3b92390eed787a9462f67c400dcfeaf011dafdc7062
+zig-aarch64-linux-0.18.0-dev.1829+2d368e17e.tar.xz f1eaa8229eb741b4da7235fbf13fd5931939dcaac479f16a5105515e37cba377
