@@ -63,8 +63,6 @@
         .{ .name = "flex2_walk", .bvh = "assets/mocap/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 12.0, .tree = "assets/baked/flex2_walk.zclip" },
         .{ .name = "flex2_dance", .bvh = "assets/mocap/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "assets/baked/flex2_dance.zclip" },
     },
-    // A file read as it is, by what reads its text itself: one copy in the tree, however many programs and tests read
-    // it. No baker makes it, so it has no line in the corpus.
     // A model (tools/bake_model.zig): a .glb with every image longer than `map_edge` halved until it fits, written
     // again at `quality` - a JPEG its materials show only as colour with its chroma halved, every other with it full -
     // and the rest of the file as it was. The bake is read back and held to its source before it is written.
@@ -72,6 +70,8 @@
         // Every helmet page's helmet (helmet_maps_plan.md, H1 and H2): its five 2048 maps at 1024.
         .{ .name = "damaged_helmet", .glb = "assets/models/damaged_helmet/damaged_helmet.glb", .map_edge = 1024, .quality = 90 },
     },
+    // A file read as it is, by what reads its text itself: one copy in the tree, however many programs and tests read
+    // it. No baker makes it, so it has no line in the corpus.
     .files = .{
         // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
         .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
