@@ -157,7 +157,7 @@ const wgpu = z.wgpu;
 const vulkan_host = wgpu.vulkan_host;
 const codecs = z.codecs;
 /// The trainer's files from the asset table (assets/assets.zon; its `assets` module in build.zig's addGenoTrainer):
-/// the minute's four takes, baked.
+/// the minute's four clips and their mirror images, and the four takes they are cut from, baked.
 const assets = @import("assets");
 const rbt = z.robot;
 const rmj = z.robot_mjcf;
@@ -198,18 +198,18 @@ const zn_mlp_native_spirv: []const u8 = @embedFile("zn_mlp_native_spv");
 /// The simulator's kernels' SPIR-V: one module holding every entry of `robotgpu`, for a run whose characters are
 /// simulated on the device (`lab.TrainingPhysics.device`).
 const robotgpu_spirv: []const u8 = @embedFile("robotgpu_spv");
-/// The dance, retargeted to Geno and baked (`zig build clip-bake`), as the training page embeds it.
-const dance_zclip: []const u8 = @embedFile("geno_dance_zclip");
+/// The dance on Geno, baked (the asset table's `geno_dance`), as the training page embeds it.
+const dance_zclip: []const u8 = assets.geno_dance.bytes();
 /// LAFAN1's whole fall and get-up take on Geno (`robot_geno`'s bake), the second clip of a `dance_and_getup` run.
-const getup_zclip: []const u8 = @embedFile("geno_getup_zclip");
+const getup_zclip: []const u8 = assets.geno_getup.bytes();
 /// Walking and running on Geno (`robot_geno`'s bake): the rest of a `one_minute` run.
-const walk_zclip: []const u8 = @embedFile("geno_walk_zclip");
-const run_zclip: []const u8 = @embedFile("geno_run_zclip");
+const walk_zclip: []const u8 = assets.geno_walk.bytes();
+const run_zclip: []const u8 = assets.geno_run.bytes();
 /// Each clip's mirror image, baked beside it (`robot_geno.copyMirroredClip`): a run's mirrored variants.
-const dance_mirrored_zclip: []const u8 = @embedFile("geno_dance_mirrored_zclip");
-const getup_mirrored_zclip: []const u8 = @embedFile("geno_getup_mirrored_zclip");
-const walk_mirrored_zclip: []const u8 = @embedFile("geno_walk_mirrored_zclip");
-const run_mirrored_zclip: []const u8 = @embedFile("geno_run_mirrored_zclip");
+const dance_mirrored_zclip: []const u8 = assets.geno_dance_mirrored.bytes();
+const getup_mirrored_zclip: []const u8 = assets.geno_getup_mirrored.bytes();
+const walk_mirrored_zclip: []const u8 = assets.geno_walk_mirrored.bytes();
+const run_mirrored_zclip: []const u8 = assets.geno_run_mirrored.bytes();
 
 /// How the trainer ends, as its exit code tells whoever started it: `robot_lab`'s, so the training lab reads the
 /// code by the same definition.

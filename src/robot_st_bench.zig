@@ -13,7 +13,7 @@
 //! which is what makes two curves a comparison rather than two anecdotes. And LOOKING DOES NOT TOUCH TRAINING: the row
 //! at an iteration is the same whether the bench looked every 20 iterations or every 40 (measured), so `--every` is
 //! only a question of how much of the run goes to measuring. Run it from the repository root (the model
-//! and the capture are read from `src/tests/fixtures/robot/` and `assets/lafan1/`):
+//! and the capture are read from `src/tests/fixtures/robot/` and `assets/mocap/lafan1/`):
 //!
 //!     zig build st-bench                                      builds it into tools/zig-out/bin
 //!     tools/zig-out/bin/st_bench --minutes=10 --out=/tmp/curve.csv

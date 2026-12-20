@@ -561,7 +561,8 @@ maps come next, Geno's character once his pages feel slow.
      clips to `assets/baked/`; and, with D8, Geno's FBX, stance and bind pose to `assets/characters/geno/` and
      the Mixamo files to `assets/characters/mixamo/` too (moved now, baked in S4 or never). The copy
      `src/tests/fixtures/robot/geno_stance.bvh` deleted. Each move posted on the board before it lands (9).
-  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line.
+  4. The table's path rule (3.3), on in the same commit as the renames. EXIT: a row naming `Geno.fbx` fails at its line. DONE
+     Dec 20, with step 3.
   5. The table's completeness (3.3), in `asset-corpus`. EXIT: a file planted under `assets/` is listed; the eight of
      3.2 are listed (3.2 names their readers) - and the font nothing reads goes, on Simon's word. DONE Dec 20, but
      the font.
@@ -997,3 +998,16 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   dance1 fixtures beside them; the 12 checked-in clips to assets/baked/<row>.zclip; addGenoTrainer's clips through
   their rows; robot_geno.zig's minute_cuts paths and its stance copy (onto the `geno_stance` row, after an MD5 check);
   then the table's path rule on. Then 6's R3 (a Linux toolchain of this Zig) and 7 (asset_costs on the phone).
+* Dec 20 (12:16) - Steps 3 and 4 DONE (the leader's OK of the morning). The captures under assets/mocap/lafan1/ -
+  fallandgetup2_subject2.bvh, pushandstumble1_subject5.bvh and geno_stance.bvh lowercased, the first dance's FBX and
+  its 300 frames beside them - and assets/mocap/misc/0005_2feetjump001.bvh; the 12 checked-in clips as
+  assets/baked/<row>.zclip, a README in each new folder keeping the old names. addGenoTrainer's eight clips through
+  their rows (the trainer's `assets` module: twelve rows); robot_geno's minute_cuts paths renamed and its stance copy
+  (MD5-equal to the row's file) deleted, `stance_bvh` the row itself - first written as `.bytes()` at file scope,
+  which the tests' module cannot give at compile time: their check said so. The rule on: every path of the table
+  checked when it is read - a planted `Geno.fbx` stopped the build at its row. One path broke it, the helmet proxy's
+  examples/helmet_sw/DamagedHelmet.glb: renamed damaged_helmet.glb (helmet_sw's embed with it); the helmet is three
+  identical copies (examples/assets, examples/damaged_helmet, examples/helmet_sw) - one for S6. Checks: 27 pages that
+  read rows compiled for the web (each named), test-character_flow, -codecs, -robot_geno, -robot_dance, -robot_mjcf,
+  geno-trainer-layout, check + tripwires 1608/1608 (the editor configs regenerated: main's ball_tree_lab had none), the
+  corpus 22 held; and the trainer end to end again: the leader's recipe dry-run on this tree EQUAL, cell for cell.

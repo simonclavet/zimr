@@ -19,7 +19,7 @@
     // for code the compiler runs, the comptime corners of the side-by-side examples.
     .proxy_meshes = .{
         // helmet_sw's corner.
-        .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/DamagedHelmet.glb", .grid = 16, .texture_edge = 64 },
+        .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/damaged_helmet.glb", .grid = 16, .texture_edge = 64 },
         // shadowmap_sw's corner, and its native check (`zig build shadowmap-sw-verify`).
         .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
         // The cel-shaded look's native check (`zig build cel-shading-verify`): finer, so the bands have surface.
@@ -30,38 +30,38 @@
     // `codecs.bvh.loadBakedTake` as the `Data` the parse returns. A still channel is stored once.
     .takes = .{
         // The viewers' dance: 10 s from 20 s in (60 fps), where the dance has got going - bvh_trim's cut before.
-        .{ .name = "dance1_from_20s", .bvh = "assets/lafan1/dance1_subject2.bvh", .first = 1200, .count = 600 },
+        .{ .name = "dance1_from_20s", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh", .first = 1200, .count = 600 },
         // geno_fit's dance: the second dance's first 10 s.
-        .{ .name = "dance2_first_10s", .bvh = "assets/lafan1/dance2_subject2.bvh", .first = 0, .count = 600 },
+        .{ .name = "dance2_first_10s", .bvh = "assets/mocap/lafan1/dance2_subject2.bvh", .first = 0, .count = 600 },
         // The fall and the get-up, whole.
-        .{ .name = "fall_and_get_up", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
+        .{ .name = "fall_and_get_up", .bvh = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
         // Walking, whole.
-        .{ .name = "walk", .bvh = "assets/lafan1/walk1_subject2.bvh" },
+        .{ .name = "walk", .bvh = "assets/mocap/lafan1/walk1_subject2.bvh" },
         // Running, whole: with the walk, the second dance and the get-up, the reference set robot_dance audits.
-        .{ .name = "run", .bvh = "assets/lafan1/run1_subject2.bvh" },
+        .{ .name = "run", .bvh = "assets/mocap/lafan1/run1_subject2.bvh" },
         // The second dance, whole.
-        .{ .name = "dance2", .bvh = "assets/lafan1/dance2_subject2.bvh" },
+        .{ .name = "dance2", .bvh = "assets/mocap/lafan1/dance2_subject2.bvh" },
         // The first dance, whole: what Geno's tasks copy (`robot_geno.GenoTask`) - the dance and its 5 s to 15 s.
-        .{ .name = "dance1", .bvh = "assets/lafan1/dance1_subject2.bvh" },
+        .{ .name = "dance1", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh" },
     },
     // A robot's clip (src/robot_bake_clip.zig, ZCLIP001), kept in the tree (store `tree`): programs embed the
     // checked-in file; `asset-corpus` bakes each afresh and fails on a file that is not that bake, and
     // `asset-corpus-refresh` rewrites it. The pose is Geno's bind pose for a copy, the stance a retarget starts from.
     .clips = .{
         // Onto Geno - each frame copied into his joints, then rested on the floor.
-        .{ .name = "geno_train_dance", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 600, .tree = "examples/geno_train/dance.zclip" },
-        .{ .name = "geno_dance", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 1200, .tree = "examples/geno_ppo/dance.zclip" },
-        .{ .name = "geno_dance_mirrored", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 300, .count = 1200, .tree = "examples/geno_ppo/dance_mirrored.zclip" },
-        .{ .name = "geno_getup", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 0, .count = 1080, .tree = "examples/geno_ppo/getup.zclip" },
-        .{ .name = "geno_getup_mirrored", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 0, .count = 1080, .tree = "examples/geno_ppo/getup_mirrored.zclip" },
-        .{ .name = "geno_walk", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 120, .count = 660, .tree = "examples/geno_ppo/walk.zclip" },
-        .{ .name = "geno_walk_mirrored", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "examples/geno_ppo/walk_mirrored.zclip" },
-        .{ .name = "geno_run", .bvh = "assets/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 120, .count = 660, .tree = "examples/geno_ppo/run.zclip" },
-        .{ .name = "geno_run_mirrored", .bvh = "assets/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "examples/geno_ppo/run_mirrored.zclip" },
+        .{ .name = "geno_train_dance", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 600, .tree = "assets/baked/geno_train_dance.zclip" },
+        .{ .name = "geno_dance", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 1200, .tree = "assets/baked/geno_dance.zclip" },
+        .{ .name = "geno_dance_mirrored", .bvh = "assets/mocap/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 300, .count = 1200, .tree = "assets/baked/geno_dance_mirrored.zclip" },
+        .{ .name = "geno_getup", .bvh = "assets/mocap/lafan1/fallandgetup2_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 0, .count = 1080, .tree = "assets/baked/geno_getup.zclip" },
+        .{ .name = "geno_getup_mirrored", .bvh = "assets/mocap/lafan1/fallandgetup2_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 0, .count = 1080, .tree = "assets/baked/geno_getup_mirrored.zclip" },
+        .{ .name = "geno_walk", .bvh = "assets/mocap/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 120, .count = 660, .tree = "assets/baked/geno_walk.zclip" },
+        .{ .name = "geno_walk_mirrored", .bvh = "assets/mocap/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "assets/baked/geno_walk_mirrored.zclip" },
+        .{ .name = "geno_run", .bvh = "assets/mocap/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 120, .count = 660, .tree = "assets/baked/geno_run.zclip" },
+        .{ .name = "geno_run_mirrored", .bvh = "assets/mocap/lafan1/run1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 120, .count = 660, .tree = "assets/baked/geno_run_mirrored.zclip" },
         // Onto humanoid_flex2 by inverse kinematics, smoothed and lifted.
-        .{ .name = "flex2_getup", .bvh = "assets/lafan1/fallAndGetUp2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 14.5, .first = 540, .count = 300, .tree = "examples/getup_train/getup.zclip" },
-        .{ .name = "flex2_walk", .bvh = "assets/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 12.0, .tree = "assets/lafan1/walk1_subject2.zclip" },
-        .{ .name = "flex2_dance", .bvh = "assets/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/lafan1/Geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "examples/getup_train/dance.zclip" },
+        .{ .name = "flex2_getup", .bvh = "assets/mocap/lafan1/fallandgetup2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 14.5, .first = 540, .count = 300, .tree = "assets/baked/flex2_getup.zclip" },
+        .{ .name = "flex2_walk", .bvh = "assets/mocap/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 12.0, .tree = "assets/baked/flex2_walk.zclip" },
+        .{ .name = "flex2_dance", .bvh = "assets/mocap/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "assets/baked/flex2_dance.zclip" },
     },
     // A file read as it is, by what reads its text itself: one copy in the tree, however many programs and tests read
     // it. No baker makes it, so it has no line in the corpus.
@@ -98,21 +98,21 @@
         .{ .name = "geno_xml", .path = "src/tests/fixtures/robot/geno.xml" },
         // Geno's stance on LAFAN's skeleton, the T-pose the humanoid_flex2 retargets start from - not the same file as
         // geno_stance, which is on Geno's own skeleton.
-        .{ .name = "lafan1_geno_stance", .path = "assets/lafan1/Geno_stance.bvh" },
+        .{ .name = "lafan1_geno_stance", .path = "assets/mocap/lafan1/geno_stance.bvh" },
         // CMU's two-feet jump (2575 frames at 120 fps, XYZ order): the BVH reader's and the clip conversion's fixture.
-        .{ .name = "two_feet_jump_bvh", .path = "assets/0005_2FeetJump001.bvh" },
+        .{ .name = "two_feet_jump_bvh", .path = "assets/mocap/misc/0005_2feetjump001.bvh" },
         // LAFAN1's first dance, its first 300 frames as text: the BVH reader's fixture for six channels on every joint.
-        .{ .name = "dance1_300_frames_bvh", .path = "assets/dance1_subject2_300.bvh" },
+        .{ .name = "dance1_300_frames_bvh", .path = "assets/mocap/lafan1/dance1_subject2_300.bvh" },
         // The same dance as FBX: the FBX reader's fixture, held to the BVH's skeleton and pose.
-        .{ .name = "dance1_fbx", .path = "assets/dance1_subject2.fbx" },
+        .{ .name = "dance1_fbx", .path = "assets/mocap/lafan1/dance1_subject2.fbx" },
         // A static mesh as FBX, with no skeleton: the FBX reader's fixture for refusing to invent one.
         .{ .name = "static_mesh_fbx", .path = "assets/sample.fbx" },
         // LAFAN1's walk and its fall and get-up as their text, for the readers of BVH text (`character_flow.readTake`);
         // the same captures baked are the takes `walk` and `fall_and_get_up`.
-        .{ .name = "walk_bvh", .path = "assets/lafan1/walk1_subject2.bvh" },
-        .{ .name = "fall_and_get_up_bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
+        .{ .name = "walk_bvh", .path = "assets/mocap/lafan1/walk1_subject2.bvh" },
+        .{ .name = "fall_and_get_up_bvh", .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
         // The running and the first dance as their text, for Geno's joint ranges (`robot_geno.measureRanges`).
-        .{ .name = "run_bvh", .path = "assets/lafan1/run1_subject2.bvh" },
-        .{ .name = "dance1_bvh", .path = "assets/lafan1/dance1_subject2.bvh" },
+        .{ .name = "run_bvh", .path = "assets/mocap/lafan1/run1_subject2.bvh" },
+        .{ .name = "dance1_bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
     },
 }

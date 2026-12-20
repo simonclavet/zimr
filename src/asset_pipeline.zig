@@ -43,6 +43,8 @@ const dirname = std.fs.path.dirname;
 const isLower = std.ascii.isLower;
 const isDigit = std.ascii.isDigit;
 const expect = std.testing.expect;
+const eql = std.mem.eql;
+const splitScalar = std.mem.splitScalar;
 
 /// A proxy mesh (`tools/mesh_bake.zig`): a .glb or .obj decimated to a few hundred triangles and its base colour
 /// boxed down to a small block, written as a `.zig` file of consts - geometry for code the compiler runs.
@@ -212,6 +214,48 @@ fn isRowName(name: []const u8) bool {
     return true;
 }
 
+/// Whether `path` can be a path of the table: lowercase letters, digits, `_`, `-` and `.`, its parts joined by single
+/// `/`s, none of them `..`. One spelling for each file, so a row typed in another case than its file's fails on every
+/// machine - Windows opens such a path, Linux does not (asset_pipeline_plan.md, 3.3: mr_asset_pipeline's rule).
+fn isTablePath(path: []const u8) bool {
+    if (path.len == 0) {
+        return false;
+    }
+    var parts: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, path, '/');
+    while (parts.next()) |part| {
+        const is_empty_or_up: bool = part.len == 0 or eql(u8, part, "..");
+        if (is_empty_or_up) {
+            return false;
+        }
+        for (part) |character| {
+            const is_allowed: bool = isLower(character) or isDigit(character) or character == '_' or
+                character == '-' or character == '.';
+            if (!is_allowed) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// Stops the build if a path of `row_name`'s row is not a path of the table (`isTablePath`), naming the row and the
+/// path.
+fn checkTablePaths(
+    table_path: []const u8,
+    row_name: []const u8,
+    paths: []const []const u8,
+) void {
+    for (paths) |path| {
+        if (!isTablePath(path)) {
+            std.debug.panic(
+                "{s}: row '{s}': '{s}' cannot be a path of the table - lowercase letters, digits, '_', '-' and '.', " ++
+                    "parts joined by single '/'",
+                .{ table_path, row_name, path },
+            );
+        }
+    }
+}
+
 /// The table at `table_path` - from the root of `owner`'s package - read when the build configures. A mistake in it
 /// stops the build with the line and what is wrong there.
 pub fn readTable(owner: *Build, table_path: []const u8) Table {
@@ -267,15 +311,19 @@ pub const AssetPipeline = struct {
         };
         for (pipeline.table.proxy_meshes, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .proxy_mesh, .index = index });
+            checkTablePaths(table_path, row.name, &.{row.mesh});
         }
         for (pipeline.table.takes, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .take, .index = index });
+            checkTablePaths(table_path, row.name, &.{row.bvh});
         }
         for (pipeline.table.clips, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .clip, .index = index });
+            checkTablePaths(table_path, row.name, &.{ row.bvh, row.robot, row.pose, row.tree });
         }
         for (pipeline.table.files, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .file, .index = index });
+            checkTablePaths(table_path, row.name, &.{row.path});
         }
         return pipeline;
     }
@@ -570,4 +618,19 @@ test "isRowName: snake_case identifiers only" {
     try expect(!isRowName("Geno"));
     try expect(!isRowName("geno-fbx"));
     try expect(!isRowName("_hidden"));
+}
+
+test "isTablePath: lowercase parts joined by single slashes, none of them `..`" {
+    try expect(isTablePath("assets/mocap/lafan1/fallandgetup2_subject2.bvh"));
+    try expect(isTablePath("src/tests/fixtures/robot/go1/go1.xml"));
+    try expect(isTablePath("assets/baked/geno_dance-mirrored.v2.zclip"));
+    try expect(!isTablePath(""));
+    try expect(!isTablePath("assets/characters/geno/Geno.fbx"));
+    try expect(!isTablePath("assets/lafan1/fallAndGetUp2_subject2.bvh"));
+    try expect(!isTablePath("assets//geno.fbx"));
+    try expect(!isTablePath("/assets/geno.fbx"));
+    try expect(!isTablePath("assets/geno.fbx/"));
+    try expect(!isTablePath("assets\\geno.fbx"));
+    try expect(!isTablePath("assets/../secret.bvh"));
+    try expect(!isTablePath("assets/my take.bvh"));
 }

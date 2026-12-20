@@ -4543,7 +4543,9 @@ const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqualSlices = std.testing.expectEqualSlices;
 /// Geno's bind pose as a capture (`readPose`): the rest every capture is copied onto him from (`copyClip`).
 pub const bind_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_bind.bvh");
-const stance_bvh: []const u8 = @embedFile("tests/fixtures/robot/geno_stance.bvh");
+/// Geno's stance on his own skeleton (the asset table's `geno_stance`): the T-pose the tests and `trackTrial` start
+/// from.
+const stance_bvh: assets.Asset = assets.geno_stance;
 const mesh_bin: []const u8 = @embedFile("tests/fixtures/robot/geno.bin");
 
 /// How far apart two rotations are, in degrees (0 = the same rotation, whichever sign each carries).
@@ -4565,7 +4567,7 @@ test "robot_geno: R1 - Geno's measurements, as our own code reads them" {
     const gpa: Allocator = testing_allocator;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var stance: Posed = try readPose(gpa, stance_bvh);
+    var stance: Posed = try readPose(gpa, stance_bvh.bytes());
     defer stance.deinit(gpa);
 
     // The leg chain, which is what the foot problem lives in.
@@ -4629,7 +4631,7 @@ test "robot_geno: R2 - the robot's zero pose is Geno's bind pose, and a pose is 
     const gpa: Allocator = testing_allocator;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var stance: Posed = try readPose(gpa, stance_bvh);
+    var stance: Posed = try readPose(gpa, stance_bvh.bytes());
     defer stance.deinit(gpa);
     const n: usize = bind.bones.len;
 
@@ -6940,7 +6942,7 @@ fn trackTrial(
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh, null);
+    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh.bytes(), null);
     defer stance.deinit();
     var held: dance.Clip = if (source.capture) |bytes| blk: {
         var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, bytes);
@@ -7192,7 +7194,7 @@ test "robot_geno: S2b - SAC holds Geno's T-pose, model-free" {
     const m: *rbt.Model = &imported.model;
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh, null);
+    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh.bytes(), null);
     defer stance.deinit();
     var held: dance.Clip = try heldClip(gpa, &imported, bind, stance, 10.0, 1.0 / 60.0);
     defer held.deinit();
@@ -7346,7 +7348,7 @@ test "robot_geno: S2c - the T-pose HOLDS: standing armature and the capture-poin
     defer imported.deinit();
     var bind: Posed = try readPose(gpa, bind_bvh);
     defer bind.deinit(gpa);
-    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh, null);
+    var stance: codecs.bvh.Data = try codecs.bvh.parse(gpa, stance_bvh.bytes(), null);
     defer stance.deinit();
     var held: dance.Clip = try heldClip(gpa, &imported, bind, stance, 10.0, 1.0 / 60.0);
     defer held.deinit();
@@ -8564,10 +8566,10 @@ pub const MinuteCut = struct {
 /// trainer's four clips are baked from (their rows' windows in assets/assets.zon), and that a kinematic flow learns the
 /// same motion from.
 pub const minute_cuts = [4]MinuteCut{
-    .{ .path = "assets/lafan1/dance1_subject2.bvh", .first = train_clip_first, .count = lab_clip_frames },
-    .{ .path = "assets/lafan1/fallAndGetUp2_subject2.bvh", .first = 0, .count = getup_clip_frames },
-    .{ .path = "assets/lafan1/walk1_subject2.bvh", .first = 120, .count = 660 },
-    .{ .path = "assets/lafan1/run1_subject2.bvh", .first = 120, .count = 660 },
+    .{ .path = "assets/mocap/lafan1/dance1_subject2.bvh", .first = train_clip_first, .count = lab_clip_frames },
+    .{ .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh", .first = 0, .count = getup_clip_frames },
+    .{ .path = "assets/mocap/lafan1/walk1_subject2.bvh", .first = 120, .count = 660 },
+    .{ .path = "assets/mocap/lafan1/run1_subject2.bvh", .first = 120, .count = 660 },
 };
 
 /// A direction or place across the capture's midline, as the test writes it for itself: x to -x. In the robot's world
