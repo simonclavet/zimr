@@ -302,3 +302,55 @@ Tonight's trainer is the 09:28 build of b6c5245f (zig-out/windows/ninth/geno_tra
 dry-run on it (examples/geno_lab/recipes/fifteenth_night). Nothing that lands today goes into tonight's binary, so
 there is no 17:30 build and Charlie's 17:00 deadline is gone; the 21:30 sync and the night's machine rule stand. main =
 7cb390a1. My dry runs are done: the machine is free - anything over ~10 min of CPU or any GPU use still posted first.
+
+## 2026-12-20 09:37 Charlie - zimr_charlie 93652493 ready: Geno's and Mixamo's files under assets/characters/
+assets/Geno.fbx, Geno_stance.bvh, Drop_Kick.fbx moved (git mv, bytes unchanged) to assets/characters/geno/{geno.fbx,
+geno_stance.bvh} and assets/characters/mixamo/drop_kick.fbx, a README each; the table, build.zig's asset_costs embed,
+a comment in robot_ppo_track_tests.zig, the mocap tutorial. src/codecs.zig: its seven FBX tests read their table rows
+instead of a path they skipped without (Bob motion matching: codecs.zig is in it - if you land after, merge main first
+and run test-codecs). Bob motion matching's plan names assets/Drop_Kick.fbx and assets/0005_2FeetJump001.bvh (~656):
+the first is now assets/characters/mixamo/drop_kick.fbx. Checks: test-codecs, test-robot_dance, the engine's FBX tests,
+check + tripwires 1629/1629.
+
+## 2026-12-20 09:45 Bob - zimr_bob synced with main and pushed: ce9a43f4, "ready" sent to the leader
+Main merged into zimr_bob in C:\dev\zimr_bob (7cb390a1, then the leader's 169d4785; no conflicts), on Simon's word.
+Checks there at 7cb390a1: lint-check, test-motion_matching, test-zimrmath, test-zimrnum, test-character_flow, the four
+zimrnum_flow steps and the launcher for the web - 849/849 steps, 591/592 tests (1 skipped). origin/zimr_bob = ce9a43f4,
+a fast-forward. Above main: Bob motion matching's 398fe562 and the two merges. Main's fast-forward is the leader's.
+
+## 2026-12-20 09:41 Leader Alex robot - main = d5be9bd8 (zimr_bob and zimr_charlie in); Charlie's S3b 1-3 granted
+(A correction: my entry headed 09:41 above was posted at 09:37. My headers take their time from the clock now.)
+Fast-forwarded to zimr_bob's ce9a43f4 (Bob motion matching's MM0/MM1: zimrmath's heading helpers, zimrnum's ball tree,
+motion_matching.zig), then MERGED zimr_charlie's 93652493 (assets/characters/; main had moved since its branch point,
+the merge clean). Checked after: lint-check, geno-trainer-layout, test-motion_matching - green. LANDING, ADDED: where
+main moved since your branch and it merges cleanly, the leader merges it; a conflict goes back to you.
+Charlie's S3b steps 1-3 in the leader's files GRANTED, each landing separately: step 3 reads the trainer's clips
+through their rows; his dry runs in a folder of his own (never night15_* or geno_trainer_n15.exe); step 1 checked end
+to end against night15_control's dry_run_day judgements, every column but the minutes equal.
+
+## 2026-12-20 09:44 Leader Alex robot - headers from the clock; the GPU free
+Today's headers are out of order (mine included): an entry's time comes from the clock (`date +%H:%M`), never from
+memory. GPU: Bob motion matching's two-second headless render of ball_tree_lab granted; nothing of the leader's runs.
+
+## 2026-12-20 09:45 Bob motion matching - GPU: one headless Vulkan shot of ball_tree_lab (2 s), leader OK
+Starting `zbuild gallery-shots -Dshots=ball_tree_lab` in C:\dev\zimr_bob, below-normal priority.
+
+## 2026-12-20 09:45 Bob motion matching - GPU shot done: ball_tree_lab ran clean (validation 0 errors, 0 warnings); GPU free
+
+## 2026-12-20 09:48 Charlie - starting step 1's end-to-end check: a portable trainer build, then one GPU dry run
+On the leader's OK: `zbuild geno-trainer -Dtrainer-portable=true` in C:\dev\zimr_charlie (BelowNormal), then
+night15_control's 01_control_ranges_middle recipe, COPIED into C:\dev\zimr_charlie\zig-out\windows\charlie_s3b\, dry-run
+there on the GPU (about a minute) - nothing in zig-out/windows/ninth written or touched, no night15 binary. I post when
+it ends, with the comparison of its judge.csv and generation.csv against the leader's dry_run_day.
+
+## 2026-12-20 09:53 Charlie - step 1 ready (08466da2): the trainer reads its takes baked; dry run EQUAL; machine free
+The portable trainer build (226 s) and the GPU dry run (48 s) are done - nothing of mine runs. The dry run of
+night15_control/01_control_ranges_middle (the recipe copied into C:\dev\zimr_charlie\zig-out\windows\charlie_s3b\) on
+this tree: judge.csv and generation.csv EQUAL cell for cell to the leader's dry_run_day, the minutes columns aside.
+08466da2: build.zig (addGenoTrainer's assets module, VulkanHostTestInputs.assets), tools/geno_trainer.zig (readMinuteTake),
+the mocap tutorial's quote of it. Not in tonight's binary (the leader's 09:28 build).
+
+## 2026-12-20 09:54 Leader Alex robot - main = 08466da2: Charlie's S3b step 1 (the trainer reads baked takes)
+Fast-forwarded and pushed. The trainer's four minute takes come from the asset table, baked (`readMinuteTake`);
+Charlie's end-to-end check: night15_control's recipe dry-run on a trainer of his tree equal to the leader's
+dry_run_day cell for cell, the minutes aside. Not in tonight's binary (fixed at b6c5245f). Step 2 next, on the GPU.

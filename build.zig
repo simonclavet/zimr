@@ -2995,6 +2995,8 @@ const VulkanHostTestInputs = struct {
     /// arenas hold more worlds: a run that measures what many worlds cost on a real GPU names
     /// `src/robotgpu_sizes_bench.zig`.
     robotgpu_sizes: ?[]const u8,
+    /// zimr's asset table (assets/assets.zon): the trainer's takes reach it through its `assets` module.
+    assets: *AssetPipeline,
 };
 
 /// One of the test's kernel files, built twice: as SPIR-V (one module holding every entry; `entry` only labels the
@@ -3271,17 +3273,10 @@ fn addGenoTrainer(
             .root_source_file = mirrored_clip,
         });
     }
-    // The captures the four clips are cut from (`robot_geno.minute_cuts`, in its order): a run whose reference is a
-    // kinematic flow trains the flow on them at its start (`robot_lab.ReferenceMotion`).
-    const minute_takes = [_][2][]const u8{
-        .{ "dance", "assets/lafan1/dance1_subject2.bvh" },
-        .{ "getup", "assets/lafan1/fallAndGetUp2_subject2.bvh" },
-        .{ "walk", "assets/lafan1/walk1_subject2.bvh" },
-        .{ "run", "assets/lafan1/run1_subject2.bvh" },
-    };
-    for (minute_takes) |take| {
-        trainer_mod.addAnonymousImport(b.fmt("minute_take_{s}", .{take[0]}), .{ .root_source_file = b.path(take[1]) });
-    }
+    // The captures the four clips are cut from (`robot_geno.minute_cuts`, in its order), as the table's baked takes: a
+    // run whose reference is a kinematic flow trains the flow on them at its start (`robot_lab.ReferenceMotion`).
+    const trainer_takes = [_][]const u8{ "dance1", "fall_and_get_up", "walk", "run" };
+    trainer_mod.addImport("assets", inputs.assets.module("geno_trainer", &trainer_takes));
     // The kernels at a NIGHT'S SIZES: `zn_mlp.zig` copied beside the trainer's sizes file under the name it imports
     // (`src/gpu/zn_mlp_sizes.zig` holds the pages'), so this build's declared buffers, SPIR-V and CPU module all
     // agree - and every other build of the kernels keeps the pages' sizes, unchanged.
@@ -4347,7 +4342,7 @@ fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
         .{ .import_name = "costs_minute_dance.bvh", .path = "assets/lafan1/dance1_subject2.bvh" },
         .{ .import_name = "costs_getup.bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
         .{ .import_name = "costs_geno_stance.bvh", .path = "assets/lafan1/Geno_stance.bvh" },
-        .{ .import_name = "costs_geno.fbx", .path = "assets/Geno.fbx" },
+        .{ .import_name = "costs_geno.fbx", .path = "assets/characters/geno/geno.fbx" },
         .{ .import_name = "costs_helmet.glb", .path = "examples/assets/DamagedHelmet.glb" },
         .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
         .{ .import_name = "costs_humanoid_flex2.xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
@@ -7215,6 +7210,7 @@ pub fn build(b: *std.Build) void {
                 "host-test-sizes",
                 "vk-host-test: a file of robotgpu arena lengths in place of the tests' (src/robotgpu_sizes_bench.zig)",
             ),
+            .assets = zimr_assets,
         };
         const host_test_exe: *Compile = addVulkanHostTest(b, b.graph.host, host_test_inputs);
         const host_test_run: *Step.Run = b.addRunArtifact(host_test_exe);

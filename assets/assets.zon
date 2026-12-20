@@ -67,14 +67,14 @@
     // it. No baker makes it, so it has no line in the corpus.
     .files = .{
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
-        .{ .name = "geno_stance", .path = "assets/Geno_stance.bvh" },
+        .{ .name = "geno_stance", .path = "assets/characters/geno/geno_stance.bvh" },
         // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).
         .{ .name = "geno_bind", .path = "src/tests/fixtures/robot/geno_bind.bvh" },
         // Geno, the skinned character (`draw3d.loadFbxModel`): 14 ms to load natively (asset_pipeline_plan.md, 2.3),
         // so embedded as it is - one copy where there were four.
-        .{ .name = "geno_fbx", .path = "assets/Geno.fbx" },
+        .{ .name = "geno_fbx", .path = "assets/characters/geno/geno.fbx" },
         // Mixamo's drop kick, geno_dance's second character and its motion.
-        .{ .name = "drop_kick_fbx", .path = "assets/Drop_Kick.fbx" },
+        .{ .name = "drop_kick_fbx", .path = "assets/characters/mixamo/drop_kick.fbx" },
         // humanoid_flex2, the robot the getting-up pages train and draw (MJCF, read by the pages' importer).
         .{ .name = "humanoid_flex2_xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
         // humanoid, the MJCF robot the retarget tests pose (robot_mjcf's), and the humanoid, ragdoll_compare,

@@ -156,6 +156,9 @@ const robotgpu_host = @import("robotgpu_host");
 const wgpu = z.wgpu;
 const vulkan_host = wgpu.vulkan_host;
 const codecs = z.codecs;
+/// The trainer's files from the asset table (assets/assets.zon; its `assets` module in build.zig's addGenoTrainer):
+/// the minute's four takes, baked.
+const assets = @import("assets");
 const rbt = z.robot;
 const rmj = z.robot_mjcf;
 const mjcf = z.mjcf;
@@ -2843,13 +2846,22 @@ fn writeRunsReport(
 // log (`flow_log.csv`), and each rollout as a clip (`flow_rollout_NN.zclip`, which a resumed run reads back instead of
 // training again) and as a capture (`flow_rollout_NN.bvh`, to open in any viewer).
 
-/// The captures the minute's four clips are cut from, embedded, in `geno.minute_cuts`'s order.
+/// The captures the minute's four clips are cut from, in `geno.minute_cuts`'s order: the asset table's baked takes of
+/// the four whole files, embedded. Each makes the take its text made, bit for bit (character_flow's test of the four).
 const minute_take_captures = [4][]const u8{
-    @embedFile("minute_take_dance"),
-    @embedFile("minute_take_getup"),
-    @embedFile("minute_take_walk"),
-    @embedFile("minute_take_run"),
+    assets.dance1.bytes(),
+    assets.fall_and_get_up.bytes(),
+    assets.walk.bytes(),
+    assets.run.bytes(),
 };
+
+/// The minute's take `index`: its baked capture loaded and made a take, as `readTake` makes one of the text. Allocated
+/// from `gpa`, the caller's (`Take.deinit`).
+fn readMinuteTake(gpa: Allocator, index: usize) !z.character_flow.Take {
+    var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, minute_take_captures[index]);
+    defer capture.deinit();
+    return z.character_flow.takeFromCapture(gpa, capture, .{});
+}
 
 /// The flow and its autoencoder on the learner's device.
 const KinematicFlow = z.character_flow_kit.KinematicFlow(zn_mlp);
@@ -3207,11 +3219,10 @@ const FlowTakes = struct {
         };
         // The minute's, embedded, each holding its cut.
         for (0..minute_count) |index| {
-            const capture: []const u8 = minute_take_captures[index];
             const minute_cut: geno.MinuteCut = geno.minute_cuts[index];
             const take: *z.character_flow.Take = &takes[index];
             const cut: *Cut = &cuts[index];
-            take.* = try z.character_flow.readTake(gpa, capture, .{});
+            take.* = try readMinuteTake(gpa, index);
             takes_read += 1;
             const holds_the_cut: bool = minute_cut.first + minute_cut.count <= take.frame_count;
             assertf(holds_the_cut, @src(), "{s}: frames {d} to {d} of {d}", .{
@@ -9007,7 +9018,7 @@ const FlowPoseShape = struct {
 
     /// The shape of the minute's first take. Scratch from `gpa`, freed before the return.
     fn ofMinute(gpa: Allocator) !FlowPoseShape {
-        var take: z.character_flow.Take = try z.character_flow.readTake(gpa, minute_take_captures[0], .{});
+        var take: z.character_flow.Take = try readMinuteTake(gpa, 0);
         defer take.deinit(gpa);
         const preparation: z.character_flow.Preparation = .{};
         var prepared: z.character_flow.PreparedTake = try z.character_flow.prepareTake(gpa, take, preparation);

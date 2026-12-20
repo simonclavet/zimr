@@ -765,7 +765,7 @@ test "robot_ppo_track: Geno holds the T-pose - the model-free baseline (S2b)" {
     const io: Io = threaded.io();
     const model_text: []const u8 = assets.geno_xml.bytes();
     const bind_text: []const u8 = assets.geno_bind.bytes();
-    // The fixture's stance is assets/Geno_stance.bvh byte for byte (the same MD5).
+    // The fixture's stance is assets/characters/geno/geno_stance.bvh byte for byte (the same MD5).
     const stance_text: []const u8 = assets.geno_stance.bytes();
     var doc: codecs.xml.Document = try codecs.xml.parse(gpa, model_text, null);
     defer doc.deinit();
