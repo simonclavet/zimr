@@ -59,8 +59,21 @@ fi
 zimr_icd="/usr/share/vulkan/icd.d/lvp_icd.json"
 zimr_validation_layer="/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json"
 if [ ! -f "$zimr_icd" ] || [ ! -f "$zimr_validation_layer" ]; then
+    # As root (a cloud sandbox) the command as it is; as anyone else, through sudo.
+    zimr_as_root=""
+    if [ "$(id -u)" -ne 0 ]; then
+        zimr_as_root="sudo "
+    fi
     echo ".zenv.sh: lavapipe or the Vulkan validation layer is missing - install both (about a minute):"
-    echo "    apt-get update && apt-get install -y mesa-vulkan-drivers vulkan-validationlayers"
+    zimr_vulkan_packages="mesa-vulkan-drivers vulkan-validationlayers"
+    echo "    ${zimr_as_root}apt-get update && ${zimr_as_root}apt-get install -y $zimr_vulkan_packages"
 fi
 
-unset zimr_root zimr_zig_dir zimr_candidate zimr_icd zimr_validation_layer
+# zbuild - `zig build` with a failure report reduced to its roots - is built once per machine, cold in 2 to 3 minutes:
+# the build runner compiles build.zig first, and nothing prints until it has.
+if [ -n "$zimr_zig_dir" ] && [ ! -x "$zimr_root/tools/zig-out/bin/zbuild" ]; then
+    echo ".zenv.sh: zbuild is not built yet - zig build zbuild (2 to 3 minutes cold, silent until it is done)"
+fi
+
+unset zimr_root zimr_zig_dir zimr_candidate zimr_icd zimr_validation_layer zimr_pinned_version zimr_as_root \
+    zimr_vulkan_packages
