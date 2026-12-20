@@ -104,6 +104,11 @@ pub const Recipe = struct {
     /// episode. Off: valued as an episode cut short, the window's constant of being alive (B3 as built: a drift that
     /// ends its episode is paid as if it went on tracking). With `deviation_end` alone.
     deviation_terminates: bool = false,
+    /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
+    /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
+    /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
+    /// return's. With the critic (`simulator_gradient.critic`). 1: the critic's value at the window's end alone.
+    policy_lambda: f32 = 1,
     /// GENERATION's ROLLOUTS (robotgpu_plan.md v9's B4, made G2's by B4b, in the paper's protocol by P1): at each
     /// judgement, beside `judge_generation`'s one start a clip, this many characters played FROM NOISE at once from
     /// one standing pose, free (no site given), each its own noise, the reference held there
@@ -150,6 +155,10 @@ pub const Recipe = struct {
         }
         if (recipe.deviation_terminates and recipe.deviation_end == 0) {
             return "learner.supertrack.dynaflow.deviation_terminates: with a deviation end (deviation_end above 0)";
+        }
+        const lambda_in_range: bool = recipe.policy_lambda > 0 and recipe.policy_lambda <= 1;
+        if (!lambda_in_range) {
+            return "learner.supertrack.dynaflow.policy_lambda: above 0, at most 1 (1: the objective as it was)";
         }
         if (recipe.times_ahead.len == 0) {
             return "learner.supertrack.dynaflow.times_ahead: one time ahead at least";
@@ -300,6 +309,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .shortcut = recipe.shortcut,
         .self_teaching = recipe.self_teaching,
         .deviation_terminates = recipe.deviation_terminates,
+        .policy_lambda = recipe.policy_lambda,
         .times_ahead = recipe.times_ahead,
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,

@@ -85,6 +85,13 @@ pub const Options = struct {
     /// measures (`track.StepRecording.counts_joint_limit`), its slope through the walk back like the tracking's.
     action_rate_weight: f32 = 0,
     counts_joint_limit: bool = false,
+    /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a): below 1, each
+    /// piece's objective is the lambda-return of `lambdaPieceWeights` - the critic's value and its gradient at every
+    /// decision's end, where a learner kept them for every decision of the window (`Window.keepStartValues`) - and
+    /// each decision's gradient is then taken as its own return's (`Window.takeOutHorizonDecay`). 1: the objective as
+    /// it was, the critic's value at the window's end alone (`rbt.pieceWeightsOver`) - and so it is below 1 for a
+    /// window whose values were not kept.
+    policy_lambda: f32 = 1,
 };
 
 /// A WINDOW's SIZES (`Window.init`): its characters, the fleet's; the action's numbers; what the policy read at a
@@ -224,6 +231,12 @@ const BackwardTask = struct {
     survivals: []f32,
     termination_gradients: []f32,
     tracking_weights: []f32,
+    /// The lambda-return's (`lambdaPieceWeights`): the piece's tracking, the values after its decisions, its lambdas
+    /// and the values' weights.
+    tracking: []f32,
+    values_after: []f32,
+    lambdas: []f32,
+    value_weights: []f32,
     end_positions: []f32,
     end_velocities: []f32,
     choices: []f32,
@@ -300,6 +313,74 @@ pub fn finiteMeanOf(values: []const f32) f32 {
     }
     const mean: f64 = sum / _f64(count);
     return @floatCast(mean);
+}
+
+/// THE WEIGHTS OF ONE PIECE UNDER THE LAMBDA-RETURN (robotgpu_plan.md v9's D30, D30a's piece 1;
+/// `Options.policy_lambda`): the policy's objective over the piece is the lambda-return from its first decision, the
+/// form of the critic's own targets (`pieceValueTargets`),
+///
+///     G_k = T_k + discount (1 - d_k) ((1 - lambda_k) V_(k+1) + lambda_k G_(k+1))        G past the last: `end_value`
+///
+/// so the critic's value and its gradient enter at every decision, the far tracking weighted down by the lambdas.
+/// `lambdas[k]` is the lambda after decision k - the run's where V_(k+1) was taken, 1 where it was not (no value there
+/// to mix in); the last decision's is not read. `values_after[k]` is V_(k+1), the critic's value of the state decision
+/// k left - the next decision's start; the last decision's is not read either (`end_value` is its). With
+/// a_k = prod_(i < k) discount lambda_i (1 - d_i), written:
+///
+///     out_tracking_weights      a_k                                      d G_0 / d T_k
+///     out_value_weights         a_k discount (1 - d_k) (1 - lambda_k)    d G_0 / d V_(k+1); at the last decision
+///                               a_(N-1) discount (1 - d_(N-1))           d G_0 / d end_value
+///     out_termination_weights   -a_k discount ((1 - lambda_k) V_(k+1) + lambda_k G_(k+1)); at the last
+///                               -a_(N-1) discount end_value              d G_0 / d d_k
+///
+/// At every lambda 1 they are `rbt.pieceWeightsOver`'s weights - the tracking at its survival and discount, the end at
+/// the survival and discount past the last decision - rounded in another order: the window calls `pieceWeightsOver`
+/// itself there. Returns G_0.
+///
+/// Worked, on `pieceValueTargets`' piece (tracking 1, 2, 3; terminations 0.1, 0.5, 0.2; discount 0.9; every lambda a
+/// half; values after 20 and 30, an end of 40): tracking weights 1, 0.405 and 0.091125; value weights 0.405, 0.091125
+/// and 0.06561; termination weights -16.15725, -11.26305 and -3.2805; G_0 15.541525 - which the tracking and the
+/// values at their weights make again.
+pub fn lambdaPieceWeights(
+    tracking: []const f32,
+    terminations: []const f32,
+    values_after: []const f32,
+    lambdas: []const f32,
+    end_value: f32,
+    discount: f32,
+    out_tracking_weights: []f32,
+    out_value_weights: []f32,
+    out_termination_weights: []f32,
+) f32 {
+    const count: usize = tracking.len;
+    const inputs_sized: bool = terminations.len == count and values_after.len == count and lambdas.len == count;
+    const outputs_sized: bool = out_tracking_weights.len == count and out_value_weights.len == count and
+        out_termination_weights.len == count;
+    assertf(inputs_sized and outputs_sized, @src(), "a piece of {d} decisions, its other numbers sized otherwise", .{
+        count,
+    });
+    // Forward: how much of decision k's tracking reaches G_0, and how much of the value after it.
+    var reach: f32 = 1;
+    for (0..count) |step| {
+        out_tracking_weights[step] = reach;
+        const alive_past: f32 = discount * (1 - terminations[step]);
+        const is_last: bool = step + 1 == count;
+        const mixed_share: f32 = if (is_last) 1 else 1 - lambdas[step];
+        out_value_weights[step] = reach * alive_past * mixed_share;
+        reach *= discount * lambdas[step] * (1 - terminations[step]);
+    }
+    // Back from the end: each decision's return still to come, and what a fall there loses of it.
+    var still_to_come: f32 = end_value;
+    var step: usize = count;
+    while (step > 0) {
+        step -= 1;
+        const is_last: bool = step + 1 == count;
+        const blended: f32 = if (is_last) end_value else (1 - lambdas[step]) * values_after[step] +
+            lambdas[step] * still_to_come;
+        out_termination_weights[step] = -out_tracking_weights[step] * discount * blended;
+        still_to_come = tracking[step] + discount * (1 - terminations[step]) * blended;
+    }
+    return still_to_come;
 }
 
 /// THE CRITIC's TARGETS OVER ONE PIECE (`Window.valueTargets`): each decision's lambda-return, from the piece's end
@@ -424,6 +505,14 @@ pub const Window = struct {
     /// gradient is in the choices themselves, never the state's, so that the walk back cannot carry it (the choice's
     /// rate, `robot_dynaflow.ChunkTerms.addRateGradients`). A number a row; zero until a backward writes it.
     tracking_weights: []f32,
+    /// THE CRITIC's VALUE AT EACH DECISION's START, AND ITS GRADIENT THERE (D30a; `keepStartValues`): V of the state
+    /// each row's decision began in - the state the decision before it left - and V's gradient in its positions, along
+    /// their tangents, and velocities, nv numbers each: what the lambda-return reads after each decision
+    /// (`Options.policy_lambda`). `valued` counts the window's decisions that have them, in order.
+    start_values: []f32,
+    start_value_positions: []f32,
+    start_value_velocities: []f32,
+    valued: u32 = 0,
     /// How many of the action's first numbers are the joints' offsets (`rbt.actionSize`), the rest the limbs'
     /// stiffnesses - what each number's blend share is read by (`track.DecisionShares.of`).
     joint_numbers: usize,
@@ -498,6 +587,10 @@ pub const Window = struct {
                 .survivals = try arena.alloc(f32, decisions),
                 .termination_gradients = try arena.alloc(f32, decisions),
                 .tracking_weights = try arena.alloc(f32, decisions),
+                .tracking = try arena.alloc(f32, decisions),
+                .values_after = try arena.alloc(f32, decisions),
+                .lambdas = try arena.alloc(f32, decisions),
+                .value_weights = try arena.alloc(f32, decisions),
                 .end_positions = try arena.alloc(f32, decisions * dof_count),
                 .end_velocities = try arena.alloc(f32, decisions * dof_count),
                 .choices = try arena.alloc(f32, decisions * width),
@@ -529,6 +622,9 @@ pub const Window = struct {
             .gradients = try arena.alloc(f32, row_count * width),
             .targets = try arena.alloc(f32, row_count * width),
             .tracking_weights = tracking_weights,
+            .start_values = try arena.alloc(f32, row_count),
+            .start_value_positions = try arena.alloc(f32, row_count * dof_count),
+            .start_value_velocities = try arena.alloc(f32, row_count * dof_count),
             .joint_numbers = rbt.actionSize(model),
             .rate_given_bar = try arena.alloc(f32, width),
             .end_scratch = try track.TrackingAdjointScratch.init(arena, model),
@@ -561,9 +657,44 @@ pub const Window = struct {
         return values[row * width ..][0..width];
     }
 
-    /// A new window: no decision kept.
+    /// A new window: no decision kept, none valued.
     pub fn begin(window: *Window) void {
         window.kept = 0;
+        window.valued = 0;
+    }
+
+    /// THE CRITIC's VALUES AT DECISION `decision`'s START (D30a's piece 2), a learner's, every character's at once:
+    /// `values` a number a character, `positions` and `velocities` V's gradient there, nv numbers a character - kept
+    /// for the lambda-return (`Options.policy_lambda`), each decision in turn: the one after the last valued.
+    pub fn keepStartValues(
+        window: *Window,
+        decision: usize,
+        values: []const f32,
+        positions: []const f32,
+        velocities: []const f32,
+    ) void {
+        const characters: usize = window.sizes.characters;
+        const dof_count: usize = window.dof_count;
+        const numbers: usize = characters * dof_count;
+        const in_turn: bool = decision == window.valued;
+        const sized: bool = values.len == characters and positions.len == numbers and velocities.len == numbers;
+        assertf(in_turn and sized, @src(), "decision {d}'s start values after {d} valued: {d} values, {d} numbers", .{
+            decision,
+            window.valued,
+            values.len,
+            positions.len,
+        });
+        const first: usize = window.rowOf(decision, 0);
+        @memcpy(window.start_values[first..][0..characters], values);
+        @memcpy(window.start_value_positions[first * dof_count ..][0..numbers], positions);
+        @memcpy(window.start_value_velocities[first * dof_count ..][0..numbers], velocities);
+        window.valued += 1;
+    }
+
+    /// WHETHER THE WINDOW WALKS THE LAMBDA-RETURN (D30a): `Options.policy_lambda` below 1, and a value kept at the
+    /// start of every decision it kept (`keepStartValues`). Else the objective as it was.
+    pub fn walksLambdaReturn(window: *const Window) bool {
+        return window.options.policy_lambda < 1 and window.valued == window.kept;
     }
 
     /// WHERE THE FLEET's STEP KEEPS DECISION `decision` (`track.Fleet.recording`): the decision's block of every
@@ -752,11 +883,20 @@ pub const Window = struct {
         const width: usize = window.sizes.action_width;
         const discount: f32 = window.options.discount;
         const counts_survival: bool = window.options.counts_survival;
+        const lambda_return: bool = window.walksLambdaReturn();
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
             task.records[step] = window.records[row];
             task.discounted[step] = pow(discount, _f32(step)) * window.tracking[row];
             task.terminations[step] = if (counts_survival) window.termination[row] else 0;
+            if (lambda_return) {
+                // The value after this decision: the next one's start, where the piece goes on; the last's is its end.
+                const goes_on: bool = step + 1 < count;
+                const next_row: usize = if (goes_on) window.rowOf(first + step + 1, character) else row;
+                task.tracking[step] = window.tracking[row];
+                task.values_after[step] = if (goes_on) window.start_values[next_row] else 0;
+                task.lambdas[step] = window.options.policy_lambda;
+            }
         }
         const steps: PieceSteps = .{
             .discounted = task.discounted[0..count],
@@ -768,7 +908,25 @@ pub const Window = struct {
         const window_end_value: ?f32 = if (piece_end) |valued_end| valued_end.value else null;
         const end_value: f32 = window.pieceEndValue(character, first + count - 1, window_end_value, alive_value);
         const discount_past_end: f32 = pow(discount, _f32(count));
-        _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
+        if (lambda_return) {
+            _ = lambdaPieceWeights(
+                task.tracking[0..count],
+                task.terminations[0..count],
+                task.values_after[0..count],
+                task.lambdas[0..count],
+                end_value,
+                discount,
+                task.tracking_weights[0..count],
+                task.value_weights[0..count],
+                task.termination_gradients[0..count],
+            );
+            // Without survival a fall loses nothing: no termination's gradient joins the ends.
+            if (!counts_survival) {
+                @memset(task.termination_gradients[0..count], 0);
+            }
+        } else {
+            _ = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, counts_survival);
+        }
         for (0..count) |step| {
             const row: usize = window.rowOf(first + step, character);
             const tracking_weight: f32 = task.tracking_weights[step];
@@ -786,13 +944,31 @@ pub const Window = struct {
             for (end_velocities, tracking_velocities, termination_velocities) |*end, tracked, terminated| {
                 end.* = tracking_weight * tracked + termination_weight * terminated;
             }
+            // The lambda-return's value after the decision, where the piece goes on: its gradient in the state the
+            // decision left - the next one's start - at its weight.
+            const goes_on: bool = step + 1 < count;
+            if (lambda_return and goes_on) {
+                const next_row: usize = window.rowOf(first + step + 1, character);
+                const value_weight: f32 = task.value_weights[step];
+                const value_positions: []const f32 = rowNumbers(window.start_value_positions, next_row, dof_count);
+                const value_velocities: []const f32 = rowNumbers(window.start_value_velocities, next_row, dof_count);
+                for (end_positions, value_positions) |*end, slope| {
+                    end.* += value_weight * slope;
+                }
+                for (end_velocities, value_velocities) |*end, slope| {
+                    end.* += value_weight * slope;
+                }
+            }
         }
         // A critic's value where the piece ends with the window: counted at the survival past the last decision and
-        // the discount past it, and so is its gradient in the state the last decision ended in.
+        // the discount past it - under the lambda-return, at the end's own weight - and so is its gradient in the state
+        // the last decision ended in.
         if (piece_end) |valued_end| {
             const last: usize = count - 1;
-            const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
-            const value_weight: f32 = alive_past_end * discount_past_end;
+            const value_weight: f32 = if (lambda_return) task.value_weights[last] else lived: {
+                const alive_past_end: f32 = task.survivals[last] * (1.0 - task.terminations[last]);
+                break :lived alive_past_end * discount_past_end;
+            };
             const last_positions: []f32 = rowNumbers(task.end_positions, last, dof_count);
             const last_velocities: []f32 = rowNumbers(task.end_velocities, last, dof_count);
             for (last_positions, valued_end.positions) |*bar, slope| {
@@ -993,6 +1169,39 @@ pub const Window = struct {
                 if (episode_began_here) {
                     @memset(window.rate_given_bar, 0);
                 }
+            }
+        }
+    }
+
+    /// EACH DECISION's GRADIENT ITS OWN RETURN's (robotgpu_plan.md v9's D30a, piece 4), where the window walked the
+    /// lambda-return (`walksLambdaReturn`): after the walk back and every gradient a learner adds to the choices (the
+    /// choice's rate), before the clip (`makeTargets`). In the lambda-return a choice at decision j moves G_0 by
+    /// prod_(i < j) discount lambda (1 - d_i) times its own G_j's gradient, so each row's gradient is divided by
+    /// (discount lambda)^j, j its place in its piece: its own return's at its survival - the horizon's decay taken out,
+    /// the survival kept (divided by that too, a decision just before a likely fall would be blown up). Undivided, the
+    /// window's last chunks would learn (0.95 x 0.983)^30 = 0.13 of its first's. Nothing where the window walked the
+    /// objective as it was.
+    pub fn takeOutHorizonDecay(window: *Window) void {
+        if (!window.walksLambdaReturn()) {
+            return;
+        }
+        const width: usize = window.sizes.action_width;
+        const decay_a_place: f32 = window.options.discount * window.options.policy_lambda;
+        assertf(decay_a_place > 0, @src(), "a decay of {d} a decision: the discount and lambda above 0", .{
+            decay_a_place,
+        });
+        for (0..window.sizes.characters) |character| {
+            var first: usize = 0;
+            while (first < window.kept) {
+                const last: usize = window.pieceLast(character, first);
+                for (first..last + 1) |decision| {
+                    const place: usize = decision - first;
+                    const undecayed: f32 = 1 / pow(decay_a_place, _f32(place));
+                    for (rowNumbers(window.gradients, window.rowOf(decision, character), width)) |*number| {
+                        number.* *= undecayed;
+                    }
+                }
+                first = last + 1;
             }
         }
     }
@@ -1361,4 +1570,83 @@ test "robot_track_gradient: a piece's value targets - lambda-returns over tracki
             try expectApproxEqAbs(want, got, 1.0e-4);
         }
     }
+}
+
+test "robot_track_gradient: a piece's lambda-return weights - by hand, and pieceWeightsOver's at lambda 1 (D30a)" {
+    // `pieceValueTargets`' piece - tracking 1, 2, 3, terminations 0.1, 0.5, 0.2, discount 0.9, the values after each
+    // decision 20 and 30, an end of 40 - at every lambda a half: the weights worked by hand in `lambdaPieceWeights`'
+    // doc, and G_0 made again from the tracking and the values at their weights.
+    const tracking: [3]f32 = .{ 1, 2, 3 };
+    const terminations: [3]f32 = .{ 0.1, 0.5, 0.2 };
+    const values_after: [3]f32 = .{ 20, 30, 0 };
+    const halves: [3]f32 = .{ 0.5, 0.5, 0.5 };
+    const end_value: f32 = 40;
+    const discount: f32 = 0.9;
+    var tracking_weights: [3]f32 = undefined;
+    var value_weights: [3]f32 = undefined;
+    var termination_weights: [3]f32 = undefined;
+    const first_return: f32 = lambdaPieceWeights(
+        &tracking,
+        &terminations,
+        &values_after,
+        &halves,
+        end_value,
+        discount,
+        &tracking_weights,
+        &value_weights,
+        &termination_weights,
+    );
+    const tolerance: f32 = 1.0e-5;
+    try expectApproxEqAbs(@as(f32, 15.541525), first_return, tolerance);
+    const wanted_tracking: [3]f32 = .{ 1, 0.405, 0.091125 };
+    const wanted_values: [3]f32 = .{ 0.405, 0.091125, 0.06561 };
+    const wanted_terminations: [3]f32 = .{ -16.15725, -11.26305, -3.2805 };
+    for (0..3) |step| {
+        try expectApproxEqAbs(wanted_tracking[step], tracking_weights[step], tolerance);
+        try expectApproxEqAbs(wanted_values[step], value_weights[step], tolerance);
+        try expectApproxEqAbs(wanted_terminations[step], termination_weights[step], tolerance);
+    }
+    var made_again: f32 = 0;
+    for (0..3) |step| {
+        const is_last: bool = step == 2;
+        const value_there: f32 = if (is_last) end_value else values_after[step];
+        made_again += tracking_weights[step] * tracking[step] + value_weights[step] * value_there;
+    }
+    try expectApproxEqAbs(first_return, made_again, tolerance);
+    // At every lambda 1: `rbt.pieceWeightsOver`'s weights on the same piece - the tracking at its survival and
+    // discount, the terminations' gradients - and the end's value at the survival and discount past the last decision.
+    const ones: [3]f32 = .{ 1, 1, 1 };
+    _ = lambdaPieceWeights(
+        &tracking,
+        &terminations,
+        &values_after,
+        &ones,
+        end_value,
+        discount,
+        &tracking_weights,
+        &value_weights,
+        &termination_weights,
+    );
+    var discounted: [3]f32 = undefined;
+    for (&discounted, tracking, 0..) |*number, earned, step| {
+        number.* = pow(discount, _f32(step)) * earned;
+    }
+    var survivals: [3]f32 = undefined;
+    var survival_gradients: [3]f32 = undefined;
+    var survival_weights: [3]f32 = undefined;
+    const steps: PieceSteps = .{
+        .discounted = &discounted,
+        .terminations = &terminations,
+        .survivals = &survivals,
+        .termination_gradients = &survival_gradients,
+        .tracking_weights = &survival_weights,
+    };
+    const alive_past_end: f32 = rbt.pieceWeightsOver(PieceSteps, steps, discount, end_value, true);
+    for (0..3) |step| {
+        try expectApproxEqAbs(survival_weights[step], tracking_weights[step], tolerance);
+        try expectApproxEqAbs(survival_gradients[step], termination_weights[step], 1.0e-4);
+    }
+    try expectApproxEqAbs(alive_past_end * pow(discount, 3), value_weights[2], tolerance);
+    try expectEqual(@as(f32, 0), value_weights[0]);
+    try expectEqual(@as(f32, 0), value_weights[1]);
 }

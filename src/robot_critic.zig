@@ -80,9 +80,11 @@ const Optimizer = zn.Optimizer(f32);
 const isFinite = zm.isFinite;
 const floatMax = zm.floatMax;
 const assertf = zm.assertf;
+const _f64 = zm._f64;
 const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqualSlices = std.testing.expectEqualSlices;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 
 /// THE CRITIC's SETTINGS - numbers alone, so that a learner's state file can hold them
 /// (`robot_track_resident.SimulatorGradient.critic_options`).
@@ -132,6 +134,42 @@ pub fn allFinite(numbers: []const f32) bool {
         }
     }
     return true;
+}
+
+/// THE SHARE OF `targets`' SPREAD THAT `values` EXPLAIN (robotgpu_plan.md v9's D30a, piece 5): 1 less the values'
+/// squared errors over the targets' squared spread about their mean, over the rows where both numbers are finite - 1 a
+/// perfect fit, 0 no better than the targets' mean, below 0 worse than it. 0 where fewer than two rows are finite or
+/// the targets do not spread. Worked: targets 1, 2, 3, 4 and values 1, 2, 3, 3 - squared errors 1, spread 5: 0.8.
+pub fn explainedVariance(values: []const f32, targets: []const f32) f32 {
+    assertf(values.len == targets.len, @src(), "{d} values for {d} targets", .{ values.len, targets.len });
+    var count: usize = 0;
+    var target_sum: f64 = 0;
+    for (values, targets) |value, target| {
+        const both_finite: bool = isFinite(value) and isFinite(target);
+        if (both_finite) {
+            count += 1;
+            target_sum += target;
+        }
+    }
+    if (count < 2) {
+        return 0;
+    }
+    const target_mean: f64 = target_sum / _f64(count);
+    var squared_errors: f64 = 0;
+    var squared_spread: f64 = 0;
+    for (values, targets) |value, target| {
+        const both_finite: bool = isFinite(value) and isFinite(target);
+        if (both_finite) {
+            const miss: f64 = _f64(value) - _f64(target);
+            const off_mean: f64 = _f64(target) - target_mean;
+            squared_errors += miss * miss;
+            squared_spread += off_mean * off_mean;
+        }
+    }
+    if (squared_spread == 0) {
+        return 0;
+    }
+    return @floatCast(1 - squared_errors / squared_spread);
 }
 
 /// ONE PASS OF THE NETWORK OVER A FIXED NUMBER OF ROWS, recorded once and replayed for each new set of rows: the
@@ -734,4 +772,23 @@ test "robot_critic: a critic carried on - another critic set from its numbers va
     try expectEqualSlices(f32, &shaped_ends, &carried_ends);
     try expectEqualSlices(f32, &shaped_gradients, &carried_gradients);
     try expect(carried.fit_count == 10 and !carried.isFresh());
+}
+
+test "robot_critic: the explained variance of a critic's values, by hand (D30a)" {
+    // Targets 1, 2, 3, 4 (mean 2.5, squared spread 5) and values 1, 2, 3, 3 (squared errors 1): 1 - 1 / 5 = 0.8. A
+    // row not finite in either list is left out; the targets' mean alone explains nothing; two rows at most one finite
+    // and targets that do not spread measure nothing: 0.
+    const targets: [4]f32 = .{ 1, 2, 3, 4 };
+    const values: [4]f32 = .{ 1, 2, 3, 3 };
+    try expectApproxEqAbs(@as(f32, 0.8), explainedVariance(&values, &targets), 1.0e-6);
+    const broken: f32 = nan(f32);
+    const with_broken: [5]f32 = .{ 1, 2, 3, 3, broken };
+    const targets_more: [5]f32 = .{ 1, 2, 3, 4, 100 };
+    try expectApproxEqAbs(@as(f32, 0.8), explainedVariance(&with_broken, &targets_more), 1.0e-6);
+    const means: [4]f32 = .{ 2.5, 2.5, 2.5, 2.5 };
+    try expectApproxEqAbs(@as(f32, 0), explainedVariance(&means, &targets), 1.0e-6);
+    const one_finite: [2]f32 = .{ 1, broken };
+    try expect(explainedVariance(&one_finite, &.{ 1, 2 }) == 0);
+    const flat: [3]f32 = .{ 2, 2, 2 };
+    try expect(explainedVariance(&values[0..3].*, &flat) == 0);
 }

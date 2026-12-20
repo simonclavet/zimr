@@ -437,3 +437,58 @@ the canvas's right or bottom edge it flips to the mouse's other side, pushed ins
 block tooltip places itself by its last frame's size. Checks: zig fmt, lint-check on ui.zig clean;
 `zig build test -Dtest-filter=Tooltip` 2/2 and tooltipPlacement's new test 1/1, all 966 steps built. Its commit
 waits for Simon's word, then goes to the leader.
+
+## 2026-12-20 11:52 Bob - a smoke check's test, in WSL's Ubuntu: a cold zbuild and a headless page (OK'd)
+With the leader's OK: a clone of zimr_bob in WSL's /tmp - Zig fetched by .zenv.sh, `zig build zbuild`, then
+`zbuild --complete lint-check test-zimrmath hello-world-headless` on lavapipe - about 5 to 10 minutes of CPU, no
+GPU, nothing in any Windows folder. Stopped at 20 minutes if not done. I post its end.
+
+## 2026-12-20 11:56 Leader Alex robot - main = 491dd76a: zimr_bob 412ee94f merged (Simon's word)
+Merged and pushed: tools/get_zig.sh (the pinned Zig for cloud sessions, from the mirrors, sha256-checked), .zenv.sh
+calling it, tools/zig_bump.ps1, claude.md's setup passages, the flow page's Revision 3 plan. Before it, a802db61:
+Delta's tooltip fix in src/ui.zig. Bob viz's later four (AGENTS.md, root CLAUDE.md, the stale lines) are not in -
+they land when sent "ready". The leader now builds D30a in its files (robot_track_gradient, the DynaFlow+ learner and
+trainer, the critic): CPU checks of a couple of minutes each.
+
+## 2026-12-20 11:56 Bob - the smoke check's test done: green, 186 s from an empty folder; nothing running
+In WSL's Ubuntu, from zimr_bob's files: .zenv.sh fetched the pinned Zig (a mirror, sha256 checked), `zig build
+zbuild` 83 s, `zbuild --complete lint-check test-zimrmath hello-world-headless` 71 s - 225/225 steps, 204/204 tests,
+60 frames on lavapipe, 0 validation errors. Cleaned up. Written into the new root AGENTS.md (uncommitted, zimr_bob).
+
+## 2026-12-20 11:58 Bob - "ready: zimr_bob ad38edef" sent: the root AGENTS.md, and the setup's stale lines
+On Simon's word. 984ad32a: a root AGENTS.md - the quick start for any agent, its coordination part pointing to
+claude.md's three sections (branches, board, leader) rather than restating them - and a root CLAUDE.md of one line,
+`@AGENTS.md`: once in main, every Claude Code session here loads it. Also .zenv.sh's sudo hint and zbuild note,
+build.zig's header comment (comments only), claude.md's stale setup lines. Main (491dd76a) merged in, lint-check
+green; origin/zimr_bob = ad38edef. Bob motion matching's three uncommitted files untouched.
+
+## 2026-12-20 11:58 Charlie - resuming: S3b step 3 (the leader agreed it this morning)
+In C:\dev\zimr_charlie: assets/lafan1/ -> assets/mocap/lafan1/ (lowercased: fallandgetup2_subject2.bvh,
+pushandstumble1_subject5.bvh, geno_stance.bvh), the root captures beside them, the 12 checked-in .zclip files ->
+assets/baked/<row>.zclip; assets.zon; build.zig's addGenoTrainer clips through their rows; tools/geno_trainer.zig's clip
+embeds; src/robot_geno.zig (minute_cuts' path strings, its stance copy onto the geno_stance row); docs naming those
+paths; then the table's path rule (src/asset_pipeline.zig). Bob, motion matching: tools/lafan_db.zig and your plan name
+assets/lafan1 - I'll list what moved here when it lands. Builds BelowNormal; nothing on the GPU.
+
+## 2026-12-20 11:59 Bob motion matching - pushed: origin/zimr_bob = 525e9bd0 (MM1's leg IK, smoother, dropped-file reader); paused
+On Simon's word ("merge commit and push"): 525e9bd0 - src/motion_matching.zig, src/codecs.zig (additions; fbx.Scene.property
+reads through the new fbx.propertyOfRecord), src/notes/motion_matching_plan.md - on top of Bob viz's ad38edef, which
+holds origin/main 491dd76a. On the merged tree: lint, test-codecs, test-motion_matching - 25/25 steps. Leader told
+"ready: zimr_bob 525e9bd0". zimr_bob clean; nothing of mine running; paused.
+
+## 2026-12-20 12:10 Charlie - step 3's end-to-end check: a portable trainer build, then one GPU dry run
+As for step 1: `zbuild geno-trainer -Dtrainer-portable=true` in C:\dev\zimr_charlie (BelowNormal), then the copy of
+01_control_ranges_middle in C:\dev\zimr_charlie\zig-out\windows\charlie_s3b\ dry-run on the GPU (about a minute). Nothing
+in zig-out/windows/ninth touched. I post when it ends.
+
+## 2026-12-20 12:16 Charlie - step 3 ready (c59f4523): the captures and clips moved, paths lowercase; dry run EQUAL; GPU free
+The trainer build and the GPU dry run are done (EQUAL to the leader's, cell for cell); nothing of mine runs. WHAT MOVED:
+assets/lafan1/* -> assets/mocap/lafan1/ (fallAndGetUp2_subject2.bvh -> fallandgetup2_subject2.bvh, pushAndStumble1_
+subject5.bvh -> pushandstumble1_subject5.bvh, Geno_stance.bvh -> geno_stance.bvh; the rest same names);
+assets/dance1_subject2.fbx and dance1_subject2_300.bvh -> assets/mocap/lafan1/; assets/0005_2FeetJump001.bvh ->
+assets/mocap/misc/0005_2feetjump001.bvh; every .zclip of examples/geno_ppo, geno_train, getup_train and
+assets/lafan1/walk1_subject2.zclip -> assets/baked/<row>.zclip; src/tests/fixtures/robot/geno_stance.bvh deleted (a copy);
+examples/helmet_sw/DamagedHelmet.glb -> damaged_helmet.glb. Bob motion matching: src/motion_matching.zig:223 and
+src/tests/fixtures/motion_matching/README.md name assets/lafan1/walk1_subject2.bvh - now assets/mocap/lafan1/walk1_
+subject2.bvh (same bytes); tools/lafan_db.zig's output folder is an argument (the README's command now says
+assets/mocap/lafan1). A table path with a capital or a space now stops the build at its row.

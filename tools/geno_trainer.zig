@@ -16005,18 +16005,24 @@ fn runDynaFlow(
             });
         }
         // The critic's line, N4a's (`saySimulatorGradientLine`), where the window's end is valued by one.
+        // And its explained variance of the round's targets; the window walked as a lambda-return where it was (D30a).
         if (dynaflow_run.chunk_learner.critic) |window_critic| {
+            const walked: []const u8 = if (measures.lambda_return) "; the window walked as a lambda-return" else "";
             say(io, "geno_trainer: DynaFlow+'s critic - the window's ends valued {d:.2} on average (the window's " ++
-                "constant {d:.2}, the ceiling {d:.1}); its fit's loss {e:.3} at the round's first step, {e:.3} at " ++
-                "its last, {d} rows left out; {d} ends not finite, {d} rounds failed", .{
+                "constant {d:.2}, the ceiling {d:.1}); its values explained {d:.3} of the round's targets before " ++
+                "its fit, whose loss {e:.3} at the round's first step, {e:.3} at its last, {d} rows left out; {d} " ++
+                "ends and {d} starts not finite, {d} rounds failed{s}", .{
                 measures.critic_end_value,
                 statistics.alive_value,
                 window_critic.critic.ceiling,
+                measures.critic_explained_variance,
                 measures.critic_fit.first_loss,
                 measures.critic_fit.last_loss,
                 measures.critic_fit.rows_left_out,
                 window_critic.nonfinite_ends,
+                window_critic.nonfinite_starts,
                 window_critic.failed_rounds,
+                walked,
             });
         }
         const past_rounds: bool = controls.stop_after_training_rounds > 0 and
