@@ -565,7 +565,8 @@ maps come next, Geno's character once his pages feel slow.
   5. The table's completeness (3.3), in `asset-corpus`. EXIT: a file planted under `assets/` is listed; the eight of
      3.2 are listed (3.2 names their readers) - and the font nothing reads goes, on Simon's word. DONE Dec 20, but
      the font.
-  6. S1's two open checks: `asset-corpus` in the sandbox holding the same lines (R3); `template-check` whole.
+  6. S1's two open checks: `asset-corpus` in the sandbox holding the same lines (R3); `template-check` whole. The
+     template's check DONE Dec 20; R3 waits for a Linux toolchain of this Zig (WSL's is 0.18.0-dev.753).
   7. asset_costs rebuilt and read on the phone once more, with the get-up's baked take.
   EXIT of version 1: every EXIT above met; each source of version 1's kinds once in the tree, at a lowercase path.
 * **S5 THE HELMET's MAPS (version 2's first stage; it was "models").** 565 ms on the phone, the largest cost a page
@@ -587,7 +588,16 @@ maps come next, Geno's character once his pages feel slow.
 
 ## 7. Decisions
 
-**Open:** none - D8 decided, v1.1 listed back and agreed (Dec 20: "Start").
+**Open (Dec 20), found in S3b:**
+* **D9: the robot models' one copy.** D5 moves them to `assets/robots/`; but the tests' 41 reads of them, in 22 files
+  of the robot family, are `@embedFile`s inside `src/`, which cannot reach `assets/` - the move rewrites every one -
+  while their 15 second copies all sit in example folders (`humanoid.xml` five times, `go1.xml` four, `humanoid_flex`,
+  `humanoid_ball`, `chain`, `keeper`, `tracker`, the gripper's arm), read by 12 pages. (a) RECOMMENDED: each model
+  stays where its tests hold it, `src/tests/fixtures/robot/` - as 5.9 already keeps Geno's - and the 12 pages read it
+  through a `files` row; the 15 copies go. One copy each, the robot family's files untouched. (b) As D5: all of them
+  to `assets/robots/`, the 41 reads rewritten. (c) The copies stay.
+
+**Until D9:** none open - D8 decided, v1.1 listed back and agreed (Dec 20: "Start").
 
 **Proposed with D8, and agreed at its read-back (Dec 20):** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
@@ -936,3 +946,14 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   plan's, D1's order amended, the character files' move in S3b confirmed. v1.1's decisions listed back for Simon's
   agreement: D8, what 3.3 takes with its defaults, S5 as the maps alone, the Vorbis decode handed on, section 9's two
   new rules.
+* Dec 20 - S3b begun. Step 5 DONE (a8083b4b): `asset-corpus` notes the eight files of 3.2. Main's sync went wrong once:
+  the fast-forward of main's checkout refused (Bob had cherry-picked two commits there), but a pipe hid the refusal and
+  a8083b4b was pushed to origin/main anyway - diverged, nothing lost; Bob put his two commits back on top of it
+  (037fe940). The sync is a script now, every exit code read, stopping at the first refusal. Step 6: `template-check`
+  whole DONE (the template's corpus: 0 files, 0 notes); R3 waits for a Linux toolchain of this Zig. And a CORRECTION
+  to S3's EXIT: "no robot model twice in the tree" was never checked - 15 second copies of robot models are in example
+  folders, and `src/tests/fixtures/robot/geno_stance.bvh` is a copy of `assets/Geno_stance.bvh`, embedded by
+  robot_geno.zig:4546 (whose `bind_bvh` beside it reaches the trainer). D9 opened for the models; the stance's copy goes
+  with step 1, with the robotgpu session; codecs.zig's FBX tests still read `assets/dance1_subject2.fbx` and
+  `assets/sample.fbx` by path (`fbx_readFixture`), to go onto their rows when codecs.zig is free (the motion matching
+  session posted it would touch codecs.zig).
