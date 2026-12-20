@@ -14626,6 +14626,35 @@ pub const fbx = struct {
     /// zimrmath.
     pub const no_object: u32 = ~@as(u32, 0);
 
+    /// The entry called `name` in the `Properties70` block of `record` - an object's record, or a top-level one such
+    /// as `GlobalSettings` - if present.
+    ///
+    /// Linear over that one block (a few dozen entries), not over the file. FBX property blocks are small and looked
+    /// up rarely; a map per record would cost more to build than it saves.
+    pub fn propertyOfRecord(
+        doc: *const Document,
+        record: Node,
+        name: []const u8,
+    ) ?Property {
+        const props: Node = doc.child(record, "Properties70") orelse return null;
+        for (props.children(doc)) |p| {
+            const vs: []const Value = p.values(doc);
+            if (vs.len < 4) {
+                continue;
+            }
+            const pname: []const u8 = vs[0].asString() orelse continue;
+            if (!eql(u8, pname, name)) {
+                continue;
+            }
+            return .{
+                .name = pname,
+                .type_name = vs[1].asString() orelse "",
+                .values = vs[4..],
+            };
+        }
+        return null;
+    }
+
     pub const Scene = struct {
         doc: Document,
         objects: []const Object,
@@ -14648,31 +14677,40 @@ pub const fbx = struct {
             return self.children[self.child_start[object_index]..][0..self.child_count[object_index]];
         }
 
-        /// The object's `Properties70` entry called `name`, if present.
-        ///
-        /// Linear over one object's property block (a few dozen entries), not over the file. FBX
-        /// property blocks are small and looked up rarely; a map per object would cost more to
-        /// build than it saves.
+        /// The object's `Properties70` entry called `name`, if present (`propertyOfRecord`).
         pub fn property(self: *const Scene, object: Object, name: []const u8) ?Property {
-            const props: Node = self.doc.child(object.node, "Properties70") orelse return null;
-            for (props.children(&self.doc)) |p| {
-                const vs: []const Value = p.values(&self.doc);
-                if (vs.len < 4) {
-                    continue;
-                }
-                const pname: []const u8 = vs[0].asString() orelse continue;
-                if (!eql(u8, pname, name)) {
-                    continue;
-                }
-                return .{
-                    .name = pname,
-                    .type_name = vs[1].asString() orelse "",
-                    .values = vs[4..],
-                };
-            }
-            return null;
+            return propertyOfRecord(&self.doc, object.node, name);
         }
     };
+
+    /// THE AXES AND THE UNIT A FILE DECLARES, from the `Properties70` of its top-level `GlobalSettings` record - the
+    /// entries ufbx reads into its scene settings (`ufbxi_update_scene_settings`, ufbx.c:23794).
+    pub const GlobalSettings = struct {
+        /// The axis that points up (`UpAxis`): 0 is x, 1 is y, 2 is z. A file without the entry is taken as y up,
+        /// as zimr's FBX reading has always taken every file.
+        up_axis: i64 = 1,
+        /// +1 when up is along that axis, -1 when against it (`UpAxisSign`).
+        up_axis_sign: i64 = 1,
+        /// How many centimetres one of the file's units is (`UnitScaleFactor`): 1 for centimetres - FBX's own unit,
+        /// and ufbx's default when the entry is missing - 100 for metres, 2.54 for inches.
+        centimetres_per_unit: f64 = 1,
+    };
+
+    /// The file's `GlobalSettings`, each entry it leaves out at its default (`GlobalSettings`).
+    pub fn globalSettings(scene: *const Scene) GlobalSettings {
+        var settings: GlobalSettings = .{};
+        const record: Node = scene.doc.find(&.{"GlobalSettings"}) orelse return settings;
+        if (propertyOfRecord(&scene.doc, record, "UpAxis")) |up_axis| {
+            settings.up_axis = up_axis.asInt() orelse settings.up_axis;
+        }
+        if (propertyOfRecord(&scene.doc, record, "UpAxisSign")) |up_axis_sign| {
+            settings.up_axis_sign = up_axis_sign.asInt() orelse settings.up_axis_sign;
+        }
+        if (propertyOfRecord(&scene.doc, record, "UnitScaleFactor")) |unit_scale| {
+            settings.centimetres_per_unit = unit_scale.asFloat() orelse settings.centimetres_per_unit;
+        }
+        return settings;
+    }
 
     /// Parse the container, then resolve `Objects` and `Connections` into a graph.
     /// Caller owns the result; free with `Scene.deinit`.
@@ -17331,6 +17369,333 @@ pub const bvh = struct {
         return matched_joints;
     }
 
+    // =========================================================================
+    // A dropped file: read whatever it is, its unit and up axis, its skeleton's roles
+    // (motion_matching_plan.md: sections 7.2 and 7.5, D14)
+    // =========================================================================
+
+    /// THE KINDS OF FILE A DROP MAY BE (`readDroppedCapture`), told apart by their bytes, never by a name: a dropped
+    /// file's name is whatever the user called it, and on the web there is no path at all.
+    pub const CaptureFormat = enum {
+        /// A BVH's text (`parse`).
+        bvh_text,
+        /// A binary FBX, made BVH by `fromFbx`.
+        binary_fbx,
+        /// A take baked by the asset pipeline (`loadBakedTake`).
+        baked_take,
+    };
+
+    /// WHICH OF A CAPTURE's AXES POINTS UP. zimr is y up: a z-up capture is turned once, when its take is read.
+    pub const UpAxis = enum { y, z };
+
+    /// A DROPPED FILE, READ (`readDroppedCapture`): the capture as BVH data, the kind of file it was, and what is
+    /// known of its unit and its up axis - declared by the file, or guessed.
+    pub const DroppedCapture = struct {
+        data: Data,
+        format: CaptureFormat,
+        /// Metres in one of the file's units when the file says (FBX's `UnitScaleFactor`); null when it carries no
+        /// unit - a BVH, a baked take - and the caller chooses (D14: a figure 1.8 m tall by default).
+        metres_per_unit: ?f32,
+        up_axis: UpAxis,
+        /// Whether the file declared its up axis (FBX's `UpAxis`) rather than `guessUpAxis` guessing it.
+        up_axis_declared: bool,
+
+        pub fn deinit(capture: *DroppedCapture) void {
+            capture.data.deinit();
+            capture.* = undefined;
+        }
+    };
+
+    /// Why a dropped file is refused: a BVH that does not parse; an FBX this reader cannot read - an ASCII one, one
+    /// older than version 7000, one without a skeleton; or an FBX whose up axis is neither +y nor +z.
+    pub const DropError = Error || fbx.Error || error{UnsupportedUpAxis};
+
+    /// A DROPPED FILE's BYTES READ, whatever they are - what `mocap_viewer`'s `addClip` does, made one call:
+    ///   * a baked take, by its magic;
+    ///   * an FBX - a binary one by its magic, an ASCII one refused (`fbx.Error.AsciiUnsupported`) - converted at its
+    ///     own frame rate (`fbxFrameTimeHint`; 30 fps when it has no curve to read one from), its unit and its up
+    ///     axis read from its `GlobalSettings` (`fbx.globalSettings`);
+    ///   * anything else as a BVH's text, `diagnostic` saying where a parse stopped.
+    /// A BVH or a baked take carries no unit, and its up axis is guessed (`guessUpAxis`). The capture is the caller's
+    /// (`DroppedCapture.deinit`). Every name and number is copied, so `bytes` may be freed once this returns.
+    pub fn readDroppedCapture(
+        gpa: Allocator,
+        bytes: []const u8,
+        diagnostic: ?*Diagnostic,
+    ) DropError!DroppedCapture {
+        const is_baked_take: bool = std.mem.startsWith(u8, bytes, baked_take_magic);
+        if (is_baked_take) {
+            const baked: Data = try loadBakedTake(gpa, bytes);
+            return .{
+                .data = baked,
+                .format = .baked_take,
+                .metres_per_unit = null,
+                .up_axis = guessUpAxis(baked),
+                .up_axis_declared = false,
+            };
+        }
+        const is_an_fbx: bool = fbx.isBinary(bytes) or fbx.looksAscii(bytes);
+        if (is_an_fbx) {
+            var scene: fbx.Scene = try fbx.loadScene(gpa, bytes);
+            defer scene.deinit();
+            const settings: fbx.GlobalSettings = fbx.globalSettings(&scene);
+            const declared_y_up: bool = settings.up_axis == 1 and settings.up_axis_sign > 0;
+            const declared_z_up: bool = settings.up_axis == 2 and settings.up_axis_sign > 0;
+            if (!declared_y_up and !declared_z_up) {
+                return DropError.UnsupportedUpAxis;
+            }
+            const frames_per_second: f32 = if (fbxFrameTimeHint(&scene)) |frame_seconds| 1 / frame_seconds else 30;
+            const converted: Data = try fromFbx(gpa, &scene, .{ .fps = frames_per_second });
+            const centimetres_per_metre: f64 = 100;
+            return .{
+                .data = converted,
+                .format = .binary_fbx,
+                .metres_per_unit = _f32(settings.centimetres_per_unit / centimetres_per_metre),
+                .up_axis = if (declared_z_up) .z else .y,
+                .up_axis_declared = true,
+            };
+        }
+        const parsed: Data = try parse(gpa, bytes, diagnostic);
+        return .{
+            .data = parsed,
+            .format = .bvh_text,
+            .metres_per_unit = null,
+            .up_axis = guessUpAxis(parsed),
+            .up_axis_declared = false,
+        };
+    }
+
+    /// FLOMO's GUESS OF A CAPTURE's UP AXIS (`character_data.h:183`): z up when its bones reach further along z than
+    /// along y - the summed |z| of their offsets more than 1.5 times the summed |y| - and y up otherwise. With D14's
+    /// one change: the root's own offset is left out. It places the capture in the world, it is no bone, and it can
+    /// outweigh every bone (dance1's root sits 332 cm along z: 82% of the file's summed |z|, `mocap_plan.md` 2).
+    pub fn guessUpAxis(data: Data) UpAxis {
+        var summed_along_y: f32 = 0;
+        var summed_along_z: f32 = 0;
+        for (data.joints) |joint| {
+            if (joint.isRoot()) {
+                continue;
+            }
+            summed_along_y += @abs(joint.offset[1]);
+            summed_along_z += @abs(joint.offset[2]);
+        }
+        const reaches_further_along_z: bool = summed_along_z > summed_along_y * 1.5;
+        return if (reaches_further_along_z) .z else .y;
+    }
+
+    /// A LEG's JOINTS (`findRoles`), as indices into the capture's joints: the thigh, the shin, the foot and the toe
+    /// - the foot's end site when the skeleton has no toe joint (`toe_is_end_site`), since the toe is what the feet are
+    /// read by and the leg IK steers (`motion_matching_plan.md` 7.5).
+    pub const LegRoles = struct {
+        thigh: usize,
+        shin: usize,
+        foot: usize,
+        toe: usize,
+        toe_is_end_site: bool,
+    };
+
+    /// THE JOINTS MOTION MATCHING READS, found by name in a capture (`findRoles`), as indices into its joints.
+    pub const SkeletonRoles = struct {
+        hips: usize,
+        /// The spine joint the anchor stands on: flomo's Spine1, or the chest where there is none.
+        spine: usize,
+        /// flomo's "spine3" - Spine3, Spine2, Chest and the like - or the spine joint where there is none.
+        chest: usize,
+        head: usize,
+        /// The left leg, then the right.
+        legs: [2]LegRoles,
+        /// The left hand, then the right; null where none is found - the aim then reads the hips' or the head's.
+        hands: [2]?usize,
+    };
+
+    /// A ROLE `findRoles` CANNOT DO WITHOUT, to name in a refusal.
+    pub const Role = enum {
+        hips,
+        spine,
+        head,
+        left_thigh,
+        left_shin,
+        left_foot,
+        left_toe,
+        right_thigh,
+        right_shin,
+        right_foot,
+        right_toe,
+    };
+
+    /// WHAT `findRoles` ANSWERS: the roles; or the first role no joint's name matches; or the first leg joint whose
+    /// parent is not the joint above it in the leg - the thigh, shin, foot and toe are a chain the leg IK turns.
+    pub const RoleSearch = union(enum) {
+        found: SkeletonRoles,
+        missing: Role,
+        not_in_chain: Role,
+    };
+
+    /// The names each role answers to: flomo's lists (`anim_database.h:1470-1496`) - LAFAN1's, Mixamo's, Unity's
+    /// and Blender's - with Xsens's leg and hand names added (its thigh is `LeftHip`, its shin `LeftKnee`, its hand
+    /// `LeftWrist`: FlomoGMR's `bvh_xsens_to_g1.json`), each list left then right.
+    const RoleNames = []const []const u8;
+    const hips_names: RoleNames = &.{ "hips", "hip", "pelvis", "root" };
+    const spine_names: RoleNames = &.{"spine1"};
+    const chest_names: RoleNames = &.{ "spine3", "spine2", "chest", "upperchest", "upper_chest" };
+    const head_names: RoleNames = &.{"head"};
+    const thigh_names: [2]RoleNames = .{
+        &.{
+            "leftupleg",
+            "left_upleg",
+            "l_upleg",
+            "thigh.l",
+            "thigh_l",
+            "leftupperleg",
+            "left_thigh",
+            "leftthigh",
+            "lefthip",
+        },
+        &.{
+            "rightupleg",
+            "right_upleg",
+            "r_upleg",
+            "thigh.r",
+            "thigh_r",
+            "rightupperleg",
+            "right_thigh",
+            "rightthigh",
+            "righthip",
+        },
+    };
+    const shin_names: [2]RoleNames = .{
+        &.{
+            "leftleg",
+            "left_leg",
+            "l_leg",
+            "shin.l",
+            "shin_l",
+            "leftlowerleg",
+            "left_shin",
+            "leftcalf",
+            "calf.l",
+            "leftknee",
+        },
+        &.{
+            "rightleg",
+            "right_leg",
+            "r_leg",
+            "shin.r",
+            "shin_r",
+            "rightlowerleg",
+            "right_shin",
+            "rightcalf",
+            "calf.r",
+            "rightknee",
+        },
+    };
+    const foot_names: [2]RoleNames = .{
+        &.{ "leftfoot", "left_foot", "l_foot", "foot.l", "foot_l", "leftankle" },
+        &.{ "rightfoot", "right_foot", "r_foot", "foot.r", "foot_r", "rightankle" },
+    };
+    const toe_names: [2]RoleNames = .{
+        &.{ "lefttoebase", "lefttoe", "left_toe", "l_toe", "toe.l", "toe_l" },
+        &.{ "righttoebase", "righttoe", "right_toe", "r_toe", "toe.r", "toe_r" },
+    };
+    const hand_names: [2]RoleNames = .{
+        &.{ "lefthand", "left_hand", "l_hand", "hand.l", "hand_l", "leftwrist" },
+        &.{ "righthand", "right_hand", "r_hand", "hand.r", "hand_r", "rightwrist" },
+    };
+    const leg_roles: [2][4]Role = .{
+        .{ .left_thigh, .left_shin, .left_foot, .left_toe },
+        .{ .right_thigh, .right_shin, .right_foot, .right_toe },
+    };
+
+    /// The joint flomo's two passes find for `names` (`FindJointIndexByNames`, bvh_parser.h:692): the first whose name
+    /// - its prefix up to a `:` left out, Mixamo's `mixamorig:` - is one of them, ignoring case; failing that, the
+    /// first whose name holds one. End sites are no role. One change from flomo's: each pass tries the names in their
+    /// order, so a list says which comes first - flomo takes the first JOINT any name matches, and so finds Spine2
+    /// before Spine3 for "spine3".
+    fn jointNamedAny(joints: []const Joint, names: RoleNames) ?usize {
+        for (names) |wanted| {
+            for (joints, 0..) |joint, index| {
+                const bare_name: []const u8 = stripPrefix(joint.name, ":");
+                const names_match: bool = !joint.end_site and std.ascii.eqlIgnoreCase(bare_name, wanted);
+                if (names_match) {
+                    return index;
+                }
+            }
+        }
+        for (names) |wanted| {
+            for (joints, 0..) |joint, index| {
+                const bare_name: []const u8 = stripPrefix(joint.name, ":");
+                const name_holds_it: bool = !joint.end_site and std.ascii.findIgnoreCase(bare_name, wanted) != null;
+                if (name_holds_it) {
+                    return index;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// The first end site whose parent is `joint`, or null.
+    fn endSiteOf(joints: []const Joint, joint: usize) ?usize {
+        for (joints, 0..) |candidate, index| {
+            const is_its_end_site: bool = candidate.end_site and candidate.parent == joint;
+            if (is_its_end_site) {
+                return index;
+            }
+        }
+        return null;
+    }
+
+    /// THE ROLES OF A CAPTURE's JOINTS, found by name (`jointNamedAny`): the hips, the anchor's spine joint and the
+    /// chest (each the other's stand-in where only one is found), the head, each leg's chain - its toe the foot's end
+    /// site where it has no toe joint, the chain checked link by link - and each hand, if found. The first role that
+    /// cannot be filled is named in the answer (`RoleSearch`), as the page names it in its refusal.
+    pub fn findRoles(joints: []const Joint) RoleSearch {
+        const hips: usize = jointNamedAny(joints, hips_names) orelse return .{ .missing = .hips };
+        const spine_joint: ?usize = jointNamedAny(joints, spine_names);
+        const chest_joint: ?usize = jointNamedAny(joints, chest_names);
+        const spine: usize = spine_joint orelse chest_joint orelse return .{ .missing = .spine };
+        const chest: usize = chest_joint orelse spine;
+        const head: usize = jointNamedAny(joints, head_names) orelse return .{ .missing = .head };
+        var legs: [2]LegRoles = undefined;
+        var hands: [2]?usize = undefined;
+        for (0..2) |side| {
+            const roles: [4]Role = leg_roles[side];
+            const thigh: usize = jointNamedAny(joints, thigh_names[side]) orelse return .{ .missing = roles[0] };
+            const shin: usize = jointNamedAny(joints, shin_names[side]) orelse return .{ .missing = roles[1] };
+            const foot: usize = jointNamedAny(joints, foot_names[side]) orelse return .{ .missing = roles[2] };
+            const toe_joint: ?usize = jointNamedAny(joints, toe_names[side]);
+            const toe: usize = toe_joint orelse endSiteOf(joints, foot) orelse return .{ .missing = roles[3] };
+            const shin_hangs_from_thigh: bool = joints[shin].parent == thigh;
+            if (!shin_hangs_from_thigh) {
+                return .{ .not_in_chain = roles[1] };
+            }
+            const foot_hangs_from_shin: bool = joints[foot].parent == shin;
+            if (!foot_hangs_from_shin) {
+                return .{ .not_in_chain = roles[2] };
+            }
+            const toe_hangs_from_foot: bool = joints[toe].parent == foot;
+            if (!toe_hangs_from_foot) {
+                return .{ .not_in_chain = roles[3] };
+            }
+            legs[side] = .{
+                .thigh = thigh,
+                .shin = shin,
+                .foot = foot,
+                .toe = toe,
+                .toe_is_end_site = toe_joint == null,
+            };
+            hands[side] = jointNamedAny(joints, hand_names[side]);
+        }
+        const roles: SkeletonRoles = .{
+            .hips = hips,
+            .spine = spine,
+            .chest = chest,
+            .head = head,
+            .legs = legs,
+            .hands = hands,
+        };
+        return .{ .found = roles };
+    }
+
     /// Retarget one frame of rotations from a source skeleton onto a target skeleton.
     ///
     /// -- *** WHY THIS WORKS IN GLOBAL SPACE --
@@ -19700,6 +20065,294 @@ test "fbx skin: the joint map is the SAME numbering the skeleton uses" {
         );
     }
     try fbx_expectEqual(@as(usize, 75), mapped);
+}
+
+/// ONE JOINT OF THE DROPPED-FILE READER's TEST HUMANOID (`humanoidBvhForTests`), y up and in centimetres.
+const TestHumanoidPart = struct {
+    name: []const u8,
+    /// How deep it hangs: the root at 0, its children at 1.
+    depth: usize,
+    offset: [3]f32,
+    /// Its End Site's offset, where it ends a chain.
+    end_site: ?[3]f32 = null,
+    /// A toe, left out of a toe-less humanoid - whose foot then ends in an End Site where the toe was
+    /// (`end_site_without_toes`).
+    is_toe: bool = false,
+    end_site_without_toes: ?[3]f32 = null,
+};
+
+/// The test humanoid: hips, a spine of three joints, the neck and the head; each leg's thigh, shin, foot and toe; each
+/// arm's shoulder, arm, forearm and hand - every bone as a figure standing in its rest pose has it.
+const test_humanoid_parts = [_]TestHumanoidPart{
+    .{ .name = "Hips", .depth = 0, .offset = .{ 0, 0, 0 } },
+    .{ .name = "LeftUpLeg", .depth = 1, .offset = .{ 10, 0, 0 } },
+    .{ .name = "LeftLeg", .depth = 2, .offset = .{ 0, -42, 0 } },
+    .{ .name = "LeftFoot", .depth = 3, .offset = .{ 0, -40, 0 }, .end_site_without_toes = .{ 0, -5, 14 } },
+    .{ .name = "LeftToeBase", .depth = 4, .offset = .{ 0, -5, 14 }, .end_site = .{ 0, 0, 5 }, .is_toe = true },
+    .{ .name = "RightUpLeg", .depth = 1, .offset = .{ -10, 0, 0 } },
+    .{ .name = "RightLeg", .depth = 2, .offset = .{ 0, -42, 0 } },
+    .{ .name = "RightFoot", .depth = 3, .offset = .{ 0, -40, 0 }, .end_site_without_toes = .{ 0, -5, 14 } },
+    .{ .name = "RightToeBase", .depth = 4, .offset = .{ 0, -5, 14 }, .end_site = .{ 0, 0, 5 }, .is_toe = true },
+    .{ .name = "Spine", .depth = 1, .offset = .{ 0, 10, 0 } },
+    .{ .name = "Spine1", .depth = 2, .offset = .{ 0, 12, 0 } },
+    .{ .name = "Spine2", .depth = 3, .offset = .{ 0, 12, 0 } },
+    .{ .name = "Neck", .depth = 4, .offset = .{ 0, 15, 0 } },
+    .{ .name = "Head", .depth = 5, .offset = .{ 0, 10, 0 }, .end_site = .{ 0, 15, 0 } },
+    .{ .name = "LeftShoulder", .depth = 4, .offset = .{ 5, 10, 0 } },
+    .{ .name = "LeftArm", .depth = 5, .offset = .{ 12, 0, 0 } },
+    .{ .name = "LeftForeArm", .depth = 6, .offset = .{ 28, 0, 0 } },
+    .{ .name = "LeftHand", .depth = 7, .offset = .{ 25, 0, 0 }, .end_site = .{ 15, 0, 0 } },
+    .{ .name = "RightShoulder", .depth = 4, .offset = .{ -5, 10, 0 } },
+    .{ .name = "RightArm", .depth = 5, .offset = .{ -12, 0, 0 } },
+    .{ .name = "RightForeArm", .depth = 6, .offset = .{ -28, 0, 0 } },
+    .{ .name = "RightHand", .depth = 7, .offset = .{ -25, 0, 0 }, .end_site = .{ -15, 0, 0 } },
+};
+
+/// How the test humanoid is written (`humanoidBvhForTests`).
+const TestHumanoid = struct {
+    /// Turned to z up: every offset and position (x, y, z) written (x, -z, y).
+    z_up: bool = false,
+    toes: bool = true,
+    /// The root's own OFFSET - a placement in the world, not a bone.
+    root_offset: [3]f32 = .{ 0, 0, 0 },
+    /// Put before every joint's name, as Mixamo puts `mixamorig:`.
+    name_prefix: []const u8 = "",
+};
+
+fn testHumanoidTurned(offset: [3]f32, z_up: bool) [3]f32 {
+    return if (z_up) .{ offset[0], -offset[2], offset[1] } else offset;
+}
+
+/// THE TEST HUMANOID AS A BVH's TEXT: its joints (`test_humanoid_parts`), each with three rotation channels and the
+/// root with three position channels before them; two frames, the hips 92 cm up, then 10 cm further forward (+z, or
+/// -y once turned to z up). Every rotation is zero. The text is the caller's (`gpa`).
+fn humanoidBvhForTests(gpa: Allocator, humanoid: TestHumanoid) ![]u8 {
+    var out: ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, "HIERARCHY\n");
+    var open_braces: usize = 0;
+    var joint_count: usize = 0;
+    for (test_humanoid_parts, 0..) |part, index| {
+        const left_out: bool = part.is_toe and !humanoid.toes;
+        if (left_out) {
+            continue;
+        }
+        while (open_braces > part.depth) {
+            open_braces -= 1;
+            try out.appendSlice(gpa, "}\n");
+        }
+        const is_root: bool = index == 0;
+        const offset: [3]f32 = if (is_root) humanoid.root_offset else testHumanoidTurned(part.offset, humanoid.z_up);
+        const keyword: []const u8 = if (is_root) "ROOT" else "JOINT";
+        try out.print(gpa, "{s} {s}{s}\n{{\n", .{ keyword, humanoid.name_prefix, part.name });
+        try out.print(gpa, "OFFSET {d} {d} {d}\n", .{ offset[0], offset[1], offset[2] });
+        const channels: []const u8 = if (is_root)
+            "CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\n"
+        else
+            "CHANNELS 3 Zrotation Xrotation Yrotation\n";
+        try out.appendSlice(gpa, channels);
+        joint_count += 1;
+        open_braces = part.depth + 1;
+        const ends_without_its_toe: ?[3]f32 = if (humanoid.toes) null else part.end_site_without_toes;
+        const end_site: ?[3]f32 = part.end_site orelse ends_without_its_toe;
+        if (end_site) |end_offset| {
+            const turned: [3]f32 = testHumanoidTurned(end_offset, humanoid.z_up);
+            try out.print(gpa, "End Site\n{{\nOFFSET {d} {d} {d}\n}}\n", .{ turned[0], turned[1], turned[2] });
+        }
+    }
+    while (open_braces > 0) {
+        open_braces -= 1;
+        try out.appendSlice(gpa, "}\n");
+    }
+    try out.appendSlice(gpa, "MOTION\nFrames: 2\nFrame Time: 0.0333333\n");
+    const hips_positions: [2][3]f32 = .{ .{ 0, 92, 0 }, .{ 0, 92, 10 } };
+    for (hips_positions) |hips_position| {
+        const turned: [3]f32 = testHumanoidTurned(hips_position, humanoid.z_up);
+        try out.print(gpa, "{d} {d} {d}", .{ turned[0], turned[1], turned[2] });
+        for (0..3 * joint_count) |_| {
+            try out.appendSlice(gpa, " 0");
+        }
+        try out.appendSlice(gpa, "\n");
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// The test humanoid's text, read as a drop.
+fn readTestHumanoid(gpa: Allocator, humanoid: TestHumanoid) !bvh.DroppedCapture {
+    const text: []u8 = try humanoidBvhForTests(gpa, humanoid);
+    defer gpa.free(text);
+    return bvh.readDroppedCapture(gpa, text, null);
+}
+
+/// The index of the joint named `name` in `data`, which the test knows is there.
+fn testJointNamed(data: bvh.Data, name: []const u8) usize {
+    for (data.joints, 0..) |joint, index| {
+        if (eql(u8, joint.name, name)) {
+            return index;
+        }
+    }
+    panicf(@src(), "no joint named {s}", .{name});
+}
+
+test "bvh readDroppedCapture: a BVH, a baked take and an FBX told apart by their bytes; FBX's unit and up axis read" {
+    const gpa: Allocator = testing_allocator;
+    // a BVH's text: no unit, its up axis guessed - LAFAN1's 300 frames and 2FeetJump (inches, 120 fps) are y up
+    for ([_][]const u8{ assets.dance1_300_frames_bvh.bytes(), assets.two_feet_jump_bvh.bytes() }) |bytes| {
+        var capture: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, bytes, null);
+        defer capture.deinit();
+        try bvh_expect(capture.format == .bvh_text);
+        try bvh_expect(capture.metres_per_unit == null);
+        try bvh_expect(capture.up_axis == .y and !capture.up_axis_declared);
+    }
+    // a baked take of 2FeetJump: the same capture back, told by its magic
+    {
+        var parsed: bvh.Data = try bvh.parse(gpa, assets.two_feet_jump_bvh.bytes(), null);
+        defer parsed.deinit();
+        const baked: []u8 = try bvh.bakeTake(gpa, parsed);
+        defer gpa.free(baked);
+        var capture: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, baked, null);
+        defer capture.deinit();
+        try bvh_expect(capture.format == .baked_take);
+        try bvh_expectEqual(parsed.frame_count, capture.data.frame_count);
+        try bvh_expect(capture.up_axis == .y and !capture.up_axis_declared);
+    }
+    // two FBX: Mixamo's and LAFAN1's, each declaring y up in centimetres, each converted at its own rate
+    for ([_][]const u8{ assets.drop_kick_fbx.bytes(), assets.dance1_fbx.bytes() }) |bytes| {
+        var capture: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, bytes, null);
+        defer capture.deinit();
+        try bvh_expect(capture.format == .binary_fbx);
+        try bvh_expect(capture.up_axis == .y and capture.up_axis_declared);
+        try bvh_expect(@abs(capture.metres_per_unit.? - 0.01) < 1.0e-6);
+        try bvh_expect(capture.data.frame_count > 1);
+    }
+}
+
+test "bvh readDroppedCapture: an ASCII FBX refused as one, a broken BVH's line given, an FBX up axis it cannot turn" {
+    const gpa: Allocator = testing_allocator;
+    const ascii_fbx: []const u8 = "; FBX 7.4.0 project file\n; ----\nFBXHeaderExtension:  {\n}\n";
+    try bvh_expectError(error.AsciiUnsupported, bvh.readDroppedCapture(gpa, ascii_fbx, null));
+    var diagnostic: bvh.Diagnostic = .{};
+    const broken: []const u8 = "HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 2 Xposition\n}\n";
+    try bvh_expectError(error.BadChannels, bvh.readDroppedCapture(gpa, broken, &diagnostic));
+    try bvh_expect(diagnostic.line == 6);
+    // drop_kick's own `UpAxis` entry (an `I` of 1, after its name, type and subtype) set to x, then to z, in a copy
+    const original: []const u8 = assets.drop_kick_fbx.bytes();
+    const up_axis_entry: []const u8 = "\x06\x00\x00\x00UpAxisS\x03\x00\x00\x00int" ++
+        "S\x07\x00\x00\x00IntegerS\x00\x00\x00\x00I";
+    const entry_start: usize = indexOf(u8, original, up_axis_entry).?;
+    const value_start: usize = entry_start + up_axis_entry.len;
+    try bvh_expect(readInt(i32, original[value_start..][0..4], .little) == 1);
+    const edited: []u8 = try gpa.dupe(u8, original);
+    defer gpa.free(edited);
+    writeInt(i32, edited[value_start..][0..4], 0, .little);
+    try bvh_expectError(error.UnsupportedUpAxis, bvh.readDroppedCapture(gpa, edited, null));
+    writeInt(i32, edited[value_start..][0..4], 2, .little);
+    var declared_z_up: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, edited, null);
+    defer declared_z_up.deinit();
+    try bvh_expect(declared_z_up.up_axis == .z and declared_z_up.up_axis_declared);
+}
+
+test "bvh guessUpAxis: the test humanoid z up and y up - and y up still with its root placed 5 m along z" {
+    const gpa: Allocator = testing_allocator;
+    var y_up: bvh.DroppedCapture = try readTestHumanoid(gpa, .{});
+    defer y_up.deinit();
+    try bvh_expect(y_up.up_axis == .y);
+    var z_up: bvh.DroppedCapture = try readTestHumanoid(gpa, .{ .z_up = true });
+    defer z_up.deinit();
+    try bvh_expect(z_up.up_axis == .z);
+    // the bones sum 268 cm along y and 38 along z; a root at 500 cm along z would tip the sum without D14's change
+    var placed_far: bvh.DroppedCapture = try readTestHumanoid(gpa, .{ .root_offset = .{ 0, 0, 500 } });
+    defer placed_far.deinit();
+    try bvh_expect(placed_far.up_axis == .y);
+    var toeless_z_up: bvh.DroppedCapture = try readTestHumanoid(gpa, .{ .z_up = true, .toes = false });
+    defer toeless_z_up.deinit();
+    try bvh_expect(toeless_z_up.up_axis == .z);
+}
+
+test "bvh findRoles: LAFAN1's Geno, 2FeetJump, Mixamo's prefix, Xsens's names, and a foot's end site for a toe" {
+    const gpa: Allocator = testing_allocator;
+    // LAFAN1's skeleton, Geno's: Spine1 for the anchor, and "spine3" finds Spine3 - flomo's joint order finds Spine2
+    {
+        var capture: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, assets.dance1_300_frames_bvh.bytes(), null);
+        defer capture.deinit();
+        const data: bvh.Data = capture.data;
+        const roles: bvh.SkeletonRoles = bvh.findRoles(data.joints).found;
+        try bvh_expectEqual(testJointNamed(data, "Hips"), roles.hips);
+        try bvh_expectEqual(testJointNamed(data, "Spine1"), roles.spine);
+        try bvh_expectEqual(testJointNamed(data, "Spine3"), roles.chest);
+        try bvh_expectEqual(testJointNamed(data, "Head"), roles.head);
+        try bvh_expectEqual(testJointNamed(data, "LeftUpLeg"), roles.legs[0].thigh);
+        try bvh_expectEqual(testJointNamed(data, "RightToeBase"), roles.legs[1].toe);
+        try bvh_expectEqual(testJointNamed(data, "LeftHand"), roles.hands[0].?);
+        try bvh_expect(!roles.legs[0].toe_is_end_site and !roles.legs[1].toe_is_end_site);
+    }
+    // 2FeetJump: no Spine2 or Spine3, so the chest stands in by the spine joint (Spine1)
+    {
+        var capture: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, assets.two_feet_jump_bvh.bytes(), null);
+        defer capture.deinit();
+        const data: bvh.Data = capture.data;
+        const roles: bvh.SkeletonRoles = bvh.findRoles(data.joints).found;
+        try bvh_expectEqual(testJointNamed(data, "Spine1"), roles.spine);
+        try bvh_expectEqual(roles.spine, roles.chest);
+        try bvh_expectEqual(testJointNamed(data, "RightToeBase"), roles.legs[1].toe);
+        try bvh_expectEqual(testJointNamed(data, "RightHand"), roles.hands[1].?);
+    }
+    // Mixamo's FBX: every name behind `mixamorig:`
+    {
+        var capture: bvh.DroppedCapture = try bvh.readDroppedCapture(gpa, assets.drop_kick_fbx.bytes(), null);
+        defer capture.deinit();
+        const data: bvh.Data = capture.data;
+        const roles: bvh.SkeletonRoles = bvh.findRoles(data.joints).found;
+        try bvh_expectEqual(testJointNamed(data, "mixamorig:Hips"), roles.hips);
+        try bvh_expectEqual(testJointNamed(data, "mixamorig:LeftToeBase"), roles.legs[0].toe);
+        try bvh_expectEqual(testJointNamed(data, "mixamorig:Spine2"), roles.chest);
+    }
+    // the test humanoid without toes: each foot's end site plays its toe
+    {
+        var capture: bvh.DroppedCapture = try readTestHumanoid(gpa, .{ .toes = false, .name_prefix = "rig:" });
+        defer capture.deinit();
+        const data: bvh.Data = capture.data;
+        const roles: bvh.SkeletonRoles = bvh.findRoles(data.joints).found;
+        for (roles.legs, [_][]const u8{ "rig:LeftFoot", "rig:RightFoot" }) |leg, foot_name| {
+            try bvh_expect(leg.toe_is_end_site);
+            try bvh_expect(data.joints[leg.toe].end_site);
+            try bvh_expectEqual(testJointNamed(data, foot_name), leg.foot);
+        }
+    }
+    // Xsens's names: Hips, Chest to Chest4, Head, LeftHip / LeftKnee / LeftAnkle / LeftToe, LeftWrist
+    {
+        const names: []const []const u8 = &.{
+            "Hips",     "Chest",     "Chest2",     "Chest3",  "Chest4",   "Neck",      "Head",
+            "LeftHip",  "LeftKnee",  "LeftAnkle",  "LeftToe", "RightHip", "RightKnee", "RightAnkle",
+            "RightToe", "LeftWrist", "RightWrist",
+        };
+        const parents: []const i32 = &.{ -1, 0, 1, 2, 3, 4, 5, 0, 7, 8, 9, 0, 11, 12, 13, 4, 4 };
+        var joints: [17]bvh.Joint = undefined;
+        for (&joints, names, parents) |*joint, name, parent| {
+            joint.* = .{ .parent = parent, .name = name, .offset = .{ 0, 0, 0 }, .channels = &.{}, .end_site = false };
+        }
+        const roles: bvh.SkeletonRoles = bvh.findRoles(&joints).found;
+        try bvh_expectEqual(@as(usize, 7), roles.legs[0].thigh);
+        try bvh_expectEqual(@as(usize, 14), roles.legs[1].toe);
+        try bvh_expectEqual(@as(usize, 1), roles.chest);
+        try bvh_expectEqual(@as(usize, 16), roles.hands[1].?);
+    }
+}
+
+test "bvh findRoles: a skeleton without a head is refused by that name, and a leg whose shin is not the thigh's child" {
+    const gpa: Allocator = testing_allocator;
+    var capture: bvh.DroppedCapture = try readTestHumanoid(gpa, .{});
+    defer capture.deinit();
+    const joints: []bvh.Joint = try gpa.dupe(bvh.Joint, capture.data.joints);
+    defer gpa.free(joints);
+    const head: usize = testJointNamed(capture.data, "Head");
+    joints[head].name = "Skull";
+    try bvh_expect(bvh.findRoles(joints).missing == .head);
+    joints[head].name = "Head";
+    // the right shin hung from the hips: a joint between the thigh and the shin the leg IK cannot turn
+    const right_shin: usize = testJointNamed(capture.data, "RightLeg");
+    joints[right_shin].parent = 0;
+    try bvh_expect(bvh.findRoles(joints).not_in_chain == .right_shin);
 }
 
 // EVERY NAMESPACE's TESTS IN THIS FILE's OWN BINARY (`zig build test-codecs`). A namespace's tests run only where

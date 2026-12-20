@@ -322,6 +322,14 @@ F8  Every search spawns a cursor, even onto the frame already playing (2.3).
 F9  `ArgFind` matches by prefix; `SaveConfigToFolder` saves the file on disk, not the UI's state; Clear races the
     training thread; the scrubber's loop wrap is wrong with a minimum frame; FBX import hard-codes centimetres and
     30 fps. These are app quirks; the port has its own app.
+F10 (found in MM1, Dec 20) The knee's bend turns the reach direction about the bend plane's normal as the pose has it
+    (`leg_ik.h`, `CalculateIdealKneePos`), which is not perpendicular to the reach once the target leaves that plane:
+    the thigh leaves the reach line at less than the law of cosines' angle, and the ankle falls short - 0.35 mm on
+    Geno's aiming cut for a 3 cm move. The port turns about the normal made perpendicular to the reach.
+F11 (found in MM1, Dec 20) The anchor's first raw acceleration copies the second before the second is computed
+    (`anim_database.h:2028`), so it is zero, and the smoothed acceleration of the take's first 0.2 s leans toward
+    zero. A plain bug (D9): the port's database (MM2) fixes it, and its golden check reproduces flomo's raw signal
+    where it compares those frames.
 
 ## 3. What zimr already has (and what it lacks)
 
@@ -970,3 +978,51 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   the build checks against its app table) and the app list. Web standalone built (3.4 MB); smoke test clean (live
   bytes 0 -> 0 for both sides). Not seen yet: the built-in browser has no WebGPU, so the look is Simon's verdict (or
   a headless Vulkan shot, on the leader's OK).
+- Dec 20: the lab committed (310a2c2b), main merged into zimr_bob (bc8c9ad1: lint, motion_matching, zimrnum, the
+  lab's page and smoke test green after the merge) and pushed, on Simon's word ("commit and push. Don't continue just
+  yet"); the leader told "ready: zimr_bob bc8c9ad1". A headless Vulkan gallery shot, on the leader's OK: 300 points,
+  80 nodes, 3 levels, 0 validation errors or warnings.
+- Dec 20: resumed on Simon's word ("Continue"). In `src/motion_matching.zig`:
+  * THE LEG IK (2.5), `solveLegIk(pose, leg, toe_target)`: flomo's `SolveLegIK` - the ankle's target from the toe's
+    with the foot's global rotation kept, the soft clamp (the pose's extension plus half the slack, eased in from a
+    quarter of it, never past a straight leg), the knee by the law of cosines in the animation's bend plane with
+    flomo's blended fallbacks, the thigh and the shin turned onto it (`AlignBone`), the foot's local rotation set
+    back - then `character_flow.forwardKinematics` over the whole pose, in place of flomo's repeated passes. Two
+    changes from flomo's: the shortest turn is safe for opposite directions (2.5's note), and the knee turns about
+    the bend normal made perpendicular to the reach (F10). The chain is asserted (each joint the next's parent).
+  * Tests: a hand-made leg (42 cm thigh, 40 cm shin, the knee bent 0.6 rad) - six toe targets in reach, each reached
+    to 0.1 mm, the foot's global rotation kept to 1e-3 rad, the knee still ahead of the leg; a toe 1 m out of reach
+    stopped at the clamp's reach, short of a straight leg, and the leg holding it; a straight leg and a target at
+    the hip, finite. Geno's aiming cut, every tenth frame, both legs, the toe moved 3 cm: reached to 0.2 mm or
+    clamped, the foot's rotation kept. Mutations: the clamp off fails the out-of-reach test alone; flomo's own bend
+    axis fails the in-reach test and Geno's (the toe 0.35 mm short at frame 180).
+  * THE SMOOTHER, `gaussianSmooth(values, frame_seconds, window_seconds, out_smoothed)`: flomo's Gaussian over a
+    take (sigma a quarter of the window, its reach ceil(window / 2 dt) frames, the missing frames at the ends left out
+    and the weights renormalised). Checked against both dumps: the anchor's velocity (its position's forward
+    difference, over 0.2 s) and its acceleration (the smoothed velocity's backward difference, over 0.4 s), each to
+    1e-4 and 5e-4 over every frame; a constant and a ramp kept. Mutations: sigma at half the window fails the
+    velocity's check; the first raw acceleration copied from the second fails the acceleration's (F11, so flomo's
+    zero is real).
+  `test-motion_matching`: 59 tests green, 1 skipped (the file's own 10, the rest from the files it reaches). Next
+  in MM1: the dropped-file reader in codecs with the unit and up-axis guess and the roles finder, the take reader
+  beside `character_flow.readTake`, the capsules.
+- Dec 20: THE DROPPED-FILE READER (D14, 7.5), additions to `src/codecs.zig` (posted, Bob viz told):
+  * `fbx.GlobalSettings` / `fbx.globalSettings`: `UpAxis`, `UpAxisSign`, `UnitScaleFactor`, as ufbx reads them
+    (ufbx.c:23794); `fbx.propertyOfRecord` reads any record's `Properties70`, and `Scene.property` now goes through it.
+  * `bvh.readDroppedCapture`: a baked take, a binary FBX (an ASCII one refused as one) or a BVH's text, told by the
+    bytes - `mocap_viewer.addClip`'s sniffing made one call (the viewer itself untouched); FBX at its own frame rate,
+    its unit and up axis declared (+y or +z, anything else refused); a BVH's or a baked take's unit left to the caller
+    (auto, D14), its up axis guessed.
+  * `bvh.guessUpAxis`: flomo's (summed |z| over 1.5 x summed |y|), the root's offset left out (D14).
+  * `bvh.findRoles`: flomo's name lists plus Xsens's thigh, shin and hand names (FlomoGMR's xsens configs), names
+    compared without Mixamo's `mixamorig:`, exact pass then substring pass, each in the list's order (flomo's takes
+    the first joint, so finds Spine2 for "spine3"); the spine and the chest stand in for each other; a foot's end site
+    plays a missing toe; each leg checked as a chain; the first role missing, or out of chain, named.
+  * Tests (test-codecs 226 green, 5 skipped, none of them these): the formats told apart (LAFAN1's 300 frames,
+    2FeetJump, its baked take, drop_kick and dance1 FBX - both y up in centimetres, as their bytes say); an ASCII FBX
+    and a broken BVH's line; drop_kick's own `UpAxis` set to 0 in a copy (refused) and to 2 (z up, declared); a test
+    humanoid written as BVH text - y up, z up, toe-less, a root 5 m along z, a name prefix; the roles on LAFAN1, 2FeetJump,
+    Mixamo, Xsens names and the toe-less humanoid; a missing head and a broken right leg named. Mutation: the root
+    kept in the up-axis sum fails the up-axis test alone.
+  Next in MM1: the take reader beside `character_flow.readTake` (unit scale, the up-axis turn, a foot's end site
+  kept; main merged first, test-character_flow), then the capsules.
