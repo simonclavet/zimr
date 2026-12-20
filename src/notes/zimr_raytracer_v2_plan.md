@@ -1,0 +1,519 @@
+# `zimr_raytracer_v2` — Pure-Zig Embree Port Plan
+
+**Status:** FINAL (Dec 20 — all decisions D1–D8 confirmed by Simon; awaiting explicit go-ahead to begin P0 implementation).  
+**Date:** 2026-12-20  
+**Reference studied:** Embree **4.5.0** (`https://github.com/RenderKit/embree`), `zimr` at HEAD `d52455b`.
+
+### Guiding Principles (from Simon, Dec 20)
+- **Zero external dependencies:** 100% pure Zig + `zimr` — no C/C++ libraries, no external crates/packages, no runtime fetches. Everything (builders, math, compute shaders, loaders, PNG export, tests, tutorial) lives in the repo.
+- **Fat and flat, data-oriented, zero OOP:** a few large files full of clear, direct free/static functions operating on plain data structs and flat slices/arrays (no class hierarchies, no vtables, no clever indirection layers). Easy to read top-to-bottom and easy to reason about cache lines.
+- **Fuzzy example ↔ engine frontier by design (D8 = a):** start with everything self-contained in `examples/zimr_raytracer_v2/` so iteration is fast and clean; later promote proven reusable parts (`bvh.zig`, `DrawComputeImage`, `kompute` atomics/helpers) cleanly into `src/`.
+- **Improve `zimr` along the way:** treat real friction found while building `zimr_raytracer_v2` as opportunities to strengthen `zimr`'s compute, shader, and tooling layers — not something to awkwardly work around forever.
+- **Both WebGPU and native Vulkan must work — with Web vs. Native capacity scaling (D7 = c):**
+  - **WebGPU (browser/phone):** lightweight GPU memory budget (~35–40 MB) running beautiful, interactive small scenes right in the browser.
+  - **Native executable (Windows/Linux):** same visual & algorithmic quality with larger `comptime` buffer capacities (1M+ tris, 1080p+) for big scenes, plus clean `comptime`-gated native Vulkan fast paths (subgroups, push constants) where measured worthwhile.
+- **Educational AND production-grade (RTiOW → Embree bridge):** assume the reader has only built a basic "Ray Tracing in One Weekend" sphere tracer; explain every modern ray-tracing idea (BVH, SAH, watertightness, quantization, Morton codes, spatial splits, TLAS/BLAS) from first principles with intuition and diagrams — while shipping real, professional-grade algorithms and speed.
+- **Three render envelopes from one unified megakernel (D5 = a):**
+  1. **Realtime 60 fps** (small animated game scenes, ≤ 16.6 ms/frame).
+  2. **Offline Video (~1 s/frame)** (complex scenes, high bounces, tile-chunked dispatches without GPU TDR).
+  3. **Hero Still Image (~1 minute)** (complex scenes accumulating 512–4096+ spp with live progress/ETA and direct pure-Zig PNG export via `zimr`'s `codecs.zig`).
+- **Idiomatic, beautiful Zig:** leverage Zig's best features (`comptime` specialization, explicit value types, `bitpack` / comptime-verified packed layouts, `inline for` axis/lane unrolling, zero hidden allocations, named booleans, verbose self-documenting identifiers) without cleverness or `anytype` soup.
+- **Living HTML tutorial built alongside the code:** write `src/notes/tutorials/raytracer-v2-tutorial.html` as we implement each stage, embedding every shipped declaration via `doc_folds` (`data-src` / `data-decl`), checked by `doc-sync`, and styled/highlighted at build time by `docfmt` (`zbuild doc-pages`) — inspired by `robots.html` and `robot-mocap-tutorial.html`.
+
+---
+
+## 1. Goal & Non-Goals
+
+### Goal
+Port the core quality and performance techniques of **Embree 4.5.0** into a new `zimr` example at `examples/zimr_raytracer_v2/`, using:
+- **A few large, flat, self-contained pure-Zig files** matching `zimr`'s style (`examples/fluid_sort/` and `src/`).
+- **Compute shaders written in Zig** via `kompute` (`src/kompute.zig` → SPIR-V → `spv2wgsl` WGSL / native Vulkan SPIR-V, plus CPU twin from the same source).
+- **Zero-copy GPU display** via `zimr.shader.StorageBuf` in a fullscreen fragment shader (no CPU readback).
+- **First-class WebGPU + native Vulkan support** (and runnable headless on Linux lavapipe under Vulkan validation), with clean two-branch specialization only where WebGPU lacks or struggles with a critical GPU feature.
+- **A complete companion course (`src/notes/tutorials/raytracer-v2-tutorial.html`)** that bridges from RTiOW intuition to production Embree-class GPU ray tracing, embeds the real source via `doc_folds`, and publishes as a standalone styled page via `zbuild doc-pages`.
+
+"Embree quality and performance" specifically means bringing over the algorithms that actually define Embree's advantage — not just writing another naive BVH2:
+1. **True end-to-end watertightness (D3 = a):** runtime A/B toggle across fast **Möller-Trumbore**, watertight **Modified Plücker** (with `stable_triangle_normal` + `ulp·|UVW|` rule, default), and watertight **Woop shear**, paired with fast vs. `ROBUST` `(1 ± 3·ulp)` non-FMA slab tests, `comptime`-specialized for zero inner-loop overhead.
+2. **All three Embree build qualities + refit:** `LOW` (10-bit Morton LBVH + radix sort + SAH tree rotations), `MEDIUM` (adaptive 32-bin SAH), `HIGH` (16-bin spatial-split SAH with duplication budget + Morton presplit fallback), and `REFIT` (dynamic bounds update).
+3. **Cache-compact wide quantized nodes (`QBVH8` / CWBVH-style, D2 = d):** `BVH2` baseline + `QBVH8` with conservative quantization rounding (`(1 + 2·ulp)` + `ilower-1` / `iupper+1`), `layoutLargeNodes(0.5% · N)` hot-root ordering, and descending-primitive-count child ordering for faster shadow rays.
+4. **Triangles + two-level TLAS/BLAS instancing (D4 = a):** single-geometry fast path into BLAS, plus two-level TLAS/BLAS with open-merge SAH so repeated meshes share one BLAS and moving objects refit/rebuild cheaply.
+5. **Evidence-based A/B toggles** built in: Möller vs. Plücker vs. Woop (D3 = a), **`BVH2` vs. `QBVH8` (D2 = d)**, `LOW` / `MEDIUM` / `HIGH` quality, BVH heatmap & live statistics.
+
+### Non-Goals (for v1)
+- No C/C++/ISPC/TBB/SYCL/Level-Zero code or external dependencies.
+- No Catmull-Clark subdivision surfaces, hair/curve primitives, motion blur (`MB`/`MB4D`), OBB nodes, or Intel RTHW (`rthwif`) backend (can be considered in future arcs).
+- No CPU SIMD packet/stream intersectors (`rtcIntersect4/8/16`) — SIMT GPU threads replace CPU SIMD packets.
+- No denoising / ReSTIR / full spectral BSDF library (keep shading clean and focused so ray-tracing quality & speed are easy to measure).
+- Targeted `src/` improvements **are** in scope when they remove real engine bottlenecks for ray tracing and benefit other `zimr` compute apps (catalogued in §9).
+
+---
+
+## 2. Study Findings — How `zimr` Works
+
+Verified directly against this repository:
+
+### 2.1 Existing Raytracers in `zimr`
+| Example | Path | What it does |
+|---|---|---|
+| `raytracer` | `examples/raytracer/raytracer.zig` | Single-file CPU RTiOW sphere tracer (ECS, ~8 spheres, no BVH, `CpuFramebuffer` upload). |
+| `rt_shader` | `examples/rt_shader/rt_shader.zig` | Fullscreen fragment shader (`rt_fs.zig`), 8 spheres in UBO, no BVH. |
+| `rt_sidebyside` | `examples/rt_sidebyside/rt_sidebyside.zig` | Runs `rt_fs.zig` on CPU, WebGPU FS, and `comptime` corner. |
+| `rt_workers` | `examples/rt_workers/rt_workers.zig` | Tiled CPU path tracer across `z.jobs` worker pool (`OrbitCamera`, progressive refinement). |
+
+None of them have a triangle BVH, spatial acceleration, instancing, watertight intersection, or a compute-shader ray tracer. (`src/bvh_synth.zig` is BioVision Hierarchy mocap, unrelated to Bounding Volume Hierarchies.)
+
+### 2.2 `zimr` Compute Pipeline (`src/kompute.zig`, `src/compute_host.zig`)
+- **One Zig source, three targets:** `kompute` compiles each kernel module to:
+  1. SPIR-V → `spv2wgsl` → WGSL for WebGPU.
+  2. SPIR-V (legalized by `spv_vulkan.legalize`) for native Vulkan.
+  3. Plain CPU loop twin (`g.B.<field>`) for unit tests and runtime `.cpu`/`.gpu` toggle.
+- **Hard constraint — 8 storage buffers max (`src/compute_host.zig:219, 1318, 1357`):**
+  - `max_portable_storage_buffers: u32 = 8`.
+  - On WebGPU, `usedFields(k.wgsl)` counts bindings per kernel.
+  - **On native Vulkan (`kernels_are_spirv == true`), `used` is `@splat(true)`** — every kernel binds every field of `Buffers`. Therefore **`Buffers` must have ≤ 8 fields total** (pack related arrays into shared `u32`/`Vec4` buffers, matching `examples/fluid_sort/sort_kernels.zig:71-84`).
+- **Per-field module-level aliases (`src/notes/tutorials/gpu-compute-tutorial.md:20-43`):**
+  - Declare `pub const g = k.Globals(@This());` and `const b_nodes = g.bind(.nodes);` at module scope. Never access buffers through a `ctx` struct field (triggers spv2wgsl let-copy assignment error on naga/Tint).
+- **Struct & uniform rules (`examples/fluid_sort/sort_kernels.zig:50-55, 87-116`):**
+  - `Buffers` is a **plain struct** (not `extern`), because Zig bans `@Vector` fields in `extern` structs on CPU targets.
+  - `Params` is an **`extern struct`** with scalar fields only and `@sizeOf(Params) % 16 == 0` (checked at comptime by `Compute(M)`).
+- **Atomics (`src/kompute.zig:51-143`):**
+  - Currently supports `atomicAdd`, `atomicLoad`, `atomicStore` on `[N]u32` storage buffers only.
+  - **Missing today:** `atomicMin`, `atomicMax`, `atomicExchange`, `atomicCompareExchangeWeak`. (Not needed for D1=(a) CPU builds, but worth adding as a clean `zimr` upgrade for future GPU refit/LBVH and other compute demos.)
+- **Subgroups (`src/kompute.zig:145-164`):**
+  - Native Vulkan only (`spv2wgsl` does not translate WebGPU subgroup extensions). Portable WebGPU kernels cannot rely on `subgroup*` unless split into a two-branch critical path (native subgroup vs. portable fallback).
+- **Workgroup shared memory & barriers (`src/kompute.zig:456-605`, `src/notes/claude.md:3411-3424`):**
+  - `k.shared` and `k.barrier()` work, but barriers **must** sit in uniform control flow (no early return before a barrier, no branches inside `inline for` before a barrier — deep nested `if`s broke Adreno/phone drivers).
+  - Pure ray tracing without workgroup barriers avoids this entire hazard class.
+- **Large dispatches (`src/compute_host.zig:432-438, 1989`, `src/kompute.zig:540-566`):**
+  - Setting `.large_dispatch = true` in `k.Config` splits >65,535 workgroups into 2D rows automatically. (1920×1080 at workgroup 64 is 32,400 workgroups — fits in 1D; `large_dispatch` covers 4K+.)
+- **Storage binding size:** Lavapipe reports 128 MB max storage binding size (`storage bindings up to 128 MB`); stock WebGPU default is also 128 MB (`maxStorageBufferBindingSize`).
+- **Partial uploads:** `pipe.uploadAt(.field, offset, slice)` (`src/compute_host.zig:1675`) supports updating sub-ranges without re-uploading whole buffers (great for dynamic TLAS/refit updates).
+- **Zero-copy display (`src/shader_interface.zig:435-465`, `src/draw3d.zig:7598-7650`, `src/compute_host.zig:1230-1235`):**
+  - Compute field buffers are created with `.storage = true, .copy_src = true, .copy_dst = true`.
+  - `pipe.fieldBuffer(.display)` returns the raw `wgpu.BufferHandle`.
+  - A fullscreen fragment shader declaring `display: z.shader.StorageBuf(u32, .read)` (or `Vec4`) reads it directly with **zero CPU readback** and works identically on WebGPU and native Vulkan.
+- **Build & gallery wiring (`build.zig:9077-9089, 9401`, `src/web/manifest.json`):**
+  - Add an entry in `wgpu_apps` in `build.zig` with `.compute_kernels = &.{.{ .basename = "rt_kernels", .entries = &.{...} }}` (plus shader pair for `display_fs`).
+  - `build.zig:6071` already shares a single `kompute_mod` across compute examples, so adding another compute example works in the launcher.
+  - Register in `src/web/manifest.json` (`checkGalleryCatalog` verifies it) and run `zig build editor-configs` if needed.
+- **Zig SPIR-V → `spv2wgsl` quirks (`src/notes/zig-spirv-quirks.md`):**
+  - Nested `break` inside `if` inside loops emits a state-machine merge ladder; `spv2wgsl` handles it, but flat loops with a single exit condition produce much cleaner/faster WGSL.
+  - `OpFUnord*` is aliased to `OpFOrd*` — guard against NaN ray inputs/zero-length directions explicitly rather than relying on NaN comparison semantics.
+  - Always validate emitted WGSL with `naga` (no built-in gate type-checks WGSL).
+- **Existing mesh loaders:** `src/draw3d.zig:6640, 6718` has `loadGltf(glb)` and `loadObj(bytes)`.
+- **House style (`src/notes/claude.md:1-15, 633-635, 938-941`):**
+  - Verbose names, named booleans for non-trivial `if`s, `out_` prefix on out-parameters.
+  - Numeric casts via `zm._f32`, `zm._u32`, `zm.trunci`, etc. (`as-cast` lint rule enforced).
+  - Avoid `anytype` unless genuinely generic (and pin accepted types with a comptime test if used).
+  - Run `zbuild lint-fix` + `zbuild lint-check` after edits; no module-level mutable state outside `kompute`'s `g`.
+
+---
+
+## 3. Study Findings — How Embree 4.5.0 Works
+
+Verified from cloned Embree 4.5.0 (`scratch/embree/`):
+
+### 3.1 Node Layouts (`kernels/bvh/`)
+| Embree Node | File | Size (64-bit) | Representation |
+|---|---|---|---|
+| `AABBNode_t<4>` | `bvh_node_aabb.h` | 128 B | 4 × 8B child refs + SoA 6 × 4 floats |
+| `AABBNode_t<8>` | `bvh_node_aabb.h` | 256 B | 8 × 8B child refs + SoA 6 × 8 floats |
+| `QuantizedNode_t<4>` | `bvh_node_qaabb.h` | 80 B | 4 × 8B refs + 24 × `u8` + `start`/`scale` (24 B) |
+| `QuantizedNode_t<8>` | `bvh_node_qaabb.h` | 136 B | 8 × 8B refs + 48 × `u8` + `start`/`scale` (24 B) |
+
+- **GPU equivalent of `QuantizedNode_t<8>` (CWBVH-inspired, 80–96 B!):** Using 32-bit child/primitive base indices instead of 64-bit pointers shrinks `QBVH8` to **96 bytes** (`6 × vec4<u32>`, exact Embree `start`/`scale` floats) or **80 bytes** (`5 × vec4<u32>`, power-of-2 exponents `ex, ey, ez` like Ylitie 2017):
+  - **96 B exact-scale layout (`QBVH8`):**
+    - Words 0–2 (`vec3<f32>`): `origin` (parent `lower`)
+    - Words 3–5 (`vec3<f32>`): `scale` (`decode_scale = max((1+2·ulp)·(hi-lo)/255, 2·FLT_MIN)`)
+    - Word 6: `child_base_idx` (`u32`) — base offset of contiguous internal child nodes (1 index covers all ≤8 internal children!)
+    - Word 7: `tri_base_idx` (`u32`) — base offset of contiguous leaf primitives
+    - Words 8–9: `meta[8]` (8 × `u8`: empty, internal child offset, or leaf count/offset)
+    - Words 10–21 (`12 × u32` = `48 × u8`): `qlox[8], qhix[8], qloy[8], qhiy[8], qloz[8], qhiz[8]`
+    - Word 22: flags / TLAS-vs-BLAS tag
+    - Word 23: pad (keeps 96 B = 6 × 16 B cache-line-friendly stride)
+  - **Conservative quantization (Embree `bvh_node_qaabb.h`):**
+    - `diff = (1 + 2·ulp) · (maxF - minF)`, `decode_scale = max(diff / 255, 2·FLT_MIN)`.
+    - After rounding `ilower = floor((lo - start)/scale)`, `iupper = ceil((hi - start)/scale)`, verify decoded value is **not tighter** than the true float bound; adjust `ilower - 1` / `iupper + 1` if needed.
+    - Empty/invalid lanes: `lower = 255, upper = 0` (guaranteed miss).
+- **Depth limits (`bvh.h`):** `maxBuildDepth = 32`, `maxBuildDepthLeaf = 40`, `maxDepth = 80` (for two-level TLAS+BLAS).
+
+### 3.2 Builders (`kernels/builders/`, `kernels/bvh/`)
+1. **Adaptive Binned SAH (`bvh_builder_sah.h`, `heuristic_binning_array_aligned.h`):**
+   - `NUM_OBJECT_BINS = 32`, adaptive down to `min(32, floor(4 + 0.05·N))` for small nodes.
+   - Bin projection scale: `0.99 · num_bins / diag` (`0` if `diag ≤ 1e-34`).
+   - Cost: `travCost = 1.0`, `intCost = 1.0`; `leafSAH = intCost · halfArea(geomBounds) · ceil(size / sahBlockSize)`; `splitSAH = travCost · halfArea(geomBounds) + intCost · split.splitSAH()`.
+   - N-ary expansion: start from 1 build record covering the whole node; repeatedly split the child with largest `halfArea(geomBounds)` until `child_count == N` (or no split beats leaf cost).
+   - **Sort children descending by primitive count** for faster any-hit / shadow ray termination.
+   - **Post-build `layoutLargeNodes(floor(N · 0.005))`:** pack the hottest ~0.5% of upper nodes contiguously at the front of the node buffer for cache hit rate.
+   - **Deterministic ordering:** tie-break / sort leaf primitives so identical inputs produce identical BVHs across threads.
+
+2. **Spatial Split SAH (`bvh_builder_sah_spatial.cpp`, `heuristic_spatial_array.h`, `primrefgen_presplit.h`):**
+   - Enabled for `HIGH` quality.
+   - `NUM_SPATIAL_BINS = 16`.
+   - Gate conditions: object-split overlap area meets `SPATIAL_ASPLIT_AREA_THRESHOLD = 5e-6` and `SPATIAL_ASPLIT_OVERLAP_THRESHOLD = 0.1` (fraction of root/node surface area), AND `spatialSAH < 0.99 · objectSAH`.
+   - Duplication budget: `max_spatial_split_replications = 1.2` (`kernels/common/state.cpp:87`) — at most +20% extra primitive references globally, tracked per node via `ext_range_size`.
+   - **Presplit fallback (`primrefgen_presplit.h`):** 1024³ Morton grid, `MAX_PRESPLITS_PER_PRIMITIVE = 32`, `PRIORITY_SPLIT_POS_WEIGHT = 1.5`.
+
+3. **Morton / LBVH (`bvh_builder_morton.h`, `bvh_builder_morton.cpp`, `bvh_rotate.cpp`):**
+   - 30-bit Morton codes: 10 bits/axis (`1024³` grid), `scale = (1024 · 0.99) / diag` (`diag > 1e-19`).
+   - 4-pass 8-bit LSB radix sort (`common/algorithms/parallel_sort.h`).
+   - Top-down recursive split at highest differing bit (`@clz(code_start ^ code_end)` + binary search).
+   - On identical Morton codes (`bitpos == 32`): call `recreateMortonCodes()` on local centroid bounds before falling back to midpoint split.
+   - **SAH tree rotation (`bvh_rotate.cpp`):** bottom-up swaps of child `c1` with grandchild `c2c` whenever it reduces summed `halfArea`, respecting `maxBuildDepth`.
+
+4. **Two-Level TLAS/BLAS + Open-Merge (`bvh_builder_twolevel.h/.cpp`, `heuristic_openmerge_array.h`):**
+   - Build per-mesh BLAS independently (`isSmallGeometry`: ≤ 4 prims).
+   - Single-geometry fast path (no TLAS overhead).
+   - Multi-geometry/instanced scenes: open large BLAS upper nodes into TLAS `BuildRef`s (or store instance inverse transform for instanced BLAS reuse).
+
+5. **Dynamic Refit (`bvh_refit.h/.cpp`):**
+   - If topology unchanged, propagate bounds bottom-up (no re-sort/re-bin).
+   - Above 4,096 prims, slice subtrees at fixed depth (4 for BVH4 / 3 for BVH8) to parallelize.
+
+### 3.3 Triangle Intersection (`kernels/geometry/`)
+1. **Möller-Trumbore (`triangle_intersector_moeller.h`):**
+   - Precomputed `(v0, e1 = v0 - v1, e2 = v2 - v0)`.
+   - `C = v0 - O`, `R = cross(C, D)`, `Ng = cross(e2, e1)`, `den = dot(Ng, D)`.
+   - Sign-flip trick avoids division until `finalize()` (deferred `1 / abs(den)`). Fast, NOT watertight.
+2. **Modified Plücker — Watertight (`triangle_intersector_pluecker.h`):**
+   - Raw vertices `(v0, v1, v2)` shifted relative to ray origin: `p0 = v0 - O`, `p1 = v1 - O`, `p2 = v2 - O`.
+   - Edges `e0 = p2 - p0`, `e1 = p0 - p1`, `e2 = p1 - p2`.
+   - Edge functions: `U = dot(cross(e0, p2 + p0), D)`, `V = dot(cross(e1, p0 + p1), D)`, `W = dot(cross(e2, p1 + p2), D)`, `UVW = U + V + W`, `eps = ulp · |UVW|`.
+   - Double-sided hit: `(min(U, V, W) >= -eps) or (max(U, V, W) <= eps)`; culled: `max(U, V, W) <= eps`.
+   - `stable_triangle_normal(e0, e1, e2)` (`common/math/vec3.h:210`): picks per-axis between `cross(e0, e1)` and `cross(e1, e2)` with smaller intermediate product magnitude to prevent catastrophic cancellation.
+3. **Woop Watertight Shear (`triangle_intersector_woop.h`):**
+   - Precompute max-`|dir|` axis `kz` + shear matrix `(sx, sy, sz)` per ray, transform vertices relative to `O`, 2D edge cross products. Very attractive on GPU (amortizes shear setup across all triangles hit by one ray!).
+
+### 3.4 Traversal (`kernels/bvh/node_intersector1.h`, `bvh_traverser1.h`, `bvh_intersector1.cpp`)
+- **Fast slab test:** precompute `rdir = rcp_safe(D)` and `neg_org_rdir = -O * rdir`. Branchless octant indexing selects near vs. far plane per axis.
+- **Robust slab test (`RTC_SCENE_FLAG_ROBUST`):** NO FMA `O * rdir` trick; compute `rdir = 1 / zero_fix(D)`, `rdir_near = (1 - 3·ulp) · rdir`, `rdir_far = (1 + 3·ulp) · rdir`, then `(bound - O) · rdir_{near,far}` with float `max`/`min` and `tNear <= tFar`.
+- **Near-to-far child ordering:** sort hit children by `tNear`, push farthest first, pop nearest next. Skip popped entry immediately if `entry.dist > ray.tfar`.
+- **Any-hit / occlusion rays:** skip sorting completely, return `true` immediately on first accepted hit.
+- **Compact GPU stack:** With `QBVH8`, a `(node_idx, dist)` or `(base_idx, hit_mask)` stack needs only 32–64 entries (256–512 B) rather than Embree's 564-entry CPU worst-case stack. Enforced with an atomic `stack_overflows` counter so silent clamps never happen (`src/notes/claude.md:318-329`).
+
+### 3.5 What Transfers vs. What Does Not
+| Embree Mechanism | Transfers to GPU Compute (`kompute`/WGSL)? |
+|---|---|
+| `QuantizedNode_t<8>` conservative 8-bit bounds | **YES — huge bandwidth win** |
+| Adaptive 32-bin SAH, 16-bin spatial splits + presplits | **YES** (CPU build via D1=(a)) |
+| 10-bit Morton LBVH + radix sort + SAH rotation | **YES** (CPU build; optional GPU fast path later) |
+| Two-level TLAS/BLAS + open-merge + refit | **YES** |
+| `layoutLargeNodes(0.5%)` + descending prim-count sort | **YES** |
+| Robust `(1 ± 3·ulp)` slab test | **YES** |
+| Modified Plücker + `stable_triangle_normal` + Woop | **YES** |
+| Octant near/far selection & near-to-far ordering | **YES** |
+| Any-hit early exit & `tfar` pruning | **YES** |
+| AVX-512 `permutex2var`, software prefetch, non-temporal stores | **NO** (CPU-SIMD-specific) |
+| `movemask` + `bscf` wide SoA packets | **Replaced by SIMT + `@ctz` (or native subgroup ballots)** |
+| 564-entry worst-case stack | **Replaced by compact `(base_idx, hit_mask)` / `(node, dist)` stack + overflow metric** |
+| Hybrid 4/8/16-ray packet→single switching | **Replaced by optional wavefront queue (if D5 chooses it) / native subgroup compaction** |
+
+---
+
+## 4. Architecture Brainstorm (Every Option Considered)
+
+| Option | Idea | Verdict | Why |
+|---|---|---|---|
+| **A. Wrap Embree C++ / WASM** | Link upstream Embree via C ABI / Emscripten | **Reject** | Violates "all in pure Zig, compute shaders in Zig, no dependencies". |
+| **B. Mirror Embree's full multi-file hierarchy** | Port dozens of templated files (`bvh_builder_*.h`, `triangle4*.h`, etc.) | **Reject** | Violates "a few large files with the flat simple design of zimr"; CPU-SIMD packet abstraction fights GPU SIMT. |
+| **C. Fragment shader BVH (`rt_fs` v2)** | Store BVH in textures/SSBOs and trace in a fragment shader | **Reject** | Prompt asks for Zig compute shaders; fragment shaders can't run general compute pipelines or share `kompute` CPU/GPU duality. |
+| **D. Pure CPU `bvh.zig` + `z.jobs` workers only** | Like `rt_workers`, no GPU compute | **Reject** | Misses GPU compute shaders & GPU performance target. |
+| **E. Full GPU-only BVH build + trace in `kompute`** | Build LBVH/SAH/spatial-splits in Zig compute kernels + trace | **Rejected for v1 (D1)** | Needs new atomics & harder spatial-split SAH under `spv2wgsl` before tracing even works. |
+| **F. Pure-Zig `bvh.zig` (Embree core: CPU build + refit + CPU oracle) + `rt_kernels.zig` (`kompute` GPU/CPU trace, ≤8 buffers) + zero-copy `display_fs`** | Flat 4–5 files in `examples/zimr_raytracer_v2/` | **CHOSEN (D1 = a)** | Delivers full Embree `LOW`/`MEDIUM`/`HIGH`/`REFIT` + watertight Plücker/Woop + zero-copy GPU compute tracing in pure Zig with clean `zimr` style and CPU/GPU duality. |
+| **G. Hybrid (Option F + GPU `REFIT`/LBVH fast path later)** | CPU builds `MEDIUM`/`HIGH`, optional GPU kernels refit animated TLAS/BLAS | **Future P7 upgrade** | Easy to layer onto F once `kompute.zig` gains `atomicMin`/`atomicMax`/`atomicExchange`. |
+
+---
+
+## 5. Proposed Flat File Layout
+
+Inside `examples/zimr_raytracer_v2/` (4 main files + tiny FS schema pair, matching `examples/fluid_sort/`):
+
+```
+examples/zimr_raytracer_v2/
+├── bvh.zig                 # Pure Zig, shader-free (runs in test-fast!):
+│                           #   - Scene IR (meshes, tris, materials, instances)
+│                           #   - Builders: LBVH (Morton + radix + rotate),
+│                           #     Binned SAH (32 bins), Spatial Split SAH (16 bins + presplits),
+│                           #     Two-level TLAS/BLAS (open-merge), Dynamic Refit
+│                           #   - Packers: BVH2 (32 B baseline) & Quantized BVH8 (QBVH8, 96 B exact / 80 B pow2)
+│                           #   - layoutLargeNodes(0.5%), descending child sort
+│                           #   - CPU reference intersector (Möller / Plücker / Woop, robust slab)
+│                           #   - BVH stats + unit tests + brute-force oracle tests
+├── rt_kernels.zig          # Dual-target `kompute` module (WebGPU WGSL + native Vulkan SPIR-V + CPU twin):
+│                           #   - Buffers (<= 8 fields! See table below)
+│                           #   - Params (extern struct, 16B-aligned scalars)
+│                           #   - Shared pure traversal/intersection functions (comptime-specialized!)
+│                           #   - Two clean branches ONLY where justified (e.g. native-only fast ops)
+│                           #   - Kernels: renderPixels, tonemapDisplay (+ optional debug views)
+├── display_fs.zig          # Tiny fullscreen shader: reads `display` StorageBuf(u32, .read)
+├── display_fs_io.zig       # Schema for display_fs (zero-copy from pipe.fieldBuffer(.display))
+└── zimr_raytracer_v2.zig   # AppSpec(State), OrbitCamera, procedural + optional OBJ/GLB scenes,
+                            #   UiHost panel (quality/format/robust/heatmap/stats), headless script support
+```
+
+### 5.1 Storage Buffer Budget (`rt_kernels.zig` — strictly ≤ 8 fields!)
+
+Because native Vulkan binds all fields of `Buffers` (`src/compute_host.zig:1318`) and `max_portable_storage_buffers = 8`, every buffer fits into **8 fields**:
+
+| # | Field | Type | Default Capacity (128 MB-safe) | Contents |
+|---|---|---|---|---|
+| 1 | `nodes` | `[max_node_words]u32` | e.g. 131,072 `QBVH8` nodes × 24 words = ~12.6 MB (desktop preset: 524k / ~50 MB) | Packed `QBVH8` or `BVH2` nodes for both TLAS & BLAS (TLAS at offset `0`). |
+| 2 | `prims` | `[max_tri_words]u32` | e.g. 262,144 tris × 9–12 words = ~9.4–12.6 MB (desktop: 1M / ~36–48 MB) | Raw vertices `(v0, v1, v2)` for watertight Plücker/Woop (or `(v0, e1, e2)` for Möller). |
+| 3 | `prim_meta` | `[max_meta_words]u32` | ~2–4 MB | Per-triangle packed `(geom_id, prim_id, material_id, flags)` + optional oct-encoded shading normals/UVs. |
+| 4 | `instances` | `[max_instances]Vec4` | e.g. 4,096 instances × 12 `Vec4` = 768 KB | World→object 3×4 affine, object→world normal matrix, `blas_root_node`, `blas_tri_base`, `mask`, `instance_id`. |
+| 5 | `materials` | `[max_materials]Vec4` | e.g. 1,024 materials × 4 `Vec4` = 64 KB | Albedo, roughness/fuzz, metallic/dielectric/emissive type, IOR, emission. |
+| 6 | `accum` | `[max_pixels]Vec4` | 960×540 × 16 B = 8.3 MB (1280×720 = 14.7 MB) | Linear HDR accumulator (`rgb` sum, `w` = sample count or spare). |
+| 7 | `display` | `[max_pixels]u32` | 960×540 × 4 B = 2.1 MB (1280×720 = 3.7 MB) | Tonemapped packed RGBA8 `u32`, read zero-copy by `display_fs`. |
+| 8 | `stats` | `[16]u32` | 64 B | Atomic counters (`node_steps`, `tri_tests`, `shadow_rays`, `stack_overflows`, `nan_guards`, `hits`) for live UI & headless assertions. |
+
+> **Web vs. Native capacity scaling (D7 = c):** `rt_kernels.zig` selects buffer capacities at `comptime` by target tier:
+> - **WebGPU tier** (~35–40 MB total): up to 256k tris, 128k `QBVH8` nodes, 960×540 internal res — loads fast and looks crisp on browsers and phones.
+> - **Native tier** (~120–160 MB total, still every individual buffer ≤ 128 MB): up to 1M+ tris, 512k `QBVH8` nodes, 1920×1080 internal res — runs large scenes and high-res screenshots with the exact same visual quality and algorithms.
+
+### 5.2 `Params` Layout (`extern struct`, 16-byte aligned)
+Scalars only (no array fields, avoiding WGSL uniform stride traps):
+- Camera: `cam_origin_{x,y,z}`, `px00_{x,y,z}`, `pdu_{x,y,z}`, `pdv_{x,y,z}`
+- Image & tile region: `width`, `height`, `tile_x`, `tile_y`, `tile_w`, `tile_h`, `frame_index`, `sample_count` (tile fields let offline/still modes dispatch bounded sub-tiles without ever risking GPU TDR watchdogs, while realtime mode dispatches the whole viewport in one call)
+- Controls: `max_bounces`, `samples_per_frame`, `tlas_root`, `robust_mode` (`0` = fast Möller, `1` = watertight Plücker, `2` = watertight Woop)
+- Debug/flags: `node_format` (`0` = `QBVH8`, `1` = `BVH2`), `debug_view` (`0` = shaded, `1` = node steps heatmap, `2` = tri tests heatmap, `3` = geometric normal, `4` = barycentrics, `5` = depth, `6` = geom/inst/prim ID), `sky_preset`, `heatmap_scale`
+- Lighting: `sun_dir_{x,y,z}`, `exposure`, `use_backface_cull`, explicit `_pad*` to multiple of 16 bytes.
+
+### 5.3 Idiomatic Zig & Educational Craftsmanship
+Every file is written to read like a clean textbook chapter **and** compile to fast machine/GPU code:
+- **Zero-cost `comptime` specialization instead of C++ templates or runtime branches in hot loops:**
+  - `pub const QueryKind = enum { closest, occluded };`
+  - `pub const NodeFormat = enum(u32) { bvh2, qbvh8 };`
+  - `pub const RobustMode = enum(u32) { fast_moeller, robust_pluecker, robust_woop };`
+  - A single generic `traceRay(comptime query_kind: QueryKind, comptime node_format: NodeFormat, comptime robust_mode: RobustMode, ...)` specializes cleanly at compile time: `occluded` eliminates child sorting and barycentric finalization; `fast` vs `robust` never branches per node or per triangle; yet the UI still exposes runtime A/B toggles by dispatching cleanly at the top of the pixel loop!
+- **Explicit data types & `comptime` layout guarantees (no magic offsets or silent drift):**
+  - Named structs (`Bounds3`, `Ray`, `Hit`, `BuildStats`, `Bvh2Node`, `Qbvh8Node`, `SlotMeta`) with `comptime` assertions pinning exact byte/word sizes (`@sizeOf(Bvh2Node) == 32`, `@sizeOf(Qbvh8Node) == 96`, `@sizeOf(Params) % 16 == 0`).
+  - Use Zig 0.18 `bitpack struct(u8)` / `bitpack struct(u32)` on the CPU packer side (and verify via `spv2wgsl` whether `bitpack` lowers cleanly on GPU, or keep explicit pure `u32` pack/unpack helpers with unit tests pinning bit-for-bit identity!).
+  - `enum` values and named boolean locals (`const ray_hits_slab: bool = ...;`, `const child_is_leaf: bool = ...;`, `const split_beats_leaf: bool = ...;`) following `claude.md`'s "code reads without the comment" rule.
+- **Explicit allocators & arena lifetimes:**
+  - `bvh.zig` takes explicit `gpa: Allocator` for persistent BVH buffers and a `scratch: Allocator` (arena) for build-time bin arrays, prim-ref arrays, and Morton radix buffers — zero hidden allocations, zero leaks (verified by `std.testing.allocator` in every unit test).
+- **`inline for` over axes (`0..3`) and wide slots (`0..8`) where beneficial:**
+  - Eliminates copy-pasted X/Y/Z math without sacrificing clarity or runtime speed, while respecting the `claude.md` rule (never place branches before barriers inside `inline for`!).
+- **Strict `zimr` style & lint compliance:**
+  - `zm._f32`, `zm._u32`, `zm.trunci` (no raw `@as`/`@floatFromInt` casts); `out_` prefix on out-parameters; zero `anytype` unless genuinely polymorphic (with a comptime test pinning accepted types); crisp prose section headers explaining the *why* and exact Embree citation (`kernels/bvh/bvh_node_qaabb.h`, etc.) for each algorithm.
+- **Self-contained narrative progression inside `bvh.zig` and `rt_kernels.zig`:**
+  - Top-to-bottom reading order: (1) Geometry & Bounds primitives → (2) Intersection math (Möller / Plücker / Woop) → (3) Builders (LBVH → Binned SAH → Spatial Split SAH → Refit → Two-level TLAS/BLAS) → (4) Packers (`BVH2` → `QBVH8` + `layoutLargeNodes`) → (5) Traversal & Oracle tests.
+
+### 5.4 Three Render Envelopes: Realtime 60 fps, Video (~1 s/frame), and Hero Still (~1 min + PNG)
+One megakernel (`D5 = a`) serves all three workflows via UI presets, tile-budgeted dispatches, and headless/CLI support:
+
+| Mode | Target Budget | BVH / Update Strategy | Ray & Resolution Settings | Safety, Output & UX |
+|---|---|---|---|---|
+| **Realtime 60 fps** (web showcase & small animated game) | ≤ 16.6 ms / frame | Per-frame **TLAS refit** (or `LOW` Morton LBVH) + `pipe.uploadAt` of only changed instances & TLAS nodes (BLAS untouched) | 1 spp/frame, 2–3 bounces, optional ½-res while moving, immediate `accum` reset on camera/object motion | Single fullscreen dispatch per frame; interactive 60 fps on desktop GPUs and smooth on WebGPU/phones |
+| **Offline Video** (heavy animation frame) | Up to ~1 s / frame | Build once (or per-frame TLAS refit) with **`HIGH` spatial-split SAH `QBVH8`** | Full res (Web: 960×540; Native: 1280×720–1920×1080), 6–8 bounces, Russian roulette after bounce 3, 4–32 spp/frame | **Tile-chunked dispatch** (`tile_x/y/w/h`, e.g. 128×128 tiles) prevents OS/browser GPU TDR watchdogs (~2 s) |
+| **Hero Still Image** (complex showcase screenshot) | ~10–60 s total (progressive) | Build once with **`HIGH` spatial-split SAH `QBVH8`** on full Native capacity (1M+ tris, deep instancing) | Full res (up to 1920×1080), 8–16 bounces, Russian roulette, 512–4096+ total spp accumulated in bounded tile/spp slices | Live progress bar + elapsed/ETA + cancel; one-click (and headless CLI) **pure-Zig PNG export** via `zimr`'s `codecs.zig` (zero deps) |
+
+### 5.5 Diagnostic Benchmark Scenes & Zero-Dependency Asset Loading (D6 = a)
+Five procedural scenes (zero binary assets in git) + pure-Zig `.obj`/`.glb` import via `zimr`'s existing `draw3d` loaders:
+1. **Cornell Box** — matte walls, area light, mirror metal & glass dielectric meshes (validates color bleeding, reflections, refraction, shadow rays).
+2. **Crack-Stress Grid / Displaced Sphere** — dense shared-edge triangle mesh specifically designed to expose Möller cracks vs. 0-crack Plücker/Woop watertightness.
+3. **Spatial-Split Stress Scene** — long diagonal beams/stairs spanning empty space where standard object-SAH boxes overlap heavily and Embree `HIGH` spatial splits cut traversal steps 2–4×.
+4. **Animated Small Game Scene (Realtime 60 fps)** — 10–30 moving/rotating instanced objects exercising per-frame TLAS `REFIT` + partial `pipe.uploadAt`.
+5. **Instanced City / Forest (TLAS/BLAS Stress)** — hundreds to thousands of instances sharing 3–4 BLAS meshes, demonstrating two-level memory compression and traversal speed.
+6. **Custom `.obj` / `.glb` Drop-In** — pure-Zig mesh extraction from `zimr`'s built-in loaders (zero external dependencies) for real-world professional assets.
+
+---
+
+## 6. Core Algorithms (Detailed Design)
+
+### 6.1 Node Encodings — `BVH2` (Baseline) & `QBVH8` (Production)
+
+Both formats live in the exact same `nodes: []u32` buffer so switching between `BVH2` and `QBVH8` is a single A/B toggle with identical traversal harness and metrics.
+
+#### A. `BVH2` Node (32 bytes = 8 × `u32` — P2 baseline & educational reference)
+```
+u32[0..2]   lower (x, y, z as f32 bits)
+u32[3]      first_child_or_prim (internal: left child node index; right child = left + 1;
+                                 leaf: first primitive index in `prims`)
+u32[4..6]   upper (x, y, z as f32 bits)
+u32[7]      prim_count_and_flags:
+              bits [0..29]  prim_count (0 => internal node; >0 => leaf with prim_count tris)
+              bit  [30]     is_tlas_leaf (leaf references `instances[first..first+count]`)
+              bit  [31]     reserved
+```
+*Why this is great for teaching & A/B:* Every node is exactly half a cache line (32 B), sibling children are stored adjacently (`left` and `left + 1`), traversal fits in ~40 lines of crystal-clear Zig, and it gives an honest baseline to measure `QBVH8` against.
+
+#### B. `QBVH8` Node (96 bytes = 24 × `u32` — P3 Embree-faithful quantized wide node)
+```
+u32[0..2]   origin (parent lower xyz, f32 bits)
+u32[3..5]   scale  (decode_scale xyz, f32 bits, >= 2 * FLT_MIN)
+u32[6]      child_base_idx (base offset into `nodes` for internal children)
+u32[7]      tri_base_idx   (base offset into `prims` for leaf primitives)
+u32[8..9]   meta[0..7] packed as 8 x u8:
+              0x00        = empty slot
+              0x80 | off  = internal child at child_base_idx + off (off in 0..7)
+              0x01..0x7F  = leaf slot: prim count + relative offset packed
+u32[10..11] qlo_x[0..7] (8 x u8)
+u32[12..13] qhi_x[0..7] (8 x u8)
+u32[14..15] qlo_y[0..7] (8 x u8)
+u32[16..17] qhi_y[0..7] (8 x u8)
+u32[18..19] qlo_z[0..7] (8 x u8)
+u32[20..21] qhi_z[0..7] (8 x u8)
+u32[22]     flags (TLAS vs BLAS tag / reserved)
+u32[23]     pad (96 B = 6 x 16 B cache-friendly stride)
+```
+*Optional benchmark experiment (P3/P7):* compare this exact-scale 96 B `QBVH8` against an 80 B CWBVH power-of-2 exponent layout (`e_x, e_y, e_z` packed into 1 word, saving 16 B/node = 17% bandwidth at slightly looser quantized bounds) and keep whichever wins on real measurements.
+
+### 6.2 Build Pipeline (`bvh.zig`)
+1. Compute per-primitive AABB + centroid bounds (`geom_bounds`, `cent_bounds`).
+2. Dispatch by `BuildQuality`:
+   - `low`: 10-bit Morton codes (local re-encode on `bitpos == 32` collisions) → 4-pass 8-bit LSB radix sort → top-down split at `@clz(c0 ^ c1)` → bottom-up SAH tree rotations (respecting `max_build_depth`).
+   - `medium`: Adaptive binned SAH (`num_bins = min(32, floor(4 + 0.05·N))`), `trav_cost = 1.0`, `int_cost = 1.0`, `sah_block_size = 4` (or `1` for BVH2), N-ary expansion splitting the largest `halfArea` child until `child_count == 8` (or leaf wins).
+   - `high`: Binned SAH + 16-bin spatial splits whenever object overlap area ≥ `5e-6` AND ≥ `0.1 × node_area` AND `spatial_sah < 0.99 × object_sah` AND duplication budget (`1.2×` global) permits; presplit fallback on 1024³ Morton grid (`max_presplits = 32`).
+   - `refit`: Topology-preserving bottom-up AABB recompute (for animated/moved vertices or instance transforms).
+3. Post-pass:
+   - Sort children descending by primitive count (faster shadow-ray exit).
+   - `layoutLargeNodes(floor(N · 0.005))` packs hottest upper nodes contiguously at the front.
+   - Convert internal binary/wide tree to `QBVH8` with conservative `(1 + 2·ulp)` + `ilower-1`/`iupper+1` verification.
+   - Record full `BuildStats` (node count, leaf count, avg/max depth, avg/max leaf size, SAH cost, duplication factor, build ms, total bytes).
+4. **Two-level TLAS/BLAS:**
+   - Each unique mesh builds one BLAS once (reused across all instances!).
+   - TLAS builds over transformed instance world AABBs (using the same SAH builder).
+   - Ray transforms from world space into object space on TLAS leaf entry, stores `tlas_stack_mark`, traverses BLAS, and transforms hit normal back via inverse-transpose.
+
+### 6.3 Traversal Kernel (`rt_kernels.zig`)
+- **Zero recursion, flat `while` loop** (friendly to `spv2wgsl` and GPU registers!).
+- **Compact stack:** `var stack_node: [64]u32`, `var stack_dist: [64]f32` (plus saved `tlas_mark` + world ray when inside a BLAS instance!). Track `overflow` via `stats` buffer atomic add — never silently drop nodes!
+- **Branchless octant slab test:**
+  - `fast`: `rdir = rcp_safe(D)`, `neg_org_rdir = -O * rdir`.
+  - `robust`: `rdir = 1 / zero_fix(D)`, `rdir_near = (1 - 3·ulp) · rdir`, `rdir_far = (1 + 3·ulp) · rdir`, `(bound - O) · rdir_{near,far}`.
+- **Near-to-far child push:** collect hit children mask + `t_near` values, push farthest first (or scan bitmask of sorted slots). Skip popped entry if `dist > best_t`.
+- **Any-hit shadow ray (`occluded`):** skip child sorting, return `true` immediately on first accepted hit.
+- **No workgroup barriers** in the trace kernel — avoids Adreno/Tint uniformity traps completely.
+
+---
+
+## 7. Companion HTML Tutorial (`src/notes/tutorials/raytracer-v2-tutorial.html`)
+
+Written **incrementally alongside each stage (P0–P7)** so the course never falls behind the code — modeled directly on `src/notes/tutorials/robots.html` and `src/notes/tutorials/robot-mocap-tutorial.html`:
+
+### 7.1 Zero-Drift Tooling Integration (Native to `zimr`)
+- **Shared styling & build-time highlighting (`tools/docfmt.zig`):** opens with `<!--docfmt:style-->`, uses `<code class="zig">` / `<code class="wgsl">`, and builds via `zbuild doc-pages` into a standalone zero-JS `zig-out/web/raytracer-v2-tutorial.html` (registered in `build.zig` alongside `robots.html` and `robot-mocap-tutorial.html`).
+- **Generated verbatim source embeds (`tools/doc_folds.zig`):** every function, struct, kernel, and key unit test is embedded directly from the shipped files via:
+  - `<details class="src-fold" data-src="examples/zimr_raytracer_v2/bvh.zig" data-decl="...">` (foldable full implementations — keeps prose crisp while embedding 100% of the code!)
+  - `<pre data-src="..." data-decl="..."><code class="zig">...</code></pre>` (inline highlighted excerpts for the core equations/loops)
+  - `<!--doc-folds:toc-->` / `<!--doc-folds:toc-end-->` (auto-numbered chapters & sections)
+  - `<!--doc-folds:ref ...-->` / `<!--doc-folds:ref-end-->` (auto-generated public API reference table per file)
+- **Verified by the gate (`tools/doc_sync.zig` + `doc-folds --check`):** registered in `doc_sync.zig` and `build.zig`'s `doc-sync` list so any edit to `bvh.zig`, `rt_kernels.zig`, `display_fs.zig`, or `zimr_raytracer_v2.zig` updates the tutorial via `zbuild lint-fix` (`doc-folds`) and can never silently drift.
+
+### 7.2 Course Outline (From First Principles to Production GPU Ray Tracing)
+Each chapter follows `robots.html`'s recipe: *motivate the geometry/physics → derive the math → draw an inline SVG diagram → show the idiomatic Zig verbatim via `doc_folds` → show the oracle/benchmark numbers measured on this machine.*
+
+1. **Part I — Why a Naive Ray Tracer Breaks Down** (P0–P1)
+   - Linear scan vs. logarithmic culling, why floating-point cracks happen, how `zimr`'s `kompute` compiles one Zig source to WebGPU WGSL, native Vulkan SPIR-V, and CPU twin, and zero-copy GPU display (`display_fs`).
+2. **Part II — Watertight Ray–Primitive Math** (P1, D3 = a)
+   - Fast slab vs. Embree's `(1 ± 3·ulp)` non-FMA robust slab (`node_intersector1.h`).
+   - Three triangle intersectors side-by-side: Möller-Trumbore (deferred division), Embree Modified Plücker (`stable_triangle_normal` + `ulp·|UVW|`), and Woop shear — with an SVG diagram of shared-edge cracks and the 100,000-ray crack-stress table.
+   - How Zig `comptime` specialization (`QueryKind`, `NodeFormat`, `RobustMode`) turns three teaching variants into zero-branch GPU loops.
+3. **Part III — Building Great Trees (BVH2 Baseline & Embree SAH)** (P1–P2)
+   - Surface Area Heuristic derived from geometric probability; adaptive 32-bin SAH (`4 + 0.05·N`), leaf vs. split cost, deterministic ordering.
+   - 32-byte `BVH2` node layout, iterative GPU stack traversal, near-to-far ordering, any-hit early exit, and CPU↔GPU parity check.
+4. **Part IV — Wide Quantized Trees (`QBVH8`)** (P3, D2 = d)
+   - Why 8-wide quantized nodes crush memory bandwidth on GPUs; Embree's conservative `(1 + 2·ulp)` + `ilower-1` / `iupper+1` quantization proof and fuzz oracle.
+   - `layoutLargeNodes(0.5% · N)`, descending primitive-count child ordering for shadow rays, compact stack, and the measured `BVH2` vs. `QBVH8` A/B table (Mrays/s, nodes/ray, bytes/ray).
+5. **Part V — Embree's Full Builder Suite (`LOW`, `MEDIUM`, `HIGH`, `REFIT`)** (P4)
+   - `LOW`: 10-bit Morton codes, 4-pass 8-bit LSB radix sort, local collision re-encoding, bottom-up SAH tree rotations (`bvh_rotate.cpp`).
+   - `HIGH`: 16-bin spatial splits (`0.1` overlap / `0.99×` SAH / `1.2×` budget) + 1024³ Morton presplit fallback, illustrated with SVG of diagonal triangles.
+   - `REFIT`: topology-preserving bottom-up AABB updates for animated meshes.
+6. **Part VI — Two-Level Worlds (TLAS / BLAS Instancing)** (P5)
+   - Instancing with world→object transforms, normal inverse-transpose, open-merge SAH, shared BLAS memory savings, and dynamic TLAS refit.
+7. **Part VII — Path Tracing, Diagnostics & Engine Lessons** (P6–P7)
+   - Iterative path tracing, progressive HDR accumulation, ACES tonemapping, BVH heatmaps, WebGPU vs. native Vulkan two-branch measurements, and every `zimr` engine upgrade landed along the way.
+8. **Appendix — Complete Auto-Generated API Reference** (`<!--doc-folds:ref ...-->`) covering every public symbol in the codebase.
+
+---
+
+## 8. Verification & Measurement Plan
+
+Every check tests against an **independent oracle** (never self-referential checks!):
+
+1. **Brute-force oracle (`bvh.zig` tests):** On small randomized meshes (10–2,000 tris), assert every built BVH across `LOW`/`MEDIUM`/`HIGH`/`REFIT` returns the **exact same closest hit `(prim_id, t, u, v)`** (within float tolerance) and exact same `occluded` result as an exhaustive linear loop over every triangle.
+2. **Watertightness edge-stress test:** Subdivided displaced grid / sphere with shared edges and deliberate diagonal rays aimed **directly through vertices, edges, and T-junctions** (100,000+ rays). Measure missed-ray crack count: Möller-Trumbore is expected to leak >0 cracks; Embree Plücker & Woop with `robust` slab **must leak 0 cracks**.
+3. **Quantization soundness test:** Fuzz random AABBs across extreme scales (`1e-12` to `1e+12`, flat 2D triangles, degenerate zero-area tris). Assert every decoded `QBVH8` bound **strictly contains** its original float AABB (`decoded_lo <= lo` and `decoded_hi >= hi`).
+4. **CPU ↔ GPU parity check:** Run `rt_kernels.zig` on both `.cpu` and `.gpu` (lavapipe + validation layer) on the same camera/scene/seed; assert image MSE / max channel diff and hit `prim_id` agreement.
+5. **Zero-dependency self-contained verification (plus optional offline Embree study):** Everything in the repo has zero external dependencies (pure Zig + `zimr`). SAH metrics (expected cost, leaf fill, depth, duplication factor, nodes/ray, tris/ray) are computed natively in `bvh.zig` and `rt_kernels.zig`; any comparison against upstream Embree stays purely an optional offline reference outside the repo.
+6. **WGSL, Vulkan & Tutorial validation:**
+   - Validate emitted `rt_kernels` and `display_fs` WGSL modules cleanly (zero invalid LHS, zero uniformity errors, zero `/*?` placeholders; using `spv2wgsl_check` + optional local `naga` sandbox check).
+   - Run `zimr_raytracer_v2-headless` on Linux lavapipe and require `validation: 0 errors, 0 warnings` and `stack_overflows == 0`, `nan_guards == 0`.
+   - Run `zbuild doc-folds`, `zbuild doc-sync`, and `zbuild doc-pages` after every stage so the HTML tutorial stays 100% synced and styled.
+7. **Live metrics (UI + headless print):** build time (ms), BVH memory (MB), SAH cost, duplication factor, max/avg depth, leaf fill, Mrays/s, avg BVH node steps/ray, avg tri tests/ray, frame time (ms).
+
+---
+
+## 9. Staged Implementation Roadmap
+
+| Stage | Deliverable | Tutorial Chapter | Gate / Verification |
+|---|---|---|---|
+| **P0** | Skeleton app (`zimr_raytracer_v2.zig`, `rt_kernels.zig`, `display_fs*`), wired into `build.zig` + `manifest.json`, sky/gradient rendered zero-copy from `display` buffer. | Create `raytracer-v2-tutorial.html` + Part I, wire into `doc-pages`, `doc-folds`, `doc-sync`. | `zbuild lint-check`, WGSL check, `zimr_raytracer_v2-headless`, `zbuild doc-pages doc-sync`. |
+| **P1** | `bvh.zig` core: triangle mesh IR + brute-force oracle + **BVH2** adaptive 32-bin SAH + CPU Möller, watertight Plücker, Woop shear & `(1 ± 3·ulp)` robust slab + unit tests. | Write Part II (watertight math + SVG + crack table) & Part IIIa (SAH + BVH2). | `zbuild test-zimr_raytracer_v2` (exact oracle match, 0 cracks in Plücker/Woop), `doc-sync`. |
+| **P2** | First GPU compute trace (`rt_kernels.zig`): upload `BVH2` + tris, `comptime`-specialized iterative traversal, primary + hard shadow + debug views, `OrbitCamera`, CPU/GPU parity. | Finish Part III (GPU traversal, `comptime` dispatch, parity results). | Headless Cornell Box & crack-stress render; CPU vs GPU agree; 0 validation errors. |
+| **P3** | **Embree `QBVH8` packer & GPU traversal:** conservative 8-bit quantization, `layoutLargeNodes(0.5%)`, descending prim-count child sort, octant near-to-far stack traversal. A/B toggle vs `BVH2`. | Write Part IV (`QBVH8` quantization proof + SVG + `BVH2` vs `QBVH8` benchmark table). | Quantization fuzz passes; measure Mrays/s, nodes/ray, bytes/ray vs `BVH2`. |
+| **P4** | **Embree build suite:** `LOW` (10-bit Morton LBVH + 4-pass radix + local re-encode + SAH tree rotation), `HIGH` (16-bin spatial splits + 1.2× budget + Morton presplit fallback), `REFIT`. | Write Part V (`LOW`/`MEDIUM`/`HIGH`/`REFIT` derivations + SVG + SAH/duplication table). | Oracle tests pass on all 4 modes; SAH cost & duplication factor table printed. |
+| **P5** | **Two-level TLAS/BLAS instancing** (transform matrices, per-instance mask/ID, shared BLAS reuse, dynamic instance refit/animation). | Write Part VI (TLAS/BLAS transforms + open-merge + instanced scaling numbers). | Instanced stress scene matches brute-force world-space oracle. |
+| **P6** | **Path tracer & shading polish:** diffuse/metal/dielectric/emissive materials, progressive HDR accumulation, ACES/gamma tonemap, UI metrics panel, benchmark scenes. | Write Part VII (path tracing, heatmaps, multi-scene results) + Appendix (`doc-folds:ref`). | Headless multi-scene check + performance comparison table + styled `doc-pages`. |
+| **P7** | **`zimr` engine upgrades & optional fast paths:** `kompute.zig` missing atomics / bit ops, optional native-only subgroup/push-constant fast branch, GPU `REFIT`/LBVH. | Update Part VII with two-branch WebGPU vs. native Vulkan numbers. | Measured delta vs P6 baseline on both WebGPU and native Vulkan. |
+
+---
+
+## 10. Planned / Candidate Improvements to `zimr` (Strengthening the Engine)
+
+Since this port is also an opportunity to make `zimr` stronger for every compute app (not just ray tracing), here are concrete, high-leverage improvements to evaluate as we hit each stage:
+
+1. **`src/kompute.zig` — richer atomics & bit ops (needed for P7 GPU LBVH/refit & useful for general compute):**
+   - Add `atomicMin`, `atomicMax`, `atomicExchange`, `atomicAnd`, `atomicOr`, `atomicXor` (and optionally `atomicCompareExchangeWeak`) on `[N]u32` storage arrays with matching CPU `@atomicRmw` twins.
+   - Verify `spv2wgsl.zig` translates each cleanly to WGSL (`atomicMin`, `atomicMax`, `atomicExchange`, etc.) and add `vk-host-test` + WGSL checks.
+2. **`src/spv2wgsl.zig` — ray-tracing control flow & bit-manipulation audit:**
+   - Test & harden `OpBitFieldUExtract` / `OpBitFieldSExtract`, `OpFMin`/`OpFMax` (`min`/`max`), `@clz`/`@ctz` (`countLeadingZeros`/`countTrailingZeros`), and `@bitCast(u32, f32)` / `@bitCast(f32, u32)` so `QBVH8` byte unpacking and slab math emit clean, optimal WGSL without helper bloat or miscompiles.
+   - Check loop-heavy traversal kernels against the `zig-spirv-quirks.md` merge-ladder quirk; tighten `spv2wgsl` output where easy so complex iterative loops (BVH stack traversal, path tracing) compile to crisp WGSL that Tint/naga/Chrome/Adreno all optimize well.
+   - Fix any missing `OpFma` / `fma()` or `OpSelect` lowering if we encounter it during profiling.
+3. **`src/compute_host.zig` — per-kernel binding awareness & `read_only` storage:**
+   - Currently on native Vulkan (`src/compute_host.zig:1318`), `used` is `@splat(true)` (every kernel binds every field) AND every binding is marked `.read_only = false` (`line 1341`).
+   - Adding a clean `read_only` opt-in (or reading SPIR-V decorations for non-written bindings) improves cache/driver hints on both WebGPU and Vulkan, and auditing per-kernel binding counts on native opens the door to cleaner multi-stage pipelines (e.g. wavefront ray tracing) without hitting the 8-buffer ceiling unnecessarily.
+   - Verify/wire `push_constant` support cleanly for **native** fast-path dispatch (while keeping `Params` uniform for WebGPU).
+4. **Zero-copy fullscreen compute-display helper in `zimr`:**
+   - Today `zimr` ships `DrawPoints` / `FluidDiscs` for particle buffers (`src/draw3d.zig:7598`), but no reusable helper to display a `[W*H]u32` or `[W*H]Vec4` compute framebuffer directly. Extracting a tiny reusable `z.DrawComputeImage` (wrapping a fullscreen triangle + `StorageBuf(..., .read)`) makes every future ray tracer, image filter, and fluid/cellular-automata demo in `zimr` trivial!
+5. **`spv2wgsl` / WGSL validation ergonomics:**
+   - Keep `spv2wgsl_check` green across all emitted ray-tracing WGSL modules, and check WebGPU validity cleanly during development.
+6. **Two-branch specialization convention (WebGPU + native):**
+   - Document & prove a clean pattern for critical compute code:
+     - Portable path (default): WebGPU-safe, ≤8 storage buffers, no subgroups, `Params` uniform.
+     - Native fast-path (when measured worthwhile): `if (comptime k.native_vulkan)` branch using `subgroup*` (e.g. ballot/compaction for ray divergence, persistent/wavefront counters, or `push_constants`), while keeping the exact same tests and output oracle.
+   - Note: `kompute.zig` already has `is_gpu` and subgroup docs (`src/kompute.zig:145-164`); verifying whether a dedicated `is_native_vulkan` / feature constant works cleanly with `build.zig`'s separate SPIR-V/WGSL compiles is an easy, reusable win for `robotgpu` and future apps too!
+
+---
+
+## 11. Risks & Mitigations
+
+| Risk | Mitigation |
+|---|---|
+| `spv2wgsl` control-flow quirks on nested loops/breaks | Flat single-loop traversal state machine; validate every kernel early (P0 & P2); tighten `spv2wgsl` where needed (§10.2). |
+| Native Vulkan 8-storage-buffer hard limit | Packed into exact 8 fields in `Buffers` from day one (§5.1). |
+| WebGPU 128 MB max storage buffer / mobile RAM limits | Single source constants sized comfortably (~35–40 MB default); desktop preset scales up cleanly. |
+| Deep GPU stack killing occupancy | Compact `(node, dist)` or `(base, mask)` stack; atomic overflow counter prevents silent misses. |
+| Floating-point divergence / crack leaks | Default to `ROBUST` `(1 ± 3·ulp)` + Plücker (D3 = a); verify with 100k-ray crack-stress test targeting vertices/edges. |
+| Node decode overhead hurting simple scenes or lavapipe | `BVH2` and `QBVH8` stay side-by-side behind one A/B toggle (D2 = d); measure BOTH on real scenes before choosing the default. |
+| Register pressure in megakernel path tracer | Keep `renderPixels` tight; separate `tonemapDisplay`; consider wavefront split in D5/P7 if incoherent bounces stall. |
+| Non-uniform barriers | Zero `k.barrier()` calls in the trace kernel; only use barriers in future GPU-build/sort passes with strict uniform control flow. |
+| Divergence between WebGPU and native branches | Gate native-only fast paths behind one explicit flag, run the same oracle against **both** branches, and measure before keeping any extra branch. |
+| Tutorial code drifting from implementation | Use `doc_folds` (`data-src`/`data-decl`) for every code block and enforce `zbuild doc-sync` at every stage (§7.1). |
+
+---
+
+## 12. Decisions (FINAL — Confirmed Dec 20)
+
+All 8 decisions below are confirmed final. Implementation starts only when Simon explicitly gives the go-ahead.
+
+| ID | Decision | Choices | Chosen | Status |
+|---|---|---|---|---|
+| **D1** | Where does BVH building run? | (a) CPU (`bvh.zig`) + GPU trace; (b) GPU-only; (c) Hybrid | **(a)** CPU builds (`bvh.zig`) + GPU traces (`rt_kernels.zig`), extensible to GPU refit/LBVH in P7 | **DECIDED: (a)** (Dec 20) |
+| **D2** | GPU BVH node format? | (a) `QBVH8` only; (b) `BVH4`; (c) `BVH2` only; (d) `BVH2` first then `QBVH8` with A/B toggle | **(d)** `BVH2` (32 B) baseline in P2 → `QBVH8` (96 B exact / 80 B pow2 experiment) in P3, both behind one A/B toggle | **DECIDED: (d)** (Dec 20) |
+| **D3** | Triangle intersection & robustness? | (a) Möller + Plücker (robust) + Woop behind runtime toggle, default `ROBUST`; (b) Woop only; (c) Möller only | **(a)** All three (`comptime`-specialized, raw `(v0, v1, v2)` buffer, default `ROBUST` Plücker + `(1 ± 3·ulp)` slab) | **DECIDED: (a)** (Dec 20) |
+| **D4** | Geometry scope for v1? | (a) Triangles + two-level TLAS/BLAS instancing; (b) Triangles only; (c) All Embree prims | **(a)** Triangles + two-level TLAS/BLAS instancing (single-geometry fast path into BLAS) | **DECIDED: (a)** (Dec 20) |
+| **D5** | Kernel shading architecture? | (a) Megakernel iterative path tracer + debug views; (b) Wavefront queues; (c) Primary+AO only | **(a)** Unified megakernel serving Realtime 60 fps, Offline Video (~1 s/frame), and Hero Still (~1 min + PNG) | **DECIDED: (a)** (Dec 20) |
+| **D6** | Test scenes & asset loading? | (a) 5 procedural diagnostic/game scenes + pure-Zig `.obj`/`.glb` via `draw3d`; (b) Procedural only; (c) Bundled meshes | **(a)** 5 procedural scenes (zero binary assets in git) + pure-Zig `.obj`/`.glb` import | **DECIDED: (a)** (Dec 20) |
+| **D7** | Platform portability target? | (a) Single portable path; (b) Native first; (c) Dual path (WebGPU + native fast branch + capacity tiers) | **(c)** Portable WebGPU (~35–40 MB, crisp interactive scenes) + bigger Native executable (~120–160 MB, 1M+ tris, 1080p+, clean `comptime`-gated native Vulkan fast branch where measured) | **DECIDED: (c)** (Dec 20) |
+| **D8** | File placement? | (a) All files in `examples/zimr_raytracer_v2/` first, promote reusable parts to `src/` later; (b) `bvh.zig` in `src/` from day one | **(a)** Fat & flat in `examples/zimr_raytracer_v2/` first; fuzzy example→`src/` frontier for easy later promotion into `zimr` | **DECIDED: (a)** (Dec 20) |
