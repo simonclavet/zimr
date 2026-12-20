@@ -1,8 +1,8 @@
 # Geno
 
 The skinned character of GenoView (`GenoView-InverseKinematics`, the raylib app geno_dance follows): the rig LaFAN
-resolved puts LAFAN1 on - 75 joints, the same names as `assets/lafan1/`'s captures, so a capture drives him with no
-retargeting (src/notes/mocap_plan.md, section 11).
+resolved puts LAFAN1 on - 75 joints, the same names as `assets/mocap/lafan1/`'s captures, so a capture drives him
+with no retargeting (src/notes/mocap_plan.md, section 11).
 
 | file | was | what it is |
 |---|---|---|

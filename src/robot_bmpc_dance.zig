@@ -244,7 +244,7 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const eql = std.mem.eql;
 
-/// Geno and the training lab's clip (`examples/geno_ppo/dance.zclip`, the dance from 5 s for 20 s), as the trainer
+/// Geno and the training lab's clip (`assets/baked/geno_dance.zclip`, the dance from 5 s for 20 s), as the trainer
 /// builds them. The clip is read from the repository; a test skips when it is not there.
 const GenoDance = struct {
     document: codecs.xml.Document,

@@ -751,7 +751,7 @@ retarget uses it to relate each robot body to the capture joints it follows (<a 
 }</code></pre>
 
 <h3 id="lafan">3.8 More clips: LAFAN1<a class="anchor" href="#lafan">#</a></h3>
-<p>The dance is one clip. <code>assets/lafan1/</code> holds the rest of the motion this engine learns to
+<p>The dance is one clip. <code>assets/mocap/lafan1/</code> holds the rest of the motion this engine learns to
 track, from Ubisoft La Forge's LAFAN1 dataset: walking, running, another dance, and a
 fall-and-get-up, each about twenty seconds. They are on the <strong>Geno</strong> skeleton, the same one the
 dance capture uses, so they retarget through exactly the path <a href="#retarget">§6</a> describes —
@@ -764,7 +764,7 @@ motion-matching database in Daniel Holden's Motion-Matching demo by <code>tools/
 tool is worth copying from: it reads back every file it writes through <code>codecs.bvh.parse</code>, runs
 forward kinematics from the database's quaternions and from the parsed channels, and refuses to
 write a file whose joints disagree by more than a hundredth of a millimetre on any frame.
-<code>assets/lafan1/README.md</code> has the provenance and the licence (CC BY-NC-ND 4.0).</p>
+<code>assets/mocap/lafan1/README.md</code> has the provenance and the licence (CC BY-NC-ND 4.0).</p>
 <p>Its one delicate step is turning a quaternion into BVH's Z-Y-X Euler angles. Near <em>gimbal
 lock</em> — the middle angle close to ±90° — the first and last angles are each badly determined, and
 computing them independently lets their errors add up. So the middle angle is taken with
@@ -1134,7 +1134,7 @@ pub fn bodyVelocity(m: *const rbt.Model, d: *const rbt.Data, body: usize) rbt.Mo
 }</code></pre>
 
 <h3 id="geno">5.6 A robot built from the character: Geno<a class="anchor" href="#geno">#</a></h3>
-<p>The captures in <code>assets/lafan1/</code> are recorded on Geno's own skeleton. So instead of fitting a different
+<p>The captures in <code>assets/mocap/lafan1/</code> are recorded on Geno's own skeleton. So instead of fitting a different
 robot to them, <code>robot_geno</code> builds the robot <em>from</em> Geno - its skeleton, its skinned mesh, and the
 captures themselves - and copying a capture onto it is exact. Every bone the captures turn becomes a body
 with a ball joint: 24 bodies, from the hips to the toes, the clavicles and both neck bones included.</p>

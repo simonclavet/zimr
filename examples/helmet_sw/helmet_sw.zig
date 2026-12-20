@@ -39,7 +39,7 @@ const rotationX = zm.rotationX;
 const vec = zm.vec;
 const pbr = z.pbr_shaders;
 
-const helmet_glb = @embedFile("DamagedHelmet.glb");
+const helmet_glb = @embedFile("damaged_helmet.glb");
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
 const pbr_fs_wgsl = @embedFile("pbr_fs.wgsl");

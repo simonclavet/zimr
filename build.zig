@@ -3254,29 +3254,25 @@ fn addGenoTrainer(
     trainer_mod.addImport("zimr", engine_mod);
     trainer_mod.addImport("zm", inputs.zimrmath_mod);
     trainer_mod.addImport("cli", cli_mod);
-    const dance_clip: LazyPath = b.path("examples/geno_ppo/dance.zclip");
-    trainer_mod.addAnonymousImport("geno_dance_zclip", .{ .root_source_file = dance_clip });
-    // The second clip of a two-clip run (`robot_lab.PpoMotion.dance_and_getup`): the whole fall and get-up take, on
-    // Geno.
-    const getup_clip: LazyPath = b.path("examples/geno_ppo/getup.zclip");
-    trainer_mod.addAnonymousImport("geno_getup_zclip", .{ .root_source_file = getup_clip });
-    // The rest of the minute (`robot_lab.GenoMotion.one_minute`): walking and running, on Geno.
-    const walk_clip: LazyPath = b.path("examples/geno_ppo/walk.zclip");
-    trainer_mod.addAnonymousImport("geno_walk_zclip", .{ .root_source_file = walk_clip });
-    const run_clip: LazyPath = b.path("examples/geno_ppo/run.zclip");
-    trainer_mod.addAnonymousImport("geno_run_zclip", .{ .root_source_file = run_clip });
-    // Their mirror images, baked beside them: a run's mirrored variants (`robot_lab.ClipVariants`).
-    const mirrored_names = [_][]const u8{ "dance", "getup", "walk", "run" };
-    for (mirrored_names) |clip_name| {
-        const mirrored_clip: LazyPath = b.path(b.fmt("examples/geno_ppo/{s}_mirrored.zclip", .{clip_name}));
-        trainer_mod.addAnonymousImport(b.fmt("geno_{s}_mirrored_zclip", .{clip_name}), .{
-            .root_source_file = mirrored_clip,
-        });
-    }
-    // The captures the four clips are cut from (`robot_geno.minute_cuts`, in its order), as the table's baked takes: a
-    // run whose reference is a kinematic flow trains the flow on them at its start (`robot_lab.ReferenceMotion`).
-    const trainer_takes = [_][]const u8{ "dance1", "fall_and_get_up", "walk", "run" };
-    trainer_mod.addImport("assets", inputs.assets.module("geno_trainer", &trainer_takes));
+    // The trainer's files from the asset table, embedded: the minute's four clips on Geno and their mirror images
+    // (`robot_lab.GenoMotion`, `robot_lab.ClipVariants`), and the captures they are cut from (`robot_geno.minute_cuts`,
+    // in its order) as baked takes - a run whose reference is a kinematic flow trains the flow on them at its start
+    // (`robot_lab.ReferenceMotion`).
+    const trainer_assets = [_][]const u8{
+        "geno_dance",
+        "geno_getup",
+        "geno_walk",
+        "geno_run",
+        "geno_dance_mirrored",
+        "geno_getup_mirrored",
+        "geno_walk_mirrored",
+        "geno_run_mirrored",
+        "dance1",
+        "fall_and_get_up",
+        "walk",
+        "run",
+    };
+    trainer_mod.addImport("assets", inputs.assets.module("geno_trainer", &trainer_assets));
     // The kernels at a NIGHT'S SIZES: `zn_mlp.zig` copied beside the trainer's sizes file under the name it imports
     // (`src/gpu/zn_mlp_sizes.zig` holds the pages'), so this build's declared buffers, SPIR-V and CPU module all
     // agree - and every other build of the kernels keeps the pages' sizes, unchanged.
@@ -4339,9 +4335,9 @@ fn configureGenoDance(ctx: AppContext, mod: *Module) void {
 fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
     const EmbeddedAsset = struct { import_name: []const u8, path: []const u8 };
     const embedded_assets = [_]EmbeddedAsset{
-        .{ .import_name = "costs_minute_dance.bvh", .path = "assets/lafan1/dance1_subject2.bvh" },
-        .{ .import_name = "costs_getup.bvh", .path = "assets/lafan1/fallAndGetUp2_subject2.bvh" },
-        .{ .import_name = "costs_geno_stance.bvh", .path = "assets/lafan1/Geno_stance.bvh" },
+        .{ .import_name = "costs_minute_dance.bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
+        .{ .import_name = "costs_getup.bvh", .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
+        .{ .import_name = "costs_geno_stance.bvh", .path = "assets/mocap/lafan1/geno_stance.bvh" },
         .{ .import_name = "costs_geno.fbx", .path = "assets/characters/geno/geno.fbx" },
         .{ .import_name = "costs_helmet.glb", .path = "examples/assets/DamagedHelmet.glb" },
         .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
