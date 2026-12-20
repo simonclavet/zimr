@@ -238,6 +238,28 @@ const one_jump_color: Color = z.colors.rose_400;
 /// (`averageLoss`) - where the plan's P-A is read, whether MeanFlow's loss stays flat while its one jump improves and
 /// iMF's falls (1.13). Flow matching's loss stays a number (D25).
 const loss_color: Color = z.colors.amber_300;
+/// THE JUMPS' TRIANGLE (the plan's 9.8, U9): its square's widest side; a cell's RMS error on a log scale, dim at
+/// `triangle_least_error` and full rose at `triangle_most_error` - a jump's error spans decades, from the diagonal's
+/// short jumps to the one jump - over a cell this dim; the jump rows' contours in white, at the levels inside which
+/// these shares of them fall, traced once over a grid this fine, in this many segments at most.
+const triangle_widest_side: f32 = 240.0;
+const triangle_least_error: f64 = 0.01;
+const triangle_most_error: f64 = 1.0;
+const triangle_least_alpha: f64 = 40.0;
+const contour_shares = [_]f64{ 0.25, 0.5, 0.75 };
+const contour_grid: usize = 64;
+const contour_halvings: usize = 40;
+const most_contour_segments: usize = 1024;
+const contour_color: Color = .{ .r = 248, .g = 250, .b = 252, .a = 190 };
+const triangle_tick_values = [_]f64{ 0.0, 0.5, 1.0 };
+const triangle_tick_labels = [_][]const u8{ "0", "1/2", "1" };
+/// No triangle line read yet, or none at the places as they are.
+const no_triangle_version: u32 = maxInt(u32);
+/// THE BATCH ON THE BOARD (the plan's 9.8, U9): faint behind the dots - a flow row's dot this wide, a jump row's
+/// bracket ends this tall.
+const batch_color: Color = .{ .r = 226, .g = 232, .b = 240, .a = 120 };
+const batch_dot_radius: f32 = 2.5;
+const batch_tick_pixels: f32 = 4.0;
 /// R8 (the plan's S3c, 9.8): refreshed at most this often - a refresh carries 512 starts through 127 steps for each
 /// of three fields - its plot's height, its x the steps' count's log2 (1 to 64 as 0 to 6), and its lines' colours:
 /// the exact field white, the counts green, the network orange; the sampler's own K a grey line across.
@@ -312,14 +334,17 @@ const PressRole = enum { draws, moves_probe, moves_chord_end, nothing };
 /// Worker, or a thread natively (`kernels.trainSteps`) - the same kernels either way.
 const Machine = enum(i32) { cpu = 0, gpu = 1 };
 
-/// THE BATCH IN FLIGHT ON THE GPU (`submitBatch`, `collectBatch`): the chunk of the grid it read, its two readbacks -
-/// each null once it has landed - its steps, and when it went.
+/// THE BATCH IN FLIGHT ON THE GPU (`submitBatch`, `collectBatch`): the chunk of the grid it read, its three readbacks -
+/// the chunk, the loss and the last step's rows, each null once it has landed - its steps, and when it went.
 const Batch = struct {
     chunk: u32,
-    /// The step row the probe's chord ended on when the batch read its chunk (`network.fieldLine`).
+    /// The step row the probe's chord ended on when the batch read its chunk (`network.fieldLine`), and the version of
+    /// the triangle's places it was read at (`State.triangle_version`).
     chord_end_row: u32,
+    triangle_version: u32,
     chunk_request: ?network.Pipe.RangeRequest(.acts),
     loss_request: ?network.LossRequest,
+    rows_request: ?network.Pipe.RangeRequest(.acts),
     steps: u32,
     submitted_ms: f64,
 };
@@ -332,6 +357,18 @@ const ChordKey = struct {
     landing_time: f64,
     drawing_version: u32,
     pairing: Pairing,
+};
+
+/// WHAT THE TRIANGLE's PLACES WERE WORKED OUT FOR (`keepTrianglePlacesFresh`): the drawing's version and the pairing.
+const TriangleKey = struct {
+    drawing_version: u32,
+    pairing: Pairing,
+};
+
+/// A PIECE OF THE JUMP ROWS' CONTOURS on the triangle (`jumpRowContours`): its two ends, each (t, r).
+const ContourSegment = struct {
+    from: [2]f64,
+    to: [2]f64,
 };
 
 const State = struct {
@@ -448,8 +485,10 @@ const State = struct {
     /// takes (`steerStepsPerJob`) and how long the last one took to land.
     job: jobs.Job,
     job_steps: u32,
-    /// The step row the probe's chord ended on when the job in flight was sent.
+    /// The step row the probe's chord ended on when the job in flight was sent, and the version of the triangle's
+    /// places it carried.
     job_chord_end_row: u32,
+    job_triangle_version: u32,
     job_submitted_ms: f64,
     steps_per_job: u32,
     last_job_seconds: f32,
@@ -475,6 +514,26 @@ const State = struct {
     /// the chord's lines forward when the probe's r moves.
     chord_line_end_rows: [network.chord_lines]u32,
     chord_end_row_sent: u32,
+    /// THE JUMPS' TRIANGLE (the plan's 9.8, U9): its places for the drawing and the pairing as they are
+    /// (`keepTrianglePlacesFresh`), what they were worked out for, their version - counted up each time they are - and
+    /// in f32, as the network is read at them; the version each of its lines was read at, so that a cell is compared
+    /// only with the exact u at the places it was read at; the jump rows' contours, traced once
+    /// (`jumpRowContours`); its plot.
+    triangle_places: network.TrianglePlaces,
+    triangle_key: ?TriangleKey,
+    triangle_version: u32,
+    triangle_start_places: [network.triangle_start_place_count]f32,
+    triangle_line_versions: [network.triangle_cell_lines]u32,
+    contour_segments: [most_contour_segments]ContourSegment,
+    contour_segment_count: usize,
+    triangle_plot_state: plot_ui.PlotState,
+    /// THE BATCH ON THE BOARD (the plan's 9.8, U9): the last step's rows as the GPU sends them back, whole; every 16th
+    /// of them as either machine sent them (`network.takeShownBatchRows`); whether any have landed; whether the board
+    /// shows them.
+    step_row_inputs: [network.rows_per_step * network.input_count]f32,
+    shown_batch_inputs: [network.shown_batch_floats]f32,
+    has_shown_batch: bool,
+    shows_batch: bool,
     network_loss: f32,
     network_steps: u64,
     network_failure: ?[]const u8,
@@ -549,6 +608,155 @@ const State = struct {
     speed_window_start_ms: f64,
     speed_window_steps: u64,
 };
+
+/// THE SHARE OF THE JUMP ROWS ABOVE `level`: over the contours' grid's cells - each at its centre's density, g(t) g(r)
+/// from `centre_densities`, the density g at each centre - the mass of the cells whose density passes `level`, over
+/// all of it. g(t) g(r) is half a jump row's 2 g(r) g(t) on r < t, mirrored across r = t: the same shares.
+fn jumpShareAbove(centre_densities: *const [contour_grid]f64, level: f64) f64 {
+    var mass_above: f64 = 0.0;
+    var mass: f64 = 0.0;
+    for (centre_densities) |time_density| {
+        for (centre_densities) |landing_density| {
+            const density: f64 = time_density * landing_density;
+            mass += density;
+            if (density > level) {
+                mass_above += density;
+            }
+        }
+    }
+    return mass_above / mass;
+}
+
+/// THE CONTOUR's LEVEL holding `share` of the jump rows: the density whose upper set holds it, by bisection on
+/// `jumpShareAbove` - which falls as the level rises - between 0 and the density's top, on the diagonal.
+fn contourLevel(centre_densities: *const [contour_grid]f64, share: f64) f64 {
+    var low: f64 = 0.0;
+    var high: f64 = 0.0;
+    for (centre_densities) |density| {
+        high = @max(high, density * density);
+    }
+    for (0..contour_halvings) |_| {
+        const middle: f64 = 0.5 * (low + high);
+        const holds_too_much: bool = jumpShareAbove(centre_densities, middle) > share;
+        if (holds_too_much) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return 0.5 * (low + high);
+}
+
+/// Where a level crosses the grid's edge from `from` to `to`, (t, r) each, their densities `from_density` and
+/// `to_density` on either side of it - straight between them.
+fn levelCrossing(
+    from: [2]f64,
+    to: [2]f64,
+    from_density: f64,
+    to_density: f64,
+    level: f64,
+) [2]f64 {
+    const along: f64 = (level - from_density) / (to_density - from_density);
+    return .{ from[0] + (to[0] - from[0]) * along, from[1] + (to[1] - from[1]) * along };
+}
+
+/// THE JUMP ROWS' CONTOURS (the plan's 9.8, U9) into `out_segments`, returning how many: the levels of the density
+/// that hold a quarter, a half and three quarters of the jump rows (`contourLevel`), traced by marching squares over a
+/// `contour_grid`-square grid of the plane (t, r) - in each square, the points where the level crosses its edges
+/// joined two by two; at a saddle, the two crossings each side of the corners the square's centre parts from the
+/// others - and of the plane's lines, symmetric about r = t, the triangle's half kept. Made once: the law never
+/// changes. More pieces than `most_contour_segments` is refused - none is dropped without a word.
+fn jumpRowContours(out_segments: *[most_contour_segments]ContourSegment) usize {
+    const cell_length: f64 = 1.0 / _f64(contour_grid);
+    // g at the grid's cell centres, for the levels, and at its corners, for the squares: g(t) g(r) is all either reads.
+    var centre_densities: [contour_grid]f64 = undefined;
+    for (&centre_densities, 0..) |*density, centre_index| {
+        density.* = network.jumpTimeDensity((_f64(centre_index) + 0.5) * cell_length);
+    }
+    var corner_densities: [contour_grid + 1]f64 = undefined;
+    for (&corner_densities, 0..) |*density, corner_index| {
+        density.* = network.jumpTimeDensity(_f64(corner_index) * cell_length);
+    }
+    var segment_count: usize = 0;
+    for (contour_shares) |share| {
+        const level: f64 = contourLevel(&centre_densities, share);
+        for (0..contour_grid) |time_index| {
+            for (0..contour_grid) |landing_index| {
+                // The square's corners counter-clockwise from (t, r) at its lower left; its edges, each from one corner
+                // to the next.
+                const time: f64 = _f64(time_index) * cell_length;
+                const landing_time: f64 = _f64(landing_index) * cell_length;
+                const corners = [4][2]f64{
+                    .{ time, landing_time },
+                    .{ time + cell_length, landing_time },
+                    .{ time + cell_length, landing_time + cell_length },
+                    .{ time, landing_time + cell_length },
+                };
+                const corner_indices = [4][2]usize{
+                    .{ time_index, landing_index },
+                    .{ time_index + 1, landing_index },
+                    .{ time_index + 1, landing_index + 1 },
+                    .{ time_index, landing_index + 1 },
+                };
+                var densities: [4]f64 = undefined;
+                for (&densities, corner_indices) |*density, corner_index| {
+                    density.* = corner_densities[corner_index[0]] * corner_densities[corner_index[1]];
+                }
+                var crossings: [4][2]f64 = undefined;
+                var crossing_count: usize = 0;
+                for (0..4) |edge_index| {
+                    const next_corner: usize = (edge_index + 1) % 4;
+                    const is_crossed: bool = (densities[edge_index] > level) != (densities[next_corner] > level);
+                    if (!is_crossed) {
+                        continue;
+                    }
+                    crossings[crossing_count] = levelCrossing(
+                        corners[edge_index],
+                        corners[next_corner],
+                        densities[edge_index],
+                        densities[next_corner],
+                        level,
+                    );
+                    crossing_count += 1;
+                }
+                var pieces: [2]ContourSegment = undefined;
+                var piece_count: usize = 0;
+                if (crossing_count == 2) {
+                    pieces[0] = .{ .from = crossings[0], .to = crossings[1] };
+                    piece_count = 1;
+                } else if (crossing_count == 4) {
+                    // A saddle: the centre's side says which corners stand apart - the first corner and the third
+                    // with their two edges, or the second and the fourth.
+                    const centre_density: f64 = 0.25 * (densities[0] + densities[1] + densities[2] + densities[3]);
+                    const centre_is_above: bool = centre_density > level;
+                    const first_corner_is_above: bool = densities[0] > level;
+                    const parts_the_first_corner: bool = centre_is_above != first_corner_is_above;
+                    if (parts_the_first_corner) {
+                        pieces[0] = .{ .from = crossings[3], .to = crossings[0] };
+                        pieces[1] = .{ .from = crossings[1], .to = crossings[2] };
+                    } else {
+                        pieces[0] = .{ .from = crossings[0], .to = crossings[1] };
+                        pieces[1] = .{ .from = crossings[2], .to = crossings[3] };
+                    }
+                    piece_count = 2;
+                }
+                for (pieces[0..piece_count]) |piece| {
+                    const middle_time: f64 = 0.5 * (piece.from[0] + piece.to[0]);
+                    const middle_landing_time: f64 = 0.5 * (piece.from[1] + piece.to[1]);
+                    const is_in_the_triangle: bool = middle_landing_time < middle_time;
+                    if (!is_in_the_triangle) {
+                        continue;
+                    }
+                    const has_room: bool = segment_count < most_contour_segments;
+                    assertf(has_room, @src(), "the contours pass {d} pieces", .{most_contour_segments});
+                    out_segments[segment_count] = piece;
+                    segment_count += 1;
+                }
+            }
+        }
+    }
+    return segment_count;
+}
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     // The CPU's job's buffers, owned once: the network's state between jobs, then the payload and the result.
@@ -666,6 +874,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .job = .{},
         .job_steps = 0,
         .job_chord_end_row = exact.step_rows,
+        .job_triangle_version = no_triangle_version,
         .job_submitted_ms = 0.0,
         .steps_per_job = 1,
         .last_job_seconds = 0.0,
@@ -680,6 +889,22 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .field_rows_landed = 0,
         .chord_line_end_rows = @splat(no_chord_end_row),
         .chord_end_row_sent = no_chord_end_row,
+        .triangle_places = undefined,
+        .triangle_key = null,
+        .triangle_version = 0,
+        .triangle_start_places = @splat(0.0),
+        .triangle_line_versions = @splat(no_triangle_version),
+        .contour_segments = undefined,
+        .contour_segment_count = 0,
+        .triangle_plot_state = .{
+            .x = .{ .min = 0.0, .max = 1.0 },
+            .y = .{ .min = 0.0, .max = 1.0 },
+            .fitted = true,
+        },
+        .step_row_inputs = undefined,
+        .shown_batch_inputs = undefined,
+        .has_shown_batch = false,
+        .shows_batch = false,
         .network_loss = 0.0,
         .network_steps = 0,
         .network_failure = null,
@@ -737,6 +962,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.tables.reset();
     s.sorted_tables.reset();
     s.counting_table.clear();
+    s.contour_segment_count = jumpRowContours(&s.contour_segments);
     particles.measureStarts(&s.measure_starts);
     for (&s.column_xs, 0..) |*column_x, column_index| {
         column_x.* = exact.columnX(column_index);
@@ -749,6 +975,9 @@ fn discardBatch(batch: *Batch) void {
         request.discard();
     }
     if (batch.loss_request) |*request| {
+        request.discard();
+    }
+    if (batch.rows_request) |*request| {
         request.discard();
     }
 }
@@ -825,6 +1054,27 @@ fn pairingTables(s: *const State) *const exact.Tables {
         .independent => &s.tables,
         .sorted => &s.sorted_tables,
     };
+}
+
+/// THE TRIANGLE's PLACES KEPT UP (the plan's 9.8, U9): worked out again from the pairing's tables
+/// (`network.TrianglePlaces.of`) - a thousand quantiles, well under a millisecond - once every row of theirs is fresh
+/// for a drawing or a pairing they were not worked out for; their version counted up, so that the triangle's lines
+/// read at the places before are known for stale.
+fn keepTrianglePlacesFresh(s: *State) void {
+    const key: TriangleKey = .{ .drawing_version = s.mixture.version, .pairing = s.pairing };
+    const is_current: bool = if (s.triangle_key) |made_for| std.meta.eql(made_for, key) else false;
+    if (is_current) {
+        return;
+    }
+    const tables: *const exact.Tables = pairingTables(s);
+    const every_row_is_fresh: bool = tables.freshRowCount(s.mixture.version) == exact.time_rows;
+    if (!every_row_is_fresh) {
+        return;
+    }
+    s.triangle_places = .of(tables);
+    s.triangle_places.startPlaces(&s.triangle_start_places);
+    s.triangle_key = key;
+    s.triangle_version +%= 1;
 }
 
 /// COUNTING EACH FRAME (the plan's 4.5): the table faded by the frame's share of its memory, then `pairs_per_frame`
@@ -1096,9 +1346,41 @@ fn chordLinesAreFresh(s: *const State) bool {
     return true;
 }
 
+/// THE TRIANGLE's LINES in the `row_count` field rows from `first_row` that just landed - those holding its cells -
+/// marked as read at the places of `version`.
+fn markTriangleLines(
+    s: *State,
+    first_row: u32,
+    row_count: u32,
+    version: u32,
+) void {
+    const columns: u32 = _u32(exact.columns);
+    const cell_lines_end: u32 = network.first_triangle_line + network.triangle_cell_lines;
+    const line_end: u32 = @min((first_row + row_count) / columns, cell_lines_end);
+    var line: u32 = @max(first_row / columns, network.first_triangle_line);
+    while (line < line_end) : (line += 1) {
+        s.triangle_line_versions[line - network.first_triangle_line] = version;
+    }
+}
+
+/// Whether every cell of the triangle was read at its places as they are: its errors whole and current.
+fn triangleIsFresh(s: *const State) bool {
+    const has_places: bool = s.triangle_key != null;
+    if (!has_places) {
+        return false;
+    }
+    for (s.triangle_line_versions) |line_version| {
+        if (line_version != s.triangle_version) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// THE NEXT BATCH ON THE GPU: the drawing's quantile table put on the pipe if the drawing has changed, the pairing the
-/// dots', the panel's rate, then `steps_per_batch` steps and the grid's next chunk recorded as one submission
-/// (`network.Trainer.recordBatch`), the chunk and the loss asked back. The frame never waits for them.
+/// dots', the panel's rate, the triangle's places, then `steps_per_batch` steps and the grid's next chunk recorded as
+/// one submission (`network.Trainer.recordBatch`), the chunk, the loss and the last step's rows asked back. The frame
+/// never waits for them.
 fn submitBatch(s: *State, trainer: *network.Trainer) void {
     const table_is_fresh: bool = trainer.table_version != null and trainer.table_version.? == s.quantile_table.version;
     if (!table_is_fresh) {
@@ -1106,6 +1388,7 @@ fn submitBatch(s: *State, trainer: *network.Trainer) void {
     }
     trainer.pairs_are_sorted = s.pairing == .sorted;
     trainer.takeLiveSettings(s.network_settings);
+    trainer.setTriangleStartPlaces(&s.triangle_start_places);
     const chord_end_row: u32 = _u32(chordEndRow(s));
     if (chordEndHasMoved(s, chord_end_row)) {
         trainer.next_chunk = network.first_chord_line * _u32(exact.columns) / trainer.chunk_rows;
@@ -1117,16 +1400,24 @@ fn submitBatch(s: *State, trainer: *network.Trainer) void {
         stopTheNetwork(s, err);
         return;
     };
-    const loss_request: network.LossRequest = trainer.requestLoss(s.gpa) catch |err| {
+    var loss_request: network.LossRequest = trainer.requestLoss(s.gpa) catch |err| {
         chunk_request.discard();
+        stopTheNetwork(s, err);
+        return;
+    };
+    const rows_request: network.Pipe.RangeRequest(.acts) = trainer.requestStepRows(s.gpa) catch |err| {
+        chunk_request.discard();
+        loss_request.discard();
         stopTheNetwork(s, err);
         return;
     };
     s.batch = .{
         .chunk = chunk_read,
         .chord_end_row = chord_end_row,
+        .triangle_version = s.triangle_version,
         .chunk_request = chunk_request,
         .loss_request = loss_request,
+        .rows_request = rows_request,
         .steps = s.steps_per_batch,
         .submitted_ms = z.wgpu.nowMs(),
     };
@@ -1134,7 +1425,8 @@ fn submitBatch(s: *State, trainer: *network.Trainer) void {
 }
 
 /// THE BATCH's READBACKS, polled every frame, each taken as it lands: the chunk straight into the network's grid, the
-/// loss beside it. Once both have, the batch is done: its steps counted, the next one steered.
+/// loss beside it, the last step's rows - every 16th kept for the board. Once all three have, the batch is done: its
+/// steps counted, the next one steered.
 fn collectBatch(s: *State) void {
     const batch: *Batch = if (s.batch) |*in_flight| in_flight else return;
     if (batch.chunk_request) |*request| {
@@ -1145,6 +1437,7 @@ fn collectBatch(s: *State) void {
             batch.chunk_request = null;
             s.field_rows_landed +|= chunk_rows;
             markChordLines(s, batch.chunk * chunk_rows, chunk_rows, batch.chord_end_row);
+            markTriangleLines(s, batch.chunk * chunk_rows, chunk_rows, batch.triangle_version);
         }
     }
     if (batch.loss_request) |*request| {
@@ -1155,7 +1448,16 @@ fn collectBatch(s: *State) void {
             batch.loss_request = null;
         }
     }
-    const batch_has_landed: bool = batch.chunk_request == null and batch.loss_request == null;
+    if (batch.rows_request) |*request| {
+        const rows_have_landed: bool = request.collect(&s.step_row_inputs);
+        if (rows_have_landed) {
+            network.takeShownBatchRows(&s.step_row_inputs, &s.shown_batch_inputs);
+            s.has_shown_batch = true;
+            batch.rows_request = null;
+        }
+    }
+    const batch_has_landed: bool = batch.chunk_request == null and batch.loss_request == null and
+        batch.rows_request == null;
     if (!batch_has_landed) {
         return;
     }
@@ -1196,6 +1498,8 @@ fn submitJob(s: *State) void {
     }
     const knot_bytes: []const u8 = sliceAsBytes(&knots);
     @memcpy(s.job_payload[state_byte_count..][0..knot_bytes.len], knot_bytes);
+    const place_bytes: []const u8 = sliceAsBytes(&s.triangle_start_places);
+    @memcpy(s.job_payload[state_byte_count + knot_bytes.len ..][0..place_bytes.len], place_bytes);
     const chord_end_row: u32 = _u32(chordEndRow(s));
     if (chordEndHasMoved(s, chord_end_row)) {
         s.cpu_next_chunk = network.first_chord_line * _u32(exact.columns) / network.cpu_chunk_rows;
@@ -1210,19 +1514,20 @@ fn submitJob(s: *State) void {
         .chunk = s.cpu_next_chunk,
         .chord_end_row = chord_end_row,
     };
-    const payload: []const u8 = s.job_payload[0 .. state_byte_count + knot_bytes.len];
+    const payload: []const u8 = s.job_payload[0 .. state_byte_count + knot_bytes.len + place_bytes.len];
     s.job = kernels.registry.submit(s.gpa, kernels.trainSteps, header, payload) catch |err| {
         stopTheNetwork(s, err);
         return;
     };
     s.job_steps = s.steps_per_job;
     s.job_chord_end_row = chord_end_row;
+    s.job_triangle_version = s.triangle_version;
     s.job_submitted_ms = z.wgpu.nowMs();
 }
 
 /// THE JOB's RESULT TAKEN IN: its head checked against the page's room, the state kept for the next job, the chunk's
-/// velocities - already the page's, e - x - put in the network's grid at their place, the loss kept; then the job's
-/// steps counted and the next one steered.
+/// velocities - already the page's, e - x - put in the network's grid at their place, the last step's shown rows and
+/// the loss kept; then the job's steps counted and the next one steered.
 fn takeJobResult(s: *State, result: []const u8) void {
     const head_byte_count: usize = @sizeOf(kernels.TrainResultHead);
     const has_head: bool = result.len >= head_byte_count;
@@ -1248,12 +1553,17 @@ fn takeJobResult(s: *State, result: []const u8) void {
     const state_byte_count: usize = state_float_count * @sizeOf(f32);
     @memcpy(sliceAsBytes(s.cpu_state[0..state_float_count]), numbers[0..state_byte_count]);
     const chunk_velocities: []f32 = s.network_field[chunk_end - chunk_rows .. chunk_end];
-    @memcpy(sliceAsBytes(chunk_velocities), numbers[state_byte_count..]);
+    const chunk_byte_count: usize = chunk_rows * @sizeOf(f32);
+    @memcpy(sliceAsBytes(chunk_velocities), numbers[state_byte_count..][0..chunk_byte_count]);
+    const shown_bytes: []u8 = sliceAsBytes(&s.shown_batch_inputs);
+    @memcpy(shown_bytes, numbers[state_byte_count + chunk_byte_count ..][0..shown_bytes.len]);
+    s.has_shown_batch = true;
     s.cpu_parameter_count = head.parameter_count;
     s.cpu_steps_taken = head.steps_taken;
     s.cpu_next_chunk = @intCast((head.chunk + 1) % (field_rows / chunk_rows));
     s.field_rows_landed +|= head.chunk_rows;
     markChordLines(s, head.chunk * head.chunk_rows, head.chunk_rows, s.job_chord_end_row);
+    markTriangleLines(s, head.chunk * head.chunk_rows, head.chunk_rows, s.job_triangle_version);
     keepLoss(s, head.loss);
     s.network_steps += s.job_steps;
     s.last_job_seconds = @floatCast((z.wgpu.nowMs() - s.job_submitted_ms) / 1000.0);
@@ -1301,8 +1611,9 @@ fn startTheChartAfresh(s: *State) void {
 }
 
 /// THE NETWORK RELEASED FOR A FRESH START: its trainer on the GPU and its state on the CPU - the next job starts
-/// afresh - its field - emptied, so that its choice waits for the new network's every chunk - its steps, its loss
-/// chart, and the steering of batches and jobs, as a new shape holds other ones.
+/// afresh - its field - emptied, so that its choice waits for the new network's every chunk, the triangle's lines
+/// with it - its batch on the board, its steps, its loss chart, and the steering of batches and jobs, as a new shape
+/// holds other ones.
 fn releaseTheNetwork(s: *State) void {
     if (s.state_request) |*request| {
         request.discard();
@@ -1320,6 +1631,8 @@ fn releaseTheNetwork(s: *State) void {
     s.field_rows_landed = 0;
     s.chord_line_end_rows = @splat(no_chord_end_row);
     s.chord_end_row_sent = no_chord_end_row;
+    s.triangle_line_versions = @splat(no_triangle_version);
+    s.has_shown_batch = false;
     s.network_steps = 0;
     s.network_loss = 0.0;
     s.recent_loss_count = 0;
@@ -2558,6 +2871,32 @@ fn drawNoiseStrip(
     }
 }
 
+/// THE BATCH ON THE BOARD (the plan's 9.8, U9): the last step's shown rows as either machine sent them back
+/// (`network.takeShownBatchRows`), faint behind the dots - a flow row a dot at (t, z), a jump row a bracket from t back
+/// to r at its height: what the network was shown last.
+fn drawBatch(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
+    if (!s.has_shown_batch) {
+        return;
+    }
+    const wire: u32 = batch_color.toWire();
+    const tick: Vec2 = .{ 0.0, batch_tick_pixels };
+    for (0..network.shown_batch_rows) |shown_index| {
+        const row_inputs: *const [network.input_count]f32 =
+            s.shown_batch_inputs[shown_index * network.input_count ..][0..network.input_count];
+        const row: network.BatchRow = network.batchRowOf(row_inputs);
+        const start_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ row.time, row.place });
+        const jumps: bool = row.landing_time < row.time;
+        if (!jumps) {
+            draw_list.addCircleFilled(u.drawListAllocator(), start_pixel, batch_dot_radius, wire, 6);
+            continue;
+        }
+        const landing_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ row.landing_time, row.place });
+        draw_list.addLine(u.drawListAllocator(), start_pixel, landing_pixel, wire, 1.0);
+        draw_list.addLine(u.drawListAllocator(), start_pixel - tick, start_pixel + tick, wire, 1.0);
+        draw_list.addLine(u.drawListAllocator(), landing_pixel - tick, landing_pixel + tick, wire, 1.0);
+    }
+}
+
 /// THE BOARD's PLOT (the plan's section 8): the papers' picture - time across, the drawing's t = 0 on the left and the
 /// noise's t = 1 on the right, the place z up, so that a path's slope is its velocity. Left of t = 0 the drawing's
 /// strip: its curve, drawn by a press there (`drawWithThePointer`), and the landings' bars, both reaching leftward;
@@ -2611,6 +2950,9 @@ fn drawBoardPlot(
     }
     if (s.shows_pairs) {
         drawPairs(u, s, draw_list);
+    }
+    if (s.shows_batch) {
+        drawBatch(u, s, draw_list);
     }
     for (&s.cloud.particles) |*particle| {
         if (particle.boardPoint(s.field.step_count, now_seconds)) |board_point| {
@@ -3254,6 +3596,144 @@ fn networkName(settings: network.Settings) []const u8 {
     };
 }
 
+/// A TRIANGLE CELL's COLOUR (`drawTriangle`): rose, its alpha the place of its RMS error on a log scale - dim at
+/// `triangle_least_error` and below, full at `triangle_most_error` and above.
+fn triangleCellColor(cell_error: f64) Color {
+    const least_log: f64 = log10(triangle_least_error);
+    const error_log: f64 = log10(@max(cell_error, triangle_least_error));
+    const error_share: f64 = @min((error_log - least_log) / (log10(triangle_most_error) - least_log), 1.0);
+    var tint: Color = network_error_color;
+    tint.a = @round(triangle_least_alpha + (255.0 - triangle_least_alpha) * error_share);
+    return tint;
+}
+
+/// THE SHARE OF A STEP's JUMP ROWS a cell's square holds (`drawTriangle`): r in its sixteenth from m / 16 and t in its
+/// sixteenth up to k / 16 - off the diagonal 2 dG(r) dG(t), the earlier draw in one sixteenth and the later in the
+/// other; on it dG^2, both draws in the one sixteenth (`network.jumpTimeShare`).
+fn cellJumpShare(cell: network.TriangleCell) f64 {
+    const step_length: f64 = 1.0 / _f64(network.triangle_steps);
+    const time_share: f64 = network.jumpTimeShare(cell.time) - network.jumpTimeShare(cell.time - step_length);
+    const landing_share: f64 =
+        network.jumpTimeShare(cell.landing_time + step_length) - network.jumpTimeShare(cell.landing_time);
+    const is_on_the_diagonal: bool = cell.landing_step + 1 == cell.time_step;
+    return if (is_on_the_diagonal) time_share * landing_share else 2.0 * time_share * landing_share;
+}
+
+/// THE CELL UNDER THE POINTER on the triangle's plot, if the pointer is over a jump: t's sixteenth up to k / 16, r's
+/// from m / 16, r < t.
+fn triangleCellUnderPointer(s: *const State) ?network.TriangleCell {
+    const pointer: [2]f64 = s.triangle_plot_state.getPlotMousePos();
+    const time: f64 = pointer[0];
+    const landing_time: f64 = pointer[1];
+    const is_a_jump: bool = landing_time >= 0.0 and landing_time < time and time < 1.0;
+    if (!is_a_jump) {
+        return null;
+    }
+    const steps: f64 = _f64(network.triangle_steps);
+    const steps_before_the_start: u32 = @floor(time * steps);
+    const time_step: u32 = steps_before_the_start + 1;
+    const landing_step: u32 = @floor(landing_time * steps);
+    return network.triangleCell(network.triangleCellIndex(landing_step, time_step));
+}
+
+/// THE JUMPS' TRIANGLE (the plan's 9.8, U9): every jump of the triangle (`network.triangleCell`) - t across as on the
+/// board, r up - each cell its RMS error, the network's u against the exact one over the 64 places where p_t's mass is,
+/// in rose, the brighter the worse (`triangleCellColor`), drawn once every cell was read at the places as they are;
+/// over it, white, the lines inside which a quarter, a half and three quarters of a step's jump rows fall
+/// (`jumpRowContours`); the diagonal r = t, flow matching's rows; the corner (t, r) = (1, 0), the one jump. Where
+/// training draws its rows and where the network is still wrong, read together. A cell under the pointer names its
+/// jump, its error and its share of the jump rows.
+fn drawTriangle(u: ui.Ui, s: *State) void {
+    const is_fresh: bool = triangleIsFresh(s);
+    if (is_fresh) {
+        u.textColored(network_error_color, "  its jumps' errors, t back to r", .{});
+    } else {
+        u.textDisabled("  its jumps' errors, t back to r: being read", .{});
+    }
+    u.setItemTooltip("every jump from t back to r, in sixteenths: its colour how far the network's u is from the " ++
+        "exact one where the dots are (RMS over 64 places), the brighter the worse; the white lines hold a " ++
+        "quarter, a half and three quarters of the rows a step jumps; the diagonal r = t is flow matching's rows; " ++
+        "the ring at t = 1, r = 0 the one jump. Where training draws its rows, and where the network is still " ++
+        "wrong", .{});
+    const side: f32 = @min(u.getContentRegionAvail()[0], triangle_widest_side);
+    // An untitled plot's hit target has one id, which the board's plots have: this one is pushed apart.
+    u.pushId("jumps' triangle");
+    defer u.popId();
+    plot_ui.show(u, &s.triangle_plot_state, .{ side, side }, &.{}, .{
+        .interactive = false,
+        .x_label = "t, the jump's start",
+        .y_label = "r, its landing",
+        .x_tick_values = &triangle_tick_values,
+        .x_tick_labels = &triangle_tick_labels,
+        .y_tick_values = &triangle_tick_values,
+        .y_tick_labels = &triangle_tick_labels,
+    });
+    const is_hovered: bool = u.isItemHovered(.{});
+    const draw_list: *ui.DrawList = u.getDrawList() orelse return;
+    const plot: *const plot_ui.PlotState = &s.triangle_plot_state;
+    var cell_errors: [network.triangle_cells]f64 = undefined;
+    if (is_fresh) {
+        network.triangleErrors(&s.network_field, &s.triangle_places, &cell_errors);
+        const step_length: f64 = 1.0 / _f64(network.triangle_steps);
+        for (cell_errors, 0..) |cell_error, cell_index| {
+            const cell: network.TriangleCell = network.triangleCell(_u32(cell_index));
+            const wire: u32 = triangleCellColor(cell_error).toWire();
+            // The cell's square, t its sixteenth up to its own and r its sixteenth from its own - on the diagonal, the
+            // half below r = t, where the jumps are.
+            const lower_left: Vec2 = plot.plotToPixels(.{ cell.time - step_length, cell.landing_time });
+            const lower_right: Vec2 = plot.plotToPixels(.{ cell.time, cell.landing_time });
+            const upper_right: Vec2 = plot.plotToPixels(.{ cell.time, cell.landing_time + step_length });
+            const is_on_the_diagonal: bool = cell.landing_step + 1 == cell.time_step;
+            if (is_on_the_diagonal) {
+                draw_list.addTriangleFilled(u.drawListAllocator(), lower_left, lower_right, upper_right, wire);
+                continue;
+            }
+            const square: z.Rectangle = .{
+                .x = lower_left[0],
+                .y = upper_right[1],
+                .width = upper_right[0] - lower_left[0],
+                .height = lower_left[1] - upper_right[1],
+            };
+            draw_list.addRectFilled(u.drawListAllocator(), square, wire);
+        }
+    }
+    for (s.contour_segments[0..s.contour_segment_count]) |segment| {
+        const from: Vec2 = plot.plotToPixels(segment.from);
+        const to: Vec2 = plot.plotToPixels(segment.to);
+        draw_list.addLine(u.drawListAllocator(), from, to, contour_color.toWire(), 1.5);
+    }
+    const diagonal_start: Vec2 = plot.plotToPixels(.{ 0.0, 0.0 });
+    const diagonal_end: Vec2 = plot.plotToPixels(.{ 1.0, 1.0 });
+    draw_list.addLine(u.drawListAllocator(), diagonal_start, diagonal_end, z.colors.slate_400.toWire(), 1.0);
+    const one_jump_pixel: Vec2 = plot.plotToPixels(.{ 1.0, 0.0 });
+    draw_list.addCircle(u.drawListAllocator(), one_jump_pixel, 5.0, one_jump_color.toWire(), 2.0, 0);
+    if (!is_hovered) {
+        return;
+    }
+    const cell: network.TriangleCell = triangleCellUnderPointer(s) orelse return;
+    const steps: u32 = network.triangle_steps;
+    const share_percent: f64 = 100.0 * cellJumpShare(cell);
+    if (is_fresh) {
+        const cell_index: u32 = network.triangleCellIndex(cell.landing_step, cell.time_step);
+        u.setTooltip("from t = {d}/{d} back to r = {d}/{d}: RMS error {d:.3}; {d:.2}% of the jump rows", .{
+            cell.time_step,
+            steps,
+            cell.landing_step,
+            steps,
+            cell_errors[cell_index],
+            share_percent,
+        });
+    } else {
+        u.setTooltip("from t = {d}/{d} back to r = {d}/{d}: {d:.2}% of the jump rows", .{
+            cell.time_step,
+            steps,
+            cell.landing_step,
+            steps,
+            share_percent,
+        });
+    }
+}
+
 /// THE NETWORK's READOUT: its loss - the last batches' mean - against the floor, as a number; its steps a second and
 /// a batch's; the two measures of the chart, now; and the chart.
 fn drawNetworkReadout(u: ui.Ui, s: *State) void {
@@ -3322,6 +3802,9 @@ fn drawNetworkReadout(u: ui.Ui, s: *State) void {
         u.textDisabled("  violet: a switch of machine", .{});
     }
     drawLearningChart(u, s);
+    if (networkHasJumps(s)) {
+        drawTriangle(u, s);
+    }
 }
 
 /// THE MACHINE (the plan's D8): the CPU - the kit's own kernels on their twin, in a job off the frame's thread - or the
@@ -3738,6 +4221,11 @@ fn drawShow(u: ui.Ui, s: *State) void {
         "it (white), the pairs through it (violet), the velocity v carried on to t = 0 (green: where one Euler step " ++
         "lands) and the chord back to its pink handle on the path at r (the average velocity u: where one jump to r " ++
         "lands) - drag the handle to move r - prolonged to its foot at t = 0, the diamond", .{});
+    u.sameLine(.{});
+    _ = u.checkbox("the batch", &s.shows_batch);
+    u.setItemTooltip("what the network was shown last: 64 of the last training step's 1,024 rows, read back from " ++
+        "the machine that drew them - a dot at (t, z) for a row of flow matching; under a mean flow a bracket from " ++
+        "t back to r at the row's height for a row that jumps", .{});
     drawProbeReadout(u, s);
 }
 
@@ -3935,6 +4423,7 @@ fn update(f: *z.Frame, s: *State) void {
     const now_seconds: f64 = z.wgpu.nowMs() / 1000.0;
     const rows_have_changed: bool = keepExactFresh(s);
     const sorted_rows_have_changed: bool = keepSortedFresh(s);
+    keepTrianglePlacesFresh(s);
     countPairs(s, f.time.delta_time);
     trainTheNetwork(s);
     runTheCloud(s, rows_have_changed or sorted_rows_have_changed, now_seconds);

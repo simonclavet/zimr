@@ -27,6 +27,7 @@ const expectEqualSlices = std.testing.expectEqualSlices;
 const testing_allocator = std.testing.allocator;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
+const _f32 = zm._f32;
 const kit_mlp = z.kit_mlp;
 
 /// The steps each check takes: enough for Adam's corrections and SGD's velocity to matter.
@@ -40,8 +41,8 @@ const poison_length: usize = @max(zn_mlp.acts_len, zn_mlp.dacts_len, zn_mlp.conf
 /// after their steps - Adam over tanh with pairs at random, SGD with momentum over relu with sorted pairs, each by flow
 /// matching, by iMF and by the original MeanFlow (a share of a quarter, and c at 0.1), and outputting landings - JiT's
 /// loss, DynaFlow+'s, pMF's, MeanFlow's: each of the header's choices both ways. Flow matching's cases read a chunk
-/// past the first; the mean flows' a line of the jumps' block and a line of the chord's, jumping to the checks' chord
-/// end (`network.fieldLine`).
+/// past the first; the mean flows' a line of the jumps' block, a line of the chord's, jumping to the checks' chord
+/// end (`network.fieldLine`), and a line of the jumps' triangle, read at the places the payload carries.
 const Case = struct {
     settings: network.Settings,
     pairs_are_sorted: bool,
@@ -83,6 +84,8 @@ fn landingsOf(settings: network.Settings, loss_on: network.LossOn) network.Setti
 const jumps_chunk: u32 = network.velocity_lines + 37;
 const chord_chunk: u32 = network.first_chord_line + 10;
 const chord_end_row: u32 = 40;
+/// A line of the jumps' triangle: its cells 80 to 83, jumps from t = 13/16.
+const triangle_chunk: u32 = network.first_triangle_line + 20;
 
 const cases = [_]Case{
     .{ .settings = tanh_with_adam, .pairs_are_sorted = false, .chunk = 1 },
@@ -102,7 +105,21 @@ const cases = [_]Case{
         .pairs_are_sorted = true,
         .chunk = chord_chunk,
     },
+    .{ .settings = meanFlowOf(tanh_with_adam, .improved_mean_flow), .pairs_are_sorted = true, .chunk = triangle_chunk },
 };
+
+/// THE TRIANGLE's START PLACES A PAYLOAD CARRIES: each telling its start and its rank, k + i / 100 for place i of
+/// t = k / 16 - a job reading the triangle at any other places parts from the trainer given these.
+fn tellingStartPlaces() [network.triangle_start_place_count]f32 {
+    var start_places: [network.triangle_start_place_count]f32 = undefined;
+    for (0..network.triangle_steps) |start_index| {
+        for (0..network.triangle_places) |place_index| {
+            const telling_place: f32 = _f32(start_index + 1) + _f32(place_index) / 100.0;
+            start_places[start_index * network.triangle_places + place_index] = telling_place;
+        }
+    }
+    return start_places;
+}
 
 /// A job header for `steps` steps of a case's network, reading the checks' chunk.
 fn caseHeader(
@@ -160,7 +177,7 @@ fn stateBytes(result: []const u8) []const u8 {
 }
 
 /// A job's payload as a page builds it: the state the last job sent back - unless there is none and the job starts
-/// fresh - then the quantile table's knots in f32.
+/// fresh - then the quantile table's knots in f32, then the triangle's start places (`tellingStartPlaces`).
 fn payloadFrom(
     gpa: Allocator,
     last_result: ?[]const u8,
@@ -172,9 +189,12 @@ fn payloadFrom(
         knot.* = @floatCast(table_knot);
     }
     const knot_bytes: []const u8 = sliceAsBytes(&knots);
-    const payload: []u8 = try gpa.alloc(u8, state_bytes.len + knot_bytes.len);
+    const start_places: [network.triangle_start_place_count]f32 = tellingStartPlaces();
+    const place_bytes: []const u8 = sliceAsBytes(&start_places);
+    const payload: []u8 = try gpa.alloc(u8, state_bytes.len + knot_bytes.len + place_bytes.len);
     @memcpy(payload[0..state_bytes.len], state_bytes);
-    @memcpy(payload[state_bytes.len..], knot_bytes);
+    @memcpy(payload[state_bytes.len..][0..knot_bytes.len], knot_bytes);
+    @memcpy(payload[state_bytes.len + knot_bytes.len ..], place_bytes);
     return payload;
 }
 
@@ -186,9 +206,9 @@ fn twoBumpsTable() !target.QuantileTable {
 
 test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the twin, bit for bit" {
     // The job, fresh, takes `step_count` steps and reads its chunk; then the trainer, made straight from the case's
-    // settings on a `.cpu` pipe, does as much on the same table and pairing. What the job sends back must be the
-    // trainer's own to the bit: the steps taken, the parameter count, the chunk and its rows, the loss, the weights,
-    // both moments and the chunk's velocities.
+    // settings on a `.cpu` pipe, does as much on the same table, pairing and triangle's places. What the job sends back
+    // must be the trainer's own to the bit: the steps taken, the parameter count, the chunk and its rows, the loss,
+    // the weights, both moments, the chunk's velocities and the last step's shown rows.
     const gpa: Allocator = testing_allocator;
     var pipe: network.Pipe = .initCpu();
     const poison: []f32 = try gpa.alloc(f32, poison_length);
@@ -208,6 +228,8 @@ test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the t
         const arena: Allocator = direct_arena.allocator();
         var trainer: network.Trainer = try .init(arena, &pipe, check_case.settings, network.cpu_chunk_rows);
         trainer.setTable(&table);
+        const start_places: [network.triangle_start_place_count]f32 = tellingStartPlaces();
+        trainer.setTriangleStartPlaces(&start_places);
         trainer.pairs_are_sorted = check_case.pairs_are_sorted;
         trainer.next_chunk = check_case.chunk;
         trainer.chord_end_row = chord_end_row;
@@ -223,11 +245,17 @@ test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the t
         };
         var state_request: network.Network.StateRequest = try trainer.network.requestState(arena);
         try expect(state_request.collect(&state));
+        const chunk_velocities: []f32 = direct_floats[3 * parameter_count ..][0..trainer.chunk_rows];
         var chunk_request: network.Pipe.RangeRequest(.acts) = try trainer.network.requestFieldOutputs(arena);
-        try expect(network.collectChunk(&chunk_request, direct_floats[3 * parameter_count ..]));
+        try expect(network.collectChunk(&chunk_request, chunk_velocities));
         var loss_request: network.LossRequest = try trainer.requestLoss(arena);
         var loss: f32 = undefined;
         try expect(loss_request.collect(&loss));
+        const step_inputs: []f32 = try arena.alloc(f32, network.rows_per_step * network.input_count);
+        var rows_request: network.Pipe.RangeRequest(.acts) = try trainer.requestStepRows(arena);
+        try expect(rows_request.collect(step_inputs));
+        const shown_at: usize = 3 * parameter_count + trainer.chunk_rows;
+        network.takeShownBatchRows(step_inputs, direct_floats[shown_at..][0..network.shown_batch_floats]);
 
         const job_head: kernels.TrainResultHead = resultHead(job_result);
         try expectEqual(state.step_count, job_head.steps_taken);

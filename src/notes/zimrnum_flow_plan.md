@@ -28,7 +28,8 @@ pMF's); learning shown by the field's gap and W1 instead of a flat loss. S3 is f
 and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 to U6 DONE
 Dec 19, U7 (the journal, 09:30 to 14:55) and U8 (17:30 - the page Bob's from there, in the branch `zimr_bob`, on
 Simon's word); the stages go on in order, each green before the next - U9, the jumps' triangle and the batch on the
-board, next.
+board, under way: its code and checks green and committed (Dec 19, 19:15) - its headless look and its improvement next
+(the journal).
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -2511,3 +2512,46 @@ D32 LEFT FOR LATER: 9.12's list.
   the web. U8 DONE; U9, the jumps' triangle and the batch on the board, next.
   ALSO: `zbuild lint-fix` regenerated seven code blocks of `src/notes/tutorials/robot-mocap-tutorial.html` that
   quote zn_mlp.zig as U5 to U7 left it - stale in main since U5.
+- Dec 19, 19:10 - U9 BEGUN: ITS DESIGN AND ITS GATE. U8 committed on `zimr_bob`, main fast-forwarded to it and
+  pushed (fc4d652d), on Simon's "Commit. Merge, push, continue". THE TRIANGLE's CELLS: every jump from t = k/16 back
+  to r = m/16, m < k - 136 cells, the one jump (0, 1) at the corner and every jump the sampler takes for K up to 16
+  among them; flow matching's diagonal r = t is a line over them, its error the field's gap's. Each cell read at the
+  64 places F_t^-1((i + 1/2)/64) of the pairing's tables (`exact.quantileOfRow` on row 64 - 4k), its exact u the gap
+  between place i at t and place i at r over t - r: a particle keeps its rank (1.2), so the two lie on one path - one
+  road; `exact.averageVelocity`, a bisection of the closed form, the other (the check). In the field after the
+  chord's lines: 8,704 rows, 34 lines, rounded up to 48 so that every chunk size tiles the field - 19 chunks of 4,096
+  under a mean flow, from 16. The places reach the network as the quantile table does: the trainer lays them on the
+  host, the CPU's job carries them in its payload. THE BATCH ON THE BOARD: the last step's inputs read back whole
+  (3,072 floats), every 16th row kept - 64, the jump rows and the flow rows in their shares: a step lays its jump
+  rows first, so 9.8's "first 64" would all jump - read through the door (t = 1 - s, r = t - h) by one function the
+  job and the page share. THE CONTOURS: the jump rows' density 2 g(r) g(t), g the logit-normal(-0.4, 1)'s, at the
+  levels holding a quarter, a half and three quarters of them - made once, the law never changes. GATE: the exact u's
+  two roads at every cell; the read-back rows' (r, t) through G - each draw's cumulative, uniform on the triangle -
+  binned in 16ths and held to chi-squared at 1% (135 degrees of freedom), the flow rows' t to the uniform (15),
+  every row a jump row or a flow row where a step lays it; the shown rows every 16th; the job against the trainer bit
+  for bit with the triangle's places in its payload and the shown rows in its result; each seen to fail on its own
+  line. Then lint-check, test-zimrnum-flow, -network, -learning, -job, the page native and for the web, a headless
+  look.
+- Dec 19, 19:05 - U9 PAUSED, CLEAN (Simon: "Pause as soon as the state is clean"), uncommitted in `zimr_bob`.
+  DONE: network.zig - the triangle's block of the field (`triangle_steps` .. `triangle_lines`, `triangleCell` and
+  `triangleCellIndex`, `TrianglePlaces` with `of`, `exactVelocity` and `startPlaces`, `triangleErrors`), the
+  trainer's `fieldRowInputs` and `setTriangleStartPlaces`, the batch on the board (`shown_batch_rows`, `BatchRow`,
+  `batchRowOf`, `takeShownBatchRows`, `Trainer.requestStepRows`), the jump rows' law on the page (`jumpTimeShare`,
+  `jumpTimeDensity`); kernels.zig - the payload carries the triangle's places, the result the shown rows; the page -
+  the places kept fresh (`keepTrianglePlacesFresh`) and each triangle line's version (`markTriangleLines`,
+  `triangleIsFresh`), the step's rows asked back with every batch, the triangle under the learning chart under a mean
+  flow (its cells, the contours traced once by marching squares, the diagonal, the one jump's ring, a cell's
+  tooltip), "the batch" beside "the probe". CHECKS: the field's lines counted out with the triangle's block; the
+  triangle - its cells both ways, its places at their ranks (2.4e-4 at worst, the bar 5e-4), u by two roads (0.0082
+  at worst, every gap past 0.004 a jump of 1/16, most at the tails' ranks: the tables' resolution over the shortest
+  jump - the bar 0.016); the batch's rows - the jump rows first, (G(r), G(t)) in sixteenths under chi-squared at 1%
+  (135 degrees of freedom), the flow rows' t (15), the shown rows every 16th - passed at the first run; the job
+  against the trainer with a triangle chunk (10 cases). SEEN TO FAIL, each its own check's line: t read without the
+  flip (the jump rows' chi-squared), the shown rows' stride, the step's rows read from the targets, u's sign (5.46
+  against 0.016), the triangle's rows laid from the landing's places, the job's places dropped. GREEN: lint-check,
+  test-zimrnum-flow, -network (12 checks), -learning (3), -job, the page for the web and natively.
+  LEFT: the headless look - the triangle filling in under iMF, the batch on the board - and its numbers here; then
+  U9's commit on Simon's word. Main moved on meanwhile (62a0bec1, F2b, with the tutorial's robot hunks a lint-fix here
+  regenerates - left out of this branch's commits): rebase before the fast-forward.
+- Dec 19, 19:15 - U9's CODE AND CHECKS COMMITTED, rebased on main and fast-forwarded into it, on Simon's "commit,
+  merge, push, then continue to improve it": the headless look and the triangle's improvement next.

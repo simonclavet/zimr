@@ -19,8 +19,9 @@
 //!     with no boundary pass. Its paper's loss, (u - sg(u_tgt))^2, is the compound's with that direction, in value and
 //!     in gradient: the same kernels serve both.
 //!   * EACH BATCH ENDS BY READING THE NETWORK on the board's lines (`fieldLine`) - the exact tables' 64 step rows at
-//!     h = 0, and under a mean flow every K's jumps - 256 columns a line, one chunk of lines a batch, in turn, for
-//!     the field the particles cross.
+//!     h = 0, and under a mean flow every K's jumps, the probe's chord and the jumps' triangle (`TrianglePlaces`) -
+//!     256 rows a line, one chunk of lines a batch, in turn, for the field the particles cross. The last step's rows
+//!     can be read back as its kernel laid them (`Trainer.requestStepRows`): the batch on the board.
 //!
 //! THE DOOR BETWEEN TWO CONVENTIONS (the plan's D14). The page runs in the papers' (exact.zig's header): the noise at
 //! t = 1, the data at t = 0, the velocity e - x. The kit - the robot's kernels, this network's - runs in its own: the
@@ -66,18 +67,33 @@ pub const rows_per_step: u32 = 1024;
 /// (`fieldLine`).
 pub const grid_rows: u32 = exact.step_rows * exact.columns;
 /// THE FIELD's LINES (`fieldLine`): the grid's 64 at h = 0; then, under a mean flow, the jumps' block - every K's
-/// steps, 1 + 2 + .. + 64 = 127 lines, and one spare - and the chord's block, the grid's rows each jumping to the
-/// probe's r: 256 lines, so that every chunk tiles them.
+/// steps, 1 + 2 + .. + 64 = 127 lines, and one spare - the chord's block, the grid's rows each jumping to the probe's
+/// r, and the jumps' triangle's block (`triangle_lines`): 304 lines, so that every chunk tiles them.
 pub const velocity_lines: u32 = exact.step_rows;
 pub const jump_lines: u32 = 2 * exact.step_rows;
 pub const chord_lines: u32 = exact.step_rows;
 pub const first_chord_line: u32 = velocity_lines + jump_lines;
-pub const most_field_lines: u32 = velocity_lines + jump_lines + chord_lines;
-pub const most_field_rows: u32 = most_field_lines * exact.columns;
 /// A CHUNK of the field, what a batch reads: a power of two of whole lines, so that the chunks tile the field - at
 /// most 4,096 rows (the plan's 4.8; the room a job's result keeps, kernels.zig), at least one line.
 pub const most_chunk_rows: u32 = 4096;
 const fewest_chunk_rows: u32 = exact.columns;
+/// THE JUMPS' TRIANGLE (the plan's 9.8, U9): the plane of jumps from t back to r < t, in sixteenths - every jump from
+/// t = k / 16 to r = m / 16, m < k (`triangleCell`): 136 cells, the one jump (0, 1) at its corner and every jump the
+/// sampler takes for K up to 16 among them. Each cell is read at 64 places, at p_t's quantiles (`TrianglePlaces`), so
+/// that its error counts where the mass is: 8,704 rows after the chord's - 34 lines, the block 48, whole chunks of the
+/// most rows.
+pub const triangle_steps: u32 = 16;
+pub const triangle_cells: u32 = triangle_steps * (triangle_steps + 1) / 2;
+pub const triangle_places: u32 = 64;
+pub const triangle_rows: u32 = triangle_cells * triangle_places;
+pub const first_triangle_line: u32 = first_chord_line + chord_lines;
+pub const triangle_cell_lines: u32 = (triangle_rows + exact.columns - 1) / exact.columns;
+const lines_a_chunk: u32 = most_chunk_rows / exact.columns;
+pub const triangle_lines: u32 = (triangle_cell_lines + lines_a_chunk - 1) / lines_a_chunk * lines_a_chunk;
+/// The places the network reads the triangle at: each of its 16 start times' 64 (`TrianglePlaces.startPlaces`).
+pub const triangle_start_place_count: u32 = triangle_steps * triangle_places;
+pub const most_field_lines: u32 = first_triangle_line + triangle_lines;
+pub const most_field_rows: u32 = most_field_lines * exact.columns;
 /// THE CPU's CHUNK (the plan's 9.9, D27): one step row. The twin reads a 4,096-row chunk in about the time of a step,
 /// so a job of the GPU's chunk carried one step; a step row's leaves the job its steps, and the grid comes back in 64
 /// jobs - a couple of seconds - instead of 4.
@@ -223,6 +239,38 @@ fn jumpStartDensity(kit_time: f64) f64 {
     const standard: f64 = (ln(kit_time / (1.0 - kit_time)) - mean_flow_time_location) / scale;
     const density: f64 = target.normalDensity(standard) / (scale * kit_time * (1.0 - kit_time));
     return 2.0 * density * (1.0 - target.normalCumulative(standard));
+}
+
+/// THE STANDARD NORMAL's DRAW THAT PUTS A JUMP ROW's TIME AT `time` ON THE PAGE: the kit draws each of a jump row's
+/// two times as sigmoid(0.4 + n) in its own time (`zn_mlp.meanFlowRow`), which is t = 1 - that = sigmoid(-0.4 - n)
+/// on the page - the papers' logit-normal(-0.4, 1). So -n = (logit(t) + 0.4) / 1, itself a standard normal's draw,
+/// rising with t: G(t) = Phi of it.
+fn jumpTimeStandard(time: f64) f64 {
+    return (ln(time / (1.0 - time)) + mean_flow_time_location) / mean_flow_time_scale;
+}
+
+/// G(t): the share of a jump row's draws of time at or before `time`, on the page (`jumpTimeStandard`). The earlier
+/// of two draws is the row's r, the later its t: under G, each draw is uniform, and the pair (G(r), G(t)) uniform on
+/// the triangle G(r) < G(t) - the law the batch's rows are held to (the plan's U9).
+pub fn jumpTimeShare(time: f64) f64 {
+    if (time <= 0.0) {
+        return 0.0;
+    }
+    if (time >= 1.0) {
+        return 1.0;
+    }
+    return target.normalCumulative(jumpTimeStandard(time));
+}
+
+/// g(t) = G'(t), the density of one draw of a jump row's time on the page: a row's (r, t), the earlier and the later
+/// of two, has the density 2 g(r) g(t) on r < t - the triangle's contours (the plan's 9.8).
+pub fn jumpTimeDensity(time: f64) f64 {
+    const is_inside: bool = time > 0.0 and time < 1.0;
+    if (!is_inside) {
+        return 0.0;
+    }
+    const slope_of_the_logit: f64 = 1.0 / (time * (1.0 - time));
+    return target.normalDensity(jumpTimeStandard(time)) * slope_of_the_logit / mean_flow_time_scale;
 }
 
 /// THE ROWS' TIMES UNDER `settings`' METHOD, as weights over the exact tables' rows - row j at the kit's j / 64 -
@@ -593,6 +641,154 @@ pub fn jumpFieldFromLines(
     }
 }
 
+/// A CELL OF THE JUMPS' TRIANGLE: the jump from `time` t back to `landing_time` r, in the page's convention - and
+/// the two times' places among the triangle's sixteenths, k and m (`TrianglePlaces`).
+pub const TriangleCell = struct {
+    landing_time: f64,
+    time: f64,
+    landing_step: u32,
+    time_step: u32,
+};
+
+/// THE TRIANGLE's CELL `cell_index`: the cells of t = 1/16 first, then of 2/16, and on - each start time's from
+/// r = 0 up to the sixteenth before it - so that the cells of t = k / 16 begin at k (k - 1) / 2.
+pub fn triangleCell(cell_index: u32) TriangleCell {
+    const is_a_cell: bool = cell_index < triangle_cells;
+    assertf(is_a_cell, @src(), "cell {d} of a triangle of {d}", .{ cell_index, triangle_cells });
+    var time_step: u32 = 1;
+    while (cell_index >= time_step * (time_step + 1) / 2) {
+        time_step += 1;
+    }
+    const landing_step: u32 = cell_index - time_step * (time_step - 1) / 2;
+    const step_length: f64 = 1.0 / _f64(triangle_steps);
+    const cell: TriangleCell = .{
+        .landing_time = _f64(landing_step) * step_length,
+        .time = _f64(time_step) * step_length,
+        .landing_step = landing_step,
+        .time_step = time_step,
+    };
+    return cell;
+}
+
+/// THE INDEX OF THE CELL jumping from t = `time_step` / 16 back to r = `landing_step` / 16 (`triangleCell`'s order).
+pub fn triangleCellIndex(landing_step: u32, time_step: u32) u32 {
+    const is_a_jump: bool = landing_step < time_step and time_step <= triangle_steps;
+    assertf(is_a_jump, @src(), "no cell jumps from {d} back to {d} sixteenths", .{ time_step, landing_step });
+    return time_step * (time_step - 1) / 2 + landing_step;
+}
+
+/// THE TRIANGLE's PLACES (the plan's 9.8, U9): at each of its 17 times t = k / 16 - from the data's, k = 0, to the
+/// noise's, k = 16 - the 64 places at p_t's quantiles (i + 1/2) / 64, from the pairing's exact tables
+/// (`exact.quantileOfRow` on row 64 - 4k). A particle keeps its rank (the plan's 1.2), so place i at one time and
+/// place i at another lie on one path, and the exact u of the jump between them is their gap over its length
+/// (`exactVelocity`) - one road to it; `exact.averageVelocity`, a bisection of the closed form, is the other.
+pub const TrianglePlaces = struct {
+    places: [triangle_steps + 1][triangle_places]f64,
+
+    /// The places of `tables`, every row of whose that the triangle reads must be computed.
+    pub fn of(tables: *const exact.Tables) TrianglePlaces {
+        var triangle: TrianglePlaces = undefined;
+        const rows_a_step: usize = exact.step_rows / triangle_steps;
+        for (&triangle.places, 0..) |*step_places, time_step| {
+            const row: *const exact.Row = &tables.rows[exact.step_rows - rows_a_step * time_step];
+            for (step_places, 0..) |*place, place_index| {
+                const rank: f64 = (_f64(place_index) + 0.5) / _f64(triangle_places);
+                place.* = exact.quantileOfRow(row, rank);
+            }
+        }
+        return triangle;
+    }
+
+    /// THE EXACT u OF `cell` AT ITS PLACE `place_index`: from place i at t back to place i at r - one path - their gap
+    /// over the jump's length.
+    pub fn exactVelocity(
+        triangle: *const TrianglePlaces,
+        cell: TriangleCell,
+        place_index: usize,
+    ) f64 {
+        const start: f64 = triangle.places[cell.time_step][place_index];
+        const landing: f64 = triangle.places[cell.landing_step][place_index];
+        return (start - landing) / (cell.time - cell.landing_time);
+    }
+
+    /// THE PLACES THE NETWORK IS READ AT, into `out_start_places`: each start time's 64 - t = 1/16 to 1, the cells'
+    /// starts - in f32, as the trainer lays them (`Trainer.setTriangleStartPlaces`) and the CPU's job carries them.
+    pub fn startPlaces(
+        triangle: *const TrianglePlaces,
+        out_start_places: *[triangle_start_place_count]f32,
+    ) void {
+        for (triangle.places[1..], 0..) |*step_places, start_index| {
+            for (step_places, out_start_places[start_index * triangle_places ..][0..triangle_places]) |place, *out| {
+                out.* = @floatCast(place);
+            }
+        }
+    }
+};
+
+/// THE TRIANGLE's ERRORS (the plan's 9.8, U9): each cell's RMS of the network's u against the exact u over its 64
+/// places, from the network's field as the chunks bring it back (`collectChunk`) - the page's u, e - x, on the
+/// triangle's lines - into `out_errors`, cell by cell.
+pub fn triangleErrors(
+    field_velocities: *const [most_field_rows]f32,
+    triangle: *const TrianglePlaces,
+    out_errors: *[triangle_cells]f64,
+) void {
+    const first_row: usize = first_triangle_line * exact.columns;
+    for (out_errors, 0..) |*cell_error, cell_index| {
+        const cell: TriangleCell = triangleCell(_u32(cell_index));
+        const cell_first_row: usize = first_row + cell_index * triangle_places;
+        const cell_rows: []const f32 = field_velocities[cell_first_row..][0..triangle_places];
+        var square_sum: f64 = 0.0;
+        for (cell_rows, 0..) |network_velocity, place_index| {
+            const gap: f64 = network_velocity - triangle.exactVelocity(cell, place_index);
+            square_sum += gap * gap;
+        }
+        cell_error.* = sqrt(square_sum / _f64(triangle_places));
+    }
+}
+
+/// THE BATCH ON THE BOARD (the plan's 9.8, U9; D29): of the last step's rows as its kernel laid them, read back, every
+/// 16th - 64 of the 1,024, the jump rows and the flow rows in their shares: a step lays its jump rows first
+/// (`zn_mlp.line_flow_rows`), so its first 64 would all jump. Read back, never drawn again on the host: a host copy of
+/// the kernel's draws would be a second definition of them (claude.md: a transcription drifts).
+pub const shown_batch_rows: u32 = 64;
+pub const shown_batch_row_stride: u32 = rows_per_step / shown_batch_rows;
+pub const shown_batch_floats: u32 = shown_batch_rows * input_count;
+
+/// A ROW OF A BATCH in the page's convention: its place, its time t and the time r it jumps back to - its own t for a
+/// row of flow matching.
+pub const BatchRow = struct {
+    place: f64,
+    time: f64,
+    landing_time: f64,
+};
+
+/// A ROW's INPUTS [z, s, h] READ THROUGH THE DOOR (out): the place as it is - one point of the pair's line in either
+/// convention; t = 1 - s; the jump lands at the kit's s + h, the page's r = 1 - (s + h) = t - h.
+pub fn batchRowOf(row_inputs: *const [input_count]f32) BatchRow {
+    const kit_time: f64 = row_inputs[time_column];
+    const jump: f64 = row_inputs[time_column + 1];
+    const time: f64 = 1.0 - kit_time;
+    const row: BatchRow = .{ .place = row_inputs[0], .time = time, .landing_time = time - jump };
+    return row;
+}
+
+/// THE SHOWN ROWS' INPUTS from a step's, [rows_per_step, 3] (`Trainer.requestStepRows`): every
+/// `shown_batch_row_stride`-th row, in order, into `out_shown_inputs` - by the page and by the CPU's job alike.
+pub fn takeShownBatchRows(
+    step_inputs: []const f32,
+    out_shown_inputs: *[shown_batch_floats]f32,
+) void {
+    const step_floats: usize = rows_per_step * input_count;
+    const is_a_step: bool = step_inputs.len == step_floats;
+    assertf(is_a_step, @src(), "a step of {d} inputs, wanted {d}", .{ step_inputs.len, step_floats });
+    for (0..shown_batch_rows) |shown_index| {
+        const step_row: usize = shown_index * shown_batch_row_stride;
+        const row_inputs: *const [input_count]f32 = step_inputs[step_row * input_count ..][0..input_count];
+        out_shown_inputs[shown_index * input_count ..][0..input_count].* = row_inputs.*;
+    }
+}
+
 /// THE LOSS OF A BATCH's LAST STEP on its way back (`Trainer.requestLoss`): flow matching's mean squared error, which
 /// `mse_value` sums on the machine; or a mean flow's rows' errors, V - (x - e), each written by `mean_flow_gradient`,
 /// whose mean square is taken here - the loss unweighted, whose floor is a field's (the plan's 1.11).
@@ -679,6 +875,9 @@ pub const Trainer = struct {
     /// MeanFlow's direction, which needs no boundary pass - rather than along the network's own velocity, iMF's: for
     /// the network's life, as its method is.
     direction_is_the_target: bool,
+    /// THE TRIANGLE's PLACES the network is read at (`TrianglePlaces.startPlaces`): each start time's 64, as the page
+    /// last set them (`setTriangleStartPlaces`) - 0 before, a place like any other.
+    triangle_start_places: [triangle_start_place_count]f32,
 
     /// A fresh network for `settings` on `pipe`, its chunk as large as the kit's buffers allow, and no larger than
     /// `most_rows` - `most_chunk_rows` on the GPU, `cpu_chunk_rows` in the CPU's job.
@@ -719,6 +918,7 @@ pub const Trainer = struct {
             .output = settings.output,
             .loss_is_on_landings = settings.lossIsOnLandings(),
             .direction_is_the_target = settings.method == .original_mean_flow,
+            .triangle_start_places = @splat(0.0),
         };
         return trainer;
     }
@@ -764,17 +964,44 @@ pub const Trainer = struct {
         trainer.table_version = table.version;
     }
 
-    /// The next chunk's inputs, laid on the host: each field row's place, and its line's kit time and jump
-    /// (`fieldLine`).
+    /// THE TRIANGLE's PLACES SET, the places its cells are read at (`TrianglePlaces.startPlaces`): laid with each chunk
+    /// of its lines on the host (`fieldRowInputs`), as a batch or a job records it.
+    pub fn setTriangleStartPlaces(
+        trainer: *Trainer,
+        start_places: *const [triangle_start_place_count]f32,
+    ) void {
+        trainer.triangle_start_places = start_places.*;
+    }
+
+    /// FIELD ROW `field_row`'s INPUTS [z, s, h]: on the board's lines its column's place, and its line's kit time and
+    /// jump (`fieldLine`); on the triangle's, its cell's (`triangleCell`) - one of its start time's 64 places, that
+    /// time and the jump - and past the last cell, the noise's centre at h = 0: read, never used.
+    fn fieldRowInputs(trainer: *const Trainer, field_row: u32) [input_count]f32 {
+        const columns: u32 = _u32(exact.columns);
+        const line_index: u32 = field_row / columns;
+        const is_a_triangle_line: bool = line_index >= first_triangle_line;
+        if (!is_a_triangle_line) {
+            const line: FieldLine = fieldLine(line_index, trainer.chord_end_row);
+            const place_x: f64 = exact.columnX(field_row % columns);
+            return .{ @floatCast(place_x), @floatCast(line.kit_time), @floatCast(line.jump) };
+        }
+        const triangle_row: u32 = field_row - first_triangle_line * columns;
+        const is_a_cell_row: bool = triangle_row < triangle_rows;
+        if (!is_a_cell_row) {
+            return .{ 0.0, 0.0, 0.0 };
+        }
+        const cell: TriangleCell = triangleCell(triangle_row / triangle_places);
+        const place_index: u32 = triangle_row % triangle_places;
+        const place: f32 = trainer.triangle_start_places[(cell.time_step - 1) * triangle_places + place_index];
+        return .{ place, @floatCast(kitTime(cell.time)), @floatCast(cell.time - cell.landing_time) };
+    }
+
+    /// The next chunk's inputs, laid on the host (`fieldRowInputs`).
     fn layChunkInputs(trainer: *Trainer) void {
         const first_field_row: u32 = trainer.next_chunk * trainer.chunk_rows;
         for (0..trainer.chunk_rows) |chunk_row| {
-            const field_row: u32 = first_field_row + _u32(chunk_row);
-            const line: FieldLine = fieldLine(field_row / _u32(exact.columns), trainer.chord_end_row);
-            const column_index: usize = field_row % exact.columns;
             const row_inputs: *[input_count]f32 = trainer.chunk_inputs[chunk_row * input_count ..][0..input_count];
-            const place_x: f64 = exact.columnX(column_index);
-            row_inputs.* = .{ @floatCast(place_x), @floatCast(line.kit_time), @floatCast(line.jump) };
+            row_inputs.* = trainer.fieldRowInputs(first_field_row + _u32(chunk_row));
         }
     }
 
@@ -1106,5 +1333,17 @@ pub const Trainer = struct {
         errdefer gpa.free(errors);
         const request: Pipe.RangeRequest(.dacts) = try pipe.requestRange(gpa, .dacts, regions.targets, rows_per_step);
         return .{ .mean_flow_errors = .{ .request = request, .gpa = gpa, .errors = errors } };
+    }
+
+    /// ASK FOR THE LAST STEP's ROWS as its kernel laid them (the batch on the board, `takeShownBatchRows`): the batch's
+    /// inputs [z, s, h], every row, the jump rows first. Each step of a batch lays its rows in the same place, and a
+    /// mean flow's gives each jump row back its h before the pass over every row (`mean_flow_tangent_rows`), so the
+    /// last step's rows are what is there once the batch has run.
+    pub fn requestStepRows(
+        trainer: *Trainer,
+        gpa: Allocator,
+    ) Allocator.Error!Pipe.RangeRequest(.acts) {
+        const network: *Network = trainer.network;
+        return network.pipe.requestRange(gpa, .acts, network.inputs_offset, rows_per_step * input_count);
     }
 };

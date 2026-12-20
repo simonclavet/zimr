@@ -58,24 +58,26 @@ pub const TrainResultHead = extern struct {
     loss: f32,
 };
 
-/// The floats of a job's payload: the state - unless the job starts fresh - then the drawing's quantile table.
+/// The floats of a job's payload: the state - unless the job starts fresh - then the drawing's quantile table, then
+/// the places the jumps' triangle is read at (`network.TrianglePlaces.startPlaces`).
 pub fn payloadFloatCount(parameter_count: usize, starts_fresh: bool) usize {
     const state_floats: usize = if (starts_fresh) 0 else 3 * parameter_count;
-    return state_floats + target.quantile_knot_count;
+    return state_floats + target.quantile_knot_count + network.triangle_start_place_count;
 }
 
 /// The floats after a result's head: the weights, the first and the second moments, then the chunk's velocities - the
-/// page's, e - x, through network.zig's door (`network.collectChunk`).
+/// page's, e - x, through network.zig's door (`network.collectChunk`) - then the last step's shown rows' inputs, the
+/// batch on the board (`network.takeShownBatchRows`).
 pub fn resultFloatCount(parameter_count: usize, chunk_rows: usize) usize {
-    return 3 * parameter_count + chunk_rows;
+    return 3 * parameter_count + chunk_rows + network.shown_batch_floats;
 }
 
 /// THE JOB: `step_count` steps of the network on the drawing's pairs, then the network read on one chunk of the grid -
 /// the page's own trainer (`network.Trainer.recordBatch`) on a `.cpu` pipe, the kit's twin.
 ///
 ///     payload   the state - weights | first moments | second moments - unless the job starts fresh; then the
-///               quantile table's knots
-///     out       a `TrainResultHead`, the state after the steps, and the chunk's velocities
+///               quantile table's knots; then the jumps' triangle's places
+///     out       a `TrainResultHead`, the state after the steps, the chunk's velocities and the last step's shown rows
 ///
 /// In a browser the twin's buffers are the worker's own; natively they are the program's, lent to this one job
 /// (`registry`). A shape the page does not offer, or one too big for the kit, is refused by name: inside a worker an
@@ -108,7 +110,8 @@ pub fn trainSteps(
     const payload_floats: []f32 = try gpa.alloc(f32, payload_float_count);
     defer gpa.free(payload_floats);
     @memcpy(sliceAsBytes(payload_floats), payload);
-    const state_float_count: usize = payload_float_count - target.quantile_knot_count;
+    const state_float_count: usize =
+        payload_float_count - target.quantile_knot_count - network.triangle_start_place_count;
     if (!header.starts_fresh) {
         trainer.network.putState(.{
             .weights = payload_floats[0..parameter_count],
@@ -119,10 +122,13 @@ pub fn trainSteps(
     }
     // The knots, f32 on the way in as on the pipe: widened here, narrowed back exactly by `setTable`.
     var table: target.QuantileTable = .{ .knots = undefined, .version = 0 };
-    for (&table.knots, payload_floats[state_float_count..]) |*knot, payload_knot| {
+    const payload_knots: []const f32 = payload_floats[state_float_count..][0..target.quantile_knot_count];
+    for (&table.knots, payload_knots) |*knot, payload_knot| {
         knot.* = payload_knot;
     }
     trainer.setTable(&table);
+    const triangle_places_at: usize = state_float_count + target.quantile_knot_count;
+    trainer.setTriangleStartPlaces(payload_floats[triangle_places_at..][0..network.triangle_start_place_count]);
     trainer.pairs_are_sorted = header.pairs_are_sorted;
     trainer.next_chunk = header.chunk;
     const chord_end_is_on_the_grid: bool = header.chord_end_row <= exact.step_rows;
@@ -144,15 +150,27 @@ pub fn trainSteps(
     };
     var state_request: network.Network.StateRequest = try trainer.network.requestState(gpa);
     const state_has_landed: bool = state_request.collect(&state);
+    const chunk_velocities: []f32 = result_floats[3 * parameter_count ..][0..chunk_rows];
     var chunk_request: network.Pipe.RangeRequest(.acts) = try trainer.network.requestFieldOutputs(gpa);
-    const chunk_has_landed: bool = network.collectChunk(&chunk_request, result_floats[3 * parameter_count ..]);
+    const chunk_has_landed: bool = network.collectChunk(&chunk_request, chunk_velocities);
     var loss_request: network.LossRequest = try trainer.requestLoss(gpa);
     var loss: f32 = undefined;
     const loss_has_landed: bool = loss_request.collect(&loss);
     if (!loss_has_landed) {
         loss_request.discard();
     }
-    const readbacks_have_landed: bool = state_has_landed and chunk_has_landed and loss_has_landed;
+    const step_inputs: []f32 = try gpa.alloc(f32, network.rows_per_step * network.input_count);
+    defer gpa.free(step_inputs);
+    var rows_request: network.Pipe.RangeRequest(.acts) = try trainer.requestStepRows(gpa);
+    const rows_have_landed: bool = rows_request.collect(step_inputs);
+    if (rows_have_landed) {
+        const shown_at: usize = 3 * parameter_count + chunk_rows;
+        network.takeShownBatchRows(step_inputs, result_floats[shown_at..][0..network.shown_batch_floats]);
+    } else {
+        rows_request.discard();
+    }
+    const readbacks_have_landed: bool = state_has_landed and chunk_has_landed and loss_has_landed and
+        rows_have_landed;
     if (!readbacks_have_landed) {
         return error.ReadbackDidNotLand;
     }
@@ -178,7 +196,7 @@ pub const job_kernels = .{
 /// browser each worker has buffers of its own. Its bounds: the largest state the kit holds and the table in, the
 /// largest state and the largest chunk out.
 pub const registry = jobs.Registry(job_kernels, .{
-    .max_input = @sizeOf(TrainHeader) + (most_state_floats + target.quantile_knot_count) * @sizeOf(f32),
+    .max_input = @sizeOf(TrainHeader) + payloadFloatCount(most_parameters, false) * @sizeOf(f32),
     .max_output = @sizeOf(TrainResultHead) + resultFloatCount(most_parameters, network.most_chunk_rows) * @sizeOf(f32),
     .globals = .lent_to_one_job,
 });

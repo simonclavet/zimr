@@ -27,6 +27,7 @@ const _f32 = zm._f32;
 const _f64 = zm._f64;
 const pi = zm.pi;
 const sqrt = zm.sqrt;
+const clamp01 = zm.clamp01;
 
 /// THE NETWORK THE CHECKS TRAIN: small, so that the twin - the kernels as plain loops, in Debug - takes seconds rather
 /// than minutes; Adam's rate high enough to learn within the check's steps.
@@ -230,11 +231,26 @@ fn twoBumpsMixture() !target.Mixture {
     return target.Mixture.of(.twoBumps()) orelse error.NothingDrawn;
 }
 
-test "zimrnum_flow network: the field's lines - the grid's, each K's jumps, the chord's, each read once a round" {
+/// THE TRIANGLE's START PLACES THE CHECKS SET: each telling its start and its rank, k + i / 100 for place i of
+/// t = k / 16 - so that a row laid from the wrong start or the wrong rank shows.
+fn tellingStartPlaces() [network.triangle_start_place_count]f32 {
+    var start_places: [network.triangle_start_place_count]f32 = undefined;
+    for (0..network.triangle_steps) |start_index| {
+        for (0..network.triangle_places) |place_index| {
+            const telling_place: f32 = _f32(start_index + 1) + _f32(place_index) / 100.0;
+            start_places[start_index * network.triangle_places + place_index] = telling_place;
+        }
+    }
+    return start_places;
+}
+
+test "zimrnum_flow network: the field's lines - the grid's, each K's jumps, the chord's, the triangle's, once a round" {
     // The lines a mean flow's network is read on, counted out here: step row j at the kit's j / 64 with no jump; then
     // for K = 1, 2, 4 .. 64 each step k of K, from the kit's k / K jumping 1/K; then one spare line; then step row j
-    // again, jumping to the chord's end - row 40 here, r = 1 - 40 / 64 - and not at all from row 40 on. A round of
-    // chunks reads every row of them once, in that order - and the sampler's K jumps read K's own lines.
+    // again, jumping to the chord's end - row 40 here, r = 1 - 40 / 64 - and not at all from row 40 on; then the jumps'
+    // triangle, every jump from t = k / 16 back to r = m / 16 < t, each at its start's 64 places, and rows of nothing
+    // to the block's end. A round of chunks reads every row of them once, in that order - and the sampler's K jumps
+    // read K's own lines.
     var pipe: network.Pipe = .initCpu();
     defer pipe.deinit();
     var trainer: network.Trainer = try .init(testing_allocator, &pipe, mean_flow_settings, network.most_chunk_rows);
@@ -267,6 +283,30 @@ test "zimrnum_flow network: the field's lines - the grid's, each K's jumps, the 
         expected_lines[line_count] = .{ .kit_time = _f64(step_row) * row_spacing, .jump = jump };
         line_count += 1;
     }
+    const start_places: [network.triangle_start_place_count]f32 = tellingStartPlaces();
+    trainer.setTriangleStartPlaces(&start_places);
+    const first_triangle_row: usize = line_count * exact.columns;
+    const triangle_block_rows: usize = network.triangle_lines * exact.columns;
+    const expected_triangle_rows: [][network.input_count]f32 =
+        try testing_allocator.alloc([network.input_count]f32, triangle_block_rows);
+    defer testing_allocator.free(expected_triangle_rows);
+    @memset(expected_triangle_rows, .{ 0.0, 0.0, 0.0 });
+    var triangle_row_count: usize = 0;
+    const triangle_steps: f64 = _f64(network.triangle_steps);
+    for (1..network.triangle_steps + 1) |time_step| {
+        for (0..time_step) |landing_step| {
+            for (0..network.triangle_places) |place_index| {
+                expected_triangle_rows[triangle_row_count] = .{
+                    start_places[(time_step - 1) * network.triangle_places + place_index],
+                    _f32(1.0 - _f64(time_step) / triangle_steps),
+                    _f32(_f64(time_step - landing_step) / triangle_steps),
+                };
+                triangle_row_count += 1;
+            }
+        }
+    }
+    try expectEqual(network.triangle_rows, triangle_row_count);
+    line_count += network.triangle_lines;
     try expectEqual(network.most_field_lines, line_count);
     try expectEqual(network.most_field_lines * exact.columns, trainer.chunkCount() * trainer.chunk_rows);
     var times_read: [network.most_field_rows]u8 = @splat(0);
@@ -277,6 +317,13 @@ test "zimrnum_flow network: the field's lines - the grid's, each K's jumps, the 
             const line_index: usize = field_row / exact.columns;
             const row_inputs: *const [network.input_count]f32 =
                 trainer.chunk_inputs[chunk_row * network.input_count ..][0..network.input_count];
+            times_read[field_row] += 1;
+            const is_a_triangle_row: bool = field_row >= first_triangle_row;
+            if (is_a_triangle_row) {
+                const triangle_row: usize = field_row - first_triangle_row;
+                try expectEqualSlices(f32, &expected_triangle_rows[triangle_row], row_inputs);
+                continue;
+            }
             const column_x: f32 = @floatCast(exact.columnX(field_row % exact.columns));
             try expectEqual(column_x, row_inputs[0]);
             const is_the_spare: bool = line_index == spare_line;
@@ -285,7 +332,6 @@ test "zimrnum_flow network: the field's lines - the grid's, each K's jumps, the 
                 try expectEqual(_f32(line.kit_time), row_inputs[1]);
                 try expectEqual(_f32(line.jump), row_inputs[2]);
             }
-            times_read[field_row] += 1;
         }
     }
     for (times_read) |read_count| {
@@ -307,6 +353,175 @@ test "zimrnum_flow network: the field's lines - the grid's, each K's jumps, the 
             try expectEqual(_f64(first_line + step_index), step_field.velocities[step_index][17]);
         }
     }
+}
+
+/// THE TRIANGLE's PLACES AGAINST THEIR RANKS (U9): the tables' quantiles, read straight between two columns, against
+/// the closed form's cumulative at them. The first run, Dec 19, two bumps: off by 2.4e-4 at worst; the bar twice that.
+const triangle_rank_tolerance: f64 = 5.0e-4;
+/// THE TRIANGLE's TWO ROADS TO u (U9): one rank's places at t and at r from the tables, their gap over t - r, against
+/// `exact.averageVelocity`'s bisection of the closed form from the place at t. The first run, Dec 19, two bumps: 0.0082
+/// at worst, every gap past 0.004 a jump of 1/16 (one of 1/8), most at the tails' ranks - a place off by about 5e-4,
+/// the tables' resolution, over the shortest jump; a step row's slip would read 0.5. The bar twice the worst, under
+/// the triangle's dimmest colour (0.01).
+const triangle_velocity_tolerance: f64 = 0.016;
+/// The places of each cell the two roads are held together at: the two tails' and two between.
+const triangle_checked_places = [_]usize{ 0, 21, 42, 63 };
+
+test "zimrnum_flow network: the jumps' triangle - its cells in order, its places p_t's quantiles, u by two roads" {
+    // Its cells counted out: for t = k / 16, k from 1 to 16, every r = m / 16 before it, in that order - each with its
+    // index both ways - and the one jump, (r, t) = (0, 1), among them. Its places on the two bumps: at every time,
+    // rising with the rank and each where the closed form's cumulative reaches its rank (`exact.answerAt`). Its exact
+    // u - one rank's places at t and at r, their gap over t - r - against `exact.averageVelocity`, which bisects the
+    // closed form from the place at t back to r: two roads to u, at every cell.
+    var cell_index: u32 = 0;
+    const triangle_steps: f64 = _f64(network.triangle_steps);
+    for (1..network.triangle_steps + 1) |time_step| {
+        for (0..time_step) |landing_step| {
+            const cell: network.TriangleCell = network.triangleCell(cell_index);
+            try expectEqual(time_step, cell.time_step);
+            try expectEqual(landing_step, cell.landing_step);
+            try expectEqual(_f64(time_step) / triangle_steps, cell.time);
+            try expectEqual(_f64(landing_step) / triangle_steps, cell.landing_time);
+            try expectEqual(cell_index, network.triangleCellIndex(cell.landing_step, cell.time_step));
+            cell_index += 1;
+        }
+    }
+    try expectEqual(network.triangle_cells, cell_index);
+    const one_jump: network.TriangleCell = network.triangleCell(network.triangleCellIndex(0, network.triangle_steps));
+    try expectEqual(0.0, one_jump.landing_time);
+    try expectEqual(1.0, one_jump.time);
+
+    const mixture: target.Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const triangle: *network.TrianglePlaces = try testing_allocator.create(network.TrianglePlaces);
+    defer testing_allocator.destroy(triangle);
+    triangle.* = .of(tables);
+    var worst_rank_gap: f64 = 0.0;
+    for (triangle.places, 0..) |step_places, time_step| {
+        const time: f64 = _f64(time_step) / triangle_steps;
+        for (step_places, 0..) |place, place_index| {
+            const is_above_the_last: bool = place_index == 0 or place > step_places[place_index - 1];
+            try expect(is_above_the_last);
+            const rank: f64 = (_f64(place_index) + 0.5) / _f64(network.triangle_places);
+            const closed_form_rank: f64 = exact.answerAt(mixture, time, place).cumulative;
+            worst_rank_gap = @max(worst_rank_gap, @abs(closed_form_rank - rank));
+        }
+    }
+    try expectApproxEqAbs(0.0, worst_rank_gap, triangle_rank_tolerance);
+    var worst_velocity_gap: f64 = 0.0;
+    for (0..network.triangle_cells) |checked_cell| {
+        const cell: network.TriangleCell = network.triangleCell(@intCast(checked_cell));
+        for (triangle_checked_places) |place_index| {
+            const start_place: f64 = triangle.places[cell.time_step][place_index];
+            const closed_form: f64 = exact.averageVelocity(mixture, cell.time, start_place, cell.landing_time);
+            const gap: f64 = triangle.exactVelocity(cell, place_index) - closed_form;
+            worst_velocity_gap = @max(worst_velocity_gap, @abs(gap));
+        }
+    }
+    try expectApproxEqAbs(0.0, worst_velocity_gap, triangle_velocity_tolerance);
+}
+
+/// THE BATCH CHECK's STEPS: each a batch of one step whose rows are read back - at iMF's share 512 jump rows a step,
+/// 32,768 in all: the chi-squared's cells expect 128 or 256 of them each, the flow rows' sixteenths 2,048.
+const batch_check_steps: u32 = 64;
+/// The sixteenths a draw's share is binned in.
+const share_bins: usize = 16;
+
+/// THE CHI-SQUARED's 99th PERCENTILE for `degrees` degrees of freedom - the line a statistic passes 1% of the time -
+/// by Wilson and Hilferty's cube root of a normal (1931): k (1 - 2/(9k) + z sqrt(2/(9k)))^3, z the normal's 99th
+/// percentile; within a tenth of a percent from a dozen degrees up.
+fn chiSquaredPercentile99(degrees: f64) f64 {
+    const normal_percentile_99: f64 = 2.3263478740;
+    const spread: f64 = 2.0 / (9.0 * degrees);
+    const root: f64 = 1.0 - spread + normal_percentile_99 * sqrt(spread);
+    return degrees * root * root * root;
+}
+
+/// A share's sixteenth: 0 to 15, a share of 1 in the last.
+fn shareBin(share: f64) usize {
+    const bin: usize = @floor(clamp01(share) * _f64(share_bins));
+    return @min(bin, share_bins - 1);
+}
+
+test "zimrnum_flow network: the batch's rows read back - jump rows first, (r, t) iMF's ordered logit-normal pair" {
+    // Each step's rows as its kernel laid them, read back (`requestStepRows`) and read through the door
+    // (`batchRowOf`): the step's first `jumpRows` rows jump, r <= t, and the rest are flow matching's, r = t. The jump
+    // rows' (r, t) through G, each draw's cumulative (`jumpTimeShare`), are uniform on the triangle G(r) <= G(t):
+    // binned in sixteenths of each - 136 cells, 2/256 of the rows expected in each but the diagonal's 1/256 - their
+    // counts are held to chi-squared at 1%, as are the flow rows' t, uniform, in sixteenths. The shown rows are every
+    // 16th of a step's, in order (`takeShownBatchRows`), the jump rows among them first.
+    var pipe: network.Pipe = .initCpu();
+    defer pipe.deinit();
+    var trainer: network.Trainer = try .init(testing_allocator, &pipe, mean_flow_settings, network.cpu_chunk_rows);
+    defer trainer.deinit();
+    const quantile_table: target.QuantileTable = .of(try twoBumpsMixture());
+    trainer.setTable(&quantile_table);
+    const jump_rows: u32 = mean_flow_settings.jumpRows();
+    const step_inputs: []f32 = try testing_allocator.alloc(f32, network.rows_per_step * network.input_count);
+    defer testing_allocator.free(step_inputs);
+    var jump_counts: [share_bins][share_bins]u32 = @splat(@splat(0));
+    var flow_counts: [share_bins]u32 = @splat(0);
+    for (0..batch_check_steps) |_| {
+        _ = trainer.recordBatch(1);
+        var request: network.Pipe.RangeRequest(.acts) = try trainer.requestStepRows(testing_allocator);
+        try expect(request.collect(step_inputs));
+        for (0..network.rows_per_step) |row_index| {
+            const row_inputs: *const [network.input_count]f32 =
+                step_inputs[row_index * network.input_count ..][0..network.input_count];
+            const row: network.BatchRow = network.batchRowOf(row_inputs);
+            const is_a_jump_row: bool = row_index < jump_rows;
+            if (!is_a_jump_row) {
+                try expectEqual(row.time, row.landing_time);
+                flow_counts[shareBin(row.time)] += 1;
+                continue;
+            }
+            try expect(row.landing_time <= row.time);
+            const landing_bin: usize = shareBin(network.jumpTimeShare(row.landing_time));
+            const time_bin: usize = shareBin(network.jumpTimeShare(row.time));
+            jump_counts[landing_bin][time_bin] += 1;
+        }
+    }
+    const jump_total: f64 = _f64(jump_rows * batch_check_steps);
+    const bin_share: f64 = 1.0 / _f64(share_bins);
+    var jump_statistic: f64 = 0.0;
+    for (0..share_bins) |landing_bin| {
+        for (0..share_bins) |time_bin| {
+            const observed: f64 = _f64(jump_counts[landing_bin][time_bin]);
+            const is_below_the_diagonal: bool = landing_bin > time_bin;
+            if (is_below_the_diagonal) {
+                try expectEqual(0.0, observed);
+                continue;
+            }
+            const is_on_the_diagonal: bool = landing_bin == time_bin;
+            const cell_share: f64 = if (is_on_the_diagonal) bin_share * bin_share else 2.0 * bin_share * bin_share;
+            const expected: f64 = cell_share * jump_total;
+            jump_statistic += (observed - expected) * (observed - expected) / expected;
+        }
+    }
+    const jump_cells: f64 = _f64(share_bins * (share_bins + 1) / 2);
+    try expect(jump_statistic < chiSquaredPercentile99(jump_cells - 1.0));
+    const flow_expected: f64 = _f64((network.rows_per_step - jump_rows) * batch_check_steps) * bin_share;
+    var flow_statistic: f64 = 0.0;
+    for (flow_counts) |count| {
+        const observed: f64 = _f64(count);
+        flow_statistic += (observed - flow_expected) * (observed - flow_expected) / flow_expected;
+    }
+    try expect(flow_statistic < chiSquaredPercentile99(_f64(share_bins - 1)));
+    var shown_inputs: [network.shown_batch_floats]f32 = undefined;
+    network.takeShownBatchRows(step_inputs, &shown_inputs);
+    var shown_jump_rows: u32 = 0;
+    for (0..network.shown_batch_rows) |shown_index| {
+        const step_row: usize = shown_index * network.shown_batch_row_stride;
+        const width: usize = network.input_count;
+        const step_row_inputs: *const [network.input_count]f32 = step_inputs[step_row * width ..][0..width];
+        const shown_row_inputs: *const [network.input_count]f32 = shown_inputs[shown_index * width ..][0..width];
+        try expectEqualSlices(f32, step_row_inputs, shown_row_inputs);
+        const row: network.BatchRow = network.batchRowOf(shown_row_inputs);
+        const shows_a_jump: bool = row.landing_time < row.time;
+        shown_jump_rows += @intFromBool(shows_a_jump);
+    }
+    try expectEqual(jump_rows / network.shown_batch_row_stride, shown_jump_rows);
 }
 
 test "zimrnum_flow network: a mean flow at a share of 0 lays flow matching's rows, bit for bit (D18)" {
