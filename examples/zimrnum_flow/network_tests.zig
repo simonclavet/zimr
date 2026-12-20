@@ -1064,6 +1064,140 @@ test "zimrnum_flow measurement: P-A - each mean flow's loss beside its one jump,
     }
 }
 
+/// P-A's DRIFT, A SETTING THE MEASUREMENT TRAINS iMF AT: its floor c's log10, its rate, and its readings, every 256
+/// steps.
+const DriftSetting = struct {
+    name: []const u8,
+    loss_floor_log10: f32,
+    rate: f32,
+    readings: u32,
+};
+
+/// THE TRIANGLE's ERROR OVER A BAND OF JUMPS: the RMS of its cells' errors (`network.triangleErrors`) whose jump, in
+/// sixteenths, lies from `fewest_steps` to `most_steps` - the short jumps beside the diagonal, or the long ones near
+/// the one jump.
+fn triangleBandError(
+    cell_errors: *const [network.triangle_cells]f64,
+    fewest_steps: u32,
+    most_steps: u32,
+) f64 {
+    var square_sum: f64 = 0.0;
+    var cell_count: usize = 0;
+    for (cell_errors, 0..) |cell_error, cell_index| {
+        const cell: network.TriangleCell = network.triangleCell(@intCast(cell_index));
+        const jump_steps: u32 = cell.time_step - cell.landing_step;
+        const is_in_the_band: bool = jump_steps >= fewest_steps and jump_steps <= most_steps;
+        if (!is_in_the_band) {
+            continue;
+        }
+        square_sum += cell_error * cell_error;
+        cell_count += 1;
+    }
+    return sqrt(square_sum / _f64(cell_count));
+}
+
+/// THE TRIANGLE's JUMPS OF ONE SIXTEENTH, BY START TIME, printed: the error of the cell from t = k / 16 back to
+/// (k - 1) / 16, for k = 1 to 16 - where along the board the short jumps' error lives, by the data or by the noise.
+fn printOneSixteenthJumps(cell_errors: *const [network.triangle_cells]f64) void {
+    std.debug.print("    one-sixteenth jumps, t from 1/16 to 1:", .{});
+    for (1..network.triangle_steps + 1) |time_step| {
+        const start_step: u32 = @intCast(time_step);
+        const cell_index: u32 = network.triangleCellIndex(start_step - 1, start_step);
+        std.debug.print(" {d:.2}", .{cell_errors[cell_index]});
+    }
+    std.debug.print("\n", .{});
+}
+
+test "zimrnum_flow measurement: P-A's drift - iMF's one jump on the two bumps, at its c and rate and others" {
+    // A MEASUREMENT, asserting nothing, run by name: `zbuild test-zimrnum-flow-learning
+    // "-Dtest-filter=zimrnum_flow measurement: P-A's drift"`. U8 found every method's one jump on the two bumps
+    // improving for about 768 steps and then drifting back up. iMF on the two bumps, P-A's network and steps, at its
+    // paper's floor c = 0.01 and rate 3e-3 - the drift's own setting - then c = 1 and c = 10^4 (plain squared error,
+    // where the weight's lean toward the heavier bump is gone, the plan's 1.6) - for three times the steps, whether
+    // its long jumps are lost later - and its c at a third of the rate for three times the steps: as far as the
+    // rate's run goes, if the drift is a matter of how far it has learned. Every 256 steps: the loss, the one jump's
+    // W1, and the triangle's error over the short jumps (a sixteenth or two) and the long ones (half the board and
+    // more) - whether the long jumps are lost while the short ones gain; at the end, the one-sixteenth jumps' errors
+    // along t, where the lean should sit.
+    const settings_measured = [_]DriftSetting{
+        .{
+            .name = "iMF, c 0.01, rate 3e-3 (its paper's)",
+            .loss_floor_log10 = -2.0,
+            .rate = 3.0e-3,
+            .readings = measure_readings,
+        },
+        .{ .name = "iMF, c 1, rate 3e-3", .loss_floor_log10 = 0.0, .rate = 3.0e-3, .readings = measure_readings },
+        .{
+            .name = "iMF, c 10^4 (plain squares), rate 3e-3, three times the steps",
+            .loss_floor_log10 = 4.0,
+            .rate = 3.0e-3,
+            .readings = 3 * measure_readings,
+        },
+        .{
+            .name = "iMF, c 0.01, rate 1e-3, three times the steps",
+            .loss_floor_log10 = -2.0,
+            .rate = 1.0e-3,
+            .readings = 3 * measure_readings,
+        },
+    };
+    const mixture: target.Mixture = try twoBumpsMixture();
+    const quantile_table: target.QuantileTable = .of(mixture);
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const triangle: *network.TrianglePlaces = try testing_allocator.create(network.TrianglePlaces);
+    defer testing_allocator.destroy(triangle);
+    triangle.* = .of(tables);
+    var start_places: [network.triangle_start_place_count]f32 = undefined;
+    triangle.startPlaces(&start_places);
+    const step_field: *particles.StepField = try testing_allocator.create(particles.StepField);
+    defer testing_allocator.destroy(step_field);
+    var starts: [particles.measure_start_count]f64 = undefined;
+    particles.measureStarts(&starts);
+    var scratch: [particles.measure_start_count]f64 = undefined;
+    const field: *[network.most_field_rows]f32 = try testing_allocator.create([network.most_field_rows]f32);
+    defer testing_allocator.destroy(field);
+    var cell_errors: [network.triangle_cells]f64 = undefined;
+    const short_jump_most_steps: u32 = 2;
+    const long_jump_fewest_steps: u32 = network.triangle_steps / 2;
+    for (settings_measured) |measured| {
+        var settings: network.Settings = mean_flow_settings;
+        settings.method = .improved_mean_flow;
+        settings.rate = measured.rate;
+        settings.jump_share = network.imf_jump_share;
+        settings.loss_floor_log10 = measured.loss_floor_log10;
+        var pipe: network.Pipe = .initCpu();
+        defer pipe.deinit();
+        var trainer: network.Trainer = try .init(testing_allocator, &pipe, settings, network.most_chunk_rows);
+        defer trainer.deinit();
+        trainer.setTable(&quantile_table);
+        trainer.setTriangleStartPlaces(&start_places);
+        std.debug.print("\n{s}\n", .{measured.name});
+        for (0..measured.readings) |reading_index| {
+            var loss_sum: f64 = 0.0;
+            for (0..measure_batches_per_reading) |_| {
+                _ = trainer.recordBatch(steps_per_batch);
+                loss_sum += try readLoss(&trainer);
+            }
+            try readTheWholeField(&trainer, field);
+            network.jumpFieldFromLines(field, .one, step_field);
+            const one_jump: f64 = particles.distanceAfterSteps(step_field, &starts, tables, &scratch);
+            network.triangleErrors(field, triangle, &cell_errors);
+            const short_jumps: f64 = triangleBandError(&cell_errors, 1, short_jump_most_steps);
+            const long_jumps: f64 = triangleBandError(&cell_errors, long_jump_fewest_steps, network.triangle_steps);
+            const steps_taken: usize = (reading_index + 1) * measure_batches_per_reading * steps_per_batch;
+            const loss: f64 = loss_sum / _f64(measure_batches_per_reading);
+            std.debug.print("  {d:5} steps  loss {d:8.3}  one jump {d:.4}  short jumps {d:.4}  long jumps {d:.4}\n", .{
+                steps_taken,
+                loss,
+                one_jump,
+                short_jumps,
+                long_jumps,
+            });
+        }
+        printOneSixteenthJumps(&cell_errors);
+    }
+}
+
 test "zimrnum_flow network: the rows' times under iMF - the jump rows' start law against draws of it" {
     // A mean flow's jump row starts at the earlier of two draws sigmoid(0.4 + N(0, 1)) (`zn_mlp.meanFlowRow`). The
     // weights the loss's floor averages over (`network.rowTimeWeights`) put the jump rows' share there - so at a share

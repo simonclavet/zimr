@@ -28,8 +28,10 @@ pMF's); learning shown by the field's gap and W1 instead of a flat loss. S3 is f
 and U6). Ten stages, U1 to U10, the first four in the page's own files. Simon's go Dec 19 ("Proceed"): U1 to U6 DONE
 Dec 19, U7 (the journal, 09:30 to 14:55) and U8 (17:30 - the page Bob's from there, in the branch `zimr_bob`, on
 Simon's word); the stages go on in order, each green before the next - U9, the jumps' triangle and the batch on the
-board, DONE Dec 19 (22:10, seen headless and improved); U10, the tour, the panel's sections and S4, DONE Dec 20 (08:40,
-the launcher with a build.zig change) - the phone's screenshots are Simon's. Next: P-A's drift measured (the journal).
+board, DONE Dec 19 (22:10, seen headless and improved); U10, the tour, the panel's sections and S4, DONE Dec 20 (08:20,
+the launcher with a build.zig change) - the phone's screenshots are Simon's. P-A's drift measured Dec 20 (08:55): iMF's
+floor c loses the long jumps, the rate only sets the pace - the journal. Revision 2 is done but for the phone's look;
+a Revision 3 waits for Simon's word.
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -2613,13 +2615,50 @@ D32 LEFT FOR LATER: 9.12's list.
   desktop and at a phone's 412 x 740 (the window set so for the run, then back), 1,617 frames each, 0 validation
   errors, no 3x warning; lint-check, test-zimrnum-flow, -network (13 checks), -learning, -job, the page for the web.
   The phone's screenshots, Simon's.
-- Dec 20, 08:40 - THE LAUNCHER, U10's LAST ITEM (Simon: "Continue the plan. You are allowed to compile now"). build.zig's
-  `wireComputeKernels` now takes one module per compute kernel's source in a context (`AppContext.compute_kernel_cache`,
-  set beside every context's shader cache), keyed by the file and by what the kernel imports beside the context's own
-  - as `kompute` is one module: made fresh for each app, zimrnum_fit's and this page's `src/gpu/zn_mlp.zig` stood in
-  two modules on the launcher's page, `zn_mlp` and `zn_mlp0`, and its compile refused it. zimrnum_flow is a flagship:
-  the build's flagship list and the launcher's job kernels' (its job `trainFlowSteps`, beside fit's `trainSteps`),
-  the launcher's roster and kernel table; its catalog row a flagship's. CHECKS: the launcher for the web (809 steps);
-  `flagships-check` - every flagship headless in the launcher, this page among them, 1,516 frames, 0 validation
-  errors - and `platforms-check` - the launcher for the web, Windows, Linux, macOS and Android - 2,387 steps green.
-  U10 DONE; the phone's screenshots are Simon's.
+- Dec 20, 08:20 - THE LAUNCHER, U10's LAST ITEM (Simon: "Continue the plan. You are allowed to compile now").
+  build.zig's `wireComputeKernels` now takes one module per compute kernel's source in a context
+  (`AppContext.compute_kernel_cache`, set beside every context's shader cache), keyed by the file and by what the kernel
+  imports beside the context's own - as `kompute` is one module: made fresh for each app, zimrnum_fit's and this page's
+  `src/gpu/zn_mlp.zig` stood in two modules on the launcher's page, `zn_mlp` and `zn_mlp0`, and its compile refused it.
+  zimrnum_flow is a flagship: the build's flagship list and the launcher's job kernels' (its job `trainFlowSteps`,
+  beside fit's `trainSteps`), the launcher's roster and kernel table; its catalog row a flagship's. CHECKS: the launcher
+  for the web (809 steps); `flagships-check` - every flagship headless in the launcher, this page among them, 1,516
+  frames, 0 validation errors - and `platforms-check` - the launcher for the web, Windows, Linux, macOS and Android
+  - 2,387 steps green. U10 DONE; the phone's screenshots are Simon's.
+- Dec 20, 08:55 - P-A's DRIFT MEASURED: iMF's FLOOR c LOSES THE LONG JUMPS, THE RATE ONLY SETS THE PACE.
+  `zimrnum_flow measurement: P-A's drift` (network_tests.zig, outside every step's filter: `zbuild
+  test-zimrnum-flow-learning "-Dtest-filter=zimrnum_flow measurement: P-A's drift"`, 9.7 minutes): iMF on the two
+  bumps, P-A's network (2 x 16 tanh) and batches; every 256 steps the loss, the one jump's W1, and the triangle's
+  error (`network.triangleErrors`) over the short jumps - one or two sixteenths - and the long ones - half the board
+  and more (`triangleBandError`); at a run's end, the one-sixteenth jumps along t (`printOneSixteenthJumps`). Its
+  first run is P-A's iMF to the digit (the loss 2.87 -> 4.48, the one jump ending at 0.33) - the drift U8 saw - and
+  every run repeats exactly.
+  AT iMF's KNOBS (c = 0.01, rate 3e-3): the one jump 0.25, then 0.23 at its best (1,536 steps), then 0.30 - 0.41; the
+  long jumps 0.60 -> 0.46 (768) -> 0.66 - 0.89 from 1,792; the short jumps never learn, 0.77 - 0.82 throughout - not
+  a trade, the short jumps gaining what the long ones lose. At c = 1 the same and worse: the one jump 0.15 - 0.16
+  (256, 768) -> 0.41 - 0.48 from 1,792, the long jumps 0.42 -> 0.74 - 0.87 from 1,280, the short jumps 0.73 -> 0.62.
+  NOT THE RATE: at a third of it (1e-3, c = 0.01), for three times the steps, the drift comes three times later - the
+  long jumps reach 0.72 at 5,632 steps against 1,792, the same rate x steps (5.6 and 5.4) - and ends where the faster
+  run ends at the same 9.2: the one jump 0.38 against 0.33, the long jumps 0.85 against 0.72. By thirds of its 9,216
+  steps, the one jump 0.28, 0.27, 0.38, the long jumps 0.51, 0.63, 0.83. A property of where the training goes, not
+  of its noise.
+  THE FLOOR: with plain squares (c = 10^4) at 3e-3 for 9,216 steps - three times as far - no drift: by thirds, the one
+  jump 0.27, 0.20, 0.17 (0.10 at its best, 3,328 steps), the long jumps 0.41, 0.36, 0.34, the short jumps 0.44 ->
+  0.22 - 0.41, mostly under 0.3. A reading's noise is about +/- 0.07, and the loss spikes now and then (4.71 at 6,400
+  steps, the one jump 0.15 beside it); one seed.
+  1.6's LEAN, WHERE IT SITS - the one-sixteenth jumps at each run's end, t = 1/16 to 1:
+    c = 0.01, 3e-3    0.53 0.33 0.16 0.09 0.12 0.13 0.23 0.45 0.66 0.84 0.97 1.06 1.13 1.20 1.26 1.34
+    c = 1, 3e-3       0.44 0.24 0.08 0.08 0.12 0.22 0.16 0.40 0.65 0.82 0.87 0.86 0.85 0.88 0.93 0.97
+    plain squares     0.54 0.34 0.18 0.11 0.14 0.21 0.15 0.15 0.23 0.29 0.31 0.30 0.30 0.32 0.35 0.40
+  (c = 0.01 at 1e-3 within 0.05 of its row at 3e-3.) By the data, every c alike - most likely the small network's
+  resolution of the narrow bumps; by the noise, three times the error and more at iMF's c: there x - e given x_t
+  spreads as the whole drawing, and the weight 1 / (|e|^2 + c) leans the estimate to the heavier bump's mode, as 1.6
+  predicted. (The page's look of Dec 19, the short jumps 0.03 - 0.1 by the data, was the page's 3 x 64 network.) The
+  page's own run at log10 c = 3.9 (U6's look) agrees: the one jump steady at 0.36 where at c = 0.01 it swung between
+  0.3 and 0.7.
+  OPEN - WHICH ROAD THE LEAN TAKES INTO THE LONG JUMPS: the jump rows' own weights (each 1 / (|e|^2 + c), the hard
+  long jumps given up as the easy rows are fit), or the network's own direction and tangent (v-hat and u' from the
+  leaned flow) - but P-A's MeanFlow, the data's direction at its c = 0.001, drifted too. A knob to tell them apart -
+  the floor on the flow rows alone, or on the jump rows alone - is a Revision 3's to weigh (M2, M3). FOR THE ROBOT
+  (1.6's last line, before KM4 judges the mean flow): on a target of low dimension with modes, iMF's c = 0.01 learns
+  long jumps and then loses them as training goes on, where plain squares keep them.
