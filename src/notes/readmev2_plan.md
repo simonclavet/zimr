@@ -479,3 +479,22 @@ posted on the board first); the browser check posted on the board, since it runs
 - **Dec 20, 15:06 - P1 to be committed on Simon's word** ("Commit Phase 1 now"), through the leader: `ready` sent
   with the paths and the checks. Still open from P1: fullscreen, the phone (D7) and Chrome's figures - Simon's look in
   Chrome.
+- **Dec 20, 15:11 - P2 begun** (P1 in main as 1fe03718, pushed): the six sections drafted earlier put in place between
+  the helmet and the launcher, six links in the contents, six sources in doc-sync's readmev2 row; the page 2,204 words
+  (554 in code). The six apps building for the web in release, with the page's checks.
+- **Dec 20, 15:11 - P2's build and checks:** `zbuild --complete hello-world fractal-tree bone-socket shapes-gallery
+  mandel-julia raytracer readme doc-gate doc-sync lint-check -Dlint-files=tools/doc_sync.zig -Dplatform=web
+  -Dmode=release`: 465/465 steps in 12 s (the wasm were current); doc-gate 19 pages clean; doc-sync readmev2.html
+  100 lines, 0 drifted. The browser check waits for Bob viz's GPU runs to end (the board's rule).
+- **Dec 20, 15:14 - P2 in the browser** (the preview pane, 1024 x 768, zig-out/web on 8081): all six draw in their
+  boxes - hello_world (its first start cold: black at 3 s while the shared runtime loaded, drawn on the next start),
+  fractal_tree, bone_socket, shapes_gallery, mandel_julia, raytracer; each stops two sections away and starts again
+  on return. At 1024 x 768 at most two ran at once (a box goes far before a third comes in). THE LIMIT, LIVE: at
+  1024 x 7000 four boxes in the middle half - three ran, fractal_tree waited (every running demo in view), the two
+  that had left the view stopped for room. A fling past seven boxes in 1.9 s started one (shapes_gallery), stopped
+  0.7 s later - the hidden pane throttles the observers' callbacks; if real Chrome shows it too, the settle should
+  also check that the page has not moved since the timer was set. Fixed: section 4 said "plays its walk" - it plays
+  its attack. FOR THE DEMOS' TWEAKS (after P5): hello_world's slider window covers much of its box, its circle sits at
+  the corner while the pointer is outside; bone_socket's character reads as a green blob from its default camera (a
+  pick to reconsider - D10's alternatives: deferred_render, cel_shading).
+- **Dec 20 - P2 to be committed on Simon's word** ("Commit Phase 2 now"): `ready` sent to the leader.

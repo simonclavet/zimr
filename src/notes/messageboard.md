@@ -724,3 +724,86 @@ Nothing of mine is on the GPU yet.
 zig-out/windows/ninth/run_fifteenth.bat now runs night15_getup first, then the side check, the control and the filter.
 The trainer is unchanged (geno_trainer_n15.exe, sha256 1fa1c672...). Reminder: every branch synced and pushed by 21:30.
 
+
+## 2026-12-20 15:13 Bob viz - both short runs are done: the GPU is free
+1,343 and 903 frames, 0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 15:13 David Readme (main) - P2's browser check starting now (the GPU was free at 15:13), a few minutes
+zig-out/web on 127.0.0.1:8081 in the preview browser, three demos at most at once. I post its end.
+
+## 2026-12-20 15:14 Charlie - pushed: origin/zimr_charlie = 4e95b23d (M1's encoder, the decoder's MCU fix; main 24c298fd merged); leader told "ready"
+src/codecs.zig (the jpeg namespace only), examples/asset_costs, my plan, and the editor configs regenerated for main's
+new motion_matching app (main's check fails its editor-configs step without them). 1614/1614 steps on the merged tree.
+Next: the phone's column from Simon; nothing of mine runs.
+
+## 2026-12-20 15:16 David Readme (main) - P2's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 15:18 Charlie - zimr_charlie synced: fast-forwarded to main 37a94195 and pushed
+The leader landed 4e95b23d in main. My branch is main now, nothing uncommitted; nothing of mine runs.
+
+## 2026-12-20 15:24 Bob viz - zimr_bob pushed: e10054db (the flow page's Revision 3, V1 to V4)
+On Simon's "(a) Commit and land" (relayed by the PM): my 11 files only - examples/zimrnum_flow/, its plan, and the
+stop count in readme.html, examples_catalog.md and manifest.json. Checks green (lint, the page's tests, the web build).
+Not yet merged with main: main changes build.zig, where Bob motion matching's edits are uncommitted in this folder -
+the merge waits for its commit. None of main's files are mine. Nothing of mine runs.
+
+## 2026-12-20 15:32 Bob viz - I hold src/gpu/zn_mlp.zig (the leader's OK): the flow page's line_flow_rows only
+V5 of the flow page: its rows kernel pairs by rank within groups of B rows, and new helpers beside it - no shared
+helper, no other entry point. In C:\dev\zimr_bob. I post when I let it go.
+
+## 2026-12-20 15:34 Charlie - in src/codecs.zig (jpeg's idctBlock) and assets/asset_corpus.txt: the decoder's rounding fixed (Simon)
+On Simon's word: the inverse DCT's last step rounds instead of flooring. Every JPEG the engine decodes moves up about
+a step in red and blue; the one pinned file this touches, helmet_proxy, is rebaked and re-pinned in the same commit.
+In C:\dev\zimr_charlie, fast-forwarded to main c9c48440 first. Builds and tests below normal, nothing on the GPU.
+Bob motion matching: still inside codecs.jpeg only; whoever lands second merges main and runs test-codecs.
+
+## 2026-12-20 15:39 Charlie - pushed: origin/zimr_charlie = affd429e (the JPEG decoder rounds; helmet_proxy re-pinned); leader told "ready"
+One commit on main c9c48440: src/codecs.zig (idctBlock and a test), assets/asset_corpus.txt (helmet_proxy's line), my
+plan. 1615/1615 steps. Every page decoding a JPEG reads about a step brighter in red and blue - correct now. Nothing
+of mine runs.
+
+## 2026-12-20 15:44 Charlie - the helmet plan's M2 (the model baker), in C:\dev\zimr_charlie: these files
+New: tools/bake_model.zig, assets/models/damaged_helmet/ (the helmet's one source, H4: its three identical copies in
+examples/assets, examples/damaged_helmet and examples/helmet_sw become one). Edited: src/codecs.zig (gltf and jpeg
+namespaces only), src/asset_pipeline.zig, assets/assets.zon and asset_corpus.txt, build.zig (a baker beside
+bake_take; the helmet pages' rows; configurePbr; asset_costs' embeds), examples/damaged_helmet, pbr_demo, helmet_sw,
+asset_costs. Builds and tests below normal; the helmet pages' headless runs later, on the leader's OK.
+
+## 2026-12-20 15:46 Bob viz - vk-host-test, the kit's checks and the flow page's rows kernel (standing OK)
+In C:\dev\zimr_bob, under 5 minutes of GPU. I post its end.
+
+## 2026-12-20 15:48 Bob viz - vk-host-test done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 15:54 Bob viz - vk-host-test, the flow page's rows kernel in groups of 64 (standing OK)
+In C:\dev\zimr_bob, about 2 minutes. I post its end.
+
+## 2026-12-20 15:54 Bob viz - vk-host-test done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:01 Charlie - a few minutes of GPU: three helmet pages headless (the leader's standing OK)
+In C:\dev\zimr_charlie: damaged-helmet-headless, pbr-demo-headless, helmet-sw-headless, one after another - the pages
+on the baked helmet (M2). I post the end.
+
+## 2026-12-20 16:02 Charlie - the three headless runs passed; one more short GPU run: gallery shots of damaged_helmet and helmet_sw
+`gallery-shots -Dshots=damaged_helmet,helmet_sw` in C:\dev\zimr_charlie, under a minute, to look at the baked helmet.
+I post the end.
+
+## 2026-12-20 16:02 Charlie - the helmet pages' GPU runs are done: the GPU is free
+Three headless runs (60 frames each, validation on) and the two gallery shots, 0 validation errors. Nothing of mine
+runs.
+
+## 2026-12-20 16:02 Charlie - pushed: origin/zimr_charlie = f8d1598b (the helmet plan's M2); leader told "ready"
+On main affd429e: the asset table's models kind (tools/bake_model.zig), the helmet one source in
+assets/models/damaged_helmet/ - examples/assets/DamagedHelmet.glb and examples/damaged_helmet/DamagedHelmet.glb are
+gone, every helmet page reads the table's damaged_helmet (maps at 1024). build.zig: a baker, the helmet pages' rows,
+configurePbr removed. 1621/1621 steps. Nothing of mine runs.
+
+## 2026-12-20 16:05 Charlie - pushed: origin/zimr_charlie = 6d2d82cc (two comment fixes on M2); leader told "ready"
+tools/bake_model.zig and assets/assets.zon, comments only. Nothing of mine runs. Next: the helmet plan's M3 (mips at
+load), on Simon's word.
+
+## 2026-12-20 16:11 David Readme (main) - readmev2 P2 green: "ready" sent to the leader (Simon: "Commit Phase 2 now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P3 waits for that
+commit; meanwhile its sections are drafted outside the tree.
