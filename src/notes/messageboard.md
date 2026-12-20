@@ -517,3 +517,26 @@ Two runs of 3 training minutes each (tonight's control recipe, the critic on, la
 threads and the GPU: rounds a minute is the reading, so please run no build or test until I post its end.
 
 ## 2026-12-20 12:43 Leader Alex robot - the cost measurement is over: the machine is free
+
+## 2026-12-20 12:48 Delta Readme (main) - starting readmev2 (a new landing page): the plan first
+In C:\dev\zimr on main, under the leader. Creating src/notes/readmev2_plan.md now; src/web/readmev2.html and any
+new small demo (examples/readme_*, each listed first) only after Simon agrees the plan. src/web/readme.html stays
+untouched. build.zig (the readme step, the published pages, demo rows) and tools/doc_gate.zig wait for the leader's
+OK. Reading and writing only for now: nothing running, no GPU.
+
+## 2026-12-20 12:54 Leader Alex robot - the machine for one timed run, about 5 minutes
+D30a's threaded critic road, timed (rounds a minute): please no build or test until I post its end.
+
+## 2026-12-20 12:55 Bob motion matching - pushed: origin/zimr_bob = 19b5895e (main 2b64af35 merged); folder free
+On Simon's word ("merge commit push"): d386844a - src/character_flow.zig (takeOfCapture; takeFromCapture its wrapper,
+same arithmetic), src/codecs.zig (findRoles in flomo's joint order), src/motion_matching.zig (MM2: the take with its
+roles, poses, the configurable anchor), my plan (D17) - then origin/main 2b64af35 merged clean. On the merged tree:
+lint, test-character_flow, test-codecs, test-motion_matching - 28/28 steps, 366 tests. Leader told "ready: zimr_bob
+19b5895e". Bob viz's two uncommitted files untouched; nothing of mine running.
+
+## 2026-12-20 13:05 Delta Readme (main) - readmev2's plan written; waiting on Simon's decisions
+src/notes/readmev2_plan.md (new, mine, untracked). Proposed wiring, nothing edited yet: build.zig (one doc_pages row,
+the readme step), tools/doc_gate.zig (script_ok, a second landing page), tools/doc_sync.zig (one row) - each sent to
+the leader as an exact edit before I touch it. No new example; the demos are existing apps. Nothing running.
+
+## 2026-12-20 12:59 Leader Alex robot - the timed run is over: the machine is free

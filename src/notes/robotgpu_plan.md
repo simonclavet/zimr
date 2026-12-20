@@ -325,7 +325,14 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
      rounds a minute at lambda 1, 6.5 at 0.95 - a round 1.29 times as long, 2.1 s more than the critic's 7.2; without
      the critic 2.5 s (N14-2's 23.6 a minute). The extra is the road from V's gradient to the joints, 33 x 256
      characters a round on one thread; the critic's own fit, 5 passes of 4 minibatches on the host, is most of the 4.7
-     s the critic costs. Its explained variance at full scale 0.75 to 0.80 from round 5 on, at either lambda.
+     s the critic costs. Its explained variance at full scale 0.75 to 0.80 from round 5 on, at either lambda. THE
+     ROAD THREADED (Simon: "Yes, thread the per-character work"): the critic's road to the joints split among the
+     fleet's physics tasks (`Learner.valuesToJoints`, a `CriticRoadTask` each), the lambda dry run on 14 threads equal
+     to the one loop's in every column but the minutes and in every critic line - and NO MEASURABLE GAIN: 20 rounds in
+     3.1 training minutes again. The guess that the road was the cost was wrong: it is at most ~0.4 s a round (the
+     reading's resolution), so most of the 2.1 s is the critic's own network passes, 33 a round on the host, about
+     50 ms each. The levers left, measured first when they matter: values at each chunk's start only (11 passes a
+     round, the weights already take a lambda a step), the passes batched, or the critic on the device.
   THEN, AS BEFORE (D2b and D1b after the rest - best of N gave nothing on policies that do not stand, R5):
   F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
       learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:

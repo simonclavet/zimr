@@ -58,8 +58,10 @@ const robot_critic = @import("robot_critic.zig");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Random = std.Random;
+const Io = std.Io;
 const NetworkFile = kit_mlp.NetworkFile;
 const assertf = zm.assertf;
+const assertUnreachable = zm.assertUnreachable;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
 const _f32 = zm._f32;
@@ -1006,6 +1008,19 @@ pub const Options = struct {
     seed: u32 = 2612,
 };
 
+/// ONE TASK OF THE CRITIC's ROAD TO THE JOINTS (`Learner.valuesToJoints`, on the fleet's threads; robotgpu_plan.md v9's
+/// D30a): what `robot_track_resident.supertrackConditionBackward` and `rbt.bodyStatesBackward` work in for the
+/// characters the task takes - the character's state, the reference evaluated beside it, one feature vector, the
+/// bodies' cotangents and the tree's - and how many of its characters' numbers were not finite. Each character's road
+/// touches its own rows and its task's scratch alone, so the tasks' answers are the one loop's, to the bit.
+const CriticRoadTask = struct {
+    simulated: track.State,
+    reference: track.ReferenceScratch,
+    raw_features: []f32,
+    adjoint: track.TrackingAdjointScratch,
+    replaced: u64 = 0,
+};
+
 /// WHAT A ROUND SAYS (`Learner.learnRound`): the window's mean T - as survival counted it, floored where the terms
 /// are (`Options.floor_terms`) - and mean l a decision, before any floor, each over its finite rows; the
 /// episodes that ended in it (`WindowEnds`); the chunks its characters began; the regression's loss at its first step
@@ -1091,6 +1106,9 @@ pub fn Learner(comptime M: type) type {
         critic_prng: Random.DefaultPrng,
         critic_goal: []f32,
         critic_state: []f32,
+        /// The critic's road to the joints, a task each of the fleet's physics tasks (`valuesToJoints`); none without
+        /// the critic.
+        critic_tasks: []CriticRoadTask,
         rng: zn.Rng,
         /// The windows acted so far: the counter of each window's draws.
         window_number: u32 = 0,
@@ -1273,6 +1291,17 @@ pub fn Learner(comptime M: type) type {
                 .reference = reference,
                 .raw_features = try arena.alloc(f32, feature_count),
             };
+            // The critic's road to the joints, a task each of the fleet's physics tasks, where there is a critic.
+            const road_tasks: usize = if (options.critic) @max(fleet.drive_scratches.len, 1) else 0;
+            const critic_tasks: []CriticRoadTask = try arena.alloc(CriticRoadTask, road_tasks);
+            for (critic_tasks) |*task| {
+                task.* = .{
+                    .simulated = try track.State.init(arena, m.body_count),
+                    .reference = try track.ReferenceScratch.init(arena, m),
+                    .raw_features = try arena.alloc(f32, feature_count),
+                    .adjoint = try track.TrackingAdjointScratch.init(arena, m),
+                };
+            }
             const rng: zn.Rng = .init(options.seed);
             const most_chunks: usize = characters * decisions;
             const batch_rows: usize = options.policy.rows;
@@ -1332,6 +1361,7 @@ pub fn Learner(comptime M: type) type {
                 .critic_prng = critic_prng,
                 .critic_goal = try arena.alloc(f32, goal_width),
                 .critic_state = try arena.alloc(f32, feature_count),
+                .critic_tasks = critic_tasks,
                 .rng = rng,
                 .given = given,
                 .needs_chunk = try arena.alloc(bool, characters),
@@ -1596,22 +1626,64 @@ pub fn Learner(comptime M: type) type {
         /// in `window_critic.end_values`, their gradients in the conditions in `.end_condition_gradients`, each
         /// character's taken to its bodies (`supertrackConditionBackward`) and its joints (`rbt.bodyStatesBackward`)
         /// into `.end_positions` and `.end_velocities` - the characters standing where their conditions were read. A
-        /// character whose numbers are not finite is given `replacement` and no gradient. Returns how many were.
+        /// character whose numbers are not finite is given `replacement` and no gradient. The characters split among
+        /// the critic's road's tasks, on the fleet's threads and waited for, as the window's backward splits them
+        /// (`gradient.Window.backward`); without threads, one loop. Returns how many characters were replaced.
         fn valuesToJoints(
             self: *Self,
             window_critic: *resident.SimulatorCritic,
             replacement: f32,
         ) u64 {
+            const characters: usize = self.fleet.options.envs;
+            const tasks: []CriticRoadTask = self.critic_tasks;
+            const task_count: usize = tasks.len;
+            assertf(task_count > 0, @src(), "the critic's road without a task", .{});
+            for (tasks) |*task| {
+                task.replaced = 0;
+            }
+            const threads: ?Io = if (task_count > 1) self.fleet.physics_io else null;
+            if (threads) |io| {
+                var group: Io.Group = .init;
+                for (tasks, 0..) |*task, task_index| {
+                    const first: usize = task_index * characters / task_count;
+                    const end: usize = (task_index + 1) * characters / task_count;
+                    group.async(io, valuesToJointsOf, .{ self, window_critic, replacement, first, end, task });
+                }
+                group.await(io) catch |err| {
+                    assertUnreachable(@src(), "the critic's road's tasks were canceled: {s}", .{@errorName(err)});
+                };
+            } else {
+                valuesToJointsOf(self, window_critic, replacement, 0, characters, &tasks[0]);
+            }
+            var replaced: u64 = 0;
+            for (tasks) |task| {
+                replaced += task.replaced;
+            }
+            return replaced;
+        }
+
+        /// Characters [`first`, `end`)'s roads to the joints (`valuesToJoints`), in `task`'s scratch - one of its
+        /// tasks: each character's own rows written, the fleet and the critic's numbers only read.
+        fn valuesToJointsOf(
+            self: *Self,
+            window_critic: *resident.SimulatorCritic,
+            replacement: f32,
+            first: usize,
+            end: usize,
+            task: *CriticRoadTask,
+        ) void {
             const fleet: *track.Fleet = self.fleet;
-            const characters: usize = fleet.options.envs;
             const goal_width: usize = self.critic_goal.len;
             const condition_width: usize = self.window.sizes.condition_width;
             const dof_count: usize = self.window.dof_count;
             const rule: resident.FeatureRule = self.featureRule();
-            const scratch: resident.FeatureScratch = self.featureScratch();
-            const adjoint: *track.TrackingAdjointScratch = &window_critic.adjoint;
-            var replaced: u64 = 0;
-            for (0..characters) |character| {
+            const scratch: resident.FeatureScratch = .{
+                .simulated = &task.simulated,
+                .reference = &task.reference,
+                .raw_features = task.raw_features,
+            };
+            const adjoint: *track.TrackingAdjointScratch = &task.adjoint;
+            for (first..end) |character| {
                 const value: *f32 = &window_critic.end_values[character];
                 const value_gradient: []const f32 =
                     window_critic.end_condition_gradients[character * condition_width ..][0..condition_width];
@@ -1622,7 +1694,7 @@ pub fn Learner(comptime M: type) type {
                     value.* = replacement;
                     @memset(positions, 0);
                     @memset(velocities, 0);
-                    replaced += 1;
+                    task.replaced += 1;
                 } else {
                     adjoint.bodies.clear();
                     resident.supertrackConditionBackward(
@@ -1639,7 +1711,6 @@ pub fn Learner(comptime M: type) type {
                     rbt.bodyStatesBackward(fleet.m, data, adjoint.bodies, &adjoint.tree, positions, velocities);
                 }
             }
-            return replaced;
         }
 
         /// THE CRITIC's VALUE AND GRADIENT AT DECISION `decision`'s START, every character's (robotgpu_plan.md v9's
