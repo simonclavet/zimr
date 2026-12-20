@@ -273,3 +273,26 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   whole: the base colour, the emissive's cyan rings, the normals' relief. Its maps are 1024 and baseline (read by
   Python and by .NET). Checks: lint-check, test-codecs, check and tripwires 1621/1621, template-check, the corpus 23
   held. Next, M3 (mips at load), and M4 on the phone; the phone's column of M0 and M1 still waits for Simon.
+* Dec 20 (16:30) - M3, MIPS AT LOAD, on Simon's "Continue". pbr3d's `uploadMap` builds every material map's chain down
+  to 1 x 1 and samples it trilinear (`WgpuTexture.createMipmappedFromPixels`, which gains `mipmap_filter_linear`;
+  nearest stays its default, the glyph atlas's). Measured before writing it: averaging sRGB's bytes darkens - the
+  baked base colour's mips came out 0.43, 1.15, 2.33, 4.30, 6.96 and 10.21 steps darker on average at levels 1 to 6
+  than averaged in linear light (largest 54 to 61), the emissive 0.08 to 1.22, the bake's own 2048 -> 1024 halving
+  0.45 (largest 68). So one 2:1 reduction, `codecs.rgba8.halve` - colour in linear light through integer tables made
+  at compile time (an sRGB byte's light in 16 bits; the byte nearest a light from a 4,096-entry table and one
+  threshold), values as bytes, a mip level's size rounded down - replaces the mip chain's `boxDownsampleRgba8` and the
+  bake's `halvedPixels`. Values come out as before, bit for bit: the glyph atlas and the normalmap example (both
+  `rgba8_unorm`) unchanged, the helmet's three data maps byte-identical in the new bake. Its colour maps rebaked: the
+  base colour 0.46 brighter on average (predicted 0.45), the emissive 0.05 (predicted 0.07); damaged_helmet re-pinned
+  (1,626,344 bytes). Tests: a flat colour comes back its own byte, all 256, both encodings; black and white average to
+  188 in light, not the bytes' 128; values as bytes; a side of 1. Seen to fail: sRGB averaged as bytes.
+
+  The exit, on the laptop's GPU - examples/damaged_helmet/drawn_small.script: zoomed out to distance 9, turned by a
+  drag of a pixel a frame, frames saved: inside the helmet's box, the change from frame to frame over twelve frames of
+  the slow turn 2.54 before, 1.60 after - 37% less, the turn itself the rest; the still frame side by side, the
+  emissive rings whole and the lines continuous where they broke into dashes and sparkles. The cost natively: a 1024
+  map uploaded in 0.53 ms, with its chain in 3.39 ms; the whole baked helmet loaded in 101.4 ms with its mips (the
+  2048 source 371.1 ms with mips; 334 to 342 without, at M0). The page's header no longer says the helmet turns on its
+  own (a drag turns it), nor names the old build steps. Left: the cost on the phone (M4). Of five copies of one
+  reduction, the two the maps went through are now one; three still average bytes, for a later turn - the proxy
+  baker's box (tools/mesh_bake.zig), raylib's `imageMipmaps` (src/image.zig) and helmet_sw's CPU maps.

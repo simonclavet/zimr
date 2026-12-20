@@ -2,14 +2,15 @@
 //
 // The wgpu port of the GL `damaged_helmet`: the canonical Khronos "Damaged
 // Helmet" PBR glTF, rendered through `z.pbr3d` with its real materials - base
-// color, metallic-roughness, normal, occlusion and emissive maps (JPEG, decoded
-// by codecs.jpeg). It ships normals, so it skips the flat-normal synthesis. A
-// directional key light + ambient; the helmet auto-rotates so you can see the
-// whole surface. The GL version drove a catalog of toy shaders; here we use the
-// PBR renderer directly for the full materially-correct look.
+// color, metallic-roughness, normal, occlusion and emissive maps (JPEG, baked at
+// 1024 by the asset table's `damaged_helmet`, decoded by codecs.jpeg). It ships
+// normals, so it skips the flat-normal synthesis. A directional key light +
+// ambient; a drag turns the helmet, a pinch or the wheel zooms. The GL version
+// drove a catalog of toy shaders; here we use the PBR renderer directly for the
+// full materially-correct look.
 //
-// Build:      zig build wgpu-damaged-helmet
-// Standalone: zig build wgpu-damaged-helmet-standalone
+// Build:      zig build damaged-helmet -Dplatform=web -Dmode=release
+// Headless:   zig build damaged-helmet-headless [-Dscript=examples/damaged_helmet/drawn_small.script]
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const z = @import("zimr");

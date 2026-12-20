@@ -1,0 +1,48 @@
+// damaged_helmet drawn small: zoomed out to the wheel's far end (distance 9), then turned by a drag of a pixel a
+// frame - 0.46 degrees - with each frame saved, so the maps' shimmer can be seen and measured, frame against frame
+// (helmet_maps_plan.md, M3: mips at load). A mouse; 800 x 600.
+.{ .move = .{ .x = 400, .y = 300 } }
+.{ .advance = 2 }
+.{ .wheel = .{ .dy = -30 } }
+.{ .advance = 3 }
+.{ .capture_to = "helmet_small_still.png" }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .move = .{ .x = 401, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_01.png" }
+.{ .move = .{ .x = 402, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_02.png" }
+.{ .move = .{ .x = 403, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_03.png" }
+.{ .move = .{ .x = 404, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_04.png" }
+.{ .move = .{ .x = 405, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_05.png" }
+.{ .move = .{ .x = 406, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_06.png" }
+.{ .move = .{ .x = 407, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_07.png" }
+.{ .move = .{ .x = 408, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_08.png" }
+.{ .move = .{ .x = 409, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_09.png" }
+.{ .move = .{ .x = 410, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_10.png" }
+.{ .move = .{ .x = 411, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_11.png" }
+.{ .move = .{ .x = 412, .y = 300 } }
+.{ .advance = 1 }
+.{ .capture_to = "helmet_small_12.png" }
+.{ .release = .left }
+.{ .advance = 1 }

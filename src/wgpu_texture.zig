@@ -27,6 +27,7 @@ const testing_allocator = std.testing.allocator;
 const zm = @import("zm");
 const assert = zm.assert;
 const wgpu = @import("wgpu.zig");
+const rgba8 = @import("codecs.zig").rgba8;
 
 // ============================================================================
 // SECTION 1 - WgpuTexture
@@ -48,6 +49,10 @@ pub const WgpuTexture = struct {
         format: wgpu.TextureFormat = .rgba8_unorm,
         mag_filter_linear: bool = false,
         min_filter_linear: bool = false,
+        /// Between a mipmapped texture's levels (`createMipmappedFromPixels`): blend the two nearest - trilinear, what
+        /// a 3D surface wants, its texture smooth at every distance - or take the nearest one, which keeps a glyph
+        /// atlas's text sharp. A texture of one level has nothing to blend.
+        mipmap_filter_linear: bool = false,
         address_mode: wgpu.SamplerDesc.AddressMode = .clamp_to_edge,
         label: []const u8 = "texture",
     };
@@ -80,6 +85,7 @@ pub const WgpuTexture = struct {
         const sampler: wgpu.SamplerHandle = wgpu.createSampler(device, .{
             .mag_filter_linear = desc.mag_filter_linear,
             .min_filter_linear = desc.min_filter_linear,
+            .mipmap_filter_linear = desc.mipmap_filter_linear,
             .address_mode = desc.address_mode,
         });
         return .{
@@ -92,19 +98,23 @@ pub const WgpuTexture = struct {
         };
     }
 
-    /// Like `createFromPixels`, but builds a full CPU mip chain (2x2 box
-    /// downsample per level) and uploads every level. WebGPU has no
-    /// `generateMipmap`, so we precompute the chain here. This keeps a glyph
-    /// atlas crisp when MINIFIED (small on-screen text drawn from an oversampled
-    /// atlas): plain bilinear undersamples past 2x reduction and aliases; mip
-    /// selection picks a level close to the on-screen size.
+    /// Like `createFromPixels`, but builds a full CPU mip chain and uploads every
+    /// level. WebGPU has no `generateMipmap`, so we precompute the chain here:
+    /// each level the one above halved by `codecs.rgba8.halve` - in linear light
+    /// for an sRGB format, as a GPU's own filtering averages, since averaging
+    /// the encoded bytes darkens (the helmet's base colour, three levels down,
+    /// 2.3 steps on average). Minified, plain bilinear undersamples past a 2x
+    /// reduction and aliases - a glyph atlas's small text, a 3D map far away;
+    /// mip selection picks a level close to the on-screen size.
     ///
-    /// Filtering is BILINEAR within a level but NEAREST across levels
-    /// (`mipmap_filter_linear = false`): trilinear blends two mip levels on every
-    /// texel, which visibly SOFTENS text even near 1:1 (it always mixes in the
-    /// half-resolution level). Hard mip selection snaps to the single level
-    /// closest to the on-screen size, so glyphs stay sharp; there's no animated
-    /// scale here to make level transitions "pop". RGBA8 only.
+    /// Filtering is BILINEAR within a level, and across levels as
+    /// `desc.mipmap_filter_linear` says. NEAREST by default, for a glyph atlas:
+    /// trilinear blends two mip levels on every texel, which visibly SOFTENS
+    /// text even near 1:1 (it always mixes in the half-resolution level), while
+    /// hard mip selection snaps to the single level closest to the on-screen
+    /// size, so glyphs stay sharp. TRILINEAR for a 3D surface seen at every
+    /// distance (pbr3d's material maps), where a hard switch between levels
+    /// shows as a seam across the surface. RGBA8 only.
     pub fn createMipmappedFromPixels(
         gpa: Allocator,
         device: wgpu.DeviceHandle,
@@ -130,14 +140,18 @@ pub const WgpuTexture = struct {
         var cur: []const u8 = desc.pixels;
         var cur_owned: ?[]u8 = null;
         defer if (cur_owned) |b| gpa.free(b);
+        const encoding: rgba8.Encoding = switch (desc.format) {
+            .rgba8_unorm_srgb, .bgra8_unorm_srgb => .srgb,
+            else => .linear,
+        };
         var w: u32 = desc.width;
         var h: u32 = desc.height;
         var level: u32 = 1;
         while (level < mip_count) : (level += 1) {
-            const nw: u32 = @max(w >> 1, 1);
-            const nh: u32 = @max(h >> 1, 1);
+            const nw: u32 = rgba8.halvedSide(w);
+            const nh: u32 = rgba8.halvedSide(h);
             const next: []u8 = try gpa.alloc(u8, nw * nh * 4);
-            boxDownsampleRgba8(cur, w, h, next, nw, nh);
+            rgba8.halve(cur, w, h, encoding, next);
             wgpu.queueWriteTextureLevel(queue, tex, nw, nh, nw * 4, next, level);
             if (cur_owned) |b| {
                 gpa.free(b);
@@ -152,7 +166,7 @@ pub const WgpuTexture = struct {
         const sampler: wgpu.SamplerHandle = wgpu.createSampler(device, .{
             .mag_filter_linear = true,
             .min_filter_linear = true,
-            .mipmap_filter_linear = false,
+            .mipmap_filter_linear = desc.mipmap_filter_linear,
             .address_mode = desc.address_mode,
         });
         return .{
@@ -173,41 +187,6 @@ pub const WgpuTexture = struct {
             levels += 1;
         }
         return levels;
-    }
-
-    /// 2x2 box-average `src` (swxsh, RGBA8) into `dst` (dwxdh, RGBA8). When a
-    /// dimension is odd the extra edge row/column is dropped (dw=sw/2 etc.),
-    /// which is the standard mip reduction and imperceptible for a glyph atlas.
-    fn boxDownsampleRgba8(
-        src: []const u8,
-        sw: u32,
-        sh: u32,
-        dst: []u8,
-        dw: u32,
-        dh: u32,
-    ) void {
-        var y: u32 = 0;
-        while (y < dh) : (y += 1) {
-            const sy0: u32 = @min(y * 2, sh - 1);
-            const sy1: u32 = @min(sy0 + 1, sh - 1);
-            var x: u32 = 0;
-            while (x < dw) : (x += 1) {
-                const sx0: u32 = @min(x * 2, sw - 1);
-                const sx1: u32 = @min(sx0 + 1, sw - 1);
-                const p00: usize = (sy0 * sw + sx0) * 4;
-                const p01: usize = (sy0 * sw + sx1) * 4;
-                const p10: usize = (sy1 * sw + sx0) * 4;
-                const p11: usize = (sy1 * sw + sx1) * 4;
-                const o: usize = (y * dw + x) * 4;
-                inline for (0..4) |ch| {
-                    const sum: u32 = @as(u32, src[p00 + ch]) +
-                        @as(u32, src[p01 + ch]) +
-                        @as(u32, src[p10 + ch]) +
-                        @as(u32, src[p11 + ch]);
-                    dst[o + ch] = @intCast((sum + 2) / 4);
-                }
-            }
-        }
     }
 
     /// Re-upload RGBA8 pixels into this texture IN PLACE - no new GPU texture/

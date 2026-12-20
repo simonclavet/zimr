@@ -181,6 +181,37 @@ fn uploadBakedHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
     return uploadBaseColorOf(gpa, f, baked_helmet_glb);
 }
 
+/// `glb`'s base colour uploaded as `pbr3d.Renderer.loadGltf` uploads a map since the helmet plan's M3: its mip chain
+/// built on the CPU (`codecs.rgba8.halve`, in linear light for this sRGB map) and every level written - its decode
+/// made before the clock starts.
+fn uploadMipmappedBaseColorOf(gpa: Allocator, f: *z.Frame, glb: []const u8) !f64 {
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, glb);
+    defer document.deinit();
+    const material: ?codecs.gltf.Material = pbr3d.firstPrimitiveMaterial(document);
+    const decoded: pbr3d.DecodedMap = pbr3d.decodeMaterialMap(gpa, document, material, .base_color) orelse
+        return error.MapNotDecoded;
+    defer decoded.deinit(gpa);
+    const started: f64 = z.monotonicMilliseconds();
+    var texture: z.WgpuTexture = try .createMipmappedFromPixels(gpa, f.gpu.device, f.gpu.queue, .{
+        .pixels = decoded.pixels,
+        .width = decoded.width,
+        .height = decoded.height,
+        .format = .rgba8_unorm_srgb,
+        .mag_filter_linear = true,
+        .min_filter_linear = true,
+        .mipmap_filter_linear = true,
+        .address_mode = .repeat,
+        .label = "asset_costs_map_mipmapped",
+    });
+    const finished: f64 = z.monotonicMilliseconds();
+    texture.deinit();
+    return finished - started;
+}
+
+fn uploadBakedHelmetMapWithMips(gpa: Allocator, f: *z.Frame) !f64 {
+    return uploadMipmappedBaseColorOf(gpa, f, baked_helmet_glb);
+}
+
 /// The PBR renderer the helmet pages make at their start (damaged_helmet's and pbr_demo's `initState`).
 fn helmetRenderer(gpa: Allocator, f: *z.Frame) !pbr3d.Renderer {
     const gpu: *z.GpuFrame = f.gpu;
@@ -402,6 +433,11 @@ const page_measurements = [_]Measurement{
     .{ .label = "JPEG decode - base colour, again", .asset_bytes = helmet_glb.len, .run = decodeHelmetBaseColorAgain },
     .{ .label = "map upload - 2048 x 2048, one level", .asset_bytes = helmet_glb.len, .run = uploadHelmetMap },
     .{ .label = "map upload - 1024 x 1024, baked", .asset_bytes = baked_helmet_glb.len, .run = uploadBakedHelmetMap },
+    .{
+        .label = "map upload - 1024 + mip chain",
+        .asset_bytes = baked_helmet_glb.len,
+        .run = uploadBakedHelmetMapWithMips,
+    },
     .{ .label = "PBR renderer - the helmet pages'", .asset_bytes = 0, .run = makeHelmetRenderer },
     .{ .label = "glTF load, whole - maps at 2048", .asset_bytes = helmet_glb.len, .run = loadHelmetWhole },
     .{

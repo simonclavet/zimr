@@ -63,6 +63,7 @@ const _i64 = zm._i64;
 const _u32 = zm._u32;
 const _u8 = zm._u8;
 const _usize = zm._usize;
+const pow = zm.pow;
 
 /// The render-side types (`Mesh`, `Color`, ...) the loaders hand back.
 /// Re-exported so out-of-module consumers (e.g. the `mesh_bake` build
@@ -11837,6 +11838,190 @@ pub const audio = struct {
     }
 };
 
+/// RGBA8 pixels made smaller: the one 2:1 reduction that the engine's mip chains
+/// (`WgpuTexture.createMipmappedFromPixels`) and the model baker (`gltf.bakeImages`) share, so a map baked smaller and
+/// a map's mip levels are averaged alike (helmet_maps_plan.md, M3).
+pub const rgba8 = struct {
+    /// How an image's bytes encode its values, which decides how they are averaged: sRGB colour - gamma-encoded, so
+    /// averaged in linear light, as a GPU filters it - or values averaged as they are: normals, metallic/roughness,
+    /// occlusion, a glyph's coverage. Averaged as bytes, sRGB colour darkens: the helmet's base colour came out 2.3
+    /// steps darker on average three levels down, 10 at six (measured Dec 20).
+    pub const Encoding = enum { srgb, linear };
+
+    /// A mip level's side below `side`: half, rounded down, and at least 1.
+    pub fn halvedSide(side: u32) u32 {
+        return @max(side / 2, 1);
+    }
+
+    /// sRGB's decoding of one channel (IEC 61966-2-1): encoded 0 to 1 into linear light 0 to 1.
+    fn srgbToLight(encoded: f64) f64 {
+        if (encoded <= 0.04045) {
+            return encoded / 12.92;
+        }
+        return pow((encoded + 0.055) / 1.055, 2.4);
+    }
+
+    /// Light's full scale in the tables below: 16 bits, finer than an sRGB byte's step everywhere (about 20 near
+    /// black, more above).
+    const light_scale: f64 = 65535.0;
+
+    /// Each sRGB byte's linear light, 0 to `light_scale`.
+    const light_of_byte: [256]u16 = table: {
+        @setEvalBranchQuota(100_000);
+        var table: [256]u16 = undefined;
+        for (&table, 0..) |*light, byte| {
+            light.* = @round(srgbToLight(_f64(byte) / 255.0) * light_scale);
+        }
+        break :table table;
+    };
+
+    /// The light where byte b + 1 begins: halfway, in sRGB, between b and b + 1. A light rounds to the nearest byte by
+    /// counting the thresholds it reaches.
+    const byte_thresholds: [255]u16 = table: {
+        @setEvalBranchQuota(100_000);
+        var table: [255]u16 = undefined;
+        for (&table, 0..) |*threshold, byte| {
+            threshold.* = @round(srgbToLight((_f64(byte) + 0.5) / 255.0) * light_scale);
+        }
+        break :table table;
+    };
+
+    /// The byte that the light of a bucket - light's top 12 bits - begins at: the thresholds its lowest light reaches.
+    /// A bucket spans 16 of light's steps and no two thresholds lie closer than about 20, so a light in it rounds to
+    /// this byte or the next.
+    const byte_of_bucket: [4096]u8 = table: {
+        @setEvalBranchQuota(100_000);
+        var table: [4096]u8 = undefined;
+        var byte: usize = 0;
+        for (&table, 0..) |*bucket_byte, bucket| {
+            const lowest_light: usize = bucket * 16;
+            while (byte < 255 and byte_thresholds[byte] <= lowest_light) {
+                byte += 1;
+            }
+            bucket_byte.* = byte;
+        }
+        break :table table;
+    };
+
+    /// The sRGB byte nearest `light`.
+    fn byteOfLight(light: u16) u8 {
+        var byte: u8 = byte_of_bucket[light >> 4];
+        const reaches_next: bool = byte < 255 and light >= byte_thresholds[byte];
+        if (reaches_next) {
+            byte += 1;
+        }
+        return byte;
+    }
+
+    /// `pixels` - `width` x `height` RGBA8 - halved into `out_pixels`, `halvedSide` of each side, 4 bytes a texel:
+    /// each texel the rounded mean of the two by two it covers, its colour channels in linear light when `encoding` is
+    /// `.srgb`, its alpha and every `.linear` channel as they are. An odd last row or column is left out, as a mip
+    /// chain's is; a side of 1 stays 1, its texels counted twice.
+    pub fn halve(
+        pixels: []const u8,
+        width: u32,
+        height: u32,
+        encoding: Encoding,
+        out_pixels: []u8,
+    ) void {
+        const source_width: usize = _usize(width);
+        const source_height: usize = _usize(height);
+        const half_width: usize = _usize(halvedSide(width));
+        const half_height: usize = _usize(halvedSide(height));
+        const sizes_fit: bool = pixels.len == source_width * source_height * 4 and
+            out_pixels.len == half_width * half_height * 4;
+        assertf(sizes_fit, @src(), "rgba8.halve: {d} bytes for {d} x {d}, {d} for the half", .{
+            pixels.len,
+            width,
+            height,
+            out_pixels.len,
+        });
+        for (0..half_height) |row| {
+            const top: usize = @min(row * 2, source_height - 1);
+            const bottom: usize = @min(top + 1, source_height - 1);
+            for (0..half_width) |column| {
+                const left: usize = @min(column * 2, source_width - 1);
+                const right: usize = @min(left + 1, source_width - 1);
+                const top_left: usize = (top * source_width + left) * 4;
+                const top_right: usize = (top * source_width + right) * 4;
+                const bottom_left: usize = (bottom * source_width + left) * 4;
+                const bottom_right: usize = (bottom * source_width + right) * 4;
+                const out_texel: usize = (row * half_width + column) * 4;
+                for (0..4) |channel| {
+                    const is_colour_in_light: bool = encoding == .srgb and channel < 3;
+                    if (is_colour_in_light) {
+                        const light_sum: u32 = _u32(light_of_byte[pixels[top_left + channel]]) +
+                            light_of_byte[pixels[top_right + channel]] +
+                            light_of_byte[pixels[bottom_left + channel]] +
+                            light_of_byte[pixels[bottom_right + channel]];
+                        out_pixels[out_texel + channel] = byteOfLight(@intCast((light_sum + 2) / 4));
+                    } else {
+                        const byte_sum: u32 = _u32(pixels[top_left + channel]) + pixels[top_right + channel] +
+                            pixels[bottom_left + channel] + pixels[bottom_right + channel];
+                        out_pixels[out_texel + channel] = _u8((byte_sum + 2) / 4);
+                    }
+                }
+            }
+        }
+    }
+
+    test "rgba8.halve: values averaged as they are - each texel the rounded mean of its two by two" {
+        // 3 x 2 halves to 1 x 1: the odd last column is left out, as a mip chain leaves it.
+        const pixels = [_]u8{
+            10, 20, 30, 255, 11, 21, 31, 255, 200, 100, 0, 255,
+            12, 22, 32, 255, 13, 23, 33, 255, 100, 50,  1, 255,
+        };
+        var half: [4]u8 = undefined;
+        halve(&pixels, 3, 2, .linear, &half);
+        // (10 + 11 + 12 + 13 + 2) / 4 = 12, and so on.
+        const expected = [_]u8{ 12, 22, 32, 255 };
+        try expectEqualSlices(u8, &expected, &half);
+    }
+
+    test "rgba8.halve: sRGB colour averaged in light - black and white make 188, not 128 - and alpha as it is" {
+        const pixels = [_]u8{
+            0, 0, 0, 0,   255, 255, 255, 0,
+            0, 0, 0, 255, 255, 255, 255, 255,
+        };
+        var half: [4]u8 = undefined;
+        halve(&pixels, 2, 2, .srgb, &half);
+        // Half of white's light is 0.5, which sRGB writes as 0.7354 - 187.5 of 255, so 188. The bytes' own mean, 128,
+        // is a fifth of white's light. The alpha's mean is the bytes': (0 + 0 + 255 + 255 + 2) / 4 = 128.
+        const expected = [_]u8{ 188, 188, 188, 128 };
+        try expectEqualSlices(u8, &expected, &half);
+    }
+
+    test "rgba8.halve: a flat colour comes back the byte it was - all 256 of them, sRGB and values alike" {
+        for (0..256) |byte_index| {
+            const byte: u8 = @intCast(byte_index);
+            const pixels: [16]u8 = @splat(byte);
+            const expected: [4]u8 = @splat(byte);
+            for ([_]Encoding{ .srgb, .linear }) |encoding| {
+                var half: [4]u8 = undefined;
+                halve(&pixels, 2, 2, encoding, &half);
+                try expectEqualSlices(u8, &expected, &half);
+            }
+        }
+    }
+
+    test "rgba8.halve: a side of 1 stays 1, its texels counted twice" {
+        // 1 x 4 halves to 1 x 2: each texel the mean of a column of two, each counted twice.
+        const pixels = [_]u8{
+            0,  0,  0,  0,
+            20, 20, 20, 20,
+            40, 40, 40, 40,
+            61, 61, 61, 61,
+        };
+        var half: [8]u8 = undefined;
+        halve(&pixels, 1, 4, .linear, &half);
+        // (0 + 0 + 20 + 20 + 2) / 4 = 10; (40 + 40 + 61 + 61 + 2) / 4 = 51.
+        const expected = [_]u8{ 10, 10, 10, 10, 51, 51, 51, 51 };
+        try expectEqualSlices(u8, &expected, &half);
+        try std.testing.expectEqual(@as(u32, 1), halvedSide(1));
+        try std.testing.expectEqual(@as(u32, 2), halvedSide(5));
+    }
+};
+
 pub const gltf = struct {
     const std_mod = std;
     const types_mod = types;
@@ -13161,47 +13346,29 @@ pub const gltf = struct {
         height: u32,
     };
 
-    /// `image` at half its width and height, each rounded up: each texel the rounded mean of the two by two it covers,
-    /// an odd last row or column standing in twice for its missing neighbour. From `gpa`, the caller's.
-    fn halvedPixels(gpa: Allocator, image: Pixels) Allocator.Error!Pixels {
-        const width: usize = _usize(image.width);
-        const height: usize = _usize(image.height);
-        const half_width: usize = (width + 1) / 2;
-        const half_height: usize = (height + 1) / 2;
-        const half: []u8 = try gpa.alloc(u8, half_width * half_height * 4);
-        for (0..half_height) |row| {
-            const top: usize = row * 2;
-            const bottom: usize = @min(top + 1, height - 1);
-            for (0..half_width) |column| {
-                const left: usize = column * 2;
-                const right: usize = @min(left + 1, width - 1);
-                for (0..4) |channel| {
-                    const sum: u32 = _u32(image.pixels[(top * width + left) * 4 + channel]) +
-                        image.pixels[(top * width + right) * 4 + channel] +
-                        image.pixels[(bottom * width + left) * 4 + channel] +
-                        image.pixels[(bottom * width + right) * 4 + channel];
-                    half[(row * half_width + column) * 4 + channel] = _u8((sum + 2) / 4);
-                }
-            }
-        }
-        return .{ .pixels = half, .width = _u32(half_width), .height = _u32(half_height) };
-    }
-
     /// The chroma a JPEG keeps for `use`: halved for an image shown only as colour, full for every other.
     fn chromaFor(use: ImageUse) jpeg.Chroma {
         const is_colour_only: bool = use.colour and !use.data;
         return if (is_colour_only) .halved else .full;
     }
 
-    /// One image's bytes made smaller as `bake` says: decoded, halved until its longest edge fits `bake.map_edge`, and
-    /// written again in its own format - a JPEG with `chroma`, a PNG as PNG. `original` itself when it fits already and
-    /// is not a progressive JPEG, and when it is neither JPEG nor PNG. The bytes written are from `arena`.
+    /// How an image's values are encoded, for `use`: glTF's colour maps - a base colour, an emissive map - are sRGB,
+    /// every other map holds values (`rgba8.Encoding`); an image shown both ways is taken as values.
+    fn encodingFor(use: ImageUse) rgba8.Encoding {
+        const is_colour_only: bool = use.colour and !use.data;
+        return if (is_colour_only) .srgb else .linear;
+    }
+
+    /// One image's bytes made smaller as `bake` says: decoded, halved until its longest edge fits `bake.map_edge`
+    /// (`rgba8.halve`: a colour map in linear light, each side rounded down), and written again in its own format - a
+    /// JPEG with the chroma its `use` asks for, a PNG as PNG. `original` itself when it fits already and is not a
+    /// progressive JPEG, and when it is neither JPEG nor PNG. The bytes written are from `arena`.
     fn bakeImage(
         gpa: Allocator,
         arena: Allocator,
         original: []const u8,
         bake: ImageBake,
-        chroma: jpeg.Chroma,
+        use: ImageUse,
     ) BakeError![]const u8 {
         const is_png: bool = original.len >= png.png_signature.len and
             std_mod.mem.eql(u8, original[0..png.png_signature.len], &png.png_signature);
@@ -13223,16 +13390,19 @@ pub const gltf = struct {
             return original;
         }
         while (@max(image.width, image.height) > bake.map_edge) {
-            const half: Pixels = try halvedPixels(gpa, image);
+            const half_width: u32 = rgba8.halvedSide(image.width);
+            const half_height: u32 = rgba8.halvedSide(image.height);
+            const half_pixels: []u8 = try gpa.alloc(u8, _usize(half_width) * _usize(half_height) * 4);
+            rgba8.halve(image.pixels, image.width, image.height, encodingFor(use), half_pixels);
             gpa.free(image.pixels);
-            image = half;
+            image = .{ .pixels = half_pixels, .width = half_width, .height = half_height };
         }
         if (is_png) {
             return png.encode(arena, image.pixels, image.width, image.height);
         }
         return jpeg.encode(arena, image.pixels, image.width, image.height, .{
             .quality = bake.quality,
-            .chroma = chroma,
+            .chroma = chromaFor(use),
         });
     }
 
@@ -13303,7 +13473,7 @@ pub const gltf = struct {
             }
             const original: []const u8 = bin[offset..][0..byte_length];
             const bytes: []const u8 = if (view_use) |use|
-                try bakeImage(gpa, arena, original, bake, chromaFor(use))
+                try bakeImage(gpa, arena, original, bake, use)
             else
                 original;
             const aligned_offset: usize = std_mod.mem.alignForward(usize, new_bin.items.len, 4);
@@ -13523,22 +13693,6 @@ pub const gltf = struct {
         const viewless: []u8 = try writeGlb(ta, "{\"asset\":{\"version\":\"2.0\"}}", &.{});
         defer ta.free(viewless);
         try std_mod.testing.expectError(Error.MissingRequiredField, bakeImages(ta, viewless, .{ .map_edge = 32 }));
-    }
-
-    test "gltf.halvedPixels: each texel the rounded mean of the two by two it covers, an odd edge counted twice" {
-        const ta: Allocator = std_mod.testing.allocator;
-        // 3 x 2: the right column has no neighbour, so it is averaged with itself.
-        var pixels = [_]u8{
-            10, 20, 30, 255, 11, 21, 31, 255, 200, 100, 0, 255,
-            12, 22, 32, 255, 13, 23, 33, 255, 100, 50,  1, 255,
-        };
-        const half: Pixels = try halvedPixels(ta, .{ .pixels = &pixels, .width = 3, .height = 2 });
-        defer ta.free(half.pixels);
-        try std_mod.testing.expectEqual(@as(u32, 2), half.width);
-        try std_mod.testing.expectEqual(@as(u32, 1), half.height);
-        // (10 + 11 + 12 + 13 + 2) / 4 = 12 ... and (200 + 200 + 100 + 100 + 2) / 4 = 150.
-        const expected = [_]u8{ 12, 22, 32, 255, 150, 75, 1, 255 };
-        try std_mod.testing.expectEqualSlices(u8, &expected, half.pixels);
     }
 
     test "gltf.parseJson: bufferViews populated" {

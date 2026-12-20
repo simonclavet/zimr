@@ -6692,11 +6692,11 @@ pub const pbr3d = struct {
             }
 
             // Each slot resolves its own format + fallback inside resolveMap.
-            material.base_color = self.resolveMap(document, source_material, .base_color);
-            material.metallic_roughness = self.resolveMap(document, source_material, .metallic_roughness);
-            material.normal = self.resolveMap(document, source_material, .normal);
-            material.occlusion = self.resolveMap(document, source_material, .occlusion);
-            material.emissive = self.resolveMap(document, source_material, .emissive);
+            material.base_color = try self.resolveMap(document, source_material, .base_color);
+            material.metallic_roughness = try self.resolveMap(document, source_material, .metallic_roughness);
+            material.normal = try self.resolveMap(document, source_material, .normal);
+            material.occlusion = try self.resolveMap(document, source_material, .occlusion);
+            material.emissive = try self.resolveMap(document, source_material, .emissive);
 
             const material_bind_group: wgpu.BindGroupHandle = try self.buildMaterialBindGroup(material);
 
@@ -7214,15 +7214,15 @@ pub const pbr3d = struct {
         // Texture resolution
         // ------------------------------------------------------------------------
 
-        /// Decode the embedded image a material slot points at and upload it, or
-        /// return `fallback` when the slot is unset / points at an external or
-        /// undecodable image.
+        /// Decode the embedded image a material slot points at and upload it with its
+        /// mip chain, or return `fallback` when the slot is unset / points at an
+        /// external or undecodable image.
         fn resolveMap(
             self: *Renderer,
             document: codecs.gltf.Data,
             source_material: ?codecs.gltf.Material,
             slot: MaterialSlot,
-        ) WgpuTexture {
+        ) Allocator.Error!WgpuTexture {
             // ClearColor maps decode as sRGB; the data maps (MR / normal / AO) stay linear.
             const format: wgpu.TextureFormat = switch (slot) {
                 .base_color, .emissive => .rgba8_unorm_srgb,
@@ -7243,20 +7243,25 @@ pub const pbr3d = struct {
             return self.uploadMap(decoded.pixels, decoded.width, decoded.height, format);
         }
 
+        /// A material map uploaded with every level down to 1 x 1 and sampled
+        /// trilinear (helmet_maps_plan.md, M3): a map drawn small reads the level
+        /// near its size on screen instead of aliasing through the full one - a
+        /// third more to upload, the shimmer of a far helmet gone.
         fn uploadMap(
             self: *Renderer,
             pixels: []const u8,
             width: u32,
             height: u32,
             format: wgpu.TextureFormat,
-        ) WgpuTexture {
-            return WgpuTexture.createFromPixels(self.device, self.queue, .{
+        ) Allocator.Error!WgpuTexture {
+            return WgpuTexture.createMipmappedFromPixels(self.gpa, self.device, self.queue, .{
                 .pixels = pixels,
                 .width = width,
                 .height = height,
                 .format = format,
                 .mag_filter_linear = true,
                 .min_filter_linear = true,
+                .mipmap_filter_linear = true,
                 .address_mode = .repeat, // glTF UVs may tile (the helmet's V runs [1,2])
                 .label = "pbr3d_map",
             });
