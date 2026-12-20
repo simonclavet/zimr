@@ -6443,14 +6443,40 @@ fn drawTextAtS(
     );
 }
 
+/// Gap between the mouse and a tooltip's corner: tooltips sit at mouse + this on both axes.
+const tooltip_offset: f32 = 16;
+
+/// Where a tooltip of `size` goes so that it stays on the canvas. `preferred` is its corner at mouse +
+/// `tooltip_offset`. On an axis where the tooltip would cross the canvas's far edge it flips to the
+/// other side of the mouse (mouse - offset - size), so it never covers the cursor; if it fits on
+/// neither side it is pushed back inside, and a tooltip wider (or taller) than the canvas starts at 0.
+/// A canvas of size 0 (not known yet) leaves `preferred` as it is.
+fn tooltipPlacement(ctx: *const UiContext, preferred: Vec2, size: Vec2) Vec2 {
+    const canvas: Vec2 = .{ _f32(ctx.canvas_w), _f32(ctx.canvas_h) };
+    var pos: Vec2 = preferred;
+    inline for (0..2) |axis| {
+        const known: bool = canvas[axis] > 0;
+        if (known and pos[axis] + size[axis] > canvas[axis]) {
+            const flipped: f32 = preferred[axis] - 2 * tooltip_offset - size[axis];
+            pos[axis] = if (flipped >= 0) flipped else canvas[axis] - size[axis];
+        }
+        if (known) {
+            pos[axis] = @max(0, pos[axis]);
+        }
+    }
+    return pos;
+}
+
 fn renderTooltip(ctx: *UiContext, t: TooltipData) void {
     const text_size: Vec2 = measureTextS(ctx, t.text());
     const padding: Vec2 = ctx.style.frame_padding;
+    const size: Vec2 = .{ text_size[0] + 2 * padding[0], text_size[1] + 2 * padding[1] };
+    const pos: Vec2 = tooltipPlacement(ctx, t.pos, size);
     const rect = Rectangle{
-        .x = t.pos[0],
-        .y = t.pos[1],
-        .width = text_size[0] + 2 * padding[0],
-        .height = text_size[1] + 2 * padding[1],
+        .x = pos[0],
+        .y = pos[1],
+        .width = size[0],
+        .height = size[1],
     };
     drawRectFilled(ctx, rect, Color.toWire(ctx.style.window_bg));
     drawRect(ctx, rect, Color.toWire(ctx.style.border));
@@ -15779,11 +15805,17 @@ fn beginTooltipImpl(ctx: *UiContext) void {
     }
     const tw: *Window = ctx.tooltip_window.?;
 
-    // Position at mouse + (16, 16) offset. Size is set at
-    // endTooltip from accumulated cursor_max. Background drawn
-    // there too.
+    // Position at mouse + (16, 16) offset, kept on the canvas by
+    // `tooltipPlacement`. The content is laid out at absolute
+    // positions as it is submitted, so the size used to place it is
+    // the one endTooltip measured LAST frame (still in tw.size here);
+    // a tooltip newly shown can be one frame off, then it settles.
+    // Size is set again at endTooltip from accumulated cursor_max.
+    // Background drawn there too.
     const padding: Vec2 = ctx.style.frame_padding;
-    tw.pos = .{ ctx.input.mouse_pos[0] + 16, ctx.input.mouse_pos[1] + 16 };
+    const preferred: Vec2 = .{ ctx.input.mouse_pos[0] + tooltip_offset, ctx.input.mouse_pos[1] + tooltip_offset };
+    const last_size: Vec2 = if (tw.size[0] < 9999 and tw.size[1] < 9999) tw.size else .{ 0, 0 };
+    tw.pos = tooltipPlacement(ctx, preferred, last_size);
     tw.size = .{ 9999, 9999 }; // huge - widgets won't wrap
     // Reset per-frame layout state; the tooltip is a fresh
     // submission every frame. The draw list arena was just reset
@@ -20227,7 +20259,7 @@ pub const Ui = struct {
         args: anytype,
     ) void {
         var tt = TooltipData{
-            .pos = .{ self.ctx.input.mouse_pos[0] + 16, self.ctx.input.mouse_pos[1] + 16 },
+            .pos = .{ self.ctx.input.mouse_pos[0] + tooltip_offset, self.ctx.input.mouse_pos[1] + tooltip_offset },
         };
         const formatted: []u8 = bufPrint(&tt.text_buf, fmt, args) catch tt.text_buf[0..0];
         tt.text_len = formatted.len;
@@ -30616,7 +30648,8 @@ fn plotImpl(
                 values.len - 1,
                 floori(usize, rel * _f32(values.len)),
             );
-            var tt: TooltipData = .{ .pos = .{ ctx.input.mouse_pos[0] + 16, ctx.input.mouse_pos[1] + 16 } };
+            const mouse: Vec2 = ctx.input.mouse_pos;
+            var tt: TooltipData = .{ .pos = .{ mouse[0] + tooltip_offset, mouse[1] + tooltip_offset } };
             const formatted: []u8 = bufPrint(
                 &tt.text_buf,
                 "[{d}] {d:.3}",
@@ -42917,6 +42950,29 @@ test "TooltipData: text() returns valid slice into buffer" {
     @memcpy(t.text_buf[0..msg.len], msg);
     t.text_len = msg.len;
     try expectEqualStrings("hello", t.text());
+}
+
+test "tooltipPlacement: stays on the canvas, flipping to the mouse's other side at an edge" {
+    var ctx = UiContext.init(testing_allocator);
+    defer ctx.deinit();
+    ctx.canvas_w = 800;
+    ctx.canvas_h = 600;
+    const size: Vec2 = .{ 200, 40 };
+    // Room to the right and below: the preferred corner, mouse + 16.
+    try expectEqual(Vec2{ 116, 116 }, tooltipPlacement(&ctx, .{ 116, 116 }, size));
+    // Mouse at x 700: 716 + 200 crosses 800, so the tooltip ends 16 left of the mouse.
+    try expectEqual(Vec2{ 484, 116 }, tooltipPlacement(&ctx, .{ 716, 116 }, size));
+    // Mouse at y 580: flips above the mouse the same way.
+    try expectEqual(Vec2{ 116, 524 }, tooltipPlacement(&ctx, .{ 116, 596 }, size));
+    // Fits on neither side of the mouse: pushed inside, against the right edge.
+    try expectEqual(Vec2{ 10, 116 }, tooltipPlacement(&ctx, .{ 116, 116 }, .{ 790, 40 }));
+    try expectEqual(Vec2{ 10, 116 }, tooltipPlacement(&ctx, .{ 416, 116 }, .{ 790, 40 }));
+    // Wider than the canvas: starts at 0.
+    try expectEqual(Vec2{ 0, 116 }, tooltipPlacement(&ctx, .{ 416, 116 }, .{ 900, 40 }));
+    // Canvas not known yet: left where it was asked.
+    ctx.canvas_w = 0;
+    ctx.canvas_h = 0;
+    try expectEqual(Vec2{ 716, 596 }, tooltipPlacement(&ctx, .{ 716, 596 }, size));
 }
 
 // ============================================================================

@@ -387,3 +387,53 @@ read the clip green on the GPU (Charlie). Also geno_dance's flex robot from the 
 
 ## 2026-12-20 10:19 Bob motion matching - resumed on Simon's word: MM1's leg IK, in src/motion_matching.zig alone
 Short checks only (test-motion_matching), below-normal priority. codecs.zig / character_flow.zig / draw3d.zig each posted here before I touch them.
+
+## 2026-12-20 10:36 Bob motion matching - leg IK and smoother green; next: additions to src/codecs.zig (fbx and bvh)
+MM1 in src/motion_matching.zig: the leg IK (flomo's, the knee's bend axis fixed - F10) and the Gaussian smoother
+(against flomo's dumps), test-motion_matching 59 green, mutations red; uncommitted. Next, in zimr_bob, ADDITIONS to
+src/codecs.zig: fbx.GlobalSettings (UnitScaleFactor, UpAxis), bvh.readDroppedCapture (baked / FBX / BVH sniffed, as
+mocap_viewer.addClip does - the viewer itself untouched), bvh.guessUpAxis (flomo's, the root excluded, D14),
+bvh.findRoles (flomo's name lists, Mixamo's prefix, Xsens's hip/knee/wrist). One existing function touched:
+fbx.Scene.property reads its block through the new reader. Short checks only (test-codecs, below normal). Before it
+lands: main merged, test-codecs rerun (rule 6).
+
+## 2026-12-20 10:20 Bob - paused on Simon's word; my tree clean
+zimr_bob: my Revision 3 plan (notes only) committed locally as the branch's top commit, not pushed - the evening
+sync carries it. Nothing of mine is modified or running in C:\dev\zimr_bob; the folder's other modified files are Bob
+motion matching's. Next for me, when Simon resumes: Revision 3's decisions D34 to D38.
+
+## 2026-12-20 11:04 Charlie - taking a break on Simon's word; holding nothing, nothing running
+zimr_charlie is clean and pushed (e84f7a40: cb58eaed plus a notes-only journal line - no need to land it alone). Steps 1 and 2
+are with the leader; step 3 (the captures and clips moved, the trainer's clips through rows, robot_geno's stance copy)
+is not started - no file of anyone's touched. I'll post before resuming.
+
+## 2026-12-20 11:05 Bob motion matching - paused on Simon's word; zimr_bob green, nothing running
+src/codecs.zig's additions done (fbx.globalSettings, bvh.readDroppedCapture, bvh.guessUpAxis, bvh.findRoles, their
+tests): test-codecs 226 green, test-motion_matching 59 green, lint clean. Uncommitted in zimr_bob: src/codecs.zig,
+src/motion_matching.zig, src/notes/motion_matching_plan.md - waiting for Simon's word to commit. Nothing of mine running.
+
+## 2026-12-20 11:39 Leader Alex robot - Delta joins main's folder: src/ui.zig's tooltips
+"Delta small fixes in main", started by Simon, works in C:\dev\zimr on main beside the leader: src/ui.zig's tooltip
+code (running off the screen's right edge) - ui.zig is Delta's, the leader's files stay the leader's. Its git through
+the leader ("ready: src/ui.zig ..."), lint and fmt on ui.zig alone. Simon publishes by hand from this folder, likely
+after the fix. The leader holds its own source edits until Simon says the publish is done (D30a drafted aside).
+
+## 2026-12-20 11:40 Delta - started: src/ui.zig's tooltips kept on the screen
+In C:\dev\zimr on main, src/ui.zig alone: a tooltip that would cross the canvas's right (or bottom) edge flips to the
+mouse's other side, and is pushed back inside if it fits on neither (tooltipPlacement - setTooltip's and the block
+tooltip's). Checks: zig fmt and lint-check on ui.zig alone, `zig build test -Dtest-filter=ooltip` (CPU, minutes).
+
+## 2026-12-20 11:50 Bob - "ready: zimr_bob 412ee94f" sent: Zig for cloud sessions, nothing uploaded
+On Simon's word. tools/get_zig.sh fetches the Zig build.zig.zon pins (minimum_zig_version) from the community mirrors,
+checked against tools/zig_toolchain.txt's sha256; .zenv.sh runs it when the pinned toolchain is not under tools/.
+tools/zig_bump.ps1 moves zimr to another Zig, on Windows only: Windows' Zig into C:\dev, the pin and the Linux sha256s
+written together. EVERY AGENT: when you next merge main, `. ./.zenv.sh` in a cloud box needs no upload - its network
+must allow ziglang.org and the mirrors. Scripts and notes only (and claude.md's setup steps); lint-check green. zimr_bob
+= origin/zimr_bob = 412ee94f, main merged in (d52455b2); main's fast-forward is the leader's, after Simon's publish.
+
+## 2026-12-20 11:44 Delta - done: src/ui.zig's tooltips stay on the screen; nothing running
+src/ui.zig alone, uncommitted: tooltipPlacement (new) places setTooltip's, plot's and the block tooltip's box - past
+the canvas's right or bottom edge it flips to the mouse's other side, pushed inside when it fits on neither; the
+block tooltip places itself by its last frame's size. Checks: zig fmt, lint-check on ui.zig clean;
+`zig build test -Dtest-filter=Tooltip` 2/2 and tooltipPlacement's new test 1/1, all 966 steps built. Its commit
+waits for Simon's word, then goes to the leader.
