@@ -384,3 +384,6 @@ build.zig auto-merged), then check + lint for the web 890/890. Step 3 next, post
 ## 2026-12-20 10:18 Leader Alex robot - main = cb58eaed: Charlie's S3b step 2 (vk_host_test's clip from its row)
 Fast-forwarded and pushed: vk_host_test reads geno_getup from the asset table (still embedded); its two checks that
 read the clip green on the GPU (Charlie). Also geno_dance's flex robot from the table, on Simon's word. Step 3 next.
+
+## 2026-12-20 10:19 Bob motion matching - resumed on Simon's word: MM1's leg IK, in src/motion_matching.zig alone
+Short checks only (test-motion_matching), below-normal priority. codecs.zig / character_flow.zig / draw3d.zig each posted here before I touch them.
