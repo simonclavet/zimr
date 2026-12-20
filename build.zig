@@ -8021,6 +8021,9 @@ pub fn build(b: *std.Build) void {
         .{ .name = "magic_isomorphic_keyboard", .title = "zimr - magic isomorphic keyboard" },
         .{ .name = "ui_shortcuts", .title = "zimr - ui shortcuts (B2 capstone)" },
         .{ .name = "ui_mouse_drag", .title = "zimr - ui mouse drag (B1 capstone)" },
+        // Simon's ball tree (zimrnum's L19) drawn: points, balls level by level, a search's visited nodes
+        // (`src/notes/motion_matching_plan.md`, D16).
+        .{ .name = "ball_tree_lab", .title = "zimr - ball tree lab" },
         .{ .name = "ui_custom_rendering", .title = "zimr - UI custom rendering" },
         .{ .name = "ui_plot", .title = "zimr - interactive plot" },
         .{ .name = "plot_demo", .title = "zimr - plot demo" },
