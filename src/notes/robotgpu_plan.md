@@ -278,10 +278,16 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
      POOLED, as the paper pools BONES-SEED; the reference held at that pose (B4b's fall against standing kept). Today's
      starts spread across each clip put its own frames into the generated poses (coverage 0.25 to 0.83 with every
      rollout fallen). The night's G2 line then reads as the paper's numbers do. CHECK: a dry run's G2 line; the
-     coverage of rollouts that all fall within a second near zero.
+     coverage of rollouts that all fall within a second near zero. DONE Dec 20 (0931a0af): `judgeGenerationRollouts`
+     takes the judged clips, starts every rollout at the first's first standing frame, pools the clips' poses;
+     `--judge-saved` plays G2's 200. CHECKED: the suite (157, 2 skipped); a dry run's G2 line - 32 rollouts from the
+     dance's frame 1, all fallen, coverage 0.000 (B4b's spread starts read 0.25 to 0.83).
   P2 THE DEVIATION END's DOC (its B15, WRONG): the paper's 0.35 m is its judge's base HEIGHT off the reference's, not a
      distance from it - the deviation end stays (measured +0.22 on the own pose at 432), its doc says what it is.
-  P3 THE NIGHT's RECIPES (4.5, D28), each dry-run on the trainer built for the night.
+     DONE Dec 20 (0931a0af).
+  P3 THE NIGHT's RECIPES (4.5, D28), each dry-run on the trainer built for the night. DONE Dec 20:
+     `examples/geno_lab/recipes/fifteenth_night` (README), dry-run on `geno_trainer_n15.exe` - main at b6c5245f, built
+     09:28 - each recipe's one change seen in the trainer's list of settings away from the foundation.
   THEN, AS BEFORE (D2b and D1b after the rest - best of N gave nothing on policies that do not stand, R5):
   F   THE REVIEW's FIXES (the deep review of Dec 19, journal). DONE Dec 19, each checked (journal): D22 whole (the
       learner's own actor and its student judged in the training boxes); `--judge-saved` writes nothing (SuperTrack:
@@ -1417,3 +1423,21 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   P1 to P3 first, 4.5's ladder of the cheap suspects for tonight (D28), D30 and D31 this week. An uncommitted change
   of this morning is replaced by P1: a second's wait before the coverage reads a rollout - the paper's protocol makes
   it needless.
+
+- Dec 20, 09:40: D28 DECIDED (Simon: "Yes, run the ladder tonight"); P1 TO P3 DONE; THIS SESSION THE AGENTS' LEADER.
+  Simon, mid-morning: "Note that you are the leader. 3 other agents are working on this machine ... Your work is the
+  priority. Inform them, make sure the coordination between you is smooth" - the rules in `claude.md`'s section "THE
+  LEADER" (its work first, its files after asking, long or GPU jobs posted and OKed, every branch synced by 21:30),
+  told to Charlie and the two Bobs and agreed by each. Found the same hour: the agents' folders are worktrees of one
+  repository, and a merge run in main's checkout (09:22, the asset session's sync script) changed
+  `src/character_flow.zig` under the trainer's release build as it compiled - so a new rule: only this session runs
+  git in `C:\dev\zimr`; the others send "ready: <branch> <sha>" and it fast-forwards main when nothing of its own
+  builds. The trainer built again on the still tree (b6c5245f, 09:28). Charlie's `readTake` split (fd3a9476) proved
+  harmless to tonight: the four minute takes' MD5 digests measured with `readTake` as it was at c2790470 are its
+  test's expected values (b842849d). P1 to P3 (4.4): G2's probe from one standing pose with the clips pooled (dry
+  run: 32 rollouts from the dance's frame 1, every one fallen, coverage 0.000); the deviation end's doc; the four
+  recipes. THE DRY RUN IS DETERMINISTIC: the control's twice on one binary differed only in the minutes columns.
+  Tonight's trainer is that 09:28 build (`geno_trainer_n15.exe`, sha256 8186b5e41b3e342d...), as the fourteenth
+  night's was its morning's: nothing tonight needs lands after it, and the day's other work stays out of the night.
+  NEXT: D30's design worked out in our window - the paper's rollouts run on through a fall, ours end an episode at
+  one, so a cost objective there must value a fall's end or falling turns cheap - then D30 asked; D29 waits beside.

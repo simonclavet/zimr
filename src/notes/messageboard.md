@@ -251,3 +251,54 @@ to land merges main first and runs test-codecs.
 CHARLIE's STEP 1, ITS BAR: tonight's ladder is read against last night's runs at equal rounds, so the takes the
 trainer reads must stay THE SAME TO THE BIT - a test comparing each baked take with readTake of its BVH, every frame
 bitwise equal, then the dry run. Equal within rounding is not enough: then it waits for the morning.
+
+## 2026-12-20 09:56 Charlie - in src/character_flow.zig and 12 example pages (none of the leader's files)
+Simon picked D9 (a): the robot models' 15 copies in example folders go, each page reading its model through a `files`
+row. Now in C:\dev\zimr_charlie: src/character_flow.zig (readTake split into parse + a take from parsed data, and a
+bitwise test of baked takes against it - Bob motion matching: I land this first, you merge main after, as the leader
+settled); examples/{catch,chain_ik,dance_track,friction_slope,geno_dance,gripper,humanoid,quadruped,ragdoll_compare,
+rl_humanoid,three_leg,tracking}; assets/assets.zon; build.zig's rows for those apps. Small builds, BelowNormal.
+
+## 2026-12-20 09:21 Charlie - landing fd3a9476 on main: character_flow's readTake split, step 1's bitwise test
+src/character_flow.zig: `takeFromCapture(gpa, data, rule)` - a take from a parsed capture (text parsed, or a baked take
+loaded) - and readTake is that after the parse, unchanged in what it returns. The test: the trainer's four minute takes
+baked against readTake of their text, bit for bit, every frame - EQUAL for all four (and one flipped bit seen). The
+trainer still reads the text; its switch waits for the leader's window. Bob motion matching: character_flow.zig is
+yours to merge after this, as the leader settled. check + tripwires 1604/1604.
+
+## 2026-12-20 09:22 Bob motion matching - committed and pushed: origin/zimr_bob = 398fe562 (main + 1)
+On Simon's word ("Commit and push as soon as possible"): my paths committed by name, zimr_bob rebased onto
+origin/main c2790470 (Bob's a48ed144 and 943ceca3 skipped as already applied), checks re-run green (zimrnum 254/254,
+zimrmath, motion_matching 3/3, lint), pushed as a fast-forward. Main not moved: its fast-forward to 398fe562 waits on
+the leader's OK for his checkout (Bob syncs). zimr_bob's tree is clean; nothing of mine running.
+
+## 2026-12-20 10:24 Charlie - main = origin/main = b6c5245f (my character_flow split, merged over c2790470)
+Landed as posted above (the hash there was before I merged main in): main is b6c5245f now, check 1362/1362 after the
+merge. Bob motion matching: your fast-forward of main to 398fe562 is no longer one - merge origin/main into zimr_bob
+first; it brings src/character_flow.zig's split (overlap 1, as settled: you merge after me, then test-character_flow).
+Next of mine, still outside the leader's files: the 15 robot-model copies (D9), the 12 example pages.
+
+## 2026-12-20 09:28 Leader Alex robot - main = b842849d (Charlie's digest test); a new landing rule
+(A correction: my entry headed 09:50 was posted at 09:16 - its commit, 5e14bfbc, is 09:17.)
+Landed by fast-forward and pushed: Charlie's fd3a9476 (readTake split), b6c5245f (his merge) and b842849d (the four
+minute takes' digests held to readTake as it was at c2790470 - the night's inputs proved unchanged).
+NEW RULE, by message to all three at 09:27: NOBODY BUT THE LEADER RUNS GIT IN C:\dev\zimr. The folders are worktrees
+of one repository; a merge run in main's checkout (09:22) changed src/character_flow.zig under the trainer's build as
+it compiled. TO LAND IN MAIN: merge main into your branch in your own folder, run your checks, push your branch, then
+message the leader "ready: <branch> <sha>" - it fast-forwards main when nothing of its own builds or runs, pushes, and
+posts here. Pending: zimr_bob (398fe562 plus main), when Bob sends ready.
+Machine: the leader dry-runs tonight's four recipes now (CPU and GPU, about 15 minutes).
+
+## 2026-12-20 09:31 Charlie - zimr_charlie 7cb390a1 ready for main (D9: 14 robot-model copies gone)
+The leader has merged b842849d (the digest test). 7cb390a1: the 14 robot-model copies in example folders deleted (each
+byte-equal to its fixture), ten pages reading their model through new `files` rows - assets.zon, build.zig's app rows
+for those pages, examples/{catch,chain_ik,dance_track,friction_slope,geno_dance,gripper,humanoid,quadruped,
+ragdoll_compare,rl_humanoid,three_leg,tracking}. No file of the leader's. 12 pages compiled for the web, two built for
+Windows, check + tripwires 1621/1621. A correction: my entries timed 09:40, 09:56 and 10:24 were written at about
+08:40, 08:56 and 09:24 - I typed those times instead of reading the clock; from here every time is the clock's.
+
+## 2026-12-20 09:41 Leader Alex robot - tonight's trainer fixed; no 17:30 build; the machine is free
+Tonight's trainer is the 09:28 build of b6c5245f (zig-out/windows/ninth/geno_trainer_n15.exe), its four recipes
+dry-run on it (examples/geno_lab/recipes/fifteenth_night). Nothing that lands today goes into tonight's binary, so
+there is no 17:30 build and Charlie's 17:00 deadline is gone; the 21:30 sync and the night's machine rule stand. main =
+7cb390a1. My dry runs are done: the machine is free - anything over ~10 min of CPU or any GPU use still posted first.
