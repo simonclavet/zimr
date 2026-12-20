@@ -2555,3 +2555,17 @@ D32 LEFT FOR LATER: 9.12's list.
   regenerates - left out of this branch's commits): rebase before the fast-forward.
 - Dec 19, 19:15 - U9's CODE AND CHECKS COMMITTED, rebased on main and fast-forwarded into it, on Simon's "commit,
   merge, push, then continue to improve it": the headless look and the triangle's improvement next.
+- Dec 19, 22:10 - U9's HEADLESS LOOK: A BUG FOUND, THE TRIANGLE MADE LEGIBLE. The look (iMF chosen as U8's script
+  chose it, 900 frames on the GPU) panicked natively at the triangle's first chunk: `markChordLines` marked every line
+  from the chord's first to the chunk's end - written when the chord's block was the field's last - and the
+  triangle's lines, past it, indexed its 64 out of bounds (in the web's ReleaseSmall, unchecked: a write over the
+  state after it). Fixed - the chord's block ends at its own 64 lines - and in main within the hour; 3e84769f had it.
+  No check reaches the page's own bookkeeping: its headless run is that check, and goes before a merge. Then the
+  triangle, seen: every cell full rose - at 900 frames iMF's errors pass 1 nearly everywhere, the scale's top. Now:
+  plasma on log10 of the error from 0.01 to 10 with its colorbar; the contours white over a dark edge; a cell's
+  numbers on two lines under it, the one jump's until the pointer picks another cell (a tooltip by the panel's right
+  edge ran off the window, and a phone has no hover). Read at 900 frames: purple, 0.03 to 0.1, along the diagonal's
+  short jumps near the data, where the rows gather; orange, about 1, toward the one jump - from t = 14/16 to 0 the
+  error 1.25, 0.05% of the jump rows in its square. The batch on the board: its brackets in the chord's pink, the
+  flow rows' dots white; drawn alone (the exact paths and the probe off) the brackets span t from about 0.05 to 0.9,
+  as the logit-normal pairs do. 0 validation errors in every run.

@@ -238,26 +238,31 @@ const one_jump_color: Color = z.colors.rose_400;
 /// (`averageLoss`) - where the plan's P-A is read, whether MeanFlow's loss stays flat while its one jump improves and
 /// iMF's falls (1.13). Flow matching's loss stays a number (D25).
 const loss_color: Color = z.colors.amber_300;
-/// THE JUMPS' TRIANGLE (the plan's 9.8, U9): its square's widest side; a cell's RMS error on a log scale, dim at
-/// `triangle_least_error` and full rose at `triangle_most_error` - a jump's error spans decades, from the diagonal's
-/// short jumps to the one jump - over a cell this dim; the jump rows' contours in white, at the levels inside which
-/// these shares of them fall, traced once over a grid this fine, in this many segments at most.
+/// THE JUMPS' TRIANGLE (the plan's 9.8, U9): its square's widest side, and the colorbar's strip plot_ui keeps right of
+/// it; a cell's RMS error on a log scale through a colormap, from `triangle_least_error` to `triangle_most_error` - a
+/// jump's error spans decades, from the diagonal's short jumps to the one jump of a network that has just begun - its
+/// colorbar's ticks a decade apart; the jump rows' contours in white over a dark edge, so that they show over every
+/// colour, at the levels inside which these shares of them fall, traced once over a grid this fine, in this many
+/// segments at most.
 const triangle_widest_side: f32 = 240.0;
+const colorbar_width: f32 = 64.0;
 const triangle_least_error: f64 = 0.01;
-const triangle_most_error: f64 = 1.0;
-const triangle_least_alpha: f64 = 40.0;
+const triangle_most_error: f64 = 10.0;
+const triangle_colormap: z.plot.Colormap = .plasma;
 const contour_shares = [_]f64{ 0.25, 0.5, 0.75 };
 const contour_grid: usize = 64;
 const contour_halvings: usize = 40;
 const most_contour_segments: usize = 1024;
-const contour_color: Color = .{ .r = 248, .g = 250, .b = 252, .a = 190 };
+const contour_color: Color = .{ .r = 248, .g = 250, .b = 252, .a = 220 };
+const contour_edge_color: Color = .{ .r = 15, .g = 23, .b = 42, .a = 170 };
 const triangle_tick_values = [_]f64{ 0.0, 0.5, 1.0 };
 const triangle_tick_labels = [_][]const u8{ "0", "1/2", "1" };
 /// No triangle line read yet, or none at the places as they are.
 const no_triangle_version: u32 = maxInt(u32);
-/// THE BATCH ON THE BOARD (the plan's 9.8, U9): faint behind the dots - a flow row's dot this wide, a jump row's
-/// bracket ends this tall.
+/// THE BATCH ON THE BOARD (the plan's 9.8, U9): faint behind the dots - a flow row's dot this wide, in white; a jump
+/// row's bracket, its ends this tall, in the chord's pink - a jump row is a chord from t back to r, as the probe's is.
 const batch_color: Color = .{ .r = 226, .g = 232, .b = 240, .a = 120 };
+const batch_jump_color: Color = .{ .r = 244, .g = 114, .b = 182, .a = 150 };
 const batch_dot_radius: f32 = 2.5;
 const batch_tick_pixels: f32 = 4.0;
 /// R8 (the plan's S3c, 9.8): refreshed at most this often - a refresh carries 512 starts through 127 steps for each
@@ -1317,9 +1322,10 @@ fn markChordLines(
     chord_end_row: u32,
 ) void {
     const columns: u32 = _u32(exact.columns);
-    const first_line: u32 = first_row / columns;
-    const line_end: u32 = (first_row + row_count) / columns;
-    var line: u32 = @max(first_line, network.first_chord_line);
+    // The chord's block lies between the jumps' and the triangle's (`network.fieldLine`): a chunk past it marks none.
+    const chord_lines_end: u32 = network.first_chord_line + network.chord_lines;
+    const line_end: u32 = @min((first_row + row_count) / columns, chord_lines_end);
+    var line: u32 = @max(first_row / columns, network.first_chord_line);
     while (line < line_end) : (line += 1) {
         s.chord_line_end_rows[line - network.first_chord_line] = chord_end_row;
     }
@@ -2878,7 +2884,8 @@ fn drawBatch(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
     if (!s.has_shown_batch) {
         return;
     }
-    const wire: u32 = batch_color.toWire();
+    const flow_wire: u32 = batch_color.toWire();
+    const jump_wire: u32 = batch_jump_color.toWire();
     const tick: Vec2 = .{ 0.0, batch_tick_pixels };
     for (0..network.shown_batch_rows) |shown_index| {
         const row_inputs: *const [network.input_count]f32 =
@@ -2887,13 +2894,13 @@ fn drawBatch(u: ui.Ui, s: *const State, draw_list: *ui.DrawList) void {
         const start_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ row.time, row.place });
         const jumps: bool = row.landing_time < row.time;
         if (!jumps) {
-            draw_list.addCircleFilled(u.drawListAllocator(), start_pixel, batch_dot_radius, wire, 6);
+            draw_list.addCircleFilled(u.drawListAllocator(), start_pixel, batch_dot_radius, flow_wire, 6);
             continue;
         }
         const landing_pixel: Vec2 = s.board_plot_state.plotToPixels(.{ row.landing_time, row.place });
-        draw_list.addLine(u.drawListAllocator(), start_pixel, landing_pixel, wire, 1.0);
-        draw_list.addLine(u.drawListAllocator(), start_pixel - tick, start_pixel + tick, wire, 1.0);
-        draw_list.addLine(u.drawListAllocator(), landing_pixel - tick, landing_pixel + tick, wire, 1.0);
+        draw_list.addLine(u.drawListAllocator(), start_pixel, landing_pixel, jump_wire, 1.0);
+        draw_list.addLine(u.drawListAllocator(), start_pixel - tick, start_pixel + tick, jump_wire, 1.0);
+        draw_list.addLine(u.drawListAllocator(), landing_pixel - tick, landing_pixel + tick, jump_wire, 1.0);
     }
 }
 
@@ -3596,15 +3603,13 @@ fn networkName(settings: network.Settings) []const u8 {
     };
 }
 
-/// A TRIANGLE CELL's COLOUR (`drawTriangle`): rose, its alpha the place of its RMS error on a log scale - dim at
-/// `triangle_least_error` and below, full at `triangle_most_error` and above.
+/// A TRIANGLE CELL's COLOUR (`drawTriangle`): the colormap at the place of its RMS error on a log scale, from
+/// `triangle_least_error` and below to `triangle_most_error` and above - the colorbar's.
 fn triangleCellColor(cell_error: f64) Color {
     const least_log: f64 = log10(triangle_least_error);
     const error_log: f64 = log10(@max(cell_error, triangle_least_error));
     const error_share: f64 = @min((error_log - least_log) / (log10(triangle_most_error) - least_log), 1.0);
-    var tint: Color = network_error_color;
-    tint.a = @round(triangle_least_alpha + (255.0 - triangle_least_alpha) * error_share);
-    return tint;
+    return z.plot_core.sampleBuiltinColormap(triangle_colormap, @floatCast(error_share));
 }
 
 /// THE SHARE OF A STEP's JUMP ROWS a cell's square holds (`drawTriangle`): r in its sixteenth from m / 16 and t in its
@@ -3638,11 +3643,11 @@ fn triangleCellUnderPointer(s: *const State) ?network.TriangleCell {
 
 /// THE JUMPS' TRIANGLE (the plan's 9.8, U9): every jump of the triangle (`network.triangleCell`) - t across as on the
 /// board, r up - each cell its RMS error, the network's u against the exact one over the 64 places where p_t's mass is,
-/// in rose, the brighter the worse (`triangleCellColor`), drawn once every cell was read at the places as they are;
-/// over it, white, the lines inside which a quarter, a half and three quarters of a step's jump rows fall
-/// (`jumpRowContours`); the diagonal r = t, flow matching's rows; the corner (t, r) = (1, 0), the one jump. Where
-/// training draws its rows and where the network is still wrong, read together. A cell under the pointer names its
-/// jump, its error and its share of the jump rows.
+/// on a log scale through the colormap, its colorbar beside it (`triangleCellColor`), drawn once every cell was read
+/// at the places as they are; over it, white, the lines inside which a quarter, a half and three quarters of a step's
+/// jump rows fall (`jumpRowContours`); the diagonal r = t, flow matching's rows; the corner (t, r) = (1, 0), the one
+/// jump. Where training draws its rows and where the network is still wrong, read together. A cell under the pointer
+/// names its jump, its error and its share of the jump rows.
 fn drawTriangle(u: ui.Ui, s: *State) void {
     const is_fresh: bool = triangleIsFresh(s);
     if (is_fresh) {
@@ -3651,15 +3656,15 @@ fn drawTriangle(u: ui.Ui, s: *State) void {
         u.textDisabled("  its jumps' errors, t back to r: being read", .{});
     }
     u.setItemTooltip("every jump from t back to r, in sixteenths: its colour how far the network's u is from the " ++
-        "exact one where the dots are (RMS over 64 places), the brighter the worse; the white lines hold a " ++
-        "quarter, a half and three quarters of the rows a step jumps; the diagonal r = t is flow matching's rows; " ++
-        "the ring at t = 1, r = 0 the one jump. Where training draws its rows, and where the network is still " ++
-        "wrong", .{});
-    const side: f32 = @min(u.getContentRegionAvail()[0], triangle_widest_side);
+        "exact one where the dots are (RMS over 64 places) - the colorbar's log10, from 0.01 (dark) to 10 " ++
+        "(yellow); the white lines hold a quarter, a half and three quarters of the rows a step jumps; the " ++
+        "diagonal r = t is flow matching's rows; the ring at t = 1, r = 0 the one jump. Where training draws its " ++
+        "rows, and where the network is still wrong", .{});
+    const side: f32 = @min(u.getContentRegionAvail()[0] - colorbar_width, triangle_widest_side);
     // An untitled plot's hit target has one id, which the board's plots have: this one is pushed apart.
     u.pushId("jumps' triangle");
     defer u.popId();
-    plot_ui.show(u, &s.triangle_plot_state, .{ side, side }, &.{}, .{
+    plot_ui.show(u, &s.triangle_plot_state, .{ side + colorbar_width, side }, &.{}, .{
         .interactive = false,
         .x_label = "t, the jump's start",
         .y_label = "r, its landing",
@@ -3667,6 +3672,14 @@ fn drawTriangle(u: ui.Ui, s: *State) void {
         .x_tick_labels = &triangle_tick_labels,
         .y_tick_values = &triangle_tick_values,
         .y_tick_labels = &triangle_tick_labels,
+        .colorbar = .{
+            .cmap = triangle_colormap,
+            .min = log10(triangle_least_error),
+            .max = log10(triangle_most_error),
+            .ticks = 4,
+            .label_decimals = 0,
+            .label = "log10",
+        },
     });
     const is_hovered: bool = u.isItemHovered(.{});
     const draw_list: *ui.DrawList = u.getDrawList() orelse return;
@@ -3697,6 +3710,12 @@ fn drawTriangle(u: ui.Ui, s: *State) void {
             draw_list.addRectFilled(u.drawListAllocator(), square, wire);
         }
     }
+    // The contours' dark edges first, all of them, then the white lines over them: no edge crosses a line.
+    for (s.contour_segments[0..s.contour_segment_count]) |segment| {
+        const from: Vec2 = plot.plotToPixels(segment.from);
+        const to: Vec2 = plot.plotToPixels(segment.to);
+        draw_list.addLine(u.drawListAllocator(), from, to, contour_edge_color.toWire(), 3.5);
+    }
     for (s.contour_segments[0..s.contour_segment_count]) |segment| {
         const from: Vec2 = plot.plotToPixels(segment.from);
         const to: Vec2 = plot.plotToPixels(segment.to);
@@ -3707,31 +3726,27 @@ fn drawTriangle(u: ui.Ui, s: *State) void {
     draw_list.addLine(u.drawListAllocator(), diagonal_start, diagonal_end, z.colors.slate_400.toWire(), 1.0);
     const one_jump_pixel: Vec2 = plot.plotToPixels(.{ 1.0, 0.0 });
     draw_list.addCircle(u.drawListAllocator(), one_jump_pixel, 5.0, one_jump_color.toWire(), 2.0, 0);
-    if (!is_hovered) {
-        return;
-    }
-    const cell: network.TriangleCell = triangleCellUnderPointer(s) orelse return;
+    // A CELL's NUMBERS on two lines under the triangle, not in a tooltip - a phone has no pointer to hover with, and
+    // a tooltip by the panel's right edge runs off the window: the cell under the pointer, or else the one jump.
     const steps: u32 = network.triangle_steps;
+    const one_jump: network.TriangleCell = network.triangleCell(network.triangleCellIndex(0, steps));
+    const pointed_cell: ?network.TriangleCell = if (is_hovered) triangleCellUnderPointer(s) else null;
+    const cell: network.TriangleCell = pointed_cell orelse one_jump;
+    const is_the_one_jump: bool = cell.landing_step == 0 and cell.time_step == steps;
+    if (is_the_one_jump) {
+        u.textDisabled("  the one jump, t 1 to r 0", .{});
+    } else {
+        u.textDisabled("  from t {d}/{d} to r {d}/{d}", .{ cell.time_step, steps, cell.landing_step, steps });
+    }
     const share_percent: f64 = 100.0 * cellJumpShare(cell);
     if (is_fresh) {
         const cell_index: u32 = network.triangleCellIndex(cell.landing_step, cell.time_step);
-        u.setTooltip("from t = {d}/{d} back to r = {d}/{d}: RMS error {d:.3}; {d:.2}% of the jump rows", .{
-            cell.time_step,
-            steps,
-            cell.landing_step,
-            steps,
-            cell_errors[cell_index],
-            share_percent,
-        });
+        u.text("  error {d:.3}, {d:.2}% of rows", .{ cell_errors[cell_index], share_percent });
     } else {
-        u.setTooltip("from t = {d}/{d} back to r = {d}/{d}: {d:.2}% of the jump rows", .{
-            cell.time_step,
-            steps,
-            cell.landing_step,
-            steps,
-            share_percent,
-        });
+        u.text("  {d:.2}% of the jump rows", .{share_percent});
     }
+    u.setItemTooltip("the cell's RMS error - the network's u against the exact one over its 64 places - and the " ++
+        "share of a step's jump rows drawn in its square: point at a cell to read it", .{});
 }
 
 /// THE NETWORK's READOUT: its loss - the last batches' mean - against the floor, as a number; its steps a second and
@@ -4224,8 +4239,8 @@ fn drawShow(u: ui.Ui, s: *State) void {
     u.sameLine(.{});
     _ = u.checkbox("the batch", &s.shows_batch);
     u.setItemTooltip("what the network was shown last: 64 of the last training step's 1,024 rows, read back from " ++
-        "the machine that drew them - a dot at (t, z) for a row of flow matching; under a mean flow a bracket from " ++
-        "t back to r at the row's height for a row that jumps", .{});
+        "the machine that drew them - a white dot at (t, z) for a row of flow matching; under a mean flow, for a " ++
+        "row that jumps, a pink bracket from t back to r at the row's height: a chord, as the probe's", .{});
     drawProbeReadout(u, s);
 }
 
