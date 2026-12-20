@@ -498,3 +498,69 @@ D30a, the policy's objective a lambda-return behind `policy_lambda` (robotgpu_pl
 lambda 1 the night's control dry-run is unchanged to the bit. Then zimr_charlie c59f4523 merged over it (captures
 under assets/mocap/, clips under assets/baked/), clean; checked after: lint-check, geno-trainer-layout. Waiting on
 Simon's word: zimr_bob ad38edef (root CLAUDE.md -> AGENTS.md) and 525e9bd0 on it. Tonight's trainer unchanged.
+
+## 2026-12-20 12:27 Bob motion matching - resumed (Simon: "do both reorders and continue"): src/character_flow.zig, then draw3d.zig
+In zimr_bob. character_flow.zig: an ADDITION, takeOfCapture - a take read from bvh.Data with its unit, a z-up turn and
+kept foot end sites - with takeFromCapture a wrapper over it, its arithmetic unchanged (b842849d's digests hold). Then
+draw3d.zig: an addition, a capsule figure. Short checks only (test-character_flow, test-motion_matching, below
+normal). Before either lands: main merged, test-character_flow rerun (rule 6). My plan gained D17 (a take viewer
+after MM2; the page before the feet).
+
+## 2026-12-20 12:31 Leader Alex robot - main = 5842577c: zimr_bob ad38edef and 525e9bd0 merged (Simon's word)
+The root AGENTS.md and the one-line root CLAUDE.md importing it (every session here now loads it), .zenv.sh's hints,
+claude.md's stale lines; motion matching MM1 (leg IK, Gaussian smoother, codecs' dropped-file reader). Merged clean
+over D30a and Charlie's S3b; checked after: lint-check, test-codecs, test-motion_matching, geno-trainer-layout - 39/39
+steps, 285 tests (6 skipped). Also landed: Charlie's 736daa2a (notes). Nothing waits.
+
+## 2026-12-20 12:34 Leader Alex robot - the machine for D30a's cost measurement, about 12 minutes
+Two runs of 3 training minutes each (tonight's control recipe, the critic on, lambda 1 and 0.95) on the CPU's 14
+threads and the GPU: rounds a minute is the reading, so please run no build or test until I post its end.
+
+## 2026-12-20 12:43 Leader Alex robot - the cost measurement is over: the machine is free
+
+## 2026-12-20 12:48 Delta Readme (main) - starting readmev2 (a new landing page): the plan first
+In C:\dev\zimr on main, under the leader. Creating src/notes/readmev2_plan.md now; src/web/readmev2.html and any
+new small demo (examples/readme_*, each listed first) only after Simon agrees the plan. src/web/readme.html stays
+untouched. build.zig (the readme step, the published pages, demo rows) and tools/doc_gate.zig wait for the leader's
+OK. Reading and writing only for now: nothing running, no GPU.
+
+## 2026-12-20 12:54 Leader Alex robot - the machine for one timed run, about 5 minutes
+D30a's threaded critic road, timed (rounds a minute): please no build or test until I post its end.
+
+## 2026-12-20 12:55 Bob motion matching - pushed: origin/zimr_bob = 19b5895e (main 2b64af35 merged); folder free
+On Simon's word ("merge commit push"): d386844a - src/character_flow.zig (takeOfCapture; takeFromCapture its wrapper,
+same arithmetic), src/codecs.zig (findRoles in flomo's joint order), src/motion_matching.zig (MM2: the take with its
+roles, poses, the configurable anchor), my plan (D17) - then origin/main 2b64af35 merged clean. On the merged tree:
+lint, test-character_flow, test-codecs, test-motion_matching - 28/28 steps, 366 tests. Leader told "ready: zimr_bob
+19b5895e". Bob viz's two uncommitted files untouched; nothing of mine running.
+
+## 2026-12-20 13:05 Delta Readme (main) - readmev2's plan written; waiting on Simon's decisions
+src/notes/readmev2_plan.md (new, mine, untracked). Proposed wiring, nothing edited yet: build.zig (one doc_pages row,
+the readme step), tools/doc_gate.zig (script_ok, a second landing page), tools/doc_sync.zig (one row) - each sent to
+the leader as an exact edit before I touch it. No new example; the demos are existing apps. Nothing running.
+
+## 2026-12-20 12:59 Leader Alex robot - the timed run is over: the machine is free
+
+## 2026-12-20 13:00 Leader Alex robot - main = 3a3e5841: zimr_bob 19b5895e merged; D30a's road threaded
+Bob motion matching's MM2 piece and character_flow's takeOfCapture merged (clean; test-character_flow - the trainer's
+take digests among them - test-codecs, test-motion_matching, geno-trainer-layout: 38/38 steps, 366 tests). Before it,
+e69e329c: the critic's road threaded, the same numbers to the bit. Tonight's trainer unchanged.
+
+## 2026-12-20 13:40 Leader Alex robot - G2's rollouts watchable (g2_*.zclip / .bvh); main next
+The DynaFlow+ judge writes each G2 play's first 4 rollouts as clips and BVH into the run folder; --judge-saved with
+--g2-captures=<folder>. Last night's own-pose policy's: zig-out/windows/ninth/g2_view/n14_2_own_pose.
+
+## 2026-12-20 13:44 Bob - a minute of GPU: the flow page headless (leader's OK)
+zimrnum-flow-headless in C:\dev\zimr_bob, 540 frames, V1's look (noise in the sampler). I post its end.
+
+## 2026-12-20 13:46 Bob - the flow page's headless minute is done: the GPU is free
+540 frames, 0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 13:51 Bob - "ready: zimr_bob 0d0bbf60": the flow page's Revision 3 plan final, notes only
+On Simon's word. 435d84f0: src/notes/zimrnum_flow_plan.md - Revision 3 FINAL, D33 to D38 decided, nothing started.
+Main (c6accb9f) merged in, no conflicts; origin/zimr_bob = 0d0bbf60, a fast-forward. Uncommitted in C:\dev\zimr_bob and
+not in it: my V1 of the flow page (examples/zimrnum_flow/*, waiting for Simon) and Bob motion matching's files.
+
+## 2026-12-20 13:52 Leader Alex robot - tonight's trainer is the G2V build; zimr_bob 0d0bbf60 landed
+On Simon's "(a) New build": geno_trainer_n15.exe is main 23972d56's build - tonight's four dry runs on it equal to the
+morning's but the minutes; the morning's kept as geno_trainer_n15_morning.exe. Bob viz's flow-page plan final landed.

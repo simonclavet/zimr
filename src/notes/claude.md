@@ -824,7 +824,7 @@ test-robot_track_resident_tests test-robot_track test-robot_latent`. The gate, b
 Test failures never stop a build: a failing test is a failed step, not a `path: error:` line, so a test run always
 completes. A long build in the background, watched:
 
-    (setsid nohup sh -c 'cd /home/claude/zimr; export PATH=...; tools/zig-out/bin/zbuild <steps> \
+    (setsid nohup sh -c 'cd <the repository root>; . ./.zenv.sh; tools/zig-out/bin/zbuild <steps> \
         > /tmp/b.log 2>&1; echo "rc $?" > /tmp/b.done' < /dev/null > /dev/null 2>&1 &)
     grep "^zbuild: found:" /tmp/b.log     # while it runs: findings, as soon as there are any
     tail -30 /tmp/b.log                   # when /tmp/b.done exists: the roots
@@ -963,8 +963,9 @@ the most common way to fail Simon. Concretely:
   seen.
 Alongside the code: explain what each piece does and why, walk through anything
 non-obvious, and `present_files` any standalone built. If the work is visual,
-Simon opens the standalone and sends a screenshot — there is no GPU or browser in
-this sandbox, so the visual verdict is always his. Inline code + visual proof,
+Simon opens the standalone and sends a screenshot — a cloud sandbox has no GPU and no
+browser (only lavapipe, for headless runs), so the visual verdict is always his; on his
+Windows machine a headless run's frames can be read too. Inline code + visual proof,
 both, every time, even on multi-example turns.
 
 ## ★★ A CHECK MUST NOT TAKE ITS ANSWER FROM THE VALUE IT CHECKS (Nov 15)
@@ -1155,9 +1156,9 @@ A pure-Zig port of raylib and Dear ImGui on `wasm32-wasi` + WebGPU. No C
 dependencies, no emscripten. WebGPU is the only render path (the old GL backend is
 gone).
 
-**★ THE BROWSER IS THE ONLY TARGET. Host builds exist to run the tests and the
-benchmarks — nothing ships there.** Two consequences that are easy to forget when
-writing engine code on a Linux box:
+**★ THE BROWSER IS THE STRICTEST TARGET.** (Until Oct 2026 it was the only one, and host builds only ran the tests;
+since `platforms_plan.md` the same app code also ships natively - Windows and Linux on Vulkan, Android as the page in
+an app.) Code that runs on the web must hold to its limits, two of which are easy to forget on a native box:
 
 * **There is no `std.Thread`.** The parallel path is `jobs.zig` — pure kernels on
   Web Workers, by message passing. Its header has the measured ceiling: eight
@@ -1173,8 +1174,10 @@ host, `src/bridge.zig`). The architecture lives in the `//!` doc atop
 is at `/tmp/raylib-master/` and `/tmp/imgui-master/` (the imgui DOCKING branch —
 zimr mirrors docking, not master).
 
-## Snapshots — per-turn, non-negotiable
-The repo at `/home/claude/zimr` is the source of truth (the sandbox preserves it
+## Snapshots — per-turn, non-negotiable (HISTORY: the claude.ai sandbox's workflow, Sep-Oct 2026)
+**Today git is the source of truth: commit on your branch, push, sync through main (the branch rules above) - no
+zips.** What follows is kept for the record of that sandbox.
+The repo at `/home/claude/zimr` was the source of truth (the sandbox preserves it
 across restarts; the zip is insurance and the recovery point if it ever resets).
 - **End every turn with a zip** and `present_files` it. Ship only at a GREEN
   milestone — never a mid-broken build.
@@ -3871,13 +3874,17 @@ column holds the translation, which was the assumption that produced the wrong a
   mirrors, tools/zig_toolchain.txt's sha256) into `tools/zig-x86_64-linux-<ver>/zig`.
   Do not pin a version string in .zenv.sh — that file rotted for months naming a `704`
   build that was gone; build.zig.zon is the pin.
-  **If the uploaded toolchain is NEWER than the tree's last green build, do the
-  fmt/API migration BEFORE chasing build errors** — see "SURVIVING A COMPILER
-  BUMP" above. A cold sandbox on a bumped compiler spent 3 of its first 4 build
-  rounds on that, and the first failure named no file at all.
+  A compiler bump is done on Windows (`tools/zig_bump.ps1`) together with the tree's
+  fixes for it, so a cloud box always fetches a Zig the tree already builds with. Were
+  a pin ever NEWER than the tree's last green build, **do the fmt/API migration BEFORE
+  chasing build errors** — see "SURVIVING A COMPILER BUMP" above. A cold sandbox on a
+  bumped compiler spent 3 of its first 4 build rounds on that, and the first failure
+  named no file at all.
   There is NO `tools/build.zig`: the Zig tools (zimrlint, spv2wgsl, c2js,
   gen_externs) are steps of the ROOT `build.zig` and are built on demand.
-  If something is missing, ASK — don't hunt the network.
+  If `tools/get_zig.sh` cannot fetch the pinned Zig (its message names why - most often
+  a network that does not allow ziglang.org or the mirrors), ASK Simon rather than
+  taking another version.
 
 ## ★ THE TEST SUITE BUILDS ReleaseSafe, AND THAT IS A DELIBERATE CHOICE
 

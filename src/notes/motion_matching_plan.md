@@ -14,6 +14,8 @@ work stands is the journal (section 11).
   * D14 DECIDED: guess the up axis, a units selector (auto by default), FBX's own settings, the stick's speed from
     the data.
   * D15 DECIDED: a drop of another skeleton replaces the database; within one drop the first skeleton wins.
+  * D17 DECIDED (Dec 20): the order changed so that something runs on screen early - a take viewer right after
+    MM2 (MM2v), and the page (MM6) before the feet (MM5).
   * D6 DECIDED: one configurable anchor, flomo's and Holden's as presets, the hips and the root motion from one
     trajectory.
   * D7 DECIDED: flomo's two blend modes ported and configurable; inertialisation later, as a third mode.
@@ -322,6 +324,14 @@ F8  Every search spawns a cursor, even onto the frame already playing (2.3).
 F9  `ArgFind` matches by prefix; `SaveConfigToFolder` saves the file on disk, not the UI's state; Clear races the
     training thread; the scrubber's loop wrap is wrong with a minimum frame; FBX import hard-codes centimetres and
     30 fps. These are app quirks; the port has its own app.
+F10 (found in MM1, Dec 20) The knee's bend turns the reach direction about the bend plane's normal as the pose has it
+    (`leg_ik.h`, `CalculateIdealKneePos`), which is not perpendicular to the reach once the target leaves that plane:
+    the thigh leaves the reach line at less than the law of cosines' angle, and the ankle falls short - 0.35 mm on
+    Geno's aiming cut for a 3 cm move. The port turns about the normal made perpendicular to the reach.
+F11 (found in MM1, Dec 20) The anchor's first raw acceleration copies the second before the second is computed
+    (`anim_database.h:2028`), so it is zero, and the smoothed acceleration of the take's first 0.2 s leans toward
+    zero. A plain bug (D9): the port's database (MM2) fixes it, and its golden check reproduces flomo's raw signal
+    where it compares those frames.
 
 ## 3. What zimr already has (and what it lacks)
 
@@ -652,6 +662,9 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
 * Stages that touch shared files (build.zig, zimr.zig, zimrnum.zig, zimrmath.zig, codecs.zig, draw3d.zig,
   character_flow.zig) are announced to Bob first, as additions.
 * They reach the other branches by Bob's sync plan.
+* THE ORDER (D17, Dec 20): MM0, MM1, MM2, MM2v, MM3, MM4, MM6, MM5, MM7 and on - the stages keep their names, so
+  every reference to them stands. MM2v puts the prepared takes on screen as soon as they exist; MM6 gives a steerable
+  character before the feet, which then arrive in a page already running.
 
   MM0  FIXTURES (D10). Mostly in the tree already:
        * `assets/lafan1/walk1_subject2.bvh` (Geno, 20 s);
@@ -670,7 +683,7 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
        * the ball tree and the SIMD brute force (D5) - exact against a plain scan on random correlated data,
          duplicates, n < K, dimension 1 and all-equal points; the budgeted search's ratio; a timing table under
          `-Dtest-report`;
-       * the capsule figure in draw3d;
+       * the capsule figure in draw3d - moved to MM2v, its first user (Dec 20);
        * the 2-D ball-tree lab (D16), `examples/ball_tree_lab` - the tree's visual check, on the web and natively.
   MM2  THE DATABASE: `prepareTake`, the configurable anchor (7.6), the merge, the one feature function,
        normalisation, the legal mask. Tests:
@@ -681,6 +694,12 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
        * every number is finite; the dimensions follow the config;
        * a weight change rebuilds the features bitwise as a fresh build does;
        * a take prepared in a job equals one prepared inline.
+  MM2v THE TAKE VIEWER (D17), web and Windows from one source: dropped files (or files named on the command line)
+       read, their roles found and prepared exactly as the page will (MM2), each take played as capsules on a
+       ground with a follow camera - a timeline, the anchor and its future trajectory drawn, the unit, up axis and
+       roles shown with the selector, the capsule figure beside `z.drawCapsule` (from MM1). Its check is by eye: the
+       right size, standing up, the anchor under the body.
+       It grows into the page (MM6): no second program.
   MM3  THE SEARCH: brute force over the legal table, then the tree. Test: the tree equals the brute force for every
        database row with noise added (M-G4). Timings on the fixture and on the largest native set.
   MM4  THE CONTROLLER, HEADLESS: steps 1-8 and 12, with the configurable blend (7.7) and its tests. Tests:
@@ -688,11 +707,12 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
        * the gathered current features equal the row;
        * the weights sum to 1;
        * a scripted course is bitwise repeatable.
-  MM5  THE FEET: steps 9-11 and 13. Tests:
+  MM5  THE FEET (after MM6, D17): steps 9-11 and 13, into the running page. Tests:
        * the toe speed difference is held;
        * unlocking happens one foot at a time;
        * foot slip is lower with the IK than without.
-  MM6  THE PAGE WITH CAPSULES, web and native (section 7.4):
+  MM6  THE PAGE WITH CAPSULES, web and native (section 7.4), before the feet (D17) - the steered character's feet
+       slide until MM5:
        * drop to jobs to character;
        * the first measurement of drop-to-control, which sets M-G3's bar;
        * the starter set (D3):
@@ -828,6 +848,11 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
       * a drop of the loaded skeleton adds its takes;
       * a later drop of another skeleton replaces what was loaded, as the first drop replaces the starter set;
       * within one drop, the first file's skeleton wins and the others are refused with the reason.
+  D17 DECIDED (Simon, Dec 20: "yes, do both reorders and continue"), asked when he asked how soon a walking
+      character could be steered on Windows:
+      * a take viewer, MM2v, right after the database: the takes on screen as capsules, checked by eye;
+      * the page, MM6, before the feet, MM5: a steerable character as soon as the controller works, its feet
+        sliding until MM5 brings the toe locking and the leg IK into it.
 
 ## 10. Risks
 
@@ -970,3 +995,89 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   the build checks against its app table) and the app list. Web standalone built (3.4 MB); smoke test clean (live
   bytes 0 -> 0 for both sides). Not seen yet: the built-in browser has no WebGPU, so the look is Simon's verdict (or
   a headless Vulkan shot, on the leader's OK).
+- Dec 20: the lab committed (310a2c2b), main merged into zimr_bob (bc8c9ad1: lint, motion_matching, zimrnum, the
+  lab's page and smoke test green after the merge) and pushed, on Simon's word ("commit and push. Don't continue just
+  yet"); the leader told "ready: zimr_bob bc8c9ad1". A headless Vulkan gallery shot, on the leader's OK: 300 points,
+  80 nodes, 3 levels, 0 validation errors or warnings.
+- Dec 20: resumed on Simon's word ("Continue"). In `src/motion_matching.zig`:
+  * THE LEG IK (2.5), `solveLegIk(pose, leg, toe_target)`: flomo's `SolveLegIK` - the ankle's target from the toe's
+    with the foot's global rotation kept, the soft clamp (the pose's extension plus half the slack, eased in from a
+    quarter of it, never past a straight leg), the knee by the law of cosines in the animation's bend plane with
+    flomo's blended fallbacks, the thigh and the shin turned onto it (`AlignBone`), the foot's local rotation set
+    back - then `character_flow.forwardKinematics` over the whole pose, in place of flomo's repeated passes. Two
+    changes from flomo's: the shortest turn is safe for opposite directions (2.5's note), and the knee turns about
+    the bend normal made perpendicular to the reach (F10). The chain is asserted (each joint the next's parent).
+  * Tests: a hand-made leg (42 cm thigh, 40 cm shin, the knee bent 0.6 rad) - six toe targets in reach, each reached
+    to 0.1 mm, the foot's global rotation kept to 1e-3 rad, the knee still ahead of the leg; a toe 1 m out of reach
+    stopped at the clamp's reach, short of a straight leg, and the leg holding it; a straight leg and a target at
+    the hip, finite. Geno's aiming cut, every tenth frame, both legs, the toe moved 3 cm: reached to 0.2 mm or
+    clamped, the foot's rotation kept. Mutations: the clamp off fails the out-of-reach test alone; flomo's own bend
+    axis fails the in-reach test and Geno's (the toe 0.35 mm short at frame 180).
+  * THE SMOOTHER, `gaussianSmooth(values, frame_seconds, window_seconds, out_smoothed)`: flomo's Gaussian over a
+    take (sigma a quarter of the window, its reach ceil(window / 2 dt) frames, the missing frames at the ends left out
+    and the weights renormalised). Checked against both dumps: the anchor's velocity (its position's forward
+    difference, over 0.2 s) and its acceleration (the smoothed velocity's backward difference, over 0.4 s), each to
+    1e-4 and 5e-4 over every frame; a constant and a ramp kept. Mutations: sigma at half the window fails the
+    velocity's check; the first raw acceleration copied from the second fails the acceleration's (F11, so flomo's
+    zero is real).
+  `test-motion_matching`: 59 tests green, 1 skipped (the file's own 10, the rest from the files it reaches). Next
+  in MM1: the dropped-file reader in codecs with the unit and up-axis guess and the roles finder, the take reader
+  beside `character_flow.readTake`, the capsules.
+- Dec 20: THE DROPPED-FILE READER (D14, 7.5), additions to `src/codecs.zig` (posted, Bob viz told):
+  * `fbx.GlobalSettings` / `fbx.globalSettings`: `UpAxis`, `UpAxisSign`, `UnitScaleFactor`, as ufbx reads them
+    (ufbx.c:23794); `fbx.propertyOfRecord` reads any record's `Properties70`, and `Scene.property` now goes through it.
+  * `bvh.readDroppedCapture`: a baked take, a binary FBX (an ASCII one refused as one) or a BVH's text, told by the
+    bytes - `mocap_viewer.addClip`'s sniffing made one call (the viewer itself untouched); FBX at its own frame rate,
+    its unit and up axis declared (+y or +z, anything else refused); a BVH's or a baked take's unit left to the caller
+    (auto, D14), its up axis guessed.
+  * `bvh.guessUpAxis`: flomo's (summed |z| over 1.5 x summed |y|), the root's offset left out (D14).
+  * `bvh.findRoles`: flomo's name lists plus Xsens's thigh, shin and hand names (FlomoGMR's xsens configs), names
+    compared without Mixamo's `mixamorig:`, exact pass then substring pass, each in the list's order (flomo's takes
+    the first joint, so finds Spine2 for "spine3"); the spine and the chest stand in for each other; a foot's end site
+    plays a missing toe; each leg checked as a chain; the first role missing, or out of chain, named.
+  * Tests (test-codecs 226 green, 5 skipped, none of them these): the formats told apart (LAFAN1's 300 frames,
+    2FeetJump, its baked take, drop_kick and dance1 FBX - both y up in centimetres, as their bytes say); an ASCII FBX
+    and a broken BVH's line; drop_kick's own `UpAxis` set to 0 in a copy (refused) and to 2 (z up, declared); a test
+    humanoid written as BVH text - y up, z up, toe-less, a root 5 m along z, a name prefix; the roles on LAFAN1, 2FeetJump,
+    Mixamo, Xsens names and the toe-less humanoid; a missing head and a broken right leg named. Mutation: the root
+    kept in the up-axis sum fails the up-axis test alone.
+  Next in MM1: the take reader beside `character_flow.readTake` (unit scale, the up-axis turn, a foot's end site
+  kept; main merged first, test-character_flow), then the capsules.
+- Dec 20: D17 decided on Simon's word: MM2v (a take viewer) after MM2, and MM6 (the page) before MM5 (the feet).
+  `zimr_bob` = 525e9bd0 pushed ("merge commit and push"), the leader told "ready". Continuing MM1: the take reader.
+- Dec 20: THE TAKE READER (section 6's row), in `src/character_flow.zig` (posted, Bob viz told):
+  * `CaptureReading` {units_per_metre (100: a division, as before, so `takeFromCapture`'s takes keep every bit -
+    b842849d's digests), up_axis, kept_end_sites} and `takeOfCapture(gpa, data, rule, reading, out_take_joint_of)`;
+    `takeFromCapture` is now its wrapper with the defaults. A z-up capture is turned onto y up by moving numbers - the
+    quarter turn about x, (x, y, z) to (x, z, -y), on offsets and positions, and its conjugation on each rotation
+    (the axis turned, the angle kept) - so nothing is rounded. `out_take_joint_of` maps the capture's joints to the
+    take's, for the roles (`codecs.bvh.findRoles`).
+  * Tests (test-character_flow 78 green, 1 skipped, not these): the walk read as z up equals its y-up reading turned
+    by `quatFromAxisAngle(x, -90 deg)` - positions and rotations, every joint, every 37th frame; 2FeetJump in inches is
+    the centimetre reading times 2.54, and stands 1.567 m tall over all its joints and end sites (mocap_viewer's 61.7
+    units) - the first version of this check compared the kept joints' height (1.46 m, no head end site) with that
+    figure, an adjacent quantity, and failed; a kept end site under its toe at its offset, the other joints bit for bit
+    the plain take's, every capture joint mapped. Mutation: the rotations left unturned fails the z-up test alone.
+  * THE CAPSULE FIGURE MOVES TO MM2v, its first user: drawing lives in `wgpu_app.zig` (`drawCapsule`), whose tests
+    run only in the engine's long binary, so its check is by eye, in the take viewer.
+  MM1 DONE but for the capsule figure (moved). Next: MM2, the database.
+- Dec 20: MM2, FIRST PIECE - THE TAKE WITH ITS ROLES, ITS POSES, ITS ANCHOR (`src/motion_matching.zig`):
+  * `takeWithRoles(gpa, data, units_per_metre, up_axis)`: the roles found (`codecs.bvh.findRoles`), the take read
+    (`character_flow.takeOfCapture`, a foot's end site kept where there is no toe), the roles carried to the take's
+    joints (`TakeRoles`, each leg's `LegJoints` ready for the leg IK); a missing or out-of-chain role is answered by
+    name (`TakeReading`), as the page will refuse a drop.
+  * `posesOfTake`: every frame's global pose (`TakePoses`).
+  * `AnchorSettings` (7.6) with its `flomo` and `holden` presets, and `anchorOfTake`: the position a weighted mean of
+    hips, spine and chest on the floor; the facing from the hips or head-to-right-hand, a share of the way toward the
+    other; each smoothed as set - the facing as a DIRECTION, never an unwrapped angle; the hips' fallback where there
+    is no right hand. The chest and head facings of 7.6 wait for a preset that uses them.
+  * WITHDRAWN, my change to flomo's role search (Dec 20, the reader): it tried the names in the list's order, and so
+    found Spine3 for "spine3" on Geno - but flomo's dump says Spine2 (`role_spine3` = 3), and Holden's simulation bone
+    wants Spine2. `jointNamedAny` is flomo's again: the first JOINT, in file order, any name matches.
+  * Tests against the walk dump: the roles are flomo's, index for index; every joint of the take at every sampled
+    frame is flomo's pose to 1e-4 (positions, and rotations as flomo's Rot6d); the FLOMO anchor is flomo's magic
+    anchor over all 1200 frames to 1e-4 (position and yaw). And a spin in place at 3 rad/s through half a turn three
+    times keeps its heading under 1 s of facing smoothing. Mutations: the facing's share ignored fails the anchor
+    test; the facing smoothed as an angle fails the spin; the role search in list order fails the roles.
+  test-motion_matching 62 green (1 skipped), test-codecs 226 green, lint clean on the three files.
+  Next in MM2: the anchor's velocities and yaw rate, the hips and toes in its frame, the aim; then the features.

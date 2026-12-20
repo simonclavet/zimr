@@ -31,8 +31,8 @@ Simon's word); the stages go on in order, each green before the next - U9, the j
 board, DONE Dec 19 (22:10, seen headless and improved); U10, the tour, the panel's sections and S4, DONE Dec 20 (08:20,
 the launcher with a build.zig change) - the phone's screenshots are Simon's. P-A's drift measured Dec 20 (08:55): iMF's
 floor c loses the long jumps, the rate only sets the pace - the journal. Revision 2 is done but for the phone's look.
-REVISION 3 PROPOSED Dec 20 (section 10; Simon: "Start the Revision 3 plan"): the sampler with noise, a training set,
-minibatch OT; its decisions D33 to D38 open, asked one at a time; nothing implemented.
+REVISION 3 FINAL Dec 20 (section 10; Simon: "Agree with all six, the plan is final. Don't implement yet."): the
+sampler with noise, a training set, minibatch OT, the floor's lesson told; D33 to D38 decided; each stage on his go.
 
 THE ASK (Simon, Dec 6): "Look at our zimrnum-fit example, that tests our mlp on cpu/gpu . I want to do something
 similar for flow matching. I am thinking we should be able to draw the desired 1D distribution, and see samples move
@@ -1385,10 +1385,11 @@ D32 LEFT FOR LATER: 9.12's list.
 
 ## 10. Revision 3 - what makes it the transport map, and what a network learns from what it is shown (Dec 20)
 
-STATUS: PROPOSED Dec 20 (Simon: "Start the Revision 3 plan"). Written by the plan procedure: studied, every idea
-brainstormed (10.2), Claude's preferences given with their reasons (10.3), the design (10.4 to 10.7), the stages
-(10.8). THE DECISIONS OF 10.9 ARE OPEN - Simon's, asked one at a time, the plan revised after each; then every one
-listed back for his agreement. NOTHING IS IMPLEMENTED, and nothing starts without his go.
+STATUS: FINAL Dec 20 - Simon: "Agree with all six, the plan is final. Don't implement yet." Written by the plan
+procedure: studied, every idea brainstormed (10.2), Claude's preferences given with their reasons (10.3), the design
+(10.4 to 10.7), the stages (10.8). D33 to D38 (10.9) decided by Simon one at a time, the plan revised after each -
+each as Claude recommended. NOT STARTED: each stage on Simon's go. (V1 had been built, on his "Agree, and start V1"
+relayed through another session before this word; it waits uncommitted in zimr_bob for his say.)
 
 ### 10.1 Where it starts
 
@@ -1443,8 +1444,8 @@ batch size), X3 (guidance), F7 (the shortcut), X2 (the 2-D page).
 REVISION 3 IS T1, T2 AND T3, IN THAT ORDER, WITH T4 (a). One theme: what makes the flow the transport map - the ODE
 (T1), the pairing (T3) - and what a network makes of what it is shown (T2). T1 first: host-side, every source, the
 strongest picture for its cost, and its rank readout serves T2 and T3. T2 second: page-side, no kernel. T3 last: the
-one kernel change. T4 (a) rides on T1's tour stop. Left out: T4 (b) - a question for the robot's mean flow, proposed
-to the leader instead; T7, T8, T9, T10, T11, T12 (10.10).
+one kernel change. T4 (a) is a few lines in the tour's "train it" stop. Left out: T4 (b) - a question for the robot's
+mean flow, proposed to the leader instead; T7, T8, T9, T10, T11, T12 (10.10).
 
 ### 10.4 The mathematics added
 
@@ -1516,7 +1517,8 @@ network learns it. Straighter paths need fewer steps - R8's curve, W1 against K,
 ### 10.8 Stages - each ending green, each on Simon's go
 
   V1  T1's sampler and score on the exact field; the slider, the rho readout; its checks. particles.zig, the page.
-  V2  T1 for counting and the network - every source; the tour's stop; T4 (a)'s paragraph at the floor's stop.
+  V2  T1 for counting and the network - every source; the tour's stop; T4 (a)'s lines in the paragraph of the stop
+      where iMF trains ("train it" - the tour has no stop of the floor's own).
   V3  T2's training set: the second drawing, its exact field, counting on it, the ticks; its checks.
   V4  T2's network on the set: the rows from the set, the readouts and the chart's share line; the tour's stop.
   V5  T3's kernel and its CPU twin; counting's minibatch pairs; its checks.
@@ -1524,27 +1526,41 @@ network learns it. Straighter paths need fewer steps - R8's curve, W1 against K,
 Each stage's checks of a couple of minutes, nothing on the GPU but the page's headless look, and anything over ten
 minutes of CPU posted on the board first (the leader's rule, Dec 20).
 
-### 10.9 Decisions - OPEN, for Simon, one at a time
+### 10.9 Decisions - Simon's, one at a time (all taken Dec 20)
 
 D33 SCOPE AND ORDER - DECIDED Dec 20, (a) (Simon: "a"). (a) T1, T2, T3 with T4 (a) - Claude's (10.3); (b) T1 and T2
     only, T3 later - no kernel change at all; (c) T2 alone, first - the generalisation question before the sampler;
     (d) another set.
-D34 THE NOISE's SCHEDULE. (a) g^2 = 2 eta t - bounded at the data, eta = 0 the ODE (Claude's); (b) constant g - the
-    textbook's, but the score's 1 / t makes the last steps blow up; (c) the DDPM-matched g, one setting, no slider.
-D35 JUMPS AND NOISE. (a) jumps stay noiseless, the slider shown only under Euler (Claude's: a stochastic mean flow is
-    a research question); (b) noise added after each jump.
-D36 THE TRAINING SET's SIZES. (a) 4 to 512 in powers of two, off by default (Claude's); (b) a free slider; (c) three
-    presets, 8, 64, 512.
-D37 MINIBATCH OT's B. (a) powers of two to 64, by rank within groups in the kernel (Claude's); (b) up to the whole
-    step, 1,024 - two million comparisons a step; (c) an approximation by stratified draws, no sort.
-D38 THE FLOOR's LESSON. (a) T4 (a) only, the split-floor question offered to the leader for the robot (Claude's);
-    (b) T4 (b) in this revision, the kit's kernel changed with the leader's agreement.
+D34 THE NOISE's SCHEDULE - DECIDED Dec 20, (a) (Simon: "noise that fades to zero at the data"). (a) g^2 = 2 eta t -
+    bounded at the data, eta = 0 the ODE (Claude's); (b) constant g - the textbook's, but the score's 1 / t makes the
+    last steps blow up; (c) the DDPM-matched g, one setting, no slider. As 10.4.2 has it: the step
+    z <- z - h (v + eta (z + (1 - t) v)) + sqrt(2 eta t h) xi, its noise gone at t = 0.
+D35 JUMPS AND NOISE - DECIDED Dec 20, (a) (Simon: "keep jumps noiseless, noise only under Euler"). (a) jumps stay
+    noiseless, the slider shown only under Euler (Claude's: 10.4.2's step is the instant field's, and does not carry
+    over to a jump of length t - r); (b) a consistency model's stochastic sampler - each jump to the data, re-noised
+    to the next time - a different sampler from eta's, and right only where the jump is exact. (b) is LATER (10.10).
+D36 THE TRAINING SET's SIZES - DECIDED Dec 20, (a) (Simon: "powers of two from 4 to 512, off by default"). (a) 4 to
+    512 in powers of two, off by default (Claude's: eight clicks cross the whole range, and memorisation changes over
+    a factor of two, not over one point); (b) a free slider; (c) three presets, 8, 64, 512 - likely to skip the edge,
+    somewhere between 16 and 128 for the page's 3 x 64 network. With each: "draw another set", the same N; a new
+    drawing redraws the set from it.
+D37 MINIBATCH OT's B - DECIDED Dec 20, (a) (Simon: "powers of two up to 64, ranked in the kernel"). (a) powers of two
+    to 64, by rank within groups in the kernel (Claude's: 2B comparisons a row - ranked on the rows' uniform draws,
+    which their quantile maps keep in order - and past 64 the sorted pairing already shows the limit); (b) up to the
+    whole step, 1,024 - two million comparisons a step; (c) an approximation by stratified draws, no sort - a
+    straighter coupling than minibatch OT's at the same B, so the slider would teach the wrong curve.
+D38 THE FLOOR's LESSON - DECIDED Dec 20, (a) (Simon: "say it on the page, leave the split to Alex"). (a) T4 (a) only -
+    the lines in the "train it" stop - and the split-floor question offered to the leader for the robot (Claude's:
+    `mean_flow_gradient` is the robot's own kernel, and the answer matters most to its mean flow); (b) T4 (b) in this
+    revision, the kit's kernel changed with the leader's agreement. Offered to the leader Dec 20.
 
 ### 10.10 Left out of Revision 3, and why
 
   - T7 the shortcut, T8 guidance, T9 the 2-D page, T10 a drawn noise: 10.2's costs, each a revision of its own.
   - T11 one training machine for both pages: a refactor, nothing to see.
   - T12 Heun and RK4: R8 already shows steps against error; T1 is the stronger use of the sampler's panel.
+  - A STOCHASTIC JUMP SAMPLER (D35 (b)): a consistency model's multistep sampling - each jump to the data, the
+    landing re-noised to the next time. Its own revision, if the mean flow's few-jump sampling wants a noisy form.
 
 
 ## 11. Journal
@@ -2833,3 +2849,10 @@ D38 THE FLOOR's LESSON. (a) T4 (a) only, the split-floor question offered to the
   closed form unchanged), the rows kernel `line_flow_rows` (the pairing chosen there - minibatch OT is a kernel
   change), and the kit's shortcut (zn_mlp.zig's `flowShortcutLevels`, its rows in place). Twelve candidates (10.2);
   Claude's preference T1, T2, T3 with T4 (a) (10.3); D33 to D38 open. D33 asked first.
+- Dec 20 - REVISION 3's DECISIONS, Simon's, one at a time, each as Claude recommended: D33 (a) T1, T2, T3 and T4 (a);
+  D34 (a) the noise g^2 = 2 eta t, gone at the data; D35 (a) jumps noiseless, eta under Euler only - the consistency
+  model's stochastic jump sampler LATER; D36 (a) the training set 4 to 512 in powers of two, off by default; D37 (a)
+  minibatch OT's B in powers of two to 64, ranked in the kernel; D38 (a) the floor's lesson in the "train it" stop's
+  lines - and the split-floor question sent to the leader, for the robot's mean flow (the drift's entry above, its
+  experiment: the floor on the flow rows alone or the jump rows alone, in `mean_flow_gradient`). The plan's two lines
+  naming a "floor's stop" corrected: the tour has none. Listed back to Simon for agreement; nothing implemented.

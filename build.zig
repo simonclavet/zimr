@@ -1,10 +1,9 @@
-// build.zig - zimr (pure-Zig raylib 6.0 port for wasm + WebGL2)
-// Target: wasm32-wasi.  WASI gives us a real Zig stdlib (allocator,
-// std.fs, std.time, std.log) without dragging in emscripten or libc.
-// Browsers don't run WASI natively; we provide a tiny JS shim for the
-// few WASI calls we use (fd_write, clock_time_get, random_get,
-// proc_exit, args_*, environ_*, fd_close), plus our own custom
-// `webgl` / `dom` import modules for canvas, WebGL2, and event input.
+// build.zig - zimr: a pure-Zig port of raylib 6.0 and Dear ImGui, from one app code to every `-Dplatform`: the web
+// (wasm32-wasi on WebGPU), Windows and Linux (Vulkan), Android (the page in an app). On the web, WASI gives Zig's std
+// (allocator, std.fs, std.time, std.log) without emscripten or libc; browsers don't run WASI natively, so the host
+// (`src/bridge.zig`, carried to JavaScript by c2js) provides the few WASI calls zimr makes and its own import modules
+// for the canvas, WebGPU and input. The architecture is the `//!` doc atop `src/zimr.zig`; `src/web/readme.html` is
+// the project's description, and `AGENTS.md` at the root how to set a machine up and work here.
 // Build steps:
 //   zig build                       -- zimr.js, the gallery and the HTML doc pages into
 //                                      zig-out/web/; no example wasms, no API docs.
@@ -42,10 +41,9 @@
 //                                      (webtests/runner.mjs); -Dfocus=<list> narrows them
 //   zig build test                  -- runs the host-target unit tests + every
 //                                      example's typecheck (cheap, all of them)
-// Source-of-truth for the port: the raylib 6.0 C source lives under
-// raylib_src/ in this repo.  We are NOT tracking upstream raylib past
-// 6.0 - every Zig function corresponds to a function in that snapshot
-// and behavioural parity is verified against it.
+// Source of truth for the port: raylib 6.0's C source, kept outside this repository (a sandbox unpacks it to
+// /tmp/raylib-master/). We are NOT tracking upstream raylib past 6.0 - every ported function corresponds to one in
+// that snapshot, and its behaviour is checked against it.
 
 const std = @import("std");
 const robotgpu_program = @import("src/robotgpu_program.zig");

@@ -50,6 +50,7 @@ const ArrayList = std.ArrayList;
 const bufPrint = std.fmt.bufPrint;
 const NetworkFile = kit_mlp.NetworkFile;
 const _f32 = zm._f32;
+const assertf = zm.assertf;
 const _f64 = zm._f64;
 const pi = zm.pi;
 
@@ -389,6 +390,22 @@ pub const returns_probe: track.ReturnProbe = .{ .drift_metres = &.{} };
 /// GENERATION's FILE in a run's folder: a row a judged clip and a mode, each judgement (`GenerationJudgement.row`).
 pub const generation_file_name: []const u8 = "generation.csv";
 
+/// ONE ROLLOUT KEPT TO BE WATCHED (`GenerationRollouts.kept`, `G2Probe.kept_rollouts`): `frame_count` frames of the
+/// model's positions one after another - its start, then after every decision it was watched.
+pub const KeptRollout = struct {
+    positions: []f32,
+    frame_count: usize,
+
+    /// The positions `positions` kept as the next frame: the room for them made when the rollout was.
+    pub fn keep(kept: *KeptRollout, positions: []const f32) void {
+        const width: usize = positions.len;
+        const fits: bool = (kept.frame_count + 1) * width <= kept.positions.len;
+        assertf(fits, @src(), "a kept rollout's frame {d} of {d} numbers past its room", .{ kept.frame_count, width });
+        @memcpy(kept.positions[kept.frame_count * width ..][0..width], positions);
+        kept.frame_count += 1;
+    }
+};
+
 /// HOW A POLICY GENERATES FROM MANY NOISES (`Run.judgeGenerationRollouts`; v9's B4, made G2's by B4b, in the paper's
 /// protocol by P1): `rollouts` characters from one standing pose - frame `start_frame` of the first judged clip -
 /// each from its own noise, free, the reference held, watched `watched_seconds` at most: how many of their first
@@ -401,6 +418,11 @@ pub const GenerationRollouts = struct {
     watched_seconds: f32,
     watched_decisions: u64,
     coverage: ?zn.CoverageDensity,
+    /// THE ROLLOUTS KEPT TO BE WATCHED (`G2Probe.kept_rollouts`): the first ones' positions, a decision
+    /// (`frame_seconds`) apart, `coordinate_count` numbers a frame, from the start to the fall or the watch's end.
+    kept: []KeptRollout,
+    frame_seconds: f32,
+    coordinate_count: usize,
 
     /// The share of the rollouts that never fell while watched: G2's "at least 90% never fall".
     pub fn neverFellShare(judged: GenerationRollouts) f32 {
@@ -413,9 +435,11 @@ pub const GenerationRollouts = struct {
 /// reference's head stands at `standing_share` of its highest, the returns' probe's rule
 /// (`track.ReturnProbe.standing_share`) - each rollout watched `watch_seconds`; the pushed ones given `push_speed` m/s
 /// `push_at_seconds` in, and watched as long again after it. `rollouts`: G2's 200, all from one standing pose (the
-/// paper's 1,000) - what `--judge-saved` plays (a run plays its recipe's `generation_rollouts`).
+/// paper's 1,000) - what `--judge-saved` plays (a run plays its recipe's `generation_rollouts`). `kept_rollouts`: how
+/// many of each play's rollouts keep their positions to be watched (`GenerationRollouts.kept`).
 pub const G2Probe = struct {
     rollouts: u32 = 200,
+    kept_rollouts: u32 = 4,
     standing_share: f32 = (track.ReturnProbe{}).standing_share,
     watch_seconds: f32 = 20,
     push_speed: f32 = 3,
@@ -1323,6 +1347,16 @@ pub fn Run(comptime M: type) type {
             const generated: []f32 = try arena.alloc(f32, rollouts * watch_decisions * width);
             const watching: []bool = try arena.alloc(bool, rollouts);
             @memset(watching, true);
+            // The first rollouts kept to be watched (`G2Probe.kept_rollouts`): each from where it starts, standing,
+            // then after every decision it is watched.
+            const coordinate_count: usize = m.coordinate_count;
+            const kept_count: usize = @min(probe.kept_rollouts, rollouts);
+            const most_frames: usize = watch_decisions + 1;
+            const kept: []KeptRollout = try arena.alloc(KeptRollout, kept_count);
+            for (kept, 0..) |*one, character| {
+                one.* = .{ .positions = try arena.alloc(f32, most_frames * coordinate_count), .frame_count = 0 };
+                one.keep(fleet.data[character].joint_positions[0..coordinate_count]);
+            }
             var points: usize = 0;
             for (0..watch_decisions) |decision| {
                 const pushes_now: bool = play.pushed and decision == push_decision;
@@ -1349,6 +1383,10 @@ pub fn Run(comptime M: type) type {
                     const point: []f32 = generated[points * width ..][0..width];
                     dynaflow.posePointInto(simulated.*, fleet.root, fleet.root_facing, pose_bodies, point);
                     points += 1;
+                    const is_kept: bool = character < kept_count;
+                    if (is_kept) {
+                        kept[character].keep(fleet.data[character].joint_positions[0..coordinate_count]);
+                    }
                 }
                 if (every_episode_over) {
                     break;
@@ -1387,6 +1425,9 @@ pub fn Run(comptime M: type) type {
                 .watched_seconds = watched_seconds,
                 .watched_decisions = points,
                 .coverage = coverage,
+                .kept = kept,
+                .frame_seconds = seconds_a_decision,
+                .coordinate_count = coordinate_count,
             };
             return judged;
         }

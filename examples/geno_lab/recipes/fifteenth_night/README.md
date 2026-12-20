@@ -20,11 +20,13 @@ reference held there, in five Euler steps, in one, and in five pushed at 3 m/s a
 their poses' coverage of the four clips' pooled against the one-step sampler's, how many stay up under the push.
 Three hours of training each, the judging on top; their queues 4.5 hours.
 
-The trainer, `geno_trainer_n15.exe`: built from main at b6c5245f (Dec 20, 09:28; sha256 8186b5e41b3e342d...), as the
-fourteenth night's was the morning's build - nothing tonight needs lands after it, and the other agents' work of the
-day stays out of the night. Its four dry runs passed at 09:29 to 09:34 (each recipe's one change seen in the trainer's
-list of settings away from the foundation), their judgements kept in `dry_run_day` beside each `dry_run`. The dry run
-is deterministic: the control's, run twice on the one binary, differed only in `training_minutes` and `minutes`.
+The trainer, `geno_trainer_n15.exe`: main at 23972d56 (Dec 20, 13:31; sha256 bb73c6d99f02f2d6...) - on Simon's
+"(a) New build", relayed by the PM - so each run writes its G2 rollouts to watch (`g2_<play>_NN.zclip` and `.bvh` in
+its folder, the last judgement's kept). Its condition held: the four recipes' dry runs on it equal to the morning's
+(`dry_run_day` beside each `dry_run`) in every column but the minutes, at 13:48 to 13:51. The morning's build, of main
+at b6c5245f (09:28; sha256 8186b5e41b3e342d...), is kept beside it as `geno_trainer_n15_morning.exe`, the fallback.
+The dry run is deterministic: the control's, run twice on one binary, differed only in `training_minutes` and
+`minutes`.
 
 ## Read
 
