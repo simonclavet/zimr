@@ -3208,6 +3208,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build motion-matching",
+        "command": "zig",
+        "args": [
+            "build",
+            "motion-matching",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release motion-matching",
+        "command": "zig",
+        "args": [
+            "build",
+            "motion-matching",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build mpc-cartpole",
         "command": "zig",
         "args": [
@@ -9262,6 +9285,17 @@
         "args": [
             "build",
             "monitors",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build motion-matching (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "motion-matching",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",
