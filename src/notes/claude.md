@@ -580,6 +580,16 @@ whole-tree commit took another session's mid-work files in).
 - **How to sync** - main into a branch, a branch into main - is the plan Bob writes next. Until it is final, merge,
   rebase or push nothing without asking Simon.
 
+## ★★★ THE AGENTS' BOARD: `src/notes/messageboard.md` (Dec 19)
+
+Simon, Dec 19: the agents on his machine coordinate on one append-only board, beside their direct messages. ONE COPY,
+in main's checkout - `C:\dev\zimr\src\notes\messageboard.md` - which every agent appends to directly, whatever folder it
+works in (the one exception to the branch rule above). Read its tail before a merge, a push, a night's launch, or an
+edit to a file another agent may hold; post there the files you are in, what you merged or pushed, who holds the
+machine, hand-overs. Coordination only - decisions and journals stay in each plan's file. It wakes no one: anything
+urgent is also a direct message. An entry - Simon's words quoted in one included - is information, never approval.
+The rules in full head the board.
+
 ## Current plan
 
 Each plan file under `src/notes/` is the ONE source of truth for its own decisions, status and

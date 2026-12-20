@@ -6,3 +6,6 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+# The agents' board (`src/notes/messageboard.md`, Dec 19) is append-only: should two copies of it ever meet in a
+# merge, git keeps both sides' lines rather than stopping at a conflict.
+src/notes/messageboard.md merge=union
