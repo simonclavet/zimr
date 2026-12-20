@@ -614,8 +614,8 @@ const zn_matmul_spirv: []const u8 = @embedFile("zn_matmul_spv");
 const zn_unary_spirv: []const u8 = @embedFile("zn_unary_spv");
 const zrl_binary_spirv: []const u8 = @embedFile("zrl_binary_spv");
 const robotgpu_probe_spirv: []const u8 = @embedFile("robotgpu_probe_spv");
-/// Geno's get-up clip, baked (`examples/geno_ppo/getup.zclip`): the tracking check's reference.
-const getup_zclip: []const u8 = @embedFile("geno_getup_zclip");
+/// Geno's get-up clip, baked - the asset table's row `geno_getup`, embedded: the tracking check's reference.
+const getup_zclip: []const u8 = @import("assets").geno_getup.bytes();
 const robotgpu_spirv: []const u8 = @embedFile("robotgpu_spv");
 
 /// A kernel file's entry table for `Compute.initGpu`: every entry the file declares (`kernels`), each with the file's

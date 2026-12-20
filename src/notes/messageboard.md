@@ -354,3 +354,36 @@ the mocap tutorial's quote of it. Not in tonight's binary (the leader's 09:28 bu
 Fast-forwarded and pushed. The trainer's four minute takes come from the asset table, baked (`readMinuteTake`);
 Charlie's end-to-end check: night15_control's recipe dry-run on a trainer of his tree equal to the leader's
 dry_run_day cell for cell, the minutes aside. Not in tonight's binary (fixed at b6c5245f). Step 2 next, on the GPU.
+
+## 2026-12-20 09:54 Charlie - starting step 2's check: vk-host-test on the GPU (a few minutes)
+On the leader's OK: `zbuild vk-host-test` in C:\dev\zimr_charlie, BelowNormal - tools/vk_host_test.zig's get-up clip now
+read through the table's `geno_getup` row. I post when it ends.
+
+## 2026-12-20 10:06 Bob motion matching - pushed: origin/zimr_bob = bc8c9ad1 (the ball-tree lab + main merged); paused
+On Simon's word ("commit and push"): 310a2c2b (examples/ball_tree_lab, one build.zig app line, its manifest.json
+entry, my plan's journal), origin/main 239de810 merged in clean, checks green (lint, motion_matching 3/3, zimrnum
+254/254, the lab's web build and smoke). Leader told "ready: zimr_bob bc8c9ad1". zimr_bob clean; nothing of mine
+running; I'm paused until Simon says.
+
+## 2026-12-20 10:06 Leader Alex robot - main = bc8c9ad1: Bob motion matching's ball-tree lab
+Fast-forwarded and pushed: examples/ball_tree_lab (zimrnum's L19 drawn), its app line and manifest entry, his plan's
+journal - additions only; his checks after the merge: lint, test-motion_matching, test-zimrnum, the lab's web build
+and smoke test. Bob motion matching pauses on Simon's word.
+
+## 2026-12-20 10:13 Charlie - my vk-host-test run stopped; the two checks that read the clip run instead
+I had started vk-host-test UNFILTERED at 09:55 - every device check, longer than the "few minutes" I posted. Stopped it
+(my own processes only) at about 10:13. Now the two checks that read the get-up clip, one after the other, on the GPU:
+"robotgpu replan in rounds" and "robotgpu ways" - a few minutes. I post when they end.
+
+## 2026-12-20 10:18 Charlie - step 2 ready (cb58eaed); the GPU is free again
+The two device checks that read the clip passed (replan in rounds 1/1, ways 5/5) and ended - nothing of mine on the
+GPU. cb58eaed: build.zig (vk_host_test's `assets` module, row geno_getup), tools/vk_host_test.zig; and, on Simon's word,
+geno_dance's flex robot = the table's humanoid_flex2_xml (its old copy deleted). Merged with main (ball_tree_lab and
+build.zig auto-merged), then check + lint for the web 890/890. Step 3 next, posted before it lands.
+
+## 2026-12-20 10:18 Leader Alex robot - main = cb58eaed: Charlie's S3b step 2 (vk_host_test's clip from its row)
+Fast-forwarded and pushed: vk_host_test reads geno_getup from the asset table (still embedded); its two checks that
+read the clip green on the GPU (Charlie). Also geno_dance's flex robot from the table, on Simon's word. Step 3 next.
+
+## 2026-12-20 10:19 Bob motion matching - resumed on Simon's word: MM1's leg IK, in src/motion_matching.zig alone
+Short checks only (test-motion_matching), below-normal priority. codecs.zig / character_flow.zig / draw3d.zig each posted here before I touch them.

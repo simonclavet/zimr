@@ -392,13 +392,14 @@ today") - every difference and its verdict in `dynaflow_vs_paper.md`. FIRST, IN 
   N15-3; independent of generation - a night of its own, or beside on the portable build).
 
 4.6 THIS WEEK, IN ORDER: THE PAPER's TWO LARGER SUSPECTS, each behind a switch and asked first (D30, D31): which chunks
-learn - the paper trains a rollout's first chunk alone, the later ones detached, so every trained chunk sees four
-chunks and the value ahead (`dynaflow_vs_paper.md` B4, B5) - and the objective's form, the value predicting the future
-COST at every step of a lambda-return rather than N4a's survival sum with beta, whose critic learned the constant (B6,
-B7); then B6 (DF9's night: G2 to G4 on the data ladder, its ablations) once generation stands; A7 (D26, LAFAN1
-whole - Q7's 39 takes first) with A1 judging every trained clip; A2 (a held take); A3 (N4a's critic hour); A4 (D16's
-long run under pushes); E2 (the windows' lengths, C07 and C12, against the noise bar); G3 with E1's far keypoints
-(E1b); G6 - D2 and D2b - against N4a's tracker shown the rule's rise.
+learn - the paper trains a rollout's first chunk alone, the later ones detached, so every trained chunk sees four chunks
+and the value ahead (`dynaflow_vs_paper.md` B4, B5) - and the policy's objective, the paper's lambda-return with the
+value at every step where ours values the window's end alone (B6, B7; D30 studied Dec 20: the survival form and the cost
+form are one objective, our critic learned, the value's place is what differs); then B6 (DF9's night: G2 to G4 on the
+data ladder, its ablations) once generation stands; A7 (D26, LAFAN1 whole - Q7's 39 takes first) with A1 judging every
+trained clip; A2 (a held take); A3 (N4a's critic hour); A4 (D16's long run under pushes); E2 (the windows' lengths, C07
+and C12, against the noise bar); G3 with E1's far keypoints (E1b); G6 - D2 and D2b - against N4a's tracker shown the
+rule's rise.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
@@ -463,10 +464,58 @@ MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no deriva
     before at equal rounds: generation did not stand (R3, R5), so the night asks why, one suspect at a time. Not
     chosen: one run of nine hours with every switch at once (more training, nothing attributed); the shortcut,
     self-teaching and the device teacher (postponed until generation stands, 4.5).
-  D30 OPEN - THE OBJECTIVE's FORM (`dynaflow_vs_paper.md` B6, B7; dynaflow D5 and D8 revisited), asked this week before
-    it is built: the paper's - the value predicts the future cost of l, the policy minimises a lambda-return with the
-    value at every step - beside N4a's survival sum with beta, behind a switch. Measured against D5: the critic
-    learned the window's constant (222.47 against 221.54) and lost at every equal round.
+  D30 DECIDED (Simon, Dec 20: "a") - THE POLICY's OBJECTIVE OVER ITS WINDOW, A LAMBDA-RETURN behind a switch, today's
+    objective its lambda = 1 case (`dynaflow_vs_paper.md` B6, B7; dynaflow D5 and D8 revisited), studied Dec 20
+    (Simon: "Continue with D30's design"). WHAT THE STUDY FOUND:
+    * THE TWO FORMS ARE ONE OBJECTIVE, SPELLED TWO WAYS. N4a's survival objective, J = sum_k gamma^k s_k (beta - l_k)
+      (s_k the survival to decision k, l capped where T is floored), is the paper's cost with a fall priced at beta a
+      decision ever after: J = beta / (1 - gamma) - G, G = sum_k gamma^k (s_k l_k + (1 - s_k) beta). And the critic
+      already predicts the paper's cost-to-go: its shortfall, softplus(net) = 1 - V / ceiling, IS G's value in units
+      of the ceiling (`robot_critic.zig`'s head). Taking beta out changes a fall's price and nothing else - a price
+      the paper never needs, its rollouts running on through a fall, resets only between them.
+    * THE CRITIC DID LEARN - the earlier "it learned the constant" read one late mean. Over N14-3's 1,605 rounds its
+      window ends sat below the window's constant in 90% of rounds, by 18.8 on average in the first 50 and by 1.7 in
+      the last 400; its fit's loss halved within each round and fell from 4.5e-3 to 8.9e-4 across the night
+      (shortfall units, each round's first step). N14-3 still lost at every equal round: its value enters the
+      policy's objective at the window's END alone, through the walk's longest chain - 33 decisions of contact.
+    * WHAT DOES DIFFER: WHERE V ENTERS THE POLICY's OWN LOSS. The paper's policy minimises the lambda-return itself -
+      G_k = l_k + gamma ((1 - lambda) V_(k+1) + lambda G_(k+1)), G_N = V_N - so V and its gradient enter at EVERY
+      state, the far costs weighted (gamma lambda)^k: its credit comes through short chains, where the walk is
+      exact. Ours is the lambda = 1 case - every decision's tracking to the window's end at full weight, V (or the
+      constant) at the end alone. The critic's own targets are lambda-returns already (`pieceValueTargets`, lambda
+      0.95); only the policy's objective is not.
+    * A COROLLARY FOR D31. In the lambda-return a choice at decision j moves G_0 by c_j times its own G_j's gradient,
+      c_j = prod_(i < j) gamma lambda (1 - d_i), known from the recorded terminations - so one walk back gives EVERY
+      decision its own lambda-return's gradient, divided by c_j: each chunk learns with V ahead (D31's middle way),
+      at no cost. Undivided, the window's last chunks would learn (0.95 x 0.983)^30 = 0.13 of its first's.
+    * THE PAPER NAMES gamma AND lambda WITHOUT VALUES (v1). Its V reads the state and the chunk's reference segment
+      S_ref (X1: H states, 0.1 s); ours reads the policy's condition (the reference a decision ahead, 0.033 s).
+    THE CHOICES:
+    (a) THE POLICY's OBJECTIVE A LAMBDA-RETURN, behind a switch (`policy_lambda`, 1 = today's): V and its input
+        gradient at every decision of a piece, the walk taking a gradient at each decision's end; each decision's
+        gradient its own lambda-return's (the division by c_j); lambda the critic's 0.95, gamma ours (0.983); the
+        critic required; the survival form kept (by the identity, the paper's cost with a fall priced at beta). THE
+        CRITIC's EXPLAINED VARIANCE said every round - 1 less its fit's loss over its targets' variance - so the A/B
+        reads whether V carries the signal it is now trusted with everywhere. BUILD, about a day, on the CPU's fleet
+        (the device's `window_survival` after): `rbt.lambdaPieceWeightsOver` beside `pieceWeightsOver`, worked by
+        hand; the critic's values and input gradients on every row of the window, its recorded end pass widened to
+        the window's rows; the walk's gradient at each decision's end; the division. CHECKS: the weights by hand; at
+        lambda 1 every target the same to the bit as today's; a small window's choice gradient against a finite
+        difference of G_0; each mutation red on its own test. ITS NIGHT: the ladder's best form, the critic on,
+        with the switch and without, at equal rounds. FOR: the paper's form, behind its strongest ablation (without
+        the value, LAFAN1's success 67.5% to 17.5%); V's gradient through short chains; every chunk sees past the
+        window. AGAINST: it leans on the critic harder than N14-3 did, whose critic did not help at equal rounds;
+        the critic's cost on the host (N14-3: 1,605 rounds where N14-2 made 4,255) grows with a gradient on every row.
+    (b) THE CRITIC FIRST: its explained variance, its gradient against the window's own finite differences, its view
+        widened to the chunk's reference segment (the paper's S_ref) - then (a). FOR: (a) built on a critic shown to
+        carry signal. AGAINST: a day later to the paper's form, and (b)'s measures are (a)'s own first checks.
+    (c) THE PAPER's ROLLOUT WHOLE, with D31: rollouts of 4 chunks carried on, resets only between them, the first
+        chunk alone learning, the lambda-return. FOR: its recipe exactly. AGAINST: four changes in one; N4a's
+        window, episodes and targets all reworked.
+    (d) NOTHING YET: tonight's ladder read first. AGAINST: a night with nothing new if the ladder leaves generation
+        down.
+    RECOMMENDED: (a), the critic's explained variance its first reading - the one substantive difference the study
+    left standing, built so that today's objective is its lambda = 1 case.
   D31 OPEN - WHICH CHUNKS LEARN, AND THE WINDOW (`dynaflow_vs_paper.md` B4, B5; dynaflow D4 and D6 revisited), asked
     this week: the paper's - a rollout of n = 4 chunks, its first alone learning, every trained chunk four chunks and
     the value ahead - or a middle way, every chunk with n chunks ahead learning and the last ones only looking ahead.
@@ -1441,3 +1490,15 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   night's was its morning's: nothing tonight needs lands after it, and the day's other work stays out of the night.
   NEXT: D30's design worked out in our window - the paper's rollouts run on through a fall, ours end an episode at
   one, so a cost objective there must value a fall's end or falling turns cheap - then D30 asked; D29 waits beside.
+
+- Dec 20, 10:28: D30 STUDIED (Simon: "Continue with D30's design"), written in section 6.2. Found: N4a's survival
+  objective and the paper's cost are one objective - J = beta / (1 - gamma) - G, a fall priced at beta a decision ever
+  after - and the critic's shortfall is the paper's cost-to-go in units of its ceiling; the critic LEARNED (below the
+  window's constant in 90% of N14-3's 1,605 rounds, by 18.8 early and 1.7 late; its fit's loss halving within each
+  round), so this plan's "it learned the constant" was wrong - corrected here, in 4.6 and in `dynaflow_vs_paper.md` B6
+  and B7. The one substantive difference left: where V enters the POLICY's loss - the paper's lambda-return at every
+  state, ours the lambda = 1 case, V at the window's end alone through 33 decisions of contact. A corollary for D31:
+  one walk back gives every decision its own lambda-return's gradient, divided by c_j = prod gamma lambda (1 - d_i).
+  The paper (v1) names gamma and lambda without values. D30 asked, (a) recommended: the lambda-return behind a switch,
+  today's objective its lambda = 1 case, the critic's explained variance said every round.
+
