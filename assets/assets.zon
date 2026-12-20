@@ -48,7 +48,7 @@
     // checked-in file; `asset-corpus` bakes each afresh and fails on a file that is not that bake, and
     // `asset-corpus-refresh` rewrites it. The pose is Geno's bind pose for a copy, the stance a retarget starts from.
     .clips = .{
-        // Onto Geno - each frame copied into his joints, then rested on the floor (robot_geno's baking test).
+        // Onto Geno - each frame copied into his joints, then rested on the floor.
         .{ .name = "geno_train_dance", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 600, .tree = "examples/geno_train/dance.zclip" },
         .{ .name = "geno_dance", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .first = 300, .count = 1200, .tree = "examples/geno_ppo/dance.zclip" },
         .{ .name = "geno_dance_mirrored", .bvh = "assets/lafan1/dance1_subject2.bvh", .robot = "src/tests/fixtures/robot/geno.xml", .pose = "src/tests/fixtures/robot/geno_bind.bvh", .method = .copy, .mirrored = true, .first = 300, .count = 1200, .tree = "examples/geno_ppo/dance_mirrored.zclip" },

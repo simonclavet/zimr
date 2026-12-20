@@ -789,3 +789,13 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * Dec 19 (23:10) - S0's PHONE COLUMN (Simon's screenshot of asset_costs.html, the 16:31 build): in section 2.3 with
   the line a kind - bake it or not. Takes vindicated (4.8 ms baked against 69.8 parsed); the helmet's maps (565 ms) are
   version 2's first target; Geno's FBX (59 ms) waits; the whole-sample Vorbis decode (813 ms) is the sound plan's.
+* Dec 20 (04:10) - CORRECTION: the 15 pages whose reads became `@import("assets").<row>.bytes()` in 64102890 (asset_costs,
+  dance_track, flow_player, geno_dance, geno_fit, geno_lab, geno_mirror, geno_ppo, geno_track, geno_train,
+  getup_frames, getup_train, mocap_viewer, robotgpu_sidebyside, track_train) were NOT compiled before the merge, though
+  its commit and the entries above say "check with the 17 pages". `check -Dfocus` compiles an example's page only when
+  that page is a wasm build (`addCompileCheck`'s `is_example_page`), and `check` builds native: only helmet_sw and
+  shadowmap_sw were compiled (their assets modules regenerated; the 15 pages' were not - the cache shows them from
+  16:51 and 16:57, before the review). They are compiled for the web first thing after the fourteenth night, before
+  anything else; the check to run is each page's own web build, or `check -Dplatform=web -Dfocus=<the 15>`, and the
+  proof is each page's assets module regenerated.
+
