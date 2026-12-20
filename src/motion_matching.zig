@@ -19,6 +19,7 @@ const character_flow = @import("character_flow.zig");
 const codecs = @import("codecs.zig");
 
 const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
 const eql = std.mem.eql;
 const readInt = std.mem.readInt;
 const findScalar = std.mem.findScalar;
@@ -61,6 +62,10 @@ const lerpAngleRad = zm.lerpAngleRad;
 const wrapAngleRad = zm.wrapAngleRad;
 const twoAxis = zm.twoAxis;
 const quatFromYawYUp = zm.quatFromYawYUp;
+const rotateAboutYUp = zm.rotateAboutYUp;
+const signedAngleAboutYUpRad = zm.signedAngleAboutYUpRad;
+const sqrt = zm.sqrt;
+const _f64 = zm._f64;
 
 // ------------------------------------------------------------------------------------------------------------------
 // FLOMO's OWN NUMBERS
@@ -714,8 +719,10 @@ pub const AnchorSettings = struct {
     /// Seconds of smoothing on the facing's DIRECTION, which is then made a yaw again: no angle is ever unwrapped, so
     /// a turn through half a turn is smoothed as any other. 0 leaves it raw.
     facing_smoothing_seconds: f32 = 0,
-    /// Seconds of smoothing on the root's velocity, on top of the anchor's own derivative (read by the controller).
+    /// Seconds of smoothing on the root's velocity, on top of the anchor's own derivative (`anchorMotionOfTake`).
     root_velocity_smoothing_seconds: f32 = 0,
+    /// Seconds of smoothing on the anchor's acceleration, which the features read (flomo's 0.4).
+    acceleration_smoothing_seconds: f32 = 0.4,
 
     /// flomo's magic anchor: Spine1 on the floor, raw; the hips' forward halfway toward head-to-right-hand, raw; the
     /// root's velocity smoothed over 0.2 s.
@@ -814,6 +821,985 @@ pub fn anchorOfTake(
     }
     return .{ .positions = positions, .yaws = yaws };
 }
+
+/// WHERE THE AIM COMES FROM (`anchorMotionOfTake`): flomo's three aim modes (`AimDirectionMode`) - the direction from
+/// the head to the right hand, or the head's or the hips' forward (their +z turned by their rotation) - each seen on
+/// the floor. A skeleton without a right hand aims with its head (the plan's 7.5).
+pub const AimSource = enum {
+    head_to_right_hand,
+    head,
+    hips,
+};
+
+/// THE ANCHOR's MOTION, AND THE HIPS, TOES AND AIM SEEN FROM IT (`anchorMotionOfTake`): flomo's magic-anchor tracks
+/// (anim_database.h :1904-2375), frame by frame.
+pub const AnchorMotion = struct {
+    /// The anchor's velocity in the world: its position's FORWARD difference - the velocity that carries it to the
+    /// next frame, which the controller's forward integration plays back exactly - the last frame taking the one
+    /// before it; then smoothed (`AnchorSettings.root_velocity_smoothing_seconds`).
+    velocities: []Vec,
+    /// Its acceleration: the smoothed velocity's backward difference, the first and last frames taking their
+    /// neighbour's (F11: flomo's first is zero), smoothed (`AnchorSettings.acceleration_smoothing_seconds`).
+    accelerations: []Vec,
+    /// The velocity in the anchor's own frame - turned by minus its yaw: the root motion a cursor plays.
+    root_velocities: []Vec,
+    /// Its yaw's forward difference, wrapped, per second; the last frame taking the one before it.
+    yaw_rates: []f32,
+    /// The hips in the anchor's frame: where they are from it and how they are turned, both turned by minus its yaw
+    /// (F12: flomo turns the position by plus the yaw, and so places the hips wrongly whenever it faces away from +z).
+    hips_positions: []Vec,
+    hips_rotations: []Quat,
+    /// Each toe in the anchor's frame, the left then the right.
+    toe_positions: [2][]Vec,
+    /// The aim, a unit direction on the floor in the world; and its yaw rate - the signed angle to the next frame's
+    /// aim, per second, the last frame taking the one before it.
+    aim_directions: []Vec,
+    aim_yaw_rates: []f32,
+
+    pub fn deinit(motion: *AnchorMotion, gpa: Allocator) void {
+        gpa.free(motion.velocities);
+        gpa.free(motion.accelerations);
+        gpa.free(motion.root_velocities);
+        gpa.free(motion.yaw_rates);
+        gpa.free(motion.hips_positions);
+        gpa.free(motion.hips_rotations);
+        gpa.free(motion.toe_positions[0]);
+        gpa.free(motion.toe_positions[1]);
+        gpa.free(motion.aim_directions);
+        gpa.free(motion.aim_yaw_rates);
+        motion.* = undefined;
+    }
+};
+
+/// The aim `source` gives at frame `frame`, on the floor, made unit length; +z where it has no heading, as in flomo.
+fn aimDirection(source: AimSource, poses: TakePoses, roles: TakeRoles, frame: usize) Vec {
+    const right_hand: ?usize = roles.hands[1];
+    const aims_with_the_hand: bool = source == .head_to_right_hand and right_hand != null;
+    const forward_joint: usize = if (source == .hips) roles.hips else roles.head;
+    const aim: Vec = if (aims_with_the_hand)
+        poses.global_positions[poses.at(frame, right_hand.?)] - poses.global_positions[poses.at(frame, roles.head)]
+    else
+        rotate(poses.global_rotations[poses.at(frame, forward_joint)], vec(0, 0, 1));
+    const on_the_floor: Vec = vec(aim[0], 0, aim[2]);
+    const floor_length: f32 = length3(on_the_floor);
+    const has_a_heading: bool = floor_length > 1.0e-6;
+    return if (has_a_heading) on_the_floor / splat(floor_length) else vec(0, 0, 1);
+}
+
+/// `values`' forward difference per second into `out_differences`, the last frame taking the one before it - zero for
+/// a single frame.
+fn forwardDifferences(values: []const Vec, per_second: f32, out_differences: []Vec) void {
+    const frame_count: usize = values.len;
+    if (frame_count < 2) {
+        @memset(out_differences, splat(0));
+        return;
+    }
+    for (0..frame_count - 1) |frame| {
+        out_differences[frame] = (values[frame + 1] - values[frame]) * splat(per_second);
+    }
+    out_differences[frame_count - 1] = out_differences[frame_count - 2];
+}
+
+/// `values` smoothed over `window_seconds` into `out_smoothed` (`gaussianSmooth`), or copied when the window is 0.
+fn smoothedOrCopied(
+    values: []const Vec,
+    frame_seconds: f32,
+    window_seconds: f32,
+    out_smoothed: []Vec,
+) void {
+    const smooths: bool = window_seconds > 0;
+    if (smooths) {
+        gaussianSmooth(values, frame_seconds, window_seconds, out_smoothed);
+    } else {
+        @memcpy(out_smoothed, values);
+    }
+}
+
+/// THE ANCHOR's MOTION OVER A TAKE (`AnchorMotion`), from its poses, roles and anchor track, as flomo's database builds
+/// its magic-anchor tracks - with F11 and F12 fixed. The motion is the caller's (`AnchorMotion.deinit`).
+pub fn anchorMotionOfTake(
+    gpa: Allocator,
+    poses: TakePoses,
+    roles: TakeRoles,
+    anchor: AnchorTrack,
+    settings: AnchorSettings,
+    aim_from: AimSource,
+    frame_seconds: f32,
+) !AnchorMotion {
+    const frame_count: usize = poses.frame_count;
+    const per_second: f32 = 1 / frame_seconds;
+    const velocities: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(velocities);
+    const accelerations: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(accelerations);
+    const root_velocities: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(root_velocities);
+    const yaw_rates: []f32 = try gpa.alloc(f32, frame_count);
+    errdefer gpa.free(yaw_rates);
+    const hips_positions: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(hips_positions);
+    const hips_rotations: []Quat = try gpa.alloc(Quat, frame_count);
+    errdefer gpa.free(hips_rotations);
+    const left_toe_positions: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(left_toe_positions);
+    const right_toe_positions: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(right_toe_positions);
+    const aim_directions: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(aim_directions);
+    const aim_yaw_rates: []f32 = try gpa.alloc(f32, frame_count);
+    errdefer gpa.free(aim_yaw_rates);
+    const raw: []Vec = try gpa.alloc(Vec, frame_count);
+    defer gpa.free(raw);
+    // the velocity, smoothed; the acceleration, its first frame its second's, smoothed
+    forwardDifferences(anchor.positions, per_second, raw);
+    smoothedOrCopied(raw, frame_seconds, settings.root_velocity_smoothing_seconds, velocities);
+    const has_an_acceleration: bool = frame_count >= 3;
+    if (has_an_acceleration) {
+        for (1..frame_count - 1) |frame| {
+            raw[frame] = (velocities[frame] - velocities[frame - 1]) * splat(per_second);
+        }
+        raw[0] = raw[1];
+        raw[frame_count - 1] = raw[frame_count - 2];
+    } else {
+        @memset(raw, splat(0));
+    }
+    smoothedOrCopied(raw, frame_seconds, settings.acceleration_smoothing_seconds, accelerations);
+    // the root velocity, the hips, the toes and the aim, frame by frame
+    const toe_positions: [2][]Vec = .{ left_toe_positions, right_toe_positions };
+    for (0..frame_count) |frame| {
+        const yaw: f32 = anchor.yaws[frame];
+        const into_anchor_frame: Quat = quatFromYawYUp(-yaw);
+        const turned_velocity: Vec = rotateAboutYUp(velocities[frame], -yaw);
+        root_velocities[frame] = vec(turned_velocity[0], 0, turned_velocity[2]);
+        const hips_from_anchor: Vec = poses.global_positions[poses.at(frame, roles.hips)] - anchor.positions[frame];
+        hips_positions[frame] = rotateAboutYUp(hips_from_anchor, -yaw);
+        hips_rotations[frame] = qmul(into_anchor_frame, poses.global_rotations[poses.at(frame, roles.hips)]);
+        for (toe_positions, roles.legs) |side_toe_positions, leg| {
+            const toe_from_anchor: Vec = poses.global_positions[poses.at(frame, leg.toe)] - anchor.positions[frame];
+            side_toe_positions[frame] = rotateAboutYUp(toe_from_anchor, -yaw);
+        }
+        aim_directions[frame] = aimDirection(aim_from, poses, roles, frame);
+    }
+    // the yaw rates: each frame's turn to the next, per second, the last frame taking the one before it
+    for (yaw_rates, aim_yaw_rates, 0..) |*yaw_rate, *aim_yaw_rate, frame| {
+        const next: usize = @min(frame + 1, frame_count - 1);
+        const from: usize = if (next == frame) frame -| 1 else frame;
+        yaw_rate.* = wrapAngleRad(anchor.yaws[next] - anchor.yaws[from]) * per_second;
+        aim_yaw_rate.* = signedAngleAboutYUpRad(aim_directions[from], aim_directions[next]) / frame_seconds;
+    }
+    return .{
+        .velocities = velocities,
+        .accelerations = accelerations,
+        .root_velocities = root_velocities,
+        .yaw_rates = yaw_rates,
+        .hips_positions = hips_positions,
+        .hips_rotations = hips_rotations,
+        .toe_positions = toe_positions,
+        .aim_directions = aim_directions,
+        .aim_yaw_rates = aim_yaw_rates,
+    };
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE PREPARED TAKE (MM2; the plan's 7.2)
+// ------------------------------------------------------------------------------------------------------------------
+
+/// HOW A TAKE IS PREPARED (`prepareTake`): its anchor and aim, how long a segment a cursor plays (which frames are
+/// legal, `frameIsLegal`), and how far ahead its segment rows carry the pose (flomo's 0.07 s lookahead).
+pub const TakePreparation = struct {
+    anchor: AnchorSettings = .flomo,
+    aim_from: AimSource = .head_to_right_hand,
+    segment_seconds: f32 = 0.3,
+    lookahead_seconds: f32 = 0.07,
+};
+
+/// A TAKE PREPARED FOR THE DATABASE (`prepareTake`, the plan's 7.2): what a cursor plays - each frame's segment row -
+/// and what the feature rows are gathered from - the anchor, its motion, the head and the toes' velocities in its
+/// frame - with the skeleton and its roles. The poses are not kept: a change of feature settings gathers the rows
+/// again from these (`featuresOfTake`), without the take.
+pub const PreparedTake = struct {
+    skeleton: character_flow.Skeleton,
+    roles: TakeRoles,
+    frame_count: usize,
+    frame_seconds: f32,
+    preparation: TakePreparation,
+    anchor: AnchorTrack,
+    motion: AnchorMotion,
+    /// The head in the anchor's frame, frame by frame.
+    head_positions: []Vec,
+    /// The toes' velocities in the anchor's frame (`toeVelocitiesAtFrame`, D9), the left then the right.
+    toe_velocities: [2][]Vec,
+    /// Each frame's segment row (`segmentRowsOfTake`), `segmentRowWidth(skeleton.jointCount())` numbers each.
+    segment_rows: []f32,
+
+    pub fn deinit(prepared: *PreparedTake, gpa: Allocator) void {
+        prepared.skeleton.deinit(gpa);
+        prepared.anchor.deinit(gpa);
+        prepared.motion.deinit(gpa);
+        gpa.free(prepared.head_positions);
+        gpa.free(prepared.toe_velocities[0]);
+        gpa.free(prepared.toe_velocities[1]);
+        gpa.free(prepared.segment_rows);
+        prepared.* = undefined;
+    }
+};
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE FEATURES (MM2; the plan's 2.2 and 7.1)
+// ------------------------------------------------------------------------------------------------------------------
+
+/// THE TWELVE KINDS OF FEATURE, in flomo's order (`FeatureType`, definitions.h:112) - the order of a feature row.
+pub const FeatureKind = enum(u8) {
+    toe_position,
+    toe_velocity,
+    toe_position_difference,
+    future_velocity,
+    future_velocity_clamped,
+    future_speed,
+    past_position,
+    future_aim_direction,
+    future_aim_velocity,
+    head_to_slowest_toe,
+    head_to_toe_average,
+    future_acceleration_clamped,
+};
+
+pub const feature_kind_count: usize = @typeInfo(FeatureKind).@"enum".field_names.len;
+
+/// The most future times a row looks at.
+pub const max_future_points: usize = 4;
+
+/// The widest a feature row can be: every kind, every future point.
+pub const max_row_width: usize = 16 + 10 * max_future_points;
+
+/// WHAT A FEATURE ROW HOLDS (the plan's 2.2): each kind's weight - a kind weighted 0 is left out of the row, as flomo's
+/// `IsFeatureEnabled` leaves it - the future times the trajectory kinds look at, and how far back the past position
+/// is. The defaults are Simon's tuning (`flomo_config.json`): 34 numbers.
+pub const FeatureSettings = struct {
+    weights: [feature_kind_count]f32 = .{ 0, 1.3, 1.3, 0, 0.8, 0.2, 0.1, 0.6, 0.1, 0, 0.1, 0.6 },
+    future_seconds: [max_future_points]f32 = .{ 0.2, 0.4, 0.8, 0 },
+    future_count: usize = 3,
+    past_seconds: f32 = 0.1,
+
+    /// Whether `kind` has a place in the row.
+    pub fn includes(settings: FeatureSettings, kind: FeatureKind) bool {
+        return settings.weights[@backingInt(kind)] > 0;
+    }
+
+    /// How many numbers `kind` writes, whether the row includes it or not.
+    pub fn widthOf(settings: FeatureSettings, kind: FeatureKind) usize {
+        return switch (kind) {
+            .toe_position, .toe_velocity => 4,
+            .toe_position_difference, .past_position, .head_to_slowest_toe, .head_to_toe_average => 2,
+            .future_velocity,
+            .future_velocity_clamped,
+            .future_aim_direction,
+            .future_acceleration_clamped,
+            => 2 * settings.future_count,
+            .future_speed, .future_aim_velocity => settings.future_count,
+        };
+    }
+
+    /// How many numbers a row holds.
+    pub fn rowWidth(settings: FeatureSettings) usize {
+        var width: usize = 0;
+        for (0..feature_kind_count) |kind_index| {
+            const kind: FeatureKind = @fromBackingInt(@intCast(kind_index));
+            if (settings.includes(kind)) {
+                width += settings.widthOf(kind);
+            }
+        }
+        return width;
+    }
+};
+
+/// The kind of each column of a row under `settings`, into `out_kinds` (`settings.rowWidth()` of them).
+pub fn columnKinds(settings: FeatureSettings, out_kinds: []FeatureKind) void {
+    assertf(out_kinds.len == settings.rowWidth(), @src(), "columnKinds: {d} for a row of {d}", .{
+        out_kinds.len,
+        settings.rowWidth(),
+    });
+    var column: usize = 0;
+    for (0..feature_kind_count) |kind_index| {
+        const kind: FeatureKind = @fromBackingInt(@intCast(kind_index));
+        if (!settings.includes(kind)) {
+            continue;
+        }
+        for (0..settings.widthOf(kind)) |_| {
+            out_kinds[column] = kind;
+            column += 1;
+        }
+    }
+}
+
+/// EVERYTHING A FEATURE ROW IS MADE OF, IN THE ANCHOR's FRAME (the plan's 7.1): gathered from the take for the database
+/// (`featureInputsOfFrame`), from the controller's pose, cursors and plans for the query - and turned into a row by
+/// the one `writeFeatureRow`, so the two can never be measured differently (F3).
+pub const FeatureInputs = struct {
+    /// The left toe, then the right.
+    toe_positions: [2]Vec,
+    /// Their velocities: one central difference in the anchor's frame (D9).
+    toe_velocities: [2]Vec,
+    head_position: Vec,
+    /// Where the anchor stood `FeatureSettings.past_seconds` ago.
+    past_anchor_position: Vec,
+    /// At each future time: the anchor's velocity and acceleration on the floor, the aim on the floor, its yaw rate.
+    future_velocities: [max_future_points]Vec,
+    future_accelerations: [max_future_points]Vec,
+    future_aim_directions: [max_future_points]Vec,
+    future_aim_rates: [max_future_points]f32,
+};
+
+/// The fastest a clamped future velocity may be, in m/s (flomo's `MaxFutureVelClampedMag`).
+const clamped_velocity_limit: f32 = 1;
+/// An acceleration below this, in m/s^2, counts as none (flomo's `accelDeadZone`).
+const acceleration_dead_zone: f32 = 1;
+/// The largest acceleration a feature gives, in m/s^2 (flomo's `accelMaxMag`).
+const acceleration_cap: f32 = 3;
+
+/// A floor acceleration as flomo's FutureAccelClamped writes it: nothing inside the dead zone; outside it, its length
+/// remapped from [dead zone, ...) onto [0, ...) at a slope that would reach the cap at the cap, and capped there.
+fn clampedAcceleration(acceleration: Vec) Vec {
+    const magnitude: f32 = length3(acceleration);
+    const inside_the_dead_zone: bool = magnitude <= acceleration_dead_zone;
+    if (inside_the_dead_zone) {
+        return splat(0);
+    }
+    const remap_slope: f32 = acceleration_cap / (acceleration_cap - acceleration_dead_zone);
+    const remapped: f32 = @min((magnitude - acceleration_dead_zone) * remap_slope, acceleration_cap);
+    return acceleration * splat(remapped / magnitude);
+}
+
+/// A FEATURE ROW FROM ITS INPUTS: each kind the settings include, in `FeatureKind`'s order, written as flomo's
+/// `ComputeRawFeaturesForFrame` writes it (anim_database.h:935) - x then z for a direction on the floor; the clamped
+/// velocity no faster than 1 m/s; the slowest toe the toes' positions weighted each by the OTHER's speed; the clamped
+/// acceleration through its dead zone and cap. `out_row` holds `settings.rowWidth()` numbers.
+pub fn writeFeatureRow(
+    settings: FeatureSettings,
+    inputs: FeatureInputs,
+    out_row: []f32,
+) void {
+    assertf(out_row.len == settings.rowWidth(), @src(), "writeFeatureRow: {d} numbers for a row of {d}", .{
+        out_row.len,
+        settings.rowWidth(),
+    });
+    const left: Vec = inputs.toe_positions[0];
+    const right: Vec = inputs.toe_positions[1];
+    const points: usize = settings.future_count;
+    var column: usize = 0;
+    for (0..feature_kind_count) |kind_index| {
+        const kind: FeatureKind = @fromBackingInt(@intCast(kind_index));
+        if (!settings.includes(kind)) {
+            continue;
+        }
+        switch (kind) {
+            .toe_position => {
+                for ([_]Vec{ left, right }) |toe| {
+                    out_row[column] = toe[0];
+                    out_row[column + 1] = toe[2];
+                    column += 2;
+                }
+            },
+            .toe_velocity => {
+                for (inputs.toe_velocities) |velocity| {
+                    out_row[column] = velocity[0];
+                    out_row[column + 1] = velocity[2];
+                    column += 2;
+                }
+            },
+            .toe_position_difference => {
+                out_row[column] = left[0] - right[0];
+                out_row[column + 1] = left[2] - right[2];
+                column += 2;
+            },
+            .future_velocity => {
+                for (inputs.future_velocities[0..points]) |velocity| {
+                    out_row[column] = velocity[0];
+                    out_row[column + 1] = velocity[2];
+                    column += 2;
+                }
+            },
+            .future_velocity_clamped => {
+                for (inputs.future_velocities[0..points]) |velocity| {
+                    const speed: f32 = length3(velocity);
+                    const too_fast: bool = speed > clamped_velocity_limit;
+                    const clamped: Vec = if (too_fast) velocity * splat(clamped_velocity_limit / speed) else velocity;
+                    out_row[column] = clamped[0];
+                    out_row[column + 1] = clamped[2];
+                    column += 2;
+                }
+            },
+            .future_speed => {
+                for (inputs.future_velocities[0..points]) |velocity| {
+                    out_row[column] = length3(velocity);
+                    column += 1;
+                }
+            },
+            .past_position => {
+                out_row[column] = inputs.past_anchor_position[0];
+                out_row[column + 1] = inputs.past_anchor_position[2];
+                column += 2;
+            },
+            .future_aim_direction => {
+                for (inputs.future_aim_directions[0..points]) |direction| {
+                    out_row[column] = direction[0];
+                    out_row[column + 1] = direction[2];
+                    column += 2;
+                }
+            },
+            .future_aim_velocity => {
+                for (inputs.future_aim_rates[0..points]) |rate| {
+                    out_row[column] = rate;
+                    column += 1;
+                }
+            },
+            .head_to_slowest_toe => {
+                const left_speed: f32 = length3(inputs.toe_velocities[0]);
+                const right_speed: f32 = length3(inputs.toe_velocities[1]);
+                const total_speed: f32 = left_speed + right_speed;
+                const both_still: bool = total_speed < 1.0e-6;
+                const left_weight: f32 = if (both_still) 0.5 else right_speed / total_speed;
+                const right_weight: f32 = if (both_still) 0.5 else left_speed / total_speed;
+                const slowest_toe: Vec = left * splat(left_weight) + right * splat(right_weight);
+                const head_to_toe: Vec = slowest_toe - inputs.head_position;
+                out_row[column] = head_to_toe[0];
+                out_row[column + 1] = head_to_toe[2];
+                column += 2;
+            },
+            .head_to_toe_average => {
+                const average_toe: Vec = (left + right) * splat(0.5);
+                const head_to_toe: Vec = average_toe - inputs.head_position;
+                out_row[column] = head_to_toe[0];
+                out_row[column + 1] = head_to_toe[2];
+                column += 2;
+            },
+            .future_acceleration_clamped => {
+                for (inputs.future_accelerations[0..points]) |acceleration| {
+                    const clamped: Vec = clampedAcceleration(acceleration);
+                    out_row[column] = clamped[0];
+                    out_row[column + 1] = clamped[2];
+                    column += 2;
+                }
+            },
+        }
+    }
+}
+
+/// The frame `seconds` from `frame` (negative: before it), rounded to the nearest frame as flomo rounds it - half a
+/// frame up - and kept inside the take.
+fn frameAtSeconds(
+    frame: usize,
+    seconds: f32,
+    frame_seconds: f32,
+    frame_count: usize,
+) usize {
+    const frames_away: usize = @trunc(@abs(seconds) / frame_seconds + 0.5);
+    const is_before: bool = seconds < 0;
+    const unclamped: usize = if (is_before) frame -| frames_away else frame + frames_away;
+    return @min(unclamped, frame_count - 1);
+}
+
+/// A position or velocity in the world, on the floor - its y dropped - and turned into the anchor's frame.
+fn intoAnchorFrame(vector: Vec, yaw: f32) Vec {
+    return rotateAboutYUp(vec(vector[0], 0, vector[2]), -yaw);
+}
+
+/// THE TOES' VELOCITIES AT A FRAME, the left then the right, in the anchor's frame: one central difference (D9 - the
+/// feature rows, the segment rows and the query all read this one definition; flomo's database read a backward one
+/// for its features and a forward one for its segments, F3), the take's first and last frames taking the one-sided
+/// difference, and a take of one frame none.
+fn toeVelocitiesAtFrame(
+    poses: TakePoses,
+    roles: TakeRoles,
+    anchor: AnchorTrack,
+    frame: usize,
+    frame_seconds: f32,
+) [2]Vec {
+    const before: usize = frame -| 1;
+    const after: usize = @min(frame + 1, poses.frame_count - 1);
+    const spanned_seconds: f32 = _f32(after - before) * frame_seconds;
+    const has_a_span: bool = after > before;
+    var velocities: [2]Vec = undefined;
+    for (roles.legs, &velocities) |leg, *velocity| {
+        const travelled: Vec = poses.global_positions[poses.at(after, leg.toe)] -
+            poses.global_positions[poses.at(before, leg.toe)];
+        const world_velocity: Vec = if (has_a_span) travelled / splat(spanned_seconds) else splat(0);
+        velocity.* = rotateAboutYUp(world_velocity, -anchor.yaws[frame]);
+    }
+    return velocities;
+}
+
+/// THE DATABASE's FEATURE INPUTS AT A FRAME (the plan's 7.1), gathered from a prepared take as flomo's database
+/// measures them - but for the toes' velocities, the central difference the take was prepared with (D9; flomo's
+/// database takes a backward one, F3). Future and past frames are rounded as flomo rounds them and kept inside the
+/// take.
+pub fn featureInputsOfFrame(
+    prepared: PreparedTake,
+    settings: FeatureSettings,
+    frame: usize,
+) FeatureInputs {
+    const frame_count: usize = prepared.frame_count;
+    const frame_seconds: f32 = prepared.frame_seconds;
+    const anchor: AnchorTrack = prepared.anchor;
+    const motion: AnchorMotion = prepared.motion;
+    const yaw: f32 = anchor.yaws[frame];
+    const anchor_position: Vec = anchor.positions[frame];
+    var inputs: FeatureInputs = undefined;
+    inputs.toe_positions = .{ motion.toe_positions[0][frame], motion.toe_positions[1][frame] };
+    inputs.toe_velocities = .{ prepared.toe_velocities[0][frame], prepared.toe_velocities[1][frame] };
+    inputs.head_position = prepared.head_positions[frame];
+    const past_frame: usize = frameAtSeconds(frame, -settings.past_seconds, frame_seconds, frame_count);
+    inputs.past_anchor_position = rotateAboutYUp(anchor.positions[past_frame] - anchor_position, -yaw);
+    for (0..max_future_points) |point| {
+        const is_used: bool = point < settings.future_count;
+        const future_frame: usize = if (is_used)
+            frameAtSeconds(frame, settings.future_seconds[point], frame_seconds, frame_count)
+        else
+            frame;
+        inputs.future_velocities[point] = intoAnchorFrame(motion.velocities[future_frame], yaw);
+        inputs.future_accelerations[point] = intoAnchorFrame(motion.accelerations[future_frame], yaw);
+        inputs.future_aim_directions[point] = rotateAboutYUp(motion.aim_directions[future_frame], -yaw);
+        inputs.future_aim_rates[point] = motion.aim_yaw_rates[future_frame];
+    }
+    return inputs;
+}
+
+/// EVERY FRAME's FEATURE ROW of a prepared take, row after row (`settings.rowWidth()` numbers each), into
+/// `out_rows`.
+pub fn writeFeatureRowsOfTake(
+    prepared: PreparedTake,
+    settings: FeatureSettings,
+    out_rows: []f32,
+) void {
+    const width: usize = settings.rowWidth();
+    assertf(out_rows.len == prepared.frame_count * width, @src(), "writeFeatureRowsOfTake: {d} for {d} rows", .{
+        out_rows.len,
+        prepared.frame_count,
+    });
+    for (0..prepared.frame_count) |frame| {
+        const inputs: FeatureInputs = featureInputsOfFrame(prepared, settings, frame);
+        writeFeatureRow(settings, inputs, out_rows[frame * width ..][0..width]);
+    }
+}
+
+/// EVERY FRAME's FEATURE ROW of a prepared take (`writeFeatureRowsOfTake`), the caller's.
+pub fn featuresOfTake(
+    gpa: Allocator,
+    prepared: PreparedTake,
+    settings: FeatureSettings,
+) ![]f32 {
+    const rows: []f32 = try gpa.alloc(f32, prepared.frame_count * settings.rowWidth());
+    writeFeatureRowsOfTake(prepared, settings, rows);
+    return rows;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE NORMALISATION AND THE LEGAL FRAMES (MM2; the plan's 2.3 and 7.2, F5)
+// ------------------------------------------------------------------------------------------------------------------
+
+/// HOW FEATURE ROWS ARE MADE COMPARABLE (`normalisationOfFeatures`), as flomo's database makes them (anim_database.h
+/// :2447-2525): each column's mean, and one spread per KIND - the standard deviation pooled over all its columns - so
+/// a kind's directions keep their proportions. A row is normalised as (x - mean) / its kind's spread, times its kind's
+/// weight (`normaliseRow`).
+pub const FeatureNormalisation = struct {
+    means: []f32,
+    /// Each kind's pooled standard deviation; 1 for a kind no column holds, or one that never varies.
+    kind_deviations: [feature_kind_count]f32,
+
+    /// `raw` normalised and weighted into `out_normalised`, column by column - for the database's rows and the
+    /// query alike.
+    pub fn normaliseRow(
+        normalisation: FeatureNormalisation,
+        settings: FeatureSettings,
+        raw: []const f32,
+        out_normalised: []f32,
+    ) void {
+        var kinds: [max_row_width]FeatureKind = undefined;
+        const width: usize = settings.rowWidth();
+        columnKinds(settings, kinds[0..width]);
+        for (raw, out_normalised, normalisation.means, kinds[0..width]) |value, *normalised, mean, kind| {
+            const kind_index: usize = @backingInt(kind);
+            const spread_out: f32 = (value - mean) / normalisation.kind_deviations[kind_index];
+            normalised.* = spread_out * settings.weights[kind_index];
+        }
+    }
+
+    pub fn deinit(normalisation: *FeatureNormalisation, gpa: Allocator) void {
+        gpa.free(normalisation.means);
+        normalisation.* = undefined;
+    }
+};
+
+/// THE NORMALISATION OF A DATABASE's FEATURE ROWS (`rows`: `settings.rowWidth()` numbers each, every take's rows one
+/// after the other): the means and the pooled spreads, summed in f64 as flomo sums them. The normalisation is the
+/// caller's (`FeatureNormalisation.deinit`).
+pub fn normalisationOfFeatures(
+    gpa: Allocator,
+    settings: FeatureSettings,
+    rows: []const f32,
+) !FeatureNormalisation {
+    const width: usize = settings.rowWidth();
+    const row_count: usize = rows.len / width;
+    var kinds: [max_row_width]FeatureKind = undefined;
+    columnKinds(settings, kinds[0..width]);
+    const means: []f32 = try gpa.alloc(f32, width);
+    for (means, 0..) |*mean, column| {
+        var sum: f64 = 0;
+        for (0..row_count) |row| {
+            sum += rows[row * width + column];
+        }
+        mean.* = _f32(sum / _f64(row_count));
+    }
+    var squared_sums: [feature_kind_count]f64 = @splat(0);
+    var counts: [feature_kind_count]usize = @splat(0);
+    for (means, kinds[0..width], 0..) |mean, kind, column| {
+        const kind_index: usize = @backingInt(kind);
+        for (0..row_count) |row| {
+            const difference: f64 = rows[row * width + column] - mean;
+            squared_sums[kind_index] += difference * difference;
+        }
+        counts[kind_index] += row_count;
+    }
+    var kind_deviations: [feature_kind_count]f32 = @splat(1);
+    for (&kind_deviations, squared_sums, counts) |*deviation, squared_sum, count| {
+        if (count == 0) {
+            continue;
+        }
+        const variance: f64 = squared_sum / _f64(count);
+        const pooled: f32 = _f32(sqrt(variance));
+        const ever_varies: bool = pooled >= 1.0e-8;
+        deviation.* = if (ever_varies) pooled else 1;
+    }
+    return .{ .means = means, .kind_deviations = kind_deviations };
+}
+
+/// WHETHER A FRAME MAY BE SEARCHED FOR AND JUMPED TO (F5, decided by D9: one rule, from seconds): a full segment
+/// (`segment_seconds`, what a cursor plays) and the farthest future time must fit ahead of it inside the take, and the
+/// past time behind it - so no feature it is matched on was clamped to the take's ends.
+pub fn frameIsLegal(
+    settings: FeatureSettings,
+    segment_seconds: f32,
+    frame: usize,
+    frame_count: usize,
+    frame_seconds: f32,
+) bool {
+    var ahead_seconds: f32 = segment_seconds;
+    for (settings.future_seconds[0..settings.future_count]) |seconds| {
+        ahead_seconds = @max(ahead_seconds, seconds);
+    }
+    // a hair below each, so a time that is a whole number of frames is not pushed a frame further by rounding
+    // (0.3 s at 60 fps is 18.0000005 frames in f32)
+    const frames_needed_ahead: usize = @ceil(ahead_seconds / frame_seconds - 1.0e-4);
+    const frames_needed_behind: usize = @ceil(settings.past_seconds / frame_seconds - 1.0e-4);
+    const frames_ahead: usize = frame_count - 1 - frame;
+    return frame >= frames_needed_behind and frames_ahead >= frames_needed_ahead;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE SEGMENT ROWS (MM2; the plan's 7.2 - flomo's PoseFeatures)
+// ------------------------------------------------------------------------------------------------------------------
+
+/// HOW MANY NUMBERS A SEGMENT ROW HOLDS (`segmentRowsOfTake`) for a skeleton of `joint_count` joints: flomo's
+/// `PoseFeatures` (definitions.h:354), 6 j + 21 - 231 for Geno without fingers.
+pub fn segmentRowWidth(joint_count: usize) usize {
+    return 6 * joint_count + 21;
+}
+
+/// Six numbers of two axes (`zm.twoAxis`) made orthonormal again, as flomo's `Rot6dNormalize` makes them after mixing:
+/// the first axis made unit length, the second straightened against it and made unit length - exactly, where flomo
+/// takes the fast inverse square root (math_utils.h:472, up to 0.18% off).
+fn orthonormalTwoAxis(axes: [6]f32) [6]f32 {
+    const first: Vec = normalize3(vec(axes[0], axes[1], axes[2]));
+    const second: Vec = vec(axes[3], axes[4], axes[5]);
+    const straightened: Vec = normalize3(second - first * splat(dot3(first, second)));
+    return .{ first[0], first[1], first[2], straightened[0], straightened[1], straightened[2] };
+}
+
+/// `current` carried `lookahead_frames` frames ahead along its step to `next` - (1 - n) current + n next - as flomo
+/// extrapolates its lookahead pose (the plan's F6).
+fn lookaheadOf(current: Vec, next: Vec, lookahead_frames: f32) Vec {
+    return current * splat(1 - lookahead_frames) + next * splat(lookahead_frames);
+}
+
+/// EVERY FRAME's SEGMENT ROW (`segmentRowWidth` numbers each), as flomo's database writes its `PoseFeatures`
+/// (anim_database.h :1805-1906 and :2530-2590), `lookahead_seconds` ahead (flomo's 0.07):
+///   * each joint's local rotation, as two axes, carried ahead - the root's, joint 0, taken from the anchor
+///     (`AnchorMotion.hips_rotations`) - and made orthonormal again;
+///   * the root's position from the anchor, carried ahead (F12 fixed);
+///   * the root velocity on the floor carried ahead, and the yaw rate as it is;
+///   * each toe's position from the anchor, carried ahead - each frame's in its own anchor's frame;
+///   * each toe's velocity (`toeVelocitiesAtFrame`, D9), the toes' difference on the floor, and the difference of their
+///     speeds on the floor.
+/// A take's last frame has nothing ahead and carries nothing. The rows are the caller's.
+pub fn segmentRowsOfTake(
+    gpa: Allocator,
+    take: character_flow.Take,
+    poses: TakePoses,
+    roles: TakeRoles,
+    anchor: AnchorTrack,
+    motion: AnchorMotion,
+    lookahead_seconds: f32,
+) ![]f32 {
+    assertf(roles.hips == 0, @src(), "segmentRowsOfTake: the hips are joint {d}, not the root", .{roles.hips});
+    const joint_count: usize = take.skeleton.jointCount();
+    const frame_count: usize = take.frame_count;
+    const frame_seconds: f32 = take.frame_seconds;
+    const width: usize = segmentRowWidth(joint_count);
+    const rows: []f32 = try gpa.alloc(f32, frame_count * width);
+    const lookahead_frames: f32 = lookahead_seconds / frame_seconds;
+    for (0..frame_count) |frame| {
+        const has_a_next_frame: bool = frame + 1 < frame_count;
+        const next: usize = if (has_a_next_frame) frame + 1 else frame;
+        const carried: f32 = if (has_a_next_frame) lookahead_frames else 0;
+        const row: []f32 = rows[frame * width ..][0..width];
+        for (0..joint_count) |joint| {
+            const is_the_root: bool = joint == 0;
+            const rotation_now: Quat = if (is_the_root)
+                motion.hips_rotations[frame]
+            else
+                take.local_rotations[take.at(frame, joint)];
+            const rotation_next: Quat = if (is_the_root)
+                motion.hips_rotations[next]
+            else
+                take.local_rotations[take.at(next, joint)];
+            const axes_now: [6]f32 = twoAxis(rotation_now);
+            const axes_next: [6]f32 = twoAxis(rotation_next);
+            var carried_axes: [6]f32 = undefined;
+            for (&carried_axes, axes_now, axes_next) |*axis_number, now, ahead| {
+                axis_number.* = now * (1 - carried) + ahead * carried;
+            }
+            @memcpy(row[6 * joint ..][0..6], &orthonormalTwoAxis(carried_axes));
+        }
+        var column: usize = 6 * joint_count;
+        const root_position: Vec = lookaheadOf(motion.hips_positions[frame], motion.hips_positions[next], carried);
+        @memcpy(row[column..][0..3], &[3]f32{ root_position[0], root_position[1], root_position[2] });
+        column += 3;
+        const root_velocity: Vec = lookaheadOf(motion.root_velocities[frame], motion.root_velocities[next], carried);
+        row[column] = root_velocity[0];
+        row[column + 1] = root_velocity[2];
+        row[column + 2] = motion.yaw_rates[frame];
+        column += 3;
+        for (motion.toe_positions) |toe_positions| {
+            const toe: Vec = lookaheadOf(toe_positions[frame], toe_positions[next], carried);
+            @memcpy(row[column..][0..3], &[3]f32{ toe[0], toe[1], toe[2] });
+            column += 3;
+        }
+        const toe_velocities: [2]Vec = toeVelocitiesAtFrame(poses, roles, anchor, frame, frame_seconds);
+        for (toe_velocities) |velocity| {
+            @memcpy(row[column..][0..3], &[3]f32{ velocity[0], velocity[1], velocity[2] });
+            column += 3;
+        }
+        const left_toe: Vec = motion.toe_positions[0][frame];
+        const right_toe: Vec = motion.toe_positions[1][frame];
+        row[column] = left_toe[0] - right_toe[0];
+        row[column + 1] = left_toe[2] - right_toe[2];
+        const left_speed: f32 = length3(vec(toe_velocities[0][0], 0, toe_velocities[0][2]));
+        const right_speed: f32 = length3(vec(toe_velocities[1][0], 0, toe_velocities[1][2]));
+        row[column + 2] = @abs(left_speed - right_speed);
+        column += 3;
+        assertf(column == width, @src(), "segmentRowsOfTake: wrote {d} of {d}", .{ column, width });
+    }
+    return rows;
+}
+
+/// A TAKE PREPARED (the plan's 7.2): its poses (`posesOfTake`), its anchor (`anchorOfTake`) and that anchor's motion
+/// (`anchorMotionOfTake`), the head and the toes' velocities in the anchor's frame, and its segment rows
+/// (`segmentRowsOfTake`) - everything the database needs, and the skeleton copied; the poses are dropped. A pure
+/// function of its inputs, so a job can run it. The prepared take is the caller's (`PreparedTake.deinit`); `take`
+/// stays the caller's too.
+pub fn prepareTake(
+    gpa: Allocator,
+    take: character_flow.Take,
+    roles: TakeRoles,
+    preparation: TakePreparation,
+) !PreparedTake {
+    const frame_count: usize = take.frame_count;
+    const frame_seconds: f32 = take.frame_seconds;
+    var poses: TakePoses = try posesOfTake(gpa, take);
+    defer poses.deinit(gpa);
+    var anchor: AnchorTrack = try anchorOfTake(gpa, poses, roles, preparation.anchor, frame_seconds);
+    errdefer anchor.deinit(gpa);
+    var motion: AnchorMotion =
+        try anchorMotionOfTake(gpa, poses, roles, anchor, preparation.anchor, preparation.aim_from, frame_seconds);
+    errdefer motion.deinit(gpa);
+    const head_positions: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(head_positions);
+    const left_toe_velocities: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(left_toe_velocities);
+    const right_toe_velocities: []Vec = try gpa.alloc(Vec, frame_count);
+    errdefer gpa.free(right_toe_velocities);
+    for (0..frame_count) |frame| {
+        const head_from_anchor: Vec = poses.global_positions[poses.at(frame, roles.head)] - anchor.positions[frame];
+        head_positions[frame] = rotateAboutYUp(head_from_anchor, -anchor.yaws[frame]);
+        const toe_velocities: [2]Vec = toeVelocitiesAtFrame(poses, roles, anchor, frame, frame_seconds);
+        left_toe_velocities[frame] = toe_velocities[0];
+        right_toe_velocities[frame] = toe_velocities[1];
+    }
+    const segment_rows: []f32 =
+        try segmentRowsOfTake(gpa, take, poses, roles, anchor, motion, preparation.lookahead_seconds);
+    errdefer gpa.free(segment_rows);
+    const skeleton: character_flow.Skeleton = try character_flow.copySkeleton(gpa, take.skeleton);
+    return .{
+        .skeleton = skeleton,
+        .roles = roles,
+        .frame_count = frame_count,
+        .frame_seconds = frame_seconds,
+        .preparation = preparation,
+        .anchor = anchor,
+        .motion = motion,
+        .head_positions = head_positions,
+        .toe_velocities = .{ left_toe_velocities, right_toe_velocities },
+        .segment_rows = segment_rows,
+    };
+}
+
+/// WHERE A DATABASE's ROW COMES FROM: its take, and its frame there.
+pub const TakeFrame = struct {
+    take: u32,
+    frame: u32,
+};
+
+/// THE MOTION DATABASE (the plan's 7.2): prepared takes of one skeleton, one after the other, and - rebuilt from them
+/// whenever a take is added or the feature settings change (`rebuild`) - every frame's raw feature row, their
+/// normalisation, every row normalised, and the SEARCH TABLE: the legal rows' normalised features (`frameIsLegal`),
+/// one after another, each with the take and frame it came from.
+pub const Database = struct {
+    features: FeatureSettings,
+    takes: ArrayList(PreparedTake) = .empty,
+    /// Where each take's rows begin among all the rows.
+    take_first_rows: ArrayList(usize) = .empty,
+    raw_rows: []f32 = &.{},
+    normalisation: FeatureNormalisation = .{ .means = &.{}, .kind_deviations = @splat(1) },
+    normalised_rows: []f32 = &.{},
+    search_rows: []f32 = &.{},
+    search_frames: []TakeFrame = &.{},
+
+    pub const Error = error{
+        /// A take whose skeleton is not the database's - other joint names or other parents (D15: the page replaces
+        /// the database then).
+        OtherSkeleton,
+    } || Allocator.Error;
+
+    /// How many frames all its takes hold.
+    pub fn rowCount(database: Database) usize {
+        var count: usize = 0;
+        for (database.takes.items) |prepared| {
+            count += prepared.frame_count;
+        }
+        return count;
+    }
+
+    /// Adds `prepared`, which the database then owns, and rebuilds. On any error - a take of another skeleton
+    /// (`error.OtherSkeleton`), or no memory for the rebuild - the take stays the caller's and the database is as it
+    /// was.
+    pub fn addTake(
+        database: *Database,
+        gpa: Allocator,
+        prepared: PreparedTake,
+    ) Error!void {
+        const has_takes: bool = database.takes.items.len > 0;
+        if (has_takes) {
+            const first: character_flow.Skeleton = database.takes.items[0].skeleton;
+            const same_joints: bool = first.jointCount() == prepared.skeleton.jointCount() and
+                eql(i32, first.parents, prepared.skeleton.parents);
+            if (!same_joints) {
+                return error.OtherSkeleton;
+            }
+            for (first.names, prepared.skeleton.names) |name, other_name| {
+                if (!eql(u8, name, other_name)) {
+                    return error.OtherSkeleton;
+                }
+            }
+        }
+        try database.takes.ensureUnusedCapacity(gpa, 1);
+        try database.take_first_rows.ensureUnusedCapacity(gpa, 1);
+        database.take_first_rows.appendAssumeCapacity(database.rowCount());
+        database.takes.appendAssumeCapacity(prepared);
+        database.rebuild(gpa, database.features) catch |err| {
+            database.takes.items.len -= 1;
+            database.take_first_rows.items.len -= 1;
+            return err;
+        };
+    }
+
+    /// EVERY ROW BUILT AGAIN under `features`: the raw rows gathered from the prepared takes
+    /// (`writeFeatureRowsOfTake`), their normalisation, the normalised rows and the search table - each new array made
+    /// before the old is freed, so a failure leaves the database as it was. A weight or future-time change costs this,
+    /// never the poses.
+    pub fn rebuild(
+        database: *Database,
+        gpa: Allocator,
+        features: FeatureSettings,
+    ) Allocator.Error!void {
+        const width: usize = features.rowWidth();
+        const row_count: usize = database.rowCount();
+        const raw_rows: []f32 = try gpa.alloc(f32, row_count * width);
+        errdefer gpa.free(raw_rows);
+        for (database.takes.items, database.take_first_rows.items) |prepared, first_row| {
+            const take_rows: []f32 = raw_rows[first_row * width ..][0 .. prepared.frame_count * width];
+            writeFeatureRowsOfTake(prepared, features, take_rows);
+        }
+        var normalisation: FeatureNormalisation = try normalisationOfFeatures(gpa, features, raw_rows);
+        errdefer normalisation.deinit(gpa);
+        const normalised_rows: []f32 = try gpa.alloc(f32, row_count * width);
+        errdefer gpa.free(normalised_rows);
+        for (0..row_count) |row| {
+            const raw_row: []const f32 = raw_rows[row * width ..][0..width];
+            normalisation.normaliseRow(features, raw_row, normalised_rows[row * width ..][0..width]);
+        }
+        var legal_count: usize = 0;
+        for (database.takes.items) |prepared| {
+            for (0..prepared.frame_count) |frame| {
+                const segment_seconds: f32 = prepared.preparation.segment_seconds;
+                if (frameIsLegal(features, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds)) {
+                    legal_count += 1;
+                }
+            }
+        }
+        const search_rows: []f32 = try gpa.alloc(f32, legal_count * width);
+        errdefer gpa.free(search_rows);
+        const search_frames: []TakeFrame = try gpa.alloc(TakeFrame, legal_count);
+        var search_row: usize = 0;
+        for (database.takes.items, database.take_first_rows.items, 0..) |prepared, first_row, take_index| {
+            for (0..prepared.frame_count) |frame| {
+                const segment_seconds: f32 = prepared.preparation.segment_seconds;
+                if (!frameIsLegal(features, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds)) {
+                    continue;
+                }
+                const normalised_row: []const f32 = normalised_rows[(first_row + frame) * width ..][0..width];
+                @memcpy(search_rows[search_row * width ..][0..width], normalised_row);
+                search_frames[search_row] = .{ .take = @intCast(take_index), .frame = @intCast(frame) };
+                search_row += 1;
+            }
+        }
+        database.freeRows(gpa);
+        database.features = features;
+        database.raw_rows = raw_rows;
+        database.normalisation = normalisation;
+        database.normalised_rows = normalised_rows;
+        database.search_rows = search_rows;
+        database.search_frames = search_frames;
+    }
+
+    /// The rows `rebuild` made, freed.
+    fn freeRows(database: *Database, gpa: Allocator) void {
+        gpa.free(database.raw_rows);
+        database.normalisation.deinit(gpa);
+        gpa.free(database.normalised_rows);
+        gpa.free(database.search_rows);
+        gpa.free(database.search_frames);
+    }
+
+    pub fn deinit(database: *Database, gpa: Allocator) void {
+        database.freeRows(gpa);
+        for (database.takes.items) |*prepared| {
+            prepared.deinit(gpa);
+        }
+        database.takes.deinit(gpa);
+        database.take_first_rows.deinit(gpa);
+        database.* = undefined;
+    }
+};
 
 // ------------------------------------------------------------------------------------------------------------------
 // TESTS
@@ -1343,4 +2329,529 @@ test "the anchor's facing smoothed as a direction: a spin in place keeps its hea
         const raw_yaw: f32 = wrapAngleRad(spin_per_second * _f32(frame) * frame_seconds);
         try expect(@abs(wrapAngleRad(smoothed.yaws[frame] - raw_yaw)) < 2.0e-3);
     }
+}
+
+/// The walk prepared as flomo prepared it: its take with its roles, its poses, its FLOMO anchor and that anchor's
+/// motion (aim from the head to the right hand, flomo's `aimDirectionMode` 0).
+const TestWalk = struct {
+    roled: RoledTake,
+    poses: TakePoses,
+    prepared: PreparedTake,
+
+    fn init(gpa: Allocator) !TestWalk {
+        var roled: RoledTake = try testWalkTake(gpa);
+        errdefer roled.deinit(gpa);
+        var poses: TakePoses = try posesOfTake(gpa, roled.take);
+        errdefer poses.deinit(gpa);
+        const prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, .{});
+        return .{ .roled = roled, .poses = poses, .prepared = prepared };
+    }
+
+    fn deinit(walk: *TestWalk, gpa: Allocator) void {
+        walk.prepared.deinit(gpa);
+        walk.poses.deinit(gpa);
+        walk.roled.deinit(gpa);
+    }
+};
+
+/// The largest distance, frame by frame from `first_frame` on, between `values` and a three-column dump section.
+fn testLargestGap(
+    values: []const Vec,
+    table: FlomoDump.FloatTable,
+    first_frame: usize,
+) f32 {
+    var largest_gap: f32 = 0;
+    for (values[first_frame..], first_frame..) |value, frame| {
+        largest_gap = @max(largest_gap, length3(value - dumpVector(table, frame)));
+    }
+    return largest_gap;
+}
+
+/// The largest difference, frame by frame, between `values` and a one-column dump section.
+fn testLargestNumberGap(values: []const f32, table: FlomoDump.FloatTable) f32 {
+    var largest_gap: f32 = 0;
+    for (values, 0..) |value, frame| {
+        largest_gap = @max(largest_gap, @abs(value - table.at(frame, 0)));
+    }
+    return largest_gap;
+}
+
+test "the FLOMO anchor's motion is flomo's: velocity, acceleration past F11's reach, root velocity, yaw rate" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    const frame_count: usize = walk.poses.frame_count;
+    const motion: AnchorMotion = walk.prepared.motion;
+    const velocity: FlomoDump.FloatTable = try dump.floatsShaped("magic_smoothed_velocity_anim", frame_count, 3);
+    const acceleration: FlomoDump.FloatTable =
+        try dump.floatsShaped("magic_smoothed_acceleration_anim", frame_count, 3);
+    const root_velocity: FlomoDump.FloatTable = try dump.floatsShaped("magic_velocity_root", frame_count, 3);
+    const yaw_rate: FlomoDump.FloatTable = try dump.floatsShaped("magic_yaw_rate", frame_count, 1);
+    try expect(testLargestGap(motion.velocities, velocity, 0) < 1.0e-4);
+    // flomo's first raw acceleration is zero (F11); the 0.4 s window carries it 12 frames in
+    try expect(testLargestGap(motion.accelerations, acceleration, 13) < 5.0e-4);
+    try expect(testLargestGap(motion.root_velocities, root_velocity, 0) < 1.0e-4);
+    try expect(testLargestNumberGap(motion.yaw_rates, yaw_rate) < 1.0e-3);
+}
+
+test "the aim and the toes seen from the FLOMO anchor on the walk are flomo's" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    const frame_count: usize = walk.poses.frame_count;
+    const motion: AnchorMotion = walk.prepared.motion;
+    const aim: FlomoDump.FloatTable = try dump.floatsShaped("aim_direction_anim", frame_count, 3);
+    const aim_rate: FlomoDump.FloatTable = try dump.floatsShaped("aim_yaw_rate", frame_count, 1);
+    const left_toe: FlomoDump.FloatTable = try dump.floatsShaped("toe_position_root_left", frame_count, 3);
+    const right_toe: FlomoDump.FloatTable = try dump.floatsShaped("toe_position_root_right", frame_count, 3);
+    try expect(testLargestGap(motion.aim_directions, aim, 0) < 1.0e-4);
+    try expect(testLargestNumberGap(motion.aim_yaw_rates, aim_rate) < 1.0e-3);
+    try expect(testLargestGap(motion.toe_positions[0], left_toe, 0) < 1.0e-4);
+    try expect(testLargestGap(motion.toe_positions[1], right_toe, 0) < 1.0e-4);
+}
+
+test "the hips seen from the anchor, placed back by it, land where the take had them; flomo's are turned twice (F12)" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    const frame_count: usize = walk.poses.frame_count;
+    const motion: AnchorMotion = walk.prepared.motion;
+    const hips: usize = walk.roled.roles.hips;
+    const flomo_position: FlomoDump.FloatTable = try dump.floatsShaped("hip_position_in_magic", frame_count, 3);
+    const flomo_rotation: FlomoDump.FloatTable = try dump.floatsShaped("hip_rotation_in_magic", frame_count, 6);
+    var largest_placement_gap: f32 = 0;
+    var largest_turn_gap: f32 = 0;
+    var largest_flomo_position_gap: f32 = 0;
+    var largest_flomo_rotation_gap: f32 = 0;
+    for (0..frame_count) |frame| {
+        const yaw: f32 = walk.prepared.anchor.yaws[frame];
+        // placed back: the anchor's position, plus the hips' position turned by the anchor's yaw
+        const placed: Vec = walk.prepared.anchor.positions[frame] + rotateAboutYUp(motion.hips_positions[frame], yaw);
+        const placed_gap: f32 = length3(placed - walk.poses.global_positions[walk.poses.at(frame, hips)]);
+        largest_placement_gap = @max(largest_placement_gap, placed_gap);
+        const turned: Quat = qmul(quatFromYawYUp(yaw), motion.hips_rotations[frame]);
+        const turn_gap: f32 = angleBetween(turned, walk.poses.global_rotations[walk.poses.at(frame, hips)]);
+        largest_turn_gap = @max(largest_turn_gap, turn_gap);
+        // flomo's position: ours turned by twice the yaw; its rotation: ours
+        const flomo_gap: f32 = length3(rotateAboutYUp(motion.hips_positions[frame], 2 * yaw) -
+            dumpVector(flomo_position, frame));
+        largest_flomo_position_gap = @max(largest_flomo_position_gap, flomo_gap);
+        const two_axis: [6]f32 = twoAxis(motion.hips_rotations[frame]);
+        for (two_axis, 0..) |number, column| {
+            const rotation_gap: f32 = @abs(number - flomo_rotation.at(frame, column));
+            largest_flomo_rotation_gap = @max(largest_flomo_rotation_gap, rotation_gap);
+        }
+    }
+    try expect(largest_placement_gap < 1.0e-5);
+    try expect(largest_turn_gap < 1.0e-3);
+    try expect(largest_flomo_position_gap < 1.0e-4);
+    try expect(largest_flomo_rotation_gap < 1.0e-4);
+}
+
+test "the walk's feature rows are flomo's, column by column - but the toe velocity (D9) and early acceleration (F11)" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    const settings: FeatureSettings = .{};
+    const frame_count: usize = walk.poses.frame_count;
+    const width: usize = settings.rowWidth();
+    try expectEqual(_usize(try dump.integer("feature_dim")), width);
+    // the settings are the dump's
+    const weights: FlomoDump.FloatTable = try dump.floatsShaped("config_feature_type_weights", 1, feature_kind_count);
+    for (settings.weights, 0..) |weight, kind_index| {
+        try expectEqual(weights.at(0, kind_index), weight);
+    }
+    const future_seconds: FlomoDump.FloatTable = try dump.floatsShaped("config_future_times", 1, settings.future_count);
+    for (settings.future_seconds[0..settings.future_count], 0..) |seconds, point| {
+        try expectEqual(future_seconds.at(0, point), seconds);
+    }
+    try expectEqual(try dump.number("config_past_time_offset"), settings.past_seconds);
+    // the layout: every column's kind
+    var kinds: [64]FeatureKind = undefined;
+    columnKinds(settings, kinds[0..width]);
+    const flomo_kinds: FlomoDump.IntTable = try dump.ints("feature_types");
+    for (kinds[0..width], 0..) |kind, column| {
+        try expectEqual(@backingInt(kind), flomo_kinds.at(0, column));
+    }
+    // the values
+    const rows: []f32 = try featuresOfTake(gpa, walk.prepared, settings);
+    defer gpa.free(rows);
+    const flomo_rows: FlomoDump.FloatTable = try dump.floatsShaped("features", frame_count, width);
+    var largest_gap: f32 = 0;
+    for (0..frame_count) |frame| {
+        for (kinds[0..width], 0..) |kind, column| {
+            const is_toe_velocity: bool = kind == .toe_velocity;
+            const within_f11_reach: bool = kind == .future_acceleration_clamped and frame < 13;
+            if (is_toe_velocity or within_f11_reach) {
+                continue;
+            }
+            const tolerance: f32 = if (kind == .future_aim_velocity) 1.0e-3 else 1.0e-4;
+            const gap: f32 = @abs(rows[frame * width + column] - flomo_rows.at(frame, column));
+            try expect(gap < tolerance);
+            largest_gap = @max(largest_gap, gap / tolerance);
+        }
+    }
+    try expect(largest_gap < 1);
+}
+
+test "the toes' velocity in a feature row is their central difference, in the anchor's frame (D9)" {
+    const gpa: Allocator = testing_allocator;
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    const settings: FeatureSettings = .{};
+    const frame_seconds: f32 = walk.roled.take.frame_seconds;
+    const poses: TakePoses = walk.poses;
+    for ([_]usize{ 1, 200, 640, poses.frame_count - 2 }) |frame| {
+        const inputs: FeatureInputs =
+            featureInputsOfFrame(walk.prepared, settings, frame);
+        for (walk.roled.roles.legs, inputs.toe_velocities) |leg, velocity| {
+            const ahead: Vec = poses.global_positions[poses.at(frame + 1, leg.toe)];
+            const behind: Vec = poses.global_positions[poses.at(frame - 1, leg.toe)];
+            const world_velocity: Vec = (ahead - behind) / splat(2 * frame_seconds);
+            const expected: Vec = rotateAboutYUp(world_velocity, -walk.prepared.anchor.yaws[frame]);
+            try expect(length3(velocity - expected) < 1.0e-3);
+        }
+    }
+}
+
+test "writeFeatureRow: the clamped velocity, the acceleration's dead zone, remap and cap, the slowest toe's weights" {
+    var settings: FeatureSettings = .{ .future_count = 3 };
+    settings.weights = @splat(1);
+    var inputs: FeatureInputs = .{
+        .toe_positions = .{ vec(0.1, 0, 0.2), vec(-0.1, 0, -0.3) },
+        // the left toe planted, the right one swinging
+        .toe_velocities = .{ vec(0, 0, 0), vec(0, 0.5, 2) },
+        .head_position = vec(0, 1.6, 0),
+        .past_anchor_position = vec(0, 0, -0.1),
+        .future_velocities = .{ vec(2, 0, 0), vec(0, 0, 0.5), vec(0, 0, 1), vec(0, 0, 0) },
+        .future_accelerations = .{ vec(0.5, 0, 0), vec(0, 0, 2), vec(-10, 0, 0), vec(0, 0, 0) },
+        .future_aim_directions = .{ vec(0, 0, 1), vec(1, 0, 0), vec(0, 0, -1), vec(0, 0, 1) },
+        .future_aim_rates = .{ 0.5, -1, 2, 0 },
+    };
+    var row: [64]f32 = undefined;
+    const width: usize = settings.rowWidth();
+    try expectEqual(@as(usize, 4 + 4 + 2 + 6 + 6 + 3 + 2 + 6 + 3 + 2 + 2 + 6), width);
+    writeFeatureRow(settings, inputs, row[0..width]);
+    var kinds: [64]FeatureKind = undefined;
+    columnKinds(settings, kinds[0..width]);
+    const clamped_velocity: usize = findScalar(FeatureKind, kinds[0..width], .future_velocity_clamped).?;
+    // 2 m/s along x clamped to 1; 0.5 m/s along z kept
+    try expectEqual(@as(f32, 1), row[clamped_velocity]);
+    try expectEqual(@as(f32, 0.5), row[clamped_velocity + 3]);
+    const speed: usize = findScalar(FeatureKind, kinds[0..width], .future_speed).?;
+    try expectEqual(@as(f32, 2), row[speed]);
+    const acceleration: usize = findScalar(FeatureKind, kinds[0..width], .future_acceleration_clamped).?;
+    // 0.5 inside the dead zone: none; 2 remapped to (2 - 1) x 1.5 = 1.5; 10 capped at 3, its direction kept
+    try expectEqual(@as(f32, 0), row[acceleration]);
+    try expect(@abs(row[acceleration + 3] - 1.5) < 1.0e-6);
+    try expect(@abs(row[acceleration + 4] - -3) < 1.0e-6);
+    // the slowest toe: the planted left one, whole, since each toe is weighted by the other's speed
+    const slowest: usize = findScalar(FeatureKind, kinds[0..width], .head_to_slowest_toe).?;
+    try expect(@abs(row[slowest] - 0.1) < 1.0e-6 and @abs(row[slowest + 1] - 0.2) < 1.0e-6);
+    // both toes still: halfway between them
+    inputs.toe_velocities = .{ splat(0), splat(0) };
+    writeFeatureRow(settings, inputs, row[0..width]);
+    try expect(@abs(row[slowest]) < 1.0e-6 and @abs(row[slowest + 1] - -0.05) < 1.0e-6);
+}
+
+test "normalisationOfFeatures on flomo's own rows gives back flomo's means, kind spreads and normalised rows" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    const settings: FeatureSettings = .{};
+    const width: usize = settings.rowWidth();
+    const frame_count: usize = _usize(try dump.integer("frame_count"));
+    const flomo_rows: FlomoDump.FloatTable = try dump.floatsShaped("features", frame_count, width);
+    const rows: []f32 = try gpa.alloc(f32, frame_count * width);
+    defer gpa.free(rows);
+    for (rows, 0..) |*value, index| {
+        value.* = flomo_rows.at(index / width, index % width);
+    }
+    var normalisation: FeatureNormalisation = try normalisationOfFeatures(gpa, settings, rows);
+    defer normalisation.deinit(gpa);
+    const flomo_means: FlomoDump.FloatTable = try dump.floatsShaped("features_mean", 1, width);
+    for (normalisation.means, 0..) |mean, column| {
+        try expect(@abs(mean - flomo_means.at(0, column)) < 1.0e-6 * (1 + @abs(mean)));
+    }
+    const flomo_spreads: FlomoDump.FloatTable = try dump.floatsShaped("feature_type_std", 1, feature_kind_count);
+    for (normalisation.kind_deviations, 0..) |deviation, kind_index| {
+        try expect(@abs(deviation - flomo_spreads.at(0, kind_index)) < 1.0e-6 * deviation);
+    }
+    const flomo_normalised: FlomoDump.FloatTable = try dump.floatsShaped("normalized_features", frame_count, width);
+    var normalised: [max_row_width]f32 = undefined;
+    for (0..frame_count) |frame| {
+        normalisation.normaliseRow(settings, rows[frame * width ..][0..width], normalised[0..width]);
+        for (normalised[0..width], 0..) |value, column| {
+            try expect(@abs(value - flomo_normalised.at(frame, column)) < 1.0e-5 * (1 + @abs(value)));
+        }
+    }
+}
+
+test "the walk's features normalised: every column's mean 0, every kind's pooled spread 1, before the weights" {
+    const gpa: Allocator = testing_allocator;
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    var settings: FeatureSettings = .{};
+    const rows: []f32 = try featuresOfTake(gpa, walk.prepared, settings);
+    defer gpa.free(rows);
+    var normalisation: FeatureNormalisation = try normalisationOfFeatures(gpa, settings, rows);
+    defer normalisation.deinit(gpa);
+    // every included kind weighted 1, so the normalised numbers are the spread-out ones
+    for (&settings.weights) |*weight| {
+        weight.* = if (weight.* > 0) 1 else 0;
+    }
+    const width: usize = settings.rowWidth();
+    const frame_count: usize = rows.len / width;
+    var kinds: [max_row_width]FeatureKind = undefined;
+    columnKinds(settings, kinds[0..width]);
+    var column_sums: [max_row_width]f64 = @splat(0);
+    var kind_squared_sums: [feature_kind_count]f64 = @splat(0);
+    var kind_counts: [feature_kind_count]f64 = @splat(0);
+    var normalised: [max_row_width]f32 = undefined;
+    for (0..frame_count) |frame| {
+        normalisation.normaliseRow(settings, rows[frame * width ..][0..width], normalised[0..width]);
+        for (normalised[0..width], kinds[0..width], 0..) |value, kind, column| {
+            column_sums[column] += value;
+            kind_squared_sums[@backingInt(kind)] += value * value;
+            kind_counts[@backingInt(kind)] += 1;
+        }
+    }
+    for (column_sums[0..width]) |sum| {
+        try expect(@abs(sum / _f64(frame_count)) < 1.0e-4);
+    }
+    for (kind_squared_sums, kind_counts) |squared_sum, count| {
+        if (count > 0) {
+            try expect(@abs(squared_sum / count - 1) < 1.0e-4);
+        }
+    }
+}
+
+test "frameIsLegal on the walk: the past time behind, a segment and the farthest future time ahead" {
+    const settings: FeatureSettings = .{};
+    const frame_seconds: f32 = 1.0 / 60.0;
+    const frame_count: usize = 1200;
+    // 0.1 s behind is 6 frames; 0.8 s ahead (more than the 0.3 s segment) is 48
+    try expect(!frameIsLegal(settings, 0.3, 5, frame_count, frame_seconds));
+    try expect(frameIsLegal(settings, 0.3, 6, frame_count, frame_seconds));
+    try expect(frameIsLegal(settings, 0.3, 1151, frame_count, frame_seconds));
+    try expect(!frameIsLegal(settings, 0.3, 1152, frame_count, frame_seconds));
+    // a longer segment than the farthest future time decides the end: 1.5 s is 90 frames
+    try expect(frameIsLegal(settings, 1.5, 1109, frame_count, frame_seconds));
+    try expect(!frameIsLegal(settings, 1.5, 1110, frame_count, frame_seconds));
+}
+
+test "the walk's segment rows are flomo's at its sampled frames - but its root position (F12) and toe velocities (D9)" {
+    const gpa: Allocator = testing_allocator;
+    const dump: FlomoDump = try .init(walk_dump_bytes);
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    const take: character_flow.Take = walk.roled.take;
+    const lookahead_seconds: f32 = try dump.number("config_lookahead_time");
+    const rows: []f32 = try segmentRowsOfTake(
+        gpa,
+        take,
+        walk.poses,
+        walk.roled.roles,
+        walk.prepared.anchor,
+        walk.prepared.motion,
+        lookahead_seconds,
+    );
+    defer gpa.free(rows);
+    const joint_count: usize = take.skeleton.jointCount();
+    const width: usize = segmentRowWidth(joint_count);
+    const flomo_joint_count: usize = _usize(try dump.integer("joint_count"));
+    const flomo_width: usize = segmentRowWidth(flomo_joint_count);
+    try expectEqual(_usize(try dump.integer("pose_dim")), flomo_width);
+    const sample_frames: FlomoDump.IntTable = try dump.ints("sample_frames");
+    const flomo_rows: FlomoDump.FloatTable =
+        try dump.floatsShaped("pose_gen_features", sample_frames.cols, flomo_width);
+    // the numbers after the rotations, where they sit in flomo's row and in ours
+    const flomo_tail: usize = 6 * flomo_joint_count;
+    const tail: usize = 6 * joint_count;
+    for (0..sample_frames.cols) |sample| {
+        const frame: usize = _usize(sample_frames.at(0, sample));
+        const row: []const f32 = rows[frame * width ..][0..width];
+        for (take.skeleton.names, 0..) |name, joint| {
+            const flomo_joint: usize = try testDumpJointNamed(dump, name);
+            for (0..6) |number| {
+                const gap: f32 = @abs(row[6 * joint + number] - flomo_rows.at(sample, 6 * flomo_joint + number));
+                try expect(gap < 4.0e-3);
+            }
+        }
+        // the root velocity on the floor and the yaw rate
+        try expect(@abs(row[tail + 3] - flomo_rows.at(sample, flomo_tail + 3)) < 1.0e-4);
+        try expect(@abs(row[tail + 4] - flomo_rows.at(sample, flomo_tail + 4)) < 1.0e-4);
+        try expect(@abs(row[tail + 5] - flomo_rows.at(sample, flomo_tail + 5)) < 1.0e-3);
+        // the toes' lookahead positions, then (past their velocities) their difference on the floor
+        for (6..12) |number| {
+            try expect(@abs(row[tail + number] - flomo_rows.at(sample, flomo_tail + number)) < 1.0e-4);
+        }
+        for (18..20) |number| {
+            try expect(@abs(row[tail + number] - flomo_rows.at(sample, flomo_tail + number)) < 1.0e-4);
+        }
+    }
+}
+
+test "a segment row with no lookahead is the frame's own pose: its rotations, the root and the toes from the anchor" {
+    const gpa: Allocator = testing_allocator;
+    var walk: TestWalk = try .init(gpa);
+    defer walk.deinit(gpa);
+    const take: character_flow.Take = walk.roled.take;
+    const rows: []f32 = try segmentRowsOfTake(
+        gpa,
+        take,
+        walk.poses,
+        walk.roled.roles,
+        walk.prepared.anchor,
+        walk.prepared.motion,
+        0,
+    );
+    defer gpa.free(rows);
+    const joint_count: usize = take.skeleton.jointCount();
+    const width: usize = segmentRowWidth(joint_count);
+    for ([_]usize{ 0, 333, take.frame_count - 1 }) |frame| {
+        const row: []const f32 = rows[frame * width ..][0..width];
+        for (0..joint_count) |joint| {
+            const rotation: Quat = if (joint == 0)
+                walk.prepared.motion.hips_rotations[frame]
+            else
+                take.local_rotations[take.at(frame, joint)];
+            const axes: [6]f32 = twoAxis(rotation);
+            for (axes, row[6 * joint ..][0..6]) |expected, written| {
+                try expect(@abs(expected - written) < 1.0e-6);
+            }
+        }
+        const tail: usize = 6 * joint_count;
+        const root: Vec = walk.prepared.motion.hips_positions[frame];
+        try expect(length3(vec(row[tail], row[tail + 1], row[tail + 2]) - root) < 1.0e-6);
+        const left_toe: Vec = walk.prepared.motion.toe_positions[0][frame];
+        try expect(length3(vec(row[tail + 6], row[tail + 7], row[tail + 8]) - left_toe) < 1.0e-6);
+    }
+}
+
+/// A capture's bytes read as a drop and made a take with its roles, in centimetres and y up.
+fn testRoledTakeOf(gpa: Allocator, bytes: []const u8, units_per_metre: f32) !RoledTake {
+    var capture: codecs.bvh.DroppedCapture = try codecs.bvh.readDroppedCapture(gpa, bytes, null);
+    defer capture.deinit();
+    const reading: TakeReading = try takeWithRoles(gpa, capture.data, units_per_metre, .y);
+    return reading.ready;
+}
+
+/// `bytes` read, prepared and added to `database`.
+fn testAddTake(gpa: Allocator, database: *Database, bytes: []const u8) !void {
+    var roled: RoledTake = try testRoledTakeOf(gpa, bytes, 100);
+    defer roled.deinit(gpa);
+    var prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, .{});
+    database.addTake(gpa, prepared) catch |err| {
+        prepared.deinit(gpa);
+        return err;
+    };
+}
+
+test "the database of the walk and the aiming cut: each take's own rows, normalised together, the legal rows searched" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    try testAddTake(gpa, &database, assets.walk_bvh.bytes());
+    try testAddTake(gpa, &database, aiming_bvh);
+    const settings: FeatureSettings = database.features;
+    const width: usize = settings.rowWidth();
+    try expectEqual(@as(usize, 2), database.takes.items.len);
+    const walk_frames: usize = database.takes.items[0].frame_count;
+    const aiming_frames: usize = database.takes.items[1].frame_count;
+    try expectEqual(walk_frames + aiming_frames, database.rowCount());
+    // each take's raw rows are its own features, bit for bit, where the take begins
+    for (database.takes.items, database.take_first_rows.items) |prepared, first_row| {
+        const own_rows: []f32 = try featuresOfTake(gpa, prepared, settings);
+        defer gpa.free(own_rows);
+        try expect(eql(f32, own_rows, database.raw_rows[first_row * width ..][0 .. prepared.frame_count * width]));
+    }
+    // the search table: every legal frame of each take, in order, its normalised row bit for bit
+    var expected_count: usize = 0;
+    var search_row: usize = 0;
+    for (database.takes.items, database.take_first_rows.items, 0..) |prepared, first_row, take_index| {
+        for (0..prepared.frame_count) |frame| {
+            const segment_seconds: f32 = prepared.preparation.segment_seconds;
+            if (!frameIsLegal(settings, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds)) {
+                continue;
+            }
+            expected_count += 1;
+            const where: TakeFrame = database.search_frames[search_row];
+            try expect(where.take == take_index and where.frame == frame);
+            const normalised_row: []const f32 = database.normalised_rows[(first_row + frame) * width ..][0..width];
+            try expect(eql(f32, normalised_row, database.search_rows[search_row * width ..][0..width]));
+            search_row += 1;
+        }
+    }
+    try expectEqual(expected_count, database.search_frames.len);
+    try expect(database.search_frames[0].take == 0 and database.search_frames[0].frame == 6);
+    // every number finite
+    for ([_][]const f32{ database.raw_rows, database.normalised_rows, database.search_rows }) |numbers| {
+        for (numbers) |number| {
+            try expect(isFinite(number));
+        }
+    }
+    for (database.takes.items) |prepared| {
+        for (prepared.segment_rows) |number| {
+            try expect(isFinite(number));
+        }
+    }
+}
+
+test "a weight and future-time change rebuilds the database bit for bit as a fresh build does" {
+    const gpa: Allocator = testing_allocator;
+    var changed: FeatureSettings = .{ .future_seconds = .{ 0.25, 0.5, 1.0, 0 } };
+    changed.weights[1] = 2;
+    changed.weights[3] = 0.5;
+    var rebuilt: Database = .{ .features = .{} };
+    defer rebuilt.deinit(gpa);
+    try testAddTake(gpa, &rebuilt, assets.walk_bvh.bytes());
+    try rebuilt.rebuild(gpa, changed);
+    var fresh: Database = .{ .features = changed };
+    defer fresh.deinit(gpa);
+    try testAddTake(gpa, &fresh, assets.walk_bvh.bytes());
+    try expectEqual(changed.rowWidth(), rebuilt.features.rowWidth());
+    try expect(eql(f32, fresh.raw_rows, rebuilt.raw_rows));
+    try expect(eql(f32, fresh.normalisation.means, rebuilt.normalisation.means));
+    try expect(eql(f32, &fresh.normalisation.kind_deviations, &rebuilt.normalisation.kind_deviations));
+    try expect(eql(f32, fresh.normalised_rows, rebuilt.normalised_rows));
+    try expect(eql(f32, fresh.search_rows, rebuilt.search_rows));
+    try expectEqual(fresh.search_frames.len, rebuilt.search_frames.len);
+    // 1.0 s ahead now: the walk's last legal frame moves from 1151 to 1139
+    const last: TakeFrame = rebuilt.search_frames[rebuilt.search_frames.len - 1];
+    try expectEqual(@as(u32, 1139), last.frame);
+}
+
+test "a take of another skeleton is refused, and stays the caller's to free" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    try testAddTake(gpa, &database, assets.walk_bvh.bytes());
+    const rows_before: usize = database.rowCount();
+    var roled: RoledTake = try testRoledTakeOf(gpa, assets.two_feet_jump_bvh.bytes(), 1.0 / 0.0254);
+    defer roled.deinit(gpa);
+    var prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, .{});
+    defer prepared.deinit(gpa);
+    try expectError(error.OtherSkeleton, database.addTake(gpa, prepared));
+    try expectEqual(rows_before, database.rowCount());
+    try expectEqual(@as(usize, 1), database.takes.items.len);
+}
+
+test "a database out of memory for a rebuild hands the take back and stays as it was" {
+    var failing_allocator: std.testing.FailingAllocator = .init(testing_allocator, .{});
+    const gpa: Allocator = failing_allocator.allocator();
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(testing_allocator);
+    var roled: RoledTake = try testRoledTakeOf(testing_allocator, assets.walk_bvh.bytes(), 100);
+    defer roled.deinit(testing_allocator);
+    var prepared: PreparedTake = try prepareTake(testing_allocator, roled.take, roled.roles, .{});
+    defer prepared.deinit(testing_allocator);
+    // the very first allocation of the rebuild fails: nothing added, nothing leaked, the take still ours
+    failing_allocator.fail_index = failing_allocator.alloc_index + 2;
+    try expectError(error.OutOfMemory, database.addTake(gpa, prepared));
+    try expectEqual(@as(usize, 0), database.takes.items.len);
+    try expectEqual(@as(usize, 0), database.rowCount());
 }
