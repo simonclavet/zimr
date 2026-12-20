@@ -3174,6 +3174,12 @@ pub const Fleet = struct {
         /// 0: every episode at the clips' own speed. Not with the servo's feedforward, which is the captured clip's
         /// velocity (`Gains.velocity_feedforward`).
         reference_speed_range: f32 = 0,
+        /// THE REFERENCE HELD (robotgpu_plan.md v9's B4b): each episode's reference stands at its start's frame, its
+        /// playhead at speed 0 - so it never reaches its clip's end, and a fall is SuperMimic's against that frame
+        /// whatever the character does after it. A free generation's judge, its starts standing frames: the fall
+        /// judged against standing, as a generation that follows no clip must be. Not with the servo's feedforward,
+        /// nor with a speed drawn for each episode, skips or blends, which would move it on.
+        reference_held: bool = false,
         /// Episodes end here even when tracking is fine, so no environment sits in one stretch of
         /// clip forever.
         max_steps: u32 = 600,
@@ -3725,12 +3731,17 @@ pub const Fleet = struct {
         @memset(fleet.home_clips, 0);
         @memset(fleet.home_clocks, .{});
         @memset(fleet.return_gaps, .{});
-        // The servo's feedforward is the captured clip's velocity, at its own speed and alone.
+        // The servo's feedforward is the captured clip's velocity, at its own speed and alone - and a held reference's
+        // speed is one, 0.
         const speeds_vary: bool = options.reference_speed_range > 0;
         const blends_on: bool = options.blends.rate_per_second > 0;
         const feedforward: bool = options.task.gains.velocity_feedforward;
-        assertf(!((speeds_vary or blends_on) and feedforward), @src(), "a reference at another speed or blended " ++
-            "with the servo's feedforward, the captured clip's velocity", .{});
+        assertf(!((speeds_vary or blends_on or options.reference_held) and feedforward), @src(), "a reference at " ++
+            "another speed, held or blended with the servo's feedforward, the captured clip's velocity", .{});
+        // A held reference stands where its episode began: no speed of its own, no skip or blend moving it on.
+        const reference_moves: bool = speeds_vary or blends_on or options.skips.rate_per_second > 0;
+        assertf(!(options.reference_held and reference_moves), @src(), "a held reference with a speed drawn for " ++
+            "each episode, skips or blends", .{});
         @memset(fleet.ended_this_decision, false);
         // No decision taken yet: none lost, none outside the task's own limits, none fallen.
         @memset(fleet.failures, false);
@@ -4527,9 +4538,11 @@ pub const Fleet = struct {
         const source: NoiseSource = .{ .drawn = .{ .seed = self.draw_seed, .world = world, .episode = episode } };
         const clearance: f32 = self.options.task.rest_clearance;
         perturbStart(self.m, &self.data[env], self.options.start_noise, source, clearance, self.scratch);
-        // The episode's reference at its own speed, from the start's frame (`rbt.drawReferenceSpeed`).
+        // The episode's reference at its own speed, from the start's frame (`rbt.drawReferenceSpeed`) - or held there
+        // (`Options.reference_held`).
         const speed_range: f32 = self.options.reference_speed_range;
-        const speed: f32 = rbt.drawReferenceSpeed(self.draw_seed, world, episode, speed_range);
+        const drawn_speed: f32 = rbt.drawReferenceSpeed(self.draw_seed, world, episode, speed_range);
+        const speed: f32 = if (self.options.reference_held) 0 else drawn_speed;
         self.placements[env] = .{};
         self.blends[env] = .{};
         // A fresh episode follows no way: its reference is its home.
@@ -7565,8 +7578,9 @@ pub const Judgement = struct {
 /// The judge's fleet options: the caller's task, action scale and body names; one environment per start, no
 /// perturbation, no shoves, no skips or blends of the reference, the clips at their own speed, no grace (the task's
 /// rule from the first step - a training window's grace is a learner's aid, not part of the rule), no step cap before
-/// the clip's end. One definition, so every judged fleet - `Judging`'s, the recovery probe's and a learner's
-/// diagnostics' - is the same fleet.
+/// the clip's end - or, the reference held (`Fleet.Options.reference_held`, which never reaches it), the caller's own
+/// cap. One definition, so every judged fleet - `Judging`'s, the recovery probe's and a learner's diagnostics' - is the
+/// same fleet.
 pub fn judgeOptions(
     options: Fleet.Options,
     envs: usize,
@@ -7580,7 +7594,7 @@ pub fn judgeOptions(
     judged.skips = .{};
     judged.blends = .{};
     judged.reference_speed_range = 0;
-    judged.max_steps = @intCast(clip.frame_count);
+    judged.max_steps = if (options.reference_held) options.max_steps else @intCast(clip.frame_count);
     judged.task.termination.grace_steps = 0;
     judged.measures_quality = true;
     return judged;
@@ -8362,6 +8376,45 @@ pub fn referenceHeadHeights(
         height.* = state.positions[head][2];
     }
     return heights;
+}
+
+/// A FREE GENERATION's STARTS (robotgpu_plan.md v9's B4b; `Fleet.Options.reference_held`): `count` frames of `clip`
+/// where an episode may start (`Fleet.startAt`: after its first, a decision before its end) and its reference STANDS -
+/// the head at least `standing_share` of its highest anywhere in the clip (`referenceHeadHeights`) - spread evenly over
+/// its standing frames in order, a frame given again where it has fewer than `count`. Null where the task names no
+/// head, or the clip never stands. Memory: the starts from `gpa`, the caller's.
+pub fn standingStarts(
+    gpa: Allocator,
+    m: *rbt.Model,
+    clip: *const dance.Clip,
+    options: Fleet.Options,
+    standing_share: f32,
+    count: usize,
+) !?[]usize {
+    const head_heights: []f32 = try referenceHeadHeights(gpa, m, clip, options) orelse return null;
+    defer gpa.free(head_heights);
+    var highest_head: f32 = 0;
+    for (head_heights) |height| {
+        highest_head = @max(highest_head, height);
+    }
+    var standing_frames: ArrayList(usize) = .empty;
+    defer standing_frames.deinit(gpa);
+    for (head_heights[1..], 1..) |height, frame| {
+        const is_standing: bool = height >= standing_share * highest_head;
+        const leaves_a_decision: bool = frame + options.decide_every < clip.frame_count;
+        if (is_standing and leaves_a_decision) {
+            try standing_frames.append(gpa, frame);
+        }
+    }
+    const standing_count: usize = standing_frames.items.len;
+    if (standing_count == 0) {
+        return null;
+    }
+    const starts: []usize = try gpa.alloc(usize, count);
+    for (starts, 0..) |*start, index| {
+        start.* = standing_frames.items[index * standing_count / count];
+    }
+    return starts;
 }
 
 /// THE RECOVERY PROBE: how well a controller comes back from being pushed, band by band of push speed and direction.

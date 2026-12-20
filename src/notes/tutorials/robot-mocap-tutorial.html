@@ -16610,6 +16610,12 @@ pub const Fleet = struct {
         /// 0: every episode at the clips' own speed. Not with the servo's feedforward, which is the captured clip's
         /// velocity (`Gains.velocity_feedforward`).
         reference_speed_range: f32 = 0,
+        /// THE REFERENCE HELD (robotgpu_plan.md v9's B4b): each episode's reference stands at its start's frame, its
+        /// playhead at speed 0 - so it never reaches its clip's end, and a fall is SuperMimic's against that frame
+        /// whatever the character does after it. A free generation's judge, its starts standing frames: the fall
+        /// judged against standing, as a generation that follows no clip must be. Not with the servo's feedforward,
+        /// nor with a speed drawn for each episode, skips or blends, which would move it on.
+        reference_held: bool = false,
         /// Episodes end here even when tracking is fine, so no environment sits in one stretch of
         /// clip forever.
         max_steps: u32 = 600,
@@ -17161,12 +17167,17 @@ pub const Fleet = struct {
         @memset(fleet.home_clips, 0);
         @memset(fleet.home_clocks, .{});
         @memset(fleet.return_gaps, .{});
-        // The servo's feedforward is the captured clip's velocity, at its own speed and alone.
+        // The servo's feedforward is the captured clip's velocity, at its own speed and alone - and a held reference's
+        // speed is one, 0.
         const speeds_vary: bool = options.reference_speed_range &gt; 0;
         const blends_on: bool = options.blends.rate_per_second &gt; 0;
         const feedforward: bool = options.task.gains.velocity_feedforward;
-        assertf(!((speeds_vary or blends_on) and feedforward), @src(), "a reference at another speed or blended " ++
-            "with the servo's feedforward, the captured clip's velocity", .{});
+        assertf(!((speeds_vary or blends_on or options.reference_held) and feedforward), @src(), "a reference at " ++
+            "another speed, held or blended with the servo's feedforward, the captured clip's velocity", .{});
+        // A held reference stands where its episode began: no speed of its own, no skip or blend moving it on.
+        const reference_moves: bool = speeds_vary or blends_on or options.skips.rate_per_second &gt; 0;
+        assertf(!(options.reference_held and reference_moves), @src(), "a held reference with a speed drawn for " ++
+            "each episode, skips or blends", .{});
         @memset(fleet.ended_this_decision, false);
         // No decision taken yet: none lost, none outside the task's own limits, none fallen.
         @memset(fleet.failures, false);
@@ -17963,9 +17974,11 @@ pub const Fleet = struct {
         const source: NoiseSource = .{ .drawn = .{ .seed = self.draw_seed, .world = world, .episode = episode } };
         const clearance: f32 = self.options.task.rest_clearance;
         perturbStart(self.m, &amp;self.data[env], self.options.start_noise, source, clearance, self.scratch);
-        // The episode's reference at its own speed, from the start's frame (`rbt.drawReferenceSpeed`).
+        // The episode's reference at its own speed, from the start's frame (`rbt.drawReferenceSpeed`) - or held there
+        // (`Options.reference_held`).
         const speed_range: f32 = self.options.reference_speed_range;
-        const speed: f32 = rbt.drawReferenceSpeed(self.draw_seed, world, episode, speed_range);
+        const drawn_speed: f32 = rbt.drawReferenceSpeed(self.draw_seed, world, episode, speed_range);
+        const speed: f32 = if (self.options.reference_held) 0 else drawn_speed;
         self.placements[env] = .{};
         self.blends[env] = .{};
         // A fresh episode follows no way: its reference is its home.
@@ -41057,7 +41070,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>freeDrift</code></td><td>—</td></tr>
 <tr><td><code>Actor</code></td><td>Whoever acts during a judgement: fill <code>actions</code> (one row of <code>actionSize</code> per environment) for the fleet's current state - the controller's MEAN action, no exploration.</td></tr>
 <tr><td><code>Judgement</code></td><td>What a judgement found.</td></tr>
-<tr><td><code>judgeOptions</code></td><td>The judge's fleet options: the caller's task, action scale and body names; one environment per start, no perturbation, no shoves, no skips or blends of the reference, the clips at their own speed, no grace (the task's rule from the first step - a training window's grace is a learner's aid, not part of the rule), no step cap before the clip's end.</td></tr>
+<tr><td><code>judgeOptions</code></td><td>The judge's fleet options: the caller's task, action scale and body names; one environment per start, no perturbation, no shoves, no skips or blends of the reference, the clips at their own speed, no grace (the task's rule from the first step - a training window's grace is a learner's aid, not part of the rule), no step cap before the clip's end - or, the reference held (<code>Fleet.Options.reference_held</code>, which never reaches it), the caller's own cap.</td></tr>
 <tr><td><code>judgeTask</code></td><td>THE JUDGE's TASK: <code>task</code> with SuperMimic's evaluation's rule - a judged episode ends when the character FALLS (<code>TerminationRule.super_mimic_fall</code>, in the robot's metres), whatever rule the task trains with.</td></tr>
 <tr><td><code>Judging</code></td><td>A judgement IN PROGRESS - so a page can spread one over frames (<code>advance</code> with a step budget each frame) instead of stalling for the second or more a whole judgement takes on a phone.</td></tr>
 <tr><td><code>judge</code></td><td>Judge <code>actor</code> - or, with <code>actor</code> null, the SERVO ALONE (zero offsets) - on <code>clip</code> from <code>starts</code> (frames), start to finish (<code>Judging</code>, run to the end).</td></tr>
@@ -41069,6 +41082,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>rootJerk</code></td><td>THE ROOT's JERK, in m/s^3: the length of the second difference of three successive decisions' root velocities, over the decision's seconds squared - the rate at which the root's acceleration changes.</td></tr>
 <tr><td><code>ReturnMotion</code></td><td>HOW ONE START's RETURN MOVES (<code>RecoveryBand</code>'s fluid numbers): its root's velocity at the last two decisions, and the sums over the decisions measured so far.</td></tr>
 <tr><td><code>referenceHeadHeights</code></td><td>The reference's head height at every frame of <code>clip</code> - the clip's pose put on the model (<code>resetToFrame</code>) and read as tracking reads a state (<code>stateOf</code>) - or null when the task names no head (<code>Task.head_body</code>).</td></tr>
+<tr><td><code>standingStarts</code></td><td>A FREE GENERATION's STARTS (robotgpu_plan.md v9's B4b; <code>Fleet.Options.reference_held</code>): <code>count</code> frames of <code>clip</code> where an episode may start (<code>Fleet.startAt</code>: after its first, a decision before its end) and its reference STANDS - the head at least <code>standing_share</code> of its highest anywhere in the clip (<code>referenceHeadHeights</code>) - spread evenly over its standing frames in order, a frame given again where it has fewer than <code>count</code>.</td></tr>
 <tr><td><code>probeRecovery</code></td><td>THE RECOVERY PROBE: how well a controller comes back from being pushed, band by band of push speed and direction.</td></tr>
 <tr><td><code>WayClips</code></td><td>WHICH OF A FLEET's CLIPS ARE THE WAYS BACK (<code>Fleet.wayMenu</code>): the get-up, the walk and the run, each with its mirror image where the fleet has one - indices into the fleet's clips, null where it has none.</td></tr>
 <tr><td><code>WayKind</code></td><td>WHAT KIND OF WAY BACK: rising from the floor, walking or running toward home, or home itself.</td></tr>

@@ -15187,20 +15187,15 @@ fn saveChunkPolicyFile(
     try writeWhole(arena, io, policy_path, policy_bytes);
 }
 
-/// HOW GENERATION's ROLLOUTS ARE SAMPLED (`judgeDynaFlowGeneration`): the Euler steps from the noise, and whether each
-/// step's row is told its size - the shortcut's sampler (`robot_dynaflow_learner.SamplerSettings.tells_jump`).
-const GenerationSampler = struct {
-    steps: u32,
-    tells_jump: bool = false,
-};
-
 /// GENERATION JUDGED (`robot_dynaflow_trainer.Recipe.judge_generation`; dynaflow_plan.md 12.6's 3a), after the
 /// policy's judgement at `iteration`: each judged clip from its first frame, free and with every site given
 /// (`robot_dynaflow_trainer.Run.judgeGeneration`) - each said in a line and kept as a row of the folder's
 /// generation.csv (`GenerationJudgement.appendRow`), written whole. And where the recipe asks for many rollouts
-/// (`Recipe.generation_rollouts`, robotgpu_plan.md v9's B4): each judged clip from that many noises at once, free -
-/// how many never fell, and their poses' coverage and density - said in a line. Nothing where the recipe asks for
-/// neither. Memory: the judge's scratch in an arena of its own, freed before the return.
+/// (`Recipe.generation_rollouts`, robotgpu_plan.md v9's B4 and B4b): each judged clip from that many noises at once,
+/// free, from standing frames, the reference held (`Run.judgeGenerationRollouts`) - in five Euler steps, in one, each
+/// pushed, and in the shortcut's jumps where the recipe asks - how many never fell or stayed up, and their poses'
+/// coverage and density, a line a play; then G2's three numbers over the clips (`G2Reading`), in G2's words. Nothing
+/// where the recipe asks for neither. Memory: the judge's scratch in an arena of its own, freed before the return.
 fn judgeDynaFlowGeneration(
     gpa: Allocator,
     io: Io,
@@ -15227,35 +15222,41 @@ fn judgeDynaFlowGeneration(
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
     const modes = [_]bool{ false, true };
     const judged_modes: []const bool = if (judges_generation) &modes else &.{};
+    var g2: dynaflow_trainer.G2Reading = .{};
     for (judged_clips, judged_labels) |clip, clip_label| {
         if (judges_rollouts) {
-            // The five Euler steps, and - where the recipe asks (DF13) - the steps told their sizes, the shortcut's.
-            const five_steps: GenerationSampler = .{ .steps = dynaflow_trainer.generation_sampler_steps };
-            const in_jumps: GenerationSampler = .{ .steps = dynaflow_run.recipe.generation_jumps, .tells_jump = true };
-            const samplers = [_]GenerationSampler{ five_steps, in_jumps };
-            const judged_samplers: []const GenerationSampler = if (in_jumps.steps > 0) &samplers else samplers[0..1];
-            for (judged_samplers) |sampler| {
-                const many: dynaflow_trainer.GenerationRollouts = try dynaflow_run.judgeGenerationRollouts(
-                    gpa,
-                    arena,
-                    clip,
-                    rollouts,
-                    sampler.steps,
-                    sampler.tells_jump,
-                );
+            // G2's plays (B4b): its own five Euler steps, the one step its coverage is read against, the five steps
+            // pushed - and, where the recipe asks (DF13), the steps told their sizes, the shortcut's.
+            const RolloutPlay = dynaflow_trainer.RolloutPlay;
+            const in_jumps: RolloutPlay = .{ .steps = dynaflow_run.recipe.generation_jumps, .tells_jump = true };
+            const plays = [_]RolloutPlay{ .five_steps, .one_step, .five_steps_pushed, in_jumps };
+            const judged_plays: []const RolloutPlay = if (in_jumps.steps > 0) &plays else plays[0..3];
+            for (judged_plays) |play| {
+                const judged_rollouts: ?dynaflow_trainer.GenerationRollouts =
+                    try dynaflow_run.judgeGenerationRollouts(gpa, arena, clip, rollouts, play);
+                const many: dynaflow_trainer.GenerationRollouts = judged_rollouts orelse {
+                    say(io, "judged at iteration {d}, {s}: its reference never stands - no rollout", .{
+                        iteration,
+                        clip_label,
+                    });
+                    break;
+                };
+                g2.add(play, many);
                 const coverage_said: f64 = if (many.coverage) |reached| reached.coverage else -1;
                 const density_said: f64 = if (many.coverage) |reached| reached.density else -1;
-                const told: []const u8 = if (sampler.tells_jump) ", told their sizes" else "";
-                say(io, "judged at iteration {d}, {s} generated from {d} noises (free, {d} step(s){s}): {d} of {d} " ++
-                    "never fell in {d:.0} s ({d:.0}%); coverage {d:.3}, density {d:.3}", .{
+                const told: []const u8 = if (play.tells_jump) ", told their sizes" else "";
+                const pushed: []const u8 = if (play.pushed) ", each pushed" else "";
+                say(io, "judged at iteration {d}, {s} generated from {d} noises (free, from standing, {d} step(s){s}" ++
+                    "{s}): {d} of {d} never fell in {d:.0} s ({d:.0}%); coverage {d:.3}, density {d:.3}", .{
                     iteration,
                     clip_label,
                     many.rollouts,
-                    sampler.steps,
+                    play.steps,
                     told,
+                    pushed,
                     many.rollouts - many.fell,
                     many.rollouts,
-                    dynaflow_trainer.generation_seconds,
+                    many.watched_seconds,
                     100 * many.neverFellShare(),
                     coverage_said,
                     density_said,
@@ -15282,6 +15283,27 @@ fn judgeDynaFlowGeneration(
                 judged.failed_chunks,
             });
         }
+    }
+    // G2's three numbers over the clips, in G2's words (-1: none read).
+    if (judges_rollouts) {
+        const probe: dynaflow_trainer.G2Probe = dynaflow_trainer.g2_probe;
+        const never_fell_share: f32 = g2.neverFellShare() orelse -1;
+        const stayed_up_share: f32 = g2.stayedUpShare() orelse -1;
+        say(io, "G2 at iteration {d}: {d} of {d} rollouts never fell in {d:.0} s ({d:.0}%, G2 asks 90%); their " ++
+            "coverage {d:.2} times the one-step sampler's (G2 asks 2); {d} of {d} stayed up under a {d:.0} m/s push " ++
+            "at {d:.0} s ({d:.0}%, G2 asks 80%)", .{
+            iteration,
+            g2.never_fell,
+            g2.rollouts,
+            probe.watch_seconds,
+            100 * never_fell_share,
+            g2.coverageRatio() orelse -1,
+            g2.stayed_up,
+            g2.pushed,
+            probe.push_speed,
+            probe.push_at_seconds,
+            100 * stayed_up_share,
+        });
     }
     const generations_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.generation_file_name);
     try writeWhole(arena, io, generations_path, generations.items);

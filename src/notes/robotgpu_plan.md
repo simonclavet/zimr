@@ -324,7 +324,14 @@ without saying so):
       sampler's coverage beside K = 5's (G2: at least twice it), and the 3 m/s push at 4 s (G2: 80% stay up). THE FALL
       ABSOLUTE: a free generation follows no clip, so its fall is judged against standing (the root's height and lean
       against a standing frame's), never against the clip's reference as today's rollouts are. CHECK: a dry run says
-      each of G2's three numbers in G2's words.
+      each of G2's three numbers in G2's words. BUILT Dec 19 (evening): THE REFERENCE HELD (`Fleet.Options.
+      reference_held`: each episode's playhead at speed 0 at its start frame - no clip's end comes, and SuperMimic's
+      fall is judged against the standing frame it began from, the fall absolute; refused beside the servo's
+      feedforward, a drawn speed, skips or blends; a held judge keeps its caller's cap); starts where the reference
+      stands (`track.standingStarts`: 0.8 of the highest head, a decision before the clip's end); G2's plays
+      (`Run.judgeGenerationRollouts`, `RolloutPlay`): five Euler steps watched 20 s, one step (coverage's measure),
+      five steps each pushed 3 m/s at 4 s in a direction of its own and watched 8 s - no deviation end; a line a play
+      and G2's three numbers over the clips (`G2Reading`). 200 rollouts: `generation_rollouts = 50` over four clips.
   D2b THE PUSHED FALLS AT BEST OF N (G6's second half): the recovery probe played generating at best of N beside the
       returns' probe; `--judge-saved` says both.
   D1b THE CRITIC IN THE SCORE (D1's design whole): where the run's file keeps a critic (B2), the actor's score adds its
@@ -1316,3 +1323,22 @@ piece with a check and a mutation, shared files by addition, the toolchain). Add
   the aim; the weights swapped; the halves' positions swapped; the look-ahead keeping no positions; the best's
   positions not kept; the two kinds read as each other. FIRST READING (an untrained policy, one window): the world
   positions 0.1% of the own targets' l, the squared term 83%, the rate 17%.
+
+- Dec 19, 19:20: B4b BUILT - G2's PROBE MADE G2's. A free generation follows no clip, so each rollout's reference is
+  HELD at its start frame (`Fleet.Options.reference_held`: the playhead at speed 0 - the fleet's clock had a speed
+  already): no clip's end comes, and the fall is SuperMimic's against the standing frame the rollout began from - the
+  fall absolute. Refused beside the servo's feedforward, a drawn speed, skips or blends; a held judge keeps its
+  caller's cap (`track.judgeOptions`). Starts where the reference stands (`track.standingStarts`: 0.8 of the highest
+  head, the returns' probe's share, a decision before the clip's end - the get-up stands at 262 of its 1,080 frames).
+  G2's plays (`RolloutPlay`): five Euler steps watched 20 s; one step, coverage's measure; five steps each pushed 3 m/s
+  at 4 s - every rollout its own direction, given by the probe (`Fleet.push`), not the fleet's schedule - watched 8 s;
+  no deviation end. A line a play, then G2's three numbers in G2's words (`G2Reading`). CHECKED: the held reference at
+  its start frame after three decisions, its bodies the frame's to the bit and at rest, no clip's end where the
+  playing reference reached it; a held judge capped at two decisions ends every episode at the cap; the standing
+  starts by heights read apart, the dance's last start the last that leaves a decision; G2's numbers by hand. MUTATED,
+  each red on its own test: the drawn speed played; the clip's cap kept; every frame a start; the clip's last frames
+  given (green on the get-up, whose last frames lie - caught on the dance, which stands to its end); the push counted
+  as G2's own. DRY RUN on tonight's generation recipe, copied (`zig-out/windows/ninth/b4b_check`; the release trainer
+  from the tree; 55 s): each play's line and G2's - 0 of 32 never fell in 20 s, coverage 1.04 then 0.98 times the
+  one-step's, 0 of 32 stayed up - an untrained policy's, every rollout down before its push. For B6: G2's 200 is
+  `generation_rollouts = 50` over the four clips.

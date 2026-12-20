@@ -3091,6 +3091,189 @@ test "robot_dynaflow_learner: generation free - every site masked, the reference
         "largest choice {d:.4}); every site given, {d:.4} apart", .{ largest_choice, largest_gap });
 }
 
+test "robot_track: a held reference - each episode's start frame always, no clip's end; standing starts (B4b)" {
+    // Geno on the dance under his own task (`robot_geno.tracking_task`, his head named), three starts where the
+    // reference stands (`track.standingStarts`): each at 0.8 of the clip's highest head or more, by the heights read
+    // apart (`track.referenceHeadHeights`). Judged with the servo alone and the reference HELD
+    // (`Fleet.Options.reference_held`), a fourth start beside them as near the clip's end as a start may be (a decision
+    // before it, `Fleet.startAt`), for three decisions: no episode ends - the fourth would have reached the clip's end
+    // at its second decision, as the same judge with the reference playing shows - and every reference is still at its
+    // start's frame, its bodies where the clip's frame puts them (`track.resetToFrame`, read apart), at rest: what
+    // SuperMimic's fall is judged against. Every start leaves a decision before the clip's end - the dance stands to
+    // its end, so asked for a start at every frame, the last is the last that may be one. And held, a judge keeps its
+    // caller's cap (`track.judgeOptions`): capped at two decisions, every episode ends at the third, at the cap.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .dance_5_15)) orelse
+        return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    const clip: *const dance.Clip = &task.clip;
+    const options: track.Fleet.Options = .{
+        .envs = 1,
+        .capacity = 16,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .task = robot_geno.tracking_task,
+        .body_names = task.imported.names,
+        .reference_held = true,
+        .max_steps = 1000,
+    };
+    const standing_share: f32 = 0.8;
+    const standing: []usize = try track.standingStarts(arena, m, clip, options, standing_share, 3) orelse
+        return error.TestUnexpectedResult;
+    const heights: []f32 = try track.referenceHeadHeights(arena, m, clip, options) orelse
+        return error.TestUnexpectedResult;
+    var highest_head: f32 = 0;
+    for (heights) |height| {
+        highest_head = @max(highest_head, height);
+    }
+    for (standing) |frame| {
+        const leaves_a_decision: bool = frame + options.decide_every < clip.frame_count;
+        try expect(frame >= 1 and leaves_a_decision and heights[frame] >= standing_share * highest_head);
+    }
+    // The dance stands to its end: asked for a start at every frame, the last is the last that leaves a decision.
+    const near_end: usize = clip.frame_count - 1 - options.decide_every;
+    const frame_count: usize = clip.frame_count;
+    const every_frame: []usize = try track.standingStarts(arena, m, clip, options, standing_share, frame_count) orelse
+        return error.TestUnexpectedResult;
+    try expect(every_frame[every_frame.len - 1] == near_end);
+    const starts = [_]usize{ standing[0], standing[1], standing[2], near_end };
+    // The reference playing: the fourth start reaches its clip's end at once.
+    var playing_options: track.Fleet.Options = options;
+    playing_options.reference_held = false;
+    var playing: track.Judging = try .init(testing_allocator, m, clip, playing_options, &.{near_end});
+    defer playing.deinit();
+    _ = playing.advance(null, 3);
+    try expect(playing.result.reached_end == 1);
+    // Held: none ends, and each reference is still its start's frame, at rest.
+    var held: track.Judging = try .init(testing_allocator, m, clip, options, &starts);
+    defer held.deinit();
+    const all_over: bool = held.advance(null, 3);
+    try expect(!all_over and held.remaining == starts.len and held.result.reached_end == 0);
+    const fleet: *track.Fleet = held.fleet;
+    var reference: track.ReferenceScratch = try .init(arena, m);
+    var frame_data: rbt.Data = try .init(arena, m);
+    var frame_state: track.State = try .init(arena, m.body_count);
+    for (starts, 0..) |frame, env| {
+        try expect(fleet.frame[env] == frame and fleet.clockOf(env).head.steps > 0);
+        fleet.referenceOfClock(clip, fleet.clockOf(env), &reference);
+        track.resetToFrame(m, &frame_data, clip, frame);
+        track.stateOf(m, &frame_data, &frame_state);
+        try expectEqualSlices(Vec, frame_state.positions, reference.state.positions);
+        for (reference.state.velocities) |velocity| {
+            try expect(dot3(velocity, velocity) == 0);
+        }
+    }
+    var capped_options: track.Fleet.Options = options;
+    capped_options.max_steps = 2;
+    var capped: track.Judging = try .init(testing_allocator, m, clip, capped_options, &starts);
+    defer capped.deinit();
+    const capped_over: bool = capped.advance(null, 3);
+    const every_end_the_cap: bool = capped.result.reached_end == 0 and capped.result.failures == 0;
+    try expect(capped_over and every_end_the_cap);
+    report.print("\n  B4b held: standing starts {d}, {d}, {d} of {d} frames; the clip's end reached unheld, " ++
+        "not held", .{
+        standing[0],
+        standing[1],
+        standing[2],
+        clip.frame_count,
+    });
+}
+
+test "robot_track: a free generation's starts - where the get-up's reference stands, a decision before its end (B4b)" {
+    // Geno's fall and get-up under his own task: frames where the reference stands, every frame a start may be asked
+    // for (`track.standingStarts`). Each start's head at 0.8 of the clip's highest or more, by the heights read apart -
+    // and the clip lies below that at frames of its own, so the rule kept some out; none is the clip's last two, which
+    // leave no decision (`Fleet.startAt`); and every standing frame is among them, in order.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const task: *robot_geno.GenoTask = (try robot_geno.GenoTask.init(arena, threaded.io(), .getup)) orelse
+        return error.SkipZigTest;
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    const clip: *const dance.Clip = &task.clip;
+    const options: track.Fleet.Options = .{
+        .decide_every = 2,
+        .task = robot_geno.tracking_task,
+        .body_names = task.imported.names,
+    };
+    const standing_share: f32 = 0.8;
+    const asked: usize = clip.frame_count;
+    const starts: []usize = try track.standingStarts(arena, m, clip, options, standing_share, asked) orelse
+        return error.TestUnexpectedResult;
+    const heights: []f32 = try track.referenceHeadHeights(arena, m, clip, options) orelse
+        return error.TestUnexpectedResult;
+    var highest_head: f32 = 0;
+    for (heights) |height| {
+        highest_head = @max(highest_head, height);
+    }
+    var standing_frames: usize = 0;
+    var lying_frames: usize = 0;
+    for (heights[1 .. clip.frame_count - options.decide_every]) |height| {
+        const stands: bool = height >= standing_share * highest_head;
+        standing_frames += @intFromBool(stands);
+        lying_frames += @intFromBool(!stands);
+    }
+    try expect(lying_frames > 0 and standing_frames > 0);
+    var frame_before: usize = 0;
+    var distinct: usize = 0;
+    for (starts) |frame| {
+        const leaves_a_decision: bool = frame + options.decide_every < clip.frame_count;
+        try expect(frame >= 1 and leaves_a_decision and heights[frame] >= standing_share * highest_head);
+        try expect(frame >= frame_before);
+        distinct += @intFromBool(frame != frame_before);
+        frame_before = frame;
+    }
+    try expect(distinct == standing_frames);
+    report.print("\n  B4b standing starts: {d} of the get-up's {d} frames stand, {d} lie", .{
+        standing_frames,
+        clip.frame_count,
+        lying_frames,
+    });
+}
+
+test "robot_dynaflow_trainer: G2's three numbers read over the clips - each play where it counts, by hand (B4b)" {
+    // Two clips' rollouts, 50 each, every play (`RolloutPlay`): in five steps 45 and 47 never fell - 92 of 100 - with
+    // coverage 0.6 and 0.4; in one step coverage 0.25 and 0.25 - the ratio 0.5 / 0.25 = 2; pushed, 41 and 39 stayed up
+    // - 80 of 100; and the shortcut's jumps, which count in none. Nothing read yet: every number null.
+    var reading: dynaflow_trainer.G2Reading = .{};
+    const nothing_read: bool = reading.neverFellShare() == null and reading.coverageRatio() == null and
+        reading.stayedUpShare() == null;
+    try expect(nothing_read);
+    const RolloutPlay = dynaflow_trainer.RolloutPlay;
+    const in_jumps: RolloutPlay = .{ .steps = 1, .tells_jump = true };
+    const pushed: RolloutPlay = .five_steps_pushed;
+    const plays = [_]RolloutPlay{ .five_steps, .five_steps, .one_step, .one_step, pushed, pushed, in_jumps };
+    const falls = [_]u32{ 5, 3, 40, 40, 9, 11, 50 };
+    const coverages = [_]?f64{ 0.6, 0.4, 0.25, 0.25, null, null, 0.9 };
+    for (plays, falls, coverages) |play, fell, coverage| {
+        var judged: dynaflow_trainer.GenerationRollouts = .{
+            .rollouts = 50,
+            .fell = fell,
+            .watched_seconds = if (play.pushed) 8 else 20,
+            .watched_decisions = 1,
+            .coverage = null,
+        };
+        if (coverage) |reached| {
+            judged.coverage = .{ .coverage = reached, .density = 1 };
+        }
+        reading.add(play, judged);
+    }
+    try expect(reading.rollouts == 100 and reading.never_fell == 92);
+    try expect(reading.pushed == 100 and reading.stayed_up == 80);
+    const never_fell: f32 = reading.neverFellShare() orelse return error.TestUnexpectedResult;
+    const stayed_up: f32 = reading.stayedUpShare() orelse return error.TestUnexpectedResult;
+    const ratio: f32 = reading.coverageRatio() orelse return error.TestUnexpectedResult;
+    try expect(never_fell == 0.92 and stayed_up == 0.8 and ratio == 2);
+}
+
 test "robot_dynaflow_trainer: the metres a judge's fleet falls in - each clip's own, against the clips' together" {
     // A MEASUREMENT (-Dtest-report; the review of Dec 19): a fleet measures its metres from the median root height of
     // its own clips (`rbt.metresScale`), and SuperMimic's fall - the judge's fall - in them. A judge's fleet holds the
