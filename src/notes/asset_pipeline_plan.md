@@ -3,7 +3,9 @@
 STATUS (Dec 20, v1.1 FINAL, BEING IMPLEMENTED): every v1 decision agreed ("Agree, final. Implement" - Simon, Dec 19);
 v1.1's - the reference compared again (section 3), what is left reordered by the phone's numbers (section 6), D8 and
 what it brought (section 7) - listed back and agreed on Dec 20 ("Start", to "Do you agree with all nine, making v1.1
-final, and may I start S3b?"). S0 to S3 done, S3b under way; the journal (section 10) says where.
+final, and may I start S3b?"). S0 to S3b done but R3 (the cloud sandbox's check); S5, the helmet's maps, done
+(helmet_maps_plan.md) but the phone's last reading; next S6 (D10, to confirm), S4 once Geno's pages are felt; the
+journal (section 10) says where.
   * D1 DECIDED (section 7): measure first, then the mechanism and mocap - version 1 is S0 to S4. PBR models and
     textures are version 2.
   * D2 DECIDED: split by baker - the codec bakers' files in the cache, the clips checked in, one corpus over both.
@@ -1032,3 +1034,10 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   a README of its origin and licences, and every page that reads it reads a row: `damaged_helmet` (baked, maps at 1024)
   in damaged_helmet, pbr_demo, helmet_sw and asset_costs, `damaged_helmet_source` in asset_costs, `helmet_proxy` baked
   from it. src/web/readme.html names the kind. The corpus: 23 baked files.
+* Dec 21 - S3b's step 7 DONE, read from Simon's phone (Dec 20, 20:51): the get-up's baked take loads in 3.3 ms, its
+  BVH parsed in 86.8 and 59.4 ms and made a take in 81.3 and 64.3 (two runs); Geno's FBX in 49.1 and 59.1. Version
+  1 is closed but R3 (the cloud sandbox). S5 DONE (helmet_maps_plan.md, H6): the helmet pages on Khronos's 2048 maps,
+  the progressive metal/rough made baseline, after Simon's look found 1024 much worse. Next, by the plan: S6 - the
+  rest of the sources through the table (D10's reading, to confirm), among them the font nothing reads,
+  assets/AtkinsonHyperlegibleMono-Regular.ttf, byte for byte the examples/assets/fonts/atkinson_mono.ttf every page
+  embeds; S4 once Geno's pages are felt; S7 on a measured need.

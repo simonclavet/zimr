@@ -1092,8 +1092,13 @@ const dw = try graph.gradOf(out.weight);      // gradients for anything reachabl
                 It learns the mean flows too &mdash; Improved Mean Flows, the original MeanFlow,
                 and x-prediction &mdash; each checked against the exact answer: a probe reads the
                 average velocity's chord back to any time, the identity it trains, and its two
-                ways to differentiate; a triangle shows which jumps the network has learned. A
-                tour of eleven stops walks through the mathematics on your own drawing.
+                ways to differentiate; a triangle shows which jumps the network has learned. Its
+                Euler steps can carry noise &mdash; the reverse SDE, whose dots fill the same bars
+                but lose their order; its field can be made for a training set of a few draws,
+                which a network trained on them learns to repeat; and its pairs can be matched by
+                rank within minibatches, between the pairs at random and the sorted map, the paths
+                straightening as the batch grows. A tour of eleven stops walks through the
+                mathematics on your own drawing.
             </p>
 
             <p>
@@ -1413,9 +1418,10 @@ z.drawModelWires(f.gl, s.model, .{ 0, 0, 0 }, 1.0, zm.Color.darkgray);</code></p
                 decimated into a comptime proxy, a motion capture as a
                 <em>take</em> (its frames already floats, so it loads without
                 parsing text), a capture put onto a robot's joints as a
-                <em>clip</em>, a glTF <em>model</em> with its images made
-                smaller (each halved to the row's edge and written again, its
-                geometry as it was). A program lists the rows it embeds in its row of
+                <em>clip</em>, a glTF <em>model</em> with its images baked for
+                the pages (each one longer than the row's edge halved to it, a
+                progressive JPEG made baseline, its geometry as it was). A
+                program lists the rows it embeds in its row of
                 <code>build.zig</code>, and reads each by its name:
             </p>
 
@@ -1988,6 +1994,7 @@ robot.solvePointCloud(&amp;model, &amp;data, samples[0..n], opts);</code></pre>
                 <li><a href="wgpu-ports-tutorial.html">The WebGPU ports</a> &mdash; the example programs, and what the host layer had to provide for them</li>
                 <li><a href="backends-tutorial.html">Graphics backends</a> &mdash; how zimr reaches the GPU: WebGPU in the browser, Vulkan on Windows and Linux</li>
                 <li><a href="native-bootstrap-tutorial.html">Native bootstrap</a> &mdash; a Windows program from its first instruction to the app's <code>update</code>, line by line</li>
+                <li><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute</li>
             </ul>
             <h4>Sound</h4>
             <ul class="tut-index">

@@ -16533,6 +16533,10 @@ pub const Fleet = struct {
         /// training fleet's judges a policy commanded by pose in the ranges it trained in (dynaflow_plan.md 12.6,
         /// 2a). Null, the fleet measures its own from its clips.
         rotation_boxes: ?[]const ?rbt.RotationBox = null,
+        /// WHICH OF ITS CLIPS' FRAMES THE FLEET's METRES ARE MEASURED FROM (`MetresFrom`, `metres_scale`): every
+        /// frame - the median root height, which a few lying frames move little - or its standing frames alone, for
+        /// clips that lie for minutes.
+        metres_from: MetresFrom = .every_frame,
         /// What the characters are asked to do and when they have failed - see `Task`.
         task: Task = .{},
         /// Whether each decision's TRACKING QUALITY is measured (`quality`, `measureQuality`): the judge's fleets
@@ -17191,13 +17195,20 @@ pub const Fleet = struct {
         const has_free_root: bool = m.joint_count &gt; 0 and m.joint_type[0] == .free;
         if (has_free_root) {
             const root_height_at: usize = m.joint_first_coordinate[0] + 2;
-            const root_heights: []f32 = try gpa.alloc(f32, 2 * frame_total);
+            // Every frame's height, the standing ones' (where asked), and the median's scratch.
+            const root_heights: []f32 = try gpa.alloc(f32, 3 * frame_total);
             defer gpa.free(root_heights);
-            for (root_heights[0..frame_total], 0..) |*height, frame| {
+            const every_height: []f32 = root_heights[0..frame_total];
+            for (every_height, 0..) |*height, frame| {
                 height.* = captured[frame * m.coordinate_count + root_height_at];
             }
+            const measured: []const f32 = switch (options.metres_from) {
+                .every_frame =&gt; every_height,
+                .standing_frames =&gt; standingRootHeights(every_height, root_heights[frame_total..][0..frame_total]),
+            };
+            const scratch: []f32 = root_heights[2 * frame_total ..][0..measured.len];
             const scales: SuperMimicScales = options.task.super_mimic;
-            fleet.metres_scale = rbt.metresScale(root_heights[0..frame_total], scales, root_heights[frame_total..]);
+            fleet.metres_scale = rbt.metresScale(measured, scales, scratch);
         }
         // THE LIMITS ITS EPISODES END AT, its metres now known (`taskTermination`): what the CPU's steps, the device's
         // judgement (`trackingSettings`) and the planners' trouble all read from here on - and SuperMimic's fall in
@@ -32497,6 +32508,28 @@ pub const NetworkFile = struct {
         return stored;
     }
 
+    /// BLOCK `name`'s SHAPE AS THE FILE STORES IT, into `out_shape` - for a reader that takes its sizes from the file
+    /// rather than asks for them (a page's player of a chunk policy, `robot_dynaflow_trainer.Player`). A count the
+    /// stored shape does not hold reads as zero, as `isShapeAskedFor` reads it: a shape grows at its end. The error
+    /// where the file holds no block of that name, or a shape of more counts than `out_shape` takes (`ReadError`).
+    pub fn readShape(
+        bytes: []const u8,
+        name: []const u8,
+        out_shape: []u32,
+    ) ReadError!void {
+        const maybe_stored: ?StoredBlock = try StoredBlocks.find(bytes, name);
+        const stored: StoredBlock = maybe_stored orelse return error.BlockMissing;
+        const number_bytes: usize = @sizeOf(u32);
+        const stored_count: usize = stored.shape_bytes.len / number_bytes;
+        if (stored_count &gt; out_shape.len) {
+            return error.BlockShapeDiffers;
+        }
+        @memset(out_shape, 0);
+        for (out_shape[0..stored_count], 0..) |*shape_number, index| {
+            shape_number.* = readInt(u32, stored.shape_bytes[index * number_bytes ..][0..4], .little);
+        }
+    }
+
     /// HOW MANY NUMBERS BLOCK `name` HOLDS, where the file holds a block of that name whose shape is `shape`, number
     /// for number - for a block whose length is its data's own, a recording's as long as what it recorded, read
     /// before its numbers (`readBlock`). Otherwise the error says which failed (`ReadError`).
@@ -36731,8 +36764,7 @@ pub fn limpFall(
             @memset(data.applied_joint_forces, 0);
             rbt.step(model, data);
             if (fall.boxes) |boxes| {
-                rbt.clampHinges(model, data.joint_positions);
-                rbt.clampBalls(model, boxes, data.joint_positions);
+                keepInRanges(model, data, boxes);
             }
             rbt.kinematics(model, data);
             rbt.comPos(model, data);
@@ -41080,6 +41112,9 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>WindowAdjointScratch</code></td><td>A WINDOW's ADJOINT SCRATCH (<code>Fleet.windowBackward</code>): a decision's own (<code>DecisionAdjointScratch</code>), and the cotangents at the end of the decision being reversed - what the decision after it handed back, and its own tracking: the state's (nv each) and the actions' (the action's width each).</td></tr>
 <tr><td><code>DecisionMeasure</code></td><td>A DECISION's OWN MEASURE, IN THE PLACE OF SuperMimic's TRACKING (<code>StepRecording.tracking_measure</code>): a learner whose objective is not SuperMimic's tracking - DynaFlow+'s, beta less a squared distance in a chunk's space (dynaflow_plan.md 5.5, <code>robot_dynaflow.ChunkTerms</code>) - hands the step its own, measured where SuperMimic's is: at the decision's end, before any restart (<code>Fleet.keepDecisionEnd</code>).</td></tr>
 <tr><td><code>StepRecording</code></td><td>EVERY CHARACTER's DECISION KEPT FOR ITS BACKWARD, AS THE FLEET STEPS (<code>Fleet.recording</code>, <code>Fleet.step</code>): what <code>Fleet.decideRecorded</code> keeps of one character's decision, kept of every character's by the fleet's own step - on its threads, with its judging and its restarts - and with it what a window's objective reads where each decision ends, measured before an ended episode restarts:</td></tr>
+<tr><td><code>MetresFrom</code></td><td>WHICH FRAMES A FLEET's METRES ARE MEASURED FROM (<code>Fleet.Options.metres_from</code>, <code>rbt.metresScale</code>): its standing root height is the median of its clips' root heights - over EVERY FRAME, or over its STANDING FRAMES alone, those whose root is at half its highest height or more (<code>standingRootHeights</code>).</td></tr>
+<tr><td><code>standing_root_share</code></td><td>A standing root against a lying one (<code>standingRootHeights</code>): at this share of the highest root height or more.</td></tr>
+<tr><td><code>standingRootHeights</code></td><td>THE STANDING FRAMES' ROOT HEIGHTS (<code>MetresFrom.standing_frames</code>): of <code>heights</code>, those at <code>standing_root_share</code> of the highest or more, in their order, into <code>out</code> (as long as <code>heights</code>); the slice of <code>out</code> they fill.</td></tr>
 <tr><td><code>Fleet</code></td><td>A fleet of characters tracking clips, stepping together and filling a <code>Replay</code>.</td></tr>
 <tr><td><code>CharacterApart</code></td><td>ONE CHARACTER's PHYSICS APART FROM THE FLEET: its data, a collision world and the bridge between them - made as <code>Fleet.init</code> makes each character's - its physics-rate filter's state, the action its decisions are given and its effort.</td></tr>
 <tr><td><code>targetSize</code></td><td>How the servo's targets are written for a network: two numbers a hinge, six a ball.</td></tr>

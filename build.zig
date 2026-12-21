@@ -8525,13 +8525,6 @@ pub fn build(b: *std.Build) void {
             .assets = &.{ "helmet_proxy", "damaged_helmet" },
             .configure = configureHelmetSw,
         },
-        .{
-            // The helmet's maps at 2048 and at 1024 on one page, switched in place (helmet_maps_plan.md, M4).
-            .name = "helmet_compare",
-            .title = "zimr - WebGPU - the helmet's maps: 2048 | 1024",
-            .assets = &.{ "damaged_helmet", "damaged_helmet_source" },
-            .configure = wireEngineShaders,
-        },
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
         // Own-frame 3D demos: the example IS the exe and drives its own GPU
         // frame; `.own_frame` routes finishWgpuApp (and natively `nativeAppExe`)
@@ -8825,10 +8818,11 @@ pub fn build(b: *std.Build) void {
         },
         .{
             // The training lab: a run folder's network shown on Geno (examples/geno_lab). The same kernels as
-            // geno_ppo's, and its dance clip.
+            // geno_ppo's, its dance clip, and the night's DynaFlow+ policies as a page plays them
+            // (robotgpu_plan.md 4.9).
             .name = "geno_lab",
             .title = "zimr - the training lab",
-            .assets = &.{"geno_dance"},
+            .assets = &.{ "geno_dance", "geno_policy_control", "geno_policy_getup" },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",

@@ -26,8 +26,8 @@ const rotationX = zm.rotationX;
 const rotationY = zm.rotationY;
 const vec = zm.vec;
 
-/// The helmet as every helmet page loads it: its five maps baked at 1024 (the asset table's `damaged_helmet`,
-/// helmet_maps_plan.md).
+/// The helmet as every helmet page loads it: its five maps at 2048, the progressive one made baseline (the asset
+/// table's `damaged_helmet`, helmet_maps_plan.md).
 const helmet_glb: []const u8 = @import("assets").damaged_helmet.bytes();
 const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
 const pbr_fs_wgsl = @embedFile("pbr_fs.wgsl");

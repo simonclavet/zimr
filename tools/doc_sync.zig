@@ -135,7 +135,8 @@ const pairs = [_]Pair{
             // The parametric shapes shapes_gallery shows: the Klein bottle's function.
             "src/draw3d.zig",
             "examples/mandel_julia_fs.zig",
-            "examples/raytracer/raytracer.zig",
+            // The path tracer rt_sidebyside runs on the CPU, on the GPU and at comptime: its shader's bounce loop.
+            "examples/rt_fs.zig",
             "examples/ui_full_showcase/ui_full_showcase.zig",
             "examples/physics_sidebyside/physics_sidebyside.zig",
             "examples/fluid_sort/sort_kernels.zig",

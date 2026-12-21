@@ -16,6 +16,7 @@ work stands is the journal (section 11).
   * D15 DECIDED: a drop of another skeleton replaces the database; within one drop the first skeleton wins.
   * D17 DECIDED (Dec 20): the order changed so that something runs on screen early - a take viewer right after
     MM2 (MM2v), and the page (MM6) before the feet (MM5).
+  * D18 DECIDED (Dec 21): the search tree's nodes hold 8 children, not 64 - measured fastest on our tables (M-G4).
   * D6 DECIDED: one configurable anchor, flomo's and Holden's as presets, the hips and the root motion from one
     trajectory.
   * D7 DECIDED: flomo's two blend modes ported and configurable; inertialisation later, as a third mode.
@@ -410,7 +411,8 @@ E. THE SEARCH
   E1 Brute force over the legal rows (flomo today).
   E2 The same with `@Vector` and an early exit (flow_judge's pattern), rows padded to a multiple of 8.
   E3 Holden's AABBs over runs of consecutive frames (16 and 64).
-  E4 Simon's ball tree (K = 64, representatives, equal-radius bisection, best-first, exact or budgeted).
+  E4 Simon's ball tree (K = 64, representatives, equal-radius bisection, best-first, exact or budgeted); its K is 8
+     in the database since D18 (Dec 21), measured.
   E5 A k-d tree.
   E6 A GPU brute force (a kompute kernel), worth it only for crowds.
 F. THE ROOT - DECIDED (D6): F4.
@@ -861,6 +863,14 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
       * a take viewer, MM2v, right after the database: the takes on screen as capsules, checked by eye;
       * the page, MM6, before the feet, MM5: a steerable character as soon as the controller works, its feet
         sliding until MM5 brings the toe locking and the leg IK into it.
+  D18 DECIDED (Simon, Dec 21: "Yes do both"), asked with MM3's measurement (M-G4, the journal of Dec 21): the
+      database's ball tree has 8 children a node. Every tree answered every query as the brute force; on the walk
+      and the aiming cut (1,452 rows) and on every Geno take of the assets (6,210 rows), with queries 0.1, 0.3 and 1
+      kind-spread off the table, K = 8 read the fewest rows and was the fastest, or within a few percent of it - 4.6x
+      and 2.3x the brute force near the table, where K = 64 gave 2.4x and 1.4x, and 0.9x at a third of a spread on
+      the larger table. K = 64 was Simon's choice for flomo's benchmark, 800,000 points of 20 numbers, a scale these
+      tables do not reach; the timing table (`-Dtest-report`) keeps trying 8, 16, 32 and 64, so the choice can be
+      measured again as the databases grow.
 
 ## 10. Risks
 
@@ -1248,3 +1258,57 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
     numbers a row); 0 validation errors.
   * Left for MM2v: files named on the command line natively (engine surface); the capsule figure lifted beside
     `z.drawCapsule` once a second page draws one. Next stage: MM3, the search.
+- Dec 20: the job path committed and pushed (955fa57c, main dbd4f1d8 merged: 34baa94a, in main by the leader;
+  "Commit, push, continue"). Checked on the merge, main having changed codecs.zig: test-codecs as well (rule 6),
+  362/362. Pushed at 21:21, before the night's 21:30.
+- Dec 20, night (nothing built or run after 21:30 - the fifteenth night holds the laptop): MM3 BEGUN, WRITTEN BUT NOT
+  YET COMPILED. The search's two engines exist since MM1 (zimrnum's L19: `nearestRow`, the brute force with its early
+  exit; `BallTree(K)`, Simon's tree, the brute force's answer to the bit); MM3 joins them to the database:
+  * `SearchTree` = `zn.BallTree(64)` (E4: Simon's K); `SearchIndex` - the tree over the search table and the heap its
+    searches borrow, so a search allocates nothing - built in `Database.rebuild` with the table, before anything old
+    is freed (a failure leaves the database as it was), null while no frame is legal; freed with the rows.
+  * `Database.search(query, .{ .method = .brute_force | .tree, .row_budget })`: the legal frame nearest a normalised
+    query - `SearchResult` {search_row, take_frame, squared_distance, rows_read} - or null with no legal frame; the
+    query's width and finiteness asserted. One search at a time (the heap is the database's).
+  * The tree is built on the page's thread at each landing for now; the plan's 7.2 puts it in a job, at MM6.
+  * Tests written: M-G4 on the walk and the aiming cut - every legal row searched with no noise (each finds itself
+    or an identical earlier row, at 0), then noise of 0.1, 1 and 3 kind-spreads: the tree's row, frame and squared
+    distance the brute force's, to the bit; a feature change (FutureVel weighted) rebuilds the tree at the new width
+    and it still answers as the brute force; a budget of 64 rows read is kept to within a node's 64 more, never
+    nearer than exact; a database of a two-frame take (no legal frame) answers null by both; a rebuild failing at
+    each of its allocations in turn (FailingAllocator) leaves the width, the search table and a search's answer as
+    they were, until one goes through. MEASUREMENT (`-Dtest-report`): a thousand noisy queries by each method on the
+    fixture and on every Geno take of the assets (walk, run, both dances, the fall and get-up) - us a search, rows
+    read, the tree's speed-up and build time - and the two agreeing on every query.
+  * FIRST THING ONCE THE NIGHT ENDS: lint-fix and lint, test-motion_matching, the page's builds; then mutations -
+    the tree answering its first row read (M-G4), `rebuild` keeping the old tree (the feature change), the index not
+    freed (a leak), the budget ignored - each must fail its test by name; then the timing table.
+- Dec 21, morning (the fifteenth night ended at 07:02 by its logs; posted): MM3 COMPILED AND GREEN. One lint finding
+  (`constructor-in-view`: a `.init(17)` passed straight into a call, now a typed `zn.Rng` first); everything else built
+  and passed on its first run. test-motion_matching 87 green (2 skipped: the old one, and the timing table without
+  `-Dtest-report`); test-motion-matching-job 3; the page's web build, smoke test (live bytes 0 -> 0) and Windows build
+  green - the page builds the tree at each landing.
+  * Mutations, each failing its test by name: exact tree searches stopped after the first node (M-G4: expected row 0,
+    found 1081; the feature change; the budget); `rebuild` keeping the old tree (the feature change: expected width 40,
+    found 34; M-G4, the second take's rows not in the first take's tree); the tree never freed (leaked allocations);
+    the budget ignored (the budget test).
+  * M-G4 MEASURED (`-Dtest-report`, ReleaseFast): a thousand queries a noise level - table rows with noise of 0.1, 0.3
+    and 1 kind-spread - searched by the brute force through the database and by trees of K = 8, 16, 32 and 64; EVERY
+    TREE ANSWERED EVERY QUERY AS THE BRUTE FORCE (12,000 queries a table). Times a search, and the tree's speed-up:
+        walk + aiming cut, 1,452 rows of 34   noise 0.1: brute 5.4 us; K=8 4.64x, 16 4.21x, 32 2.64x, 64 2.39x
+                                              noise 0.3: brute 6.3 us; K=8 2.98x, 16 2.52x, 32 1.84x, 64 1.73x
+                                              noise 1.0: brute 8.5 us; K=8 1.16x, 16 1.27x, 32 1.20x, 64 1.29x
+        every Geno take of the assets         noise 0.1: brute 18.1 us; K=8 2.34x, 16 2.33x, 32 1.75x, 64 1.39x
+        (walk, run, two dances, the fall      noise 0.3: brute 20.5 us; K=8 1.36x, 16 1.34x, 32 1.10x, 64 0.90x
+        and get-up), 6,210 rows of 34         noise 1.0: brute 38.1 us; K=8 1.35x, 16 1.17x, 32 1.19x, 64 1.21x
+    Trees built in 1-1.5 ms (1,452 rows) and 9-15 ms (6,210 rows). On our tables the small node wins: K = 8 reads the
+    fewest rows and is the fastest, or within a few percent of it, at every noise. K = 64 was Simon's choice for
+    flomo's benchmark - 800,000 points of 20 numbers - a scale our tables do not reach; the database keeps 64 until
+    Simon decides (the plan's E4). The brute force itself stays well under the phone's millisecond (M-G3) at these
+    sizes: 5-38 us on the laptop. The noise of real queries is MM4's to measure: M-G4 also asks every query of its
+    course.
+- Dec 21: D18 DECIDED and applied (Simon: "Yes do both"): `search_tree_children` = 8. Green again: test-motion_matching
+  87 (2 skipped), the job test 3, the page's web build, smoke test (live bytes 0 -> 0) and Windows build. The timing
+  table once more (ReleaseFast), the database's tree now K = 8: near the table 4.2x the brute force on the fixture and
+  2.2x on every Geno take (K = 64: 2.3x and 1.4x); a third of a spread off, 2.6x and 1.7x (1.6x and 1.2x); far, 1.6x
+  and 1.2x. MM3 DONE: committed with main merged on Simon's word. Next: MM4, the controller, headless.
