@@ -64,8 +64,9 @@
         .{ .name = "flex2_dance", .bvh = "assets/mocap/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "assets/baked/flex2_dance.zclip" },
     },
     // A model (tools/bake_model.zig): a .glb with every image longer than `map_edge` halved until it fits, written
-    // again at `quality` - a JPEG its materials show only as colour with its chroma halved, every other with it full -
-    // and the rest of the file as it was. The bake is read back and held to its source before it is written.
+    // again at `quality` - a base colour's JPEG with its chroma halved, every other with it full (an emissive's thin
+    // lights keep their colour) - and the rest of the file as it was. The bake is read back and held to its source
+    // before it is written.
     .models = .{
         // Every helmet page's helmet (helmet_maps_plan.md, H1 and H2): its five 2048 maps at 1024.
         .{ .name = "damaged_helmet", .glb = "assets/models/damaged_helmet/damaged_helmet.glb", .map_edge = 1024, .quality = 90 },
