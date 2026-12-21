@@ -1818,3 +1818,10 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   joints before the decision to the bit; a whole decision owed, the joints now to 1e-4. Seen tracking and pushed in
   the laptop's browser. The panel was sized for a phone before (PH3); what is left of PH4 is the phone itself.
 
+- Dec 21, 11:50: 4.9's PH5 - PUBLISHED (Simon: "Yes, publish it so I can test on my phone"): origin/pages
+  97cb6a27, from a clean checkout of main 8403f829 - David's uncommitted readmev2 section kept out (the live readmev2
+  the committed one) - the checkout sharing main's cache and removed after. geno_lab is live at
+  https://simonclavet.github.io/zimr/geno_lab/ (its wasm 12,567,607 bytes; GitHub's cache holds a page ten minutes):
+  seen loading and dancing there, no console error. What it waits for: Simon's look on his phone - pushing - and
+  the panel's two lines there, which decide P4 for generating (FREE, GET UP).
+

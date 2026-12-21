@@ -1093,3 +1093,12 @@ zimr_bob (96af57dc) and zimr_charlie (b0f921f3) were already in main and pushed:
 Bob motion matching's uncommitted work in zimr_bob (its sessions offline, no "ready"), and David's readmev2 Embree
 section (finished and green, waiting for Simon's word in David's session). Pushed of mine since: the mocap tutorial's
 regenerated NetworkFile quote (0675d80c), 4.9 PH3's get-up (80967c2f), PH4's pose drawn between decisions.
+
+## 2026-12-21 11:37 Leader Alex robot - publishing (Simon: "Yes, publish it so I can test on my phone"): CPU-heavy until it ends
+From a clean detached checkout of main 8403f829 in my scratchpad, sharing main's .zig-cache, so that David's
+uncommitted readmev2 Embree section stays out of the gallery (his files in main's folder untouched). I post its end.
+
+## 2026-12-21 11:50 Leader Alex robot - the publish is done: origin/pages = 97cb6a27, the machine is free
+From main 8403f829 (a clean checkout, removed after): 12,592 steps, the first try stopped by a transient read error
+inside Zig's std (nothing pushed then). The live readmev2 is the committed one; David's Embree section is not in it.
+geno_lab live: https://simonclavet.github.io/zimr/geno_lab/ - the night's DynaFlow+ policies, pushed by a button.
