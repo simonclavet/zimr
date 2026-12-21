@@ -128,7 +128,15 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 
 ## 6. Decisions
 
-**Open:** none - H2 decided; the decisions listed back for agreement (Dec 20).
+**Open:** H6 (Dec 20, after M4's look) - what the helmet pages use, now that Simon finds 2048 much better (H2's
+condition is not met: the journal, Dec 20 20:50). Asked of Simon:
+* (a) **2048 for every map** - the row's `map_edge` set to 2048: four maps come through byte for byte and the
+  progressive metal/rough is rewritten baseline (q90, 4:4:4: 1,364,825 bytes) - 3,838,080 bytes in all. The phone's
+  whole load about 0.55 s (0.65 s measured with the progressive map, less its estimated saving); 112 MB of maps on
+  the GPU with their mips. RECOMMENDED: the look Simon approved, and nothing to build.
+* (b) **the colour maps at 2048, the data maps at 1024** - a second edge in the row: about 2.33 MB, about 0.3 s on the
+  phone (estimated), 62 MB on the GPU. Code to write, and a second look on the phone (do normals at 1024 show?).
+* (c) **1024, as baked today** - 1,642,592 bytes, 0.16 s on the phone, 28 MB: what Simon found much worse.
 
 **Proposed, taken unless Simon says otherwise at the read-back:**
 * **H3 (a): mips built at load**, sampled trilinear - not baked into the GLB (that is KTX2's job, not glTF's), and not
@@ -320,3 +328,25 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   re-pinned. Natively the whole baked load 101.42 ms, as before - its cost lost in the run's spread. Simon, the same
   day: "I can't test the comparison page or take the asset_costs screenshot right now, so M4's by-eye check waits for
   later." M4 waits there: the page and asset_costs (the last one sent) for his phone and laptop.
+* Dec 20 (20:50) - M4 LOOKED AT on the phone; Simon: "2048 is much better." His two shots of helmet_compare at a near
+  zoom: at 2048 the visor's HUD lines whole and sharp, at 1024 broken into dots, the scratches softer. H2's condition
+  is not met, so what the pages use is open again: H6 (section 6). His two runs of asset_costs (ms):
+
+  | row | run 1 | run 2 |
+  |---|---|---|
+  | map upload - 2048 x 2048, one level | 8.0 | 8.0 |
+  | map upload - 1024 x 1024, baked | 0.5 | 0.5 |
+  | map upload - 1024 + mip chain | 8.7 | 11.3 |
+  | JPEG decode - metal/rough (progressive, 2048) | 290.8 | 223.7 |
+  | glTF load, whole - maps at 2048 | 653.1 | 668.4 |
+  | glTF load, whole - baked, maps 1024 | 164.0 | 161.7 |
+
+  On the phone the baked helmet loads 4.0 to 4.1 times faster (natively 3.8: 383.9 against 101.4 ms), and a 1024
+  map's mips cost 8 to 11 ms. The re-encoding table (run 2, from its log): q90 4:2:0 1,128,292 bytes, decoded in
+  85.3 ms; q75 4:4:4 912,766 bytes, 134.6 ms; q98 4:4:4 2,191,293 bytes, 166.7 ms. Found for H6: the source's
+  metal/rough is its one progressive map and its slowest decode, and the bake rewrites a progressive JPEG baseline at
+  any edge (`bakeImage`). Baked at map_edge=2048 (0.6 s): the four other maps byte for byte, the metal/rough
+  1,364,825 bytes of baseline 4:4:4 - decoded near 146 ms on the phone by the re-encoding rows (between q75's and
+  q98's 4:4:4), against 224 to 291 progressive. And asset_costs says "done" while its re-encoding table still runs:
+  its heading reads only the first table (`still_measuring = s.next_row < measurements.len`), and Simon's first shot
+  shows "done" over three rows of "...".
