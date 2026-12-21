@@ -128,15 +128,7 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 
 ## 6. Decisions
 
-**Open:** H6 (Dec 20, after M4's look) - what the helmet pages use, now that Simon finds 2048 much better (H2's
-condition is not met: the journal, Dec 20 20:50). Asked of Simon:
-* (a) **2048 for every map** - the row's `map_edge` set to 2048: four maps come through byte for byte and the
-  progressive metal/rough is rewritten baseline (q90, 4:4:4: 1,364,825 bytes) - 3,838,080 bytes in all. The phone's
-  whole load about 0.55 s (0.65 s measured with the progressive map, less its estimated saving); 112 MB of maps on
-  the GPU with their mips. RECOMMENDED: the look Simon approved, and nothing to build.
-* (b) **the colour maps at 2048, the data maps at 1024** - a second edge in the row: about 2.33 MB, about 0.3 s on the
-  phone (estimated), 62 MB on the GPU. Code to write, and a second look on the phone (do normals at 1024 show?).
-* (c) **1024, as baked today** - 1,642,592 bytes, 0.16 s on the phone, 28 MB: what Simon found much worse.
+**Open:** none - H6 decided (Dec 20); its work is the next turn's (the journal, Dec 20 21:19).
 
 **Proposed, taken unless Simon says otherwise at the read-back:**
 * **H3 (a): mips built at load**, sampled trilinear - not baked into the GLB (that is KTX2's job, not glTF's), and not
@@ -151,10 +143,15 @@ condition is not met: the journal, Dec 20 20:50). Asked of Simon:
   the browser's decoder (b), workers (c), scaled decode (d).
 * **H2 (Dec 20): (a)** - "1024 for every helmet page." One baked helmet for every page and platform; before it is
   called done, M4 shows 1024 and 2048 side by side on the phone and the laptop. Rejected: 2048 on laptops (b); the
-  base colour kept at 2048 (c).
+  base colour kept at 2048 (c). SUPERSEDED by H6 after M4's look.
 * **H5 (Dec 20): the emissive keeps its chroma full** - "Yes, keep the emissive map's colour at full resolution (4:4:4)
   in the bake: we go with quality." Its thin lights lost 18.5 of their saturation at 4:2:0, 3.8 at 4:4:4, for 16 KB
   more. Only a base colour keeps its chroma halved now; section 4's item 2 is read with it.
+* **H6 (Dec 20): (a), 2048 for every map** - "Yes, switch every helmet page to the 2048 maps tomorrow." Asked after
+  M4's look on the phone ("2048 is much better"): the row's `map_edge` 2048, so four maps come through byte for byte
+  and the progressive metal/rough is rewritten baseline (3,838,080 bytes; on the phone about 0.55 s, estimated,
+  against 0.16 s at 1024). Rejected: the colour maps alone at 2048 (b), about 2.33 MB and 0.3 s, needing code and a
+  second look; 1024 as baked (c), what the look found much worse.
 
 ## 7. Risks
 
@@ -350,3 +347,10 @@ condition is not met: the journal, Dec 20 20:50). Asked of Simon:
   q98's 4:4:4), against 224 to 291 progressive. And asset_costs says "done" while its re-encoding table still runs:
   its heading reads only the first table (`still_measuring = s.next_row < measurements.len`), and Simon's first shot
   shows "done" over three rows of "...".
+* Dec 20 (21:19) - H6 DECIDED on Simon's word: "Yes, switch every helmet page to the 2048 maps tomorrow." The
+  question had a second half - asset_costs' "done" heading fixed at the same time - which goes with it. Tomorrow,
+  before landing: the row's `map_edge` 2048 and its comment, the corpus re-pinned (3,838,080 bytes); the metal/rough's
+  rewrite measured against the source (its error at q90); asset_costs' baked rows relabelled for the 2048 bake and its
+  heading waiting for the re-encoding table; helmet_sw's CPU maps looked at with 2048 sources; the pages' text and the
+  readme grepped for 1024; the three helmet pages run headless and shot. Asked of Simon: helmet_compare, whose one
+  job was M4's look, kept or retired.
