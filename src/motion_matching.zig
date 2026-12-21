@@ -18,6 +18,7 @@ const Io = std.Io;
 const zm = @import("zm");
 const character_flow = @import("character_flow.zig");
 const codecs = @import("codecs.zig");
+const zn = @import("zn");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -58,6 +59,7 @@ const angleBetween = zm.angleBetween;
 const clamp = zm.clamp;
 const isFinite = zm.isFinite;
 const assertf = zm.assertf;
+const panicf = zm.panicf;
 const _usize = zm._usize;
 const quat_identity = zm.quat_identity;
 const _f32 = zm._f32;
@@ -1669,10 +1671,76 @@ pub const TakeFrame = struct {
     frame: u32,
 };
 
+/// HOW MANY CHILDREN A NODE OF THE SEARCH TREE HOLDS: 8 (the plan's D18, Dec 21) - the fastest on our tables, every
+/// node size answering as the brute force (M-G4's timing table, which keeps trying 8, 16, 32 and 64). Simon's flomo
+/// used 64, tuned for 800,000 points of 20 numbers.
+pub const search_tree_children: usize = 8;
+
+/// THE BALL TREE OVER A DATABASE's SEARCH TABLE (E4, D5): zimrnum's `BallTree`, built with the table
+/// (`Database.rebuild`).
+pub const SearchTree = zn.BallTree(search_tree_children);
+
+/// THE TREE OVER THE SEARCH TABLE, and the heap its searches use - so that a search allocates nothing
+/// (`Database.search`).
+const SearchIndex = struct {
+    tree: SearchTree,
+    scratch: zn.BallTreeScratch,
+
+    /// The tree of `search_rows` - whole rows of `width` numbers, at least one - and the heap its searches use.
+    fn build(
+        gpa: Allocator,
+        search_rows: []const f32,
+        width: usize,
+    ) Allocator.Error!SearchIndex {
+        var tree: SearchTree = SearchTree.build(gpa, search_rows, width, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.DomainError, error.ShapeMismatch, error.UnsupportedShape, error.OutOfRange => panicf(
+                @src(),
+                "the search table's {d} numbers, {d} a row, make no tree: {s}",
+                .{ search_rows.len, width, @errorName(err) },
+            ),
+        };
+        errdefer tree.deinit(gpa);
+        // A heap's only failure is its allocation.
+        const scratch: zn.BallTreeScratch = tree.makeScratch(gpa) catch return error.OutOfMemory;
+        return .{ .tree = tree, .scratch = scratch };
+    }
+
+    fn deinit(index: *SearchIndex, gpa: Allocator) void {
+        index.tree.deinit(gpa);
+        index.scratch.deinit(gpa);
+        index.* = undefined;
+    }
+};
+
+/// HOW A DATABASE IS SEARCHED (`Database.search`): by reading every legal row - the brute force, the plan's E2, the
+/// oracle and the fallback - or through the ball tree, best first (E4).
+pub const SearchMethod = enum {
+    brute_force,
+    tree,
+};
+
+/// A SEARCH's CHOICES (`Database.search`): its method, and for the tree a budget of rows read - the answer then
+/// approximate, and usually close, the likeliest balls being read first - or none, for the exact answer.
+pub const SearchOptions = struct {
+    method: SearchMethod = .tree,
+    row_budget: ?u32 = null,
+};
+
+/// WHERE A SEARCH LANDED (`Database.search`): the row of the search table nearest the query, the take and frame it
+/// is, its squared distance to the query - the cost flomo's search minimises - and how many rows were read to find
+/// it.
+pub const SearchResult = struct {
+    search_row: usize,
+    take_frame: TakeFrame,
+    squared_distance: f32,
+    rows_read: usize,
+};
+
 /// THE MOTION DATABASE (the plan's 7.2): prepared takes of one skeleton, one after the other, and - rebuilt from them
 /// whenever a take is added or the feature settings change (`rebuild`) - every frame's raw feature row, their
-/// normalisation, every row normalised, and the SEARCH TABLE: the legal rows' normalised features (`frameIsLegal`),
-/// one after another, each with the take and frame it came from.
+/// normalisation, every row normalised, the SEARCH TABLE - the legal rows' normalised features (`frameIsLegal`), one
+/// after another, each with the take and frame it came from - and the ball tree over it (MM3, `search`).
 pub const Database = struct {
     features: FeatureSettings,
     takes: ArrayList(PreparedTake) = .empty,
@@ -1683,6 +1751,8 @@ pub const Database = struct {
     normalised_rows: []f32 = &.{},
     search_rows: []f32 = &.{},
     search_frames: []TakeFrame = &.{},
+    /// The tree over the search table and its searches' heap; null while no frame is legal.
+    search_index: ?SearchIndex = null,
 
     pub const Error = error{
         /// A take whose skeleton is not the database's - other joint names or other parents (D15: the page replaces
@@ -1733,9 +1803,9 @@ pub const Database = struct {
     }
 
     /// EVERY ROW BUILT AGAIN under `features`: the raw rows gathered from the prepared takes
-    /// (`writeFeatureRowsOfTake`), their normalisation, the normalised rows and the search table - each new array made
-    /// before the old is freed, so a failure leaves the database as it was. A weight or future-time change costs this,
-    /// never the poses.
+    /// (`writeFeatureRowsOfTake`), their normalisation, the normalised rows, the search table and its tree - each new
+    /// one made before the old is freed, so a failure leaves the database as it was. A weight or future-time change
+    /// costs this, never the poses.
     pub fn rebuild(
         database: *Database,
         gpa: Allocator,
@@ -1769,6 +1839,7 @@ pub const Database = struct {
         const search_rows: []f32 = try gpa.alloc(f32, legal_count * width);
         errdefer gpa.free(search_rows);
         const search_frames: []TakeFrame = try gpa.alloc(TakeFrame, legal_count);
+        errdefer gpa.free(search_frames);
         var search_row: usize = 0;
         for (database.takes.items, database.take_first_rows.items, 0..) |prepared, first_row, take_index| {
             for (0..prepared.frame_count) |frame| {
@@ -1782,6 +1853,8 @@ pub const Database = struct {
                 search_row += 1;
             }
         }
+        const table_has_rows: bool = search_rows.len > 0;
+        const search_index: ?SearchIndex = if (table_has_rows) try SearchIndex.build(gpa, search_rows, width) else null;
         database.freeRows(gpa);
         database.features = features;
         database.raw_rows = raw_rows;
@@ -1789,15 +1862,71 @@ pub const Database = struct {
         database.normalised_rows = normalised_rows;
         database.search_rows = search_rows;
         database.search_frames = search_frames;
+        database.search_index = search_index;
     }
 
-    /// The rows `rebuild` made, freed.
+    /// The rows `rebuild` made, freed, and the tree with them.
     fn freeRows(database: *Database, gpa: Allocator) void {
         gpa.free(database.raw_rows);
         database.normalisation.deinit(gpa);
         gpa.free(database.normalised_rows);
         gpa.free(database.search_rows);
         gpa.free(database.search_frames);
+        if (database.search_index) |*index| {
+            index.deinit(gpa);
+        }
+        database.search_index = null;
+    }
+
+    /// THE LEGAL FRAME NEAREST `query` (MM3; the plan's E2, E4 and M-G4): `query` a normalised feature row of the
+    /// database's width (`FeatureNormalisation.normaliseRow`), every number finite; the answer the search table's row
+    /// at the least squared distance - the lowest-numbered at a tie, by either method, so that the two agree to the
+    /// bit - or null while no frame is legal. The tree's search borrows the database's heap: one search at a time.
+    pub fn search(
+        database: *Database,
+        query: []const f32,
+        options: SearchOptions,
+    ) ?SearchResult {
+        const width: usize = database.features.rowWidth();
+        assertf(query.len == width, @src(), "search: a query of {d} numbers, a row of {d}", .{ query.len, width });
+        for (query, 0..) |number, column| {
+            assertf(isFinite(number), @src(), "search: the query's number {d} is {d}", .{ column, number });
+        }
+        const index: *SearchIndex = if (database.search_index) |*built| built else return null;
+        switch (options.method) {
+            .brute_force => {
+                const nearest: zn.NearestRow = zn.nearestRow(database.search_rows, width, query) catch |err| panicf(
+                    @src(),
+                    "search: the brute force over {d} rows of {d}: {s}",
+                    .{ database.search_frames.len, width, @errorName(err) },
+                );
+                return database.resultOf(nearest, database.search_frames.len);
+            },
+            .tree => {
+                const tree_search: zn.BallTreeSearch = .{ .row_budget = options.row_budget };
+                const answer: zn.BallTreeAnswer = index.tree.nearest(query, tree_search, &index.scratch) catch |err|
+                    panicf(@src(), "search: the tree over {d} rows of {d}: {s}", .{
+                        database.search_frames.len,
+                        width,
+                        @errorName(err),
+                    });
+                return database.resultOf(answer.nearest, answer.rows_read);
+            },
+        }
+    }
+
+    /// The search table's row `nearest` names, as a search's result.
+    fn resultOf(
+        database: *const Database,
+        nearest: zn.NearestRow,
+        rows_read: usize,
+    ) SearchResult {
+        return .{
+            .search_row = nearest.row,
+            .take_frame = database.search_frames[nearest.row],
+            .squared_distance = nearest.squared_distance,
+            .rows_read = rows_read,
+        };
     }
 
     pub fn deinit(database: *Database, gpa: Allocator) void {
@@ -2706,6 +2835,8 @@ test "gaussianSmooth: a constant stays itself, a ramp stays itself inside, and a
 
 /// The captures the tests read (`test_assets` in build.zig): the walk is the take flomo's walk dump was made from.
 const assets = @import("assets");
+/// The measurement tests' tables, printed only under `-Dtest-report`.
+const report = @import("test_report.zig");
 
 /// LAFAN1's walk on Geno (`assets/lafan1/walk1_subject2.bvh`), read as a dropped capture and made a take with its
 /// roles, in centimetres and y up as flomo read it.
@@ -3616,4 +3747,305 @@ test "a drop of two frames prepares, every number finite; of one frame it is too
     for (prepared.anchor.yaws, prepared.motion.yaw_rates, prepared.motion.aim_yaw_rates) |yaw, rate, aim_rate| {
         try expect(isFinite(yaw) and isFinite(rate) and isFinite(aim_rate));
     }
+}
+
+// ---- MM3: the search ---------------------------------------------------------------------------------------------
+
+/// The walk and the aiming cut in one database, read in centimetres as flomo read them: the search's fixture.
+fn testWalkAndAimingDatabase(gpa: Allocator) !Database {
+    var database: Database = .{ .features = .{} };
+    errdefer database.deinit(gpa);
+    try testAddTake(gpa, &database, assets.walk_bvh.bytes());
+    try testAddTake(gpa, &database, aiming_bvh);
+    return database;
+}
+
+/// Row `row` of the search table with noise of spread `spread` added to each of its numbers - a normal draw of `rng`
+/// at the number's own place in the table - into `out_query`. The table is normalised: a spread of 1 is a kind's own
+/// spread, before its weight.
+fn testNoisyQuery(
+    database: Database,
+    row: usize,
+    spread: f32,
+    rng: zn.Rng,
+    out_query: []f32,
+) void {
+    const width: usize = database.features.rowWidth();
+    const numbers: []const f32 = database.search_rows[row * width ..][0..width];
+    for (out_query, numbers, 0..) |*query_number, number, column| {
+        const draw_index: u32 = @intCast(row * width + column);
+        query_number.* = number + spread * rng.normal(f32, draw_index);
+    }
+}
+
+/// Expects the tree and the brute force to answer `query` alike: the same row, the same squared distance to the bit.
+fn testExpectTreeAsBruteForce(database: *Database, query: []const f32) !SearchResult {
+    const by_brute_force: SearchResult = database.search(query, .{ .method = .brute_force }) orelse
+        return error.NoLegalFrame;
+    const by_tree: SearchResult = database.search(query, .{ .method = .tree }) orelse return error.NoLegalFrame;
+    try expectEqual(by_brute_force.search_row, by_tree.search_row);
+    try expectEqual(by_brute_force.take_frame, by_tree.take_frame);
+    const brute_force_bits: u32 = @bitCast(by_brute_force.squared_distance);
+    const tree_bits: u32 = @bitCast(by_tree.squared_distance);
+    try expectEqual(brute_force_bits, tree_bits);
+    return by_tree;
+}
+
+test "the search: the tree answers each legal row of the walk and aiming cut, noise added, as the brute force (M-G4)" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkAndAimingDatabase(gpa);
+    defer database.deinit(gpa);
+    const query: []f32 = try gpa.alloc(f32, database.features.rowWidth());
+    defer gpa.free(query);
+    // No noise - each row finds itself, or an identical row before it - then a tenth of a spread, one, and three.
+    const spreads = [_]f32{ 0, 0.1, 1, 3 };
+    for (spreads, 0..) |spread, spread_index| {
+        const rng: zn.Rng = .init(@intCast(spread_index + 1));
+        for (0..database.search_frames.len) |row| {
+            testNoisyQuery(database, row, spread, rng, query);
+            const answer: SearchResult = try testExpectTreeAsBruteForce(&database, query);
+            const without_noise: bool = spread == 0;
+            if (without_noise) {
+                try expectEqual(@as(f32, 0), answer.squared_distance);
+                try expect(answer.search_row <= row);
+            }
+        }
+    }
+}
+
+test "the search: a feature change rebuilds the tree with the table - its width - and it answers as the brute force" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkAndAimingDatabase(gpa);
+    defer database.deinit(gpa);
+    const width_before: usize = database.features.rowWidth();
+    var features: FeatureSettings = database.features;
+    features.weights[@backingInt(FeatureKind.future_velocity)] = 0.5;
+    try database.rebuild(gpa, features);
+    const width: usize = database.features.rowWidth();
+    try expect(width != width_before);
+    try expectEqual(width, database.search_index.?.tree.dimension);
+    try expectEqual(database.search_frames.len, database.search_index.?.tree.row_count);
+    const query: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(query);
+    const rng: zn.Rng = .init(11);
+    var row: usize = 0;
+    while (row < database.search_frames.len) : (row += 5) {
+        testNoisyQuery(database, row, 0.5, rng, query);
+        _ = try testExpectTreeAsBruteForce(&database, query);
+    }
+}
+
+test "the search: within a budget the tree reads under the budget and a node more, and is never nearer than exact" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkAndAimingDatabase(gpa);
+    defer database.deinit(gpa);
+    const query: []f32 = try gpa.alloc(f32, database.features.rowWidth());
+    defer gpa.free(query);
+    const rng: zn.Rng = .init(13);
+    const row_budget: u32 = 64;
+    var row: usize = 0;
+    while (row < database.search_frames.len) : (row += 3) {
+        testNoisyQuery(database, row, 0.5, rng, query);
+        const exact: SearchResult = database.search(query, .{}) orelse return error.NoLegalFrame;
+        const budgeted: SearchResult = database.search(query, .{ .row_budget = row_budget }) orelse
+            return error.NoLegalFrame;
+        // The budget is looked at before each node, and a node reads at most its children.
+        try expect(budgeted.rows_read < row_budget + search_tree_children);
+        try expect(budgeted.squared_distance >= exact.squared_distance);
+    }
+}
+
+test "the search: a database with no legal frame - a take of two frames - answers nothing, by either method" {
+    const gpa: Allocator = testing_allocator;
+    const two_frame_walk: []u8 = try testWalkCut(gpa, 2);
+    defer gpa.free(two_frame_walk);
+    var reading: DropReading = try readDrop(gpa, two_frame_walk, .{ .units = .centimetres });
+    const character: *DroppedCharacter = &reading.character;
+    defer character.roled.deinit(gpa);
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    database.addTake(gpa, character.prepared) catch |err| {
+        character.prepared.deinit(gpa);
+        return err;
+    };
+    try expectEqual(@as(usize, 0), database.search_frames.len);
+    try expect(database.search_index == null);
+    const query: []f32 = try gpa.alloc(f32, database.features.rowWidth());
+    defer gpa.free(query);
+    @memset(query, 0);
+    try expect(database.search(query, .{ .method = .brute_force }) == null);
+    try expect(database.search(query, .{ .method = .tree }) == null);
+}
+
+test "a rebuild out of memory at any one of its allocations leaves the database as it was, and still searchable" {
+    var database: Database = try testWalkAndAimingDatabase(testing_allocator);
+    defer database.deinit(testing_allocator);
+    const width_before: usize = database.features.rowWidth();
+    const rows_before: []f32 = try testing_allocator.dupe(f32, database.search_rows);
+    defer testing_allocator.free(rows_before);
+    const query: []f32 = try testing_allocator.alloc(f32, width_before);
+    defer testing_allocator.free(query);
+    const rng: zn.Rng = .init(17);
+    testNoisyQuery(database, 100, 0.5, rng, query);
+    const answer_before: SearchResult = database.search(query, .{}) orelse return error.NoLegalFrame;
+    var features: FeatureSettings = database.features;
+    features.weights[@backingInt(FeatureKind.future_velocity)] = 0.5;
+    // Each allocation of the rebuild fails in turn - the rows', the normalisation's, the search table's, the tree's -
+    // until one rebuild goes through.
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing_allocator: std.testing.FailingAllocator = .init(testing_allocator, .{ .fail_index = fail_index });
+        database.rebuild(failing_allocator.allocator(), features) catch |err| {
+            try expectEqual(error.OutOfMemory, err);
+            try expectEqual(width_before, database.features.rowWidth());
+            try expect(testSameBits(f32, rows_before, database.search_rows));
+            const answer: SearchResult = database.search(query, .{}) orelse return error.NoLegalFrame;
+            try expectEqual(answer_before.search_row, answer.search_row);
+            continue;
+        };
+        break;
+    }
+    // Five arrays and a tree, so more than five allocations: each was made to fail once.
+    try expect(fail_index > 5);
+    try expect(database.features.rowWidth() != width_before);
+}
+
+/// `bytes` read as a drop in centimetres and added to `database`; the take with its roles let go.
+fn testAddDrop(gpa: Allocator, database: *Database, bytes: []const u8) !void {
+    var reading: DropReading = try readDrop(gpa, bytes, .{ .units = .centimetres });
+    const is_a_character: bool = reading == .character;
+    if (!is_a_character) {
+        reading.deinit(gpa);
+        return error.NotACharacter;
+    }
+    const character: *DroppedCharacter = &reading.character;
+    character.roled.deinit(gpa);
+    database.addTake(gpa, character.prepared) catch |err| {
+        character.prepared.deinit(gpa);
+        return err;
+    };
+}
+
+/// The node sizes the timing table tries, the database's own 8 (D18) among them: how K trades the rows a search reads
+/// against the bookkeeping of a deeper tree.
+const test_timing_children = [_]usize{ 8, 16, 32, 64 };
+
+/// The noise the timing table's queries carry, in kind-spreads: near the table, a third of a spread off, and far.
+const test_timing_spreads = [_]f32{ 0.1, 0.3, 1 };
+
+/// Prints, under `-Dtest-report`, what a tree of `children` children a node costs over `database`'s search table: its
+/// build, and `queries` searched exactly - their time against `brute_force_seconds`, and the rows read - and expects
+/// every answer to be the brute force's (`brute_force_rows`).
+fn testReportTreeTimings(
+    comptime children: usize,
+    gpa: Allocator,
+    database: Database,
+    queries: []const f32,
+    brute_force_rows: []const usize,
+    brute_force_seconds: f64,
+) !void {
+    const io: Io = std.testing.io;
+    const width: usize = database.features.rowWidth();
+    // lint:off own-clock: a measurement test's own timing, on the host
+    const build_started: Io.Timestamp = Io.Clock.now(.awake, io);
+    var tree: zn.BallTree(children) = try .build(gpa, database.search_rows, width, .{});
+    defer tree.deinit(gpa);
+    // lint:off own-clock: a measurement test's own timing, on the host
+    const build_finished: Io.Timestamp = Io.Clock.now(.awake, io);
+    var scratch: zn.BallTreeScratch = try tree.makeScratch(gpa);
+    defer scratch.deinit(gpa);
+    var rows_read: usize = 0;
+    var disagreements: usize = 0;
+    // lint:off own-clock: a measurement test's own timing, on the host
+    const search_started: Io.Timestamp = Io.Clock.now(.awake, io);
+    for (brute_force_rows, 0..) |brute_force_row, query_index| {
+        const query: []const f32 = queries[query_index * width ..][0..width];
+        const answer: zn.BallTreeAnswer = try tree.nearest(query, .{}, &scratch);
+        rows_read += answer.rows_read;
+        const disagrees: bool = answer.nearest.row != brute_force_row;
+        if (disagrees) {
+            disagreements += 1;
+        }
+    }
+    // lint:off own-clock: a measurement test's own timing, on the host
+    const search_finished: Io.Timestamp = Io.Clock.now(.awake, io);
+    const search_seconds: f64 = _f64(search_finished.nanoseconds - search_started.nanoseconds) * 1.0e-9;
+    const build_seconds: f64 = _f64(build_finished.nanoseconds - build_started.nanoseconds) * 1.0e-9;
+    const query_count: f64 = _f64(brute_force_rows.len);
+    report.print("    tree K = {d}: {d:.1} us a search ({d:.2}x the brute force's speed), {d:.0} rows read; " ++
+        "built in {d:.1} ms\n", .{
+        children,
+        search_seconds / query_count * 1.0e6,
+        brute_force_seconds / search_seconds,
+        _f64(rows_read) / query_count,
+        build_seconds * 1.0e3,
+    });
+    try expectEqual(@as(usize, 0), disagreements);
+}
+
+/// Prints, under `-Dtest-report`, what a search of `database` costs (M-G4): for each noise of `test_timing_spreads`, a
+/// thousand queries - rows of the table spread over it, with that noise - searched by brute force through the database,
+/// then by trees of each node size of `test_timing_children`; and expects every tree to answer as the brute force.
+fn testReportSearchTimings(
+    gpa: Allocator,
+    label: []const u8,
+    database: *Database,
+) !void {
+    const io: Io = std.testing.io;
+    const width: usize = database.features.rowWidth();
+    const row_count: usize = database.search_frames.len;
+    const query_count: usize = 1000;
+    const queries: []f32 = try gpa.alloc(f32, query_count * width);
+    defer gpa.free(queries);
+    const brute_force_rows: []usize = try gpa.alloc(usize, query_count);
+    defer gpa.free(brute_force_rows);
+    report.print("{s}: {d} legal rows of {d} numbers\n", .{ label, row_count, width });
+    for (test_timing_spreads, 0..) |spread, spread_index| {
+        const rng: zn.Rng = .init(@intCast(19 + spread_index));
+        for (0..query_count) |query_index| {
+            const row: usize = query_index * row_count / query_count;
+            testNoisyQuery(database.*, row, spread, rng, queries[query_index * width ..][0..width]);
+        }
+        // lint:off own-clock: a measurement test's own timing, on the host
+        const started: Io.Timestamp = Io.Clock.now(.awake, io);
+        for (brute_force_rows, 0..) |*brute_force_row, query_index| {
+            const query: []const f32 = queries[query_index * width ..][0..width];
+            const answer: SearchResult = database.search(query, .{ .method = .brute_force }) orelse
+                return error.NoLegalFrame;
+            brute_force_row.* = answer.search_row;
+        }
+        // lint:off own-clock: a measurement test's own timing, on the host
+        const finished: Io.Timestamp = Io.Clock.now(.awake, io);
+        const brute_force_seconds: f64 = _f64(finished.nanoseconds - started.nanoseconds) * 1.0e-9;
+        report.print("  noise {d:.1}: brute force {d:.1} us a search, every row read\n", .{
+            spread,
+            brute_force_seconds / _f64(query_count) * 1.0e6,
+        });
+        inline for (test_timing_children) |children| {
+            try testReportTreeTimings(children, gpa, database.*, queries, brute_force_rows, brute_force_seconds);
+        }
+    }
+}
+
+test "the search's timings, by brute force and by the tree: the fixture, and every Geno take of the assets (M-G4)" {
+    if (!report.requested()) {
+        return error.SkipZigTest;
+    }
+    const gpa: Allocator = testing_allocator;
+    var fixture: Database = try testWalkAndAimingDatabase(gpa);
+    defer fixture.deinit(gpa);
+    try testReportSearchTimings(gpa, "the walk and the aiming cut", &fixture);
+    var largest: Database = .{ .features = .{} };
+    defer largest.deinit(gpa);
+    const geno_takes = [_][]const u8{
+        assets.walk.bytes(),
+        assets.run.bytes(),
+        assets.dance1.bytes(),
+        assets.dance2.bytes(),
+        assets.fall_and_get_up.bytes(),
+    };
+    for (geno_takes) |bytes| {
+        try testAddDrop(gpa, &largest, bytes);
+    }
+    try testReportSearchTimings(gpa, "every Geno take of the assets", &largest);
 }
