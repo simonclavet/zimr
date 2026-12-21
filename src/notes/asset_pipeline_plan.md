@@ -1101,12 +1101,13 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   test-character_flow, the launcher and 13 pages for the web, tripwires - 1945/1947, the one failure main's WGSL
   corpus (d1e85dbc); native-plot-png and dag-png run, their labels drawn. No program has a second copy of a source
   any more; step 3 is next.
-* Dec 21 (17:45) - S6 step 3, the raylib batch: fourteen pictures and the scarfy GIF to assets/textures/, greenman and
+* Dec 21 (17:25) - S6 step 3, the raylib batch: fourteen pictures and the scarfy GIF to assets/textures/, greenman and
   his sword to assets/models/greenman/, each through its row; shaders_shapes_textures' fudesumi.png dropped (the shared
   picture compressed otherwise: 0 of 196,608 pixels differ). asset_costs reads seven raw files by the rows they already
   had, and build.zig loses four configure functions that only named files. With it, on Simon's word ("Yes add credits
   and any info you deem necessary in the license file and continue"): the LICENSE's "Assets under their own terms", and
   the artists' names on the five pages whose pictures ask for it; shaders_shapes_textures had its credit in the code but
   drew no text for want of a font. The fifteen pages of the batch built for the web, 694/694, the corpus 23 held;
-  six of them seen headless, validation on, 0 errors. Unread, and waiting for Simon's word to go:
-  examples/assets/lenna.jpg and examples/assets/normalmap/plane.glb. S6-b is asked.
+  six of them seen headless, validation on, 0 errors; tripwires 594/596, the one failure main's WGSL corpus. Unread,
+  and waiting for Simon's word to go: examples/assets/lenna.jpg and examples/assets/normalmap/plane.glb. S6-b is
+  asked.
