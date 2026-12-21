@@ -2187,7 +2187,11 @@ fn runTraining(
     try body.init(gpa);
     defer body.deinit();
     const imported: *rmj.Imported = &body.imported;
-    const clips = [_]*const dance.Clip{&body.clip};
+    // The motion's one clip, from its place among Geno's four (`lab.GenoMotion.clipPlaces`): until Dec 21 PPO took the
+    // dance whatever the motion, so a run on the get-up trained on the dance under the get-up's name (the review).
+    const motion_places: []const usize = parameters.motion.clipPlaces();
+    assertf(motion_places.len == 1, @src(), "PPO trains one clip, the motion has {d}", .{motion_places.len});
+    const clips = [_]*const dance.Clip{body.clipsOf(false)[motion_places[0]]};
     const trainer_options: ppo_track.Options = parameters.recipe.options(parameters.motion);
     const trainer: *Trainer = try .init(gpa, &pipe, &imported.model, imported.names, &clips, trainer_options);
     defer trainer.deinit();

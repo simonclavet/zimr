@@ -536,8 +536,8 @@ and by a button (the trainer's push: a speed in a direction).
   LATER, DF10's rest: handles on the six sites (drag a hand, the pelvis - the teleoperation's analogue); K and t0 as
   sliders; the native lab playing any run's policy from its list.
   OPEN DECISIONS, asked one at a time:
-  P1 WHERE: (a) geno_lab gains the modes - DF10 as written, one page, its hand, camera and Geno already there
-     (PREFERRED); (b) a new small page for the phone, sharing the lab's pieces.
+  P1 WHERE - DECIDED Dec 21 (Simon: "Put it in the training lab page"): (a) geno_lab gains the modes - DF10 as
+     written, one page, its hand, camera and Geno already there; not (b), a new small page for the phone.
   P2 HOW A POLICY REACHES THE PAGE: (a) inside the page, through the asset table (a kind for policies; about 3 MB each:
      the published page grows by that) (PREFERRED, one or two policies); (b) fetched from beside the page (smaller; the
      single-file page cannot); (c) picked on the phone from a file.
@@ -1720,4 +1720,17 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   or a stand asked for (a site); the training fall's leash from standing frames (the get-up run's median root was a
   lying one, its fall at about half the others'); the paper's flow times (B8) on the control's form. And 4.9, THE PAGE
   ON THE PHONE (Simon: "On phone how can i test push reactions"): written, P1 to P4 asked one at a time.
+
+- Dec 21, 08:36: DEC 20's PROBE CODE REVIEWED by a fresh reader (Simon: "Review recent code and plan"); its core held -
+  only broken numbers end a probe's episode, the hold's counting, the falls' layout, the stand's test, the clips'
+  places, the memory. FIXED: (1) PPO still took the dance whatever the motion - now the motion's own clip
+  (`clipPlaces`), so a PPO get-up run trains on the get-up under its own tag; (2) the stands' places apart, from the
+  limp falls, measured where the falls lay - now each from its rollout's own start (the lying probe's numbers
+  unchanged: one start); (3) the limp fall's clamp left a held joint's outward speed - now `geno.keepInRanges` stops
+  the joint it moves: the test's falls rest on the floor (lowest points within 7 mm) and still (roots at 5 to 7 mm/s),
+  asserted; (4) the falls' frames follow the decision's length (2 + d), where four were assumed; (5) a task with no
+  head gives no reading, as written; (6) the test reads every body's lowest point, not the head's origin. The get-up
+  policy re-judged so: from the limp falls 7 of 32 stood (22%), in 11.9 s, 5.0 m apart from their starts - none
+  thrown up any more; from lying unchanged, 2 of 32. And main's doc gate green again (readme.html links the ray tracer
+  v2 tutorial, Simon's d1e85dbc).
 

@@ -539,8 +539,10 @@ const GetUpStarts = struct {
 /// characters from one lying pose - frame `start_frame` of the judged clip `start_clip` - or each from its own limp
 /// fall off that clip (`from_falls`), each its own noise, watched `watched_seconds` whole; how many
 /// STOOD, and of those how soon (the mean and the spread of the seconds to the hold's start); THE VARIETY - the mean
-/// distance between the stood ones' roots where each stood, in metres, on the floor; every watched pose against the
-/// judged clips' poses pooled (null where too few were watched to tell); and the first rollouts kept to be watched.
+/// distance between the stood ones' places, each measured from where its own rollout began (from the limp falls, every
+/// rollout begins somewhere else: their roots apart would measure the falls), in metres, on the floor; every watched
+/// pose against the judged clips' poses pooled (null where too few were watched to tell); and the first rollouts kept
+/// to be watched.
 pub const GetUpRollouts = struct {
     /// Whether a judged clip lies at all; where none does, nothing was played and `lowest_share` says how low the
     /// clips' heads go, as a share of their highest.
@@ -652,8 +654,9 @@ fn lyingStart(
     return first;
 }
 
-/// LIMP FALLS AS ONE CLIP (`limpFallsClip`, `Run.judgeGetUpsFromFalls`): four frames a fall, one fall after the other -
-/// its last two, then its last twice more; fall k starts at frame 4k + 1.
+/// LIMP FALLS AS ONE CLIP (`limpFallsClip`, `Run.judgeGetUpsFromFalls`): 2 + d frames a fall, d the decision's frames
+/// (four at Geno's two), one fall after the other - its last two, then its last d times more; fall k starts at frame
+/// k(2 + d) + 1.
 /// `highest_head`: the fallen-from clip's reference's highest head, the stand's measure.
 pub const LimpFalls = struct {
     clip: dance.Clip,
@@ -666,8 +669,9 @@ pub const LimpFalls = struct {
 /// highest head) - with the clip's own velocity there, shoved and tumbled by draws seeded `probe.fall_seed` and left
 /// limp (`geno.limpFall`: no servo, the joints' ranges and damping alone): lies no take holds. Each fall's last two
 /// frames, a clip frame apart, are its start - the pose and the velocity it ends with, the backward difference a start
-/// reads (`track.resetToFrame`) - fall k's at frame 4k + 1; then its last frame twice more, so that the reference held
-/// there stands still (no difference into the next fall) and every start leaves a decision (`Fleet.startAt`). KEPT IN
+/// reads (`track.resetToFrame`) - fall k's at frame k(2 + d) + 1; then its last frame d times more, d the decision's
+/// frames (`options.decide_every`), so that the reference held there stands still (no difference into the next fall)
+/// and every start leaves a decision (`Fleet.startAt`: frame + d before the clip's end). KEPT IN
 /// THE RANGES where `boxes` are given: every step of each fall puts its hinges back in their ranges and its balls in
 /// their boxes (`geno.LimpFall.boxes`), so the body settles as it can lie - limp and free, Geno's balls turn as they
 /// please: a fall left 20 to 23 of them out of their boxes, the worst by 3.5 rad, a pose no body holds, which any pose
@@ -694,7 +698,7 @@ pub fn limpFallsClip(
         try track.standingStarts(arena, m, clip, options, probe.stand_share, count) orelse return null;
     const coordinate_count: usize = m.coordinate_count;
     const fall_frames: usize = 2;
-    const frames_a_fall: usize = 4;
+    const frames_a_fall: usize = fall_frames + options.decide_every;
     const frame_count: usize = frames_a_fall * count;
     const targets: []f32 = try arena.alloc(f32, frame_count * coordinate_count);
     const residual: []f32 = try arena.alloc(f32, frame_count);
@@ -1796,6 +1800,11 @@ pub fn Run(comptime M: type) type {
             const stood_at: []?usize = try arena.alloc(?usize, rollouts);
             @memset(stood_at, null);
             const stood_places: []Vec = try arena.alloc(Vec, rollouts);
+            // Each rollout's root where it began: a stand's place is measured from it.
+            const start_places: []Vec = try arena.alloc(Vec, rollouts);
+            for (start_places, 0..) |*place, character| {
+                place.* = fleet.data[character].body_positions[fleet.root];
+            }
             // Each rollout's early end, where it had one: the decision and why.
             const ended_at: []?usize = try arena.alloc(?usize, rollouts);
             @memset(ended_at, null);
@@ -1845,7 +1854,7 @@ pub fn Run(comptime M: type) type {
                     const holds_now: bool = up_run[character] >= hold_decisions and stood_at[character] == null;
                     if (holds_now) {
                         stood_at[character] = decision + 1 - hold_decisions;
-                        stood_places[character] = simulated.positions[fleet.root];
+                        stood_places[character] = simulated.positions[fleet.root] - start_places[character];
                     }
                 }
                 if (every_episode_over) {
@@ -1959,6 +1968,8 @@ pub fn Run(comptime M: type) type {
         ) !?GetUpRollouts {
             const probe: GetUpProbe = getup_probe;
             const options: track.Fleet.Options = self.getUpOptions();
+            // A task that names no head has no stand to read: null, as documented.
+            _ = try track.headBody(options.task.head_body, options.body_names) orelse return null;
             const search: LyingSearch = try lyingStart(arena, self.model, clips, options, probe.lying_share);
             const lying: LyingStart = search.start orelse {
                 const none_lies: GetUpRollouts = .{
