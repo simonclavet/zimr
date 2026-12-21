@@ -14806,6 +14806,12 @@ pub const PolicyDecider = struct {
 /// more in a frame. Borrowed: the player, which must outlive the show and stay where it is. Memory: the caller's arena;
 /// `end` releases what the fleet holds beyond it.
 pub const ChunkShow = struct {
+    /// HOW THE SHOW's EPISODES PLAY: as the judge's tracking and generation play (`judged`: the reference playing, an
+    /// episode ending at a fall), or as its get-up probe plays (`get_up`, `robot_dynaflow_trainer.Run.judgeGetUps`:
+    /// the reference held where the body starts, nothing ending an episode but a body whose numbers break, its watch
+    /// the fleet's cap of decisions).
+    pub const Episodes = enum { judged, get_up };
+
     fleet: *robot_track.Fleet,
     chunk_actor: dynaflow_learner.ChunkActor,
     /// The decision's actions, every character's in a row.
@@ -14815,9 +14821,10 @@ pub const ChunkShow = struct {
     decision_seconds: f32,
     owed_seconds: f32 = 0,
 
-    /// A show of `player` on `clip`, every character started at its frame `start_frame`: the fleet's options `base`'s -
-    /// its characters, task and bodies - made the run's (`Player.fleetOptions`) and then the judge's, acting with
-    /// `settings` (`Player.trackingSettings`, `generationSettings`).
+    /// A show of `player` on `clip`, every character started at its frame `start_frame`, its episodes played as
+    /// `episodes` says: the fleet's options `base`'s - its characters, task, bodies and cap - made the run's
+    /// (`Player.fleetOptions`), the get-up probe's where it plays one (`getUpOptionsOf`), and then the judge's, acting
+    /// with `settings` (`Player.trackingSettings`, `generationSettings`).
     pub fn start(
         arena: Allocator,
         model: *rbt.Model,
@@ -14826,8 +14833,14 @@ pub const ChunkShow = struct {
         player: *const dynaflow_trainer.Player,
         base: robot_track.Fleet.Options,
         settings: dynaflow_learner.ActorSettings,
+        episodes: Episodes,
     ) !ChunkShow {
-        var options: robot_track.Fleet.Options = robot_track.judgeOptions(player.fleetOptions(base), base.envs, clip);
+        const run_options: robot_track.Fleet.Options = player.fleetOptions(base);
+        const played_options: robot_track.Fleet.Options = switch (episodes) {
+            .judged => run_options,
+            .get_up => dynaflow_trainer.getUpOptionsOf(run_options),
+        };
+        var options: robot_track.Fleet.Options = robot_track.judgeOptions(played_options, base.envs, clip);
         options.task = robot_track.judgeTask(options.task);
         const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(options.body_names) orelse {
             return error.ConditionSitesMissing;
@@ -14836,6 +14849,10 @@ pub const ChunkShow = struct {
         errdefer fleet.deinit();
         for (0..options.envs) |character| {
             fleet.startAt(character, 0, start_frame);
+        }
+        // A get-up's limits put past reach once the fleet has made them, as the probe puts them (`playGetUps`).
+        if (episodes == .get_up) {
+            fleet.options.task.termination = dynaflow_trainer.neverEnding(fleet.options.task.termination);
         }
         const chunk_actor: dynaflow_learner.ChunkActor = try .init(arena, fleet, player.played(sites), settings);
         // Each begun as the action before its start (`robot_track.Fleet.actionsBeforeInto`), as `Judging` begins it.

@@ -4125,7 +4125,7 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
     defer alone_play.deinit();
     var alone_actor: learner.ChunkActor = try .init(arena, alone_play.fleet, run.playedPolicy(), judge_settings);
     const base_one: track.Fleet.Options = .{ .envs = 1, .task = judge_task, .body_names = judge_options.body_names };
-    var show: lab.ChunkShow = try .start(arena, model, clip, starts[0], &player, base_one, player_settings);
+    var show: lab.ChunkShow = try .start(arena, model, clip, starts[0], &player, base_one, player_settings, .judged);
     defer show.end();
     const second_decisions: usize = 30;
     for (0..second_decisions) |_| {

@@ -1795,3 +1795,17 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   likely answer for FREE and GET UP. Still to come in PH3: GET UP (a lying start, a limp fall) and the choice of the
   get-up policy (N15-3, a second 5 MB file).
 
+- Dec 21, 11:15: 4.9's PH3, SECOND PART - GET UP AND THE POLICY's CHOICE. geno_lab carries both night policies'
+  players (the asset table's `geno_policy_control` and `geno_policy_getup`, 5.0 MB each: the page's wasm 12.6 MB,
+  its single-file page 18.3 MB) and plays either in any mode: "track", "free", and "get up" - one limp fall from a
+  standing frame of the dance (`limpFallsClip`, the probe's own, kept in the policy's boxes, its draws moved by the
+  show's seed), then the policy from its rest as the get-up probe plays it (`lab.ChunkShow.Episodes.get_up`: the
+  reference held where the body lies, nothing ending the watch but broken numbers, 20 s a watch - the fleet's cap -
+  and again; "get up" takes the get-up policy, "N15-1" and "N15-3" choose). The probe's two rules now one function
+  each, shared by the probe and the page (`getUpOptionsOf`, `neverEnding` public) - a move of three lines, read, not
+  dry-run (no reference dry run for the get-up queue). The reference is drawn only while he tracks. SEEN in the
+  laptop's browser: a limp fall, N15-3 working from the floor (arms and legs moving; no rise in the 12 s watched -
+  the judge saw 22% stand, in 12 s on average); its chunk 4 to 9 ms. Native: the lab builds, 60 frames headless, 0
+  validation errors. Left for PH4 and P4: the phone's numbers (a publish), then the generating chunk off the frame
+  where they ask for it.
+

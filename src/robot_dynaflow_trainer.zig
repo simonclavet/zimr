@@ -586,10 +586,19 @@ pub const GetUpRollouts = struct {
     coordinate_count: usize,
 };
 
-/// LIMITS THAT NEVER END AN EPISODE (`Run.judgeGetUps`): `base` with every distance and angle of `rbt.Termination` past
-/// reach - a body getting up from the floor is far off any reference it began from, and its watch is whole. A body
-/// whose numbers break still ends (`rbt.trackingBroken`).
-fn neverEnding(base: rbt.Termination) rbt.Termination {
+/// A GET-UP PROBE's FLEET OPTIONS (`Run.getUpOptions`; a page's get-up, `robot_lab.ChunkShow`): `judge_options` with
+/// the reference held where each body starts (`track.Fleet.Options.reference_held`) and no drift end.
+pub fn getUpOptionsOf(judge_options: track.Fleet.Options) track.Fleet.Options {
+    var options: track.Fleet.Options = judge_options;
+    options.reference_held = true;
+    options.task.drift_end = (track.Task{}).drift_end;
+    return options;
+}
+
+/// LIMITS THAT NEVER END AN EPISODE (`Run.judgeGetUps`; a page's get-up, `robot_lab.ChunkShow`): `base` with every
+/// distance and angle of `rbt.Termination` past reach - a body getting up from the floor is far off any reference it
+/// began from, and its watch is whole. A body whose numbers break still ends (`rbt.trackingBroken`).
+pub fn neverEnding(base: rbt.Termination) rbt.Termination {
     var never: rbt.Termination = base;
     const info = @typeInfo(rbt.Termination).@"struct";
     inline for (info.field_names, info.field_types) |name, field_type| {
@@ -2010,10 +2019,7 @@ pub fn Run(comptime M: type) type {
         /// (`playGetUps`): `track.Judging` gives every judged fleet the judge's task (`track.judgeTask`), whatever
         /// these options say.
         fn getUpOptions(self: *const Self) track.Fleet.Options {
-            var options: track.Fleet.Options = self.judge_options;
-            options.reference_held = true;
-            options.task.drift_end = (track.Task{}).drift_end;
-            return options;
+            return getUpOptionsOf(self.judge_options);
         }
 
         /// A GET-UP PROBE PLAYED (`judgeGetUps`, `judgeGetUpsFromFalls`): the policy's slow average from noise - t0 =

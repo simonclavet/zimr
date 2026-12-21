@@ -25,8 +25,10 @@
 //! player's file in the page's own asset table (`geno_policy_control`, `robot_dynaflow_trainer.Player`), Geno tracking
 //! the dance with it as its run's judge played it (`robot_lab.ChunkShow`), the hand pulling as ever - and in the panel
 //! what its decisions cost on the device it runs on. Or generating free, from noise and no site, as the judge's G2
-//! plays it ("new noise" draws another); and pushed by a button - the trainer's push, 1 to 3 m/s along the floor,
-//! away from the camera or in a direction drawn at random - to watch him take it.
+//! plays it ("new noise" draws another); or getting up from a limp fall, as the judge's get-up probe plays it, with
+//! the night's get-up policy (`geno_policy_getup`; either policy plays any of the three); and pushed by a button - the
+//! trainer's push, 1 to 3 m/s along the floor, away from the camera or in a direction drawn at random - to watch him
+//! take it.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -50,6 +52,7 @@ const native_os = z.native_os;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const ArrayList = std.ArrayList;
+const EnumArray = std.EnumArray;
 const Io = std.Io;
 const Vec = zm.Vec;
 const Mat = zm.Mat;
@@ -90,6 +93,8 @@ const log = std.log.scoped(.lab);
 const dance_zclip = @import("assets").geno_dance.bytes();
 /// The night's DynaFlow+ control as a page plays it (robotgpu_plan.md 4.9, the asset table's `geno_policy_control`).
 const geno_policy_control: []const u8 = @import("assets").geno_policy_control.bytes();
+/// The night's DynaFlow+ get-up policy as a page plays it (the asset table's `geno_policy_getup`).
+const geno_policy_getup: []const u8 = @import("assets").geno_policy_getup.bytes();
 /// THE KIT AT THE LAB's SIZES, native only (`build.zig`'s `configureGenoLab`, `src/gpu/zn_mlp_sizes_lab.zig`): a run's
 /// kept flow laid on the lab's own device to sample the shown character's get-ups (`LabGetUps`). A page has no run
 /// folders, so it has neither.
@@ -522,13 +527,44 @@ fn readRunWatch(
 const ChunkMode = enum {
     track,
     free,
+    get_up,
 
     fn label(mode: ChunkMode) []const u8 {
         return switch (mode) {
             .track => "tracking the dance",
             .free => "free, from noise",
+            .get_up => "up from a limp fall",
         };
     }
+};
+
+/// WHICH OF THE NIGHT's POLICIES PLAYS (robotgpu_plan.md 4.9's P2): the control (N15-1, the night's best generation)
+/// or the get-up policy (N15-3, trained on the get-up database), each from its player's file in the asset table.
+const PolicyChoice = enum {
+    control,
+    get_up,
+
+    fn label(choice: PolicyChoice) []const u8 {
+        return switch (choice) {
+            .control => "N15-1",
+            .get_up => "N15-3 get-up",
+        };
+    }
+
+    fn fileBytes(choice: PolicyChoice) []const u8 {
+        return switch (choice) {
+            .control => geno_policy_control,
+            .get_up => geno_policy_getup,
+        };
+    }
+};
+
+/// WHERE A SHOW STARTS (`startChunkShow`): its clip - the dance, or a limp fall's - the frame, and how its episodes
+/// play (`lab.ChunkShow.Episodes`).
+const ShowStart = struct {
+    clip: *const dance.Clip,
+    frame: usize,
+    episodes: lab.ChunkShow.Episodes,
 };
 
 /// PH0's LINE IN THE PANEL (robotgpu_plan.md 4.9): what the DynaFlow+ show's decisions cost on the device it runs on -
@@ -1264,10 +1300,12 @@ const State = struct {
     getups_absent: z.Str(160),
     /// Whether a lie down and still is given a get-up (`LabGetUps.update`).
     gives_getups: bool,
-    /// THE NIGHT's DYNAFLOW+ POLICY PLAYED (this file's head): its player, read from the page's own file, and a show of
-    /// it on the dance - the character shown while no run is (always, on a page) - in `chunk_arena`, on the heap so
-    /// that the arena stays where its allocator points; null where it could not start, the status saying why.
-    player: dynaflow_trainer.Player,
+    /// THE NIGHT's DYNAFLOW+ POLICIES PLAYED (this file's head): their players, read from the page's own files, the one
+    /// playing (`PolicyChoice`), and a show of it - the character shown while no run is (always, on a page) - in
+    /// `chunk_arena`, on the heap so that the arena stays where its allocator points; null where it could not start,
+    /// the status saying why.
+    players: EnumArray(PolicyChoice, dynaflow_trainer.Player),
+    policy: PolicyChoice,
     chunk_arena: *ArenaAllocator,
     chunk_show: ?lab.ChunkShow,
     chunk_timing: ChunkTiming,
@@ -1792,42 +1830,80 @@ fn drawNewRunWindow(s: *State, u: ui.Ui, io: Io) void {
 
 /// How the show's actor plays its mode (`ChunkMode`), from the show's seed.
 fn chunkSettings(s: *const State) dynaflow_learner.ActorSettings {
+    const player: *const dynaflow_trainer.Player = s.players.getPtrConst(s.policy);
     var settings: dynaflow_learner.ActorSettings = switch (s.chunk_mode) {
-        .track => s.player.trackingSettings(),
-        .free => s.player.generationSettings(dynaflow.no_site),
+        .track => player.trackingSettings(),
+        .free, .get_up => player.generationSettings(dynaflow.no_site),
     };
     settings.seed = s.chunk_seed;
     return settings;
 }
 
-/// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno from the dance's first frame with the page's player,
-/// playing as the player's run's judge plays the show's mode (`ChunkMode`), its noises drawn from the show's seed -
-/// the old show ended and its arena emptied first.
+/// WHERE A GET-UP STARTS (`ChunkMode.get_up`): one limp fall from a standing frame of the dance - shoved, tumbled and
+/// left limp, kept in `player`'s boxes (`robot_dynaflow_trainer.limpFallsClip`, the get-up probe's own), its draws
+/// moved by the show's seed - its clip in `arena`, the start at its rest.
+fn limpFallStart(
+    s: *State,
+    arena: Allocator,
+    player: *const dynaflow_trainer.Player,
+    base: track.Fleet.Options,
+) !ShowStart {
+    var probe: dynaflow_trainer.GetUpProbe = dynaflow_trainer.getup_probe;
+    probe.fall_seed +%= s.chunk_seed;
+    const options: track.Fleet.Options = dynaflow_trainer.getUpOptionsOf(player.fleetOptions(base));
+    const model: *rbt.Model = &s.imported.model;
+    const one_fall: usize = 1;
+    const boxes: []const ?rbt.RotationBox = player.boxes;
+    const made: ?dynaflow_trainer.LimpFalls =
+        try dynaflow_trainer.limpFallsClip(s.gpa, arena, model, &s.clip, options, probe, boxes, one_fall);
+    const falls: dynaflow_trainer.LimpFalls = made orelse return error.NoLimpFall;
+    const clip: *dance.Clip = try arena.create(dance.Clip);
+    clip.* = falls.clip;
+    const start: ShowStart = .{ .clip = clip, .frame = falls.starts[0], .episodes = .get_up };
+    return start;
+}
+
+/// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno with the chosen policy's player, playing as the
+/// player's run's judge plays the show's mode (`ChunkMode`) - from the dance's first frame, or from a limp fall's rest
+/// (`limpFallStart`) - its noises drawn from the show's seed; the old show ended and its arena emptied first.
 fn startChunkShow(s: *State) !void {
     if (s.chunk_show) |*show| {
         show.end();
         s.chunk_show = null;
     }
     _ = s.chunk_arena.reset(.free_all);
+    const arena: Allocator = s.chunk_arena.allocator();
+    const player: *const dynaflow_trainer.Player = s.players.getPtrConst(s.policy);
     const base: track.Fleet.Options = .{ .envs = 1, .task = geno.tracking_task, .body_names = s.imported.names };
-    const first_frame: usize = 1;
+    const from_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .judged };
+    const started: ShowStart = switch (s.chunk_mode) {
+        .track, .free => from_dance,
+        .get_up => try limpFallStart(s, arena, player, base),
+    };
     const show: lab.ChunkShow = try .start(
-        s.chunk_arena.allocator(),
+        arena,
         &s.imported.model,
-        &s.clip,
-        first_frame,
-        &s.player,
+        started.clip,
+        started.frame,
+        player,
         base,
         chunkSettings(s),
+        started.episodes,
     );
     s.chunk_show = show;
     s.chunk_timing = .{};
 }
 
-/// The DynaFlow+ show begun again in `mode`, a new noise drawn where `new_noise` - the status saying why where it
-/// could not start.
-fn restartChunkShow(s: *State, mode: ChunkMode, new_noise: bool) void {
+/// The DynaFlow+ show begun again in `mode` with `policy`, a new noise drawn where `new_noise` - the status saying why
+/// where it could not start.
+fn restartChunkShow(
+    s: *State,
+    mode: ChunkMode,
+    policy: PolicyChoice,
+    new_noise: bool,
+) void {
     s.chunk_mode = mode;
+    s.policy = policy;
     if (new_noise) {
         s.chunk_seed +%= 1;
     }
@@ -1895,7 +1971,10 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.getups = null;
     s.getups_absent = .print("", .{});
     s.gives_getups = true;
-    s.player = try dynaflow_trainer.Player.read(gpa, geno_policy_control);
+    for (std.enums.values(PolicyChoice)) |choice| {
+        s.players.set(choice, try dynaflow_trainer.Player.read(gpa, choice.fileBytes()));
+    }
+    s.policy = .control;
     s.chunk_arena = try gpa.create(ArenaAllocator);
     s.chunk_arena.* = ArenaAllocator.init(gpa);
     s.chunk_show = null;
@@ -1958,7 +2037,9 @@ fn deinit(gpa: Allocator, s: *State) void {
     }
     s.chunk_arena.deinit();
     gpa.destroy(s.chunk_arena);
-    s.player.deinit(gpa);
+    for (&s.players.values) |*player| {
+        player.deinit(gpa);
+    }
     // After the show that held its slot.
     if (comptime !is_browser) {
         if (s.getups) |getups| {
@@ -2174,17 +2255,29 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     if (s.shown != null or s.chunk_show == null) {
         return;
     }
-    u.text("DynaFlow+ N15-1, {s}", .{s.chunk_mode.label()});
+    u.text("{s}, {s}", .{ s.policy.label(), s.chunk_mode.label() });
+    // The mode - a get-up with the get-up policy - then the policy, and another noise.
     if (u.button("track", .{})) {
-        restartChunkShow(s, .track, false);
+        restartChunkShow(s, .track, s.policy, false);
     }
     u.sameLine(.{});
     if (u.button("free", .{})) {
-        restartChunkShow(s, .free, false);
+        restartChunkShow(s, .free, s.policy, false);
+    }
+    u.sameLine(.{});
+    if (u.button("get up", .{})) {
+        restartChunkShow(s, .get_up, .get_up, false);
+    }
+    if (u.button("N15-1", .{})) {
+        restartChunkShow(s, s.chunk_mode, .control, false);
+    }
+    u.sameLine(.{});
+    if (u.button("N15-3", .{})) {
+        restartChunkShow(s, s.chunk_mode, .get_up, false);
     }
     u.sameLine(.{});
     if (u.button("new noise", .{})) {
-        restartChunkShow(s, s.chunk_mode, true);
+        restartChunkShow(s, s.chunk_mode, s.policy, true);
     }
     // The push: its speed, its direction, and the button - given after the panel, once the camera is known.
     _ = u.slider("push m/s", &s.push_speed, .{ .min = 1, .max = 3 });
@@ -2448,14 +2541,17 @@ fn update(f: *z.Frame, s: *State) void {
     drawFloor(gl, &s.meshes.cube, &s.transform, s.floor, s.look.floor);
     if (shownFleet(s)) |fleet| {
         // The reference, where the character should be - the dance, or the way he follows, placed where the fleet
-        // places it (`robot_track.Fleet.referenceAt`); then the character.
+        // places it (`robot_track.Fleet.referenceAt`) - while he tracks one; then the character.
         const character: usize = 0;
-        const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
-        fleet.referenceAt(reference_clip, character);
-        @memcpy(s.ghost.joint_positions, fleet.reference.data.joint_positions);
-        s.ghost.stage = .stale;
-        rbt.kinematics(model, &s.ghost);
-        drawRobot(gl, model, &s.meshes, &s.transform, &s.ghost, s.look.reference);
+        const tracks_reference: bool = s.shown != null or s.chunk_mode == .track;
+        if (tracks_reference) {
+            const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
+            fleet.referenceAt(reference_clip, character);
+            @memcpy(s.ghost.joint_positions, fleet.reference.data.joint_positions);
+            s.ghost.stage = .stale;
+            rbt.kinematics(model, &s.ghost);
+            drawRobot(gl, model, &s.meshes, &s.transform, &s.ghost, s.look.reference);
+        }
         drawRobot(gl, model, &s.meshes, &s.transform, &fleet.data[0], s.look.character);
         // The hand: a line from the grabbed point to where the pointer has it, and a bead at the end.
         if (s.hold) |hold| {

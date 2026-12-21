@@ -81,6 +81,8 @@
         // (`robot_dynaflow_trainer.Player`, written by `geno_trainer --judge-saved --player`) - the slow average alone,
         // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).
         .{ .name = "geno_policy_control", .path = "assets/policies/geno_policy_control.znet" },
+        // The fifteenth night's get-up policy (N15-3, round 4346), its player's file likewise: geno_lab's get-up.
+        .{ .name = "geno_policy_getup", .path = "assets/policies/geno_policy_getup.znet" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/characters/geno/geno_stance.bvh" },
         // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).
