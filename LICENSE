@@ -95,10 +95,10 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
   `assets/textures/cyberpunk_street_*.png`.  By Luis Zuno (@ansimuz),
   https://ansimuz.itch.io/cyberpunk-street-environment.  License:
   CC BY 3.0.
-- **The go page's cats** — `examples/go_puzzles_hero/cats/`.
-  Photographs from Wikimedia Commons, scaled and saved again as JPEG.
-  Each has its own author and license, on its Commons page; `SOURCE.md`
-  there gives every file's title.
+- **The go page's cats** — `assets/textures/cats/`.  85 photographs
+  from Wikimedia Commons, scaled and saved again as JPEG.  Each has its
+  own author and license, most of them CC BY-SA or CC BY: the README
+  there lists every one.
 - **DeepMind's humanoid** — `src/tests/fixtures/robot/humanoid.xml`,
   and `humanoid_ball.xml`, `humanoid_flex.xml` and
   `humanoid_flex2.xml`, which zimr changed from it.  Copyright 2021
@@ -141,10 +141,9 @@ Nobody has granted anything for these as far as this repository
 records.  If one is yours, or you know where it is from, please open an
 issue.
 
-- `examples/goban/sounds/` — from https://github.com/hadim/kaya, which
-  is AGPL-3.0 as a whole and says nothing of the sounds themselves.
-- `examples/goban/` `wood.png`, `black_stone.png`, `white_stone.png`.
-- `examples/go_puzzles_hero/cheering_and_clapping.ogg`.
+- `assets/audio/goban/` — from https://github.com/hadim/kaya, which is
+  AGPL-3.0 as a whole and says nothing of the sounds themselves.
+- `assets/textures/goban/` and `assets/audio/cheering_and_clapping.ogg`.
 - `assets/robots/kuka/` and `src/tests/fixtures/robot/kuka_iiwa.urdf` —
   KUKA's LBR iiwa; the URDF's header names
   https://github.com/rtkg/lbr_iiwa.
@@ -153,8 +152,7 @@ issue.
   `cat.png`: raylib's table gives neither a license.
 - `assets/textures/booth.png`, `patterns.png` and `raylib_logo.png`:
   from raylib's examples, not in its tables.
-- `assets/textures/smiley.png`, `examples/assets/lenna.jpg`,
-  `examples/assets/normalmap/plane.glb`.
+- `assets/textures/smiley.png`.
 - `src/assets/sample.ogg`, `src/assets/test_sine.wav`.
 
 ### The Unitree Go1's notice

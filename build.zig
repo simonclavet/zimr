@@ -2851,7 +2851,8 @@ pub const App = struct {
     /// The Android app's icon, from zimr's root. null: Android's default icon.
     android_icon: ?AndroidIcon = null,
     /// The baked files the app embeds, by their rows' names in assets/assets.zon (src/asset_pipeline.zig): its
-    /// `assets` module declares each by that name - `@import("assets").helmet_proxy`.
+    /// `assets` module declares each by that name - `@import("assets").helmet_proxy`. An app made from another
+    /// (`app_deps`) lists that one's rows with its own: the two read the one module.
     assets: []const []const u8 = &.{},
     // lint:off decl-order: AppContext.buildAppModule takes the App this hook belongs to - a cycle
     configure: ?*const fn (AppContext, *Module) void = null,
@@ -4175,8 +4176,10 @@ pub const AppContext = struct {
             const app_dir: LazyPath = b.path(b.fmt("examples/{s}", .{app.name}));
             ctx.wireComputeKernels(user_mod, b, app_dir, app.compute_kernels);
         }
-        for (app.app_deps) |dep| {
-            user_mod.addImport(dep, ctx.buildUserModShared(dep));
+        const dep_mods: []*Module = b.allocator.alloc(*Module, app.app_deps.len) catch @panic("OOM");
+        for (app.app_deps, dep_mods) |dep, *dep_mod| {
+            dep_mod.* = ctx.buildUserModShared(dep);
+            user_mod.addImport(dep, dep_mod.*);
         }
         if (app.configure) |configure| {
             configure(ctx, user_mod);
@@ -4184,7 +4187,12 @@ pub const AppContext = struct {
         if (app.assets.len > 0) {
             const pipeline: *AssetPipeline = ctx.asset_pipeline orelse
                 std.debug.panic("{s} names assets, and its build has no asset pipeline", .{app.name});
-            user_mod.addImport("assets", pipeline.module(app.name, app.assets));
+            const assets: *Module = pipeline.module(app.name, app.assets);
+            user_mod.addImport("assets", assets);
+            // The apps it is made from read the same module: the rows it lists are the whole program's.
+            for (dep_mods) |dep_mod| {
+                dep_mod.addImport("assets", assets);
+            }
         }
         return user_mod;
     }
@@ -8013,6 +8021,14 @@ pub fn build(b: *std.Build) void {
     // engine-shader embeds) set a `.configure` hook instead of growing this
     // struct - see configureHelmetSw. Examples that own their GPU frame (cube,
     // lambert, pbr, gltf) don't fit the runner contract and stay manual above.
+    // What goban's code embeds, for goban and for every app made from it.
+    const goban_assets = [_][]const u8{
+        "goban_wood",
+        "goban_black_stone",
+        "goban_white_stone",
+        "goban_moves",
+        "goban_captures",
+    };
     const wgpu_apps = [_]App{
         .{ .name = "ui_mini_plot_smoke", .title = "zimr - miniPlot smoke test" },
         .{ .name = "ui_kanban_board", .title = "Migrate auth to OAuth2" },
@@ -8212,16 +8228,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "robot_3d",
             .title = "zimr - WebGPU - KUKA iiwa from URDF",
-            .assets = &.{
-                "kuka_link_0",
-                "kuka_link_1",
-                "kuka_link_2",
-                "kuka_link_3",
-                "kuka_link_4",
-                "kuka_link_5",
-                "kuka_link_6",
-                "kuka_link_7",
-            },
+            .assets = &.{"kuka_links"},
         },
         .{ .name = "quadruped", .title = "zimr - WebGPU - Unitree Go1 from MJCF", .assets = &.{"go1_xml"} },
         .{ .name = "gripper", .title = "zimr - WebGPU - arm and coupled gripper", .assets = &.{"arm_gripper_xml"} },
@@ -8477,11 +8484,17 @@ pub fn build(b: *std.Build) void {
         .{ .name = "langton_ant", .title = "zimr - WebGPU - langton ant" },
         // The computer opponent's search runs as a job (examples/goban/kernels.zig): on a worker in a page, a thread
         // natively, inline where neither can be had.
-        .{ .name = "goban", .title = "zimr - goban", .job_kernels = true },
+        .{
+            .name = "goban",
+            .title = "zimr - goban",
+            .assets = &goban_assets,
+            .job_kernels = true,
+        },
         // goban on 8 x 8 against the computer, from a scattered start, with no interface: goban's code, another app.
         .{
             .name = "goban_outposts",
             .title = "zimr - goban outposts",
+            .assets = &goban_assets,
             .job_kernels = true,
             .kernel_deps = &.{"goban"},
             .app_deps = &.{"goban"},
@@ -8490,6 +8503,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "goban_problems",
             .title = "zimr - goban problems",
+            .assets = &goban_assets,
             .job_kernels = true,
             .kernel_deps = &.{"goban"},
             .app_deps = &.{"goban"},
@@ -8498,6 +8512,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "go_puzzles_hero",
             .title = "zimr - go puzzles hero",
+            .assets = &(goban_assets ++ [_][]const u8{ "cats", "cheering_and_clapping" }),
             .job_kernels = true,
             .kernel_deps = &.{"goban"},
             .app_deps = &.{"goban"},
@@ -8507,8 +8522,8 @@ pub fn build(b: *std.Build) void {
             .android_label = "Go Puzzles Hero",
             // goban's own black stone on goban's own board.
             .android_icon = .{
-                .foreground = "examples/goban/black_stone.png",
-                .background = .{ .picture = "examples/goban/wood.png" },
+                .foreground = "assets/textures/goban/black_stone.png",
+                .background = .{ .picture = "assets/textures/goban/wood.png" },
             },
         },
         .{ .name = "snake", .title = "zimr - WebGPU - snake" },
@@ -10338,6 +10353,16 @@ pub fn build(b: *std.Build) void {
     // The model baker's tests too (its options): every model the check holds was baked by it.
     const model_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.model_bake.root_module });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(model_bake_tests).step);
+    // And the pipeline's: what a row's name, its paths and a folder's files can be. This file imports it, so its tests
+    // are in no other binary.
+    const asset_pipeline_tests: *Compile = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/asset_pipeline.zig"),
+            .target = host_target,
+            .optimize = .Debug,
+        }),
+    });
+    asset_corpus_cmd.step.dependOn(&b.addRunArtifact(asset_pipeline_tests).step);
     // The clip baker's tests on a module of their own: the baker reaches robot_dance, robot_track, robot_geno and
     // robot_mjcf by path, so its test binary compiles their tests too, which read `assets` - and an import on the
     // baker's own module would rebuild the baker whenever a test's asset changed. The filter runs the baker's own two;

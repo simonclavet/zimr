@@ -591,10 +591,10 @@ maps come next, Geno's character once his pages feel slow.
   2. The copies made one: each duplicated file one source under `assets/<kind>/`, a `files` row, its readers on the
      row. DONE Dec 21 (tests/snapshots' three equal PNGs are a test's inputs, and stay).
   3. The single files pages embed by path or through a module: rows, under `assets/`. raylib's pictures, greenman, the
-     normal map's tiles and asset_costs' own embeds DONE Dec 21 (robot_3d's meshes went with step 2). Left: the SETS -
-     goban's ten stone sounds and three pictures, go_puzzles_hero's 85 photos and its cheer - which wait for S6-b;
-     flow_player's rollouts.bin, which a night's packer writes in place (the leader's word first); and the robot
-     family's 72 `@embedFile`s of its fixtures (D10: the leader's files, at its time).
+     normal map's tiles, asset_costs' own embeds, and the sets by folder rows (S6-b: goban's sounds, the go page's
+     photos, robot_3d's meshes) DONE Dec 21. Left: flow_player's rollouts.bin, which a night's packer writes in place
+     (the leader's word first), and the robot family's 72 `@embedFile`s of its fixtures (D10: the leader's files, at
+     its time).
   4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
   5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme.
   EXIT: no asset twice in the tree, none read around the table; every page builds.
@@ -606,11 +606,7 @@ maps come next, Geno's character once his pages feel slow.
 
 ## 7. Decisions
 
-**Open:** S6-b (Dec 21) - a set of files read together, as goban's sounds and the go page's 85 photos are:
-* (a) **a new kind of row, a folder** (recommended): one row names the folder, `@import("assets").cats.files()` gives
-  its files in the order of their names; a picture added to the folder is in the page at the next build. robot_3d's
-  eight `kuka_link_N` rows become one. A kind to write: the reader, the module, the corpus's completeness, a test.
-* (b) **a row a file**: nothing to write, about 100 rows, each listed again in its app's row of build.zig.
+**Open:** none - S6-b decided (Dec 21).
 
 **Proposed with D8, and agreed at its read-back (Dec 20):** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
@@ -683,6 +679,10 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   every page can embed (`atkinson_mono_ttf`, 291 pages; `roboto_mono_ttf`, 14; `sample_ogg`; `test_sine_wav`) are rows
   of the table, and build.zig gives each to every app as a module of the row's own name (`shared_file_rows`), so a
   page's `@embedFile` stays as it was. Rejected: every page reading `@import("assets")` and listing the row (b).
+* **S6-b (Dec 21): (a), a folder row** - "Decide for me. Proceed", so decided here. Files read together share one row
+  naming their folder and their extension; `@import("assets").cats.files()` gives them in the order of their names, and
+  a file put in the folder is in the next build. Four rows: the go page's 85 photos, goban's two sets of five sounds,
+  the KUKA's eight meshes. Rejected: a row a file (b), about 100 rows, each listed again in build.zig.
 
 ## 8. Risks
 
@@ -1111,3 +1111,23 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   six of them seen headless, validation on, 0 errors; tripwires 594/596, the one failure main's WGSL corpus. Unread,
   and waiting for Simon's word to go: examples/assets/lenna.jpg and examples/assets/normalmap/plane.glb. S6-b is
   asked.
+* Dec 21 (18:03) - S6-b decided and built: FOLDER ROWS (Simon: "Decide for me. Proceed"). A sixth kind, `folders`: a
+  name, a folder, an extension. The build lists the folder as it configures (`AssetPipeline.filesInFolder`, sorted by
+  name) and looks again when a file comes, goes or is renamed (`dependOnDirectoryContents`); the program's module gives
+  them all, `assets.<row>.files()`. A folder missing or empty stops zimr's build - but a fetched zimr, which holds no
+  such folder and builds none of zimr's pages, lists nothing (checked: the starter's page built from a copy that holds
+  only `.paths`).
+  `cats` (85 photos, assets/textures/cats/), `goban_moves` and `goban_captures` (assets/audio/goban/), `kuka_links`,
+  for the eight rows of this afternoon; goban's three pictures and the go page's cheer as file rows. An app made from
+  another (`app_deps`) now shares its one `assets` module with it, and lists the rows of both: goban's three offspring
+  had none. Seen: a photo of 81,755 bytes put in the folder made the page 109,061 bytes longer with nothing else
+  touched, and taking it out gave the first size back. (A first try copied a photo already there: the page did not
+  grow, since the compiler keeps equal data once.)
+  FOUND ON THE WAY: src/asset_pipeline.zig's own tests ran nowhere - build.zig imports the file, no test binary did.
+  asset-corpus runs them now, `namesEndingIn`'s with them (seen to fail with the order reversed).
+  Deleted, unread, on the same word: examples/assets/lenna.jpg and examples/assets/normalmap/plane.glb; examples/assets/
+  is no more. The photos' authors and licenses, 84 of 85, are in assets/textures/cats/README.md, from Commons' own API.
+  Checks: lint, asset-corpus (23 held, 3 notes), test-goban, goban, goban_outposts, goban_problems, go_puzzles_hero and
+  robot_3d for the web, template-check, external-check, check, tripwires - 1641/1643, the one failure main's WGSL
+  corpus; goban and robot_3d seen headless, validation on, 0 errors. Left of S6: step 5 (the notes made failures: three
+  LAFAN captures no row names), flow_player's recording, the robot family's fixtures.

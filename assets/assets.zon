@@ -110,15 +110,11 @@
         // raylib's rigged character and his sword (assets/models/greenman/README.md).
         .{ .name = "greenman", .path = "assets/models/greenman/greenman.glb" },
         .{ .name = "greenman_sword", .path = "assets/models/greenman/greenman_sword.glb" },
-        // The KUKA LBR iiwa's visual meshes, one a link (robot_3d).
-        .{ .name = "kuka_link_0", .path = "assets/robots/kuka/link_0.obj" },
-        .{ .name = "kuka_link_1", .path = "assets/robots/kuka/link_1.obj" },
-        .{ .name = "kuka_link_2", .path = "assets/robots/kuka/link_2.obj" },
-        .{ .name = "kuka_link_3", .path = "assets/robots/kuka/link_3.obj" },
-        .{ .name = "kuka_link_4", .path = "assets/robots/kuka/link_4.obj" },
-        .{ .name = "kuka_link_5", .path = "assets/robots/kuka/link_5.obj" },
-        .{ .name = "kuka_link_6", .path = "assets/robots/kuka/link_6.obj" },
-        .{ .name = "kuka_link_7", .path = "assets/robots/kuka/link_7.obj" },
+        // goban's board and its stones, and what the go page cheers with.
+        .{ .name = "goban_wood", .path = "assets/textures/goban/wood.png" },
+        .{ .name = "goban_black_stone", .path = "assets/textures/goban/black_stone.png" },
+        .{ .name = "goban_white_stone", .path = "assets/textures/goban/white_stone.png" },
+        .{ .name = "cheering_and_clapping", .path = "assets/audio/cheering_and_clapping.ogg" },
         // The fifteenth night's DynaFlow+ control (N15-1, round 4245) as a page plays it: its player's file
         // (`robot_dynaflow_trainer.Player`, written by `geno_trainer --judge-saved --player`) - the slow average alone,
         // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).
@@ -173,5 +169,16 @@
         // The running and the first dance as their text, for Geno's joint ranges (`robot_geno.measureRanges`).
         .{ .name = "run_bvh", .path = "assets/mocap/lafan1/run1_subject2.bvh" },
         .{ .name = "dance1_bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
+    },
+    // A folder of files read together, each as it is: `assets.<row>.files()` gives every file of the folder that ends in
+    // `extension`, in the order of their names. A file put there is in the next build.
+    .folders = .{
+        // What the go page shows at a new level: 85 photographs (assets/textures/cats/README.md).
+        .{ .name = "cats", .path = "assets/textures/cats", .extension = ".jpg" },
+        // goban's sounds, five takes of each (assets/audio/goban/README.md): a stone placed, and stones taken.
+        .{ .name = "goban_moves", .path = "assets/audio/goban/moves", .extension = ".ogg" },
+        .{ .name = "goban_captures", .path = "assets/audio/goban/captures", .extension = ".ogg" },
+        // The KUKA LBR iiwa's visual meshes, one a link, in the links' order (robot_3d).
+        .{ .name = "kuka_links", .path = "assets/robots/kuka", .extension = ".obj" },
     },
 }

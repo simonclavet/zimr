@@ -6,8 +6,8 @@
 //! The same call in a program and in a test. A program's `assets` module EMBEDS the rows its build lists (`.assets`
 //! in its row of build.zig), so a page needs no files beside it; the tests' module READS each row's file from the path
 //! the build gives, the first time a test asks for it (embedded, the quick tests' binaries grew past what Windows will
-//! start). A proxy mesh is the one row that is not bytes: it is baked into Zig source, and `@import("assets").<row>`
-//! is that module.
+//! start). Two kinds of row are not one file's bytes: a proxy mesh is baked into Zig source, and
+//! `@import("assets").<row>` is that module; a folder is all its files, `@import("assets").<row>.files()`.
 //!
 //! build.zig imports this file; nothing in it runs in a program. Its parts, in the order a build meets them:
 //!
@@ -40,11 +40,19 @@ const Writer = Io.Writer;
 const zon_parse = std.zon.parse;
 const extension = std.fs.path.extension;
 const dirname = std.fs.path.dirname;
+const basename = std.fs.path.basename;
+const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
 const isLower = std.ascii.isLower;
 const isDigit = std.ascii.isDigit;
 const expect = std.testing.expect;
 const eql = std.mem.eql;
 const splitScalar = std.mem.splitScalar;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const sortSlice = std.mem.sort;
+const testing_allocator = std.testing.allocator;
 
 /// A proxy mesh (`tools/mesh_bake.zig`): a .glb or .obj decimated to a few hundred triangles and its base colour
 /// boxed down to a small block, written as a `.zig` file of consts - geometry for code the compiler runs.
@@ -120,6 +128,16 @@ pub const FileRow = struct {
     path: []const u8,
 };
 
+/// A folder of files read together, each as it is: a page's photos, a sound's takes. A file put in the folder is in
+/// the next build, with no row to write.
+pub const FolderRow = struct {
+    name: []const u8,
+    /// The folder, from the root of the table's package: its own files, not those of a folder inside it.
+    path: []const u8,
+    /// What the row's files end in, with the dot. Whatever else is there, its README for one, is not the row's.
+    extension: []const u8,
+};
+
 /// What `assets.zon` holds: one list per kind, every row named.
 pub const Table = struct {
     proxy_meshes: []const ProxyMeshRow = &.{},
@@ -127,10 +145,11 @@ pub const Table = struct {
     clips: []const ClipRow = &.{},
     models: []const ModelRow = &.{},
     files: []const FileRow = &.{},
+    folders: []const FolderRow = &.{},
 };
 
 /// What a row's file is, and so which baker makes it and how a module gives it.
-pub const Kind = enum { proxy_mesh, take, clip, model, file };
+pub const Kind = enum { proxy_mesh, take, clip, model, file, folder };
 
 /// A row of the table, found by its name: its kind, and its place in its kind's list.
 const RowPlace = struct {
@@ -180,6 +199,15 @@ const embedded_asset_source: []const u8 =
     \\
     \\    pub fn bytes(asset: Asset) []const u8 {
     \\        return asset.embedded;
+    \\    }
+    \\};
+    \\
+    \\/// A folder row's files, embedded in the program in the order of their names: `assets.<row>.files()`.
+    \\pub const Folder = struct {
+    \\    embedded: []const []const u8,
+    \\
+    \\    pub fn files(folder: Folder) []const []const u8 {
+    \\        return folder.embedded;
     \\    }
     \\};
     \\
@@ -302,6 +330,31 @@ pub fn readTable(owner: *Build, table_path: []const u8) Table {
     return table;
 }
 
+fn nameLessThan(context: void, left: []const u8, right: []const u8) bool {
+    _ = context;
+    return std.mem.lessThan(u8, left, right);
+}
+
+/// The names of `folder`'s own files that end in `wanted_extension`, sorted: the same order on every machine, where a
+/// folder's own order is not.
+fn namesEndingIn(
+    arena: Allocator,
+    io: Io,
+    folder: Dir,
+    wanted_extension: []const u8,
+) ![]const []const u8 {
+    var names: ArrayList([]const u8) = .empty;
+    var entries: Dir.Iterator = folder.iterate();
+    while (try entries.next(io)) |entry| {
+        const is_wanted: bool = entry.kind == .file and eql(u8, extension(entry.name), wanted_extension);
+        if (is_wanted) {
+            try names.append(arena, try arena.dupe(u8, entry.name));
+        }
+    }
+    sortSlice([]const u8, names.items, {}, nameLessThan);
+    return names.items;
+}
+
 /// One table's files and the modules that give them. zimr's build makes one for `assets/assets.zon`; a project makes
 /// one for its own table, with zimr's bakers.
 pub const AssetPipeline = struct {
@@ -318,6 +371,8 @@ pub const AssetPipeline = struct {
     modules: StringHashMap(*Module),
     /// The tests' `assets` module, made once.
     test_module: ?*Module,
+    /// The files of each folder row, in the table's order of them (`filesInFolder`).
+    folder_files: []const []const []const u8,
 
     pub fn init(owner: *Build, table_path: []const u8, bakers: Bakers) *AssetPipeline {
         const pipeline: *AssetPipeline = owner.allocator.create(AssetPipeline) catch @panic("OOM");
@@ -330,6 +385,7 @@ pub const AssetPipeline = struct {
             .baked_files = .empty,
             .modules = .empty,
             .test_module = null,
+            .folder_files = &.{},
         };
         for (pipeline.table.proxy_meshes, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .proxy_mesh, .index = index });
@@ -351,7 +407,63 @@ pub const AssetPipeline = struct {
             pipeline.addRow(row.name, .{ .kind = .file, .index = index });
             checkTablePaths(table_path, row.name, &.{row.path});
         }
+        const folder_files: [][]const []const u8 =
+            owner.allocator.alloc([]const []const u8, pipeline.table.folders.len) catch @panic("OOM");
+        for (pipeline.table.folders, folder_files, 0..) |row, *files, index| {
+            pipeline.addRow(row.name, .{ .kind = .folder, .index = index });
+            checkTablePaths(table_path, row.name, &.{row.path});
+            files.* = pipeline.filesInFolder(row);
+        }
+        pipeline.folder_files = folder_files;
         return pipeline;
+    }
+
+    /// The paths of the files `row` holds, from the root of the table's package, in the order of their names. The
+    /// build configures again when a file is put in the folder, taken out of it or renamed.
+    fn filesInFolder(pipeline: *const AssetPipeline, row: FolderRow) []const []const u8 {
+        const b: *Build = pipeline.owner;
+        const io: Io = b.graph.io;
+        const package_root: Dir = b.package.root.root_dir.handle;
+        var folder: Dir = package_root.openDir(io, row.path, .{ .iterate = true }) catch |err| {
+            // A fetched zimr holds what its build.zig.zon lists, which is not every asset. Its pages are not built
+            // there, and nothing else asks for this row.
+            const is_fetched: bool = b.package.pkg_hash.len > 0;
+            if (is_fetched and err == error.FileNotFound) {
+                return &.{};
+            }
+            std.debug.panic(
+                "{s}: row '{s}': cannot open the folder {s}: {s}",
+                .{ pipeline.table_path, row.name, row.path, @errorName(err) },
+            );
+        };
+        defer folder.close(io);
+        const names: []const []const u8 = namesEndingIn(b.allocator, io, folder, row.extension) catch |err| {
+            std.debug.panic(
+                "{s}: row '{s}': cannot list the folder {s}: {s}",
+                .{ pipeline.table_path, row.name, row.path, @errorName(err) },
+            );
+        };
+        if (names.len == 0) {
+            std.debug.panic(
+                "{s}: row '{s}': no file of {s} ends in {s}",
+                .{ pipeline.table_path, row.name, row.path, row.extension },
+            );
+        }
+        b.dependOnDirectoryContents(b.path(row.path));
+        const paths: [][]const u8 = b.allocator.alloc([]const u8, names.len) catch @panic("OOM");
+        for (names, paths) |name, *path| {
+            path.* = b.fmt("{s}/{s}", .{ row.path, name });
+        }
+        checkTablePaths(pipeline.table_path, row.name, paths);
+        return paths;
+    }
+
+    /// Stops the build where one file is asked of a folder row, which `module` alone gives, as several.
+    fn panicOnFolder(pipeline: *const AssetPipeline, index: usize) noreturn {
+        std.debug.panic(
+            "{s}: row '{s}' is a folder: its files are `@import(\"assets\").{s}.files()`, in a program that lists it",
+            .{ pipeline.table_path, pipeline.table.folders[index].name, pipeline.table.folders[index].name },
+        );
     }
 
     fn addRow(pipeline: *AssetPipeline, name: []const u8, place: RowPlace) void {
@@ -398,6 +510,7 @@ pub const AssetPipeline = struct {
             .clip => pipeline.owner.path(pipeline.table.clips[place.index].tree),
             .model => pipeline.bakeModel(pipeline.table.models[place.index]),
             .file => pipeline.owner.path(pipeline.table.files[place.index].path),
+            .folder => pipeline.panicOnFolder(place.index),
         };
         pipeline.baked_files.put(pipeline.owner.allocator, name, baked) catch @panic("OOM");
         return baked;
@@ -425,6 +538,7 @@ pub const AssetPipeline = struct {
             .clip => ".zclip",
             .model => ".glb",
             .file => extension(pipeline.table.files[place.index].path),
+            .folder => pipeline.panicOnFolder(place.index),
         };
         return pipeline.owner.fmt("{s}{s}", .{ name, file_extension });
     }
@@ -476,8 +590,8 @@ pub const AssetPipeline = struct {
 
     /// The `assets` module of the program `program_name`, holding the rows `names`: their files copied into one
     /// folder, beside a generated `assets.zig` that declares each by its row's name - a proxy mesh as its `.zig`
-    /// module, every other row as an `Asset` embedding its file. Lazy, as every Zig declaration is: a row the program
-    /// lists but never reads is made, and not embedded.
+    /// module, a folder as a `Folder` embedding all its files, every other row as an `Asset` embedding its file. Lazy,
+    /// as every Zig declaration is: a row the program lists but never reads is made, and not embedded.
     pub fn module(
         pipeline: *AssetPipeline,
         program_name: []const u8,
@@ -497,6 +611,10 @@ pub const AssetPipeline = struct {
         ) catch @panic("OOM");
         for (names) |name| {
             const place: RowPlace = pipeline.rowNamed(name, program_name);
+            if (place.kind == .folder) {
+                embedFolder(b, folder, out, name, pipeline.folder_files[place.index]);
+                continue;
+            }
             const file_name: []const u8 = pipeline.fileNameOf(name, place);
             _ = folder.addCopyFile(pipeline.bakedFile(name), file_name);
             if (place.kind == .proxy_mesh) {
@@ -513,7 +631,24 @@ pub const AssetPipeline = struct {
         return assets_module;
     }
 
-    /// The tests' `assets` module: every row but the proxy meshes (code for programs, which no test reads), each an
+    /// A folder row's files copied into `copies`, in a folder of the row's name, and the row's declaration.
+    fn embedFolder(
+        b: *Build,
+        copies: *WriteFile,
+        out: *Writer,
+        name: []const u8,
+        files: []const []const u8,
+    ) void {
+        out.print("pub const {s}: Folder = .{{ .embedded = &.{{\n", .{name}) catch @panic("OOM");
+        for (files) |path| {
+            const copy: []const u8 = b.fmt("{s}/{s}", .{ name, basename(path) });
+            _ = copies.addCopyFile(b.path(path), copy);
+            out.print("    @embedFile(\"{s}\"),\n", .{copy}) catch @panic("OOM");
+        }
+        out.writeAll("} };\n") catch @panic("OOM");
+    }
+
+    /// The tests' `assets` module: every row but the proxy meshes and the folders (which no test reads), each an
     /// `Asset` that reads its file from the path the build gives - not embedded, as a program's are. Measured Dec 19:
     /// Zig's own x86-64 backend, the quick tests' (Debug), made a 9 MB embedded file cost 59 MB of test binary (LLVM:
     /// 2 MB), and the robot family's binary with every test's files in it came to 1.6 GB, which Windows refused to
@@ -629,6 +764,11 @@ pub const AssetPipeline = struct {
         for (pipeline.table.files) |row| {
             run.addArg(b.fmt("named={s}", .{row.path}));
         }
+        for (pipeline.folder_files) |files| {
+            for (files) |path| {
+                run.addArg(b.fmt("named={s}", .{path}));
+            }
+        }
         return run;
     }
 
@@ -690,4 +830,30 @@ test "isTablePath: lowercase parts joined by single slashes, none of them `..`" 
     try expect(!isTablePath("assets\\geno.fbx"));
     try expect(!isTablePath("assets/../secret.bvh"));
     try expect(!isTablePath("assets/my take.bvh"));
+}
+
+test "namesEndingIn: a folder's own files of one extension, sorted" {
+    var tmp: std.testing.TmpDir = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const io: Io = std.testing.io;
+    try tmp.dir.createDirPath(io, "inner.jpg");
+    const paths = [_][]const u8{
+        "cat-10.jpg",
+        "README.md",
+        "cat-02.jpg",
+        "cat-01.jpg",
+        "cat-03.png",
+        "inner.jpg/cat-04.jpg",
+    };
+    for (paths) |path| {
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "" });
+    }
+    const names: []const []const u8 = try namesEndingIn(arena_state.allocator(), io, tmp.dir, ".jpg");
+    const expected = [_][]const u8{ "cat-01.jpg", "cat-02.jpg", "cat-10.jpg" };
+    try expectEqual(expected.len, names.len);
+    for (expected, names) |wanted, name| {
+        try expectEqualStrings(wanted, name);
+    }
 }

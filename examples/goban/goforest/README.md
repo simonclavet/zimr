@@ -9,11 +9,11 @@ every build and lint walk over `examples/` takes `.zig` files only.
 - **`math_utils.h`, `utils.h`** - shared helper headers. `main.cpp` uses only `Max`, `MinInt`, `MaxInt`, `Saturate`,
   `SmootherStep` and the double spring damper from `math_utils.h`, and `assert` through `utils.h`.
 - **`CMakeLists.txt`** - how it was built: raylib 5.5, imgui master, rlImGui main, C++20, MSVC `/W4 /WX`. It expects
-  `src/` and `data/`; here the sources are flat and the textures sit one level up, renamed:
+  `src/` and `data/`; here the sources are flat and the textures are zimr's assets, renamed:
 
-      data/b.png    -> ../black_stone.png
-      data/w_1.png  -> ../white_stone.png
-      data/wood.png -> ../wood.png
+      data/b.png    -> assets/textures/goban/black_stone.png
+      data/w_1.png  -> assets/textures/goban/white_stone.png
+      data/wood.png -> assets/textures/goban/wood.png
 
 - **`goforest_notes.md`** - the project's own `CLAUDE.md`, renamed. Claude Code loads any file named `CLAUDE.md` as
   instructions for the folder it sits in, and these ("don't write code unless specifically asked to", the C++ style)

@@ -1420,14 +1420,19 @@ z.drawModelWires(f.gl, s.model, .{ 0, 0, 0 }, 1.0, zm.Color.darkgray);</code></p
                 parsing text), a capture put onto a robot's joints as a
                 <em>clip</em>, a glTF <em>model</em> with its images baked for
                 the pages (each one longer than the row's edge halved to it, a
-                progressive JPEG made baseline, its geometry as it was). A
-                program lists the rows it embeds in its row of
-                <code>build.zig</code>, and reads each by its name:
+                progressive JPEG made baseline, its geometry as it was). Files
+                read together, as a page's photographs are, share one
+                <em>folder</em> row: every file of the folder with the row's
+                extension, so one put there is in the next build. A program
+                lists the rows it embeds in its row of <code>build.zig</code>,
+                and reads each by its name:
             </p>
 
             <pre><code class="language-zig">// build.zig, the app's row: .assets = &amp;.{ "geno_fbx", "dance1_from_20s" }
 const geno_fbx: []const u8 = @import("assets").geno_fbx.bytes();
 const dance_take: []const u8 = @import("assets").dance1_from_20s.bytes();
+// a folder's files, in the order of their names (go_puzzles_hero's row lists "cats"):
+const photos: []const []const u8 = @import("assets").cats.files();
 // ... in init:
 var capture: codecs.bvh.Data = try codecs.bvh.loadBakedTake(gpa, dance_take);</code></pre>
 
