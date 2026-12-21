@@ -84,6 +84,7 @@ const compute_host = @import("compute_host.zig");
 const Vec = zm.Vec;
 const vec = zm.vec;
 const length3 = zm.length3;
+const clamp01 = zm.clamp01;
 const Random = std.Random;
 const report = @import("test_report.zig");
 const resident = @import("robot_track_resident.zig");
@@ -14820,6 +14821,11 @@ pub const ChunkShow = struct {
     /// owes real time: a decision is taken when a whole one is owed.
     decision_seconds: f32,
     owed_seconds: f32 = 0,
+    /// EVERY CHARACTER's JOINTS BEFORE THE LAST DECISION (the model's coordinates a character, in a row): what a viewer
+    /// draws from, toward the joints now, by the share of a decision the clock owes (`drawnPoseInto`) - a pose a
+    /// frame, smooth, a decision behind. A character's episode begun again starts it afresh: nothing is drawn between
+    /// a fall and a new start.
+    previous_joints: []f32,
 
     /// A show of `player` on `clip`, every character started at its frame `start_frame`, its episodes played as
     /// `episodes` says: the fleet's options `base`'s - its characters, task, bodies and cap - made the run's
@@ -14858,13 +14864,25 @@ pub const ChunkShow = struct {
         // Each begun as the action before its start (`robot_track.Fleet.actionsBeforeInto`), as `Judging` begins it.
         const actions: []f32 = try arena.alloc(f32, options.envs * fleet.action_width);
         fleet.actionsBeforeInto(actions);
-        const show: ChunkShow = .{
+        const previous_joints: []f32 = try arena.alloc(f32, options.envs * model.coordinate_count);
+        var show: ChunkShow = .{
             .fleet = fleet,
             .chunk_actor = chunk_actor,
             .actions = actions,
             .decision_seconds = _f32(options.decide_every) * model.opt.timestep,
+            .previous_joints = previous_joints,
         };
+        for (0..options.envs) |character| {
+            show.keepJoints(character);
+        }
         return show;
+    }
+
+    /// Character `character`'s joints now kept as the ones before its next decision (`previous_joints`).
+    fn keepJoints(show: *ChunkShow, character: usize) void {
+        const coordinate_count: usize = show.fleet.m.coordinate_count;
+        const joints: []const f32 = show.fleet.data[character].joint_positions[0..coordinate_count];
+        @memcpy(show.previous_joints[character * coordinate_count ..][0..coordinate_count], joints);
     }
 
     pub fn end(show: *ChunkShow) void {
@@ -14875,6 +14893,7 @@ pub const ChunkShow = struct {
     /// own, from the fleet's action before (`ChunkActor`).
     pub fn restart(show: *ChunkShow, character: usize) void {
         show.fleet.restart(character);
+        show.keepJoints(character);
     }
 
     /// THE FRAME's DECISION (this type's head): `dt` seconds owed to real time, and a decision taken where a whole
@@ -14891,11 +14910,34 @@ pub const ChunkShow = struct {
         return true;
     }
 
-    /// ONE DECISION, now: every character's action from the actor, then the decision's physics, whole.
+    /// ONE DECISION, now: every character's action from the actor, then the decision's physics, whole - each
+    /// character's joints before it kept (`previous_joints`), and kept again where its episode began anew.
     pub fn decide(show: *ChunkShow) void {
+        const characters: usize = show.fleet.options.envs;
+        for (0..characters) |character| {
+            show.keepJoints(character);
+        }
         const actor: robot_track.Actor = show.chunk_actor.actor();
         actor.act(actor.context, show.fleet, show.actions);
         _ = show.fleet.step(show.actions);
+        for (0..characters) |character| {
+            const begins_episode: bool = show.fleet.steps[character] == 0;
+            if (begins_episode) {
+                show.keepJoints(character);
+            }
+        }
+    }
+
+    /// THE POSE TO DRAW for `character` (`previous_joints`): its joints before the last decision, the clock's share
+    /// of a decision of the way toward its joints now (`rbt.interpolatePose`, each joint along its own path) - into
+    /// `out`, the model's coordinates.
+    pub fn drawnPoseInto(show: *const ChunkShow, character: usize, out: []f32) void {
+        const m: *const rbt.Model = show.fleet.m;
+        const coordinate_count: usize = m.coordinate_count;
+        const share: f32 = clamp01(show.owed_seconds / show.decision_seconds);
+        const previous: []const f32 = show.previous_joints[character * coordinate_count ..][0..coordinate_count];
+        const now: []const f32 = show.fleet.data[character].joint_positions[0..coordinate_count];
+        rbt.interpolatePose(m, previous, now, share, out[0..coordinate_count]);
     }
 
     /// Whether character `character`'s next decision draws a chunk (`ChunkActor.drawsChunkNext`).

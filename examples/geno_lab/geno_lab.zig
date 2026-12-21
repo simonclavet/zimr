@@ -1261,6 +1261,9 @@ const State = struct {
     clip: dance.Clip,
     /// The reference pose, posed from the clip at the shown character's frame.
     ghost: rbt.Data,
+    /// The DynaFlow+ show's character as drawn: his pose between its last two decisions
+    /// (`lab.ChunkShow.drawnPoseInto`), posed each frame.
+    drawn: rbt.Data,
     runs_folder_buffer: [1024]u8,
     runs_folder_length: usize,
     runs: []native_os.FolderEntry,
@@ -1912,6 +1915,20 @@ fn restartChunkShow(
     };
 }
 
+/// THE CHARACTER AS DRAWN: a run's as its fleet holds him (native), else the DynaFlow+ show's between its last two
+/// decisions, posed now (`State.drawn`) - null where neither is shown.
+fn drawnCharacter(s: *State) ?*const rbt.Data {
+    if (s.shown) |*shown| {
+        return &shown.show.fleet.data[0];
+    }
+    const show: *const lab.ChunkShow = if (s.chunk_show) |*started| started else return null;
+    const character: usize = 0;
+    show.drawnPoseInto(character, s.drawn.joint_positions);
+    s.drawn.stage = .stale;
+    rbt.kinematics(&s.imported.model, &s.drawn);
+    return &s.drawn;
+}
+
 /// THE CHARACTER's FLEET SHOWN: the run's, where one is shown (native), else the DynaFlow+ show's; null where neither.
 fn shownFleet(s: *State) ?*track.Fleet {
     if (s.shown) |*shown| {
@@ -1961,6 +1978,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.imported = try rmj.build(gpa, &s.robot, physics_options);
     s.clip = try dance.Clip.fromBytes(gpa, dance_zclip);
     s.ghost = try rbt.Data.init(gpa, &s.imported.model);
+    s.drawn = try rbt.Data.init(gpa, &s.imported.model);
     s.hold = null;
     s.hold_jacobian = try gpa.alloc(Vec, s.imported.model.dof_count);
     s.hold_column = try gpa.alloc(f32, s.imported.model.dof_count);
@@ -2053,6 +2071,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     native_os.freeFolderEntries(gpa, s.runs);
     gpa.free(s.hold_column);
     gpa.free(s.hold_jacobian);
+    s.drawn.deinit();
     s.ghost.deinit();
     s.clip.deinit();
     s.imported.deinit();
@@ -2525,9 +2544,9 @@ fn update(f: *z.Frame, s: *State) void {
     updateHold(s, f, camera_before, panel.pointer);
     // The camera follows the character, whom the dance carries around the room: it orbits his root, eased toward it
     // (`CameraFollow`) - but stays put while a hand holds him, so the hand's plane stays where the pointer sees it.
-    if (shownFleet(s)) |fleet| {
+    const drawn_character: ?*const rbt.Data = drawnCharacter(s);
+    if (drawn_character) |character| {
         const root_body: usize = 1;
-        const character: *const rbt.Data = &fleet.data[0];
         const root_drawn: Vec = yUpOf(character.body_positions[root_body]);
         if (s.hold == null) {
             const eased_share: f32 = s.camera_follow.shareClosedIn(dt);
@@ -2552,7 +2571,9 @@ fn update(f: *z.Frame, s: *State) void {
             rbt.kinematics(model, &s.ghost);
             drawRobot(gl, model, &s.meshes, &s.transform, &s.ghost, s.look.reference);
         }
-        drawRobot(gl, model, &s.meshes, &s.transform, &fleet.data[0], s.look.character);
+        if (drawn_character) |character_drawn| {
+            drawRobot(gl, model, &s.meshes, &s.transform, character_drawn, s.look.character);
+        }
         // The hand: a line from the grabbed point to where the pointer has it, and a bead at the end.
         if (s.hold) |hold| {
             const grabbed_point: Vec = hold.pull().point(&fleet.data[0]);

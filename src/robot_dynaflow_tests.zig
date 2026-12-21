@@ -4136,6 +4136,21 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
         try expect(eql(u8, sliceAsBytes(alone_joints), sliceAsBytes(show.fleet.data[0].joint_positions)));
     }
     try expectEqual(@as(u32, 0), show.chunk_actor.failed_chunks);
+    // THE POSE DRAWN (`lab.ChunkShow.drawnPoseInto`): with nothing owed, the joints before the last decision, to the
+    // bit; with a whole decision owed, the joints now, to rounding - the arc between them is each joint's own.
+    const coordinate_count: usize = model.coordinate_count;
+    const drawn: []f32 = try arena.alloc(f32, coordinate_count);
+    const before: []const f32 = show.previous_joints[0..coordinate_count];
+    const now: []const f32 = show.fleet.data[0].joint_positions[0..coordinate_count];
+    try expect(!eql(u8, sliceAsBytes(before), sliceAsBytes(now)));
+    show.owed_seconds = 0;
+    show.drawnPoseInto(0, drawn);
+    try expect(eql(u8, sliceAsBytes(drawn), sliceAsBytes(before)));
+    show.owed_seconds = show.decision_seconds;
+    show.drawnPoseInto(0, drawn);
+    for (drawn, now) |drawn_number, now_number| {
+        try expectApproxEqAbs(now_number, drawn_number, 1.0e-4);
+    }
     // THE PLAYER's WEIGHTS MOVED, each by a thousandth: the next chunk differs - its actions are the file's weights'.
     for (player.weights) |*weight| {
         weight.* *= 1.001;

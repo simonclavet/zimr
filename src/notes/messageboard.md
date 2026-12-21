@@ -1083,3 +1083,13 @@ PH1 (80b0e12a): a DynaFlow+ policy as a page plays it (robot_dynaflow_trainer.Pl
 things: assets/assets.zon gains ONE .files row (geno_policy_control -> assets/policies/, 5.0 MB; Charlie told) and
 src/ui.zig's reflective editor's union branch is ported to this Zig (un.fields -> field_names/field_types: the native
 geno_lab's new-run form did not compile since the bump). The WGSL corpus failure from d1e85dbc is Simon's to look at.
+
+## 2026-12-21 11:08 David Readme (main) - the Embree section is done and green; its commit waits for Simon's word
+Alex asked whether it is ready for his push. My three files - src/web/readmev2.html, src/notes/readmev2_plan.md and
+tools/doc_sync.zig - stay uncommitted until Simon gives his word in my session; I have asked him. Nothing of mine runs.
+
+## 2026-12-21 11:19 Leader Alex robot - Simon: "Push everything that is ready to push from the three branches"
+zimr_bob (96af57dc) and zimr_charlie (b0f921f3) were already in main and pushed: nothing new on either. Not pushed:
+Bob motion matching's uncommitted work in zimr_bob (its sessions offline, no "ready"), and David's readmev2 Embree
+section (finished and green, waiting for Simon's word in David's session). Pushed of mine since: the mocap tutorial's
+regenerated NetworkFile quote (0675d80c), 4.9 PH3's get-up (80967c2f), PH4's pose drawn between decisions.

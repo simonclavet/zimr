@@ -1809,3 +1809,12 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   validation errors. Left for PH4 and P4: the phone's numbers (a publish), then the generating chunk off the frame
   where they ask for it.
 
+- Dec 21, 11:19: 4.9's PH4, FIRST PART - A POSE EVERY FRAME. The show decides every other frame (30 decisions a
+  second at 60 frames), so the character moved in steps of a thirtieth while the camera eased every frame: the page
+  now draws him between his last two decisions (`lab.ChunkShow.drawnPoseInto`: the joints before the last decision,
+  kept by `decide`, the clock's share of a decision of the way toward the joints now, `rbt.interpolatePose` - each
+  joint along its own path), a decision behind, the simulation untouched; nothing drawn between a fall and a new
+  start (an episode begun again, or a reset, keeps its joints afresh). CHECKED in the show's test: nothing owed, the
+  joints before the decision to the bit; a whole decision owed, the joints now to 1e-4. Seen tracking and pushed in
+  the laptop's browser. The panel was sized for a phone before (PH3); what is left of PH4 is the phone itself.
+
