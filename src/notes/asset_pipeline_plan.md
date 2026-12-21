@@ -364,7 +364,7 @@ Paths are from the repo's root (5.9). A draft, with rows for what exists today:
     .proxy_meshes = .{
         // where the helmet and the bunny are until version 2 moves them (S6)
         .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/DamagedHelmet.glb", .grid = 16, .texture_edge = 64 },
-        .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
+        .{ .name = "bunny_proxy", .mesh = "assets/models/bunny/bunny.obj", .grid = 10, .texture_edge = 2 },
     },
     .models = .{
         // version 2 (D1)
@@ -581,9 +581,23 @@ maps come next, Geno's character once his pages feel slow.
 * **S4 CHARACTERS, once the start of the pages that load Geno is felt** (his FBX: 59 ms on the phone, three pages):
   `bake_character`, ZCHAR001, `SkinnedModel.fromBaked`. EXIT: the skinned mesh's vertices, weights and bind pose equal
   to the FBX path's; geno_dance on the phone, side by side with the build before.
-* **S6 THE REST OF THE SOURCES.** Models, textures, fonts and sounds move under `assets/` (`models/`, `textures/`,
-  `fonts/`, `audio/`) and are read through the table; the completeness notes become failures; `build.zig.zon`'s
-  `paths` and the readme follow. EXIT: no asset twice in the tree, none read around the table; every page builds.
+* **S6 THE REST OF THE SOURCES - UNDER WAY (Dec 21, Simon: "Yes continue").** Models, textures, fonts and sounds move
+  under `assets/` (`models/`, `textures/`, `fonts/`, `audio/`) and are read through the table; the completeness notes
+  become failures; `build.zig.zon`'s `paths` and the readme follow. Measured Dec 21: 188 tracked data files, 11 sets
+  of copies holding 7.7 MB (bunny.obj three times, 2.4 MB each; sample.ogg and test_sine.wav twice, one copy in
+  src/assets/; the UI font three times; smiley.png three times; five pairs of example images), and pages reading
+  files around the table, by path or through a module build.zig makes. Its steps, each its own commit:
+  1. The UI font's unread copy and its licence deleted. DONE Dec 21.
+  2. The copies made one: each duplicated file one source under `assets/<kind>/`, a `files` row, its readers on the
+     row - but the UI font, which waits for step 4.
+  3. The single files pages embed by path or through a module (goban's sounds and boards, go_puzzles_hero's photos,
+     robot_3d's meshes, greenman's models, the normal map's tiles, flow_player's rollouts, asset_costs' own embeds):
+     rows, under `assets/`.
+  4. The two fonts nearly every page embeds (`atkinson_mono_ttf`, 291 pages; `roboto_mono_ttf`, 14): DECISION S6-a,
+     asked of Simon - (a) build.zig's shared module takes its file from the table's row, the pages unchanged
+     (recommended), or (b) every page reads `@import("assets")` and lists the row.
+  5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme.
+  EXIT: no asset twice in the tree, none read around the table; every page builds.
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
   matching plan's starter set (its D3) as ordinary `take` rows.
@@ -660,7 +674,7 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   completeness notes become failures when it ends; a file that stays where its tests hold it (D9's robot models) is
   still read through its row - the robot family's 41 `@embedFile`s included, in the robotgpu session's files, with
   its agreement and at a time it chooses. Bakes made for SPEED (S7) still wait for a measured need: D10 is about where
-  every file is read from, not about baking.
+  every file is read from, not about baking. CONFIRMED Dec 21 with S6's start (Simon: "Yes continue").
 
 ## 8. Risks
 
@@ -1041,3 +1055,23 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   rest of the sources through the table (D10's reading, to confirm), among them the font nothing reads,
   assets/AtkinsonHyperlegibleMono-Regular.ttf, byte for byte the examples/assets/fonts/atkinson_mono.ttf every page
   embeds; S4 once Geno's pages are felt; S7 on a measured need.
+* Dec 21 - S6 BEGUN, Simon: "Yes continue" - to "Shall I start S6 ... beginning by deleting the duplicate font", after
+  "The plan's reading of that decision still needs your OK: S6 would no longer wait for a measured need": D10's
+  reading confirmed. Step 1 DONE: assets/AtkinsonHyperlegibleMono-Regular.ttf and its licence deleted, each byte for
+  byte the copy in examples/assets/fonts/ that build.zig embeds (nothing read them; `asset_corpus.zig` names the
+  licence's file name only as a test case). The stage's inventory and steps are in section 6; its decision S6-a is
+  asked of Simon.
+* Dec 21 - S6 step 2, the bunny: the Stanford bunny's three copies (examples/shadowmap, decals and obj_bunny, 2.4 MB
+  each) are one, assets/models/bunny/bunny.obj, with a README of its origin; the `files` row `bunny` gives it to the
+  five pages that draw it (cel_shading, decals, obj_bunny, shadowmap, shadowmap_sw), and the proxies `bunny_proxy` and
+  `cel_bunny_proxy` bake from it - their pins held, the bytes the same. build.zig's two configure functions that only
+  added the copy go; the external project names the new path. Checks: lint, asset-corpus (23 held), external-check,
+  the five pages built for the web - 476/476.
+* Dec 21 - S6 step 2, the sounds: sample.ogg (2.3 MB) and test_sine.wav each had a second copy, at assets/ and
+  examples/assets/; their one copy is now where codecs' own tests embed them, src/assets/ - a relative `@embedFile`
+  cannot leave its module's folder (claude.md, "BEFORE DELETING A FILE, GREP ITS BASENAME"), so the file stays where
+  its tests hold it, as D9's robot models do. build.zig's `sample_ogg` and `test_sine_wav` modules read src/assets/;
+  build.zig.zon's paths, the template's notes and the file descriptions follow. How pages read the two (modules
+  every page gets) is decision S6-a's, with the fonts. Checks: lint, test-codecs (240 passed), asset-corpus (23 held,
+  6 notes), template-check, external-check, asset_costs, music_streaming and audio_sound_lab built for the web,
+  tripwires - 671/673, the one failure main's WGSL corpus.

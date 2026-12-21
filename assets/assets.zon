@@ -21,9 +21,9 @@
         // helmet_sw's corner.
         .{ .name = "helmet_proxy", .mesh = "assets/models/damaged_helmet/damaged_helmet.glb", .grid = 16, .texture_edge = 64 },
         // shadowmap_sw's corner, and its native check (`zig build shadowmap-sw-verify`).
-        .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
+        .{ .name = "bunny_proxy", .mesh = "assets/models/bunny/bunny.obj", .grid = 10, .texture_edge = 2 },
         // The cel-shaded look's native check (`zig build cel-shading-verify`): finer, so the bands have surface.
-        .{ .name = "cel_bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 14, .texture_edge = 2 },
+        .{ .name = "cel_bunny_proxy", .mesh = "assets/models/bunny/bunny.obj", .grid = 14, .texture_edge = 2 },
     },
     // A take (tools/bake_take.zig, ZTAKE001): a capture's window, `count` frames from `first` (0: to the end) - its
     // skeleton as text and its frames as the very floats `codecs.bvh.parse` makes of the capture's text, loaded by
@@ -77,6 +77,8 @@
     .files = .{
         // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
         .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
+        // The Stanford bunny (bun_zipper), drawn whole by five pages (assets/models/bunny/README.md).
+        .{ .name = "bunny", .path = "assets/models/bunny/bunny.obj" },
         // The fifteenth night's DynaFlow+ control (N15-1, round 4245) as a page plays it: its player's file
         // (`robot_dynaflow_trainer.Player`, written by `geno_trainer --judge-saved --player`) - the slow average alone,
         // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).
