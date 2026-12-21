@@ -1893,3 +1893,16 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   back, legs up, past 35 s - the probe's 31% the control does not rise from; the give-up added for it. The roots green;
   tonight's trainer rebuilt from this tree and its control's dry run equal to the morning's but for the minutes.
 
+- Dec 21, 14:28: THE SHOVE PROBE - THE CONTROL CANNOT TAKE A PUSH, AND GETS UP EVERY TIME. "the page's shove probe"
+  (robot_dynaflow_tests, `-Dtest-report -Dtest-optimize=ReleaseFast`, a minute): the page's own show (`.rises`) on the
+  night's control's player, Geno built as the page builds him, 5 s tracking, then shoved in eight directions, watched
+  25 s. Unshoved 8 of 8 stand; shoved at 1 m/s 1 of 8 KEPT STANDING, at 2, 4 and 6 m/s NONE - down 0.4 to 1.6 s after,
+  1.3 to 1.9 m off its reference: it does not brake, and its reference placed on it at once changes nothing (tried).
+  But all 39 that went down ROSE AND TRACKED ON, in 8 to 11 s, none stuck. The native lab agrees (a scripted press of
+  the panel's push at 2 m/s: down in 1.5 s). THE BROWSER MISLED: its tool's click presses and releases in one frame,
+  so the page's push button mostly never fired - the "six shoves of 3 m/s" earlier were no shoves. FOUND ON THE WAY:
+  a probe built on `robot_geno.GenoTask` measured another Geno - its own solver options, not `physicsOptions()` (the
+  capped Newton, the reference pose's inertia: what the policy trained in) - and every shove went down; the probe now
+  builds Geno as the page does. THE LEVER IS TONIGHT's: the pushes (N16-1, N16-2) and the recovery probe on in every
+  run; tomorrow the shove probe on the night's players beside this reading.
+

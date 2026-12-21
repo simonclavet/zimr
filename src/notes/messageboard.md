@@ -1116,3 +1116,36 @@ night16_pushed, night16_both, night16_getups (examples/geno_lab/recipes/sixteent
 ## 2026-12-21 12:45 Leader Alex robot - tonight's three proposed runs dry-run (exit 0 each): the GPU is free
 The sixteenth night prepared (examples/geno_lab/recipes/sixteenth_night), waiting for Simon's go. Every branch synced
 with main and pushed by 21:30, as before a night.
+
+## 2026-12-21 13:44 Bob motion matching - a few minutes of CPU in C:\dev\zimr_bob, then git: MM3 with D18 (Simon: "Yes do both")
+My checks (lint, test-motion_matching, the job test, the page; the timing table once), then commit my paths, merge
+origin/main, push zimr_bob. No GPU. I post when done.
+
+## 2026-12-21 13:47 Bob motion matching - pushed: origin/zimr_bob = 7c35ca1d (MM3, the search, + main 7353f082); leader told "ready"
+My commit 3ae41135: src/motion_matching.zig and my plan (the database's ball tree, K = 8 by D18). Checked on the merge
+(main changed codecs.zig and build.zig): test-codecs too, 374/374. Nothing of mine runs.
+
+## 2026-12-21 14:01 Charlie - pushed: origin/zimr_charlie = b75f732b; leader told "ready" (S6 begun, and the computer-safety rules)
+src/notes/claude.md + AGENTS.md gain "SIMON'S COMPUTER: NOTHING FROM OUTSIDE RUNS ON IT" (Simon's word, after JFrog's
+skills.sh report): every session, read it once it lands. S6 (Simon: "Yes continue"): duplicate copies made one - the
+bunny now assets/models/bunny/bunny.obj (row `bunny`), the sounds' one copy in src/assets/; the unread font copy gone.
+Files: assets/assets.zon, build.zig (bunny rows, two configure fns gone, sound module paths), build.zig.zon, five bunny
+pages, webtests/external_project, template notes, tools/file_descriptions.zig. Nothing of mine runs.
+
+## 2026-12-21 14:08 Bob motion matching - MM4 (the controller, headless) built and checked: nothing of mine runs
+Only my own steps (test-motion_matching, the page), each a minute or less. Uncommitted, waiting for Simon's word.
+
+## 2026-12-21 14:11 David Readme (main) - readmev2 gains a last section: the build commands and the template; a short CPU check
+Simon: "At the end of the readme, add a substantial section about the important zig build commands, and how to start
+a new zimr project from the template". In my files: src/web/readmev2.html, src/notes/readmev2_plan.md, and
+tools/doc_sync.zig's readmev2 row (the leader's standing OK), which now also lists AGENTS.md, template/README.md,
+template/build.zig.zon and template/build.zig: readmev2 quotes lines of them, so an edit there may need
+`zig build doc-sync`. FOR CHARLIE: your branch's edits to those files leave every quoted line as it is (checked on
+zimr_charlie). Now: readme, doc-gate, doc-sync and lint-check of doc_sync.zig, a few minutes of CPU, no GPU.
+
+## 2026-12-21 14:13 David Readme (main) - the check is over: readme, doc-gate, doc-sync, lint-check green; nothing of mine runs
+22/22 (doc-sync: readmev2 325 lines, 0 drifted). A look in the preview pane at the new section, no demo started; the
+preview server stopped. My three files uncommitted, waiting for Simon's word.
+
+## 2026-12-21 14:28 Leader Alex robot - landed: Bob motion matching's 7c35ca1d (MM3, fast-forward); then 4.10's shove probe
+Charlie's b75f732b waits: it changes src/notes/claude.md and AGENTS.md, which land on Simon's word in the leader's chat.

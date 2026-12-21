@@ -22,6 +22,11 @@ const kit_mlp = @import("kit_mlp.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const zn = @import("zn");
 const lab = @import("robot_lab.zig");
+const codecs = @import("codecs.zig");
+const mjcf = @import("mjcf.zig");
+const robot_mjcf = @import("robot_mjcf.zig");
+/// The asset table's files, the tests' (`test_assets` in build.zig): the night's DynaFlow+ players among them.
+const assets = @import("assets");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -51,6 +56,7 @@ const isNan = zm.isNan;
 const splat = zm.splat;
 const _f32 = zm._f32;
 const pow = zm.pow;
+const pi = zm.pi;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -4261,6 +4267,152 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
         _ = player_play.advance(player_actor.actor(), 1);
     }
     try expect(!eql(u8, sliceAsBytes(judge_play.actions), sliceAsBytes(player_play.actions)));
+}
+
+test "robot_dynaflow_trainer: the page's shove probe - the night's control shoved while it tracks, and its get-ups" {
+    // REPORTED, NOT ASSERTED (a measurement, `-Dtest-report`; Simon, Dec 21: "get up smoothly and reliably after
+    // getting shoved on the ground, and have him stumble realistically and keep standing when pushed just a bit"):
+    // the page's own show (`lab.ChunkShow`, its episodes `rises`) on the night's control as the page plays it (its
+    // player in the asset table, Geno built as the page builds him) - Geno tracking the dance, 5 s settled, then
+    // shoved at 1, 2, 4 and 6 m/s (and not at all, first) in eight directions, each from a start of its own, watched
+    // 25 s: how many kept standing; of those that went down, how soon and how far from their reference, and how many
+    // rose and tracked on (and how soon), how many the page gave up on (stuck the probe's 20 s), how many were still
+    // down at the end. READ Dec 21 on the night's control (N15-1): unshoved 8 of 8 stood; shoved at 1 m/s 1 of 8
+    // kept standing, at 2 to 6 none - down 0.4 to 1.6 s after, 1.3 to 1.9 m off the reference: it does not brake,
+    // and its reference placed on it at once changes nothing - but all 39 that went down rose and tracked on, in 8 to
+    // 11 s. Tomorrow's players read beside it.
+    if (!report.requested()) {
+        return error.SkipZigTest;
+    }
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    // GENO AS THE PAGE AND THE TRAINER BUILD HIM - his ball joints' standing armature, his physics options (the
+    // capped Newton solve, the reference pose's inertia: what the policy trained in) - and the page's dance clip.
+    var document: codecs.xml.Document = try codecs.xml.parse(testing_allocator, assets.geno_xml.bytes(), null);
+    defer document.deinit();
+    var robot: mjcf.Robot = try mjcf.readRobot(testing_allocator, &document);
+    defer robot.deinit();
+    for (robot.joints) |*joint| {
+        if (joint.kind == .ball) {
+            joint.armature = robot_geno.standing_armature;
+        }
+    }
+    var imported: robot_mjcf.Imported = try robot_mjcf.build(testing_allocator, &robot, robot_geno.physicsOptions());
+    defer imported.deinit();
+    var dance_clip: dance.Clip = try .fromBytes(testing_allocator, assets.geno_dance.bytes());
+    defer dance_clip.deinit();
+    const m: *rbt.Model = &imported.model;
+    var player: dynaflow_trainer.Player = try .read(testing_allocator, assets.geno_policy_control.bytes());
+    defer player.deinit(testing_allocator);
+    const base: track.Fleet.Options = .{
+        .envs = 1,
+        .task = robot_geno.tracking_task,
+        .body_names = imported.names,
+    };
+    // The clip's head, lowest to highest: where the dance itself takes it.
+    const head_heights: []f32 = (try track.referenceHeadHeights(testing_allocator, m, &dance_clip, base)).?;
+    defer testing_allocator.free(head_heights);
+    var lowest_head: f32 = head_heights[0];
+    var highest_head: f32 = head_heights[0];
+    for (head_heights) |height| {
+        lowest_head = @min(lowest_head, height);
+        highest_head = @max(highest_head, height);
+    }
+    report.print("\n  the dance's head: {d:.2} m at its lowest, {d:.2} m at its highest", .{
+        lowest_head,
+        highest_head,
+    });
+    // No shove first: what the show does unpushed.
+    const speeds = [_]f32{ 0, 1, 2, 4, 6 };
+    const directions: usize = 8;
+    const settle_decisions: usize = 150;
+    const watch_decisions: usize = 750;
+    const decisions_a_second: f64 = 30;
+    for (speeds) |speed| {
+        var kept_standing: u32 = 0;
+        var rose: u32 = 0;
+        var given_up: u32 = 0;
+        var still_down: u32 = 0;
+        var rise_seconds_sum: f64 = 0;
+        var down_seconds_sum: f64 = 0;
+        var apart_sum: f64 = 0;
+        for (0..directions) |direction| {
+            _ = arena_state.reset(.retain_capacity);
+            const arena: Allocator = arena_state.allocator();
+            var settings: learner.ActorSettings = player.trackingSettings();
+            settings.seed = @intCast(1000 + direction);
+            const start_frame: usize = 61 + 37 * direction;
+            var show: lab.ChunkShow = try .start(arena, m, &dance_clip, start_frame, &player, base, settings, .rises);
+            defer show.end();
+            for (0..settle_decisions) |_| {
+                show.decide();
+            }
+            const angle: f32 = 2 * pi * _f32(direction) / _f32(directions);
+            show.fleet.push(0, speed, angle);
+            var went_down: bool = false;
+            var down_at: usize = 0;
+            var has_risen: bool = false;
+            var gave_up: bool = false;
+            var farthest_apart: f32 = 0;
+            for (0..watch_decisions) |decision| {
+                const was_rising: bool = show.is_rising;
+                const given_up_before: u32 = show.given_up;
+                show.decide();
+                // How far along the floor the character's root is from its reference's, while it tracks.
+                if (!show.is_rising) {
+                    const fleet: *track.Fleet = show.fleet;
+                    fleet.referenceAt(fleet.clips[fleet.clip_of[0]], 0);
+                    const root_now: Vec = fleet.data[0].body_positions[fleet.root];
+                    const apart: Vec = root_now - fleet.reference.state.positions[fleet.root];
+                    farthest_apart = @max(farthest_apart, @sqrt(apart[0] * apart[0] + apart[1] * apart[1]));
+                }
+                const goes_down: bool = !was_rising and show.is_rising;
+                if (goes_down) {
+                    went_down = true;
+                    down_at = decision;
+                    down_seconds_sum += _f64(decision) / decisions_a_second;
+                    apart_sum += farthest_apart;
+                }
+                if (show.given_up > given_up_before) {
+                    gave_up = true;
+                    break;
+                }
+                const rises_now: bool = was_rising and !show.is_rising;
+                if (rises_now) {
+                    has_risen = true;
+                    rise_seconds_sum += _f64(decision - down_at) / decisions_a_second;
+                    break;
+                }
+            }
+            if (!went_down) {
+                kept_standing += 1;
+            } else if (has_risen) {
+                rose += 1;
+            } else if (gave_up) {
+                given_up += 1;
+            } else {
+                still_down += 1;
+            }
+        }
+        const mean_rise: f64 = rise_seconds_sum / _f64(@max(rose, 1));
+        const went_down_count: u32 = @intCast(directions - kept_standing);
+        const mean_down: f64 = down_seconds_sum / _f64(@max(went_down_count, 1));
+        const mean_apart: f64 = apart_sum / _f64(@max(went_down_count, 1));
+        report.print("\n  shoved {d:.0} m/s, {d} ways: kept standing {d}; went down {d} ({d:.1} s after the shove, " ++
+            "{d:.2} m from the reference at the most) - rose and tracked on {d} (in {d:.1} s on average), stuck and " ++
+            "restarted {d}, still down {d}", .{
+            speed,
+            directions,
+            kept_standing,
+            went_down_count,
+            mean_down,
+            mean_apart,
+            rose,
+            mean_rise,
+            given_up,
+            still_down,
+        });
+    }
 }
 
 test "robot_dynaflow_trainer: commanded by pose, the judge's fleets are in the training fleet's boxes (12.6, 2a)" {
