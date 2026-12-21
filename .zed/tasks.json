@@ -2265,29 +2265,6 @@
         "use_new_terminal": false
     },
     {
-        "label": "zig: build helmet-compare",
-        "command": "zig",
-        "args": [
-            "build",
-            "helmet-compare",
-            "-Dplatform=web"
-        ],
-        "reveal": "no_focus",
-        "use_new_terminal": false
-    },
-    {
-        "label": "zig: release helmet-compare",
-        "command": "zig",
-        "args": [
-            "build",
-            "helmet-compare",
-            "-Dplatform=web",
-            "-Dmode=release"
-        ],
-        "reveal": "always",
-        "use_new_terminal": false
-    },
-    {
         "label": "zig: build helmet-sw",
         "command": "zig",
         "args": [
@@ -7647,6 +7624,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build zimr-raytracer-v2",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimr-raytracer-v2",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release zimr-raytracer-v2",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimr-raytracer-v2",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build zimrnum-field",
         "command": "zig",
         "args": [
@@ -8857,17 +8857,6 @@
         "args": [
             "build",
             "hello-world-owned-main",
-            "-Dplatform=windows"
-        ],
-        "reveal": "no_focus",
-        "use_new_terminal": false
-    },
-    {
-        "label": "zig: build helmet-compare (windows)",
-        "command": "zig",
-        "args": [
-            "build",
-            "helmet-compare",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",
@@ -11431,6 +11420,17 @@
         "args": [
             "build",
             "zimr-gallery",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build zimr-raytracer-v2 (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "zimr-raytracer-v2",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

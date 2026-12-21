@@ -101,7 +101,8 @@ pub const ClipRow = struct {
 
 /// A model (`tools/bake_model.zig`): a glTF binary (.glb) with its images made smaller - each one longer than
 /// `map_edge` halved until it fits and written again, a base colour's JPEG with its chroma halved and every other JPEG
-/// with it full, a PNG as PNG - and the rest of the file as it was.
+/// with it full, a PNG as PNG - every progressive JPEG made baseline whatever its size, and the rest of the file as it
+/// was.
 pub const ModelRow = struct {
     name: []const u8,
     /// The .glb, from the root of the table's package.

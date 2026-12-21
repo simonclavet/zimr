@@ -2,8 +2,8 @@
 //
 // The wgpu port of the GL `damaged_helmet`: the canonical Khronos "Damaged
 // Helmet" PBR glTF, rendered through `z.pbr3d` with its real materials - base
-// color, metallic-roughness, normal, occlusion and emissive maps (JPEG, baked at
-// 1024 by the asset table's `damaged_helmet`, decoded by codecs.jpeg). It ships
+// color, metallic-roughness, normal, occlusion and emissive maps (JPEG at 2048,
+// baked by the asset table's `damaged_helmet`, decoded by codecs.jpeg). It ships
 // normals, so it skips the flat-normal synthesis. A directional key light +
 // ambient; a drag turns the helmet, a pinch or the wheel zooms. The GL version
 // drove a catalog of toy shaders; here we use the PBR renderer directly for the
@@ -24,8 +24,8 @@ const perspectiveFovRh = zm.perspectiveFovRh;
 const rotationX = zm.rotationX;
 const vec = zm.vec;
 
-/// The helmet as every helmet page loads it: its five maps baked at 1024 (the asset table's `damaged_helmet`,
-/// helmet_maps_plan.md).
+/// The helmet as every helmet page loads it: its five maps at 2048, the progressive one made baseline (the asset
+/// table's `damaged_helmet`, helmet_maps_plan.md).
 const helmet_glb: []const u8 = @import("assets").damaged_helmet.bytes();
 const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
 const pbr_fs_wgsl = @embedFile("pbr_fs.wgsl");

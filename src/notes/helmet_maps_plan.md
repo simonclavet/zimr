@@ -1,8 +1,8 @@
 # helmet_maps_plan.md - the helmet's maps: S5 of the asset pipeline
 
-STATUS (Dec 20, v1.2 FINAL, WAITING): every decision agreed - H1, H2, H3 (a), H4 (a), and the asset plan's D10 as
-read (Simon, Dec 20: "Wait a bit. I agree with the plan. Will tell you when to continue."). Nothing implemented: M0
-starts on his word.
+STATUS (Dec 21, DONE but one reading): M0 to M4 done; after M4's look on the phone ("2048 is much better") H6 put
+every helmet page on Khronos's 2048 maps, the progressive metal/rough made baseline (the journal, Dec 21). Left: the
+phone's reading of the pages as they now load - asset_costs once more - and then this file moves to archive/.
 The asset pipeline's plan (`asset_pipeline_plan.md`, D8) put this first in version 2: the largest cost a page pays at
 its start. Its 5.8 (the texture options T1-T6) is the brainstorm this plan starts from.
 
@@ -111,32 +111,27 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 
 ## 5. The stages
 
-* **M0 MEASURE.** asset_costs gains rows: the helmet pages' start in its two halves - the PBR renderer made, and the
-  whole `loadGltf` (parse, mesh, five maps decoded and uploaded) - one map's upload alone, and the base colour decoded
-  a second time (the first decode's first touch) - natively, then on Simon's phone. The decoder's split (entropy,
-  IDCT, colour) moves to M1: a page's clock is too coarse for a block's time, so the split comes from one map
-  re-encoded at several qualities - the pixels fixed, the bytes varied - once the encoder exists, with no timer in
-  the decoder. EXIT: section 2.3's first question answered on both machines.
-* **M1 THE ENCODER.** `codecs.jpeg.encode` and its tests. EXIT: round trips within the quality's error, bytes pinned.
-* **M2 THE MODEL KIND.** `tools/bake_model.zig`, the `models` list of the table, the corpus over it; the helmet one
-  source under assets/models/. EXIT: the baked GLB loads in every helmet page; its maps 1024, baseline.
-* **M3 MIPS.** The chain at load, for every material map. EXIT: the helmet drawn small no longer shimmers (a laptop
-  capture beside today's); its cost on the phone.
-* **M4 READ ON THE PHONE.** The pages against M0. EXIT: the maps' share of the start, before and after, in section 2.
+* **M0 MEASURE - DONE.** asset_costs gains rows: the helmet pages' start in its two halves - the PBR renderer made,
+  and the whole `loadGltf` (parse, mesh, five maps decoded and uploaded) - one map's upload alone, and the base colour
+  decoded a second time (the first decode's first touch) - natively, then on Simon's phone. The decoder's split
+  (entropy, IDCT, colour) moves to M1: a page's clock is too coarse for a block's time, so the split comes from one
+  map re-encoded at several qualities - the pixels fixed, the bytes varied - once the encoder exists, with no timer
+  in the decoder. EXIT: section 2.3's first question answered on both machines.
+* **M1 THE ENCODER - DONE.** `codecs.jpeg.encode` and its tests. EXIT: round trips within the quality's error, bytes
+  pinned.
+* **M2 THE MODEL KIND - DONE** (its maps at 2048 since H6). `tools/bake_model.zig`, the `models` list of the table,
+  the corpus over it; the helmet one source under assets/models/. EXIT: the baked GLB loads in every helmet page; its
+  maps 1024, baseline.
+* **M3 MIPS - DONE.** The chain at load, for every material map. EXIT: the helmet drawn small no longer shimmers (a
+  laptop capture beside today's); its cost on the phone.
+* **M4 READ ON THE PHONE - DONE but its last reading** (H6). The pages against M0. EXIT: the maps' share of the start,
+  before and after, in section 2.
 * **LATER, each on a measured need:** W8 (profile the decoder), W9 (packed occlusion), W2 or W5 if a page still waits
   on its maps.
 
 ## 6. Decisions
 
-**Open:** H6 (Dec 20, after M4's look) - what the helmet pages use, now that Simon finds 2048 much better (H2's
-condition is not met: the journal, Dec 20 20:50). Asked of Simon:
-* (a) **2048 for every map** - the row's `map_edge` set to 2048: four maps come through byte for byte and the
-  progressive metal/rough is rewritten baseline (q90, 4:4:4: 1,364,825 bytes) - 3,838,080 bytes in all. The phone's
-  whole load about 0.55 s (0.65 s measured with the progressive map, less its estimated saving); 112 MB of maps on
-  the GPU with their mips. RECOMMENDED: the look Simon approved, and nothing to build.
-* (b) **the colour maps at 2048, the data maps at 1024** - a second edge in the row: about 2.33 MB, about 0.3 s on the
-  phone (estimated), 62 MB on the GPU. Code to write, and a second look on the phone (do normals at 1024 show?).
-* (c) **1024, as baked today** - 1,642,592 bytes, 0.16 s on the phone, 28 MB: what Simon found much worse.
+**Open:** none - H6 decided (Dec 20); its work is the next turn's (the journal, Dec 20 21:19).
 
 **Proposed, taken unless Simon says otherwise at the read-back:**
 * **H3 (a): mips built at load**, sampled trilinear - not baked into the GLB (that is KTX2's job, not glTF's), and not
@@ -151,10 +146,15 @@ condition is not met: the journal, Dec 20 20:50). Asked of Simon:
   the browser's decoder (b), workers (c), scaled decode (d).
 * **H2 (Dec 20): (a)** - "1024 for every helmet page." One baked helmet for every page and platform; before it is
   called done, M4 shows 1024 and 2048 side by side on the phone and the laptop. Rejected: 2048 on laptops (b); the
-  base colour kept at 2048 (c).
+  base colour kept at 2048 (c). SUPERSEDED by H6 after M4's look.
 * **H5 (Dec 20): the emissive keeps its chroma full** - "Yes, keep the emissive map's colour at full resolution (4:4:4)
   in the bake: we go with quality." Its thin lights lost 18.5 of their saturation at 4:2:0, 3.8 at 4:4:4, for 16 KB
   more. Only a base colour keeps its chroma halved now; section 4's item 2 is read with it.
+* **H6 (Dec 20): (a), 2048 for every map** - "Yes, switch every helmet page to the 2048 maps tomorrow." Asked after
+  M4's look on the phone ("2048 is much better"): the row's `map_edge` 2048, so four maps come through byte for byte
+  and the progressive metal/rough is rewritten baseline (3,838,080 bytes; on the phone about 0.55 s, estimated,
+  against 0.16 s at 1024). Rejected: the colour maps alone at 2048 (b), about 2.33 MB and 0.3 s, needing code and a
+  second look; 1024 as baked (c), what the look found much worse.
 
 ## 7. Risks
 
@@ -350,3 +350,24 @@ condition is not met: the journal, Dec 20 20:50). Asked of Simon:
   q98's 4:4:4), against 224 to 291 progressive. And asset_costs says "done" while its re-encoding table still runs:
   its heading reads only the first table (`still_measuring = s.next_row < measurements.len`), and Simon's first shot
   shows "done" over three rows of "...".
+* Dec 20 (21:19) - H6 DECIDED on Simon's word: "Yes, switch every helmet page to the 2048 maps tomorrow." The
+  question had a second half - asset_costs' "done" heading fixed at the same time - which goes with it. Tomorrow,
+  before landing: the row's `map_edge` 2048 and its comment, the corpus re-pinned (3,838,080 bytes); the metal/rough's
+  rewrite measured against the source (its error at q90); asset_costs' baked rows relabelled for the 2048 bake and its
+  heading waiting for the re-encoding table; helmet_sw's CPU maps looked at with 2048 sources; the pages' text and the
+  readme grepped for 1024; the three helmet pages run headless and shot. Asked of Simon: helmet_compare, whose one
+  job was M4's look, kept or retired.
+* Dec 21 (09:40) - H6 DONE on Simon's word: "Do what you think we should do." The table's `damaged_helmet` at
+  `map_edge` 2048: the bake 3,838,080 bytes, re-pinned - four maps byte for byte, the metal/rough 1,364,825 bytes of
+  baseline 4:4:4, against Khronos's progressive one (both decoded by .NET's decoder) 0.44 of metalness off on
+  average and 0.39 of roughness, no bias. Natively: that map decoded in 96.08 ms against 127.51, the whole helmet
+  loaded in 334.96 against 379.87, a 2048 map's mip chain 10.6 ms on top of its upload. asset_costs' rows follow (the
+  baked metal/rough's decode, the 2048 chain, the two whole loads), and its heading says "done" only once the
+  re-encodings are in too (`everyRowIsMeasured`, the log's condition as well). helmet_sw's CPU maps are halved by
+  `codecs.rgba8.halve` (`halvedToEdge`: colour in light, data as values), its byte box gone - two copies of that
+  reduction left, the proxy baker's and `imageMipmaps`. helmet_compare removed, its one job done: its folder, its
+  build row, its launcher entry, its editor configs. The pages, the table, the pipeline, the baker and the readme say
+  2048 and "made baseline". Checks: lint, test-codecs, check, tripwires 1634/1636 - the one failure main's (the WGSL
+  corpus at bloom_fullscreen_vs, since d1e85dbc's spv2wgsl change; no file of this change) - the corpus 23 held; the
+  three pages headless, 24 frames each, validation on, 0 failed, the near capture's HUD lines whole. Left: Simon's
+  phone, asset_costs once more.

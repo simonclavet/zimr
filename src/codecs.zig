@@ -13419,9 +13419,10 @@ pub const gltf = struct {
         });
     }
 
-    /// `glb` with its images made smaller as `bake` says (`bakeImage`): a JPEG its materials show only as a base colour
-    /// keeps its chroma halved (4:2:0), every other gets it full (4:4:4) - an emissive map's thin lights lose their
-    /// colour at half, and normals, metallic/roughness and occlusion are values, not colour (`chromaFor`). The JSON's
+    /// `glb` with its images made smaller as `bake` says and every progressive JPEG made baseline (`bakeImage`): a JPEG
+    /// its materials show only as a base colour keeps its chroma halved (4:2:0), every other gets it full (4:4:4) - an
+    /// emissive map's thin lights lose their colour at half, and normals, metallic/roughness and occlusion are values,
+    /// not colour (`chromaFor`). The JSON's
     /// every other value is as it was, each number as its own text, and so is the BIN's every other byte: the BIN is
     /// laid out again, its views in their order, each one 4-byte aligned, and the views' offsets and lengths and the
     /// buffer's length are written to match. A GLB from `gpa`, the caller's.
