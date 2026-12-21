@@ -7,7 +7,7 @@ rem turn comes (:hours_left) - at its deadline the running trainer saves and end
 rem 07:00 starts nothing.
 rem
 rem     night16_pushed\01_pushed_control                run 1: N15-1 trained with the foundation's pushes, 3 hours
-rem     night16_both\02_pushed_minute_and_getups         run 2: the pushes and the get-up database, 3 hours
+rem     night16_rise\02_push_fall_rise                   run 2: the pushes, the return lane, the get-ups, 3 hours
 rem     night16_getups\03_minute_and_getups              run 3: the get-up database beside the minute, what is left
 rem
 rem Recipes: examples\geno_lab\recipes\sixteenth_night (README.md); the trainer Dec 21's (geno_trainer_n16.exe), every
@@ -23,7 +23,7 @@ if not exist geno_trainer_n16.exe (
     echo The trainer geno_trainer_n16.exe is not beside this file.
     exit /b 1
 )
-set RUNS=night16_pushed\01_pushed_control night16_both\02_pushed_minute_and_getups night16_getups\03_minute_and_getups
+set RUNS=night16_pushed\01_pushed_control night16_rise\02_push_fall_rise night16_getups\03_minute_and_getups
 for %%r in (%RUNS%) do (
     if not exist %%r\run.zon (
         echo The recipe %%r\run.zon is missing.
@@ -40,8 +40,8 @@ call :hours_left 3.7 2026 12 22 7
 echo === Run 1, the pushed control, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_pushed\queue_console.txt
 if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16.exe" --queue=night16_pushed --hours=%RUN_HOURS% >> night16_pushed\queue_console.txt 2>&1
 call :hours_left 3.7 2026 12 22 7
-echo === Run 2, the pushes and the get-ups, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_both\queue_console.txt
-if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16.exe" --queue=night16_both --hours=%RUN_HOURS% >> night16_both\queue_console.txt 2>&1
+echo === Run 2, push, fall and rise, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_rise\queue_console.txt
+if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16.exe" --queue=night16_rise --hours=%RUN_HOURS% >> night16_rise\queue_console.txt 2>&1
 call :hours_left 3.7 2026 12 22 7
 echo === Run 3, the minute and the get-ups, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_getups\queue_console.txt
 if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16.exe" --queue=night16_getups --hours=%RUN_HOURS% >> night16_getups\queue_console.txt 2>&1

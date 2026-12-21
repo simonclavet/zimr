@@ -1,9 +1,15 @@
-// THE SIXTEENTH NIGHT (Dec 21; robotgpu_plan.md v9, 4.10 - proposed), RUN 2 OF 3 - BOTH: THE PUSHES AND THE
-// GET-UPS. The fifteenth night's control (N15-1) with run 1's pushes AND run 3's get-up database, its leash from the
-// standing frames - the all-round candidate: a policy that tracks, generates, takes a push and gets up.
-// THE QUESTION: do the two changes hold together - run 1's pushed line and run 3's get-ups in one policy?
-// THE BAR (written before the run): a reading - G2's pushed line beside run 1's and N15-1's, the get-ups from limp
-// falls beside run 3's and N15-1's (22 of 32, judged Dec 21), and G2's 5-step line and the tracking beside N15-1's.
+// THE SIXTEENTH NIGHT (Dec 21; robotgpu_plan.md v9, 4.10 - proposed), RUN 2 OF 3 - PUSH, FALL AND RISE. The
+// fifteenth night's control (N15-1) with everything Simon asked for on Dec 21 ("get up smoothly and reliably after
+// getting shoved on the ground, and ... stumble realistically and keep standing when pushed just a bit"): run 1's
+// pushes; the trackers' RETURN LANE - 6 s lived on after a loss to rise, a return where it tracks again for half a
+// second (its episode going on), a quarter of the episodes begun lying under a standing reference; and run 3's get-up
+// database beside the minute, its leash from the standing frames. The all-round candidate.
+// THE QUESTION: does the return lane, on DynaFlow+ for the first time, teach it to come back - up from the floor, and
+// back to its reference after a shove - with the pushes and the get-ups' data together?
+// THE BAR (written before the run): a reading - the recovery probe (how many recover from each push speed, while
+// tracking) beside run 1's; G2's pushed line beside run 1's and N15-1's (0 to 1 of 32); the get-ups from limp falls
+// and from lying beside run 3's and N15-1's (22 and 29 of 32); the round lines' returns (drifted and fallen); and
+// G2's 5-step line and the tracking beside N15-1's.
 .{
     .task = .{
         .motion = .one_minute,
@@ -72,8 +78,7 @@
             .policy_window = 2,
             .replay_steps = 64,
             .warmup_decisions = 0,
-            // The task as NablaMimic's but for the pushes: an episode ends at its fall and restarts on the reference,
-            // drawn toward the stretches failing now; no blend, no fallen start, no life after a loss.
+            // The task as NablaMimic's but for the pushes and the return lane: no blend.
             // THE FOUNDATION's PUSHES (B5, as the fifth and eighth nights' trackers): half a push a second at random
             // moments, each 0.5 to 5 m/s along the floor, the top opening over 1.5 training hours, braked where the
             // characters do not come back.
@@ -85,9 +90,12 @@
                 .brake = .{ .come_back_bar = 0.6 },
             },
             .blends = .{},
-            .fallen_starts = .{},
-            .aftermath_steps = 0,
-            .return_steps = 0,
+            .fallen_starts = .{ .share = 0.25 },
+            // THE RETURN LANE (the trackers', eighth night): 6 s lived on after a loss - time to rise - and a RETURN
+            // where it tracks again for half a second, its episode going on; a quarter of the episodes begin lying,
+            // the reference a moment of the clip placed standing over the character.
+            .aftermath_steps = 180,
+            .return_steps = 15,
             .return_window_share = 0,
             .return_distance_weight = 0,
         },
@@ -101,7 +109,9 @@
         .stop_after_hours = 3.0,
         .save_minutes = 10,
         .judge = .{ .at_iterations = .{}, .every_iterations = 144 },
-        // The push probe off, as in DF8's rungs: the judgements beside the control's are the same.
-        .probe = .{ .speeds = .{} },
+        // THE RECOVERY PROBE ON (Simon, Dec 21: "keep standing when pushed just a bit"), at its own speeds: while
+        // tracking, a nudge of 0.5 m/s, a push of 1 that needs a step, then 1.5 and 2, four directions each - how
+        // many recover their tracking, how soon.
+        .probe = .{},
     },
 }

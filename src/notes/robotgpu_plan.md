@@ -560,14 +560,20 @@ and by a button (the trainer's push: a speed in a direction).
   with the minute's one get-up take; the dedicated get-up run (N15-3) rose from 7, on a fall's leash under half the
   control's (its clips' median root a lying one; `track.MetresFrom` built to measure it from the standing frames).
   N16-1 THE PUSHED CONTROL: N15-1 with the foundation's pushes (B5: 0.5 a second, 0.5 to 5 m/s, open over 1.5 h).
-  N16-2 BOTH: N15-1 with the pushes and the get-up database (four fallAndGetUp takes beside the minute, 20.8 min,
-      mirrored), the leash from the standing frames, its get-ups judged from lying and from limp falls.
+  N16-2 PUSH, FALL AND RISE (Simon, Dec 21, the goal: "get up smoothly and reliably after getting shoved on the
+      ground, and have him stumble realistically and keep standing when pushed just a bit"): N15-1 with the pushes, the
+      trackers' RETURN LANE on DynaFlow+ for the first time (6 s lived on after a loss, a return after half a second
+      tracking again, a quarter of the episodes begun lying under a standing reference - nothing in it moves the
+      reference inside a chunk: a return only counts, a fallen or drifted start places it at the start), and the
+      get-up database beside the minute with the standing leash.
   N16-3 THE MINUTE AND THE GET-UPS: N15-1 with the database and the standing leash alone.
   ORDER: 1, 2, 3, until 07:00 (3 hours of training each; the third cut by the deadline). Recipes, launcher and README:
   examples/geno_lab/recipes/sixteenth_night; queues zig-out/windows/ninth/night16_*; trainer geno_trainer_n16.exe (the
   tree at 4ee9c4e1); every recipe dry-run on it Dec 21 (exit 0; pushes at the foundation's in 1 and 2, off in 3; the
-  standing leash in 2 and 3). THE BARS (the recipes' heads): readings - G2's pushed line, the get-ups from limp falls
-  and from lying, G2's 5-step line and the tracking, each beside N15-1's.
+  standing leash in 2 and 3). Every run with THE RECOVERY PROBE on (while tracking: 0.5, 1, 1.5 and 2 m/s, four
+  directions each - how many recover their tracking): the "pushed just a bit" read run beside run. THE BARS (the
+  recipes' heads): readings - the recovery probe, G2's pushed line, the get-ups from limp falls and from lying, G2's
+  5-step line and the tracking, each beside N15-1's.
   N1 OPEN, asked: the night as proposed (RECOMMENDED - one change a run against a known control, Simon's push reactions
      first); or the paper's flow times (B8, deferred twice) in place of run 3.
 
@@ -1862,4 +1868,11 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   pushes; the get-up database with the standing leash; both), its launcher until 07:00, every recipe dry-run on
   tonight's trainer (geno_trainer_n16.exe, the tree at 4ee9c4e1) - 46 s, 227 s and 227 s, exit 0, the settings away
   from the foundation as written. Waits for Simon's "go" (N1).
+
+- Dec 21, 13:22: 4.10 REVISED for Simon's goal ("get up smoothly and reliably after getting shoved on the ground, and
+  have him stumble realistically and keep standing when pushed just a bit"): run 2 is now PUSH, FALL AND RISE - the
+  pushes, the trackers' return lane (aftermath 180 decisions, returns after 15, a quarter fallen starts under a
+  standing reference: read, no reference moved inside a chunk) and the get-up database with the standing leash; every
+  run with the recovery probe on. All three dry-run again on geno_trainer_n16.exe: 53 s, 240 s, 235 s, exit 0; the
+  probe on the learner's actor in each; the return lane at the foundation's in run 2 alone.
 
