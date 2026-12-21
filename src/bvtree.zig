@@ -1,21 +1,22 @@
-//! examples/zimr_raytracer_v2/bvh.zig - Pure-Zig Embree-class BVH builder,
-//! watertight ray-triangle intersectors, and independent brute-force oracle.
+//! src/bvtree.zig - Pure-Zig Embree-class BVTree spatial acceleration library
+//! (`z.bvtree` / `z.BVTree`), watertight ray-triangle intersectors, and oracle.
 //! Algorithms adapted from Intel Embree (Apache-2.0, Copyright Intel Corporation);
 //! see `LICENSE` at the repository root for full third-party attribution.
 //!
-//! Single source of truth shared directly between CPU builders/oracles and
-//! `rt_kernels.zig` (Vulkan SPIR-V + WebGPU WGSL + CPU twin): every core
-//! intersection function uses pure `f32` arithmetic (zero `f64`, zero FMA) so
-//! CPU and GPU execute the exact same watertight math.
+//! Single source of truth shared directly between CPU builders/picking/oracles
+//! and GPU compute kernels (`src/gpu/rt_kernels.zig` -> Vulkan SPIR-V, WebGPU
+//! WGSL, and CPU twin): every core intersection function uses pure `f32`
+//! arithmetic (zero `f64`, zero FMA) so CPU and GPU execute identical math.
 //!
-//! Flat, data-oriented, zero external dependencies. Reads top-to-bottom:
+//! Flat, data-oriented, zero external dependencies (`std` + `zm` only):
 //!   1. Constants, Axis, Bounds3, Geometry IR, Ray, Hit, and 32-byte Bvh2Node
 //!   2. Watertight Ray-Box & Ray-Triangle Math (fast/robust slab, Moller,
 //!      Modified Pluecker + stableTriangleNormal, pure-f32 Dekker Woop shear)
 //!   3. Brute-Force Reference Oracle (independent ground truth)
-//!   4. Adaptive 32-Bin SAH BVH2 Builder (Embree MEDIUM)
+//!   4. Embree Build Suite: LOW (Morton LBVH + radix + rotations), MEDIUM (SAH),
+//!      HIGH (16-bin spatial splits + presplits), REFIT, and Two-Level TLAS/BLAS
 //!   5. Iterative comptime-Specialized BVH2 & 8-Wide Quantized QBVH8 Traversal
-//!   6. Procedural Diagnostic Meshes (Displaced Grid & Cornell Box)
+//!   6. High-Level `BVTree` Facade, Level-Parallel `RefitSchedule`, & Showcase Meshes
 //!   7. Unit Tests & Independent Oracle Checks
 
 const std = @import("std");
@@ -45,10 +46,14 @@ const normalize3 = zm.normalize3;
 const splat = zm.splat;
 const sqrt = zm.sqrt;
 const vec = zm.vec;
+const vec4 = zm.vec4;
 const _f32 = zm._f32;
 const _u32 = zm._u32;
 const _i32 = zm._i32;
 const _u8 = zm._u8;
+const tau = zm.tau;
+const Ray = zm.Ray;
+const RayCollision = zm.RayCollision;
 
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
@@ -83,7 +88,7 @@ pub const max_object_bins: usize = 32;
 /// Number of uniform spatial split bins per axis in `HIGH` build quality (Embree `NUM_SPATIAL_BINS = 16`).
 pub const spatial_bin_count: usize = 16;
 
-/// Minimum child-overlap half-area (absolute and relative to parent) before
+/// Minimum child-overlap half-area (relative to `root_area` and `parent_area`) before
 /// `HIGH` quality evaluates triangle-clipping spatial splits (Embree defaults).
 pub const spatial_overlap_min_area: f32 = 5.0e-6;
 pub const spatial_overlap_ratio: f32 = 0.1;
@@ -104,19 +109,27 @@ pub const default_leaf_size: u32 = 4;
 /// Sentinel invalid primitive or instance index.
 pub const invalid_id: u32 = maxInt(u32);
 
-/// GPU storage stride constants (in 32-bit words), imported directly by
+/// GPU storage stride constants (in 32-bit words / Vec4s), imported directly by
 /// `rt_kernels.zig` so host packers and GPU shaders can never drift apart.
 pub const bvh2_node_words: u32 = 8;
 pub const qbvh8_node_words: u32 = 24;
 pub const qbvh8_branching: usize = 8;
 pub const tri_vertex_words: u32 = 9;
 pub const tri_meta_words: u32 = 2;
+pub const instance_vec4s: u32 = 4;
 
 /// Bitmask for `Bvh2Node.prim_count_and_flags`: bits [0..29] hold primitive count.
 pub const bvh2_prim_count_mask: u32 = 0x3FFF_FFFF;
 
 /// Bit [30] of `Bvh2Node.prim_count_and_flags`: marks a TLAS instance leaf.
 pub const bvh2_tlas_leaf_bit: u32 = 1 << 30;
+
+/// Bit [0] of `Qbvh8Node.flags`: marks a TLAS node whose leaf slots reference
+/// `Buffers.instances` instead of `Buffers.prims`.
+pub const qbvh8_flag_tlas: u32 = 1 << 0;
+
+/// Default 8-bit visibility mask enabling an instance for all ray classes.
+pub const default_instance_mask: u32 = 0xFF;
 
 /// `Qbvh8Node` slot metadata encoding (CWBVH / Ylitie 2017):
 ///   - `0x00`: empty slot
@@ -369,6 +382,7 @@ pub const Hit = struct {
     geom_id: u32,
     prim_id: u32,
     material_id: u32,
+    instance_id: u32 = invalid_id,
 };
 
 /// Per-ray traversal counters for diagnostics, heatmaps, and quality verification.
@@ -556,6 +570,15 @@ pub const Bvh2Node = extern struct {
         };
     }
 
+    pub inline fn setBounds(self: *Bvh2Node, box: Bounds3) void {
+        self.lower_x = box.lower[0];
+        self.lower_y = box.lower[1];
+        self.lower_z = box.lower[2];
+        self.upper_x = box.upper[0];
+        self.upper_y = box.upper[1];
+        self.upper_z = box.upper[2];
+    }
+
     /// Encode into 8 raw `u32` words matching `rt_kernels.Buffers.nodes`.
     pub fn toWords(self: Bvh2Node) [bvh2_node_words]u32 {
         return .{
@@ -666,6 +689,33 @@ pub const Bvh2 = struct {
             out_meta_words[meta_base + 1] = (tri.material_id & 0xFFFF) | ((tri.geom_id & 0xFFFF) << 16);
         }
     }
+
+    /// Pack only the reordered triangle vertex positions `(v0, v1, v2)` from `updated_tris`
+    /// into `out_prim_words` without touching CPU node bounds - used by GPU bottom-up refit.
+    pub fn packUpdatedPrimVerts(
+        self: *Bvh2,
+        updated_tris: []const Triangle,
+        out_prim_words: []u32,
+    ) void {
+        const vert_stride: usize = tri_vertex_words;
+        assert(out_prim_words.len >= self.prims.len * vert_stride, @src());
+        for (self.prims, 0..) |*tri, tri_idx| {
+            const src: Triangle = updated_tris[tri.prim_id];
+            tri.v0 = src.v0;
+            tri.v1 = src.v1;
+            tri.v2 = src.v2;
+            const vert_base: usize = tri_idx * vert_stride;
+            out_prim_words[vert_base + 0] = @bitCast(src.v0[0]);
+            out_prim_words[vert_base + 1] = @bitCast(src.v0[1]);
+            out_prim_words[vert_base + 2] = @bitCast(src.v0[2]);
+            out_prim_words[vert_base + 3] = @bitCast(src.v1[0]);
+            out_prim_words[vert_base + 4] = @bitCast(src.v1[1]);
+            out_prim_words[vert_base + 5] = @bitCast(src.v1[2]);
+            out_prim_words[vert_base + 6] = @bitCast(src.v2[0]);
+            out_prim_words[vert_base + 7] = @bitCast(src.v2[1]);
+            out_prim_words[vert_base + 8] = @bitCast(src.v2[2]);
+        }
+    }
 };
 
 // ============================================================================
@@ -677,8 +727,10 @@ pub const Bvh2 = struct {
 ///
 /// Educational baseline: algebraically rewrites `(bound - origin) * inv_dir` as
 /// `bound * inv_dir + (-origin * inv_dir)` (one multiply-add per bound). That is
-/// fast, but when `origin` is far from the box or a ray skims a shared plane,
-/// rounding in `origin * inv_dir` can shrink `[t_enter, t_exit]` and miss a hit.
+/// fast, but when `origin` is far from the box both products grow large and cancel:
+/// e.g. `O_x = 10000.0, lower_x = 10000.5, D_x = 0.0003` (`inv_dir = 3333.3333`)
+/// yields `33335000.0 - 33333332.0 = 1668.0` instead of the true `1666.6666`
+/// (off by +1.33 units!), falsely missing a box whose other slab exits at `1667.5`.
 pub fn intersectSlabFast(
     trav: TravRay,
     lower: Vec,
@@ -703,14 +755,15 @@ pub fn intersectSlabFast(
 /// enhanced with exact analytic handling for axis-parallel rays (`dir[axis] == 0`).
 ///
 /// Guarantees ZERO false misses (for `t_near >= 0`):
-///   1. Never uses the FMA shortcut `bound * inv_dir - origin * inv_dir`; subtracts
-///      `origin` first so cancellation happens before multiplication.
+///   1. Never uses `bound * inv_dir - origin * inv_dir`; subtracts `origin` first
+///      (e.g. `10000.5 - 10000.0 = 0.5`, exact with zero bits lost before scaling).
 ///   2. Widens the interval with `(1 - 3*ulp)` on near planes and `(1 + 3*ulp)` on
-///      far planes (Ize 2013): when `origin` is inside the box, `axis_t_enter < 0`
-///      gets clamped to `t_near >= 0`, while `axis_t_exit > 0` widens outward.
-///   3. Tests `dir[axis] == 0.0` analytically (`origin in [lower, upper]`) so a ray
-///      traveling directly along a box face (like a camera center ray on `x == 0`)
-///      never gets falsely rejected with `t_exit = (upper - origin) * 1e18 = 0`.
+///      far planes (Ize 2013): bracketing the true `1666.6666` cleanly inside
+///      `[1666.6660, 1666.6672]` so rounding can never produce a false miss.
+///   3. Tests `dir[axis] == 0.0` analytically (`origin in [lower, upper]`): with
+///      `origin_x = upper_x = 1.0, D_x = 0.0`, `zeroFix` alone would give
+///      `t_exit = (1.0 - 1.0) * 1e18 = 0.0 < t_near` (false miss); the analytic
+///      check keeps `[t_near, t_far]` intact.
 pub fn intersectSlabRobust(
     trav: TravRay,
     lower: Vec,
@@ -858,11 +911,11 @@ pub fn intersectTriangleMoeller(
 /// (`kernels/geometry/triangle_intersector_pluecker.h:79-117`).
 ///
 /// Shifts all three vertices so the ray origin sits at `(0, 0, 0)`, then evaluates
-/// each edge's signed tetrahedral volume using `(p_a - p_b) x (p_a + p_b) == 2*(p_b x p_a)`.
-/// Because `p_a + p_b` is commutative and `p_a - p_b` negates cleanly on swap, a
-/// reversed shared edge on the neighboring triangle evaluates to the exact bit-negated
-/// Pluecker volume - eliminating shared-edge cracks. Adding a `1-ULP * |volume_sum|`
-/// guard band prevents grazing edges from falling through due to final dot rounding.
+/// each edge's signed tetrahedral volume using `(p_a - p_b) x (p_a + p_b) == 2*(p_a x p_b)`.
+/// Because `p_a + p_b == p_b + p_a` and `p_a - p_b == -(p_b - p_a)` bit-exactly in
+/// IEEE-754, a reversed shared edge on the neighboring triangle evaluates to the exact
+/// bit-negated Pluecker volume - eliminating shared-edge cracks. An outward
+/// `1-ULP * |volume_sum|` guard band trades a tiny ~1-ULP seam overlap for zero misses.
 pub fn intersectTrianglePluecker(
     comptime cull: BackfaceCull,
     ray: TraceRay,
@@ -943,16 +996,15 @@ inline fn twoProductErrorF32(a: f32, b: f32, rounded_product: f32) f32 {
     return mid_residual + (a_lo * b_lo);
 }
 
-/// Exact pure-`f32` compensated difference of products `a * b - c * d`.
+/// Pure-`f32` compensated difference of products `a * b - c * d`.
 ///
-/// Replaces the `f64` fallback in Woop, Benthin & Wald (2013) Section 3.3 so the
-/// watertight 2x2 edge tie-break runs identically on CPU, Vulkan SPIR-V, and
-/// WebGPU WGSL (where `f64` does not exist):
-///   - When `fl(a * b) == fl(c * d)`, the rounded products cancel to `0.0` and
-///     `err(a, b) - err(c, d)` reveals the exact mathematical sign of `a*b - c*d`.
-///   - Because `err(x, y)` equals the exact real error `x*y - fl(x*y)`, it is
-///     strictly commutative (`err(x, y) == err(y, x)`), guaranteeing bit-exact
-///     antisymmetry across reversed shared edges: `diff(a, b, c, d) == -diff(d, c, b, a)`.
+/// Invariant: returns a float whose sign is the exact mathematical sign of `a*b - c*d`,
+/// and satisfies `exactDiffOfProductsF32(a, b, c, d) == -exactDiffOfProductsF32(d, c, b, a)`
+/// bit-exactly across reversed shared edges (replacing Woop 2013 Section 3.3's `f64`
+/// fallback so the tie-break runs identically on CPU, Vulkan SPIR-V, and WebGPU WGSL).
+///
+/// When `fl(a * b) == fl(c * d)`, the rounded products cancel to `0.0` and the exact
+/// Veltkamp-split product errors `err(a, b) - err(c, d)` equal the exact real difference.
 pub fn exactDiffOfProductsF32(a: f32, b: f32, c: f32, d: f32) f32 {
     const prod_ab: f32 = a * b;
     const prod_cd: f32 = c * d;
@@ -4112,6 +4164,1780 @@ pub fn traceQbvh8(
 }
 
 // ============================================================================
+// 5b. Two-Level TLAS / BLAS Instancing (Affine3, Shared BLAS, TLAS REFIT)
+// ============================================================================
+
+/// Row-major 3x4 affine transformation `P' = A * P + t` stored as three 4-lane
+/// rows `(m_r0, m_r1, m_r2, t_r)`. Pure `f32` and shader-safe so CPU builders,
+/// world-space oracles, and GPU compute traversal execute the exact same math.
+pub const Affine3 = struct {
+    row0: Vec,
+    row1: Vec,
+    row2: Vec,
+
+    pub const identity: Affine3 = .{
+        .row0 = vec4(1.0, 0.0, 0.0, 0.0),
+        .row1 = vec4(0.0, 1.0, 0.0, 0.0),
+        .row2 = vec4(0.0, 0.0, 1.0, 0.0),
+    };
+
+    pub fn fromTranslation(t: Vec) Affine3 {
+        return .{
+            .row0 = vec4(1.0, 0.0, 0.0, t[0]),
+            .row1 = vec4(0.0, 1.0, 0.0, t[1]),
+            .row2 = vec4(0.0, 0.0, 1.0, t[2]),
+        };
+    }
+
+    pub fn fromScale(s: Vec) Affine3 {
+        return .{
+            .row0 = vec4(s[0], 0.0, 0.0, 0.0),
+            .row1 = vec4(0.0, s[1], 0.0, 0.0),
+            .row2 = vec4(0.0, 0.0, s[2], 0.0),
+        };
+    }
+
+    pub fn fromRotationX(angle_rad: f32) Affine3 {
+        const c: f32 = @cos(angle_rad);
+        const s: f32 = @sin(angle_rad);
+        return .{
+            .row0 = vec4(1.0, 0.0, 0.0, 0.0),
+            .row1 = vec4(0.0, c, -s, 0.0),
+            .row2 = vec4(0.0, s, c, 0.0),
+        };
+    }
+
+    pub fn fromRotationY(angle_rad: f32) Affine3 {
+        const c: f32 = @cos(angle_rad);
+        const s: f32 = @sin(angle_rad);
+        return .{
+            .row0 = vec4(c, 0.0, s, 0.0),
+            .row1 = vec4(0.0, 1.0, 0.0, 0.0),
+            .row2 = vec4(-s, 0.0, c, 0.0),
+        };
+    }
+
+    pub fn fromRotationZ(angle_rad: f32) Affine3 {
+        const c: f32 = @cos(angle_rad);
+        const s: f32 = @sin(angle_rad);
+        return .{
+            .row0 = vec4(c, -s, 0.0, 0.0),
+            .row1 = vec4(s, c, 0.0, 0.0),
+            .row2 = vec4(0.0, 0.0, 1.0, 0.0),
+        };
+    }
+
+    /// Compose `a * b` (applies transform `b` first, then `a`).
+    pub fn mul(a: Affine3, b: Affine3) Affine3 {
+        const b0: Vec = b.row0;
+        const b1: Vec = b.row1;
+        const b2: Vec = b.row2;
+
+        const r0: Vec = vec4(
+            a.row0[0] * b0[0] + a.row0[1] * b1[0] + a.row0[2] * b2[0],
+            a.row0[0] * b0[1] + a.row0[1] * b1[1] + a.row0[2] * b2[1],
+            a.row0[0] * b0[2] + a.row0[1] * b1[2] + a.row0[2] * b2[2],
+            a.row0[0] * b0[3] + a.row0[1] * b1[3] + a.row0[2] * b2[3] + a.row0[3],
+        );
+        const r1: Vec = vec4(
+            a.row1[0] * b0[0] + a.row1[1] * b1[0] + a.row1[2] * b2[0],
+            a.row1[0] * b0[1] + a.row1[1] * b1[1] + a.row1[2] * b2[1],
+            a.row1[0] * b0[2] + a.row1[1] * b1[2] + a.row1[2] * b2[2],
+            a.row1[0] * b0[3] + a.row1[1] * b1[3] + a.row1[2] * b2[3] + a.row1[3],
+        );
+        const r2: Vec = vec4(
+            a.row2[0] * b0[0] + a.row2[1] * b1[0] + a.row2[2] * b2[0],
+            a.row2[0] * b0[1] + a.row2[1] * b1[1] + a.row2[2] * b2[1],
+            a.row2[0] * b0[2] + a.row2[1] * b1[2] + a.row2[2] * b2[2],
+            a.row2[0] * b0[3] + a.row2[1] * b1[3] + a.row2[2] * b2[3] + a.row2[3],
+        );
+        return .{ .row0 = r0, .row1 = r1, .row2 = r2 };
+    }
+
+    /// Build `T * Rz * Ry * Rx * S` from translation, XYZ Euler angles (radians), and scale.
+    pub fn fromTrs(translation: Vec, rot_xyz: Vec, scale: Vec) Affine3 {
+        const rx_s: Affine3 = mul(fromRotationX(rot_xyz[0]), fromScale(scale));
+        const ryx_s: Affine3 = mul(fromRotationY(rot_xyz[1]), rx_s);
+        const rzyx_s: Affine3 = mul(fromRotationZ(rot_xyz[2]), ryx_s);
+        return mul(fromTranslation(translation), rzyx_s);
+    }
+
+    /// Determinant of the upper-left 3x3 linear block `A`.
+    /// Negative determinant indicates a mirrored (handedness-flipping) instance.
+    pub fn determinant3(self: Affine3) f32 {
+        const m00: f32 = self.row0[0];
+        const m01: f32 = self.row0[1];
+        const m02: f32 = self.row0[2];
+        const m10: f32 = self.row1[0];
+        const m11: f32 = self.row1[1];
+        const m12: f32 = self.row1[2];
+        const m20: f32 = self.row2[0];
+        const m21: f32 = self.row2[1];
+        const m22: f32 = self.row2[2];
+        return m00 * (m11 * m22 - m12 * m21) -
+            m01 * (m10 * m22 - m12 * m20) +
+            m02 * (m10 * m21 - m11 * m20);
+    }
+
+    /// Exact cofactor inverse of an arbitrary invertible 3x4 affine matrix
+    /// (handles non-uniform scales, shears, rotations, and negative-det mirrors).
+    pub fn invert(self: Affine3) Affine3 {
+        const m00: f32 = self.row0[0];
+        const m01: f32 = self.row0[1];
+        const m02: f32 = self.row0[2];
+        const tx: f32 = self.row0[3];
+
+        const m10: f32 = self.row1[0];
+        const m11: f32 = self.row1[1];
+        const m12: f32 = self.row1[2];
+        const ty: f32 = self.row1[3];
+
+        const m20: f32 = self.row2[0];
+        const m21: f32 = self.row2[1];
+        const m22: f32 = self.row2[2];
+        const tz: f32 = self.row2[3];
+
+        const c00: f32 = m11 * m22 - m12 * m21;
+        const c01: f32 = m02 * m21 - m01 * m22;
+        const c02: f32 = m01 * m12 - m02 * m11;
+
+        const c10: f32 = m12 * m20 - m10 * m22;
+        const c11: f32 = m00 * m22 - m02 * m20;
+        const c12: f32 = m02 * m10 - m00 * m12;
+
+        const c20: f32 = m10 * m21 - m11 * m20;
+        const c21: f32 = m01 * m20 - m00 * m21;
+        const c22: f32 = m00 * m11 - m01 * m10;
+
+        const det: f32 = m00 * c00 + m01 * c10 + m02 * c20;
+        if (@abs(det) < 1.0e-24) {
+            return identity;
+        }
+        const inv_det: f32 = 1.0 / det;
+
+        const inv00: f32 = c00 * inv_det;
+        const inv01: f32 = c01 * inv_det;
+        const inv02: f32 = c02 * inv_det;
+        const inv10: f32 = c10 * inv_det;
+        const inv11: f32 = c11 * inv_det;
+        const inv12: f32 = c12 * inv_det;
+        const inv20: f32 = c20 * inv_det;
+        const inv21: f32 = c21 * inv_det;
+        const inv22: f32 = c22 * inv_det;
+
+        return .{
+            .row0 = vec4(inv00, inv01, inv02, -(inv00 * tx + inv01 * ty + inv02 * tz)),
+            .row1 = vec4(inv10, inv11, inv12, -(inv10 * tx + inv11 * ty + inv12 * tz)),
+            .row2 = vec4(inv20, inv21, inv22, -(inv20 * tx + inv21 * ty + inv22 * tz)),
+        };
+    }
+
+    /// Transform a 3D point `A * p + t`.
+    pub inline fn transformPoint(self: Affine3, p: Vec) Vec {
+        return vec(
+            self.row0[0] * p[0] + self.row0[1] * p[1] + self.row0[2] * p[2] + self.row0[3],
+            self.row1[0] * p[0] + self.row1[1] * p[1] + self.row1[2] * p[2] + self.row1[3],
+            self.row2[0] * p[0] + self.row2[1] * p[1] + self.row2[2] * p[2] + self.row2[3],
+        );
+    }
+
+    /// Transform a 3D direction vector `A * v` WITHOUT normalizing so parametric
+    /// ray distance `t` remains strictly invariant across scaled instances.
+    pub inline fn transformVector(self: Affine3, v: Vec) Vec {
+        return vec(
+            self.row0[0] * v[0] + self.row0[1] * v[1] + self.row0[2] * v[2],
+            self.row1[0] * v[0] + self.row1[1] * v[1] + self.row1[2] * v[2],
+            self.row2[0] * v[0] + self.row2[1] * v[1] + self.row2[2] * v[2],
+        );
+    }
+
+    /// Transform a world-space ray into object space using `world_to_obj`.
+    /// Leaves `dir` unnormalized so `t_near` and `t_far` stay in world units.
+    pub inline fn transformRay(self: Affine3, ray: TraceRay) TraceRay {
+        return .{
+            .origin = self.transformPoint(ray.origin),
+            .dir = self.transformVector(ray.dir),
+            .t_near = ray.t_near,
+            .t_far = ray.t_far,
+        };
+    }
+
+    /// Transform an object-space geometric normal into world space using the
+    /// inverse-transpose `(A^-1)^T * n * det_sign` directly from `world_to_obj`
+    /// (zero extra GPU normal matrix needed; exact under non-uniform scale, shear,
+    /// and negative-determinant mirror reflections).
+    pub inline fn transformNormalFromInverse(
+        world_to_obj: Affine3,
+        obj_normal: Vec,
+        det_sign: f32,
+    ) Vec {
+        const nx: f32 = world_to_obj.row0[0] * obj_normal[0] +
+            world_to_obj.row1[0] * obj_normal[1] +
+            world_to_obj.row2[0] * obj_normal[2];
+        const ny: f32 = world_to_obj.row0[1] * obj_normal[0] +
+            world_to_obj.row1[1] * obj_normal[1] +
+            world_to_obj.row2[1] * obj_normal[2];
+        const nz: f32 = world_to_obj.row0[2] * obj_normal[0] +
+            world_to_obj.row1[2] * obj_normal[1] +
+            world_to_obj.row2[2] * obj_normal[2];
+        return vec(nx * det_sign, ny * det_sign, nz * det_sign);
+    }
+
+    /// Arvo's exact 18-multiply world-space AABB of an affine-transformed box.
+    pub fn transformBounds(self: Affine3, box: Bounds3) Bounds3 {
+        if (box.isEmpty()) {
+            return Bounds3.empty;
+        }
+        const rows: [3]Vec = .{ self.row0, self.row1, self.row2 };
+        var lo: [3]f32 = undefined;
+        var hi: [3]f32 = undefined;
+        inline for (0..3) |r| {
+            var r_lo: f32 = rows[r][3];
+            var r_hi: f32 = rows[r][3];
+            inline for (0..3) |c| {
+                const a: f32 = rows[r][c] * box.lower[c];
+                const b: f32 = rows[r][c] * box.upper[c];
+                r_lo += @min(a, b);
+                r_hi += @max(a, b);
+            }
+            lo[r] = r_lo;
+            hi[r] = r_hi;
+        }
+        return .{
+            .lower = vec(lo[0], lo[1], lo[2]),
+            .upper = vec(hi[0], hi[1], hi[2]),
+        };
+    }
+};
+
+/// CPU scene instance referencing one shared BLAS mesh with an affine world transform,
+/// per-instance material override, and 8-bit visibility mask.
+pub const Instance = struct {
+    obj_to_world: Affine3 = Affine3.identity,
+    world_to_obj: Affine3 = Affine3.identity,
+    det_sign: f32 = 1.0,
+    blas_index: u32 = 0,
+    instance_id: u32 = 0,
+    /// `0` keeps the triangle's own `material_id`; `m + 1` overrides with material `m`.
+    material_override: u32 = 0,
+    mask: u32 = default_instance_mask,
+
+    pub fn init(
+        obj_to_world: Affine3,
+        blas_index: u32,
+        instance_id: u32,
+        material_override: u32,
+        mask: u32,
+    ) Instance {
+        const det: f32 = obj_to_world.determinant3();
+        return .{
+            .obj_to_world = obj_to_world,
+            .world_to_obj = obj_to_world.invert(),
+            .det_sign = if (det < 0.0) -1.0 else 1.0,
+            .blas_index = blas_index,
+            .instance_id = instance_id,
+            .material_override = material_override,
+            .mask = mask & 0xFF,
+        };
+    }
+
+    /// Update the instance's transform in place (recomputing exact inverse + det sign)
+    /// for live zero-allocation TLAS `REFIT` animation.
+    pub fn setTransform(self: *Instance, obj_to_world: Affine3) void {
+        const det: f32 = obj_to_world.determinant3();
+        self.obj_to_world = obj_to_world;
+        self.world_to_obj = obj_to_world.invert();
+        self.det_sign = if (det < 0.0) -1.0 else 1.0;
+    }
+};
+
+/// Compact 64-byte (4 x `Vec`, 1 cache line) GPU instance record stored in
+/// `rt_kernels.Buffers.instances`. Encodes all integer fields as exact normal
+/// `f32` values (`< 2^24`) to eliminate subnormal flush-to-zero (FTZ) hazards
+/// across WebGPU and native Vulkan hardware.
+pub const GpuInstance = struct {
+    world_to_obj: Affine3,
+    blas_root_node: u32,
+    material_override: u32,
+    instance_id: u32,
+    mask: u32,
+    det_sign: f32,
+
+    pub fn pack(self: GpuInstance) [instance_vec4s]Vec {
+        const root_f: f32 = if (self.blas_root_node == invalid_id) -1.0 else _f32(self.blas_root_node);
+        const signed_mask: f32 = self.det_sign * _f32(self.mask & 0xFF);
+        return .{
+            self.world_to_obj.row0,
+            self.world_to_obj.row1,
+            self.world_to_obj.row2,
+            vec4(root_f, _f32(self.material_override), _f32(self.instance_id), signed_mask),
+        };
+    }
+
+    pub inline fn unpack(v0: Vec, v1: Vec, v2: Vec, v3: Vec) GpuInstance {
+        const root_idx: u32 = if (v3[0] < 0.0) invalid_id else @trunc(v3[0]);
+        const mat_ovr: u32 = @trunc(@max(v3[1], 0.0));
+        const inst_id: u32 = @trunc(@max(v3[2], 0.0));
+        const det_sign: f32 = if (v3[3] < 0.0) -1.0 else 1.0;
+        const mask: u32 = @trunc(@abs(v3[3]));
+        return .{
+            .world_to_obj = .{ .row0 = v0, .row1 = v1, .row2 = v2 },
+            .blas_root_node = root_idx,
+            .material_override = mat_ovr,
+            .instance_id = inst_id,
+            .mask = mask,
+            .det_sign = det_sign,
+        };
+    }
+};
+
+/// Compute a tight conservative world-space AABB for one `Instance` of a `BVH2` BLAS.
+/// Transforms the two direct children of an internal BLAS root when available
+/// (tighter than transforming the root box alone for rotated/diagonal meshes).
+pub fn computeInstanceWorldBoundsBvh2(inst: Instance, blas: Bvh2) Bounds3 {
+    if (blas.nodes.len == 0) {
+        const p: Vec = inst.obj_to_world.transformPoint(vec(0.0, 0.0, 0.0));
+        return .{ .lower = p, .upper = p };
+    }
+    const root: Bvh2Node = blas.nodes[0];
+    if (root.isLeaf()) {
+        return inst.obj_to_world.transformBounds(root.bounds());
+    }
+    const left_idx: usize = root.first_child_or_prim;
+    const left_box: Bounds3 = inst.obj_to_world.transformBounds(blas.nodes[left_idx].bounds());
+    const right_box: Bounds3 = inst.obj_to_world.transformBounds(blas.nodes[left_idx + 1].bounds());
+    return Bounds3.merge(left_box, right_box);
+}
+
+/// Compute a tight conservative world-space AABB for one `Instance` of a `QBVH8` BLAS.
+/// Merges the transformed world boxes of the BLAS root's valid children (<= 8 boxes, O(1)),
+/// dramatically tightening bounds for rotated meshes compared to transforming the root box alone.
+pub fn computeInstanceWorldBoundsQbvh8(inst: Instance, blas: Qbvh8) Bounds3 {
+    if (blas.nodes.len == 0) {
+        const p: Vec = inst.obj_to_world.transformPoint(vec(0.0, 0.0, 0.0));
+        return .{ .lower = p, .upper = p };
+    }
+    const root: Qbvh8Node = blas.nodes[0];
+    var world_box: Bounds3 = Bounds3.empty;
+    var slot: u32 = 0;
+    while (slot < qbvh8_branching) : (slot += 1) {
+        if (root.slotMeta(slot) == qbvh8_meta_empty) {
+            break;
+        }
+        world_box.extend(inst.obj_to_world.transformBounds(root.slotBounds(slot)));
+    }
+    if (world_box.isEmpty()) {
+        return inst.obj_to_world.transformBounds(blas.root_bounds);
+    }
+    return world_box;
+}
+
+/// Built binary Top-Level Acceleration Structure (`BVH2` TLAS) over scene instances.
+pub const TlasBvh2 = struct {
+    nodes: []Bvh2Node,
+    ordered_instances: []Instance,
+    /// Maps `ordered_instances[k]` back to its original caller slice index for O(N) `REFIT`.
+    src_indices: []u32,
+    root_bounds: Bounds3,
+    stats: BuildStats,
+
+    pub fn deinit(self: *TlasBvh2, gpa: Allocator) void {
+        gpa.free(self.nodes);
+        gpa.free(self.ordered_instances);
+        gpa.free(self.src_indices);
+        self.* = undefined;
+    }
+};
+
+/// Built 8-wide quantized Top-Level Acceleration Structure (`QBVH8` TLAS) over scene instances.
+pub const TlasQbvh8 = struct {
+    nodes: []Qbvh8Node,
+    ordered_instances: []Instance,
+    /// Maps `ordered_instances[k]` back to its original caller slice index for O(N) `REFIT`.
+    src_indices: []u32,
+    root_bounds: Bounds3,
+    stats: BuildStats,
+
+    pub fn deinit(self: *TlasQbvh8, gpa: Allocator) void {
+        gpa.free(self.nodes);
+        gpa.free(self.ordered_instances);
+        gpa.free(self.src_indices);
+        self.* = undefined;
+    }
+};
+
+/// Recursive SAH builder for `TlasBvh2` (every leaf carries `bvh2_tlas_leaf_bit`,
+/// preferring 1 instance per leaf so rays transform into a BLAS only on a tight hit).
+const TlasBvh2Builder = struct {
+    gpa: Allocator,
+    src_instances: []const Instance,
+    config: BuildConfig,
+    nodes: ArrayList(Bvh2Node),
+    ordered_instances: ArrayList(Instance),
+    src_indices: ArrayList(u32),
+
+    fn buildNode(
+        self: *TlasBvh2Builder,
+        node_idx: u32,
+        refs: []PrimRef,
+        geom_bounds: Bounds3,
+        cent_bounds: Bounds3,
+        depth: u32,
+    ) Allocator.Error!void {
+        const count: u32 = _u32(refs.len);
+        if (count <= 1 or depth >= max_build_depth) {
+            try self.makeLeaf(node_idx, refs, geom_bounds);
+            return;
+        }
+
+        const split: ObjectSplit = findBestObjectSplit(refs, cent_bounds, self.config);
+        var left_geom: Bounds3 = Bounds3.empty;
+        var left_cent: Bounds3 = Bounds3.empty;
+        var right_geom: Bounds3 = Bounds3.empty;
+        var right_cent: Bounds3 = Bounds3.empty;
+        var split_mid: usize = 0;
+
+        if (split.valid) {
+            split_mid = partitionRefs(refs, split, &left_geom, &left_cent, &right_geom, &right_cent);
+        }
+        if (split_mid == 0 or split_mid == refs.len) {
+            split_mid = splitFallbackMedian(refs, &left_geom, &left_cent, &right_geom, &right_cent);
+        }
+
+        var left_refs: []PrimRef = refs[0..split_mid];
+        var right_refs: []PrimRef = refs[split_mid..];
+        if (right_refs.len > left_refs.len) {
+            const tmp_r: []PrimRef = left_refs;
+            left_refs = right_refs;
+            right_refs = tmp_r;
+            const tmp_g: Bounds3 = left_geom;
+            left_geom = right_geom;
+            right_geom = tmp_g;
+            const tmp_c: Bounds3 = left_cent;
+            left_cent = right_cent;
+            right_cent = tmp_c;
+        }
+
+        const left_child: u32 = _u32(self.nodes.items.len);
+        try self.nodes.appendNTimes(self.gpa, Bvh2Node.packInternal(Bounds3.empty, 0), 2);
+        self.nodes.items[node_idx] = Bvh2Node.packInternal(geom_bounds, left_child);
+
+        try self.buildNode(left_child, left_refs, left_geom, left_cent, depth + 1);
+        try self.buildNode(left_child + 1, right_refs, right_geom, right_cent, depth + 1);
+    }
+
+    fn makeLeaf(
+        self: *TlasBvh2Builder,
+        node_idx: u32,
+        refs: []const PrimRef,
+        geom_bounds: Bounds3,
+    ) Allocator.Error!void {
+        const first_inst: u32 = _u32(self.ordered_instances.items.len);
+        for (refs) |ref| {
+            try self.ordered_instances.append(self.gpa, self.src_instances[ref.prim_index]);
+            try self.src_indices.append(self.gpa, ref.prim_index);
+        }
+        self.nodes.items[node_idx] = Bvh2Node.packLeaf(geom_bounds, first_inst, _u32(refs.len), true);
+    }
+};
+
+/// Build a binary `BVH2` TLAS over `instances` referencing `blases`.
+/// Preserves strict `parent_idx < child_idx` order so `refitTlasBvh2` runs in one reverse pass.
+pub fn buildTlasBvh2(
+    gpa: Allocator,
+    blases: []const Bvh2,
+    instances: []const Instance,
+    config: BuildConfig,
+) Allocator.Error!TlasBvh2 {
+    if (instances.len == 0) {
+        return .{
+            .nodes = &.{},
+            .ordered_instances = &.{},
+            .src_indices = &.{},
+            .root_bounds = Bounds3.empty,
+            .stats = .{},
+        };
+    }
+
+    var scratch_arena: ArenaAllocator = .init(gpa);
+    defer scratch_arena.deinit();
+    const scratch: Allocator = scratch_arena.allocator();
+
+    const refs: []PrimRef = try scratch.alloc(PrimRef, instances.len);
+    var root_geom: Bounds3 = Bounds3.empty;
+    var root_cent: Bounds3 = Bounds3.empty;
+    for (instances, 0..) |inst, i| {
+        const world_box: Bounds3 = computeInstanceWorldBoundsBvh2(inst, blases[inst.blas_index]);
+        refs[i] = .{ .bounds = world_box, .prim_index = _u32(i) };
+        root_geom.extend(world_box);
+        root_cent.extendPoint(world_box.center2());
+    }
+
+    var tlas_cfg: BuildConfig = config;
+    tlas_cfg.max_leaf_prims = 1;
+    tlas_cfg.sah_block_size = 1;
+
+    var builder: TlasBvh2Builder = .{
+        .gpa = gpa,
+        .src_instances = instances,
+        .config = tlas_cfg,
+        .nodes = .empty,
+        .ordered_instances = .empty,
+        .src_indices = .empty,
+    };
+    errdefer builder.nodes.deinit(gpa);
+    errdefer builder.ordered_instances.deinit(gpa);
+    errdefer builder.src_indices.deinit(gpa);
+
+    try builder.nodes.ensureTotalCapacity(gpa, instances.len * 2);
+    try builder.ordered_instances.ensureTotalCapacity(gpa, instances.len);
+    try builder.src_indices.ensureTotalCapacity(gpa, instances.len);
+    try builder.nodes.append(gpa, Bvh2Node.packInternal(root_geom, 0));
+
+    try builder.buildNode(0, refs, root_geom, root_cent, 0);
+
+    const nodes_slice: []Bvh2Node = try builder.nodes.toOwnedSlice(gpa);
+    errdefer gpa.free(nodes_slice);
+    const inst_slice: []Instance = try builder.ordered_instances.toOwnedSlice(gpa);
+    errdefer gpa.free(inst_slice);
+    const src_slice: []u32 = try builder.src_indices.toOwnedSlice(gpa);
+
+    return .{
+        .nodes = nodes_slice,
+        .ordered_instances = inst_slice,
+        .src_indices = src_slice,
+        .root_bounds = nodes_slice[0].bounds(),
+        .stats = computeBvh2Stats(nodes_slice, _u32(instances.len), tlas_cfg),
+    };
+}
+
+/// Zero-stack, zero-allocation dynamic `BVH2` TLAS refit (`REFIT`).
+/// Updates instance transforms from `updated_instances` and propagates tight world
+/// AABBs bottom-up in one reverse linear pass (`nodes.len - 1 .. 0`) without touching any BLAS.
+pub fn refitTlasBvh2(
+    tlas: *TlasBvh2,
+    blases: []const Bvh2,
+    updated_instances: []const Instance,
+) void {
+    if (tlas.nodes.len == 0) {
+        return;
+    }
+    for (tlas.ordered_instances, 0..) |*dst, k| {
+        dst.* = updated_instances[tlas.src_indices[k]];
+    }
+
+    var idx: usize = tlas.nodes.len;
+    while (idx > 0) {
+        idx -= 1;
+        const node: *Bvh2Node = &tlas.nodes[idx];
+        var box: Bounds3 = Bounds3.empty;
+        if (node.isLeaf()) {
+            const first: usize = node.first_child_or_prim;
+            const count: usize = node.primCount();
+            for (tlas.ordered_instances[first .. first + count]) |inst| {
+                box.extend(computeInstanceWorldBoundsBvh2(inst, blases[inst.blas_index]));
+            }
+        } else {
+            const left_idx: usize = node.first_child_or_prim;
+            box = Bounds3.merge(tlas.nodes[left_idx].bounds(), tlas.nodes[left_idx + 1].bounds());
+        }
+        node.setBounds(box);
+    }
+    tlas.root_bounds = tlas.nodes[0].bounds();
+}
+
+/// Direct N-ary SAH builder for 8-wide quantized `TlasQbvh8`.
+/// Marks every TLAS node with `flags = qbvh8_flag_tlas` and prefers 1 instance per leaf.
+const TlasQbvh8Builder = struct {
+    gpa: Allocator,
+    src_instances: []const Instance,
+    config: BuildConfig,
+    nodes: ArrayList(Qbvh8Node),
+    ordered_instances: ArrayList(Instance),
+    src_indices: ArrayList(u32),
+
+    fn buildNode(
+        self: *TlasQbvh8Builder,
+        node_idx: u32,
+        refs: []PrimRef,
+        geom_bounds: Bounds3,
+        cent_bounds: Bounds3,
+        depth: u32,
+    ) Allocator.Error!void {
+        var children: [qbvh8_branching]WideChild = undefined;
+        var child_count: usize = 1;
+        children[0] = .{
+            .refs = refs,
+            .geom_bounds = geom_bounds,
+            .cent_bounds = cent_bounds,
+            .extra_budget = 0,
+            .is_leaf = refs.len <= 1,
+        };
+
+        while (child_count < qbvh8_branching) {
+            var best_child_idx: ?usize = null;
+            var best_area: f32 = -1.0;
+            for (0..child_count) |c_idx| {
+                const child: WideChild = children[c_idx];
+                if (child.is_leaf or child.refs.len <= 1) {
+                    continue;
+                }
+                const area: f32 = child.geom_bounds.halfArea();
+                if (area > best_area) {
+                    best_area = area;
+                    best_child_idx = c_idx;
+                }
+            }
+            const pick_idx: usize = best_child_idx orelse break;
+            const target: WideChild = children[pick_idx];
+
+            if (depth >= max_build_depth and target.refs.len <= default_leaf_size) {
+                children[pick_idx].is_leaf = true;
+                continue;
+            }
+
+            var left_geom: Bounds3 = Bounds3.empty;
+            var left_cent: Bounds3 = Bounds3.empty;
+            var right_geom: Bounds3 = Bounds3.empty;
+            var right_cent: Bounds3 = Bounds3.empty;
+            var split_mid: usize = 0;
+
+            if (depth < max_build_depth) {
+                const split: ObjectSplit = findBestObjectSplit(target.refs, target.cent_bounds, self.config);
+                if (split.valid) {
+                    split_mid = partitionRefs(
+                        target.refs,
+                        split,
+                        &left_geom,
+                        &left_cent,
+                        &right_geom,
+                        &right_cent,
+                    );
+                }
+            }
+            if (split_mid == 0 or split_mid == target.refs.len) {
+                split_mid = splitFallbackMedian(
+                    target.refs,
+                    &left_geom,
+                    &left_cent,
+                    &right_geom,
+                    &right_cent,
+                );
+            }
+
+            children[pick_idx] = .{
+                .refs = target.refs[0..split_mid],
+                .geom_bounds = left_geom,
+                .cent_bounds = left_cent,
+                .extra_budget = 0,
+                .is_leaf = split_mid <= 1,
+            };
+            children[child_count] = .{
+                .refs = target.refs[split_mid..],
+                .geom_bounds = right_geom,
+                .cent_bounds = right_cent,
+                .extra_budget = 0,
+                .is_leaf = (target.refs.len - split_mid) <= 1,
+            };
+            child_count += 1;
+        }
+
+        for (0..child_count) |c_idx| {
+            if (children[c_idx].refs.len <= 1 or
+                (depth >= max_build_depth and children[c_idx].refs.len <= default_leaf_size))
+            {
+                children[c_idx].is_leaf = true;
+            }
+        }
+
+        // Sort descending by instance count for faster shadow-ray early exit.
+        var sort_i: usize = 1;
+        while (sort_i < child_count) : (sort_i += 1) {
+            const key: WideChild = children[sort_i];
+            var j: usize = sort_i;
+            while (j > 0 and children[j - 1].refs.len < key.refs.len) : (j -= 1) {
+                children[j] = children[j - 1];
+            }
+            children[j] = key;
+        }
+
+        const inst_base_idx: u32 = _u32(self.ordered_instances.items.len);
+        var rel_inst_offset: u32 = 0;
+        var internal_count: u32 = 0;
+        var meta_bytes: [qbvh8_branching]u8 = @splat(qbvh8_meta_empty);
+        var internal_slots: [qbvh8_branching]usize = undefined;
+
+        for (0..child_count) |slot| {
+            const child: WideChild = children[slot];
+            if (child.is_leaf) {
+                const count: u32 = _u32(child.refs.len);
+                meta_bytes[slot] = encodeQbvh8LeafMeta(count, rel_inst_offset);
+                for (child.refs) |ref| {
+                    try self.ordered_instances.append(self.gpa, self.src_instances[ref.prim_index]);
+                    try self.src_indices.append(self.gpa, ref.prim_index);
+                }
+                rel_inst_offset += count;
+            } else {
+                meta_bytes[slot] = encodeQbvh8InternalMeta(internal_count);
+                internal_slots[internal_count] = slot;
+                internal_count += 1;
+            }
+        }
+
+        const child_base_idx: u32 = _u32(self.nodes.items.len);
+        if (internal_count > 0) {
+            try self.nodes.appendNTimes(self.gpa, zeroes(Qbvh8Node), internal_count);
+        }
+
+        var lo_x: [qbvh8_branching]f32 = @splat(0.0);
+        var hi_x: [qbvh8_branching]f32 = @splat(0.0);
+        var lo_y: [qbvh8_branching]f32 = @splat(0.0);
+        var hi_y: [qbvh8_branching]f32 = @splat(0.0);
+        var lo_z: [qbvh8_branching]f32 = @splat(0.0);
+        var hi_z: [qbvh8_branching]f32 = @splat(0.0);
+        for (0..child_count) |slot| {
+            const box: Bounds3 = children[slot].geom_bounds;
+            lo_x[slot] = box.lower[0];
+            hi_x[slot] = box.upper[0];
+            lo_y[slot] = box.lower[1];
+            hi_y[slot] = box.upper[1];
+            lo_z[slot] = box.lower[2];
+            hi_z[slot] = box.upper[2];
+        }
+        const qx: QuantizedAxis = quantizeAxisBounds(lo_x, hi_x, child_count);
+        const qy: QuantizedAxis = quantizeAxisBounds(lo_y, hi_y, child_count);
+        const qz: QuantizedAxis = quantizeAxisBounds(lo_z, hi_z, child_count);
+
+        self.nodes.items[node_idx] = .{
+            .origin_x = qx.origin,
+            .origin_y = qy.origin,
+            .origin_z = qz.origin,
+            .scale_x = qx.decode_scale,
+            .scale_y = qy.decode_scale,
+            .scale_z = qz.decode_scale,
+            .child_base_idx = child_base_idx,
+            .tri_base_idx = inst_base_idx,
+            .meta_lo = packBytes4(meta_bytes[0], meta_bytes[1], meta_bytes[2], meta_bytes[3]),
+            .meta_hi = packBytes4(meta_bytes[4], meta_bytes[5], meta_bytes[6], meta_bytes[7]),
+            .qlo_x_lo = packBytes4(qx.qlo[0], qx.qlo[1], qx.qlo[2], qx.qlo[3]),
+            .qlo_x_hi = packBytes4(qx.qlo[4], qx.qlo[5], qx.qlo[6], qx.qlo[7]),
+            .qhi_x_lo = packBytes4(qx.qhi[0], qx.qhi[1], qx.qhi[2], qx.qhi[3]),
+            .qhi_x_hi = packBytes4(qx.qhi[4], qx.qhi[5], qx.qhi[6], qx.qhi[7]),
+            .qlo_y_lo = packBytes4(qy.qlo[0], qy.qlo[1], qy.qlo[2], qy.qlo[3]),
+            .qlo_y_hi = packBytes4(qy.qlo[4], qy.qlo[5], qy.qlo[6], qy.qlo[7]),
+            .qhi_y_lo = packBytes4(qy.qhi[0], qy.qhi[1], qy.qhi[2], qy.qhi[3]),
+            .qhi_y_hi = packBytes4(qy.qhi[4], qy.qhi[5], qy.qhi[6], qy.qhi[7]),
+            .qlo_z_lo = packBytes4(qz.qlo[0], qz.qlo[1], qz.qlo[2], qz.qlo[3]),
+            .qlo_z_hi = packBytes4(qz.qlo[4], qz.qlo[5], qz.qlo[6], qz.qlo[7]),
+            .qhi_z_lo = packBytes4(qz.qhi[0], qz.qhi[1], qz.qhi[2], qz.qhi[3]),
+            .qhi_z_hi = packBytes4(qz.qhi[4], qz.qhi[5], qz.qhi[6], qz.qhi[7]),
+            .flags = qbvh8_flag_tlas,
+            .pad = 0,
+        };
+
+        for (0..internal_count) |k_idx| {
+            const slot: usize = internal_slots[k_idx];
+            const child: WideChild = children[slot];
+            try self.buildNode(
+                child_base_idx + _u32(k_idx),
+                child.refs,
+                child.geom_bounds,
+                child.cent_bounds,
+                depth + 1,
+            );
+        }
+    }
+};
+
+/// Build an 8-wide quantized `QBVH8` TLAS over `instances` referencing `blases`,
+/// including `layoutLargeNodesQbvh8` hot-root packing and strict `parent < child`.
+pub fn buildTlasQbvh8(
+    gpa: Allocator,
+    blases: []const Qbvh8,
+    instances: []const Instance,
+    config: BuildConfig,
+) Allocator.Error!TlasQbvh8 {
+    if (instances.len == 0) {
+        return .{
+            .nodes = &.{},
+            .ordered_instances = &.{},
+            .src_indices = &.{},
+            .root_bounds = Bounds3.empty,
+            .stats = .{},
+        };
+    }
+
+    var scratch_arena: ArenaAllocator = .init(gpa);
+    defer scratch_arena.deinit();
+    const scratch: Allocator = scratch_arena.allocator();
+
+    const refs: []PrimRef = try scratch.alloc(PrimRef, instances.len);
+    var root_geom: Bounds3 = Bounds3.empty;
+    var root_cent: Bounds3 = Bounds3.empty;
+    for (instances, 0..) |inst, i| {
+        const world_box: Bounds3 = computeInstanceWorldBoundsQbvh8(inst, blases[inst.blas_index]);
+        refs[i] = .{ .bounds = world_box, .prim_index = _u32(i) };
+        root_geom.extend(world_box);
+        root_cent.extendPoint(world_box.center2());
+    }
+
+    var tlas_cfg: BuildConfig = config;
+    tlas_cfg.max_leaf_prims = 1;
+    tlas_cfg.sah_block_size = 1;
+
+    var builder: TlasQbvh8Builder = .{
+        .gpa = gpa,
+        .src_instances = instances,
+        .config = tlas_cfg,
+        .nodes = .empty,
+        .ordered_instances = .empty,
+        .src_indices = .empty,
+    };
+    errdefer builder.nodes.deinit(gpa);
+    errdefer builder.ordered_instances.deinit(gpa);
+    errdefer builder.src_indices.deinit(gpa);
+
+    try builder.nodes.ensureTotalCapacity(gpa, @max(instances.len / 2, 8));
+    try builder.ordered_instances.ensureTotalCapacity(gpa, instances.len);
+    try builder.src_indices.ensureTotalCapacity(gpa, instances.len);
+    try builder.nodes.append(gpa, zeroes(Qbvh8Node));
+
+    try builder.buildNode(0, refs, root_geom, root_cent, 0);
+
+    const hot_budget_raw: usize = @trunc(@floor(_f32(instances.len) * 0.05));
+    const hot_budget: usize = @max(hot_budget_raw, 8);
+    const laid_out: []Qbvh8Node = try layoutLargeNodesQbvh8(gpa, builder.nodes.items, hot_budget);
+    builder.nodes.deinit(gpa);
+    errdefer gpa.free(laid_out);
+
+    const inst_slice: []Instance = try builder.ordered_instances.toOwnedSlice(gpa);
+    errdefer gpa.free(inst_slice);
+    const src_slice: []u32 = try builder.src_indices.toOwnedSlice(gpa);
+
+    return .{
+        .nodes = laid_out,
+        .ordered_instances = inst_slice,
+        .src_indices = src_slice,
+        .root_bounds = root_geom,
+        .stats = computeQbvh8Stats(laid_out, root_geom, _u32(instances.len), tlas_cfg),
+    };
+}
+
+/// Zero-stack dynamic `QBVH8` TLAS refit (`REFIT`).
+/// Updates moving/rotating instances in place and re-quantizes all 8-wide TLAS
+/// nodes bottom-up in one reverse linear pass (`nodes.len - 1 .. 0`) without touching any BLAS.
+pub fn refitTlasQbvh8(
+    tlas: *TlasQbvh8,
+    blases: []const Qbvh8,
+    updated_instances: []const Instance,
+    scratch_bounds: []Bounds3,
+) void {
+    if (tlas.nodes.len == 0) {
+        return;
+    }
+    assert(scratch_bounds.len >= tlas.nodes.len, @src());
+
+    for (tlas.ordered_instances, 0..) |*dst, k| {
+        dst.* = updated_instances[tlas.src_indices[k]];
+    }
+
+    var idx: usize = tlas.nodes.len;
+    while (idx > 0) {
+        idx -= 1;
+        const node: *Qbvh8Node = &tlas.nodes[idx];
+        var my_box: Bounds3 = Bounds3.empty;
+        var valid_count: usize = 0;
+
+        var lo_x: [qbvh8_branching]f32 = @splat(0.0);
+        var hi_x: [qbvh8_branching]f32 = @splat(0.0);
+        var lo_y: [qbvh8_branching]f32 = @splat(0.0);
+        var hi_y: [qbvh8_branching]f32 = @splat(0.0);
+        var lo_z: [qbvh8_branching]f32 = @splat(0.0);
+        var hi_z: [qbvh8_branching]f32 = @splat(0.0);
+
+        var slot: u32 = 0;
+        while (slot < qbvh8_branching) : (slot += 1) {
+            const meta: u32 = node.slotMeta(slot);
+            if (meta == qbvh8_meta_empty) {
+                break;
+            }
+            var child_box: Bounds3 = Bounds3.empty;
+            if (isQbvh8LeafMeta(meta)) {
+                const first: usize = node.tri_base_idx + qbvh8LeafPrimOffset(meta);
+                const count: usize = qbvh8LeafPrimCount(meta);
+                for (tlas.ordered_instances[first .. first + count]) |inst| {
+                    child_box.extend(computeInstanceWorldBoundsQbvh8(inst, blases[inst.blas_index]));
+                }
+            } else if (isQbvh8InternalMeta(meta)) {
+                const child_idx: usize = node.child_base_idx + qbvh8InternalChildOffset(meta);
+                child_box = scratch_bounds[child_idx];
+            }
+            lo_x[slot] = child_box.lower[0];
+            hi_x[slot] = child_box.upper[0];
+            lo_y[slot] = child_box.lower[1];
+            hi_y[slot] = child_box.upper[1];
+            lo_z[slot] = child_box.lower[2];
+            hi_z[slot] = child_box.upper[2];
+            my_box.extend(child_box);
+            valid_count += 1;
+        }
+
+        if (valid_count > 0) {
+            const qx: QuantizedAxis = quantizeAxisBounds(lo_x, hi_x, valid_count);
+            const qy: QuantizedAxis = quantizeAxisBounds(lo_y, hi_y, valid_count);
+            const qz: QuantizedAxis = quantizeAxisBounds(lo_z, hi_z, valid_count);
+            node.origin_x = qx.origin;
+            node.origin_y = qy.origin;
+            node.origin_z = qz.origin;
+            node.scale_x = qx.decode_scale;
+            node.scale_y = qy.decode_scale;
+            node.scale_z = qz.decode_scale;
+            node.qlo_x_lo = packBytes4(qx.qlo[0], qx.qlo[1], qx.qlo[2], qx.qlo[3]);
+            node.qlo_x_hi = packBytes4(qx.qlo[4], qx.qlo[5], qx.qlo[6], qx.qlo[7]);
+            node.qhi_x_lo = packBytes4(qx.qhi[0], qx.qhi[1], qx.qhi[2], qx.qhi[3]);
+            node.qhi_x_hi = packBytes4(qx.qhi[4], qx.qhi[5], qx.qhi[6], qx.qhi[7]);
+            node.qlo_y_lo = packBytes4(qy.qlo[0], qy.qlo[1], qy.qlo[2], qy.qlo[3]);
+            node.qlo_y_hi = packBytes4(qy.qlo[4], qy.qlo[5], qy.qlo[6], qy.qlo[7]);
+            node.qhi_y_lo = packBytes4(qy.qhi[0], qy.qhi[1], qy.qhi[2], qy.qhi[3]);
+            node.qhi_y_hi = packBytes4(qy.qhi[4], qy.qhi[5], qy.qhi[6], qy.qhi[7]);
+            node.qlo_z_lo = packBytes4(qz.qlo[0], qz.qlo[1], qz.qlo[2], qz.qlo[3]);
+            node.qlo_z_hi = packBytes4(qz.qlo[4], qz.qlo[5], qz.qlo[6], qz.qlo[7]);
+            node.qhi_z_lo = packBytes4(qz.qhi[0], qz.qhi[1], qz.qhi[2], qz.qhi[3]);
+            node.qhi_z_hi = packBytes4(qz.qhi[4], qz.qhi[5], qz.qhi[6], qz.qhi[7]);
+        }
+        scratch_bounds[idx] = my_box;
+    }
+
+    tlas.root_bounds = scratch_bounds[0];
+}
+
+/// Packed GPU layout sizes for a two-level TLAS + shared BLAS scene.
+pub const TwoLevelGpuLayout = struct {
+    tlas_nodes: usize,
+    total_nodes: usize,
+    total_prims: usize,
+    instance_count: usize,
+};
+
+pub fn measureTwoLevelBvh2Layout(tlas: *const TlasBvh2, blases: []const Bvh2) TwoLevelGpuLayout {
+    var total_nodes: usize = tlas.nodes.len;
+    var total_prims: usize = 0;
+    for (blases) |blas| {
+        total_nodes += blas.nodes.len;
+        total_prims += blas.prims.len;
+    }
+    return .{
+        .tlas_nodes = tlas.nodes.len,
+        .total_nodes = total_nodes,
+        .total_prims = total_prims,
+        .instance_count = tlas.ordered_instances.len,
+    };
+}
+
+pub fn measureTwoLevelQbvh8Layout(tlas: *const TlasQbvh8, blases: []const Qbvh8) TwoLevelGpuLayout {
+    var total_nodes: usize = tlas.nodes.len;
+    var total_prims: usize = 0;
+    for (blases) |blas| {
+        total_nodes += blas.nodes.len;
+        total_prims += blas.prims.len;
+    }
+    return .{
+        .tlas_nodes = tlas.nodes.len,
+        .total_nodes = total_nodes,
+        .total_prims = total_prims,
+        .instance_count = tlas.ordered_instances.len,
+    };
+}
+
+pub fn packTlasInstancesGpu(
+    ordered_instances: []const Instance,
+    blas_roots: []const u32,
+    out_instance_vec4s: []Vec,
+) void {
+    const inst_stride: usize = instance_vec4s;
+    assert(out_instance_vec4s.len >= ordered_instances.len * inst_stride, @src());
+    for (ordered_instances, 0..) |inst, i| {
+        const gpu_inst: GpuInstance = .{
+            .world_to_obj = inst.world_to_obj,
+            .blas_root_node = blas_roots[inst.blas_index],
+            .material_override = inst.material_override,
+            .instance_id = inst.instance_id,
+            .mask = inst.mask,
+            .det_sign = inst.det_sign,
+        };
+        const packed_vecs: [instance_vec4s]Vec = gpu_inst.pack();
+        const base: usize = i * inst_stride;
+        @memcpy(out_instance_vec4s[base .. base + inst_stride], &packed_vecs);
+    }
+}
+
+/// Pack a two-level `BVH2` (TLAS at `[0..tlas.nodes.len]`, followed by each shared
+/// BLAS relocated in place so inner-loop traversal needs zero offset additions) into
+/// flat GPU buffers matching `rt_kernels.Buffers`.
+pub fn packTwoLevelBvh2Gpu(
+    tlas: *const TlasBvh2,
+    blases: []const Bvh2,
+    out_node_words: []u32,
+    out_prim_words: []u32,
+    out_meta_words: []u32,
+    out_instance_vec4s: []Vec,
+    out_blas_roots: []u32,
+) void {
+    const layout: TwoLevelGpuLayout = measureTwoLevelBvh2Layout(tlas, blases);
+    const node_stride: usize = bvh2_node_words;
+    const vert_stride: usize = tri_vertex_words;
+    const meta_stride: usize = tri_meta_words;
+    const inst_stride: usize = instance_vec4s;
+    assert(out_node_words.len >= layout.total_nodes * node_stride, @src());
+    assert(out_prim_words.len >= layout.total_prims * vert_stride, @src());
+    assert(out_meta_words.len >= layout.total_prims * meta_stride, @src());
+    assert(out_instance_vec4s.len >= layout.instance_count * inst_stride, @src());
+    assert(out_blas_roots.len >= blases.len, @src());
+
+    // 1. Pack TLAS nodes at the front (`[0..tlas.nodes.len]`).
+    for (tlas.nodes, 0..) |node, idx| {
+        const words: [bvh2_node_words]u32 = node.toWords();
+        const base: usize = idx * node_stride;
+        @memcpy(out_node_words[base .. base + node_stride], &words);
+    }
+
+    // 2. Pack each unique BLAS ONCE, relocating child & primitive offsets.
+    var node_cursor: u32 = _u32(tlas.nodes.len);
+    var prim_cursor: u32 = 0;
+    for (blases, 0..) |blas, b_idx| {
+        if (blas.nodes.len == 0) {
+            out_blas_roots[b_idx] = invalid_id;
+            continue;
+        }
+        out_blas_roots[b_idx] = node_cursor;
+        for (blas.nodes, 0..) |src_node, local_idx| {
+            var relocated: Bvh2Node = src_node;
+            if (relocated.isLeaf()) {
+                relocated.first_child_or_prim += prim_cursor;
+            } else {
+                relocated.first_child_or_prim += node_cursor;
+            }
+            const words: [bvh2_node_words]u32 = relocated.toWords();
+            const base: usize = (@as(usize, node_cursor) + local_idx) * node_stride;
+            @memcpy(out_node_words[base .. base + node_stride], &words);
+        }
+        for (blas.prims, 0..) |tri, local_tri| {
+            const dst_tri: usize = @as(usize, prim_cursor) + local_tri;
+            const vert_base: usize = dst_tri * vert_stride;
+            out_prim_words[vert_base + 0] = @bitCast(tri.v0[0]);
+            out_prim_words[vert_base + 1] = @bitCast(tri.v0[1]);
+            out_prim_words[vert_base + 2] = @bitCast(tri.v0[2]);
+            out_prim_words[vert_base + 3] = @bitCast(tri.v1[0]);
+            out_prim_words[vert_base + 4] = @bitCast(tri.v1[1]);
+            out_prim_words[vert_base + 5] = @bitCast(tri.v1[2]);
+            out_prim_words[vert_base + 6] = @bitCast(tri.v2[0]);
+            out_prim_words[vert_base + 7] = @bitCast(tri.v2[1]);
+            out_prim_words[vert_base + 8] = @bitCast(tri.v2[2]);
+
+            const meta_base: usize = dst_tri * meta_stride;
+            out_meta_words[meta_base + 0] = tri.prim_id;
+            out_meta_words[meta_base + 1] = (tri.material_id & 0xFFFF) | ((tri.geom_id & 0xFFFF) << 16);
+        }
+        node_cursor += _u32(blas.nodes.len);
+        prim_cursor += _u32(blas.prims.len);
+    }
+
+    // 3. Pack TLAS-ordered instances pointing to each shared BLAS root.
+    packTlasInstancesGpu(tlas.ordered_instances, out_blas_roots, out_instance_vec4s);
+}
+
+/// Fast incremental packer for dynamic `BVH2` TLAS `REFIT` (only touches TLAS nodes & instances).
+pub fn packTlasUpdateBvh2Gpu(
+    tlas: *const TlasBvh2,
+    blas_roots: []const u32,
+    out_tlas_node_words: []u32,
+    out_instance_vec4s: []Vec,
+) void {
+    const node_stride: usize = bvh2_node_words;
+    assert(out_tlas_node_words.len >= tlas.nodes.len * node_stride, @src());
+    for (tlas.nodes, 0..) |node, idx| {
+        const words: [bvh2_node_words]u32 = node.toWords();
+        const base: usize = idx * node_stride;
+        @memcpy(out_tlas_node_words[base .. base + node_stride], &words);
+    }
+    packTlasInstancesGpu(tlas.ordered_instances, blas_roots, out_instance_vec4s);
+}
+
+/// Sync `tlas.ordered_instances` from `updated_instances` and pack ONLY `out_instance_vec4s`
+/// with zero CPU node refit and zero node packing - used by GPU bottom-up TLAS refit.
+pub fn packTlasInstancesUpdateBvh2Gpu(
+    tlas: *TlasBvh2,
+    updated_instances: []const Instance,
+    blas_roots: []const u32,
+    out_instance_vec4s: []Vec,
+) void {
+    for (tlas.ordered_instances, 0..) |*dst, k| {
+        dst.* = updated_instances[tlas.src_indices[k]];
+    }
+    packTlasInstancesGpu(tlas.ordered_instances, blas_roots, out_instance_vec4s);
+}
+
+/// Pack a two-level `QBVH8` (TLAS at `[0..tlas.nodes.len]`, followed by each shared
+/// BLAS relocated in place) into flat GPU buffers matching `rt_kernels.Buffers`.
+pub fn packTwoLevelQbvh8Gpu(
+    tlas: *const TlasQbvh8,
+    blases: []const Qbvh8,
+    out_node_words: []u32,
+    out_prim_words: []u32,
+    out_meta_words: []u32,
+    out_instance_vec4s: []Vec,
+    out_blas_roots: []u32,
+) void {
+    const layout: TwoLevelGpuLayout = measureTwoLevelQbvh8Layout(tlas, blases);
+    const node_stride: usize = qbvh8_node_words;
+    const vert_stride: usize = tri_vertex_words;
+    const meta_stride: usize = tri_meta_words;
+    const inst_stride: usize = instance_vec4s;
+    assert(out_node_words.len >= layout.total_nodes * node_stride, @src());
+    assert(out_prim_words.len >= layout.total_prims * vert_stride, @src());
+    assert(out_meta_words.len >= layout.total_prims * meta_stride, @src());
+    assert(out_instance_vec4s.len >= layout.instance_count * inst_stride, @src());
+    assert(out_blas_roots.len >= blases.len, @src());
+
+    // 1. Pack TLAS nodes at the front (`[0..tlas.nodes.len]`).
+    for (tlas.nodes, 0..) |node, idx| {
+        const words: [qbvh8_node_words]u32 = node.toWords();
+        const base: usize = idx * node_stride;
+        @memcpy(out_node_words[base .. base + node_stride], &words);
+    }
+
+    // 2. Pack each unique BLAS ONCE, relocating `child_base_idx` and `tri_base_idx`.
+    var node_cursor: u32 = _u32(tlas.nodes.len);
+    var prim_cursor: u32 = 0;
+    for (blases, 0..) |blas, b_idx| {
+        if (blas.nodes.len == 0) {
+            out_blas_roots[b_idx] = invalid_id;
+            continue;
+        }
+        out_blas_roots[b_idx] = node_cursor;
+        for (blas.nodes, 0..) |src_node, local_idx| {
+            var relocated: Qbvh8Node = src_node;
+            relocated.child_base_idx += node_cursor;
+            relocated.tri_base_idx += prim_cursor;
+            relocated.flags &= ~qbvh8_flag_tlas;
+            const words: [qbvh8_node_words]u32 = relocated.toWords();
+            const base: usize = (@as(usize, node_cursor) + local_idx) * node_stride;
+            @memcpy(out_node_words[base .. base + node_stride], &words);
+        }
+        for (blas.prims, 0..) |tri, local_tri| {
+            const dst_tri: usize = @as(usize, prim_cursor) + local_tri;
+            const vert_base: usize = dst_tri * vert_stride;
+            out_prim_words[vert_base + 0] = @bitCast(tri.v0[0]);
+            out_prim_words[vert_base + 1] = @bitCast(tri.v0[1]);
+            out_prim_words[vert_base + 2] = @bitCast(tri.v0[2]);
+            out_prim_words[vert_base + 3] = @bitCast(tri.v1[0]);
+            out_prim_words[vert_base + 4] = @bitCast(tri.v1[1]);
+            out_prim_words[vert_base + 5] = @bitCast(tri.v1[2]);
+            out_prim_words[vert_base + 6] = @bitCast(tri.v2[0]);
+            out_prim_words[vert_base + 7] = @bitCast(tri.v2[1]);
+            out_prim_words[vert_base + 8] = @bitCast(tri.v2[2]);
+
+            const meta_base: usize = dst_tri * meta_stride;
+            out_meta_words[meta_base + 0] = tri.prim_id;
+            out_meta_words[meta_base + 1] = (tri.material_id & 0xFFFF) | ((tri.geom_id & 0xFFFF) << 16);
+        }
+        node_cursor += _u32(blas.nodes.len);
+        prim_cursor += _u32(blas.prims.len);
+    }
+
+    // 3. Pack TLAS-ordered instances pointing to each shared BLAS root.
+    packTlasInstancesGpu(tlas.ordered_instances, out_blas_roots, out_instance_vec4s);
+}
+
+/// Fast incremental packer for dynamic `QBVH8` TLAS `REFIT` (only touches TLAS nodes & instances).
+pub fn packTlasUpdateQbvh8Gpu(
+    tlas: *const TlasQbvh8,
+    blas_roots: []const u32,
+    out_tlas_node_words: []u32,
+    out_instance_vec4s: []Vec,
+) void {
+    const node_stride: usize = qbvh8_node_words;
+    assert(out_tlas_node_words.len >= tlas.nodes.len * node_stride, @src());
+    for (tlas.nodes, 0..) |node, idx| {
+        const words: [qbvh8_node_words]u32 = node.toWords();
+        const base: usize = idx * node_stride;
+        @memcpy(out_tlas_node_words[base .. base + node_stride], &words);
+    }
+    packTlasInstancesGpu(tlas.ordered_instances, blas_roots, out_instance_vec4s);
+}
+
+inline fn pushBvh2ChildHits(
+    comptime query_kind: QueryKind,
+    left_idx: u32,
+    right_idx: u32,
+    hit_left: ?f32,
+    hit_right: ?f32,
+    stack_node: *[trace_stack_capacity]u32,
+    stack_dist: *[trace_stack_capacity]f32,
+    stack_top: *usize,
+    stats: *TraceStats,
+) void {
+    if (hit_left != null and hit_right != null) {
+        const left_t: f32 = hit_left.?;
+        const right_t: f32 = hit_right.?;
+        const visit_right_first: bool = (comptime query_kind == .closest) and (right_t < left_t);
+        const near_child: u32 = if (visit_right_first) right_idx else left_idx;
+        const near_t: f32 = if (visit_right_first) right_t else left_t;
+        const far_child: u32 = if (visit_right_first) left_idx else right_idx;
+        const far_t: f32 = if (visit_right_first) left_t else right_t;
+
+        if (stack_top.* + 2 <= trace_stack_capacity) {
+            stack_node[stack_top.*] = far_child;
+            stack_dist[stack_top.*] = far_t;
+            stack_node[stack_top.* + 1] = near_child;
+            stack_dist[stack_top.* + 1] = near_t;
+            stack_top.* += 2;
+        } else {
+            stats.stack_overflows += 1;
+        }
+    } else if (hit_left) |left_t| {
+        if (stack_top.* < trace_stack_capacity) {
+            stack_node[stack_top.*] = left_idx;
+            stack_dist[stack_top.*] = left_t;
+            stack_top.* += 1;
+        } else {
+            stats.stack_overflows += 1;
+        }
+    } else if (hit_right) |right_t| {
+        if (stack_top.* < trace_stack_capacity) {
+            stack_node[stack_top.*] = right_idx;
+            stack_dist[stack_top.*] = right_t;
+            stack_top.* += 1;
+        } else {
+            stats.stack_overflows += 1;
+        }
+    }
+}
+
+/// CPU two-level `BVH2` TLAS + shared BLAS traversal mirroring `rt_kernels.traceBvh2Gpu`.
+/// Uses one flat iterative loop with zero recursion and a `(in_blas, tlas_stack_mark,
+/// pending_inst_next..end)` state machine so rays transform into object space with
+/// unnormalized `dir` (preserving parametric `t_far` across all instances).
+pub fn traceTwoLevelBvh2(
+    comptime query_kind: QueryKind,
+    comptime mode: RobustMode,
+    comptime cull: BackfaceCull,
+    tlas: *const TlasBvh2,
+    blases: []const Bvh2,
+    ray_in: TraceRay,
+    ray_mask: u32,
+    out_stats: ?*TraceStats,
+) ?Hit {
+    var local_stats: TraceStats = .{};
+    if (tlas.nodes.len == 0) {
+        if (out_stats) |st| {
+            st.* = local_stats;
+        }
+        return null;
+    }
+
+    var world_ray: TraceRay = ray_in;
+    const world_trav: TravRay = .init(world_ray);
+    const root_hit: ?f32 = intersectSlab(mode, world_trav, tlas.nodes[0].bounds(), world_ray.t_near, world_ray.t_far);
+    if (root_hit == null) {
+        if (out_stats) |st| {
+            st.* = local_stats;
+        }
+        return null;
+    }
+
+    var ray: TraceRay = world_ray;
+    var trav: TravRay = world_trav;
+    var best_hit: ?Hit = null;
+
+    var stack_node: [trace_stack_capacity]u32 = undefined;
+    var stack_dist: [trace_stack_capacity]f32 = undefined;
+    var stack_top: usize = 1;
+    stack_node[0] = 0;
+    stack_dist[0] = root_hit.?;
+
+    var in_blas: bool = false;
+    var tlas_stack_mark: usize = 0;
+    var active_inst: Instance = .{};
+    var pending_inst_next: u32 = 0;
+    var pending_inst_end: u32 = 0;
+    var pending_inst_dist: f32 = 0.0;
+
+    while (stack_top > 0 or (!in_blas and pending_inst_next < pending_inst_end)) {
+        if (!in_blas and pending_inst_next < pending_inst_end) {
+            const inst_idx: u32 = pending_inst_next;
+            pending_inst_next += 1;
+            const still_closer: bool = (comptime query_kind == .occluded) or pending_inst_dist <= world_ray.t_far;
+            if (!still_closer) {
+                pending_inst_next = pending_inst_end;
+                continue;
+            }
+            const inst: Instance = tlas.ordered_instances[inst_idx];
+            if ((inst.mask & ray_mask) == 0) {
+                continue;
+            }
+            const blas: *const Bvh2 = &blases[inst.blas_index];
+            if (blas.nodes.len == 0) {
+                continue;
+            }
+            const obj_ray: TraceRay = inst.world_to_obj.transformRay(world_ray);
+            const obj_trav: TravRay = .init(obj_ray);
+            if (intersectSlab(mode, obj_trav, blas.nodes[0].bounds(), obj_ray.t_near, obj_ray.t_far)) |blas_t| {
+                tlas_stack_mark = stack_top;
+                if (stack_top < trace_stack_capacity) {
+                    in_blas = true;
+                    active_inst = inst;
+                    ray = obj_ray;
+                    trav = obj_trav;
+                    stack_node[stack_top] = 0;
+                    stack_dist[stack_top] = blas_t;
+                    stack_top += 1;
+                } else {
+                    local_stats.stack_overflows += 1;
+                }
+            }
+            continue;
+        }
+
+        stack_top -= 1;
+        const node_idx: u32 = stack_node[stack_top];
+        const entry_dist: f32 = stack_dist[stack_top];
+
+        if (comptime query_kind == .closest) {
+            if (entry_dist > ray.t_far) {
+                if (in_blas and stack_top == tlas_stack_mark) {
+                    in_blas = false;
+                    world_ray.t_far = ray.t_far;
+                    ray = world_ray;
+                    trav = world_trav;
+                }
+                continue;
+            }
+        }
+
+        local_stats.node_steps += 1;
+
+        if (!in_blas) {
+            const node: Bvh2Node = tlas.nodes[node_idx];
+            if (node.isLeaf()) {
+                pending_inst_next = node.first_child_or_prim;
+                pending_inst_end = node.first_child_or_prim + node.primCount();
+                pending_inst_dist = entry_dist;
+            } else {
+                const left_idx: u32 = node.first_child_or_prim;
+                const right_idx: u32 = left_idx + 1;
+                const hit_left: ?f32 = intersectSlab(mode, trav, tlas.nodes[left_idx].bounds(), ray.t_near, ray.t_far);
+                const hit_right: ?f32 = intersectSlab(
+                    mode,
+                    trav,
+                    tlas.nodes[right_idx].bounds(),
+                    ray.t_near,
+                    ray.t_far,
+                );
+                pushBvh2ChildHits(
+                    query_kind,
+                    left_idx,
+                    right_idx,
+                    hit_left,
+                    hit_right,
+                    &stack_node,
+                    &stack_dist,
+                    &stack_top,
+                    &local_stats,
+                );
+            }
+        } else {
+            const blas: *const Bvh2 = &blases[active_inst.blas_index];
+            const node: Bvh2Node = blas.nodes[node_idx];
+            if (node.isLeaf()) {
+                const first: usize = node.first_child_or_prim;
+                const count: usize = node.primCount();
+                var leaf_i: usize = 0;
+                while (leaf_i < count) : (leaf_i += 1) {
+                    local_stats.tri_tests += 1;
+                    const tri: Triangle = blas.prims[first + leaf_i];
+                    if (intersectTriangle(mode, cull, ray, trav.woop, tri.verts())) |tri_hit| {
+                        const world_normal: Vec = Affine3.transformNormalFromInverse(
+                            active_inst.world_to_obj,
+                            tri_hit.geom_normal,
+                            active_inst.det_sign,
+                        );
+                        const mat_id: u32 = if (active_inst.material_override > 0)
+                            active_inst.material_override - 1
+                        else
+                            tri.material_id;
+                        best_hit = .{
+                            .t = tri_hit.t,
+                            .u = tri_hit.u,
+                            .v = tri_hit.v,
+                            .geom_normal = world_normal,
+                            .prim_index = _u32(first + leaf_i),
+                            .geom_id = tri.geom_id,
+                            .prim_id = tri.prim_id,
+                            .material_id = mat_id,
+                            .instance_id = active_inst.instance_id,
+                        };
+                        if (comptime query_kind == .occluded) {
+                            if (out_stats) |st| {
+                                st.* = local_stats;
+                            }
+                            return best_hit;
+                        }
+                        ray.t_far = tri_hit.t;
+                    }
+                }
+            } else {
+                const left_idx: u32 = node.first_child_or_prim;
+                const right_idx: u32 = left_idx + 1;
+                const hit_left: ?f32 = intersectSlab(mode, trav, blas.nodes[left_idx].bounds(), ray.t_near, ray.t_far);
+                const hit_right: ?f32 = intersectSlab(
+                    mode,
+                    trav,
+                    blas.nodes[right_idx].bounds(),
+                    ray.t_near,
+                    ray.t_far,
+                );
+                pushBvh2ChildHits(
+                    query_kind,
+                    left_idx,
+                    right_idx,
+                    hit_left,
+                    hit_right,
+                    &stack_node,
+                    &stack_dist,
+                    &stack_top,
+                    &local_stats,
+                );
+            }
+
+            if (stack_top == tlas_stack_mark) {
+                in_blas = false;
+                world_ray.t_far = ray.t_far;
+                ray = world_ray;
+                trav = world_trav;
+            }
+        }
+    }
+
+    if (out_stats) |st| {
+        st.* = local_stats;
+    }
+    return best_hit;
+}
+
+/// CPU two-level 8-wide SIMD `QBVH8` TLAS + shared BLAS traversal mirroring `rt_kernels.traceQbvh8Gpu`.
+pub fn traceTwoLevelQbvh8(
+    comptime query_kind: QueryKind,
+    comptime mode: RobustMode,
+    comptime cull: BackfaceCull,
+    tlas: *const TlasQbvh8,
+    blases: []const Qbvh8,
+    ray_in: TraceRay,
+    ray_mask: u32,
+    out_stats: ?*TraceStats,
+) ?Hit {
+    var local_stats: TraceStats = .{};
+    if (tlas.nodes.len == 0) {
+        if (out_stats) |st| {
+            st.* = local_stats;
+        }
+        return null;
+    }
+
+    var world_ray: TraceRay = ray_in;
+    const world_trav: TravRay = .init(world_ray);
+    var ray: TraceRay = world_ray;
+    var trav: TravRay = world_trav;
+    var best_hit: ?Hit = null;
+
+    var stack_entry: [trace_stack_capacity]u32 = undefined;
+    var stack_dist: [trace_stack_capacity]f32 = undefined;
+    var stack_top: usize = 1;
+    stack_entry[0] = 0;
+    stack_dist[0] = world_ray.t_near;
+
+    var in_blas: bool = false;
+    var tlas_stack_mark: usize = 0;
+    var active_inst: Instance = .{};
+    var pending_inst_next: u32 = 0;
+    var pending_inst_end: u32 = 0;
+    var pending_inst_dist: f32 = 0.0;
+
+    while (stack_top > 0 or (!in_blas and pending_inst_next < pending_inst_end)) {
+        if (!in_blas and pending_inst_next < pending_inst_end) {
+            const inst_idx: u32 = pending_inst_next;
+            pending_inst_next += 1;
+            const still_closer: bool = (comptime query_kind == .occluded) or pending_inst_dist <= world_ray.t_far;
+            if (!still_closer) {
+                pending_inst_next = pending_inst_end;
+                continue;
+            }
+            const inst: Instance = tlas.ordered_instances[inst_idx];
+            if ((inst.mask & ray_mask) == 0) {
+                continue;
+            }
+            const blas: *const Qbvh8 = &blases[inst.blas_index];
+            if (blas.nodes.len == 0) {
+                continue;
+            }
+            const obj_ray: TraceRay = inst.world_to_obj.transformRay(world_ray);
+            const obj_trav: TravRay = .init(obj_ray);
+            tlas_stack_mark = stack_top;
+            if (stack_top < trace_stack_capacity) {
+                in_blas = true;
+                active_inst = inst;
+                ray = obj_ray;
+                trav = obj_trav;
+                stack_entry[stack_top] = 0;
+                stack_dist[stack_top] = obj_ray.t_near;
+                stack_top += 1;
+            } else {
+                local_stats.stack_overflows += 1;
+            }
+            continue;
+        }
+
+        stack_top -= 1;
+        const entry: u32 = stack_entry[stack_top];
+        const entry_dist: f32 = stack_dist[stack_top];
+
+        if (comptime query_kind == .closest) {
+            if (entry_dist > ray.t_far) {
+                if (in_blas and stack_top == tlas_stack_mark) {
+                    in_blas = false;
+                    world_ray.t_far = ray.t_far;
+                    ray = world_ray;
+                    trav = world_trav;
+                }
+                continue;
+            }
+        }
+
+        if ((entry & qbvh8_stack_leaf_bit) != 0) {
+            const first_item: u32 = entry & qbvh8_stack_prim_mask;
+            const item_count: u32 = (entry >> 28) & 0x7;
+            if (!in_blas) {
+                pending_inst_next = first_item;
+                pending_inst_end = first_item + item_count;
+                pending_inst_dist = entry_dist;
+                continue;
+            }
+            const blas: *const Qbvh8 = &blases[active_inst.blas_index];
+            var leaf_i: usize = 0;
+            while (leaf_i < item_count) : (leaf_i += 1) {
+                local_stats.tri_tests += 1;
+                const tri: Triangle = blas.prims[first_item + leaf_i];
+                if (intersectTriangle(mode, cull, ray, trav.woop, tri.verts())) |tri_hit| {
+                    const world_normal: Vec = Affine3.transformNormalFromInverse(
+                        active_inst.world_to_obj,
+                        tri_hit.geom_normal,
+                        active_inst.det_sign,
+                    );
+                    const mat_id: u32 = if (active_inst.material_override > 0)
+                        active_inst.material_override - 1
+                    else
+                        tri.material_id;
+                    best_hit = .{
+                        .t = tri_hit.t,
+                        .u = tri_hit.u,
+                        .v = tri_hit.v,
+                        .geom_normal = world_normal,
+                        .prim_index = first_item + _u32(leaf_i),
+                        .geom_id = tri.geom_id,
+                        .prim_id = tri.prim_id,
+                        .material_id = mat_id,
+                        .instance_id = active_inst.instance_id,
+                    };
+                    if (comptime query_kind == .occluded) {
+                        if (out_stats) |st| {
+                            st.* = local_stats;
+                        }
+                        return best_hit;
+                    }
+                    ray.t_far = tri_hit.t;
+                }
+            }
+            if (stack_top == tlas_stack_mark) {
+                in_blas = false;
+                world_ray.t_far = ray.t_far;
+                ray = world_ray;
+                trav = world_trav;
+            }
+            continue;
+        }
+
+        local_stats.node_steps += 1;
+        const node: Qbvh8Node = if (!in_blas)
+            tlas.nodes[entry]
+        else
+            blases[active_inst.blas_index].nodes[entry];
+
+        var slot_t_enter: [qbvh8_branching]f32 = undefined;
+        var hit_mask: u8 = intersectQbvh8NodeSimd(mode, node, trav, ray.t_near, ray.t_far, &slot_t_enter);
+
+        var hit_entries: [qbvh8_branching]u32 = undefined;
+        var hit_dists: [qbvh8_branching]f32 = undefined;
+        var hit_count: usize = 0;
+
+        while (hit_mask != 0) {
+            const slot: u32 = @ctz(hit_mask);
+            hit_mask &= hit_mask - 1;
+            const meta: u32 = node.slotMeta(slot);
+            const t_enter: f32 = slot_t_enter[slot];
+
+            if (isQbvh8LeafMeta(meta)) {
+                const first_item: u32 = node.tri_base_idx + qbvh8LeafPrimOffset(meta);
+                const item_count: u32 = qbvh8LeafPrimCount(meta);
+                if ((comptime query_kind == .occluded) and in_blas) {
+                    const blas: *const Qbvh8 = &blases[active_inst.blas_index];
+                    var offset: usize = 0;
+                    while (offset < item_count) : (offset += 1) {
+                        local_stats.tri_tests += 1;
+                        const tri: Triangle = blas.prims[first_item + offset];
+                        if (intersectTriangle(mode, cull, ray, trav.woop, tri.verts())) |tri_hit| {
+                            const world_normal: Vec = Affine3.transformNormalFromInverse(
+                                active_inst.world_to_obj,
+                                tri_hit.geom_normal,
+                                active_inst.det_sign,
+                            );
+                            const mat_id: u32 = if (active_inst.material_override > 0)
+                                active_inst.material_override - 1
+                            else
+                                tri.material_id;
+                            if (out_stats) |st| {
+                                st.* = local_stats;
+                            }
+                            return .{
+                                .t = tri_hit.t,
+                                .u = tri_hit.u,
+                                .v = tri_hit.v,
+                                .geom_normal = world_normal,
+                                .prim_index = first_item + _u32(offset),
+                                .geom_id = tri.geom_id,
+                                .prim_id = tri.prim_id,
+                                .material_id = mat_id,
+                                .instance_id = active_inst.instance_id,
+                            };
+                        }
+                    }
+                } else {
+                    hit_entries[hit_count] = packQbvh8LeafStackEntry(first_item, item_count);
+                    hit_dists[hit_count] = t_enter;
+                    hit_count += 1;
+                }
+            } else if (isQbvh8InternalMeta(meta)) {
+                hit_entries[hit_count] = node.child_base_idx + qbvh8InternalChildOffset(meta);
+                hit_dists[hit_count] = t_enter;
+                hit_count += 1;
+            }
+        }
+
+        if (hit_count > 0) {
+            if (comptime query_kind == .closest) {
+                if (hit_count > 1) {
+                    var i: usize = 1;
+                    while (i < hit_count) : (i += 1) {
+                        const key_entry: u32 = hit_entries[i];
+                        const key_dist: f32 = hit_dists[i];
+                        var j: usize = i;
+                        while (j > 0 and hit_dists[j - 1] < key_dist) : (j -= 1) {
+                            hit_entries[j] = hit_entries[j - 1];
+                            hit_dists[j] = hit_dists[j - 1];
+                        }
+                        hit_entries[j] = key_entry;
+                        hit_dists[j] = key_dist;
+                    }
+                }
+                for (0..hit_count) |k| {
+                    if (stack_top < trace_stack_capacity) {
+                        stack_entry[stack_top] = hit_entries[k];
+                        stack_dist[stack_top] = hit_dists[k];
+                        stack_top += 1;
+                    } else {
+                        local_stats.stack_overflows += 1;
+                    }
+                }
+            } else {
+                var k: usize = hit_count;
+                while (k > 0) {
+                    k -= 1;
+                    if (stack_top < trace_stack_capacity) {
+                        stack_entry[stack_top] = hit_entries[k];
+                        stack_dist[stack_top] = hit_dists[k];
+                        stack_top += 1;
+                    } else {
+                        local_stats.stack_overflows += 1;
+                    }
+                }
+            }
+        }
+
+        if (in_blas and stack_top == tlas_stack_mark) {
+            in_blas = false;
+            world_ray.t_far = ray.t_far;
+            ray = world_ray;
+            trav = world_trav;
+        }
+    }
+
+    if (out_stats) |st| {
+        st.* = local_stats;
+    }
+    return best_hit;
+}
+
+/// Independent world-space brute-force reference oracle for instanced scenes.
+/// Explicitly transforms every triangle of every visible instance into world space
+/// `(M*v0, M*v1, M*v2)` and linearly scans them, touching ZERO TLAS, ZERO BLAS,
+/// and ZERO inverse ray or normal-matrix code.
+pub fn traceInstancedBruteForce(
+    comptime query_kind: QueryKind,
+    comptime mode: RobustMode,
+    comptime cull: BackfaceCull,
+    blas_meshes: []const []const Triangle,
+    instances: []const Instance,
+    ray_in: TraceRay,
+    ray_mask: u32,
+) ?Hit {
+    var ray: TraceRay = ray_in;
+    const woop: WoopPrecalc = .init(ray.dir);
+    var best: ?Hit = null;
+
+    for (instances) |inst| {
+        if ((inst.mask & ray_mask) == 0) {
+            continue;
+        }
+        const tris: []const Triangle = blas_meshes[inst.blas_index];
+        for (tris, 0..) |tri, idx| {
+            const world_verts: TriVerts = .{
+                .v0 = inst.obj_to_world.transformPoint(tri.v0),
+                .v1 = inst.obj_to_world.transformPoint(tri.v1),
+                .v2 = inst.obj_to_world.transformPoint(tri.v2),
+            };
+            if (intersectTriangle(mode, cull, ray, woop, world_verts)) |tri_hit| {
+                const mat_id: u32 = if (inst.material_override > 0) inst.material_override - 1 else tri.material_id;
+                best = .{
+                    .t = tri_hit.t,
+                    .u = tri_hit.u,
+                    .v = tri_hit.v,
+                    .geom_normal = tri_hit.geom_normal,
+                    .prim_index = _u32(idx),
+                    .geom_id = tri.geom_id,
+                    .prim_id = tri.prim_id,
+                    .material_id = mat_id,
+                    .instance_id = inst.instance_id,
+                };
+                if (comptime query_kind == .occluded) {
+                    return best;
+                }
+                ray.t_far = tri_hit.t;
+            }
+        }
+    }
+    return best;
+}
+
+// ============================================================================
 // 6. Procedural Diagnostic Meshes (Shared with GPU Scenes & Unit Tests)
 // ============================================================================
 
@@ -4308,6 +6134,151 @@ pub fn buildCornellBoxMesh(gpa: Allocator) Allocator.Error![]Triangle {
     return tris.toOwnedSlice(gpa);
 }
 
+/// Append a closed, outward-CCW UV sphere (`seg_u * (seg_v - 1) * 2` triangles,
+/// zero degenerate pole triangles) centered at `center` with radius `radius`.
+/// Strict outward winding is required for physically based glass refraction
+/// (`front_face = dot(geom_normal, ray_dir) < 0`).
+pub fn appendUvSphere(
+    gpa: Allocator,
+    out_tris: *ArrayList(Triangle),
+    center: Vec,
+    radius: f32,
+    seg_u: u32,
+    seg_v: u32,
+    material_id: u32,
+) Allocator.Error!void {
+    assert(seg_u >= 4 and seg_v >= 3 and radius > 0.0, @src());
+    const pi_f32: f32 = 3.14159265;
+    const inv_u: f32 = tau / _f32(seg_u);
+    const inv_v: f32 = pi_f32 / _f32(seg_v);
+
+    const north_pole: Vec = center + vec(0.0, radius, 0.0);
+    const south_pole: Vec = center + vec(0.0, -radius, 0.0);
+
+    var iv: u32 = 0;
+    while (iv < seg_v) : (iv += 1) {
+        const phi0: f32 = _f32(iv) * inv_v;
+        const phi1: f32 = _f32(iv + 1) * inv_v;
+        const y0: f32 = radius * @cos(phi0);
+        const r0: f32 = radius * @sin(phi0);
+        const y1: f32 = radius * @cos(phi1);
+        const r1: f32 = radius * @sin(phi1);
+
+        var iu: u32 = 0;
+        while (iu < seg_u) : (iu += 1) {
+            const theta0: f32 = _f32(iu) * inv_u;
+            const theta1: f32 = _f32((iu + 1) % seg_u) * inv_u;
+            const c0: f32 = @cos(theta0);
+            const s0: f32 = @sin(theta0);
+            const c1: f32 = @cos(theta1);
+            const s1: f32 = @sin(theta1);
+
+            if (iv == 0) {
+                const p0: Vec = center + vec(r1 * c0, y1, r1 * s0);
+                const p1: Vec = center + vec(r1 * c1, y1, r1 * s1);
+                try out_tris.append(gpa, .{
+                    .v0 = north_pole,
+                    .v1 = p1,
+                    .v2 = p0,
+                    .geom_id = 0,
+                    .prim_id = _u32(out_tris.items.len),
+                    .material_id = material_id,
+                });
+            } else if (iv + 1 == seg_v) {
+                const p0: Vec = center + vec(r0 * c0, y0, r0 * s0);
+                const p1: Vec = center + vec(r0 * c1, y0, r0 * s1);
+                try out_tris.append(gpa, .{
+                    .v0 = south_pole,
+                    .v1 = p0,
+                    .v2 = p1,
+                    .geom_id = 0,
+                    .prim_id = _u32(out_tris.items.len),
+                    .material_id = material_id,
+                });
+            } else {
+                const p00: Vec = center + vec(r0 * c0, y0, r0 * s0);
+                const p10: Vec = center + vec(r0 * c1, y0, r0 * s1);
+                const p11: Vec = center + vec(r1 * c1, y1, r1 * s1);
+                const p01: Vec = center + vec(r1 * c0, y1, r1 * s0);
+                try appendQuad(gpa, out_tris, p00, p10, p11, p01, material_id);
+            }
+        }
+    }
+}
+
+/// Path-tracing showcase Cornell Box: classic matte walls, red/green color-bleed
+/// sides, ceiling area light (`3`), tall & short matte blocks (`4`, `5`), plus
+/// a clear glass dielectric sphere (`6`, resting on the short block) and a
+/// polished chrome mirror sphere (`7`, resting on the front-left floor).
+pub fn buildCornellShowcaseMesh(gpa: Allocator) Allocator.Error![]Triangle {
+    const base_room: []Triangle = try buildCornellBoxMesh(gpa);
+    defer gpa.free(base_room);
+
+    var tris: ArrayList(Triangle) = .empty;
+    errdefer tris.deinit(gpa);
+    try tris.appendSlice(gpa, base_room);
+
+    // Clear crown-glass dielectric sphere resting cleanly on the short box top (y = 0.60).
+    try appendUvSphere(gpa, &tris, vec(0.34, 0.86, 0.25), 0.26, 40, 24, 6);
+    // Polished chrome mirror sphere resting on the floor (y = 0.0) with full clearance.
+    try appendUvSphere(gpa, &tris, vec(-0.45, 0.27, 0.48), 0.27, 40, 24, 7);
+
+    return tris.toOwnedSlice(gpa);
+}
+
+/// Center and uniformly scale an arbitrary external triangle mesh (`.obj`, `.glb`,
+/// or `.stl`) onto a clean studio stage (`XZ` centered at `0`, resting on `y = 0`,
+/// largest dimension `stage_extent`), and append a matte studio floor quad (`material_id = 0`).
+pub fn normalizeTrianglesToStage(
+    gpa: Allocator,
+    src_tris: []const Triangle,
+    stage_extent: f32,
+    mesh_material_id: u32,
+) Allocator.Error![]Triangle {
+    var box: Bounds3 = .empty;
+    for (src_tris) |tri| {
+        box.extendPoint(tri.v0);
+        box.extendPoint(tri.v1);
+        box.extendPoint(tri.v2);
+    }
+
+    const size: Vec = box.upper - box.lower;
+    const max_dim: f32 = @max(size[0], @max(size[1], size[2]));
+    const scale: f32 = if (max_dim > 1.0e-6) stage_extent / max_dim else 1.0;
+    const center_x: f32 = (box.lower[0] + box.upper[0]) * 0.5;
+    const base_y: f32 = box.lower[1];
+    const center_z: f32 = (box.lower[2] + box.upper[2]) * 0.5;
+    const pivot: Vec = vec(center_x, base_y, center_z);
+
+    var out: ArrayList(Triangle) = .empty;
+    errdefer out.deinit(gpa);
+    try out.ensureTotalCapacity(gpa, src_tris.len + 2);
+
+    const floor_half: f32 = stage_extent * 2.2;
+    try appendQuad(
+        gpa,
+        &out,
+        vec(-floor_half, 0.0, floor_half),
+        vec(floor_half, 0.0, floor_half),
+        vec(floor_half, 0.0, -floor_half),
+        vec(-floor_half, 0.0, -floor_half),
+        0,
+    );
+
+    const scale_vec: Vec = splat(scale);
+    for (src_tris) |tri| {
+        try out.append(gpa, .{
+            .v0 = (tri.v0 - pivot) * scale_vec,
+            .v1 = (tri.v1 - pivot) * scale_vec,
+            .v2 = (tri.v2 - pivot) * scale_vec,
+            .geom_id = 0,
+            .prim_id = _u32(out.items.len),
+            .material_id = mesh_material_id,
+        });
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 /// Update `grid`'s vertex and triangle positions in place with a smooth traveling
 /// wave at `phase` radians (preserving topology and `prim_id`) for live `REFIT`.
 pub fn deformDisplacedGridMesh(
@@ -4425,6 +6396,468 @@ pub fn buildDiagonalSlatsMesh(gpa: Allocator) Allocator.Error![]Triangle {
 
     return tris.toOwnedSlice(gpa);
 }
+
+/// Closed parametric torus mesh (`2 * seg_u * seg_v` triangles, default 24x12 = 576 tris)
+/// used as a shared BLAS in two-level instanced scenes. Smooth curvature exposes any
+/// normal-transform bug immediately under non-uniform scaling or mirror reflections.
+pub fn buildTorusMesh(
+    gpa: Allocator,
+    major_radius: f32,
+    minor_radius: f32,
+    seg_u: u32,
+    seg_v: u32,
+    material_id: u32,
+) Allocator.Error![]Triangle {
+    assert(seg_u >= 3 and seg_v >= 3, @src());
+    var tris: ArrayList(Triangle) = .empty;
+    errdefer tris.deinit(gpa);
+    try tris.ensureTotalCapacity(gpa, @as(usize, seg_u) * @as(usize, seg_v) * 2);
+
+    const inv_u: f32 = tau / _f32(seg_u);
+    const inv_v: f32 = tau / _f32(seg_v);
+
+    var iu: u32 = 0;
+    while (iu < seg_u) : (iu += 1) {
+        const angle_u0: f32 = _f32(iu) * inv_u;
+        const angle_u1: f32 = _f32((iu + 1) % seg_u) * inv_u;
+        const cu0: f32 = @cos(angle_u0);
+        const su0: f32 = @sin(angle_u0);
+        const cu1: f32 = @cos(angle_u1);
+        const su1: f32 = @sin(angle_u1);
+
+        var iv: u32 = 0;
+        while (iv < seg_v) : (iv += 1) {
+            const angle_v0: f32 = _f32(iv) * inv_v;
+            const angle_v1: f32 = _f32((iv + 1) % seg_v) * inv_v;
+            const r0: f32 = major_radius + minor_radius * @cos(angle_v0);
+            const r1: f32 = major_radius + minor_radius * @cos(angle_v1);
+            const y0: f32 = minor_radius * @sin(angle_v0);
+            const y1: f32 = minor_radius * @sin(angle_v1);
+
+            const p00: Vec = vec(r0 * cu0, y0, r0 * su0);
+            const p10: Vec = vec(r0 * cu1, y0, r0 * su1);
+            const p11: Vec = vec(r1 * cu1, y1, r1 * su1);
+            const p01: Vec = vec(r1 * cu0, y1, r1 * su0);
+
+            try appendQuad(gpa, &tris, p00, p01, p11, p10, material_id);
+        }
+    }
+    return tris.toOwnedSlice(gpa);
+}
+
+/// Sculpted multi-tiered faceted crystal spire (`88` triangles) used as a shared BLAS
+/// alongside `buildTorusMesh` in the Instanced Sculpture Garden scene.
+pub fn buildCrystalSpireMesh(gpa: Allocator, material_id: u32) Allocator.Error![]Triangle {
+    var tris: ArrayList(Triangle) = .empty;
+    errdefer tris.deinit(gpa);
+
+    const sides: u32 = 8;
+    const RingSpec = struct { y: f32, r: f32, twist: f32 };
+    const rings = [_]RingSpec{
+        .{ .y = -0.85, .r = 0.08, .twist = 0.0 },
+        .{ .y = -0.35, .r = 0.34, .twist = 0.15 },
+        .{ .y = 0.25, .r = 0.28, .twist = 0.45 },
+        .{ .y = 0.85, .r = 0.06, .twist = 0.75 },
+    };
+
+    const bottom_tip: Vec = vec(0.0, -1.10, 0.0);
+    const top_tip: Vec = vec(0.0, 1.20, 0.0);
+
+    var s: u32 = 0;
+    while (s < sides) : (s += 1) {
+        const a0: f32 = (_f32(s) / _f32(sides)) * tau;
+        const a1: f32 = (_f32((s + 1) % sides) / _f32(sides)) * tau;
+
+        // Bottom cap (outward CCW normal points downward/outward)
+        const b0: Vec = vec(rings[0].r * @cos(a0 + rings[0].twist), rings[0].y, rings[0].r * @sin(a0 + rings[0].twist));
+        const b1: Vec = vec(rings[0].r * @cos(a1 + rings[0].twist), rings[0].y, rings[0].r * @sin(a1 + rings[0].twist));
+        try tris.append(gpa, .{
+            .v0 = bottom_tip,
+            .v1 = b0,
+            .v2 = b1,
+            .prim_id = _u32(tris.items.len),
+            .material_id = material_id,
+        });
+
+        // Side faceted bands (outward CCW)
+        for (0..rings.len - 1) |r_idx| {
+            const lo_r: RingSpec = rings[r_idx];
+            const hi_r: RingSpec = rings[r_idx + 1];
+            const p00: Vec = vec(lo_r.r * @cos(a0 + lo_r.twist), lo_r.y, lo_r.r * @sin(a0 + lo_r.twist));
+            const p10: Vec = vec(lo_r.r * @cos(a1 + lo_r.twist), lo_r.y, lo_r.r * @sin(a1 + lo_r.twist));
+            const p11: Vec = vec(hi_r.r * @cos(a1 + hi_r.twist), hi_r.y, hi_r.r * @sin(a1 + hi_r.twist));
+            const p01: Vec = vec(hi_r.r * @cos(a0 + hi_r.twist), hi_r.y, hi_r.r * @sin(a0 + hi_r.twist));
+            try appendQuad(gpa, &tris, p00, p01, p11, p10, material_id);
+        }
+
+        // Top spire cap (outward CCW normal points upward/outward)
+        const top_r: RingSpec = rings[rings.len - 1];
+        const t0: Vec = vec(top_r.r * @cos(a0 + top_r.twist), top_r.y, top_r.r * @sin(a0 + top_r.twist));
+        const t1: Vec = vec(top_r.r * @cos(a1 + top_r.twist), top_r.y, top_r.r * @sin(a1 + top_r.twist));
+        try tris.append(gpa, .{
+            .v0 = t0,
+            .v1 = top_tip,
+            .v2 = t1,
+            .prim_id = _u32(tris.items.len),
+            .material_id = material_id,
+        });
+    }
+
+    // Two small orbital crystal satellites attached to the same BLAS
+    try appendRotatedBox(gpa, &tris, vec(0.45, 0.15, 0.0), vec(0.09, 0.22, 0.09), 0.5, material_id);
+    try appendRotatedBox(gpa, &tris, vec(-0.45, -0.10, 0.0), vec(0.09, 0.22, 0.09), -0.5, material_id);
+    return tris.toOwnedSlice(gpa);
+}
+
+/// Sleek stepped architectural platform BLAS (`24` triangles) catching crisp shadows
+/// beneath the Instanced Sculpture Garden.
+pub fn buildGroundPlatformMesh(
+    gpa: Allocator,
+    half_extent: f32,
+    material_id: u32,
+) Allocator.Error![]Triangle {
+    var tris: ArrayList(Triangle) = .empty;
+    errdefer tris.deinit(gpa);
+    try appendRotatedBox(gpa, &tris, vec(0.0, -0.18, 0.0), vec(half_extent, 0.12, half_extent), 0.0, material_id);
+    const plinth_half: f32 = half_extent * 0.34;
+    try appendRotatedBox(
+        gpa,
+        &tris,
+        vec(0.0, -0.02, 0.0),
+        vec(plinth_half, 0.06, plinth_half),
+        0.785398,
+        material_id,
+    );
+    return tris.toOwnedSlice(gpa);
+}
+
+/// Shared BLAS index layout for `buildInstancedGardenInstances` / `updateInstancedGardenTransforms`.
+pub const garden_blas_torus: u32 = 0;
+pub const garden_blas_crystal: u32 = 1;
+pub const garden_blas_platform: u32 = 2;
+pub const garden_instance_count: usize = 145;
+
+/// Populate or update the 145 instances of the Instanced Sculpture Garden at animation `phase`:
+///   - Instance 0: static stepped ground platform (`garden_blas_platform`)
+///   - Instance 1: large hero twisted torus centerpiece (`garden_blas_torus`)
+///   - Instances 2..144: 143 orbiting toruses & crystal spires arranged in golden-angle
+///     rings with non-uniform scaling, arbitrary rotations, negative-determinant mirrored
+///     pairs, and per-instance material overrides (48,320 effective triangles from 688 stored!).
+pub fn updateInstancedGardenTransforms(instances: []Instance, phase: f32) void {
+    assert(instances.len >= garden_instance_count, @src());
+
+    // 0: Static architectural ground platform
+    instances[0] = Instance.init(
+        Affine3.fromTranslation(vec(0.0, -1.25, 0.0)),
+        garden_blas_platform,
+        0,
+        1, // override -> material 0 (warm stone plinth)
+        default_instance_mask,
+    );
+
+    // 1: Hero centerpiece torus gently rotating above the plinth
+    instances[1] = Instance.init(
+        Affine3.fromTrs(
+            vec(0.0, 0.45 + 0.12 * @sin(phase * 1.4), 0.0),
+            vec(0.45 + phase * 0.35, phase * 0.55, 0.25),
+            vec(1.45, 1.15, 1.45),
+        ),
+        garden_blas_torus,
+        1,
+        5, // override -> material 4 (brushed gold)
+        default_instance_mask,
+    );
+
+    // 2..144: 143 orbiting toruses and crystal spires in golden-angle phyllotaxis rings
+    const golden_angle: f32 = 2.39996323;
+    var i: usize = 2;
+    while (i < garden_instance_count) : (i += 1) {
+        const k: f32 = _f32(i - 2);
+        const frac: f32 = k / _f32(garden_instance_count - 2);
+        const ring_r: f32 = 1.65 + 4.35 * sqrt(frac);
+        const orbit_speed: f32 = 0.22 / (0.6 + frac);
+        const theta: f32 = k * golden_angle + phase * orbit_speed;
+
+        const is_torus: bool = (i & 1) == 0;
+        const blas_idx: u32 = if (is_torus) garden_blas_torus else garden_blas_crystal;
+
+        const base_y: f32 = -0.45 + 1.85 * @sin(frac * 4.5 + k * 0.37) * 0.55 + 0.55 * frac;
+        const bob_y: f32 = 0.20 * @sin(phase * 1.6 + k * 0.73);
+        const pos: Vec = vec(ring_r * @cos(theta), base_y + bob_y, ring_r * @sin(theta));
+
+        // Mix uniform, stretched, squashed, and mirrored (negative X scale) transforms
+        // so both normal inverse-transpose and unnormalized object_dir are visibly exercised.
+        const mirror_sign: f32 = if ((i % 7) == 0) -1.0 else 1.0;
+        const base_scale: f32 = 0.30 + 0.24 * (1.0 - 0.45 * frac);
+        const sx_mul: f32 = if ((i % 3) == 0) 1.35 else 1.0;
+        const sy_mul: f32 = if (is_torus) 0.72 else 1.38;
+        const sz_mul: f32 = if ((i % 5) == 0) 0.75 else 1.05;
+        const sx: f32 = mirror_sign * base_scale * sx_mul;
+        const sy: f32 = base_scale * sy_mul;
+        const sz: f32 = base_scale * sz_mul;
+
+        const rot: Vec = vec(
+            0.35 * @sin(k * 1.1) + phase * 0.40,
+            theta + phase * 0.50,
+            0.40 * @cos(k * 0.9),
+        );
+
+        // Cycle 5 rich material overrides (`material_override = mat_id + 1`, mats 1..5)
+        const mat_override: u32 = 2 + _u32(i % 5);
+        instances[i] = Instance.init(
+            Affine3.fromTrs(pos, rot, vec(sx, sy, sz)),
+            blas_idx,
+            _u32(i),
+            mat_override,
+            default_instance_mask,
+        );
+    }
+}
+
+pub fn buildInstancedGardenInstances(gpa: Allocator, phase: f32) Allocator.Error![]Instance {
+    const instances: []Instance = try gpa.alloc(Instance, garden_instance_count);
+    updateInstancedGardenTransforms(instances, phase);
+    return instances;
+}
+
+// ============================================================================
+// 6b. Level-Parallel GPU/CPU Refit Schedule & High-Level `BVTree` Facade
+// ============================================================================
+
+/// Depth-grouped node schedule for 100% race-free parallel bottom-up `BVH2` refit
+/// (works identically on single-level mesh trees and two-level TLAS trees).
+///
+/// Level `0` holds the deepest nodes (`depth == max_depth`), and level
+/// `level_count - 1` holds only root node `0` (`depth == 0`). Dispatching one
+/// compute kernel per level from `0` to `level_count - 1` guarantees every child
+/// AABB write is visible across all workgroups before its parent reads it under
+/// both WebGPU and Vulkan memory models - zero relaxed-atomic hazards.
+pub const RefitSchedule = struct {
+    /// Every node index in `[0..nodes.len)`, grouped bottom-up by tree depth.
+    order: []u32,
+    /// Start offset into `order` for each bottom-up level `0 .. level_count - 1`.
+    level_starts: [trace_stack_capacity]u32 = @splat(0),
+    /// Number of nodes to refit in parallel at each bottom-up level.
+    level_counts: [trace_stack_capacity]u32 = @splat(0),
+    /// Total number of bottom-up depth levels (`max_depth + 1`, `0` if empty).
+    level_count: u32 = 0,
+
+    pub fn deinit(self: *RefitSchedule, gpa: Allocator) void {
+        if (self.order.len > 0) {
+            gpa.free(self.order);
+        }
+        self.* = .{ .order = &.{} };
+    }
+};
+
+/// Build a bottom-up depth-grouped `RefitSchedule` for any `BVH2` node array
+/// (either a single-level mesh BVH2 or a TLAS BVH2).
+pub fn buildRefitSchedule(gpa: Allocator, nodes: []const Bvh2Node) Allocator.Error!RefitSchedule {
+    if (nodes.len == 0) {
+        return .{ .order = &.{} };
+    }
+
+    const depths: []u32 = try gpa.alloc(u32, nodes.len);
+    defer gpa.free(depths);
+    @memset(depths, maxInt(u32));
+
+    var queue: []u32 = try gpa.alloc(u32, nodes.len);
+    defer gpa.free(queue);
+    var head: usize = 0;
+    var tail: usize = 0;
+
+    depths[0] = 0;
+    queue[tail] = 0;
+    tail += 1;
+
+    var max_depth: u32 = 0;
+    while (head < tail) : (head += 1) {
+        const idx: u32 = queue[head];
+        const d: u32 = depths[idx];
+        if (d > max_depth) {
+            max_depth = d;
+        }
+        const node: Bvh2Node = nodes[idx];
+        if (!node.isLeaf()) {
+            const left: u32 = node.first_child_or_prim;
+            const right: u32 = left + 1;
+            const next_d: u32 = @min(d + 1, _u32(trace_stack_capacity - 1));
+            if (left < nodes.len and depths[left] == maxInt(u32)) {
+                depths[left] = next_d;
+                queue[tail] = left;
+                tail += 1;
+            }
+            if (right < nodes.len and depths[right] == maxInt(u32)) {
+                depths[right] = next_d;
+                queue[tail] = right;
+                tail += 1;
+            }
+        }
+    }
+
+    const level_count: u32 = max_depth + 1;
+    var schedule: RefitSchedule = .{
+        .order = try gpa.alloc(u32, tail),
+        .level_count = level_count,
+    };
+    errdefer gpa.free(schedule.order);
+
+    for (queue[0..tail]) |node_idx| {
+        const bottom_level: u32 = max_depth - depths[node_idx];
+        schedule.level_counts[bottom_level] += 1;
+    }
+
+    var cursor: u32 = 0;
+    var lvl: u32 = 0;
+    while (lvl < level_count) : (lvl += 1) {
+        schedule.level_starts[lvl] = cursor;
+        cursor += schedule.level_counts[lvl];
+    }
+
+    var write_pos: [trace_stack_capacity]u32 = schedule.level_starts;
+    for (queue[0..tail]) |node_idx| {
+        const bottom_level: u32 = max_depth - depths[node_idx];
+        const dst: u32 = write_pos[bottom_level];
+        schedule.order[dst] = node_idx;
+        write_pos[bottom_level] = dst + 1;
+    }
+
+    return schedule;
+}
+
+/// First-class `zimr` spatial acceleration handle (`z.BVTree`).
+/// Bundles a binary `Bvh2` and optional 8-wide quantized `Qbvh8` behind one clean,
+/// zero-dependency API for O(log N) watertight 3D picking, physics queries, and
+/// GPU ray tracing.
+pub const BVTree = struct {
+    bvh2: Bvh2,
+    qbvh8: ?Qbvh8 = null,
+    refit_scratch: []Bounds3 = &.{},
+    config: BuildConfig = .{},
+
+    /// Build a binary `BVH2` acceleration structure over `tris`.
+    pub fn build(
+        gpa: Allocator,
+        tris: []const Triangle,
+        config: BuildConfig,
+    ) Allocator.Error!BVTree {
+        return .{
+            .bvh2 = try buildBvh2(gpa, tris, config),
+            .qbvh8 = null,
+            .refit_scratch = &.{},
+            .config = config,
+        };
+    }
+
+    /// Build both binary `BVH2` and 8-wide quantized `QBVH8` over `tris`.
+    pub fn buildWide(
+        gpa: Allocator,
+        tris: []const Triangle,
+        config: BuildConfig,
+    ) Allocator.Error!BVTree {
+        var bvh2: Bvh2 = try buildBvh2(gpa, tris, config);
+        errdefer bvh2.deinit(gpa);
+        var qbvh8: Qbvh8 = try buildQbvh8(gpa, tris, config);
+        errdefer qbvh8.deinit(gpa);
+        const scratch: []Bounds3 = if (qbvh8.nodes.len > 0)
+            try gpa.alloc(Bounds3, qbvh8.nodes.len)
+        else
+            &.{};
+        return .{
+            .bvh2 = bvh2,
+            .qbvh8 = qbvh8,
+            .refit_scratch = scratch,
+            .config = config,
+        };
+    }
+
+    pub fn deinit(self: *BVTree, gpa: Allocator) void {
+        self.bvh2.deinit(gpa);
+        if (self.qbvh8) |*wide| {
+            wide.deinit(gpa);
+        }
+        if (self.refit_scratch.len > 0) {
+            gpa.free(self.refit_scratch);
+        }
+        self.qbvh8 = null;
+        self.refit_scratch = &.{};
+    }
+
+    /// Refit all bounds bottom-up after deforming triangle vertices in place (zero allocations).
+    pub fn refit(self: *BVTree, updated_tris: []const Triangle) void {
+        refitBvh2(&self.bvh2, updated_tris);
+        if (self.qbvh8) |*wide| {
+            refitQbvh8(wide, updated_tris, self.refit_scratch);
+        }
+    }
+
+    /// World-space bounding box of the entire tree (`Bounds3.empty` when empty).
+    pub fn bounds(self: *const BVTree) Bounds3 {
+        return self.bvh2.root_bounds;
+    }
+
+    /// Number of active nodes (8-wide nodes if built wide, otherwise binary nodes).
+    pub fn nodeCount(self: *const BVTree) usize {
+        if (self.qbvh8) |*wide| {
+            return wide.nodes.len;
+        }
+        return self.bvh2.nodes.len;
+    }
+
+    /// Number of ordered triangle references stored in leaves.
+    pub fn primCount(self: *const BVTree) usize {
+        return self.bvh2.prims.len;
+    }
+
+    /// Closest-hit traversal (uses `QBVH8` when available, otherwise `BVH2`).
+    pub fn raycastClosest(
+        self: *const BVTree,
+        comptime mode: RobustMode,
+        ray: TraceRay,
+        out_stats: ?*TraceStats,
+    ) ?Hit {
+        if (self.qbvh8) |*wide| {
+            return traceQbvh8(.closest, mode, .none, wide, ray, out_stats);
+        }
+        return traceBvh2(.closest, mode, .none, &self.bvh2, ray, out_stats);
+    }
+
+    /// Any-hit shadow / visibility query (early-exits on first intersection).
+    pub fn raycastOccluded(
+        self: *const BVTree,
+        comptime mode: RobustMode,
+        ray: TraceRay,
+        out_stats: ?*TraceStats,
+    ) bool {
+        if (self.qbvh8) |*wide| {
+            return traceQbvh8(.occluded, mode, .none, wide, ray, out_stats) != null;
+        }
+        return traceBvh2(.occluded, mode, .none, &self.bvh2, ray, out_stats) != null;
+    }
+
+    /// Watertight raylib-style `zm.Ray` -> `zm.RayCollision` query using pure-f32
+    /// Woop shear intersection (`O(log N)` replacement for brute-force mesh scans).
+    pub fn raycastCollision(self: *const BVTree, ray: Ray) RayCollision {
+        const trace_ray: TraceRay = .{
+            .origin = ray.position,
+            .dir = ray.direction,
+            .t_near = 1.0e-6,
+            .t_far = 1.0e30,
+        };
+        const hit: Hit = self.raycastClosest(.robust_woop, trace_ray, null) orelse return .{
+            .hit = false,
+            .distance = 0.0,
+            .point = vec(0.0, 0.0, 0.0),
+            .normal = vec(0.0, 0.0, 0.0),
+        };
+        return .{
+            .hit = true,
+            .distance = hit.t,
+            .point = ray.position + ray.direction * splat(hit.t),
+            .normal = normalize3(hit.geom_normal),
+        };
+    }
+};
 
 // ============================================================================
 // 7. Unit Tests & Independent Oracle Checks
@@ -5380,5 +7813,432 @@ test "bvh: REFIT updates deformed meshes in a single reverse pass matching brute
                 try expectApproxEqAbs(ref.t, h8.?.t, 1.0e-4);
             }
         }
+    }
+}
+
+test "bvh: Affine3 inverse, normal inverse-transpose, Arvo transformBounds, and GpuInstance pack/unpack" {
+    // Non-uniform scale + arbitrary rotation + shear + negative-determinant reflection.
+    const shear: Affine3 = .{
+        .row0 = vec4(1.0, 0.35, -0.20, 0.0),
+        .row1 = vec4(0.0, 1.0, 0.45, 0.0),
+        .row2 = vec4(0.0, 0.0, 1.0, 0.0),
+    };
+    const trs: Affine3 = .fromTrs(vec(2.5, -1.75, 4.25), vec(0.42, -1.13, 0.77), vec(-1.8, 0.35, 2.4));
+    const mat: Affine3 = .mul(trs, shear);
+    const inv: Affine3 = mat.invert();
+    const det_sign: f32 = if (mat.determinant3() < 0.0) -1.0 else 1.0;
+    try expectApproxEqAbs(@as(f32, -1.0), det_sign, 1.0e-6);
+
+    // Verify M * M^-1 == I on points and vectors.
+    const test_pt: Vec = vec(-3.2, 1.4, 0.85);
+    const round_pt: Vec = inv.transformPoint(mat.transformPoint(test_pt));
+    try expectApproxEqAbs(test_pt[0], round_pt[0], 1.0e-4);
+    try expectApproxEqAbs(test_pt[1], round_pt[1], 1.0e-4);
+    try expectApproxEqAbs(test_pt[2], round_pt[2], 1.0e-4);
+
+    // Verify normal inverse-transpose matches exact world triangle cross product `(M*e1) x (M*e2)`.
+    const v0: Vec = vec(0.1, -0.2, 0.3);
+    const v1: Vec = vec(1.3, 0.4, -0.5);
+    const v2: Vec = vec(-0.4, 1.1, 0.9);
+    const obj_normal: Vec = cross(v1 - v0, v2 - v0);
+    const world_normal_fast: Vec = normalize3(Affine3.transformNormalFromInverse(inv, obj_normal, det_sign));
+    const w0: Vec = mat.transformPoint(v0);
+    const w1: Vec = mat.transformPoint(v1);
+    const w2: Vec = mat.transformPoint(v2);
+    const world_normal_ref: Vec = normalize3(cross(w1 - w0, w2 - w0));
+    try expect(dot3(world_normal_fast, world_normal_ref) > 0.9999);
+
+    // Verify Arvo `transformBounds` encloses all 8 transformed corners tightly.
+    const local_box: Bounds3 = .{ .lower = vec(-0.7, -1.2, 0.3), .upper = vec(1.5, 0.8, 2.1) };
+    const arvo_box: Bounds3 = mat.transformBounds(local_box);
+    var brute_box: Bounds3 = Bounds3.empty;
+    for (0..8) |corner| {
+        const cx: f32 = if ((corner & 1) == 0) local_box.lower[0] else local_box.upper[0];
+        const cy: f32 = if ((corner & 2) == 0) local_box.lower[1] else local_box.upper[1];
+        const cz: f32 = if ((corner & 4) == 0) local_box.lower[2] else local_box.upper[2];
+        brute_box.extendPoint(mat.transformPoint(vec(cx, cy, cz)));
+    }
+    inline for (0..3) |a| {
+        try expectApproxEqAbs(brute_box.lower[a], arvo_box.lower[a], 1.0e-4);
+        try expectApproxEqAbs(brute_box.upper[a], arvo_box.upper[a], 1.0e-4);
+    }
+
+    // Verify `GpuInstance` pack/unpack round-trip (normal, mirrored, and empty BLAS).
+    const gpu_in: GpuInstance = .{
+        .world_to_obj = inv,
+        .blas_root_node = 12345,
+        .material_override = 6,
+        .instance_id = 777,
+        .mask = 0x5A,
+        .det_sign = -1.0,
+    };
+    const packed_v: [instance_vec4s]Vec = gpu_in.pack();
+    const unpacked: GpuInstance = .unpack(packed_v[0], packed_v[1], packed_v[2], packed_v[3]);
+    try expectEqual(gpu_in.blas_root_node, unpacked.blas_root_node);
+    try expectEqual(gpu_in.material_override, unpacked.material_override);
+    try expectEqual(gpu_in.instance_id, unpacked.instance_id);
+    try expectEqual(gpu_in.mask, unpacked.mask);
+    try expectApproxEqAbs(gpu_in.det_sign, unpacked.det_sign, 1.0e-6);
+
+    const empty_in: GpuInstance = .{
+        .world_to_obj = Affine3.identity,
+        .blas_root_node = invalid_id,
+        .material_override = 0,
+        .instance_id = 0,
+        .mask = 0,
+        .det_sign = 1.0,
+    };
+    const ep: [instance_vec4s]Vec = empty_in.pack();
+    const eu: GpuInstance = .unpack(ep[0], ep[1], ep[2], ep[3]);
+    try expectEqual(invalid_id, eu.blas_root_node);
+    try expectEqual(@as(u32, 0), eu.mask);
+}
+
+test "bvh: two-level TLAS/BLAS (BVH2 & QBVH8) matches independent world-space brute-force oracle + TLAS REFIT" {
+    const gpa: Allocator = testing_allocator;
+
+    const torus_tris: []Triangle = try buildTorusMesh(gpa, 0.55, 0.22, 12, 8, 1);
+    defer gpa.free(torus_tris);
+    const crystal_tris: []Triangle = try buildCrystalSpireMesh(gpa, 2);
+    defer gpa.free(crystal_tris);
+    const meshes: [2][]const Triangle = .{ torus_tris, crystal_tris };
+
+    var blas2_0: Bvh2 = try buildBvh2(gpa, torus_tris, .{ .quality = .medium });
+    defer blas2_0.deinit(gpa);
+    var blas2_1: Bvh2 = try buildBvh2(gpa, crystal_tris, .{ .quality = .medium });
+    defer blas2_1.deinit(gpa);
+    const blases2: [2]Bvh2 = .{ blas2_0, blas2_1 };
+
+    var blas8_0: Qbvh8 = try buildQbvh8(gpa, torus_tris, .{ .quality = .medium });
+    defer blas8_0.deinit(gpa);
+    var blas8_1: Qbvh8 = try buildQbvh8(gpa, crystal_tris, .{ .quality = .medium });
+    defer blas8_1.deinit(gpa);
+    const blases8: [2]Qbvh8 = .{ blas8_0, blas8_1 };
+
+    var prng: DefaultPrng = .init(0x71A5_B1A5);
+    const rng: Random = prng.random();
+
+    const inst_count: usize = 24;
+    const instances: []Instance = try gpa.alloc(Instance, inst_count);
+    defer gpa.free(instances);
+
+    for (0..inst_count) |i| {
+        const pos: Vec = if (i < 2)
+            // First 2 instances intentionally share identical center to test coincident overlap.
+            vec(0.0, 0.0, 0.0)
+        else
+            vec(randRange(rng, -3.0, 3.0), randRange(rng, -2.0, 2.0), randRange(rng, -3.0, 3.0));
+        const rot: Vec = vec(randRange(rng, -3.0, 3.0), randRange(rng, -3.0, 3.0), randRange(rng, -3.0, 3.0));
+        const mirror: f32 = if ((i % 4) == 0) -1.0 else 1.0;
+        const scl: Vec = vec(mirror * randRange(rng, 0.4, 1.5), randRange(rng, 0.35, 1.6), randRange(rng, 0.4, 1.5));
+        const mask: u32 = if (i == 5) 0x00 else if (i == 6) 0x02 else default_instance_mask;
+        const mat_ovr: u32 = if ((i % 3) == 0) 0 else _u32(1 + (i % 5));
+        instances[i] = Instance.init(Affine3.fromTrs(pos, rot, scl), _u32(i & 1), _u32(100 + i), mat_ovr, mask);
+    }
+
+    var tlas2: TlasBvh2 = try buildTlasBvh2(gpa, &blases2, instances, .{});
+    defer tlas2.deinit(gpa);
+    var tlas8: TlasQbvh8 = try buildTlasQbvh8(gpa, &blases8, instances, .{});
+    defer tlas8.deinit(gpa);
+
+    // Strict `parent < child` layout invariant on both TLAS trees.
+    for (tlas2.nodes, 0..) |node, node_idx| {
+        if (!node.isLeaf()) {
+            try expect(node.first_child_or_prim > _u32(node_idx));
+        } else {
+            try expect(node.isTlasLeaf());
+        }
+    }
+    for (tlas8.nodes, 0..) |node, node_idx| {
+        try expect((node.flags & qbvh8_flag_tlas) != 0);
+        var slot: u32 = 0;
+        while (slot < qbvh8_branching) : (slot += 1) {
+            const meta: u32 = node.slotMeta(slot);
+            if (isQbvh8InternalMeta(meta)) {
+                const child_idx: u32 = node.child_base_idx + qbvh8InternalChildOffset(meta);
+                try expect(child_idx > _u32(node_idx));
+            }
+        }
+    }
+
+    // Compare both TLAS/BLAS trees against the independent world-space brute-force oracle
+    // across all 3 intersectors and ray visibility masks (`0x01` excludes mask-0 and mask-2 instances).
+    const test_masks = [_]u32{ 0xFF, 0x01 };
+    for (test_masks) |ray_mask| {
+        inline for ([_]RobustMode{ .fast_moeller, .robust_pluecker, .robust_woop }) |mode| {
+            for (0..150) |_| {
+                const ox: f32 = randRange(rng, -5.5, 5.5);
+                const oy: f32 = randRange(rng, -4.0, 4.0);
+                const oz: f32 = randRange(rng, -5.5, 5.5);
+                const tx: f32 = randRange(rng, -2.2, 2.2);
+                const ty: f32 = randRange(rng, -1.5, 1.5);
+                const tz: f32 = randRange(rng, -2.2, 2.2);
+                const origin: Vec = vec(ox, oy, oz);
+                const target: Vec = vec(tx, ty, tz);
+                const ray: TraceRay = .{
+                    .origin = origin,
+                    .dir = normalize3(target - origin),
+                    .t_near = 1.0e-4,
+                    .t_far = 100.0,
+                };
+                const ref_hit: ?Hit = traceInstancedBruteForce(
+                    .closest,
+                    mode,
+                    .none,
+                    &meshes,
+                    instances,
+                    ray,
+                    ray_mask,
+                );
+                var st2: TraceStats = .{};
+                var st8: TraceStats = .{};
+                const h2: ?Hit = traceTwoLevelBvh2(.closest, mode, .none, &tlas2, &blases2, ray, ray_mask, &st2);
+                const h8: ?Hit = traceTwoLevelQbvh8(.closest, mode, .none, &tlas8, &blases8, ray, ray_mask, &st8);
+                try expectEqual(@as(u32, 0), st2.stack_overflows);
+                try expectEqual(@as(u32, 0), st8.stack_overflows);
+
+                try expectEqual(ref_hit != null, h2 != null);
+                try expectEqual(ref_hit != null, h8 != null);
+                if (ref_hit) |ref| {
+                    try expectApproxEqAbs(ref.t, h2.?.t, 5.0e-4);
+                    try expectApproxEqAbs(ref.t, h8.?.t, 5.0e-4);
+                    if (h2.?.instance_id == ref.instance_id and h2.?.prim_id == ref.prim_id) {
+                        try expectEqual(ref.material_id, h2.?.material_id);
+                        const n_ref: Vec = normalize3(ref.geom_normal);
+                        const n_2: Vec = normalize3(h2.?.geom_normal);
+                        try expect(dot3(n_ref, n_2) > 0.999);
+                    }
+                    if (h8.?.instance_id == ref.instance_id and h8.?.prim_id == ref.prim_id) {
+                        try expectEqual(ref.material_id, h8.?.material_id);
+                        const n_ref: Vec = normalize3(ref.geom_normal);
+                        const n_8: Vec = normalize3(h8.?.geom_normal);
+                        try expect(dot3(n_ref, n_8) > 0.999);
+                    }
+                }
+                const ref_occ: bool = traceInstancedBruteForce(
+                    .occluded,
+                    mode,
+                    .none,
+                    &meshes,
+                    instances,
+                    ray,
+                    ray_mask,
+                ) != null;
+                const occ2: bool = traceTwoLevelBvh2(
+                    .occluded,
+                    mode,
+                    .none,
+                    &tlas2,
+                    &blases2,
+                    ray,
+                    ray_mask,
+                    null,
+                ) != null;
+                const occ8: bool = traceTwoLevelQbvh8(
+                    .occluded,
+                    mode,
+                    .none,
+                    &tlas8,
+                    &blases8,
+                    ray,
+                    ray_mask,
+                    null,
+                ) != null;
+                try expectEqual(ref_occ, occ2);
+                try expectEqual(ref_occ, occ8);
+            }
+        }
+    }
+
+    // Dynamic TLAS REFIT across 3 animation frames (zero BLAS rebuild, zero TLAS realloc).
+    const tlas_scratch: []Bounds3 = try gpa.alloc(Bounds3, tlas8.nodes.len);
+    defer gpa.free(tlas_scratch);
+    for ([_]f32{ 0.5, 1.3, 2.6 }) |delta| {
+        for (instances, 0..) |*inst, i| {
+            const idx_f: f32 = _f32(i);
+            const shift: Vec = vec(
+                @sin(delta + idx_f) * 0.7,
+                @cos(delta * 1.3 + idx_f) * 0.5,
+                @sin(delta * 0.8) * 0.6,
+            );
+            const rot: Affine3 = .mul(Affine3.fromRotationY(delta * 0.2), inst.obj_to_world);
+            const moved: Affine3 = .mul(Affine3.fromTranslation(shift), rot);
+            inst.setTransform(moved);
+        }
+        refitTlasBvh2(&tlas2, &blases2, instances);
+        refitTlasQbvh8(&tlas8, &blases8, instances, tlas_scratch);
+
+        for (0..120) |_| {
+            const ox: f32 = randRange(rng, -6.0, 6.0);
+            const oy: f32 = randRange(rng, -4.5, 4.5);
+            const oz: f32 = randRange(rng, -6.0, 6.0);
+            const tx: f32 = randRange(rng, -2.5, 2.5);
+            const ty: f32 = randRange(rng, -2.0, 2.0);
+            const tz: f32 = randRange(rng, -2.5, 2.5);
+            const origin: Vec = vec(ox, oy, oz);
+            const target: Vec = vec(tx, ty, tz);
+            const ray: TraceRay = .{
+                .origin = origin,
+                .dir = normalize3(target - origin),
+                .t_near = 1.0e-4,
+                .t_far = 100.0,
+            };
+            const ref_hit: ?Hit = traceInstancedBruteForce(
+                .closest,
+                .robust_pluecker,
+                .none,
+                &meshes,
+                instances,
+                ray,
+                0xFF,
+            );
+            const h2: ?Hit = traceTwoLevelBvh2(.closest, .robust_pluecker, .none, &tlas2, &blases2, ray, 0xFF, null);
+            const h8: ?Hit = traceTwoLevelQbvh8(.closest, .robust_pluecker, .none, &tlas8, &blases8, ray, 0xFF, null);
+            try expectEqual(ref_hit != null, h2 != null);
+            try expectEqual(ref_hit != null, h8 != null);
+            if (ref_hit) |ref| {
+                try expectApproxEqAbs(ref.t, h2.?.t, 5.0e-4);
+                try expectApproxEqAbs(ref.t, h8.?.t, 5.0e-4);
+            }
+        }
+    }
+}
+
+fn signedMeshVolume(tris: []const Triangle) f32 {
+    var vol6: f32 = 0.0;
+    for (tris) |tri| {
+        vol6 += dot3(tri.v0, cross(tri.v1, tri.v2));
+    }
+    return vol6 / 6.0;
+}
+
+test "bvh: closed procedural meshes have positive signed volume and outward normals" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. UV sphere: every single face normal points strictly radially outward, and volume matches 4/3*pi*r^3.
+    var sphere_list: ArrayList(Triangle) = .empty;
+    defer sphere_list.deinit(gpa);
+    const center: Vec = vec(0.3, -0.2, 0.5);
+    const radius: f32 = 0.4;
+    try appendUvSphere(gpa, &sphere_list, center, radius, 24, 14, 6);
+    for (sphere_list.items) |tri| {
+        const face_center: Vec = (tri.v0 + tri.v1 + tri.v2) * splat(1.0 / 3.0);
+        const normal: Vec = cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
+        try expect(dot3(face_center - center, normal) > 0.0);
+    }
+    const sphere_vol: f32 = signedMeshVolume(sphere_list.items);
+    const expected_sphere_vol: f32 = (4.0 / 3.0) * 3.14159265 * radius * radius * radius;
+    try expectApproxEqAbs(expected_sphere_vol, sphere_vol, 0.03);
+
+    // 2. Torus: positive signed volume matching 2 * pi^2 * R * r^2.
+    const torus: []Triangle = try buildTorusMesh(gpa, 0.72, 0.24, 24, 12, 1);
+    defer gpa.free(torus);
+    const torus_vol: f32 = signedMeshVolume(torus);
+    const expected_torus_vol: f32 = 2.0 * 3.14159265 * 3.14159265 * 0.72 * 0.24 * 0.24;
+    try expect(torus_vol > 0.0);
+    try expectApproxEqAbs(expected_torus_vol, torus_vol, 0.12);
+
+    // 3. Crystal spire: positive signed volume (every tier & satellite outward-wound).
+    const crystal: []Triangle = try buildCrystalSpireMesh(gpa, 2);
+    defer gpa.free(crystal);
+    try expect(signedMeshVolume(crystal) > 0.25);
+
+    // 4. Cornell showcase mesh & studio stage normalization.
+    const showcase: []Triangle = try buildCornellShowcaseMesh(gpa);
+    defer gpa.free(showcase);
+    try expect(showcase.len > 1000);
+
+    const staged: []Triangle = try normalizeTrianglesToStage(gpa, crystal, 2.4, 4);
+    defer gpa.free(staged);
+    try expectEqual(crystal.len + 2, staged.len);
+    var mesh_bounds: Bounds3 = .empty;
+    for (staged[2..]) |tri| {
+        mesh_bounds.extendPoint(tri.v0);
+        mesh_bounds.extendPoint(tri.v1);
+        mesh_bounds.extendPoint(tri.v2);
+    }
+    try expectApproxEqAbs(@as(f32, 0.0), mesh_bounds.lower[1], 1.0e-4);
+    const extent: Vec = mesh_bounds.upper - mesh_bounds.lower;
+    try expectApproxEqAbs(@as(f32, 2.4), @max(extent[0], @max(extent[1], extent[2])), 1.0e-3);
+}
+
+test "bvtree: RefitSchedule level-parallel refit matches refitBvh2 bit-for-bit & BVTree raycastCollision" {
+    const gpa: Allocator = testing_allocator;
+    const tris: []Triangle = try buildCornellShowcaseMesh(gpa);
+    defer gpa.free(tris);
+
+    var tree: BVTree = try .buildWide(gpa, tris, .{ .quality = .medium });
+    defer tree.deinit(gpa);
+    try expect(tree.nodeCount() > 0);
+    try expect(tree.primCount() == tris.len);
+
+    // Raycast through the front-left chrome sphere at (-0.45, 0.27, 0.48), radius 0.27.
+    const pick_ray: Ray = .{
+        .position = vec(-0.45, 0.27, 2.0),
+        .direction = vec(0.0, 0.0, -1.0),
+    };
+    const col: RayCollision = tree.raycastCollision(pick_ray);
+    try expect(col.hit);
+    try expectApproxEqAbs(@as(f32, 1.25), col.distance, 0.03);
+    try expect(col.normal[2] > 0.9);
+
+    // Deform triangles and verify level-by-level RefitSchedule reproduces refitBvh2 bit-exactly.
+    const deformed: []Triangle = try gpa.dupe(Triangle, tris);
+    defer gpa.free(deformed);
+    for (deformed) |*tri| {
+        tri.v0 = tri.v0 * splat(1.15) + vec(0.2, -0.1, 0.3);
+        tri.v1 = tri.v1 * splat(1.15) + vec(0.2, -0.1, 0.3);
+        tri.v2 = tri.v2 * splat(1.15) + vec(0.2, -0.1, 0.3);
+    }
+
+    var sched: RefitSchedule = try buildRefitSchedule(gpa, tree.bvh2.nodes);
+    defer sched.deinit(gpa);
+    try expect(sched.level_count >= 2);
+    try expectEqual(tree.bvh2.nodes.len, sched.order.len);
+    // Root node 0 must be the sole node in the top-most level.
+    try expectEqual(@as(u32, 1), sched.level_counts[sched.level_count - 1]);
+    try expectEqual(@as(u32, 0), sched.order[sched.level_starts[sched.level_count - 1]]);
+
+    // Clone nodes & prims and refit level-by-level using sched.
+    const level_nodes: []Bvh2Node = try gpa.dupe(Bvh2Node, tree.bvh2.nodes);
+    defer gpa.free(level_nodes);
+    const level_prims: []Triangle = try gpa.dupe(Triangle, tree.bvh2.prims);
+    defer gpa.free(level_prims);
+    for (level_prims) |*tri| {
+        const src: Triangle = deformed[tri.prim_id];
+        tri.v0 = src.v0;
+        tri.v1 = src.v1;
+        tri.v2 = src.v2;
+    }
+    var lvl: u32 = 0;
+    while (lvl < sched.level_count) : (lvl += 1) {
+        const start: usize = sched.level_starts[lvl];
+        const count: usize = sched.level_counts[lvl];
+        for (sched.order[start .. start + count]) |node_idx| {
+            const node: *Bvh2Node = &level_nodes[node_idx];
+            var box: Bounds3 = .empty;
+            if (node.isLeaf()) {
+                const first: usize = node.first_child_or_prim;
+                const pcount: usize = node.primCount();
+                for (level_prims[first .. first + pcount]) |tri| {
+                    box.extend(tri.bounds());
+                }
+            } else {
+                const left: usize = node.first_child_or_prim;
+                box = Bounds3.merge(level_nodes[left].bounds(), level_nodes[left + 1].bounds());
+            }
+            node.setBounds(box);
+        }
+    }
+
+    // Compare against canonical tree.refit(deformed).
+    tree.refit(deformed);
+    for (tree.bvh2.nodes, level_nodes) |ref_node, got_node| {
+        try expectEqual(ref_node.lower_x, got_node.lower_x);
+        try expectEqual(ref_node.lower_y, got_node.lower_y);
+        try expectEqual(ref_node.lower_z, got_node.lower_z);
+        try expectEqual(ref_node.upper_x, got_node.upper_x);
+        try expectEqual(ref_node.upper_y, got_node.upper_y);
+        try expectEqual(ref_node.upper_z, got_node.upper_z);
     }
 }

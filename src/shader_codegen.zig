@@ -731,6 +731,9 @@ pub const ShaderPipeline = struct {
         /// `robot`, robot.zig: robotgpu's kernels call its per-element formulas - the same functions the CPU engine
         /// runs. It imports the profiler, a module of its own too, which compiles to nothing on the GPU.
         robot: bool = false,
+        /// `bvtree`, src/bvtree.zig: Embree-class spatial acceleration library (watertight ray-box/ray-triangle
+        /// math, BVH2/QBVH8 node layouts, and transforms) shared between CPU builders and GPU ray-tracing kernels.
+        bvtree: bool = false,
         /// `robotgpu_sizes`, the arena lengths a robotgpu kernel declares its buffers with - the file chosen for this
         /// build (desktop sizes, or the tests'), so the SPIR-V and the CPU twin declare the same buffers.
         robotgpu_sizes: ?LazyPath = null,
@@ -835,6 +838,10 @@ pub const ShaderPipeline = struct {
             compile.addArg("--dep");
             compile.addArg("robot");
         }
+        if (modules.bvtree) {
+            compile.addArg("--dep");
+            compile.addArg("bvtree");
+        }
         if (modules.robotgpu_sizes != null) {
             compile.addArg("--dep");
             compile.addArg("robotgpu_sizes");
@@ -877,6 +884,11 @@ pub const ShaderPipeline = struct {
             compile.addArg("--dep");
             compile.addArg("zm");
             self.addModuleRoot(compile, "-Mprofiler=", b.path("src/profiler.zig"));
+        }
+        if (modules.bvtree) {
+            compile.addArg("--dep");
+            compile.addArg("zm");
+            self.addModuleRoot(compile, "-Mbvtree=", b.path("src/bvtree.zig"));
         }
         if (modules.robotgpu_sizes) |sizes_file| {
             // The sizes file imports nothing.
@@ -1048,12 +1060,50 @@ pub const ShaderPipeline = struct {
         modules: KernelModules,
         embed: KernelEmbed,
     ) void {
+        self.addComputeKernelImportsWithModulesAndHost(mod, null, source, entries, modules, embed);
+    }
+
+    /// Compile each entry once and attach `<entry>_wgsl` to `mod` and (when non-null) `host_mod`.
+    pub fn addComputeKernelImportsWithModulesAndHost(
+        self: *ShaderPipeline,
+        mod: *Module,
+        host_mod: ?*Module,
+        source: LazyPath,
+        entries: []const []const u8,
+        modules: KernelModules,
+        embed: KernelEmbed,
+    ) void {
         for (entries) |entry| {
             const output: ComputeOutput = self.addComputeOutputWithModules(source, entry, modules);
-            mod.addAnonymousImport(
-                self.b.fmt("{s}_wgsl", .{entry}),
-                .{ .root_source_file = output.embedded(embed) },
-            );
+            const import_name: []const u8 = self.b.fmt("{s}_wgsl", .{entry});
+            const embedded: LazyPath = output.embedded(embed);
+            mod.addAnonymousImport(import_name, .{ .root_source_file = embedded });
+            if (host_mod) |hm| {
+                hm.addAnonymousImport(import_name, .{ .root_source_file = embedded });
+            }
+        }
+    }
+
+    /// Embed native-only SPIR-V compute entries (e.g. Vulkan push-constant or subgroup fast paths) into `mod`
+    /// and optional `host_mod` as `<entry>_wgsl` without translating them to WGSL.
+    pub fn addNativeComputeEntryImportsWithModulesAndHost(
+        self: *ShaderPipeline,
+        mod: *Module,
+        host_mod: ?*Module,
+        source: LazyPath,
+        entries: []const []const u8,
+        modules: KernelModules,
+    ) void {
+        if (entries.len == 0) {
+            return;
+        }
+        const spv: LazyPath = self.addNativeComputeOutput(source, modules);
+        for (entries) |entry| {
+            const import_name: []const u8 = self.b.fmt("{s}_wgsl", .{entry});
+            mod.addAnonymousImport(import_name, .{ .root_source_file = spv });
+            if (host_mod) |hm| {
+                hm.addAnonymousImport(import_name, .{ .root_source_file = spv });
+            }
         }
     }
 };

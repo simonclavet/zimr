@@ -2497,10 +2497,11 @@ fn finishWgpuApp(
 const RobotModules = struct {
     robot: *Module,
     profiler: *Module,
+    bvtree: *Module,
 };
 
-/// robot.zig's and profiler.zig's modules (`RobotModules`): the profiler reads zm and the build options; robot.zig
-/// reads zm and the profiler.
+/// robot.zig's, profiler.zig's, and bvtree.zig's modules (`RobotModules`): the profiler reads zm and the build
+/// options; robot.zig reads zm and the profiler; bvtree.zig reads zm only.
 fn addRobotModules(
     b: *std.Build,
     zimrmath_mod: *Module,
@@ -2512,12 +2513,14 @@ fn addRobotModules(
     const robot_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/robot.zig") });
     robot_mod.addImport("zm", zimrmath_mod);
     robot_mod.addImport("profiler", profiler_mod);
-    const modules: RobotModules = .{ .robot = robot_mod, .profiler = profiler_mod };
+    const bvtree_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/bvtree.zig") });
+    bvtree_mod.addImport("zm", zimrmath_mod);
+    const modules: RobotModules = .{ .robot = robot_mod, .profiler = profiler_mod, .bvtree = bvtree_mod };
     return modules;
 }
 
-/// An engine module's build options, made ONE module and shared with robot.zig's and profiler.zig's modules, which the
-/// engine imports by name (`RobotModules`). Returns those two, for a caller that hands them on.
+/// An engine module's build options, made ONE module and shared with robot.zig's, profiler.zig's, and bvtree.zig's
+/// modules, which the engine imports by name (`RobotModules`). Returns them for a caller that hands them on.
 fn addEngineOptionsAndRobot(
     b: *std.Build,
     engine_mod: *Module,
@@ -2529,6 +2532,7 @@ fn addEngineOptionsAndRobot(
     const robot_modules: RobotModules = addRobotModules(b, zimrmath_mod, options_mod);
     engine_mod.addImport("robot", robot_modules.robot);
     engine_mod.addImport("profiler", robot_modules.profiler);
+    engine_mod.addImport("bvtree", robot_modules.bvtree);
     return robot_modules;
 }
 
@@ -2723,6 +2727,9 @@ pub const ComputeKernel = struct {
     /// Set when the kernel imports robot.zig: it gets the app's own robot module - the one its engine imports, since a
     /// file belongs to one module - for its CPU module and its shaders alike (robotgpu's kernels).
     wants_robot: bool = false,
+    /// Set when the kernel imports bvtree.zig: it gets the app's own bvtree module - the one its engine imports -
+    /// for its CPU module and its SPIR-V/WGSL shaders alike (raytracer kernels).
+    wants_bvtree: bool = false,
     /// A robotgpu kernel's arena lengths, a path imported as `robotgpu_sizes` by its shaders and its CPU module alike.
     robotgpu_sizes: ?[]const u8 = null,
     /// A host-side file built over this kernel module, imported by the app as `host.import_name` - with the engine,
@@ -2733,6 +2740,10 @@ pub const ComputeKernel = struct {
     /// own WGSL module (spv2wgsl --entry) imported as `<entry>_wgsl`.
     /// null = single-kernel module, imported as `<basename>_wgsl`.
     entries: ?[]const []const u8 = null,
+    /// Native-only compute entries (e.g. Vulkan push-constant or subgroup fast paths):
+    /// compiled into SPIR-V and embedded as `<entry>_wgsl` on Vulkan (`vulkan_shaders`),
+    /// never passed to `spv2wgsl` on WebGPU builds.
+    native_entries: []const []const u8 = &.{},
     /// Set when the kernel calls zimrnum directly, so the GPU runs the HOST FUNCTION
     /// rather than a transcription of it. Opt-in per kernel because Zig rejects a
     /// `--dep` for a module the file does not import.
@@ -4196,17 +4207,19 @@ pub const AppContext = struct {
             // put it in two modules on a page that bundles both, `zn_mlp` and `zn_mlp0`, and the launcher's compile
             // refused it (Dec 20). Keyed by the file and by what the kernel asks to import beside the context's own.
             const robot_mod: ?*Module = if (k.wants_robot) ctx.zimr_mod.import_table.get("robot").? else null;
+            const bvtree_mod: ?*Module = if (k.wants_bvtree) ctx.zimr_mod.import_table.get("bvtree").? else null;
             const sizes_file: ?LazyPath = if (k.robotgpu_sizes) |sizes_path| owner.path(sizes_path) else null;
             // A source path is the owner's - zimr's or a project's - so the builder that owns it names it with it.
             const source_name: []const u8 = if (k.source_path) |custom|
                 b.fmt("{x}:{s}", .{ @intFromPtr(owner), custom })
             else
                 b.fmt("{s}/{s}.zig", .{ app_dir.getDisplayName(), k.basename });
-            const kernel_key: []const u8 = b.fmt("{s}|zn {d}|zrl {d}|robot {d}|sizes {s}", .{
+            const kernel_key: []const u8 = b.fmt("{s}|zn {d}|zrl {d}|robot {d}|bvtree {d}|sizes {s}", .{
                 source_name,
                 @intFromBool(k.wants_zimrnum),
                 @intFromBool(k.wants_zimrrl),
                 @intFromBool(k.wants_robot),
+                @intFromBool(k.wants_bvtree),
                 k.robotgpu_sizes orelse "",
             });
             const kernel_mod: *Module = ctx.compute_kernel_cache.get(kernel_key) orelse made: {
@@ -4219,9 +4232,12 @@ pub const AppContext = struct {
                 if (k.wants_zimrrl) {
                     made_mod.addImport("zrl", ctx.zimrrl_mod);
                 }
-                // The app's own robot module, as its engine imports it.
+                // The app's own robot / bvtree modules, as its engine imports them.
                 if (robot_mod) |robot_module| {
                     made_mod.addImport("robot", robot_module);
+                }
+                if (bvtree_mod) |bvtree_module| {
+                    made_mod.addImport("bvtree", bvtree_module);
                 }
                 if (sizes_file) |sizes_root| {
                     const sizes_mod: *Module = b.createModule(.{ .root_source_file = sizes_root });
@@ -4231,30 +4247,45 @@ pub const AppContext = struct {
                 break :made made_mod;
             };
             user_mod.addImport(k.basename, kernel_mod);
-            if (k.host) |kernel_host| {
+            const host_mod_opt: ?*Module = if (k.host) |kernel_host| blk: {
                 const host_mod: *Module = b.createModule(.{ .root_source_file = owner.path(kernel_host.source) });
                 host_mod.addImport("zimr", ctx.zimr_mod);
                 host_mod.addImport("zm", ctx.zimrmath_mod);
                 if (robot_mod) |robot_module| {
                     host_mod.addImport("robot", robot_module);
                 }
+                if (bvtree_mod) |bvtree_module| {
+                    host_mod.addImport("bvtree", bvtree_module);
+                }
                 host_mod.addImport(k.basename, kernel_mod);
                 user_mod.addImport(kernel_host.import_name, host_mod);
-            }
+                break :blk host_mod;
+            } else null;
             const kernel_modules: ShaderPipeline.KernelModules = .{
                 .zimrnum = k.wants_zimrnum,
                 .zimrrl = k.wants_zimrrl,
                 .robot = k.wants_robot,
+                .bvtree = k.wants_bvtree,
                 .robotgpu_sizes = sizes_file,
             };
             if (k.entries) |entries| {
-                ctx.shader_pipeline.addComputeKernelImportsWithModules(
+                ctx.shader_pipeline.addComputeKernelImportsWithModulesAndHost(
                     user_mod,
+                    host_mod_opt,
                     kernel_src,
                     entries,
                     kernel_modules,
                     kernel_embed,
                 );
+                if (ctx.vulkan_shaders and k.native_entries.len > 0) {
+                    ctx.shader_pipeline.addNativeComputeEntryImportsWithModulesAndHost(
+                        user_mod,
+                        host_mod_opt,
+                        kernel_src,
+                        k.native_entries,
+                        kernel_modules,
+                    );
+                }
             } else {
                 ctx.shader_pipeline.addComputeImport(
                     user_mod,
@@ -5796,6 +5827,7 @@ fn addFastTestCompile(
     fast_mod.addImport("codecs", codecs_mod);
     fast_mod.addImport("robot", fast_robot.robot);
     fast_mod.addImport("profiler", fast_robot.profiler);
+    fast_mod.addImport("bvtree", fast_robot.bvtree);
     // `zimrnum` authors its GPU kernels through the kompute DSL, so it needs the same
     // one shared kompute module every compute example uses.
     fast_mod.addImport("kompute", wiring.kompute_mod);
@@ -9134,10 +9166,21 @@ pub fn build(b: *std.Build) void {
         // Pure-Zig Embree-class GPU compute ray tracer (plan: src/notes/zimr_raytracer_v2_plan.md).
         .{
             .name = "zimr_raytracer_v2",
-            .title = "zimr - Raytracer v2 (Embree port)",
+            .title = "zimr - Raytracer v2 (BVTree + Path Tracer)",
             .compute_kernels = &.{.{
                 .basename = "rt_kernels",
-                .entries = &.{ "renderTestPattern", "renderBvh2", "renderQbvh8", "tonemapDisplay" },
+                .source_path = "src/gpu/rt_kernels.zig",
+                .wants_bvtree = true,
+                .host = .{ .import_name = "raytracer", .source = "src/raytracer.zig" },
+                .entries = &.{
+                    "renderTestPattern",
+                    "renderBvh2",
+                    "renderQbvh8",
+                    "tonemapDisplay",
+                    "computeBoundsAtomic",
+                    "refitBvh2Level",
+                },
+                .native_entries = &.{"refitBvh2LevelPushed"},
             }},
         },
     };
@@ -10480,8 +10523,8 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
-    // test-raytracer-v2: fast host tests of examples/zimr_raytracer_v2 (kernels, BVH builders, watertightness
-    // oracles) - only zm and kompute, Debug, so nothing of the engine compiles.
+    // test-raytracer-v2: fast host tests of promoted src/gpu/rt_kernels.zig + src/bvtree.zig (BVTree builders,
+    // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute.
     {
         const rt_kompute_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/kompute.zig"),
@@ -10489,26 +10532,27 @@ pub fn build(b: *std.Build) void {
             .optimize = .Debug,
         });
         rt_kompute_mod.addImport("zm", zimrmath_mod);
+        const rt_bvtree_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/bvtree.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_bvtree_mod.addImport("zm", zimrmath_mod);
         const rt_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("examples/zimr_raytracer_v2/rt_kernels.zig"),
+            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
             .target = native_target,
             .optimize = .Debug,
         });
         rt_test_mod.addImport("zm", zimrmath_mod);
         rt_test_mod.addImport("kompute", rt_kompute_mod);
+        rt_test_mod.addImport("bvtree", rt_bvtree_mod);
         const rt_test: *Compile = b.addTest(.{ .root_module = rt_test_mod });
         if (test_filter) |f| {
             rt_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
         }
         const rt_test_run: *Run = b.addRunArtifact(rt_test);
 
-        const bvh_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("examples/zimr_raytracer_v2/bvh.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-        });
-        bvh_test_mod.addImport("zm", zimrmath_mod);
-        const bvh_test: *Compile = b.addTest(.{ .root_module = bvh_test_mod });
+        const bvh_test: *Compile = b.addTest(.{ .root_module = rt_bvtree_mod });
         if (test_filter) |f| {
             bvh_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
         }
@@ -10516,7 +10560,7 @@ pub fn build(b: *std.Build) void {
 
         const rt_test_step: *Step = steps.check(
             "test-raytracer-v2",
-            "zimr_raytracer_v2 kernels and BVH unit tests",
+            "zimr_raytracer_v2 kernels and BVTree unit tests",
             .{ .tier = .quick_tests },
         );
         rt_test_step.dependOn(&rt_test_run.step);
@@ -11408,6 +11452,7 @@ pub fn build(b: *std.Build) void {
             // `zig build test-codecs` runs its own tests alone.
             "src/codecs.zig",
             "src/robot.zig",
+            "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.
             "src/robotgpu_tests.zig",
             // A module of its own (`addRobotModules`), so its tests run from a root of their own.
