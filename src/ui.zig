@@ -25794,12 +25794,12 @@ fn editFieldDispatch(
             const preview: []const u8 = @tagName(current);
             if (ui.beginCombo(label, preview, .{})) {
                 defer ui.endCombo();
-                inline for (un.fields) |uf| {
-                    const tag_val: TagT = @field(TagT, uf.name);
+                inline for (un.field_names, un.field_types) |variant_name, variant_type| {
+                    const tag_val: TagT = @field(TagT, variant_name);
                     const selected: bool = (tag_val == current);
-                    if (comptime canZeroInit(uf.type)) {
-                        if (ui.selectable(uf.name, selected, .{}) and !selected) {
-                            field_ptr.* = @unionInit(FieldT, uf.name, zeroes(uf.type));
+                    if (comptime canZeroInit(variant_type)) {
+                        if (ui.selectable(variant_name, selected, .{}) and !selected) {
+                            field_ptr.* = @unionInit(FieldT, variant_name, zeroes(variant_type));
                             any_changed = true;
                         }
                     } else {
@@ -25807,7 +25807,7 @@ fn editFieldDispatch(
                         // the name as a disabled entry so the user
                         // sees the full tag set without an active
                         // selectable.
-                        ui.textDisabled("{s}", .{uf.name});
+                        ui.textDisabled("{s}", .{variant_name});
                     }
                 }
             }
@@ -25816,12 +25816,12 @@ fn editFieldDispatch(
             // have nothing to edit; skip them comptime.
             ui.indent();
             defer ui.unindent();
-            inline for (un.fields) |uf| {
-                if (uf.type != void) {
-                    const tag_val: TagT = @field(TagT, uf.name);
+            inline for (un.field_names, un.field_types) |variant_name, variant_type| {
+                if (variant_type != void) {
+                    const tag_val: TagT = @field(TagT, variant_name);
                     if (tag_val == current) {
-                        const payload_ptr: *uf.type = &@field(field_ptr.*, uf.name);
-                        if (editFieldDispatch(ctx, uf.name, uf.type, payload_ptr, .{})) {
+                        const payload_ptr: *variant_type = &@field(field_ptr.*, variant_name);
+                        if (editFieldDispatch(ctx, variant_name, variant_type, payload_ptr, .{})) {
                             any_changed = true;
                         }
                     }

@@ -1769,3 +1769,17 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   look-aheads, 24 physics steps) - a second of motion 11.8 ms against 52.5 ms; P4 rewritten with it. The plan's sizes
   corrected: 5.0 MB a policy in f32, not 3 (the page about 12.5 MB with two), 1.26 M multiply-adds a pass, not 0.8.
 
+- Dec 21, 10:06: 4.9's PH2 DONE - THE ACTOR IN THE PAGE. `robot_lab.ChunkShow`: the player's characters on the
+  judge's own fleet (the run's options made a judge's, `track.judgeOptions` and `judgeTask`; each started as `Judging`
+  starts one, its action the action before), the chunk actor deciding, the fleet stepping each decision whole, on its
+  own clock - real time, one decision a frame at most. geno_lab plays it: the control's player in the page's asset
+  table (`geno_policy_control`, assets/policies/, 5.0 MB), shown whenever no run is - always on a page - Geno tracking
+  the dance with the hand as ever, and PH0's line in the panel (`ChunkTiming`: a chunk's decision and any other, the
+  last and the mean). CHECKED: the same test now also plays the page's show from the first start against a judge's
+  actor from it alone - a second of decisions, every action and joint to the bit - seen to fail on its own line with
+  the show started a frame late. SEEN in the laptop's browser (the page built release, wasm): Geno dancing under the
+  night's control, no console error; a chunk's decision 1.3 to 1.8 ms, any other 0.6 to 0.8 ms - two to three and a
+  half times the native numbers. The page's wasm 2.4 MB to 7.5 MB (the single-file page 11.6 MB). The phone's
+  numbers wait for a publish. Next: PH3's modes - the push button first, then FREE and GET UP (generating: 4.3 ms
+  natively, so the phone's number decides P4 there), and the policy's choice.
+

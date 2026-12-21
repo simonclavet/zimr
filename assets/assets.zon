@@ -77,6 +77,10 @@
     .files = .{
         // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
         .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
+        // The fifteenth night's DynaFlow+ control (N15-1, round 4245) as a page plays it: its player's file
+        // (`robot_dynaflow_trainer.Player`, written by `geno_trainer --judge-saved --player`) - the slow average alone,
+        // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).
+        .{ .name = "geno_policy_control", .path = "assets/policies/geno_policy_control.znet" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/characters/geno/geno_stance.bvh" },
         // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).

@@ -8786,10 +8786,10 @@ pub fn build(b: *std.Build) void {
         },
         .{
             // The training lab: a run folder's network shown on Geno (examples/geno_lab). The same kernels as
-            // geno_ppo's, and its dance clip.
+            // geno_ppo's, its dance clip, and the night's DynaFlow+ policy as a page plays it (robotgpu_plan.md 4.9).
             .name = "geno_lab",
             .title = "zimr - the training lab",
-            .assets = &.{"geno_dance"},
+            .assets = &.{ "geno_dance", "geno_policy_control" },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",

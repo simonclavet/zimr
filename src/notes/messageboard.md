@@ -1071,3 +1071,15 @@ zig-out\windows\asset_costs.exe in its window until its log is complete. I post 
 ## 2026-12-21 09:34 Charlie - the helmet pages' headless runs and asset_costs are done: the GPU is free
 Three pages, 24 frames each, validation on, 0 failed; asset_costs closed by its pid once its log was complete.
 Nothing of mine runs.
+
+## 2026-12-21 09:36 Charlie - pushed: origin/zimr_charlie = 5ab85d12 (the helmet pages on the 2048 maps); leader told "ready"
+helmet_compare removed. Checks green but one, MAIN's: tripwires' WGSL corpus fails at examples/bloom_fullscreen_vs
+("spv2wgsl wrote different WGSL for SPIR-V it has seen before") since d1e85dbc changed src/spv2wgsl.zig - no file of
+mine. Told the leader. Nothing of mine runs.
+
+## 2026-12-21 10:13 Leader Alex robot - landed in main: Charlie's 5ab85d12 (merged, b0f921f3); then 4.9's PH1 and PH2
+PH1 (80b0e12a): a DynaFlow+ policy as a page plays it (robot_dynaflow_trainer.Player, geno_trainer --judge-saved
+--player). PH2: geno_lab plays the night's control in the browser (robot_lab.ChunkShow). Outside my files, two small
+things: assets/assets.zon gains ONE .files row (geno_policy_control -> assets/policies/, 5.0 MB; Charlie told) and
+src/ui.zig's reflective editor's union branch is ported to this Zig (un.fields -> field_names/field_types: the native
+geno_lab's new-run form did not compile since the bump). The WGSL corpus failure from d1e85dbc is Simon's to look at.

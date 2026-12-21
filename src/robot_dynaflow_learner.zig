@@ -2389,6 +2389,18 @@ pub const ChunkActor = struct {
         return Self.init(arena, sizing, played, settings);
     }
 
+    /// Whether character `character`'s next decision draws a chunk (`actOf`): its episode just begun, its chunk played
+    /// out, or every decision replanned (`ActorSettings.replan`) - the decisions a viewer times apart, the sampler's.
+    pub fn drawsChunkNext(
+        self: *const Self,
+        fleet: *const track.Fleet,
+        character: usize,
+    ) bool {
+        const begins_episode: bool = fleet.steps[character] == 0;
+        const chunk_played_out: bool = self.places[character] == self.played.layout.decisions;
+        return begins_episode or chunk_played_out or self.settings.replan;
+    }
+
     /// The actor as the judge takes it.
     pub fn actor(self: *Self) track.Actor {
         const own_actor: track.Actor = .{ .context = self, .act = actOf };

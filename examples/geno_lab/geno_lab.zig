@@ -20,7 +20,11 @@
 //! "resume", the trainer carrying on from the folder's weights and log - and asks one to stop through its `stop` file.
 //! A trainer keeps running when the lab closes.
 //!
-//! Run folders are files by path, which a page does not have: in a web build the list is left out.
+//! Run folders are files by path, which a page does not have: in a web build the list is left out. What a page shows
+//! instead - and the native lab, while no run is shown - is the night's DynaFlow+ policy (robotgpu_plan.md 4.9): its
+//! player's file in the page's own asset table (`geno_policy_control`, `robot_dynaflow_trainer.Player`), Geno tracking
+//! the dance with it as its run's judge played it (`robot_lab.ChunkShow`), the hand pulling as ever - and in the panel
+//! what its decisions cost on the device it runs on.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -36,6 +40,7 @@ const ppo_track = z.robot_ppo_track;
 const track = z.robot_track;
 const geno = z.robot_geno;
 const lab = z.robot_lab;
+const dynaflow_trainer = z.robot_dynaflow_trainer;
 const native_os = z.native_os;
 
 const Allocator = std.mem.Allocator;
@@ -60,7 +65,9 @@ const mulMat = zm.mulMat;
 const translation = zm.translation;
 const scaling = zm.scaling;
 const splat = zm.splat;
+const _f32 = zm._f32;
 const clamp = zm.clamp;
+const _f64 = zm._f64;
 const log10 = zm.log10;
 const normalize3 = zm.normalize3;
 const bufPrint = std.fmt.bufPrint;
@@ -74,6 +81,8 @@ const is_browser: bool = z.host.is_browser;
 const log = std.log.scoped(.lab);
 
 const dance_zclip = @import("assets").geno_dance.bytes();
+/// The night's DynaFlow+ control as a page plays it (robotgpu_plan.md 4.9, the asset table's `geno_policy_control`).
+const geno_policy_control: []const u8 = @import("assets").geno_policy_control.bytes();
 /// THE KIT AT THE LAB's SIZES, native only (`build.zig`'s `configureGenoLab`, `src/gpu/zn_mlp_sizes_lab.zig`): a run's
 /// kept flow laid on the lab's own device to sample the shown character's get-ups (`LabGetUps`). A page has no run
 /// folders, so it has neither.
@@ -497,6 +506,39 @@ fn readRunWatch(
         watch.status = status;
     }
 }
+
+// ---- The night's DynaFlow+ policy, played ----
+
+/// PH0's LINE IN THE PANEL (robotgpu_plan.md 4.9): what the DynaFlow+ show's decisions cost on the device it runs on -
+/// those that draw a chunk apart from the others - each the last one's milliseconds and the mean since the show began.
+const ChunkTiming = struct {
+    chunk_last_ms: f32 = 0,
+    chunk_total_ms: f64 = 0,
+    chunk_count: u32 = 0,
+    plain_last_ms: f32 = 0,
+    plain_total_ms: f64 = 0,
+    plain_count: u32 = 0,
+
+    fn add(timing: *ChunkTiming, milliseconds: f32, drew_chunk: bool) void {
+        if (drew_chunk) {
+            timing.chunk_last_ms = milliseconds;
+            timing.chunk_total_ms += milliseconds;
+            timing.chunk_count += 1;
+        } else {
+            timing.plain_last_ms = milliseconds;
+            timing.plain_total_ms += milliseconds;
+            timing.plain_count += 1;
+        }
+    }
+
+    fn chunkMeanMs(timing: ChunkTiming) f32 {
+        return _f32(timing.chunk_total_ms / _f64(@max(timing.chunk_count, 1)));
+    }
+
+    fn plainMeanMs(timing: ChunkTiming) f32 {
+        return _f32(timing.plain_total_ms / _f64(@max(timing.plain_count, 1)));
+    }
+};
 
 // ---- The run shown ----
 
@@ -1200,6 +1242,13 @@ const State = struct {
     getups_absent: z.Str(160),
     /// Whether a lie down and still is given a get-up (`LabGetUps.update`).
     gives_getups: bool,
+    /// THE NIGHT's DYNAFLOW+ POLICY PLAYED (this file's head): its player, read from the page's own file, and a show of
+    /// it on the dance - the character shown while no run is (always, on a page) - in `chunk_arena`, on the heap so
+    /// that the arena stays where its allocator points; null where it could not start, the status saying why.
+    player: dynaflow_trainer.Player,
+    chunk_arena: *ArenaAllocator,
+    chunk_show: ?lab.ChunkShow,
+    chunk_timing: ChunkTiming,
 };
 
 fn runsFolderOf(s: *const State) []const u8 {
@@ -1709,6 +1758,40 @@ fn drawNewRunWindow(s: *State, u: ui.Ui, io: Io) void {
     }
 }
 
+/// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno tracking the dance from its first frame with the page's
+/// player, as the player's run's judge tracks it - the old show ended and its arena emptied first.
+fn startChunkShow(s: *State) !void {
+    if (s.chunk_show) |*show| {
+        show.end();
+        s.chunk_show = null;
+    }
+    _ = s.chunk_arena.reset(.free_all);
+    const base: track.Fleet.Options = .{ .envs = 1, .task = geno.tracking_task, .body_names = s.imported.names };
+    const first_frame: usize = 1;
+    const show: lab.ChunkShow = try .start(
+        s.chunk_arena.allocator(),
+        &s.imported.model,
+        &s.clip,
+        first_frame,
+        &s.player,
+        base,
+        s.player.trackingSettings(),
+    );
+    s.chunk_show = show;
+    s.chunk_timing = .{};
+}
+
+/// THE CHARACTER's FLEET SHOWN: the run's, where one is shown (native), else the DynaFlow+ show's; null where neither.
+fn shownFleet(s: *State) ?*track.Fleet {
+    if (s.shown) |*shown| {
+        return shown.show.fleet;
+    }
+    if (s.chunk_show) |*show| {
+        return show.fleet;
+    }
+    return null;
+}
+
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.gpa = gpa;
     s.font = try z.loadFont(f, gpa, roboto_mono_ttf, 16);
@@ -1744,6 +1827,11 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.getups = null;
     s.getups_absent = .print("", .{});
     s.gives_getups = true;
+    s.player = try dynaflow_trainer.Player.read(gpa, geno_policy_control);
+    s.chunk_arena = try gpa.create(ArenaAllocator);
+    s.chunk_arena.* = ArenaAllocator.init(gpa);
+    s.chunk_show = null;
+    s.chunk_timing = .{};
     z.profiler.freeze();
 
     s.runs = &.{};
@@ -1759,6 +1847,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.since_runs_read_seconds = 0;
     s.new_run = .{};
     s.started = @splat(.{});
+    startChunkShow(s) catch |err| {
+        s.status = .print("the DynaFlow+ policy did not start: {s}", .{@errorName(err)});
+    };
     if (comptime !is_browser) {
         // An app has no `main` to receive an `Io`; the engine's services hold one for it.
         const io: Io = native_os.servicesIo();
@@ -1787,6 +1878,13 @@ fn deinit(gpa: Allocator, s: *State) void {
     if (s.shown) |*shown| {
         unloadRun(gpa, shown);
     }
+    // The DynaFlow+ show, then its arena, then the player it borrows.
+    if (s.chunk_show) |*show| {
+        show.end();
+    }
+    s.chunk_arena.deinit();
+    gpa.destroy(s.chunk_arena);
+    s.player.deinit(gpa);
     // After the show that held its slot.
     if (comptime !is_browser) {
         if (s.getups) |getups| {
@@ -1986,9 +2084,36 @@ const PanelCapture = struct {
 
 /// Starts the shown character's episode again (`lab.PolicyShow.restart`): "reset" and the space bar.
 fn resetShownCharacter(s: *State) void {
-    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
     const character: usize = 0;
-    shown.show.restart(character);
+    if (s.shown) |*shown| {
+        shown.show.restart(character);
+        return;
+    }
+    if (s.chunk_show) |*show| {
+        show.restart(character);
+    }
+}
+
+/// THE DYNAFLOW+ SHOW IN THE PANEL, while no run is shown (this file's head): which policy plays, the episodes' reset,
+/// and what its decisions cost here (PH0's line, `ChunkTiming`).
+fn drawChunkShowLines(s: *State, u: ui.Ui) void {
+    if (s.shown != null or s.chunk_show == null) {
+        return;
+    }
+    u.text("DynaFlow+: the night's control (N15-1) tracking the dance", .{});
+    _ = u.checkbox("reset episodes automatically", &s.resets_automatically);
+    if (u.button("reset", .{})) {
+        resetShownCharacter(s);
+    }
+    u.sameLine(.{});
+    u.text("or space; drag him to pull", .{});
+    const timing: ChunkTiming = s.chunk_timing;
+    u.text("a chunk's decision {d:.2} ms (mean {d:.2}), any other {d:.2} ms (mean {d:.2})", .{
+        timing.chunk_last_ms,
+        timing.chunkMeanMs(),
+        timing.plain_last_ms,
+        timing.plainMeanMs(),
+    });
 }
 
 /// THE SHOWN RUN's GET-UPS IN THE PANEL (native): the switch, what the last get-up came to and the counts - or why
@@ -2023,8 +2148,9 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
     const pointer_captured: bool = u.wantCaptureMouse();
     if (u.window("lab", .{ .initial_pos = .{ 4, 4 }, .initial_size = .{ 380, 500 } })) |window| {
         defer window.close();
+        drawChunkShowLines(s, u);
         if (comptime is_browser) {
-            u.text("run folders are listed natively", .{});
+            u.text("{s}", .{s.status.slice()});
             return .{ .pointer = pointer_captured, .keyboard = u.wantCaptureKeyboard() };
         }
         const io: Io = native_os.servicesIo();
@@ -2105,12 +2231,11 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
 /// (`robot_track.Fleet.pulls`), which pulls at every physics step; the pointer up or a second finger down lets go.
 /// `camera` is the one the frame's picture was drawn with, the pointer's ray its own.
 fn updateHold(s: *State, f: *z.Frame, camera: Camera3D, panel_has_pointer: bool) void {
-    const shown: *ShownRun = if (s.shown) |*loaded| loaded else {
+    const fleet: *track.Fleet = shownFleet(s) orelse {
         s.hold = null;
         return;
     };
     const character: usize = 0;
-    const fleet: *track.Fleet = shown.show.fleet;
     const touches: i32 = z.getTouchPointCount(f.input);
     const one_pointer: bool = touches <= 1;
     const pointer_down: bool = z.isMouseButtonDown(f.input, .left) and one_pointer;
@@ -2179,6 +2304,17 @@ fn update(f: *z.Frame, s: *State) void {
                 getups.update(s.gpa, &shown.show, timestep, s.gives_getups);
             }
         }
+    } else if (s.chunk_show) |*show| {
+        // The DynaFlow+ show: a decision at most a frame, on its own clock (`lab.ChunkShow.stepForFrame`), each
+        // timed - those that draw a chunk apart (`ChunkTiming`).
+        show.fleet.options.restarts_episodes = s.resets_automatically;
+        const character: usize = 0;
+        const draws_chunk: bool = show.drawsChunkNext(character);
+        const started_ms: f64 = z.wgpu.nowMs();
+        const decided: bool = show.stepForFrame(dt);
+        if (decided) {
+            s.chunk_timing.add(_f32(z.wgpu.nowMs() - started_ms), draws_chunk);
+        }
     }
 
     z.clearViewport(f, s.look.background);
@@ -2193,9 +2329,9 @@ fn update(f: *z.Frame, s: *State) void {
     updateHold(s, f, camera_before, panel.pointer);
     // The camera follows the character, whom the dance carries around the room: it orbits his root, eased toward it
     // (`CameraFollow`) - but stays put while a hand holds him, so the hand's plane stays where the pointer sees it.
-    if (s.shown) |*shown| {
+    if (shownFleet(s)) |fleet| {
         const root_body: usize = 1;
-        const character: *const rbt.Data = &shown.show.fleet.data[0];
+        const character: *const rbt.Data = &fleet.data[0];
         const root_drawn: Vec = yUpOf(character.body_positions[root_body]);
         if (s.hold == null) {
             const eased_share: f32 = s.camera_follow.shareClosedIn(dt);
@@ -2207,10 +2343,9 @@ fn update(f: *z.Frame, s: *State) void {
     z.beginMode3D(gl, cam);
     z.drawGrid(gl, 20, 0.5);
     drawFloor(gl, &s.meshes.cube, &s.transform, s.floor, s.look.floor);
-    if (s.shown) |*shown| {
+    if (shownFleet(s)) |fleet| {
         // The reference, where the character should be - the dance, or the way he follows, placed where the fleet
         // places it (`robot_track.Fleet.referenceAt`); then the character.
-        const fleet: *track.Fleet = shown.show.fleet;
         const character: usize = 0;
         const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
         fleet.referenceAt(reference_clip, character);

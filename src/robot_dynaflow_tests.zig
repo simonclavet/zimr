@@ -21,6 +21,7 @@ const compute_host = @import("compute_host.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
 const zn = @import("zn");
+const lab = @import("robot_lab.zig");
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -3989,14 +3990,15 @@ test "robot_dynaflow_trainer: a policy's file says what its rows mean - its norm
     });
 }
 
-test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the bit (4.9 PH1)" {
+test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the bit, and so does a page (4.9 PH1, PH2)" {
     // A small run commanded by pose on Geno's dance, the limbs' stiffness commanded, its judge's t0 and steps not the
     // defaults; one round, so that its slow average is not its trained weights. ITS PLAYER's FILE, read with no kit:
     // its fleet's options the judge's - the action's scale, the decision's length, the command, the limbs, every box
     // to the bit - and its settings the judge's. Then the judge's actor and the player's, each on a judge's fleet
     // made from its own options at the same two starts, nine decisions - three chunks: every action and every joint
-    // the same, to the bit, and no chunk failed. The player's weights read from the file alone: moved by a thousandth,
-    // the actions differ.
+    // the same, to the bit, and no chunk failed. THE PAGE's SHOW (`lab.ChunkShow`, PH2) from the first start: the same
+    // first second as a judge's actor plays from it alone, every joint to the bit. The player's weights read from the
+    // file alone: moved by a thousandth, the actions differ.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -4116,6 +4118,24 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
         any_action = any_action or action != 0;
     }
     try expect(any_action);
+    // THE PAGE's SHOW: the player on the page's own fleet (`lab.ChunkShow`: the run's options made the judge's), from
+    // the first start alone - against a judge's actor from that start alone, a second of decisions.
+    const first_start = [_]usize{starts[0]};
+    var alone_play: track.Judging = try .init(testing_allocator, model, clip, judge_options, &first_start);
+    defer alone_play.deinit();
+    var alone_actor: learner.ChunkActor = try .init(arena, alone_play.fleet, run.playedPolicy(), judge_settings);
+    const base_one: track.Fleet.Options = .{ .envs = 1, .task = judge_task, .body_names = judge_options.body_names };
+    var show: lab.ChunkShow = try .start(arena, model, clip, starts[0], &player, base_one, player_settings);
+    defer show.end();
+    const second_decisions: usize = 30;
+    for (0..second_decisions) |_| {
+        _ = alone_play.advance(alone_actor.actor(), 1);
+        show.decide();
+        try expect(eql(u8, sliceAsBytes(alone_play.actions), sliceAsBytes(show.actions)));
+        const alone_joints: []const f32 = alone_play.fleet.data[0].joint_positions;
+        try expect(eql(u8, sliceAsBytes(alone_joints), sliceAsBytes(show.fleet.data[0].joint_positions)));
+    }
+    try expectEqual(@as(u32, 0), show.chunk_actor.failed_chunks);
     // THE PLAYER's WEIGHTS MOVED, each by a thousandth: the next chunk differs - its actions are the file's weights'.
     for (player.weights) |*weight| {
         weight.* *= 1.001;

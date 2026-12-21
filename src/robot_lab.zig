@@ -89,6 +89,8 @@ const report = @import("test_report.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_critic = @import("robot_critic.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
+const dynaflow = @import("robot_dynaflow.zig");
+const dynaflow_learner = @import("robot_dynaflow_learner.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const latent_kit = @import("robot_latent_kit.zig");
 const robot_bmpc = @import("robot_bmpc.zig");
@@ -14791,6 +14793,98 @@ pub const PolicyDecider = struct {
         };
         decider.observeFeatures(observation, policy.decimation, fleet, character);
         policyMeanAction(policy, decider.observation, applied, decider.scratch, action);
+    }
+};
+
+/// A DYNAFLOW+ POLICY SHOWN (robotgpu_plan.md 4.9, PH2): its characters on the judge's own fleet - the run's options
+/// (`robot_dynaflow_trainer.Player.fleetOptions`) made a judge's (`robot_track.judgeOptions`: no shoves, no noise; its
+/// task the judge's, an episode ending at a fall), each started where `Judging` starts one - the policy's chunk actor
+/// (`robot_dynaflow_learner.ChunkActor`)
+/// acting - a chunk sampled at the first decision of each, then played a choice a decision - and the fleet stepping
+/// each decision's physics whole (`robot_track.Fleet.step`): what its run's judge plays, to the bit (the player's
+/// check, "a player's file plays the judge's chunks"). Decisions on the show's own clock (`stepForFrame`): real time,
+/// never faster, one decision a frame at most - a chunk is one unit of work, never more in a frame. Borrowed: the
+/// player, which must outlive the show and stay where it is. Memory: the caller's arena; `end` releases what the
+/// fleet holds beyond it.
+pub const ChunkShow = struct {
+    fleet: *robot_track.Fleet,
+    chunk_actor: dynaflow_learner.ChunkActor,
+    /// The decision's actions, every character's in a row.
+    actions: []f32,
+    /// One decision's seconds - its physics steps, each the model's timestep - and the seconds of motion the show
+    /// owes real time: a decision is taken when a whole one is owed.
+    decision_seconds: f32,
+    owed_seconds: f32 = 0,
+
+    /// A show of `player` on `clip`, every character started at its frame `start_frame`: the fleet's options `base`'s -
+    /// its characters, task and bodies - made the run's (`Player.fleetOptions`) and then the judge's, acting with
+    /// `settings` (`Player.trackingSettings`, `generationSettings`).
+    pub fn start(
+        arena: Allocator,
+        model: *rbt.Model,
+        clip: *const dance.Clip,
+        start_frame: usize,
+        player: *const dynaflow_trainer.Player,
+        base: robot_track.Fleet.Options,
+        settings: dynaflow_learner.ActorSettings,
+    ) !ChunkShow {
+        var options: robot_track.Fleet.Options = robot_track.judgeOptions(player.fleetOptions(base), base.envs, clip);
+        options.task = robot_track.judgeTask(options.task);
+        const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(options.body_names) orelse {
+            return error.ConditionSitesMissing;
+        };
+        const fleet: *robot_track.Fleet = try .init(arena, model, &.{clip}, options);
+        errdefer fleet.deinit();
+        for (0..options.envs) |character| {
+            fleet.startAt(character, 0, start_frame);
+        }
+        const chunk_actor: dynaflow_learner.ChunkActor = try .init(arena, fleet, player.played(sites), settings);
+        // Each begun as the action before its start (`robot_track.Fleet.actionsBeforeInto`), as `Judging` begins it.
+        const actions: []f32 = try arena.alloc(f32, options.envs * fleet.action_width);
+        fleet.actionsBeforeInto(actions);
+        const show: ChunkShow = .{
+            .fleet = fleet,
+            .chunk_actor = chunk_actor,
+            .actions = actions,
+            .decision_seconds = _f32(options.decide_every) * model.opt.timestep,
+        };
+        return show;
+    }
+
+    pub fn end(show: *ChunkShow) void {
+        show.fleet.deinit();
+    }
+
+    /// Starts `character`'s episode again, now (`robot_track.Fleet.restart`): its next decision draws a chunk of its
+    /// own, from the fleet's action before (`ChunkActor`).
+    pub fn restart(show: *ChunkShow, character: usize) void {
+        show.fleet.restart(character);
+    }
+
+    /// THE FRAME's DECISION (this type's head): `dt` seconds owed to real time, and a decision taken where a whole
+    /// one is owed - one at most, the rest owed to the next frame, and never more than one decision's worth held over
+    /// (a slow frame slows the show rather than bursts it). True where a decision was taken.
+    pub fn stepForFrame(show: *ChunkShow, dt: f32) bool {
+        show.owed_seconds = @min(show.owed_seconds + dt, 2 * show.decision_seconds);
+        const decision_owed: bool = show.owed_seconds >= show.decision_seconds;
+        if (!decision_owed) {
+            return false;
+        }
+        show.owed_seconds -= show.decision_seconds;
+        show.decide();
+        return true;
+    }
+
+    /// ONE DECISION, now: every character's action from the actor, then the decision's physics, whole.
+    pub fn decide(show: *ChunkShow) void {
+        const actor: robot_track.Actor = show.chunk_actor.actor();
+        actor.act(actor.context, show.fleet, show.actions);
+        _ = show.fleet.step(show.actions);
+    }
+
+    /// Whether character `character`'s next decision draws a chunk (`ChunkActor.drawsChunkNext`).
+    pub fn drawsChunkNext(show: *const ChunkShow, character: usize) bool {
+        return show.chunk_actor.drawsChunkNext(show.fleet, character);
     }
 };
 
