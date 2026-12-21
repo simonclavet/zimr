@@ -14,6 +14,7 @@
 //! number.
 
 const std = @import("std");
+const Io = std.Io;
 const zm = @import("zm");
 const character_flow = @import("character_flow.zig");
 const codecs = @import("codecs.zig");
@@ -23,6 +24,8 @@ const ArrayList = std.ArrayList;
 const eql = std.mem.eql;
 const readInt = std.mem.readInt;
 const findScalar = std.mem.findScalar;
+const indexOf = std.mem.indexOf;
+const allocPrint = std.fmt.allocPrint;
 const splitScalar = std.mem.splitScalar;
 const SplitIterator = std.mem.SplitIterator;
 const testing_allocator = std.testing.allocator;
@@ -30,6 +33,11 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const expectError = std.testing.expectError;
+const Writer = Io.Writer;
+const asBytes = std.mem.asBytes;
+const sliceAsBytes = std.mem.sliceAsBytes;
+const enumFromInt = std.enums.fromInt;
+const native_endian = @import("builtin").cpu.arch.endian();
 
 const Vec = zm.Vec;
 const Quat = zm.Quat;
@@ -66,6 +74,8 @@ const rotateAboutYUp = zm.rotateAboutYUp;
 const signedAngleAboutYUpRad = zm.signedAngleAboutYUpRad;
 const sqrt = zm.sqrt;
 const _f64 = zm._f64;
+const _u32 = zm._u32;
+const maxInt = zm.maxInt;
 
 // ------------------------------------------------------------------------------------------------------------------
 // FLOMO's OWN NUMBERS
@@ -1802,6 +1812,517 @@ pub const Database = struct {
 };
 
 // ------------------------------------------------------------------------------------------------------------------
+// A DROP READ AS A CHARACTER, AND ITS BYTES (MM2v; D2 - one take a job)
+// ------------------------------------------------------------------------------------------------------------------
+
+/// THE UNIT A DROP IS READ IN (D14): the file's own when it says (an FBX's `UnitScaleFactor`), else a figure
+/// `auto_figure_height_metres` tall (`auto`) - or one the person picks.
+pub const UnitChoice = enum(u8) {
+    auto,
+    metres,
+    centimetres,
+    inches,
+    feet,
+};
+
+/// THE UP AXIS A DROP IS READ WITH (D14): the file's declared one or the guessed one (`auto`), or one picked.
+pub const UpChoice = enum(u8) {
+    auto,
+    y_up,
+    z_up,
+};
+
+/// How tall `UnitChoice.auto` makes a capture whose file names no unit: its highest joint at the first frame this
+/// many metres up - flomo's and mocap_viewer's figure.
+pub const auto_figure_height_metres: f32 = 1.8;
+
+/// The fewest frames a dropped take may have: its motion is a difference between frames (`anchorMotionOfTake`).
+pub const min_drop_frames: usize = 2;
+
+/// HOW A DROP IS READ (`readDrop`): its unit, its up axis, and how its take is prepared.
+pub const DropChoices = struct {
+    units: UnitChoice = .auto,
+    up: UpChoice = .auto,
+    preparation: TakePreparation = .{},
+};
+
+/// A DROP READ AS A CHARACTER (`readDrop`): its take with its roles - what a page plays - and the same take prepared
+/// as the database prepares it, with the unit and up axis it was read in. Both are the caller's (`deinit`); a
+/// database takes the prepared one over (`Database.addTake`).
+pub const DroppedCharacter = struct {
+    roled: RoledTake,
+    prepared: PreparedTake,
+    units_per_metre: f32,
+    up_axis: codecs.bvh.UpAxis,
+    /// Whether the file declared its up axis, rather than the reader guessing it.
+    up_axis_declared: bool,
+
+    pub fn deinit(character: *DroppedCharacter, gpa: Allocator) void {
+        character.roled.deinit(gpa);
+        character.prepared.deinit(gpa);
+        character.* = undefined;
+    }
+};
+
+/// The longest reader's error name an unreadable drop keeps (`UnreadableDrop`); a longer one is cut.
+const max_drop_error_name_bytes: usize = 47;
+
+/// WHY A FILE COULD NOT BE READ AT ALL (`readDrop`): the reader's error, by name, and the line it stopped at - 0 for
+/// a file without lines (an FBX) or an error before the first.
+pub const UnreadableDrop = struct {
+    error_name_bytes: [max_drop_error_name_bytes]u8,
+    error_name_length: u8,
+    line: u32,
+
+    fn of(error_name: []const u8, line: u32) UnreadableDrop {
+        var unreadable: UnreadableDrop = .{ .error_name_bytes = @splat(0), .error_name_length = 0, .line = line };
+        const kept_length: usize = @min(error_name.len, max_drop_error_name_bytes);
+        @memcpy(unreadable.error_name_bytes[0..kept_length], error_name[0..kept_length]);
+        unreadable.error_name_length = @intCast(kept_length);
+        return unreadable;
+    }
+
+    pub fn errorName(unreadable: *const UnreadableDrop) []const u8 {
+        return unreadable.error_name_bytes[0..unreadable.error_name_length];
+    }
+};
+
+/// WHAT A DROPPED FILE's BYTES GIVE (`readDrop`): a character, or the reason a page refuses it (M-G5) - a file that
+/// cannot be read, a capture missing a role or with one out of its leg's chain, or a take too short to move.
+pub const DropReading = union(enum) {
+    character: DroppedCharacter,
+    unreadable: UnreadableDrop,
+    missing: codecs.bvh.Role,
+    not_in_chain: codecs.bvh.Role,
+    /// The take's frame count, under `min_drop_frames`.
+    too_short: u32,
+
+    pub fn deinit(reading: *DropReading, gpa: Allocator) void {
+        switch (reading.*) {
+            .character => |*character| character.deinit(gpa),
+            .unreadable, .missing, .not_in_chain, .too_short => {},
+        }
+        reading.* = undefined;
+    }
+};
+
+/// The highest joint's height at the first frame, in the capture's own units, among the joints `takeWithRoles` keeps
+/// - null when the capture cannot be a character (the real reading then says why) or stands no higher than the floor.
+fn heightInFileUnits(
+    gpa: Allocator,
+    data: codecs.bvh.Data,
+    up_axis: codecs.bvh.UpAxis,
+) !?f32 {
+    var reading: TakeReading = try takeWithRoles(gpa, data, 1, up_axis);
+    const roled: *RoledTake = switch (reading) {
+        .ready => |*ready| ready,
+        .missing, .not_in_chain => return null,
+    };
+    defer roled.deinit(gpa);
+    const take: character_flow.Take = roled.take;
+    const has_a_first_frame: bool = take.frame_count > 0;
+    if (!has_a_first_frame) {
+        return null;
+    }
+    const joint_count: usize = take.skeleton.jointCount();
+    const positions: []Vec = try gpa.alloc(Vec, joint_count);
+    defer gpa.free(positions);
+    const rotations: []Quat = try gpa.alloc(Quat, joint_count);
+    defer gpa.free(rotations);
+    character_flow.forwardKinematics(
+        take.skeleton.parents,
+        take.local_positions[0..joint_count],
+        take.local_rotations[0..joint_count],
+        positions,
+        rotations,
+    );
+    var height: f32 = 0;
+    for (positions) |position| {
+        height = @max(height, position[1]);
+    }
+    const stands_above_the_floor: bool = height > 1.0e-6;
+    return if (stands_above_the_floor) height else null;
+}
+
+/// How many of the capture's own units make a metre under `choice` (D14). `auto` takes the file's unit when it names
+/// one; otherwise it makes the figure `auto_figure_height_metres` tall - and reads a capture with nothing to measure
+/// in centimetres, a BVH's usual unit.
+fn unitsPerMetreOf(
+    gpa: Allocator,
+    capture: codecs.bvh.DroppedCapture,
+    choice: UnitChoice,
+    up_axis: codecs.bvh.UpAxis,
+) !f32 {
+    return switch (choice) {
+        .metres => 1,
+        .centimetres => 100,
+        .inches => 1.0 / 0.0254,
+        .feet => 1.0 / 0.3048,
+        .auto => auto: {
+            if (capture.metres_per_unit) |metres_per_unit| {
+                break :auto 1 / metres_per_unit;
+            }
+            const height: f32 = (try heightInFileUnits(gpa, capture.data, up_axis)) orelse break :auto 100;
+            break :auto height / auto_figure_height_metres;
+        },
+    };
+}
+
+/// The up axis a capture is read with under `choice`.
+fn upAxisOf(capture: codecs.bvh.DroppedCapture, choice: UpChoice) codecs.bvh.UpAxis {
+    return switch (choice) {
+        .auto => capture.up_axis,
+        .y_up => .y,
+        .z_up => .z,
+    };
+}
+
+/// A DROPPED FILE's BYTES READ AS A CHARACTER - what a page's job does with each drop (D2, one take a job): the bytes
+/// read whatever they are (`codecs.bvh.readDroppedCapture`), at the unit and up axis `choices` name; the roles found
+/// and the take made (`takeWithRoles`); the take prepared as the database prepares it (`prepareTake`). A file that
+/// cannot be a character gives its reason instead. A pure function of its inputs, so a job runs it, and the page
+/// reads its result back from bytes (`writeDropReading`, `readDropReading`). The reading is the caller's
+/// (`DropReading.deinit`).
+pub fn readDrop(gpa: Allocator, bytes: []const u8, choices: DropChoices) !DropReading {
+    var diagnostic: codecs.bvh.Diagnostic = .{};
+    var capture: codecs.bvh.DroppedCapture = codecs.bvh.readDroppedCapture(gpa, bytes, &diagnostic) catch |err| {
+        const ran_out_of_memory: bool = err == error.OutOfMemory;
+        if (ran_out_of_memory) {
+            return error.OutOfMemory;
+        }
+        return .{ .unreadable = .of(@errorName(err), diagnostic.line) };
+    };
+    defer capture.deinit();
+    const up_axis: codecs.bvh.UpAxis = upAxisOf(capture, choices.up);
+    const units_per_metre: f32 = try unitsPerMetreOf(gpa, capture, choices.units, up_axis);
+    var roled: RoledTake = switch (try takeWithRoles(gpa, capture.data, units_per_metre, up_axis)) {
+        .ready => |ready| ready,
+        .missing => |role| return .{ .missing = role },
+        .not_in_chain => |role| return .{ .not_in_chain = role },
+    };
+    const frame_count: usize = roled.take.frame_count;
+    const is_too_short: bool = frame_count < min_drop_frames;
+    if (is_too_short) {
+        roled.deinit(gpa);
+        return .{ .too_short = _u32(frame_count) };
+    }
+    errdefer roled.deinit(gpa);
+    const prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, choices.preparation);
+    return .{ .character = .{
+        .roled = roled,
+        .prepared = prepared,
+        .units_per_metre = units_per_metre,
+        .up_axis = up_axis,
+        .up_axis_declared = capture.up_axis_declared,
+    } };
+}
+
+/// The bytes of a drop's reading begin with these (`writeDropReading`): bytes of another kind, or of a layout this
+/// reader does not know, are refused rather than read as a take. Its digit is the layout's version.
+const drop_reading_magic: []const u8 = "zimr motion matching drop 1\n";
+
+/// Whether a slice of `T` goes to bytes in one copy (`writeValue`): a number of a width every target agrees on, or a
+/// vector of them - never `usize`, whose width is the target's.
+fn isPlainNumbers(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int => T != usize and T != isize,
+        .float => true,
+        .vector => |vector| isPlainNumbers(vector.child),
+        else => false,
+    };
+}
+
+/// One value of a drop's reading as bytes (`writeDropReading`), whatever kind of value the reading holds - and a
+/// compile error for a kind it does not, so a field the reading gains is written, or the build says why not.
+fn writeValue(comptime T: type, value: T, out: *Writer) Writer.Error!void {
+    switch (@typeInfo(T)) {
+        .void => {},
+        .bool => try out.writeByte(@intFromBool(value)),
+        .int => |int| {
+            if (int.bits % 8 != 0) {
+                @compileError("writeDropReading: a " ++ @typeName(T) ++ " is not a whole number of bytes");
+            }
+            const Wire: type = if (T == usize) u64 else if (T == isize) i64 else T;
+            const wire_value: Wire = value;
+            try out.writeAll(asBytes(&wire_value));
+        },
+        .float => {
+            if (T != f32) {
+                @compileError("writeDropReading: a drop's reading holds f32 numbers, not " ++ @typeName(T));
+            }
+            const bits: u32 = @bitCast(value);
+            try writeValue(u32, bits, out);
+        },
+        .vector => |vector| {
+            inline for (0..vector.len) |lane| {
+                try writeValue(vector.child, value[lane], out);
+            }
+        },
+        .@"enum" => {
+            const tag_value: u32 = @backingInt(value);
+            try writeValue(u32, tag_value, out);
+        },
+        .optional => |optional| {
+            if (value) |held| {
+                try out.writeByte(1);
+                try writeValue(optional.child, held, out);
+            } else {
+                try out.writeByte(0);
+            }
+        },
+        .array => |array| {
+            for (value) |element| {
+                try writeValue(array.child, element, out);
+            }
+        },
+        .@"struct" => |info| {
+            inline for (info.field_names, info.field_types) |field_name, Field| {
+                try writeValue(Field, @field(value, field_name), out);
+            }
+        },
+        .@"union" => |info| {
+            const Tag: type = info.tag_type orelse @compileError("writeDropReading: an untagged union cannot be read");
+            const tag: Tag = value;
+            try writeValue(Tag, tag, out);
+            switch (value) {
+                inline else => |payload| try writeValue(@TypeOf(payload), payload, out),
+            }
+        },
+        .pointer => |pointer| {
+            if (pointer.size != .slice) {
+                @compileError("writeDropReading: a pointer means nothing in another program: " ++ @typeName(T));
+            }
+            try writeValue(usize, value.len, out);
+            if (comptime isPlainNumbers(pointer.child)) {
+                try out.writeAll(sliceAsBytes(value));
+            } else {
+                for (value) |element| {
+                    try writeValue(pointer.child, element, out);
+                }
+            }
+        },
+        else => @compileError("writeDropReading: a drop's reading holds no " ++ @typeName(T)),
+    }
+}
+
+/// A DROP's READING AS BYTES - what a page's job hands the page (`readDropReading` reads them back, bit for bit): the
+/// magic, then every field of the reading in its declared order - each number little-endian in its own width (a
+/// `usize` in 64 bits), an enum or a union's tag as its value in 32 bits, an optional as a byte saying whether it
+/// holds one, a slice as its length and then its elements, the arrays of numbers in one copy.
+pub fn writeDropReading(reading: DropReading, out: *Writer) Writer.Error!void {
+    comptime {
+        if (native_endian != .little) {
+            @compileError("writeDropReading copies numbers as they lie in memory: a little-endian target's layout");
+        }
+    }
+    try out.writeAll(drop_reading_magic);
+    try writeValue(DropReading, reading, out);
+}
+
+/// THE BYTES OF A DROP's READING, being read (`readDropReading`): where the next value starts.
+const DropReadingBytes = struct {
+    bytes: []const u8,
+    next: usize = 0,
+
+    /// The next `count` bytes - `error.MalformedDropReading` past the end.
+    fn take(cursor: *DropReadingBytes, count: usize) error{MalformedDropReading}![]const u8 {
+        const bytes_left: usize = cursor.bytes.len - cursor.next;
+        const has_them: bool = count <= bytes_left;
+        if (!has_them) {
+            return error.MalformedDropReading;
+        }
+        const taken: []const u8 = cursor.bytes[cursor.next..][0..count];
+        cursor.next += count;
+        return taken;
+    }
+
+    fn bytesLeft(cursor: DropReadingBytes) usize {
+        return cursor.bytes.len - cursor.next;
+    }
+};
+
+/// Why reading a drop's reading back fails: no memory, or bytes `writeDropReading` did not write.
+pub const DropReadingError = Allocator.Error || error{MalformedDropReading};
+
+/// What `readValue` allocated for a value, freed: a value read only in part is freed as far as it was read.
+fn freeValue(comptime T: type, gpa: Allocator, value: T) void {
+    switch (@typeInfo(T)) {
+        .optional => |optional| {
+            if (value) |held| {
+                freeValue(optional.child, gpa, held);
+            }
+        },
+        .array => |array| {
+            for (value) |element| {
+                freeValue(array.child, gpa, element);
+            }
+        },
+        .@"struct" => |info| {
+            inline for (info.field_names, info.field_types) |field_name, Field| {
+                freeValue(Field, gpa, @field(value, field_name));
+            }
+        },
+        .@"union" => {
+            switch (value) {
+                inline else => |payload| freeValue(@TypeOf(payload), gpa, payload),
+            }
+        },
+        .pointer => |pointer| {
+            if (comptime !isPlainNumbers(pointer.child)) {
+                for (value) |element| {
+                    freeValue(pointer.child, gpa, element);
+                }
+            }
+            gpa.free(value);
+        },
+        else => {},
+    }
+}
+
+/// One value of a drop's reading read back (`readDropReading`), as `writeValue` wrote it; every slice allocated from
+/// `gpa`. On an error nothing read is kept.
+fn readValue(
+    comptime T: type,
+    gpa: Allocator,
+    cursor: *DropReadingBytes,
+) DropReadingError!T {
+    switch (@typeInfo(T)) {
+        .void => return {},
+        .bool => {
+            const byte: u8 = (try cursor.take(1))[0];
+            return switch (byte) {
+                0 => false,
+                1 => true,
+                else => error.MalformedDropReading,
+            };
+        },
+        .int => {
+            const Wire: type = if (T == usize) u64 else if (T == isize) i64 else T;
+            const wire_bytes: []const u8 = try cursor.take(@sizeOf(Wire));
+            const wire_value: Wire = readInt(Wire, wire_bytes[0..@sizeOf(Wire)], .little);
+            const fits: bool = wire_value <= maxInt(T);
+            if (!fits) {
+                return error.MalformedDropReading;
+            }
+            return @intCast(wire_value);
+        },
+        .float => {
+            const bits: u32 = try readValue(u32, gpa, cursor);
+            return @bitCast(bits);
+        },
+        .vector => |vector| {
+            var result: T = undefined;
+            inline for (0..vector.len) |lane| {
+                result[lane] = try readValue(vector.child, gpa, cursor);
+            }
+            return result;
+        },
+        .@"enum" => {
+            const tag_value: u32 = try readValue(u32, gpa, cursor);
+            return enumFromInt(T, tag_value) orelse error.MalformedDropReading;
+        },
+        .optional => |optional| {
+            const holds_a_value: bool = try readValue(bool, gpa, cursor);
+            if (!holds_a_value) {
+                return null;
+            }
+            return try readValue(optional.child, gpa, cursor);
+        },
+        .array => |array| {
+            var result: T = undefined;
+            var elements_read: usize = 0;
+            errdefer {
+                for (result[0..elements_read]) |element| {
+                    freeValue(array.child, gpa, element);
+                }
+            }
+            for (&result) |*element| {
+                element.* = try readValue(array.child, gpa, cursor);
+                elements_read += 1;
+            }
+            return result;
+        },
+        .@"struct" => |info| {
+            var result: T = undefined;
+            var fields_read: usize = 0;
+            errdefer {
+                inline for (info.field_names, info.field_types, 0..) |field_name, Field, field_index| {
+                    const field_was_read: bool = field_index < fields_read;
+                    if (field_was_read) {
+                        freeValue(Field, gpa, @field(result, field_name));
+                    }
+                }
+            }
+            inline for (info.field_names, info.field_types) |field_name, Field| {
+                @field(result, field_name) = try readValue(Field, gpa, cursor);
+                fields_read += 1;
+            }
+            return result;
+        },
+        .@"union" => |info| {
+            const Tag: type = info.tag_type orelse @compileError("readDropReading: an untagged union cannot be read");
+            const tag: Tag = try readValue(Tag, gpa, cursor);
+            switch (tag) {
+                inline else => |known_tag| {
+                    const Payload: type = @FieldType(T, @tagName(known_tag));
+                    const payload: Payload = try readValue(Payload, gpa, cursor);
+                    return @unionInit(T, @tagName(known_tag), payload);
+                },
+            }
+        },
+        .pointer => |pointer| {
+            const element_count: usize = try readValue(usize, gpa, cursor);
+            // Every element takes at least a byte, so a length past the bytes left is malformed - checked before the
+            // allocation it would size.
+            const element_bytes: usize = if (comptime isPlainNumbers(pointer.child)) @sizeOf(pointer.child) else 1;
+            const fits_in_the_bytes_left: bool = element_count <= cursor.bytesLeft() / element_bytes;
+            if (!fits_in_the_bytes_left) {
+                return error.MalformedDropReading;
+            }
+            const elements: []pointer.child = try gpa.alloc(pointer.child, element_count);
+            var elements_read: usize = 0;
+            errdefer {
+                if (comptime !isPlainNumbers(pointer.child)) {
+                    for (elements[0..elements_read]) |element| {
+                        freeValue(pointer.child, gpa, element);
+                    }
+                }
+                gpa.free(elements);
+            }
+            if (comptime isPlainNumbers(pointer.child)) {
+                @memcpy(sliceAsBytes(elements), try cursor.take(element_count * element_bytes));
+                return elements;
+            }
+            for (elements) |*element| {
+                element.* = try readValue(pointer.child, gpa, cursor);
+                elements_read += 1;
+            }
+            return elements;
+        },
+        else => @compileError("readDropReading: a drop's reading holds no " ++ @typeName(T)),
+    }
+}
+
+/// A DROP's READING READ BACK from the bytes `writeDropReading` wrote - in a page, the result of the job that read the
+/// drop. Every array is allocated from `gpa` (`DropReading.deinit`). Bytes of another kind, cut short or running on
+/// past the reading are `error.MalformedDropReading`, and nothing is kept.
+pub fn readDropReading(gpa: Allocator, bytes: []const u8) DropReadingError!DropReading {
+    var cursor: DropReadingBytes = .{ .bytes = bytes };
+    const magic: []const u8 = try cursor.take(drop_reading_magic.len);
+    const is_a_drop_reading: bool = eql(u8, magic, drop_reading_magic);
+    if (!is_a_drop_reading) {
+        return error.MalformedDropReading;
+    }
+    var reading: DropReading = try readValue(DropReading, gpa, &cursor);
+    const every_byte_is_read: bool = cursor.bytesLeft() == 0;
+    if (!every_byte_is_read) {
+        reading.deinit(gpa);
+        return error.MalformedDropReading;
+    }
+    return reading;
+}
+
+// ------------------------------------------------------------------------------------------------------------------
 // TESTS
 // ------------------------------------------------------------------------------------------------------------------
 
@@ -2854,4 +3375,245 @@ test "a database out of memory for a rebuild hands the take back and stays as it
     try expectError(error.OutOfMemory, database.addTake(gpa, prepared));
     try expectEqual(@as(usize, 0), database.takes.items.len);
     try expectEqual(@as(usize, 0), database.rowCount());
+}
+
+/// The walk's BVH cut to its first `frame_count` frames: its hierarchy, a frame count saying so, its frame time, and
+/// that many lines of motion.
+fn testWalkCut(gpa: Allocator, frame_count: usize) ![]u8 {
+    const walk: []const u8 = assets.walk_bvh.bytes();
+    const frames_line: usize = indexOf(u8, walk, "Frames:") orelse return error.NoMotion;
+    const frame_time_line: usize = indexOf(u8, walk, "Frame Time:") orelse return error.NoMotion;
+    const first_motion_line: usize = frame_time_line + 1 + (findScalar(u8, walk[frame_time_line..], '\n') orelse
+        return error.NoMotion);
+    var motion_end: usize = first_motion_line;
+    for (0..frame_count) |_| {
+        motion_end += 1 + (findScalar(u8, walk[motion_end..], '\n') orelse return error.NoMotion);
+    }
+    return allocPrint(gpa, "{s}Frames: {d}\n{s}{s}", .{
+        walk[0..frames_line],
+        frame_count,
+        walk[frame_time_line..first_motion_line],
+        walk[first_motion_line..motion_end],
+    });
+}
+
+/// Whether two slices hold the same bits.
+fn testSameBits(comptime T: type, left: []const T, right: []const T) bool {
+    return eql(u8, sliceAsBytes(left), sliceAsBytes(right));
+}
+
+/// Expects two skeletons to be the same, bit for bit.
+fn testExpectSameSkeleton(left: character_flow.Skeleton, right: character_flow.Skeleton) !void {
+    try expectEqual(left.names.len, right.names.len);
+    for (left.names, right.names) |left_name, right_name| {
+        try expectEqualStrings(left_name, right_name);
+    }
+    try expect(testSameBits(i32, left.parents, right.parents));
+    try expect(testSameBits(Vec, left.offsets, right.offsets));
+}
+
+/// Expects two takes to be the same, bit for bit.
+fn testExpectSameTake(left: character_flow.Take, right: character_flow.Take) !void {
+    try testExpectSameSkeleton(left.skeleton, right.skeleton);
+    try expectEqual(left.frame_count, right.frame_count);
+    try expectEqual(@as(u32, @bitCast(left.frame_seconds)), @as(u32, @bitCast(right.frame_seconds)));
+    try expect(testSameBits(Vec, left.local_positions, right.local_positions));
+    try expect(testSameBits(Quat, left.local_rotations, right.local_rotations));
+}
+
+/// Expects two prepared takes to be the same, bit for bit - every field named here, one by one, rather than walked as
+/// the serialisation walks them, so that the check does not share its way of finding them.
+fn testExpectSamePreparedTake(left: PreparedTake, right: PreparedTake) !void {
+    try testExpectSameSkeleton(left.skeleton, right.skeleton);
+    try expectEqual(left.roles, right.roles);
+    try expectEqual(left.frame_count, right.frame_count);
+    try expectEqual(@as(u32, @bitCast(left.frame_seconds)), @as(u32, @bitCast(right.frame_seconds)));
+    try expectEqual(left.preparation, right.preparation);
+    try expect(testSameBits(Vec, left.anchor.positions, right.anchor.positions));
+    try expect(testSameBits(f32, left.anchor.yaws, right.anchor.yaws));
+    try expect(testSameBits(Vec, left.motion.velocities, right.motion.velocities));
+    try expect(testSameBits(Vec, left.motion.accelerations, right.motion.accelerations));
+    try expect(testSameBits(Vec, left.motion.root_velocities, right.motion.root_velocities));
+    try expect(testSameBits(f32, left.motion.yaw_rates, right.motion.yaw_rates));
+    try expect(testSameBits(Vec, left.motion.hips_positions, right.motion.hips_positions));
+    try expect(testSameBits(Quat, left.motion.hips_rotations, right.motion.hips_rotations));
+    for (left.motion.toe_positions, right.motion.toe_positions) |left_toes, right_toes| {
+        try expect(testSameBits(Vec, left_toes, right_toes));
+    }
+    try expect(testSameBits(Vec, left.motion.aim_directions, right.motion.aim_directions));
+    try expect(testSameBits(f32, left.motion.aim_yaw_rates, right.motion.aim_yaw_rates));
+    try expect(testSameBits(Vec, left.head_positions, right.head_positions));
+    for (left.toe_velocities, right.toe_velocities) |left_toes, right_toes| {
+        try expect(testSameBits(Vec, left_toes, right_toes));
+    }
+    try expect(testSameBits(f32, left.segment_rows, right.segment_rows));
+}
+
+/// What a drop's reading is - a character, or which refusal - without what it holds.
+const TestDropKind: type = @typeInfo(DropReading).@"union".tag_type.?;
+
+/// Expects two drop readings to be the same, bit for bit.
+fn testExpectSameDropReading(left: DropReading, right: DropReading) !void {
+    try expectEqual(@as(TestDropKind, left), @as(TestDropKind, right));
+    switch (left) {
+        .character => |left_character| {
+            const right_character: DroppedCharacter = right.character;
+            try testExpectSameTake(left_character.roled.take, right_character.roled.take);
+            try expectEqual(left_character.roled.roles, right_character.roled.roles);
+            try testExpectSamePreparedTake(left_character.prepared, right_character.prepared);
+            const left_units_bits: u32 = @bitCast(left_character.units_per_metre);
+            const right_units_bits: u32 = @bitCast(right_character.units_per_metre);
+            try expectEqual(left_units_bits, right_units_bits);
+            try expectEqual(left_character.up_axis, right_character.up_axis);
+            try expectEqual(left_character.up_axis_declared, right_character.up_axis_declared);
+        },
+        .unreadable => |left_unreadable| {
+            try expectEqualStrings(left_unreadable.errorName(), right.unreadable.errorName());
+            try expectEqual(left_unreadable.line, right.unreadable.line);
+        },
+        .missing => |role| try expectEqual(role, right.missing),
+        .not_in_chain => |role| try expectEqual(role, right.not_in_chain),
+        .too_short => |frame_count| try expectEqual(frame_count, right.too_short),
+    }
+}
+
+/// `reading` written as bytes (`writeDropReading`), whose caller owns them.
+fn testDropReadingBytes(gpa: Allocator, reading: DropReading) ![]u8 {
+    var allocating: Writer.Allocating = .init(gpa);
+    errdefer allocating.deinit();
+    try writeDropReading(reading, &allocating.writer);
+    return allocating.toOwnedSlice();
+}
+
+test "a drop read as a character: the walk's highest joint 1.8 m up at its first frame, y up as guessed" {
+    const gpa: Allocator = testing_allocator;
+    var reading: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{});
+    defer reading.deinit(gpa);
+    const character: DroppedCharacter = reading.character;
+    try expectEqual(codecs.bvh.UpAxis.y, character.up_axis);
+    try expect(!character.up_axis_declared);
+    const take: character_flow.Take = character.roled.take;
+    const joint_count: usize = take.skeleton.jointCount();
+    const positions: []Vec = try gpa.alloc(Vec, joint_count);
+    defer gpa.free(positions);
+    const rotations: []Quat = try gpa.alloc(Quat, joint_count);
+    defer gpa.free(rotations);
+    character_flow.forwardKinematics(
+        take.skeleton.parents,
+        take.local_positions[0..joint_count],
+        take.local_rotations[0..joint_count],
+        positions,
+        rotations,
+    );
+    var height: f32 = 0;
+    for (positions) |position| {
+        height = @max(height, position[1]);
+    }
+    try expect(@abs(height - auto_figure_height_metres) < 1.0e-5);
+    // The walk is in centimetres: Geno's head joint, its highest without end sites, stands a little under 1.8 m.
+    try expect(character.units_per_metre > 80 and character.units_per_metre < 100);
+}
+
+test "a drop read in centimetres is the take flomo's walk dump was made from, prepared as the database prepares it" {
+    const gpa: Allocator = testing_allocator;
+    var reading: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{ .units = .centimetres });
+    defer reading.deinit(gpa);
+    const character: DroppedCharacter = reading.character;
+    var walk: RoledTake = try testWalkTake(gpa);
+    defer walk.deinit(gpa);
+    try testExpectSameTake(walk.take, character.roled.take);
+    try expectEqual(walk.roles, character.roled.roles);
+    var prepared: PreparedTake = try prepareTake(gpa, walk.take, walk.roles, .{});
+    defer prepared.deinit(gpa);
+    try testExpectSamePreparedTake(prepared, character.prepared);
+    try expectEqual(@as(f32, 100), character.units_per_metre);
+}
+
+test "a drop's reading written as bytes and read back is itself, bit for bit: a character and each kind of refusal" {
+    const gpa: Allocator = testing_allocator;
+    const headless_walk: []u8 = try gpa.dupe(u8, assets.walk_bvh.bytes());
+    defer gpa.free(headless_walk);
+    // Its Head and its HeadEnd renamed: the role search takes any joint named like a head.
+    var head_names_renamed: usize = 0;
+    while (indexOf(u8, headless_walk, "JOINT Head")) |head_at| : (head_names_renamed += 1) {
+        @memcpy(headless_walk[head_at..][0.."JOINT Hood".len], "JOINT Hood");
+    }
+    try expectEqual(@as(usize, 2), head_names_renamed);
+    const one_frame_walk: []u8 = try testWalkCut(gpa, 1);
+    defer gpa.free(one_frame_walk);
+    const drops = [_][]const u8{ assets.walk_bvh.bytes(), "not a capture at all", headless_walk, one_frame_walk };
+    const expected_kinds = [_]TestDropKind{ .character, .unreadable, .missing, .too_short };
+    for (drops, expected_kinds) |drop, expected_kind| {
+        var reading: DropReading = try readDrop(gpa, drop, .{});
+        defer reading.deinit(gpa);
+        try expectEqual(expected_kind, @as(TestDropKind, reading));
+        const bytes: []u8 = try testDropReadingBytes(gpa, reading);
+        defer gpa.free(bytes);
+        var read_back: DropReading = try readDropReading(gpa, bytes);
+        defer read_back.deinit(gpa);
+        try testExpectSameDropReading(reading, read_back);
+    }
+    var headless_reading: DropReading = try readDrop(gpa, headless_walk, .{});
+    defer headless_reading.deinit(gpa);
+    try expectEqual(codecs.bvh.Role.head, headless_reading.missing);
+    var one_frame_reading: DropReading = try readDrop(gpa, one_frame_walk, .{});
+    defer one_frame_reading.deinit(gpa);
+    try expectEqual(@as(u32, 1), one_frame_reading.too_short);
+}
+
+test "a drop's reading refuses bytes it did not write - cut short anywhere, run on, of another kind - and keeps none" {
+    const gpa: Allocator = testing_allocator;
+    var reading: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{});
+    defer reading.deinit(gpa);
+    const bytes: []u8 = try testDropReadingBytes(gpa, reading);
+    defer gpa.free(bytes);
+    // Cut inside the magic, right after it, inside the skeleton's names, and at 31 places spread over the arrays: each
+    // is refused, and whatever was read before the cut is freed (the testing allocator counts every byte).
+    const early_cuts = [_]usize{ 3, drop_reading_magic.len, drop_reading_magic.len + 6, drop_reading_magic.len + 40 };
+    for (early_cuts) |cut| {
+        try expectError(error.MalformedDropReading, readDropReading(gpa, bytes[0..cut]));
+    }
+    for (1..32) |part| {
+        const cut: usize = part * bytes.len / 32;
+        try expectError(error.MalformedDropReading, readDropReading(gpa, bytes[0..cut]));
+    }
+    const run_on: []u8 = try allocPrint(gpa, "{s}!", .{bytes});
+    defer gpa.free(run_on);
+    try expectError(error.MalformedDropReading, readDropReading(gpa, run_on));
+    bytes[0] ^= 1;
+    try expectError(error.MalformedDropReading, readDropReading(gpa, bytes));
+}
+
+test "a drop of two frames prepares, every number finite; of one frame it is too short to move" {
+    const gpa: Allocator = testing_allocator;
+    const two_frame_walk: []u8 = try testWalkCut(gpa, 2);
+    defer gpa.free(two_frame_walk);
+    var reading: DropReading = try readDrop(gpa, two_frame_walk, .{});
+    defer reading.deinit(gpa);
+    const prepared: PreparedTake = reading.character.prepared;
+    try expectEqual(@as(usize, 2), prepared.frame_count);
+    const vector_tracks = [_][]const Vec{
+        prepared.anchor.positions,
+        prepared.motion.velocities,
+        prepared.motion.accelerations,
+        prepared.motion.root_velocities,
+        prepared.motion.hips_positions,
+        prepared.motion.toe_positions[0],
+        prepared.motion.toe_positions[1],
+        prepared.motion.aim_directions,
+        prepared.head_positions,
+        prepared.toe_velocities[0],
+        prepared.toe_velocities[1],
+    };
+    for (vector_tracks) |track| {
+        for (track) |value| {
+            try expect(isFinite(value[0]) and isFinite(value[1]) and isFinite(value[2]));
+        }
+    }
+    for (prepared.segment_rows) |number| {
+        try expect(isFinite(number));
+    }
+    for (prepared.anchor.yaws, prepared.motion.yaw_rates, prepared.motion.aim_yaw_rates) |yaw, rate, aim_rate| {
+        try expect(isFinite(yaw) and isFinite(rate) and isFinite(aim_rate));
+    }
 }

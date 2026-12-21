@@ -8016,8 +8016,9 @@ pub fn build(b: *std.Build) void {
         // Simon's ball tree (zimrnum's L19) drawn: points, balls level by level, a search's visited nodes
         // (`src/notes/motion_matching_plan.md`, D16).
         .{ .name = "ball_tree_lab", .title = "zimr - ball tree lab" },
-        // flomo's motion matching (motion_matching_plan.md); today its take viewer (MM2v), the walk on arrival
-        .{ .name = "motion_matching", .title = "zimr - motion matching", .assets = &.{"walk"} },
+        // flomo's motion matching (motion_matching_plan.md); today its take viewer (MM2v), the walk on arrival - each
+        // drop read and prepared in a job (`examples/motion_matching/kernels.zig`, D2)
+        .{ .name = "motion_matching", .title = "zimr - motion matching", .assets = &.{"walk"}, .job_kernels = true },
         .{ .name = "ui_custom_rendering", .title = "zimr - UI custom rendering" },
         .{ .name = "ui_plot", .title = "zimr - interactive plot" },
         .{ .name = "plot_demo", .title = "zimr - plot demo" },
@@ -10329,6 +10330,29 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .quick_tests },
         );
         fit_test_step.dependOn(&fit_test_run.step);
+    }
+
+    // test-motion-matching-job: the motion matching page's job (`examples/motion_matching/kernels.zig`, MM2v) against
+    // the page's own inline reading, bit for bit (`examples/motion_matching/kernels_tests.zig`) - from the modules the
+    // kernel wasm is built from (`JobKernelModules`), as test-zimrnum-fit is, with the tests' assets for the walk.
+    {
+        const mm_job_modules: JobKernelModules = .create(b, native_target, .Debug, build_opts_kernel, build_opts_zm);
+        const mm_job_test_mod: *Module = mm_job_modules.kernelsModule(
+            b,
+            b.path("examples/motion_matching/kernels_tests.zig"),
+        );
+        mm_job_test_mod.addImport("assets", test_assets);
+        const mm_job_test: *Compile = b.addTest(.{ .root_module = mm_job_test_mod });
+        if (test_filter) |filter| {
+            mm_job_test.filters = b.allocator.dupe([]const u8, &.{filter}) catch @panic("OOM");
+        }
+        const mm_job_test_run: *Run = b.addRunArtifact(mm_job_test);
+        const mm_job_test_step: *Step = steps.check(
+            "test-motion-matching-job",
+            "the motion matching page's job - a drop read and prepared - against the page's own reading, bit for bit",
+            .{ .tier = .quick_tests },
+        );
+        mm_job_test_step.dependOn(&mm_job_test_run.step);
     }
 
     // test-goban: the tests at the end of `examples/goban/goban.zig`, built from the example's own file for the build's
