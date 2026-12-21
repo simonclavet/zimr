@@ -81,10 +81,8 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
 - **Geno**, the character — `assets/characters/geno/`.  From
   lafan1-resolved, whose README makes him "free for non-commercial
   research use".
-- **Fudesumi and Scarfy**, the sprites — both `fudesumi.png` (in
-  `assets/textures/` and `examples/shaders_shapes_textures/`),
-  `examples/textures_sprite_animation/scarfy.png` and
-  `examples/textures_gif_player/scarfy_run.gif`.  By Eiden Marsal,
+- **Fudesumi and Scarfy**, the sprites — `fudesumi.png`, `scarfy.png`
+  and `scarfy_run.gif` in `assets/textures/`.  By Eiden Marsal,
   https://www.artstation.com/marshall_z.  License: CC BY-NC 4.0.
 - **Damaged Helmet**, the model — `assets/models/damaged_helmet/`.
   The 2018 rebuild by ctxwing: CC BY 4.0; the 2016 model it is made
@@ -117,14 +115,16 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
 ### Free to use
 
 - `assets/textures/raybunny.png` — VoidSrc, CC0.
-- `examples/textures_sprite_button/button.png` — @raysan5, CC0.
-- `examples/textures_sprite_explosion/explosion.png` — Unity Labs
-  Paris, CC0.
-- `examples/assets/gltf/greenman.glb` and `greenman_sword.glb` — @iP,
-  from raylib's resources; recorded here as CC0 when they were added.
-- `examples/text_sprite_fonts/` — three freeware fonts, their atlases
-  by @raysan5: `alagard.png` by Hewett Tsoi, `jupiter_crash.png` by
-  Brian Kent (AEnigma), `mecha.png` by Captain Falcon.
+- `assets/textures/button.png` — @raysan5, CC0.
+- `assets/textures/explosion.png` — Unity Labs Paris, CC0.
+- `assets/textures/tiles_diffuse.png` and `tiles_normal.png` — from
+  raylib's normal map example; recorded here as zlib-licensed when they
+  were added.
+- `assets/models/greenman/` — @iP, from raylib's resources; recorded
+  here as CC0 when they were added.
+- Three freeware fonts in `assets/textures/`, their atlases by
+  @raysan5: `alagard.png` by Hewett Tsoi, `jupiter_crash.png` by Brian
+  Kent (AEnigma), `mecha.png` by Captain Falcon.
 
 ### Under their publisher's own terms
 
@@ -149,15 +149,12 @@ issue.
   KUKA's LBR iiwa; the URDF's header names
   https://github.com/rtkg/lbr_iiwa.
 - `assets/mocap/misc/0005_2feetjump001.bvh`, `assets/sample.fbx`.
-- `examples/textures_magnifying_glass/parrots.png` (the Kodak set's
-  `kodim23`) and `examples/textures_polygon_drawing/cat.png`: raylib's
-  table gives neither a license.
-- `examples/textures_sprite_stacking/booth.png`,
-  `examples/textures_tiled_drawing/patterns.png`,
-  `examples/textures_image_rotate/raylib_logo.png`: from raylib's
-  examples, not in its tables.
-- `examples/assets/lenna.jpg`, `examples/assets/normalmap/`,
-  `assets/textures/smiley.png`.
+- `assets/textures/parrots.png` (the Kodak set's `kodim23`) and
+  `cat.png`: raylib's table gives neither a license.
+- `assets/textures/booth.png`, `patterns.png` and `raylib_logo.png`:
+  from raylib's examples, not in its tables.
+- `assets/textures/smiley.png`, `examples/assets/lenna.jpg`,
+  `examples/assets/normalmap/plane.glb`.
 - `src/assets/sample.ogg`, `src/assets/test_sine.wav`.
 
 ### The Unitree Go1's notice

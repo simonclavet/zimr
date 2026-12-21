@@ -13,7 +13,7 @@ const Camera3D = zm.Camera3D;
 const pointVec = zm.pointVec;
 const vec = zm.vec;
 
-const cat_png = @embedFile("cat.png");
+const cat_png: []const u8 = @import("assets").cat.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 // UV coords of the polygon rim (last == first to close it).

@@ -47,7 +47,7 @@ const Allocator = std.mem.Allocator;
 /// `grayscale.fs`, written in Zig.
 const filter_wgsl = @embedFile("shapes_filter_fs.wgsl");
 
-const fudesumi_png = @embedFile("fudesumi.png");
+const fudesumi_png: []const u8 = @import("assets").fudesumi.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const State = struct {

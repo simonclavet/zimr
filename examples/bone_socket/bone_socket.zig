@@ -40,8 +40,8 @@ const translationV = zm.translationV;
 const scalingV = zm.scalingV;
 const quat_identity = zm.quat_identity;
 
-const greenman_glb = @embedFile("greenman.glb");
-const sword_glb = @embedFile("greenman_sword.glb");
+const greenman_glb: []const u8 = @import("assets").greenman.bytes();
+const sword_glb: []const u8 = @import("assets").greenman_sword.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const eql = std.mem.eql;
 

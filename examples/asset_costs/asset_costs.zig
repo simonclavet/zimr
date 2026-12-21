@@ -33,21 +33,20 @@ const pbr3d = z.pbr3d;
 const robot_dance = z.robot_dance;
 const robot_geno = z.robot_geno;
 
-// The bytes the pages and the trainer embed today, each from the one file they take it from (`configureAssetCosts`
-// in build.zig names the files).
+// The bytes the pages and the trainer embed today, each from the row of the asset table they take it from.
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const sample_ogg = @embedFile("sample_ogg");
-const minute_dance_bvh = @embedFile("costs_minute_dance.bvh");
-const getup_bvh = @embedFile("costs_getup.bvh");
-const geno_stance_bvh = @embedFile("costs_geno_stance.bvh");
-const geno_fbx = @embedFile("costs_geno.fbx");
+const minute_dance_bvh: []const u8 = @import("assets").dance1_bvh.bytes();
+const getup_bvh: []const u8 = @import("assets").fall_and_get_up_bvh.bytes();
+const geno_stance_bvh: []const u8 = @import("assets").lafan1_geno_stance.bytes();
+const geno_fbx: []const u8 = @import("assets").geno_fbx.bytes();
 /// The helmet as Khronos publishes it, its five maps at 2048, and as the helmet pages load it: baked by the asset
 /// table, the same maps but the progressive metal/rough, made baseline (helmet_maps_plan.md, H6).
 const helmet_glb: []const u8 = @import("assets").damaged_helmet_source.bytes();
 const baked_helmet_glb: []const u8 = @import("assets").damaged_helmet.bytes();
-const tiles_png = @embedFile("costs_tiles.png");
-const flex2_xml = @embedFile("costs_humanoid_flex2.xml");
-const geno_xml = @embedFile("costs_geno.xml");
+const tiles_png: []const u8 = @import("assets").tiles_diffuse.bytes();
+const flex2_xml: []const u8 = @import("assets").humanoid_flex2_xml.bytes();
+const geno_xml: []const u8 = @import("assets").geno_xml.bytes();
 /// The PBR shaders the helmet pages' renderer is made with (the engine's WGSL, `wireEngineShaders` in build.zig).
 const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
 const pbr_fs_wgsl = @embedFile("pbr_fs.wgsl");

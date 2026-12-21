@@ -9,7 +9,7 @@ const _f32 = zm._f32;
 const _usize = zm._usize;
 const c = z.colors;
 
-const scarfy_png = @embedFile("scarfy.png");
+const scarfy_png: []const u8 = @import("assets").scarfy.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const num_frames: u32 = 6;
 const frames_speed: u32 = 8;

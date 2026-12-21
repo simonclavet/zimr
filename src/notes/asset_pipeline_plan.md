@@ -590,9 +590,11 @@ maps come next, Geno's character once his pages feel slow.
   1. The UI font's unread copy and its licence deleted. DONE Dec 21.
   2. The copies made one: each duplicated file one source under `assets/<kind>/`, a `files` row, its readers on the
      row. DONE Dec 21 (tests/snapshots' three equal PNGs are a test's inputs, and stay).
-  3. The single files pages embed by path or through a module (goban's sounds and boards, go_puzzles_hero's photos,
-     greenman's models, the normal map's tiles, flow_player's rollouts, shaders_shapes_textures' own fudesumi.png,
-     asset_costs' own embeds): rows, under `assets/`. (robot_3d's meshes went with step 2.)
+  3. The single files pages embed by path or through a module: rows, under `assets/`. raylib's pictures, greenman, the
+     normal map's tiles and asset_costs' own embeds DONE Dec 21 (robot_3d's meshes went with step 2). Left: the SETS -
+     goban's ten stone sounds and three pictures, go_puzzles_hero's 85 photos and its cheer - which wait for S6-b;
+     flow_player's rollouts.bin, which a night's packer writes in place (the leader's word first); and the robot
+     family's 72 `@embedFile`s of its fixtures (D10: the leader's files, at its time).
   4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
   5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme.
   EXIT: no asset twice in the tree, none read around the table; every page builds.
@@ -604,7 +606,11 @@ maps come next, Geno's character once his pages feel slow.
 
 ## 7. Decisions
 
-**Open:** none - D9 decided (Dec 20).
+**Open:** S6-b (Dec 21) - a set of files read together, as goban's sounds and the go page's 85 photos are:
+* (a) **a new kind of row, a folder** (recommended): one row names the folder, `@import("assets").cats.files()` gives
+  its files in the order of their names; a picture added to the folder is in the page at the next build. robot_3d's
+  eight `kuka_link_N` rows become one. A kind to write: the reader, the module, the corpus's completeness, a test.
+* (b) **a row a file**: nothing to write, about 100 rows, each listed again in its app's row of build.zig.
 
 **Proposed with D8, and agreed at its read-back (Dec 20):** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
@@ -1095,3 +1101,12 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   test-character_flow, the launcher and 13 pages for the web, tripwires - 1945/1947, the one failure main's WGSL
   corpus (d1e85dbc); native-plot-png and dag-png run, their labels drawn. No program has a second copy of a source
   any more; step 3 is next.
+* Dec 21 (17:45) - S6 step 3, the raylib batch: fourteen pictures and the scarfy GIF to assets/textures/, greenman and
+  his sword to assets/models/greenman/, each through its row; shaders_shapes_textures' fudesumi.png dropped (the shared
+  picture compressed otherwise: 0 of 196,608 pixels differ). asset_costs reads seven raw files by the rows they already
+  had, and build.zig loses four configure functions that only named files. With it, on Simon's word ("Yes add credits
+  and any info you deem necessary in the license file and continue"): the LICENSE's "Assets under their own terms", and
+  the artists' names on the five pages whose pictures ask for it; shaders_shapes_textures had its credit in the code but
+  drew no text for want of a font. The fifteen pages of the batch built for the web, 694/694, the corpus 23 held;
+  six of them seen headless, validation on, 0 errors. Unread, and waiting for Simon's word to go:
+  examples/assets/lenna.jpg and examples/assets/normalmap/plane.glb. S6-b is asked.

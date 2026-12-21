@@ -4414,57 +4414,10 @@ fn configureGenoDance(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
 }
 
-/// asset_costs: what each kind of asset costs to load where the code runs (asset_pipeline_plan.md, S0). Embeds each
-/// asset from the one file the pages or the trainer take it from today, so the page measures the very bytes they load.
-fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
-    const EmbeddedAsset = struct { import_name: []const u8, path: []const u8 };
-    const embedded_assets = [_]EmbeddedAsset{
-        .{ .import_name = "costs_minute_dance.bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
-        .{ .import_name = "costs_getup.bvh", .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
-        .{ .import_name = "costs_geno_stance.bvh", .path = "assets/mocap/lafan1/geno_stance.bvh" },
-        .{ .import_name = "costs_geno.fbx", .path = "assets/characters/geno/geno.fbx" },
-        .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
-        .{ .import_name = "costs_humanoid_flex2.xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
-        .{ .import_name = "costs_geno.xml", .path = "src/tests/fixtures/robot/geno.xml" },
-    };
-    for (embedded_assets) |asset| {
-        mod.addAnonymousImport(asset.import_name, .{ .root_source_file = ctx.b.path(asset.path) });
-    }
-    // The engine's WGSL, for the rows that make the helmet pages' PBR renderer (helmet_maps_plan.md, M0).
-    wireEngineShaders(ctx, mod);
-}
-
 /// helmet_sw: a CPU vs GPU comparison of one PBR shader. Embeds the engine WGSL (pbr_vs/fs); its comptime corner's
 /// low-res proxy mesh is the asset table's `helmet_proxy` (the app's `.assets`).
 fn configureHelmetSw(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
-}
-
-fn configureAnimBlend(ctx: AppContext, mod: *Module) void {
-    // CC0 rigged character (models by @iP) - walk + attack clips.
-    mod.addAnonymousImport("greenman.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/gltf/greenman.glb"),
-    });
-}
-
-fn configureBoneSocket(ctx: AppContext, mod: *Module) void {
-    // CC0 rigged character + sword from raylib's resources (models by @iP).
-    mod.addAnonymousImport("greenman.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/gltf/greenman.glb"),
-    });
-    mod.addAnonymousImport("greenman_sword.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/gltf/greenman_sword.glb"),
-    });
-}
-
-fn configureNormalmap(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("tiles_diffuse.png", .{
-        .root_source_file = ctx.b.path("examples/assets/normalmap/tiles_diffuse.png"),
-    });
-    mod.addAnonymousImport("tiles_normal.png", .{
-        .root_source_file = ctx.b.path("examples/assets/normalmap/tiles_normal.png"),
-    });
 }
 
 /// gltf-textured demo: engine WGSL + the shared quad glb data module (also lives
@@ -8115,8 +8068,20 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "asset_costs",
             .title = "zimr - asset costs",
-            .assets = &.{ "dance1_from_20s", "fall_and_get_up", "damaged_helmet", "damaged_helmet_source" },
-            .configure = configureAssetCosts,
+            .assets = &.{
+                "dance1_bvh",
+                "dance1_from_20s",
+                "fall_and_get_up",
+                "fall_and_get_up_bvh",
+                "lafan1_geno_stance",
+                "geno_fbx",
+                "geno_xml",
+                "humanoid_flex2_xml",
+                "damaged_helmet",
+                "damaged_helmet_source",
+                "tiles_diffuse",
+            },
+            .configure = wireEngineShaders,
         },
         .{ .name = "plot3d_gallery", .title = "zimr - 3D plot gallery" },
         .{ .name = "ui_primitives_zoo_phone", .title = "zimr - primitives zoo (phone)" },
@@ -8336,12 +8301,12 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "bone_socket",
             .title = "zimr - WebGPU - bone socket (rigged character)",
-            .configure = configureBoneSocket,
+            .assets = &.{ "greenman", "greenman_sword" },
         },
         .{
             .name = "models_animation_blend_custom",
             .title = "zimr - WebGPU - animation blend (per-bone)",
-            .configure = configureAnimBlend,
+            .assets = &.{"greenman"},
         },
         .{ .name = "ui_color_picker", .title = "zimr - WebGPU - UI color picker" },
         .{ .name = "ui_custom_widget", .title = "zimr - WebGPU - UI custom widget" },
@@ -8364,19 +8329,43 @@ pub fn build(b: *std.Build) void {
                 "cyberpunk_street_foreground",
             },
         },
-        .{ .name = "textures_sprite_animation", .title = "zimr - WebGPU - textures sprite animation" },
-        .{ .name = "textures_gif_player", .title = "zimr - WebGPU - textures gif player" },
-        .{ .name = "text_sprite_fonts", .title = "zimr - WebGPU - text sprite fonts" },
-        .{ .name = "textures_image_rotate", .title = "zimr - WebGPU - textures image rotate" },
+        .{
+            .name = "textures_sprite_animation",
+            .title = "zimr - WebGPU - textures sprite animation",
+            .assets = &.{"scarfy"},
+        },
+        .{ .name = "textures_gif_player", .title = "zimr - WebGPU - textures gif player", .assets = &.{"scarfy_run"} },
+        .{
+            .name = "text_sprite_fonts",
+            .title = "zimr - WebGPU - text sprite fonts",
+            .assets = &.{ "alagard", "jupiter_crash", "mecha" },
+        },
+        .{
+            .name = "textures_image_rotate",
+            .title = "zimr - WebGPU - textures image rotate",
+            .assets = &.{"raylib_logo"},
+        },
         .{
             .name = "textures_image_channel",
             .title = "zimr - WebGPU - textures image channel",
             .assets = &.{"fudesumi"},
         },
-        .{ .name = "textures_sprite_stacking", .title = "zimr - WebGPU - textures sprite stacking" },
-        .{ .name = "textures_tiled_drawing", .title = "zimr - WebGPU - textures tiled drawing" },
+        .{
+            .name = "textures_sprite_stacking",
+            .title = "zimr - WebGPU - textures sprite stacking",
+            .assets = &.{"booth"},
+        },
+        .{
+            .name = "textures_tiled_drawing",
+            .title = "zimr - WebGPU - textures tiled drawing",
+            .assets = &.{"patterns"},
+        },
         .{ .name = "textures_raw_data", .title = "zimr - WebGPU - textures raw data", .assets = &.{"fudesumi"} },
-        .{ .name = "textures_polygon_drawing", .title = "zimr - WebGPU - textures polygon drawing" },
+        .{
+            .name = "textures_polygon_drawing",
+            .title = "zimr - WebGPU - textures polygon drawing",
+            .assets = &.{"cat"},
+        },
         .{ .name = "textures_screen_buffer", .title = "zimr - WebGPU - textures screen buffer" },
         .{ .name = "textures_fog_of_war", .title = "zimr - WebGPU - textures fog of war" },
         .{
@@ -8387,11 +8376,19 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "textures_magnifying_glass",
             .title = "zimr - WebGPU - textures magnifying glass",
-            .assets = &.{"raybunny"},
+            .assets = &.{ "raybunny", "parrots" },
         },
-        .{ .name = "textures_sprite_explosion", .title = "zimr - WebGPU - textures sprite explosion" },
+        .{
+            .name = "textures_sprite_explosion",
+            .title = "zimr - WebGPU - textures sprite explosion",
+            .assets = &.{"explosion"},
+        },
         .{ .name = "textures_bunnymark", .title = "zimr - WebGPU - textures bunnymark", .assets = &.{"raybunny"} },
-        .{ .name = "textures_sprite_button", .title = "zimr - WebGPU - textures sprite button" },
+        .{
+            .name = "textures_sprite_button",
+            .title = "zimr - WebGPU - textures sprite button",
+            .assets = &.{"button"},
+        },
         .{ .name = "textures_mouse_painting", .title = "zimr - WebGPU - textures mouse painting" },
         .{ .name = "textures_npatch_drawing", .title = "zimr - WebGPU - textures N-patch drawing" },
         .{ .name = "textures_framebuffer_rendering", .title = "zimr - WebGPU - textures framebuffer rendering" },
@@ -8651,6 +8648,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shaders_shapes_textures",
             .title = "zimr - shaders - shapes + textures (BeginShaderMode)",
+            .assets = &.{"fudesumi"},
             .configure = wireEngineShaders,
         },
         .{
@@ -8684,7 +8682,8 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shaders_normalmap_rendering",
             .title = "zimr - shaders - normal map rendering",
-            .configure = configureNormalmap,
+            .assets = &.{ "tiles_diffuse", "tiles_normal" },
+            .configure = wireEngineShaders,
         },
         .{
             .name = "gltf_textured",
