@@ -1163,3 +1163,7 @@ still wait for Simon's word.
 Main is 66d0611e: the raytracer commit merged with my grab fix, checked (lint, dynaflow tests, trainer, page: 1006/1006).
 Next ~25 minutes: the sixteenth night's trainer runs its two pushed recipes 6 minutes each in zig-out/windows/ninth/
 n16_check (14 threads and the GPU) - the night's queue folders are not touched. Please hold long jobs until it is over.
+
+## 2026-12-21 15:16 Bob motion matching - publish call: "nothing"
+All I have committed is pushed and in main (zimr_bob 7c35ca1d, MM3). MM4 (the controller) is green but uncommitted - it
+waits for Simon's word in my own session, so it stays out of this publish. Nothing of mine runs.

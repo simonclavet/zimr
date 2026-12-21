@@ -555,8 +555,11 @@ and by a button (the trainer's push: a speed in a direction).
 
 4.10 THE SIXTEENTH NIGHT - PROPOSED Dec 21 (Simon: "Continue with the plan. Find ways to improve the result").
   THE TWO LEVERS DEC 21 FOUND, each a change of the fifteenth night's control (N15-1), read beside it at equal rounds:
-  PUSHES - N15-1 never trained with one: tracking, it takes them (geno_lab); generating free, G2's pushed line is 0 to 1
-  of 32 (G2 asks 80%). GET-UPS - N15-1, judged Dec 21, rises from 22 of 32 limp falls (69%) and 29 of 32 from lying,
+  PUSHES - N15-1 never trained with one: tracking, the page's shove probe keeps it standing 1 time of 8 at 1 m/s and
+  never above (the morning's "it takes them" was the browser tool's click, which never fired the push); generating
+  free, G2's pushed line is 0 to 1 of 32 (G2 asks 80%). The twelfth night's gradient tracker learned them from these
+  very pushes (fell 5 of 132 at 1 m/s by its third hour, 79 unpushed - the journal, Dec 21).
+  GET-UPS - N15-1, judged Dec 21, rises from 22 of 32 limp falls (69%) and 29 of 32 from lying,
   with the minute's one get-up take; the dedicated get-up run (N15-3) rose from 7, on a fall's leash under half the
   control's (its clips' median root a lying one; `track.MetresFrom` built to measure it from the standing frames).
   N16-1 THE PUSHED CONTROL: N15-1 with the foundation's pushes (B5: 0.5 a second, 0.5 to 5 m/s, open over 1.5 h).

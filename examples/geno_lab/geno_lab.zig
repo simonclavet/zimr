@@ -2460,9 +2460,9 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
 
 /// THE HAND, each frame before the camera moves (`Hold`): a press of the pointer on the character - one finger, the
 /// panel not under it - takes hold of the body under it, measuring the point's mass there (`lab.grabbedPointMass`,
-/// which leaves him whole for his next decision); while
-/// held, the pointer's ray through the hand's plane is the pull's target, given to the show's fleet
-/// (`robot_track.Fleet.pulls`), which pulls at every physics step; the pointer up or a second finger down lets go.
+/// which leaves him whole for his next decision); while held, the pointer's ray through the hand's plane is the pull's
+/// target, given to the show's fleet (`robot_track.Fleet.pulls`), which pulls at every physics step; the pointer up or
+/// a second finger down lets go.
 /// `camera` is the one the frame's picture was drawn with, the pointer's ray its own.
 fn updateHold(s: *State, f: *z.Frame, camera: Camera3D, panel_has_pointer: bool) void {
     const fleet: *track.Fleet = shownFleet(s) orelse {
