@@ -14827,6 +14827,9 @@ pub const ChunkShow = struct {
 
     /// HOW A SHOW OF EPISODES `rises` PLAYS ITS TWO WAYS (`Episodes.rises`): the actor's tracking and its free play,
     /// and the decisions a risen character holds up before it tracks again.
+    /// Every this many frames of the clip, one a risen character may resume at (`resume_frames`).
+    pub const resume_stride: usize = 4;
+
     pub const Rising = struct {
         tracking: dynaflow_learner.ActorSettings,
         free: dynaflow_learner.ActorSettings,
@@ -14856,6 +14859,14 @@ pub const ChunkShow = struct {
     /// Decisions down since the fall, and the falls given up on (`Rising.give_up_decisions`).
     down_decisions: u32 = 0,
     given_up: u32 = 0,
+    /// THE FRAMES A RISEN CHARACTER RESUMES AT (`nearestResumeFrame`): every `resume_stride`-th frame of the clip with
+    /// a decision's room before its end, and each one's reference as the policy reads a state (`robot_track.local`: the
+    /// bodies in the root's frame, their velocities with them), a row a frame; with the character's own row and state,
+    /// scratch. Empty for the other episodes.
+    resume_frames: []u32 = &.{},
+    resume_features: []f32 = &.{},
+    resume_row: []f32 = &.{},
+    resume_state: robot_track.State = undefined,
     /// EVERY CHARACTER's JOINTS BEFORE THE LAST DECISION (the model's coordinates a character, in a row): what a viewer
     /// draws from, toward the joints now, by the share of a decision the clock owes (`drawnPoseInto`) - a pose a
     /// frame, smooth, a decision behind. A character's episode begun again starts it afresh: nothing is drawn between
@@ -14940,8 +14951,67 @@ pub const ChunkShow = struct {
                 .up_height = probe.stand_share * highest_head,
                 .give_up_decisions = @max(watch_rounded, 1),
             };
+            try show.measureResumes(arena, clip, options.decide_every);
         }
         return show;
+    }
+
+    /// THE RESUMES' TABLE (`resume_frames`, `resume_features`): `clip`'s frames every `resume_stride` from its second,
+    /// each with a decision of `decide_every` physics steps and one more before the clip's last, each as the policy
+    /// reads a state. Memory: `arena`'s.
+    fn measureResumes(
+        show: *ChunkShow,
+        arena: Allocator,
+        clip: *const dance.Clip,
+        decide_every: u32,
+    ) !void {
+        const fleet: *const robot_track.Fleet = show.fleet;
+        const m: *rbt.Model = fleet.m;
+        const width: usize = robot_track.localSize(m.body_count);
+        const room: usize = 2 * @as(usize, decide_every) + 2;
+        const last_frame: usize = clip.frame_count -| room;
+        const first_frame: usize = 1;
+        const count: usize = if (last_frame > first_frame) (last_frame - first_frame) / resume_stride + 1 else 1;
+        const frames: []u32 = try arena.alloc(u32, count);
+        const features: []f32 = try arena.alloc(f32, count * width);
+        var data: rbt.Data = try .init(arena, m);
+        var state: robot_track.State = try .init(arena, m.body_count);
+        for (frames, 0..) |*frame, index| {
+            frame.* = @intCast(first_frame + index * resume_stride);
+            fleet.referenceStateInto(clip, frame.*, &data, &state);
+            robot_track.local(state, fleet.root, features[index * width ..][0..width]);
+        }
+        show.resume_frames = frames;
+        show.resume_features = features;
+        show.resume_row = try arena.alloc(f32, width);
+        show.resume_state = state;
+    }
+
+    /// THE FRAME CHARACTER `character` RESUMES AT (`resume_frames`): the one whose reference, as the policy reads a
+    /// state, lies nearest the character's own now - the sum of the squared differences of their rows - so that,
+    /// risen, it tracks on from the pose it stands in rather than wherever the clip has got to. The character must be
+    /// forward-current.
+    pub fn nearestResumeFrame(show: *ChunkShow, character: usize) usize {
+        const fleet: *const robot_track.Fleet = show.fleet;
+        robot_track.stateOf(fleet.m, &fleet.data[character], &show.resume_state);
+        robot_track.local(show.resume_state, fleet.root, show.resume_row);
+        const width: usize = show.resume_row.len;
+        var nearest_frame: usize = show.resume_frames[0];
+        var nearest_distance: f32 = 0;
+        for (show.resume_frames, 0..) |frame, index| {
+            const row: []const f32 = show.resume_features[index * width ..][0..width];
+            var distance: f32 = 0;
+            for (row, show.resume_row) |reference_number, own_number| {
+                const difference: f32 = reference_number - own_number;
+                distance += difference * difference;
+            }
+            const is_nearer: bool = index == 0 or distance < nearest_distance;
+            if (is_nearer) {
+                nearest_distance = distance;
+                nearest_frame = frame;
+            }
+        }
+        return nearest_frame;
     }
 
     /// Character `character`'s joints now kept as the ones before its next decision (`previous_joints`).
@@ -15041,15 +15111,16 @@ pub const ChunkShow = struct {
         }
     }
 
-    /// TRACKING AGAIN after a rise (`Episodes.rises`): the character's reference placed on it where its clip has got
-    /// to - its root over the character's, its heading the character's (`robot_track.Fleet.placeReferenceOnCharacter`)
-    /// - and the actor tracking from its next decision, a fresh chunk. The character is not moved.
+    /// TRACKING AGAIN after a rise (`Episodes.rises`): the character's reference placed on it at the clip's frame
+    /// nearest the pose it stands in (`nearestResumeFrame`) - its root over the character's, its heading the
+    /// character's (`robot_track.Fleet.placeReferenceOnCharacter`) - and the actor tracking from its next decision, a
+    /// fresh chunk. The character is not moved.
     pub fn resumeTracking(show: *ChunkShow) void {
         const rising: Rising = show.rising orelse return;
         const character: usize = 0;
         const fleet: *robot_track.Fleet = show.fleet;
-        const frame_now: usize = fleet.clipTimeOf(character).frame;
-        fleet.placeReferenceOnCharacter(character, fleet.clip_of[character], frame_now);
+        const resume_frame: usize = show.nearestResumeFrame(character);
+        fleet.placeReferenceOnCharacter(character, fleet.clip_of[character], resume_frame);
         show.is_rising = false;
         show.up_streak = 0;
         show.chunk_actor.useSettings(rising.tracking);

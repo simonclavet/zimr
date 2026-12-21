@@ -4233,6 +4233,11 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
     const character_root: Vec = rising_fleet.data[0].body_positions[rising_fleet.root];
     try expectApproxEqAbs(character_root[0], reference_root[0], 1.0e-3);
     try expectApproxEqAbs(character_root[1], reference_root[1], 1.0e-3);
+    // THE FRAME IT RESUMES AT (`lab.ChunkShow.nearestResumeFrame`): a character put on a resume frame's own pose
+    // resumes at that frame - its row the table's to the rounding of its velocities, every other frame's farther.
+    const stored_frame: usize = rising_show.resume_frames[rising_show.resume_frames.len / 2];
+    rising_fleet.startAt(0, 0, stored_frame);
+    try expectEqual(stored_frame, rising_show.nearestResumeFrame(0));
     // THE GIVE-UP (`Rising.give_up_decisions`): knocked down again and down a whole watch without standing, its
     // episode begins again, tracking, and the give-up is counted.
     rising_show.fleet.push(0, 6.0, 0.3);
