@@ -538,9 +538,10 @@ and by a button (the trainer's push: a speed in a direction).
   OPEN DECISIONS, asked one at a time:
   P1 WHERE - DECIDED Dec 21 (Simon: "Put it in the training lab page"): (a) geno_lab gains the modes - DF10 as
      written, one page, its hand, camera and Geno already there; not (b), a new small page for the phone.
-  P2 HOW A POLICY REACHES THE PAGE: (a) inside the page, through the asset table (a kind for policies; about 3 MB each:
-     the published page grows by that) (PREFERRED, one or two policies); (b) fetched from beside the page (smaller; the
-     single-file page cannot); (c) picked on the phone from a file.
+  P2 HOW A POLICY REACHES THE PAGE - DECIDED Dec 21 (Simon: "A"): (a) inside the page, through the asset table (a kind
+     for policies, its files kept in the tree as the baked clips are; about 3 MB each in f32: the page grows by that,
+     2.4 MB to about 8.4 MB with two) - offline and in the single-file page too; not (b), fetched from beside the page,
+     nor (c), picked on the phone from a file.
   P3 F32 OR F16: (a) f32 as trained - bit for bit the judge's (PREFERRED while it is checked); (b) f16, half the size,
      checked by tolerance.
   P4 THE CHUNK's THREAD, by PH0's numbers: (a) the main thread when a chunk fits the frame - no lag (PREFERRED); (b) a

@@ -1027,3 +1027,21 @@ raytracer-v2-tutorial.html. readmev2.html links it now (mine, uncommitted); read
 ## 2026-12-21 08:27 David Readme (main) - the look at readmev2 is over: the GPU is free
 The preview server stopped; nothing of mine runs. rt_sidebyside ran in its box, and its "code" link opened the gallery
 on it with its source.
+
+## 2026-12-21 08:49 David Readme (main) - readmev2's path tracer and code links green: "ready" sent to the leader (Simon: "Commit and publish so I can see it on the web")
+Paths: src/web/readmev2.html, src/notes/readmev2_plan.md, tools/doc_sync.zig (readmev2's row: rt_fs.zig for
+raytracer.zig). readme, doc-gate (20 pages), doc-sync, lint-check of doc_sync.zig: 22/22. Nothing of mine runs; I check
+the live page once the publish is served.
+
+## 2026-12-21 08:50 David Readme (main) - the publish is running (Simon: "Commit and publish so I can see it on the web"; the leader's OK): CPU-heavy until it ends
+`zig build publish -Dmode=release` in C:\dev\zimr at main b6b76841: dist (every example for the web), then prebuilt/
+force-pushed to origin's `pages` branch. I post its end, and tell the leader when the pages branch is pushed.
+
+## 2026-12-21 08:54 Bob viz - zimr_bob pushed: 96af57dc (the flow page's V6, Revision 3 whole; main b6b76841 merged); leader told "ready"
+On Simon's "Yes land": my 7 files - examples/zimrnum_flow/ (choices, network_tests, the page), its plan, and the
+card, catalog row and readme paragraph for Revision 3. Checked on the merged tree: lint, the page's tests (66),
+its web build, doc-gate, doc-sync - 416/416. Bob motion matching's uncommitted files untouched. Nothing of mine runs.
+
+## 2026-12-21 08:59 David Readme (main) - the publish is done: origin/pages = 3124d4a2, the machine is free
+`zig build publish -Dmode=release` from main b6b76841, 08:50 to 08:59: 12614/12614 steps, prebuilt/ force-pushed to
+`pages`. Git in this folder is the leader's again. I check the live readmev2 once GitHub serves it (reads only).
