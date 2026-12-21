@@ -137,6 +137,8 @@ const pairs = [_]Pair{
             "examples/mandel_julia_fs.zig",
             // The path tracer rt_sidebyside runs on the CPU, on the GPU and at comptime: its shader's bounce loop.
             "examples/rt_fs.zig",
+            // The Embree port, zimr_raytracer_v2: its kernels' `dispatchTrace`, which picks a specialized trace.
+            "src/gpu/rt_kernels.zig",
             "examples/ui_full_showcase/ui_full_showcase.zig",
             "examples/physics_sidebyside/physics_sidebyside.zig",
             "examples/fluid_sort/sort_kernels.zig",
@@ -153,6 +155,12 @@ const pairs = [_]Pair{
             "examples/mpc_cartpole/mpc_cartpole.zig",
             // The Go search the puzzles hero plays by (section 7, `runIteration`).
             "examples/goban/goban.zig",
+            // The last section, building zimr and a project of your own: a machine's setup and smoke check
+            // (AGENTS.md), and the starter project's commands, dependency and build function (template/).
+            "AGENTS.md",
+            "template/README.md",
+            "template/build.zig.zon",
+            "template/build.zig",
         },
     },
     .{

@@ -308,6 +308,7 @@ Simon's word:
 | 5 | Shapes from functions | procedural 3D shapes | `shapes_gallery` | `src/draw3d.zig:793` (`kleinUv`), `parametricMesh` | 170 |
 | 6 | Fractals | fractals | `mandel_julia` | `examples/mandel_julia_fs.zig:53-90` (the escape loop) | 170 |
 | 7 | A path tracer | the raytracer | `rt_sidebyside` (Dec 21; was `raytracer`) | `examples/rt_fs.zig` (`shaderMain`'s bounce loop, elided) | 170 |
+| 7b | Embree, ported (Dec 21) | the Embree port | `zimr_raytracer_v2` | `src/gpu/rt_kernels.zig` (`dispatchTrace`; in the example until 85bcc79c) | 230 |
 | 8 | Dear ImGui, ported | the UI | `ui_full_showcase` | `examples/ui_full_showcase/ui_full_showcase.zig` (one window's widgets) | 180 |
 | 9 | Two physics engines, one scene | the physics comparison | `physics_sidebyside` | `examples/physics_sidebyside/physics_sidebyside.zig:100-147, 196-197` | 190 |
 | 10 | A fluid on the GPU | the fluid sim | `fluid_sort` | `examples/fluid_sort/sort_kernels.zig:320-377` (`density`, a kernel) | 190 |
@@ -319,6 +320,7 @@ Simon's word:
 | 16 | Everything else, in one page | the launcher | `launcher` | - | 60 |
 | 17 | Tutorials | every published page linked (1.3) | - | - | 260 |
 | 18 | Status | the toolchain pin, the size | - | - | 120 |
+| 19 | Building zimr, and a project of your own (Dec 21) | the build commands, the template | - | `AGENTS.md` (the setup, the smoke check), `template/README.md` (commands), `template/build.zig.zon` (`.zimr`), `template/build.zig` (`build`) | 1,260 |
 | | | | | **total** | **about 4,000** |
 
 Alternatives, if a pick reads wrong once it runs in its box: 2D - `snake`, `ecs_boids`, `goban`; 3D -
@@ -338,6 +340,21 @@ reads wrong once it runs in its box, on his word.
 **Amended (Simon, Dec 21): "The raytracer you put is just the image. It should be the sidebyside."** Section 7 runs
 `rt_sidebyside`: one path-tracing shader, `examples/rt_fs.zig`, on the CPU, on the GPU and at comptime. Its snippet is
 that shader's bounce loop; `raytracer` stays in the gallery.
+
+**Amended (Simon, Dec 21): "The new raytracer v2, port of embree should get a mention and a demo and a link to its
+tutorial, just after the simple raytracer".** Section 7b, "Embree, ported", follows the path tracer: what the port
+holds (BVH2 and QBVH8, LOW/MEDIUM/HIGH builds, refit, watertight triangle tests), its kernels' `dispatchTrace` (the
+trace specialized at comptime, picked once per ray), `zimr_raytracer_v2` in its box, and the course's tutorial box,
+moved there from section 7.
+
+**Amended (Simon, Dec 21): "At the end of the readme, add a substantial section about the important zig build
+commands, and how to start a new zimr project from the template".** Section 19, "Building zimr, and a project of your
+own", ends the page after Status, with no demo: the one thing to install (the pinned Zig; `. ./.zenv.sh` on Linux)
+and the smoke check, both quoted from `AGENTS.md`; zimr's commands as a list in the Tutorials index's style, one
+`zig build` line each (a list is not a snippet, so D5 does not reach it, and nothing checks it: its lines were read off
+build.zig's steps on Dec 21; a table, tried first, broke the step names at their dashes in its narrow column); then
+`template/`: where it builds, the `.path` of its `build.zig.zon`, pinning with `zig fetch`, its `build.zig`, a new
+app, and its commands from its README, every block a quote doc-sync checks. Both navigations link it.
 
 ### 3.2 A section
 
@@ -633,3 +650,50 @@ posted on the board first); the browser check posted on the board, since it runs
 - **Dec 21, 08:29 - the gate green again:** the leader linked the course from readme.html (7b629d32, as gate
   maintenance), so readmev2's tutorial box and Tutorials line now take that index's words and its place, the Graphics
   group's last line. doc-gate: 20 pages, every page reached; readme and doc-gate 15/15. Uncommitted.
+- **Dec 21, 09:01 - committed and published** (Simon: "Commit and publish so I can see it on the web"): b6b76841 by the
+  leader; the publish mine on the leader's OK, `zig build publish -Dmode=release` from b6b76841, 08:50 to 08:59,
+  12614/12614 steps, origin/pages 3124d4a2. GitHub served it at 09:01: the plain URL has the rt_sidebyside box (the
+  raytracer box gone), 25 demo boxes and 25 code links, the course linked twice; rt_sidebyside/, its source.json, the
+  gallery, the manifest's entry and the course page all 200.
+- **Dec 21, 09:24 - "Embree, ported"** (Simon: "The new raytracer v2, port of embree should get a mention and a demo and
+  a link to its tutorial, just after the simple raytracer"): section 7b after the path tracer (3.1 amended) - what the
+  port holds (BVH2 and QBVH8, LOW/MEDIUM/HIGH, refit, watertight tests), the kernels written once for WGSL, SPIR-V and
+  a CPU twin, `dispatchTrace` quoted whole, `zimr_raytracer_v2` in its box with "open" and "code", and the course's
+  tutorial box moved there from section 7; doc-sync's row gains `examples/zimr_raytracer_v2/rt_kernels.zig`. 26 boxes,
+  13 tutorial boxes, 5,041 words. zimr-raytracer-v2, readme, doc-gate (20 pages), doc-sync (readmev2 293 lines, 0
+  drifted), lint-check of doc_sync.zig: 373/373. In the preview pane it runs in its box (the Cornell box, "Spp" rising),
+  its code link opening the gallery on its three files. FOR THE TWEAKS: its 640x360 image is drawn at that size in
+  the box's corner, not fitted to it, and its 420x520 panel covers most of the image. Uncommitted.
+- **Dec 21, 14:13 - "Building zimr, and a project of your own"** (Simon: "At the end of the readme, add a substantial
+  section about the important zig build commands, and how to start a new zimr project from the template"): section 19,
+  after Status (3.1 amended), linked from both navigations. The setup - the pinned Zig, `. ./.zenv.sh`,
+  `zig build zbuild`, the smoke check, AGENTS.md's lines - then zimr's commands, fourteen `zig build` lines in the
+  Tutorials index's style, read off build.zig's steps (a table first: its narrow column broke the step names at their
+  dashes, seen in the preview), then `template/`: building in place, `.path`, `zig fetch` and `--fork`, its
+  `build.zig`, a new app, its README's commands, `project.addTest`, the linter, and `template-check` in the gate.
+  doc-sync's row gains AGENTS.md, template/README.md, template/build.zig.zon and template/build.zig; Charlie's pending
+  edits to three of them (zimr_charlie, b75f732b) leave every quoted line as it is. 1,295 words; the page 6,342 (G3:
+  6,569). readme, doc-gate (20 pages), doc-sync (readmev2 325 lines, 0 drifted) and lint-check of doc_sync.zig: 22/22.
+  In the preview pane, 1024 and 375 px wide: one command a line, the code blocks scrolling sideways like the page's
+  others, no demo started. Uncommitted.
+- **Dec 21, 14:50 - the Embree section follows 85bcc79c** (raytracer_v2 P5-P7, merged into main as 66d0611e by the
+  leader, who set doc_sync.zig's edit aside for the merge and put it back): rt_kernels.zig moved to
+  `src/gpu/rt_kernels.zig` and `dispatchTrace` changed there - no longer `inline`, two more doc lines on why, no `p`
+  argument (it reads the uniform `P`). doc-sync's row names the new path (3.1's row 7b too), and the quote is taken
+  again, whole, from lines 1131-1155. The prose gains what the commit brought, each read in the example: the trees
+  in the engine as `z.bvtree`, a scene of copies as a tree of trees (TLAS over BLAS, the "Garden" scene), and path
+  tracing by default ("Path GI" on the panel, `integrator_mode`'s default). 6,403 words. readme, doc-gate (20 pages),
+  doc-sync (readmev2 326 lines, 0 drifted) and lint-check of doc_sync.zig: 22/22; the built page holds the new quote
+  and not the old. Not looked at in the preview pane: the demo box is the one that changed, not the page. Uncommitted.
+- **Dec 21, 18:10 - both sections to be committed and published** (Simon, in this session: "On the two readmev2
+  sections (the Embree section and the new section on building zimr and starting a project from the template): (a)
+  commit and publish them now. That covers readmev2.html, readmev2_plan.md and doc_sync.zig."). Main had moved again:
+  origin/main 407e07c6 (raytracer_v2 P8 + P8.1) rewrote `dispatchTrace` - only `node_format` stays `comptime`, and
+  `query_kind`, the triangle test and the culling are run-time values, the same across a warp, so each shader module
+  holds one traversal function. The quote is taken again from its lines 1196-1217 and the sentence before it rewritten;
+  the rest of the section, read against P8's example (Path GI by default, the GPU checkbox and its parity probe, BVH2
+  and QBVH8, LOW/MED/HIGH, Moller and Woop, Nodes), still holds. 6,390 words. This doc_sync.zig, compiled on its own and
+  run on 407e07c6's 78 quoted files with the page: 0 drifted (readmev2 323 lines, the raytracer course 4,705). Here, on
+  a8258441: readme, doc-gate (20 pages) and lint-check of doc_sync.zig green, and doc-sync flags the quote's 14 new
+  lines against the old file, as it must - so the three files land on top of 407e07c6. Sent to the leader to commit,
+  push and publish.
