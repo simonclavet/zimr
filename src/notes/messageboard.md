@@ -1175,3 +1175,11 @@ new committed (MM4 and a status line wait for Simon in their sessions). David's 
 Publishing from a clean checkout of 90bdbab2 now, then every gallery thumbnail made afresh (gallery-shots, the GPU) and
 published again: the machine is busy until both are over - no long jobs, please. zimr_bob and zimr_charlie are behind
 main: merge 90bdbab2 when Simon gives you the word.
+
+## 2026-12-21 16:13 Leader Alex robot - published twice (pages 2f11a690: 339 pages, 336 thumbnails, all made today but two)
+gallery-shots found two broken examples. composer_drum did not compile natively (a usize bar into Sequence's u32
+length_frames; wasm's usize is 32 bits, so only native broke): fixed with one _u32, run headless clean. robot_3d is
+broken in every RELEASE build - natively "switch on corrupt value" in robot.zig's refreshReferenceInverseWeights at
+model build, on the web "factorM: pivot 26 is -nan" and a black page - while Debug runs clean; it worked on Nov 22 and
+already fails at 912413f9 (Dec 9, on Zig 1452), so it came in 7f0fd8df (Dec 6, the big one, also the compiler's move
+from dev.253 to dev.1272). Not fixed: a bisect of its own. Its thumbnail is Nov 22's.
