@@ -881,6 +881,10 @@ const State = struct {
     /// forbids plain `[]` load/store on an `atomic<T>`.  Sparse, sized to
     /// id-bound; indexed by variable id.
     atomic_var: []bool = &.{},
+    /// Storage-buffer variables written by `OpStore` or any atomic write, filled
+    /// by `markAtomicBindings`. Used so read-only fragment-stage storage buffers
+    /// emit `var<storage, read>` to match `StorageBuf(..., .read)` on WebGPU.
+    written_storage_var: []bool = &.{},
     /// Per variable: a UNIFORM workgroup array (`kompute.sharedUniform`, named with `uniform_workgroup_prefix`), every
     /// load of which is written as `workgroupUniformLoad(&...)` - the read WGSL's validators take as the same in every
     /// invocation, so a barrier behind a decision made on it stands in uniform control flow. Sparse, sized to id-bound;
@@ -1044,6 +1048,7 @@ const State = struct {
             .hoisted = try arena.alloc(bool, bound),
             .hoist_type = try arena.alloc(u32, bound),
             .atomic_var = try arena.alloc(bool, bound),
+            .written_storage_var = try arena.alloc(bool, bound),
             .uniform_var = try arena.alloc(bool, bound),
             .trivial_phi = try arena.alloc(bool, bound),
         };
@@ -1056,6 +1061,7 @@ const State = struct {
         @memset(s.hoisted, false);
         @memset(s.hoist_type, 0);
         @memset(s.atomic_var, false);
+        @memset(s.written_storage_var, false);
         @memset(s.uniform_var, false);
         @memset(s.trivial_phi, false);
         return s;
@@ -2195,11 +2201,14 @@ fn emitModuleVariable(s: *State, ops: []const u32) !void {
             const group: u32 = if (d.has_group) d.group else 0;
             const bind_idx: u32 = resolveBinding(s, d);
             // WebGPU forbids `read_write` storage in the VERTEX stage - it must
-            // be `read`. A vertex shader reading a compute-written storage buffer
-            // (the zero-copy particle render path) hits this. Emit `read` for
-            // vertex entries; `read_write` for compute/fragment.
+            // be `read`. A fragment shader declaring `StorageBuf(..., .read)`
+            // (zero-copy compute-image display) also binds as `read-only-storage`,
+            // so emit `read` whenever a fragment storage buffer is never written.
             const exec_model: types.ExecModel = @fromBackingInt(@intCast(s.entry.exec_model));
-            const access: []const u8 = if (exec_model == .Vertex)
+            const is_written: bool = result < s.written_storage_var.len and s.written_storage_var[result];
+            const is_read_only_graphics: bool =
+                exec_model == .Vertex or (exec_model == .Fragment and !is_written);
+            const access: []const u8 = if (is_read_only_graphics)
                 "read"
             else
                 "read_write";
@@ -2720,14 +2729,22 @@ fn markAtomicBindings(s: *State) !void {
         }
     }
 
-    // Scan every atomic instruction and taint its pointer's root variable. The
-    // pointer is operand 2 of OpAtomicIAdd and OpAtomicLoad ([result-type,
-    // result-id, pointer, scope, semantics, ...]) and operand 0 of OpAtomicStore
-    // ([pointer, scope, semantics, value]).
+    // Scan every atomic instruction and store to taint the pointer's root
+    // variable (`atomic_var` for atomic bindings, `written_storage_var` for
+    // any mutation so read-only fragment storage buffers emit `read`).
     for (s.inst_off.items) |off| {
         const w0: u32 = s.spirv[off];
         const op: types.Op = @fromBackingInt(@intCast(types.opcodeOf(w0)));
         const ops: []const u32 = types.operandsAt(s.spirv, off);
+        if (op == .Store) {
+            if (ops.len >= 1) {
+                const store_root: u32 = rootVariableOf(s, def_off, ops[0]);
+                if (store_root != 0 and store_root < s.written_storage_var.len) {
+                    s.written_storage_var[store_root] = true;
+                }
+            }
+            continue;
+        }
         const pointer: u32 = switch (op) {
             .AtomicIAdd, .AtomicLoad => if (ops.len >= 3) ops[2] else continue,
             .AtomicStore => if (ops.len >= 1) ops[0] else continue,
@@ -2736,6 +2753,9 @@ fn markAtomicBindings(s: *State) !void {
         const root: u32 = rootVariableOf(s, def_off, pointer);
         if (root != 0 and root < s.atomic_var.len) {
             s.atomic_var[root] = true;
+            if (op != .AtomicLoad and root < s.written_storage_var.len) {
+                s.written_storage_var[root] = true;
+            }
         }
     }
 }
@@ -8997,6 +9017,11 @@ fn markHoistedResults(
     fn_k: usize,
     end_k: usize,
 ) !void {
+    // Hoisted vars are strictly function-scoped; reset the per-id flags on each
+    // function so earlier functions' hoisted ids never leak into later ones.
+    @memset(s.hoisted, false);
+    @memset(s.hoist_type, 0);
+
     // result id -> defining block id, and result id -> result type id.
     // Sized to the id bound.
     const def_block: []u32 = try s.arena.alloc(u32, s.ids.len);
@@ -9115,6 +9140,12 @@ fn emitOneFunction(
     // signature declares the bare `p`.
     var param_names: ArrayList([]const u8) = .empty;
     var phis: ArrayList(u32) = .empty;
+    // Every function-local NAME we emit (parameters, phis, hoisted temps, and
+    // function-scope OpVariables), scoped per function so colliding OpName debug
+    // labels (e.g. Zig's SPIR-V backend propagating an inlined helper's param name
+    // onto two distinct OpFunctionParameters) are disambiguated instead of emitting
+    // a WGSL redeclaration error.
+    var used_local_names = StringHashMap(void).empty;
     // Name the function's parameters and its phis. A phi becomes a `var phiN`, declared at the
     // top of the function; the structured IR emits its assignments - a merge's phis on the
     // paths into the merge, a loop header's phis as an initialisation before the loop and an
@@ -9131,10 +9162,15 @@ fn emitOneFunction(
                     const param_type_id: u32 = popnds[0];
                     const param_id: u32 = popnds[1];
                     try params.append(s.arena, param_id);
-                    const pname: []const u8 = if (s.ids[param_id].wgsl_name.len != 0)
+                    const raw_pname: []const u8 = if (s.ids[param_id].wgsl_name.len != 0)
                         s.ids[param_id].wgsl_name
                     else
                         try allocPrint(s.arena, "p{d}", .{param_id});
+                    const pname: []const u8 = if (used_local_names.contains(raw_pname))
+                        try allocPrint(s.arena, "{s}_{d}", .{ raw_pname, param_id })
+                    else
+                        raw_pname;
+                    try used_local_names.put(s.arena, pname, {});
                     try param_names.append(s.arena, pname);
                     // A pointer parameter is a WGSL pointer, `ptr<function, T>` (the signature, below), and the
                     // body reaches what it points at through `*`: naming the id `(*p)` makes every load, store and
@@ -9178,15 +9214,6 @@ fn emitOneFunction(
     s.current_ret_type = if (is_entry) 0 else ret_type;
     defer s.current_ret_type = 0;
 
-    // Every function-local NAME we emit, so the OpVariable pass below can rename
-    // collisions. Distinct SPIR-V locals that share an OpName debug name (e.g.
-    // three `var t0` produced by flattening separate Zig blocks) would otherwise
-    // emit the SAME WGSL name -> a "redeclaration" error only the GPU validator
-    // catches (a runtime black screen). Params/phis/hoisted keep their names
-    // (signature ties / already-unique generated names) and are recorded here as
-    // taken; only OpVariables are renamed against this set. Scoped per function.
-    var used_local_names = StringHashMap(void).empty;
-
     if (is_entry) {
         try emitEntrySignature(s);
     } else {
@@ -9224,7 +9251,6 @@ fn emitOneFunction(
             } else {
                 try bprint(&s.body_buf, s.arena, "{s}: {s}", .{ param_name, param_type.wgsl_name });
             }
-            try used_local_names.put(s.arena, param_name, {});
         }
         try bstr(&s.body_buf, s.arena, ")");
         if (ret_info.kind != .type_void) {
@@ -11953,6 +11979,167 @@ test "minimal module with just void type" {
     // No globals or functions; expect empty output (just the trailing newline
     // pass3 emits between header and body).
     try expect(out.len <= 4);
+}
+
+test "fragment storage buffer: read-only emits var<storage, read>, written emits var<storage, read_write>" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const alloc: Allocator = arena.allocator();
+
+    const makeModule = struct {
+        fn build(a: Allocator, write_buffer: bool) ![]u32 {
+            var words: ArrayList(u32) = .empty;
+            try words.appendSlice(a, &.{ 0x07230203, 0x00010500, 0, 40, 0 });
+            const emit = struct {
+                fn inst(
+                    w: *ArrayList(u32),
+                    ga: Allocator,
+                    op: types.Op,
+                    ops: []const u32,
+                ) !void {
+                    const head: u32 = (@as(u32, @intCast(1 + ops.len)) << 16) | @backingInt(op);
+                    try w.append(ga, head);
+                    try w.appendSlice(ga, ops);
+                }
+            }.inst;
+            try emit(&words, a, .Capability, &.{1}); // Shader
+            try emit(&words, a, .MemoryModel, &.{ 0, 1 });
+            // EntryPoint Fragment %1 "main" %20
+            try emit(&words, a, .EntryPoint, &.{ 4, 1, 0x6e69616d, 0, 20 });
+            try emit(&words, a, .Decorate, &.{ 20, 34, 0 }); // DescriptorSet 0
+            try emit(&words, a, .Decorate, &.{ 20, 33, 1 }); // Binding 1
+            try emit(&words, a, .Decorate, &.{ 11, 2 }); // Block
+            try emit(&words, a, .MemberDecorate, &.{ 11, 0, 35, 0 }); // Offset 0
+            try emit(&words, a, .TypeVoid, &.{2});
+            try emit(&words, a, .TypeFunction, &.{ 3, 2 });
+            try emit(&words, a, .TypeInt, &.{ 10, 32, 0 }); // u32
+            try emit(&words, a, .Constant, &.{ 10, 16, 0 }); // 0u
+            try emit(&words, a, .TypeStruct, &.{ 11, 10 });
+            try emit(&words, a, .TypePointer, &.{ 13, 12, 11 }); // StorageBuffer *struct
+            try emit(&words, a, .TypePointer, &.{ 15, 12, 10 }); // StorageBuffer *u32
+            try emit(&words, a, .Variable, &.{ 13, 20, 12 }); // storage global
+            try emit(&words, a, .Function, &.{ 2, 1, 0, 3 });
+            try emit(&words, a, .Label, &.{4});
+            if (write_buffer) {
+                try emit(&words, a, .AccessChain, &.{ 15, 30, 20, 16 });
+                try emit(&words, a, .Store, &.{ 30, 16 });
+            }
+            try emit(&words, a, .Return, &.{});
+            try emit(&words, a, .FunctionEnd, &.{});
+            return words.toOwnedSlice(a);
+        }
+    }.build;
+
+    const read_words: []u32 = try makeModule(alloc, false);
+    const read_wgsl: []const u8 = try convertSpirvToWgsl(alloc, read_words);
+    try expect(indexOf(u8, read_wgsl, "var<storage, read>") != null);
+    try expect(indexOf(u8, read_wgsl, "var<storage, read_write>") == null);
+
+    const write_words: []u32 = try makeModule(alloc, true);
+    const write_wgsl: []const u8 = try convertSpirvToWgsl(alloc, write_words);
+    try expect(indexOf(u8, write_wgsl, "var<storage, read_write>") != null);
+}
+
+test "duplicate OpName on two OpFunctionParameters disambiguates signature instead of redeclaring" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const alloc: Allocator = arena.allocator();
+
+    var words: ArrayList(u32) = .empty;
+    try words.appendSlice(alloc, &.{ 0x07230203, 0x00010500, 0, 32, 0 });
+    const emit = struct {
+        fn inst(w: *ArrayList(u32), ga: Allocator, op: types.Op, ops: []const u32) !void {
+            const head: u32 = (@as(u32, @intCast(1 + ops.len)) << 16) | @backingInt(op);
+            try w.append(ga, head);
+            try w.appendSlice(ga, ops);
+        }
+    }.inst;
+    try emit(&words, alloc, .Capability, &.{1});
+    try emit(&words, alloc, .MemoryModel, &.{ 0, 1 });
+    try emit(&words, alloc, .EntryPoint, &.{ 5, 1, 0x6e69616d, 0 }); // GLCompute %1 "main"
+    try emit(&words, alloc, .ExecutionMode, &.{ 1, 17, 1, 1, 1 }); // LocalSize 1 1 1
+    // Both parameters %11 and %12 carry the identical debug OpName "v".
+    try emit(&words, alloc, .Name, &.{ 10, 0x646461 }); // "add"
+    try emit(&words, alloc, .Name, &.{ 11, 0x000076 }); // "v"
+    try emit(&words, alloc, .Name, &.{ 12, 0x000076 }); // "v"
+    try emit(&words, alloc, .TypeVoid, &.{2});
+    try emit(&words, alloc, .TypeFunction, &.{ 3, 2 });
+    try emit(&words, alloc, .TypeFloat, &.{ 4, 32 });
+    try emit(&words, alloc, .TypeFunction, &.{ 5, 4, 4, 4 });
+    try emit(&words, alloc, .Constant, &.{ 4, 6, 0 });
+    // Helper `fn add(v: f32, v_12: f32) -> f32`
+    try emit(&words, alloc, .Function, &.{ 4, 10, 0, 5 });
+    try emit(&words, alloc, .FunctionParameter, &.{ 4, 11 });
+    try emit(&words, alloc, .FunctionParameter, &.{ 4, 12 });
+    try emit(&words, alloc, .Label, &.{13});
+    try emit(&words, alloc, .FAdd, &.{ 4, 14, 11, 12 });
+    try emit(&words, alloc, .ReturnValue, &.{14});
+    try emit(&words, alloc, .FunctionEnd, &.{});
+    // Entry `main` calling `add`
+    try emit(&words, alloc, .Function, &.{ 2, 1, 0, 3 });
+    try emit(&words, alloc, .Label, &.{20});
+    try emit(&words, alloc, .FunctionCall, &.{ 4, 21, 10, 6, 6 });
+    try emit(&words, alloc, .Return, &.{});
+    try emit(&words, alloc, .FunctionEnd, &.{});
+
+    const wgsl: []const u8 = try convertSpirvToWgsl(alloc, words.items);
+    try expect(indexOf(u8, wgsl, "fn add(v: f32, v_12: f32)") != null);
+    try expect(indexOf(u8, wgsl, "fn add(v: f32, v: f32)") == null);
+    try expect(indexOf(u8, wgsl, "v + v_12") != null);
+}
+
+test "hoisted vars stay scoped to their own function and never leak into later functions" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const alloc: Allocator = arena.allocator();
+
+    var words: ArrayList(u32) = .empty;
+    try words.appendSlice(alloc, &.{ 0x07230203, 0x00010500, 0, 40, 0 });
+    const emit = struct {
+        fn inst(w: *ArrayList(u32), ga: Allocator, op: types.Op, ops: []const u32) !void {
+            const head: u32 = (@as(u32, @intCast(1 + ops.len)) << 16) | @backingInt(op);
+            try w.append(ga, head);
+            try w.appendSlice(ga, ops);
+        }
+    }.inst;
+    try emit(&words, alloc, .Capability, &.{1});
+    try emit(&words, alloc, .MemoryModel, &.{ 0, 1 });
+    try emit(&words, alloc, .EntryPoint, &.{ 5, 1, 0x6e69616d, 0 });
+    try emit(&words, alloc, .ExecutionMode, &.{ 1, 17, 1, 1, 1 });
+    try emit(&words, alloc, .Name, &.{ 10, 0x3166 }); // "f1"
+    try emit(&words, alloc, .Name, &.{ 20, 0x3266 }); // "f2"
+    try emit(&words, alloc, .TypeVoid, &.{2});
+    try emit(&words, alloc, .TypeFunction, &.{ 3, 2 });
+    try emit(&words, alloc, .TypeFloat, &.{ 4, 32 });
+    try emit(&words, alloc, .TypeFunction, &.{ 5, 4, 4 });
+    try emit(&words, alloc, .Constant, &.{ 4, 6, 0x3f800000 }); // 1.0f
+    // Function f1: defines %14 in block %12 and uses it in block %13 -> %14 is hoisted.
+    try emit(&words, alloc, .Function, &.{ 4, 10, 0, 5 });
+    try emit(&words, alloc, .FunctionParameter, &.{ 4, 11 });
+    try emit(&words, alloc, .Label, &.{12});
+    try emit(&words, alloc, .FAdd, &.{ 4, 14, 11, 6 });
+    try emit(&words, alloc, .Branch, &.{13});
+    try emit(&words, alloc, .Label, &.{13});
+    try emit(&words, alloc, .ReturnValue, &.{14});
+    try emit(&words, alloc, .FunctionEnd, &.{});
+    // Function f2: single block, no hoisted vars; must NOT contain `var _14`.
+    try emit(&words, alloc, .Function, &.{ 4, 20, 0, 5 });
+    try emit(&words, alloc, .FunctionParameter, &.{ 4, 21 });
+    try emit(&words, alloc, .Label, &.{22});
+    try emit(&words, alloc, .ReturnValue, &.{21});
+    try emit(&words, alloc, .FunctionEnd, &.{});
+    // Entry main
+    try emit(&words, alloc, .Function, &.{ 2, 1, 0, 3 });
+    try emit(&words, alloc, .Label, &.{30});
+    try emit(&words, alloc, .FunctionCall, &.{ 4, 31, 10, 6 });
+    try emit(&words, alloc, .FunctionCall, &.{ 4, 32, 20, 31 });
+    try emit(&words, alloc, .Return, &.{});
+    try emit(&words, alloc, .FunctionEnd, &.{});
+
+    const wgsl: []const u8 = try convertSpirvToWgsl(alloc, words.items);
+    const f2_pos: usize = indexOf(u8, wgsl, "fn f2(") orelse return error.TestExpectedEqual;
+    try expect(indexOf(u8, wgsl[0..f2_pos], "var _14:") != null);
+    try expect(indexOf(u8, wgsl[f2_pos..], "var _14:") == null);
 }
 
 // NOTE: void-returning function calls (bare statement, not `let x: = f()`)

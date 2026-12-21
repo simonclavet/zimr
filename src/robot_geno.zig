@@ -2457,11 +2457,49 @@ pub const LimpFall = struct {
     seconds: f32 = 4,
     window_frames: usize = 90,
     /// Where given, the fall KEPT IN THE JOINTS' RANGES: after every step each hinge put back inside its range and each
-    /// ball inside its rotation box (`rbt.clampHinges`, `rbt.clampBalls`), so the body settles as it can lie. Left
-    /// free, a limp Geno's balls turn as they please: a fall twisted 20 to 23 of them out of their boxes, up to
-    /// 3.5 rad - a pose no body holds (Dec 20). Null: the joints' own ranges and damping alone.
+    /// ball inside its rotation box, the joint so moved stopped there (`keepInRanges`), so the body settles as it can
+    /// lie. Left free, a limp Geno's balls turn as they please: a fall twisted 20 to 23 of them out of their boxes, up
+    /// to 3.5 rad - a pose no body holds (Dec 20). Null: the joints' own ranges and damping alone.
     boxes: ?[]const ?rbt.RotationBox = null,
 };
+
+/// EVERY JOINT KEPT IN ITS RANGE, AND STOPPED THERE (`LimpFall.boxes`): each hinge or slide outside its range put back
+/// on it, each ball outside its box turned back into it (`rbt.ballTargetInBox`, as `rbt.clampBalls`), and every joint
+/// so moved given no velocity - an inelastic stop. Positions clamped alone left a held joint's outward speed in place,
+/// to push on through the steps after and grow under gravity, and a fall to end still moving (Dec 21's review).
+fn keepInRanges(
+    model: *const rbt.Model,
+    data: *rbt.Data,
+    boxes: []const ?rbt.RotationBox,
+) void {
+    for (0..model.joint_count) |joint| {
+        const coordinate: usize = model.joint_first_coordinate[joint];
+        const dof: usize = model.joint_first_dof[joint];
+        switch (model.joint_type[joint]) {
+            .hinge, .slide => {
+                const range: [2]f32 = model.joint_range[joint] orelse continue;
+                const value: f32 = data.joint_positions[coordinate];
+                const kept: f32 = clamp(value, range[0], range[1]);
+                const moved: bool = kept != value;
+                if (moved) {
+                    data.joint_positions[coordinate] = kept;
+                    data.joint_velocities[dof] = 0;
+                }
+            },
+            .ball => {
+                const box: rbt.RotationBox = boxes[joint] orelse continue;
+                const rotation: Quat = rbt.readJointCoordinates(model, joint, data.joint_positions).ballOrientation();
+                const kept: Quat = rbt.ballTargetInBox(rotation, box);
+                const moved: bool = @reduce(.Or, kept != rotation);
+                if (moved) {
+                    data.joint_positions[coordinate..][0..4].* = kept;
+                    @memset(data.joint_velocities[dof..][0..3], 0);
+                }
+            },
+            else => {},
+        }
+    }
+}
 
 /// A LIMP FALL - a lying pose no actor made, the kind a perturbed body ends in. Geno is set at frame `frame` of `clip`
 /// with the clip's own velocity there (`robot_track.resetToFrame`), shoved and tumbled by `random` (`LimpFall`), then
@@ -2522,8 +2560,7 @@ pub fn limpFall(
             @memset(data.applied_joint_forces, 0);
             rbt.step(model, data);
             if (fall.boxes) |boxes| {
-                rbt.clampHinges(model, data.joint_positions);
-                rbt.clampBalls(model, boxes, data.joint_positions);
+                keepInRanges(model, data, boxes);
             }
             rbt.kinematics(model, data);
             rbt.comPos(model, data);

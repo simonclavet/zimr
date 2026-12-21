@@ -719,7 +719,7 @@ pub fn Compute(comptime M: type) type {
         const Self = @This();
         const Buffers = M.Buffers;
         const Params = M.Params;
-        const Field = meta.FieldEnum(Buffers);
+        pub const Field = meta.FieldEnum(Buffers);
         /// Whether the module names its kernels (`M.kernels`, the list its device module is compiled with). A module
         /// that does not - an example whose build lists its entries itself - runs without counts.
         const counts_dispatches: bool = @hasDecl(M, "kernels");
@@ -926,7 +926,7 @@ pub fn Compute(comptime M: type) type {
             }
         };
 
-        fn ElemOf(comptime field: Field) type {
+        pub fn ElemOf(comptime field: Field) type {
             return meta.Elem(meta.fieldInfo(Buffers, field).type);
         }
 

@@ -4289,19 +4289,16 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way, in the boxe
     const falls: dynaflow_trainer.LimpFalls =
         try dynaflow_trainer.limpFallsClip(testing_allocator, arena, m, &task.clip, options, probe, boxes, count) orelse
         return error.TestUnexpectedResult;
-    try expectEqual(4 * count, falls.clip.frame_count);
+    const frames_a_fall: usize = 2 + options.decide_every;
+    try expectEqual(frames_a_fall * count, falls.clip.frame_count);
     const heights: []f32 = try track.referenceHeadHeights(arena, m, &falls.clip, options) orelse
         return error.TestUnexpectedResult;
     const coordinate_count: usize = m.coordinate_count;
     for (falls.starts, 0..) |start, fall| {
-        try expectEqual(4 * fall + 1, start);
+        try expectEqual(frames_a_fall * fall + 1, start);
         const reference_still: bool = eql(f32, falls.clip.pose(start), falls.clip.pose(start + 1));
         try expect(reference_still);
         const start_lies: bool = heights[start] < 0.5 * falls.highest_head;
-        // ...and rests on the floor, not through it (a pose turned into its boxes after the fall had a head 0.24 m
-        // under it).
-        const head_above_floor: bool = heights[start] > -0.02;
-        try expect(head_above_floor);
         report.print("\n  GU3 limp fall {d}: head {d:.2} m (the clip's highest {d:.2} m), root {d:.2} m", .{
             fall,
             heights[start],
@@ -4309,6 +4306,38 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way, in the boxe
             falls.clip.pose(start)[2],
         });
         try expect(start_lies);
+    }
+    // Every start RESTS ON THE FLOOR, not through it, and nearly still: no body's lowest point more than 2 cm under the
+    // floor (a pose turned into its boxes after the fall had a head 0.24 m under it), read by forward kinematics apart
+    // from the physics that made the fall; and its root slower than 1 m/s (its velocity the backward difference a
+    // start reads).
+    var pose_data: rbt.Data = try .init(testing_allocator, m);
+    defer pose_data.deinit();
+    const pose_state: *track.State = try arena.create(track.State);
+    pose_state.* = try track.State.init(arena, m.body_count);
+    const velocities: []f32 = try arena.alloc(f32, m.dof_count);
+    for (falls.starts, 0..) |start, fall| {
+        pose_data.reset(m);
+        @memcpy(pose_data.joint_positions, falls.clip.pose(start));
+        pose_data.stage = .stale;
+        rbt.forward(m, &pose_data);
+        track.stateOf(m, &pose_data, pose_state);
+        var lowest_point: f32 = floatMax(f32);
+        for (pose_state.lowest) |height| {
+            lowest_point = @min(lowest_point, height);
+        }
+        rbt.differentiatePos(m, velocities, falls.clip.pose(start - 1), falls.clip.pose(start), falls.clip.frame_time);
+        const root_speed: f32 = @sqrt(velocities[0] * velocities[0] + velocities[1] * velocities[1] +
+            velocities[2] * velocities[2]);
+        report.print("\n  GU3 limp fall {d}: its lowest point {d:.3} m, its root at {d:.3} m/s", .{
+            fall,
+            lowest_point,
+            root_speed,
+        });
+        const rests_on_floor: bool = lowest_point > -0.02;
+        try expect(rests_on_floor);
+        const nearly_still: bool = root_speed < 1.0;
+        try expect(nearly_still);
     }
     // No ball of a start outside its box - a pose command is a place inside its box, so a ball outside is pulled in
     // by any command (left free as it fell, 20 to 23 balls a fall, the worst 3.5 rad out).

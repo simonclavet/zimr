@@ -135,7 +135,8 @@ const pairs = [_]Pair{
             // The parametric shapes shapes_gallery shows: the Klein bottle's function.
             "src/draw3d.zig",
             "examples/mandel_julia_fs.zig",
-            "examples/raytracer/raytracer.zig",
+            // The path tracer rt_sidebyside runs on the CPU, on the GPU and at comptime: its shader's bounce loop.
+            "examples/rt_fs.zig",
             "examples/ui_full_showcase/ui_full_showcase.zig",
             "examples/physics_sidebyside/physics_sidebyside.zig",
             "examples/fluid_sort/sort_kernels.zig",
@@ -152,6 +153,18 @@ const pairs = [_]Pair{
             "examples/mpc_cartpole/mpc_cartpole.zig",
             // The Go search the puzzles hero plays by (section 7, `runIteration`).
             "examples/goban/goban.zig",
+        },
+    },
+    .{
+        .doc = "src/notes/tutorials/raytracer-v2-tutorial.html",
+        .srcs = &.{
+            "examples/zimr_raytracer_v2/bvh.zig",
+            "examples/zimr_raytracer_v2/rt_kernels.zig",
+            "examples/zimr_raytracer_v2/zimr_raytracer_v2.zig",
+            "src/draw3d.zig",
+            "src/zimrmath.zig",
+            "src/shaders/compute_image_vs.zig",
+            "src/shaders/compute_image_fs.zig",
         },
     },
 };

@@ -7702,6 +7702,8 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/sound_tutorial.html"), .name = "sound_tutorial.html" },
         // goban: a Go board's points, the disjoint-set forest that keeps its groups, and the rules on top of it.
         .{ .source = b.path("src/notes/tutorials/goban_tutorial.html"), .name = "goban_tutorial.html" },
+        // zimr_raytracer_v2: pure-Zig Embree-class GPU compute ray tracer course.
+        .{ .source = b.path("src/notes/tutorials/raytracer-v2-tutorial.html"), .name = "raytracer-v2-tutorial.html" },
         // The per-file atlas, generated as HTML by `zig build files-html`.
         .{ .source = b.path("src/notes/files.html"), .name = "files.html" },
     };
@@ -9129,6 +9131,15 @@ pub fn build(b: *std.Build) void {
                 },
             }},
         },
+        // Pure-Zig Embree-class GPU compute ray tracer (plan: src/notes/zimr_raytracer_v2_plan.md).
+        .{
+            .name = "zimr_raytracer_v2",
+            .title = "zimr - Raytracer v2 (Embree port)",
+            .compute_kernels = &.{.{
+                .basename = "rt_kernels",
+                .entries = &.{ "renderTestPattern", "renderBvh2", "renderQbvh8", "tonemapDisplay" },
+            }},
+        },
     };
     checkGalleryCatalog(b, &wgpu_apps, &.{"launcher"});
     // `zig build example-sources`: every example's web/<name>/source.json - what the
@@ -10029,6 +10040,7 @@ pub fn build(b: *std.Build) void {
         "src/notes/tutorials/sound_tutorial.html",
         "src/notes/tutorials/goban_tutorial.html",
         "src/notes/tutorials/zimrnum-tutorial.html",
+        "src/notes/tutorials/raytracer-v2-tutorial.html",
     };
     const doc_folds_step: *Step = steps.writes(
         "doc-folds",
@@ -10466,6 +10478,49 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .quick_tests },
         );
         flow_test_step.dependOn(&flow_test_run.step);
+    }
+
+    // test-raytracer-v2: fast host tests of examples/zimr_raytracer_v2 (kernels, BVH builders, watertightness
+    // oracles) - only zm and kompute, Debug, so nothing of the engine compiles.
+    {
+        const rt_kompute_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_kompute_mod.addImport("zm", zimrmath_mod);
+        const rt_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/zimr_raytracer_v2/rt_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_test_mod.addImport("zm", zimrmath_mod);
+        rt_test_mod.addImport("kompute", rt_kompute_mod);
+        const rt_test: *Compile = b.addTest(.{ .root_module = rt_test_mod });
+        if (test_filter) |f| {
+            rt_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const rt_test_run: *Run = b.addRunArtifact(rt_test);
+
+        const bvh_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/zimr_raytracer_v2/bvh.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        bvh_test_mod.addImport("zm", zimrmath_mod);
+        const bvh_test: *Compile = b.addTest(.{ .root_module = bvh_test_mod });
+        if (test_filter) |f| {
+            bvh_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const bvh_test_run: *Run = b.addRunArtifact(bvh_test);
+
+        const rt_test_step: *Step = steps.check(
+            "test-raytracer-v2",
+            "zimr_raytracer_v2 kernels and BVH unit tests",
+            .{ .tier = .quick_tests },
+        );
+        rt_test_step.dependOn(&rt_test_run.step);
+        rt_test_step.dependOn(&bvh_test_run.step);
     }
 
     // test-zimrnum-flow-network and test-zimrnum-flow-learning: zimrnum_flow's trainer
