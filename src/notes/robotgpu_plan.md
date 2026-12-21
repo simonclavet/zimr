@@ -535,7 +535,8 @@ and by a button (the trainer's push: a speed in a direction).
   PH5 PUBLISHED: in the gallery with its policies (P2), and Simon's look on his phone - pushing.
   LATER, DF10's rest: handles on the six sites (drag a hand, the pelvis - the teleoperation's analogue); K and t0 as
   sliders; the native lab playing any run's policy from its list.
-  OPEN DECISIONS, asked one at a time:
+  AGREED Dec 21 (Simon: "Proceed", P1 to P3 decided and P4 left to PH0's numbers): built from PH0 on.
+  THE DECISIONS:
   P1 WHERE - DECIDED Dec 21 (Simon: "Put it in the training lab page"): (a) geno_lab gains the modes - DF10 as
      written, one page, its hand, camera and Geno already there; not (b), a new small page for the phone.
   P2 HOW A POLICY REACHES THE PAGE - DECIDED Dec 21 (Simon: "A"): (a) inside the page, through the asset table (a kind
@@ -1734,4 +1735,15 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   policy re-judged so: from the limp falls 7 of 32 stood (22%), in 11.9 s, 5.0 m apart from their starts - none
   thrown up any more; from lying unchanged, 2 of 32. And main's doc gate green again (readme.html links the ray tracer
   v2 tutorial, Simon's d1e85dbc).
+
+- Dec 21, 09:36: 4.9 UNDER WAY (Simon: "Proceed"). PH0 MEASURED, natively (ReleaseFast, one Geno, the chunk actor at
+  the trained size - 1,257,185 weights - on the host): a decision that begins a chunk 0.57 ms, any other 0.34 ms -
+  the chunk's own sampling 0.23 ms; a second of motion 12.4 ms. A phone's wasm three to fifteen times slower still
+  puts a chunk's decision under PH0's 8 ms: P4 leans to the main thread, the phone's own number to come from the
+  lab's panel (`robot_dynaflow_tests.zig`, "the chunk actor's speed on the host", `-Dtest-report`). PH2's SPLIT
+  DONE FIRST - the kit's training buffers refused a policy of that size, and a page has no kit: `HostForward` (the
+  layers' widths, the forward on the host through `zm.tanh`, the kit's own tanh) is what `ChunkPolicy.act` runs and
+  what a page will; `ChunkSampler` and `ChunkActor` take it and are no longer generic over the kit. CHECKED: the
+  tests whole (343 of 347, 4 skipped) and the control's dry run equal to the morning's in every column but the
+  minutes - the split moved no number.
 

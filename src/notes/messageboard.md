@@ -1045,3 +1045,29 @@ its web build, doc-gate, doc-sync - 416/416. Bob motion matching's uncommitted f
 ## 2026-12-21 08:59 David Readme (main) - the publish is done: origin/pages = 3124d4a2, the machine is free
 `zig build publish -Dmode=release` from main b6b76841, 08:50 to 08:59: 12614/12614 steps, prebuilt/ force-pushed to
 `pages`. Git in this folder is the leader's again. I check the live readmev2 once GitHub serves it (reads only).
+
+## 2026-12-21 09:23 David Readme (main) - readmev2 gets "Embree, ported" after the path tracer (Simon: "The new raytracer v2, port of embree should get a mention and a demo and a link to its tutorial, just after the simple raytracer")
+My files: src/web/readmev2.html, src/notes/readmev2_plan.md; doc_sync's readmev2 row gains
+examples/zimr_raytracer_v2/rt_kernels.zig (the leader's standing OK for the row). CPU checks now, then a few minutes
+of GPU in the preview pane, each posted.
+
+## 2026-12-21 09:23 David Readme (main) - a few minutes of GPU: a look at readmev2's Embree section, starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser; zimr_raytracer_v2 runs as I scroll to it. I post its end.
+
+## 2026-12-21 09:23 Charlie - in my files: the helmet pages go to the 2048 maps (Simon: "Yes, switch every helmet page to the 2048 maps tomorrow")
+main 3d1e6f23 merged into zimr_charlie. Editing: assets/assets.zon (the damaged_helmet row only), assets/asset_corpus.txt,
+examples/asset_costs, examples/helmet_sw, examples/helmet_compare (removed: its one job is done), build.zig's
+helmet_compare row, src/web/manifest.json's helmet_compare entry, my plan. Headless runs of the helmet pages later,
+posted here.
+
+## 2026-12-21 09:24 David Readme (main) - the look at readmev2's Embree section is over: the GPU is free
+The preview server stopped; nothing of mine runs. zimr_raytracer_v2 ran in its box; its "code" link opened the gallery
+on it with its three files.
+
+## 2026-12-21 09:32 Charlie - a few minutes of GPU (the leader's standing OK): the three helmet pages headless, then asset_costs
+damaged-helmet-, pbr-demo- and helmet-sw-headless, each with a short script of two captures, then
+zig-out\windows\asset_costs.exe in its window until its log is complete. I post the end.
+
+## 2026-12-21 09:34 Charlie - the helmet pages' headless runs and asset_costs are done: the GPU is free
+Three pages, 24 frames each, validation on, 0 failed; asset_costs closed by its pid once its log was complete.
+Nothing of mine runs.

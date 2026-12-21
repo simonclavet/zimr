@@ -83,6 +83,101 @@ pub const PolicyStep = struct {
     clipped: ?kit_mlp.ClippedMlp = null,
 };
 
+/// THE CHUNK POLICY's FORWARD ON THE HOST, apart from the kit (robotgpu_plan.md 4.9, PH2): the layers' widths - the
+/// input's first, the two hidden, the head's last - and two rows of the widest, its scratch. What the judge's actor
+/// runs (`ChunkPolicy.act` hands it the policy's weights) and what a page runs with no kit at all: one forward, so that
+/// the two cannot drift. Each sum begins at its bias and adds its inputs in order, as the kit's dense kernel does
+/// (`zn_mlp.dense_fwd`), the hidden layers through `zm.tanh` - the kit's own tanh (`zn_mlp.activate`) - so the host's
+/// numbers are the kit's, to the bit.
+pub const HostForward = struct {
+    widths: [4]u32,
+    scratch: [2][]f32,
+
+    /// Two hidden layers of `hidden` between `inputs` and `outputs`; its scratch from `gpa`.
+    pub fn init(gpa: Allocator, inputs: u32, hidden: u32, outputs: u32) !HostForward {
+        const widest: usize = @max(hidden, outputs);
+        const first_row: []f32 = try gpa.alloc(f32, widest);
+        errdefer gpa.free(first_row);
+        const second_row: []f32 = try gpa.alloc(f32, widest);
+        const forward: HostForward = .{
+            .widths = .{ inputs, hidden, hidden, outputs },
+            .scratch = .{ first_row, second_row },
+        };
+        return forward;
+    }
+
+    pub fn deinit(forward: *HostForward, gpa: Allocator) void {
+        gpa.free(forward.scratch[1]);
+        gpa.free(forward.scratch[0]);
+        forward.* = undefined;
+    }
+
+    /// How many numbers its weights are: each layer's matrix and its biases, laid as the kit lays them.
+    pub fn weightCount(forward: *const HostForward) usize {
+        var count: usize = 0;
+        for (0..3) |layer| {
+            const in_width: usize = forward.widths[layer];
+            const out_width: usize = forward.widths[layer + 1];
+            count += in_width * out_width + out_width;
+        }
+        return count;
+    }
+
+    /// Each row of `inputs` (`widths[0]` numbers a row) through the layers of `weights` - the mirror, the average, or
+    /// any weights laid as the kit lays them - into `out` (`widths[3]` a row).
+    pub fn act(
+        forward: *const HostForward,
+        weights: []const f32,
+        inputs: []const f32,
+        out: []f32,
+    ) void {
+        const input_width: usize = forward.widths[0];
+        const output_width: usize = forward.widths[3];
+        const rows: usize = inputs.len / input_width;
+        const sizes_match: bool = weights.len == forward.weightCount() and inputs.len == rows * input_width and
+            out.len == rows * output_width;
+        assertf(sizes_match, @src(), "HostForward.act: {d} weights, {d} inputs, {d} outputs for {d} rows", .{
+            weights.len,
+            inputs.len,
+            out.len,
+            rows,
+        });
+        for (0..rows) |row| {
+            var layer_input: []const f32 = inputs[row * input_width ..][0..input_width];
+            var weights_at: usize = 0;
+            for (0..3) |layer| {
+                const in_width: usize = forward.widths[layer];
+                const out_width: usize = forward.widths[layer + 1];
+                const is_head: bool = layer == 2;
+                const layer_output: []f32 = if (is_head)
+                    out[row * output_width ..][0..output_width]
+                else
+                    forward.scratch[layer % 2][0..out_width];
+                const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
+                const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
+                // Every sum at once, an input at a time: each output still begins at its bias and adds its inputs
+                // in order - the kit's order, to the bit - while the weights are read a row at a time, in the order
+                // they lie. (Column by column, each read strode a row of the weights: DF8's first run spent most of
+                // its round there.)
+                @memcpy(layer_output, biases);
+                for (layer_input, 0..) |input, input_index| {
+                    const weights_row: []const f32 = layer_weights[input_index * out_width ..][0..out_width];
+                    for (layer_output, weights_row) |*output, weight| {
+                        output.* += input * weight;
+                    }
+                }
+                if (!is_head) {
+                    for (layer_output) |*output| {
+                        output.* = zm.tanh(output.*);
+                    }
+                }
+                weights_at += in_width * out_width + out_width;
+                layer_input = layer_output;
+            }
+        }
+    }
+};
+
 /// HOW THE CHUNK POLICY IS MADE AND TRAINED (`ChunkPolicy`): its hidden layers' width - two of them, as SuperTrack's
 /// policy (N4a's CPU nights: 512) - the regression's rows a step, which are also the most rows the kit's forward reads
 /// at once; Adam's rate; how large its head starts (`kit_mlp.Spec.output_scale`: small, so a fresh policy asks little
@@ -124,9 +219,9 @@ pub fn ChunkPolicy(comptime M: type) type {
         /// [in][out], then its bias, end to end - the kit's own order.
         mirror: []f32,
         average: []f32,
-        /// The layers' widths, the input's first and the head's last; and two rows of the widest, the host forward's.
-        widths: [4]u32,
-        scratch: [2][]f32,
+        /// Its forward on the host (`HostForward`): the layers' widths, the input's first and the head's last, and its
+        /// scratch.
+        host: HostForward,
         gpa: Allocator,
         /// The updates the average has followed: the kit's steps (`KitMlp.adam_step`) when it last followed.
         averaged_updates: u32 = 0,
@@ -164,18 +259,18 @@ pub fn ChunkPolicy(comptime M: type) type {
             errdefer gpa.free(mirror);
             const average: []f32 = try gpa.dupe(f32, mirror);
             errdefer gpa.free(average);
-            const widest: usize = @max(hidden, spec.outputs);
-            const first_row: []f32 = try gpa.alloc(f32, widest);
-            errdefer gpa.free(first_row);
-            const second_row: []f32 = try gpa.alloc(f32, widest);
+            const host: HostForward = try .init(gpa, spec.inputs, hidden, spec.outputs);
+            assertf(host.weightCount() == mirror.len, @src(), "the host's {d} weights, the kit's {d}", .{
+                host.weightCount(),
+                mirror.len,
+            });
             const policy: Self = .{
                 .network = network,
                 .layout = layout,
                 .settings = settings,
                 .mirror = mirror,
                 .average = average,
-                .widths = .{ spec.inputs, hidden, hidden, spec.outputs },
-                .scratch = .{ first_row, second_row },
+                .host = host,
                 .gpa = gpa,
             };
             return policy;
@@ -183,8 +278,7 @@ pub fn ChunkPolicy(comptime M: type) type {
 
         pub fn deinit(policy: *Self) void {
             const gpa: Allocator = policy.gpa;
-            gpa.free(policy.scratch[1]);
-            gpa.free(policy.scratch[0]);
+            policy.host.deinit(gpa);
             gpa.free(policy.average);
             gpa.free(policy.mirror);
             policy.network.deinit();
@@ -200,51 +294,7 @@ pub fn ChunkPolicy(comptime M: type) type {
             inputs: []const f32,
             out: []f32,
         ) void {
-            const input_width: usize = policy.widths[0];
-            const output_width: usize = policy.widths[3];
-            const rows: usize = inputs.len / input_width;
-            const sizes_match: bool = weights.len == policy.mirror.len and inputs.len == rows * input_width and
-                out.len == rows * output_width;
-            assertf(sizes_match, @src(), "ChunkPolicy.act: {d} weights, {d} inputs, {d} outputs for {d} rows", .{
-                weights.len,
-                inputs.len,
-                out.len,
-                rows,
-            });
-            const tanh_activation: u32 = @backingInt(M.Act.tanh);
-            for (0..rows) |row| {
-                var layer_input: []const f32 = inputs[row * input_width ..][0..input_width];
-                var weights_at: usize = 0;
-                for (0..3) |layer| {
-                    const in_width: usize = policy.widths[layer];
-                    const out_width: usize = policy.widths[layer + 1];
-                    const is_head: bool = layer == 2;
-                    const layer_output: []f32 = if (is_head)
-                        out[row * output_width ..][0..output_width]
-                    else
-                        policy.scratch[layer % 2][0..out_width];
-                    const layer_weights: []const f32 = weights[weights_at..][0 .. in_width * out_width];
-                    const biases: []const f32 = weights[weights_at + in_width * out_width ..][0..out_width];
-                    // Every sum at once, an input at a time: each output still begins at its bias and adds its
-                    // inputs in order - the kit's order, to the bit - while the weights are read a row at a time, in
-                    // the order they lie. (Column by column, each read strode a row of the weights: DF8's first run
-                    // spent most of its round there.)
-                    @memcpy(layer_output, biases);
-                    for (layer_input, 0..) |input, input_index| {
-                        const weights_row: []const f32 = layer_weights[input_index * out_width ..][0..out_width];
-                        for (layer_output, weights_row) |*output, weight| {
-                            output.* += input * weight;
-                        }
-                    }
-                    if (!is_head) {
-                        for (layer_output) |*output| {
-                            output.* = M.activate(output.*, tanh_activation);
-                        }
-                    }
-                    weights_at += in_width * out_width + out_width;
-                    layer_input = layer_output;
-                }
-            }
+            policy.host.act(weights, inputs, out);
         }
 
         /// ONE STEP OF THE REGRESSION on the kit: `rows` (`PolicySettings.rows`) rows of inputs, each pulled toward
@@ -321,9 +371,9 @@ pub fn ChunkPolicy(comptime M: type) type {
         pub fn fileShape(policy: *const Self, command: track.CommandForm) [8]u32 {
             const layout: dynaflow.ChunkLayout = policy.layout;
             const shape: [8]u32 = .{
-                policy.widths[0],
-                policy.widths[1],
-                policy.widths[3],
+                policy.host.widths[0],
+                policy.host.widths[1],
+                policy.host.widths[3],
                 @intCast(layout.decisions),
                 @intCast(layout.feature_count),
                 @intCast(layout.condition_width),
@@ -453,341 +503,338 @@ pub const ShortcutWeights = struct {
 /// ends the steps: the chunk last written is played. ANY FLEET OF THE MODEL: the fleet is the call's (`chunkFor`), so
 /// one sampler serves the learner's fleet, the judge's and the lab's alike; the one it is made with only sizes its
 /// copy. Memory: the arena's.
-pub fn ChunkSampler(comptime M: type) type {
-    return struct {
-        const Self = @This();
-        const Policy = ChunkPolicy(M);
+pub const ChunkSampler = struct {
+    const Self = @This();
 
+    rule: dynaflow.BlockRule,
+    layout: dynaflow.ChunkLayout,
+    settings: SamplerSettings,
+    apart: track.CharacterApart,
+    scratch: dynaflow.BlockScratch,
+    /// The reference's chunk X_1, the flow's point X, the last look-ahead's X1-hat (`ChunkLayout.chunkWidth`
+    /// each); the row the policy reads; the chunk it writes; a flow time a decision.
+    clean: []f32,
+    point: []f32,
+    rolled: []f32,
+    row: []f32,
+    chunk: []f32,
+    times: []f32,
+    /// THE BODIES IN THE WORLD after each decision of the last roll - a look-ahead's or `rollScored`'s - the body
+    /// count a decision: where the roll's blocks put them (robotgpu_plan.md v9's F2b). And the shortcut's first
+    /// half's, kept while its second half rolls (`shortcutTarget`).
+    rolled_positions: []Vec,
+    first_half_positions: []Vec,
+    /// How many look-aheads the last chunk took: `rolled` is the last one's X1-hat where any was.
+    look_aheads: u32 = 0,
+
+    pub fn init(
+        arena: Allocator,
+        fleet: *track.Fleet,
         rule: dynaflow.BlockRule,
         layout: dynaflow.ChunkLayout,
         settings: SamplerSettings,
-        apart: track.CharacterApart,
-        scratch: dynaflow.BlockScratch,
-        /// The reference's chunk X_1, the flow's point X, the last look-ahead's X1-hat (`ChunkLayout.chunkWidth`
-        /// each); the row the policy reads; the chunk it writes; a flow time a decision.
-        clean: []f32,
-        point: []f32,
-        rolled: []f32,
-        row: []f32,
-        chunk: []f32,
-        times: []f32,
-        /// THE BODIES IN THE WORLD after each decision of the last roll - a look-ahead's or `rollScored`'s - the body
-        /// count a decision: where the roll's blocks put them (robotgpu_plan.md v9's F2b). And the shortcut's first
-        /// half's, kept while its second half rolls (`shortcutTarget`).
-        rolled_positions: []Vec,
-        first_half_positions: []Vec,
-        /// How many look-aheads the last chunk took: `rolled` is the last one's X1-hat where any was.
-        look_aheads: u32 = 0,
+    ) !Self {
+        const m: *const rbt.Model = fleet.m;
+        const settings_usable: bool = settings.steps >= 1 and settings.start_time >= 0 and settings.start_time < 1;
+        assertf(settings_usable, @src(), "a sampler of {d} steps from t0 = {d}", .{
+            settings.steps,
+            settings.start_time,
+        });
+        // Steps told their sizes are the shortcut's jumps, taught from the noise's grid: from t0 = 0 alone.
+        assertf(!settings.tells_jump or settings.start_time == 0, @src(), "a sampler telling its steps' " ++
+            "sizes from t0 = {d}", .{settings.start_time});
+        const simulated: *track.State = try arena.create(track.State);
+        simulated.* = try track.State.init(arena, m.body_count);
+        const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
+        reference.* = try track.ReferenceScratch.init(arena, m);
+        const scratch: dynaflow.BlockScratch = .{
+            .simulated = simulated,
+            .reference = reference,
+            .raw_features = try arena.alloc(f32, layout.feature_count),
+        };
+        const apart: track.CharacterApart = try .init(arena, fleet);
+        const sampler: Self = .{
+            .rule = rule,
+            .layout = layout,
+            .settings = settings,
+            .apart = apart,
+            .scratch = scratch,
+            .clean = try arena.alloc(f32, layout.chunkWidth()),
+            .point = try arena.alloc(f32, layout.chunkWidth()),
+            .rolled = try arena.alloc(f32, layout.chunkWidth()),
+            .row = try arena.alloc(f32, layout.inputWidth()),
+            .chunk = try arena.alloc(f32, layout.outputWidth()),
+            .times = try arena.alloc(f32, layout.decisions),
+            .rolled_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
+            .first_half_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
+        };
+        return sampler;
+    }
 
-        pub fn init(
-            arena: Allocator,
-            fleet: *track.Fleet,
-            rule: dynaflow.BlockRule,
-            layout: dynaflow.ChunkLayout,
-            settings: SamplerSettings,
-        ) !Self {
-            const m: *const rbt.Model = fleet.m;
-            const settings_usable: bool = settings.steps >= 1 and settings.start_time >= 0 and settings.start_time < 1;
-            assertf(settings_usable, @src(), "a sampler of {d} steps from t0 = {d}", .{
-                settings.steps,
-                settings.start_time,
-            });
-            // Steps told their sizes are the shortcut's jumps, taught from the noise's grid: from t0 = 0 alone.
-            assertf(!settings.tells_jump or settings.start_time == 0, @src(), "a sampler telling its steps' " ++
-                "sizes from t0 = {d}", .{settings.start_time});
-            const simulated: *track.State = try arena.create(track.State);
-            simulated.* = try track.State.init(arena, m.body_count);
-            const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
-            reference.* = try track.ReferenceScratch.init(arena, m);
-            const scratch: dynaflow.BlockScratch = .{
-                .simulated = simulated,
-                .reference = reference,
-                .raw_features = try arena.alloc(f32, layout.feature_count),
-            };
-            const apart: track.CharacterApart = try .init(arena, fleet);
-            const sampler: Self = .{
-                .rule = rule,
-                .layout = layout,
-                .settings = settings,
-                .apart = apart,
-                .scratch = scratch,
-                .clean = try arena.alloc(f32, layout.chunkWidth()),
-                .point = try arena.alloc(f32, layout.chunkWidth()),
-                .rolled = try arena.alloc(f32, layout.chunkWidth()),
-                .row = try arena.alloc(f32, layout.inputWidth()),
-                .chunk = try arena.alloc(f32, layout.outputWidth()),
-                .times = try arena.alloc(f32, layout.decisions),
-                .rolled_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
-                .first_half_positions = try arena.alloc(Vec, layout.decisions * m.body_count),
-            };
-            return sampler;
-        }
+    /// Where decision `decision` of a roll left the copy's bodies in the world - the state its block or its score
+    /// just read into the scratch (`dynaflow.rolledBlockOfData`, `track.stateOf`) - into `rolled_positions`.
+    fn keepRolledPositions(sampler: *Self, decision: usize) void {
+        const positions: []const Vec = sampler.scratch.simulated.positions;
+        @memcpy(sampler.rolled_positions[decision * positions.len ..][0..positions.len], positions);
+    }
 
-        /// Where decision `decision` of a roll left the copy's bodies in the world - the state its block or its score
-        /// just read into the scratch (`dynaflow.rolledBlockOfData`, `track.stateOf`) - into `rolled_positions`.
-        fn keepRolledPositions(sampler: *Self, decision: usize) void {
-            const positions: []const Vec = sampler.scratch.simulated.positions;
-            @memcpy(sampler.rolled_positions[decision * positions.len ..][0..positions.len], positions);
-        }
+    /// The flow time after `step` of the sampler's steps: t0 + (1 - t0) step / K - t0 at the first, 1 past the
+    /// last.
+    fn timeAfter(sampler: *const Self, step: usize) f32 {
+        const start: f32 = sampler.settings.start_time;
+        const share: f32 = _f32(step) / _f32(sampler.settings.steps);
+        return start + (1 - start) * share;
+    }
 
-        /// The flow time after `step` of the sampler's steps: t0 + (1 - t0) step / K - t0 at the first, 1 past the
-        /// last.
-        fn timeAfter(sampler: *const Self, step: usize) f32 {
-            const start: f32 = sampler.settings.start_time;
-            const share: f32 = _f32(step) / _f32(sampler.settings.steps);
-            return start + (1 - start) * share;
-        }
-
-        /// THE CHUNK FOR CHARACTER `character` of `fleet` (this type's head), from `noise` - X_0,
-        /// `ChunkLayout.chunkWidth` numbers - under `condition`, the action given at the character's decision before
-        /// `given_before`: the policy acting with `weights` (its mirror, or its slow average where it is judged). The H
-        /// choices into `out_choices` (`ChunkLayout.outputWidth`). The character must be forward-current.
-        pub fn chunkFor(
-            sampler: *Self,
-            fleet: *track.Fleet,
-            policy: *const Policy,
-            weights: []const f32,
-            character: usize,
-            noise: []const f32,
-            condition: []const f32,
-            given_before: []const f32,
-            out_choices: []f32,
-        ) !void {
-            const layout: dynaflow.ChunkLayout = sampler.layout;
-            assertf(out_choices.len == layout.outputWidth(), @src(), "a chunk of {d} choices' numbers, want {d}", .{
-                out_choices.len,
-                layout.outputWidth(),
-            });
-            track.stateOf(fleet.m, &fleet.data[character], sampler.scratch.simulated);
-            const viewer: rbt.Pose = dynaflow.bodyPose(sampler.scratch.simulated.*, fleet.root);
-            dynaflow.targetChunk(fleet, character, sampler.rule, sampler.scratch, viewer, sampler.clean);
-            @memset(sampler.times, sampler.settings.start_time);
-            dynaflow.flowPointInto(noise, sampler.clean, sampler.times, sampler.point);
-            sampler.look_aheads = 0;
-            const steps: u32 = sampler.settings.steps;
-            for (0..steps) |step| {
-                const time_from: f32 = sampler.timeAfter(step);
-                @memset(sampler.times, time_from);
-                // The row's jump: the step's own size where the sampler tells it (the shortcut's), else 0.
-                const jump: f32 = if (sampler.settings.tells_jump) sampler.timeAfter(step + 1) - time_from else 0;
-                dynaflow.chunkRowAtPointInto(
-                    fleet,
-                    character,
-                    sampler.rule,
-                    sampler.scratch,
-                    layout,
-                    sampler.point,
-                    sampler.times,
-                    jump,
-                    condition,
-                    given_before,
-                    sampler.row,
-                );
-                policy.act(weights, sampler.row, sampler.chunk);
-                if (step + 1 == steps) {
-                    break;
-                }
-                const rolled_finite: bool = try sampler.lookAhead(fleet, character, given_before, viewer);
-                if (!rolled_finite) {
-                    break;
-                }
-                const time_to: f32 = sampler.timeAfter(step + 1);
-                for (sampler.point, sampler.rolled) |*number, rolled_number| {
-                    number.* = xPredictionStep(f32, number.*, rolled_number, time_from, time_to);
-                }
-            }
-            @memcpy(out_choices, sampler.chunk);
-        }
-
-        /// ONE LOOK-AHEAD: the chunk the policy just wrote played on the copy, from where character `character` stands
-        /// - its choices through the decision's filter from `given_before` - and X1-hat read after each decision, seen
-        /// from `viewer`, into `rolled`, the bodies in the world into `rolled_positions`. Returns whether every number
-        /// of X1-hat is finite.
-        fn lookAhead(
-            sampler: *Self,
-            fleet: *track.Fleet,
-            character: usize,
-            given_before: []const f32,
-            viewer: rbt.Pose,
-        ) !bool {
-            const layout: dynaflow.ChunkLayout = sampler.layout;
-            const width: usize = layout.action_width;
-            const block_width: usize = dynaflow.blockWidth(layout.feature_count);
-            const clip_index: usize = fleet.clip_of[character];
-            var clock: rbt.ReferenceClock = fleet.clockOf(character);
-            sampler.apart.take(fleet, character, given_before);
-            for (0..layout.decisions) |decision| {
-                const chosen: []const f32 = sampler.chunk[decision * width ..][0..width];
-                clock = try sampler.apart.decide(fleet, clip_index, clock, chosen, sampler.settings.shares);
-                const block: []f32 = sampler.rolled[decision * block_width ..][0..block_width];
-                dynaflow.rolledBlockOfData(fleet, sampler.apart.data, sampler.rule, sampler.scratch, viewer, block);
-                sampler.keepRolledPositions(decision);
-            }
-            sampler.look_aheads += 1;
-            for (sampler.rolled) |number| {
-                if (!isFinite(number)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        /// HOW FAR FROM A FALL CHUNK `choices` KEEPS CHARACTER `character` (robotgpu_plan.md v9's D1, best of N): the
-        /// chunk played on the copy from where the character stands - through the decision's filter from
-        /// `given_before`, as a look-ahead plays one - and after each decision the copy's tracking error against the
-        /// reference its drive aims at (`track.Fleet.referenceOfClock` at the copy's clock) read as SuperMimic's fall
-        /// reads it: its loss fraction of the fleet's fall limits (`rbt.lossFraction`), 0 at the reference's height
-        /// and lean, 1 where the fall fires. The score is minus their mean over the chunk: the higher, the further from
-        /// falling the chunk kept the character - a lying one's, the nearer it rose. Minus infinity where the copy's
-        /// physics broke. It reads the reference only as the judge's fall does - its root's height and its lean -
-        /// which a masked condition may not have given (the root is the condition's first site; the lean is none).
-        /// The character must be forward-current; the fleet's is untouched.
-        pub fn chunkScore(
-            sampler: *Self,
-            fleet: *track.Fleet,
-            character: usize,
-            given_before: []const f32,
-            choices: []const f32,
-        ) !f32 {
-            return sampler.rollScored(fleet, character, given_before, choices, null);
-        }
-
-        /// CHUNK `choices` ROLLED ON THE COPY AND SCORED (`chunkScore`'s score), and - where `rolled_view` is given -
-        /// each decision's block read on the way, seen from its viewer, into its `blocks` (`ChunkLayout.chunkWidth`):
-        /// the chunk's X1-hat, as a look-ahead reads one. The bodies in the world after each decision into
-        /// `rolled_positions`, up to a decision whose physics broke. The character must be forward-current; the
-        /// fleet's is untouched.
-        pub fn rollScored(
-            sampler: *Self,
-            fleet: *track.Fleet,
-            character: usize,
-            given_before: []const f32,
-            choices: []const f32,
-            rolled_view: ?RolledView,
-        ) !f32 {
-            const layout: dynaflow.ChunkLayout = sampler.layout;
-            const width: usize = layout.action_width;
-            const block_width: usize = dynaflow.blockWidth(layout.feature_count);
-            assertf(choices.len == layout.outputWidth(), @src(), "a chunk of {d} choices' numbers, want {d}", .{
-                choices.len,
-                layout.outputWidth(),
-            });
-            const clip_index: usize = fleet.clip_of[character];
-            const clip: *const dance.Clip = fleet.clips[clip_index];
-            const simulated: *track.State = sampler.scratch.simulated;
-            const reference: *track.ReferenceScratch = sampler.scratch.reference;
-            var clock: rbt.ReferenceClock = fleet.clockOf(character);
-            sampler.apart.take(fleet, character, given_before);
-            var loss_sum: f64 = 0;
-            for (0..layout.decisions) |decision| {
-                const chosen: []const f32 = choices[decision * width ..][0..width];
-                clock = try sampler.apart.decide(fleet, clip_index, clock, chosen, sampler.settings.shares);
-                if (rolled_view) |view| {
-                    const block: []f32 = view.blocks[decision * block_width ..][0..block_width];
-                    const data: *const rbt.Data = sampler.apart.data;
-                    dynaflow.rolledBlockOfData(fleet, data, sampler.rule, sampler.scratch, view.viewer, block);
-                }
-                track.stateOf(fleet.m, sampler.apart.data, simulated);
-                sampler.keepRolledPositions(decision);
-                track.exemptFromContact(simulated, fleet.contact_exempt);
-                fleet.referenceOfClock(clip, clock, reference);
-                const err: rbt.TrackingError =
-                    track.trackingErrorWithHead(simulated.*, reference.state, fleet.root, fleet.head, fleet.root_up);
-                if (rbt.trackingBroken(err)) {
-                    return -inf(f32);
-                }
-                loss_sum += rbt.lossFraction(err, fleet.fall_limits);
-            }
-            const mean_loss: f64 = loss_sum / _f64(layout.decisions);
-            return @floatCast(-mean_loss);
-        }
-
-        /// THE SHORTCUT's TARGET X1* (dynaflow_plan.md 11.2a, DF13; robotgpu_plan.md v9's C(a)): where one jump of
-        /// `jump` from the point `point` (X_t, `ChunkLayout.chunkWidth` numbers) at flow time `time` must land for two
-        /// half jumps of the policy acting with `weights` - the slow average - to be matched. Each half: the policy's
-        /// chunk at the point, told `half_label` (the half's size, or 0 where the half is the instantaneous flow's own
-        /// step), rolled on the copy from where character `character` stands - X1-hat, A then B - and the point moved
-        /// half a jump toward it (`zn.xPredictionStep`). Where the two land is X''; then
-        ///
-        ///     X1* = X_t + (1 - t) (X'' - X_t) / D
-        ///
-        /// - the clean point one Euler step of D from X_t must aim at to land on X'' - into `out_target`. And where
-        /// X1*'s decisions put the bodies in the world into `out_positions` (the body count a decision): the two
-        /// rolls' bodies weighed as X1* weighs their X1-hats (`ShortcutWeights`), what the jump's world positions
-        /// term aims at (robotgpu_plan.md v9's F2b). False where a roll's physics broke, both outputs untouched. The
-        /// character must be forward-current; the fleet's is untouched.
-        pub fn shortcutTarget(
-            sampler: *Self,
-            fleet: *track.Fleet,
-            policy: *const Policy,
-            weights: []const f32,
-            character: usize,
-            point: []const f32,
-            time: f32,
-            jump: f32,
-            half_label: f32,
-            condition: []const f32,
-            given_before: []const f32,
-            out_target: []f32,
-            out_positions: []Vec,
-        ) !bool {
-            const layout: dynaflow.ChunkLayout = sampler.layout;
-            const sizes_fit: bool = point.len == layout.chunkWidth() and out_target.len == layout.chunkWidth() and
-                out_positions.len == sampler.rolled_positions.len;
-            const jump_fits: bool = jump > 0 and time >= 0 and time + jump <= 1 + 1.0e-6;
-            assertf(sizes_fit and jump_fits, @src(), "a shortcut's target: a jump of {d} from t = {d}", .{
+    /// THE CHUNK FOR CHARACTER `character` of `fleet` (this type's head), from `noise` - X_0,
+    /// `ChunkLayout.chunkWidth` numbers - under `condition`, the action given at the character's decision before
+    /// `given_before`: the policy acting with `weights` (its mirror, or its slow average where it is judged). The H
+    /// choices into `out_choices` (`ChunkLayout.outputWidth`). The character must be forward-current.
+    pub fn chunkFor(
+        sampler: *Self,
+        fleet: *track.Fleet,
+        forward: *const HostForward,
+        weights: []const f32,
+        character: usize,
+        noise: []const f32,
+        condition: []const f32,
+        given_before: []const f32,
+        out_choices: []f32,
+    ) !void {
+        const layout: dynaflow.ChunkLayout = sampler.layout;
+        assertf(out_choices.len == layout.outputWidth(), @src(), "a chunk of {d} choices' numbers, want {d}", .{
+            out_choices.len,
+            layout.outputWidth(),
+        });
+        track.stateOf(fleet.m, &fleet.data[character], sampler.scratch.simulated);
+        const viewer: rbt.Pose = dynaflow.bodyPose(sampler.scratch.simulated.*, fleet.root);
+        dynaflow.targetChunk(fleet, character, sampler.rule, sampler.scratch, viewer, sampler.clean);
+        @memset(sampler.times, sampler.settings.start_time);
+        dynaflow.flowPointInto(noise, sampler.clean, sampler.times, sampler.point);
+        sampler.look_aheads = 0;
+        const steps: u32 = sampler.settings.steps;
+        for (0..steps) |step| {
+            const time_from: f32 = sampler.timeAfter(step);
+            @memset(sampler.times, time_from);
+            // The row's jump: the step's own size where the sampler tells it (the shortcut's), else 0.
+            const jump: f32 = if (sampler.settings.tells_jump) sampler.timeAfter(step + 1) - time_from else 0;
+            dynaflow.chunkRowAtPointInto(
+                fleet,
+                character,
+                sampler.rule,
+                sampler.scratch,
+                layout,
+                sampler.point,
+                sampler.times,
                 jump,
-                time,
-            });
-            track.stateOf(fleet.m, &fleet.data[character], sampler.scratch.simulated);
-            const viewer: rbt.Pose = dynaflow.bodyPose(sampler.scratch.simulated.*, fleet.root);
-            @memcpy(sampler.point, point);
-            const half: f32 = jump / 2;
-            const half_starts = [2]f32{ time, time + half };
-            for (half_starts, 0..) |time_from, half_index| {
-                @memset(sampler.times, time_from);
-                dynaflow.chunkRowAtPointInto(
-                    fleet,
-                    character,
-                    sampler.rule,
-                    sampler.scratch,
-                    layout,
-                    sampler.point,
-                    sampler.times,
-                    half_label,
-                    condition,
-                    given_before,
-                    sampler.row,
-                );
-                policy.act(weights, sampler.row, sampler.chunk);
-                const rolled_finite: bool = try sampler.lookAhead(fleet, character, given_before, viewer);
-                if (!rolled_finite) {
-                    return false;
-                }
-                const is_first_half: bool = half_index == 0;
-                if (is_first_half) {
-                    @memcpy(sampler.first_half_positions, sampler.rolled_positions);
-                }
-                const time_to: f32 = time_from + half;
-                for (sampler.point, sampler.rolled) |*number, rolled_number| {
-                    number.* = xPredictionStep(f32, number.*, rolled_number, time_from, time_to);
-                }
+                condition,
+                given_before,
+                sampler.row,
+            );
+            forward.act(weights, sampler.row, sampler.chunk);
+            if (step + 1 == steps) {
+                break;
             }
-            const scale: f32 = (1 - time) / jump;
-            for (out_target, point, sampler.point) |*target, start, landed| {
-                target.* = start + scale * (landed - start);
+            const rolled_finite: bool = try sampler.lookAhead(fleet, character, given_before, viewer);
+            if (!rolled_finite) {
+                break;
             }
-            // The second half's positions are the last look-ahead's.
-            const halves: ShortcutWeights = .of(time, jump);
-            const first_weight: Vec = splat(halves.first_half);
-            const second_weight: Vec = splat(halves.second_half);
-            for (out_positions, sampler.first_half_positions, sampler.rolled_positions) |*aimed, first, second| {
-                aimed.* = first_weight * first + second_weight * second;
+            const time_to: f32 = sampler.timeAfter(step + 1);
+            for (sampler.point, sampler.rolled) |*number, rolled_number| {
+                number.* = xPredictionStep(f32, number.*, rolled_number, time_from, time_to);
             }
-            return true;
         }
-    };
-}
+        @memcpy(out_choices, sampler.chunk);
+    }
+
+    /// ONE LOOK-AHEAD: the chunk the policy just wrote played on the copy, from where character `character` stands
+    /// - its choices through the decision's filter from `given_before` - and X1-hat read after each decision, seen
+    /// from `viewer`, into `rolled`, the bodies in the world into `rolled_positions`. Returns whether every number
+    /// of X1-hat is finite.
+    fn lookAhead(
+        sampler: *Self,
+        fleet: *track.Fleet,
+        character: usize,
+        given_before: []const f32,
+        viewer: rbt.Pose,
+    ) !bool {
+        const layout: dynaflow.ChunkLayout = sampler.layout;
+        const width: usize = layout.action_width;
+        const block_width: usize = dynaflow.blockWidth(layout.feature_count);
+        const clip_index: usize = fleet.clip_of[character];
+        var clock: rbt.ReferenceClock = fleet.clockOf(character);
+        sampler.apart.take(fleet, character, given_before);
+        for (0..layout.decisions) |decision| {
+            const chosen: []const f32 = sampler.chunk[decision * width ..][0..width];
+            clock = try sampler.apart.decide(fleet, clip_index, clock, chosen, sampler.settings.shares);
+            const block: []f32 = sampler.rolled[decision * block_width ..][0..block_width];
+            dynaflow.rolledBlockOfData(fleet, sampler.apart.data, sampler.rule, sampler.scratch, viewer, block);
+            sampler.keepRolledPositions(decision);
+        }
+        sampler.look_aheads += 1;
+        for (sampler.rolled) |number| {
+            if (!isFinite(number)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// HOW FAR FROM A FALL CHUNK `choices` KEEPS CHARACTER `character` (robotgpu_plan.md v9's D1, best of N): the
+    /// chunk played on the copy from where the character stands - through the decision's filter from
+    /// `given_before`, as a look-ahead plays one - and after each decision the copy's tracking error against the
+    /// reference its drive aims at (`track.Fleet.referenceOfClock` at the copy's clock) read as SuperMimic's fall
+    /// reads it: its loss fraction of the fleet's fall limits (`rbt.lossFraction`), 0 at the reference's height
+    /// and lean, 1 where the fall fires. The score is minus their mean over the chunk: the higher, the further from
+    /// falling the chunk kept the character - a lying one's, the nearer it rose. Minus infinity where the copy's
+    /// physics broke. It reads the reference only as the judge's fall does - its root's height and its lean -
+    /// which a masked condition may not have given (the root is the condition's first site; the lean is none).
+    /// The character must be forward-current; the fleet's is untouched.
+    pub fn chunkScore(
+        sampler: *Self,
+        fleet: *track.Fleet,
+        character: usize,
+        given_before: []const f32,
+        choices: []const f32,
+    ) !f32 {
+        return sampler.rollScored(fleet, character, given_before, choices, null);
+    }
+
+    /// CHUNK `choices` ROLLED ON THE COPY AND SCORED (`chunkScore`'s score), and - where `rolled_view` is given -
+    /// each decision's block read on the way, seen from its viewer, into its `blocks` (`ChunkLayout.chunkWidth`):
+    /// the chunk's X1-hat, as a look-ahead reads one. The bodies in the world after each decision into
+    /// `rolled_positions`, up to a decision whose physics broke. The character must be forward-current; the
+    /// fleet's is untouched.
+    pub fn rollScored(
+        sampler: *Self,
+        fleet: *track.Fleet,
+        character: usize,
+        given_before: []const f32,
+        choices: []const f32,
+        rolled_view: ?RolledView,
+    ) !f32 {
+        const layout: dynaflow.ChunkLayout = sampler.layout;
+        const width: usize = layout.action_width;
+        const block_width: usize = dynaflow.blockWidth(layout.feature_count);
+        assertf(choices.len == layout.outputWidth(), @src(), "a chunk of {d} choices' numbers, want {d}", .{
+            choices.len,
+            layout.outputWidth(),
+        });
+        const clip_index: usize = fleet.clip_of[character];
+        const clip: *const dance.Clip = fleet.clips[clip_index];
+        const simulated: *track.State = sampler.scratch.simulated;
+        const reference: *track.ReferenceScratch = sampler.scratch.reference;
+        var clock: rbt.ReferenceClock = fleet.clockOf(character);
+        sampler.apart.take(fleet, character, given_before);
+        var loss_sum: f64 = 0;
+        for (0..layout.decisions) |decision| {
+            const chosen: []const f32 = choices[decision * width ..][0..width];
+            clock = try sampler.apart.decide(fleet, clip_index, clock, chosen, sampler.settings.shares);
+            if (rolled_view) |view| {
+                const block: []f32 = view.blocks[decision * block_width ..][0..block_width];
+                const data: *const rbt.Data = sampler.apart.data;
+                dynaflow.rolledBlockOfData(fleet, data, sampler.rule, sampler.scratch, view.viewer, block);
+            }
+            track.stateOf(fleet.m, sampler.apart.data, simulated);
+            sampler.keepRolledPositions(decision);
+            track.exemptFromContact(simulated, fleet.contact_exempt);
+            fleet.referenceOfClock(clip, clock, reference);
+            const err: rbt.TrackingError =
+                track.trackingErrorWithHead(simulated.*, reference.state, fleet.root, fleet.head, fleet.root_up);
+            if (rbt.trackingBroken(err)) {
+                return -inf(f32);
+            }
+            loss_sum += rbt.lossFraction(err, fleet.fall_limits);
+        }
+        const mean_loss: f64 = loss_sum / _f64(layout.decisions);
+        return @floatCast(-mean_loss);
+    }
+
+    /// THE SHORTCUT's TARGET X1* (dynaflow_plan.md 11.2a, DF13; robotgpu_plan.md v9's C(a)): where one jump of
+    /// `jump` from the point `point` (X_t, `ChunkLayout.chunkWidth` numbers) at flow time `time` must land for two
+    /// half jumps of the policy acting with `weights` - the slow average - to be matched. Each half: the policy's
+    /// chunk at the point, told `half_label` (the half's size, or 0 where the half is the instantaneous flow's own
+    /// step), rolled on the copy from where character `character` stands - X1-hat, A then B - and the point moved
+    /// half a jump toward it (`zn.xPredictionStep`). Where the two land is X''; then
+    ///
+    ///     X1* = X_t + (1 - t) (X'' - X_t) / D
+    ///
+    /// - the clean point one Euler step of D from X_t must aim at to land on X'' - into `out_target`. And where
+    /// X1*'s decisions put the bodies in the world into `out_positions` (the body count a decision): the two
+    /// rolls' bodies weighed as X1* weighs their X1-hats (`ShortcutWeights`), what the jump's world positions
+    /// term aims at (robotgpu_plan.md v9's F2b). False where a roll's physics broke, both outputs untouched. The
+    /// character must be forward-current; the fleet's is untouched.
+    pub fn shortcutTarget(
+        sampler: *Self,
+        fleet: *track.Fleet,
+        forward: *const HostForward,
+        weights: []const f32,
+        character: usize,
+        point: []const f32,
+        time: f32,
+        jump: f32,
+        half_label: f32,
+        condition: []const f32,
+        given_before: []const f32,
+        out_target: []f32,
+        out_positions: []Vec,
+    ) !bool {
+        const layout: dynaflow.ChunkLayout = sampler.layout;
+        const sizes_fit: bool = point.len == layout.chunkWidth() and out_target.len == layout.chunkWidth() and
+            out_positions.len == sampler.rolled_positions.len;
+        const jump_fits: bool = jump > 0 and time >= 0 and time + jump <= 1 + 1.0e-6;
+        assertf(sizes_fit and jump_fits, @src(), "a shortcut's target: a jump of {d} from t = {d}", .{
+            jump,
+            time,
+        });
+        track.stateOf(fleet.m, &fleet.data[character], sampler.scratch.simulated);
+        const viewer: rbt.Pose = dynaflow.bodyPose(sampler.scratch.simulated.*, fleet.root);
+        @memcpy(sampler.point, point);
+        const half: f32 = jump / 2;
+        const half_starts = [2]f32{ time, time + half };
+        for (half_starts, 0..) |time_from, half_index| {
+            @memset(sampler.times, time_from);
+            dynaflow.chunkRowAtPointInto(
+                fleet,
+                character,
+                sampler.rule,
+                sampler.scratch,
+                layout,
+                sampler.point,
+                sampler.times,
+                half_label,
+                condition,
+                given_before,
+                sampler.row,
+            );
+            forward.act(weights, sampler.row, sampler.chunk);
+            const rolled_finite: bool = try sampler.lookAhead(fleet, character, given_before, viewer);
+            if (!rolled_finite) {
+                return false;
+            }
+            const is_first_half: bool = half_index == 0;
+            if (is_first_half) {
+                @memcpy(sampler.first_half_positions, sampler.rolled_positions);
+            }
+            const time_to: f32 = time_from + half;
+            for (sampler.point, sampler.rolled) |*number, rolled_number| {
+                number.* = xPredictionStep(f32, number.*, rolled_number, time_from, time_to);
+            }
+        }
+        const scale: f32 = (1 - time) / jump;
+        for (out_target, point, sampler.point) |*target, start, landed| {
+            target.* = start + scale * (landed - start);
+        }
+        // The second half's positions are the last look-ahead's.
+        const halves: ShortcutWeights = .of(time, jump);
+        const first_weight: Vec = splat(halves.first_half);
+        const second_weight: Vec = splat(halves.second_half);
+        for (out_positions, sampler.first_half_positions, sampler.rolled_positions) |*aimed, first, second| {
+            aimed.* = first_weight * first + second_weight * second;
+        }
+        return true;
+    }
+};
 
 // =============================================================================
 // THE LEARNER (5.4 to 5.6, DF4): a window acted in chunks, walked back, regressed onto
@@ -1081,7 +1128,7 @@ pub fn Learner(comptime M: type) type {
     return struct {
         const Self = @This();
         const Policy = ChunkPolicy(M);
-        const Sampler = ChunkSampler(M);
+        const Sampler = ChunkSampler;
 
         /// The learner's own streams of draws, one a kind: the window's (`dynaflow.WindowDraw`), the exploration's,
         /// the regression's rows', the shortcut's (`Shortcut`), self-teaching's (`SelfTeaching`) - each added last,
@@ -2075,7 +2122,7 @@ pub fn Learner(comptime M: type) type {
             dynaflow.flowPointInto(self.noise, self.terms.chunkOf(character), self.times, self.jump_point);
             const has_target: bool = self.teacher.shortcutTarget(
                 self.fleet,
-                &self.policy,
+                &self.policy.host,
                 self.policy.average,
                 character,
                 self.jump_point,
@@ -2128,7 +2175,7 @@ pub fn Learner(comptime M: type) type {
                 self.selfTeachingNoise(character, chunk_index, @intCast(candidate), self.teaching_noise);
                 self.generator.chunkFor(
                     fleet,
-                    &self.policy,
+                    &self.policy.host,
                     self.policy.average,
                     character,
                     self.teaching_noise,
@@ -2243,225 +2290,222 @@ pub const ActorSettings = struct {
 /// wherever a character's episode begins (its fleet's `steps` at 0). A chunk whose sampling failed is played as zeros
 /// - the servo alone - and counted (`failed_chunks`). Each character's noise is drawn from its own counter, chunk by
 /// chunk: a judgement is the same whatever else runs. Borrowed: the policy and its weights. Memory: the arena's.
-pub fn ChunkActor(comptime M: type) type {
-    return struct {
-        const Self = @This();
-        const Policy = ChunkPolicy(M);
-        const Sampler = ChunkSampler(M);
+pub const ChunkActor = struct {
+    const Self = @This();
+    const Sampler = ChunkSampler;
 
-        /// WHAT AN ACTOR PLAYS: the policy and the weights it acts with - its slow average where it is judged (5.6) -
-        /// and how its rows are made: the block rule, the layout and the condition's sites.
-        pub const Played = struct {
-            policy: *const Policy,
-            weights: []const f32,
-            rule: dynaflow.BlockRule,
-            layout: dynaflow.ChunkLayout,
-            sites: dynaflow.ConditionSites,
-        };
+    /// WHAT AN ACTOR PLAYS: the policy and the weights it acts with - its slow average where it is judged (5.6) -
+    /// and how its rows are made: the block rule, the layout and the condition's sites.
+    pub const Played = struct {
+        forward: *const HostForward,
+        weights: []const f32,
+        rule: dynaflow.BlockRule,
+        layout: dynaflow.ChunkLayout,
+        sites: dynaflow.ConditionSites,
+    };
 
+    played: Played,
+    settings: ActorSettings,
+    sampler: Sampler,
+    rng: zn.Rng,
+    /// Each character's chunk (`ChunkLayout.outputWidth`), its place in it - H when a new one is due - the action
+    /// given at its last decision, and the chunks drawn for it, best of N's candidates counted once - the counter
+    /// its noises are drawn at.
+    chunks: []f32,
+    places: []u32,
+    given: []f32,
+    chunks_drawn: []u32,
+    /// One candidate chunk, before it is chosen (`ChunkLayout.outputWidth`).
+    candidate: []f32,
+    /// One chunk's noise, one condition, and every time ahead's mask: the settings' sites
+    /// (`ActorSettings.site_mask`).
+    noise: []f32,
+    condition: []f32,
+    time_masks: []dynaflow.SiteMask,
+    /// The chunks whose sampling failed, played as zeros.
+    failed_chunks: u32 = 0,
+
+    /// An actor for the characters of `fleet` - the fleet it will be handed, or one of the same model and
+    /// characters.
+    pub fn init(
+        arena: Allocator,
+        fleet: *track.Fleet,
         played: Played,
         settings: ActorSettings,
-        sampler: Sampler,
-        rng: zn.Rng,
-        /// Each character's chunk (`ChunkLayout.outputWidth`), its place in it - H when a new one is due - the action
-        /// given at its last decision, and the chunks drawn for it, best of N's candidates counted once - the counter
-        /// its noises are drawn at.
-        chunks: []f32,
-        places: []u32,
-        given: []f32,
-        chunks_drawn: []u32,
-        /// One candidate chunk, before it is chosen (`ChunkLayout.outputWidth`).
-        candidate: []f32,
-        /// One chunk's noise, one condition, and every time ahead's mask: the settings' sites
-        /// (`ActorSettings.site_mask`).
-        noise: []f32,
-        condition: []f32,
-        time_masks: []dynaflow.SiteMask,
-        /// The chunks whose sampling failed, played as zeros.
-        failed_chunks: u32 = 0,
+    ) !Self {
+        const characters: usize = fleet.options.envs;
+        const layout: dynaflow.ChunkLayout = played.layout;
+        assertf(fleet.action_width == layout.action_width, @src(), "an actor of {d} choices for a fleet of {d}", .{
+            layout.action_width,
+            fleet.action_width,
+        });
+        const sampler: Sampler = try .init(arena, fleet, played.rule, layout, settings.sampler);
+        const places: []u32 = try arena.alloc(u32, characters);
+        @memset(places, @intCast(layout.decisions));
+        const given: []f32 = try arena.alloc(f32, characters * layout.action_width);
+        @memset(given, 0);
+        const chunks_drawn: []u32 = try arena.alloc(u32, characters);
+        @memset(chunks_drawn, 0);
+        const time_masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, settings.times_ahead.len);
+        @memset(time_masks, settings.site_mask);
+        assertf(settings.candidates >= 1, @src(), "an actor of {d} candidates a chunk", .{settings.candidates});
+        const chunk_actor: Self = .{
+            .played = played,
+            .settings = settings,
+            .sampler = sampler,
+            .rng = zn.Rng.init(settings.seed),
+            .chunks = try arena.alloc(f32, characters * layout.outputWidth()),
+            .places = places,
+            .given = given,
+            .chunks_drawn = chunks_drawn,
+            .candidate = try arena.alloc(f32, layout.outputWidth()),
+            .noise = try arena.alloc(f32, layout.chunkWidth()),
+            .condition = try arena.alloc(f32, dynaflow.conditionWidth(settings.times_ahead)),
+            .time_masks = time_masks,
+        };
+        return chunk_actor;
+    }
 
-        /// An actor for the characters of `fleet` - the fleet it will be handed, or one of the same model and
-        /// characters.
-        pub fn init(
-            arena: Allocator,
-            fleet: *track.Fleet,
-            played: Played,
-            settings: ActorSettings,
-        ) !Self {
-            const characters: usize = fleet.options.envs;
-            const layout: dynaflow.ChunkLayout = played.layout;
-            assertf(fleet.action_width == layout.action_width, @src(), "an actor of {d} choices for a fleet of {d}", .{
-                layout.action_width,
-                fleet.action_width,
-            });
-            const sampler: Sampler = try .init(arena, fleet, played.rule, layout, settings.sampler);
-            const places: []u32 = try arena.alloc(u32, characters);
-            @memset(places, @intCast(layout.decisions));
-            const given: []f32 = try arena.alloc(f32, characters * layout.action_width);
-            @memset(given, 0);
-            const chunks_drawn: []u32 = try arena.alloc(u32, characters);
-            @memset(chunks_drawn, 0);
-            const time_masks: []dynaflow.SiteMask = try arena.alloc(dynaflow.SiteMask, settings.times_ahead.len);
-            @memset(time_masks, settings.site_mask);
-            assertf(settings.candidates >= 1, @src(), "an actor of {d} candidates a chunk", .{settings.candidates});
-            const chunk_actor: Self = .{
-                .played = played,
-                .settings = settings,
-                .sampler = sampler,
-                .rng = zn.Rng.init(settings.seed),
-                .chunks = try arena.alloc(f32, characters * layout.outputWidth()),
-                .places = places,
-                .given = given,
-                .chunks_drawn = chunks_drawn,
-                .candidate = try arena.alloc(f32, layout.outputWidth()),
-                .noise = try arena.alloc(f32, layout.chunkWidth()),
-                .condition = try arena.alloc(f32, dynaflow.conditionWidth(settings.times_ahead)),
-                .time_masks = time_masks,
-            };
-            return chunk_actor;
-        }
+    /// AN ACTOR FOR `characters` CHARACTERS of the fleets made with `options` on `clip`, before any is made - the
+    /// recovery probe's, which makes its own fleets (`track.probeRecovery`; four characters a start at most,
+    /// `track.RecoveryProbe.charactersFor`): the actor made on a fleet of that many, made only to size it.
+    /// Memory: the actor's in `arena`; the sizing fleet's in `gpa`, freed before this returns.
+    pub fn initSized(
+        gpa: Allocator,
+        arena: Allocator,
+        m: *rbt.Model,
+        clip: *const dance.Clip,
+        options: track.Fleet.Options,
+        characters: usize,
+        played: Played,
+        settings: ActorSettings,
+    ) !Self {
+        var sizing_options: track.Fleet.Options = options;
+        sizing_options.envs = characters;
+        const clips = [_]*const dance.Clip{clip};
+        const sizing: *track.Fleet = try track.Fleet.init(gpa, m, &clips, sizing_options);
+        defer sizing.deinit();
+        return Self.init(arena, sizing, played, settings);
+    }
 
-        /// AN ACTOR FOR `characters` CHARACTERS of the fleets made with `options` on `clip`, before any is made - the
-        /// recovery probe's, which makes its own fleets (`track.probeRecovery`; four characters a start at most,
-        /// `track.RecoveryProbe.charactersFor`): the actor made on a fleet of that many, made only to size it.
-        /// Memory: the actor's in `arena`; the sizing fleet's in `gpa`, freed before this returns.
-        pub fn initSized(
-            gpa: Allocator,
-            arena: Allocator,
-            m: *rbt.Model,
-            clip: *const dance.Clip,
-            options: track.Fleet.Options,
-            characters: usize,
-            played: Played,
-            settings: ActorSettings,
-        ) !Self {
-            var sizing_options: track.Fleet.Options = options;
-            sizing_options.envs = characters;
-            const clips = [_]*const dance.Clip{clip};
-            const sizing: *track.Fleet = try track.Fleet.init(gpa, m, &clips, sizing_options);
-            defer sizing.deinit();
-            return Self.init(arena, sizing, played, settings);
-        }
+    /// The actor as the judge takes it.
+    pub fn actor(self: *Self) track.Actor {
+        const own_actor: track.Actor = .{ .context = self, .act = actOf };
+        return own_actor;
+    }
 
-        /// The actor as the judge takes it.
-        pub fn actor(self: *Self) track.Actor {
-            const own_actor: track.Actor = .{ .context = self, .act = actOf };
-            return own_actor;
-        }
+    /// Character `character`'s row of `numbers`, `width` a character.
+    fn rowOf(numbers: []f32, character: usize, width: usize) []f32 {
+        return numbers[character * width ..][0..width];
+    }
 
-        /// Character `character`'s row of `numbers`, `width` a character.
-        fn rowOf(numbers: []f32, character: usize, width: usize) []f32 {
-            return numbers[character * width ..][0..width];
-        }
-
-        /// EVERY CHARACTER's ACTION FOR THE DECISION `fleet` TAKES NEXT, into `actions` (this type's head).
-        fn actOf(context: *anyopaque, fleet: *track.Fleet, actions: []f32) void {
-            const self: *Self = @ptrCast(@alignCast(context));
-            const layout: dynaflow.ChunkLayout = self.played.layout;
-            const width: usize = layout.action_width;
-            const chunk_decisions: u32 = @intCast(layout.decisions);
-            const joint_numbers: usize = rbt.actionSize(fleet.m);
-            const shares: track.DecisionShares = self.settings.sampler.shares;
-            for (0..fleet.options.envs) |character| {
-                const given: []f32 = rowOf(self.given, character, width);
-                // A fresh episode: no action before it, and a chunk of its own.
-                if (fleet.steps[character] == 0) {
-                    // An episode begun: from the fleet's own action before, as the learner's (`Learner.actWindow`).
-                    @memcpy(given, fleet.actionBefore(character));
-                    self.places[character] = chunk_decisions;
-                }
-                if (self.places[character] == chunk_decisions or self.settings.replan) {
-                    self.drawChunk(fleet, character);
-                    self.places[character] = 0;
-                }
-                const chunk: []f32 = rowOf(self.chunks, character, layout.outputWidth());
-                const chosen: []const f32 = chunk[self.places[character] * width ..][0..width];
-                for (given, chosen, 0..) |*given_number, choice, number| {
-                    given_number.* = rbt.givenAtDecision(choice, given_number.*, shares.of(number, joint_numbers));
-                }
-                @memcpy(rowOf(actions, character, width), given);
-                self.places[character] += 1;
+    /// EVERY CHARACTER's ACTION FOR THE DECISION `fleet` TAKES NEXT, into `actions` (this type's head).
+    fn actOf(context: *anyopaque, fleet: *track.Fleet, actions: []f32) void {
+        const self: *Self = @ptrCast(@alignCast(context));
+        const layout: dynaflow.ChunkLayout = self.played.layout;
+        const width: usize = layout.action_width;
+        const chunk_decisions: u32 = @intCast(layout.decisions);
+        const joint_numbers: usize = rbt.actionSize(fleet.m);
+        const shares: track.DecisionShares = self.settings.sampler.shares;
+        for (0..fleet.options.envs) |character| {
+            const given: []f32 = rowOf(self.given, character, width);
+            // A fresh episode: no action before it, and a chunk of its own.
+            if (fleet.steps[character] == 0) {
+                // An episode begun: from the fleet's own action before, as the learner's (`Learner.actWindow`).
+                @memcpy(given, fleet.actionBefore(character));
+                self.places[character] = chunk_decisions;
             }
+            if (self.places[character] == chunk_decisions or self.settings.replan) {
+                self.drawChunk(fleet, character);
+                self.places[character] = 0;
+            }
+            const chunk: []f32 = rowOf(self.chunks, character, layout.outputWidth());
+            const chosen: []const f32 = chunk[self.places[character] * width ..][0..width];
+            for (given, chosen, 0..) |*given_number, choice, number| {
+                given_number.* = rbt.givenAtDecision(choice, given_number.*, shares.of(number, joint_numbers));
+            }
+            @memcpy(rowOf(actions, character, width), given);
+            self.places[character] += 1;
         }
+    }
 
-        /// Character `character`'s next chunk: the condition under the settings' sites, then the sampler's choices
-        /// from a noise of the character's own - or, best of N (`ActorSettings.candidates`), from each of N noises,
-        /// the first the single candidate's, each candidate scored on the copy (`ChunkSampler.chunkScore`) and the
-        /// best kept, the first where scores tie. A candidate whose sampling failed is passed over; none sampled, the
-        /// chunk is zeros, counted failed.
-        fn drawChunk(self: *Self, fleet: *track.Fleet, character: usize) void {
-            const played: Played = self.played;
-            const width: usize = played.layout.action_width;
-            const drawn: u32 = @intCast(character);
-            dynaflow.conditionInto(
+    /// Character `character`'s next chunk: the condition under the settings' sites, then the sampler's choices
+    /// from a noise of the character's own - or, best of N (`ActorSettings.candidates`), from each of N noises,
+    /// the first the single candidate's, each candidate scored on the copy (`ChunkSampler.chunkScore`) and the
+    /// best kept, the first where scores tie. A candidate whose sampling failed is passed over; none sampled, the
+    /// chunk is zeros, counted failed.
+    fn drawChunk(self: *Self, fleet: *track.Fleet, character: usize) void {
+        const played: Played = self.played;
+        const width: usize = played.layout.action_width;
+        const drawn: u32 = @intCast(character);
+        dynaflow.conditionInto(
+            fleet,
+            character,
+            played.rule,
+            played.sites,
+            self.sampler.scratch,
+            self.settings.times_ahead,
+            self.time_masks,
+            self.condition,
+        );
+        const chunk: []f32 = rowOf(self.chunks, character, played.layout.outputWidth());
+        const given: []const f32 = rowOf(self.given, character, width);
+        const candidates: u32 = self.settings.candidates;
+        const scores_candidates: bool = candidates > 1;
+        var best_score: f32 = -inf(f32);
+        var has_chunk: bool = false;
+        for (0..candidates) |candidate| {
+            // COMMON RANDOM NUMBERS: candidate 0 draws what a single candidate draws, each other one on a split
+            // stream of its own - so best of N's candidates hold best of fewer's, and N against 1 is read on the
+            // same draws.
+            const candidate_rng: zn.Rng = if (candidate == 0) self.rng else self.rng.split(@intCast(candidate));
+            dynaflow.WindowDraw.noiseInto(candidate_rng, 0, drawn, self.chunks_drawn[character], self.noise);
+            self.sampler.chunkFor(
                 fleet,
+                played.forward,
+                played.weights,
                 character,
-                played.rule,
-                played.sites,
-                self.sampler.scratch,
-                self.settings.times_ahead,
-                self.time_masks,
+                self.noise,
                 self.condition,
-            );
-            const chunk: []f32 = rowOf(self.chunks, character, played.layout.outputWidth());
-            const given: []const f32 = rowOf(self.given, character, width);
-            const candidates: u32 = self.settings.candidates;
-            const scores_candidates: bool = candidates > 1;
-            var best_score: f32 = -inf(f32);
-            var has_chunk: bool = false;
-            for (0..candidates) |candidate| {
-                // COMMON RANDOM NUMBERS: candidate 0 draws what a single candidate draws, each other one on a split
-                // stream of its own - so best of N's candidates hold best of fewer's, and N against 1 is read on the
-                // same draws.
-                const candidate_rng: zn.Rng = if (candidate == 0) self.rng else self.rng.split(@intCast(candidate));
-                dynaflow.WindowDraw.noiseInto(candidate_rng, 0, drawn, self.chunks_drawn[character], self.noise);
-                self.sampler.chunkFor(
-                    fleet,
-                    played.policy,
-                    played.weights,
-                    character,
-                    self.noise,
-                    self.condition,
-                    given,
-                    self.candidate,
-                ) catch continue;
-                const score: f32 = if (scores_candidates)
-                    self.sampler.chunkScore(fleet, character, given, self.candidate) catch -inf(f32)
-                else
-                    0;
-                const is_best: bool = !has_chunk or score > best_score;
-                if (is_best) {
-                    best_score = score;
-                    has_chunk = true;
-                    @memcpy(chunk, self.candidate);
-                }
-            }
-            self.chunks_drawn[character] += 1;
-            if (!has_chunk) {
-                self.failed_chunks += 1;
-                @memset(chunk, 0);
+                given,
+                self.candidate,
+            ) catch continue;
+            const score: f32 = if (scores_candidates)
+                self.sampler.chunkScore(fleet, character, given, self.candidate) catch -inf(f32)
+            else
+                0;
+            const is_best: bool = !has_chunk or score > best_score;
+            if (is_best) {
+                best_score = score;
+                has_chunk = true;
+                @memcpy(chunk, self.candidate);
             }
         }
+        self.chunks_drawn[character] += 1;
+        if (!has_chunk) {
+            self.failed_chunks += 1;
+            @memset(chunk, 0);
+        }
+    }
 
-        /// THE JUDGEMENT OF A CHUNK POLICY on `clip` from `starts` (frames), start to finish: `track.Judging` - the
-        /// judgement every policy gets (`track.judge`) - with this actor playing. Memory: the judging's in `gpa`,
-        /// freed; the actor's in `arena`.
-        pub fn judge(
-            gpa: Allocator,
-            arena: Allocator,
-            m: *rbt.Model,
-            clip: *const dance.Clip,
-            options: track.Fleet.Options,
-            starts: []const usize,
-            played: Played,
-            settings: ActorSettings,
-        ) !track.Judgement {
-            var judging: track.Judging = try .init(gpa, m, clip, options, starts);
-            defer judging.deinit();
-            var chunk_actor: Self = try .init(arena, judging.fleet, played, settings);
-            const done: bool = judging.advance(chunk_actor.actor(), clip.frame_count);
-            assertf(done, @src(), "a chunk policy's judgement unfinished after {d} steps", .{clip.frame_count});
-            return judging.result;
-        }
-    };
-}
+    /// THE JUDGEMENT OF A CHUNK POLICY on `clip` from `starts` (frames), start to finish: `track.Judging` - the
+    /// judgement every policy gets (`track.judge`) - with this actor playing. Memory: the judging's in `gpa`,
+    /// freed; the actor's in `arena`.
+    pub fn judge(
+        gpa: Allocator,
+        arena: Allocator,
+        m: *rbt.Model,
+        clip: *const dance.Clip,
+        options: track.Fleet.Options,
+        starts: []const usize,
+        played: Played,
+        settings: ActorSettings,
+    ) !track.Judgement {
+        var judging: track.Judging = try .init(gpa, m, clip, options, starts);
+        defer judging.deinit();
+        var chunk_actor: Self = try .init(arena, judging.fleet, played, settings);
+        const done: bool = judging.advance(chunk_actor.actor(), clip.frame_count);
+        assertf(done, @src(), "a chunk policy's judgement unfinished after {d} steps", .{clip.frame_count});
+        return judging.result;
+    }
+};

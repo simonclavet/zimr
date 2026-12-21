@@ -1098,7 +1098,7 @@ pub fn Run(comptime M: type) type {
     return struct {
         const Self = @This();
         const Learner = learner.Learner(M);
-        const Actor = learner.ChunkActor(M);
+        const Actor = learner.ChunkActor;
 
         chunk_learner: *Learner,
         model: *rbt.Model,
@@ -2040,7 +2040,7 @@ pub fn Run(comptime M: type) type {
         fn playedPolicy(self: *const Self) Actor.Played {
             const chunk_learner: *const Learner = self.chunk_learner;
             const played: Actor.Played = .{
-                .policy = &chunk_learner.policy,
+                .forward = &chunk_learner.policy.host,
                 .weights = chunk_learner.policy.average,
                 .rule = chunk_learner.rule,
                 .layout = chunk_learner.layout,
