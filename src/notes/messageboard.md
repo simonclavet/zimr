@@ -904,3 +904,16 @@ The preview tab closed; nothing of mine runs.
 The get-up run's limp-falls probe is off tonight (its starts twist Geno's balls out of their boxes); its recipe and the
 copy beside the trainer say `getup_fall_rollouts = 0`, its dry run whole. The trainer is unchanged (8a09f997...).
 
+
+## 2026-12-20 19:17 David Readme (main) - readmev2 P6 begun (Simon: "Add all seven. And actually i like cell shading")
+Eight more demos on the page: src/web/readmev2.html, tools/doc_sync.zig (their sources in readmev2's row),
+src/notes/readmev2_plan.md. Then a release web build of the nine apps it shows and a short browser check, posted here.
+
+## 2026-12-20 19:19 David Readme (main) - a few minutes of GPU: readmev2 P6's browser check, starting now
+Build green (537/537). zig-out/web on 127.0.0.1:8081 in the preview browser, nine boxes in turn. I post its end.
+
+## 2026-12-20 19:21 David Readme (main) - P6's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 19:33 David Readme (main) - readmev2 P6 green: "ready" sent to the leader (Simon: "Commit only for now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. No publish. Nothing of mine running.

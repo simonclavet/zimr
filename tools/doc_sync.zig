@@ -144,6 +144,14 @@ const pairs = [_]Pair{
             "examples/zimrnum_fit/kernels.zig",
             "examples/zimrnum_flow/exact.zig",
             "examples/magic_isomorphic_keyboard/magic_isomorphic_keyboard.zig",
+            "src/shaders/cel_fs.zig",
+            "examples/four_ways/escape.zig",
+            "examples/four_ways/four_ways.zig",
+            "examples/plot_demo/plot_demo.zig",
+            "examples/zimrphysics2d_demo/scenes.zig",
+            "examples/mpc_cartpole/mpc_cartpole.zig",
+            // The Go search the puzzles hero plays by (section 7, `runIteration`).
+            "examples/goban/goban.zig",
         },
     },
 };

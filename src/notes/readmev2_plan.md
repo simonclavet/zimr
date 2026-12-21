@@ -1,8 +1,9 @@
 # readmev2 - the landing page rebuilt around fifteen live demos - the plan (v1, Dec 20 2026)
 
 STATUS: FINAL (Dec 20) - every decision in section 6 agreed one at a time, listed back, and agreed whole: "agree,
-final, and start working". P1 UNDER WAY (section 5); the journal (section 8) says where it stands. Written under
-claude.md's "MAKE A PLAN" procedure (claude.md:146). Worked by the session "Delta Readme (main)" in `C:\dev\zimr` on
+final, and start working". P1 TO P4 DONE, in main (82d5bd1e: all fifteen demos); P5 under way - the switch written
+down under 2.9; the journal (section 8) says where it stands. Written under claude.md's "MAKE A PLAN" procedure
+(claude.md:146). Worked by the session "Delta Readme (main)", renamed "David Readme (main)", in `C:\dev\zimr` on
 main, under the leader (Leader Alex robot): git, `build.zig`, `tools/c2js.zig`, `tools/doc_gate.zig`,
 `tools/doc_sync.zig` and any existing example only through it. `src/web/readme.html` stays untouched until Simon
 switches.
@@ -267,6 +268,29 @@ site, but two long descriptions to keep current, and the old one would drift.
 
 **AGREED (Simon, Dec 20): "Agree with D9".** The switch itself waits for his word that v2 is complete.
 
+**THE SWITCH, WRITTEN DOWN (P5, Dec 20)** - nothing of it done; each shared file on the leader's OK, the whole on
+Simon's word:
+1. `src/web/readme.html` takes `src/web/readmev2.html`'s content; `readmev2.html` is deleted.
+2. `build.zig`: the readmev2 row leaves `doc_pages`, and the readme step's test goes back to `readme.html` alone; the
+   loader's install stays (the landing page loads `demo_loader.js`); comments naming readmev2.html name readme.html.
+3. `tools/doc_gate.zig`: `landing_pages` back to `readme.html` alone, and `script_ok`'s `readmev2.html` becomes
+   `readme.html`; its landing-page test keeps two names of its own.
+4. `tools/doc_sync.zig`: the row's `.doc` becomes `src/web/readme.html`.
+5. `src/web/demo_loader.zig` and `tools/c2js_cases/demo_loader_test.cjs`: their docs name readme.html.
+6. `src/notes/claude.md:905-910` ("Keep it current"), re-worded for the short page: what zimr is, in fifteen live
+   demos; their excerpts held to the source by doc-sync, the page by the doc gate; the detail in the tutorials.
+7. What leaves the site with the old page - no published tutorial holds it - each with a home proposed:
+   - the application model's lifecycle, input, the shader schema's internals and known edges - the shader-authoring
+     tutorial holds the schema; the rest stays in `src/zimr.zig`'s module doc;
+   - web workers in Zig (jobs, the worker's program, `Group`) - `src/jobs_worker.zig`'s and `src/jobs.zig`'s docs;
+   - the asset table - `src/notes/asset_pipeline_plan.md`;
+   - the mesh-ops toolkit and plotting - the gallery (`mesh_builder`, `plot_demo`, each with its source);
+   - the profiler and entities - `src/profiler.zig`'s and `src/entities.zig`'s docs;
+   - peer-to-peer multiplayer - `src/notes/p2p_multiplayer.md`;
+   - the physics checks' table and benchmarks - the robots course (`robots.html`) holds most of it;
+   - the walkthroughs and the examples table - the gallery, each example beside its source.
+8. Before it: Simon's fullscreen check in Chrome, and his phone (D7).
+
 ## 3. The page
 
 ### 3.1 The outline
@@ -336,6 +360,29 @@ the limit from `matchMedia("(pointer: coarse)")`, pins each box's handle (`js_pi
 IntersectionObservers - one at a third of a box on screen (start), one with a screen's margin around the view
 (stop) - each calling back into Zig through `js_func`. Each callback frees what it made (`js_mark` / `js_reset`). The
 page loads it with `<script src="demo_loader.js" defer></script>`.
+
+### 3.4 More demos (P6) - AGREED Dec 20 ("Add all seven. And actually i like cell shading")
+
+Simon, Dec 20, after seeing the page live: "I think we could add more examples, like the star sound example, side by
+side mandelbrot, goban hero, explaining the go solver, maybe the 2d/3d big physics demos, maybe others from the
+launcher that could be cool? We can now beef up the readme to make it more complete". Proposed, each an existing
+example as D1 wants, wasm sizes from `zig-out/web`:
+
+| where | demo | MB | its excerpt |
+|---|---|---|---|
+| Fractals, a second box | `mandel_sidebyside` (one shader, CPU beside GPU) | 1.4 | none - the section's loop is the shader |
+| new, after Fractals: "One function, four machines" | `four_ways` (comptime, main thread, a worker, the GPU) | 1.4 | its escape function, and the job that runs it |
+| new, after Dear ImGui: "Plots" | `plot_demo` (the ImPlot port) | 1.4 | a plot's series, from the example |
+| new, after the physics comparison: "Each engine's own demos" | `zimrphysics2d_demo` and `zimrphysics_demo`, two boxes | 1.6, 1.6 | one scene, from the 2D testbed |
+| new, after the robot: "A planner thinking in real time" | `mpc_cartpole` (iLQR, replanned every frame) | 1.5 | the iLQR step, from `src/robot_mpc.zig` |
+| Sound, a second box | `audio_scale_star_hands` (the scale star, two hands) | 2.2 | none - one sentence |
+| new, after Sound: "Go, and the computer that plays it" | `go_puzzles_hero` (fights, life and kill puzzles) | 7.3 | `runIteration`, the search's four steps (`examples/goban/goban.zig`, section 7), and UCB1 |
+
+**And `cel_shading`** (Simon: "i like cell shading"), a section of its own after "Models, skeletons, animation":
+the toon bunny, its excerpt the band snap of its fragment shader. Eight demos, then - about 1,000 words more, some
+4,200 in all, under G3's 6,569. Each new excerpt checked by doc-sync, as D5 has it; the Go section links the goban
+tutorial. Left for another day: the other renderers (`deferred_render`, `decals`, `hybrid_render`), `rt_sidebyside`
+and `shadowmap_sw` (the three-machines story the helmet already tells), the small 2D games.
 
 ## 4. Wiring - each edit named, each shared file on Alex's OK
 
@@ -518,3 +565,27 @@ posted on the board first); the browser check posted on the board, since it runs
   zimr's renderer, in the audio worklet" - no key played). FOR THE TWEAKS: zimrnum_flow prints the same small-window
   ui.window warning as physics_sidebyside.
 - **Dec 20 - P4 to be committed on Simon's word** ("Do it", to "commit Phase 4 now?"): `ready` sent to the leader.
+- **Dec 20, 16:40 - P4 in main** (82d5bd1e, pushed): all fifteen demos on the page. **P5:** the whole page in one pass
+  (the preview pane, 1024 x 768): all 16 boxes started as they were reached, never more than two at once, nothing
+  running after a fling back to the top; 3,209 words of visible text (3,219 by the counter of 1.1, code included) -
+  G3 met with room. The switch written down under 2.9 (16:42), for Simon's word. Open: his fullscreen check in
+  Chrome, his phone (D7), then the demos' tweaks (section 5's "Then").
+- **Dec 20, 17:11 - the publish** (Simon: "Publish now so i can look at it on the web"; the leader's OK for the machine
+  and git): `zig build publish -Dmode=release` running - dist, then prebuilt/ force-pushed to origin's `pages`.
+- **Dec 20, 17:21 - published and checked live:** the first run failed before any push (one wasm, a Windows
+  file error loading std/Random.zig); the second passed, 12543/12543, origin/pages 314c026e -> dd8185eb. After a 404
+  while Pages deployed, https://simonclavet.github.io/zimr/readmev2.html serves: styled, 16 boxes, the loader
+  running, the helmet drawing its three images. Open: Simon's phone (D7) and fullscreen, now on the live page.
+- **Dec 20 - P6 proposed** (Simon: "I think we could add more examples ... We can now beef up the readme"): seven
+  more demos written into 3.4 - mandel_sidebyside, four_ways, plot_demo, the two physics testbeds, mpc_cartpole,
+  audio_scale_star_hands, go_puzzles_hero with the Go search explained (MCTS, goban.zig's section 7) - for his OK.
+- **Dec 20 - P6 agreed** ("Add all seven. And actually i like cell shading"): the seven of 3.4 and cel_shading.
+- **Dec 20, 19:21 - P6 built and checked:** the eight demos placed (cel_shading after the 3D section; mandel_sidebyside
+  in Fractals; four_ways; plot_demo; both physics testbeds; mpc_cartpole; audio_scale_star_hands in Sound;
+  go_puzzles_hero with the Go search) - 25 boxes, 4,215 words (1,390 in code); seven sources in doc-sync's row.
+  537/537 steps; doc-gate 19 pages; doc-sync 271 lines, 0 drifted. In the preview pane all nine run in their boxes;
+  the 2D testbed's panel reads "Scene 1/137", so the prose says 137. FOR THE TWEAKS: four_ways' four panels sit below
+  a 16:9 box; the 2D testbed opens on one box (scene 1) - a livelier first scene; plot_demo opens on its menu of
+  kinds; go_puzzles_hero has no fullscreen button of its own (its build row), so only its "open" link.
+- **Dec 20 - P6 to be committed, not published** (Simon: "Commit only for now. Improve the readme text and
+  structure"): `ready` sent to the leader; the text and structure next, once that commit is in.
