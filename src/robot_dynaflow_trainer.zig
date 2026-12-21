@@ -57,6 +57,9 @@ const assertf = zm.assertf;
 const _f64 = zm._f64;
 const Vec = zm.Vec;
 const pi = zm.pi;
+const Quat = zm.Quat;
+const dot3 = zm.dot3;
+const inf = zm.inf;
 
 /// DYNAFLOW+ IN A SUPERTRACK RECIPE (DF8): off by default. On, the trainer trains the chunk learner
 /// (`robot_dynaflow_learner.Learner`) on the recipe's fleet in the place of SuperTrack's, every number the two share
@@ -92,6 +95,8 @@ pub const Recipe = struct {
     /// fresh chunk at every decision - what the policy tracks with its loop closed every decision. Off: H choices a
     /// chunk, as it trains. The recovery probe's actor plays as the judge's.
     judge_replan: bool = false,
+    /// How much of the noise the judge's chunks begin from (`learner.ActorSettings.noise_share`): 1, as trained.
+    judge_noise_share: f32 = 1,
     /// GENERATION JUDGED (dynaflow_plan.md 12.6's 3a; `Run.judgeGeneration`): at each judgement of the policy, after
     /// tracking's, the policy plays FROM NOISE - t0 = 0, `generation_sampler_steps` Euler steps - from each judged
     /// clip's first frame, twice: every site masked (free) and every site given. Commanded by pose only: a tracker's
@@ -109,6 +114,12 @@ pub const Recipe = struct {
     /// episode. Off: valued as an episode cut short, the window's constant of being alive (B3 as built: a drift that
     /// ends its episode is paid as if it went on tracking). With `deviation_end` alone.
     deviation_terminates: bool = false,
+    /// THE REFERENCE TAKES A CHARACTER's PUSHES TOO (robotgpu_plan.md v9's 4.11;
+    /// `learner.Options.push_absorb_seconds`): how long a body takes to absorb a push, in seconds - a third of a second
+    /// lets it be carried a third of a metre by 1 m/s, a metre by 3. A player's character has no spot on the floor to
+    /// run back to, and the deviation end then measures a stumble against a stumble. 0: off, the reference stays where
+    /// it was.
+    push_absorb_seconds: f32 = 0,
     /// THE POLICY's OBJECTIVE A LAMBDA-RETURN (robotgpu_plan.md v9's D30, decided Dec 20: "a"; D30a;
     /// `learner.Options.policy_lambda`): below 1, the critic's value and its gradient at every decision of a piece,
     /// the far tracking weighted down by (discount lambda)^k - the paper's form - each decision's gradient its own
@@ -132,6 +143,16 @@ pub const Recipe = struct {
     /// standing frame of the first judged clip and left limp (`geno.limpFall`), a lie no take holds - free, five Euler
     /// steps, watched whole as `getup_rollouts`' are. `--judge-saved` plays them always. 0: none.
     getup_fall_rollouts: u32 = 0,
+    /// STEERED FROM NOISE (robotgpu_plan.md v9's 4.11; `Run.judgeSteering`, `SteeringProbe`): at each judgement, this
+    /// many characters played from noise, no site given, each led by a stick of its own round four turns and a stop -
+    /// once at a walk, once at a run: how many fell, how fast and how straight they went where they were sent. For a
+    /// policy that reads orders (`draws.order_draw`). 0: none.
+    steering_rollouts: u32 = 0,
+    /// THE FALLEN STARTS FROM PHYSICS (robotgpu_plan.md v9's 4.11; `fallenPoses`): this many limp falls made as the run
+    /// starts, each paired with the get-up of the clips' whose pose is nearest where it lies - what the fleet's fallen
+    /// starts (`fallen_starts`) then begin on. For a policy that reads orders: the styles say which frames rise. 0:
+    /// the takes' own lying frames under the episode's drawn moment, as before.
+    fallen_poses: u32 = 0,
     /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at the run's last judgement (F4: best of
     /// 1, 8 and 32 is some twelve minutes, too long for every judgement) and in `--judge-saved`, the returns' probe
     /// (`track.probeReturns`: fallen and blended starts beside their twins, no drifted ones - `returns_probe`) on each
@@ -171,6 +192,10 @@ pub const Recipe = struct {
         if (recipe.deviation_terminates and recipe.deviation_end == 0) {
             return "learner.supertrack.dynaflow.deviation_terminates: with a deviation end (deviation_end above 0)";
         }
+        const absorb_usable: bool = recipe.push_absorb_seconds >= 0 and recipe.push_absorb_seconds < 1.0e3;
+        if (!absorb_usable) {
+            return "learner.supertrack.dynaflow.push_absorb_seconds: 0 (off) or the seconds a push is absorbed in";
+        }
         const lambda_in_range: bool = recipe.policy_lambda > 0 and recipe.policy_lambda <= 1;
         if (!lambda_in_range) {
             return "learner.supertrack.dynaflow.policy_lambda: above 0, at most 1 (1: the objective as it was)";
@@ -181,6 +206,10 @@ pub const Recipe = struct {
         const start_usable: bool = recipe.judge_start_time >= 0 and recipe.judge_start_time < 1;
         if (!start_usable) {
             return "learner.supertrack.dynaflow.judge_start_time: from 0 to below 1";
+        }
+        const noise_usable: bool = recipe.judge_noise_share >= 0 and recipe.judge_noise_share <= 2;
+        if (!noise_usable) {
+            return "learner.supertrack.dynaflow.judge_noise_share: from 0 to 2 (1: as trained)";
         }
         if (recipe.judge_steps == 0) {
             return "learner.supertrack.dynaflow.judge_steps: 1 or more";
@@ -235,6 +264,15 @@ pub const Recipe = struct {
         if (recipe.generation_rollouts > 0 and !recipe.command.byPose()) {
             return "learner.supertrack.dynaflow.generation_rollouts: commanded by pose only (command = .pose or " ++
                 ".own_pose) - a tracker's choices are offsets on its reference";
+        }
+        const reads_orders: bool = recipe.draws.order_draw.enabled;
+        if (recipe.steering_rollouts > 0 and !(reads_orders and recipe.command.byPose())) {
+            return "learner.supertrack.dynaflow.steering_rollouts: a policy that reads orders " ++
+                "(draws.order_draw.enabled), commanded by pose";
+        }
+        if (recipe.fallen_poses > 0 and !reads_orders) {
+            return "learner.supertrack.dynaflow.fallen_poses: with orders (draws.order_draw.enabled), whose styles " ++
+                "say which frames rise";
         }
         if (recipe.judge_generation and !recipe.command.byPose()) {
             return "learner.supertrack.dynaflow.judge_generation: commanded by pose only (command = .pose or " ++
@@ -305,6 +343,9 @@ pub const Shared = struct {
     /// The reward's penalties in N4a's objective (`robot_track_resident.SimulatorGradient.differentiates_penalties`):
     /// counted where the chunk learner is scored by N4a's kernels (`learner.Options.differentiates_penalties`).
     differentiates_penalties: bool = false,
+    /// The clips' styles (`dynaflow.OrderBook`), where the run's policy reads orders: made from the clips by whoever
+    /// loaded them.
+    order_book: dynaflow.OrderBook = .{},
 };
 
 /// THE CHUNK LEARNER's OPTIONS for `recipe` beside N4a's numbers `shared` (this file's head). The window: the recipe's
@@ -334,6 +375,8 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .deviation_terminates = recipe.deviation_terminates,
         .policy_lambda = recipe.policy_lambda,
         .times_ahead = recipe.times_ahead,
+        .order_book = shared.order_book,
+        .push_absorb_seconds = recipe.push_absorb_seconds,
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,
         .filter = shared.filter,
@@ -377,6 +420,9 @@ pub fn actorSettings(recipe: Recipe, options: learner.Options) learner.ActorSett
             .shares = .{ .offsets = options.filter, .stiffnesses = options.stiffness_filter },
         },
         .times_ahead = options.times_ahead,
+        // A policy that reads orders is judged under its reference's own, as it trains.
+        .orders = if (options.draws.order_draw.enabled) .{ .reference = options.order_book } else .none,
+        .noise_share = recipe.judge_noise_share,
         .seed = options.seed,
         .replan = recipe.judge_replan,
     };
@@ -761,6 +807,153 @@ pub fn limpFallsClip(
         .highest_head = highest_head,
     };
     return falls;
+}
+
+/// HOW STEERING IS JUDGED (`Run.judgeSteering`): legs of `leg_seconds` one after another, each read past its first
+/// `settle_seconds` - a body takes a second to turn about at a walk.
+pub const SteeringProbe = struct {
+    leg_seconds: f32 = 3,
+    settle_seconds: f32 = 1.25,
+
+    /// A LEG: the way sent, turned from the character's first, or a stop.
+    pub const Leg = struct { way_rad: f32 = 0, stops: bool = false };
+
+    /// Straight on; a quarter left; a quarter right of the first, half a turn from there; about; and stop.
+    pub const legs = [_]Leg{
+        .{},
+        .{ .way_rad = 0.5 * pi },
+        .{ .way_rad = -0.5 * pi },
+        .{ .way_rad = pi },
+        .{ .way_rad = pi, .stops = true },
+    };
+};
+
+/// WHAT STEERING READ (`Run.judgeSteering`): how many of the rollouts fell, and each leg's means.
+pub const SteeringReading = struct {
+    rollouts: u32,
+    /// The speed asked, in m/s, but for the stop.
+    speed: f32,
+    fell: u32 = 0,
+    legs: [SteeringProbe.legs.len]LegReading = @splat(.{}),
+
+    /// A LEG's SUMS over the decisions read: the velocity along the way asked, across it, and how far from it the
+    /// character faced.
+    pub const LegReading = struct {
+        along_sum: f64 = 0,
+        across_sum: f64 = 0,
+        turned_away_sum: f64 = 0,
+        count: u32 = 0,
+
+        fn add(
+            read: *LegReading,
+            velocity_along: f32,
+            velocity_across: f32,
+            turned_away_rad: f32,
+        ) void {
+            read.along_sum += velocity_along;
+            read.across_sum += @abs(velocity_across);
+            read.turned_away_sum += turned_away_rad;
+            read.count += 1;
+        }
+
+        /// The mean velocity along the way asked, in m/s; 0 with nothing read.
+        pub fn along(read: LegReading) f64 {
+            return read.along_sum / _f64(@max(read.count, 1));
+        }
+
+        /// The mean speed across it, in m/s.
+        pub fn across(read: LegReading) f64 {
+            return read.across_sum / _f64(@max(read.count, 1));
+        }
+
+        /// The mean angle from it the character faced, in degrees.
+        pub fn turnedAwayDeg(read: LegReading) f64 {
+            const degrees_a_radian: f64 = 180.0 / @as(f64, pi);
+            return degrees_a_radian * read.turned_away_sum / _f64(@max(read.count, 1));
+        }
+    };
+};
+
+/// `state`'s bodies' places seen from its root's trajectory frame (`rbt.trajectoryOf`: its point on the floor, its turn
+/// about the vertical), appended to `places`, a body each.
+fn appendPlaces(
+    arena: Allocator,
+    places: *ArrayList(Vec),
+    state: track.State,
+    root: usize,
+) !void {
+    const frame: rbt.Pose = rbt.trajectoryOf(dynaflow.bodyPose(state, root));
+    const into_frame: Quat = zm.conjugate(frame.rot);
+    try places.append(arena, zm.vec_zero);
+    for (state.positions[1..]) |position| {
+        try places.append(arena, zm.rotate(into_frame, position - frame.pos));
+    }
+}
+
+/// `falls`' BODIES AS FALLEN STARTS (`track.FallenPose`; `Recipe.fallen_poses`): each limp fall as it lies, with the
+/// velocity it ends with, and the frame to rise by - of every frame `book` labels a rise, a tenth of a second apart,
+/// the one whose bodies lie nearest the fall's own once the clip is placed on it
+/// (`Fleet.placeReferenceOnCharacter`): each body's place less its root's point on the floor, turned with the root's
+/// turn about the vertical. Null where no frame rises. `fleet` holds the book's clips. Memory: `arena`'s, for as long
+/// as the fleet begins episodes on them.
+pub fn fallenPoses(
+    arena: Allocator,
+    fleet: *const track.Fleet,
+    falls: LimpFalls,
+    book: dynaflow.OrderBook,
+) !?[]track.FallenPose {
+    const m: *const rbt.Model = fleet.m;
+    const body_count: usize = m.body_count;
+    var data: rbt.Data = try .init(arena, m);
+    var state: track.State = try .init(arena, body_count);
+    // The rises' frames and their bodies' places.
+    var rises: ArrayList(rbt.LyingFrame) = .empty;
+    var places: ArrayList(Vec) = .empty;
+    for (fleet.clips, 0..) |clip, clip_index| {
+        const frames_apart: usize = @round(0.1 / clip.frame_time);
+        const first_frame: usize = 1;
+        const last_start: usize = clip.frame_count -| (fleet.options.decide_every + 1);
+        var frame: usize = first_frame;
+        while (frame < last_start) : (frame += frames_apart) {
+            const is_rise: bool = book.styleOf(clip, frame) == .rise;
+            if (!is_rise) {
+                continue;
+            }
+            fleet.referenceStateInto(clip, @intCast(frame), &data, &state);
+            try rises.append(arena, .{ .clip = @intCast(clip_index), .frame = @intCast(frame) });
+            try appendPlaces(arena, &places, state, fleet.root);
+        }
+    }
+    if (rises.items.len == 0) {
+        return null;
+    }
+    const poses: []track.FallenPose = try arena.alloc(track.FallenPose, falls.starts.len);
+    var own_places: ArrayList(Vec) = .empty;
+    for (poses, falls.starts) |*pose, start| {
+        fleet.referenceStateInto(&falls.clip, @intCast(start), &data, &state);
+        own_places.clearRetainingCapacity();
+        try appendPlaces(arena, &own_places, state, fleet.root);
+        var nearest: usize = 0;
+        var nearest_distance: f32 = inf(f32);
+        for (0..rises.items.len) |rise| {
+            var distance: f32 = 0;
+            for (places.items[rise * body_count ..][0..body_count], own_places.items) |place, own_place| {
+                const apart: Vec = place - own_place;
+                distance += dot3(apart, apart);
+            }
+            if (distance < nearest_distance) {
+                nearest_distance = distance;
+                nearest = rise;
+            }
+        }
+        pose.* = .{
+            .positions = try arena.dupe(f32, data.joint_positions),
+            .velocities = try arena.dupe(f32, data.joint_velocities),
+            .clip = rises.items[nearest].clip,
+            .frame = rises.items[nearest].frame,
+        };
+    }
+    return poses;
 }
 
 /// HOW G2's ROLLOUTS PLAY (`Run.judgeGenerationRollouts`): `steps` Euler steps from the noise - each told its size
@@ -1229,6 +1422,11 @@ pub const Player = struct {
             }
         }
         return true;
+    }
+
+    /// Whether the policy reads orders (`dynaflow.Order`): its condition is wider than its sites'.
+    pub fn readsOrders(player: *const Player) bool {
+        return player.layout.condition_width > dynaflow.conditionWidth(player.times_ahead);
     }
 
     /// WHAT THE ACTOR PLAYS (`learner.ChunkActor.Played`): the slow average through the player's forward, its rows
@@ -1899,6 +2097,7 @@ pub fn Run(comptime M: type) type {
             var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
             settings.sampler.steps = play.steps;
             settings.sampler.tells_jump = play.tells_jump;
+            settings.orders = try self.ordersOf(arena, rollouts, .dance);
             const probe: G2Probe = g2_probe;
             const start_clip: *const dance.Clip = clips[0];
             var options: track.Fleet.Options = self.judge_options;
@@ -2014,6 +2213,101 @@ pub fn Run(comptime M: type) type {
             return judged;
         }
 
+        /// `count` CHARACTERS ORDERED `style` and no path - a button's order - where the run's policy reads orders;
+        /// none where it does not. Memory: `arena`'s.
+        fn ordersOf(
+            self: *const Self,
+            arena: Allocator,
+            count: usize,
+            style: dynaflow.Style,
+        ) !learner.Orders {
+            if (!self.chunk_learner.options.draws.order_draw.enabled) {
+                return .none;
+            }
+            const orders: []dynaflow.Order = try arena.alloc(dynaflow.Order, count);
+            @memset(orders, .{ .style = style });
+            return .{ .given = orders };
+        }
+
+        /// STEERED FROM NOISE (`Recipe.steering_rollouts`; `SteeringProbe`): the policy's slow average from noise, no
+        /// site given, ordered to travel along the path each character's own stick leads (`dynaflow.Steering`) - the
+        /// first straight out, the characters' ways all round the circle, at `speed` - then turned a quarter left, a
+        /// quarter right and about, and stopped, a leg each. From the standing pose G2 starts at, the reference held
+        /// there: a fall is judged against standing. Each leg read once the turn is taken up: the velocity along the
+        /// way asked and across it, and how far from it the character faces. Null where the first clip never stands.
+        /// Memory: the judge's fleet in `gpa`, freed; the rest in `arena`.
+        pub fn judgeSteering(
+            self: *Self,
+            gpa: Allocator,
+            arena: Allocator,
+            clips: []const *const dance.Clip,
+            rollouts: u32,
+            speed: f32,
+        ) !?SteeringReading {
+            const probe: SteeringProbe = .{};
+            const orders: []dynaflow.Order = try arena.alloc(dynaflow.Order, rollouts);
+            @memset(orders, .{ .style = .travel });
+            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
+            settings.orders = .{ .given = orders };
+            const start_clip: *const dance.Clip = clips[0];
+            var options: track.Fleet.Options = self.judge_options;
+            options.reference_held = true;
+            options.task.drift_end = (track.Task{}).drift_end;
+            const seconds_a_decision: f32 = track.secondsPerDecision(start_clip.frame_time, options.decide_every);
+            const leg_decisions: usize = @round(probe.leg_seconds / seconds_a_decision);
+            const settle_decisions: usize = @round(probe.settle_seconds / seconds_a_decision);
+            const watch_decisions: usize = leg_decisions * SteeringProbe.legs.len;
+            options.max_steps = @intCast(watch_decisions + 1);
+            const standing_share: f32 = g2_probe.standing_share;
+            const first_standing: []usize =
+                try track.standingStarts(arena, self.model, start_clip, options, standing_share, 1) orelse return null;
+            const starts: []usize = try arena.alloc(usize, rollouts);
+            @memset(starts, first_standing[0]);
+            var judging: track.Judging = try .init(gpa, self.model, start_clip, options, starts);
+            defer judging.deinit();
+            const fleet: *track.Fleet = judging.fleet;
+            var chunk_actor: Actor = try .init(arena, fleet, self.playedPolicy(), settings);
+            const watching: []bool = try arena.alloc(bool, rollouts);
+            @memset(watching, true);
+            const sticks: []dynaflow.Steering = try arena.alloc(dynaflow.Steering, rollouts);
+            @memset(sticks, .{});
+            var reading: SteeringReading = .{ .rollouts = rollouts, .speed = speed };
+            for (0..watch_decisions) |decision| {
+                const leg_index: usize = decision / leg_decisions;
+                const leg: SteeringProbe.Leg = SteeringProbe.legs[leg_index];
+                const is_read: bool = decision % leg_decisions >= settle_decisions;
+                for (sticks, orders, 0..) |*stick, *order, character| {
+                    const way_rad: f32 = 2 * pi * _f32(character) / _f32(rollouts) + leg.way_rad;
+                    const asked_speed: f32 = if (leg.stops) 0 else speed;
+                    const asked: Vec = vec(asked_speed * @cos(way_rad), asked_speed * @sin(way_rad), 0);
+                    const data: *const rbt.Data = &fleet.data[character];
+                    const place: Vec = data.body_positions[fleet.root];
+                    const root_rotation: Quat = data.body_orientations[fleet.root];
+                    const heading_rad: f32 = track.rootHeadingRad(root_rotation, fleet.root_facing);
+                    if (is_read and watching[character]) {
+                        const velocity: Vec = vec(data.joint_velocities[0], data.joint_velocities[1], 0);
+                        const ahead: Vec = vec(@cos(way_rad), @sin(way_rad), 0);
+                        const along: f32 = velocity[0] * ahead[0] + velocity[1] * ahead[1];
+                        const across: f32 = velocity[1] * ahead[0] - velocity[0] * ahead[1];
+                        const turned_away_rad: f32 = @abs(zm.wrapAngleRad(heading_rad - way_rad));
+                        reading.legs[leg_index].add(along, across, turned_away_rad);
+                    }
+                    stick.advance(asked, seconds_a_decision);
+                    order.path = stick.path(place, heading_rad, asked, seconds_a_decision);
+                }
+                const every_episode_over: bool = judging.advance(chunk_actor.actor(), 1);
+                for (watching, fleet.dones[0..rollouts]) |*is_watched, done| {
+                    is_watched.* = is_watched.* and !done;
+                }
+                if (every_episode_over) {
+                    break;
+                }
+            }
+            reading.fell = @intCast(judging.result.failures);
+            return reading;
+        }
+
         /// THE FLEET's OPTIONS FOR A GET-UP PROBE (`judgeGetUps`, `judgeGetUpsFromFalls`): the judge's, the reference
         /// held where each body starts, no drift end. What ends its episodes is set on the judged fleet itself
         /// (`playGetUps`): `track.Judging` gives every judged fleet the judge's task (`track.judgeTask`), whatever
@@ -2046,6 +2340,7 @@ pub fn Run(comptime M: type) type {
             var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
             settings.sampler.steps = RolloutPlay.five_steps.steps;
             settings.sampler.tells_jump = false;
+            settings.orders = try self.ordersOf(arena, rollouts, .rise);
             const probe: GetUpProbe = getup_probe;
             var options: track.Fleet.Options = self.getUpOptions();
             const start_clip: *const dance.Clip = starts.clip;
@@ -2319,6 +2614,29 @@ pub fn Run(comptime M: type) type {
                 .from_falls = true,
             };
             return self.playGetUps(gpa, arena, clips, rollouts, starts, no_search);
+        }
+
+        /// THE TRAINING FLEET's FALLEN STARTS FROM PHYSICS (`Recipe.fallen_poses`): `count` limp falls off the first
+        /// clip's standing frames, kept in the fleet's boxes, their draws apart from the judge's falls' - each paired
+        /// with its nearest get-up (`fallenPoses`) - given to the fleet. Returns how many; 0 where the first clip never
+        /// stands or no clip rises. Memory: `arena`'s, which must outlive the fleet's last episode.
+        pub fn giveFallenPoses(
+            self: *Self,
+            gpa: Allocator,
+            arena: Allocator,
+            count: u32,
+        ) !usize {
+            const fleet: *track.Fleet = self.chunk_learner.fleet;
+            var probe: GetUpProbe = getup_probe;
+            probe.fall_seed +%= 7919;
+            const options: track.Fleet.Options = self.getUpOptions();
+            const boxes: ?[]const ?rbt.RotationBox = options.rotation_boxes;
+            const made: ?LimpFalls =
+                try limpFallsClip(gpa, arena, self.model, fleet.clips[0], options, probe, boxes, count);
+            const falls: LimpFalls = made orelse return 0;
+            const book: dynaflow.OrderBook = self.chunk_learner.options.order_book;
+            fleet.fallen_poses = try fallenPoses(arena, fleet, falls, book) orelse return 0;
+            return fleet.fallen_poses.len;
         }
 
         /// WHAT THE JUDGE PLAYS: the chunk policy's slow average (5.6), read with the learner's rule, layout and

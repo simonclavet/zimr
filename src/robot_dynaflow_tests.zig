@@ -58,6 +58,7 @@ const _f32 = zm._f32;
 const _u32 = zm._u32;
 const pow = zm.pow;
 const pi = zm.pi;
+const dot4 = zm.dot4;
 
 /// GENO ON THE DANCE, READY FOR A BLOCK: character 0 two seconds into the dance's 5-15 s stretch, two physics steps a
 /// decision; a normaliser drawn at random (means a tenth, spreads 0.5 to 1.5) with the root target on, as the
@@ -1341,7 +1342,7 @@ test "robot_dynaflow_learner: the chunk policy on the host is the kit's - its fo
         try expect(largest > 0.1);
         try expect(worst_gap == 0);
         if (pass == 0) {
-            _ = try policy.regress(inputs, targets, true);
+            _ = try policy.regress(inputs, targets, true, true);
             for (policy.mirror, policy.network.parameters()) |mirrored, trained| {
                 try expect(mirrored == trained);
             }
@@ -1398,7 +1399,7 @@ test "robot_dynaflow_learner: the chunk policy's file - read back to the bit; an
         number.* = 0.3 * random.floatNorm(f32);
     }
     writer.setWeights(weights);
-    _ = try writer.regress(inputs, targets, true);
+    _ = try writer.regress(inputs, targets, true, true);
     const bytes: []u8 = try writer.encodeFile(gpa, .tracker);
     defer gpa.free(bytes);
     var reader_was_other: bool = false;
@@ -1482,7 +1483,7 @@ test "robot_dynaflow_learner: the chunk policy's average warmed up as N4a's - up
     for (round_keeps, steps_in_round, 0..) |keep, steps, round| {
         @memcpy(before, policy.average);
         for (0..steps) |step| {
-            _ = try policy.regress(inputs, targets, step + 1 == steps);
+            _ = try policy.regress(inputs, targets, true, step + 1 == steps);
         }
         for (policy.average, before, policy.mirror) |averaged, start, trained| {
             const expected: f32 = keep * start + (1 - keep) * trained;
@@ -1497,7 +1498,7 @@ test "robot_dynaflow_learner: the chunk policy's average warmed up as N4a's - up
     defer reader.deinit();
     try reader.readFile(gpa, bytes, .tracker);
     @memcpy(before, reader.average);
-    _ = try reader.regress(inputs, targets, true);
+    _ = try reader.regress(inputs, targets, true, true);
     const steady: f32 = 0.995;
     var read_gap: f32 = 0;
     var moved: f32 = 0;
@@ -1561,7 +1562,7 @@ test "robot_dynaflow_learner: the chunk policy stepped as N4a's - Muon on its hi
     }
     policy.setWeights(weights);
     @memcpy(before, policy.mirror);
-    _ = try policy.regress(inputs, targets, true);
+    _ = try policy.regress(inputs, targets, true, true);
     // Each layer's W, [in][out], then its bias: the first layer's, the hidden matrix's, the head's.
     const first_weights: usize = input_width * hidden;
     const hidden_at: usize = first_weights + hidden;
@@ -1660,6 +1661,31 @@ const DanceLearning = struct {
         learning.fleet.deinit();
         learning.task.deinit();
     }
+};
+
+/// THE NUMBERS A SMALL RUN SHARES WITH N4a's: two chunks a window, a policy a few dozen wide, for the twin.
+const small_shared: dynaflow_trainer.Shared = .{
+    .collect = 6,
+    .policy_hidden = 32,
+    .rows = 16,
+    .policy_rate = 1.0e-3,
+    .policy_average_decay = 0.995,
+    .policy_gradient_clip = 1,
+    .policy_element_clip = 0.1,
+    .policy_beta2 = 0.95,
+    .policy_muon = true,
+    .sigma = 0.1,
+    .filter = 0.25,
+    .stiffness_filter = 0.5,
+    .policy_discount = 0.983,
+    .clip_ratio = 3,
+    .target_step = 0.05,
+    .counts_survival = true,
+    .regression_steps = 8,
+    .root_target = true,
+    .seed = 2612,
+    .critic = false,
+    .critic_options = .{},
 };
 
 test "robot_dynaflow_learner: a round plays each decision from its chunk, and regresses toward its targets (DF4)" {
@@ -4054,29 +4080,7 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
     var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse
         return error.SkipZigTest;
     defer learning.deinit();
-    const shared: dynaflow_trainer.Shared = .{
-        .collect = 6,
-        .policy_hidden = 32,
-        .rows = 16,
-        .policy_rate = 1.0e-3,
-        .policy_average_decay = 0.995,
-        .policy_gradient_clip = 1,
-        .policy_element_clip = 0.1,
-        .policy_beta2 = 0.95,
-        .policy_muon = true,
-        .sigma = 0.1,
-        .filter = 0.25,
-        .stiffness_filter = 0.5,
-        .policy_discount = 0.983,
-        .clip_ratio = 3,
-        .target_step = 0.05,
-        .counts_survival = true,
-        .regression_steps = 8,
-        .root_target = true,
-        .seed = 2612,
-        .critic = false,
-        .critic_options = .{},
-    };
+    const shared: dynaflow_trainer.Shared = small_shared;
     const recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .judge_start_time = 0.9, .judge_steps = 2 };
     const Run: type = dynaflow_trainer.Run(zn_mlp);
     const model: *rbt.Model = &learning.task.imported.model;
@@ -4284,6 +4288,262 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
         _ = player_play.advance(player_actor.actor(), 1);
     }
     try expect(!eql(u8, sliceAsBytes(judge_play.actions), sliceAsBytes(player_play.actions)));
+}
+
+test "robot_dynaflow: the order - its numbers by hand, a take's styles, a stick's path (4.11)" {
+    // A character at (1, 2) that faces +y, ordered to dance and to be at (1, 3) facing -x: one metre ahead of it, its
+    // facing a quarter turn to its left. Then what is not given: zeros.
+    const quarter_turn: f32 = 0.5 * pi;
+    const frame: rbt.Pose = .{ .pos = vec(1, 2, 0.9), .rot = zm.quatFromAxisAngle(vec(0, 0, 1), quarter_turn) };
+    const ahead: dynaflow.PathPoint = .{ .place = vec(1, 3, 0), .heading_rad = pi };
+    var numbers: [dynaflow.order_width]f32 = undefined;
+    dynaflow.orderInto(.{ .style = .dance, .path = @splat(ahead) }, frame, &numbers);
+    for (0..dynaflow.path_times.len) |point| {
+        const wanted = [4]f32{ 1, 0, 0, 1 };
+        for (wanted, numbers[4 * point ..][0..4]) |want, number| {
+            try expectApproxEqAbs(want, number, 1.0e-6);
+        }
+    }
+    try expectEqualSlices(f32, &.{ 1, 1, 0, 0, 0 }, numbers[12..]);
+    dynaflow.orderInto(.{ .style = .rise }, frame, &numbers);
+    try expectEqualSlices(f32, &(@as([13]f32, @splat(0)) ++ [4]f32{ 0, 0, 1, 0 }), &numbers);
+    // A TAKE's STYLES, a tenth of a second a frame: up, a crouch, up, down for 2 s with its lowest at the sixth frame
+    // down, up again, and down to its end.
+    const heads = [_]f32{ 1.5, 1.5, 1.0, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.9, 0.4, 0.2, 0.2, 0.2, 0.1 } ++
+        [_]f32{ 0.3, 0.4, 0.6, 0.8, 1.0, 1.1, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.3 };
+    var styles: [heads.len]dynaflow.Style = undefined;
+    dynaflow.floorStylesInto(.{ .rise_lead_seconds = 0.3, .fall_lead_seconds = 0.2 }, &heads, 0.1, &styles);
+    // The crouch is travel; the floor from two frames before the first down (the ninth frame); the rise from three
+    // before the last low (the fourteenth), to standing (the twenty-first); the last fall the floor's.
+    for (styles, 0..) |style, index| {
+        const wanted: dynaflow.Style = if (index < 7 or (index >= 21 and index < 25))
+            .travel
+        else if (index >= 11 and index < 21)
+            .rise
+        else
+            .floor;
+        try expectEqual(wanted, style);
+    }
+    // A STICK's PATH from rest: 2 m/s asked along +x, taken up over a quarter of a second - a second on, 2 (1 - 0.25
+    // (1 - e^-4)) m; facing +y at first, turned toward +x. Held a second, the path is the velocity's whole.
+    var stick: dynaflow.Steering = .{};
+    const asked: Vec = vec(2, 0, 0);
+    const third_of_a_decision: f32 = 1.0 / 30.0;
+    const led: dynaflow.Path = stick.path(vec(5, 5, 0.9), quarter_turn, asked, third_of_a_decision);
+    try expectApproxEqAbs(@as(f32, 5 + 2 * (1 - 0.25 * (1 - 0.0183156))), led[2].place[0], 1.0e-4);
+    try expectApproxEqAbs(@as(f32, 5), led[2].place[1], 1.0e-5);
+    try expect(led[0].heading_rad < quarter_turn and led[2].heading_rad < 0.1 and led[2].heading_rad > 0);
+    stick.advance(asked, 3);
+    const held: dynaflow.Path = stick.path(vec(0, 0, 0), 0, asked, third_of_a_decision);
+    try expectApproxEqAbs(@as(f32, 2), held[2].place[0], 1.0e-4);
+    // Nobody asking: he stays, facing where he faced.
+    const at_rest: dynaflow.Steering = .{};
+    const stayed: dynaflow.Path = at_rest.path(vec(1, 1, 0), 2.5, splat(0), third_of_a_decision);
+    try expectApproxEqAbs(@as(f32, 1), stayed[2].place[0], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 2.5), stayed[2].heading_rad, 1.0e-6);
+}
+
+test "robot_dynaflow_learner: the order in training - the reference's own future, and a reference pushed too (4.11)" {
+    // Two characters commanded by pose on the dance, its clip labelled a dance, a window that gives no site and the
+    // whole order. THE REFERENCE's ROOT ALONE (`Fleet.referenceRootAt`) is its body's in `referenceOfClock`, placed.
+    // THE ROWS: each character's first chunk reads its order - the path its reference's root takes, worked here from
+    // the whole body's forward kinematics, the dance's bit - and nothing of any site. THE REFERENCE TAKES ITS
+    // CHARACTER's PUSH (`Fleet.slideWithPush`): by hand.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const m: *const rbt.Model = fleet.m;
+    const clip: *const dance.Clip = fleet.clips[0];
+    fleet.placements[1] = .{ .turn_z = @sin(0.35), .turn_w = @cos(0.35), .offset_x = 0.4, .offset_y = -0.2 };
+    var scratch: track.ReferenceScratch = try .init(arena, m);
+    const labels: []dynaflow.Style = try arena.alloc(dynaflow.Style, clip.frame_count);
+    @memset(labels, .dance);
+    const book: dynaflow.OrderBook = .{ .clips = &.{clip}, .styles = &.{labels} };
+    // What each first chunk must read, before the round moves anyone.
+    var wanted: [2][dynaflow.order_width]f32 = undefined;
+    for (&wanted, 0..) |*order_numbers, character| {
+        const data: *const rbt.Data = &fleet.data[character];
+        const root: rbt.Pose = .{
+            .pos = data.body_positions[fleet.root],
+            .rot = data.body_orientations[fleet.root],
+        };
+        const frame: rbt.Pose = dynaflow.headingFrame(root, fleet.root_facing);
+        var path: dynaflow.Path = undefined;
+        for (&path, dynaflow.path_times) |*point, decisions_ahead| {
+            const clock: rbt.ReferenceClock = fleet.clockAhead(character, 2 * decisions_ahead);
+            fleet.referenceOfClock(clip, clock, &scratch);
+            const body: rbt.Pose = dynaflow.bodyPose(scratch.state, fleet.root);
+            const alone: rbt.Pose = fleet.referenceRootAt(0, clock);
+            inline for (0..3) |axis| {
+                try expectApproxEqAbs(body.pos[axis], alone.pos[axis], 1.0e-5);
+            }
+            try expectApproxEqAbs(@as(f32, 1), @abs(dot4(body.rot, alone.rot)), 1.0e-5);
+            const heading_rad: f32 = track.rootHeadingRad(body.rot, fleet.root_facing);
+            point.* = .{ .place = vec(body.pos[0], body.pos[1], 0), .heading_rad = heading_rad };
+        }
+        dynaflow.orderInto(.{ .style = .dance, .path = path }, frame, order_numbers);
+    }
+    var options: learner.Options = DanceLearning.options;
+    options.order_book = book;
+    options.draws = .{
+        .mask_draw = .{ .none_given = 1 },
+        .order_draw = .{ .enabled = true, .style = 1, .path = 1 },
+    };
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    _ = try own.learnRound();
+    const input_width: usize = own.layout.inputWidth();
+    const condition_at: usize = own.layout.conditionAt();
+    const sites_width: usize = dynaflow.conditionWidth(options.times_ahead);
+    try expectEqual(sites_width + dynaflow.order_width, own.layout.condition_width);
+    for (0..2) |chunk| {
+        const character: usize = own.chunk_characters[chunk];
+        const condition: []const f32 = own.rows[chunk * input_width + condition_at ..][0..own.layout.condition_width];
+        for (condition[0..sites_width]) |number| {
+            try expectEqual(@as(f32, 0), number);
+        }
+        for (wanted[character], condition[sites_width..]) |want, number| {
+            try expectApproxEqAbs(want, number, 1.0e-4);
+        }
+        // The path is the dance's, not nothing: some point of it is off the character.
+        try expect(@abs(condition[sites_width + 8]) + @abs(condition[sites_width + 9]) > 1.0e-3);
+    }
+    // THE REFERENCE TAKES THE PUSH TOO, over a third of a second: nothing before any push; at once, half a tenth of a
+    // second ahead, 2 m/s x (1/3 s) x (1 - e^-0.15) along the push; after a second and a half all of it, 2/3 m but for
+    // a hundredth; then no more. Its heading and its clock its own.
+    const third: f32 = 1.0 / 3.0;
+    try expect(!fleet.slideWithPush(0, third, 0.05));
+    fleet.push(0, 2, 0.5 * pi);
+    const clock_before: rbt.ReferenceClock = fleet.clockOf(0);
+    const root_before: rbt.Pose = fleet.referenceRootAt(0, clock_before);
+    try expect(fleet.slideWithPush(0, third, 0.05));
+    const root_soon: rbt.Pose = fleet.referenceRootAt(0, fleet.clockOf(0));
+    try expectApproxEqAbs(root_before.pos[1] + 2 * third * (1 - 0.8607080), root_soon.pos[1], 1.0e-4);
+    try expectApproxEqAbs(root_before.pos[0], root_soon.pos[0], 1.0e-4);
+    fleet.decisions_since_push[0] = 45;
+    try expect(fleet.slideWithPush(0, third, 0.05));
+    const root_after: rbt.Pose = fleet.referenceRootAt(0, fleet.clockOf(0));
+    try expectApproxEqAbs(root_before.pos[1] + 2 * third * (1 - 0.0095617), root_after.pos[1], 1.0e-4);
+    try expectEqual(root_before.pos[2], root_after.pos[2]);
+    try expectApproxEqAbs(@as(f32, 1), @abs(dot4(root_before.rot, root_after.rot)), 1.0e-6);
+    try expectEqual(clock_before.head, fleet.clockOf(0).head);
+    fleet.decisions_since_push[0] = 60;
+    try expect(fleet.slideWithPush(0, third, 0.05));
+    try expect(!fleet.slideWithPush(0, third, 0.05));
+}
+
+test "robot_dynaflow_trainer: a body fallen in physics rises by the clip's get-up nearest its pose (4.11)" {
+    // The dance's clip, 60 of its frames labelled a rise, and one "fall" that lies exactly as frame 241 of them does:
+    // the nearest rise is that frame. An episode begun on it: the joints the fall's, the reference that frame, its root
+    // over the character's, and the filter holding the pose it lies in.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const clip: *const dance.Clip = fleet.clips[0];
+    const labels: []dynaflow.Style = try arena.alloc(dynaflow.Style, clip.frame_count);
+    @memset(labels, .dance);
+    @memset(labels[210..270], .rise);
+    const book: dynaflow.OrderBook = .{ .clips = &.{clip}, .styles = &.{labels} };
+    const lying_frame: usize = 241;
+    var starts = [_]usize{lying_frame};
+    const falls: dynaflow_trainer.LimpFalls = .{ .clip = clip.*, .starts = &starts, .highest_head = 1.5 };
+    const poses: []track.FallenPose = (try dynaflow_trainer.fallenPoses(arena, fleet, falls, book)).?;
+    try expectEqual(@as(usize, 1), poses.len);
+    try expectEqual(lying_frame, poses[0].frame);
+    // A metre off and turned, the fall the same body: the same rise.
+    fleet.startOnFallenPose(1, poses[0]);
+    const data: *const rbt.Data = &fleet.data[1];
+    try expectEqualSlices(f32, poses[0].positions, data.joint_positions);
+    try expectEqual(@as(u32, lying_frame), fleet.frame[1]);
+    const reference_root: rbt.Pose = fleet.referenceRootAt(0, fleet.clockOf(1));
+    try expectApproxEqAbs(data.body_positions[fleet.root][0], reference_root.pos[0], 1.0e-4);
+    try expectApproxEqAbs(data.body_positions[fleet.root][1], reference_root.pos[1], 1.0e-4);
+    // No clip that rises: no falls to begin on.
+    @memset(labels, .dance);
+    try expect(try dynaflow_trainer.fallenPoses(arena, fleet, falls, book) == null);
+}
+
+test "robot_lab: a character that obeys - sent, dancing, down - is ordered so, whatever state he is in (4.11)" {
+    // A policy that reads orders, a round trained, written as a player and shown obeying (`lab.ChunkShow.Episodes.
+    // ordered`): sent along +x, his order is to travel and its path leads there; nobody sending him, the box ticked, to
+    // dance; knocked down, to rise, whoever sends him - and nothing ends his episode. Two orders, two chunks: the
+    // actor reads them.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const recipe: dynaflow_trainer.Recipe = .{
+        .enabled = true,
+        .command = .pose,
+        .draws = .{ .order_draw = .{ .enabled = true } },
+    };
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var run: Run = (try Run.init(
+        testing_allocator,
+        &pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        robot_geno.tracking_task,
+        recipe,
+        small_shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer run.deinit();
+    _ = try run.learnRound();
+    const bytes: []u8 = try run.encodePlayer(testing_allocator);
+    defer testing_allocator.free(bytes);
+    var player: dynaflow_trainer.Player = try .read(testing_allocator, bytes);
+    defer player.deinit(testing_allocator);
+    try expect(player.readsOrders());
+    const base: track.Fleet.Options = .{
+        .envs = 1,
+        .task = robot_geno.tracking_task,
+        .body_names = learning.fleet.options.body_names,
+    };
+    const clip: *const dance.Clip = learning.fleet.clips[0];
+    var show: lab.ChunkShow =
+        try .start(arena, model, clip, 120, &player, base, player.trackingSettings(), .ordered);
+    defer show.end();
+    show.wish = .{ .velocity = vec(1.2, 0, 0), .dances = true };
+    show.decide();
+    const sent: dynaflow.Order = show.orders[0];
+    try expectEqual(dynaflow.Style.travel, sent.style.?);
+    const root: usize = show.fleet.root;
+    try expect(sent.path.?[2].place[0] > sent.path.?[0].place[0] + 0.3);
+    const sent_chunk: []f32 = try arena.dupe(f32, show.chunk_actor.chunks);
+    show.wish = .{ .dances = true };
+    show.decide();
+    try expectEqual(dynaflow.Style.dance, show.orders[0].style.?);
+    try expect(show.orders[0].path == null);
+    // Two characters that stand alike, one sent and one dancing, draw unlike chunks.
+    var dancing: lab.ChunkShow =
+        try .start(arena, model, clip, 120, &player, base, player.trackingSettings(), .ordered);
+    defer dancing.end();
+    dancing.wish = .{ .dances = true };
+    dancing.decide();
+    try expect(!eql(u8, sliceAsBytes(sent_chunk), sliceAsBytes(dancing.chunk_actor.chunks)));
+    // Knocked down.
+    show.wish = .{ .velocity = vec(1.2, 0, 0) };
+    show.fleet.push(0, 6, 0.3);
+    var decisions_to_fall: usize = 0;
+    while (!show.is_rising and decisions_to_fall < 120) : (decisions_to_fall += 1) {
+        show.decide();
+    }
+    try expect(show.is_rising);
+    try expectEqual(dynaflow.Style.rise, show.orders[0].style.?);
+    try expect(show.fleet.steps[0] > 1 and !show.fleet.dones[0]);
+    try expect(show.fleet.data[0].body_positions[root][2] < show.obeying.?.up_height);
 }
 
 test "robot_dynaflow_trainer: the page's shove probe - the night's control shoved while it tracks, and its get-ups" {

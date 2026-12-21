@@ -577,8 +577,48 @@ and by a button (the trainer's push: a speed in a direction).
   directions each - how many recover their tracking): the "pushed just a bit" read run beside run. THE BARS (the
   recipes' heads): readings - the recovery probe, G2's pushed line, the get-ups from limp falls and from lying, G2's
   5-step line and the tracking, each beside N15-1's.
-  N1 OPEN, asked: the night as proposed (RECOMMENDED - one change a run against a known control, Simon's push reactions
-     first); or the paper's flow times (B8, deferred twice) in place of run 3.
+  N1 ANSWERED Dec 21, 16:25, by another goal: ONE run for one policy (4.11). These three never ran; their recipes stay.
+
+4.11 THE SIXTEENTH NIGHT, AS SIMON SET IT (Dec 21: "The goal now is to train tonight one very powerfull dynaflow+ model
+  that can both get up from falls, resist perturbations, dance randomly when we toggle a checkbox, and walk in a desired
+  direction when we use wasd or left stick on a controler. Look at the plan. What is missing to achieve that? Do we have
+  all on gpu with nablaengine? Do we have all the pieces ready? We still have 5 hours before we launch this run. Make it
+  count").
+  WHAT WAS MISSING:
+    TO BE TOLD ANYTHING. The condition was six sites 0.13 s ahead: no way to say "go there" or "dance". BUILT: THE ORDER
+      (`dynaflow.Order`, 17 numbers after the sites) - a STYLE (dance, travel, rise, floor) and the PATH of the next
+      second (where the root is and which way it faces a third, two thirds and one second on, motion matching's three
+      times). In training each frame's own, read off its clip's future (`referenceOrder`: hindsight, no reward), the
+      style given 80% of the time, the path half of it, no site at all in half the windows. At play a user's: a
+      checkbox's style, a stick's path from where he stands (`dynaflow.Steering`). Down, his order is to rise, whatever
+      the user asks. Track N's navigator, a second ahead instead of several.
+    THE DATA. The minute holds 11 s of walking: BUILT nothing, listed: walk1, run1, run2 (LAFAN1; stops, turns, 0.2 to
+      4 m/s), dance2 subjects 3 and 5 (never on the floor), the five fall-and-get-up takes - 63 minutes with their
+      mirrors, each frame's style from its take's name or its head's height (`floorStylesInto`).
+    GET-UPS FROM REAL FALLS. BUILT: a fifth of the episodes begun on one of 256 bodies fallen limp in Geno's own
+      physics, its reference the takes' get-up nearest its pose, placed on it (`fallenPoses`, `track.FallenPose`).
+    SHOVES THAT TEACH. Episodes end half a metre off the reference, so a push past 1.5 m/s ended the lesson. BUILT: THE
+      REFERENCE TAKES THE PUSH TOO (`Fleet.slideWithPush`): it slides as far as a body absorbing it over 0.35 s would.
+      TRIED FIRST, AND WORSE, 160 rounds each: the reference brought under him wherever he went (T a decision DOWN from
+      2.3 to 1.8 - he stood anyhow), or for a second after each push (flat at 2.5); the control's rule 2.98, the slide
+      3.00.
+    A JUDGE FOR EACH. G2's rollouts ordered to dance; the get-ups ordered to rise; and STEERING (`Run.judgeSteering`):
+      from noise, round four turns and a stop at a walk and at a run - falls, the speed along the way sent and across
+      it, how far from it he faces.
+  ON THE GPU? NO - said plainly. The exact gradient runs on the 5060 for N4a's tracker alone (C1 to C3d, to the bit),
+    at the CPU's own pace; DynaFlow+'s learner walks back only the CPU's fleet (the recipe refuses `.device`), and the
+    GPU trains its network. What was gained instead, on the CPU, every number the same (the fifteenth night's control's
+    dry run equal to the last digit):
+        a round of N15-1's recipe     rows     policy    physics    walk back    regression    in all
+        this morning                  399 ms   222 ms    764 ms     970 ms       ~200 ms       2.5 s
+        a reference evaluated without its dynamics, rows and forward on the fleet's threads, characters shared out as
+        threads finish them, a trainer in ReleaseFast (`-Dtrainer-fast`)
+                                      18 ms    47 ms     416 ms     568 ms       214 ms        1.26 s
+    G5 (DynaFlow+ on the device) stays the plan's, after A5's workgroup a world.
+  THE RECIPE: `recipes/sixteenth_night/one_policy/01_one_policy.zon`, its bars in its head; launcher `run_sixteenth.bat`,
+    queue `night16_one`, about 9.5 hours to 07:00.
+  THE PAGE (geno_lab, `ChunkMode.steer`): W A S D or a left stick or a thumb, a "dance" box, a push, a noise slider
+    (`ActorSettings.noise_share`: less is steadier) - the morning's, with the night's policy.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section

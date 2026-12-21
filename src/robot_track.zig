@@ -81,6 +81,8 @@ const rmx = @import("robot_maximal.zig");
 
 const Allocator = std.mem.Allocator;
 const Vec = zm.Vec;
+const maxInt = zm.maxInt;
+const exp = zm.exp;
 const Quat = zm.Quat;
 const vec = zm.vec;
 const splat = zm.splat;
@@ -3074,6 +3076,40 @@ pub const StepRecording = struct {
     measures_decision_end: bool = true,
 };
 
+/// A FLEET's CHARACTERS SHARED AMONG ITS THREADS, a few at a time as each thread finishes the ones it had: a character
+/// in contact costs several times one in the air, so equal shares handed out at the start leave every thread waiting
+/// for the unluckiest at each physics step. What a character's work writes is its own and its thread's scratch, so
+/// who does it changes no number.
+pub const CharacterQueue = struct {
+    count: usize,
+    next: std.atomic.Value(usize) = .init(0),
+
+    /// The characters taken at once: few enough to even out, enough that the counter is not what the threads do.
+    const taken_at_once: usize = 4;
+
+    /// CHARACTERS [`first`, `end`), a queue's taking.
+    pub const Taken = struct { first: usize, end: usize };
+
+    /// The next characters, no other thread's - or null, none left.
+    pub fn take(queue: *CharacterQueue) ?Taken {
+        const first: usize = queue.next.fetchAdd(taken_at_once, .monotonic);
+        if (first >= queue.count) {
+            return null;
+        }
+        return .{ .first = first, .end = @min(first + taken_at_once, queue.count) };
+    }
+};
+
+/// A BODY FALLEN IN GENO's OWN PHYSICS, FOR A FALLEN START (`Fleet.fallen_poses`): the coordinates and velocities it
+/// begins with - a limp fall's, a lie no take holds - and the moment of a clip it is to rise by, a take's get-up from
+/// the pose nearest its own.
+pub const FallenPose = struct {
+    positions: []const f32,
+    velocities: []const f32,
+    clip: usize,
+    frame: usize,
+};
+
 /// WHICH FRAMES A FLEET's METRES ARE MEASURED FROM (`Fleet.Options.metres_from`, `rbt.metresScale`): its standing
 /// root height is the median of its clips' root heights - over EVERY FRAME, or over its STANDING FRAMES alone, those
 /// whose root is at half its highest height or more (`standingRootHeights`). The median shrugs off a few lying frames,
@@ -3381,6 +3417,15 @@ pub const Fleet = struct {
     /// starts). A device's tables hold the same entries in the same order (robotgpu's `ClipPoses.lying_frames`).
     fallen_starts: u64 = 0,
     lying_frames: []const rbt.LyingFrame = &.{},
+    /// EACH CHARACTER's LAST PUSH (`push`) in its episode: the decisions since - the most a count holds before any -
+    /// the velocity it gave, along the floor, and the share of its way the reference has slid (`slideWithPush`).
+    decisions_since_push: []u32,
+    push_velocities: [][2]f32,
+    push_slid: []f32,
+    /// THE FALLEN STARTS FROM PHYSICS (`FallenPose`), the caller's, given after `init`: where there are any, a fallen
+    /// episode begins on one of them with its own get-up for a reference, in place of a lying frame under the episode's
+    /// drawn moment. None: as before.
+    fallen_poses: []const FallenPose = &.{},
     /// THE RETURN LANE's COUNTS: each character's episode's kind of start (`rbt.StartKind`) - its restart's, or a
     /// device's as its host makes the draw again (`robotgpu_host.countTrainerDecisions`) - and the returns of the
     /// drifted and the fallen episodes, among `returns`.
@@ -3657,6 +3702,9 @@ pub const Fleet = struct {
             .steps_since_loss = undefined,
             .returned = undefined,
             .watched_push_left = undefined,
+            .decisions_since_push = undefined,
+            .push_velocities = undefined,
+            .push_slid = undefined,
         };
         fleet.arena = ArenaAllocator.init(gpa);
         errdefer fleet.arena.deinit();
@@ -3733,6 +3781,9 @@ pub const Fleet = struct {
             .steps_since_loss = try owned.alloc(u32, options.envs),
             .returned = try owned.alloc(bool, options.envs),
             .watched_push_left = try owned.alloc(u32, options.envs),
+            .decisions_since_push = try owned.alloc(u32, options.envs),
+            .push_velocities = try owned.alloc([2]f32, options.envs),
+            .push_slid = try owned.alloc(f32, options.envs),
             .next_segment = 0,
             .push_top = .startingWith(options.pushes.full_hours, options.pushes.take_off_seconds),
             .pushes_given = 0,
@@ -4087,6 +4138,13 @@ pub const Fleet = struct {
         self.start_groups[env] = self.groupOfNewEpisode(env, drawn_half);
         // A FALLEN START: the character as a lying frame lies, the episode's drawn moment its reference, placed on it
         // - and nothing more, neither pushed nor drifted.
+        if (kind == .fallen and self.fallen_poses.len > 0) {
+            const pose_count: u32 = @intCast(self.fallen_poses.len);
+            const drawn_pose: u32 = rbt.drawLyingFrame(self.draw_seed, world, episode, pose_count);
+            self.startOnFallenPose(env, self.fallen_poses[drawn_pose]);
+            self.countStart(env, .fallen);
+            return;
+        }
         if (kind == .fallen) {
             const lying_count: u32 = @intCast(self.lying_frames.len);
             const lying_entry: u32 = rbt.drawLyingFrame(self.draw_seed, world, episode, lying_count);
@@ -4600,6 +4658,7 @@ pub const Fleet = struct {
         self.return_streaks[env] = 0;
         // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
         self.watched_push_left[env] = 0;
+        self.decisions_since_push[env] = maxInt(u32);
         // The filter starts at rest: a tracker's servo aims at the reference until the policy has spoken. A fleet
         // commanded by pose begins where its character stands: the joints' numbers applied become the pose command of
         // the start pose (`rbt.poseCommandsOf`), its servo holding the body where the start placed it - a pose command
@@ -4607,6 +4666,15 @@ pub const Fleet = struct {
         // action rate's, and what the first decision's choice is blended into, `actionBefore`). Commanded from the
         // body's own pose, the action before is a move of nothing: zero. The device's `start_pose_commands` begins a
         // world so. The limbs' stiffnesses start at zero in every form.
+        self.commandStartPose(env);
+        self.effort_sums[env] = .{};
+        self.segment[env] = self.next_segment;
+        self.next_segment += 1;
+    }
+
+    /// CHARACTER `env`'s FILTERS AT ITS EPISODE's START, from the pose it stands in (`startEpisodeAt` says why): at
+    /// rest for a tracker, the start pose's command for a fleet commanded by pose.
+    fn commandStartPose(self: *Fleet, env: usize) void {
         const action_size: usize = self.action_width;
         const previous: []f32 = self.previous_actions[env * action_size ..][0..action_size];
         const applied: []f32 = self.applied_actions[env * action_size ..][0..action_size];
@@ -4622,9 +4690,20 @@ pub const Fleet = struct {
                 @memcpy(previous[0..joint_numbers], applied[0..joint_numbers]);
             }
         }
-        self.effort_sums[env] = .{};
-        self.segment[env] = self.next_segment;
-        self.next_segment += 1;
+    }
+
+    /// AN EPISODE BEGUN ON A BODY FALLEN IN PHYSICS (`FallenPose`): the episode begun at the get-up's moment
+    /// (`startEpisodeAt`), then the character put where the fall left it, moving as it moved, its filters holding that
+    /// pose - and its reference, the get-up, placed on it (`placeReferenceOnCharacter`).
+    pub fn startOnFallenPose(self: *Fleet, env: usize, fallen: FallenPose) void {
+        self.startEpisodeAt(env, fallen.clip, fallen.frame);
+        const data: *rbt.Data = &self.data[env];
+        @memcpy(data.joint_positions, fallen.positions);
+        @memcpy(data.joint_velocities, fallen.velocities);
+        data.stage = .stale;
+        rbt.forward(self.m, data);
+        self.commandStartPose(env);
+        self.placeReferenceOnCharacter(env, fallen.clip, fallen.frame);
     }
 
     /// What the policy sees for every environment: the simulated character and the reference it is
@@ -4666,7 +4745,12 @@ pub const Fleet = struct {
             clip.frame_time,
         );
         d.stage = .stale;
-        rbt.forward(self.m, d);
+        // The bodies' poses and velocities alone, not the dynamics (`rbt.forward`): the same numbers to the bit, and a
+        // reference is evaluated for every character at every decision (Dec 21: the mass matrix, its factorisation and
+        // the constraints were most of a learner's serial time).
+        rbt.kinematics(self.m, d);
+        rbt.comPos(self.m, d);
+        rbt.comVel(self.m, d);
         stateOf(self.m, d, out);
     }
 
@@ -5879,7 +5963,7 @@ pub const Fleet = struct {
     }
 
     /// Every character's physics step (`driveOnce`), `decision_steps_taken` of the decision's physics steps behind it:
-    /// split into `drive_scratches.len` tasks of consecutive characters run on `physics_io`'s threads and waited for,
+    /// taken from a queue by `drive_scratches.len` tasks on `physics_io`'s threads (`CharacterQueue`) and waited for,
     /// or - without threads, or with one task - in one loop here. A character's collision world failing is flagged
     /// (`drive_failed`) for the step to report.
     fn driveEveryCharacter(
@@ -5897,15 +5981,27 @@ pub const Fleet = struct {
             driveCharacters(self, 0, envs, actions, decision_steps_taken, 0);
             return;
         }
+        var queue: CharacterQueue = .{ .count = envs };
         var group: Io.Group = .init;
         for (0..task_count) |task| {
-            const first: usize = task * envs / task_count;
-            const end: usize = (task + 1) * envs / task_count;
-            group.async(io, driveCharacters, .{ self, first, end, actions, decision_steps_taken, task });
+            group.async(io, driveFromQueue, .{ self, &queue, actions, decision_steps_taken, task });
         }
         group.await(io) catch |err| {
             assertUnreachable(@src(), "the physics' tasks were canceled: {s}", .{@errorName(err)});
         };
+    }
+
+    /// One of `driveEveryCharacter`'s tasks: the queue's characters driven in `task`'s scratch until none is left.
+    fn driveFromQueue(
+        self: *Fleet,
+        queue: *CharacterQueue,
+        actions: []const f32,
+        decision_steps_taken: u32,
+        task: usize,
+    ) void {
+        while (queue.take()) |taken| {
+            driveCharacters(self, taken.first, taken.end, actions, decision_steps_taken, task);
+        }
     }
 
     /// WHERE A SERVO AIMS FROM AT `clock` (`ReferenceAim`): the clock's playhead, its blend and the clip the blend
@@ -6345,6 +6441,9 @@ pub const Fleet = struct {
         // policy's features read before the next step - is recomputed at once, so no reader sees the motion from
         // before the push (the device observes before it acts, to the same end).
         rbt.forward(self.m, character_data);
+        self.decisions_since_push[env] = 0;
+        self.push_velocities[env] = .{ velocity_change_x, velocity_change_y };
+        self.push_slid[env] = 0;
         self.segment[env] = self.next_segment;
         self.next_segment += 1;
     }
@@ -6551,6 +6650,48 @@ pub const Fleet = struct {
         const time: rbt.ClipTime = head.clipTime(last_frame);
         const roots: []const rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
         return rbt.poseBetween(roots[time.frame], roots[time.nextFrame()], time.phase);
+    }
+
+    /// THE REFERENCE's ROOT AT THE CLOCK `clock`, PLACED: clip `clip_index`'s root where the clock's playhead stands
+    /// (`clipRootAt`) under its placement - what `referenceOfClock` gives the root's body, without the other bodies.
+    /// Not through a blend.
+    pub fn referenceRootAt(
+        self: *const Fleet,
+        clip_index: usize,
+        clock: rbt.ReferenceClock,
+    ) rbt.Pose {
+        assertf(!clock.blend.isBlending(), @src(), "a reference's root alone through a blend", .{});
+        return clock.placement.placePose(self.clipRootAt(clip_index, clock.head));
+    }
+
+    /// THE REFERENCE TAKES CHARACTER `env`'s PUSH TOO: moved along the floor the way the push went, as far as a body
+    /// that absorbs it over `absorb_seconds` has gone `seconds_ahead` from now - v tau (1 - e^(-t / tau)) in all, a
+    /// third of a metre for 1 m/s over a third of a second, a metre for 3 - its heading, its clock and its motion as
+    /// they were. A pushed character is then held to a stumble a body can make, not to a spot on the floor it was
+    /// driven off: a reference left where it was ends the episode of any push past 1.5 m/s at half a metre, and one
+    /// brought under its character wherever it went taught it to stand anyhow (Dec 21: T a decision flat at 2.5 over
+    /// 160 rounds, or down to 1.8, where it rises to 3.0). Between chunks alone, for a learner that reads a chunk's
+    /// target once. Returns whether it was moved.
+    pub fn slideWithPush(
+        self: *Fleet,
+        env: usize,
+        absorb_seconds: f32,
+        seconds_ahead: f32,
+    ) bool {
+        const was_pushed: bool = self.decisions_since_push[env] != maxInt(u32);
+        const slid_before: f32 = self.push_slid[env];
+        const whole_enough: f32 = 0.995;
+        if (!was_pushed or slid_before >= whole_enough) {
+            return false;
+        }
+        const decision_seconds: f32 = _f32(self.options.decide_every) * self.m.opt.timestep;
+        const seconds: f32 = _f32(self.decisions_since_push[env]) * decision_seconds + seconds_ahead;
+        const slid: f32 = 1 - exp(-seconds / absorb_seconds);
+        const further: f32 = absorb_seconds * (slid - slid_before);
+        self.push_slid[env] = slid;
+        self.placements[env].offset_x += further * self.push_velocities[env][0];
+        self.placements[env].offset_y += further * self.push_velocities[env][1];
+        return true;
     }
 
     /// The blends as a decision draws them (`rbt.drawBlend`), in physics steps and frames: a blend's steps; the most
@@ -6774,6 +6915,7 @@ pub const Fleet = struct {
             self.advanceReferenceFrame(env);
             self.steps[env] += 1;
             self.steps_total += 1;
+            self.decisions_since_push[env] +|= 1;
             stateOf(self.m, d, &self.sim_state);
             self.referenceAt(clip, env);
             // The decision's end kept for its backward, before any restart replaces the state (`StepRecording`), where
