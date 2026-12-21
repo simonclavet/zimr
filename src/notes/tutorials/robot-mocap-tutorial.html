@@ -32497,6 +32497,28 @@ pub const NetworkFile = struct {
         return stored;
     }
 
+    /// BLOCK `name`'s SHAPE AS THE FILE STORES IT, into `out_shape` - for a reader that takes its sizes from the file
+    /// rather than asks for them (a page's player of a chunk policy, `robot_dynaflow_trainer.Player`). A count the
+    /// stored shape does not hold reads as zero, as `isShapeAskedFor` reads it: a shape grows at its end. The error
+    /// where the file holds no block of that name, or a shape of more counts than `out_shape` takes (`ReadError`).
+    pub fn readShape(
+        bytes: []const u8,
+        name: []const u8,
+        out_shape: []u32,
+    ) ReadError!void {
+        const maybe_stored: ?StoredBlock = try StoredBlocks.find(bytes, name);
+        const stored: StoredBlock = maybe_stored orelse return error.BlockMissing;
+        const number_bytes: usize = @sizeOf(u32);
+        const stored_count: usize = stored.shape_bytes.len / number_bytes;
+        if (stored_count &gt; out_shape.len) {
+            return error.BlockShapeDiffers;
+        }
+        @memset(out_shape, 0);
+        for (out_shape[0..stored_count], 0..) |*shape_number, index| {
+            shape_number.* = readInt(u32, stored.shape_bytes[index * number_bytes ..][0..4], .little);
+        }
+    }
+
     /// HOW MANY NUMBERS BLOCK `name` HOLDS, where the file holds a block of that name whose shape is `shape`, number
     /// for number - for a block whose length is its data's own, a recording's as long as what it recorded, read
     /// before its numbers (`readBlock`). Otherwise the error says which failed (`ReadError`).
