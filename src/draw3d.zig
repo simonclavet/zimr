@@ -4726,6 +4726,8 @@ pub fn trianglesFromMesh(
     const vc: usize = @intCast(mesh.vertexCount);
     const tc: usize = @intCast(mesh.triangleCount);
     const verts: [*]const f32 = mesh.vertices;
+    const has_normals: bool = mesh.normals != null;
+    const norms: [*]const f32 = if (has_normals) mesh.normals else verts;
     var out: ArrayList(bvtree.Triangle) = .empty;
     errdefer out.deinit(gpa);
     try out.ensureTotalCapacity(gpa, tc);
@@ -4742,6 +4744,18 @@ pub fn trianglesFromMesh(
             .v0 = vec(verts[idx0 * 3 + 0], verts[idx0 * 3 + 1], verts[idx0 * 3 + 2]),
             .v1 = vec(verts[idx1 * 3 + 0], verts[idx1 * 3 + 1], verts[idx1 * 3 + 2]),
             .v2 = vec(verts[idx2 * 3 + 0], verts[idx2 * 3 + 1], verts[idx2 * 3 + 2]),
+            .n0 = if (has_normals)
+                safeNormalize3(vec(norms[idx0 * 3 + 0], norms[idx0 * 3 + 1], norms[idx0 * 3 + 2]), vec(0, 1, 0))
+            else
+                vec(0.0, 0.0, 0.0),
+            .n1 = if (has_normals)
+                safeNormalize3(vec(norms[idx1 * 3 + 0], norms[idx1 * 3 + 1], norms[idx1 * 3 + 2]), vec(0, 1, 0))
+            else
+                vec(0.0, 0.0, 0.0),
+            .n2 = if (has_normals)
+                safeNormalize3(vec(norms[idx2 * 3 + 0], norms[idx2 * 3 + 1], norms[idx2 * 3 + 2]), vec(0, 1, 0))
+            else
+                vec(0.0, 0.0, 0.0),
             .prim_id = @intCast(out.items.len),
             .material_id = material_id,
         });

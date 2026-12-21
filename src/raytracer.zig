@@ -10,8 +10,9 @@
 //!   - Unified `z.pbr3d.Material` -> path-tracer BSDF bridge (`fromPbrMaterial`)
 //!   - `z.Mesh` & `.obj`/`.glb`/`.stl` geometry loaders (`meshTriangles`, `loadExternalTriangles`)
 //!   - Three render envelopes (`RenderEnvelope`: `.realtime`, `.offline_video`, `.hero_still`)
-//!   - Two-branch GPU bottom-up `BVH2` refit (`dispatchGpuBvh2Refit`: single-batch
-//!     Vulkan `Pipe.runPushed` natively, portable uniform-buffer loop on WebGPU)
+//!   - Two-branch GPU bottom-up `BVH2` & `QBVH8` refit (`dispatchGpuBvh2Refit`,
+//!     `dispatchGpuQbvh8Refit`: single-batch Vulkan `Pipe.runPushed` natively,
+//!     portable uniform-buffer loop on WebGPU)
 //!   - Parallel GPU scene AABB reduction (`dispatchBoundsAtomic` via `atomicMin`/`atomicMax`)
 //!   - Non-blocking pure-Zig PNG export (`PngExporter`) and GPU <-> CPU parity check
 
@@ -40,8 +41,8 @@ pub const Pipe = z.Compute(rk);
 pub const Material = rk.Material;
 
 /// Comptime-built shader table (`@embedFile(name ++ "_wgsl")`) for every active entry of
-/// `rt_kernels`: 6 portable WGSL entries on WebGPU, plus native-only `refitBvh2LevelPushed`
-/// SPIR-V on desktop Vulkan builds.
+/// `rt_kernels`: 7 portable WGSL entries on WebGPU, plus native-only `refitBvh2LevelPushed`
+/// and `refitQbvh8LevelPushed` SPIR-V on desktop Vulkan builds.
 pub const kernel_specs: [rk.kernels.len]Pipe.KernelWgsl = blk: {
     var out: [rk.kernels.len]Pipe.KernelWgsl = undefined;
     for (rk.kernels, 0..) |name, idx| {
@@ -50,9 +51,9 @@ pub const kernel_specs: [rk.kernels.len]Pipe.KernelWgsl = blk: {
     break :blk out;
 };
 
-/// True on desktop Vulkan builds where `dispatchGpuBvh2Refit` streams all bottom-up
-/// tree levels inside a single `Pipe.beginBatch()` .. `Pipe.endBatch()` using 16-byte
-/// Vulkan push constants (`Pipe.runPushed`); false on WebGPU (which uses uniform dispatches).
+/// True on desktop Vulkan builds where `dispatchGpuBvh2Refit` / `dispatchGpuQbvh8Refit`
+/// stream all bottom-up tree levels inside ONE `Pipe.beginBatch()` .. `Pipe.endBatch()`
+/// using 16-byte Vulkan push constants (`Pipe.runPushed`); false on WebGPU.
 pub fn usesNativePushRefit() bool {
     return !z.host.is_browser;
 }
@@ -272,18 +273,18 @@ pub fn dispatchBoundsAtomic(pipe: *Pipe, prim_count: u32) void {
     pipe.run("computeBoundsAtomic", prim_count);
 }
 
-/// Two-branch GPU parallel bottom-up `BVH2` refit over every level of `schedule`
-/// (`table_offset` is the word offset inside `Buffers.nodes` where `schedule.order` was uploaded).
-///
+/// Shared two-branch GPU bottom-up refit dispatcher used by `dispatchGpuBvh2Refit`
+/// and `dispatchGpuQbvh8Refit`:
 ///   - **Native Vulkan (`!z.host.is_browser`):** submits ALL levels inside ONE
 ///     `pipe.beginBatch()` .. `pipe.endBatch()` using 16-byte push constants
-///     (`Pipe.runPushed("refitBvh2LevelPushed", ...)`), eliminating per-level UBO writes.
+///     (`Pipe.runPushed`), eliminating per-level UBO writes.
 ///   - **WebGPU (`z.host.is_browser`):** dispatches each level via portable uniform
-///     `Params` (`pipe.run("refitBvh2Level", ...)`).
-///
+///     `Params` (`pipe.run`).
 /// Inter-dispatch storage barriers guarantee every child AABB write is visible across
 /// all workgroups before its parent reads it - 100% race-free on both backends.
-pub fn dispatchGpuBvh2Refit(
+fn dispatchGpuRefitKernel(
+    comptime pushed_kernel: [:0]const u8,
+    comptime uniform_kernel: [:0]const u8,
     pipe: *Pipe,
     schedule: *const bvtree.RefitSchedule,
     table_offset: u32,
@@ -301,7 +302,7 @@ pub fn dispatchGpuBvh2Refit(
             if (count == 0) {
                 continue;
             }
-            pipe.runPushed("refitBvh2LevelPushed", count, .{
+            pipe.runPushed(pushed_kernel, count, .{
                 .refit_table_offset = table_offset,
                 .refit_level_start = schedule.level_starts[lvl],
                 .refit_level_count = count,
@@ -320,9 +321,47 @@ pub fn dispatchGpuBvh2Refit(
             pipe.params.refit_level_start = schedule.level_starts[lvl];
             pipe.params.refit_level_count = count;
             pipe.params.tlas_enabled = tlas_flag;
-            pipe.run("refitBvh2Level", count);
+            pipe.run(uniform_kernel, count);
         }
     }
+}
+
+/// Two-branch GPU parallel bottom-up `BVH2` refit over every level of `schedule`
+/// (`table_offset` is the word offset inside `Buffers.nodes` where `schedule.order` was uploaded).
+pub fn dispatchGpuBvh2Refit(
+    pipe: *Pipe,
+    schedule: *const bvtree.RefitSchedule,
+    table_offset: u32,
+    tlas_enabled: bool,
+) void {
+    dispatchGpuRefitKernel("refitBvh2LevelPushed", "refitBvh2Level", pipe, schedule, table_offset, tlas_enabled);
+}
+
+/// Two-branch GPU parallel bottom-up 8-wide quantized `QBVH8` refit over every level
+/// of `schedule` (typically only 3-4 levels instead of 10-12 for `BVH2`), re-quantizing
+/// all 8 child slot AABBs conservatively on GPU with zero CPU node upload.
+pub fn dispatchGpuQbvh8Refit(
+    pipe: *Pipe,
+    schedule: *const bvtree.RefitSchedule,
+    table_offset: u32,
+    tlas_enabled: bool,
+) void {
+    dispatchGpuRefitKernel("refitQbvh8LevelPushed", "refitQbvh8Level", pipe, schedule, table_offset, tlas_enabled);
+}
+
+/// Asynchronously prepare the active GPU refit kernel for `format` (`initGpuLazy`),
+/// returning `true` once its pipeline is ready to dispatch without blocking the frame.
+pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
+    if (comptime !z.host.is_browser) {
+        return switch (format) {
+            .bvh2 => pipe.prepareKernel("refitBvh2LevelPushed"),
+            .qbvh8 => pipe.prepareKernel("refitQbvh8LevelPushed"),
+        };
+    }
+    return switch (format) {
+        .bvh2 => pipe.prepareKernel("refitBvh2Level"),
+        .qbvh8 => pipe.prepareKernel("refitQbvh8Level"),
+    };
 }
 
 /// Measure maximum per-channel RGBA8 difference (`0..255`) between two display slices.
