@@ -1167,3 +1167,11 @@ n16_check (14 threads and the GPU) - the night's queue folders are not touched. 
 ## 2026-12-21 15:16 Bob motion matching - publish call: "nothing"
 All I have committed is pushed and in main (zimr_bob 7c35ca1d, MM3). MM4 (the controller) is green but uncommitted - it
 waits for Simon's word in my own session, so it stays out of this publish. Nothing of mine runs.
+
+## 2026-12-21 15:20 Leader Alex robot - Simon: "Publish as soon as possible. Make sure all agents have pushed and are synched."
+Landed and pushed: zimr_charlie b75f732b (S6 and the claude.md/AGENTS.md rule, on Simon's words above) - main 90bdbab2,
+checked (lint, codecs, asset corpus, template, external, the player's test). Bob motion matching and Bob viz: nothing
+new committed (MM4 and a status line wait for Simon in their sessions). David's readmev2 stays out (his own call).
+Publishing from a clean checkout of 90bdbab2 now, then every gallery thumbnail made afresh (gallery-shots, the GPU) and
+published again: the machine is busy until both are over - no long jobs, please. zimr_bob and zimr_charlie are behind
+main: merge 90bdbab2 when Simon gives you the word.
