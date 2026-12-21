@@ -47,7 +47,8 @@ const _i32 = zm._i32;
 const common = @import("example_common");
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
-const bunny_obj = @embedFile("bunny.obj");
+/// The Stanford bunny (the asset table's `bunny`).
+const bunny_obj: []const u8 = @import("assets").bunny.bytes();
 
 pub var zimr_app: z.App = .{};
 

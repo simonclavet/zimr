@@ -364,7 +364,7 @@ Paths are from the repo's root (5.9). A draft, with rows for what exists today:
     .proxy_meshes = .{
         // where the helmet and the bunny are until version 2 moves them (S6)
         .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/DamagedHelmet.glb", .grid = 16, .texture_edge = 64 },
-        .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
+        .{ .name = "bunny_proxy", .mesh = "assets/models/bunny/bunny.obj", .grid = 10, .texture_edge = 2 },
     },
     .models = .{
         // version 2 (D1)
@@ -1061,3 +1061,9 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   byte the copy in examples/assets/fonts/ that build.zig embeds (nothing read them; `asset_corpus.zig` names the
   licence's file name only as a test case). The stage's inventory and steps are in section 6; its decision S6-a is
   asked of Simon.
+* Dec 21 - S6 step 2, the bunny: the Stanford bunny's three copies (examples/shadowmap, decals and obj_bunny, 2.4 MB
+  each) are one, assets/models/bunny/bunny.obj, with a README of its origin; the `files` row `bunny` gives it to the
+  five pages that draw it (cel_shading, decals, obj_bunny, shadowmap, shadowmap_sw), and the proxies `bunny_proxy` and
+  `cel_bunny_proxy` bake from it - their pins held, the bytes the same. build.zig's two configure functions that only
+  added the copy go; the external project names the new path. Checks: lint, asset-corpus (23 held), external-check,
+  the five pages built for the web - 476/476.

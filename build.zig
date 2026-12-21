@@ -4375,23 +4375,6 @@ fn configureHelmetSw(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
 }
 
-/// shadowmap_sw: the shadow-map CPU | GPU | comptime side-by-side.  Engine
-/// WGSL (depth_* + lit_shadow_*), the full bunny OBJ for the live halves, and
-/// the decimated proxy (mesh_bake OBJ path) for the comptime corner.
-fn configureCelShading(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("bunny.obj", .{
-        .root_source_file = ctx.b.path("examples/shadowmap/bunny.obj"),
-    });
-}
-
-fn configureShadowmapSw(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("bunny.obj", .{
-        .root_source_file = ctx.b.path("examples/shadowmap/bunny.obj"),
-    });
-}
-
 fn configureAnimBlend(ctx: AppContext, mod: *Module) void {
     // CC0 rigged character (models by @iP) - walk + attack clips.
     mod.addAnonymousImport("greenman.glb", .{
@@ -8179,7 +8162,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "tesseract_view", .title = "zimr - WebGPU - tesseract view" },
         .{ .name = "directional_billboard", .title = "zimr - WebGPU - directional billboard" },
         .{ .name = "yaw_pitch_roll", .title = "zimr - WebGPU - yaw pitch roll" },
-        .{ .name = "decals", .title = "zimr - WebGPU - decals" },
+        .{ .name = "decals", .title = "zimr - WebGPU - decals", .assets = &.{"bunny"} },
         .{ .name = "depth_cue", .title = "zimr - WebGPU - depth cue" },
         .{ .name = "models3d", .title = "zimr - WebGPU - 3D primitives" },
         .{ .name = "wireframe", .title = "zimr - WebGPU - wireframe" },
@@ -8519,12 +8502,14 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shadowmap",
             .title = "zimr - WebGPU - shadow map",
+            .assets = &.{"bunny"},
             .configure = wireEngineShaders,
         },
         .{
             .name = "cel_shading",
             .title = "zimr - WebGPU - cel shading + inverted-hull ink",
-            .configure = configureCelShading,
+            .assets = &.{"bunny"},
+            .configure = wireEngineShaders,
         },
         .{
             .name = "depth_writing",
@@ -8599,8 +8584,8 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shadowmap_sw",
             .title = "zimr - WebGPU - one shadow shader: CPU | GPU | comptime",
-            .assets = &.{"bunny_proxy"},
-            .configure = configureShadowmapSw,
+            .assets = &.{ "bunny_proxy", "bunny" },
+            .configure = wireEngineShaders,
         },
         .{
             .name = "pbr_demo",
@@ -8636,6 +8621,7 @@ pub fn build(b: *std.Build) void {
             .name = "obj_bunny",
             .title = "zimr - WebGPU - OBJ bunny",
             .own_frame = true,
+            .assets = &.{"bunny"},
             .configure = wireEngineShaders,
         },
         .{

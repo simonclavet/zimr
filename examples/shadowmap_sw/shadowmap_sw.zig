@@ -49,7 +49,8 @@ const depth_vs_wgsl = @embedFile("depth_vs.wgsl");
 const depth_fs_wgsl = @embedFile("depth_fs.wgsl");
 const lit_vs_wgsl = @embedFile("lit_shadow_vs.wgsl");
 const lit_fs_wgsl = @embedFile("lit_shadow_fs.wgsl");
-const bunny_obj = @embedFile("bunny.obj");
+/// The Stanford bunny (the asset table's `bunny`).
+const bunny_obj: []const u8 = @import("assets").bunny.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 // ---- Uniform block types: taken FROM the shader Io schemas, so the GPU
