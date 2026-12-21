@@ -15,6 +15,7 @@ const network = @import("network.zig");
 const particles = @import("particles.zig");
 const target = @import("target.zig");
 const tour = @import("tour.zig");
+const zn_mlp = @import("zn_mlp");
 
 const Random = std.Random;
 const indexOfScalar = std.mem.indexOfScalar;
@@ -24,6 +25,7 @@ const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const testing_allocator = std.testing.allocator;
+const sortSlice = std.mem.sort;
 const exp = zm.exp;
 const nan = zm.nan;
 const _f32 = zm._f32;
@@ -1380,5 +1382,183 @@ test "zimrnum_flow network learning: a landing network on N(1, 0.5^2), its x-hat
         const learned_gap: f64 = denoiserGap(grid, moments);
         try expect(learned_gap < untrained_gap);
         try expectApproxEqAbs(0.0, learned_gap, loss_bar.learned_gap_bar);
+    }
+}
+
+/// THE ROWS KERNEL's CHECKS (`zn_mlp.line_flow_rows`, the plan's 10.7): a drawing's quantile table bent like a cubic,
+/// x = c^3 + c / 2 over c from -1 to 1, so that every knot interval has a slope of its own; laid at acts 0, the rows
+/// past it, their targets past the rows, and a sentinel in every place the kernel may write.
+const pairing_knot_count: u32 = 1025;
+const pairing_rows_at: u32 = 2048;
+const pairing_seed: u32 = 2026;
+const pairing_sentinel: f32 = -77.0;
+
+fn pairingKnots() [pairing_knot_count]f32 {
+    var knots: [pairing_knot_count]f32 = undefined;
+    for (&knots, 0..) |*knot, knot_index| {
+        const centred: f32 = 2.0 * _f32(knot_index) / _f32(pairing_knot_count - 1) - 1.0;
+        knot.* = centred * centred * centred + 0.5 * centred;
+    }
+    return knots;
+}
+
+/// THE TABLE READ AT `share`, written out as the independent pairing defines it: straight between the two knots around
+/// the share, in f32, as the kit's own read does.
+fn tableAtShare(knots: *const [pairing_knot_count]f32, share: f32) f32 {
+    const last_knot: u32 = pairing_knot_count - 1;
+    const position: f32 = clamp01(share) * _f32(last_knot);
+    const knot_at_or_below: u32 = @trunc(position);
+    const lower_knot: u32 = @min(knot_at_or_below, last_knot - 1);
+    const along: f32 = position - _f32(lower_knot);
+    return knots[lower_knot] + (knots[lower_knot + 1] - knots[lower_knot]) * along;
+}
+
+/// THE ROWS THE KERNEL LAYS for `row_count` rows under the pairing word `pairing_word` and the seed `seed`, their
+/// targets the data x1: copies, never the twin's buffers - each row's inputs [x_t | t | h], then each row's data, then
+/// the row past the last and its target as the kernel left them.
+fn laidPairs(
+    knots: *const [pairing_knot_count]f32,
+    row_count: u32,
+    pairing_word: u32,
+    seed: u32,
+) ![]f32 {
+    const width: u32 = network.input_count;
+    const targets_at: u32 = pairing_rows_at + (row_count + 1) * width;
+    const place_count: u32 = targets_at + row_count + 1;
+    const host_acts: []f32 = try testing_allocator.alloc(f32, place_count);
+    defer testing_allocator.free(host_acts);
+    @memset(host_acts, pairing_sentinel);
+    @memcpy(host_acts[0..pairing_knot_count], knots);
+    var pipe: network.Pipe = .initCpu();
+    defer pipe.deinit();
+    pipe.element_count = place_count;
+    pipe.upload(.acts, host_acts);
+    pipe.params = .{
+        .rows = row_count,
+        .lat_seed = seed,
+        .x_off = 0,
+        .count = pairing_knot_count,
+        .y_off = pairing_rows_at,
+        .t_off = targets_at,
+        .line_flow_sorted = pairing_word,
+        .line_flow_target = 1,
+    };
+    pipe.run("line_flow_rows", row_count + 1);
+    const acts: []const f32 = pipe.readLatest(.acts) orelse return error.NoReadback;
+    const laid: []f32 = try testing_allocator.alloc(f32, (row_count + 1) * (width + 1));
+    @memcpy(laid[0 .. (row_count + 1) * width], acts[pairing_rows_at..][0 .. (row_count + 1) * width]);
+    @memcpy(laid[(row_count + 1) * width ..], acts[targets_at..][0 .. row_count + 1]);
+    return laid;
+}
+
+/// Row `row`'s own draws under the checks' seed, as the kit draws them: its noise (sub-seed 7), its share of the
+/// drawing's mass (8) and its time (9).
+const OwnDraws = struct {
+    noise: f32,
+    share: f32,
+    time: f32,
+};
+
+fn ownDraws(row: u32) OwnDraws {
+    const draws: OwnDraws = .{
+        .noise = zn_mlp.latGaussian(zn_mlp.latStepSeed(pairing_seed, 7), row, 0),
+        .share = zn_mlp.latUniform(zn_mlp.latStepSeed(pairing_seed, 8), row),
+        .time = zn_mlp.latUniform(zn_mlp.latStepSeed(pairing_seed, 9), row),
+    };
+    return draws;
+}
+
+/// A row and its own draws; two rows by their noises - a tie by row, as the kernel ranks them.
+const OwnRow = struct {
+    row: u32,
+    draws: OwnDraws,
+};
+
+fn noiseIsBelow(_: void, left: OwnRow, right: OwnRow) bool {
+    return left.draws.noise < right.draws.noise or (left.draws.noise == right.draws.noise and left.row < right.row);
+}
+
+test "zimrnum_flow network: the rows kernel pairs by rank within groups of B - one a group, the pairs at random" {
+    // The plan's 10.7 (V5), against the pairs written out here from each row's own draws (`ownDraws`): under the
+    // pairing word 0 each row's data is the table at its own share - the independent pairing, bit for bit; under
+    // B = 16 and 64, a group's rows sorted by their noises take the group's own shares sorted, one each - every share
+    // once, by rank. Every row's point on its own pair's line at its own time, its jump 0, all to the bit; a step of
+    // 1,000 rows under 64 pairs its last 40 among themselves; and the row past the last is left as it was.
+    const knots: [pairing_knot_count]f32 = pairingKnots();
+    const width: usize = network.input_count;
+    const Setting = struct { row_count: u32, pairing_word: u32, group_size: u32 };
+    for ([_]Setting{
+        .{ .row_count = 1024, .pairing_word = 0, .group_size = 1 },
+        .{ .row_count = 1024, .pairing_word = 16, .group_size = 16 },
+        .{ .row_count = 1024, .pairing_word = 64, .group_size = 64 },
+        .{ .row_count = 1000, .pairing_word = 64, .group_size = 64 },
+    }) |setting| {
+        const laid: []f32 = try laidPairs(&knots, setting.row_count, setting.pairing_word, pairing_seed);
+        defer testing_allocator.free(laid);
+        const rows: usize = setting.row_count;
+        const data_xs: []const f32 = laid[(rows + 1) * width ..];
+        var group_start: usize = 0;
+        while (group_start < rows) : (group_start += setting.group_size) {
+            const group_end: usize = @min(group_start + setting.group_size, rows);
+            var group_rows: [64]OwnRow = undefined;
+            var group_shares: [64]f32 = undefined;
+            const members: usize = group_end - group_start;
+            for (group_rows[0..members], group_shares[0..members], group_start..) |*own_row, *share, row| {
+                own_row.* = .{ .row = @intCast(row), .draws = ownDraws(@intCast(row)) };
+                share.* = own_row.draws.share;
+            }
+            sortSlice(OwnRow, group_rows[0..members], {}, noiseIsBelow);
+            sortSlice(f32, group_shares[0..members], {}, std.sort.asc(f32));
+            for (group_rows[0..members], group_shares[0..members]) |own_row, share_of_its_rank| {
+                const data: f32 = tableAtShare(&knots, share_of_its_rank);
+                const row: usize = own_row.row;
+                try expectEqual(data, data_xs[row]);
+                const time: f32 = own_row.draws.time;
+                try expectEqual((1.0 - time) * own_row.draws.noise + time * data, laid[row * width]);
+                try expectEqual(time, laid[row * width + 1]);
+                try expectEqual(@as(f32, 0.0), laid[row * width + 2]);
+            }
+        }
+        for (laid[rows * width ..][0..width]) |left_alone| {
+            try expectEqual(pairing_sentinel, left_alone);
+        }
+        try expectEqual(pairing_sentinel, data_xs[rows]);
+    }
+}
+
+/// THE STEP's RANK CORRELATION UNDER MINIBATCH OT: noises and draws sorted together within groups of B, a step's pairs
+/// keep Spearman's rho = (B - 1) / (B + 1) - within a group the ranks agree, and the k-th of B uniforms lies at
+/// k / (B + 1) on average: 12 (E[(k / (B + 1))^2] - 1/4) over k from 1 to B. Measured Dec 20 over 16 seeds of 1,024
+/// rows, its gap to that, RMS: 0.033 at B = 1 (1 / sqrt(1024)), 0.014 at 16, 0.007 at 64 - each bar five of those.
+const RankBar = struct { pairing_word: u32, group_size: f64, gap_bar: f64 };
+const rank_bars = [_]RankBar{
+    .{ .pairing_word = 0, .group_size = 1.0, .gap_bar = 0.17 },
+    .{ .pairing_word = 16, .group_size = 16.0, .gap_bar = 0.07 },
+    .{ .pairing_word = 64, .group_size = 64.0, .gap_bar = 0.036 },
+};
+
+test "zimrnum_flow network: a step's pairs under minibatch OT keep the rank correlation (B - 1) / (B + 1)" {
+    // The plan's 10.7: the pairs' order across a whole step of 1,024 rows - the noises against their partners - read by
+    // the page's own Spearman (`particles.rankCorrelation`), against its closed form above: none at B = 1, the pairs
+    // at random; 0.88 at 16; 0.97 at 64, nearly the sorted pairing's 1.
+    const knots: [pairing_knot_count]f32 = pairingKnots();
+    const landings: *particles.Landings = try testing_allocator.create(particles.Landings);
+    defer testing_allocator.destroy(landings);
+    const room: *particles.RankRoom = try testing_allocator.create(particles.RankRoom);
+    defer testing_allocator.destroy(room);
+    const rows: u32 = network.rows_per_step;
+    for (rank_bars) |bar| {
+        const laid: []f32 = try laidPairs(&knots, rows, bar.pairing_word, pairing_seed);
+        defer testing_allocator.free(laid);
+        const data_xs: []const f32 = laid[(rows + 1) * network.input_count ..];
+        landings.clear();
+        for (0..rows) |row| {
+            landings.noises[row] = ownDraws(@intCast(row)).noise;
+            landings.landed_xs[row] = data_xs[row];
+        }
+        landings.count = rows;
+        const closed_form: f64 = (bar.group_size - 1.0) / (bar.group_size + 1.0);
+        const rank_correlation: f64 = particles.rankCorrelation(landings, room);
+        try expectApproxEqAbs(closed_form, rank_correlation, bar.gap_bar);
     }
 }

@@ -418,6 +418,10 @@ const State = struct {
     wanted_source: FieldSource,
     pairing: Pairing,
     wanted_pairing: Pairing,
+    /// MINIBATCH OT's B (the plan's 10.7, D37): where the pairs are not sorted, the size of the groups whose noises and
+    /// draws are paired by rank - counting's and the network's alike - 1, a draw of each noise's own, until the panel
+    /// sets it (V6).
+    pair_group_size: u32,
     /// COUNTING (`counting.zig`), always under way: the table, the quantile table its pairs draw the drawing through -
     /// made again whenever the drawing has changed - and the counted field's gap to the exact one, read with the
     /// landings.
@@ -860,6 +864,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .wanted_source = .exact,
         .pairing = .independent,
         .wanted_pairing = .independent,
+        .pair_group_size = 1,
         .counting_table = undefined,
         .quantile_table = quantile_table,
         .field_gap = 0.0,
@@ -1176,9 +1181,10 @@ fn keepTrianglePlacesFresh(s: *State) void {
 }
 
 /// COUNTING EACH FRAME (the plan's 4.5): the table faded by the frame's share of its memory, then `pairs_per_frame`
-/// fresh pairs splatted - a noise, and a draw of the drawing through the quantile table, made again first if the
-/// drawing has changed; sorted, the noise's own landing instead - the first few of them also kept on show. Always
-/// under way, so that a switch to the counted field finds it counted.
+/// fresh pairs splatted, a group at a time - noises, and draws of the drawing through the quantile table, made again
+/// first if the drawing has changed: within a group of B the two paired by rank (`counting.minibatchPairs`, minibatch
+/// OT; the plan's 10.7), a group of one at random; sorted, each noise with its own landing. The first few groups each
+/// keep one pair on show, at ranks spread across the group - a sorted group's first pairs are its lowest.
 fn countPairs(s: *State, frame_seconds: f32) void {
     const quantile_table_is_stale: bool = s.quantile_table.version != s.mixture.version;
     if (quantile_table_is_stale) {
@@ -1188,20 +1194,30 @@ fn countPairs(s: *State, frame_seconds: f32) void {
     const fade_factor: f32 = @floatCast(exp(-elapsed_seconds / counting_memory_seconds));
     s.counting_table.fade(fade_factor);
     const random: Random = s.generator.random();
-    for (0..pairs_per_frame) |pair_index| {
-        const noise_x: f64 = random.floatNorm(f64);
-        // The data a noise is paired with: a draw of its own, or - sorted - its own landing, T(e) = Q(Phi(e)).
-        const data_rank: f64 = switch (s.pairing) {
-            .independent => random.float(f64),
-            .sorted => target.normalCumulative(noise_x),
-        };
-        const data_x: f64 = s.quantile_table.draw(data_rank);
-        s.counting_table.splatPair(noise_x, data_x);
-        const is_shown: bool = pair_index < pairs_shown_per_frame;
+    const group_size: usize = if (s.pairing == .sorted) 1 else s.pair_group_size;
+    var noise_xs: [network.most_pair_group_size]f64 = undefined;
+    var data_xs: [network.most_pair_group_size]f64 = undefined;
+    const group_noise_xs: []f64 = noise_xs[0..group_size];
+    const group_data_xs: []f64 = data_xs[0..group_size];
+    var groups_counted: usize = 0;
+    while (groups_counted * group_size < pairs_per_frame) : (groups_counted += 1) {
+        switch (s.pairing) {
+            .independent => counting.minibatchPairs(random, &s.quantile_table, group_noise_xs, group_data_xs),
+            // Its own landing, T(e) = Q(Phi(e)).
+            .sorted => {
+                group_noise_xs[0] = random.floatNorm(f64);
+                group_data_xs[0] = s.quantile_table.draw(target.normalCumulative(group_noise_xs[0]));
+            },
+        }
+        for (group_noise_xs, group_data_xs) |noise_x, data_x| {
+            s.counting_table.splatPair(noise_x, data_x);
+        }
+        const is_shown: bool = groups_counted < pairs_shown_per_frame;
         if (is_shown) {
+            const shown_rank: usize = groups_counted * group_size / pairs_shown_per_frame;
             const slot: usize = s.shown_pairs_taken % shown_pair_capacity;
-            s.shown_noise_xs[slot] = noise_x;
-            s.shown_data_xs[slot] = data_x;
+            s.shown_noise_xs[slot] = group_noise_xs[shown_rank];
+            s.shown_data_xs[slot] = group_data_xs[shown_rank];
             s.shown_pairs_taken += 1;
         }
     }
@@ -1499,6 +1515,7 @@ fn submitBatch(s: *State, trainer: *network.Trainer) void {
         trainer.setTable(&s.quantile_table);
     }
     trainer.pairs_are_sorted = s.pairing == .sorted;
+    trainer.pair_group_size = s.pair_group_size;
     trainer.takeLiveSettings(s.network_settings);
     trainer.setTriangleStartPlaces(&s.triangle_start_places);
     const chord_end_row: u32 = _u32(chordEndRow(s));
@@ -1623,6 +1640,7 @@ fn submitJob(s: *State) void {
         .starts_fresh = starts_fresh,
         .steps_taken = s.cpu_steps_taken,
         .pairs_are_sorted = s.pairing == .sorted,
+        .pair_group_size = s.pair_group_size,
         .chunk = s.cpu_next_chunk,
         .chord_end_row = chord_end_row,
     };

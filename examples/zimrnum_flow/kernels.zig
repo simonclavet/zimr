@@ -42,6 +42,9 @@ pub const TrainHeader = extern struct {
     steps_taken: u32,
     /// Whether each noise is paired with its own landing - the sorted pairing - rather than with a draw of its own.
     pairs_are_sorted: bool,
+    /// Where the pairs are not sorted, the size of the groups whose noises and draws are paired by rank (minibatch
+    /// OT): 1 to `network.most_pair_group_size`, 1 a draw of each noise's own.
+    pair_group_size: u32,
     /// The chunk of the field the network is read on after the steps (`network.fieldLine`), and the step row the
     /// probe's chord ends on, which the field's chord lines jump to.
     chunk: u32,
@@ -130,6 +133,12 @@ pub fn trainSteps(
     const triangle_places_at: usize = state_float_count + target.quantile_knot_count;
     trainer.setTriangleStartPlaces(payload_floats[triangle_places_at..][0..network.triangle_start_place_count]);
     trainer.pairs_are_sorted = header.pairs_are_sorted;
+    const group_is_offered: bool = header.pair_group_size >= 1 and
+        header.pair_group_size <= network.most_pair_group_size;
+    if (!group_is_offered) {
+        return error.PairGroupOffTheChoices;
+    }
+    trainer.pair_group_size = header.pair_group_size;
     trainer.next_chunk = header.chunk;
     const chord_end_is_on_the_grid: bool = header.chord_end_row <= exact.step_rows;
     if (!chord_end_is_on_the_grid) {

@@ -7,13 +7,17 @@
 //! The v that minimises a cell's part, the sum of share (v - (e - x))^2, is the weighted mean S / C: the loss solved
 //! exactly, cell by cell, where a network (S2) takes gradient steps on the same sum. As the pairs grow and the cells
 //! shrink, S / C tends to E[e - x | z_t], the exact field; C, normalised, is the density. Faded every frame,
-//! both become running means, so a new stroke is counted in within seconds. Pure: the page draws the pairs and says
-//! when to fade.
+//! both become running means, so a new stroke is counted in within seconds. Pure: the page draws the pairs - at random,
+//! sorted, or by rank within groups (`minibatchPairs`, minibatch OT) - and says when to fade.
 
+const std = @import("std");
 const zm = @import("zm");
 const exact = @import("exact.zig");
 const particles = @import("particles.zig");
+const target = @import("target.zig");
 
+const Random = std.Random;
+const sortSlice = std.mem.sort;
 const _f64 = zm._f64;
 const sqrt = zm.sqrt;
 
@@ -80,6 +84,27 @@ pub const Table = struct {
         }
     }
 };
+
+/// A GROUP's PAIRS BY RANK - MINIBATCH OT (the plan's 10.4.5 and 10.7): `out_noises.len` noises, and as many shares of
+/// the drawing's mass, both put in order and paired by rank - the k-th noise with the drawing at the k-th share,
+/// through `table`: in one dimension, the optimal transport between the group's noises and its draws. Drawn a noise
+/// then a share at a time, so that a group of one is the page's pair at random, draw for draw.
+pub fn minibatchPairs(
+    random: Random,
+    table: *const target.QuantileTable,
+    out_noises: []f64,
+    out_data_xs: []f64,
+) void {
+    for (out_noises, out_data_xs) |*noise, *share| {
+        noise.* = random.floatNorm(f64);
+        share.* = random.float(f64);
+    }
+    sortSlice(f64, out_noises, {}, std.sort.asc(f64));
+    sortSlice(f64, out_data_xs, {}, std.sort.asc(f64));
+    for (out_data_xs) |*data_x| {
+        data_x.* = table.draw(data_x.*);
+    }
+}
 
 /// The nearer of an empty cell's nearest counted cells, to its left and to its right - the left one on a tie. At least
 /// one of the two exists.
