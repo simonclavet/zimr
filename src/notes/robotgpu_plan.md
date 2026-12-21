@@ -506,10 +506,12 @@ and by a button (the trainer's push: a speed in a direction).
   WHAT STANDS (Dec 21): geno_lab runs Geno's physics in a page, on one `track.Fleet`, with a hand that pulls a body
   (`rbt.Pull`); it plays tracker policies only (`robot_lab.PolicyShow`), and in the browser it has no run to load (no
   files by path). The chunk policy ACTS ON THE HOST, from its slow average (`ChunkPolicy`, 5.6): two tanh layers of 512
-  and a head, about 0.8 M multiply-adds a pass, five passes a chunk every three decisions - some 40 M a second at 30
-  decisions a second. A night's `chunk_policy.znet` (10 MB) holds its training state besides; acting reads the slow
-  average, the block rule's normaliser, the layout, the boxes and the command form - about 3 MB in f32. The kit's CPU
-  twin already runs in pages (zimrnum_fit, zimrnum_flow, motion_matching: `job_kernels`), but acting needs no kit.
+  and a head, 1.26 M multiply-adds a pass (1,257,185 weights); a chunk every three decisions at 30 decisions a second,
+  tracking in one pass, generating in five with four look-aheads through the physics between them. A night's
+  `chunk_policy.znet` (10 MB) holds its training state besides; acting reads the slow average, the block rule's
+  normaliser, the layout, the boxes and the command form - 5.0 MB in f32 (measured Dec 21: 5,033,186 bytes; the
+  3 MB first written here was a miscount). The kit's CPU twin already runs in pages (zimrnum_fit, zimrnum_flow,
+  motion_matching: `job_kernels`), but acting needs no kit.
   OPTIONS WEIGHED, the ones set aside too: the native lab alone (DynaFlow+ in geno_lab on the laptop - no phone); the
   pushed rollouts' captures watched in a page (the trainer writes `g2_5_steps_pushed_NN.bvh` - watched, not pushed);
   the policy run on the phone's GPU (WebGPU - a readback a chunk, for a network the CPU carries); a smaller policy
@@ -540,13 +542,40 @@ and by a button (the trainer's push: a speed in a direction).
   P1 WHERE - DECIDED Dec 21 (Simon: "Put it in the training lab page"): (a) geno_lab gains the modes - DF10 as
      written, one page, its hand, camera and Geno already there; not (b), a new small page for the phone.
   P2 HOW A POLICY REACHES THE PAGE - DECIDED Dec 21 (Simon: "A"): (a) inside the page, through the asset table (a kind
-     for policies, its files kept in the tree as the baked clips are; about 3 MB each in f32: the page grows by that,
-     2.4 MB to about 8.4 MB with two) - offline and in the single-file page too; not (b), fetched from beside the page,
-     nor (c), picked on the phone from a file.
+     for policies, its files kept in the tree as the baked clips are; 5.0 MB each in f32 - measured Dec 21, the
+     3 MB first written was a miscount: the page grows by that, 2.4 MB to about 12.5 MB with two) - offline and in the
+     single-file page too; not (b), fetched from beside the page, nor (c), picked on the phone from a file.
   P3 F32 OR F16 - DECIDED Dec 21 (Simon: "f32 as trained"): (a) f32 as trained, bit for bit the judge's; not (b),
-     f16 at half the size.
+     f16 at half the size (2.5 MB a policy; the file's bfloat16 is one flag away, `NetworkFile.encodeAs`).
   P4 THE CHUNK's THREAD, by PH0's numbers: (a) the main thread when a chunk fits the frame - no lag (PREFERRED); (b) a
-     worker (`jobs.zig`), the chunk a frame late.
+     worker (`jobs.zig`), the chunk a frame late. NATIVE NUMBERS (Dec 21): tracking's chunk 0.19 ms, generating's
+     4.3 ms - its four look-aheads step the physics 24 times. Tracking fits (a) on any phone three to fifteen times
+     slower; generating (FREE, GET UP) does not, below about two times: the phone's own number decides, from the
+     panel's line - (a) if it fits, else (b), or the generating chunk's steps spread over frames.
+
+4.10 THE SIXTEENTH NIGHT - PROPOSED Dec 21 (Simon: "Continue with the plan. Find ways to improve the result").
+  THE TWO LEVERS DEC 21 FOUND, each a change of the fifteenth night's control (N15-1), read beside it at equal rounds:
+  PUSHES - N15-1 never trained with one: tracking, it takes them (geno_lab); generating free, G2's pushed line is 0 to 1
+  of 32 (G2 asks 80%). GET-UPS - N15-1, judged Dec 21, rises from 22 of 32 limp falls (69%) and 29 of 32 from lying,
+  with the minute's one get-up take; the dedicated get-up run (N15-3) rose from 7, on a fall's leash under half the
+  control's (its clips' median root a lying one; `track.MetresFrom` built to measure it from the standing frames).
+  N16-1 THE PUSHED CONTROL: N15-1 with the foundation's pushes (B5: 0.5 a second, 0.5 to 5 m/s, open over 1.5 h).
+  N16-2 PUSH, FALL AND RISE (Simon, Dec 21, the goal: "get up smoothly and reliably after getting shoved on the
+      ground, and have him stumble realistically and keep standing when pushed just a bit"): N15-1 with the pushes, the
+      trackers' RETURN LANE on DynaFlow+ for the first time (6 s lived on after a loss, a return after half a second
+      tracking again, a quarter of the episodes begun lying under a standing reference - nothing in it moves the
+      reference inside a chunk: a return only counts, a fallen or drifted start places it at the start), and the
+      get-up database beside the minute with the standing leash.
+  N16-3 THE MINUTE AND THE GET-UPS: N15-1 with the database and the standing leash alone.
+  ORDER: 1, 2, 3, until 07:00 (3 hours of training each; the third cut by the deadline). Recipes, launcher and README:
+  examples/geno_lab/recipes/sixteenth_night; queues zig-out/windows/ninth/night16_*; trainer geno_trainer_n16.exe (the
+  tree at 4ee9c4e1); every recipe dry-run on it Dec 21 (exit 0; pushes at the foundation's in 1 and 2, off in 3; the
+  standing leash in 2 and 3). Every run with THE RECOVERY PROBE on (while tracking: 0.5, 1, 1.5 and 2 m/s, four
+  directions each - how many recover their tracking): the "pushed just a bit" read run beside run. THE BARS (the
+  recipes' heads): readings - the recovery probe, G2's pushed line, the get-ups from limp falls and from lying, G2's
+  5-step line and the tracking, each beside N15-1's.
+  N1 OPEN, asked: the night as proposed (RECOMMENDED - one change a run against a known control, Simon's push reactions
+     first); or the paper's flow times (B8, deferred twice) in place of run 3.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
@@ -1746,4 +1775,121 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   what a page will; `ChunkSampler` and `ChunkActor` take it and are no longer generic over the kit. CHECKED: the
   tests whole (343 of 347, 4 skipped) and the control's dry run equal to the morning's in every column but the
   minutes - the split moved no number.
+
+- Dec 21, 10:00: 4.9's PH1 DONE - A POLICY TO PLAY. `robot_dynaflow_trainer.Player` (`player_file_name`,
+  chunk_player.znet): the slow average alone in the policy file's own block and shape, with the normaliser, the rule,
+  the boxes (`Meaning`'s blocks) and how the judge plays it (`Player.play_block`: tracking's t0 and steps, replanning,
+  the limbs' stiffness); read with no kit and no run (`Player.read`: its sizes from the blocks' shapes -
+  `kit_mlp.NetworkFile.readShape`, new - every number finite, every count whole), giving the actor's `Played`, its
+  settings tracking and generating, and the fleet's options as the judge's. Written by the trainer:
+  `geno_trainer --run=<folder> --judge-saved --player=<file>` (the policy `--judge-saved` reads; nothing judged).
+  The judge's four settings from noise now start from one function (`generationSettingsOf`), the page's FREE among
+  them. CHECKED: "a player's file plays the judge's chunks, to the bit" - the judge's actor and the player's, each on
+  a judge's fleet of its own options, nine decisions, every action and joint the same to the bit; seen to fail on its
+  own line with the trained weights written in place of the average; the tests whole (159 of 162, 3 skipped) and the
+  control's dry run equal to the morning's but for the minutes. THE NIGHT's TWO PLAYERS WRITTEN, 5,033,186 bytes
+  each: zig-out/windows/ninth/players/geno_policy_control.znet (N15-1, round 4245) and geno_policy_getup.znet (N15-3,
+  round 4346). PH0 SPLIT IN TWO: tracking's chunk 0.19 ms natively, generating's 4.3 ms (five passes and four
+  look-aheads, 24 physics steps) - a second of motion 11.8 ms against 52.5 ms; P4 rewritten with it. The plan's sizes
+  corrected: 5.0 MB a policy in f32, not 3 (the page about 12.5 MB with two), 1.26 M multiply-adds a pass, not 0.8.
+
+- Dec 21, 10:06: 4.9's PH2 DONE - THE ACTOR IN THE PAGE. `robot_lab.ChunkShow`: the player's characters on the
+  judge's own fleet (the run's options made a judge's, `track.judgeOptions` and `judgeTask`; each started as `Judging`
+  starts one, its action the action before), the chunk actor deciding, the fleet stepping each decision whole, on its
+  own clock - real time, one decision a frame at most. geno_lab plays it: the control's player in the page's asset
+  table (`geno_policy_control`, assets/policies/, 5.0 MB), shown whenever no run is - always on a page - Geno tracking
+  the dance with the hand as ever, and PH0's line in the panel (`ChunkTiming`: a chunk's decision and any other, the
+  last and the mean). CHECKED: the same test now also plays the page's show from the first start against a judge's
+  actor from it alone - a second of decisions, every action and joint to the bit - seen to fail on its own line with
+  the show started a frame late. SEEN in the laptop's browser (the page built release, wasm): Geno dancing under the
+  night's control, no console error; a chunk's decision 1.3 to 1.8 ms, any other 0.6 to 0.8 ms - two to three and a
+  half times the native numbers. The page's wasm 2.4 MB to 7.5 MB (the single-file page 11.6 MB). The phone's
+  numbers wait for a publish. Next: PH3's modes - the push button first, then FREE and GET UP (generating: 4.3 ms
+  natively, so the phone's number decides P4 there), and the policy's choice.
+
+- Dec 21, 10:16: 4.9's PH3, FIRST PART - THE PUSH AND FREE. geno_lab's panel (on a page sized to the viewport,
+  `ui.Ui.scaleToViewport`, about 30 characters across): "track" and "free" (`ChunkMode`: the judge's tracking, or
+  its generation from noise with no site - `Player.generationSettings`, G2's own) and "new noise" (the show's seed);
+  the PUSH - a speed of 1 to 3 m/s (2 at first) along the floor, away from the camera or in a direction drawn at
+  random ("random way"), the trainer's own push (`robot_track.Fleet.push`) - and reset, auto reset, the hand as
+  ever. SEEN in the laptop's browser: pushed at 2 m/s away from the camera while tracking, Geno carried back behind
+  his reference and still up; FREE generating. THE COST, the laptop's browser: tracking's chunk 1.2 to 1.3 ms;
+  generating's 8 to 10 ms (mean 8.2) - at PH0's bar already on the laptop, so on a phone two to five times slower a
+  hitch every tenth of a second while free: P4 waits for the phone's numbers, a worker (or the steps over frames) the
+  likely answer for FREE and GET UP. Still to come in PH3: GET UP (a lying start, a limp fall) and the choice of the
+  get-up policy (N15-3, a second 5 MB file).
+
+- Dec 21, 11:15: 4.9's PH3, SECOND PART - GET UP AND THE POLICY's CHOICE. geno_lab carries both night policies'
+  players (the asset table's `geno_policy_control` and `geno_policy_getup`, 5.0 MB each: the page's wasm 12.6 MB,
+  its single-file page 18.3 MB) and plays either in any mode: "track", "free", and "get up" - one limp fall from a
+  standing frame of the dance (`limpFallsClip`, the probe's own, kept in the policy's boxes, its draws moved by the
+  show's seed), then the policy from its rest as the get-up probe plays it (`lab.ChunkShow.Episodes.get_up`: the
+  reference held where the body lies, nothing ending the watch but broken numbers, 20 s a watch - the fleet's cap -
+  and again; "get up" takes the get-up policy, "N15-1" and "N15-3" choose). The probe's two rules now one function
+  each, shared by the probe and the page (`getUpOptionsOf`, `neverEnding` public) - a move of three lines, read, not
+  dry-run (no reference dry run for the get-up queue). The reference is drawn only while he tracks. SEEN in the
+  laptop's browser: a limp fall, N15-3 working from the floor (arms and legs moving; no rise in the 12 s watched -
+  the judge saw 22% stand, in 12 s on average); its chunk 4 to 9 ms. Native: the lab builds, 60 frames headless, 0
+  validation errors. Left for PH4 and P4: the phone's numbers (a publish), then the generating chunk off the frame
+  where they ask for it.
+
+- Dec 21, 11:19: 4.9's PH4, FIRST PART - A POSE EVERY FRAME. The show decides every other frame (30 decisions a
+  second at 60 frames), so the character moved in steps of a thirtieth while the camera eased every frame: the page
+  now draws him between his last two decisions (`lab.ChunkShow.drawnPoseInto`: the joints before the last decision,
+  kept by `decide`, the clock's share of a decision of the way toward the joints now, `rbt.interpolatePose` - each
+  joint along its own path), a decision behind, the simulation untouched; nothing drawn between a fall and a new
+  start (an episode begun again, or a reset, keeps its joints afresh). CHECKED in the show's test: nothing owed, the
+  joints before the decision to the bit; a whole decision owed, the joints now to 1e-4. Seen tracking and pushed in
+  the laptop's browser. The panel was sized for a phone before (PH3); what is left of PH4 is the phone itself.
+
+- Dec 21, 11:50: 4.9's PH5 - PUBLISHED (Simon: "Yes, publish it so I can test on my phone"): origin/pages
+  97cb6a27, from a clean checkout of main 8403f829 - David's uncommitted readmev2 section kept out (the live readmev2
+  the committed one) - the checkout sharing main's cache and removed after. geno_lab is live at
+  https://simonclavet.github.io/zimr/geno_lab/ (its wasm 12,567,607 bytes; GitHub's cache holds a page ten minutes):
+  seen loading and dancing there, no console error. What it waits for: Simon's look on his phone - pushing - and
+  the panel's two lines there, which decide P4 for generating (FREE, GET UP).
+
+- Dec 21, 12:33: THE CONTROL GETS UP - AND WHY THE GET-UP RUN DID NOT. The night's control (N15-1, trained on the
+  minute, which holds the 18 s fall-and-get-up take), judged for get-ups by `--judge-saved` (stopped after them):
+  FROM LYING (the get-up's frame 411) 29 of 32 STOOD (91%), in 7.4 s; FROM LIMP FALLS 22 of 32 (69%), in 8.6 s, 1.12
+  m apart - against the get-up run's (N15-3, the get-up take and the database alone) 2 and 7 of 32. THE LEASH: a
+  fleet's metres are the median root height of its clips, and the get-up take's is a lying one - 0.47 of the G1's
+  metres against the dance's 1.02 (the existing measurement), its fall's leash 0.118 m against 0.255; the get-up run
+  trained on a leash under half the control's, its episodes ended two to two and a half times as often. BUILT:
+  `track.MetresFrom` (`Fleet.Options.metres_from`, the learner's `supertrack.metres_from`, default every frame - the
+  control unchanged): measured from its STANDING FRAMES alone (the root at half its highest or more,
+  `standingRootHeights`), the get-up take's metres are 0.998 - the dance's within 2%. CHECKED: "a fleet's metres from
+  its standing frames" - the dance's the same either way to the bit, the get-up's under 0.6 of the dance's from every
+  frame and within 5% from its standing ones; seen to fail on its own line with every frame counted standing; the
+  three roots green (457 of 475, 18 report-only); the control's dry run equal to the morning's but for the minutes.
+  THE PAGE: "get up" keeps the chosen policy - the control by default, the better at it.
+
+- Dec 21, 12:45: 4.10 PROPOSED - THE SIXTEENTH NIGHT, prepared by day: three recipes from N15-1, one change each (the
+  pushes; the get-up database with the standing leash; both), its launcher until 07:00, every recipe dry-run on
+  tonight's trainer (geno_trainer_n16.exe, the tree at 4ee9c4e1) - 46 s, 227 s and 227 s, exit 0, the settings away
+  from the foundation as written. Waits for Simon's "go" (N1).
+
+- Dec 21, 13:22: 4.10 REVISED for Simon's goal ("get up smoothly and reliably after getting shoved on the ground, and
+  have him stumble realistically and keep standing when pushed just a bit"): run 2 is now PUSH, FALL AND RISE - the
+  pushes, the trackers' return lane (aftermath 180 decisions, returns after 15, a quarter fallen starts under a
+  standing reference: read, no reference moved inside a chunk) and the get-up database with the standing leash; every
+  run with the recovery probe on. All three dry-run again on geno_trainer_n16.exe: 53 s, 240 s, 235 s, exit 0; the
+  probe on the learner's actor in each; the return lane at the foundation's in run 2 alone.
+
+- Dec 21, 13:41: THE PAGE GETS UP AFTER A SHOVE (Simon: "get up smoothly and reliably after getting shoved on the
+  ground, and have him stumble realistically and keep standing when pushed just a bit"). `lab.ChunkShow.Episodes.rises`:
+  tracking, but a fall ends nothing - DOWN (the head under the get-up probe's lying share of the clip's highest head)
+  he plays free (no site, from noise, five steps: `generationSettingsOf`, the probe's own play) until he has STOOD
+  (the head at the probe's stand share) for the probe's second; then his reference is placed on him where the clip has
+  got to (`Fleet.placeReferenceOnCharacter`) and he tracks on; down the probe's whole watch (20 s) without standing,
+  his episode begins again, counted on the panel. Heights, not SuperMimic's fall: measured against the reference, that
+  fall fires on a shoved character a step away and upright whenever the dance crouches (seen). The actor switches
+  between its two plays from its next decision (`ChunkActor.useSettings`: settings, the sampler's, the masks, a fresh
+  chunk each). geno_lab: "get up when down" (on by default), the push slider 0.5 to 6 m/s (tracking, the control
+  stood through six shoves of 3 m/s and four of 6). CHECKED: the player's test now also knocks a rising show down -
+  free, no episode ended - puts it back to tracking with its reference's root over its own to the millimetre, and
+  gives up after a whole watch, the episode begun again; seen to fail on its own line with the fall's switch made to
+  tracking. SEEN in the laptop's browser: shoved down at 6 m/s, he went down and played free; that fall stuck him on his
+  back, legs up, past 35 s - the probe's 31% the control does not rise from; the give-up added for it. The roots green;
+  tonight's trainer rebuilt from this tree and its control's dry run equal to the morning's but for the minutes.
 

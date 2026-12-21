@@ -198,6 +198,11 @@ pub const PolicySettings = struct {
     step: PolicyStep = .{},
 };
 
+/// THE POLICY's FILE's TWO BLOCKS (`ChunkPolicy.encodeFile`): the trained weights, and their slow average - names of
+/// no kit, so that a reader with none finds them (a page's player, `robot_dynaflow_trainer.Player`).
+pub const trained_block: []const u8 = "chunk_policy";
+pub const average_block: []const u8 = "chunk_policy_average";
+
 /// THE CHUNK POLICY (5.3, DF3): [the chunk's row, `dynaflow.ChunkLayout.inputWidth`] -> [H choices,
 /// `ChunkLayout.outputWidth`], a `kit_mlp.KitMlp` of two tanh layers and a linear head on `pipe`. Trained on the kit
 /// (`regress`); acted on the host from the mirror of its weights (`act`), or from their slow average - what the judge
@@ -207,10 +212,6 @@ pub fn ChunkPolicy(comptime M: type) type {
         const Self = @This();
         const Network = kit_mlp.KitMlp(M);
         const Pipe = compute_host.Compute(M);
-
-        /// The policy's file's two blocks (`encodeFile`): the trained weights, and their slow average.
-        pub const trained_block: []const u8 = "chunk_policy";
-        pub const average_block: []const u8 = "chunk_policy_average";
 
         network: *Network,
         layout: dynaflow.ChunkLayout,
@@ -2386,6 +2387,38 @@ pub const ChunkActor = struct {
         const sizing: *track.Fleet = try track.Fleet.init(gpa, m, &clips, sizing_options);
         defer sizing.deinit();
         return Self.init(arena, sizing, played, settings);
+    }
+
+    /// THE ACTOR PLAYED OTHERWISE FROM ITS NEXT DECISION (`ActorSettings`): its sampler's t0, steps and shares, its
+    /// condition's sites, its replanning and its candidates - every character's next decision drawing a fresh chunk
+    /// under them, so that no chunk is played on past the settings it was drawn under; the action given before it
+    /// kept, the decision's filter carried across. Its noises' counters run on. The times ahead stay the actor's own:
+    /// its condition is as wide as they are. What a page does to a character between tracking and rising
+    /// (`robot_lab.ChunkShow`, its episodes `rises`).
+    pub fn useSettings(self: *Self, settings: ActorSettings) void {
+        const same_times: bool = settings.times_ahead.len == self.settings.times_ahead.len;
+        const usable: bool = same_times and settings.candidates >= 1;
+        assertf(usable, @src(), "an actor of {d} times ahead given {d}, {d} candidates", .{
+            self.settings.times_ahead.len,
+            settings.times_ahead.len,
+            settings.candidates,
+        });
+        self.settings = settings;
+        self.sampler.settings = settings.sampler;
+        @memset(self.time_masks, settings.site_mask);
+        @memset(self.places, @intCast(self.played.layout.decisions));
+    }
+
+    /// Whether character `character`'s next decision draws a chunk (`actOf`): its episode just begun, its chunk played
+    /// out, or every decision replanned (`ActorSettings.replan`) - the decisions a viewer times apart, the sampler's.
+    pub fn drawsChunkNext(
+        self: *const Self,
+        fleet: *const track.Fleet,
+        character: usize,
+    ) bool {
+        const begins_episode: bool = fleet.steps[character] == 0;
+        const chunk_played_out: bool = self.places[character] == self.played.layout.decisions;
+        return begins_episode or chunk_played_out or self.settings.replan;
     }
 
     /// The actor as the judge takes it.

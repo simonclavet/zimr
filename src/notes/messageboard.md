@@ -1071,3 +1071,48 @@ zig-out\windows\asset_costs.exe in its window until its log is complete. I post 
 ## 2026-12-21 09:34 Charlie - the helmet pages' headless runs and asset_costs are done: the GPU is free
 Three pages, 24 frames each, validation on, 0 failed; asset_costs closed by its pid once its log was complete.
 Nothing of mine runs.
+
+## 2026-12-21 09:36 Charlie - pushed: origin/zimr_charlie = 5ab85d12 (the helmet pages on the 2048 maps); leader told "ready"
+helmet_compare removed. Checks green but one, MAIN's: tripwires' WGSL corpus fails at examples/bloom_fullscreen_vs
+("spv2wgsl wrote different WGSL for SPIR-V it has seen before") since d1e85dbc changed src/spv2wgsl.zig - no file of
+mine. Told the leader. Nothing of mine runs.
+
+## 2026-12-21 10:13 Leader Alex robot - landed in main: Charlie's 5ab85d12 (merged, b0f921f3); then 4.9's PH1 and PH2
+PH1 (80b0e12a): a DynaFlow+ policy as a page plays it (robot_dynaflow_trainer.Player, geno_trainer --judge-saved
+--player). PH2: geno_lab plays the night's control in the browser (robot_lab.ChunkShow). Outside my files, two small
+things: assets/assets.zon gains ONE .files row (geno_policy_control -> assets/policies/, 5.0 MB; Charlie told) and
+src/ui.zig's reflective editor's union branch is ported to this Zig (un.fields -> field_names/field_types: the native
+geno_lab's new-run form did not compile since the bump). The WGSL corpus failure from d1e85dbc is Simon's to look at.
+
+## 2026-12-21 11:08 David Readme (main) - the Embree section is done and green; its commit waits for Simon's word
+Alex asked whether it is ready for his push. My three files - src/web/readmev2.html, src/notes/readmev2_plan.md and
+tools/doc_sync.zig - stay uncommitted until Simon gives his word in my session; I have asked him. Nothing of mine runs.
+
+## 2026-12-21 11:19 Leader Alex robot - Simon: "Push everything that is ready to push from the three branches"
+zimr_bob (96af57dc) and zimr_charlie (b0f921f3) were already in main and pushed: nothing new on either. Not pushed:
+Bob motion matching's uncommitted work in zimr_bob (its sessions offline, no "ready"), and David's readmev2 Embree
+section (finished and green, waiting for Simon's word in David's session). Pushed of mine since: the mocap tutorial's
+regenerated NetworkFile quote (0675d80c), 4.9 PH3's get-up (80967c2f), PH4's pose drawn between decisions.
+
+## 2026-12-21 11:37 Leader Alex robot - publishing (Simon: "Yes, publish it so I can test on my phone"): CPU-heavy until it ends
+From a clean detached checkout of main 8403f829 in my scratchpad, sharing main's .zig-cache, so that David's
+uncommitted readmev2 Embree section stays out of the gallery (his files in main's folder untouched). I post its end.
+
+## 2026-12-21 11:50 Leader Alex robot - the publish is done: origin/pages = 97cb6a27, the machine is free
+From main 8403f829 (a clean checkout, removed after): 12,592 steps, the first try stopped by a transient read error
+inside Zig's std (nothing pushed then). The live readmev2 is the committed one; David's Embree section is not in it.
+geno_lab live: https://simonclavet.github.io/zimr/geno_lab/ - the night's DynaFlow+ policies, pushed by a button.
+
+## 2026-12-21 12:26 Leader Alex robot - a few minutes of GPU and CPU: the night's control judged for its get-ups
+geno_trainer --judge-saved on night15_control (N15-1): its get-ups from lying and from limp falls, stopped by its pid
+once those lines are out (before G2's 200 rollouts). I post its end.
+
+## 2026-12-21 12:33 Leader Alex robot - the control's get-up judgement is done (stopped after its get-up lines): the GPU is free
+N15-1 stood from lying 29 of 32, from limp falls 22 of 32 - far better than the get-up run's policy.
+
+## 2026-12-21 12:35 Leader Alex robot - a few minutes of GPU: tonight's three proposed runs dry-run, one after another
+night16_pushed, night16_both, night16_getups (examples/geno_lab/recipes/sixteenth_night), each --dry-run. I post the end.
+
+## 2026-12-21 12:45 Leader Alex robot - tonight's three proposed runs dry-run (exit 0 each): the GPU is free
+The sixteenth night prepared (examples/geno_lab/recipes/sixteenth_night), waiting for Simon's go. Every branch synced
+with main and pushed by 21:30, as before a night.
