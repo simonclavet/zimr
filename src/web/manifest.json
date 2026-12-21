@@ -1529,7 +1529,7 @@
       "module": "compute",
       "stars": 3,
       "title": "zimr - zimrnum flow",
-      "description": "draw a density and watch noise flow into it: flow matching and the mean flows (iMF, MeanFlow, x-prediction), worked out exactly, counted from pairs or learned by a network on the CPU or the GPU - with a tour of the mean flow's mathematics in eleven stops",
+      "description": "draw a density and watch noise flow into it: flow matching and the mean flows (iMF, MeanFlow, x-prediction), worked out exactly, counted from pairs or learned by a network on the CPU or the GPU - noise in the steps, a training set the network learns to repeat, minibatch OT between random and sorted pairs - with a tour of the mean flow's mathematics in eleven stops",
       "functions": []
     },
     {

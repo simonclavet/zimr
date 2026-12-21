@@ -34,9 +34,18 @@ pub const background_names = [_][]const u8{
 /// WHERE THE DOTS' FIELD COMES FROM (the plan's 4.10): the exact answer, counting, or the network.
 pub const FieldSource = enum(i32) { exact = 0, counted = 1, network = 2 };
 
-/// HOW THE PAIRS ARE MADE (the plan's 4.4, D7): each start with any end of the drawing - flow matching as it is
-/// trained - or with its own landing, T(e).
-pub const Pairing = enum(i32) { independent = 0, sorted = 1 };
+/// HOW THE PAIRS ARE MADE (the plan's 4.4, D7, 10.7): each start with any end of the drawing - flow matching as it is
+/// trained - or with its own landing, T(e); or by rank within groups of B, minibatch OT, between the two.
+pub const Pairing = enum(i32) { independent = 0, sorted = 1, minibatch = 2 };
+
+/// MINIBATCH OT's GROUP SIZES the panel offers (the plan's 10.7, D37): powers of two from 2 to 64.
+pub const minibatch_sizes = [_]u32{ 2, 4, 8, 16, 32, 64 };
+
+/// WHETHER `pairing` HAS A CLOSED FORM (the plan's 10.7, D39): at random and sorted; minibatch pairs have none - the
+/// exact source is not offered for them, and the board's exact layers are off.
+pub fn pairingHasClosedForm(pairing: Pairing) bool {
+    return pairing != .minibatch;
+}
 
 /// THE PROBE's EARLIEST TIME: it is dragged no nearer the data than this - the pairs through a point at t = 0 say
 /// nothing.
