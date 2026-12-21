@@ -13285,14 +13285,24 @@ pub const gltf = struct {
         return jsonWhole(textures[texture_index].object.get("source"));
     }
 
-    /// What a material shows an image as: colour - a base colour, an emissive map - or data, whose channels are
-    /// values: a normal map, metallic/roughness, occlusion.
-    const ImageRole = enum { colour, data };
+    /// What a material shows an image as: its base colour or its emissive map - colour, sRGB-encoded - or data, whose
+    /// channels are values: a normal map, metallic/roughness, occlusion.
+    const ImageRole = enum { base_colour, emissive, data };
 
     /// The roles a model's materials show one image in.
     const ImageUse = struct {
-        colour: bool = false,
+        base_colour: bool = false,
+        emissive: bool = false,
         data: bool = false,
+
+        /// The roles of `use` and `other` together: an image shown two ways is baked for both.
+        fn merged(use: ImageUse, other: ImageUse) ImageUse {
+            return .{
+                .base_colour = use.base_colour or other.base_colour,
+                .emissive = use.emissive or other.emissive,
+                .data = use.data or other.data,
+            };
+        }
     };
 
     fn markImage(
@@ -13306,7 +13316,8 @@ pub const gltf = struct {
             return;
         }
         switch (role) {
-            .colour => uses[image_index].colour = true,
+            .base_colour => uses[image_index].base_colour = true,
+            .emissive => uses[image_index].emissive = true,
             .data => uses[image_index].data = true,
         }
     }
@@ -13326,14 +13337,14 @@ pub const gltf = struct {
                 continue;
             }
             const material: std_mod.json.ObjectMap = material_value.object;
-            markImage(uses, textures, material.get("emissiveTexture"), .colour);
+            markImage(uses, textures, material.get("emissiveTexture"), .emissive);
             markImage(uses, textures, material.get("normalTexture"), .data);
             markImage(uses, textures, material.get("occlusionTexture"), .data);
             const metal_rough: std_mod.json.Value = material.get("pbrMetallicRoughness") orelse continue;
             if (metal_rough != .object) {
                 continue;
             }
-            markImage(uses, textures, metal_rough.object.get("baseColorTexture"), .colour);
+            markImage(uses, textures, metal_rough.object.get("baseColorTexture"), .base_colour);
             markImage(uses, textures, metal_rough.object.get("metallicRoughnessTexture"), .data);
         }
         return uses;
@@ -13346,16 +13357,18 @@ pub const gltf = struct {
         height: u32,
     };
 
-    /// The chroma a JPEG keeps for `use`: halved for an image shown only as colour, full for every other.
+    /// The chroma a JPEG keeps for `use`: halved for a base colour alone - a picture's colour, which keeps well at half
+    /// the resolution - and full for every other: an emissive map's thin lights lost 18.5 of their saturation at half
+    /// (helmet_maps_plan.md, Dec 20; Simon: "we go with quality"), and a map of values is no colour at all.
     fn chromaFor(use: ImageUse) jpeg.Chroma {
-        const is_colour_only: bool = use.colour and !use.data;
-        return if (is_colour_only) .halved else .full;
+        const is_base_colour_only: bool = use.base_colour and !use.emissive and !use.data;
+        return if (is_base_colour_only) .halved else .full;
     }
 
     /// How an image's values are encoded, for `use`: glTF's colour maps - a base colour, an emissive map - are sRGB,
     /// every other map holds values (`rgba8.Encoding`); an image shown both ways is taken as values.
     fn encodingFor(use: ImageUse) rgba8.Encoding {
-        const is_colour_only: bool = use.colour and !use.data;
+        const is_colour_only: bool = (use.base_colour or use.emissive) and !use.data;
         return if (is_colour_only) .srgb else .linear;
     }
 
@@ -13406,12 +13419,12 @@ pub const gltf = struct {
         });
     }
 
-    /// `glb` with its images made smaller as `bake` says (`bakeImage`): a JPEG its materials show only as colour - a
-    /// base colour, an emissive map - keeps its chroma halved (4:2:0), every other gets it full (4:4:4), as normals,
-    /// metallic/roughness and occlusion are values, not colour. The JSON's every other value is as it was, each number
-    /// as its own text, and so is the BIN's every other byte: the BIN is laid out again, its views in their order, each
-    /// one 4-byte aligned, and the views' offsets and lengths and the buffer's length are written to match. A GLB from
-    /// `gpa`, the caller's.
+    /// `glb` with its images made smaller as `bake` says (`bakeImage`): a JPEG its materials show only as a base colour
+    /// keeps its chroma halved (4:2:0), every other gets it full (4:4:4) - an emissive map's thin lights lose their
+    /// colour at half, and normals, metallic/roughness and occlusion are values, not colour (`chromaFor`). The JSON's
+    /// every other value is as it was, each number as its own text, and so is the BIN's every other byte: the BIN is
+    /// laid out again, its views in their order, each one 4-byte aligned, and the views' offsets and lengths and the
+    /// buffer's length are written to match. A GLB from `gpa`, the caller's.
     pub fn bakeImages(gpa: Allocator, glb: []const u8, bake: ImageBake) BakeError![]u8 {
         if (bake.map_edge == 0) {
             return error.UnsupportedMapEdge;
@@ -13451,7 +13464,7 @@ pub const gltf = struct {
                 return Error.MalformedJson;
             }
             const known: ImageUse = view_uses[view_index] orelse .{};
-            view_uses[view_index] = .{ .colour = known.colour or use.colour, .data = known.data or use.data };
+            view_uses[view_index] = known.merged(use);
         }
 
         var new_bin: ArrayList(u8) = .empty;
@@ -13683,6 +13696,21 @@ pub const gltf = struct {
             try std_mod.testing.expectEqual(@as(u8, 0xC0), image_bytes[frame_at + 1]);
             try std_mod.testing.expectEqual(luma_sampling, image_bytes[frame_at + 11]);
         }
+    }
+
+    test "gltf.bakeImages' rules: only a base colour keeps its chroma halved, and both colour maps average in light" {
+        const base_colour: ImageUse = .{ .base_colour = true };
+        const emissive: ImageUse = .{ .emissive = true };
+        const normal: ImageUse = .{ .data = true };
+        const base_colour_and_normal: ImageUse = base_colour.merged(normal);
+        try std_mod.testing.expectEqual(jpeg.Chroma.halved, chromaFor(base_colour));
+        try std_mod.testing.expectEqual(jpeg.Chroma.full, chromaFor(emissive));
+        try std_mod.testing.expectEqual(jpeg.Chroma.full, chromaFor(normal));
+        try std_mod.testing.expectEqual(jpeg.Chroma.full, chromaFor(base_colour_and_normal));
+        try std_mod.testing.expectEqual(rgba8.Encoding.srgb, encodingFor(base_colour));
+        try std_mod.testing.expectEqual(rgba8.Encoding.srgb, encodingFor(emissive));
+        try std_mod.testing.expectEqual(rgba8.Encoding.linear, encodingFor(normal));
+        try std_mod.testing.expectEqual(rgba8.Encoding.linear, encodingFor(base_colour_and_normal));
     }
 
     test "gltf.bakeImages: refuses a map edge of 0, and a model with no buffer views" {

@@ -97,8 +97,9 @@ downsample on the CPU, nearest between levels).
    the images replaced, their buffer views re-laid. The output is still glTF: `loadGltf` reads it unchanged, the
    software renderer (helmet_sw) and the proxy baker too. The corpus pins it like every baked file.
 2. **The encoder: `codecs.jpeg.encode`** - baseline, Huffman with the standard tables, a quality setting; 4:2:0 for
-   colour maps, 4:4:4 for the data maps (normal, metallic/roughness, occlusion), whose channels are not colour. Its
-   test: encode, decode with our decoder, compare - and the decoded bytes of a known image pinned.
+   colour maps, 4:4:4 for the data maps (normal, metallic/roughness, occlusion), whose channels are not colour - and,
+   since H5, for the emissive too. Its test: encode, decode with our decoder, compare - and the decoded bytes of a
+   known image pinned.
 3. **Mips at load.** `uploadMap` builds the chain (a box filter, trilinear sampling for 3D): a third more upload, the
    shimmer gone. Measured on the phone with the rest.
 4. **One helmet.** Its three identical copies (examples/assets, examples/damaged_helmet, examples/helmet_sw) become one
@@ -143,6 +144,9 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 * **H2 (Dec 20): (a)** - "1024 for every helmet page." One baked helmet for every page and platform; before it is
   called done, M4 shows 1024 and 2048 side by side on the phone and the laptop. Rejected: 2048 on laptops (b); the
   base colour kept at 2048 (c).
+* **H5 (Dec 20): the emissive keeps its chroma full** - "Yes, keep the emissive map's colour at full resolution (4:4:4)
+  in the bake: we go with quality." Its thin lights lost 18.5 of their saturation at 4:2:0, 3.8 at 4:4:4, for 16 KB
+  more. Only a base colour keeps its chroma halved now; section 4's item 2 is read with it.
 
 ## 7. Risks
 
@@ -307,3 +311,12 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   saturation, its error 10.97; 4:4:4 loses 3.8, its error 4.20, for 46,276 bytes against 30,028 - the colour is the
   chroma's loss, the softness the size's. Left: Simon's look at the page on the phone and the laptop (H2's condition),
   and his word on whether the emissive keeps its chroma full.
+* Dec 20 (19:50) - H5 DECIDED on Simon's word, M4's first decision: "Yes, keep the emissive map's colour at full
+  resolution (4:4:4) in the bake: we go with quality." codecs.gltf's roles split colour into a base colour and an
+  emissive map (`ImageUse`): both still average in linear light, only a base colour keeps its chroma halved
+  (`chromaFor`). A test holds both rules - a base colour, an emissive, a normal, a base colour shown as data too - and
+  fails, on its own line, with the emissive given the half chroma again. The rebake: the emissive 30,028 -> 46,276
+  bytes, 4:4:4 (as measured beforehand), the other four maps byte-identical; damaged_helmet 1,642,592 bytes,
+  re-pinned. Natively the whole baked load 101.42 ms, as before - its cost lost in the run's spread. Simon, the same
+  day: "I can't test the comparison page or take the asset_costs screenshot right now, so M4's by-eye check waits for
+  later." M4 waits there: the page and asset_costs (the last one sent) for his phone and laptop.
