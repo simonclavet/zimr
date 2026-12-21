@@ -82,6 +82,14 @@
   <li><a href="#gpu-refit-two-branch">Race-Free GPU Bottom-Up Refit &amp; Two-Branch Vulkan / WebGPU Execution</a></li>
   <li><a href="#p7-benchmarks">Lean Kernels &amp; Measured Stage P7 Results</a></li>
   </ol></li>
+<li><a href="#part9">Shader Engineering &amp; Production Realism: Leaner WGSL, GPU QBVH8 Refit, Smooth Normals &amp; Denoising</a>
+  <ol>
+  <li><a href="#shader-slimming">Taming Shader Bloat: Warp-Uniform Dispatch &amp; Targeted De-Inlining</a></li>
+  <li><a href="#gpu-qbvh8-refit">GPU Bottom-Up QBVH8 Refit: Conservative 8-Bit Quantization on the Device</a></li>
+  <li><a href="#smooth-octahedral-normals">Smooth Octahedral Vertex Normals &amp; Shadow-Terminator Safety</a></li>
+  <li><a href="#dof-and-denoiser">Zero-Trig Thin-Lens Depth of Field &amp; Edge-Aware 5&times;5 Bilateral Denoising</a></li>
+  <li><a href="#mobile-webgpu">Mobile-Safe WebGPU Execution: Lazy Async Compilation &amp; 1-In-Flight Pacing</a></li>
+  </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
 <!--doc-folds:toc-end-->
@@ -182,10 +190,10 @@
   <tr>
     <td>3</td>
     <td><code>prim_meta</code></td>
-    <td><code>u32</code> (2 words)</td>
-    <td>Deferred per-hit <code>prim_id</code>, <code>material_id</code>, and <code>geom_id</code></td>
-    <td>512 KiB</td>
-    <td>2.00 MiB</td>
+    <td><code>u32</code> (5 words)</td>
+    <td>Deferred per-hit <code>prim_id</code>, <code>material_id</code>, <code>geom_id</code>, and 3 octahedral vertex normals</td>
+    <td>1.25 MiB</td>
+    <td>5.00 MiB</td>
   </tr>
   <tr>
     <td>4</td>
@@ -229,8 +237,8 @@
   </tr>
   <tr>
     <td colspan="4"><b>Total GPU storage across all 8 bindings</b></td>
-    <td><b>16.78 MiB</b></td>
-    <td><b>45.09 MiB</b></td>
+    <td><b>17.53 MiB</b></td>
+    <td><b>48.09 MiB</b></td>
   </tr>
 </table>
 
@@ -336,10 +344,19 @@ pub const Params = extern struct {
     prim_count: u32 = 0,
     /// Word offset in `b_nodes` where the packed `bvtree.RefitSchedule.order` begins.
     refit_table_offset: u32 = 0,
-    /// Offset into `RefitSchedule.order` for the active bottom-up `BVH2` refit level.
+    /// Offset into `RefitSchedule.order` for the active bottom-up GPU refit level.
     refit_level_start: u32 = 0,
-    /// Number of nodes to refit in parallel in the active bottom-up `BVH2` level.
+    /// Number of nodes to refit in parallel in the active bottom-up GPU refit level.
     refit_level_count: u32 = 0,
+
+    /// When `!= 0`, interpolate packed octahedral smooth vertex normals on curved meshes.
+    use_smooth_normals: u32 = 1,
+    /// When `!= 0`, apply an edge-preserving 5x5 bilateral denoiser in `tonemapDisplay`.
+    enable_denoise: u32 = 0,
+    /// Thin-lens Depth-of-Field aperture radius in world meters (`0.0` = crisp pinhole).
+    dof_aperture: f32 = 0.0,
+    /// Thin-lens focal plane distance from camera origin in world meters.
+    dof_focus_dist: f32 = 3.5,
 };</code></pre>
 </details>
 
@@ -459,8 +476,9 @@ pub fn renderTestPattern(id: u32) void {
 <details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn tonemapDisplay(">
   <summary><code>tonemapDisplay</code> &mdash; HDR average + ACES filmic + RGBA8 pack kernel</summary>
   <pre><code class="zig">/// Divide each pixel's accumulated HDR radiance by its own sample count
-/// (`b_accum[pixel].w`), apply exposure and ACES filmic tonemapping, and write
-/// sRGB-encoded packed RGBA8 `u32` pixels into `b_display`.
+/// (`b_accum[pixel].w`), optionally run a zero-extra-buffer 5x5 edge-preserving
+/// bilateral denoiser (`P.enable_denoise != 0`), apply exposure + ACES filmic
+/// tonemapping, and write sRGB-encoded packed RGBA8 `u32` pixels into `b_display`.
 /// Using per-pixel `.w` instead of a global `sample_count` ensures tile-chunked
 /// progressive rendering never flickers between updated and pending tiles.
 pub fn tonemapDisplay(id: u32) void {
@@ -481,12 +499,58 @@ pub fn tonemapDisplay(id: u32) void {
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
     const accum_sum: Vec = b_accum[pixel_index];
     const pixel_samples: f32 = @max(accum_sum[3], 1.0);
-    const scale: f32 = P.exposure / pixel_samples;
-    const exposed_hdr: Vec = vec(
-        accum_sum[0] * scale,
-        accum_sum[1] * scale,
-        accum_sum[2] * scale,
+    const inv_samples: f32 = 1.0 / pixel_samples;
+    var hdr_radiance: Vec = vec(
+        accum_sum[0] * inv_samples,
+        accum_sum[1] * inv_samples,
+        accum_sum[2] * inv_samples,
     );
+
+    if (P.enable_denoise != 0 and P.debug_view == debug_shaded and P.width &gt; 0 and P.height &gt; 0) {
+        const center_guide: Vec = reinhardGuide(hdr_radiance * splat(P.exposure));
+        // Taper the color edge-stopping threshold as sample count grows so low-spp
+        // real-time frames smooth cleanly while converged renders keep fine micro-detail.
+        const sample_taper: f32 = 1.0 / (1.0 + 0.03 * @max(pixel_samples - 1.0, 0.0));
+        const sigma_c: f32 = 0.22 * sample_taper;
+        const inv_two_sigma_c2: f32 = 1.0 / (2.0 * sigma_c * sigma_c + 1.0e-5);
+        const inv_two_sigma_s2: f32 = 0.2378; // 1 / (2 * 1.45^2) over 5x5 footprint
+
+        var sum_hdr: Vec = vec(0.0, 0.0, 0.0);
+        var sum_w: f32 = 0.0;
+        var dy_u: u32 = 0;
+        while (dy_u &lt; 5) : (dy_u += 1) {
+            const ny: u32 = if (pixel_y + dy_u &lt; 2)
+                0
+            else
+                @min(pixel_y + dy_u - 2, P.height - 1);
+            const dy_f: f32 = _f32(dy_u) - 2.0;
+            const row_base: u32 = ny * P.width;
+
+            var dx_u: u32 = 0;
+            while (dx_u &lt; 5) : (dx_u += 1) {
+                const nx: u32 = if (pixel_x + dx_u &lt; 2)
+                    0
+                else
+                    @min(pixel_x + dx_u - 2, P.width - 1);
+                const dx_f: f32 = _f32(dx_u) - 2.0;
+
+                const nb_accum: Vec = b_accum[row_base + nx];
+                const nb_inv: f32 = 1.0 / @max(nb_accum[3], 1.0);
+                const nb_hdr: Vec = vec(nb_accum[0] * nb_inv, nb_accum[1] * nb_inv, nb_accum[2] * nb_inv);
+                const diff: Vec = reinhardGuide(nb_hdr * splat(P.exposure)) - center_guide;
+                const color_dist2: f32 = dot3(diff, diff);
+                const spatial_dist2: f32 = dx_f * dx_f + dy_f * dy_f;
+                const weight: f32 = exp(-spatial_dist2 * inv_two_sigma_s2 - color_dist2 * inv_two_sigma_c2);
+                sum_hdr = sum_hdr + nb_hdr * splat(weight);
+                sum_w += weight;
+            }
+        }
+        if (sum_w &gt; 1.0e-6) {
+            hdr_radiance = sum_hdr * splat(1.0 / sum_w);
+        }
+    }
+
+    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
     const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
     b_display[pixel_index] = packRgba8(tonemapped_ldr);
 }</code></pre>
@@ -569,6 +633,9 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         .robust_pluecker,
         rk.debug_shaded,
         true,
+        false,
+        true,
+        false,
         false,
         32.0,
     );
@@ -1935,11 +2002,12 @@ pub fn traceBvh2(
   <summary><code>traceBvh2Gpu</code> &mdash; structured single-loop GPU <code>BVH2</code> traversal (shared pure-<code>f32</code> math from <code>bvh.zig</code>)</summary>
   <pre><code class="zig">/// Iterative, zero-recursion, zero-`break`/zero-`continue` GPU `BVH2` traversal
 /// supporting both single-level meshes (`tlas_enabled == false`) and two-level
-/// TLAS + shared BLAS instancing (`tlas_enabled == true`), specialized at `comptime`
-/// on `query_kind`, `mode`, and `cull`.
+/// TLAS + shared BLAS instancing (`tlas_enabled == true`), taking warp-uniform
+/// `query_kind` (`.closest` vs `.occluded`), `mode`, and `cull` at runtime so each
+/// shader module emits a single compact traversal body.
 ///
 /// Uses the exact same pure-`f32` slab, triangle, and affine ray/normal math
-/// from `bvh.zig` as the CPU oracle:
+/// from `bvtree.zig` as the CPU oracle:
 ///   - Single-level scenes initialize `in_blas = true, active_has_inst = false`
 ///     and never load `b_instances` or transform normals.
 ///   - Two-level scenes traverse TLAS nodes in world space, then transform rays
@@ -1949,9 +2017,9 @@ pub fn traceBvh2(
 ///     next (LIFO) and prunes deferred entries whenever `entry_dist &gt; ray.t_far`.
 ///   - For `.occluded` (shadow rays), skips sorting and terminates on first hit.
 pub fn traceBvh2Gpu(
-    comptime query_kind: bvh.QueryKind,
-    comptime mode: bvh.RobustMode,
-    comptime cull: bvh.BackfaceCull,
+    query_kind: bvh.QueryKind,
+    mode: bvh.RobustMode,
+    cull: bvh.BackfaceCull,
     root_idx: u32,
     node_count: u32,
     tlas_enabled: bool,
@@ -1963,16 +2031,17 @@ pub fn traceBvh2Gpu(
         return result;
     }
 
+    const is_occluded: bool = query_kind == .occluded;
     var world_ray: bvh.TraceRay = ray_in;
     const world_trav: bvh.TravRay = .init(world_ray);
 
-    var stack_node: [bvh.trace_stack_capacity]u32 = undefined;
-    var stack_dist: [bvh.trace_stack_capacity]f32 = undefined;
+    var stack_node: [gpu_stack_capacity]u32 = undefined;
+    var stack_dist: [gpu_stack_capacity]f32 = undefined;
     var stack_top: u32 = 0;
 
     // Quick root slab test before entering the traversal loop.
     const root_node: bvh.Bvh2Node = loadBvh2Node(root_idx);
-    if (bvh.intersectSlab(mode, world_trav, root_node.bounds(), world_ray.t_near, world_ray.t_far)) |root_enter| {
+    if (intersectSlabDynamic(mode, world_trav, root_node.bounds(), world_ray.t_near, world_ray.t_far)) |root_enter| {
         stack_node[0] = root_idx;
         stack_dist[0] = root_enter;
         stack_top = 1;
@@ -1985,6 +2054,7 @@ pub fn traceBvh2Gpu(
     var trav: bvh.TravRay = world_trav;
     var in_blas: bool = !tlas_enabled;
     var active_has_inst: bool = false;
+    var active_inst_idx: u32 = bvh.invalid_id;
     var tlas_stack_mark: u32 = 0;
     var active_inst: bvh.GpuInstance = .{
         .world_to_obj = bvh.Affine3.identity,
@@ -2003,10 +2073,7 @@ pub fn traceBvh2Gpu(
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
-            const inst_still_closer: bool = if (comptime query_kind == .occluded)
-                true
-            else
-                pending_inst_dist &lt;= world_ray.t_far;
+            const inst_still_closer: bool = is_occluded or (pending_inst_dist &lt;= world_ray.t_far);
 
             if (!inst_still_closer) {
                 pending_inst_next = pending_inst_end;
@@ -2016,11 +2083,12 @@ pub fn traceBvh2Gpu(
                     const obj_ray: bvh.TraceRay = inst.world_to_obj.transformRay(world_ray);
                     const obj_trav: bvh.TravRay = .init(obj_ray);
                     const blas_root_box: bvh.Bounds3 = loadBvh2Node(inst.blas_root_node).bounds();
-                    if (bvh.intersectSlab(mode, obj_trav, blas_root_box, obj_ray.t_near, obj_ray.t_far)) |blas_t| {
-                        if (stack_top &lt; bvh.trace_stack_capacity) {
+                    if (intersectSlabDynamic(mode, obj_trav, blas_root_box, obj_ray.t_near, obj_ray.t_far)) |blas_t| {
+                        if (stack_top &lt; gpu_stack_capacity) {
                             tlas_stack_mark = stack_top;
                             in_blas = true;
                             active_has_inst = true;
+                            active_inst_idx = inst_idx;
                             active_inst = inst;
                             ray = obj_ray;
                             trav = obj_trav;
@@ -2037,10 +2105,7 @@ pub fn traceBvh2Gpu(
             stack_top -= 1;
             const entry_node_idx: u32 = stack_node[stack_top];
             const entry_dist: f32 = stack_dist[stack_top];
-            const still_closer: bool = if (comptime query_kind == .occluded)
-                true
-            else
-                entry_dist &lt;= ray.t_far;
+            const still_closer: bool = is_occluded or (entry_dist &lt;= ray.t_far);
 
             if (still_closer) {
                 result.node_steps += 1;
@@ -2060,7 +2125,7 @@ pub fn traceBvh2Gpu(
                             result.tri_tests += 1;
                             const tri_idx: u32 = first_prim + leaf_offset;
                             const verts: bvh.TriVerts = loadTriVerts(tri_idx);
-                            if (bvh.intersectTriangle(mode, cull, ray, trav.woop, verts)) |tri_hit| {
+                            if (intersectTriangleDynamic(mode, cull, ray, trav.woop, verts)) |tri_hit| {
                                 result.hit = true;
                                 result.t = tri_hit.t;
                                 result.u = tri_hit.u;
@@ -2074,9 +2139,10 @@ pub fn traceBvh2Gpu(
                                 else
                                     tri_hit.geom_normal;
                                 result.tri_index = tri_idx;
+                                result.instance_idx = if (active_has_inst) active_inst_idx else bvh.invalid_id;
                                 result.instance_id = if (active_has_inst) active_inst.instance_id else bvh.invalid_id;
                                 result.material_override = if (active_has_inst) active_inst.material_override else 0;
-                                if (comptime query_kind == .occluded) {
+                                if (is_occluded) {
                                     stack_top = 0;
                                     pending_inst_next = pending_inst_end;
                                     stop_leaf = true;
@@ -2092,24 +2158,21 @@ pub fn traceBvh2Gpu(
                     const right_idx: u32 = left_idx + 1;
                     const left_box: bvh.Bounds3 = loadBvh2Node(left_idx).bounds();
                     const right_box: bvh.Bounds3 = loadBvh2Node(right_idx).bounds();
-                    const hit_left: ?f32 = bvh.intersectSlab(mode, trav, left_box, ray.t_near, ray.t_far);
-                    const hit_right: ?f32 = bvh.intersectSlab(mode, trav, right_box, ray.t_near, ray.t_far);
+                    const hit_left: ?f32 = intersectSlabDynamic(mode, trav, left_box, ray.t_near, ray.t_far);
+                    const hit_right: ?f32 = intersectSlabDynamic(mode, trav, right_box, ray.t_near, ray.t_far);
 
                     const left_ok: bool = hit_left != null;
                     const right_ok: bool = hit_right != null;
                     if (left_ok and right_ok) {
                         const left_t: f32 = hit_left.?;
                         const right_t: f32 = hit_right.?;
-                        const right_is_nearer: bool = if (comptime query_kind == .occluded)
-                            false
-                        else
-                            right_t &lt; left_t;
+                        const right_is_nearer: bool = !is_occluded and (right_t &lt; left_t);
                         const near_child: u32 = if (right_is_nearer) right_idx else left_idx;
                         const near_t: f32 = if (right_is_nearer) right_t else left_t;
                         const far_child: u32 = if (right_is_nearer) left_idx else right_idx;
                         const far_t: f32 = if (right_is_nearer) left_t else right_t;
 
-                        if (stack_top + 2 &lt;= bvh.trace_stack_capacity) {
+                        if (stack_top + 2 &lt;= gpu_stack_capacity) {
                             stack_node[stack_top] = far_child;
                             stack_dist[stack_top] = far_t;
                             stack_node[stack_top + 1] = near_child;
@@ -2119,7 +2182,7 @@ pub fn traceBvh2Gpu(
                             result.stack_overflows += 1;
                         }
                     } else if (left_ok) {
-                        if (stack_top &lt; bvh.trace_stack_capacity) {
+                        if (stack_top &lt; gpu_stack_capacity) {
                             stack_node[stack_top] = left_idx;
                             stack_dist[stack_top] = hit_left.?;
                             stack_top += 1;
@@ -2127,7 +2190,7 @@ pub fn traceBvh2Gpu(
                             result.stack_overflows += 1;
                         }
                     } else if (right_ok) {
-                        if (stack_top &lt; bvh.trace_stack_capacity) {
+                        if (stack_top &lt; gpu_stack_capacity) {
                             stack_node[stack_top] = right_idx;
                             stack_dist[stack_top] = hit_right.?;
                             stack_top += 1;
@@ -2141,6 +2204,7 @@ pub fn traceBvh2Gpu(
             if (active_has_inst and stack_top &lt;= tlas_stack_mark) {
                 in_blas = false;
                 active_has_inst = false;
+                active_inst_idx = bvh.invalid_id;
                 world_ray.t_far = ray.t_far;
                 ray = world_ray;
                 trav = world_trav;
@@ -2252,10 +2316,8 @@ inline fn shadeAndAccumulate(
         else
             tri_material_id;
 
-        var shading_normal: Vec = normalize3(hit.geom_normal);
-        if (dot3(shading_normal, dir) &gt; 0.0) {
-            shading_normal = -shading_normal;
-        }
+        const hit_n: HitNormals = resolveHitNormals(hit, dir);
+        const shading_normal: Vec = hit_n.shade_n;
 
         if (P.debug_view == debug_normal) {
             radiance = shading_normal * splat(0.5) + splat(0.5);
@@ -2277,7 +2339,7 @@ inline fn shadeAndAccumulate(
                 radiance = mat.emission;
             } else {
                 const hit_pos: Vec = origin + dir * splat(hit.t);
-                const shadow_origin: Vec = hit_pos + shading_normal * splat(1.0e-3);
+                const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
 
                 var light_dir: Vec = normalize3(sun_dir);
                 var shadow_t_far: f32 = 1.0e5;
@@ -2987,11 +3049,12 @@ pub inline fn intersectQbvh8NodeSimd(
   <summary><code>traceQbvh8Gpu</code> &mdash; single-loop GPU <code>QBVH8</code> traversal with unified leaf/node stack</summary>
   <pre><code class="zig">/// Iterative, zero-recursion, zero-`break`/zero-`continue` GPU `QBVH8` traversal
 /// supporting both single-level meshes (`tlas_enabled == false`) and two-level
-/// TLAS + shared BLAS instancing (`tlas_enabled == true`), specialized at `comptime`
-/// on `query_kind`, `mode`, and `cull`.
+/// TLAS + shared BLAS instancing (`tlas_enabled == true`), taking warp-uniform
+/// `query_kind` (`.closest` vs `.occluded`), `mode`, and `cull` at runtime so
+/// `renderQbvh8` emits a single compact traversal function.
 ///
-/// Uses one unified 64-entry stack holding both internal `QBVH8` node indices
-/// and encoded leaf ranges (`bit 31 = 1 | item_count &lt;&lt; 28 | first_item`):
+/// Uses one unified stack (`gpu_stack_capacity` entries) holding both internal
+/// `QBVH8` node indices and encoded leaf ranges (`bit 31 = 1 | item_count &lt;&lt; 28 | first_item`):
 ///   - Decodes each child's 8-bit conservative AABB via `bvh.Qbvh8Node.slotBounds`
 ///     (non-FMA `origin + f32(q) * scale`, bit-identical to CPU quantization checks).
 ///   - When `tlas_enabled` is `true`, TLAS leaf entries open instance ranges
@@ -3000,13 +3063,12 @@ pub inline fn intersectQbvh8NodeSimd(
 ///   - For `.closest`, insertion-sorts hit children descending by `t_enter` so the
 ///     nearest child sits on top of the LIFO stack and deferred entries prune against
 ///     tightened `ray.t_far`.
-///   - For `.occluded` (shadow rays), tests BLAS triangle leaves inline and pushes
-///     internal children / TLAS leaves in reverse slot order so slot 0 (densest
-///     subtree) pops first.
+///   - For `.occluded` (shadow rays), pushes hit slots in reverse order so slot 0
+///     (densest subtree) pops first, and short-circuits on the first triangle hit.
 pub fn traceQbvh8Gpu(
-    comptime query_kind: bvh.QueryKind,
-    comptime mode: bvh.RobustMode,
-    comptime cull: bvh.BackfaceCull,
+    query_kind: bvh.QueryKind,
+    mode: bvh.RobustMode,
+    cull: bvh.BackfaceCull,
     root_idx: u32,
     node_count: u32,
     tlas_enabled: bool,
@@ -3018,19 +3080,21 @@ pub fn traceQbvh8Gpu(
         return result;
     }
 
+    const is_occluded: bool = query_kind == .occluded;
     var world_ray: bvh.TraceRay = ray_in;
     const world_trav: bvh.TravRay = .init(world_ray);
     var ray: bvh.TraceRay = world_ray;
     var trav: bvh.TravRay = world_trav;
 
-    var stack_entry: [bvh.trace_stack_capacity]u32 = undefined;
-    var stack_dist: [bvh.trace_stack_capacity]f32 = undefined;
+    var stack_entry: [gpu_stack_capacity]u32 = undefined;
+    var stack_dist: [gpu_stack_capacity]f32 = undefined;
     var stack_top: u32 = 1;
     stack_entry[0] = root_idx;
     stack_dist[0] = world_ray.t_near;
 
     var in_blas: bool = !tlas_enabled;
     var active_has_inst: bool = false;
+    var active_inst_idx: u32 = bvh.invalid_id;
     var tlas_stack_mark: u32 = 0;
     var active_inst: bvh.GpuInstance = .{
         .world_to_obj = bvh.Affine3.identity,
@@ -3049,10 +3113,7 @@ pub fn traceQbvh8Gpu(
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
-            const inst_still_closer: bool = if (comptime query_kind == .occluded)
-                true
-            else
-                pending_inst_dist &lt;= world_ray.t_far;
+            const inst_still_closer: bool = is_occluded or (pending_inst_dist &lt;= world_ray.t_far);
 
             if (!inst_still_closer) {
                 pending_inst_next = pending_inst_end;
@@ -3061,10 +3122,11 @@ pub fn traceQbvh8Gpu(
                 if ((inst.mask &amp; ray_mask) != 0 and inst.blas_root_node != bvh.invalid_id) {
                     const obj_ray: bvh.TraceRay = inst.world_to_obj.transformRay(world_ray);
                     const obj_trav: bvh.TravRay = .init(obj_ray);
-                    if (stack_top &lt; bvh.trace_stack_capacity) {
+                    if (stack_top &lt; gpu_stack_capacity) {
                         tlas_stack_mark = stack_top;
                         in_blas = true;
                         active_has_inst = true;
+                        active_inst_idx = inst_idx;
                         active_inst = inst;
                         ray = obj_ray;
                         trav = obj_trav;
@@ -3080,10 +3142,7 @@ pub fn traceQbvh8Gpu(
             stack_top -= 1;
             const entry: u32 = stack_entry[stack_top];
             const entry_dist: f32 = stack_dist[stack_top];
-            const still_closer: bool = if (comptime query_kind == .occluded)
-                true
-            else
-                entry_dist &lt;= ray.t_far;
+            const still_closer: bool = is_occluded or (entry_dist &lt;= ray.t_far);
 
             if (still_closer) {
                 if ((entry &amp; bvh.qbvh8_stack_leaf_bit) != 0) {
@@ -3100,7 +3159,7 @@ pub fn traceQbvh8Gpu(
                             result.tri_tests += 1;
                             const tri_idx: u32 = first_item + leaf_offset;
                             const verts: bvh.TriVerts = loadTriVerts(tri_idx);
-                            if (bvh.intersectTriangle(mode, cull, ray, trav.woop, verts)) |tri_hit| {
+                            if (intersectTriangleDynamic(mode, cull, ray, trav.woop, verts)) |tri_hit| {
                                 result.hit = true;
                                 result.t = tri_hit.t;
                                 result.u = tri_hit.u;
@@ -3114,9 +3173,10 @@ pub fn traceQbvh8Gpu(
                                 else
                                     tri_hit.geom_normal;
                                 result.tri_index = tri_idx;
+                                result.instance_idx = if (active_has_inst) active_inst_idx else bvh.invalid_id;
                                 result.instance_id = if (active_has_inst) active_inst.instance_id else bvh.invalid_id;
                                 result.material_override = if (active_has_inst) active_inst.material_override else 0;
-                                if (comptime query_kind == .occluded) {
+                                if (is_occluded) {
                                     stack_top = 0;
                                     pending_inst_next = pending_inst_end;
                                     stop_leaf = true;
@@ -3136,55 +3196,17 @@ pub fn traceQbvh8Gpu(
                     var hit_count: u32 = 0;
 
                     var slot: u32 = 0;
-                    var stop_node: bool = false;
-                    while (slot &lt; bvh.qbvh8_branching and !stop_node) {
+                    while (slot &lt; bvh.qbvh8_branching) : (slot += 1) {
                         const meta: u32 = node.slotMeta(slot);
                         if (meta != bvh.qbvh8_meta_empty) {
                             const child_box: bvh.Bounds3 = node.slotBounds(slot);
-                            if (bvh.intersectSlab(mode, trav, child_box, ray.t_near, ray.t_far)) |t_enter| {
+                            if (intersectSlabDynamic(mode, trav, child_box, ray.t_near, ray.t_far)) |t_enter| {
                                 if (bvh.isQbvh8LeafMeta(meta)) {
                                     const first_item: u32 = node.tri_base_idx + bvh.qbvh8LeafPrimOffset(meta);
                                     const item_count: u32 = bvh.qbvh8LeafPrimCount(meta);
-                                    if ((comptime query_kind == .occluded) and in_blas) {
-                                        var offset: u32 = 0;
-                                        while (offset &lt; item_count and !stop_node) {
-                                            result.tri_tests += 1;
-                                            const tri_idx: u32 = first_item + offset;
-                                            const verts: bvh.TriVerts = loadTriVerts(tri_idx);
-                                            if (bvh.intersectTriangle(mode, cull, ray, trav.woop, verts)) |tri_hit| {
-                                                result.hit = true;
-                                                result.t = tri_hit.t;
-                                                result.u = tri_hit.u;
-                                                result.v = tri_hit.v;
-                                                result.geom_normal = if (active_has_inst)
-                                                    bvh.Affine3.transformNormalFromInverse(
-                                                        active_inst.world_to_obj,
-                                                        tri_hit.geom_normal,
-                                                        active_inst.det_sign,
-                                                    )
-                                                else
-                                                    tri_hit.geom_normal;
-                                                result.tri_index = tri_idx;
-                                                result.instance_id = if (active_has_inst)
-                                                    active_inst.instance_id
-                                                else
-                                                    bvh.invalid_id;
-                                                result.material_override = if (active_has_inst)
-                                                    active_inst.material_override
-                                                else
-                                                    0;
-                                                stack_top = 0;
-                                                pending_inst_next = pending_inst_end;
-                                                hit_count = 0;
-                                                stop_node = true;
-                                            }
-                                            offset += 1;
-                                        }
-                                    } else {
-                                        hit_entries[hit_count] = bvh.packQbvh8LeafStackEntry(first_item, item_count);
-                                        hit_dists[hit_count] = t_enter;
-                                        hit_count += 1;
-                                    }
+                                    hit_entries[hit_count] = bvh.packQbvh8LeafStackEntry(first_item, item_count);
+                                    hit_dists[hit_count] = t_enter;
+                                    hit_count += 1;
                                 } else if (bvh.isQbvh8InternalMeta(meta)) {
                                     hit_entries[hit_count] = node.child_base_idx + bvh.qbvh8InternalChildOffset(meta);
                                     hit_dists[hit_count] = t_enter;
@@ -3192,11 +3214,10 @@ pub fn traceQbvh8Gpu(
                                 }
                             }
                         }
-                        slot += 1;
                     }
 
-                    if (!stop_node and hit_count &gt; 0) {
-                        if (comptime query_kind == .closest) {
+                    if (hit_count &gt; 0) {
+                        if (!is_occluded) {
                             // Insertion-sort descending by `t_enter` (farthest pushed first, nearest popped first).
                             var sort_i: u32 = 1;
                             while (sort_i &lt; hit_count) : (sort_i += 1) {
@@ -3219,7 +3240,7 @@ pub fn traceQbvh8Gpu(
 
                             var push_i: u32 = 0;
                             while (push_i &lt; hit_count) : (push_i += 1) {
-                                if (stack_top &lt; bvh.trace_stack_capacity) {
+                                if (stack_top &lt; gpu_stack_capacity) {
                                     stack_entry[stack_top] = hit_entries[push_i];
                                     stack_dist[stack_top] = hit_dists[push_i];
                                     stack_top += 1;
@@ -3232,7 +3253,7 @@ pub fn traceQbvh8Gpu(
                             var push_k: u32 = hit_count;
                             while (push_k &gt; 0) {
                                 push_k -= 1;
-                                if (stack_top &lt; bvh.trace_stack_capacity) {
+                                if (stack_top &lt; gpu_stack_capacity) {
                                     stack_entry[stack_top] = hit_entries[push_k];
                                     stack_dist[stack_top] = hit_dists[push_k];
                                     stack_top += 1;
@@ -3248,6 +3269,7 @@ pub fn traceQbvh8Gpu(
             if (active_has_inst and stack_top &lt;= tlas_stack_mark) {
                 in_blas = false;
                 active_has_inst = false;
+                active_inst_idx = bvh.invalid_id;
                 world_ray.t_far = ray.t_far;
                 ray = world_ray;
                 trav = world_trav;
@@ -4799,7 +4821,7 @@ pub fn computeInstanceWorldBoundsQbvh8(inst: Instance, blas: Qbvh8) Bounds3 {
 <ul>
   <li><b>One 64-byte cache line per instance, zero subnormal hazards:</b> <code>Buffers.instances</code> stores 4 <code>Vec</code>s per instance: rows 0&ndash;2 hold <code>world_to_obj</code>, and row 3 packs <code>(blas_root_node, material_override, instance_id, det_sign * mask)</code> as exact normal <code>f32</code> integers (&lt; 2<sup>24</sup>, with <code>-1.0</code> for an empty BLAS). Storing exact floats rather than bit-casting small integers avoids subnormal flush-to-zero (FTZ) hazards across every WebGPU and Vulkan implementation.</li>
   <li><b>Pack-time BLAS relocation:</b> <code>packTwoLevelQbvh8Gpu</code> places the world-space TLAS at <code>nodes[0..T]</code> and appends each unique BLAS once at <code>nodes[T..]</code>, adding each BLAS&rsquo;s starting offset straight into its nodes&rsquo; <code>child_base_idx</code> and <code>tri_base_idx</code>. That way, the GPU traversal kernel uses the <b>exact same node-loading and indexing code</b> for both TLAS and BLAS nodes with zero per-step base-offset arithmetic.</li>
-  <li><b>Single-loop state machine with zero single-level overhead:</b> both <code>traceBvh2Gpu</code> and <code>traceQbvh8Gpu</code> keep one flat, zero-<code>break</code>/zero-<code>continue</code> loop and one 64-entry stack. Four tiny registers track the two-level transition: <code>in_blas</code>, <code>active_has_inst</code>, <code>tlas_stack_mark</code> (the stack height saved upon entering an instance), and <code>pending_inst_next..end</code>. When a TLAS leaf pops, it queues its instance range; each queued instance transforms the ray into object space and pushes its BLAS root above <code>tlas_stack_mark</code>; the moment <code>stack_top</code> drains back down to <code>tlas_stack_mark</code>, the loop restores <code>world_ray</code> (carrying the newly tightened <code>t_far</code>!) and resumes TLAS traversal. Single-level scenes start with <code>in_blas = true, active_has_inst = false</code>, so they never touch <code>b_instances</code> or transform a normal.</li>
+  <li><b>Single-loop state machine with zero single-level overhead:</b> both <code>traceBvh2Gpu</code> and <code>traceQbvh8Gpu</code> keep one flat, zero-<code>break</code>/zero-<code>continue</code> loop and one 48-entry stack (<code>gpu_stack_capacity = 48</code>, cutting per-thread private memory to 384 B). Four tiny registers track the two-level transition: <code>in_blas</code>, <code>active_has_inst</code>, <code>tlas_stack_mark</code> (the stack height saved upon entering an instance), and <code>pending_inst_next..end</code>. When a TLAS leaf pops, it queues its instance range; each queued instance transforms the ray into object space and pushes its BLAS root above <code>tlas_stack_mark</code>; the moment <code>stack_top</code> drains back down to <code>tlas_stack_mark</code>, the loop restores <code>world_ray</code> (carrying the newly tightened <code>t_far</code>!) and resumes TLAS traversal. Single-level scenes start with <code>in_blas = true, active_has_inst = false</code>, so they never touch <code>b_instances</code> or transform a normal.</li>
 </ul>
 
 <details class="src-fold" data-src="src/bvtree.zig" data-decl="pub fn packTwoLevelQbvh8Gpu(">
@@ -4865,8 +4887,8 @@ pub fn packTwoLevelQbvh8Gpu(
             out_prim_words[vert_base + 8] = @bitCast(tri.v2[2]);
 
             const meta_base: usize = dst_tri * meta_stride;
-            out_meta_words[meta_base + 0] = tri.prim_id;
-            out_meta_words[meta_base + 1] = (tri.material_id &amp; 0xFFFF) | ((tri.geom_id &amp; 0xFFFF) &lt;&lt; 16);
+            const meta_words: [tri_meta_words]u32 = tri.packMetaWords();
+            @memcpy(out_meta_words[meta_base .. meta_base + meta_stride], &amp;meta_words);
         }
         node_cursor += _u32(blas.nodes.len);
         prim_cursor += _u32(blas.prims.len);
@@ -4881,11 +4903,12 @@ pub fn packTwoLevelQbvh8Gpu(
   <summary><code>traceBvh2Gpu</code> &mdash; single-loop single-level &amp; two-level TLAS/BLAS GPU traversal (zero <code>break</code>/<code>continue</code>)</summary>
   <pre><code class="zig">/// Iterative, zero-recursion, zero-`break`/zero-`continue` GPU `BVH2` traversal
 /// supporting both single-level meshes (`tlas_enabled == false`) and two-level
-/// TLAS + shared BLAS instancing (`tlas_enabled == true`), specialized at `comptime`
-/// on `query_kind`, `mode`, and `cull`.
+/// TLAS + shared BLAS instancing (`tlas_enabled == true`), taking warp-uniform
+/// `query_kind` (`.closest` vs `.occluded`), `mode`, and `cull` at runtime so each
+/// shader module emits a single compact traversal body.
 ///
 /// Uses the exact same pure-`f32` slab, triangle, and affine ray/normal math
-/// from `bvh.zig` as the CPU oracle:
+/// from `bvtree.zig` as the CPU oracle:
 ///   - Single-level scenes initialize `in_blas = true, active_has_inst = false`
 ///     and never load `b_instances` or transform normals.
 ///   - Two-level scenes traverse TLAS nodes in world space, then transform rays
@@ -4895,9 +4918,9 @@ pub fn packTwoLevelQbvh8Gpu(
 ///     next (LIFO) and prunes deferred entries whenever `entry_dist &gt; ray.t_far`.
 ///   - For `.occluded` (shadow rays), skips sorting and terminates on first hit.
 pub fn traceBvh2Gpu(
-    comptime query_kind: bvh.QueryKind,
-    comptime mode: bvh.RobustMode,
-    comptime cull: bvh.BackfaceCull,
+    query_kind: bvh.QueryKind,
+    mode: bvh.RobustMode,
+    cull: bvh.BackfaceCull,
     root_idx: u32,
     node_count: u32,
     tlas_enabled: bool,
@@ -4909,16 +4932,17 @@ pub fn traceBvh2Gpu(
         return result;
     }
 
+    const is_occluded: bool = query_kind == .occluded;
     var world_ray: bvh.TraceRay = ray_in;
     const world_trav: bvh.TravRay = .init(world_ray);
 
-    var stack_node: [bvh.trace_stack_capacity]u32 = undefined;
-    var stack_dist: [bvh.trace_stack_capacity]f32 = undefined;
+    var stack_node: [gpu_stack_capacity]u32 = undefined;
+    var stack_dist: [gpu_stack_capacity]f32 = undefined;
     var stack_top: u32 = 0;
 
     // Quick root slab test before entering the traversal loop.
     const root_node: bvh.Bvh2Node = loadBvh2Node(root_idx);
-    if (bvh.intersectSlab(mode, world_trav, root_node.bounds(), world_ray.t_near, world_ray.t_far)) |root_enter| {
+    if (intersectSlabDynamic(mode, world_trav, root_node.bounds(), world_ray.t_near, world_ray.t_far)) |root_enter| {
         stack_node[0] = root_idx;
         stack_dist[0] = root_enter;
         stack_top = 1;
@@ -4931,6 +4955,7 @@ pub fn traceBvh2Gpu(
     var trav: bvh.TravRay = world_trav;
     var in_blas: bool = !tlas_enabled;
     var active_has_inst: bool = false;
+    var active_inst_idx: u32 = bvh.invalid_id;
     var tlas_stack_mark: u32 = 0;
     var active_inst: bvh.GpuInstance = .{
         .world_to_obj = bvh.Affine3.identity,
@@ -4949,10 +4974,7 @@ pub fn traceBvh2Gpu(
         if (!in_blas and pending_inst_next &lt; pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
-            const inst_still_closer: bool = if (comptime query_kind == .occluded)
-                true
-            else
-                pending_inst_dist &lt;= world_ray.t_far;
+            const inst_still_closer: bool = is_occluded or (pending_inst_dist &lt;= world_ray.t_far);
 
             if (!inst_still_closer) {
                 pending_inst_next = pending_inst_end;
@@ -4962,11 +4984,12 @@ pub fn traceBvh2Gpu(
                     const obj_ray: bvh.TraceRay = inst.world_to_obj.transformRay(world_ray);
                     const obj_trav: bvh.TravRay = .init(obj_ray);
                     const blas_root_box: bvh.Bounds3 = loadBvh2Node(inst.blas_root_node).bounds();
-                    if (bvh.intersectSlab(mode, obj_trav, blas_root_box, obj_ray.t_near, obj_ray.t_far)) |blas_t| {
-                        if (stack_top &lt; bvh.trace_stack_capacity) {
+                    if (intersectSlabDynamic(mode, obj_trav, blas_root_box, obj_ray.t_near, obj_ray.t_far)) |blas_t| {
+                        if (stack_top &lt; gpu_stack_capacity) {
                             tlas_stack_mark = stack_top;
                             in_blas = true;
                             active_has_inst = true;
+                            active_inst_idx = inst_idx;
                             active_inst = inst;
                             ray = obj_ray;
                             trav = obj_trav;
@@ -4983,10 +5006,7 @@ pub fn traceBvh2Gpu(
             stack_top -= 1;
             const entry_node_idx: u32 = stack_node[stack_top];
             const entry_dist: f32 = stack_dist[stack_top];
-            const still_closer: bool = if (comptime query_kind == .occluded)
-                true
-            else
-                entry_dist &lt;= ray.t_far;
+            const still_closer: bool = is_occluded or (entry_dist &lt;= ray.t_far);
 
             if (still_closer) {
                 result.node_steps += 1;
@@ -5006,7 +5026,7 @@ pub fn traceBvh2Gpu(
                             result.tri_tests += 1;
                             const tri_idx: u32 = first_prim + leaf_offset;
                             const verts: bvh.TriVerts = loadTriVerts(tri_idx);
-                            if (bvh.intersectTriangle(mode, cull, ray, trav.woop, verts)) |tri_hit| {
+                            if (intersectTriangleDynamic(mode, cull, ray, trav.woop, verts)) |tri_hit| {
                                 result.hit = true;
                                 result.t = tri_hit.t;
                                 result.u = tri_hit.u;
@@ -5020,9 +5040,10 @@ pub fn traceBvh2Gpu(
                                 else
                                     tri_hit.geom_normal;
                                 result.tri_index = tri_idx;
+                                result.instance_idx = if (active_has_inst) active_inst_idx else bvh.invalid_id;
                                 result.instance_id = if (active_has_inst) active_inst.instance_id else bvh.invalid_id;
                                 result.material_override = if (active_has_inst) active_inst.material_override else 0;
-                                if (comptime query_kind == .occluded) {
+                                if (is_occluded) {
                                     stack_top = 0;
                                     pending_inst_next = pending_inst_end;
                                     stop_leaf = true;
@@ -5038,24 +5059,21 @@ pub fn traceBvh2Gpu(
                     const right_idx: u32 = left_idx + 1;
                     const left_box: bvh.Bounds3 = loadBvh2Node(left_idx).bounds();
                     const right_box: bvh.Bounds3 = loadBvh2Node(right_idx).bounds();
-                    const hit_left: ?f32 = bvh.intersectSlab(mode, trav, left_box, ray.t_near, ray.t_far);
-                    const hit_right: ?f32 = bvh.intersectSlab(mode, trav, right_box, ray.t_near, ray.t_far);
+                    const hit_left: ?f32 = intersectSlabDynamic(mode, trav, left_box, ray.t_near, ray.t_far);
+                    const hit_right: ?f32 = intersectSlabDynamic(mode, trav, right_box, ray.t_near, ray.t_far);
 
                     const left_ok: bool = hit_left != null;
                     const right_ok: bool = hit_right != null;
                     if (left_ok and right_ok) {
                         const left_t: f32 = hit_left.?;
                         const right_t: f32 = hit_right.?;
-                        const right_is_nearer: bool = if (comptime query_kind == .occluded)
-                            false
-                        else
-                            right_t &lt; left_t;
+                        const right_is_nearer: bool = !is_occluded and (right_t &lt; left_t);
                         const near_child: u32 = if (right_is_nearer) right_idx else left_idx;
                         const near_t: f32 = if (right_is_nearer) right_t else left_t;
                         const far_child: u32 = if (right_is_nearer) left_idx else right_idx;
                         const far_t: f32 = if (right_is_nearer) left_t else right_t;
 
-                        if (stack_top + 2 &lt;= bvh.trace_stack_capacity) {
+                        if (stack_top + 2 &lt;= gpu_stack_capacity) {
                             stack_node[stack_top] = far_child;
                             stack_dist[stack_top] = far_t;
                             stack_node[stack_top + 1] = near_child;
@@ -5065,7 +5083,7 @@ pub fn traceBvh2Gpu(
                             result.stack_overflows += 1;
                         }
                     } else if (left_ok) {
-                        if (stack_top &lt; bvh.trace_stack_capacity) {
+                        if (stack_top &lt; gpu_stack_capacity) {
                             stack_node[stack_top] = left_idx;
                             stack_dist[stack_top] = hit_left.?;
                             stack_top += 1;
@@ -5073,7 +5091,7 @@ pub fn traceBvh2Gpu(
                             result.stack_overflows += 1;
                         }
                     } else if (right_ok) {
-                        if (stack_top &lt; bvh.trace_stack_capacity) {
+                        if (stack_top &lt; gpu_stack_capacity) {
                             stack_node[stack_top] = right_idx;
                             stack_dist[stack_top] = hit_right.?;
                             stack_top += 1;
@@ -5087,6 +5105,7 @@ pub fn traceBvh2Gpu(
             if (active_has_inst and stack_top &lt;= tlas_stack_mark) {
                 in_blas = false;
                 active_has_inst = false;
+                active_inst_idx = bvh.invalid_id;
                 world_ray.t_far = ray.t_far;
                 ray = world_ray;
                 trav = world_trav;
@@ -5100,7 +5119,7 @@ pub fn traceBvh2Gpu(
 }</code></pre>
 </details>
 
-<p>The wide <code>QBVH8</code> twin (<code>traceQbvh8Gpu</code> in Section 4.4) uses the exact same state machine &mdash; with one crisp nuance for shadow rays: <code>.occluded</code> tests triangle leaves inline only when <code>in_blas</code> is true, pushing TLAS leaf entries onto the stack so each hit instance transforms into its BLAS cleanly.</p>
+<p>The wide <code>QBVH8</code> twin (<code>traceQbvh8Gpu</code> in Section 4.4) uses the exact same state machine: hit internal children and leaf ranges push uniformly onto the stack, and for <code>.occluded</code> shadow rays hit slots push in reverse order (skipping distance sorting) so the first triangle hit clears the stack and exits immediately.</p>
 
 <h3 id="tlas-refit">6.4 Sub-Millisecond Dynamic TLAS Refit &amp; Incremental GPU Uploads</h3>
 
@@ -5391,14 +5410,14 @@ pub fn packTlasUpdateQbvh8Gpu(
 
 <p>Because both the RNG and sphere sampler execute the exact same IEEE-754 operations on CPU and GPU, our live parity check still passes at <b><code>GPU&lt;-&gt;CPU parity: PASS (diff 0/255)</code></b> even on 6-bounce stochastic path tracing through mirrors, glass, and 145 instanced sculptures.</p>
 
-<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub inline fn sampleUnitSphere(">
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn sampleUnitSphere(">
   <summary><code>sampleUnitSphere</code> &mdash; zero-trig Marsaglia (1972) uniform sphere sampler (bit-identical CPU/Vulkan/WebGPU)</summary>
   <pre><code class="zig">/// Marsaglia (1972) exact uniform unit-sphere sampler using ONLY `+`, `-`, `*`, and `sqrt`.
 /// Avoiding `sin`/`cos` guarantees zero trigonometric divergence between CPU libm,
 /// Vulkan drivers, and WebGPU WGSL (maintaining 0/255 GPU &lt;-&gt; CPU path-traced parity!).
 /// Adding this vector to a unit surface normal `N` and normalizing yields an EXACT
 /// cosine-weighted hemisphere sample (`pdf = cos(theta) / pi`) with no orthonormal basis.
-pub inline fn sampleUnitSphere(rng_state: *u32) Vec {
+pub fn sampleUnitSphere(rng_state: *u32) Vec {
     var x: f32 = 0.0;
     var y: f32 = 0.0;
     var s: f32 = 2.0;
@@ -5433,7 +5452,7 @@ pub inline fn sampleUnitSphere(rng_state: *u32) Vec {
 <b>White-Furnace Energy Conservation Test:</b> How do you prove a path tracer neither creates energy out of thin air nor silently loses light? Place a closed sphere with pure white <code>albedo = (1, 1, 1)</code> inside a uniform <code>(1, 1, 1)</code> sky dome (<code>light_furnace</code>) with zero direct lights. By conservation of energy, the sphere must disappear seamlessly into the background at exact radiance <code>(1.0, 1.0, 1.0)</code>. Our unit test suite verifies all three scattering BSDFs &mdash; Lambertian diffuse, mirror metal, and dielectric glass (<code>ior = 1.5</code>) &mdash; against this furnace test on every build (<code>1.00 &plusmn; 0.02</code>, <code>0</code> NaN guards, <code>0</code> overflows).
 </div>
 
-<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn tracePathSample(">
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn tracePathSample(">
   <summary><code>tracePathSample</code> &mdash; iterative Monte Carlo path tracer with Diffuse+NEE, Metal, Dielectric Glass, and Russian Roulette</summary>
   <pre><code class="zig">/// Physically based iterative Monte Carlo path tracer (zero recursion, zero `break`/
 /// zero `continue` for clean SPIR-V/WGSL codegen) supporting four BSDFs:
@@ -5444,8 +5463,10 @@ pub inline fn sampleUnitSphere(rng_state: *u32) Vec {
 ///     reflection using outward CCW winding (`front_face = dot(geom_n, dir) &lt; 0`).
 ///   - `material_emissive`: area-light termination (counted only on `prev_was_specular`
 ///     rays when NEE is active, preventing energy double-counting).
-/// Applies unbiased Russian Roulette after bounce 3 (`p_survive in [0.05, 0.95]`).
-inline fn tracePathSample(
+/// Supports thin-lens Depth of Field (`P.dof_aperture &gt; 0`), smooth octahedral vertex
+/// normals (`resolveHitNormals`), and unbiased Russian Roulette after bounce 3.
+/// Kept non-`inline` so entry-point WGSL stays compact and fast to compile.
+fn tracePathSample(
     comptime node_format: bvh.NodeFormat,
     pixel_x: u32,
     pixel_y: u32,
@@ -5460,9 +5481,23 @@ inline fn tracePathSample(
     const primary_dir: Vec = pixelRayDirectionJittered(P, pixel_x, pixel_y, jitter_x, jitter_y);
     const sun_dir: Vec = normalize3(vec(P.sun_dir_x, P.sun_dir_y, P.sun_dir_z));
 
+    var ray_origin: Vec = cam_origin;
+    var ray_dir: Vec = primary_dir;
+    if (P.dof_aperture &gt; 1.0e-5) {
+        const disk: [2]f32 = sampleUnitDisk(&amp;rng);
+        const cam_right: Vec = normalize3(vec(P.pixel_step_right_x, P.pixel_step_right_y, P.pixel_step_right_z));
+        const cam_down: Vec = normalize3(vec(P.pixel_step_down_x, P.pixel_step_down_y, P.pixel_step_down_z));
+        const focus_dist: f32 = @max(P.dof_focus_dist, 0.25);
+        const focal_point: Vec = cam_origin + primary_dir * splat(focus_dist);
+        const lens_offset: Vec = cam_right * splat(disk[0] * P.dof_aperture) +
+            cam_down * splat(disk[1] * P.dof_aperture);
+        ray_origin = cam_origin + lens_offset;
+        ray_dir = normalize3(focal_point - ray_origin);
+    }
+
     var ray: bvh.TraceRay = .{
-        .origin = cam_origin,
-        .dir = primary_dir,
+        .origin = ray_origin,
+        .dir = ray_dir,
         .t_near = 1.0e-4,
         .t_far = 1.0e5,
     };
@@ -5511,9 +5546,7 @@ inline fn tracePathSample(
                 tri_material_id;
             const mat: Material = loadMaterial(material_id);
 
-            const unit_geom_normal: Vec = normalize3(hit.geom_normal);
-            const front_face: bool = dot3(unit_geom_normal, ray.dir) &lt; 0.0;
-            const shading_normal: Vec = if (front_face) unit_geom_normal else -unit_geom_normal;
+            const hit_n: HitNormals = resolveHitNormals(hit, ray.dir);
             const hit_pos: Vec = ray.origin + ray.dir * splat(hit.t);
 
             if (mat.kind == material_emissive) {
@@ -5525,7 +5558,11 @@ inline fn tracePathSample(
                 }
                 alive = false;
             } else if (mat.kind == material_metal) {
-                const reflected: Vec = reflect3(ray.dir, shading_normal);
+                var reflected: Vec = reflect3(ray.dir, hit_n.shade_n);
+                const refl_geom_dot: f32 = dot3(reflected, hit_n.geom_ff);
+                if (refl_geom_dot &lt; 0.01) {
+                    reflected = normalize3(reflected + hit_n.geom_ff * splat(0.01 - refl_geom_dot));
+                }
                 const r_clamped: f32 = clamp01(mat.roughness);
                 const fuzz: f32 = r_clamped * r_clamped;
                 const scattered: Vec = if (fuzz &gt; 1.0e-5)
@@ -5533,10 +5570,10 @@ inline fn tracePathSample(
                 else
                     reflected;
                 const len_sq: f32 = dot3(scattered, scattered);
-                if (dot3(scattered, shading_normal) &gt; 0.0 and len_sq &gt; 1.0e-8) {
+                if (dot3(scattered, hit_n.geom_ff) &gt; 0.0 and len_sq &gt; 1.0e-8) {
                     throughput = throughput * mat.albedo;
                     ray = .{
-                        .origin = hit_pos + shading_normal * splat(1.0e-3),
+                        .origin = hit_pos + hit_n.geom_ff * splat(1.0e-3),
                         .dir = scattered * splat(1.0 / sqrt(len_sq)),
                         .t_near = 1.0e-4,
                         .t_far = 1.0e5,
@@ -5547,8 +5584,8 @@ inline fn tracePathSample(
                 }
             } else if (mat.kind == material_dielectric) {
                 const ior: f32 = @max(mat.ior, 1.0001);
-                const eta_ratio: f32 = if (front_face) (1.0 / ior) else ior;
-                const cos_theta: f32 = clamp01(dot3(-ray.dir, shading_normal));
+                const eta_ratio: f32 = if (hit_n.front_face) (1.0 / ior) else ior;
+                const cos_theta: f32 = clamp01(dot3(-ray.dir, hit_n.shade_n));
                 const sin2_theta: f32 = @max(1.0 - cos_theta * cos_theta, 0.0);
                 const k_refract: f32 = 1.0 - eta_ratio * eta_ratio * sin2_theta;
 
@@ -5561,30 +5598,38 @@ inline fn tracePathSample(
                 const do_reflect: bool = (k_refract &lt; 0.0) or (randF32(&amp;rng) &lt; fresnel);
                 const fuzz: f32 = clamp01(mat.roughness) * clamp01(mat.roughness);
                 if (do_reflect) {
-                    var next_dir: Vec = reflect3(ray.dir, shading_normal);
+                    var next_dir: Vec = reflect3(ray.dir, hit_n.shade_n);
+                    const g_dot: f32 = dot3(next_dir, hit_n.geom_ff);
+                    if (g_dot &lt; 0.01) {
+                        next_dir = normalize3(next_dir + hit_n.geom_ff * splat(0.01 - g_dot));
+                    }
                     if (fuzz &gt; 1.0e-5) {
                         const cand: Vec = next_dir + sampleUnitSphere(&amp;rng) * splat(fuzz);
-                        if (dot3(cand, shading_normal) &gt; 0.0) {
+                        if (dot3(cand, hit_n.geom_ff) &gt; 0.0) {
                             next_dir = cand;
                         }
                     }
                     ray = .{
-                        .origin = hit_pos + shading_normal * splat(1.0e-3),
+                        .origin = hit_pos + hit_n.geom_ff * splat(1.0e-3),
                         .dir = normalize3(next_dir),
                         .t_near = 1.0e-4,
                         .t_far = 1.0e5,
                     };
                 } else {
-                    var next_dir: Vec = refract3(ray.dir, shading_normal, eta_ratio);
+                    var next_dir: Vec = refract3(ray.dir, hit_n.shade_n, eta_ratio);
+                    const g_dot: f32 = dot3(next_dir, hit_n.geom_ff);
+                    if (g_dot &gt; -0.01) {
+                        next_dir = normalize3(next_dir - hit_n.geom_ff * splat(g_dot + 0.01));
+                    }
                     if (fuzz &gt; 1.0e-5) {
                         const cand: Vec = next_dir + sampleUnitSphere(&amp;rng) * splat(fuzz);
-                        if (dot3(cand, shading_normal) &lt; 0.0) {
+                        if (dot3(cand, hit_n.geom_ff) &lt; 0.0) {
                             next_dir = cand;
                         }
                     }
                     throughput = throughput * mat.albedo;
                     ray = .{
-                        .origin = hit_pos - shading_normal * splat(1.0e-3),
+                        .origin = hit_pos - hit_n.geom_ff * splat(1.0e-3),
                         .dir = normalize3(next_dir),
                         .t_near = 1.0e-4,
                         .t_far = 1.0e5,
@@ -5593,7 +5638,7 @@ inline fn tracePathSample(
                 prev_was_specular = true;
             } else {
                 // Lambertian diffuse BSDF + explicit unbiased Next Event Estimation (NEE).
-                const shadow_origin: Vec = hit_pos + shading_normal * splat(1.0e-3);
+                const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
                 if (P.enable_shadows != 0 and P.light_kind != light_furnace) {
                     if (P.light_kind == light_indoor_point) {
                         const half_ext: f32 = @max(P.light_half_extent, 0.02);
@@ -5604,7 +5649,7 @@ inline fn tracePathSample(
                         const dist_sq: f32 = dot3(to_light, to_light);
                         const light_dist: f32 = sqrt(@max(dist_sq, 1.0e-8));
                         const l_dir: Vec = to_light * splat(1.0 / light_dist);
-                        const n_dot_l: f32 = dot3(shading_normal, l_dir);
+                        const n_dot_l: f32 = dot3(hit_n.shade_n, l_dir);
                         // Ceiling area light emits downward (`n_L = (0, -1, 0)`), so `dot(n_L, -l_dir) = l_dir.y`.
                         const light_cos: f32 = l_dir[1];
                         if (n_dot_l &gt; 0.0 and light_cos &gt; 0.0) {
@@ -5634,7 +5679,7 @@ inline fn tracePathSample(
                     } else {
                         // Soft outdoor sun disc NEE (subtle penumbra via angular jitter).
                         const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(0.024));
-                        const n_dot_l: f32 = dot3(shading_normal, jittered_sun);
+                        const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
                         if (n_dot_l &gt; 0.0) {
                             const shadow_ray: bvh.TraceRay = .{
                                 .origin = shadow_origin,
@@ -5661,12 +5706,16 @@ inline fn tracePathSample(
 
                 // Exact cosine-weighted hemisphere scatter (`N + sampleUnitSphere` -&gt; `pdf = cos(theta)/pi`).
                 throughput = throughput * mat.albedo;
-                const raw_scatter: Vec = shading_normal + sampleUnitSphere(&amp;rng);
+                const raw_scatter: Vec = hit_n.shade_n + sampleUnitSphere(&amp;rng);
                 const scatter_len_sq: f32 = dot3(raw_scatter, raw_scatter);
-                const next_dir: Vec = if (scatter_len_sq &gt; 1.0e-8)
+                var next_dir: Vec = if (scatter_len_sq &gt; 1.0e-8)
                     raw_scatter * splat(1.0 / sqrt(scatter_len_sq))
                 else
-                    shading_normal;
+                    hit_n.shade_n;
+                const scatter_g_dot: f32 = dot3(next_dir, hit_n.geom_ff);
+                if (scatter_g_dot &lt; 0.01) {
+                    next_dir = normalize3(next_dir + hit_n.geom_ff * splat(0.01 - scatter_g_dot));
+                }
                 ray = .{
                     .origin = shadow_origin,
                     .dir = next_dir,
@@ -6532,55 +6581,13 @@ pub fn refitBvh2LevelPushed(id: u32) void {
   <summary><code>dispatchGpuBvh2Refit</code> &mdash; comptime two-branch dispatcher (Vulkan batched push constants vs. WebGPU uniform loop)</summary>
   <pre><code class="zig">/// Two-branch GPU parallel bottom-up `BVH2` refit over every level of `schedule`
 /// (`table_offset` is the word offset inside `Buffers.nodes` where `schedule.order` was uploaded).
-///
-///   - **Native Vulkan (`!z.host.is_browser`):** submits ALL levels inside ONE
-///     `pipe.beginBatch()` .. `pipe.endBatch()` using 16-byte push constants
-///     (`Pipe.runPushed("refitBvh2LevelPushed", ...)`), eliminating per-level UBO writes.
-///   - **WebGPU (`z.host.is_browser`):** dispatches each level via portable uniform
-///     `Params` (`pipe.run("refitBvh2Level", ...)`).
-///
-/// Inter-dispatch storage barriers guarantee every child AABB write is visible across
-/// all workgroups before its parent reads it - 100% race-free on both backends.
 pub fn dispatchGpuBvh2Refit(
     pipe: *Pipe,
     schedule: *const bvtree.RefitSchedule,
     table_offset: u32,
     tlas_enabled: bool,
 ) void {
-    if (schedule.level_count == 0) {
-        return;
-    }
-    const tlas_flag: u32 = if (tlas_enabled) 1 else 0;
-    if (comptime !z.host.is_browser) {
-        pipe.beginBatch(pipe.params);
-        var lvl: u32 = 0;
-        while (lvl &lt; schedule.level_count) : (lvl += 1) {
-            const count: u32 = schedule.level_counts[lvl];
-            if (count == 0) {
-                continue;
-            }
-            pipe.runPushed("refitBvh2LevelPushed", count, .{
-                .refit_table_offset = table_offset,
-                .refit_level_start = schedule.level_starts[lvl],
-                .refit_level_count = count,
-                .tlas_enabled = tlas_flag,
-            });
-        }
-        pipe.endBatch();
-    } else {
-        var lvl: u32 = 0;
-        while (lvl &lt; schedule.level_count) : (lvl += 1) {
-            const count: u32 = schedule.level_counts[lvl];
-            if (count == 0) {
-                continue;
-            }
-            pipe.params.refit_table_offset = table_offset;
-            pipe.params.refit_level_start = schedule.level_starts[lvl];
-            pipe.params.refit_level_count = count;
-            pipe.params.tlas_enabled = tlas_flag;
-            pipe.run("refitBvh2Level", count);
-        }
-    }
+    dispatchGpuRefitKernel("refitBvh2LevelPushed", "refitBvh2Level", pipe, schedule, table_offset, tlas_enabled);
 }</code></pre>
 </details>
 
@@ -6672,7 +6679,777 @@ pub fn dispatchGpuBvh2Refit(
   <li><b>Single standalone web artifact:</b> the complete release WebGPU application &mdash; path tracer, all four builders, two-level instancing, GPU refit, <code>.obj</code>/<code>.glb</code>/<code>.stl</code> loader, and pure-Zig PNG exporter &mdash; compiles into a single self-contained <code>5.5 MB</code> HTML file with zero external dependencies.</li>
 </ul>
 
-<h2 id="reference">9. API Reference</h2>
+<h2 id="part9">9. Shader Engineering &amp; Production Realism: Leaner WGSL, GPU QBVH8 Refit, Smooth Normals &amp; Denoising</h2>
+
+<p>A ray tracer that passes every mathematical test can still feel heavy if its shaders take seconds to compile in a browser, or look visibly synthetic if curved spheres reflect flat triangle facets and 4-spp interactive frames sparkle with Monte Carlo grain. In this final architecture chapter, we complete the engine on four fronts while keeping the entire pipeline inside the exact same <b>8 GPU storage buffers</b> and <b>zero external dependencies</b>:</p>
+
+<ol>
+  <li><b>2.8&times; leaner WebGPU WGSL shaders (&minus;1.11 MB standalone HTML)</b> via warp-uniform intersection dispatch and targeted de-inlining.</li>
+  <li><b>100% GPU bottom-up QBVH8 refit</b> with pure-<code>f32</code>/<code>u32</code> Embree-conservative 8-bit quantization on device &mdash; refitting the 145-instance Sculpture Garden in <b>39 nodes across 3&ndash;4 levels</b> instead of 289 binary nodes across 10 levels.</li>
+  <li><b>32-bit octahedral smooth vertex normals</b> (<code>&lt; 0.004&deg;</code> max error) with shadow-terminator-safe ray offsets and hemisphere guards.</li>
+  <li><b>Zero-trig thin-lens Depth of Field</b> and a <b>zero-extra-buffer 5&times;5 Reinhard-guided bilateral denoiser</b> embedded right inside <code>tonemapDisplay</code>.</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 920 270" width="100%" style="max-width:920px; display:block; margin:0 auto; background:#0f172a; border-radius:8px; border:1px solid #334155;" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+  <text x="460" y="24" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="bold">Figure 11 &mdash; Stage P8 Production Realism &amp; GPU QBVH8 Refit Pipeline (Still Strictly 8 Storage Buffers)</text>
+
+  <!-- Panel 1: GPU QBVH8 Bottom-Up Refit -->
+  <rect x="14" y="42" width="212" height="214" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.3"/>
+  <text x="120" y="61" text-anchor="middle" fill="#38bdf8" font-size="11" font-weight="bold">1. GPU QBVH8 Refit</text>
+  <text x="120" y="76" text-anchor="middle" fill="#94a3b8" font-size="9.5">39 TLAS nodes, 3&ndash;4 levels</text>
+  <rect x="78" y="88" width="84" height="24" rx="4" fill="#0f172a" stroke="#38bdf8"/>
+  <text x="120" y="104" text-anchor="middle" fill="#e2e8f0" font-size="9.5">Root (Lvl 2)</text>
+  <line x1="120" y1="112" x2="58" y2="132" stroke="#64748b" stroke-width="1.2"/>
+  <line x1="120" y1="112" x2="120" y2="132" stroke="#64748b" stroke-width="1.2"/>
+  <line x1="120" y1="112" x2="182" y2="132" stroke="#64748b" stroke-width="1.2"/>
+  <rect x="28" y="132" width="56" height="22" rx="3" fill="#0f172a" stroke="#7dd3fc"/>
+  <text x="56" y="147" text-anchor="middle" fill="#cbd5e1" font-size="9">8 slots</text>
+  <rect x="92" y="132" width="56" height="22" rx="3" fill="#0f172a" stroke="#7dd3fc"/>
+  <text x="120" y="147" text-anchor="middle" fill="#cbd5e1" font-size="9">8 slots</text>
+  <rect x="156" y="132" width="56" height="22" rx="3" fill="#0f172a" stroke="#7dd3fc"/>
+  <text x="184" y="147" text-anchor="middle" fill="#cbd5e1" font-size="9">8 slots</text>
+  <text x="120" y="176" text-anchor="middle" fill="#a5f3fc" font-size="9.5">&uarr; quantizeAxisGpu (u32)</text>
+  <rect x="26" y="186" width="188" height="30" rx="4" fill="#0c4a6e" stroke="#38bdf8"/>
+  <text x="120" y="200" text-anchor="middle" fill="#e0f2fe" font-size="9">Arvo 8-slot BLAS bounds</text>
+  <text x="120" y="212" text-anchor="middle" fill="#7dd3fc" font-size="8.5">0 B node upload / 1 Push batch</text>
+  <text x="120" y="242" text-anchor="middle" fill="#94a3b8" font-size="9">7.4&times; fewer nodes than BVH2</text>
+
+  <!-- Panel 2: Octahedral Smooth Normals -->
+  <rect x="240" y="42" width="212" height="214" rx="6" fill="#1e293b" stroke="#4ade80" stroke-width="1.3"/>
+  <text x="346" y="61" text-anchor="middle" fill="#4ade80" font-size="11" font-weight="bold">2. Octahedral Normals</text>
+  <text x="346" y="76" text-anchor="middle" fill="#94a3b8" font-size="9.5">32-bit unorm16x2 (&lt;0.004&deg;)</text>
+  <circle cx="294" cy="128" r="32" fill="#0f172a" stroke="#4ade80" stroke-width="1.3"/>
+  <ellipse cx="294" cy="128" rx="32" ry="11" fill="none" stroke="#166534" stroke-dasharray="3,2"/>
+  <line x1="294" y1="128" x2="314" y2="104" stroke="#86efac" stroke-width="1.8"/>
+  <text x="294" y="174" text-anchor="middle" fill="#86efac" font-size="9">Unit Sphere</text>
+  <text x="344" y="132" text-anchor="middle" fill="#cbd5e1" font-size="13">&rarr;</text>
+  <rect x="364" y="98" width="60" height="60" fill="#0f172a" stroke="#4ade80" stroke-width="1.3"/>
+  <polygon points="394,98 424,128 394,158 364,128" fill="#14532d" stroke="#86efac" stroke-width="1"/>
+  <text x="394" y="131" text-anchor="middle" fill="#dcfce7" font-size="8.5">+z</text>
+  <text x="374" y="110" text-anchor="middle" fill="#86efac" font-size="8">&minus;z</text>
+  <text x="414" y="148" text-anchor="middle" fill="#86efac" font-size="8">&minus;z</text>
+  <text x="394" y="174" text-anchor="middle" fill="#86efac" font-size="9">[&minus;1, 1]&sup2; &rarr; u32</text>
+  <rect x="252" y="186" width="188" height="30" rx="4" fill="#14532d" stroke="#4ade80"/>
+  <text x="346" y="200" text-anchor="middle" fill="#dcfce7" font-size="9">b_prim_meta: [id, flags, n0, n1, n2]</text>
+  <text x="346" y="212" text-anchor="middle" fill="#86efac" font-size="8.5">geom_ff offset + shade_n BSDF</text>
+  <text x="346" y="242" text-anchor="middle" fill="#94a3b8" font-size="9">Silky reflections, 0 terminator acne</text>
+
+  <!-- Panel 3: Zero-Trig Thin-Lens DoF -->
+  <rect x="466" y="42" width="212" height="214" rx="6" fill="#1e293b" stroke="#f59e0b" stroke-width="1.3"/>
+  <text x="572" y="61" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="bold">3. Zero-Trig Thin Lens</text>
+  <text x="572" y="76" text-anchor="middle" fill="#94a3b8" font-size="9.5">sampleUnitDisk in [&minus;1, 1]&sup2;</text>
+  <ellipse cx="496" cy="130" rx="8" ry="34" fill="#451a03" stroke="#f59e0b" stroke-width="1.5"/>
+  <line x1="596" y1="88" x2="596" y2="172" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <circle cx="596" cy="130" r="4" fill="#fde68a"/>
+  <line x1="496" y1="100" x2="596" y2="130" stroke="#fcd34d" stroke-width="1.3"/>
+  <line x1="496" y1="130" x2="596" y2="130" stroke="#f59e0b" stroke-width="1.3"/>
+  <line x1="496" y1="160" x2="596" y2="130" stroke="#fcd34d" stroke-width="1.3"/>
+  <line x1="596" y1="130" x2="656" y2="148" stroke="#fb923c" stroke-width="1" stroke-dasharray="2,2"/>
+  <line x1="596" y1="130" x2="656" y2="112" stroke="#fb923c" stroke-width="1" stroke-dasharray="2,2"/>
+  <text x="496" y="176" text-anchor="middle" fill="#fcd34d" font-size="8.5">Lens</text>
+  <text x="596" y="182" text-anchor="middle" fill="#fde68a" font-size="8.5">Focus Plane</text>
+  <text x="650" y="133" text-anchor="middle" fill="#fb923c" font-size="8.5">Bokeh</text>
+  <rect x="478" y="188" width="188" height="28" rx="4" fill="#451a03" stroke="#f59e0b"/>
+  <text x="572" y="201" text-anchor="middle" fill="#fef3c7" font-size="9">Reuses pixel_step_right / down</text>
+  <text x="572" y="212" text-anchor="middle" fill="#fcd34d" font-size="8.5">aperture = 0 &rarr; exact pinhole RNG</text>
+  <text x="572" y="242" text-anchor="middle" fill="#94a3b8" font-size="9">0 sin/cos, bit-identical CPU/GPU</text>
+
+  <!-- Panel 4: 5x5 Reinhard Bilateral Denoiser -->
+  <rect x="692" y="42" width="214" height="214" rx="6" fill="#1e293b" stroke="#c084fc" stroke-width="1.3"/>
+  <text x="799" y="61" text-anchor="middle" fill="#c084fc" font-size="11" font-weight="bold">4. 5&times;5 Bilateral Filter</text>
+  <text x="799" y="76" text-anchor="middle" fill="#94a3b8" font-size="9.5">Inside tonemapDisplay (0 extra buf)</text>
+  <!-- 5x5 grid with sharp edge on col 3 -->
+  <g transform="translate(744, 88)">
+    <rect x="0" y="0" width="20" height="16" fill="#3b0764" stroke="#7e22ce"/>
+    <rect x="22" y="0" width="20" height="16" fill="#581c87" stroke="#7e22ce"/>
+    <rect x="44" y="0" width="20" height="16" fill="#6b21a8" stroke="#c084fc"/>
+    <rect x="66" y="0" width="20" height="16" fill="#1e3a8a" stroke="#475569"/>
+    <rect x="88" y="0" width="20" height="16" fill="#1e3a8a" stroke="#475569"/>
+    <rect x="0" y="18" width="20" height="16" fill="#581c87" stroke="#7e22ce"/>
+    <rect x="22" y="18" width="20" height="16" fill="#7e22ce" stroke="#a855f7"/>
+    <rect x="44" y="18" width="20" height="16" fill="#9333ea" stroke="#e9d5ff"/>
+    <rect x="66" y="18" width="20" height="16" fill="#1d4ed8" stroke="#475569"/>
+    <rect x="88" y="18" width="20" height="16" fill="#1e3a8a" stroke="#475569"/>
+    <rect x="0" y="36" width="20" height="16" fill="#6b21a8" stroke="#a855f7"/>
+    <rect x="22" y="36" width="20" height="16" fill="#9333ea" stroke="#c084fc"/>
+    <rect x="44" y="36" width="20" height="16" fill="#c084fc" stroke="#ffffff" stroke-width="1.6"/>
+    <rect x="66" y="36" width="20" height="16" fill="#2563eb" stroke="#475569"/>
+    <rect x="88" y="36" width="20" height="16" fill="#1e3a8a" stroke="#475569"/>
+    <rect x="0" y="54" width="20" height="16" fill="#581c87" stroke="#7e22ce"/>
+    <rect x="22" y="54" width="20" height="16" fill="#7e22ce" stroke="#a855f7"/>
+    <rect x="44" y="54" width="20" height="16" fill="#9333ea" stroke="#e9d5ff"/>
+    <rect x="66" y="54" width="20" height="16" fill="#1d4ed8" stroke="#475569"/>
+    <rect x="88" y="54" width="20" height="16" fill="#1e3a8a" stroke="#475569"/>
+    <line x1="65" y1="-3" x2="65" y2="73" stroke="#f43f5e" stroke-width="1.8" stroke-dasharray="3,2"/>
+  </g>
+  <text x="799" y="176" text-anchor="middle" fill="#e9d5ff" font-size="8.5">Edge stop in Reinhard c/(1+c)</text>
+  <rect x="704" y="188" width="190" height="28" rx="4" fill="#3b0764" stroke="#c084fc"/>
+  <text x="799" y="201" text-anchor="middle" fill="#f3e8ff" font-size="9">&sigma;_c tapers as spp grows</text>
+  <text x="799" y="212" text-anchor="middle" fill="#d8b4fe" font-size="8.5">Live toggle [D], keeps b_accum</text>
+  <text x="799" y="242" text-anchor="middle" fill="#94a3b8" font-size="9">&gt;4&times; lower noise, crisp edges</text>
+</svg>
+<figcaption>Figure 11 &mdash; All four Stage P8 upgrades fit cleanly inside the 8-buffer contract: pure-<code>u32</code> GPU <code>QBVH8</code> refit, 32-bit octahedral smooth normals in <code>b_prim_meta</code>, zero-trig thin-lens bokeh, and a 5&times;5 Reinhard-guided bilateral denoiser in <code>tonemapDisplay</code>.</figcaption>
+</figure>
+
+<h3 id="shader-slimming">9.1 Taming Shader Bloat: Warp-Uniform Dispatch &amp; Targeted De-Inlining</h3>
+
+<p>Zig&rsquo;s <code>comptime</code> specialization is a superpower when two shaders execute completely different data structures &mdash; for example, binary <code>BVH2</code> (32-byte nodes) versus quantized 8-wide <code>QBVH8</code> (96-byte nodes), which compile into separate compute entry points (<code>renderBvh2</code> and <code>renderQbvh8</code>). Specializing on <code>NodeFormat</code> gives each shader its own lean inner loop.</p>
+
+<p>Specializing a large traversal loop on <b>warp-uniform runtime toggles</b> is the opposite trade. When <code>traceBvh2Gpu</code> and <code>traceQbvh8Gpu</code> specialized at <code>comptime</code> on <code>query_kind</code> (2 values), <code>mode: RobustMode</code> (3 values), and <code>cull: BackfaceCull</code> (2 values), the compiler emitted up to <b>10&ndash;12 separate copies</b> of the entire BVH traversal loop inside a single WGSL file &mdash; pushing <code>renderQbvh8.wgsl</code> to <code>692 KB</code> and <code>renderBvh2.wgsl</code> to <code>620 KB</code>. On a GPU, every lane in a warp runs the same query phase (primary vs. shadow ray) and reads the exact same uniform <code>P.robust_mode</code> and <code>P.use_backface_cull</code>, so branching at runtime inside one shared traversal function has <b>zero lane divergence</b> while collapsing generated WGSL by nearly 4&times;.</p>
+
+<p>We apply three targeted rules in <code>src/gpu/rt_kernels.zig</code>:</p>
+
+<ul>
+  <li><b>Specialize on <code>NodeFormat</code> alone; make <code>query_kind</code>, <code>mode</code>, and <code>cull</code> warp-uniform runtime arguments:</b> each shader module emits <b>exactly one</b> traversal function. <code>intersectSlabDynamic</code> compiles <code>intersectSlabFast</code> and <code>intersectSlabRobust</code> once; <code>intersectTriangleDynamic</code> compiles each triangle intersector once with <code>.none</code> culling and applies optional backface rejection via one uniform check (<code>cull == .cull_back and dot3(tri_hit.geom_normal, ray.dir) &gt;= 0.0</code>).</li>
+  <li><b>De-inline repeated heavy helpers:</b> removing <code>inline</code> from <code>tracePathSample</code>, <code>sampleUnitSphere</code> (called 5 times per path bounce), and the storage-buffer decoders (<code>loadBvh2Node</code>, <code>loadQbvh8Node</code>, <code>loadGpuInstance</code>, <code>loadTriVerts</code>, <code>loadMaterial</code>) emits each function once per WGSL shader instead of duplicating multi-word buffer unpacks across every call site.</li>
+  <li><b>Trim per-thread private stack &amp; eliminate unused CPU mirrors:</b> setting <code>gpu_stack_capacity = 48</code> trims each GPU thread&rsquo;s private stack from 512 B to 384 B (&minus;25% register/stack pressure on mobile GPUs with 0 overflows across all scenes), and configuring <code>.readback = .ranges</code> avoids allocating an unused full-<code>Buffers</code> CPU mirror (&minus;18.4 MB WASM heap on browsers, &minus;67 MB on native).</li>
+</ul>
+
+<table>
+  <tr>
+    <th>Shader / Artifact</th>
+    <th>Stage P7 (Eager)</th>
+    <th>Stage P8.1 (Slim + Lazy)</th>
+    <th>Change</th>
+    <th>Bindings &amp; Audit</th>
+  </tr>
+  <tr>
+    <td><code>renderBvh2.wgsl</code></td>
+    <td>619,920 B</td>
+    <td><b>177,910 B (173.7 KB)</b></td>
+    <td><b>3.48&times; smaller (&minus;442 KB)</b></td>
+    <td>8 storage + 1 uniform, 0 <code>/*?</code></td>
+  </tr>
+  <tr>
+    <td><code>renderQbvh8.wgsl</code></td>
+    <td>692,066 B</td>
+    <td><b>184,765 B (180.4 KB)</b></td>
+    <td><b>3.75&times; smaller (&minus;507 KB)</b></td>
+    <td>8 storage + 1 uniform, 0 <code>/*?</code></td>
+  </tr>
+  <tr>
+    <td><code>tonemapDisplay.wgsl</code></td>
+    <td>10,601 B</td>
+    <td>19,640 B<sup>&dagger;</sup> (19.2 KB)</td>
+    <td>+9.0 KB (5&times;5 denoiser)</td>
+    <td>8 storage + 1 uniform, 0 <code>/*?</code></td>
+  </tr>
+  <tr>
+    <td><code>refitQbvh8Level.wgsl</code></td>
+    <td>&mdash;</td>
+    <td><b>53,550 B (52.3 KB)</b></td>
+    <td>New GPU 8-wide refit</td>
+    <td>8 storage + 1 uniform, 0 <code>/*?</code></td>
+  </tr>
+  <tr>
+    <td><code>refitBvh2Level.wgsl</code> / <code>computeBoundsAtomic</code> / <code>renderTestPattern</code></td>
+    <td>50,899 B</td>
+    <td>53,234 B (52.0 KB)</td>
+    <td>+2.3 KB (non-inline decoders)</td>
+    <td>8 storage + 1 uniform, 0 <code>/*?</code></td>
+  </tr>
+  <tr>
+    <td><code>refitBvh2LevelPushed</code> &amp; <code>refitQbvh8LevelPushed</code></td>
+    <td>SPIR-V only</td>
+    <td><b>SPIR-V only</b></td>
+    <td>Never emitted to WGSL</td>
+    <td>8 storage + 16 B push constants</td>
+  </tr>
+  <tr>
+    <td><b>All 7 Portable WGSL Total</b></td>
+    <td>1,373,486 B</td>
+    <td><b>489,099 B (477.6 KB)</b></td>
+    <td><b>2.81&times; smaller (&minus;884 KB)</b></td>
+    <td>0 errors, 0 <code>/*?</code></td>
+  </tr>
+  <tr>
+    <td><b>Startup Lazy Compile (2 Active Shaders)</b></td>
+    <td>1,373,486 B (7 eager)</td>
+    <td><b>204,405 B (199.6 KB)</b></td>
+    <td><b>6.72&times; less compiled on startup</b></td>
+    <td>1 shader at a time, async</td>
+  </tr>
+  <tr>
+    <td><b>Standalone Release WebGPU HTML</b></td>
+    <td>5.50 MB</td>
+    <td><b>4.26 MB (4,472,035 B)</b></td>
+    <td><b>&minus;1.24 MB (&minus;22.5%)</b></td>
+    <td>Single self-contained file</td>
+  </tr>
+</table>
+<p style="font-size: 0.9em; color: #64748b; margin-top: -0.6em;"><sup>&dagger;</sup>Even after adding octahedral smooth-normal decoding, thin-lens DoF, 5&times;5 Reinhard bilateral denoising, and GPU <code>QBVH8</code> refit, total WebGPU shader text shrank by nearly 3&times;, and the WGSL compiled on startup shrank by 6.7&times;.</p>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn intersectSlabDynamic(">
+  <summary><code>intersectSlabDynamic</code> &mdash; warp-uniform runtime slab dispatch compiled once per WGSL module</summary>
+  <pre><code class="zig">/// Warp-uniform dynamic slab dispatcher: keeps both fast and Embree robust slab
+/// tests compiled once per shader module instead of multiplying traversal loops by 3.
+/// Because `mode` comes from uniform `P.robust_mode`, every lane in a GPU warp takes
+/// the exact same branch with zero divergence.
+fn intersectSlabDynamic(
+    mode: bvh.RobustMode,
+    trav: bvh.TravRay,
+    box: bvh.Bounds3,
+    t_near: f32,
+    t_far: f32,
+) ?f32 {
+    if (mode == .fast_moeller) {
+        return bvh.intersectSlabFast(trav, box.lower, box.upper, t_near, t_far);
+    }
+    return bvh.intersectSlabRobust(trav, box.lower, box.upper, t_near, t_far);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn intersectTriangleDynamic(">
+  <summary><code>intersectTriangleDynamic</code> &mdash; single-copy triangle dispatch with uniform backface test</summary>
+  <pre><code class="zig">/// Warp-uniform dynamic triangle intersector: compiles each of the three intersectors
+/// (Moeller-Trumbore, Embree Modified Pluecker, and Woop watertight) exactly ONCE per
+/// shader module and applies optional backface culling via a single uniform check on
+/// `dot3(hit.geom_normal, ray.dir)`. Eliminates 12-way `(query x mode x cull)` shader bloat.
+fn intersectTriangleDynamic(
+    mode: bvh.RobustMode,
+    cull: bvh.BackfaceCull,
+    ray: bvh.TraceRay,
+    woop_pre: bvh.WoopPrecalc,
+    verts: bvh.TriVerts,
+) ?bvh.TriHit {
+    const maybe_hit: ?bvh.TriHit = switch (mode) {
+        .fast_moeller =&gt; bvh.intersectTriangleMoeller(.none, ray, verts),
+        .robust_pluecker =&gt; bvh.intersectTrianglePluecker(.none, ray, verts),
+        .robust_woop =&gt; bvh.intersectTriangleWoop(.none, ray, woop_pre, verts),
+    };
+    if (maybe_hit) |tri_hit| {
+        if (cull == .cull_back and dot3(tri_hit.geom_normal, ray.dir) &gt;= 0.0) {
+            return null;
+        }
+        return tri_hit;
+    }
+    return null;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn dispatchTrace(">
+  <summary><code>dispatchTrace</code> &mdash; comptime NodeFormat + warp-uniform QueryKind, RobustMode, and BackfaceCull</summary>
+  <pre><code class="zig">/// Uniform-driven dispatch wrapper around `traceBvh2Gpu` and `traceQbvh8Gpu`:
+/// specializes at `comptime` on `node_format` (`.bvh2` vs `.qbvh8`) while passing
+/// warp-uniform `query_kind`, `mode`, and `cull` at runtime. Emits exactly ONE
+/// traversal function per shader module with zero SIMD lane divergence.
+fn dispatchTrace(
+    comptime node_format: bvh.NodeFormat,
+    query_kind: bvh.QueryKind,
+    ray: bvh.TraceRay,
+) GpuHit {
+    // Shadow rays always test both sides so thin single-sided walls cast shadows.
+    const cull: bvh.BackfaceCull = if ((query_kind == .closest) and (P.use_backface_cull != 0))
+        .cull_back
+    else
+        .none;
+    const mode: bvh.RobustMode = if (P.robust_mode == 0)
+        .fast_moeller
+    else if (P.robust_mode == 2)
+        .robust_woop
+    else
+        .robust_pluecker;
+    return traceRayFormat(node_format, query_kind, mode, cull, ray);
+}</code></pre>
+</details>
+
+<h3 id="gpu-qbvh8-refit">9.2 GPU Bottom-Up QBVH8 Refit: Conservative 8-Bit Quantization on the Device</h3>
+
+<p>In Section 8.3 we ran bottom-up GPU refit on binary <code>BVH2</code> trees. Extending the exact same level-parallel schedule to our flagship 8-wide quantized <code>QBVH8</code> delivers a dramatic architectural payoff: because every <code>QBVH8</code> node packs up to <b>8 children</b> instead of 2, the tree is roughly <b>3&times; shallower</b> and contains <b>5&ndash;7&times; fewer nodes</b>.</p>
+
+<p>On the 145-instance animated Sculpture Garden, refitting the <code>BVH2</code> TLAS touches <b>289 nodes across 10 depth levels</b>; refitting the <code>QBVH8</code> TLAS touches only <b>39 nodes across 3&ndash;4 depth levels</b> &mdash; <b>7.4&times; fewer nodes</b> and fewer than half as many GPU dispatch barriers, still with <b>0 bytes of BVH nodes uploaded from the CPU</b> and strictly inside our 8-buffer layout (the breadth-first schedule lives at the tail of <code>b_nodes</code>).</p>
+
+<p>The tricky part of refitting a quantized node on the GPU is re-quantizing all 8 child boxes into 8-bit <code>[qlo, qhi]</code> grids without ever shrinking a box inside its true float extent (which would cause rays to miss valid geometry). Our GPU helper <code>quantizeAxisGpu</code> mirrors Embree&rsquo;s conservative quantization using <b>pure <code>f32</code> and <code>u32</code> arithmetic</b> &mdash; zero <code>[8]u8</code> byte arrays that would expand into scalarized bit-shifts in WGSL:</p>
+
+<ol>
+  <li>Compute the parent span <code>[min_f, max_f]</code> across all active slots marked in <code>valid_mask</code>, widen by Embree&rsquo;s <code>(1 + 2&middot;ulp)</code> safety factor, and ensure <code>min_f + 255 &middot; decode_scale &ge; max_f</code>.</li>
+  <li>For every valid slot, round <code>qlo</code> down with <code>@floor</code> and <code>qhi</code> up with <code>@ceil</code>, then run a bounded containment verification loop (<code>qlo -= 1</code> while <code>min_f + qlo&middot;scale &gt; lower</code>; <code>qhi += 1</code> while <code>min_f + qhi&middot;scale &lt; upper</code>). Empty slots receive inverted bounds <code>(255, 0)</code> so slab tests reject them immediately.</li>
+  <li>Pack all 8 lower and upper bytes directly into four <code>u32</code> words <code>[qlo_lo, qlo_hi, qhi_lo, qhi_hi]</code> and write only the origin, scale, and quantized-bound words of the 96-byte node &mdash; preserving child/triangle base pointers and slot metadata untouched.</li>
+</ol>
+
+<p>For two-level TLAS leaves, <code>refitQbvh8NodeAt</code> transforms every non-empty child slot of each instance&rsquo;s BLAS root <code>Qbvh8Node</code> through <code>inst.world_to_obj.invert().transformBounds(...)</code>, giving tight rotated world AABBs from a single BLAS root load. On native Vulkan, <code>dispatchGpuQbvh8Refit</code> streams all 3&ndash;4 levels inside <b>one <code>Pipe.beginBatch()</code> .. <code>Pipe.endBatch()</code></b> using 16-byte push constants (<code>refitQbvh8LevelPushed</code>); on WebGPU, it dispatches portable <code>refitQbvh8Level</code> via uniform <code>Params</code>.</p>
+
+<details class="src-fold" data-src="src/bvtree.zig" data-decl="pub fn buildQbvh8RefitSchedule(">
+  <summary><code>buildQbvh8RefitSchedule</code> &mdash; deepest-level-first breadth-first schedule over 8-wide QBVH8 nodes</summary>
+  <pre><code class="zig">/// Build a bottom-up depth-grouped `RefitSchedule` for any 8-wide quantized `QBVH8`
+/// node array (single-level mesh `Qbvh8` or instanced `TlasQbvh8`).
+/// Because `QBVH8` has branching factor 8, trees are typically 3-4x shallower than `BVH2`
+/// (e.g. 3-4 depth levels for the 145-instance garden TLAS vs. 10 for `BVH2`), yielding
+/// far fewer GPU refit levels per animated frame.
+pub fn buildQbvh8RefitSchedule(gpa: Allocator, nodes: []const Qbvh8Node) Allocator.Error!RefitSchedule {
+    if (nodes.len == 0) {
+        return .{ .order = &amp;.{} };
+    }
+
+    const depths: []u32 = try gpa.alloc(u32, nodes.len);
+    defer gpa.free(depths);
+    @memset(depths, maxInt(u32));
+
+    var queue: []u32 = try gpa.alloc(u32, nodes.len);
+    defer gpa.free(queue);
+    var head: usize = 0;
+    var tail: usize = 0;
+
+    depths[0] = 0;
+    queue[tail] = 0;
+    tail += 1;
+
+    var max_depth: u32 = 0;
+    while (head &lt; tail) : (head += 1) {
+        const idx: u32 = queue[head];
+        const d: u32 = depths[idx];
+        if (d &gt; max_depth) {
+            max_depth = d;
+        }
+        const node: Qbvh8Node = nodes[idx];
+        const next_d: u32 = @min(d + 1, _u32(trace_stack_capacity - 1));
+        var slot: u32 = 0;
+        while (slot &lt; qbvh8_branching) : (slot += 1) {
+            const meta: u32 = node.slotMeta(slot);
+            if (isQbvh8InternalMeta(meta)) {
+                const child_idx: u32 = node.child_base_idx + qbvh8InternalChildOffset(meta);
+                if (child_idx &lt; nodes.len and depths[child_idx] == maxInt(u32)) {
+                    depths[child_idx] = next_d;
+                    queue[tail] = child_idx;
+                    tail += 1;
+                }
+            }
+        }
+    }
+
+    const level_count: u32 = max_depth + 1;
+    var schedule: RefitSchedule = .{
+        .order = try gpa.alloc(u32, tail),
+        .level_count = level_count,
+    };
+    errdefer gpa.free(schedule.order);
+
+    for (queue[0..tail]) |node_idx| {
+        const bottom_level: u32 = max_depth - depths[node_idx];
+        schedule.level_counts[bottom_level] += 1;
+    }
+
+    var cursor: u32 = 0;
+    var lvl: u32 = 0;
+    while (lvl &lt; level_count) : (lvl += 1) {
+        schedule.level_starts[lvl] = cursor;
+        cursor += schedule.level_counts[lvl];
+    }
+
+    var write_pos: [trace_stack_capacity]u32 = schedule.level_starts;
+    for (queue[0..tail]) |node_idx| {
+        const bottom_level: u32 = max_depth - depths[node_idx];
+        const dst: u32 = write_pos[bottom_level];
+        schedule.order[dst] = node_idx;
+        write_pos[bottom_level] = dst + 1;
+    }
+
+    return schedule;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn quantizeAxisGpu(">
+  <summary><code>quantizeAxisGpu</code> &mdash; pure-f32/u32 Embree-conservative 8-bit axis quantization on GPU</summary>
+  <pre><code class="zig">/// Embree-conservative 8-bit axis quantization on GPU (`refitQbvh8Level`):
+/// guarantees `origin + f32(qlo) * scale &lt;= lowers[slot]` and
+/// `origin + f32(qhi) * scale &gt;= uppers[slot]` for every valid slot in `valid_mask`,
+/// while encoding empty slots as inverted `(qlo = 255, qhi = 0)` so slab tests reject them.
+fn quantizeAxisGpu(
+    lowers: [bvh.qbvh8_branching]f32,
+    uppers: [bvh.qbvh8_branching]f32,
+    valid_mask: u32,
+) GpuQuantizedAxis {
+    const min_decode_scale: f32 = 2.0 * bvh.f32_min_normal;
+    if (valid_mask == 0) {
+        return .{
+            .origin = 0.0,
+            .scale = min_decode_scale,
+            .words = .{ 0xFFFF_FFFF, 0xFFFF_FFFF, 0, 0 },
+        };
+    }
+
+    var min_f: f32 = 1.0e30;
+    var max_f: f32 = -1.0e30;
+    var has_any: bool = false;
+    var s: u32 = 0;
+    var bit: u32 = 1;
+    while (s &lt; bvh.qbvh8_branching) : (s += 1) {
+        if ((valid_mask &amp; bit) != 0) {
+            if (!has_any) {
+                min_f = lowers[s];
+                max_f = uppers[s];
+                has_any = true;
+            } else {
+                min_f = @min(min_f, lowers[s]);
+                max_f = @max(max_f, uppers[s]);
+            }
+        }
+        bit &lt;&lt;= 1;
+    }
+
+    const diff: f32 = (1.0 + 2.0 * bvh.f32_ulp) * (max_f - min_f);
+    var decode_scale: f32 = @max(diff / 255.0, min_decode_scale);
+    var guard: u32 = 0;
+    while (min_f + 255.0 * decode_scale &lt; max_f and guard &lt; 16) : (guard += 1) {
+        decode_scale = decode_scale * (1.0 + 2.0 * bvh.f32_ulp) + min_decode_scale;
+    }
+
+    const encode_scale: f32 = if (decode_scale &gt; 1.0e-30) (1.0 / decode_scale) else 0.0;
+    var qlo_lo: u32 = 0;
+    var qlo_hi: u32 = 0;
+    var qhi_lo: u32 = 0;
+    var qhi_hi: u32 = 0;
+
+    s = 0;
+    bit = 1;
+    while (s &lt; bvh.qbvh8_branching) : (s += 1) {
+        var qlo: u32 = 255;
+        var qhi: u32 = 0;
+        if ((valid_mask &amp; bit) != 0) {
+            qlo = @trunc(clamp(@floor((lowers[s] - min_f) * encode_scale), 0.0, 255.0));
+            qhi = @trunc(clamp(@ceil((uppers[s] - min_f) * encode_scale), 0.0, 255.0));
+            var adj: u32 = 0;
+            while (qlo &gt; 0 and min_f + _f32(qlo) * decode_scale &gt; lowers[s] and adj &lt; 4) : (adj += 1) {
+                qlo -= 1;
+            }
+            adj = 0;
+            while (qhi &lt; 255 and min_f + _f32(qhi) * decode_scale &lt; uppers[s] and adj &lt; 4) : (adj += 1) {
+                qhi += 1;
+            }
+        }
+        const shift: u5 = @intCast((s &amp; 3) * 8);
+        if (s &lt; 4) {
+            qlo_lo |= (qlo &amp; 0xFF) &lt;&lt; shift;
+            qhi_lo |= (qhi &amp; 0xFF) &lt;&lt; shift;
+        } else {
+            qlo_hi |= (qlo &amp; 0xFF) &lt;&lt; shift;
+            qhi_hi |= (qhi &amp; 0xFF) &lt;&lt; shift;
+        }
+        bit &lt;&lt;= 1;
+    }
+
+    return .{
+        .origin = min_f,
+        .scale = decode_scale,
+        .words = .{ qlo_lo, qlo_hi, qhi_lo, qhi_hi },
+    };
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn refitQbvh8LevelPushed(">
+  <summary><code>refitQbvh8LevelPushed</code> &mdash; native Vulkan single-batch push-constant QBVH8 refit kernel</summary>
+  <pre><code class="zig">/// Native Vulkan push-constant (`Pipe.runPushed`) fast path for bottom-up `QBVH8` refit.
+/// Identical math to `refitQbvh8Level`, streaming all tree levels inside ONE command batch
+/// with zero per-level uniform uploads. Never translated to WebGPU WGSL.
+pub fn refitQbvh8LevelPushed(id: u32) void {
+    refitQbvh8NodeAt(
+        pushed.refit_table_offset,
+        pushed.refit_level_start,
+        pushed.refit_level_count,
+        pushed.tlas_enabled,
+        id,
+    );
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/raytracer.zig" data-decl="pub fn dispatchGpuQbvh8Refit(">
+  <summary><code>dispatchGpuQbvh8Refit</code> &mdash; two-branch Vulkan PushConstant / WebGPU Uniform QBVH8 refit driver</summary>
+  <pre><code class="zig">/// Two-branch GPU parallel bottom-up 8-wide quantized `QBVH8` refit over every level
+/// of `schedule` (typically only 3-4 levels instead of 10-12 for `BVH2`), re-quantizing
+/// all 8 child slot AABBs conservatively on GPU with zero CPU node upload.
+pub fn dispatchGpuQbvh8Refit(
+    pipe: *Pipe,
+    schedule: *const bvtree.RefitSchedule,
+    table_offset: u32,
+    tlas_enabled: bool,
+) void {
+    dispatchGpuRefitKernel("refitQbvh8LevelPushed", "refitQbvh8Level", pipe, schedule, table_offset, tlas_enabled);
+}</code></pre>
+</details>
+
+<h3 id="smooth-octahedral-normals">9.3 Smooth Octahedral Vertex Normals &amp; Shadow-Terminator Safety</h3>
+
+<p>When a ray reflects off a tessellated chrome sphere or refracts through a glass sphere using only the flat triangle normal <code>cross(v1 &minus; v0, v2 &minus; v0)</code>, every polygon boundary bends reflections abruptly, revealing blocky facets even on a 40&times;24 mesh. Interpolating per-vertex normals across barycentrics <code>(1 &minus; u &minus; v)&middot;n0 + u&middot;n1 + v&middot;n2</code> restores continuous curvature &mdash; turning both Cornell spheres and all 145 Sculpture Garden tori into smooth optical surfaces.</p>
+
+<p>Storing three uncompressed <code>[3]f32</code> normals per triangle would cost <b>36 extra bytes per triangle</b>. Instead, we pack each unit vertex normal into a single <b>32-bit <code>u32</code></b> using <b>Cigolle et al. (2014) octahedral encoding</b> (<code>zm.encodeOctahedralNormal</code> / <code>zm.decodeOctahedralNormal</code> in <code>src/zimrmath.zig</code>):</p>
+
+<ol>
+  <li>Project the unit vector onto the L1 octahedron: <code>(px, py) = (n.x, n.y) / (|n.x| + |n.y| + |n.z|)</code>.</li>
+  <li>If <code>n.z &lt; 0</code>, unfold the lower hemisphere across the diamond diagonals into the four corners of <code>[&minus;1, 1]&sup2;</code>: <code>ox = (1 &minus; |py|) &middot; sign(px)</code>, <code>oy = (1 &minus; |px|) &middot; sign(py)</code>.</li>
+  <li>Quantize <code>(ox, oy)</code> from <code>[&minus;1, 1]</code> into two unsigned 16-bit integers <code>[0, 65535]</code> packed as <code>lo16 | (hi16 &lt;&lt; 16)</code>. Using offset-binary <code>unorm16x2</code> avoids signed integer bit-casting quirks in WGSL while achieving <b>&lt; 0.004&deg; maximum angular error</b> across the entire sphere with zero trigonometry.</li>
+</ol>
+
+<p>The three encoded vertex normals fit directly into our existing <code>b_prim_meta</code> storage buffer (expanding from 2 words to 5 words per triangle: <code>[prim_id, geom_mat_and_smooth_bit, oct_n0, oct_n1, oct_n2]</code>) with bit 31 (<code>tri_meta_smooth_bit</code>) flagging curved meshes. Flat walls and boxes keep bit 31 cleared and pay zero decode work, while <code>z.trianglesFromMesh</code> preserves vertex normals automatically from imported <code>.obj</code> / <code>.glb</code> / <code>.stl</code> files.</p>
+
+<div class="note">
+<b>Shadow-Terminator &amp; Silhouette Self-Intersection Rule:</b> Smooth shading introduces a classic physical-rendering pitfall whenever the interpolated shading normal <code>shade_n</code> tilts away from the flat triangle&rsquo;s true geometric normal <code>geom_ff</code>. If you offset a shadow or reflected ray along <code>shade_n</code> instead of <code>geom_ff</code>, the ray can start <em>behind</em> the real polygon and immediately self-intersect, creating dark silhouette rims or black terminator stripes. <code>resolveHitNormals</code> returns <b>both</b> normals separately:
+<ul>
+  <li><b><code>geom_ff</code></b> (true outward triangle plane, plus topological <code>front_face</code> for Snell&rsquo;s law) always governs the <code>1e&minus;3</code> ray-origin offset and guards every reflected/scattered direction strictly into the valid geometric hemisphere.</li>
+  <li><b><code>shade_n</code></b> (decoded smooth normal, transformed through the active instance&rsquo;s inverse-transpose matrix for instanced hits) governs Fresnel cosines, mirror reflection, glass refraction, and Lambertian NEE lighting.</li>
+</ul>
+</div>
+
+<details class="src-fold" data-src="src/zimrmath.zig" data-decl="pub inline fn encodeOctahedralNormal(">
+  <summary><code>encodeOctahedralNormal</code> &mdash; zero-trig 32-bit octahedral unit-normal packer in src/zimrmath.zig</summary>
+  <pre><code class="zig">/// Encode a 3D unit normal into a compact 32-bit `unorm16x2` octahedron mapping
+/// (Cigolle et al. 2014). Zero trig, &lt; 0.004 deg max angular error, GPU-safe.
+pub inline fn encodeOctahedralNormal(n_in: Vec) u32 {
+    const l1: f32 = @abs(n_in[0]) + @abs(n_in[1]) + @abs(n_in[2]);
+    if (l1 &lt;= 1.0e-12) {
+        return 0x7FFF_7FFF;
+    }
+    const inv_l1: f32 = 1.0 / l1;
+    var ox: f32 = n_in[0] * inv_l1;
+    var oy: f32 = n_in[1] * inv_l1;
+    if (n_in[2] &lt; 0.0) {
+        const sx: f32 = if (ox &gt;= 0.0) 1.0 else -1.0;
+        const sy: f32 = if (oy &gt;= 0.0) 1.0 else -1.0;
+        const fx: f32 = (1.0 - @abs(oy)) * sx;
+        const fy: f32 = (1.0 - @abs(ox)) * sy;
+        ox = fx;
+        oy = fy;
+    }
+    const qx: u32 = @trunc(clamp01(ox * 0.5 + 0.5) * 65535.0 + 0.5);
+    const qy: u32 = @trunc(clamp01(oy * 0.5 + 0.5) * 65535.0 + 0.5);
+    return (qy &lt;&lt; 16) | qx;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/zimrmath.zig" data-decl="pub inline fn decodeOctahedralNormal(">
+  <summary><code>decodeOctahedralNormal</code> &mdash; GPU-portable 32-bit octahedral decoder (&lt; 0.004&deg; error)</summary>
+  <pre><code class="zig">/// Decode a 32-bit octahedral normal packed by `encodeOctahedralNormal` back to a unit `Vec`.
+/// Zero trig, branch-minimal, bit-identical across CPU, Vulkan SPIR-V, and WebGPU WGSL.
+pub inline fn decodeOctahedralNormal(packed_oct: u32) Vec {
+    var ox: f32 = (_f32(packed_oct &amp; 0xFFFF) / 65535.0) * 2.0 - 1.0;
+    var oy: f32 = (_f32((packed_oct &gt;&gt; 16) &amp; 0xFFFF) / 65535.0) * 2.0 - 1.0;
+    const oz: f32 = 1.0 - @abs(ox) - @abs(oy);
+    if (oz &lt; 0.0) {
+        const fold: f32 = -oz;
+        ox += if (ox &gt;= 0.0) -fold else fold;
+        oy += if (oy &gt;= 0.0) -fold else fold;
+    }
+    return safeNormalize3(vec(ox, oy, oz), vec(0.0, 1.0, 0.0));
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn resolveHitNormals(">
+  <summary><code>resolveHitNormals</code> &mdash; barycentric octahedral decoding, instance normal transform &amp; horizon guard</summary>
+  <pre><code class="zig">/// Resolve face-forward geometric normal and optional smooth octahedral vertex normal
+/// at `hit` for incoming direction `ray_dir`. When `P.use_smooth_normals != 0` and
+/// the hit triangle carries packed octahedral normals (`tri_meta_smooth_bit`), decodes
+/// `(n0, n1, n2)` from `b_prim_meta[meta_base + 2..4]`, interpolates with barycentrics
+/// `(1 - u - v, u, v)`, transforms into world space for instanced hits, and guards
+/// grazing silhouettes against horizon inversion.
+fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
+    const unit_geom: Vec = normalize3(hit.geom_normal);
+    const front_face: bool = dot3(unit_geom, ray_dir) &lt; 0.0;
+    const geom_ff: Vec = if (front_face) unit_geom else -unit_geom;
+    var shade_n: Vec = geom_ff;
+
+    const meta_base: u32 = hit.tri_index * bvh.tri_meta_words;
+    const packed_ids: u32 = b_prim_meta[meta_base + 1];
+    if (P.use_smooth_normals != 0 and (packed_ids &amp; bvh.tri_meta_smooth_bit) != 0) {
+        const n0: Vec = decodeOctahedralNormal(b_prim_meta[meta_base + 2]);
+        const n1: Vec = decodeOctahedralNormal(b_prim_meta[meta_base + 3]);
+        const n2: Vec = decodeOctahedralNormal(b_prim_meta[meta_base + 4]);
+        const bary_w: f32 = clamp01(1.0 - hit.u - hit.v);
+        var interp_n: Vec = n0 * splat(bary_w) + n1 * splat(hit.u) + n2 * splat(hit.v);
+        if (hit.instance_idx != bvh.invalid_id) {
+            const inst: bvh.GpuInstance = loadGpuInstance(hit.instance_idx);
+            interp_n = bvh.Affine3.transformNormalFromInverse(inst.world_to_obj, interp_n, inst.det_sign);
+        }
+        const len_sq: f32 = dot3(interp_n, interp_n);
+        if (len_sq &gt; 1.0e-8) {
+            var unit_smooth: Vec = interp_n * splat(1.0 / sqrt(len_sq));
+            if (dot3(unit_smooth, geom_ff) &lt; 0.0) {
+                unit_smooth = -unit_smooth;
+            }
+            const view_dot: f32 = dot3(unit_smooth, -ray_dir);
+            if (view_dot &lt; 0.01) {
+                unit_smooth = normalize3(unit_smooth - ray_dir * splat(0.01 - view_dot));
+            }
+            shade_n = unit_smooth;
+        }
+    }
+
+    return .{
+        .geom_ff = geom_ff,
+        .shade_n = shade_n,
+        .front_face = front_face,
+    };
+}</code></pre>
+</details>
+
+<h3 id="dof-and-denoiser">9.4 Zero-Trig Thin-Lens Depth of Field &amp; Edge-Aware 5&times;5 Bilateral Denoising</h3>
+
+<p>Two lightweight camera and post-processing additions round out the path tracer without adding a single storage buffer or breaking bit-exact CPU/GPU parity:</p>
+
+<ul>
+  <li><b>Zero-trig thin-lens Depth of Field (<code>DoF[B]</code>):</b> a real camera lens collects light across a finite circular aperture rather than an infinitely small pinhole. When <code>P.dof_aperture &gt; 0</code>, <code>tracePathSample</code> draws a uniform 2D lens point via bounded rejection in <code>[&minus;1, 1]&sup2;</code> (<code>sampleUnitDisk</code>, expected 1.27 iterations, zero <code>sin</code>/<code>cos</code>), offsets the ray origin along the camera&rsquo;s existing basis vectors <code>normalize(pixel_step_right)</code> and <code>normalize(pixel_step_down)</code> (zero extra uniform vectors), and aims the ray through <code>focal_point = cam_origin + primary_dir &middot; dof_focus_dist</code>. Objects at <code>cam.distance</code> stay tack-sharp while foreground and background blur smoothly into optical bokeh; at <code>dof_aperture == 0</code>, the sampler is skipped completely so pinhole RNG sequences remain untouched.</li>
+  <li><b>Zero-extra-buffer 5&times;5 Reinhard-guided bilateral denoiser (<code>Denoise[D]</code>):</b> Monte Carlo noise drops only as <code>1 / &radic;N</code>, so interactive 1&ndash;4 spp frames always show diffuse grain. Running a 5&times;5 edge-preserving bilateral filter directly inside <code>tonemapDisplay</code> &mdash; reading solely from the already-bound HDR <code>b_accum</code> buffer &mdash; smooths flat diffuse surfaces by <b>&gt; 4&times;</b> while preserving crisp wall corners and object silhouettes. Two details make it work cleanly on HDR path-traced radiance:
+    <ol>
+      <li><b>Reinhard tone-space edge guide:</b> before comparing neighbor colors, both pixels pass through <code>c / (1 + c)</code>, compressing unbounded area lights and specular glints smoothly into <code>[0, 1)</code> so one bright pixel never dominates the Euclidean color distance.</li>
+      <li><b>Sample-count tapering:</b> the color sigma tapers softly as samples accumulate, <code>&sigma;_c = 0.22 / (1 + 0.03 &middot; (spp &minus; 1))</code>, applying strong smoothing at 1&ndash;8 spp while naturally stepping back at high spp so converged stills keep fine caustics and micro-reflections. Because the filter lives purely in <code>tonemapDisplay</code>, toggling <code>Denoise[D]</code> updates the display immediately without clearing <code>b_accum</code>.</li>
+    </ol>
+  </li>
+</ul>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="inline fn sampleUnitDisk(">
+  <summary><code>sampleUnitDisk</code> &mdash; zero-trig uniform unit-disk aperture sampler for thin-lens DoF</summary>
+  <pre><code class="zig">/// Zero-trig uniform 2D unit-disk sampler via bounded rejection in `[-1, 1]^2`
+/// (expected 1.27 iterations) for thin-lens Depth-of-Field aperture sampling.
+inline fn sampleUnitDisk(rng_state: *u32) [2]f32 {
+    var dx: f32 = randF32(rng_state) * 2.0 - 1.0;
+    var dy: f32 = randF32(rng_state) * 2.0 - 1.0;
+    var tries: u32 = 1;
+    while (dx * dx + dy * dy &gt;= 1.0 and tries &lt; 12) {
+        dx = randF32(rng_state) * 2.0 - 1.0;
+        dy = randF32(rng_state) * 2.0 - 1.0;
+        tries += 1;
+    }
+    if (dx * dx + dy * dy &gt;= 1.0) {
+        return .{ 0.0, 0.0 };
+    }
+    return .{ dx, dy };
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn tonemapDisplay(">
+  <summary><code>tonemapDisplay</code> &mdash; per-pixel HDR average, optional 5&times;5 Reinhard bilateral denoiser, ACES &amp; IEC sRGB</summary>
+  <pre><code class="zig">/// Divide each pixel's accumulated HDR radiance by its own sample count
+/// (`b_accum[pixel].w`), optionally run a zero-extra-buffer 5x5 edge-preserving
+/// bilateral denoiser (`P.enable_denoise != 0`), apply exposure + ACES filmic
+/// tonemapping, and write sRGB-encoded packed RGBA8 `u32` pixels into `b_display`.
+/// Using per-pixel `.w` instead of a global `sample_count` ensures tile-chunked
+/// progressive rendering never flickers between updated and pending tiles.
+pub fn tonemapDisplay(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (id &gt;= tile_pixel_count) {
+        return;
+    }
+
+    const local_x: u32 = id % P.tile_width;
+    const local_y: u32 = id / P.tile_width;
+    const pixel_x: u32 = P.tile_x + local_x;
+    const pixel_y: u32 = P.tile_y + local_y;
+    const in_bounds: bool = pixel_x &lt; P.width and pixel_y &lt; P.height;
+    if (!in_bounds) {
+        return;
+    }
+
+    const pixel_index: u32 = pixel_y * P.width + pixel_x;
+    const accum_sum: Vec = b_accum[pixel_index];
+    const pixel_samples: f32 = @max(accum_sum[3], 1.0);
+    const inv_samples: f32 = 1.0 / pixel_samples;
+    var hdr_radiance: Vec = vec(
+        accum_sum[0] * inv_samples,
+        accum_sum[1] * inv_samples,
+        accum_sum[2] * inv_samples,
+    );
+
+    if (P.enable_denoise != 0 and P.debug_view == debug_shaded and P.width &gt; 0 and P.height &gt; 0) {
+        const center_guide: Vec = reinhardGuide(hdr_radiance * splat(P.exposure));
+        // Taper the color edge-stopping threshold as sample count grows so low-spp
+        // real-time frames smooth cleanly while converged renders keep fine micro-detail.
+        const sample_taper: f32 = 1.0 / (1.0 + 0.03 * @max(pixel_samples - 1.0, 0.0));
+        const sigma_c: f32 = 0.22 * sample_taper;
+        const inv_two_sigma_c2: f32 = 1.0 / (2.0 * sigma_c * sigma_c + 1.0e-5);
+        const inv_two_sigma_s2: f32 = 0.2378; // 1 / (2 * 1.45^2) over 5x5 footprint
+
+        var sum_hdr: Vec = vec(0.0, 0.0, 0.0);
+        var sum_w: f32 = 0.0;
+        var dy_u: u32 = 0;
+        while (dy_u &lt; 5) : (dy_u += 1) {
+            const ny: u32 = if (pixel_y + dy_u &lt; 2)
+                0
+            else
+                @min(pixel_y + dy_u - 2, P.height - 1);
+            const dy_f: f32 = _f32(dy_u) - 2.0;
+            const row_base: u32 = ny * P.width;
+
+            var dx_u: u32 = 0;
+            while (dx_u &lt; 5) : (dx_u += 1) {
+                const nx: u32 = if (pixel_x + dx_u &lt; 2)
+                    0
+                else
+                    @min(pixel_x + dx_u - 2, P.width - 1);
+                const dx_f: f32 = _f32(dx_u) - 2.0;
+
+                const nb_accum: Vec = b_accum[row_base + nx];
+                const nb_inv: f32 = 1.0 / @max(nb_accum[3], 1.0);
+                const nb_hdr: Vec = vec(nb_accum[0] * nb_inv, nb_accum[1] * nb_inv, nb_accum[2] * nb_inv);
+                const diff: Vec = reinhardGuide(nb_hdr * splat(P.exposure)) - center_guide;
+                const color_dist2: f32 = dot3(diff, diff);
+                const spatial_dist2: f32 = dx_f * dx_f + dy_f * dy_f;
+                const weight: f32 = exp(-spatial_dist2 * inv_two_sigma_s2 - color_dist2 * inv_two_sigma_c2);
+                sum_hdr = sum_hdr + nb_hdr * splat(weight);
+                sum_w += weight;
+            }
+        }
+        if (sum_w &gt; 1.0e-6) {
+            hdr_radiance = sum_hdr * splat(1.0 / sum_w);
+        }
+    }
+
+    const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
+    const tonemapped_ldr: Vec = acesFilmic(exposed_hdr);
+    b_display[pixel_index] = packRgba8(tonemapped_ldr);
+}</code></pre>
+</details>
+
+<h3 id="mobile-webgpu">9.5 Mobile-Safe WebGPU Execution: Lazy Async Compilation &amp; 1-In-Flight Pacing</h3>
+
+<p>Mobile GPUs (Adreno, Mali, Xclipse) run the exact same WebGPU specification as desktop GPUs, yet enforce three much tighter operational budgets: lower shader-compiler peak memory, stricter GPU Timeout Detection and Recovery (TDR) watchdogs (often 1&ndash;2 seconds per submission), and smaller unified memory pools. Designing for those limits from the start makes a path tracer feel effortless on a phone while keeping desktop performance untouched:</p>
+
+<ol>
+  <li><b>Sequential lazy asynchronous pipeline compilation (<code>initGpuLazy</code> + <code>prepareKernel</code>):</b> instead of compiling all 7 compute shaders synchronously inside <code>init()</code>, the host initializes the pipe lazily and prepares <b>one kernel at a time</b> off the main thread via <code>GPUDevice.createComputePipelineAsync</code> &mdash; first the tiny <code>tonemapDisplay</code> (19.2 KB), then the active ray-tracing kernel (<code>renderQbvh8</code>, 180.4 KB). Unused kernels (<code>renderBvh2</code>, GPU refit shaders, <code>renderTestPattern</code>) are never compiled unless the user activates them, keeping startup shader compilation at <b>199.6 KB</b> instead of 1.37 MB while the page stays live at 60 fps.</li>
+  <li><b>Strict 1-submission-in-flight GPU pacing:</b> on a browser, submitting a fresh multi-bounce path-tracing pass on every 60 Hz <code>requestAnimationFrame</code> tick without waiting for the prior pass floods slower mobile queues until the OS resets the GPU process. Reusing the existing 64-byte <code>.stats</code> async <code>RangeRequest</code> as a completion fence solves this with zero extra GPU objects: while <code>stats_request != null</code>, the browser skips new compute dispatches and keeps presenting the latest <code>DrawComputeImage</code> plus 60 fps touch-orbit UI.</li>
+  <li><b>Aspect-matched resolution &amp; 128&times;128 TDR-safe RT sweeps:</b> on narrow or portrait screens, <code>aspectMatchedResolution</code> sizes the framebuffer to match the physical screen aspect ratio (~90,000 pixels, rounded to multiples of 8 &mdash; zero portrait stretching), defaults to 4 bounces, and sweeps <b>one 128&times;128 tile per GPU submission</b> (&le; 16,384 pixels, 14&times; less GPU work per submission than desktop full-frame RT). Because every pixel tracks its own sample count in <code>b_accum[i].w</code> (Section 1.3), partially swept frames display with zero brightness seams while the control panel folds into a compact top status bar and collapsible bottom drawer.</li>
+</ol>
+
+<details class="src-fold" data-src="src/raytracer.zig" data-decl="pub fn prepareGpuRefit(">
+  <summary><code>prepareGpuRefit</code> &mdash; lazy asynchronous preparation of the active GPU refit kernel</summary>
+  <pre><code class="zig">/// Asynchronously prepare the active GPU refit kernel for `format` (`initGpuLazy`),
+/// returning `true` once its pipeline is ready to dispatch without blocking the frame.
+pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
+    if (comptime !z.host.is_browser) {
+        return switch (format) {
+            .bvh2 =&gt; pipe.prepareKernel("refitBvh2LevelPushed"),
+            .qbvh8 =&gt; pipe.prepareKernel("refitQbvh8LevelPushed"),
+        };
+    }
+    return switch (format) {
+        .bvh2 =&gt; pipe.prepareKernel("refitBvh2Level"),
+        .qbvh8 =&gt; pipe.prepareKernel("refitQbvh8Level"),
+    };
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/zimr_raytracer_v2/zimr_raytracer_v2.zig" data-decl="fn aspectMatchedResolution(">
+  <summary><code>aspectMatchedResolution</code> &mdash; portrait- and landscape-safe pixel budget for mobile WebGPU</summary>
+  <pre><code class="zig">/// Compute an aspect-matched render resolution (multiples of 8, `w * h &lt;= rk.max_pixels`)
+/// so portrait and landscape phones render with zero stretching and bounded pixel count.
+fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
+    const safe_w: f32 = @max(vw, 160.0);
+    const safe_h: f32 = @max(vh, 160.0);
+    const aspect: f32 = clamp(safe_w / safe_h, 0.35, 3.0);
+    const capped_pixels: f32 = @min(target_pixels, _f32(rk.max_pixels) * 0.92);
+    const raw_h: f32 = sqrt(capped_pixels / aspect);
+    const raw_w: f32 = raw_h * aspect;
+    var w: u32 = @max((zm.floori(u32, raw_w) / 8) * 8, 160);
+    var h: u32 = @max((zm.floori(u32, raw_h) / 8) * 8, 160);
+    while (w * h &gt; rk.max_pixels and w &gt; 160 and h &gt; 160) {
+        w -= 8;
+        h -= 8;
+    }
+    return .{ w, h };
+}</code></pre>
+</details>
+
+<p>Across all 99 host tests (<code>test-zimrmath</code>, <code>test-spv2wgsl</code>, <code>test-bvtree</code>, <code>test-raytracer-v2</code>) and headless Vulkan verification frames (including worst-case <code>Slats LOW</code> and live animated <code>Garden</code>), Stage P8 + P8.1 maintains <b>0 Vulkan validation errors</b>, <b>0 stack overflows</b> (even with the 48-entry GPU stack), <b>0 NaN guards</b>, <b><code>GPU&lt;-&gt;CPU parity: PASS (diff 0/255)</code></b>, live GPU push-constant refit on <b>both <code>BVH2</code> and <code>QBVH8</code></b>, <b>&minus;18.4 MB</b> WebAssembly heap via range readback, and a lean <b><code>4.26 MB</code></b> self-contained WebGPU HTML bundle.</p>
+
+<h2 id="reference">10. API Reference</h2>
 <p>Generated automatically from the shipped source files by <code>zig build doc-folds</code>.</p>
 
 <!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig-->
@@ -6699,6 +7476,7 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>tri_vertex_words</code></td><td>—</td></tr>
 <tr><td><code>tri_meta_words</code></td><td>—</td></tr>
 <tr><td><code>instance_vec4s</code></td><td>—</td></tr>
+<tr><td><code>tri_meta_smooth_bit</code></td><td>Bit [31] of <code>prim_meta[1]</code>: marks a triangle carrying 3 octahedral smooth vertex normals in words <code>[2..4]</code> (<code>oct_n0</code>, <code>oct_n1</code>, <code>oct_n2</code>).</td></tr>
 <tr><td><code>bvh2_prim_count_mask</code></td><td>Bitmask for <code>Bvh2Node.prim_count_and_flags</code>: bits [0..29] hold primitive count.</td></tr>
 <tr><td><code>bvh2_tlas_leaf_bit</code></td><td>Bit [30] of <code>Bvh2Node.prim_count_and_flags</code>: marks a TLAS instance leaf.</td></tr>
 <tr><td><code>qbvh8_flag_tlas</code></td><td>Bit [0] of <code>Qbvh8Node.flags</code>: marks a TLAS node whose leaf slots reference <code>Buffers.instances</code> instead of <code>Buffers.prims</code>.</td></tr>
@@ -6716,7 +7494,7 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>BackfaceCull</code></td><td>Backface culling policy for ray-triangle tests.</td></tr>
 <tr><td><code>Bounds3</code></td><td>Axis-aligned bounding box stored as two 4-lane <code>Vec</code> endpoints (xyz used, w = 0).</td></tr>
 <tr><td><code>TriVerts</code></td><td>Raw triangle vertices <code>(v0, v1, v2)</code> consumed by every ray-triangle intersector.</td></tr>
-<tr><td><code>Triangle</code></td><td>Single triangle in the CPU scene intermediate representation: raw vertices for watertight Pluecker/Woop intersection plus metadata for shading and oracles.</td></tr>
+<tr><td><code>Triangle</code></td><td>Single triangle in the CPU scene intermediate representation: raw vertices for watertight Pluecker/Woop intersection, optional smooth vertex normals (encoded into octahedral 32-bit words on GPU), and metadata for shading and oracles.</td></tr>
 <tr><td><code>TraceRay</code></td><td>Single ray <code>P(t) = origin + t * dir</code> restricted to <code>[t_near, t_far]</code>.</td></tr>
 <tr><td><code>TriHit</code></td><td>Raw triangle intersection result before attaching primitive metadata.</td></tr>
 <tr><td><code>Hit</code></td><td>Full ray-scene intersection record returned by CPU traversal and oracle.</td></tr>
@@ -6775,13 +7553,14 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>packTlasInstancesUpdateBvh2Gpu</code></td><td>Sync <code>tlas.ordered_instances</code> from <code>updated_instances</code> and pack ONLY <code>out_instance_vec4s</code> with zero CPU node refit and zero node packing - used by GPU bottom-up TLAS refit.</td></tr>
 <tr><td><code>packTwoLevelQbvh8Gpu</code></td><td>Pack a two-level <code>QBVH8</code> (TLAS at <code>[0..tlas.nodes.len]</code>, followed by each shared BLAS relocated in place) into flat GPU buffers matching <code>rt_kernels.Buffers</code>.</td></tr>
 <tr><td><code>packTlasUpdateQbvh8Gpu</code></td><td>Fast incremental packer for dynamic <code>QBVH8</code> TLAS <code>REFIT</code> (only touches TLAS nodes &amp; instances).</td></tr>
+<tr><td><code>packTlasInstancesUpdateQbvh8Gpu</code></td><td>Sync <code>tlas.ordered_instances</code> from <code>updated_instances</code> and pack ONLY <code>out_instance_vec4s</code> with zero CPU node refit and zero node packing - used by GPU bottom-up QBVH8 TLAS refit.</td></tr>
 <tr><td><code>traceTwoLevelBvh2</code></td><td>CPU two-level <code>BVH2</code> TLAS + shared BLAS traversal mirroring <code>rt_kernels.traceBvh2Gpu</code>.</td></tr>
 <tr><td><code>traceTwoLevelQbvh8</code></td><td>CPU two-level 8-wide SIMD <code>QBVH8</code> TLAS + shared BLAS traversal mirroring <code>rt_kernels.traceQbvh8Gpu</code>.</td></tr>
 <tr><td><code>traceInstancedBruteForce</code></td><td>Independent world-space brute-force reference oracle for instanced scenes.</td></tr>
 <tr><td><code>DisplacedGrid</code></td><td>Watertight displaced heightfield grid (<code>2 * cols * rows</code> triangles sharing every interior vertex and diagonal edge), rotated and shifted to non-trivial floating-point coordinates so edge tests stress rounding ruthlessly.</td></tr>
 <tr><td><code>buildDisplacedGridMesh</code></td><td>—</td></tr>
 <tr><td><code>buildCornellBoxMesh</code></td><td>Classic Cornell Box scene (floor, ceiling, back/left/right walls, ceiling area light, tall box, short box) with clean material IDs: <code>0 = white matte</code>, <code>1 = red wall</code>, <code>2 = green wall</code>, <code>3 = ceiling light</code>, <code>4 = tall box</code>, <code>5 = short box</code>.</td></tr>
-<tr><td><code>appendUvSphere</code></td><td>Append a closed, outward-CCW UV sphere (<code>seg_u * (seg_v - 1) * 2</code> triangles, zero degenerate pole triangles) centered at <code>center</code> with radius <code>radius</code>.</td></tr>
+<tr><td><code>appendUvSphere</code></td><td>Append a closed, outward-CCW UV sphere (<code>seg_u * (seg_v - 1) * 2</code> triangles, zero degenerate pole triangles) centered at <code>center</code> with radius <code>radius</code> and exact analytical smooth vertex normals.</td></tr>
 <tr><td><code>buildCornellShowcaseMesh</code></td><td>Path-tracing showcase Cornell Box: classic matte walls, red/green color-bleed sides, ceiling area light (<code>3</code>), tall &amp; short matte blocks (<code>4</code>, <code>5</code>), plus a clear glass dielectric sphere (<code>6</code>, resting on the short block) and a polished chrome mirror sphere (<code>7</code>, resting on the front-left floor).</td></tr>
 <tr><td><code>normalizeTrianglesToStage</code></td><td>Center and uniformly scale an arbitrary external triangle mesh (<code>.obj</code>, <code>.glb</code>, or <code>.stl</code>) onto a clean studio stage (<code>XZ</code> centered at <code>0</code>, resting on <code>y = 0</code>, largest dimension <code>stage_extent</code>), and append a matte studio floor quad (<code>material_id = 0</code>).</td></tr>
 <tr><td><code>deformDisplacedGridMesh</code></td><td>Update <code>grid</code>'s vertex and triangle positions in place with a smooth traveling wave at <code>phase</code> radians (preserving topology and <code>prim_id</code>) for live <code>REFIT</code>.</td></tr>
@@ -6797,6 +7576,7 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>buildInstancedGardenInstances</code></td><td>—</td></tr>
 <tr><td><code>RefitSchedule</code></td><td>Depth-grouped node schedule for 100% race-free parallel bottom-up <code>BVH2</code> refit (works identically on single-level mesh trees and two-level TLAS trees).</td></tr>
 <tr><td><code>buildRefitSchedule</code></td><td>Build a bottom-up depth-grouped <code>RefitSchedule</code> for any <code>BVH2</code> node array (either a single-level mesh BVH2 or a TLAS BVH2).</td></tr>
+<tr><td><code>buildQbvh8RefitSchedule</code></td><td>Build a bottom-up depth-grouped <code>RefitSchedule</code> for any 8-wide quantized <code>QBVH8</code> node array (single-level mesh <code>Qbvh8</code> or instanced <code>TlasQbvh8</code>).</td></tr>
 <tr><td><code>BVTree</code></td><td>First-class <code>zimr</code> spatial acceleration handle (<code>z.BVTree</code>).</td></tr>
 </table>
 
@@ -6809,6 +7589,7 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>max_width</code></td><td>—</td></tr>
 <tr><td><code>max_height</code></td><td>—</td></tr>
 <tr><td><code>max_pixels</code></td><td>—</td></tr>
+<tr><td><code>gpu_stack_capacity</code></td><td>Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64) cuts mobile private-memory/register pressure by 25% while covering multi-million triangle <code>BVH2</code> and two-level <code>QBVH8</code> trees with zero overflows.</td></tr>
 <tr><td><code>max_tris</code></td><td>Primary geometry capacity per target tier (stays well under the 128 MB WebGPU / lavapipe per-buffer ceiling).</td></tr>
 <tr><td><code>max_node_words</code></td><td>Worst-case BVH2 holds <code>2 * max_tris</code> nodes (8 words/node); the same budget holds <code>max_tris * 2 / 3</code> QBVH8 nodes (24 words/node) - generous for both.</td></tr>
 <tr><td><code>max_tri_words</code></td><td>—</td></tr>
@@ -6853,10 +7634,10 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>integrator_path_trace</code></td><td>Integrator modes selected by <code>Params.integrator_mode</code>.</td></tr>
 <tr><td><code>integrator_direct</code></td><td>—</td></tr>
 <tr><td><code>Material</code></td><td>Plain material description packed into 4 <code>Vec</code> slots in <code>Buffers.materials</code>.</td></tr>
-<tr><td><code>config</code></td><td>—</td></tr>
+<tr><td><code>config</code></td><td>Range-based readback (<code>requestRange</code>) avoids allocating a full <code>Buffers</code> CPU mirror (saving 18.4 MB of WASM heap on mobile browsers and 67 MB on native desktop).</td></tr>
 <tr><td><code>Buffers</code></td><td>All GPU storage buffers for <code>zimr_raytracer_v2</code> - strictly &lt;= 8 fields so native Vulkan (which binds every field per kernel) and stock WebGPU devices (<code>maxStorageBuffersPerShaderStage = 8</code>) both bind cleanly.</td></tr>
 <tr><td><code>Params</code></td><td>Scalar-only uniform block (<code>@sizeOf(Params) % 16 == 0</code>, checked at comptime).</td></tr>
-<tr><td><code>PushConstants</code></td><td>Native Vulkan per-dispatch push constants (<code>Pipe.runPushed</code>), used by <code>refitBvh2LevelPushed</code> to stream all bottom-up tree levels inside a single command batch with zero per-level uniform uploads.</td></tr>
+<tr><td><code>PushConstants</code></td><td>Native Vulkan per-dispatch push constants (<code>Pipe.runPushed</code>), used by <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> to stream all bottom-up tree levels inside a single command batch with zero per-level uniform uploads.</td></tr>
 <tr><td><code>g</code></td><td>—</td></tr>
 <tr><td><code>GpuHit</code></td><td>Result of a GPU BVH traversal query (single-level or two-level TLAS/BLAS), carrying hit geometry, instance identity, and per-ray traversal counters.</td></tr>
 <tr><td><code>acesFilmic</code></td><td>Narkowicz (2015) ACES filmic tonemapping curve via <code>zm.acesFilmic</code>, clamping negative inputs cleanly to <code>[0, 1]</code> without harsh highlight clipping.</td></tr>
@@ -6864,19 +7645,22 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>packRgba8</code></td><td>Encode a <code>[0, 1]</code> linear RGB color using exact IEC 61966-2-1 sRGB and pack it into a little-endian RGBA8 <code>u32</code> (R bits 0..7, G 8..15, B 16..23, A = 255).</td></tr>
 <tr><td><code>heatmapColor</code></td><td>Perceptual 5-stop heatmap (deep navy -&gt; cyan -&gt; emerald -&gt; amber -&gt; crimson) for visualizing BVH node steps and triangle tests per ray.</td></tr>
 <tr><td><code>primIdColor</code></td><td>Deterministic pastel color hash for visualizing individual triangle IDs.</td></tr>
+<tr><td><code>sampleUnitSphere</code></td><td>Marsaglia (1972) exact uniform unit-sphere sampler using ONLY <code>+</code>, <code>-</code>, <code>*</code>, and <code>sqrt</code>.</td></tr>
 <tr><td><code>skyAndFloorColor</code></td><td>P0 diagnostic radiance: analytic atmospheric sky gradient with a crisp sun disc above the horizon and a ground checkerboard at <code>y = 0</code> fading into atmospheric haze.</td></tr>
-<tr><td><code>traceBvh2Gpu</code></td><td>Iterative, zero-recursion, zero-<code>break</code>/zero-<code>continue</code> GPU <code>BVH2</code> traversal supporting both single-level meshes (<code>tlas_enabled == false</code>) and two-level TLAS + shared BLAS instancing (<code>tlas_enabled == true</code>), specialized at <code>comptime</code> on <code>query_kind</code>, <code>mode</code>, and <code>cull</code>.</td></tr>
-<tr><td><code>traceQbvh8Gpu</code></td><td>Iterative, zero-recursion, zero-<code>break</code>/zero-<code>continue</code> GPU <code>QBVH8</code> traversal supporting both single-level meshes (<code>tlas_enabled == false</code>) and two-level TLAS + shared BLAS instancing (<code>tlas_enabled == true</code>), specialized at <code>comptime</code> on <code>query_kind</code>, <code>mode</code>, and <code>cull</code>.</td></tr>
+<tr><td><code>traceBvh2Gpu</code></td><td>Iterative, zero-recursion, zero-<code>break</code>/zero-<code>continue</code> GPU <code>BVH2</code> traversal supporting both single-level meshes (<code>tlas_enabled == false</code>) and two-level TLAS + shared BLAS instancing (<code>tlas_enabled == true</code>), taking warp-uniform <code>query_kind</code> (<code>.closest</code> vs <code>.occluded</code>), <code>mode</code>, and <code>cull</code> at runtime so each shader module emits a single compact traversal body.</td></tr>
+<tr><td><code>traceQbvh8Gpu</code></td><td>Iterative, zero-recursion, zero-<code>break</code>/zero-<code>continue</code> GPU <code>QBVH8</code> traversal supporting both single-level meshes (<code>tlas_enabled == false</code>) and two-level TLAS + shared BLAS instancing (<code>tlas_enabled == true</code>), taking warp-uniform <code>query_kind</code> (<code>.closest</code> vs <code>.occluded</code>), <code>mode</code>, and <code>cull</code> at runtime so <code>renderQbvh8</code> emits a single compact traversal function.</td></tr>
 <tr><td><code>renderTestPattern</code></td><td>Diagnostic kernel: trace one primary ray per pixel in the active tile and accumulate analytic sky + floor checkerboard radiance into <code>b_accum</code>.</td></tr>
 <tr><td><code>renderBvh2</code></td><td>GPU compute ray-tracing kernel for 32-byte binary <code>BVH2</code> trees.</td></tr>
 <tr><td><code>renderQbvh8</code></td><td>GPU compute ray-tracing kernel for 96-byte 8-wide quantized <code>QBVH8</code> trees.</td></tr>
-<tr><td><code>tonemapDisplay</code></td><td>Divide each pixel's accumulated HDR radiance by its own sample count (<code>b_accum[pixel].w</code>), apply exposure and ACES filmic tonemapping, and write sRGB-encoded packed RGBA8 <code>u32</code> pixels into <code>b_display</code>.</td></tr>
+<tr><td><code>tonemapDisplay</code></td><td>Divide each pixel's accumulated HDR radiance by its own sample count (<code>b_accum[pixel].w</code>), optionally run a zero-extra-buffer 5x5 edge-preserving bilateral denoiser (<code>P.enable_denoise != 0</code>), apply exposure + ACES filmic tonemapping, and write sRGB-encoded packed RGBA8 <code>u32</code> pixels into <code>b_display</code>.</td></tr>
 <tr><td><code>computeBoundsAtomic</code></td><td>Parallel GPU scene bounding-box reduction over <code>b_prims[0 ..</code></td></tr>
 <tr><td><code>refitBvh2Level</code></td><td>Portable WebGPU + Vulkan level-parallel GPU bottom-up <code>BVH2</code> refit kernel.</td></tr>
 <tr><td><code>refitBvh2LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>BVH2</code> refit.</td></tr>
-<tr><td><code>portable_kernels</code></td><td>Portable WebGPU + Vulkan kernel list (all 6 entries translated by <code>spv2wgsl</code>).</td></tr>
+<tr><td><code>refitQbvh8Level</code></td><td>Portable WebGPU + Vulkan level-parallel GPU bottom-up <code>QBVH8</code> refit kernel.</td></tr>
+<tr><td><code>refitQbvh8LevelPushed</code></td><td>Native Vulkan push-constant (<code>Pipe.runPushed</code>) fast path for bottom-up <code>QBVH8</code> refit.</td></tr>
+<tr><td><code>portable_kernels</code></td><td>Portable WebGPU + Vulkan kernel list (all 7 entries translated by <code>spv2wgsl</code>).</td></tr>
 <tr><td><code>native_kernels</code></td><td>Native-only Vulkan fast-path entries (never translated to WebGPU WGSL).</td></tr>
-<tr><td><code>kernels</code></td><td>Active kernel list consumed by <code>z.Compute(@This())</code>: 6 portable kernels on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> on desktop Vulkan builds.</td></tr>
+<tr><td><code>kernels</code></td><td>Active kernel list consumed by <code>z.Compute(@This())</code>: 7 portable kernels on WebGPU, plus native-only push-constant refit kernels on desktop Vulkan builds.</td></tr>
 </table>
 
 <p><strong><code>src/raytracer.zig</code></strong></p>
@@ -6886,8 +7670,8 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>rk</code></td><td>—</td></tr>
 <tr><td><code>Pipe</code></td><td>Compute pipe driving <code>src/gpu/rt_kernels.zig</code> on GPU (WebGPU or Vulkan) or CPU twin.</td></tr>
 <tr><td><code>Material</code></td><td>Plain material descriptor matching <code>rk.Material</code> (4 <code>Vec</code>s in GPU <code>materials</code> buffer).</td></tr>
-<tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 6 portable WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> SPIR-V on desktop Vulkan builds.</td></tr>
-<tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> streams all bottom-up tree levels inside a single <code>Pipe.beginBatch()</code> ..</td></tr>
+<tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 7 portable WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop Vulkan builds.</td></tr>
+<tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> / <code>dispatchGpuQbvh8Refit</code> stream all bottom-up tree levels inside ONE <code>Pipe.beginBatch()</code> ..</td></tr>
 <tr><td><code>RenderEnvelope</code></td><td>Three target rendering workflows sharing the exact same compute megakernel: - <code>.realtime</code>: interactive 60 fps progressive path tracing (full-frame dispatch) - <code>.offline_video</code>: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces) - <code>.hero_still</code>: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)</td></tr>
 <tr><td><code>Telemetry</code></td><td>Decoded frame telemetry from <code>Buffers.stats</code> (all 16 atomic <code>u32</code> words), including <code>k.atomicMax</code> worst-case single-ray traversal peaks and <code>k.atomicMin</code>/<code>Max</code> scene bounds from <code>computeBoundsAtomic</code>.</td></tr>
 <tr><td><code>fromPbrMaterial</code></td><td>Convert a <code>z.pbr3d.Material</code> into a physically based path-tracer <code>Material</code>, enabling any <code>zimr</code> 3D scene to switch directly between raster <code>pbr3d</code> and GPU path tracing.</td></tr>
@@ -6897,6 +7681,8 @@ pub fn dispatchGpuBvh2Refit(
 <tr><td><code>initAtomicBoundsWords</code></td><td>Initialize the 6 atomic-bounds slots in <code>stats_words</code> (<code>min = 0xFFFF_FFFF</code>, <code>max = 0</code>) before dispatching <code>computeBoundsAtomic</code>.</td></tr>
 <tr><td><code>dispatchBoundsAtomic</code></td><td>Dispatch parallel GPU scene AABB reduction over <code>prim_count</code> uploaded triangles.</td></tr>
 <tr><td><code>dispatchGpuBvh2Refit</code></td><td>Two-branch GPU parallel bottom-up <code>BVH2</code> refit over every level of <code>schedule</code> (<code>table_offset</code> is the word offset inside <code>Buffers.nodes</code> where <code>schedule.order</code> was uploaded).</td></tr>
+<tr><td><code>dispatchGpuQbvh8Refit</code></td><td>Two-branch GPU parallel bottom-up 8-wide quantized <code>QBVH8</code> refit over every level of <code>schedule</code> (typically only 3-4 levels instead of 10-12 for <code>BVH2</code>), re-quantizing all 8 child slot AABBs conservatively on GPU with zero CPU node upload.</td></tr>
+<tr><td><code>prepareGpuRefit</code></td><td>Asynchronously prepare the active GPU refit kernel for <code>format</code> (<code>initGpuLazy</code>), returning <code>true</code> once its pipeline is ready to dispatch without blocking the frame.</td></tr>
 <tr><td><code>evaluatePixelDiff</code></td><td>Measure maximum per-channel RGBA8 difference (<code>0..255</code>) between two display slices.</td></tr>
 <tr><td><code>PngExporter</code></td><td>Non-blocking pure-Zig PNG exporter built on <code>Pipe.requestRange(.display)</code> + <code>z.codecs.png.encode</code> + <code>z.userfile.offerDownload</code> (identical API on Web &amp; Native).</td></tr>
 </table>

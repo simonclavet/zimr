@@ -11897,6 +11897,75 @@ pub inline fn packRgba8(r: f32, g: f32, b: f32, a: f32) ColorU32 {
     return (ca << 24) | (cb << 16) | (cg << 8) | cr;
 }
 
+/// Encode a 3D unit normal into a compact 32-bit `unorm16x2` octahedron mapping
+/// (Cigolle et al. 2014). Zero trig, < 0.004 deg max angular error, GPU-safe.
+pub inline fn encodeOctahedralNormal(n_in: Vec) u32 {
+    const l1: f32 = @abs(n_in[0]) + @abs(n_in[1]) + @abs(n_in[2]);
+    if (l1 <= 1.0e-12) {
+        return 0x7FFF_7FFF;
+    }
+    const inv_l1: f32 = 1.0 / l1;
+    var ox: f32 = n_in[0] * inv_l1;
+    var oy: f32 = n_in[1] * inv_l1;
+    if (n_in[2] < 0.0) {
+        const sx: f32 = if (ox >= 0.0) 1.0 else -1.0;
+        const sy: f32 = if (oy >= 0.0) 1.0 else -1.0;
+        const fx: f32 = (1.0 - @abs(oy)) * sx;
+        const fy: f32 = (1.0 - @abs(ox)) * sy;
+        ox = fx;
+        oy = fy;
+    }
+    const qx: u32 = @trunc(clamp01(ox * 0.5 + 0.5) * 65535.0 + 0.5);
+    const qy: u32 = @trunc(clamp01(oy * 0.5 + 0.5) * 65535.0 + 0.5);
+    return (qy << 16) | qx;
+}
+
+/// Decode a 32-bit octahedral normal packed by `encodeOctahedralNormal` back to a unit `Vec`.
+/// Zero trig, branch-minimal, bit-identical across CPU, Vulkan SPIR-V, and WebGPU WGSL.
+pub inline fn decodeOctahedralNormal(packed_oct: u32) Vec {
+    var ox: f32 = (_f32(packed_oct & 0xFFFF) / 65535.0) * 2.0 - 1.0;
+    var oy: f32 = (_f32((packed_oct >> 16) & 0xFFFF) / 65535.0) * 2.0 - 1.0;
+    const oz: f32 = 1.0 - @abs(ox) - @abs(oy);
+    if (oz < 0.0) {
+        const fold: f32 = -oz;
+        ox += if (ox >= 0.0) -fold else fold;
+        oy += if (oy >= 0.0) -fold else fold;
+    }
+    return safeNormalize3(vec(ox, oy, oz), vec(0.0, 1.0, 0.0));
+}
+
+test "zimrmath: octahedral normal codec round-trips across full unit sphere" {
+    const cardinals = [_]Vec{
+        vec(1.0, 0.0, 0.0),
+        vec(-1.0, 0.0, 0.0),
+        vec(0.0, 1.0, 0.0),
+        vec(0.0, -1.0, 0.0),
+        vec(0.0, 0.0, 1.0),
+        vec(0.0, 0.0, -1.0),
+        normalize3(vec(1.0, 1.0, 1.0)),
+        normalize3(vec(-1.0, 1.0, -1.0)),
+        normalize3(vec(0.37, -0.81, -0.45)),
+        normalize3(vec(-0.92, -0.15, -0.36)),
+    };
+    for (cardinals) |n| {
+        const dec: Vec = decodeOctahedralNormal(encodeOctahedralNormal(n));
+        try expect(dot3(n, dec) > 0.99999);
+    }
+
+    // 256 Fibonacci-sphere directions covering every octant and hemisphere boundary.
+    const count: u32 = 256;
+    const golden_angle: f32 = 2.39996323;
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        const y: f32 = 1.0 - (2.0 * (_f32(i) + 0.5) / _f32(count));
+        const r: f32 = @sqrt(@max(0.0, 1.0 - y * y));
+        const theta: f32 = golden_angle * _f32(i);
+        const n: Vec = vec(r * @cos(theta), y, r * @sin(theta));
+        const dec: Vec = decodeOctahedralNormal(encodeOctahedralNormal(n));
+        try expect(dot3(n, dec) > 0.99999);
+    }
+}
+
 /// A ray: an origin `position` and a (not necessarily unit) `direction`.
 pub const Ray = struct { position: Vec, direction: Vec };
 

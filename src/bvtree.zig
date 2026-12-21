@@ -35,6 +35,7 @@ const clamp = zm.clamp;
 const copysign = zm.copysign;
 const cross = zm.cross;
 const dot3 = zm.dot3;
+const encodeOctahedralNormal = zm.encodeOctahedralNormal;
 const floatEps = zm.floatEps;
 const floatMin = zm.floatMin;
 const inf = zm.inf;
@@ -111,12 +112,17 @@ pub const invalid_id: u32 = maxInt(u32);
 
 /// GPU storage stride constants (in 32-bit words / Vec4s), imported directly by
 /// `rt_kernels.zig` so host packers and GPU shaders can never drift apart.
+/// `prim_meta` packs 5 words per triangle: `[prim_id, mat|geom|smooth_bit, oct_n0, oct_n1, oct_n2]`.
 pub const bvh2_node_words: u32 = 8;
 pub const qbvh8_node_words: u32 = 24;
 pub const qbvh8_branching: usize = 8;
 pub const tri_vertex_words: u32 = 9;
-pub const tri_meta_words: u32 = 2;
+pub const tri_meta_words: u32 = 5;
 pub const instance_vec4s: u32 = 4;
+
+/// Bit [31] of `prim_meta[1]`: marks a triangle carrying 3 octahedral smooth vertex normals
+/// in words `[2..4]` (`oct_n0`, `oct_n1`, `oct_n2`).
+pub const tri_meta_smooth_bit: u32 = 1 << 31;
 
 /// Bitmask for `Bvh2Node.prim_count_and_flags`: bits [0..29] hold primitive count.
 pub const bvh2_prim_count_mask: u32 = 0x3FFF_FFFF;
@@ -332,11 +338,15 @@ pub const TriVerts = struct {
 };
 
 /// Single triangle in the CPU scene intermediate representation: raw vertices for
-/// watertight Pluecker/Woop intersection plus metadata for shading and oracles.
+/// watertight Pluecker/Woop intersection, optional smooth vertex normals (encoded
+/// into octahedral 32-bit words on GPU), and metadata for shading and oracles.
 pub const Triangle = struct {
     v0: Vec,
     v1: Vec,
     v2: Vec,
+    n0: Vec = vec(0.0, 0.0, 0.0),
+    n1: Vec = vec(0.0, 0.0, 0.0),
+    n2: Vec = vec(0.0, 0.0, 0.0),
     geom_id: u32 = 0,
     prim_id: u32 = 0,
     material_id: u32 = 0,
@@ -348,6 +358,28 @@ pub const Triangle = struct {
 
     pub fn bounds(self: Triangle) Bounds3 {
         return Bounds3.fromTriangle(self.v0, self.v1, self.v2);
+    }
+
+    /// True when the triangle carries explicit per-vertex shading normals.
+    pub inline fn hasVertexNormals(self: Triangle) bool {
+        return dot3(self.n0, self.n0) > 1.0e-8;
+    }
+
+    /// Encode metadata + octahedral smooth vertex normals into 5 `u32` words
+    /// matching `rt_kernels.Buffers.prim_meta`.
+    pub inline fn packMetaWords(self: Triangle) [tri_meta_words]u32 {
+        const smooth_flag: u32 = if (self.hasVertexNormals()) tri_meta_smooth_bit else 0;
+        const packed_ids: u32 = (self.material_id & 0xFFFF) | ((self.geom_id & 0x7FFF) << 16) | smooth_flag;
+        if (smooth_flag != 0) {
+            return .{
+                self.prim_id,
+                packed_ids,
+                encodeOctahedralNormal(self.n0),
+                encodeOctahedralNormal(self.n1),
+                encodeOctahedralNormal(self.n2),
+            };
+        }
+        return .{ self.prim_id, packed_ids, 0, 0, 0 };
     }
 };
 
@@ -685,8 +717,8 @@ pub const Bvh2 = struct {
             out_prim_words[vert_base + 8] = @bitCast(tri.v2[2]);
 
             const meta_base: usize = tri_idx * meta_stride;
-            out_meta_words[meta_base + 0] = tri.prim_id;
-            out_meta_words[meta_base + 1] = (tri.material_id & 0xFFFF) | ((tri.geom_id & 0xFFFF) << 16);
+            const meta_words: [tri_meta_words]u32 = tri.packMetaWords();
+            @memcpy(out_meta_words[meta_base .. meta_base + meta_stride], &meta_words);
         }
     }
 
@@ -3096,8 +3128,35 @@ pub const Qbvh8 = struct {
             out_prim_words[vert_base + 8] = @bitCast(tri.v2[2]);
 
             const meta_base: usize = tri_idx * meta_stride;
-            out_meta_words[meta_base + 0] = tri.prim_id;
-            out_meta_words[meta_base + 1] = (tri.material_id & 0xFFFF) | ((tri.geom_id & 0xFFFF) << 16);
+            const meta_words: [tri_meta_words]u32 = tri.packMetaWords();
+            @memcpy(out_meta_words[meta_base .. meta_base + meta_stride], &meta_words);
+        }
+    }
+
+    /// Pack only the reordered triangle vertex positions `(v0, v1, v2)` from `updated_tris`
+    /// into `out_prim_words` without touching CPU node bounds - used by GPU bottom-up QBVH8 refit.
+    pub fn packUpdatedPrimVerts(
+        self: *Qbvh8,
+        updated_tris: []const Triangle,
+        out_prim_words: []u32,
+    ) void {
+        const vert_stride: usize = tri_vertex_words;
+        assert(out_prim_words.len >= self.prims.len * vert_stride, @src());
+        for (self.prims, 0..) |*tri, tri_idx| {
+            const src: Triangle = updated_tris[tri.prim_id];
+            tri.v0 = src.v0;
+            tri.v1 = src.v1;
+            tri.v2 = src.v2;
+            const vert_base: usize = tri_idx * vert_stride;
+            out_prim_words[vert_base + 0] = @bitCast(src.v0[0]);
+            out_prim_words[vert_base + 1] = @bitCast(src.v0[1]);
+            out_prim_words[vert_base + 2] = @bitCast(src.v0[2]);
+            out_prim_words[vert_base + 3] = @bitCast(src.v1[0]);
+            out_prim_words[vert_base + 4] = @bitCast(src.v1[1]);
+            out_prim_words[vert_base + 5] = @bitCast(src.v1[2]);
+            out_prim_words[vert_base + 6] = @bitCast(src.v2[0]);
+            out_prim_words[vert_base + 7] = @bitCast(src.v2[1]);
+            out_prim_words[vert_base + 8] = @bitCast(src.v2[2]);
         }
     }
 };
@@ -5235,8 +5294,8 @@ pub fn packTwoLevelBvh2Gpu(
             out_prim_words[vert_base + 8] = @bitCast(tri.v2[2]);
 
             const meta_base: usize = dst_tri * meta_stride;
-            out_meta_words[meta_base + 0] = tri.prim_id;
-            out_meta_words[meta_base + 1] = (tri.material_id & 0xFFFF) | ((tri.geom_id & 0xFFFF) << 16);
+            const meta_words: [tri_meta_words]u32 = tri.packMetaWords();
+            @memcpy(out_meta_words[meta_base .. meta_base + meta_stride], &meta_words);
         }
         node_cursor += _u32(blas.nodes.len);
         prim_cursor += _u32(blas.prims.len);
@@ -5338,8 +5397,8 @@ pub fn packTwoLevelQbvh8Gpu(
             out_prim_words[vert_base + 8] = @bitCast(tri.v2[2]);
 
             const meta_base: usize = dst_tri * meta_stride;
-            out_meta_words[meta_base + 0] = tri.prim_id;
-            out_meta_words[meta_base + 1] = (tri.material_id & 0xFFFF) | ((tri.geom_id & 0xFFFF) << 16);
+            const meta_words: [tri_meta_words]u32 = tri.packMetaWords();
+            @memcpy(out_meta_words[meta_base .. meta_base + meta_stride], &meta_words);
         }
         node_cursor += _u32(blas.nodes.len);
         prim_cursor += _u32(blas.prims.len);
@@ -5362,6 +5421,20 @@ pub fn packTlasUpdateQbvh8Gpu(
         const words: [qbvh8_node_words]u32 = node.toWords();
         const base: usize = idx * node_stride;
         @memcpy(out_tlas_node_words[base .. base + node_stride], &words);
+    }
+    packTlasInstancesGpu(tlas.ordered_instances, blas_roots, out_instance_vec4s);
+}
+
+/// Sync `tlas.ordered_instances` from `updated_instances` and pack ONLY `out_instance_vec4s`
+/// with zero CPU node refit and zero node packing - used by GPU bottom-up QBVH8 TLAS refit.
+pub fn packTlasInstancesUpdateQbvh8Gpu(
+    tlas: *TlasQbvh8,
+    updated_instances: []const Instance,
+    blas_roots: []const u32,
+    out_instance_vec4s: []Vec,
+) void {
+    for (tlas.ordered_instances, 0..) |*dst, k| {
+        dst.* = updated_instances[tlas.src_indices[k]];
     }
     packTlasInstancesGpu(tlas.ordered_instances, blas_roots, out_instance_vec4s);
 }
@@ -6134,10 +6207,49 @@ pub fn buildCornellBoxMesh(gpa: Allocator) Allocator.Error![]Triangle {
     return tris.toOwnedSlice(gpa);
 }
 
+/// Append a smooth-shaded quad `(p0, p1, p2, p3)` with matching per-vertex unit normals.
+fn appendSmoothQuad(
+    gpa: Allocator,
+    out_tris: *ArrayList(Triangle),
+    p0: Vec,
+    p1: Vec,
+    p2: Vec,
+    p3: Vec,
+    n0: Vec,
+    n1: Vec,
+    n2: Vec,
+    n3: Vec,
+    material_id: u32,
+) Allocator.Error!void {
+    const base_id: u32 = _u32(out_tris.items.len);
+    try out_tris.append(gpa, .{
+        .v0 = p0,
+        .v1 = p1,
+        .v2 = p2,
+        .n0 = n0,
+        .n1 = n1,
+        .n2 = n2,
+        .geom_id = 0,
+        .prim_id = base_id,
+        .material_id = material_id,
+    });
+    try out_tris.append(gpa, .{
+        .v0 = p0,
+        .v1 = p2,
+        .v2 = p3,
+        .n0 = n0,
+        .n1 = n2,
+        .n2 = n3,
+        .geom_id = 0,
+        .prim_id = base_id + 1,
+        .material_id = material_id,
+    });
+}
+
 /// Append a closed, outward-CCW UV sphere (`seg_u * (seg_v - 1) * 2` triangles,
-/// zero degenerate pole triangles) centered at `center` with radius `radius`.
-/// Strict outward winding is required for physically based glass refraction
-/// (`front_face = dot(geom_normal, ray_dir) < 0`).
+/// zero degenerate pole triangles) centered at `center` with radius `radius` and exact
+/// analytical smooth vertex normals. Strict outward winding is required for physically
+/// based glass refraction (`front_face = dot(geom_normal, ray_dir) < 0`).
 pub fn appendUvSphere(
     gpa: Allocator,
     out_tris: *ArrayList(Triangle),
@@ -6151,9 +6263,12 @@ pub fn appendUvSphere(
     const pi_f32: f32 = 3.14159265;
     const inv_u: f32 = tau / _f32(seg_u);
     const inv_v: f32 = pi_f32 / _f32(seg_v);
+    const inv_r: Vec = splat(1.0 / radius);
 
     const north_pole: Vec = center + vec(0.0, radius, 0.0);
     const south_pole: Vec = center + vec(0.0, -radius, 0.0);
+    const north_n: Vec = vec(0.0, 1.0, 0.0);
+    const south_n: Vec = vec(0.0, -1.0, 0.0);
 
     var iv: u32 = 0;
     while (iv < seg_v) : (iv += 1) {
@@ -6174,33 +6289,51 @@ pub fn appendUvSphere(
             const s1: f32 = @sin(theta1);
 
             if (iv == 0) {
-                const p0: Vec = center + vec(r1 * c0, y1, r1 * s0);
-                const p1: Vec = center + vec(r1 * c1, y1, r1 * s1);
+                const o0: Vec = vec(r1 * c0, y1, r1 * s0);
+                const o1: Vec = vec(r1 * c1, y1, r1 * s1);
                 try out_tris.append(gpa, .{
                     .v0 = north_pole,
-                    .v1 = p1,
-                    .v2 = p0,
+                    .v1 = center + o1,
+                    .v2 = center + o0,
+                    .n0 = north_n,
+                    .n1 = o1 * inv_r,
+                    .n2 = o0 * inv_r,
                     .geom_id = 0,
                     .prim_id = _u32(out_tris.items.len),
                     .material_id = material_id,
                 });
             } else if (iv + 1 == seg_v) {
-                const p0: Vec = center + vec(r0 * c0, y0, r0 * s0);
-                const p1: Vec = center + vec(r0 * c1, y0, r0 * s1);
+                const o0: Vec = vec(r0 * c0, y0, r0 * s0);
+                const o1: Vec = vec(r0 * c1, y0, r0 * s1);
                 try out_tris.append(gpa, .{
                     .v0 = south_pole,
-                    .v1 = p0,
-                    .v2 = p1,
+                    .v1 = center + o0,
+                    .v2 = center + o1,
+                    .n0 = south_n,
+                    .n1 = o0 * inv_r,
+                    .n2 = o1 * inv_r,
                     .geom_id = 0,
                     .prim_id = _u32(out_tris.items.len),
                     .material_id = material_id,
                 });
             } else {
-                const p00: Vec = center + vec(r0 * c0, y0, r0 * s0);
-                const p10: Vec = center + vec(r0 * c1, y0, r0 * s1);
-                const p11: Vec = center + vec(r1 * c1, y1, r1 * s1);
-                const p01: Vec = center + vec(r1 * c0, y1, r1 * s0);
-                try appendQuad(gpa, out_tris, p00, p10, p11, p01, material_id);
+                const o00: Vec = vec(r0 * c0, y0, r0 * s0);
+                const o10: Vec = vec(r0 * c1, y0, r0 * s1);
+                const o11: Vec = vec(r1 * c1, y1, r1 * s1);
+                const o01: Vec = vec(r1 * c0, y1, r1 * s0);
+                try appendSmoothQuad(
+                    gpa,
+                    out_tris,
+                    center + o00,
+                    center + o10,
+                    center + o11,
+                    center + o01,
+                    o00 * inv_r,
+                    o10 * inv_r,
+                    o11 * inv_r,
+                    o01 * inv_r,
+                    material_id,
+                );
             }
         }
     }
@@ -6271,6 +6404,9 @@ pub fn normalizeTrianglesToStage(
             .v0 = (tri.v0 - pivot) * scale_vec,
             .v1 = (tri.v1 - pivot) * scale_vec,
             .v2 = (tri.v2 - pivot) * scale_vec,
+            .n0 = tri.n0,
+            .n1 = tri.n1,
+            .n2 = tri.n2,
             .geom_id = 0,
             .prim_id = _u32(out.items.len),
             .material_id = mesh_material_id,
@@ -6429,17 +6565,26 @@ pub fn buildTorusMesh(
         while (iv < seg_v) : (iv += 1) {
             const angle_v0: f32 = _f32(iv) * inv_v;
             const angle_v1: f32 = _f32((iv + 1) % seg_v) * inv_v;
-            const r0: f32 = major_radius + minor_radius * @cos(angle_v0);
-            const r1: f32 = major_radius + minor_radius * @cos(angle_v1);
-            const y0: f32 = minor_radius * @sin(angle_v0);
-            const y1: f32 = minor_radius * @sin(angle_v1);
+            const cv0: f32 = @cos(angle_v0);
+            const sv0: f32 = @sin(angle_v0);
+            const cv1: f32 = @cos(angle_v1);
+            const sv1: f32 = @sin(angle_v1);
+            const r0: f32 = major_radius + minor_radius * cv0;
+            const r1: f32 = major_radius + minor_radius * cv1;
+            const y0: f32 = minor_radius * sv0;
+            const y1: f32 = minor_radius * sv1;
 
             const p00: Vec = vec(r0 * cu0, y0, r0 * su0);
             const p10: Vec = vec(r0 * cu1, y0, r0 * su1);
             const p11: Vec = vec(r1 * cu1, y1, r1 * su1);
             const p01: Vec = vec(r1 * cu0, y1, r1 * su0);
 
-            try appendQuad(gpa, &tris, p00, p01, p11, p10, material_id);
+            const n00: Vec = vec(cv0 * cu0, sv0, cv0 * su0);
+            const n10: Vec = vec(cv0 * cu1, sv0, cv0 * su1);
+            const n11: Vec = vec(cv1 * cu1, sv1, cv1 * su1);
+            const n01: Vec = vec(cv1 * cu0, sv1, cv1 * su0);
+
+            try appendSmoothQuad(gpa, &tris, p00, p01, p11, p10, n00, n01, n11, n10, material_id);
         }
     }
     return tris.toOwnedSlice(gpa);
@@ -6691,6 +6836,82 @@ pub fn buildRefitSchedule(gpa: Allocator, nodes: []const Bvh2Node) Allocator.Err
                 depths[right] = next_d;
                 queue[tail] = right;
                 tail += 1;
+            }
+        }
+    }
+
+    const level_count: u32 = max_depth + 1;
+    var schedule: RefitSchedule = .{
+        .order = try gpa.alloc(u32, tail),
+        .level_count = level_count,
+    };
+    errdefer gpa.free(schedule.order);
+
+    for (queue[0..tail]) |node_idx| {
+        const bottom_level: u32 = max_depth - depths[node_idx];
+        schedule.level_counts[bottom_level] += 1;
+    }
+
+    var cursor: u32 = 0;
+    var lvl: u32 = 0;
+    while (lvl < level_count) : (lvl += 1) {
+        schedule.level_starts[lvl] = cursor;
+        cursor += schedule.level_counts[lvl];
+    }
+
+    var write_pos: [trace_stack_capacity]u32 = schedule.level_starts;
+    for (queue[0..tail]) |node_idx| {
+        const bottom_level: u32 = max_depth - depths[node_idx];
+        const dst: u32 = write_pos[bottom_level];
+        schedule.order[dst] = node_idx;
+        write_pos[bottom_level] = dst + 1;
+    }
+
+    return schedule;
+}
+
+/// Build a bottom-up depth-grouped `RefitSchedule` for any 8-wide quantized `QBVH8`
+/// node array (single-level mesh `Qbvh8` or instanced `TlasQbvh8`).
+/// Because `QBVH8` has branching factor 8, trees are typically 3-4x shallower than `BVH2`
+/// (e.g. 3-4 depth levels for the 145-instance garden TLAS vs. 10 for `BVH2`), yielding
+/// far fewer GPU refit levels per animated frame.
+pub fn buildQbvh8RefitSchedule(gpa: Allocator, nodes: []const Qbvh8Node) Allocator.Error!RefitSchedule {
+    if (nodes.len == 0) {
+        return .{ .order = &.{} };
+    }
+
+    const depths: []u32 = try gpa.alloc(u32, nodes.len);
+    defer gpa.free(depths);
+    @memset(depths, maxInt(u32));
+
+    var queue: []u32 = try gpa.alloc(u32, nodes.len);
+    defer gpa.free(queue);
+    var head: usize = 0;
+    var tail: usize = 0;
+
+    depths[0] = 0;
+    queue[tail] = 0;
+    tail += 1;
+
+    var max_depth: u32 = 0;
+    while (head < tail) : (head += 1) {
+        const idx: u32 = queue[head];
+        const d: u32 = depths[idx];
+        if (d > max_depth) {
+            max_depth = d;
+        }
+        const node: Qbvh8Node = nodes[idx];
+        const next_d: u32 = @min(d + 1, _u32(trace_stack_capacity - 1));
+        var slot: u32 = 0;
+        while (slot < qbvh8_branching) : (slot += 1) {
+            const meta: u32 = node.slotMeta(slot);
+            if (isQbvh8InternalMeta(meta)) {
+                const child_idx: u32 = node.child_base_idx + qbvh8InternalChildOffset(meta);
+                if (child_idx < nodes.len and depths[child_idx] == maxInt(u32)) {
+                    depths[child_idx] = next_d;
+                    queue[tail] = child_idx;
+                    tail += 1;
+                }
             }
         }
     }
@@ -8241,4 +8462,15 @@ test "bvtree: RefitSchedule level-parallel refit matches refitBvh2 bit-for-bit &
         try expectEqual(ref_node.upper_y, got_node.upper_y);
         try expectEqual(ref_node.upper_z, got_node.upper_z);
     }
+
+    // Verify `buildQbvh8RefitSchedule` covers every `QBVH8` node strictly bottom-up
+    // and is shallower than the corresponding `BVH2` schedule.
+    const wide: *const Qbvh8 = &tree.qbvh8.?;
+    var qsched: RefitSchedule = try buildQbvh8RefitSchedule(gpa, wide.nodes);
+    defer qsched.deinit(gpa);
+    try expect(qsched.level_count >= 1);
+    try expect(qsched.level_count <= sched.level_count);
+    try expectEqual(wide.nodes.len, qsched.order.len);
+    try expectEqual(@as(u32, 1), qsched.level_counts[qsched.level_count - 1]);
+    try expectEqual(@as(u32, 0), qsched.order[qsched.level_starts[qsched.level_count - 1]]);
 }

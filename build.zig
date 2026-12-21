@@ -9160,8 +9160,9 @@ pub fn build(b: *std.Build) void {
                     "tonemapDisplay",
                     "computeBoundsAtomic",
                     "refitBvh2Level",
+                    "refitQbvh8Level",
                 },
-                .native_entries = &.{"refitBvh2LevelPushed"},
+                .native_entries = &.{ "refitBvh2LevelPushed", "refitQbvh8LevelPushed" },
             }},
         },
     };
