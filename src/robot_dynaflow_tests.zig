@@ -4297,7 +4297,10 @@ test "robot_dynaflow_trainer: the page's shove probe - the night's control shove
     // down at the end. READ Dec 21 on the night's control (N15-1): unshoved 8 of 8 stood; shoved at 1 m/s 1 of 8
     // kept standing, at 2 to 6 none - down 0.4 to 1.6 s after, 1.3 to 1.9 m off the reference: it does not brake,
     // and its reference placed on it at once changes nothing - but all 39 that went down rose and tracked on, in 8 to
-    // 11 s. Tomorrow's players read beside it.
+    // 11 s. Nor does its reference following it: re-placed on it every decision for 2 s after the shove, the reference
+    // within 8 cm of it, 2 of 8 kept standing at 1 m/s and none above, down as soon - the policy does not absorb the
+    // momentum at all, wherever its reference is; free play does worse still (unshoved, down within 7 s, 8 of 8).
+    // Tomorrow's players read beside it.
     if (!report.requested()) {
         return error.SkipZigTest;
     }

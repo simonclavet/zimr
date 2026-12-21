@@ -1915,3 +1915,18 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   test's own line. The published page still has it: it goes with the next publish. ALSO MEASURED: free play from the
   shove on is worse than tracking (unshoved, it falls within 7 s, 8 of 8) - no "stumble mode" on the page from it.
 
+- Dec 21, 15:05: TONIGHT's PUSHES HAVE TAUGHT THE GRADIENT BEFORE - the twelfth night's evidence for N16-1 and N16-2.
+  The page's control cannot take a push wherever its reference is (re-placed on it every decision for 2 s after the
+  shove, within 8 cm of it: 2 of 8 stood at 1 m/s, none above - it does not absorb the momentum); only training can
+  teach it. The twelfth night trained the same teacher (the simulator's gradient, from nothing, the same 256
+  characters) twice, without and WITH THE FOUNDATION's PUSHES - exactly N16-1's (0.5 a second, 0.5 to 5 m/s open over
+  1.5 h, the brake at 0.6). Its recovery probe (night12_cpu's recovery.csv, the four clips pooled, falls among ~130
+  pushes a speed):
+      minutes   pushes   fell at 1 m/s   2 m/s    3 m/s    4 m/s    5 m/s
+      180       none     79              103      110      119      121
+      194       on        5                7       10       29       45
+      387       on        2                4        5       11       31
+  - by its third hour, 96% stayed up at 1 m/s, 95% at 2 and 92% at 3, where the unpushed run kept 40%, 20% and 15%.
+  DynaFlow+ in N16 learns from the same gradient over its window (32 decisions there, 33 here - 11 chunks of 3):
+  tonight asks whether its flow policy learns what the plain policy did, at equal hours.
+

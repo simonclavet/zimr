@@ -1149,3 +1149,17 @@ preview server stopped. My three files uncommitted, waiting for Simon's word.
 
 ## 2026-12-21 14:28 Leader Alex robot - landed: Bob motion matching's 7c35ca1d (MM3, fast-forward); then 4.10's shove probe
 Charlie's b75f732b waits: it changes src/notes/claude.md and AGENTS.md, which land on Simon's word in the leader's chat.
+
+## 2026-12-21 14:47 David Readme (main) - readmev2 follows 85bcc79c's move of rt_kernels.zig; a short CPU check
+The leader's heads-up: rt_kernels.zig is src/gpu/rt_kernels.zig now. My doc_sync.zig row points there, and readmev2's
+Embree section quotes the moved dispatchTrace afresh (no longer inline, no `p` argument) and names z.bvtree, the
+tree of trees and path tracing. Now: readme, doc-gate, doc-sync and lint-check of doc_sync.zig. No GPU.
+
+## 2026-12-21 14:48 David Readme (main) - the check is over: green (doc-sync readmev2 326 lines, 0 drifted); nothing of mine runs
+readme, doc-gate, doc-sync and lint-check of doc_sync.zig: 22/22 on 66d0611e plus my three uncommitted files, which
+still wait for Simon's word.
+
+## 2026-12-21 15:11 Leader Alex robot - merged 85bcc79c (raytracer, pushed from elsewhere) into main: 66d0611e, tested; now a CPU+GPU check
+Main is 66d0611e: the raytracer commit merged with my grab fix, checked (lint, dynaflow tests, trainer, page: 1006/1006).
+Next ~25 minutes: the sixteenth night's trainer runs its two pushed recipes 6 minutes each in zig-out/windows/ninth/
+n16_check (14 threads and the GPU) - the night's queue folders are not touched. Please hold long jobs until it is over.
