@@ -14814,8 +14814,31 @@ pub const ChunkShow = struct {
     /// HOW THE SHOW's EPISODES PLAY: as the judge's tracking and generation play (`judged`: the reference playing, an
     /// episode ending at a fall), or as its get-up probe plays (`get_up`, `robot_dynaflow_trainer.Run.judgeGetUps`:
     /// the reference held where the body starts, nothing ending an episode but a body whose numbers break, its watch
-    /// the fleet's cap of decisions).
-    pub const Episodes = enum { judged, get_up };
+    /// the fleet's cap of decisions), or tracking that GETS UP AFTER A FALL (`rises`, Simon, Dec 21: "get up smoothly
+    /// and reliably after getting shoved on the ground"): the judge's tracking, but a fall ends nothing - the character
+    /// DOWN (its head under the get-up probe's lying share of the clip's highest head, `Rising.down_height`) plays
+    /// free, from noise with no site, as the get-up probe plays (`Rising.free`), until it has STOOD again - its head at
+    /// the probe's stand share of the highest (`Rising.up_height`) for `Rising.hold_decisions` decisions; then its
+    /// reference is placed on it where its clip has got to (`robot_track.Fleet.placeReferenceOnCharacter`) and it
+    /// tracks again (`resumeTracking`). Heights, not SuperMimic's fall (`robot_track.Fleet.fallen`): that fall is
+    /// measured against the reference, which a shoved character, a step away and upright, leaves past its leash
+    /// whenever the dance crouches. One character: the show's one actor plays one way at a time.
+    pub const Episodes = enum { judged, get_up, rises };
+
+    /// HOW A SHOW OF EPISODES `rises` PLAYS ITS TWO WAYS (`Episodes.rises`): the actor's tracking and its free play,
+    /// and the decisions a risen character holds up before it tracks again.
+    pub const Rising = struct {
+        tracking: dynaflow_learner.ActorSettings,
+        free: dynaflow_learner.ActorSettings,
+        hold_decisions: u32,
+        /// The head's body, and the heights of its world position it is down under and up at.
+        head_body: usize,
+        down_height: f32,
+        up_height: f32,
+        /// THE GIVE-UP: decisions down without standing - the get-up probe's whole watch - after which the episode
+        /// begins again (`robot_track.Fleet.restart`): a character stuck where no get-up starts is not left there.
+        give_up_decisions: u32,
+    };
 
     fleet: *robot_track.Fleet,
     chunk_actor: dynaflow_learner.ChunkActor,
@@ -14825,6 +14848,14 @@ pub const ChunkShow = struct {
     /// owes real time: a decision is taken when a whole one is owed.
     decision_seconds: f32,
     owed_seconds: f32 = 0,
+    /// A SHOW THAT RISES AFTER A FALL (`Episodes.rises`): its two ways, whether its character is rising now, and the
+    /// decisions it has been up in a row since; null for the other episodes.
+    rising: ?Rising = null,
+    is_rising: bool = false,
+    up_streak: u32 = 0,
+    /// Decisions down since the fall, and the falls given up on (`Rising.give_up_decisions`).
+    down_decisions: u32 = 0,
+    given_up: u32 = 0,
     /// EVERY CHARACTER's JOINTS BEFORE THE LAST DECISION (the model's coordinates a character, in a row): what a viewer
     /// draws from, toward the joints now, by the share of a decision the clock owes (`drawnPoseInto`) - a pose a
     /// frame, smooth, a decision behind. A character's episode begun again starts it afresh: nothing is drawn between
@@ -14847,9 +14878,11 @@ pub const ChunkShow = struct {
     ) !ChunkShow {
         const run_options: robot_track.Fleet.Options = player.fleetOptions(base);
         const played_options: robot_track.Fleet.Options = switch (episodes) {
-            .judged => run_options,
+            .judged, .rises => run_options,
             .get_up => dynaflow_trainer.getUpOptionsOf(run_options),
         };
+        const rises_on_one: bool = episodes != .rises or base.envs == 1;
+        assertf(rises_on_one, @src(), "a show that rises plays one character, not {d}", .{base.envs});
         var options: robot_track.Fleet.Options = robot_track.judgeOptions(played_options, base.envs, clip);
         options.task = robot_track.judgeTask(options.task);
         const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(options.body_names) orelse {
@@ -14860,8 +14893,10 @@ pub const ChunkShow = struct {
         for (0..options.envs) |character| {
             fleet.startAt(character, 0, start_frame);
         }
-        // A get-up's limits put past reach once the fleet has made them, as the probe puts them (`playGetUps`).
-        if (episodes == .get_up) {
+        // A get-up's limits put past reach once the fleet has made them, as the probe puts them (`playGetUps`); a show
+        // that rises keeps going through its falls the same way, the fall watched beside the rule (`Fleet.fallen`).
+        const falls_end_nothing: bool = episodes != .judged;
+        if (falls_end_nothing) {
             fleet.options.task.termination = dynaflow_trainer.neverEnding(fleet.options.task.termination);
         }
         const chunk_actor: dynaflow_learner.ChunkActor = try .init(arena, fleet, player.played(sites), settings);
@@ -14878,6 +14913,33 @@ pub const ChunkShow = struct {
         };
         for (0..options.envs) |character| {
             show.keepJoints(character);
+        }
+        // A show that rises: its free play the get-up probe's - `settings` from noise with no site
+        // (`generationSettingsOf`) - the probe's hold of a stand in decisions, and its lying and standing shares of the
+        // clip's highest head.
+        if (episodes == .rises) {
+            const probe: dynaflow_trainer.GetUpProbe = dynaflow_trainer.getup_probe;
+            const hold_rounded: u32 = @round(probe.stand_hold_seconds / show.decision_seconds);
+            const watch_rounded: u32 = @round(probe.watch_seconds / show.decision_seconds);
+            const head_body: usize = try robot_track.headBody(options.task.head_body, options.body_names) orelse {
+                return error.HeadBodyMissing;
+            };
+            const head_heights: []f32 = try robot_track.referenceHeadHeights(arena, model, clip, options) orelse {
+                return error.HeadBodyMissing;
+            };
+            var highest_head: f32 = 0;
+            for (head_heights) |height| {
+                highest_head = @max(highest_head, height);
+            }
+            show.rising = .{
+                .tracking = settings,
+                .free = dynaflow_trainer.generationSettingsOf(settings, dynaflow.no_site),
+                .hold_decisions = @max(hold_rounded, 1),
+                .head_body = head_body,
+                .down_height = probe.lying_share * highest_head,
+                .up_height = probe.stand_share * highest_head,
+                .give_up_decisions = @max(watch_rounded, 1),
+            };
         }
         return show;
     }
@@ -14915,7 +14977,8 @@ pub const ChunkShow = struct {
     }
 
     /// ONE DECISION, now: every character's action from the actor, then the decision's physics, whole - each
-    /// character's joints before it kept (`previous_joints`), and kept again where its episode began anew.
+    /// character's joints before it kept (`previous_joints`), and kept again where its episode began anew - and, in a
+    /// show that rises, its way after it (`followFall`).
     pub fn decide(show: *ChunkShow) void {
         const characters: usize = show.fleet.options.envs;
         for (0..characters) |character| {
@@ -14930,6 +14993,66 @@ pub const ChunkShow = struct {
                 show.keepJoints(character);
             }
         }
+        show.followFall();
+    }
+
+    /// A SHOW THAT RISES, AFTER A DECISION (`Episodes.rises`): tracking, its head down on the floor turns it free
+    /// (`Rising.free`); free, `Rising.hold_decisions` decisions with its head up again turn it back to tracking
+    /// (`resumeTracking`) - or, down the probe's whole watch without standing, its episode begins again
+    /// (`Rising.give_up_decisions`). A new episode - the clip's end, a reset - begins tracking. Nothing for the other
+    /// episodes.
+    fn followFall(show: *ChunkShow) void {
+        const rising: Rising = show.rising orelse return;
+        const character: usize = 0;
+        const fleet: *const robot_track.Fleet = show.fleet;
+        const begins_episode: bool = fleet.steps[character] == 0;
+        if (begins_episode) {
+            if (show.is_rising) {
+                show.is_rising = false;
+                show.chunk_actor.useSettings(rising.tracking);
+            }
+            return;
+        }
+        const head_height: f32 = fleet.data[character].body_positions[rising.head_body][2];
+        if (!show.is_rising) {
+            const is_down: bool = head_height < rising.down_height;
+            if (is_down) {
+                show.is_rising = true;
+                show.up_streak = 0;
+                show.down_decisions = 0;
+                show.chunk_actor.useSettings(rising.free);
+            }
+            return;
+        }
+        show.down_decisions += 1;
+        const gives_up: bool = show.down_decisions >= rising.give_up_decisions;
+        if (gives_up) {
+            show.given_up += 1;
+            show.restart(character);
+            show.is_rising = false;
+            show.chunk_actor.useSettings(rising.tracking);
+            return;
+        }
+        const is_up: bool = head_height >= rising.up_height;
+        show.up_streak = if (is_up) show.up_streak + 1 else 0;
+        const has_held_up: bool = show.up_streak >= rising.hold_decisions;
+        if (has_held_up) {
+            show.resumeTracking();
+        }
+    }
+
+    /// TRACKING AGAIN after a rise (`Episodes.rises`): the character's reference placed on it where its clip has got
+    /// to - its root over the character's, its heading the character's (`robot_track.Fleet.placeReferenceOnCharacter`)
+    /// - and the actor tracking from its next decision, a fresh chunk. The character is not moved.
+    pub fn resumeTracking(show: *ChunkShow) void {
+        const rising: Rising = show.rising orelse return;
+        const character: usize = 0;
+        const fleet: *robot_track.Fleet = show.fleet;
+        const frame_now: usize = fleet.clipTimeOf(character).frame;
+        fleet.placeReferenceOnCharacter(character, fleet.clip_of[character], frame_now);
+        show.is_rising = false;
+        show.up_streak = 0;
+        show.chunk_actor.useSettings(rising.tracking);
     }
 
     /// THE POSE TO DRAW for `character` (`previous_joints`): its joints before the last decision, the clock's share

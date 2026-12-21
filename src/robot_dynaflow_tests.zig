@@ -4032,7 +4032,7 @@ test "robot_dynaflow_trainer: a policy's file says what its rows mean - its norm
     });
 }
 
-test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the bit, and so does a page (4.9 PH1, PH2)" {
+test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the bit, and so does a page that rises" {
     // A small run commanded by pose on Geno's dance, the limbs' stiffness commanded, its judge's t0 and steps not the
     // defaults; one round, so that its slow average is not its trained weights. ITS PLAYER's FILE, read with no kit:
     // its fleet's options the judge's - the action's scale, the decision's length, the command, the limbs, every box
@@ -4193,6 +4193,60 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
     for (drawn, now) |drawn_number, now_number| {
         try expectApproxEqAbs(now_number, drawn_number, 1.0e-4);
     }
+    // A SHOW THAT RISES (`lab.ChunkShow.Episodes.rises`; Simon, Dec 21): knocked down while tracking, it plays free -
+    // no site, from noise, a fresh chunk - and nothing ends; tracking again (`resumeTracking`), its reference is placed
+    // on it, the reference's root over the character's to the millimetre, and the actor tracks from a fresh chunk.
+    var rising_show: lab.ChunkShow = try .start(
+        arena,
+        model,
+        clip,
+        starts[0],
+        &player,
+        base_one,
+        player_settings,
+        .rises,
+    );
+    defer rising_show.end();
+    try expect(!rising_show.is_rising);
+    rising_show.fleet.push(0, 6.0, 0.3);
+    var decisions_to_fall: usize = 0;
+    while (!rising_show.is_rising and decisions_to_fall < 90) : (decisions_to_fall += 1) {
+        rising_show.decide();
+    }
+    try expect(rising_show.is_rising);
+    try expect(rising_show.fleet.steps[0] > 0 and !rising_show.fleet.dones[0]);
+    const free_settings: learner.ActorSettings = rising_show.chunk_actor.settings;
+    try expectEqual(dynaflow.no_site, free_settings.site_mask);
+    try expectEqual(@as(f32, 0), free_settings.sampler.start_time);
+    try expectEqual(dynaflow_trainer.generation_sampler_steps, free_settings.sampler.steps);
+    try expect(rising_show.drawsChunkNext(0));
+    rising_show.decide();
+    try expect(rising_show.fleet.steps[0] > 0);
+    rising_show.resumeTracking();
+    try expect(!rising_show.is_rising);
+    try expectEqual(player_settings.site_mask, rising_show.chunk_actor.settings.site_mask);
+    try expectEqual(player_settings.sampler.start_time, rising_show.chunk_actor.settings.sampler.start_time);
+    try expect(rising_show.drawsChunkNext(0));
+    const rising_fleet: *track.Fleet = rising_show.fleet;
+    rising_fleet.referenceAt(rising_fleet.clips[rising_fleet.clip_of[0]], 0);
+    const reference_root: Vec = rising_fleet.reference.state.positions[rising_fleet.root];
+    const character_root: Vec = rising_fleet.data[0].body_positions[rising_fleet.root];
+    try expectApproxEqAbs(character_root[0], reference_root[0], 1.0e-3);
+    try expectApproxEqAbs(character_root[1], reference_root[1], 1.0e-3);
+    // THE GIVE-UP (`Rising.give_up_decisions`): knocked down again and down a whole watch without standing, its
+    // episode begins again, tracking, and the give-up is counted.
+    rising_show.fleet.push(0, 6.0, 0.3);
+    var decisions_to_fall_again: usize = 0;
+    while (!rising_show.is_rising and decisions_to_fall_again < 90) : (decisions_to_fall_again += 1) {
+        rising_show.decide();
+    }
+    try expect(rising_show.is_rising);
+    rising_show.down_decisions = rising_show.rising.?.give_up_decisions - 1;
+    rising_show.decide();
+    try expectEqual(@as(u32, 1), rising_show.given_up);
+    try expect(!rising_show.is_rising);
+    try expectEqual(player_settings.site_mask, rising_show.chunk_actor.settings.site_mask);
+    try expectEqual(@as(u32, 0), rising_show.fleet.steps[0]);
     // THE PLAYER's WEIGHTS MOVED, each by a thousandth: the next chunk differs - its actions are the file's weights'.
     for (player.weights) |*weight| {
         weight.* *= 1.001;

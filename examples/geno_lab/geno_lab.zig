@@ -28,8 +28,9 @@
 //! plays it ("new noise" draws another); or getting up from a limp fall, as the judge's get-up probe plays it - the
 //! control best (Dec 21, the night's policies judged from 32 limp falls each: the control 22 stood, the get-up
 //! policy 7), the get-up policy (`geno_policy_getup`) the other choice in any mode; and pushed by a button - the
-//! trainer's push, 1 to 3 m/s along the floor, away from the camera or in a direction drawn at random - to watch him
-//! take it.
+//! trainer's push, 0.5 to 6 m/s along the floor, away from the camera or in a direction drawn at random - to watch him
+//! take it. Tracking, a fall ends nothing while "get up when down" is on (`lab.ChunkShow.Episodes.rises`): down, he
+//! plays free until he has been up a second, then his reference is placed on him and he dances on.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -1316,6 +1317,8 @@ const State = struct {
     /// What the show plays (`ChunkMode`), and the seed its noises are drawn from - another one each "new noise".
     chunk_mode: ChunkMode,
     chunk_seed: u32,
+    /// Whether tracking gets up after a fall (`lab.ChunkShow.Episodes.rises`) rather than ending its episode there.
+    rises_when_down: bool,
     /// THE PUSH (this file's head, `pushShownCharacter`): its speed in m/s, whether its direction is drawn at random
     /// rather than the camera's line of sight, a push the panel asked for - given once the frame's camera is known -
     /// and the draws of its directions.
@@ -1879,9 +1882,12 @@ fn startChunkShow(s: *State) !void {
     const arena: Allocator = s.chunk_arena.allocator();
     const player: *const dynaflow_trainer.Player = s.players.getPtrConst(s.policy);
     const base: track.Fleet.Options = .{ .envs = 1, .task = geno.tracking_task, .body_names = s.imported.names };
-    const from_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .judged };
+    const tracking_episodes: lab.ChunkShow.Episodes = if (s.rises_when_down) .rises else .judged;
+    const tracked_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = tracking_episodes };
+    const free_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .judged };
     const started: ShowStart = switch (s.chunk_mode) {
-        .track, .free => from_dance,
+        .track => tracked_dance,
+        .free => free_dance,
         .get_up => try limpFallStart(s, arena, player, base),
     };
     const show: lab.ChunkShow = try .start(
@@ -2000,6 +2006,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.chunk_timing = .{};
     s.chunk_mode = .track;
     s.chunk_seed = (dynaflow_learner.ActorSettings{}).seed;
+    s.rises_when_down = true;
     s.push_speed = 2;
     s.push_at_random = false;
     s.push_asked = false;
@@ -2300,7 +2307,9 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
         restartChunkShow(s, s.chunk_mode, s.policy, true);
     }
     // The push: its speed, its direction, and the button - given after the panel, once the camera is known.
-    _ = u.slider("push m/s", &s.push_speed, .{ .min = 1, .max = 3 });
+    // From a nudge to a shove to the floor: tracking, the control stays up at 3 m/s (Dec 21); the training's pushes
+    // reach 5.
+    _ = u.slider("push m/s", &s.push_speed, .{ .min = 0.5, .max = 6 });
     if (u.button("push", .{})) {
         s.push_asked = true;
     }
@@ -2311,6 +2320,18 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     }
     u.sameLine(.{});
     _ = u.checkbox("auto reset", &s.resets_automatically);
+    // Getting up after a fall while tracking: a switch that starts the show again, and what he does now.
+    const switched: bool = u.checkbox("get up when down", &s.rises_when_down);
+    if (switched and s.chunk_mode == .track) {
+        restartChunkShow(s, .track, s.policy, false);
+    }
+    const show: *const lab.ChunkShow = if (s.chunk_show) |*started| started else return;
+    if (show.is_rising) {
+        u.text("down: getting up (free)", .{});
+    }
+    if (show.given_up > 0) {
+        u.text("stuck down 20 s, restarted: {d}", .{show.given_up});
+    }
     const timing: ChunkTiming = s.chunk_timing;
     u.text("chunk {d:.1} ms (mean {d:.1})", .{ timing.chunk_last_ms, timing.chunkMeanMs() });
     u.text("other {d:.1} ms (mean {d:.1})", .{ timing.plain_last_ms, timing.plainMeanMs() });
@@ -2563,7 +2584,8 @@ fn update(f: *z.Frame, s: *State) void {
         // The reference, where the character should be - the dance, or the way he follows, placed where the fleet
         // places it (`robot_track.Fleet.referenceAt`) - while he tracks one; then the character.
         const character: usize = 0;
-        const tracks_reference: bool = s.shown != null or s.chunk_mode == .track;
+        const is_rising: bool = if (s.chunk_show) |*show| show.is_rising else false;
+        const tracks_reference: bool = s.shown != null or (s.chunk_mode == .track and !is_rising);
         if (tracks_reference) {
             const reference_clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
             fleet.referenceAt(reference_clip, character);

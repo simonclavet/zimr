@@ -1876,3 +1876,20 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   run with the recovery probe on. All three dry-run again on geno_trainer_n16.exe: 53 s, 240 s, 235 s, exit 0; the
   probe on the learner's actor in each; the return lane at the foundation's in run 2 alone.
 
+- Dec 21, 13:41: THE PAGE GETS UP AFTER A SHOVE (Simon: "get up smoothly and reliably after getting shoved on the
+  ground, and have him stumble realistically and keep standing when pushed just a bit"). `lab.ChunkShow.Episodes.rises`:
+  tracking, but a fall ends nothing - DOWN (the head under the get-up probe's lying share of the clip's highest head)
+  he plays free (no site, from noise, five steps: `generationSettingsOf`, the probe's own play) until he has STOOD
+  (the head at the probe's stand share) for the probe's second; then his reference is placed on him where the clip has
+  got to (`Fleet.placeReferenceOnCharacter`) and he tracks on; down the probe's whole watch (20 s) without standing,
+  his episode begins again, counted on the panel. Heights, not SuperMimic's fall: measured against the reference, that
+  fall fires on a shoved character a step away and upright whenever the dance crouches (seen). The actor switches
+  between its two plays from its next decision (`ChunkActor.useSettings`: settings, the sampler's, the masks, a fresh
+  chunk each). geno_lab: "get up when down" (on by default), the push slider 0.5 to 6 m/s (tracking, the control
+  stood through six shoves of 3 m/s and four of 6). CHECKED: the player's test now also knocks a rising show down -
+  free, no episode ended - puts it back to tracking with its reference's root over its own to the millimetre, and
+  gives up after a whole watch, the episode begun again; seen to fail on its own line with the fall's switch made to
+  tracking. SEEN in the laptop's browser: shoved down at 6 m/s, he went down and played free; that fall stuck him on his
+  back, legs up, past 35 s - the probe's 31% the control does not rise from; the give-up added for it. The roots green;
+  tonight's trainer rebuilt from this tree and its control's dry run equal to the morning's but for the minutes.
+

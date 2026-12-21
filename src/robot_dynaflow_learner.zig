@@ -2389,6 +2389,26 @@ pub const ChunkActor = struct {
         return Self.init(arena, sizing, played, settings);
     }
 
+    /// THE ACTOR PLAYED OTHERWISE FROM ITS NEXT DECISION (`ActorSettings`): its sampler's t0, steps and shares, its
+    /// condition's sites, its replanning and its candidates - every character's next decision drawing a fresh chunk
+    /// under them, so that no chunk is played on past the settings it was drawn under; the action given before it
+    /// kept, the decision's filter carried across. Its noises' counters run on. The times ahead stay the actor's own:
+    /// its condition is as wide as they are. What a page does to a character between tracking and rising
+    /// (`robot_lab.ChunkShow`, its episodes `rises`).
+    pub fn useSettings(self: *Self, settings: ActorSettings) void {
+        const same_times: bool = settings.times_ahead.len == self.settings.times_ahead.len;
+        const usable: bool = same_times and settings.candidates >= 1;
+        assertf(usable, @src(), "an actor of {d} times ahead given {d}, {d} candidates", .{
+            self.settings.times_ahead.len,
+            settings.times_ahead.len,
+            settings.candidates,
+        });
+        self.settings = settings;
+        self.sampler.settings = settings.sampler;
+        @memset(self.time_masks, settings.site_mask);
+        @memset(self.places, @intCast(self.played.layout.decisions));
+    }
+
     /// Whether character `character`'s next decision draws a chunk (`actOf`): its episode just begun, its chunk played
     /// out, or every decision replanned (`ActorSettings.replan`) - the decisions a viewer times apart, the sampler's.
     pub fn drawsChunkNext(
