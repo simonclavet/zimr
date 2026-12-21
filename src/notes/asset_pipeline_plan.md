@@ -581,9 +581,23 @@ maps come next, Geno's character once his pages feel slow.
 * **S4 CHARACTERS, once the start of the pages that load Geno is felt** (his FBX: 59 ms on the phone, three pages):
   `bake_character`, ZCHAR001, `SkinnedModel.fromBaked`. EXIT: the skinned mesh's vertices, weights and bind pose equal
   to the FBX path's; geno_dance on the phone, side by side with the build before.
-* **S6 THE REST OF THE SOURCES.** Models, textures, fonts and sounds move under `assets/` (`models/`, `textures/`,
-  `fonts/`, `audio/`) and are read through the table; the completeness notes become failures; `build.zig.zon`'s
-  `paths` and the readme follow. EXIT: no asset twice in the tree, none read around the table; every page builds.
+* **S6 THE REST OF THE SOURCES - UNDER WAY (Dec 21, Simon: "Yes continue").** Models, textures, fonts and sounds move
+  under `assets/` (`models/`, `textures/`, `fonts/`, `audio/`) and are read through the table; the completeness notes
+  become failures; `build.zig.zon`'s `paths` and the readme follow. Measured Dec 21: 188 tracked data files, 11 sets
+  of copies holding 7.7 MB (bunny.obj three times, 2.4 MB each; sample.ogg and test_sine.wav twice, one copy in
+  src/assets/; the UI font three times; smiley.png three times; five pairs of example images), and pages reading
+  files around the table, by path or through a module build.zig makes. Its steps, each its own commit:
+  1. The UI font's unread copy and its licence deleted. DONE Dec 21.
+  2. The copies made one: each duplicated file one source under `assets/<kind>/`, a `files` row, its readers on the
+     row - but the UI font, which waits for step 4.
+  3. The single files pages embed by path or through a module (goban's sounds and boards, go_puzzles_hero's photos,
+     robot_3d's meshes, greenman's models, the normal map's tiles, flow_player's rollouts, asset_costs' own embeds):
+     rows, under `assets/`.
+  4. The two fonts nearly every page embeds (`atkinson_mono_ttf`, 291 pages; `roboto_mono_ttf`, 14): DECISION S6-a,
+     asked of Simon - (a) build.zig's shared module takes its file from the table's row, the pages unchanged
+     (recommended), or (b) every page reads `@import("assets")` and lists the row.
+  5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme.
+  EXIT: no asset twice in the tree, none read around the table; every page builds.
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
   matching plan's starter set (its D3) as ordinary `take` rows.
@@ -660,7 +674,7 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   completeness notes become failures when it ends; a file that stays where its tests hold it (D9's robot models) is
   still read through its row - the robot family's 41 `@embedFile`s included, in the robotgpu session's files, with
   its agreement and at a time it chooses. Bakes made for SPEED (S7) still wait for a measured need: D10 is about where
-  every file is read from, not about baking.
+  every file is read from, not about baking. CONFIRMED Dec 21 with S6's start (Simon: "Yes continue").
 
 ## 8. Risks
 
@@ -1041,3 +1055,9 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   rest of the sources through the table (D10's reading, to confirm), among them the font nothing reads,
   assets/AtkinsonHyperlegibleMono-Regular.ttf, byte for byte the examples/assets/fonts/atkinson_mono.ttf every page
   embeds; S4 once Geno's pages are felt; S7 on a measured need.
+* Dec 21 - S6 BEGUN, Simon: "Yes continue" - to "Shall I start S6 ... beginning by deleting the duplicate font", after
+  "The plan's reading of that decision still needs your OK: S6 would no longer wait for a measured need": D10's
+  reading confirmed. Step 1 DONE: assets/AtkinsonHyperlegibleMono-Regular.ttf and its licence deleted, each byte for
+  byte the copy in examples/assets/fonts/ that build.zig embeds (nothing read them; `asset_corpus.zig` names the
+  licence's file name only as a test case). The stage's inventory and steps are in section 6; its decision S6-a is
+  asked of Simon.
