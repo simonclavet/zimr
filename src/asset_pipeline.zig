@@ -403,6 +403,16 @@ pub const AssetPipeline = struct {
         return baked;
     }
 
+    /// The path of the file row named `name`, from the root of the table's package: for a module that is the file
+    /// itself, where `module` gives an app several rows. No other kind of row is one file of the tree, read as it is.
+    pub fn filePath(pipeline: *const AssetPipeline, name: []const u8) []const u8 {
+        const place: RowPlace = pipeline.rowNamed(name, "a shared module");
+        if (place.kind != .file) {
+            std.debug.panic("{s}: row '{s}' is not one of its `.files`", .{ pipeline.table_path, name });
+        }
+        return pipeline.table.files[place.index].path;
+    }
+
     /// The name a row's file takes beside the generated `assets.zig`: the row's name and its kind's extension.
     fn fileNameOf(
         pipeline: *const AssetPipeline,

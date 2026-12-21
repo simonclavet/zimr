@@ -10,8 +10,8 @@ const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 
-const bg_png = @embedFile("bg.png");
-const fg_png = @embedFile("fg.png");
+const bg_png: []const u8 = @import("assets").cyberpunk_street_background.bytes();
+const fg_png: []const u8 = @import("assets").cyberpunk_street_foreground.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const modes = [_]z.BlendMode{ .alpha, .additive, .multiply, .premultiplied };

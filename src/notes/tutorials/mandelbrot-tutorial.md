@@ -23,7 +23,7 @@ Five source files plus two build-generated files:
 | `examples/mandelbrot_fs_iface.zig` | yes (source of truth) | Typed schema: Inputs, Outputs, Ubo struct |
 | `examples/mandelbrot_fs.zig` | yes | SPIR-V shader body |
 | `examples/mandelbrot.zig` | yes | CPU host code |
-| `examples/assets/fonts/atkinson_mono.ttf` | yes | HUD font, not shader-related |
+| `assets/fonts/atkinson_mono.ttf` | yes | HUD font, not shader-related |
 | _(any other example assets)_ | yes | |
 | `.zig-cache/.../extern.zig` | **generated** | Codegen output for the shader |
 | `.zig-cache/.../shader.glsl` | **generated** | Final GLSL, `@embedFile`d by CPU |

@@ -2941,6 +2941,9 @@ const WgslCorpus = shader_codegen.WgslCorpus;
 
 const asset_pipeline = @import("src/asset_pipeline.zig");
 
+/// zimr as a package: its `.paths` are what a project that fetches it gets (`requirePackaged`).
+const zimr_package = @import("build.zig.zon");
+
 const AssetPipeline = asset_pipeline.AssetPipeline;
 
 /// What a run of the corpus tool (`tools/wgsl_corpus.zig`) does with tests/fixtures/wgsl_corpus.txt.
@@ -3962,6 +3965,42 @@ const PlatformCheckEngine = struct {
     numerics: NumericsModules,
 };
 
+/// Stops the build unless zimr's build.zig.zon lists `path`, or a folder it is in, among its `.paths`. A project that
+/// fetches zimr gets only what is listed there, and needs `path` to build: from Dec 19 to 21 the asset table was not
+/// listed, and no such project could configure, while every check here - each on a whole checkout - passed.
+fn requirePackaged(path: []const u8) void {
+    inline for (zimr_package.paths) |listed| {
+        const is_in_listed_folder: bool = startsWith(u8, path, listed ++ "/");
+        if (eql(u8, path, listed) or is_in_listed_folder) {
+            return;
+        }
+    }
+    std.debug.panic("build.zig.zon: `.paths` lacks {s}, which a project that fetches zimr needs", .{path});
+}
+
+/// The asset table's rows every app gets as a module of the row's own name, so a page embeds one without listing it in
+/// its `.assets`: `@embedFile("atkinson_mono_ttf")` (asset_pipeline_plan.md, S6-a). A project's apps get them too.
+const shared_file_rows = [_][]const u8{ "roboto_mono_ttf", "atkinson_mono_ttf", "sample_ogg", "test_sine_wav" };
+
+/// One module a row of `shared_file_rows`, each the row's file itself: made once, so a launcher that imports many
+/// apps into one binary holds each file once.
+fn sharedFileModules(b: *std.Build, assets: *const AssetPipeline) [shared_file_rows.len]*Module {
+    requirePackaged(assets.table_path);
+    var modules: [shared_file_rows.len]*Module = undefined;
+    for (shared_file_rows, &modules) |row_name, *module| {
+        const path: []const u8 = assets.filePath(row_name);
+        requirePackaged(path);
+        module.* = b.createModule(.{ .root_source_file = b.path(path) });
+    }
+    return modules;
+}
+
+fn addSharedFiles(module: *Module, shared_file_mods: [shared_file_rows.len]*Module) void {
+    for (shared_file_rows, shared_file_mods) |row_name, file_mod| {
+        module.addImport(row_name, file_mod);
+    }
+}
+
 pub const AppContext = struct {
     b: *std.Build,
     wgpu_smoke_install: *Step,
@@ -3994,10 +4033,8 @@ pub const AppContext = struct {
     common_mod: *Module,
     /// The music theory the scale demos share (`examples/music_theory`): one module a target, as `common_mod` is.
     music_theory_mod: *Module,
-    roboto_mod: *Module,
-    atkinson_mod: *Module,
-    ogg_mod: *Module,
-    wav_mod: *Module,
+    /// The files every app can embed, one module a row of `shared_file_rows`, in its order.
+    shared_file_mods: [shared_file_rows.len]*Module,
     shader_cache: *StringHashMap(ShaderDep),
     /// THE COMPUTE KERNELS' MODULES, one per kernel source in this context (`wireComputeKernels`) - as `kompute` is
     /// one: two apps taking the same kernel file get the same module, so that a page bundling both (the launcher) sees
@@ -4047,10 +4084,7 @@ pub const AppContext = struct {
         user_mod.addImport("shader_interface", ctx.shader_interface_mod);
         user_mod.addImport("example_common", ctx.common_mod);
         user_mod.addImport("music_theory", ctx.music_theory_mod);
-        user_mod.addImport("roboto_mono_ttf", ctx.roboto_mod);
-        user_mod.addImport("atkinson_mono_ttf", ctx.atkinson_mod);
-        user_mod.addImport("sample_ogg", ctx.ogg_mod);
-        user_mod.addImport("test_sine_wav", ctx.wav_mod);
+        addSharedFiles(user_mod, ctx.shared_file_mods);
         return user_mod;
     }
 
@@ -6636,6 +6670,7 @@ pub fn build(b: *std.Build) void {
     // handed to every test binary that compiles those tests - the fast roots', the engine's (`src/tests.zig`) and the
     // clip baker's. A program that reaches the same files builds no `test` block, so it needs no `assets` of its own.
     const test_assets: *Module = zimr_assets.testModule();
+    const shared_file_mods: [shared_file_rows.len]*Module = sharedFileModules(b, zimr_assets);
     // tools/asset_corpus.zig: holds each baked file to the corpus beside its table (`asset-corpus`, below) - zimr's,
     // and every project's.
     const asset_corpus_exe: *Compile = b.addExecutable(.{
@@ -6676,6 +6711,7 @@ pub fn build(b: *std.Build) void {
     });
     native_plot_png_exe.root_module.addImport("zimr", zimr_native_mod);
     native_plot_png_exe.root_module.addImport("zm", zimrmath_mod);
+    addSharedFiles(native_plot_png_exe.root_module, shared_file_mods);
     const native_plot_png_run: *Run = b.addRunArtifact(native_plot_png_exe);
     const native_plot_png_step: *Step = steps.runs(
         "native-plot-png",
@@ -6873,6 +6909,7 @@ pub fn build(b: *std.Build) void {
     dag_png_exe.root_module.addImport("cli", cli_mod);
     dag_png_exe.root_module.addImport("zimr", zimr_native_mod);
     dag_png_exe.root_module.addImport("zm", zimrmath_mod);
+    addSharedFiles(dag_png_exe.root_module, shared_file_mods);
     const dag_png_run: *Run = b.addRunArtifact(dag_png_exe);
     const dag_png_step: *Step = steps.writes(
         "dag-png",
@@ -7429,19 +7466,6 @@ pub fn build(b: *std.Build) void {
         .target = wasm_target,
         .optimize = wasm_optimize,
     });
-    const shared_roboto_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("assets/RobotoMono-Regular.ttf"),
-    });
-    const shared_atkinson_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("examples/assets/fonts/atkinson_mono.ttf"),
-    });
-    // The two sounds' one copy each is where codecs' own tests embed them, under src/ (asset_pipeline_plan.md, S6).
-    const shared_wav_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("src/assets/test_sine.wav"),
-    });
-    const shared_ogg_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("src/assets/sample.ogg"),
-    });
     var shader_cache = StringHashMap(ShaderDep).empty;
     var compute_kernel_cache: StringHashMap(*Module) = .empty;
 
@@ -7465,10 +7489,7 @@ pub fn build(b: *std.Build) void {
         .asset_pipeline = zimr_assets,
         .common_mod = shared_common_mod,
         .music_theory_mod = shared_music_theory_mod,
-        .roboto_mod = shared_roboto_mod,
-        .atkinson_mod = shared_atkinson_mod,
-        .ogg_mod = shared_ogg_mod,
-        .wav_mod = shared_wav_mod,
+        .shared_file_mods = shared_file_mods,
         .shader_cache = &shader_cache,
         .compute_kernel_cache = &compute_kernel_cache,
         .build_opts_kernel = build_opts_kernel,
@@ -8223,7 +8244,20 @@ pub fn build(b: *std.Build) void {
         .{ .name = "robot_demo", .title = "zimr - WebGPU - robot demo" },
         .{ .name = "robot_sidebyside", .title = "zimr - WebGPU - maximal | generalized" },
         .{ .name = "robot_contact", .title = "zimr - WebGPU - robot contact" },
-        .{ .name = "robot_3d", .title = "zimr - WebGPU - KUKA iiwa from URDF" },
+        .{
+            .name = "robot_3d",
+            .title = "zimr - WebGPU - KUKA iiwa from URDF",
+            .assets = &.{
+                "kuka_link_0",
+                "kuka_link_1",
+                "kuka_link_2",
+                "kuka_link_3",
+                "kuka_link_4",
+                "kuka_link_5",
+                "kuka_link_6",
+                "kuka_link_7",
+            },
+        },
         .{ .name = "quadruped", .title = "zimr - WebGPU - Unitree Go1 from MJCF", .assets = &.{"go1_xml"} },
         .{ .name = "gripper", .title = "zimr - WebGPU - arm and coupled gripper", .assets = &.{"arm_gripper_xml"} },
         .{ .name = "cartpole", .title = "zimr - WebGPU - a policy learning to balance" },
@@ -8247,7 +8281,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "instancing", .title = "zimr - WebGPU - instancing" },
         .{ .name = "gestures_demo", .title = "zimr - WebGPU - gestures" },
         .{ .name = "gestures_testbed", .title = "zimr - WebGPU - gestures testbed" },
-        .{ .name = "png_demo", .title = "zimr - WebGPU - png demo" },
+        .{ .name = "png_demo", .title = "zimr - WebGPU - png demo", .assets = &.{"smiley"} },
         // The jobs flagship: the same `codecs.png.encode`, on the main thread (233 ms of
         // frozen frame) and on a Web Worker (17 ms worst frame gap). One extra field on
         // the spec is the entire opt-in.
@@ -8275,7 +8309,7 @@ pub fn build(b: *std.Build) void {
             .job_kernels = true,
         },
         .{ .name = "procgen_noise", .title = "zimr - WebGPU - procgen noise" },
-        .{ .name = "image_editor", .title = "zimr - WebGPU - image editor" },
+        .{ .name = "image_editor", .title = "zimr - WebGPU - image editor", .assets = &.{"smiley"} },
         .{ .name = "textured_curve", .title = "zimr - WebGPU - textured curve" },
         .{
             .name = "dance_track",
@@ -8321,22 +8355,42 @@ pub fn build(b: *std.Build) void {
         .{ .name = "camera2d", .title = "zimr - WebGPU - camera2d" },
         .{ .name = "ecs_boids", .title = "zimr - WebGPU - ECS boids" },
         .{ .name = "render_texture", .title = "zimr - WebGPU - render texture" },
-        .{ .name = "textures_background_scrolling", .title = "zimr - WebGPU - textures background scrolling" },
+        .{
+            .name = "textures_background_scrolling",
+            .title = "zimr - WebGPU - textures background scrolling",
+            .assets = &.{
+                "cyberpunk_street_background",
+                "cyberpunk_street_midground",
+                "cyberpunk_street_foreground",
+            },
+        },
         .{ .name = "textures_sprite_animation", .title = "zimr - WebGPU - textures sprite animation" },
         .{ .name = "textures_gif_player", .title = "zimr - WebGPU - textures gif player" },
         .{ .name = "text_sprite_fonts", .title = "zimr - WebGPU - text sprite fonts" },
         .{ .name = "textures_image_rotate", .title = "zimr - WebGPU - textures image rotate" },
-        .{ .name = "textures_image_channel", .title = "zimr - WebGPU - textures image channel" },
+        .{
+            .name = "textures_image_channel",
+            .title = "zimr - WebGPU - textures image channel",
+            .assets = &.{"fudesumi"},
+        },
         .{ .name = "textures_sprite_stacking", .title = "zimr - WebGPU - textures sprite stacking" },
         .{ .name = "textures_tiled_drawing", .title = "zimr - WebGPU - textures tiled drawing" },
-        .{ .name = "textures_raw_data", .title = "zimr - WebGPU - textures raw data" },
+        .{ .name = "textures_raw_data", .title = "zimr - WebGPU - textures raw data", .assets = &.{"fudesumi"} },
         .{ .name = "textures_polygon_drawing", .title = "zimr - WebGPU - textures polygon drawing" },
         .{ .name = "textures_screen_buffer", .title = "zimr - WebGPU - textures screen buffer" },
         .{ .name = "textures_fog_of_war", .title = "zimr - WebGPU - textures fog of war" },
-        .{ .name = "textures_blend_modes", .title = "zimr - WebGPU - textures blend modes" },
-        .{ .name = "textures_magnifying_glass", .title = "zimr - WebGPU - textures magnifying glass" },
+        .{
+            .name = "textures_blend_modes",
+            .title = "zimr - WebGPU - textures blend modes",
+            .assets = &.{ "cyberpunk_street_background", "cyberpunk_street_foreground" },
+        },
+        .{
+            .name = "textures_magnifying_glass",
+            .title = "zimr - WebGPU - textures magnifying glass",
+            .assets = &.{"raybunny"},
+        },
         .{ .name = "textures_sprite_explosion", .title = "zimr - WebGPU - textures sprite explosion" },
-        .{ .name = "textures_bunnymark", .title = "zimr - WebGPU - textures bunnymark" },
+        .{ .name = "textures_bunnymark", .title = "zimr - WebGPU - textures bunnymark", .assets = &.{"raybunny"} },
         .{ .name = "textures_sprite_button", .title = "zimr - WebGPU - textures sprite button" },
         .{ .name = "textures_mouse_painting", .title = "zimr - WebGPU - textures mouse painting" },
         .{ .name = "textures_npatch_drawing", .title = "zimr - WebGPU - textures N-patch drawing" },

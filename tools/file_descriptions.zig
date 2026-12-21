@@ -335,11 +335,6 @@ pub const descriptions = [_]Entry{
             "`zig build dag-png`.",
     },
     .{
-        .path = "tools/dag_font.ttf",
-        .text = "RobotoMono copy embedded by dag_png.zig for on-image labels (kept beside the " ++
-            "tool so @embedFile can reach it).",
-    },
-    .{
         .path = "scripts/refresh_upstream_index.py",
         .text = "Refreshes scripts/data/upstream_index.json — the raylib upstream example index " ++
             "used to track port coverage.",
@@ -465,7 +460,7 @@ pub const descriptions = [_]Entry{
         .text = "Stops the dev server (Windows).",
     },
     .{
-        .path = "examples/assets/fonts/atkinson_mono_LICENSE.txt",
+        .path = "assets/fonts/atkinson_mono_LICENSE.txt",
         .text = "License for the bundled Atkinson Hyperlegible Mono font.",
     },
     .{

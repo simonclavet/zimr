@@ -12,7 +12,7 @@ const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color; // raylib's named palette (raywhite, orange, red, ...)
 
-const fudesumi_png = @embedFile("fudesumi.png");
+const fudesumi_png: []const u8 = @import("assets").fudesumi.bytes();
 
 const State = struct {
     background: z.WgpuTexture,

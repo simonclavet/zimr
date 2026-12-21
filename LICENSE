@@ -278,7 +278,7 @@ is anchored here.  Acknowledged for completeness.
 - **License:** Apache 2.0
 - **Author:** Christian Robertson and the Google Fonts team
 
-`assets/RobotoMono-Regular.ttf` is shipped in the repository and
+`assets/fonts/roboto_mono.ttf` is shipped in the repository and
 embedded at compile time into the `text_layout` example via
 `@embedFile`.  Used to demonstrate the TTF loading path
 (`text.loadFontFromTtfData`) end-to-end.  Apache 2.0 is

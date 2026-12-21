@@ -62,9 +62,9 @@ zig fetch --save=zimr https://github.com/simonclavet/zimr/archive/<commit>.tar.g
 
 That writes `.url` and `.hash` into `build.zig.zon`. Zig keeps the fetched copy
 in `zig-pkg/`, which `.gitignore` leaves out; commit it instead if builds must
-work offline. Pin a commit whose `build.zig.zon` lists
-`assets/RobotoMono-Regular.ttf` in `.paths`: a fetched
-copy of an older zimr is missing files every app build needs.
+work offline. Pin a commit whose `build.zig.zon` lists `assets/assets.zon` in
+`.paths`: a fetched copy of an older zimr is missing files every app build
+needs, and those of Dec 19 to 21, 2026 stop before they build anything.
 
 Keep the dependency's name `zimr` (`--save=zimr`, `.zimr = .{ ... }`):
 `zimr.Project` asks Zig for zimr by that name. Under another name, tell it

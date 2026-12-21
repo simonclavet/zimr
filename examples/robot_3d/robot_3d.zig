@@ -62,6 +62,7 @@ const ctl = z.robot_control;
 // Nothing warns about a stale copy - it compiles, runs, and is simply an older robot. The
 // fix is not to re-copy it but to stop having two of it.
 const kuka = @import("kuka_iiwa.zig");
+const assets = @import("assets");
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -148,14 +149,14 @@ fn cratePosition(i: usize) Vec {
 /// One visual mesh per link, in link order. `link_N.obj` is the shape bolted to
 /// `lbr_iiwa_link_N`, so the index IS the body index minus one.
 const mesh_sources = [_][]const u8{
-    @embedFile("meshes/link_0.obj"),
-    @embedFile("meshes/link_1.obj"),
-    @embedFile("meshes/link_2.obj"),
-    @embedFile("meshes/link_3.obj"),
-    @embedFile("meshes/link_4.obj"),
-    @embedFile("meshes/link_5.obj"),
-    @embedFile("meshes/link_6.obj"),
-    @embedFile("meshes/link_7.obj"),
+    assets.kuka_link_0.bytes(),
+    assets.kuka_link_1.bytes(),
+    assets.kuka_link_2.bytes(),
+    assets.kuka_link_3.bytes(),
+    assets.kuka_link_4.bytes(),
+    assets.kuka_link_5.bytes(),
+    assets.kuka_link_6.bytes(),
+    assets.kuka_link_7.bytes(),
 };
 
 const crate_names = [_][]const u8{ "crate0", "crate1", "crate2", "crate3", "crate4" };

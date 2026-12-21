@@ -12,7 +12,7 @@ const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 
-const fudesumi_png = @embedFile("fudesumi.png");
+const fudesumi_png: []const u8 = @import("assets").fudesumi.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const im_w: i32 = 960;
 const im_h: i32 = 480;

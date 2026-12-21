@@ -10,9 +10,9 @@ const _f32 = zm._f32;
 const _usize = zm._usize;
 const c = z.colors;
 
-const bg_png = @embedFile("cyberpunk_street_background.png");
-const mid_png = @embedFile("cyberpunk_street_midground.png");
-const fore_png = @embedFile("cyberpunk_street_foreground.png");
+const bg_png: []const u8 = @import("assets").cyberpunk_street_background.bytes();
+const mid_png: []const u8 = @import("assets").cyberpunk_street_midground.bytes();
+const fore_png: []const u8 = @import("assets").cyberpunk_street_foreground.bytes();
 
 const State = struct {
     bg: z.WgpuTexture,

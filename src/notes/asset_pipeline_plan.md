@@ -589,13 +589,11 @@ maps come next, Geno's character once his pages feel slow.
   files around the table, by path or through a module build.zig makes. Its steps, each its own commit:
   1. The UI font's unread copy and its licence deleted. DONE Dec 21.
   2. The copies made one: each duplicated file one source under `assets/<kind>/`, a `files` row, its readers on the
-     row - but the UI font, which waits for step 4.
+     row. DONE Dec 21 (tests/snapshots' three equal PNGs are a test's inputs, and stay).
   3. The single files pages embed by path or through a module (goban's sounds and boards, go_puzzles_hero's photos,
-     robot_3d's meshes, greenman's models, the normal map's tiles, flow_player's rollouts, asset_costs' own embeds):
-     rows, under `assets/`.
-  4. The two fonts nearly every page embeds (`atkinson_mono_ttf`, 291 pages; `roboto_mono_ttf`, 14): DECISION S6-a,
-     asked of Simon - (a) build.zig's shared module takes its file from the table's row, the pages unchanged
-     (recommended), or (b) every page reads `@import("assets")` and lists the row.
+     greenman's models, the normal map's tiles, flow_player's rollouts, shaders_shapes_textures' own fudesumi.png,
+     asset_costs' own embeds): rows, under `assets/`. (robot_3d's meshes went with step 2.)
+  4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
   5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme.
   EXIT: no asset twice in the tree, none read around the table; every page builds.
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
@@ -675,6 +673,10 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   still read through its row - the robot family's 41 `@embedFile`s included, in the robotgpu session's files, with
   its agreement and at a time it chooses. Bakes made for SPEED (S7) still wait for a measured need: D10 is about where
   every file is read from, not about baking. CONFIRMED Dec 21 with S6's start (Simon: "Yes continue").
+* **S6-a (Dec 21): (a)** - "Yes, correct that sentence, and leave the pages alone." The two fonts and the two sounds
+  every page can embed (`atkinson_mono_ttf`, 291 pages; `roboto_mono_ttf`, 14; `sample_ogg`; `test_sine_wav`) are rows
+  of the table, and build.zig gives each to every app as a module of the row's own name (`shared_file_rows`), so a
+  page's `@embedFile` stays as it was. Rejected: every page reading `@import("assets")` and listing the row (b).
 
 ## 8. Risks
 
@@ -1075,3 +1077,21 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   every page gets) is decision S6-a's, with the fonts. Checks: lint, test-codecs (240 passed), asset-corpus (23 held,
   6 notes), template-check, external-check, asset_costs, music_streaming and audio_sound_lab built for the web,
   tripwires - 671/673, the one failure main's WGSL corpus.
+* Dec 21 (16:50) - S6 steps 2 and 4 DONE. S6-a decided (a), Simon: "Yes, correct that sentence, and leave the pages
+  alone": the two fonts (moved to assets/fonts/, lowercase) and the two sounds are `files` rows, and build.zig makes
+  one module of each for every app (`shared_file_rows`, `sharedFileModules`), so no page changed. The UI font's two
+  other copies, native_plot_png's and dag_png's own, are gone: both embed the same module. The rest of the copies are
+  one file each, with a README of origins and licences: assets/textures/ (smiley, fudesumi, raybunny, the street's
+  three layers, for eight pages) and assets/robots/kuka/ (robot_3d's eight meshes, rows `kuka_link_0` to `_7`; the
+  folder's own link_0.obj was an unread copy). Left alone: tests/snapshots' three equal PNGs, a test's inputs, and
+  shaders_shapes_textures' fudesumi.png, another file of the same name (step 3).
+  A BUG OF THIS PLAN's, FOUND ON THE WAY AND FIXED: from S1 (0f81509c, Dec 19) no project that FETCHES zimr could
+  configure - build.zig reads assets/assets.zon, and build.zig.zon's `.paths` did not list it, so a fetched copy
+  lacked it. template-check and external-check build against the whole checkout, and passed. Reproduced on a copy
+  holding only `.paths` ("cannot read the table assets/assets.zon: FileNotFound"); `.paths` now lists the table and
+  assets/fonts, and `requirePackaged` stops zimr's own build when the table or a shared file is not covered (seen to
+  stop it, with either line taken out). The same kind of copy then built the starter's three pages: 386/386.
+  Checks: lint, asset-corpus (23 held, 3 notes: three LAFAN captures), template-check, external-check, check,
+  test-character_flow, the launcher and 13 pages for the web, tripwires - 1945/1947, the one failure main's WGSL
+  corpus (d1e85dbc); native-plot-png and dag-png run, their labels drawn. No program has a second copy of a source
+  any more; step 3 is next.

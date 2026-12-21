@@ -77,8 +77,32 @@
     .files = .{
         // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
         .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
+        // The two fonts and the two sounds every app can embed: build.zig gives each to every page as a module of its
+        // row's name (`shared_file_rows`), so a page lists none of them. The sounds stay under src/, where codecs' own
+        // tests embed them.
+        .{ .name = "atkinson_mono_ttf", .path = "assets/fonts/atkinson_mono.ttf" },
+        .{ .name = "roboto_mono_ttf", .path = "assets/fonts/roboto_mono.ttf" },
+        .{ .name = "sample_ogg", .path = "src/assets/sample.ogg" },
+        .{ .name = "test_sine_wav", .path = "src/assets/test_sine.wav" },
         // The Stanford bunny (bun_zipper), drawn whole by five pages (assets/models/bunny/README.md).
         .{ .name = "bunny", .path = "assets/models/bunny/bunny.obj" },
+        // The pictures more than one example shows, and the street's middle layer beside its two others: their authors
+        // and licences are in assets/textures/README.md.
+        .{ .name = "cyberpunk_street_background", .path = "assets/textures/cyberpunk_street_background.png" },
+        .{ .name = "cyberpunk_street_midground", .path = "assets/textures/cyberpunk_street_midground.png" },
+        .{ .name = "cyberpunk_street_foreground", .path = "assets/textures/cyberpunk_street_foreground.png" },
+        .{ .name = "fudesumi", .path = "assets/textures/fudesumi.png" },
+        .{ .name = "raybunny", .path = "assets/textures/raybunny.png" },
+        .{ .name = "smiley", .path = "assets/textures/smiley.png" },
+        // The KUKA LBR iiwa's visual meshes, one a link (robot_3d).
+        .{ .name = "kuka_link_0", .path = "assets/robots/kuka/link_0.obj" },
+        .{ .name = "kuka_link_1", .path = "assets/robots/kuka/link_1.obj" },
+        .{ .name = "kuka_link_2", .path = "assets/robots/kuka/link_2.obj" },
+        .{ .name = "kuka_link_3", .path = "assets/robots/kuka/link_3.obj" },
+        .{ .name = "kuka_link_4", .path = "assets/robots/kuka/link_4.obj" },
+        .{ .name = "kuka_link_5", .path = "assets/robots/kuka/link_5.obj" },
+        .{ .name = "kuka_link_6", .path = "assets/robots/kuka/link_6.obj" },
+        .{ .name = "kuka_link_7", .path = "assets/robots/kuka/link_7.obj" },
         // The fifteenth night's DynaFlow+ control (N15-1, round 4245) as a page plays it: its player's file
         // (`robot_dynaflow_trainer.Player`, written by `geno_trainer --judge-saved --player`) - the slow average alone,
         // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).

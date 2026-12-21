@@ -706,7 +706,7 @@ fn renderForce(
         .font_atlas_size = 128,
     });
     defer canvas.deinit();
-    try canvas.useFont(@embedFile("dag_font.ttf"));
+    try canvas.useFont(@embedFile("atkinson_mono_ttf"));
 
     // reduced-edge skeleton: importer (bottom) -> dependency (top), tinted by
     // the dependency's in-degree (so edges into fundamental files read warm).
@@ -1002,7 +1002,7 @@ pub fn main(init: std.process.Init) !void {
         .font_atlas_size = 128,
     });
     defer canvas.deinit();
-    try canvas.useFont(@embedFile("dag_font.ttf"));
+    try canvas.useFont(@embedFile("atkinson_mono_ttf"));
 
     const max_lvl_f: f32 = _f32(max_level);
 
