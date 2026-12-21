@@ -1645,6 +1645,7 @@ const TrainerArgs = struct {
     @"--judge-saved": bool = false,
     @"--policy": []const u8 = "",
     @"--g2-captures": []const u8 = "",
+    @"--player": []const u8 = "",
     @"--flow-views": []const u8 = "",
     @"--keep-flow": []const u8 = "",
     @"--compare": []const u8 = "",
@@ -1717,6 +1718,11 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with --judge-saved on a DynaFlow+ run: a folder (made where missing) for G2's kept " ++
                 "rollouts, to be watched - each as a clip of Geno's robot (g2_<play>_NN.zclip) and as a capture on " ++
                 "the takes' skeleton (g2_<play>_NN.bvh); without it --judge-saved writes nothing",
+        },
+        .@"--player" = .{
+            .description = "with --judge-saved on a DynaFlow+ run: the player's file written at this path in place " ++
+                "of any judgement - the policy a page plays (its slow average, rule and boxes, f32 as trained; " ++
+                "robotgpu_plan.md 4.9) - from the policy --judge-saved reads; nothing trained or judged",
         },
         .@"--flow-views" = .{
             .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
@@ -15901,6 +15907,61 @@ const SavedDynaFlowPolicy = struct {
     g2_captures: []const u8,
 };
 
+/// THE PATH OF THE POLICY A DYNAFLOW+ RUN's `--judge-saved` READS (`SavedDynaFlowPolicy`'s order): the file
+/// `--policy` names, else the run's own in its folder, else the file its recipe starts from - null, said, where there
+/// is none. Memory: the path in `arena`.
+fn savedPolicyPath(arena: Allocator, io: Io, saved: SavedDynaFlowPolicy) !?[]const u8 {
+    const folder_file: []const u8 = try pathIn(arena, saved.folder, dynaflow_trainer.policy_file_name);
+    const folder_bytes: ?[]u8 = try readWhole(arena, io, folder_file, RunFile.most_network_bytes);
+    const names_file: bool = saved.policy_path.len > 0;
+    const judged_path: []const u8 = if (names_file)
+        saved.policy_path
+    else if (folder_bytes != null)
+        folder_file
+    else
+        saved.start_from;
+    if (judged_path.len == 0) {
+        say(io, "geno_trainer: refused: --judge-saved - the folder holds no policy file, its recipe starts from no " ++
+            "file, and no policy file is named (--policy)", .{});
+        return null;
+    }
+    return judged_path;
+}
+
+/// THE SAVED POLICY WRITTEN FOR A PAGE TO PLAY (`--judge-saved --player=<path>`; robotgpu_plan.md 4.9, PH1): the
+/// policy `--judge-saved` reads (`savedPolicyPath`), read into the run as a judgement reads it - refused, said, where
+/// its rows were made otherwise - then its player's file (`dynaflow_trainer.Player`, `Run.encodePlayer`) written at
+/// `player_path` and said, nothing trained or judged. Memory: an arena of its own, freed.
+fn writeDynaFlowPlayer(
+    gpa: Allocator,
+    io: Io,
+    dynaflow_run: *DynaFlowRun,
+    saved: SavedDynaFlowPolicy,
+    player_path: []const u8,
+) !Exit {
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const read_path: []const u8 = try savedPolicyPath(arena, io, saved) orelse return .refused;
+    const kept_progress: ?dynaflow_trainer.Progress =
+        startChunkPolicyFromFile(gpa, io, dynaflow_run, read_path, "--player") catch |err| switch (err) {
+            error.StartFileRefused => return .refused,
+            else => return err,
+        };
+    const player_bytes: []u8 = try dynaflow_run.encodePlayer(arena);
+    try writeWhole(arena, io, player_path, player_bytes);
+    const rounds: u64 = if (kept_progress) |progress| progress.rounds else 0;
+    say(io, "geno_trainer: --player: the chunk policy {s} (round {d}) written for a page at {s}: {d} bytes, {d} " ++
+        "weights - nothing trained or judged", .{
+        read_path,
+        rounds,
+        player_path,
+        player_bytes.len,
+        dynaflow_run.chunk_learner.policy.average.len,
+    });
+    return .finished;
+}
+
 /// THE SAVED POLICY's RETURNS READ, NOTHING TRAINED (`--judge-saved` on a DynaFlow+ run; robotgpu_plan.md v9's D2):
 /// the policy alone of the file `--policy` names, or else of the run's own file in its folder, or else of the file
 /// its recipe starts from (`SavedDynaFlowPolicy`) - never the run carried on, nor its critic, which a judgement
@@ -15927,20 +15988,7 @@ fn judgeSavedDynaFlow(
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
-    const folder_file: []const u8 = try pathIn(arena, saved.folder, dynaflow_trainer.policy_file_name);
-    const folder_bytes: ?[]u8 = try readWhole(arena, io, folder_file, RunFile.most_network_bytes);
-    const names_file: bool = saved.policy_path.len > 0;
-    const judged_path: []const u8 = if (names_file)
-        saved.policy_path
-    else if (folder_bytes != null)
-        folder_file
-    else
-        saved.start_from;
-    if (judged_path.len == 0) {
-        say(io, "geno_trainer: refused: --judge-saved - the folder holds no policy file, its recipe starts from no " ++
-            "file, and no policy file is named (--policy)", .{});
-        return .refused;
-    }
+    const judged_path: []const u8 = try savedPolicyPath(arena, io, saved) orelse return .refused;
     const kept_progress: ?dynaflow_trainer.Progress =
         startChunkPolicyFromFile(gpa, io, dynaflow_run, judged_path, "--judge-saved") catch |err| switch (err) {
             error.StartFileRefused => return .refused,
@@ -16018,6 +16066,7 @@ fn runDynaFlow(
     judged_policy_path: []const u8,
     imported: *const rmj.Imported,
     g2_captures_folder: []const u8,
+    player_path: []const u8,
 ) !Exit {
     const settings: lab.SuperTrackLearner = run.learner.supertrack;
     const controls: lab.GenoControls = run.controls;
@@ -16087,6 +16136,10 @@ fn runDynaFlow(
             .policy_path = judged_policy_path,
             .g2_captures = g2_captures_folder,
         };
+        // `--player`: the saved policy written for a page to play, in place of any judgement.
+        if (player_path.len > 0) {
+            return writeDynaFlowPlayer(gpa, io, &dynaflow_run, saved, player_path);
+        }
         return judgeSavedDynaFlow(gpa, io, &dynaflow_run, run_clips, controls.judge.starts_seconds, saved, captures);
     }
     // THE RUN CARRIED ON where its folder holds its own policy's file (`carryDynaFlowOn`): its rounds, its minutes and
@@ -16405,6 +16458,7 @@ fn runSuperTrack(
     start_mode: SuperTrackStart,
     judged_policy_path: []const u8,
     g2_captures_folder: []const u8,
+    player_path: []const u8,
 ) !Exit {
     const arena: Allocator = arena_state.allocator();
     // A stop file left from an earlier run, cleared before training - never by `--judge-saved`, which trains nothing
@@ -16625,6 +16679,7 @@ fn runSuperTrack(
             judged_policy_path,
             &body.imported,
             g2_captures_folder,
+            player_path,
         );
     }
     // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
@@ -17816,6 +17871,7 @@ pub fn main(init: std.process.Init) !u8 {
             supertrack_start,
             arguments.@"--policy",
             arguments.@"--g2-captures",
+            arguments.@"--player",
         ),
         .efficient_tdmpc => {
             say(io, "geno_trainer: refused: run.zon: learner.efficient_tdmpc is not in the trainer yet", .{});

@@ -198,6 +198,11 @@ pub const PolicySettings = struct {
     step: PolicyStep = .{},
 };
 
+/// THE POLICY's FILE's TWO BLOCKS (`ChunkPolicy.encodeFile`): the trained weights, and their slow average - names of
+/// no kit, so that a reader with none finds them (a page's player, `robot_dynaflow_trainer.Player`).
+pub const trained_block: []const u8 = "chunk_policy";
+pub const average_block: []const u8 = "chunk_policy_average";
+
 /// THE CHUNK POLICY (5.3, DF3): [the chunk's row, `dynaflow.ChunkLayout.inputWidth`] -> [H choices,
 /// `ChunkLayout.outputWidth`], a `kit_mlp.KitMlp` of two tanh layers and a linear head on `pipe`. Trained on the kit
 /// (`regress`); acted on the host from the mirror of its weights (`act`), or from their slow average - what the judge
@@ -207,10 +212,6 @@ pub fn ChunkPolicy(comptime M: type) type {
         const Self = @This();
         const Network = kit_mlp.KitMlp(M);
         const Pipe = compute_host.Compute(M);
-
-        /// The policy's file's two blocks (`encodeFile`): the trained weights, and their slow average.
-        pub const trained_block: []const u8 = "chunk_policy";
-        pub const average_block: []const u8 = "chunk_policy_average";
 
         network: *Network,
         layout: dynaflow.ChunkLayout,

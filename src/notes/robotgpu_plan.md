@@ -506,10 +506,12 @@ and by a button (the trainer's push: a speed in a direction).
   WHAT STANDS (Dec 21): geno_lab runs Geno's physics in a page, on one `track.Fleet`, with a hand that pulls a body
   (`rbt.Pull`); it plays tracker policies only (`robot_lab.PolicyShow`), and in the browser it has no run to load (no
   files by path). The chunk policy ACTS ON THE HOST, from its slow average (`ChunkPolicy`, 5.6): two tanh layers of 512
-  and a head, about 0.8 M multiply-adds a pass, five passes a chunk every three decisions - some 40 M a second at 30
-  decisions a second. A night's `chunk_policy.znet` (10 MB) holds its training state besides; acting reads the slow
-  average, the block rule's normaliser, the layout, the boxes and the command form - about 3 MB in f32. The kit's CPU
-  twin already runs in pages (zimrnum_fit, zimrnum_flow, motion_matching: `job_kernels`), but acting needs no kit.
+  and a head, 1.26 M multiply-adds a pass (1,257,185 weights); a chunk every three decisions at 30 decisions a second,
+  tracking in one pass, generating in five with four look-aheads through the physics between them. A night's
+  `chunk_policy.znet` (10 MB) holds its training state besides; acting reads the slow average, the block rule's
+  normaliser, the layout, the boxes and the command form - 5.0 MB in f32 (measured Dec 21: 5,033,186 bytes; the
+  3 MB first written here was a miscount). The kit's CPU twin already runs in pages (zimrnum_fit, zimrnum_flow,
+  motion_matching: `job_kernels`), but acting needs no kit.
   OPTIONS WEIGHED, the ones set aside too: the native lab alone (DynaFlow+ in geno_lab on the laptop - no phone); the
   pushed rollouts' captures watched in a page (the trainer writes `g2_5_steps_pushed_NN.bvh` - watched, not pushed);
   the policy run on the phone's GPU (WebGPU - a readback a chunk, for a network the CPU carries); a smaller policy
@@ -540,13 +542,16 @@ and by a button (the trainer's push: a speed in a direction).
   P1 WHERE - DECIDED Dec 21 (Simon: "Put it in the training lab page"): (a) geno_lab gains the modes - DF10 as
      written, one page, its hand, camera and Geno already there; not (b), a new small page for the phone.
   P2 HOW A POLICY REACHES THE PAGE - DECIDED Dec 21 (Simon: "A"): (a) inside the page, through the asset table (a kind
-     for policies, its files kept in the tree as the baked clips are; about 3 MB each in f32: the page grows by that,
-     2.4 MB to about 8.4 MB with two) - offline and in the single-file page too; not (b), fetched from beside the page,
-     nor (c), picked on the phone from a file.
+     for policies, its files kept in the tree as the baked clips are; 5.0 MB each in f32 - measured Dec 21, the
+     3 MB first written was a miscount: the page grows by that, 2.4 MB to about 12.5 MB with two) - offline and in the
+     single-file page too; not (b), fetched from beside the page, nor (c), picked on the phone from a file.
   P3 F32 OR F16 - DECIDED Dec 21 (Simon: "f32 as trained"): (a) f32 as trained, bit for bit the judge's; not (b),
-     f16 at half the size.
+     f16 at half the size (2.5 MB a policy; the file's bfloat16 is one flag away, `NetworkFile.encodeAs`).
   P4 THE CHUNK's THREAD, by PH0's numbers: (a) the main thread when a chunk fits the frame - no lag (PREFERRED); (b) a
-     worker (`jobs.zig`), the chunk a frame late.
+     worker (`jobs.zig`), the chunk a frame late. NATIVE NUMBERS (Dec 21): tracking's chunk 0.19 ms, generating's
+     4.3 ms - its four look-aheads step the physics 24 times. Tracking fits (a) on any phone three to fifteen times
+     slower; generating (FREE, GET UP) does not, below about two times: the phone's own number decides, from the
+     panel's line - (a) if it fits, else (b), or the generating chunk's steps spread over frames.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
@@ -1746,4 +1751,21 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   what a page will; `ChunkSampler` and `ChunkActor` take it and are no longer generic over the kit. CHECKED: the
   tests whole (343 of 347, 4 skipped) and the control's dry run equal to the morning's in every column but the
   minutes - the split moved no number.
+
+- Dec 21, 10:00: 4.9's PH1 DONE - A POLICY TO PLAY. `robot_dynaflow_trainer.Player` (`player_file_name`,
+  chunk_player.znet): the slow average alone in the policy file's own block and shape, with the normaliser, the rule,
+  the boxes (`Meaning`'s blocks) and how the judge plays it (`Player.play_block`: tracking's t0 and steps, replanning,
+  the limbs' stiffness); read with no kit and no run (`Player.read`: its sizes from the blocks' shapes -
+  `kit_mlp.NetworkFile.readShape`, new - every number finite, every count whole), giving the actor's `Played`, its
+  settings tracking and generating, and the fleet's options as the judge's. Written by the trainer:
+  `geno_trainer --run=<folder> --judge-saved --player=<file>` (the policy `--judge-saved` reads; nothing judged).
+  The judge's four settings from noise now start from one function (`generationSettingsOf`), the page's FREE among
+  them. CHECKED: "a player's file plays the judge's chunks, to the bit" - the judge's actor and the player's, each on
+  a judge's fleet of its own options, nine decisions, every action and joint the same to the bit; seen to fail on its
+  own line with the trained weights written in place of the average; the tests whole (159 of 162, 3 skipped) and the
+  control's dry run equal to the morning's but for the minutes. THE NIGHT's TWO PLAYERS WRITTEN, 5,033,186 bytes
+  each: zig-out/windows/ninth/players/geno_policy_control.znet (N15-1, round 4245) and geno_policy_getup.znet (N15-3,
+  round 4346). PH0 SPLIT IN TWO: tracking's chunk 0.19 ms natively, generating's 4.3 ms (five passes and four
+  look-aheads, 24 physics steps) - a second of motion 11.8 ms against 52.5 ms; P4 rewritten with it. The plan's sizes
+  corrected: 5.0 MB a policy in f32, not 3 (the page about 12.5 MB with two), 1.26 M multiply-adds a pass, not 0.8.
 

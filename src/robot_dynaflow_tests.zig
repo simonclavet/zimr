@@ -33,6 +33,7 @@ const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectError = std.testing.expectError;
 const startsWith = std.mem.startsWith;
 const eql = std.mem.eql;
+const sliceAsBytes = std.mem.sliceAsBytes;
 const testing_allocator = std.testing.allocator;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
@@ -3988,6 +3989,144 @@ test "robot_dynaflow_trainer: a policy's file says what its rows mean - its norm
     });
 }
 
+test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the bit (4.9 PH1)" {
+    // A small run commanded by pose on Geno's dance, the limbs' stiffness commanded, its judge's t0 and steps not the
+    // defaults; one round, so that its slow average is not its trained weights. ITS PLAYER's FILE, read with no kit:
+    // its fleet's options the judge's - the action's scale, the decision's length, the command, the limbs, every box
+    // to the bit - and its settings the judge's. Then the judge's actor and the player's, each on a judge's fleet
+    // made from its own options at the same two starts, nine decisions - three chunks: every action and every joint
+    // the same, to the bit, and no chunk failed. The player's weights read from the file alone: moved by a thousandth,
+    // the actions differ.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const shared: dynaflow_trainer.Shared = .{
+        .collect = 6,
+        .policy_hidden = 32,
+        .rows = 16,
+        .policy_rate = 1.0e-3,
+        .policy_average_decay = 0.995,
+        .policy_gradient_clip = 1,
+        .policy_element_clip = 0.1,
+        .policy_beta2 = 0.95,
+        .policy_muon = true,
+        .sigma = 0.1,
+        .filter = 0.25,
+        .stiffness_filter = 0.5,
+        .policy_discount = 0.983,
+        .clip_ratio = 3,
+        .target_step = 0.05,
+        .counts_survival = true,
+        .regression_steps = 8,
+        .root_target = true,
+        .seed = 2612,
+        .critic = false,
+        .critic_options = .{},
+    };
+    const recipe: dynaflow_trainer.Recipe = .{ .enabled = true, .judge_start_time = 0.9, .judge_steps = 2 };
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    const model: *rbt.Model = &learning.task.imported.model;
+    const judge_task: track.Task = robot_geno.tracking_task;
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var run: Run = (try Run.init(
+        testing_allocator,
+        &pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        judge_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer run.deinit();
+    _ = try run.learnRound();
+    const policy_weights: []const f32 = run.chunk_learner.policy.mirror;
+    const average: []const f32 = run.chunk_learner.policy.average;
+    try expect(!eql(u8, sliceAsBytes(policy_weights), sliceAsBytes(average)));
+    const bytes: []u8 = try run.encodePlayer(testing_allocator);
+    defer testing_allocator.free(bytes);
+    var player: dynaflow_trainer.Player = try .read(testing_allocator, bytes);
+    defer player.deinit(testing_allocator);
+    try expect(player.weights.ptr != average.ptr);
+    // ITS FLEET's OPTIONS AND ITS SETTINGS, the judge's.
+    const judge_options: track.Fleet.Options = run.judge_options;
+    const base: track.Fleet.Options = .{ .task = judge_task, .body_names = judge_options.body_names };
+    const player_options: track.Fleet.Options = player.fleetOptions(base);
+    try expectEqual(judge_options.action_scale, player_options.action_scale);
+    try expectEqual(judge_options.decide_every, player_options.decide_every);
+    try expectEqual(judge_options.command, player_options.command);
+    try expect(judge_options.limb_stiffness and player_options.limb_stiffness);
+    const judge_boxes: []const ?rbt.RotationBox = judge_options.rotation_boxes.?;
+    const player_boxes: []const ?rbt.RotationBox = player_options.rotation_boxes.?;
+    try expectEqual(judge_boxes.len, player_boxes.len);
+    var boxed_joints: usize = 0;
+    for (judge_boxes, player_boxes) |judge_box, player_box| {
+        try expectEqual(judge_box == null, player_box == null);
+        const box: rbt.RotationBox = judge_box orelse continue;
+        const read_box: rbt.RotationBox = player_box.?;
+        // The center whole; the corners' three numbers, all a box's corner holds.
+        const center: [4]f32 = box.center;
+        const read_center: [4]f32 = read_box.center;
+        const corners: [2][4]f32 = .{ box.low, box.high };
+        const read_corners: [2][4]f32 = .{ read_box.low, read_box.high };
+        try expect(eql(u8, sliceAsBytes(&center), sliceAsBytes(&read_center)));
+        for (corners, read_corners) |corner, read_corner| {
+            try expect(eql(u8, sliceAsBytes(corner[0..3]), sliceAsBytes(read_corner[0..3])));
+        }
+        boxed_joints += 1;
+    }
+    try expect(boxed_joints > 0);
+    var judge_settings: learner.ActorSettings = dynaflow_trainer.actorSettings(recipe, run.chunk_learner.options);
+    var player_settings: learner.ActorSettings = player.trackingSettings();
+    try expectEqual(@as(f32, 0.9), player_settings.sampler.start_time);
+    try expectEqual(@as(u32, 2), player_settings.sampler.steps);
+    try expectEqual(judge_settings.sampler.shares, player_settings.sampler.shares);
+    try expectEqual(judge_settings.replan, player_settings.replan);
+    try expectEqualSlices(u32, judge_settings.times_ahead, player_settings.times_ahead);
+    // A seed of the test's own for both: a page draws its own noise.
+    judge_settings.seed = 77;
+    player_settings.seed = 77;
+    // THE TWO ACTORS, each on a judge's fleet of its own options, at the same starts.
+    const clip: *const dance.Clip = learning.fleet.clips[0];
+    const starts = [_]usize{ 1, 240 };
+    var judge_play: track.Judging = try .init(testing_allocator, model, clip, judge_options, &starts);
+    defer judge_play.deinit();
+    var player_play: track.Judging = try .init(testing_allocator, model, clip, player_options, &starts);
+    defer player_play.deinit();
+    var judge_actor: learner.ChunkActor = try .init(arena, judge_play.fleet, run.playedPolicy(), judge_settings);
+    const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(player_options.body_names).?;
+    var player_actor: learner.ChunkActor = try .init(arena, player_play.fleet, player.played(sites), player_settings);
+    const decisions: usize = 3 * player.layout.decisions;
+    for (0..decisions) |_| {
+        _ = judge_play.advance(judge_actor.actor(), 1);
+        _ = player_play.advance(player_actor.actor(), 1);
+        try expect(eql(u8, sliceAsBytes(judge_play.actions), sliceAsBytes(player_play.actions)));
+        for (judge_play.fleet.data, player_play.fleet.data) |judge_data, player_data| {
+            const judge_joints: []const f32 = judge_data.joint_positions;
+            try expect(eql(u8, sliceAsBytes(judge_joints), sliceAsBytes(player_data.joint_positions)));
+        }
+    }
+    try expectEqual(@as(u32, 0), judge_actor.failed_chunks);
+    try expectEqual(@as(u32, 0), player_actor.failed_chunks);
+    var any_action: bool = false;
+    for (player_play.actions) |action| {
+        any_action = any_action or action != 0;
+    }
+    try expect(any_action);
+    // THE PLAYER's WEIGHTS MOVED, each by a thousandth: the next chunk differs - its actions are the file's weights'.
+    for (player.weights) |*weight| {
+        weight.* *= 1.001;
+    }
+    for (0..player.layout.decisions) |_| {
+        _ = judge_play.advance(judge_actor.actor(), 1);
+        _ = player_play.advance(player_actor.actor(), 1);
+    }
+    try expect(!eql(u8, sliceAsBytes(judge_play.actions), sliceAsBytes(player_play.actions)));
+}
+
 test "robot_dynaflow_trainer: commanded by pose, the judge's fleets are in the training fleet's boxes (12.6, 2a)" {
     // A run commanded by pose on the fixture's fleet, one ball's box there widened after the fleet measured it - so the
     // training fleet's boxes are no clip's own. A fleet made from the run's judge options as the judge makes its own
@@ -4380,10 +4519,11 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way, in the boxe
 
 test "robot_dynaflow_learner: the chunk actor's speed on the host, at the trained size (4.9 PH0)" {
     // REPORTED, NOT ASSERTED (a measurement, `-Dtest-report`): one Geno on the judge's own fleet, the chunk actor
-    // playing a policy of the trained size - two layers of 512, H = 3, the actor's own look-ahead - on the kit's CPU
-    // twin: the host's forward, which a page runs. Each decision timed; the decisions that begin a chunk (the sampler's
-    // passes besides the physics) apart from the others (the decision's physics alone). Its limits put past reach, so
-    // that a fall ends nothing and every decision is timed.
+    // playing a policy of the trained size - two layers of 512, H = 3, the actor's own look-ahead - through the host's
+    // forward alone, as a page runs it. Each decision timed; the decisions that begin a chunk (the sampler's passes
+    // besides the physics) apart from the others (the decision's physics alone). Twice: tracking (t0 0.99, one Euler
+    // step, the judge's default) and generating (t0 0, five steps - `generationSettingsOf`, the page's FREE). Its
+    // limits put past reach, so that a fall ends nothing and every decision is timed.
     if (!report.requested()) {
         return error.SkipZigTest;
     }
@@ -4421,54 +4561,62 @@ test "robot_dynaflow_learner: the chunk actor's speed on the host, at the traine
         .layout = layout,
         .sites = sampling.sites,
     };
-    const settings: learner.ActorSettings = .{ .times_ahead = times_ahead };
-    const starts = [_]usize{120};
-    var judging: track.Judging = try .init(testing_allocator, m, clip, options, &starts);
-    defer judging.deinit();
-    const limits_info = @typeInfo(rbt.Termination).@"struct";
-    inline for (limits_info.field_names, limits_info.field_types) |name, field_type| {
-        if (field_type == f32) {
-            @field(judging.fleet.options.task.termination, name) = 1.0e30;
-        }
-    }
-    var chunk_actor: Actor = try .init(arena, judging.fleet, played, settings);
+    const tracking: learner.ActorSettings = .{ .times_ahead = times_ahead };
+    const plays = [_]learner.ActorSettings{
+        tracking,
+        dynaflow_trainer.generationSettingsOf(tracking, dynaflow.no_site),
+    };
+    const play_names = [_][]const u8{ "tracking (1 step)", "generating (5 steps)" };
     var threaded: Io.Threaded = .init(testing_allocator, .{});
     defer threaded.deinit();
     const io: Io = threaded.io();
-    // Ten seconds of motion at 30 decisions a second.
-    const decisions: usize = 300;
-    var chunk_nanoseconds: i96 = 0;
-    var chunk_count: usize = 0;
-    var plain_nanoseconds: i96 = 0;
-    var plain_count: usize = 0;
-    for (0..decisions) |decision| {
-        const started: Io.Timestamp = Io.Clock.now(.awake, io);
-        const every_episode_over: bool = judging.advance(chunk_actor.actor(), 1);
-        const took: i96 = Io.Clock.now(.awake, io).nanoseconds - started.nanoseconds;
-        const begins_chunk: bool = decision % layout.decisions == 0;
-        if (begins_chunk) {
-            chunk_nanoseconds += took;
-            chunk_count += 1;
-        } else {
-            plain_nanoseconds += took;
-            plain_count += 1;
+    for (plays, play_names) |settings, play_name| {
+        const starts = [_]usize{120};
+        var judging: track.Judging = try .init(testing_allocator, m, clip, options, &starts);
+        defer judging.deinit();
+        const limits_info = @typeInfo(rbt.Termination).@"struct";
+        inline for (limits_info.field_names, limits_info.field_types) |name, field_type| {
+            if (field_type == f32) {
+                @field(judging.fleet.options.task.termination, name) = 1.0e30;
+            }
         }
-        if (every_episode_over) {
-            break;
+        var chunk_actor: Actor = try .init(arena, judging.fleet, played, settings);
+        // Ten seconds of motion at 30 decisions a second.
+        const decisions: usize = 300;
+        var chunk_nanoseconds: i96 = 0;
+        var chunk_count: usize = 0;
+        var plain_nanoseconds: i96 = 0;
+        var plain_count: usize = 0;
+        for (0..decisions) |decision| {
+            const started: Io.Timestamp = Io.Clock.now(.awake, io);
+            const every_episode_over: bool = judging.advance(chunk_actor.actor(), 1);
+            const took: i96 = Io.Clock.now(.awake, io).nanoseconds - started.nanoseconds;
+            const begins_chunk: bool = decision % layout.decisions == 0;
+            if (begins_chunk) {
+                chunk_nanoseconds += took;
+                chunk_count += 1;
+            } else {
+                plain_nanoseconds += took;
+                plain_count += 1;
+            }
+            if (every_episode_over) {
+                break;
+            }
         }
+        const chunk_milliseconds: f64 = _f64(chunk_nanoseconds) / 1.0e6 / _f64(@max(chunk_count, 1));
+        const plain_milliseconds: f64 = _f64(plain_nanoseconds) / 1.0e6 / _f64(@max(plain_count, 1));
+        const second_milliseconds: f64 = 10 * chunk_milliseconds + 20 * plain_milliseconds;
+        report.print("\n  PH0 the chunk actor on the host, {s}: {d} decisions ({d} began a chunk); a chunk's " ++
+            "decision {d:.3} ms, any other {d:.3} ms - the chunk's own sampling {d:.3} ms; a second of motion " ++
+            "{d:.1} ms; the policy's {d} weights", .{
+            play_name,
+            chunk_count + plain_count,
+            chunk_count,
+            chunk_milliseconds,
+            plain_milliseconds,
+            chunk_milliseconds - plain_milliseconds,
+            second_milliseconds,
+            weights.len,
+        });
     }
-    const chunk_milliseconds: f64 = _f64(chunk_nanoseconds) / 1.0e6 / _f64(@max(chunk_count, 1));
-    const plain_milliseconds: f64 = _f64(plain_nanoseconds) / 1.0e6 / _f64(@max(plain_count, 1));
-    const second_milliseconds: f64 = 10 * chunk_milliseconds + 20 * plain_milliseconds;
-    report.print("\n  PH0 the chunk actor on the host: {d} decisions ({d} began a chunk); a chunk's decision " ++
-        "{d:.3} ms, any other {d:.3} ms - the chunk's own sampling {d:.3} ms; a second of motion {d:.1} ms; the " ++
-        "policy's {d} weights", .{
-        chunk_count + plain_count,
-        chunk_count,
-        chunk_milliseconds,
-        plain_milliseconds,
-        chunk_milliseconds - plain_milliseconds,
-        second_milliseconds,
-        weights.len,
-    });
 }
