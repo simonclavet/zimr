@@ -476,11 +476,19 @@ lying body, a DynaFlow+ policy given only noise gets up - each noise its own way
      median lying frame of the first judged clip that lies (the get-up's frame 411); the variety the mean distance
      between the stood ones' roots where each stood; its captures `g2_getup_NN`. CHECKED: the dry runs (32 rollouts from
      frame 411; the untrained policy 0 of 32 stood); the night's gate (4.5). FOUND ON THE WAY: `task.motion = .getup`
-     trained on the dance, labelled the get-up - fixed (`GenoMotion.clipPlaces`, its test).
+     trained on the dance, labelled the get-up - fixed (`GenoMotion.clipPlaces`, its test). FIXED Dec 20, 16:30:
+     `track.Judging` gives every judged fleet the judge's task, whose episodes end at SuperMimic's fall against the held
+     reference - a rising body was ended as fallen, so no stand could be counted; the probe now puts the judged fleet's
+     own limits past reach. And a stand is held on the floor (some body's lowest point within 5 cm): an untrained policy
+     flung limp-fallen bodies 2 m up, and their heads counted.
   GU2 THE RUN: DynaFlow+ in the ladder's control form on the get-ups - the clip alone, or the database beside it -
      judged by GU1 at every judgement.
-  GU3 THEN: the get-ups from physics falls (limp falls, `geno.limpFall`: lies the takes never hold); D30a's
-     lambda-return on it; best of N's return (bet D) on a policy that already gets up.
+  GU3 THEN: the get-ups from physics falls (limp falls, `geno.limpFall`: lies the takes never hold) - BUILT Dec 20
+     (`Run.judgeGetUpsFromFalls`, `limpFallsClip`, `Recipe.getup_fall_rollouts`; in `--judge-saved` always, and in
+     tonight's get-up run): 32 falls off the first judged clip's standing frames, seeded, four frames a fall (its last
+     two, its last twice more - the held reference still); its test reads every start lying, by forward kinematics,
+     and goes red where the falls are taken away. Then D30a's lambda-return on it; best of N's return (bet D) on a
+     policy that already gets up.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
@@ -1619,4 +1627,25 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   ahead of the side check, the control and the filter, so that a night cut short (the twelfth's lid, an update's
   restart, the GPU's cap) still holds it. Each run starts from scratch: nothing else changes. `run_fifteenth.bat`
   reordered in the recipes and beside the trainer (CRLF kept), the night's end written in the filter's console.
+
+- Dec 20, 16:48: GU1 FIXED TWICE, GU3's FIRST ITEM BUILT, TONIGHT's TRAINER FINAL. (1) The probe's episodes did not run
+  whole: `track.Judging` gives every judged fleet the judge's task, whose episodes end at SuperMimic's fall against the
+  held reference - a body rising off the lying reference was ended as fallen, so no stand could ever be counted. Found
+  by the probe's new count of early ends: last night's policy had 18 of 32 ended, the first at 7.3 s, and every limp
+  fall ended at its first decision (the falls clip's metres measured from lying). The probe now puts the judged
+  fleet's own limits past reach once it is made. (2) A stand is held on the floor (some body's lowest point within
+  5 cm): bodies flung 2 m up had counted. GET-UPS FROM LIMP FALLS (`judgeGetUpsFromFalls`, `limpFallsClip`): 32 seeded
+  limp falls off the first judged clip's standing frames, on in tonight's get-up run and in every `--judge-saved`.
+  THE BASELINE, last night's N14-2 policy on the fixed probes: 0 of 32 stood from lying (its roots never above
+  0.33 m), 0 of 32 from the falls - where two of the four kept bodies were THROWN 2 m UP. OPEN: why - the servo on a
+  limp pose, joints left past their ranges snapped back? To look at with the captures (g2_view/n14_2_final). Tonight's
+  trainer (sha256 8a09f997...) gated again 16:35-16:41: the three unchanged runs equal to the morning's, the get-up
+  run whole; the get-up run first in the queue (Simon: "(a) Get-up first").
+
+- Dec 20, 17:24: THE LIMP FALLS' 2 m LAUNCHES, EXPLAINED: a limp fall twists 20 to 23 of Geno's balls out of the
+  rotation boxes the get-up clip makes, the worst by 3.2 to 3.5 rad (the falls test's report, `-Dtest-report`) - poses
+  no body holds; a pose command is always a place inside its box, so any command snaps those balls back, and the body
+  is thrown. The falls probe is OFF in tonight's get-up run (`getup_fall_rollouts = 0`; its dry run on tonight's
+  trainer whole). NEXT (GU3's first item, finished): each limp fall's balls eased into the training boxes before its
+  start (`rbt.ballTargetInBox`), its test asserting no ball outside; then the night's saved policy judged from them.
 

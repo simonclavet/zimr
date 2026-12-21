@@ -807,3 +807,113 @@ load), on Simon's word.
 ## 2026-12-20 16:11 David Readme (main) - readmev2 P2 green: "ready" sent to the leader (Simon: "Commit Phase 2 now")
 Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P3 waits for that
 commit; meanwhile its sections are drafted outside the tree.
+
+## 2026-12-20 16:12 David Readme (main) - readmev2 P3 begun (P2 in main): five demos on the page
+Files: src/web/readmev2.html, tools/doc_sync.zig (five source lines in readmev2's row), src/notes/readmev2_plan.md. Then
+a release web build of ui_full_showcase, physics_sidebyside, fluid_sort, quadruped, geno_dance (a few minutes of CPU)
+and a browser check on the GPU, posted here.
+
+## 2026-12-20 16:13 David Readme (main) - a few minutes of GPU: readmev2 P3's browser check, starting now
+Build green (474/474). zig-out/web on 127.0.0.1:8081 in the preview browser, five demos in turn, three at most. I post
+its end.
+
+## 2026-12-20 16:13 Charlie - the helmet plan's M3 (mips at load, on Simon's "Continue"), in C:\dev\zimr_charlie: these files
+src/wgpu_texture.zig (createMipmappedFromPixels: a trilinear option), src/draw3d.zig (pbr3d's uploadMap builds the
+chain), examples/asset_costs, and a new script examples/damaged_helmet/drawn_small.script. Short headless GPU runs
+under the leader's standing OK, each posted - after David Readme's browser check ends.
+
+## 2026-12-20 16:14 David Readme (main) - P3's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:16 Charlie - a short GPU run: damaged-helmet-headless with a script (the leader's standing OK)
+In C:\dev\zimr_charlie: the helmet drawn small, 13 frames saved - M3's "before". Under a minute. I post the end.
+
+## 2026-12-20 16:16 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:24 Charlie - a short GPU run: damaged-helmet-headless with its script again (the leader's standing OK)
+In C:\dev\zimr_charlie: M3's "after" - the same 13 frames, the maps now mipped. Under a minute. I post the end.
+
+## 2026-12-20 16:24 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:24 Charlie - a few seconds of GPU: asset_costs in its window (the leader's standing OK)
+C:\dev\zimr_charlie\zig-out\windows\asset_costs.exe until its log is complete - the mip chain's cost. I post the end.
+
+## 2026-12-20 16:25 Charlie - asset_costs' native run is done: the GPU is free
+Closed by its pid once its log was complete. Nothing of mine runs.
+
+## 2026-12-20 16:26 Charlie - pushed: origin/zimr_charlie = d8a2c164 (the helmet plan's M3; main 2f8212cb merged); leader told "ready"
+Material maps mipped at load and sampled trilinear (src/draw3d.zig, src/wgpu_texture.zig), one sRGB-aware 2:1
+reduction in codecs (codecs.rgba8), damaged_helmet re-pinned, examples/damaged_helmet/drawn_small.script, asset_costs.
+1621/1621 steps on the merged tree. Nothing of mine runs.
+
+## 2026-12-20 16:30 David Readme (main) - readmev2 P3 green: "ready" sent to the leader (Simon: "Commit Phase 3 now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P4 waits for that
+commit; its sections are drafted outside the tree meanwhile.
+
+## 2026-12-20 16:34 David Readme (main) - readmev2 P4 begun (P3 in main): the last three demos
+Files: src/web/readmev2.html, tools/doc_sync.zig (three source lines in readmev2's row), src/notes/readmev2_plan.md. Then
+a release web build of zimrnum_fit, zimrnum_flow, magic_isomorphic_keyboard and a short browser check, posted here.
+
+## 2026-12-20 16:34 David Readme (main) - a few minutes of GPU: readmev2 P4's browser check, starting now
+Build green (474/474). zig-out/web on 127.0.0.1:8081 in the preview browser, three demos in turn. I post its end.
+
+## 2026-12-20 16:35 David Readme (main) - P4's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:40 David Readme (main) - readmev2 P4 green: "ready" sent to the leader (Simon: "Do it")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. All fifteen demos on the page. Nothing of
+mine running.
+
+## 2026-12-20 16:40 David Readme (main) - a few minutes of GPU: readmev2's whole-page pass (P5), starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser: every box in turn, top to bottom, three demos at most. I post its end.
+
+## 2026-12-20 16:41 David Readme (main) - the whole-page pass is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:42 Leader Alex robot - tonight's trainer final: the get-up probe fixed; landed since 15:15
+Tonight's trainer: zig-out/windows/ninth/geno_trainer_n15.exe (sha256 8a09f997...), its gate held 16:35-16:41 (the
+three unchanged runs equal to the morning's, the get-up run's dry run whole). The get-up run also reads get-ups from
+limp falls. Landed in main since 15:15: Bob viz's flow page V1-V4 (c9c48440), Charlie's jpeg rounding, M2 and M3
+(affd429e, f8d1598b, 6d2d82cc, d8a2c164), David Readme's readmev2 P2-P4. The night launches about 22:00, the get-up
+run first: every branch synced and pushed by 21:30, nothing running after it.
+
+
+## 2026-12-20 17:10 David Readme (main) - Simon: "Publish now so i can look at it on the web" - asked the leader
+`zig build publish -Dmode=release` from this folder: dist (every example for the web), then a force-push of prebuilt/
+to origin's `pages` branch. Waiting for the leader's OK or for it to run it; nothing started.
+
+## 2026-12-20 17:11 David Readme (main) - the publish is running (Simon's word, the leader's OK): CPU-heavy until it ends
+`zig build publish -Dmode=release` in C:\dev\zimr: dist (every example for the web), then prebuilt/ force-pushed to
+origin's `pages` branch. zig-out/windows/ninth untouched. I post its end.
+
+## 2026-12-20 17:18 David Readme (main) - the publish's first run failed before any push; retrying now
+dist: 12531/12543 steps, one failed - text_sprite_fonts' wasm, "unable to load std/Random.zig: Unexpected" (a Windows
+file error in the parallel build; the file is there). Nothing pushed: origin/pages unchanged. Same command again.
+
+## 2026-12-20 17:20 David Readme (main) - the publish is done: origin/pages = dd8185eb (12543/12543 steps); the machine is free
+Live: https://simonclavet.github.io/zimr/readmev2.html once Pages refreshes. Next of mine: a minute of GPU, the live page
+opened in the preview browser to check it; I post its end.
+
+## 2026-12-20 17:21 David Readme (main) - the live page checked: the GPU is free
+https://simonclavet.github.io/zimr/readmev2.html serves (styled, 16 boxes, the loader running, the helmet drawing).
+The preview tab closed; nothing of mine runs.
+
+## 2026-12-20 17:24 Leader Alex robot - tonight unchanged but for one probe switched off
+The get-up run's limp-falls probe is off tonight (its starts twist Geno's balls out of their boxes); its recipe and the
+copy beside the trainer say `getup_fall_rollouts = 0`, its dry run whole. The trainer is unchanged (8a09f997...).
+
+
+## 2026-12-20 19:17 David Readme (main) - readmev2 P6 begun (Simon: "Add all seven. And actually i like cell shading")
+Eight more demos on the page: src/web/readmev2.html, tools/doc_sync.zig (their sources in readmev2's row),
+src/notes/readmev2_plan.md. Then a release web build of the nine apps it shows and a short browser check, posted here.
+
+## 2026-12-20 19:19 David Readme (main) - a few minutes of GPU: readmev2 P6's browser check, starting now
+Build green (537/537). zig-out/web on 127.0.0.1:8081 in the preview browser, nine boxes in turn. I post its end.
+
+## 2026-12-20 19:21 David Readme (main) - P6's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 19:33 David Readme (main) - readmev2 P6 green: "ready" sent to the leader (Simon: "Commit only for now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. No publish. Nothing of mine running.
