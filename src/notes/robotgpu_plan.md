@@ -542,8 +542,8 @@ and by a button (the trainer's push: a speed in a direction).
      for policies, its files kept in the tree as the baked clips are; about 3 MB each in f32: the page grows by that,
      2.4 MB to about 8.4 MB with two) - offline and in the single-file page too; not (b), fetched from beside the page,
      nor (c), picked on the phone from a file.
-  P3 F32 OR F16: (a) f32 as trained - bit for bit the judge's (PREFERRED while it is checked); (b) f16, half the size,
-     checked by tolerance.
+  P3 F32 OR F16 - DECIDED Dec 21 (Simon: "f32 as trained"): (a) f32 as trained, bit for bit the judge's; not (b),
+     f16 at half the size.
   P4 THE CHUNK's THREAD, by PH0's numbers: (a) the main thread when a chunk fits the frame - no lag (PREFERRED); (b) a
      worker (`jobs.zig`), the chunk a frame late.
 
