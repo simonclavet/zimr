@@ -2459,7 +2459,8 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
 }
 
 /// THE HAND, each frame before the camera moves (`Hold`): a press of the pointer on the character - one finger, the
-/// panel not under it - takes hold of the body under it, measuring the point's mass there (`rbt.pointMass`); while
+/// panel not under it - takes hold of the body under it, measuring the point's mass there (`lab.grabbedPointMass`,
+/// which leaves him whole for his next decision); while
 /// held, the pointer's ray through the hand's plane is the pull's target, given to the show's fleet
 /// (`robot_track.Fleet.pulls`), which pulls at every physics step; the pointer up or a second finger down lets go.
 /// `camera` is the one the frame's picture was drawn with, the pointer's ray its own.
@@ -2494,7 +2495,7 @@ fn updateHold(s: *State, f: *z.Frame, camera: Camera3D, panel_has_pointer: bool)
     const pick: Pick = pickCharacter(model, data, ray) orelse return;
     const body_rotation: Quat = data.body_orientations[pick.body];
     const point_local: Vec = rotate(conjugate(body_rotation), pick.point - data.body_positions[pick.body]);
-    const point_mass: f32 = rbt.pointMass(model, data, pick.body, pick.point, s.hold_jacobian, s.hold_column);
+    const point_mass: f32 = lab.grabbedPointMass(model, data, pick.body, pick.point, s.hold_jacobian, s.hold_column);
     // The hand's plane faces the camera: its normal the camera's line of sight, in the robot's world.
     const line_of_sight: Vec = normalize3(zUpOf(camera.target - camera.position));
     const hold: Hold = .{

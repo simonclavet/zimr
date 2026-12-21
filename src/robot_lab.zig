@@ -14801,6 +14801,24 @@ pub const PolicyDecider = struct {
     }
 };
 
+/// THE MASS A HAND FEELS AT `point` OF BODY `body` OF A CHARACTER THE SIMULATION GOES ON STEPPING (`rbt.pointMass`,
+/// with its scratch `jacobian` and `column`): the measure factors his mass matrix afresh, which leaves his `d` at the
+/// position stage (`rbt.factorM`), so he is brought forward again before it returns - whatever reads him next, a
+/// chunk's `robot_track.stateOf` first, finds every stage current. (Dec 21, the page's grab on Simon's phone: "stateOf
+/// needs the velocity stage, but this Data is only at .position".)
+pub fn grabbedPointMass(
+    m: *const rbt.Model,
+    d: *rbt.Data,
+    body: u32,
+    point: Vec,
+    jacobian: []Vec,
+    column: []f32,
+) f32 {
+    const point_mass: f32 = rbt.pointMass(m, d, body, point, jacobian, column);
+    rbt.forward(m, d);
+    return point_mass;
+}
+
 /// A DYNAFLOW+ POLICY SHOWN (robotgpu_plan.md 4.9, PH2): its characters on the judge's own fleet - the run's options
 /// (`robot_dynaflow_trainer.Player.fleetOptions`) made a judge's (`robot_track.judgeOptions`: no shoves, no noise; its
 /// task the judge's, an episode ending at a fall), each started where `Judging` starts one - the policy's chunk actor

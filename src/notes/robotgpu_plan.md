@@ -1906,3 +1906,12 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   builds Geno as the page does. THE LEVER IS TONIGHT's: the pushes (N16-1, N16-2) and the recovery probe on in every
   run; tomorrow the shove probe on the night's players beside this reading.
 
+- Dec 21, 14:44: THE PHONE's ASSERT FOUND - THE PAGE's GRAB. Simon's photo ("stateOf needs the velocity stage, but
+  this Data is only at .position", repeated): a press on Geno measures the point's mass (`rbt.pointMass`), which
+  factors his mass matrix afresh on the fleet's own Data and leaves it at the position stage (`rbt.factorM`); when the
+  next decision draws a chunk before a physics step has brought him whole again, the sampler's `stateOf` fails. Fixed:
+  `lab.grabbedPointMass` measures, then brings him forward again; the page's hand calls it. Checked in the player's
+  test (a grab on the rising show leaves every stage current, then a chunk is drawn) - RED without the forward, on the
+  test's own line. The published page still has it: it goes with the next publish. ALSO MEASURED: free play from the
+  shove on is worse than tracking (unshoved, it falls within 7 s, 8 of 8) - no "stumble mode" on the page from it.
+

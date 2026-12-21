@@ -55,6 +55,7 @@ const nan = zm.nan;
 const isNan = zm.isNan;
 const splat = zm.splat;
 const _f32 = zm._f32;
+const _u32 = zm._u32;
 const pow = zm.pow;
 const pi = zm.pi;
 
@@ -4244,6 +4245,22 @@ test "robot_dynaflow_trainer: a player's file plays the judge's chunks, to the b
     const stored_frame: usize = rising_show.resume_frames[rising_show.resume_frames.len / 2];
     rising_fleet.startAt(0, 0, stored_frame);
     try expectEqual(stored_frame, rising_show.nearestResumeFrame(0));
+    // THE PAGE's HAND (`lab.grabbedPointMass`; Dec 21, the page's grab on Simon's phone: "stateOf needs the velocity
+    // stage, but this Data is only at .position"): the point mass a grab measures on him leaves his state whole - every
+    // stage current, as the chunk his next decision draws reads it - where `rbt.pointMass` alone leaves the position
+    // stage.
+    const grabbed: *rbt.Data = &rising_fleet.data[0];
+    rbt.forward(model, grabbed);
+    const hand_jacobian: []Vec = try arena.alloc(Vec, model.dof_count);
+    const hand_column: []f32 = try arena.alloc(f32, model.dof_count);
+    const grabbed_body: u32 = _u32(rising_fleet.root);
+    const grabbed_point: Vec = grabbed.body_positions[grabbed_body];
+    const grabbed_mass: f32 =
+        lab.grabbedPointMass(model, grabbed, grabbed_body, grabbed_point, hand_jacobian, hand_column);
+    try expect(grabbed_mass > 0);
+    try expect(grabbed.stage.atLeast(.velocity));
+    try expect(rising_show.drawsChunkNext(0));
+    rising_show.decide();
     // THE GIVE-UP (`Rising.give_up_decisions`): knocked down again and down a whole watch without standing, its
     // episode begins again, tracking, and the give-up is counted.
     rising_show.fleet.push(0, 6.0, 0.3);
