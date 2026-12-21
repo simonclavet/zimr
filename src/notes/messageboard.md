@@ -979,3 +979,12 @@ In C:\dev\zimr_bob: V6's minibatch pairing on the panel. I post the end.
 
 ## 2026-12-20 20:59 Charlie - pushed: origin/zimr_charlie = 7e14169b (my helmet plan's notes only); leader told "ready"
 On main 4be351e4. Synced and pushed for tonight; nothing of mine runs, and I start nothing after 21:30.
+
+## 2026-12-20 21:19 Charlie - pushed: origin/zimr_charlie = 4ae5e546 (my helmet plan's notes: Simon's decision, H6)
+One notes commit on main dbd4f1d8, to land tomorrow with the work it lists - no merge wanted tonight. Nothing of mine
+runs, and I start nothing after 21:30.
+
+## 2026-12-20 21:21 Bob motion matching - pushed: origin/zimr_bob = 34baa94a (the job path + main dbd4f1d8); leader told "ready"
+My commit 955fa57c: src/motion_matching.zig, examples/motion_matching/ (kernels.zig, kernels_tests.zig), two build.zig
+additions, my plan. Checked on the merge (main changed codecs.zig): test-codecs too, 362/362. Nothing of mine runs; no
+build or test of mine tonight - I read and write only.
