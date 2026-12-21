@@ -1933,3 +1933,14 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   DynaFlow+ in N16 learns from the same gradient over its window (32 decisions there, 33 here - 11 chunks of 3):
   tonight asks whether its flow policy learns what the plain policy did, at equal hours.
 
+- Dec 21, 16:14: PUBLISHED (Simon: "Publish as soon as possible. Make sure all agents have pushed and are synched.
+  Make sure the thumbnails for the gallery are generated"). Main 90bdbab2 with everything finished: 85bcc79c (the
+  raytracer, pushed from elsewhere), zimr_charlie b75f732b (S6 and the claude.md/AGENTS.md rule), Bob's MM3; MM4, Bob
+  viz's line and David's readmev2 wait for Simon in their sessions. From a clean checkout: pages 2f11a690 - 339 pages,
+  336 thumbnails made today by `gallery-shots` (the morning's publish, from a fresh worktree, had none: `dist` mirrors
+  zig-out/web/, shots/ included). geno_lab there: rises when down, the nearest resume, the give-up, the grab fixed -
+  checked live (the new panel; three drags, no assert). Two examples failed their shots: composer_drum (a native-only
+  compile error, fixed in 24b1ca24) and robot_3d, BROKEN IN EVERY RELEASE BUILD since 7f0fd8df at the latest (natively
+  "switch on corrupt value" at model build, on the web a black page with "factorM: pivot 26 is -nan"; Debug clean) -
+  not fixed, its bisect a task of its own; its thumbnail Nov 22's.
+
