@@ -40,12 +40,14 @@ const poison_length: usize = @max(zn_mlp.acts_len, zn_mlp.dacts_len, zn_mlp.conf
 /// One training a check runs: the network and how it learns, the pairing, and the chunk of the field its jobs read
 /// after their steps - Adam over tanh with pairs at random, SGD with momentum over relu with sorted pairs, each by flow
 /// matching, by iMF and by the original MeanFlow (a share of a quarter, and c at 0.1), and outputting landings - JiT's
-/// loss, DynaFlow+'s, pMF's, MeanFlow's: each of the header's choices both ways. Flow matching's cases read a chunk
-/// past the first; the mean flows' a line of the jumps' block, a line of the chord's, jumping to the checks' chord
-/// end (`network.fieldLine`), and a line of the jumps' triangle, read at the places the payload carries.
+/// loss, DynaFlow+'s, pMF's, MeanFlow's: each of the header's choices both ways - and pairs by rank within groups of 16
+/// and of 64 rows, minibatch OT (the plan's 10.7), the second a mean flow's. Flow matching's cases read a chunk past
+/// the first; the mean flows' a line of the jumps' block, a line of the chord's, jumping to the checks' chord end
+/// (`network.fieldLine`), and a line of the jumps' triangle, read at the places the payload carries.
 const Case = struct {
     settings: network.Settings,
     pairs_are_sorted: bool,
+    pair_group_size: u32 = 1,
     chunk: u32,
 };
 
@@ -106,6 +108,13 @@ const cases = [_]Case{
         .chunk = chord_chunk,
     },
     .{ .settings = meanFlowOf(tanh_with_adam, .improved_mean_flow), .pairs_are_sorted = true, .chunk = triangle_chunk },
+    .{ .settings = tanh_with_adam, .pairs_are_sorted = false, .pair_group_size = 16, .chunk = 1 },
+    .{
+        .settings = meanFlowOf(relu_with_sgd, .improved_mean_flow),
+        .pairs_are_sorted = false,
+        .pair_group_size = 64,
+        .chunk = jumps_chunk,
+    },
 };
 
 /// THE TRIANGLE's START PLACES A PAYLOAD CARRIES: each telling its start and its rank, k + i / 100 for place i of
@@ -134,6 +143,7 @@ fn caseHeader(
         .starts_fresh = starts_fresh,
         .steps_taken = steps_taken,
         .pairs_are_sorted = check_case.pairs_are_sorted,
+        .pair_group_size = check_case.pair_group_size,
         .chunk = check_case.chunk,
         .chord_end_row = chord_end_row,
     };
@@ -231,6 +241,7 @@ test "zimrnum_flow's job: its steps and its chunk are the trainer's own on the t
         const start_places: [network.triangle_start_place_count]f32 = tellingStartPlaces();
         trainer.setTriangleStartPlaces(&start_places);
         trainer.pairs_are_sorted = check_case.pairs_are_sorted;
+        trainer.pair_group_size = check_case.pair_group_size;
         trainer.next_chunk = check_case.chunk;
         trainer.chord_end_row = chord_end_row;
         const direct_chunk: u32 = trainer.recordBatch(step_count);

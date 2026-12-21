@@ -1532,3 +1532,76 @@ test "the training set's exact field lands its dots on the set's points, where t
     }
     try expect(shares_are_as_said);
 }
+
+test "minibatch OT's pairs: a group of one is the pair at random, draw for draw; a group pairs its own draws by rank" {
+    // The plan's 10.7: `counting.minibatchPairs` against the page's pair at random written out - a noise, then a share,
+    // the drawing at the share - from a second generator of the same seed: a group of one the same numbers; a group of
+    // 64 the same 64 noises and 64 draws, each put in order, the k-th noise with the k-th draw.
+    const quantile_table: QuantileTable = .of(try twoBumpsMixture());
+    var generator: Random.DefaultPrng = .init(17);
+    var written_generator: Random.DefaultPrng = .init(17);
+    const random: Random = generator.random();
+    const written_random: Random = written_generator.random();
+    var noise: [1]f64 = undefined;
+    var data_x: [1]f64 = undefined;
+    for (0..100) |_| {
+        counting.minibatchPairs(random, &quantile_table, &noise, &data_x);
+        const written_noise: f64 = written_random.floatNorm(f64);
+        const written_data_x: f64 = quantile_table.draw(written_random.float(f64));
+        try expect(noise[0] == written_noise);
+        try expect(data_x[0] == written_data_x);
+    }
+    var noises: [64]f64 = undefined;
+    var data_xs: [64]f64 = undefined;
+    counting.minibatchPairs(random, &quantile_table, &noises, &data_xs);
+    var written_noises: [64]f64 = undefined;
+    var written_shares: [64]f64 = undefined;
+    for (&written_noises, &written_shares) |*written_noise, *written_share| {
+        written_noise.* = written_random.floatNorm(f64);
+        written_share.* = written_random.float(f64);
+    }
+    sortSlice(f64, &written_noises, {}, std.sort.asc(f64));
+    sortSlice(f64, &written_shares, {}, std.sort.asc(f64));
+    for (noises, data_xs, written_noises, written_shares) |group_noise, group_data_x, written_noise, written_share| {
+        try expect(group_noise == written_noise);
+        try expect(group_data_x == quantile_table.draw(written_share));
+    }
+}
+
+/// COUNTING BY MINIBATCH OT, measured Dec 20 on two bumps with a million pairs: its field's gap to the sorted
+/// pairing's exact field 0.85 at B = 1, 0.39 at 4, 0.18 at 16 and 0.089 at 64 - about 1 / sqrt(B) - where the sorted
+/// pairs, counted, leave 0.025, counting's own noise. The bar at 64 is 0.15.
+const minibatch_sorted_gap_bar: f64 = 0.15;
+
+test "counting by minibatch OT tends to the sorted pairing's field as its groups grow" {
+    // The plan's 10.7: a million pairs counted in groups of B (`counting.minibatchPairs`), each B's field against the
+    // sorted pairing's exact one (`exact.computeSortedRows`, from the drawing's closed forms): its gap shrinking at
+    // every B from 1 to 64, and at 64 under the bar - a tenth of the pairs at random's.
+    const mixture: Mixture = try twoBumpsMixture();
+    const tables: *exact.Tables = try freshTables(mixture);
+    defer testing_allocator.destroy(tables);
+    const sorted: *exact.Tables = try sortedTablesOf(tables);
+    defer testing_allocator.destroy(sorted);
+    const quantile_table: QuantileTable = .of(mixture);
+    const table: *counting.Table = try emptyCountingTable();
+    defer testing_allocator.destroy(table);
+    var noises: [64]f64 = undefined;
+    var data_xs: [64]f64 = undefined;
+    var gap_before: f64 = inf(f64);
+    for ([_]usize{ 1, 4, 16, 64 }) |group_size| {
+        table.clear();
+        var generator: Random.DefaultPrng = .init(13);
+        const random: Random = generator.random();
+        var pairs_counted: usize = 0;
+        while (pairs_counted < 1_000_000) : (pairs_counted += group_size) {
+            counting.minibatchPairs(random, &quantile_table, noises[0..group_size], data_xs[0..group_size]);
+            for (noises[0..group_size], data_xs[0..group_size]) |noise_x, data_x| {
+                table.splatPair(noise_x, data_x);
+            }
+        }
+        const sorted_gap: f64 = counting.fieldGap(table, sorted);
+        try expect(sorted_gap < gap_before);
+        gap_before = sorted_gap;
+    }
+    try expect(gap_before < minibatch_sorted_gap_bar);
+}

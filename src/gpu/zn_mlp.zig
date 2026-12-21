@@ -564,7 +564,8 @@ pub const Params = extern struct {
     // where the blocked forward computes its linear part's move along its inputs' move - no bias, each input's move
     // times the input affine's scale alone - its activation then linear (`act`, the caller's); 0, the forward itself.
     // The simple `dense_fwd` does not read it. Then THE LINE FLOW's PAIRING (`line_flow_rows`): 1 where a noise is
-    // paired with its own landing, 0 where with a draw of its own. Then THE LINE FLOW's TARGET (`line_flow_rows`): 0
+    // paired with its own landing, 0 where with a draw of its own - and from 2 up, B: noises and draws paired by rank
+    // within groups of B rows, minibatch OT (`lineFlowGroupSize`). Then THE LINE FLOW's TARGET (`line_flow_rows`): 0
     // the pair's velocity, x1 - x0; 1 its data x1 - the landing an x-predicting network is taught (DynaFlow+'s
     // X1-hat; zimrnum_flow's plan, 1.12). Then THE MEAN FLOW's DIRECTION's SOURCE (`mean_flow_tangent_rows`): 0 the
     // network's own velocity, the boundary pass's - iMF's; 1 each jump row's own straight velocity, its target - the
@@ -8945,37 +8946,107 @@ inline fn lineFlowRow(row: u32) MeanFlowRow {
     return flow_row;
 }
 
-/// THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8 and 4.9), ONE THREAD PER TRAINING ROW: flow matching's
-/// pairs of the noise and a one-dimensional drawing, laid on the device so that a step needs no upload. The noise
-/// x0 ~ N(0, 1); its partner x1 the drawing's quantile table (`lineFlowQuantile`) at a uniform share - or, where
-/// `line_flow_sorted` is 1, at Phi(x0), the noise's own landing; the time t and the jump h the row's (`lineFlowRow`):
-/// uniform and none, or a mean flow's. The row's inputs at acts `y_off`, `line_flow_row_width` a row:
-/// x_t = (1 - t) x0 + t x1, on the pair's straight path, then t, then h; its target at acts `t_off` - the pair's
-/// velocity x1 - x0, or where `line_flow_target` is 1 its data x1, the landing (x-prediction). In a mean flow's batch
-/// (`flow_mean` 1) also each row's velocity x1 - x0 at dacts `dy_off`, where `mean_flow_gradient` reads its target,
-/// and its data x1 at acts `z_off`, finite where `mean_flow_tangent_rows` reads a row's code (`codePathPoint`, times
-/// the path scale's slope - 0 for these rows, and 0 times a NaN is a NaN). Each draw has a sub-seed of `lat_seed` of
-/// its own, clear of the robot flow's 0 to 6: 7 the noise, 8 the share, 9 the time.
-pub fn line_flow_rows(id: u32) void {
-    if (id >= params.rows) {
-        return;
-    }
-    const noise: f32 = latGaussian(latStepSeed(params.lat_seed, 7), id, 0);
-    const is_sorted: bool = params.line_flow_sorted != 0;
-    const share: f32 = if (is_sorted) normalShare(noise) else latUniform(latStepSeed(params.lat_seed, 8), id);
-    const data: f32 = lineFlowQuantile(share);
-    const line_row: MeanFlowRow = lineFlowRow(id);
-    const row_start: u32 = params.y_off + id * line_flow_row_width;
+/// THE LINE FLOW's GROUP SIZE, B (zimrnum_flow's plan, 10.4.5 and 10.7, D37): `line_flow_sorted` read past its first
+/// two values - from 2 up, the size of the groups of rows whose noises and draws `line_flow_rows` pairs by rank; 0, a
+/// draw of a row's own, and 1, the sorted pairing, are groups of one.
+fn lineFlowGroupSize() u32 {
+    return @max(params.line_flow_sorted, 1);
+}
+
+/// WHERE ROW `row` KEEPS ITS NOISE while its group is paired (`line_flow_rows`): the place of its inputs' h, laid last.
+fn lineFlowNoisePlace(row: u32) u32 {
+    return params.y_off + row * line_flow_row_width + 2;
+}
+
+/// WHERE ROW `row` KEEPS ITS PARTNER x1 once found (`line_flow_rows`): the place of its inputs' x_t, laid last.
+fn lineFlowPartnerPlace(row: u32) u32 {
+    return params.y_off + row * line_flow_row_width;
+}
+
+/// ROW `row` OF THE LINE FLOW LAID from its noise x0 and its partner x1 (`line_flow_rows`): its inputs at acts `y_off`
+/// - x_t = (1 - t) x0 + t x1, then t, then h (`lineFlowRow`) - its target at acts `t_off`, and in a mean flow's batch
+/// its velocity at dacts `dy_off` and its data at acts `z_off`.
+fn layLineFlowRow(row: u32, noise: f32, data: f32) void {
+    const line_row: MeanFlowRow = lineFlowRow(row);
+    const row_start: u32 = params.y_off + row * line_flow_row_width;
     b_acts[row_start] = (1.0 - line_row.time) * noise + line_row.time * data;
     b_acts[row_start + 1] = line_row.time;
     b_acts[row_start + 2] = line_row.jump;
     const velocity: f32 = data - noise;
     const is_landing_target: bool = params.line_flow_target != 0;
-    b_acts[params.t_off + id] = if (is_landing_target) data else velocity;
+    b_acts[params.t_off + row] = if (is_landing_target) data else velocity;
     const is_a_mean_flow: bool = params.flow_mean != 0;
     if (is_a_mean_flow) {
-        b_dacts[params.dy_off + id] = velocity;
-        b_acts[params.z_off + id] = data;
+        b_dacts[params.dy_off + row] = velocity;
+        b_acts[params.z_off + row] = data;
+    }
+}
+
+/// THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8, 4.9 and 10.7), ONE THREAD PER GROUP OF ROWS: flow
+/// matching's pairs of the noise and a one-dimensional drawing, laid on the device so that a step needs no upload. The
+/// noise x0 ~ N(0, 1), a row's own draw; its partner x1 the drawing's quantile table (`lineFlowQuantile`) at a share -
+/// where `line_flow_sorted` is 1, Phi(x0), the noise's own landing, a row a thread; otherwise drawn uniformly, one a
+/// row, in groups of B rows (`lineFlowGroupSize`), each row taking the group's share of its noise's rank among the
+/// group's noises: pairs sorted within the group, minibatch optimal transport - which in one dimension is a sort - and
+/// with B = 1, a row's own share, the independent pairing, its numbers the same bit for bit. The time t and the jump h
+/// the row's (`lineFlowRow`): uniform and none, or a mean flow's. Laid by `layLineFlowRow`: the row's inputs at acts
+/// `y_off`, `line_flow_row_width` a row - x_t = (1 - t) x0 + t x1, on the pair's straight path, then t, then h; its
+/// target at acts `t_off` - the pair's velocity x1 - x0, or where `line_flow_target` is 1 its data x1, the landing
+/// (x-prediction). In a mean flow's batch (`flow_mean` 1) also each row's velocity x1 - x0 at dacts `dy_off`, where
+/// `mean_flow_gradient` reads its target, and its data x1 at acts `z_off`, finite where `mean_flow_tangent_rows` reads
+/// a row's code (`codePathPoint`, times the path scale's slope - 0 for these rows, and 0 times a NaN is a NaN). While a
+/// group is paired, its draws wait in its own rows' places - each noise at h, each share at the target - which no other
+/// thread touches; the shares are put in order there by insertion, as `running_scale_update` sorts, B being at most
+/// 64. Each draw has a sub-seed of `lat_seed` of its own, clear of the robot flow's 0 to 6: 7 the noise, 8 the share, 9
+/// the time.
+pub fn line_flow_rows(id: u32) void {
+    const noise_seed: u32 = latStepSeed(params.lat_seed, 7);
+    const is_sorted: bool = params.line_flow_sorted == 1;
+    if (is_sorted) {
+        if (id >= params.rows) {
+            return;
+        }
+        const own_noise: f32 = latGaussian(noise_seed, id, 0);
+        layLineFlowRow(id, own_noise, lineFlowQuantile(normalShare(own_noise)));
+        return;
+    }
+    const group_size: u32 = lineFlowGroupSize();
+    const first_row: u32 = id * group_size;
+    if (first_row >= params.rows) {
+        return;
+    }
+    const end_row: u32 = @min(first_row + group_size, params.rows);
+    const share_seed: u32 = latStepSeed(params.lat_seed, 8);
+    var row: u32 = first_row;
+    while (row < end_row) : (row += 1) {
+        b_acts[lineFlowNoisePlace(row)] = latGaussian(noise_seed, row, 0);
+        b_acts[params.t_off + row] = latUniform(share_seed, row);
+    }
+    var sorted_end: u32 = first_row + 1;
+    while (sorted_end < end_row) : (sorted_end += 1) {
+        const inserted: f32 = b_acts[params.t_off + sorted_end];
+        var position: u32 = sorted_end;
+        while (position > first_row and b_acts[params.t_off + position - 1] > inserted) : (position -= 1) {
+            b_acts[params.t_off + position] = b_acts[params.t_off + position - 1];
+        }
+        b_acts[params.t_off + position] = inserted;
+    }
+    // Each row's partner: the drawing at the share of its noise's rank - two equal noises ranked by their rows.
+    row = first_row;
+    while (row < end_row) : (row += 1) {
+        const noise: f32 = b_acts[lineFlowNoisePlace(row)];
+        var rank: u32 = 0;
+        var other_row: u32 = first_row;
+        while (other_row < end_row) : (other_row += 1) {
+            const other_noise: f32 = b_acts[lineFlowNoisePlace(other_row)];
+            const is_below: bool = other_noise < noise or (other_noise == noise and other_row < row);
+            rank += @intFromBool(is_below);
+        }
+        b_acts[lineFlowPartnerPlace(row)] = lineFlowQuantile(b_acts[params.t_off + first_row + rank]);
+    }
+    row = first_row;
+    while (row < end_row) : (row += 1) {
+        layLineFlowRow(row, b_acts[lineFlowNoisePlace(row)], b_acts[lineFlowPartnerPlace(row)]);
     }
 }
 

@@ -1389,8 +1389,9 @@ STATUS: FINAL Dec 20 - Simon: "Agree with all six, the plan is final. Don't impl
 procedure: studied, every idea brainstormed (10.2), Claude's preferences given with their reasons (10.3), the design
 (10.4 to 10.7), the stages (10.8). D33 to D38 (10.9) decided by Simon one at a time, the plan revised after each -
 each as Claude recommended. UNDER WAY since Simon's "continue with your plan" (Dec 20): V1 to V4 built, each green,
-and committed on zimr_bob on his "(a) Commit and land" (Dec 20, relayed by the PM); V5 next. (V1 had been built on his
-"Agree, and start V1", relayed through another session, before "Don't implement yet".)
+committed on his "(a) Commit and land" (Dec 20, relayed by the PM) and landed in main (c9c48440); V5 built, green,
+committed on his "Yes land" (Dec 20); V6 next. (V1 had been built on his "Agree, and start V1", relayed through
+another session, before "Don't implement yet".)
 
 ### 10.1 Where it starts
 
@@ -2955,3 +2956,37 @@ D38 THE FLOOR's LESSON - DECIDED Dec 20, (a) (Simon: "say it on the page, leave 
   you see (903 frames); 0 validation errors in each. GATE: lint, test-zimrnum-flow, -network, -job, the page for the
   web - 396/396 steps, 62/62 tests. NEXT: V5, the minibatch pairing's kernel - in src/gpu/zn_mlp.zig, after a word to
   the leader.
+- Dec 20 - V5 DONE: MINIBATCH OT's PAIRS, IN THE KERNEL AND IN COUNTING. THE KERNEL (src/gpu/zn_mlp.zig, the
+  leader's OK: the page's own `line_flow_rows` and four helpers beside it, no shared helper or other entry point): one
+  thread per group of B rows - B rides in the page's pairing word, `line_flow_sorted`, read past its first two values
+  (`lineFlowGroupSize`: 0 at random and 1 sorted, as before; 2 to 64 the group's size), so the kit's Params keep their
+  layout and only their comment moved. The group's draws wait in its own rows' places - each noise at h, each share at
+  the target, which no other thread touches - the shares put in order by insertion (as `running_scale_update` sorts),
+  and each row, keeping its own noise, takes the drawing at the share of its noise's rank: pairs sorted within the
+  group. A row keeps its noise, so a mean flow's jump rows - the batch's first - draw no lower noises than the rest.
+  No private array, no barrier: the twin runs a kernel's threads one after another, and the kit indexes private arrays
+  only with numbers known at compile time. B = 1 is the same operations in the same order as the kernel before -
+  the pairs at random, bit for bit. THE TRAINER (network.zig): `pair_group_size` beside `pairs_are_sorted`, sent as
+  the word (`pairingWord`); the job's header carries it, refused off 1 to 64. COUNTING (counting.zig):
+  `minibatchPairs` - a group's noises and shares drawn a pair at a time, each put in order, paired by rank; a group of
+  one is the page's pair at random, draw for draw; the page counts in groups, and its pairs on show are one a group
+  at ranks spread across it (a sorted group's first pairs are its lowest). The panel's B is V6's: the page's B is 1
+  until then. MEASURED: a step's pairs keep Spearman's rho = (B - 1) / (B + 1) - within a group the ranks agree, and
+  the k-th of B uniforms lies at k / (B + 1) on average: 12 (E[(k / (B + 1))^2] - 1/4) - 0.29, 0.59, 0.78, 0.88,
+  0.94 and 0.97 at B = 2 to 64 (the formula: 0.33, 0.60, 0.78, 0.88, 0.94, 0.97); over 16 seeds its gap RMS 0.033 at
+  B = 1, 0.014 at 16, 0.007 at 64. Counting a million pairs of two bumps by B, its field's gap to the sorted
+  pairing's exact field 0.85, 0.39, 0.18 and 0.089 at B = 1, 4, 16 and 64 - about 1 / sqrt(B) - where the sorted pairs
+  counted leave 0.025. CHECKS: the kernel on the twin against the pairs written out from each row's own draws - B = 1
+  the independent pairing bit for bit; B = 16 and 64 each group's rows sorted by noise taking the group's own shares
+  in order, every share once; a step of 1,000 rows pairing its last 40 among themselves; the row past the last left
+  as it was - seen to fail with the pairs handed out reversed; the step's rho against its closed form within five of
+  its measured spreads - seen to fail with the groups halved; counting's group of one draw for draw, a group's pairs by
+  rank, and its gap to the sorted field shrinking at every B to under 0.15 at 64 - seen to fail with the draws left
+  unsorted; the job's header with groups of 16 and of 64, a mean flow's. THE KIT's (the leader's list):
+  test-gpu_learn_tests (209 passed, 4 skipped), vk-host-test's kit checks (3/3) and the page's two device checks (the
+  rows kernel at random 9.0e-7 and sorted 8.9e-7 from the twin - and, the leader's OK in its file
+  (`runLineFlowRowsCheck`, tools/vk_host_test.zig), in groups of 64: 9.1e-7, no pair of noises ranked otherwise on the
+  device), zimrnum-fit and zimrnum-flow built, zimrnum-fit's job; the WGSL corpus holds graphics shaders only.
+  Doc-sync regenerated the robot course's quotes of the Params' comment and the kernels' table
+  (src/notes/tutorials/robot-mocap-tutorial.html). NEXT: V6, the panel's B, its readout and the card, catalog and
+  readme for Revision 3.

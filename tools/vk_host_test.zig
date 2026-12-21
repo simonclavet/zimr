@@ -10154,7 +10154,7 @@ const line_flow_seed: u32 = 20261206;
 /// the caller. WHY CURVED AND COARSE: on a straight table every pair of knots, extended, is the same line, so a
 /// device reading the wrong pair would pass; on this curve, knots 1/32 apart, the wrong pair is off by up to 6e-3 -
 /// hundreds of times the bar - where a draw a device rounds differently moves a row by about 1e-6.
-fn lineFlowRowsOn(gpa: Allocator, pipe: *z.Compute(zn_mlp), sorted_flag: u32) ![]f32 {
+fn lineFlowRowsOn(gpa: Allocator, pipe: *z.Compute(zn_mlp), pairing_word: u32) ![]f32 {
     var layout: kit_mlp.KitLayout = .{};
     const table_at: u32 = layout.reserveActs(line_flow_knots);
     const rows_at: u32 = layout.reserveActs(line_flow_rows_checked * zn_mlp.line_flow_row_width);
@@ -10173,7 +10173,7 @@ fn lineFlowRowsOn(gpa: Allocator, pipe: *z.Compute(zn_mlp), sorted_flag: u32) ![
         .count = line_flow_knots,
         .y_off = rows_at,
         .t_off = targets_at,
-        .line_flow_sorted = sorted_flag,
+        .line_flow_sorted = pairing_word,
     };
     pipe.run("line_flow_rows", line_flow_rows_checked);
     // The targets follow the rows in acts, so one range holds everything the kernel laid.
@@ -10185,10 +10185,11 @@ fn lineFlowRowsOn(gpa: Allocator, pipe: *z.Compute(zn_mlp), sorted_flag: u32) ![
     return laid;
 }
 
-/// ZIMRNUM_FLOW's ROWS KERNEL ON THE DEVICE (its plan's S2a): `line_flow_rows` on the device and on the twin from one
-/// table and one seed, at random and sorted, every number it lays compared. Its draws take a logarithm and a cosine,
-/// and its sorted shares an erfc, all of which a device may round differently in the last bit, so the measure is the
-/// kit's relative gap, not equality. Prints each pairing's gap; returns the largest.
+/// ZIMRNUM_FLOW's ROWS KERNEL ON THE DEVICE (its plan's S2a and 10.7): `line_flow_rows` on the device and on the twin
+/// from one table and one seed, at random, sorted and in groups of 64 - minibatch OT, a thread a group sorting its
+/// shares and ranking its noises - every number it lays compared. Its draws take a logarithm and a cosine, and its
+/// sorted shares an erfc, all of which a device may round differently in the last bit, so the measure is the kit's
+/// relative gap, not equality. Prints each pairing's gap; returns the largest.
 fn runLineFlowRowsCheck(
     gpa: Allocator,
     device: wgpu.DeviceHandle,
@@ -10199,13 +10200,17 @@ fn runLineFlowRowsCheck(
     var twin: z.Compute(zn_mlp) = .initCpu();
     defer twin.deinit();
     var largest_gap: f32 = 0;
-    for ([_]u32{ 0, 1 }) |sorted_flag| {
-        const device_rows: []f32 = try lineFlowRowsOn(gpa, &on_device, sorted_flag);
+    for ([_]u32{ 0, 1, 64 }) |pairing_word| {
+        const device_rows: []f32 = try lineFlowRowsOn(gpa, &on_device, pairing_word);
         defer gpa.free(device_rows);
-        const twin_rows: []f32 = try lineFlowRowsOn(gpa, &twin, sorted_flag);
+        const twin_rows: []f32 = try lineFlowRowsOn(gpa, &twin, pairing_word);
         defer gpa.free(twin_rows);
         const gap: f32 = latent_kit.largestRelativeGap(device_rows, twin_rows);
-        const pairing_name: []const u8 = if (sorted_flag == 1) "sorted" else "at random";
+        const pairing_name: []const u8 = switch (pairing_word) {
+            0 => "at random",
+            1 => "sorted",
+            else => "in groups of 64",
+        };
         print("vk-host-test: zimrnum_flow's rows kernel, pairs {s}: {e:.2}\n", .{ pairing_name, gap });
         largest_gap = @max(largest_gap, gap);
     }
@@ -11490,7 +11495,7 @@ test "zimrnum_fit's device check: a fresh network by SGD agrees with the twin at
     try expect(kitMatches(try runFitDeviceCheck(testing.allocator, opened.device, opened.queue)));
 }
 
-test "zimrnum_flow's rows kernel lays on the device the rows it lays on the twin, at random and sorted" {
+test "zimrnum_flow's rows kernel lays on the device the rows it lays on the twin, at random, sorted and in groups" {
     const timer: TestTimer = .start("zimrnum_flow's rows kernel");
     defer timer.report();
     const opened: TestDevice = try .open();

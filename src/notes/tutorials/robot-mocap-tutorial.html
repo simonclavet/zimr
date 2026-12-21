@@ -26422,7 +26422,8 @@ pub const Params = extern struct {
     // where the blocked forward computes its linear part's move along its inputs' move - no bias, each input's move
     // times the input affine's scale alone - its activation then linear (`act`, the caller's); 0, the forward itself.
     // The simple `dense_fwd` does not read it. Then THE LINE FLOW's PAIRING (`line_flow_rows`): 1 where a noise is
-    // paired with its own landing, 0 where with a draw of its own. Then THE LINE FLOW's TARGET (`line_flow_rows`): 0
+    // paired with its own landing, 0 where with a draw of its own - and from 2 up, B: noises and draws paired by rank
+    // within groups of B rows, minibatch OT (`lineFlowGroupSize`). Then THE LINE FLOW's TARGET (`line_flow_rows`): 0
     // the pair's velocity, x1 - x0; 1 its data x1 - the landing an x-predicting network is taught (DynaFlow+'s
     // X1-hat; zimrnum_flow's plan, 1.12). Then THE MEAN FLOW's DIRECTION's SOURCE (`mean_flow_tangent_rows`): 0 the
     // network's own velocity, the boundary pass's - iMF's; 1 each jump row's own straight velocity, its target - the
@@ -41583,7 +41584,7 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>mean_flow_tangent_rows</code></td><td>THE MEAN FLOW's DIRECTION, ONE THREAD PER (jump row, number of its input row): how each jump row's input moves as its start moves along the path with its landing held - the direction the network's derivative is taken in (<code>kit_mlp.KitSkipNetwork.tangent</code>), d/dt of [c(t) z_t | condition | goal | t | h] with t + h fixed:</td></tr>
 <tr><td><code>mean_flow_gradient</code></td><td>THE MEAN FLOW's LOSS GRADIENT, ONE THREAD PER ROW ("Improved Mean Flows", Geng, Lu, Wu, Shechtman, Kolter and He, 2025).</td></tr>
 <tr><td><code>line_flow_row_width</code></td><td>The line flow's rows are the network's inputs [x_t | t | h]: three numbers a row (<code>line_flow_rows</code>).</td></tr>
-<tr><td><code>line_flow_rows</code></td><td>THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8 and 4.9), ONE THREAD PER TRAINING ROW: flow matching's pairs of the noise and a one-dimensional drawing, laid on the device so that a step needs no upload.</td></tr>
+<tr><td><code>line_flow_rows</code></td><td>THE LINE FLOW's ROWS (examples/zimrnum_flow, its plan's 4.8, 4.9 and 10.7), ONE THREAD PER GROUP OF ROWS: flow matching's pairs of the noise and a one-dimensional drawing, laid on the device so that a step needs no upload.</td></tr>
 <tr><td><code>act_tangent</code></td><td>THE ACTIVATION ALONG A DIRECTION, ONE THREAD PER VALUE (<code>rows</code> x <code>out_dim</code>): a dense layer's move along its input's move is its activation's slope at the forward's sums times its linear part's move, y' = act'(a) a'.</td></tr>
 <tr><td><code>landing_time_floor</code></td><td>THE FLOOR UNDER THE TIME LEFT, 1 - s, where a landing is read as a velocity (x-prediction; zimrnum_flow's plan, 1.12): (x_hat - z) / (1 - s) has no limit at the data, s = 1; below 1/64 of time left - the finest step zimrnum_flow's sampler takes - the time left is read as 1/64, alike in training and in use.</td></tr>
 <tr><td><code>landing_to_velocity</code></td><td>A LANDING READ AS A VELOCITY, ONE THREAD PER (row, number): x-prediction - DynaFlow+'s X1-hat, pMF's denoised field - the network's output a point on the data's side, x_hat, and the flow's velocity from it, u = (x_hat - z) / (1 - s), the time left floored (<code>rowTimeLeft</code>); in place at acts <code>x_off</code> (packed rows, <code>in_dim</code> numbers a row), the point z and the time s from the row's inputs at acts <code>y_off</code>, <code>stride</code> apart - z its first <code>in_dim</code> numbers.</td></tr>

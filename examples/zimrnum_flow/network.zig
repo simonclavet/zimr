@@ -62,6 +62,9 @@ pub const input_count: u32 = zn_mlp.line_flow_row_width;
 const time_column: u32 = 1;
 /// Pairs drawn a step (the plan's 4.8).
 pub const rows_per_step: u32 = 1024;
+/// MINIBATCH OT's LARGEST GROUP (the plan's 10.7, D37): pairs made by rank within groups of up to 64 rows - past it the
+/// sorted pairing already shows where the pairs tend.
+pub const most_pair_group_size: u32 = 64;
 /// THE GRID the network is read on: the exact tables' step rows by their columns, so that the network's field and the
 /// exact one meet cell for cell - grid row g is step row g / columns, at column g mod columns. The field's first lines
 /// (`fieldLine`).
@@ -861,6 +864,10 @@ pub const Trainer = struct {
     /// Whether a noise is paired with its own landing, T(e) - the sorted pairing (the plan's D7) - rather than with
     /// a draw of its own. Read as each step is recorded.
     pairs_are_sorted: bool,
+    /// Where the pairs are not sorted, the size of the groups of rows whose noises and draws are paired by rank -
+    /// minibatch OT (the plan's 10.7, D37), from 1, a draw of each noise's own, to `most_pair_group_size`. Read as each
+    /// step is recorded.
+    pair_group_size: u32,
     /// The step row the probe's chord ends on, which the chord's block of the field jumps to (`fieldLine`): the
     /// page's, before each batch - r = 0, the one jump, until it says.
     chord_end_row: u32,
@@ -917,6 +924,7 @@ pub const Trainer = struct {
             .gpa = gpa,
             .network = network,
             .pairs_are_sorted = false,
+            .pair_group_size = 1,
             .chord_end_row = exact.step_rows,
             .draw_seed = settings.seed,
             .table_version = null,
@@ -1017,6 +1025,16 @@ pub const Trainer = struct {
         }
     }
 
+    /// THE PAIRING AS THE KIT's ROWS KERNEL READS IT (`zn_mlp.Params.line_flow_sorted`, `lineFlowGroupSize`): 1 for the
+    /// sorted pairing; otherwise the groups' size B from 2 up - and a group of one, the independent pairing, 0.
+    fn pairingWord(trainer: *const Trainer) u32 {
+        if (trainer.pairs_are_sorted) {
+            return 1;
+        }
+        const pairs_are_grouped: bool = trainer.pair_group_size > 1;
+        return if (pairs_are_grouped) trainer.pair_group_size else 0;
+    }
+
     /// ONE STEP's PAIRS, into the open recording (`zn_mlp.line_flow_rows`), laid where the kit's step reads its batch:
     /// the inputs at the batch's inputs, the targets at its targets. Drawn under the step's own number, so that no two
     /// steps draw alike, and a network handed to the other machine goes on drawing as it would have.
@@ -1029,7 +1047,7 @@ pub const Trainer = struct {
             .count = target.quantile_knot_count,
             .y_off = network.inputs_offset,
             .t_off = network.targets_offset,
-            .line_flow_sorted = @intFromBool(trainer.pairs_are_sorted),
+            .line_flow_sorted = trainer.pairingWord(),
             .line_flow_target = @intFromBool(trainer.loss_is_on_landings),
         };
         network.pipe.run("line_flow_rows", rows_per_step);
@@ -1161,7 +1179,7 @@ pub const Trainer = struct {
         pipe.params.t_off = network.targets_offset;
         pipe.params.z_off = regions.data;
         pipe.params.dy_off = regions.targets;
-        pipe.params.line_flow_sorted = @intFromBool(trainer.pairs_are_sorted);
+        pipe.params.line_flow_sorted = trainer.pairingWord();
         pipe.run("line_flow_rows", rows_per_step);
         if (has_jump_rows) {
             const takes_the_boundary_pass: bool = !trainer.direction_is_the_target;
