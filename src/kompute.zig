@@ -29,6 +29,7 @@ const meta = std.meta;
 const builtin = @import("builtin");
 const gpu = std.spirv;
 const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
 
 /// True when compiling for SPIR-V (the GPU dispatch). False for the native CPU
 /// loop. Kernel files comptime-branch on it via the generated helpers below.
@@ -58,6 +59,97 @@ const atomic_semantics: u32 = 0;
 inline fn gpuAtomicAdd(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
     return asm volatile (
         \\%ret = OpAtomicIAdd %u32 %ptr %scope %semantics %val
+        : [ret] "" (-> u32),
+        : [u32] "t" (u32),
+          [ptr] "" (ptr),
+          [scope] "" (atomic_scope),
+          [semantics] "" (atomic_semantics),
+          [val] "" (val),
+    );
+}
+
+/// `OpAtomicISub` on one storage word: subtracts `val`, returns the value before.
+inline fn gpuAtomicSub(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
+    return asm volatile (
+        \\%ret = OpAtomicISub %u32 %ptr %scope %semantics %val
+        : [ret] "" (-> u32),
+        : [u32] "t" (u32),
+          [ptr] "" (ptr),
+          [scope] "" (atomic_scope),
+          [semantics] "" (atomic_semantics),
+          [val] "" (val),
+    );
+}
+
+/// `OpAtomicUMin` on one storage word: stores `min(old, val)`, returns the value before.
+inline fn gpuAtomicMin(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
+    return asm volatile (
+        \\%ret = OpAtomicUMin %u32 %ptr %scope %semantics %val
+        : [ret] "" (-> u32),
+        : [u32] "t" (u32),
+          [ptr] "" (ptr),
+          [scope] "" (atomic_scope),
+          [semantics] "" (atomic_semantics),
+          [val] "" (val),
+    );
+}
+
+/// `OpAtomicUMax` on one storage word: stores `max(old, val)`, returns the value before.
+inline fn gpuAtomicMax(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
+    return asm volatile (
+        \\%ret = OpAtomicUMax %u32 %ptr %scope %semantics %val
+        : [ret] "" (-> u32),
+        : [u32] "t" (u32),
+          [ptr] "" (ptr),
+          [scope] "" (atomic_scope),
+          [semantics] "" (atomic_semantics),
+          [val] "" (val),
+    );
+}
+
+/// `OpAtomicExchange` on one storage word: stores `val`, returns the value before.
+inline fn gpuAtomicExchange(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
+    return asm volatile (
+        \\%ret = OpAtomicExchange %u32 %ptr %scope %semantics %val
+        : [ret] "" (-> u32),
+        : [u32] "t" (u32),
+          [ptr] "" (ptr),
+          [scope] "" (atomic_scope),
+          [semantics] "" (atomic_semantics),
+          [val] "" (val),
+    );
+}
+
+/// `OpAtomicAnd` on one storage word: stores `old & val`, returns the value before.
+inline fn gpuAtomicAnd(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
+    return asm volatile (
+        \\%ret = OpAtomicAnd %u32 %ptr %scope %semantics %val
+        : [ret] "" (-> u32),
+        : [u32] "t" (u32),
+          [ptr] "" (ptr),
+          [scope] "" (atomic_scope),
+          [semantics] "" (atomic_semantics),
+          [val] "" (val),
+    );
+}
+
+/// `OpAtomicOr` on one storage word: stores `old | val`, returns the value before.
+inline fn gpuAtomicOr(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
+    return asm volatile (
+        \\%ret = OpAtomicOr %u32 %ptr %scope %semantics %val
+        : [ret] "" (-> u32),
+        : [u32] "t" (u32),
+          [ptr] "" (ptr),
+          [scope] "" (atomic_scope),
+          [semantics] "" (atomic_semantics),
+          [val] "" (val),
+    );
+}
+
+/// `OpAtomicXor` on one storage word: stores `old ^ val`, returns the value before.
+inline fn gpuAtomicXor(ptr: *addrspace(.storage_buffer) u32, val: u32) u32 {
+    return asm volatile (
+        \\%ret = OpAtomicXor %u32 %ptr %scope %semantics %val
         : [ret] "" (-> u32),
         : [u32] "t" (u32),
           [ptr] "" (ptr),
@@ -121,6 +213,69 @@ pub inline fn atomicAdd(arr: anytype, idx: u32, val: u32) u32 {
         return gpuAtomicAdd(&arr[idx], val);
     }
     return @atomicRmw(u32, &arr[idx], .Add, val, .monotonic);
+}
+
+/// Atomic read-modify-write subtract (`atomicSub`). Returns the value stored before the subtract.
+pub inline fn atomicSub(arr: anytype, idx: u32, val: u32) u32 {
+    comptime requireU32ArrayPointer(@TypeOf(arr));
+    if (is_gpu) {
+        return gpuAtomicSub(&arr[idx], val);
+    }
+    return @atomicRmw(u32, &arr[idx], .Sub, val, .monotonic);
+}
+
+/// Atomic unsigned minimum (`atomicMin`). Stores `@min(old, val)` and returns `old`.
+pub inline fn atomicMin(arr: anytype, idx: u32, val: u32) u32 {
+    comptime requireU32ArrayPointer(@TypeOf(arr));
+    if (is_gpu) {
+        return gpuAtomicMin(&arr[idx], val);
+    }
+    return @atomicRmw(u32, &arr[idx], .Min, val, .monotonic);
+}
+
+/// Atomic unsigned maximum (`atomicMax`). Stores `@max(old, val)` and returns `old`.
+pub inline fn atomicMax(arr: anytype, idx: u32, val: u32) u32 {
+    comptime requireU32ArrayPointer(@TypeOf(arr));
+    if (is_gpu) {
+        return gpuAtomicMax(&arr[idx], val);
+    }
+    return @atomicRmw(u32, &arr[idx], .Max, val, .monotonic);
+}
+
+/// Atomic exchange (`atomicExchange`). Stores `val` and returns the value previously held.
+pub inline fn atomicExchange(arr: anytype, idx: u32, val: u32) u32 {
+    comptime requireU32ArrayPointer(@TypeOf(arr));
+    if (is_gpu) {
+        return gpuAtomicExchange(&arr[idx], val);
+    }
+    return @atomicRmw(u32, &arr[idx], .Xchg, val, .monotonic);
+}
+
+/// Atomic bitwise AND (`atomicAnd`). Stores `old & val` and returns `old`.
+pub inline fn atomicAnd(arr: anytype, idx: u32, val: u32) u32 {
+    comptime requireU32ArrayPointer(@TypeOf(arr));
+    if (is_gpu) {
+        return gpuAtomicAnd(&arr[idx], val);
+    }
+    return @atomicRmw(u32, &arr[idx], .And, val, .monotonic);
+}
+
+/// Atomic bitwise OR (`atomicOr`). Stores `old | val` and returns `old`.
+pub inline fn atomicOr(arr: anytype, idx: u32, val: u32) u32 {
+    comptime requireU32ArrayPointer(@TypeOf(arr));
+    if (is_gpu) {
+        return gpuAtomicOr(&arr[idx], val);
+    }
+    return @atomicRmw(u32, &arr[idx], .Or, val, .monotonic);
+}
+
+/// Atomic bitwise XOR (`atomicXor`). Stores `old ^ val` and returns `old`.
+pub inline fn atomicXor(arr: anytype, idx: u32, val: u32) u32 {
+    comptime requireU32ArrayPointer(@TypeOf(arr));
+    if (is_gpu) {
+        return gpuAtomicXor(&arr[idx], val);
+    }
+    return @atomicRmw(u32, &arr[idx], .Xor, val, .monotonic);
 }
 
 /// Atomic load of a single `u32` cell.
@@ -998,4 +1153,31 @@ test "kompute: the atomics take a pointer to an array of u32, and nothing else" 
     try expect(!isU32ArrayPointer(*[8]f32));
     try expect(!isU32ArrayPointer([]u32));
     try expect(!isU32ArrayPointer(*u32));
+}
+
+test "kompute: all ten atomic operations match WGSL and SPIR-V return-old semantics" {
+    var words: [4]u32 = .{ 10, 0xFFFF_FFFF, 0, 0b1010 };
+    try expectEqual(@as(u32, 10), atomicLoad(&words, 0));
+    try expectEqual(@as(u32, 10), atomicAdd(&words, 0, 5));
+    try expectEqual(@as(u32, 15), atomicSub(&words, 0, 3));
+    try expectEqual(@as(u32, 12), atomicExchange(&words, 0, 99));
+    try expectEqual(@as(u32, 99), atomicLoad(&words, 0));
+
+    try expectEqual(@as(u32, 0xFFFF_FFFF), atomicMin(&words, 1, 42));
+    try expectEqual(@as(u32, 42), atomicMin(&words, 1, 100));
+    try expectEqual(@as(u32, 42), atomicMin(&words, 1, 7));
+    try expectEqual(@as(u32, 7), atomicLoad(&words, 1));
+
+    try expectEqual(@as(u32, 0), atomicMax(&words, 2, 13));
+    try expectEqual(@as(u32, 13), atomicMax(&words, 2, 4));
+    try expectEqual(@as(u32, 13), atomicMax(&words, 2, 77));
+    try expectEqual(@as(u32, 77), atomicLoad(&words, 2));
+
+    try expectEqual(@as(u32, 0b1010), atomicOr(&words, 3, 0b0101));
+    try expectEqual(@as(u32, 0b1111), atomicAnd(&words, 3, 0b1100));
+    try expectEqual(@as(u32, 0b1100), atomicXor(&words, 3, 0b0110));
+    try expectEqual(@as(u32, 0b1010), atomicLoad(&words, 3));
+
+    atomicStore(&words, 3, 1234);
+    try expectEqual(@as(u32, 1234), atomicLoad(&words, 3));
 }

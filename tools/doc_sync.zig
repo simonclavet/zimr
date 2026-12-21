@@ -158,8 +158,10 @@ const pairs = [_]Pair{
     .{
         .doc = "src/notes/tutorials/raytracer-v2-tutorial.html",
         .srcs = &.{
-            "examples/zimr_raytracer_v2/bvh.zig",
-            "examples/zimr_raytracer_v2/rt_kernels.zig",
+            "src/bvtree.zig",
+            "src/gpu/rt_kernels.zig",
+            "src/raytracer.zig",
+            "src/kompute.zig",
             "examples/zimr_raytracer_v2/zimr_raytracer_v2.zig",
             "src/draw3d.zig",
             "src/zimrmath.zig",

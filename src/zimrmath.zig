@@ -11845,6 +11845,58 @@ pub inline fn morton3DUnit(p: Vec) u32 {
     return morton3D(gx, gy, gz);
 }
 
+/// Order-preserving IEEE-754 `f32` -> `u32` bijection: for any two non-NaN floats
+/// `a < b`, `floatToOrderedU32(a) < floatToOrderedU32(b)`. Enables race-free GPU
+/// `atomicMin` / `atomicMax` on `f32` values (e.g. parallel scene AABB reduction)
+/// on both Vulkan and WebGPU.
+pub inline fn floatToOrderedU32(x: f32) u32 {
+    const bits: u32 = @bitCast(x);
+    return if ((bits & 0x8000_0000) != 0) ~bits else (bits ^ 0x8000_0000);
+}
+
+/// Exact inverse of `floatToOrderedU32`: recover the original IEEE-754 `f32`.
+pub inline fn orderedU32ToFloat(ordered: u32) f32 {
+    const bits: u32 = if ((ordered & 0x8000_0000) != 0) (ordered ^ 0x8000_0000) else ~ordered;
+    return @bitCast(bits);
+}
+
+/// Deterministic constant-shift 32-bit integer finalizer (Murmur3-style avalanche).
+/// Uses only constant shift counts so CPU, Vulkan SPIR-V, and WebGPU WGSL produce
+/// bit-identical results without variable-shift quirks.
+pub inline fn hash32(seed: u32) u32 {
+    var x: u32 = seed;
+    x ^= x >> 16;
+    x *%= 0x7FEB_352D;
+    x ^= x >> 15;
+    x *%= 0x846C_A68B;
+    x ^= x >> 16;
+    return x;
+}
+
+/// Narkowicz (2015) ACES filmic tone-mapping curve mapping linear HDR `[0, inf)` to
+/// display-referred linear `[0, 1]` while preserving alpha in lane 3. GPU-safe.
+pub inline fn acesFilmic(rgb: Vec) Vec {
+    const a: Vec = splat(2.51);
+    const b: Vec = splat(0.03);
+    const c: Vec = splat(2.43);
+    const d: Vec = splat(0.59);
+    const e: Vec = splat(0.14);
+    const num: Vec = rgb * (a * rgb + b);
+    const den: Vec = rgb * (c * rgb + d) + e;
+    const mapped: Vec = clamp01(num / den);
+    return .{ mapped[0], mapped[1], mapped[2], rgb[3] };
+}
+
+/// Pack four `[0, 1]` display-space channels into a little-endian `ColorU32`
+/// (`0xAABBGGRR`, matching `Color.toWire()` and `z.DrawComputeImage`). GPU-safe.
+pub inline fn packRgba8(r: f32, g: f32, b: f32, a: f32) ColorU32 {
+    const cr: u32 = @trunc(clamp01(r) * 255.0 + 0.5);
+    const cg: u32 = @trunc(clamp01(g) * 255.0 + 0.5);
+    const cb: u32 = @trunc(clamp01(b) * 255.0 + 0.5);
+    const ca: u32 = @trunc(clamp01(a) * 255.0 + 0.5);
+    return (ca << 24) | (cb << 16) | (cg << 8) | cr;
+}
+
 /// A ray: an origin `position` and a (not necessarily unit) `direction`.
 pub const Ray = struct { position: Vec, direction: Vec };
 
@@ -13923,4 +13975,35 @@ test "zm.morton3D: exact 10-bit interleaving, inverse compaction, and unit-cube 
     try expectEqual(@as(u32, 0), morton3DUnit(vec(-0.5, 0.0, 0.0)));
     try expectEqual(@as(u32, 0x3FFF_FFFF), morton3DUnit(vec(1.0, 1.5, 1.0)));
     try expect(morton3DUnit(vec(0.25, 0.25, 0.25)) < morton3DUnit(vec(0.75, 0.75, 0.75)));
+}
+
+test "zm.floatToOrderedU32: strictly monotonic across negative, zero, and positive floats" {
+    const samples = [_]f32{ -1.0e30, -100.5, -1.0, -1.0e-6, -0.0, 0.0, 1.0e-6, 1.0, 100.5, 1.0e30 };
+    var i: usize = 0;
+    while (i < samples.len) : (i += 1) {
+        const enc: u32 = floatToOrderedU32(samples[i]);
+        const dec: f32 = orderedU32ToFloat(enc);
+        try expectEqual(samples[i], dec);
+        if (i > 0) {
+            try expect(floatToOrderedU32(samples[i - 1]) <= enc);
+            if (samples[i - 1] < samples[i]) {
+                try expect(floatToOrderedU32(samples[i - 1]) < enc);
+            }
+        }
+    }
+}
+
+test "zm.acesFilmic & packRgba8 & hash32: deterministic display mapping and packing" {
+    const black: Vec = acesFilmic(vec4(0.0, 0.0, 0.0, 0.5));
+    try expectApproxEqAbs(@as(f32, 0.0), black[0], 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.5), black[3], 1.0e-6);
+
+    const mid: Vec = acesFilmic(vec4(1.0, 1.0, 1.0, 1.0));
+    const hi: Vec = acesFilmic(vec4(10.0, 10.0, 10.0, 1.0));
+    try expect(mid[0] > 0.7 and mid[0] < 0.9);
+    try expect(hi[0] > mid[0] and hi[0] <= 1.0);
+
+    try expectEqual(@as(u32, 0xFF_00_80_FF), packRgba8(1.0, 128.0 / 255.0, 0.0, 1.0));
+    try expect(hash32(1) != hash32(2));
+    try expectEqual(hash32(42), hash32(42));
 }
