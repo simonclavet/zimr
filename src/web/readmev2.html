@@ -112,8 +112,9 @@
             <p>
                 Each section below is one part of zimr: a few lines of its real code, checked against their source by
                 the build, and under them a live demo. A demo starts when you reach it and stops once you scroll away;
-                most have a fullscreen button in a corner, and "open &#8599;" gives each a page of its own. The script
-                that starts and stops them is Zig too, carried to JavaScript by c2js.
+                most have a fullscreen button in a corner, "open &#8599;" gives each a page of its own, and "code" shows
+                it in the example gallery with all of its source. The script that starts and stops them is Zig too,
+                carried to JavaScript by c2js.
             </p>
 
             <nav class="toplinks" id="contents">
@@ -169,7 +170,7 @@
                 <iframe title="helmet_sw - one PBR shader on the CPU, on the GPU and at compile time"></iframe>
                 <figcaption>
                     Live: drag to orbit, pinch or scroll to zoom; the split follows the pointer.
-                    <a href="helmet_sw/">open &#8599;</a>
+                    <a href="helmet_sw/">open &#8599;</a> &middot; <a href="index.html#helmet_sw">code</a>
                 </figcaption>
             </figure>
 
@@ -199,7 +200,7 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
 
             <figure class="demo-embed" data-demo="four_ways/">
                 <iframe title="four_ways - one escape function at compile time, on the CPU, on a worker and on the GPU"></iframe>
-                <figcaption>Live: run each machine and watch the frame gaps. <a href="four_ways/">open &#8599;</a></figcaption>
+                <figcaption>Live: run each machine and watch the frame gaps. <a href="four_ways/">open &#8599;</a> &middot; <a href="index.html#four_ways">code</a></figcaption>
             </figure>
 
             <h3 id="app">An app is a struct and three functions</h3>
@@ -241,7 +242,7 @@ pub const app: z.AppSpec(State) = .{
 
             <figure class="demo-embed" data-demo="hello_world/">
                 <iframe title="hello_world - an app's whole shape"></iframe>
-                <figcaption>Live: move the pointer, drag the slider. <a href="hello_world/">open &#8599;</a></figcaption>
+                <figcaption>Live: move the pointer, drag the slider. <a href="hello_world/">open &#8599;</a> &middot; <a href="index.html#hello_world">code</a></figcaption>
             </figure>
 
             <h2 id="graphics">Graphics</h2>
@@ -277,7 +278,7 @@ pub const app: z.AppSpec(State) = .{
 
             <figure class="demo-embed" data-demo="fractal_tree/">
                 <iframe title="fractal_tree - one recursive function on a sink"></iframe>
-                <figcaption>Live: the tree sways, a ripple running up to its blossoms. <a href="fractal_tree/">open &#8599;</a></figcaption>
+                <figcaption>Live: the tree sways, a ripple running up to its blossoms. <a href="fractal_tree/">open &#8599;</a> &middot; <a href="index.html#fractal_tree">code</a></figcaption>
             </figure>
 
             <h3 id="threed">Models, skeletons, animation</h3>
@@ -303,7 +304,7 @@ const socket: Mat = world[s.socket_node];</code></pre>
 
             <figure class="demo-embed" data-demo="bone_socket/">
                 <iframe title="bone_socket - a rigged glTF character and a socketed sword"></iframe>
-                <figcaption>Live: raylib's bone socket example, ported. <a href="bone_socket/">open &#8599;</a></figcaption>
+                <figcaption>Live: raylib's bone socket example, ported. <a href="bone_socket/">open &#8599;</a> &middot; <a href="index.html#bone_socket">code</a></figcaption>
             </figure>
 
             <h3 id="toon">Toon shading in one fragment file</h3>
@@ -324,7 +325,7 @@ const lighting: f32 = @min(ambient_floor + quantized, 1.0);</code></pre>
 
             <figure class="demo-embed" data-demo="cel_shading/">
                 <iframe title="cel_shading - a toon-shaded bunny with an ink outline"></iframe>
-                <figcaption>Live: the Stanford bunny, toon-shaded and inked. <a href="cel_shading/">open &#8599;</a></figcaption>
+                <figcaption>Live: the Stanford bunny, toon-shaded and inked. <a href="cel_shading/">open &#8599;</a> &middot; <a href="index.html#cel_shading">code</a></figcaption>
             </figure>
 
             <h3 id="shapes">Shapes from functions</h3>
@@ -356,7 +357,7 @@ const lighting: f32 = @min(ambient_floor + quantized, 1.0);</code></pre>
 
             <figure class="demo-embed" data-demo="shapes_gallery/">
                 <iframe title="shapes_gallery - the parametric primitives"></iframe>
-                <figcaption>Live: the eight parametric primitives and a shape built from parts. <a href="shapes_gallery/">open &#8599;</a></figcaption>
+                <figcaption>Live: the eight parametric primitives and a shape built from parts. <a href="shapes_gallery/">open &#8599;</a> &middot; <a href="index.html#shapes_gallery">code</a></figcaption>
             </figure>
 
             <h3 id="fractals">Fractals</h3>
@@ -384,7 +385,7 @@ while (i &lt; 1024) : (i +%= 1) {
 
             <figure class="demo-embed" data-demo="mandel_julia/">
                 <iframe title="mandel_julia - a shader morphing between the Mandelbrot and Julia sets"></iframe>
-                <figcaption>Live: the Mandelbrot set turning into a Julia set and back. <a href="mandel_julia/">open &#8599;</a></figcaption>
+                <figcaption>Live: the Mandelbrot set turning into a Julia set and back. <a href="mandel_julia/">open &#8599;</a> &middot; <a href="index.html#mandel_julia">code</a></figcaption>
             </figure>
 
             <p>
@@ -395,42 +396,46 @@ while (i &lt; 1024) : (i +%= 1) {
 
             <figure class="demo-embed" data-demo="mandel_sidebyside/">
                 <iframe title="mandel_sidebyside - one Mandelbrot shader on the CPU, on the GPU and at compile time"></iframe>
-                <figcaption>Live: drag to pan, scroll or pinch to zoom; the line follows the pointer. <a href="mandel_sidebyside/">open &#8599;</a></figcaption>
+                <figcaption>Live: drag to pan, scroll or pinch to zoom; the line follows the pointer. <a href="mandel_sidebyside/">open &#8599;</a> &middot; <a href="index.html#mandel_sidebyside">code</a></figcaption>
             </figure>
 
             <h3 id="raytracer">A path tracer</h3>
+            <p class="tut"><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute.</p>
 
             <p>
-                Glass, metal and matte spheres, path traced on the CPU, the image converging while you hold still. Its
-                heart is one recursion: a ray that hits something scatters by its material and goes on; a ray that
-                misses takes the sky's colour.
+                Glass, metal and matte spheres, path traced by one shader on three machines: the CPU left of the line,
+                in coarser pixels, the GPU right of it, and in the corner the compiler, which traced four samples a
+                pixel while it built the program. The live halves trace one sample a pixel each frame, so their grain
+                keeps moving. A shader cannot recurse, so the bounces are a loop: a ray that hits something scatters
+                by its material and goes on, its colour carried along; a ray that misses takes the sky's colour.
             </p>
 
-            <pre><code class="language-zig">fn rayColor(
-    rng: Random,
-    ray: Ray,
-    world: *const ecs.Registry,
-    params: Params,
-    depth: u32,
-) Vec {
-    if (depth == 0) {
-        return vec(0, 0, 0);
+            <pre><code class="language-zig">var bounce: u32 = 0;
+while (bounce &lt; max_bounces) : (bounce += 1) {
+    ...
+    if (hit_i == no_hit) {
+        // Miss -&gt; sky, modulated by attenuation so far.
+        color = color + attenuation * skyColor(rd);
+        break;
     }
-
-    if (hitScene(ray, world, 0.001, inf(f32))) |rec| {
-        if (scatter(rng, ray, rec)) |scat| {
-            const sub: Vec = rayColor(rng, scat.scattered, world, params, depth - 1);
-            return (scat.attenuation * sub);
-        }
-        return vec(0, 0, 0);
+    ...
+    if (mat &lt; 0.5) {
+        // Lambertian: scatter around the normal.
+        ...
+        attenuation = attenuation * albedo;
+    } else if (mat &lt; 1.5) {
+        // Metal: reflect with fuzz.
+        ...
+    } else {
+        // Dielectric: refract or reflect (Schlick).
+        ...
+        // glass doesn't tint (attenuation unchanged)
     }
-
-    return skyColor(ray.direction, params.sky_preset);
 }</code></pre>
 
-            <figure class="demo-embed" data-demo="raytracer/">
-                <iframe title="raytracer - a path tracer on the CPU"></iframe>
-                <figcaption>Live: drag to look around; hold still and the image converges. <a href="raytracer/">open &#8599;</a></figcaption>
+            <figure class="demo-embed" data-demo="rt_sidebyside/">
+                <iframe title="rt_sidebyside - one path-tracing shader on the CPU, on the GPU and at compile time"></iframe>
+                <figcaption>Live: drag to orbit, scroll or pinch to zoom; the line follows the pointer. <a href="rt_sidebyside/">open &#8599;</a> &middot; <a href="index.html#rt_sidebyside">code</a></figcaption>
             </figure>
 
             <h2 id="interface">User interface</h2>
@@ -466,7 +471,7 @@ while (i &lt; 1024) : (i +%= 1) {
 
             <figure class="demo-embed" data-demo="ui_full_showcase/">
                 <iframe title="ui_full_showcase - the Dear ImGui port, every widget"></iframe>
-                <figcaption>Live: every widget, table feature, plot and drag-and-drop pattern, a tab each. <a href="ui_full_showcase/">open &#8599;</a></figcaption>
+                <figcaption>Live: every widget, table feature, plot and drag-and-drop pattern, a tab each. <a href="ui_full_showcase/">open &#8599;</a> &middot; <a href="index.html#ui_full_showcase">code</a></figcaption>
             </figure>
 
             <h3 id="plots">Plots</h3>
@@ -499,7 +504,7 @@ while (i &lt; 1024) : (i +%= 1) {
 
             <figure class="demo-embed" data-demo="plot_demo/">
                 <iframe title="plot_demo - the ImPlot port, one tab per feature"></iframe>
-                <figcaption>Live: one tab per feature. <a href="plot_demo/">open &#8599;</a></figcaption>
+                <figcaption>Live: one tab per feature. <a href="plot_demo/">open &#8599;</a> &middot; <a href="index.html#plot_demo">code</a></figcaption>
             </figure>
 
             <h2 id="simulation">Simulation</h2>
@@ -528,7 +533,7 @@ p3.step(&amp;s.world3d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});</
 
             <figure class="demo-embed" data-demo="physics_sidebyside/">
                 <iframe title="physics_sidebyside - the same falling boxes in the 2D and the 3D engine"></iframe>
-                <figcaption>Live: Box2D's port on the left, Jolt's on the right. <a href="physics_sidebyside/">open &#8599;</a></figcaption>
+                <figcaption>Live: Box2D's port on the left, Jolt's on the right. <a href="physics_sidebyside/">open &#8599;</a> &middot; <a href="index.html#physics_sidebyside">code</a></figcaption>
             </figure>
 
             <h3 id="testbeds">Each engine's own demos</h3>
@@ -556,12 +561,12 @@ p3.step(&amp;s.world3d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});</
 
             <figure class="demo-embed" data-demo="zimrphysics2d_demo/">
                 <iframe title="zimrphysics2d_demo - Box2D's sample scenes"></iframe>
-                <figcaption>Live: Box2D's samples; pick a scene. <a href="zimrphysics2d_demo/">open &#8599;</a></figcaption>
+                <figcaption>Live: Box2D's samples; pick a scene. <a href="zimrphysics2d_demo/">open &#8599;</a> &middot; <a href="index.html#zimrphysics2d_demo">code</a></figcaption>
             </figure>
 
             <figure class="demo-embed" data-demo="zimrphysics_demo/">
                 <iframe title="zimrphysics_demo - Jolt's 3D scenes"></iframe>
-                <figcaption>Live: Jolt's scenes; Space launches a body. <a href="zimrphysics_demo/">open &#8599;</a></figcaption>
+                <figcaption>Live: Jolt's scenes; Space launches a body. <a href="zimrphysics_demo/">open &#8599;</a> &middot; <a href="index.html#zimrphysics_demo">code</a></figcaption>
             </figure>
 
             <h3 id="fluid">A fluid on the GPU</h3>
@@ -597,7 +602,7 @@ p3.step(&amp;s.world3d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});</
 
             <figure class="demo-embed" data-demo="fluid_sort/">
                 <iframe title="fluid_sort - 20,000 particles of fluid on the GPU"></iframe>
-                <figcaption>Live: twenty thousand particles, every step on the GPU. <a href="fluid_sort/">open &#8599;</a></figcaption>
+                <figcaption>Live: twenty thousand particles, every step on the GPU. <a href="fluid_sort/">open &#8599;</a> &middot; <a href="index.html#fluid_sort">code</a></figcaption>
             </figure>
 
             <h3 id="robot">A robot from MuJoCo's files</h3>
@@ -625,7 +630,7 @@ while (s.accumulator &gt;= timestep) : (s.accumulator -= timestep) {
 
             <figure class="demo-embed" data-demo="quadruped/">
                 <iframe title="quadruped - Unitree's Go1 from MJCF, standing under its own controller"></iframe>
-                <figcaption>Live: the Go1, its readouts beside it. <a href="quadruped/">open &#8599;</a></figcaption>
+                <figcaption>Live: the Go1, its readouts beside it. <a href="quadruped/">open &#8599;</a> &middot; <a href="index.html#quadruped">code</a></figcaption>
             </figure>
 
             <h3 id="mpc">A planner thinking in real time</h3>
@@ -652,7 +657,7 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
 
             <figure class="demo-embed" data-demo="mpc_cartpole/">
                 <iframe title="mpc_cartpole - iLQR planning a swing-up, replanned every frame"></iframe>
-                <figcaption>Live: it swings itself up, replanning every frame. <a href="mpc_cartpole/">open &#8599;</a></figcaption>
+                <figcaption>Live: it swings itself up, replanning every frame. <a href="mpc_cartpole/">open &#8599;</a> &middot; <a href="index.html#mpc_cartpole">code</a></figcaption>
             </figure>
 
             <h3 id="mocap">Motion capture on a robot</h3>
@@ -680,7 +685,7 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
 
             <figure class="demo-embed" data-demo="geno_dance/">
                 <iframe title="geno_dance - a capture on a skinned character and on a MuJoCo robot"></iframe>
-                <figcaption>Live: a dance capture on Geno and on the robot. <a href="geno_dance/">open &#8599;</a></figcaption>
+                <figcaption>Live: a dance capture on Geno and on the robot. <a href="geno_dance/">open &#8599;</a> &middot; <a href="index.html#geno_dance">code</a></figcaption>
             </figure>
 
             <h2 id="learning">Machine learning</h2>
@@ -714,7 +719,7 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
 
             <figure class="demo-embed" data-demo="zimrnum_fit/">
                 <iframe title="zimrnum_fit - draw a curve, a network learns it"></iframe>
-                <figcaption>Live: draw with the pointer; the network fits your curve. <a href="zimrnum_fit/">open &#8599;</a></figcaption>
+                <figcaption>Live: draw with the pointer; the network fits your curve. <a href="zimrnum_fit/">open &#8599;</a> &middot; <a href="index.html#zimrnum_fit">code</a></figcaption>
             </figure>
 
             <h3 id="flow">Noise flowing into a drawing</h3>
@@ -739,7 +744,7 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
 
             <figure class="demo-embed" data-demo="zimrnum_flow/">
                 <iframe title="zimrnum_flow - noise flowing into a drawn density"></iframe>
-                <figcaption>Live: the noise flows into the drawing. <a href="zimrnum_flow/">open &#8599;</a></figcaption>
+                <figcaption>Live: the noise flows into the drawing. <a href="zimrnum_flow/">open &#8599;</a> &middot; <a href="index.html#zimrnum_flow">code</a></figcaption>
             </figure>
 
             <h2 id="sound">Sound</h2>
@@ -767,7 +772,7 @@ switch (after) {
 
             <figure class="demo-embed" data-demo="magic_isomorphic_keyboard/">
                 <iframe title="magic_isomorphic_keyboard - the computer keyboard as an instrument"></iframe>
-                <figcaption>Live: click into it for sound, then play the keys. <a href="magic_isomorphic_keyboard/">open &#8599;</a></figcaption>
+                <figcaption>Live: click into it for sound, then play the keys. <a href="magic_isomorphic_keyboard/">open &#8599;</a> &middot; <a href="index.html#magic_isomorphic_keyboard">code</a></figcaption>
             </figure>
 
             <p>
@@ -778,7 +783,7 @@ switch (after) {
 
             <figure class="demo-embed" data-demo="audio_scale_star_hands/">
                 <iframe title="audio_scale_star_hands - the scale played with two hands"></iframe>
-                <figcaption>Live: click into it for sound, then pick a chord and play. <a href="audio_scale_star_hands/">open &#8599;</a></figcaption>
+                <figcaption>Live: click into it for sound, then pick a chord and play. <a href="audio_scale_star_hands/">open &#8599;</a> &middot; <a href="index.html#audio_scale_star_hands">code</a></figcaption>
             </figure>
 
             <h2 id="go">Go, and the computer that plays it</h2>
@@ -820,7 +825,7 @@ switch (after) {
 
             <figure class="demo-embed" data-demo="go_puzzles_hero/">
                 <iframe title="go_puzzles_hero - Go puzzles against the computer"></iframe>
-                <figcaption>Live: a fight, then a life puzzle, then a kill. <a href="go_puzzles_hero/">open &#8599;</a></figcaption>
+                <figcaption>Live: a fight, then a life puzzle, then a kill. <a href="go_puzzles_hero/">open &#8599;</a> &middot; <a href="index.html#go_puzzles_hero">code</a></figcaption>
             </figure>
 
             <h2 id="launcher">Every flagship, one page</h2>
@@ -834,7 +839,7 @@ switch (after) {
 
             <figure class="demo-embed" data-demo="launcher/">
                 <iframe title="zimr launcher - the flagship examples in one page"></iframe>
-                <figcaption>Live: the launcher. <a href="launcher/">open &#8599;</a></figcaption>
+                <figcaption>Live: the launcher. <a href="launcher/">open &#8599;</a> &middot; <a href="index.html#launcher">code</a></figcaption>
             </figure>
 
             <h2 id="docs">Tutorials</h2>
@@ -851,6 +856,7 @@ switch (after) {
                 <li><a href="wgpu-ports-tutorial.html">The WebGPU ports</a> &mdash; the example programs, and what the host layer had to provide for them</li>
                 <li><a href="backends-tutorial.html">Graphics backends</a> &mdash; how zimr reaches the GPU: WebGPU in the browser, Vulkan on Windows and Linux</li>
                 <li><a href="native-bootstrap-tutorial.html">Native bootstrap</a> &mdash; a Windows program from its first instruction to the app's <code>update</code>, line by line</li>
+                <li><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute</li>
             </ul>
             <h3>Sound</h3>
             <ul class="tut-index">

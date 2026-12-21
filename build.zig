@@ -7702,6 +7702,8 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/sound_tutorial.html"), .name = "sound_tutorial.html" },
         // goban: a Go board's points, the disjoint-set forest that keeps its groups, and the rules on top of it.
         .{ .source = b.path("src/notes/tutorials/goban_tutorial.html"), .name = "goban_tutorial.html" },
+        // zimr_raytracer_v2: pure-Zig Embree-class GPU compute ray tracer course.
+        .{ .source = b.path("src/notes/tutorials/raytracer-v2-tutorial.html"), .name = "raytracer-v2-tutorial.html" },
         // The per-file atlas, generated as HTML by `zig build files-html`.
         .{ .source = b.path("src/notes/files.html"), .name = "files.html" },
     };
@@ -8052,8 +8054,9 @@ pub fn build(b: *std.Build) void {
         // Simon's ball tree (zimrnum's L19) drawn: points, balls level by level, a search's visited nodes
         // (`src/notes/motion_matching_plan.md`, D16).
         .{ .name = "ball_tree_lab", .title = "zimr - ball tree lab" },
-        // flomo's motion matching (motion_matching_plan.md); today its take viewer (MM2v), the walk on arrival
-        .{ .name = "motion_matching", .title = "zimr - motion matching", .assets = &.{"walk"} },
+        // flomo's motion matching (motion_matching_plan.md); today its take viewer (MM2v), the walk on arrival - each
+        // drop read and prepared in a job (`examples/motion_matching/kernels.zig`, D2)
+        .{ .name = "motion_matching", .title = "zimr - motion matching", .assets = &.{"walk"}, .job_kernels = true },
         .{ .name = "ui_custom_rendering", .title = "zimr - UI custom rendering" },
         .{ .name = "ui_plot", .title = "zimr - interactive plot" },
         .{ .name = "plot_demo", .title = "zimr - plot demo" },
@@ -9128,6 +9131,15 @@ pub fn build(b: *std.Build) void {
                 },
             }},
         },
+        // Pure-Zig Embree-class GPU compute ray tracer (plan: src/notes/zimr_raytracer_v2_plan.md).
+        .{
+            .name = "zimr_raytracer_v2",
+            .title = "zimr - Raytracer v2 (Embree port)",
+            .compute_kernels = &.{.{
+                .basename = "rt_kernels",
+                .entries = &.{ "renderTestPattern", "renderBvh2", "renderQbvh8", "tonemapDisplay" },
+            }},
+        },
     };
     checkGalleryCatalog(b, &wgpu_apps, &.{"launcher"});
     // `zig build example-sources`: every example's web/<name>/source.json - what the
@@ -10028,6 +10040,7 @@ pub fn build(b: *std.Build) void {
         "src/notes/tutorials/sound_tutorial.html",
         "src/notes/tutorials/goban_tutorial.html",
         "src/notes/tutorials/zimrnum-tutorial.html",
+        "src/notes/tutorials/raytracer-v2-tutorial.html",
     };
     const doc_folds_step: *Step = steps.writes(
         "doc-folds",
@@ -10391,6 +10404,29 @@ pub fn build(b: *std.Build) void {
         fit_test_step.dependOn(&fit_test_run.step);
     }
 
+    // test-motion-matching-job: the motion matching page's job (`examples/motion_matching/kernels.zig`, MM2v) against
+    // the page's own inline reading, bit for bit (`examples/motion_matching/kernels_tests.zig`) - from the modules the
+    // kernel wasm is built from (`JobKernelModules`), as test-zimrnum-fit is, with the tests' assets for the walk.
+    {
+        const mm_job_modules: JobKernelModules = .create(b, native_target, .Debug, build_opts_kernel, build_opts_zm);
+        const mm_job_test_mod: *Module = mm_job_modules.kernelsModule(
+            b,
+            b.path("examples/motion_matching/kernels_tests.zig"),
+        );
+        mm_job_test_mod.addImport("assets", test_assets);
+        const mm_job_test: *Compile = b.addTest(.{ .root_module = mm_job_test_mod });
+        if (test_filter) |filter| {
+            mm_job_test.filters = b.allocator.dupe([]const u8, &.{filter}) catch @panic("OOM");
+        }
+        const mm_job_test_run: *Run = b.addRunArtifact(mm_job_test);
+        const mm_job_test_step: *Step = steps.check(
+            "test-motion-matching-job",
+            "the motion matching page's job - a drop read and prepared - against the page's own reading, bit for bit",
+            .{ .tier = .quick_tests },
+        );
+        mm_job_test_step.dependOn(&mm_job_test_run.step);
+    }
+
     // test-goban: the tests at the end of `examples/goban/goban.zig`, built from the example's own file for the build's
     // machine. The rules, the forest and the diagrams need only `zm`, and Zig analyses only what the tests reach, so
     // nothing of the engine is compiled. Debug, unlike the suite's ReleaseSafe: these tests run in well under a second,
@@ -10442,6 +10478,49 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .quick_tests },
         );
         flow_test_step.dependOn(&flow_test_run.step);
+    }
+
+    // test-raytracer-v2: fast host tests of examples/zimr_raytracer_v2 (kernels, BVH builders, watertightness
+    // oracles) - only zm and kompute, Debug, so nothing of the engine compiles.
+    {
+        const rt_kompute_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_kompute_mod.addImport("zm", zimrmath_mod);
+        const rt_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/zimr_raytracer_v2/rt_kernels.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_test_mod.addImport("zm", zimrmath_mod);
+        rt_test_mod.addImport("kompute", rt_kompute_mod);
+        const rt_test: *Compile = b.addTest(.{ .root_module = rt_test_mod });
+        if (test_filter) |f| {
+            rt_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const rt_test_run: *Run = b.addRunArtifact(rt_test);
+
+        const bvh_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/zimr_raytracer_v2/bvh.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        bvh_test_mod.addImport("zm", zimrmath_mod);
+        const bvh_test: *Compile = b.addTest(.{ .root_module = bvh_test_mod });
+        if (test_filter) |f| {
+            bvh_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const bvh_test_run: *Run = b.addRunArtifact(bvh_test);
+
+        const rt_test_step: *Step = steps.check(
+            "test-raytracer-v2",
+            "zimr_raytracer_v2 kernels and BVH unit tests",
+            .{ .tier = .quick_tests },
+        );
+        rt_test_step.dependOn(&rt_test_run.step);
+        rt_test_step.dependOn(&bvh_test_run.step);
     }
 
     // test-zimrnum-flow-network and test-zimrnum-flow-learning: zimrnum_flow's trainer

@@ -1455,6 +1455,7 @@ fn createDevice(self: *Host) BringUpError!void {
         .features = .{
             .robust_buffer_access = vk.bool_true,
             .vertex_pipeline_stores_and_atomics = supported.features.vertex_pipeline_stores_and_atomics,
+            .fragment_stores_and_atomics = supported.features.fragment_stores_and_atomics,
         },
     };
     // The device extensions: the swapchain with a window, maintenance5 where its feature is enabled, the cooperative

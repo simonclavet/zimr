@@ -315,6 +315,19 @@ const training_set_size_labels = [_][]const u8{ "4", "8", "16", "32", "64", "128
 const default_training_set_size_index: i32 = 2;
 const training_tick_share: f64 = 0.25;
 const training_tick_color: Color = z.colors.white;
+/// MINIBATCH OT's B as the panel lists it (`choices.minibatch_sizes`' order, the plan's 10.7), and the one it starts
+/// at, 16.
+const minibatch_size_labels = [_][]const u8{ "2", "4", "8", "16", "32", "64" };
+const default_minibatch_size_index: i32 = 3;
+/// A pairing's name, as R8's legend gives the run before's (`pairingName`): minibatch OT's with its B.
+const minibatch_pairing_names = [_][]const u8{
+    "minibatch OT of 2",
+    "minibatch OT of 4",
+    "minibatch OT of 8",
+    "minibatch OT of 16",
+    "minibatch OT of 32",
+    "minibatch OT of 64",
+};
 /// THE GUIDE's TEXT (`drawGuide`, U10): what the board shows and what the field is, in two short paragraphs - the
 /// tour carries the rest, a stop at a time, and a phone's panel has little room.
 const guide_the_board: []const u8 = "Each dot starts on the right as a draw of the noise and travels left to " ++
@@ -418,10 +431,11 @@ const State = struct {
     wanted_source: FieldSource,
     pairing: Pairing,
     wanted_pairing: Pairing,
-    /// MINIBATCH OT's B (the plan's 10.7, D37): where the pairs are not sorted, the size of the groups whose noises and
-    /// draws are paired by rank - counting's and the network's alike - 1, a draw of each noise's own, until the panel
-    /// sets it (V6).
-    pair_group_size: u32,
+    /// MINIBATCH OT's B (the plan's 10.7, D37): its index in `choices.minibatch_sizes` - the size of the groups whose
+    /// noises and draws are paired by rank under the minibatch pairing, counting's and the network's alike - and the
+    /// panel's wish, taken up with the pairing's (`pairGroupSize`).
+    minibatch_size_index: i32,
+    wanted_minibatch_size_index: i32,
     /// COUNTING (`counting.zig`), always under way: the table, the quantile table its pairs draw the drawing through -
     /// made again whenever the drawing has changed - and the counted field's gap to the exact one, read with the
     /// landings.
@@ -641,6 +655,15 @@ const State = struct {
     /// Under a mean flow, the network's jumps at every K (`network.jumpFieldFromLines`), and whether measured.
     r8_network_jump_distances: [particles.step_choice_count]f64,
     r8_has_network_jumps: bool,
+    /// R8's RUN BEFORE (the plan's 10.7): its counted line, and its network's where it had one, as they stood when the
+    /// pairs last changed, with the pairing and B they were measured under - kept faint beside the run's own: the
+    /// straighter the pairs, the fewer the steps.
+    r8_previous_counted_distances: [particles.step_choice_count]f64,
+    r8_previous_network_distances: [particles.step_choice_count]f64,
+    r8_previous_has_network: bool,
+    r8_has_previous: bool,
+    r8_previous_pairing: Pairing,
+    r8_previous_minibatch_size_index: i32,
     r8_refreshed_ms: f64,
     r8_cost_ms: f64,
     r8_has_measured: bool,
@@ -864,7 +887,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .wanted_source = .exact,
         .pairing = .independent,
         .wanted_pairing = .independent,
-        .pair_group_size = 1,
+        .minibatch_size_index = default_minibatch_size_index,
+        .wanted_minibatch_size_index = default_minibatch_size_index,
         .counting_table = undefined,
         .quantile_table = quantile_table,
         .field_gap = 0.0,
@@ -1021,6 +1045,12 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .r8_network_distances = @splat(0.0),
         .r8_network_jump_distances = @splat(0.0),
         .r8_has_network_jumps = false,
+        .r8_previous_counted_distances = @splat(0.0),
+        .r8_previous_network_distances = @splat(0.0),
+        .r8_previous_has_network = false,
+        .r8_has_previous = false,
+        .r8_previous_pairing = .independent,
+        .r8_previous_minibatch_size_index = default_minibatch_size_index,
         .r8_refreshed_ms = 0.0,
         .r8_cost_ms = 0.0,
         .r8_has_measured = false,
@@ -1151,12 +1181,27 @@ fn keepSortedFresh(s: *State) bool {
     return true;
 }
 
-/// THE EXACT ANSWER FOR THE PAIRING the dots read: the independent pairs' or the sorted pairs'.
+/// THE EXACT ANSWER FOR THE PAIRING the dots read: the independent pairs' or the sorted pairs' - and under minibatch
+/// OT, which has none, the sorted pairs', the limit its groups tend to: read there only by the field's gap, said to be
+/// "vs sorted" (D39); every other exact layer is off (`pairingHasClosedForm`).
 fn pairingTables(s: *const State) *const exact.Tables {
     return switch (s.pairing) {
         .independent => &s.tables,
-        .sorted => &s.sorted_tables,
+        .sorted, .minibatch => &s.sorted_tables,
     };
+}
+
+/// Whether the pairing the dots read has a closed form - at random and sorted - so that the board's exact layers are
+/// drawn (D39).
+fn pairingHasClosedForm(s: *const State) bool {
+    return choices.pairingHasClosedForm(s.pairing);
+}
+
+/// THE PAIRS' GROUP SIZE (the plan's 10.7): minibatch OT's B under the minibatch pairing, else 1 - a draw of each
+/// noise's own, or, sorted, its own landing.
+fn pairGroupSize(s: *const State) u32 {
+    const is_minibatch: bool = s.pairing == .minibatch;
+    return if (is_minibatch) choices.minibatch_sizes[@intCast(s.minibatch_size_index)] else 1;
 }
 
 /// THE TRIANGLE's PLACES KEPT UP (the plan's 9.8, U9): worked out again from the pairing's tables
@@ -1194,7 +1239,7 @@ fn countPairs(s: *State, frame_seconds: f32) void {
     const fade_factor: f32 = @floatCast(exp(-elapsed_seconds / counting_memory_seconds));
     s.counting_table.fade(fade_factor);
     const random: Random = s.generator.random();
-    const group_size: usize = if (s.pairing == .sorted) 1 else s.pair_group_size;
+    const group_size: usize = pairGroupSize(s);
     var noise_xs: [network.most_pair_group_size]f64 = undefined;
     var data_xs: [network.most_pair_group_size]f64 = undefined;
     const group_noise_xs: []f64 = noise_xs[0..group_size];
@@ -1202,7 +1247,9 @@ fn countPairs(s: *State, frame_seconds: f32) void {
     var groups_counted: usize = 0;
     while (groups_counted * group_size < pairs_per_frame) : (groups_counted += 1) {
         switch (s.pairing) {
-            .independent => counting.minibatchPairs(random, &s.quantile_table, group_noise_xs, group_data_xs),
+            .independent, .minibatch => {
+                counting.minibatchPairs(random, &s.quantile_table, group_noise_xs, group_data_xs);
+            },
             // Its own landing, T(e) = Q(Phi(e)).
             .sorted => {
                 group_noise_xs[0] = random.floatNorm(f64);
@@ -1515,7 +1562,7 @@ fn submitBatch(s: *State, trainer: *network.Trainer) void {
         trainer.setTable(&s.quantile_table);
     }
     trainer.pairs_are_sorted = s.pairing == .sorted;
-    trainer.pair_group_size = s.pair_group_size;
+    trainer.pair_group_size = pairGroupSize(s);
     trainer.takeLiveSettings(s.network_settings);
     trainer.setTriangleStartPlaces(&s.triangle_start_places);
     const chord_end_row: u32 = _u32(chordEndRow(s));
@@ -1640,7 +1687,7 @@ fn submitJob(s: *State) void {
         .starts_fresh = starts_fresh,
         .steps_taken = s.cpu_steps_taken,
         .pairs_are_sorted = s.pairing == .sorted,
-        .pair_group_size = s.pair_group_size,
+        .pair_group_size = pairGroupSize(s),
         .chunk = s.cpu_next_chunk,
         .chord_end_row = chord_end_row,
     };
@@ -1978,6 +2025,20 @@ fn wantedNoiseScale(s: *const State) f64 {
     return if (noise_is_offered) s.wanted_noise_scale else 0.0;
 }
 
+/// R8's LINES KEPT AS THE RUN BEFORE as the pairs change (the plan's 10.7): the counted line, and the network's where
+/// it had one, with the pairing and B they were measured under - once R8 has measured anything.
+fn keepR8AsTheRunBefore(s: *State) void {
+    if (!s.r8_has_measured) {
+        return;
+    }
+    s.r8_previous_counted_distances = s.r8_counted_distances;
+    s.r8_previous_network_distances = s.r8_network_distances;
+    s.r8_previous_has_network = s.r8_has_network;
+    s.r8_previous_pairing = s.pairing;
+    s.r8_previous_minibatch_size_index = s.minibatch_size_index;
+    s.r8_has_previous = true;
+}
+
 /// THE CLOUD RUN (the plan's 4.6): started once every exact row has been computed for the drawing - before that, rows
 /// hold no numbers - and started afresh when the panel wants another sampler, noise, source or pairing, as the
 /// landings belong to the old one; its field made again whenever its source has changed - an exact row refreshed, or a
@@ -1988,7 +2049,9 @@ fn runTheCloud(s: *State, rows_have_changed: bool, now_seconds: f64) void {
     const wanted_noise_scale: f64 = wantedNoiseScale(s);
     const sampler_is_wanted_otherwise: bool = s.wanted_steps != s.steps or s.wanted_along != s.along or
         wanted_noise_scale != s.noise_scale;
-    const field_is_wanted_otherwise: bool = s.wanted_source != s.source or s.wanted_pairing != s.pairing;
+    const pairs_are_wanted_otherwise: bool = s.wanted_pairing != s.pairing or
+        s.wanted_minibatch_size_index != s.minibatch_size_index;
+    const field_is_wanted_otherwise: bool = s.wanted_source != s.source or pairs_are_wanted_otherwise;
     const cloud_is_wanted_otherwise: bool = sampler_is_wanted_otherwise or field_is_wanted_otherwise;
     const is_time_to_start: bool = !s.cloud_has_started and every_row_is_computed;
     const is_time_to_restart: bool = s.cloud_has_started and cloud_is_wanted_otherwise;
@@ -1996,16 +2059,18 @@ fn runTheCloud(s: *State, rows_have_changed: bool, now_seconds: f64) void {
     const source_keeps_learning: bool = s.source == .counted or s.source == .network;
     const field_has_changed: bool = rows_have_changed or source_keeps_learning;
     if (is_time_to_start or is_time_to_restart) {
-        // The other pairing's counts would linger for the memory's seconds: count afresh.
-        const pairing_has_changed: bool = s.wanted_pairing != s.pairing;
-        if (pairing_has_changed) {
+        // The other pairs' counts would linger for the memory's seconds: count afresh - R8's lines kept as the run
+        // before.
+        if (pairs_are_wanted_otherwise) {
             s.counting_table.clear();
+            keepR8AsTheRunBefore(s);
         }
         s.steps = s.wanted_steps;
         s.along = s.wanted_along;
         s.noise_scale = wanted_noise_scale;
         s.source = s.wanted_source;
         s.pairing = s.wanted_pairing;
+        s.minibatch_size_index = s.wanted_minibatch_size_index;
         makeTheField(s);
         s.cloud.restart(&s.field, s.noise_scale, s.generator.random(), now_seconds);
         s.cloud_has_started = true;
@@ -2361,7 +2426,8 @@ fn chordRowColors(
 }
 
 /// ONE STEP ROW OF THE FIELD THE DOTS READ, its density and its velocity at every column: the exact answer's for the
-/// pairing, the counts', or the network's velocity - over the exact density, as a network learns no density.
+/// pairing, the counts', or the network's velocity - over the exact density, as a network learns no density; under
+/// minibatch OT, which has none, over the counted one, its pairs counted alike (D39).
 fn sourceRow(
     s: *const State,
     row_index: usize,
@@ -2378,7 +2444,11 @@ fn sourceRow(
             counting.rowVelocities(&s.counting_table, row_index, out_velocities);
         },
         .network => {
-            out_densities.* = pairingTables(s).rows[row_index].densities;
+            if (pairingHasClosedForm(s)) {
+                out_densities.* = pairingTables(s).rows[row_index].densities;
+            } else {
+                counting.rowDensities(&s.counting_table, row_index, out_densities);
+            }
             const grid_row: *const [exact.columns]f32 = s.network_field[row_index * exact.columns ..][0..exact.columns];
             for (out_velocities, grid_row) |*velocity, grid_velocity| {
                 velocity.* = grid_velocity;
@@ -2432,6 +2502,13 @@ fn edgeRowColors(
     for (out_colors, densities, velocities) |*color, density, velocity| {
         color.* = backgroundColor(s.background, density, largest_density, velocity);
     }
+}
+
+/// Whether the board's background is drawn: any but none where the pairs have a closed form; under minibatch OT the
+/// density and the velocity alone, the source's own - the chord's layers are worked out from the exact answer (D39).
+fn backgroundIsDrawn(s: *const State) bool {
+    const reads_the_source: bool = s.background == .density or s.background == .velocity;
+    return s.background != .none and (reads_the_source or pairingHasClosedForm(s));
 }
 
 /// THE BOARD's BACKGROUND (the plan's 4.2, 9.9): the field the dots read, behind them, drawn smooth - each patch
@@ -2723,10 +2800,10 @@ fn straightChord(s: *const State) exact.ChordAnswer {
 /// THE CHORD's ANSWER KEPT FRESH (the plan's 9.5): its end held at or before the point's time; worked out again -
 /// from the drawing's closed form for pairs at random (`exact.chordAnswer`), from the straight lines for sorted pairs
 /// (`straightChord`) - only when the point, the end, the drawing or the pairing has changed. Nothing while the probe
-/// is hidden or the dots have not started.
+/// is hidden, the dots have not started, or the pairs have no closed form (minibatch OT, D39).
 fn keepTheChordFresh(s: *State) void {
     s.probe_landing_time = @min(s.probe_landing_time, s.probe_time);
-    const is_needed: bool = s.shows_probe and s.cloud_has_started;
+    const is_needed: bool = s.shows_probe and s.cloud_has_started and pairingHasClosedForm(s);
     if (!is_needed) {
         return;
     }
@@ -2743,7 +2820,7 @@ fn keepTheChordFresh(s: *State) void {
     }
     s.chord = switch (s.pairing) {
         .independent => exact.chordAnswer(s.mixture, s.probe_time, s.probe_place, s.probe_landing_time, &s.probe_pairs),
-        .sorted => straightChord(s),
+        .sorted, .minibatch => straightChord(s),
     };
     s.chord_key = key;
 }
@@ -3122,11 +3199,11 @@ fn drawBoardPlot(
     if (!s.cloud_has_started) {
         return;
     }
-    const shows_background: bool = s.background != .none;
+    const shows_background: bool = backgroundIsDrawn(s);
     if (shows_background) {
         drawBackgroundCells(u, s, draw_list);
     }
-    if (s.shows_exact_paths) {
+    if (s.shows_exact_paths and pairingHasClosedForm(s)) {
         drawExactPaths(u, s, draw_list);
     }
     if (s.shows_sampler_paths) {
@@ -3145,7 +3222,7 @@ fn drawBoardPlot(
             draw_list.addCircleFilled(u.drawListAllocator(), pixel, particle_radius, color.toWire(), 6);
         }
     }
-    if (s.shows_probe) {
+    if (s.shows_probe and pairingHasClosedForm(s)) {
         drawProbe(u, s, draw_list);
     }
 }
@@ -3429,7 +3506,7 @@ fn drawBoard(u: ui.Ui, s: *State, layout: Layout, now_seconds: f64) void {
     defer window.close();
     // A short window leaves the plot no height rather than a negative one.
     const available: Vec2 = u.getContentRegionAvail();
-    const shows_strip: bool = s.shows_probe and s.cloud_has_started and s.chord_key != null;
+    const shows_strip: bool = s.shows_probe and s.cloud_has_started and s.chord_key != null and pairingHasClosedForm(s);
     const strip_height: f32 = if (shows_strip) strip_share * available[1] else 0.0;
     const plot_height: f32 = @max(0.0, available[1] - strip_height - if (shows_strip) strip_gap else 0.0);
     drawBoardPlot(u, s, .{ available[0], plot_height }, layout.is_narrow, now_seconds);
@@ -3472,10 +3549,20 @@ fn drawMap(u: ui.Ui, s: *State, side: f32) void {
     }
 }
 
+/// A PAIRING's NAME, B with minibatch OT's - R8's run before says which pairs its faint lines were measured under.
+fn pairingName(pairing: Pairing, minibatch_size_index: i32) []const u8 {
+    return switch (pairing) {
+        .independent => "pairs at random",
+        .sorted => "sorted pairs",
+        .minibatch => minibatch_pairing_names[@intCast(minibatch_size_index)],
+    };
+}
+
 /// R8, THE ONE-STEP STORY IN ONE CHART (the plan's S3c, D16, 9.8): W1 of the sampler's measure against the steps'
 /// count, both on log scales - Euler on the exact field, the best a field learned by flow matching can do at K
 /// steps; on the counts; on the network - the sampler's K a grey line across. The exact jumps land at every K: their
-/// line would lie at the chart's floor, so it is not drawn.
+/// line would lie at the chart's floor, so it is not drawn. The run before's counted and network lines faint beneath -
+/// the pairs they were measured under named (the plan's 10.7).
 fn drawR8(u: ui.Ui, s: *State) void {
     if (!s.r8_has_measured) {
         return;
@@ -3484,8 +3571,10 @@ fn drawR8(u: ui.Ui, s: *State) void {
     u.setItemTooltip("where 512 fixed noises land after K Euler steps, against your drawing, for K from 1 to 64: " ++
         "each doubling of K halves Euler's miss - a field must be followed in many small steps, because its paths " ++
         "curve", .{});
-    u.sameLine(.{});
-    u.textColored(r8_exact_color, "exact", .{});
+    if (pairingHasClosedForm(s)) {
+        u.sameLine(.{});
+        u.textColored(r8_exact_color, "exact", .{});
+    }
     u.sameLine(.{});
     u.textColored(r8_counted_color, "counted", .{});
     if (s.r8_has_network) {
@@ -3498,10 +3587,31 @@ fn drawR8(u: ui.Ui, s: *State) void {
         u.textColored(r8_network_jumps_color, "its jumps", .{});
         u.setItemTooltip("the network's own average velocity over each step: a mean flow's sampler, K jumps", .{});
     }
+    if (s.r8_has_previous) {
+        const previous_name: []const u8 = pairingName(s.r8_previous_pairing, s.r8_previous_minibatch_size_index);
+        u.textDisabled("  grey, the pairs before: {s}", .{previous_name});
+        u.setItemTooltip("the counted line - and the network's - as they stood when the pairs last changed: the " ++
+            "straighter the pairs, the lower the line at few steps", .{});
+    }
     const network_count: usize = if (s.r8_has_network) particles.step_choice_count else 0;
     const network_jumps_count: usize = if (s.r8_has_network_jumps) particles.step_choice_count else 0;
+    // Minibatch pairs have no exact field (D39): no exact line.
+    const exact_count: usize = if (pairingHasClosedForm(s)) particles.step_choice_count else 0;
     s.r8_marker_xs = .{_f64(@backingInt(s.steps))};
+    const previous_count: usize = if (s.r8_has_previous) particles.step_choice_count else 0;
+    const previous_network_count: usize = if (s.r8_has_previous and s.r8_previous_has_network) previous_count else 0;
     const r8_series = [_]plot_ui.Series{
+        // The run before's, faint and first: under the run's own lines.
+        .{
+            .xs = r8_xs[0..previous_count],
+            .ys = s.r8_previous_counted_distances[0..previous_count],
+            .spec = .{ .color = previous_run_color, .thickness = 1.5, .marker = .circle },
+        },
+        .{
+            .xs = r8_xs[0..previous_network_count],
+            .ys = s.r8_previous_network_distances[0..previous_network_count],
+            .spec = .{ .color = previous_run_color, .thickness = 1.5, .marker = .circle },
+        },
         // The exact line last, on top: the counts' lies on it, all but hiding it.
         .{
             .xs = &r8_xs,
@@ -3519,8 +3629,8 @@ fn drawR8(u: ui.Ui, s: *State) void {
             .spec = .{ .color = r8_network_jumps_color, .thickness = 2.0, .marker = .circle },
         },
         .{
-            .xs = &r8_xs,
-            .ys = &s.r8_exact_distances,
+            .xs = r8_xs[0..exact_count],
+            .ys = s.r8_exact_distances[0..exact_count],
             .spec = .{ .color = r8_exact_color, .thickness = 1.5, .marker = .circle },
         },
         .{
@@ -3630,8 +3740,13 @@ fn drawFieldSource(u: ui.Ui, s: *State) void {
         return;
     }
     var source_choice: i32 = @backingInt(s.wanted_source);
+    // Minibatch pairs have no closed form (D39): the exact source is not offered for them, nor they for it.
+    const exact_is_offered: bool = choices.pairingHasClosedForm(s.wanted_pairing);
+    u.beginDisabled(!exact_is_offered);
     _ = u.radioButton("exact (worked out)", &source_choice, @backingInt(FieldSource.exact));
-    u.setItemTooltip("the average slope E[e - x | z_t = z] of the pairs' lines, worked out in closed form", .{});
+    u.endDisabled();
+    u.setItemTooltip("the average slope E[e - x | z_t = z] of the pairs' lines, worked out in closed form - for " ++
+        "pairs at random or sorted; minibatch pairs have none", .{});
     _ = u.radioButton("counted (from pairs)", &source_choice, @backingInt(FieldSource.counted));
     u.setItemTooltip("2,048 random pairs a frame splatted into a 64 x 256 grid, each cell the mean slope of the " ++
         "lines through it: flow matching with one number per cell instead of a network", .{});
@@ -3647,17 +3762,37 @@ fn drawFieldSource(u: ui.Ui, s: *State) void {
     var pairing_choice: i32 = @backingInt(s.wanted_pairing);
     _ = u.radioButton("pairs at random", &pairing_choice, @backingInt(Pairing.independent));
     u.setItemTooltip("each start e joined to any point x of your drawing: flow matching as it is trained", .{});
-    u.sameLine(.{});
+    const minibatch_is_offered: bool = s.wanted_source != .exact;
+    u.beginDisabled(!minibatch_is_offered);
+    _ = u.radioButton("minibatch OT", &pairing_choice, @backingInt(Pairing.minibatch));
+    u.endDisabled();
+    u.setItemTooltip("B starts and B draws of your drawing, each put in order and paired by rank: optimal transport " ++
+        "within each group of B - between the two others, nearer the sorted pairs as B grows. No closed form: " ++
+        "counted or learned only", .{});
     _ = u.radioButton("sorted", &pairing_choice, @backingInt(Pairing.sorted));
-    u.setItemTooltip("each start joined to its own landing T(e) - minibatch optimal transport, in one dimension a " ++
-        "sort: the lines never cross, so they are the paths - straight, and one Euler step lands right", .{});
+    u.setItemTooltip("each start joined to its own landing T(e) - optimal transport over all the pairs, in one " ++
+        "dimension a sort: the lines never cross, so they are the paths - straight, and one Euler step lands " ++
+        "right", .{});
     s.wanted_pairing = @fromBackingInt(pairing_choice);
+    const wants_minibatch: bool = s.wanted_pairing == .minibatch;
+    if (wants_minibatch) {
+        _ = u.combo("B", &s.wanted_minibatch_size_index, &minibatch_size_labels, .{});
+        u.setItemTooltip("the group's size: 2 is nearly the pairs at random, 64 nearly the sorted ones - the pairs' " ++
+            "rank order, (B - 1) / (B + 1)", .{});
+        u.textDisabled("  no closed form: the board's exact layers are off", .{});
+    }
     const is_learned: bool = s.source != .exact;
     if (is_learned) {
         const learned_name: []const u8 = if (s.source == .counted) "counted" else "network";
-        u.text("  {s} vs exact: {d:.4}", .{ learned_name, s.field_gap });
-        u.setItemTooltip("the RMS distance between this velocity and the exact one, weighted by where the dots " ++
-            "are: it shrinks as the field learns", .{});
+        const reference_name: []const u8 = if (pairingHasClosedForm(s)) "exact" else "sorted";
+        u.text("  {s} vs {s}: {d:.4}", .{ learned_name, reference_name, s.field_gap });
+        if (pairingHasClosedForm(s)) {
+            u.setItemTooltip("the RMS distance between this velocity and the exact one, weighted by where the dots " ++
+                "are: it shrinks as the field learns", .{});
+        } else {
+            u.setItemTooltip("minibatch pairs have no exact field: the RMS distance to the sorted pairs' instead - " ++
+                "the map's field, which minibatch OT nears as B grows", .{});
+        }
     }
     const is_counted: bool = s.source == .counted;
     if (is_counted) {
@@ -3696,6 +3831,8 @@ fn networkLossFloor(s: *const State) LossFloor {
     }
     switch (s.pairing) {
         .sorted => return .{ .value = 0.0 },
+        // Minibatch pairs have no closed form (D39).
+        .minibatch => return .none,
         .independent => {
             const every_row_is_fresh: bool = s.tables.freshRowCount(s.mixture.version) == exact.time_rows;
             if (!every_row_is_fresh) {
@@ -3867,6 +4004,11 @@ fn triangleCellUnderPointer(s: *const State) ?network.TriangleCell {
 /// jump. Where training draws its rows and where the network is still wrong, read together. A cell under the pointer
 /// names its jump, its error and its share of the jump rows.
 fn drawTriangle(u: ui.Ui, s: *State) void {
+    // Minibatch pairs have no exact jumps to hold the network's against (D39).
+    if (!pairingHasClosedForm(s)) {
+        u.textDisabled("  its jumps' errors: no closed form for minibatch pairs", .{});
+        return;
+    }
     const is_fresh: bool = triangleIsFresh(s);
     if (is_fresh) {
         u.textColored(network_error_color, "  its jumps' errors, t back to r", .{});
@@ -4327,6 +4469,10 @@ fn drawProbeReadout(u: ui.Ui, s: *State) void {
     if (!has_reading) {
         return;
     }
+    if (!pairingHasClosedForm(s)) {
+        u.textDisabled("  no closed form for minibatch pairs: no exact chord here", .{});
+        return;
+    }
     const reading: ProbeReading = readTheProbe(s);
     const chord: exact.ChordAnswer = reading.chord;
     const chord_length: f64 = s.probe_time - s.probe_landing_time;
@@ -4401,6 +4547,8 @@ fn drawProbeReadout(u: ui.Ui, s: *State) void {
             u.textDisabled("  sorted pairs: the path is straight -", .{});
             u.textDisabled("  its chord at every r, u = v", .{});
         },
+        // Returned above: no closed form.
+        .minibatch => {},
     }
     drawChordEndButtons(u, s);
     _ = u.checkbox("the identity", &s.shows_identity);

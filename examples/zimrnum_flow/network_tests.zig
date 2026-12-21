@@ -535,8 +535,8 @@ test "zimrnum_flow network: the tour - each stop's board the panel's own values,
     // earliest time and t = 1, as a drag leaves it; r at or before t and on the 64ths, where the handle snaps; jumps
     // only through a field that has them (`choices.jumpsAreOffered`) - the network's only when the stop sets its
     // method, and to a mean flow's - and a method's output with it; noise in the steps only where the panel offers it
-    // (`choices.noiseIsOffered`), and within its slider; a training set only of a size the panel offers. Each with its
-    // title, figure and paragraph.
+    // (`choices.noiseIsOffered`), and within its slider; a training set only of a size the panel offers; the exact
+    // field only for pairs with a closed form (D39). Each with its title, figure and paragraph.
     var stop: ?tour.Stop = .pairs;
     var stops_taken: usize = 0;
     while (stop) |current| : (stop = tour.next(current)) {
@@ -566,6 +566,10 @@ test "zimrnum_flow network: the tour - each stop's board the panel's own values,
         if (board.training_set_size) |size| {
             const size_is_offered: bool = indexOfScalar(u32, &target.training_set_sizes, size) != null;
             try expect(size_is_offered);
+        }
+        const reads_the_exact_field: bool = board.source == .exact;
+        if (reads_the_exact_field) {
+            try expect(choices.pairingHasClosedForm(board.pairing));
         }
         const reads_the_network: bool = board.source == .network;
         if (reads_the_network) {

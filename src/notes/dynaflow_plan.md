@@ -674,6 +674,7 @@ Each axis lists its options, the pick, and why. A pick that is a decision for Si
       (the paper's), H = 5. Read: generation from standing, the push at 3 m/s, the sparse points. GATES G2 to G4.
   DF10 THE LAB AND THE PAGE (5.10). CHECK: the lab's sampler and the judge's give the same chunk for the same
       inputs, to the bit; Simon drives it.
+      (Dec 21: made concrete for the phone in robotgpu_plan.md 4.9 - the policy in a page, pushed.)
   DF11 THE DEVICE (after N3). The window rolled and walked back on the device, the critic and the regression already
       there. CHECK: device against twin, as every kernel. Then G5: the 14 takes, 1,024 characters, one held out.
   DF12 THE TUTORIAL. robot-mocap 11.19, "One policy that tracks and generates": the two regimes, the squared error's

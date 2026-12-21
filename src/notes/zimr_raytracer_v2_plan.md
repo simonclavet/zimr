@@ -343,10 +343,13 @@ u32[0..2]   origin (parent lower xyz, f32 bits)
 u32[3..5]   scale  (decode_scale xyz, f32 bits, >= 2 * FLT_MIN)
 u32[6]      child_base_idx (base offset into `nodes` for internal children)
 u32[7]      tri_base_idx   (base offset into `prims` for leaf primitives)
-u32[8..9]   meta[0..7] packed as 8 x u8:
-              0x00        = empty slot
-              0x80 | off  = internal child at child_base_idx + off (off in 0..7)
-              0x01..0x7F  = leaf slot: prim count + relative offset packed
+u32[8..9]   meta[0..7] packed as 8 x u8 (CWBVH / Ylitie 2017 encoding, zero collisions):
+              0x00            = empty slot
+              0x01            = extended-leaf escape hatch (rare >7 coincident prims at max depth;
+                                reads 2-word `[first_prim, prim_count]` header from `nodes`)
+              0x18..0x1F      = internal child at `child_base_idx + (meta & 0x07)`
+              (meta >> 5) > 0 = leaf slot: `prim_count = meta >> 5` (1..7 tris),
+                                relative offset `meta & 0x1F` (0..31) from `tri_base_idx`
 u32[10..11] qlo_x[0..7] (8 x u8)
 u32[12..13] qhi_x[0..7] (8 x u8)
 u32[14..15] qlo_y[0..7] (8 x u8)
@@ -361,28 +364,30 @@ u32[23]     pad (96 B = 6 x 16 B cache-friendly stride)
 ### 6.2 Build Pipeline (`bvh.zig`)
 1. Compute per-primitive AABB + centroid bounds (`geom_bounds`, `cent_bounds`).
 2. Dispatch by `BuildQuality`:
-   - `low`: 10-bit Morton codes (local re-encode on `bitpos == 32` collisions) → 4-pass 8-bit LSB radix sort → top-down split at `@clz(c0 ^ c1)` → bottom-up SAH tree rotations (respecting `max_build_depth`).
+   - `low`: 10-bit Morton codes (local re-encode on `bitpos == 32` collisions) → 4-pass 8-bit LSB radix sort → top-down split at `@clz(c0 ^ c1)` → bottom-up SAH tree rotations (respecting `max_build_depth = 32`).
    - `medium`: Adaptive binned SAH (`num_bins = min(32, floor(4 + 0.05·N))`), `trav_cost = 1.0`, `int_cost = 1.0`, `sah_block_size = 4` (or `1` for BVH2), N-ary expansion splitting the largest `halfArea` child until `child_count == 8` (or leaf wins).
-   - `high`: Binned SAH + 16-bin spatial splits whenever object overlap area ≥ `5e-6` AND ≥ `0.1 × node_area` AND `spatial_sah < 0.99 × object_sah` AND duplication budget (`1.2×` global) permits; presplit fallback on 1024³ Morton grid (`max_presplits = 32`).
-   - `refit`: Topology-preserving bottom-up AABB recompute (for animated/moved vertices or instance transforms).
+   - `high`: Binned SAH + 16-bin spatial splits whenever object overlap area ≥ `5e-6` AND ≥ `0.1 × node_area` AND `spatial_sah < 0.99 × object_sah` AND duplication budget (`1.2×` global) permits; presplit fallback on 1024³ Morton grid (`max_presplits = 32`). Clipped spatial-split references duplicate raw `(v0, v1, v2)` directly into `prims` (up to `1.2×` `tri_count`), keeping sequential GPU cache reads inside every leaf and zero extra indirection buffers inside the 8-buffer ceiling.
+   - `refit`: Topology-preserving bottom-up AABB recompute. Because `buildNode` (and BFS `layoutLargeNodes`) strictly place every parent before its children (`parent_idx < child_idx`), `REFIT` walks `nodes` in a single reverse linear pass (`i = nodes.len - 1 .. 0`) with zero parent pointers and zero stack.
 3. Post-pass:
    - Sort children descending by primitive count (faster shadow-ray exit).
-   - `layoutLargeNodes(floor(N · 0.005))` packs hottest upper nodes contiguously at the front.
+   - `layoutLargeNodes(floor(N · 0.005))` packs hottest upper nodes contiguously at the front while preserving parent-before-child order.
    - Convert internal binary/wide tree to `QBVH8` with conservative `(1 + 2·ulp)` + `ilower-1`/`iupper+1` verification.
    - Record full `BuildStats` (node count, leaf count, avg/max depth, avg/max leaf size, SAH cost, duplication factor, build ms, total bytes).
 4. **Two-level TLAS/BLAS:**
    - Each unique mesh builds one BLAS once (reused across all instances!).
-   - TLAS builds over transformed instance world AABBs (using the same SAH builder).
-   - Ray transforms from world space into object space on TLAS leaf entry, stores `tlas_stack_mark`, traverses BLAS, and transforms hit normal back via inverse-transpose.
+   - TLAS builds over transformed instance world AABBs (using the same SAH builder), placed at word offset `0` of `nodes` with each BLAS appended at `blas_node_base`.
+   - On TLAS leaf entry, transform `world_origin` and `world_dir` via `world_to_object`, **leaving `object_dir` unnormalized** so parametric `t` in BLAS space equals parametric `t` in world space (`t_far` pruning needs zero distance rescaling!). Store `tlas_stack_mark`, traverse BLAS, and transform the hit geometric normal back via `transpose(world_to_object_3x3)` (no extra matrix inversion).
 
-### 6.3 Traversal Kernel (`rt_kernels.zig`)
+### 6.3 Traversal Kernel (`rt_kernels.zig` — Single-Source `@import("bvh.zig")`)
+- **Zero CPU/GPU math duplication:** `rt_kernels.zig` directly imports `bvh.zig` (Zig analyzes declarations lazily, so SPIR-V/WGSL compiles only pure-`f32` math and GPU stride constants, never `Allocator` or `std.testing`). All three intersectors — including Woop via pure-`f32` Dekker/Veltkamp `exactDiffOfProductsF32` (zero `f64`, zero FMA, compatible with `spv2wgsl` which does not lower `GLSL.std.450 Fma`) — execute identically across CPU oracle, CPU twin, Vulkan SPIR-V, and WebGPU WGSL.
 - **Zero recursion, flat `while` loop** (friendly to `spv2wgsl` and GPU registers!).
-- **Compact stack:** `var stack_node: [64]u32`, `var stack_dist: [64]f32` (plus saved `tlas_mark` + world ray when inside a BLAS instance!). Track `overflow` via `stats` buffer atomic add — never silently drop nodes!
+- **Compact stack:** `var stack_node: [64]u32`, `var stack_dist: [64]f32` (with `max_build_depth = 32` per tree so TLAS + BLAS combined depth ≤ 64 fits cleanly, plus saved `tlas_mark` + world ray when inside a BLAS instance). Track `overflow` via `stats` buffer atomic add — never silently drop nodes!
 - **Branchless octant slab test:**
-  - `fast`: `rdir = rcp_safe(D)`, `neg_org_rdir = -O * rdir`.
-  - `robust`: `rdir = 1 / zero_fix(D)`, `rdir_near = (1 - 3·ulp) · rdir`, `rdir_far = (1 + 3·ulp) · rdir`, `(bound - O) · rdir_{near,far}`.
+  - `fast`: `inv_dir = rcpSafe(D)`, `neg_origin_times_inv_dir = -O * inv_dir`.
+  - `robust`: `inv_dir = 1 / zeroFix(D)` (sign-preserving), `robust_inv_dir_near = (1 - 3·ulp) · inv_dir`, `robust_inv_dir_far = (1 + 3·ulp) · inv_dir`, `(bound - O) · robust_inv_dir_{near,far}` plus exact analytic `dir[axis] == 0` slab test (prevents false misses on axis-parallel rays skimming upper box faces).
 - **Near-to-far child push:** collect hit children mask + `t_near` values, push farthest first (or scan bitmask of sorted slots). Skip popped entry if `dist > best_t`.
 - **Any-hit shadow ray (`occluded`):** skip child sorting, return `true` immediately on first accepted hit.
+- **Per-pixel sample count & NaN guard:** `b_accum.w` stores per-pixel accumulated samples so tile-chunked progressive frames (P6) divide cleanly per pixel without flicker; invalid `NaN`/`Inf`/negative radiance increments `stat_nan_guards`; `packRgba8` uses exact IEC 61966-2-1 sRGB.
 - **No workgroup barriers** in the trace kernel — avoids Adreno/Tint uniformity traps completely.
 
 ---

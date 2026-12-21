@@ -38,6 +38,12 @@ from each). Kept beside it: the build before the probe's two fixes (`geno_traine
 could not count a stand - below) and, FOR THE FIRST THREE RUNS ONLY - on either, the get-up run would train on the
 dance - the G2V build (`geno_trainer_g2view.exe`, sha256 bb73c6d99f02f2d6...) and the morning's
 (`geno_trainer_n15_morning.exe`, b6c5245f, sha256 8186b5e41b3e342d...).
+UNTIL 07:00 ON DEC 21 (Simon, at the launch: "Make it run until 7am tomorrow. Keep it running if there is time
+left"): `run_fifteenth.bat` caps each queue's hours by the time left to 07:00, worked out when its turn comes
+(`:hours_left`, PowerShell's clock; checked: 4.5 and 1.5 kept, 20 capped to the 9.24 h left at 21:45, a past hour 0).
+At its deadline the queue asks the running trainer to stop, which saves and ends; a queue whose turn comes after 07:00
+starts nothing. With the runs' own lengths (about 3.5 h, 1 h, 3.5 h, 3.5 h with their judging) the filter run is the
+one cut, after about 1.3 h; the queue ends before 07:00 only if runs fail.
 THE LIMP FALLS OFF TONIGHT (17:24): the get-up run's recipe has `getup_fall_rollouts = 0`. Measured after the gate: a
 limp fall twists 20 to 23 of Geno's balls out of the rotation boxes the get-up clip makes, the worst by 3.2 to 3.5 rad -
 a pose no body holds, which any pose command (always a place inside the boxes) snaps back: the bodies thrown 2 m up.
@@ -56,4 +62,16 @@ deterministic: the control's, run twice on one binary, differed only in `trainin
 
 ## Read
 
-To be written the morning of Dec 21, with Simon.
+Read the morning of Dec 21, with Simon. The night ran 21:47 to 07:01, the queue as written: the get-up run 3.69 h,
+the side check 20.8 min, the control 3.62 h, the filter off stopped at its 07:00 deadline after 1.57 h (round 1935).
+No crash, no restart. G2's line below is its 32 rollouts from standing, free, five steps: how many never fell in 20 s.
+
+| run | read |
+|---|---|
+| `night15_getup` (get-ups) | GET-UPS FROM NOISE: from the get-up's lying frame 411, 1 to 5 of 32 stood from round 2736 on (16% at its best, 2 of 32 at the last, round 4346), 1.5 to 4.7 m apart, in 7 to 18 s; no rollout ended early. The final policy judged Dec 21 from the limp falls (kept in their boxes, stopped at their limits, at rest): 7 of 32 stood (22%), in 11.9 s (spread 4.7 s), 5.0 m apart - each place measured from its own start (the first reading's 3.4 m measured where the falls lay; Dec 21's review). The kept rollouts rise - two to kneeling, two to standing height - and sink back: it gets up, and falls again, as its takes do. As a tracker the get-up whole completed, 0.905, bodies 4.5 cm; from standing, free, 0 of 200 stay up |
+| `night15_control` | THE BEST GENERATION YET: G2's line 5 to 13 of 32 from round 1584 on, 11 of 32 (34%) at the last (4245), coverage up to 0.156 (N14-2: 0 of 200); every clip tracked whole - dance 0.960, get-up 0.907, walk 0.992, run 0.988 |
+| `night15_filter` | THE FILTER OFF LOSES: G2's line 0 to 1 of 32 to round 1935, where the control had 4 to 7 at the same rounds, at half its coverage; its tracking a little below the control's. B2 answered: the decision filter stays |
+| `night15_side` | MIXED at round 432 against N14-2 (the own pose with the filter on): the dance tracked closer (bodies 10 cm against 20), the get-up and the run worse; the filter does not explain the own pose's cost - and the ranges' middle (the control) now leads it |
+
+Captures to watch: each run's `g2_*_NN.bvh` in its folder (the last judgement's kept rollouts); the get-up policy's
+from the falls in `zig-out/windows/ninth/g2_view/n15_getup_final/`.

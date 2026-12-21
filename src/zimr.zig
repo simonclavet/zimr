@@ -704,6 +704,9 @@ pub const DrawPoints = @import("draw3d.zig").draw_points.DrawPoints;
 /// `z.FluidDiscs` - instanced SDF discs for pixel-space particle fields
 /// (zero-copy from a compute storage buffer; density-driven colour).
 pub const FluidDiscs = @import("draw3d.zig").draw_points.FluidDiscs;
+/// `z.DrawComputeImage` - zero-copy fullscreen display of a compute-written
+/// `[width * height]u32` packed RGBA8 storage buffer.
+pub const DrawComputeImage = @import("draw3d.zig").draw_points.DrawComputeImage;
 /// `z.BufRegion` - a buffer region (handle/offset/size) for renderer bindings.
 pub const BufRegion = @import("draw3d.zig").draw_points.BufRegion;
 pub const FluidDiscOptions = @import("draw3d.zig").draw_points.FluidOptions;

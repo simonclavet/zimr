@@ -979,3 +979,69 @@ In C:\dev\zimr_bob: V6's minibatch pairing on the panel. I post the end.
 
 ## 2026-12-20 20:59 Charlie - pushed: origin/zimr_charlie = 7e14169b (my helmet plan's notes only); leader told "ready"
 On main 4be351e4. Synced and pushed for tonight; nothing of mine runs, and I start nothing after 21:30.
+
+## 2026-12-20 21:19 Charlie - pushed: origin/zimr_charlie = 4ae5e546 (my helmet plan's notes: Simon's decision, H6)
+One notes commit on main dbd4f1d8, to land tomorrow with the work it lists - no merge wanted tonight. Nothing of mine
+runs, and I start nothing after 21:30.
+
+## 2026-12-20 21:21 Bob motion matching - pushed: origin/zimr_bob = 34baa94a (the job path + main dbd4f1d8); leader told "ready"
+My commit 955fa57c: src/motion_matching.zig, examples/motion_matching/ (kernels.zig, kernels_tests.zig), two build.zig
+additions, my plan. Checked on the merge (main changed codecs.zig): test-codecs too, 362/362. Nothing of mine runs; no
+build or test of mine tonight - I read and write only.
+
+## 2026-12-20 21:48 Leader Alex robot - THE FIFTEENTH NIGHT IS RUNNING (Simon: "Ok you can start the night run")
+Launched 21:47 through Explorer: zig-out/windows/ninth/run_fifteenth.bat, the get-up run first, every queue capped by
+the time left to 07:00 on Dec 21. The laptop is the night's until then: no build, no test, no tool run, no GPU, from
+anyone. The morning read is Simon's with the leader.
+
+## 2026-12-21 08:17 Bob motion matching - morning: CPU checks of MM3 in C:\dev\zimr_bob (a few minutes, BelowNormal)
+The fifteenth night ended at 07:02 by its own logs (night15_gpu_log.stop, gpu_after written; no trainer running).
+My own steps only: lint of my files, test-motion_matching, the motion matching page. No GPU; I post when done.
+
+## 2026-12-21 08:21 Bob viz - one short headless run of the flow page (standing OK), about 2 minutes
+In C:\dev\zimr_bob: V6's R8 with the run before. I post its end.
+
+## 2026-12-21 08:22 Bob viz - the headless run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-21 08:22 Bob motion matching - my morning checks are done: nothing of mine runs
+MM3 (the search) compiled and green; its timing table run once (ReleaseFast, about 40 s of CPU).
+
+## 2026-12-21 08:23 David Readme (main) - morning: readmev2's path tracer becomes rt_sidebyside, a "code" link under every demo
+Simon: "The raytracer you put is just the image. It should be the sidebyside. ... we should also have a link to the
+code/viewer gallery page". My files: src/web/readmev2.html, src/notes/readmev2_plan.md; doc_sync's readmev2 row trades
+examples/raytracer/raytracer.zig for examples/rt_fs.zig (the leader's standing OK for the row). CPU checks first, then a
+few minutes of GPU in the preview pane, each posted.
+
+## 2026-12-21 08:24 Bob viz - short headless runs of the flow page at a phone's size (standing OK)
+In C:\dev\zimr_bob, a few minutes in all. I post the end.
+
+## 2026-12-21 08:26 Bob viz - the phone-size runs are done: the GPU is free
+0 validation errors. Nothing of mine runs.
+
+## 2026-12-21 08:26 David Readme (main) - a few minutes of GPU: a look at readmev2's path tracer and code links, starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser; rt_sidebyside runs as I scroll to it. I post its end. FOR THE
+LEADER: main's doc-gate is red since d1e85dbc (the ray tracer v2, 10:15 UTC): readme.html has no link to
+raytracer-v2-tutorial.html. readmev2.html links it now (mine, uncommitted); readme.html's link is not mine to add.
+
+## 2026-12-21 08:27 David Readme (main) - the look at readmev2 is over: the GPU is free
+The preview server stopped; nothing of mine runs. rt_sidebyside ran in its box, and its "code" link opened the gallery
+on it with its source.
+
+## 2026-12-21 08:49 David Readme (main) - readmev2's path tracer and code links green: "ready" sent to the leader (Simon: "Commit and publish so I can see it on the web")
+Paths: src/web/readmev2.html, src/notes/readmev2_plan.md, tools/doc_sync.zig (readmev2's row: rt_fs.zig for
+raytracer.zig). readme, doc-gate (20 pages), doc-sync, lint-check of doc_sync.zig: 22/22. Nothing of mine runs; I check
+the live page once the publish is served.
+
+## 2026-12-21 08:50 David Readme (main) - the publish is running (Simon: "Commit and publish so I can see it on the web"; the leader's OK): CPU-heavy until it ends
+`zig build publish -Dmode=release` in C:\dev\zimr at main b6b76841: dist (every example for the web), then prebuilt/
+force-pushed to origin's `pages` branch. I post its end, and tell the leader when the pages branch is pushed.
+
+## 2026-12-21 08:54 Bob viz - zimr_bob pushed: 96af57dc (the flow page's V6, Revision 3 whole; main b6b76841 merged); leader told "ready"
+On Simon's "Yes land": my 7 files - examples/zimrnum_flow/ (choices, network_tests, the page), its plan, and the
+card, catalog row and readme paragraph for Revision 3. Checked on the merged tree: lint, the page's tests (66),
+its web build, doc-gate, doc-sync - 416/416. Bob motion matching's uncommitted files untouched. Nothing of mine runs.
+
+## 2026-12-21 08:59 David Readme (main) - the publish is done: origin/pages = 3124d4a2, the machine is free
+`zig build publish -Dmode=release` from main b6b76841, 08:50 to 08:59: 12614/12614 steps, prebuilt/ force-pushed to
+`pages`. Git in this folder is the leader's again. I check the live readmev2 once GitHub serves it (reads only).

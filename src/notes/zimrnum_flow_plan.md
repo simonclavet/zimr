@@ -1390,8 +1390,8 @@ procedure: studied, every idea brainstormed (10.2), Claude's preferences given w
 (10.4 to 10.7), the stages (10.8). D33 to D38 (10.9) decided by Simon one at a time, the plan revised after each -
 each as Claude recommended. UNDER WAY since Simon's "continue with your plan" (Dec 20): V1 to V4 built, each green,
 committed on his "(a) Commit and land" (Dec 20, relayed by the PM) and landed in main (c9c48440); V5 built, green,
-committed on his "Yes land" (Dec 20); V6 next. (V1 had been built on his "Agree, and start V1", relayed through
-another session, before "Don't implement yet".)
+committed on his "Yes land" (Dec 20) and landed (60ab5c42); V6 built Dec 21, green, uncommitted. (V1 had been built
+on his "Agree, and start V1", relayed through another session, before "Don't implement yet".)
 
 ### 10.1 Where it starts
 
@@ -2990,3 +2990,49 @@ D38 THE FLOOR's LESSON - DECIDED Dec 20, (a) (Simon: "say it on the page, leave 
   Doc-sync regenerated the robot course's quotes of the Params' comment and the kernels' table
   (src/notes/tutorials/robot-mocap-tutorial.html). NEXT: V6, the panel's B, its readout and the card, catalog and
   readme for Revision 3.
+- Dec 20, 19:55 - V5 LANDED (60ab5c42 in main; the leader merged it and checked the merged tree: lint, doc-sync, the
+  page's tests, test-gpu_learn_tests, both kit pages for the web, vk-host-test's kit and rows checks). V6's STUDY -
+  ONE OPEN QUESTION BEFORE IT IS BUILT (D39 below). The panel's third pairing - minibatch OT, B from 2 to 64 - has no
+  closed form, and 10.7 settles only the exact source ("offered only for independent and sorted: with B set, the
+  board says so"). But the board draws the pairing's exact answer in twenty places (`pairingTables`): the exact paths
+  (`drawExactPaths`), the density and the other layers behind the dots (`sourceRow`), the probe's pairs, chord and
+  readout (`drawProbe`, `readTheProbe`, `drawProbeReadout`, `chordRowColors`, `pathVelocities`), the strip under the
+  board (`drawStrip`), the jumps' triangle's places and lines (`keepTrianglePlacesFresh`), R8's exact curve
+  (`refreshR8`), the field's gap for counting and the network (the readout and the chart's line) and the loss's floor
+  (`networkLossFloor`). Under minibatch each needs an answer:
+  D39 THE BOARD UNDER MINIBATCH OT - DECIDED Dec 20, (a) (Simon: "A"). (a) Every exact layer off, a dim line where
+      each was - "no closed form for minibatch pairs" - and the field's gap read against the SORTED pairing's exact
+      field, said so ("vs sorted"): how
+      near the map the pairs come, which falls with B (counting measured it: 0.85 at B = 1 to 0.089 at 64); no loss
+      floor (Claude's: honest, and the one comparison that tells minibatch OT's story); (b) the independent pairing's
+      exact layers kept as a reference, labelled - the board stays full, but its paths and density are another
+      flow's; (c) the sorted pairing's, the limit B tends to - straight paths the dots only approach at large B;
+      (d) the counted field standing in for the closed form - the density and velocity behind the dots from the counts
+      (`counting.rowDensities`, `rowVelocities`), paths integrated through them, the pairs on show as the probe's -
+      the minibatch flow itself, estimated and noisy, and most code.
+- Dec 20, 20:25 - V6 UNDER WAY: THE PANEL's MINIBATCH OT, AND THE BOARD UNDER IT (D39 (a)). choices.zig: `Pairing`
+  gains `minibatch`, `minibatch_sizes` 2 to 64 (D37) and `pairingHasClosedForm`. The page: under The field, "pairs at
+  random", "minibatch OT" and "sorted", B as a list under minibatch OT (16 to start), and a dim line that the board's
+  exact layers are off; the exact source and minibatch OT never offered together (each greyed while the other is
+  wanted); B taken with the pairing (`minibatch_size_index`, wanted and taken) - a change counts afresh and restarts
+  the dots; the pairs' group size read from both (`pairGroupSize`) by counting and the network. D39 (a): under minibatch
+  `pairingTables` gives the sorted pairs' tables, read only by the field's gap, said "vs sorted" (readout and
+  tooltip); off - the exact paths, the probe and its strip and readout ("no closed form for minibatch pairs"), the
+  chord's backgrounds (u to r, the landing, the stretch, the network's error; density and velocity stay, the
+  source's own - the network's over the counted density), R8's exact line and its legend, the jumps' triangle, the
+  loss's floor. CHECK: the tour holds the exact field to pairs with a closed form. SEEN HEADLESS (the standing OK;
+  0 validation errors): counted, minibatch OT, B = 16 - exact greyed, the board without its exact layers, "counted vs
+  sorted: 0.1808", the counting check's 0.18 at 16; W1 0.0134 against true draws' 0.0237. GATE: lint, test-zimrnum-
+  flow, -network (15), -job, the page for the web - 396/396. LEFT FOR V6: R8's curve per run, the run before faint
+  (10.7's readout); the card, the catalog's row and the readme's paragraph for all of Revision 3.
+- Dec 21, 08:50 - V6 DONE: R8's RUN BEFORE, THE TEXTS, THE PHONE. Checked first on the tree merged last night (main
+  dbd4f1d8): green. R8 (10.7's readout): as the pairs change - their pairing or B - the counted line and the network's
+  are kept with the pairs they were measured under (`keepR8AsTheRunBefore`) and drawn faint beneath the run's own,
+  named under R8's legend ("grey, the pairs before: pairs at random", `pairingName`). SEEN HEADLESS (the standing OK):
+  counted at random, then minibatch OT of 16 - at one step W1 about 1 at random, about 0.35 at 16, the network's
+  likewise: straighter pairs, fewer steps. The pairing's three radios one to a line, so that a phone's panel holds
+  them; SEEN at 412 x 740 - the field's section whole, minibatch OT at 16, "counted vs sorted: 0.1826"; 0 validation
+  errors, no 3x warning. THE TEXTS for all of Revision 3: the card (manifest.json), the catalog's row (its lines,
+  12,413) and the readme's paragraph - noise in the steps, the training set the network learns to repeat, minibatch
+  OT between random and sorted pairs. GATE: lint, test-zimrnum-flow, -network, -job, the page for the web, doc-gate,
+  doc-sync - 404/404. REVISION 3 BUILT, V1 to V6; V6 uncommitted until Simon's word.

@@ -11808,6 +11808,43 @@ pub const Aabb = struct {
     }
 };
 
+/// Spread the low 10 bits of `v` into every 3rd bit position (`0, 3, 6, ..., 27`)
+/// for 30-bit 3D Morton (Z-order) space-filling curves. Pure integer arithmetic:
+/// works identically on CPU, Vulkan SPIR-V, and WebGPU WGSL.
+pub inline fn expandBits10(v: u32) u32 {
+    var x: u32 = v & 0x0000_03FF;
+    x = (x | (x << 16)) & 0x0300_00FF;
+    x = (x | (x << 8)) & 0x0300_F00F;
+    x = (x | (x << 4)) & 0x030C_30C3;
+    x = (x | (x << 2)) & 0x0924_9249;
+    return x;
+}
+
+/// Inverse of `expandBits10`: gather bits `0, 3, 6, ..., 27` back into `[0..1023]`.
+pub inline fn compactBits10(code: u32) u32 {
+    var x: u32 = code & 0x0924_9249;
+    x = (x | (x >> 2)) & 0x030C_30C3;
+    x = (x | (x >> 4)) & 0x0300_F00F;
+    x = (x | (x >> 8)) & 0x0300_00FF;
+    x = (x | (x >> 16)) & 0x0000_03FF;
+    return x;
+}
+
+/// Interleave three 10-bit grid coordinates `(x, y, z)` in `[0..1023]` into one
+/// 30-bit Morton Z-order key (`x` in bits `0,3,...`, `y` in `1,4,...`, `z` in `2,5,...`).
+pub inline fn morton3D(x: u32, y: u32, z: u32) u32 {
+    return expandBits10(x) | (expandBits10(y) << 1) | (expandBits10(z) << 2);
+}
+
+/// Encode a normalized `[0, 1]^3` position into a 30-bit Morton Z-order code on
+/// a uniform `1024^3` lattice (clamped safely to `[0..1023]` per axis).
+pub inline fn morton3DUnit(p: Vec) u32 {
+    const gx: u32 = @trunc(clamp(p[0] * 1024.0, 0.0, 1023.0));
+    const gy: u32 = @trunc(clamp(p[1] * 1024.0, 0.0, 1023.0));
+    const gz: u32 = @trunc(clamp(p[2] * 1024.0, 0.0, 1023.0));
+    return morton3D(gx, gy, gz);
+}
+
 /// A ray: an origin `position` and a (not necessarily unit) `direction`.
 pub const Ray = struct { position: Vec, direction: Vec };
 
@@ -13861,4 +13898,29 @@ test "zm.expm1: within a few units of precision of std's, at both widths, over t
         }
         try expect(worst < width.bound);
     }
+}
+
+test "zm.morton3D: exact 10-bit interleaving, inverse compaction, and unit-cube mapping" {
+    try expectEqual(@as(u32, 0), morton3D(0, 0, 0));
+    try expectEqual(@as(u32, 0x3FFF_FFFF), morton3D(1023, 1023, 1023));
+    try expectEqual(@as(u32, 0b001), morton3D(1, 0, 0));
+    try expectEqual(@as(u32, 0b010), morton3D(0, 1, 0));
+    try expectEqual(@as(u32, 0b100), morton3D(0, 0, 1));
+    try expectEqual(@as(u32, 0x0924_9249), expandBits10(1023));
+
+    var i: u32 = 0;
+    while (i < 1024) : (i += 1) {
+        const x: u32 = i;
+        const y: u32 = (i * 73 + 19) & 1023;
+        const z: u32 = (i * 251 + 7) & 1023;
+        const code: u32 = morton3D(x, y, z);
+        try expect(code <= 0x3FFF_FFFF);
+        try expectEqual(x, compactBits10(code));
+        try expectEqual(y, compactBits10(code >> 1));
+        try expectEqual(z, compactBits10(code >> 2));
+    }
+
+    try expectEqual(@as(u32, 0), morton3DUnit(vec(-0.5, 0.0, 0.0)));
+    try expectEqual(@as(u32, 0x3FFF_FFFF), morton3DUnit(vec(1.0, 1.5, 1.0)));
+    try expect(morton3DUnit(vec(0.25, 0.25, 0.25)) < morton3DUnit(vec(0.75, 0.75, 0.75)));
 }

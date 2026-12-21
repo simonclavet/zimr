@@ -1,12 +1,13 @@
 //! examples/motion_matching - flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`).
 //!
-//! Today: THE TAKE VIEWER (MM2v, D17). Drop BVH or FBX files onto the page (or tap Load): each is read
-//! (`codecs.bvh.readDroppedCapture`), its roles found by name, its take read at its unit and turned from its up axis,
-//! and prepared exactly as the motion database prepares it (`motion_matching.prepareTake`) - then played as capsules on
-//! the ground, with the anchor under it, the anchor's future path, the aim, and the roles named. A file that cannot be
-//! a character is listed with the reason (a missing role, a broken leg chain). Its check is by eye: the figure the
-//! right size, standing up, the anchor under the body, the path ahead where it walks. It grows into the steerable page
-//! (MM6); there is no second program.
+//! Today: THE TAKE VIEWER (MM2v, D17). Drop BVH or FBX files onto the page (or tap Load): each is read in a JOB
+//! (`kernels.zig`, D2 - on a Web Worker in a browser, a thread natively, so a long take does not freeze the page):
+//! its capture read (`codecs.bvh.readDroppedCapture`), its roles found by name, its take read at its unit and turned
+//! from its up axis, and prepared exactly as the motion database prepares it (`motion_matching.readDrop`). The page
+//! adds what lands to its database and plays it as capsules on the ground, with the anchor under it, the anchor's
+//! future path, the aim, and the roles named. A file that cannot be a character is listed with the reason (a missing
+//! role, a broken leg chain). Its check is by eye: the figure the right size, standing up, the anchor under the body,
+//! the path ahead where it walks. It grows into the steerable page (MM6); there is no second program.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -15,7 +16,9 @@ const copyForwards = std.mem.copyForwards;
 const z = @import("zimr");
 const zm = @import("zm");
 const common = @import("example_common");
+const kernels = @import("kernels.zig");
 const ui = z.ui_real;
+const jobs = z.jobs;
 const mm = z.motion_matching;
 const character_flow = z.character_flow;
 const bvh = z.codecs.bvh;
@@ -37,51 +40,35 @@ pub const panic = std.debug.FullPanic(common.reportPanic);
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 /// The take on arrival, so the page is never empty: LAFAN1's walk on Geno (`assets/lafan1/walk1_subject2.bvh`),
-/// baked by the asset pipeline (row `walk`) - read exactly as a dropped file is.
+/// baked by the asset pipeline (row `walk`) - read exactly as a dropped file is, in a job.
 const walk_take: []const u8 = @import("assets").walk.bytes();
 
 const screen_w: i32 = 1100;
 const screen_h: i32 = 760;
 
-/// A drop larger than this is refused rather than allowed to exhaust wasm memory; LAFAN1's longest takes are 40 MB.
-const max_file_bytes: usize = 64 << 20;
+/// The most drops on the page at once, read or being read.
 const max_takes: usize = 16;
 const max_refusals: usize = 8;
 
-/// THE UNIT A DROP IS READ IN (D14): the file's own when it says (an FBX's `UnitScaleFactor`), else a figure 1.8 m
-/// tall (`auto`) - or one the person picks.
-const UnitChoice = enum {
-    auto,
-    metres,
-    centimetres,
-    inches,
-    feet,
+/// The unit choice's name on its button.
+fn unitLabel(choice: mm.UnitChoice) []const u8 {
+    return switch (choice) {
+        .auto => "auto",
+        .metres => "m",
+        .centimetres => "cm",
+        .inches => "inch",
+        .feet => "feet",
+    };
+}
 
-    fn label(choice: UnitChoice) []const u8 {
-        return switch (choice) {
-            .auto => "auto",
-            .metres => "m",
-            .centimetres => "cm",
-            .inches => "inch",
-            .feet => "feet",
-        };
-    }
-};
-
-/// THE UP AXIS A DROP IS READ WITH (D14): the file's declared one or the guessed one (`auto`), or one picked.
-const UpChoice = enum {
-    auto,
-    y_up,
-    z_up,
-
-    fn label(choice: UpChoice) []const u8 {
-        return switch (choice) {
-            .auto => "auto",
-            .y_up => "y up",
-            .z_up => "z up",
-        };
-    }
-};
+/// The up-axis choice's name on its button.
+fn upLabel(choice: mm.UpChoice) []const u8 {
+    return switch (choice) {
+        .auto => "auto",
+        .y_up => "y up",
+        .z_up => "z up",
+    };
+}
 
 /// A short text kept in a fixed buffer: a file's name, a refusal's reason.
 const Label = struct {
@@ -100,15 +87,30 @@ const Label = struct {
     }
 };
 
-/// A TAKE ON SCREEN: the file's capture (kept, so a unit or up-axis change can read it again), its take with its
-/// roles - whose poses the viewer plays - and where its prepared take sits in the database.
+/// A TAKE ON SCREEN: the dropped file's bytes (kept, so that a unit or up-axis change can read it again), its take
+/// with its roles - whose poses the viewer plays - the unit and up axis it was read in, and where its prepared take
+/// sits in the database.
 const ViewedTake = struct {
     name: Label,
-    capture: bvh.DroppedCapture,
+    bytes: []u8,
     roled: mm.RoledTake,
     units_per_metre: f32,
     up_axis: bvh.UpAxis,
+    up_axis_declared: bool,
     database_take: usize,
+};
+
+/// A DROP BEING READ: its name, its bytes - the page's, kept until its take lands - and the job reading them.
+const PendingDrop = struct {
+    name: Label,
+    bytes: []u8,
+    job: jobs.Job,
+};
+
+/// A drop's name and bytes, between two jobs (`rereadAll`).
+const KeptDrop = struct {
+    name: Label,
+    bytes: []u8,
 };
 
 const State = struct {
@@ -120,12 +122,14 @@ const State = struct {
     database: mm.Database,
     takes: [max_takes]ViewedTake = undefined,
     take_count: usize = 0,
+    pending: [max_takes]PendingDrop = undefined,
+    pending_count: usize = 0,
     refusals: [max_refusals]Label = undefined,
     refusal_count: usize = 0,
     selected: usize = 0,
 
-    unit_choice: UnitChoice = .auto,
-    up_choice: UpChoice = .auto,
+    unit_choice: mm.UnitChoice = .auto,
+    up_choice: mm.UpChoice = .auto,
     play_time: f32 = 0,
     playing: bool = true,
     follow: bool = true,
@@ -141,56 +145,6 @@ const State = struct {
     picker_rect: [4]f32 = .{ 0, 0, 0, 0 },
 };
 
-/// The highest joint's height at the first frame, in the capture's own units - 100 when the capture has no character
-/// to measure (its refusal then comes from the real reading).
-fn heightInUnits(gpa: Allocator, data: bvh.Data, up_axis: bvh.UpAxis) !f32 {
-    var reading: mm.TakeReading = try mm.takeWithRoles(gpa, data, 1, up_axis);
-    const roled: *mm.RoledTake = switch (reading) {
-        .ready => |*ready| ready,
-        .missing, .not_in_chain => return 100,
-    };
-    defer roled.deinit(gpa);
-    var poses: mm.TakePoses = try mm.posesOfTake(gpa, roled.take);
-    defer poses.deinit(gpa);
-    var height: f32 = 0;
-    for (0..poses.joint_count) |joint| {
-        height = @max(height, poses.global_positions[poses.at(0, joint)][1]);
-    }
-    const has_a_height: bool = height > 1.0e-6;
-    return if (has_a_height) height else 100;
-}
-
-/// A take of `capture` read in the units `choice` names, turned from its up axis: the file's own unit when it declares
-/// one, else - for `auto` - as many units as make its highest joint at the first frame 1.8 m up (flomo's and
-/// mocap_viewer's figure).
-fn unitsPerMetreOf(
-    gpa: Allocator,
-    capture: bvh.DroppedCapture,
-    choice: UnitChoice,
-    up_axis: bvh.UpAxis,
-) !f32 {
-    return switch (choice) {
-        .metres => 1,
-        .centimetres => 100,
-        .inches => 1.0 / 0.0254,
-        .feet => 1.0 / 0.3048,
-        .auto => if (capture.metres_per_unit) |metres_per_unit| 1 / metres_per_unit else try heightInUnits(
-            gpa,
-            capture.data,
-            up_axis,
-        ) / 1.8,
-    };
-}
-
-/// The up axis a capture is read with under `choice`.
-fn upAxisOf(capture: bvh.DroppedCapture, choice: UpChoice) bvh.UpAxis {
-    return switch (choice) {
-        .auto => capture.up_axis,
-        .y_up => .y,
-        .z_up => .z,
-    };
-}
-
 /// Notes a file that could not be read or be a character, with its reason; the oldest goes when the list is full.
 fn refuse(s: *State, comptime format: []const u8, args: anytype) void {
     const list_is_full: bool = s.refusal_count == max_refusals;
@@ -202,30 +156,17 @@ fn refuse(s: *State, comptime format: []const u8, args: anytype) void {
     s.refusal_count += 1;
 }
 
-/// What `readTake` gives: the take with its roles, and the unit and up axis it was read with.
-const ViewedTakeReading = struct {
-    roled: mm.RoledTake,
-    units_per_metre: f32,
-    up_axis: bvh.UpAxis,
-};
-
-/// A take of `capture` with its roles, at the state's unit and up-axis choices; null - and a refusal noted - when the
-/// capture cannot be a character.
-fn readTake(
-    s: *State,
-    gpa: Allocator,
-    capture: bvh.DroppedCapture,
-    name: []const u8,
-) !?ViewedTakeReading {
-    const up_axis: bvh.UpAxis = upAxisOf(capture, s.up_choice);
-    const units_per_metre: f32 = try unitsPerMetreOf(gpa, capture, s.unit_choice, up_axis);
-    const reading: mm.TakeReading = try mm.takeWithRoles(gpa, capture.data, units_per_metre, up_axis);
-    switch (reading) {
-        .ready => |roled| return .{ .roled = roled, .units_per_metre = units_per_metre, .up_axis = up_axis },
+/// The reason a drop's reading gives for not being a character, noted (`refuse`).
+fn refuseReading(s: *State, name: []const u8, reading: *const mm.DropReading) void {
+    switch (reading.*) {
+        .character => {},
+        .unreadable => |*unreadable| {
+            refuse(s, "{s}: {s} (line {d})", .{ name, unreadable.errorName(), unreadable.line });
+        },
         .missing => |role| refuse(s, "{s}: no {s}", .{ name, @tagName(role) }),
         .not_in_chain => |role| refuse(s, "{s}: its {s} is not in its leg's chain", .{ name, @tagName(role) }),
+        .too_short => |frame_count| refuse(s, "{s}: {d} frame, too short to move", .{ name, frame_count }),
     }
-    return null;
 }
 
 /// Grows the forward-kinematics scratch to `joint_count` joints.
@@ -243,11 +184,11 @@ fn fitScratch(s: *State, gpa: Allocator, joint_count: usize) !void {
     s.rotations = rotations;
 }
 
-/// Everything on screen let go: the takes, their captures, the database.
+/// Every take on screen let go - its take, its bytes - and the database with them.
 fn clearTakes(s: *State, gpa: Allocator) void {
     for (s.takes[0..s.take_count]) |*viewed| {
         viewed.roled.deinit(gpa);
-        viewed.capture.deinit();
+        gpa.free(viewed.bytes);
     }
     s.take_count = 0;
     s.selected = 0;
@@ -255,27 +196,53 @@ fn clearTakes(s: *State, gpa: Allocator) void {
     s.database = .{ .features = .{} };
 }
 
-/// A DROPPED FILE's BYTES: read, made a take with its roles, prepared, and added to the database - or, of another
-/// skeleton, starting the database again (D15); refused with its reason when it cannot be a character.
-fn addDrop(s: *State, gpa: Allocator, bytes: []const u8, name: []const u8) !void {
-    const has_room: bool = s.take_count < max_takes;
+/// A DROP HANDED TO A JOB (`kernels.readDropJob`) to be read at the page's unit and up-axis choices. Its bytes are the
+/// page's from here: kept until its take lands (`landDrops`), and freed now when no job can take it.
+fn submitDrop(s: *State, gpa: Allocator, name: Label, bytes: []u8) void {
+    const has_room: bool = s.take_count + s.pending_count < max_takes;
     if (!has_room) {
-        refuse(s, "{s}: {d} takes already", .{ name, max_takes });
+        refuse(s, "{s}: {d} takes already", .{ name.text(), max_takes });
+        gpa.free(bytes);
         return;
     }
-    var diagnostic: bvh.Diagnostic = .{};
-    var capture: bvh.DroppedCapture = bvh.readDroppedCapture(gpa, bytes, &diagnostic) catch |err| {
-        refuse(s, "{s}: {s} (line {d})", .{ name, @errorName(err), diagnostic.line });
+    const header: kernels.DropHeader = .{ .units = s.unit_choice, .up = s.up_choice };
+    const job: jobs.Job = kernels.registry.submit(gpa, kernels.readDropJob, header, bytes) catch |err| {
+        refuse(s, "{s}: {s}", .{ name.text(), @errorName(err) });
+        gpa.free(bytes);
         return;
     };
-    errdefer capture.deinit();
-    var reading: ViewedTakeReading = (try readTake(s, gpa, capture, name)) orelse {
-        capture.deinit();
+    s.pending[s.pending_count] = .{ .name = name, .bytes = bytes, .job = job };
+    s.pending_count += 1;
+}
+
+/// A READING LANDED: a character added to the database - or, of another skeleton, starting it again (D15) - and put
+/// on screen, its bytes kept with it; a file that is no character noted with its reason, its bytes freed.
+fn landDrop(
+    s: *State,
+    gpa: Allocator,
+    drop: KeptDrop,
+    reading_bytes: []const u8,
+) !void {
+    var bytes_are_kept: bool = false;
+    defer {
+        if (!bytes_are_kept) {
+            gpa.free(drop.bytes);
+        }
+    }
+    var reading: mm.DropReading = try mm.readDropReading(gpa, reading_bytes);
+    const is_a_character: bool = reading == .character;
+    if (!is_a_character) {
+        refuseReading(s, drop.name.text(), &reading);
+        reading.deinit(gpa);
         return;
+    }
+    var roled: mm.RoledTake = reading.character.roled;
+    var prepared: mm.PreparedTake = reading.character.prepared;
+    errdefer roled.deinit(gpa);
+    fitScratch(s, gpa, roled.take.skeleton.jointCount()) catch |err| {
+        prepared.deinit(gpa);
+        return err;
     };
-    errdefer reading.roled.deinit(gpa);
-    try fitScratch(s, gpa, reading.roled.take.skeleton.jointCount());
-    var prepared: mm.PreparedTake = try mm.prepareTake(gpa, reading.roled.take, reading.roled.roles, .{});
     s.database.addTake(gpa, prepared) catch |err| switch (err) {
         error.OtherSkeleton => {
             clearTakes(s, gpa);
@@ -290,70 +257,84 @@ fn addDrop(s: *State, gpa: Allocator, bytes: []const u8, name: []const u8) !void
         },
     };
     s.takes[s.take_count] = .{
-        .name = .of("{s}", .{name}),
-        .capture = capture,
-        .roled = reading.roled,
-        .units_per_metre = reading.units_per_metre,
-        .up_axis = reading.up_axis,
+        .name = drop.name,
+        .bytes = drop.bytes,
+        .roled = roled,
+        .units_per_metre = reading.character.units_per_metre,
+        .up_axis = reading.character.up_axis,
+        .up_axis_declared = reading.character.up_axis_declared,
         .database_take = s.database.takes.items.len - 1,
     };
+    bytes_are_kept = true;
     s.selected = s.take_count;
     s.take_count += 1;
     s.play_time = 0;
 }
 
-/// One take read again from its capture into the next free place - `error.NotACharacter` when it can no longer be
-/// one (its refusal noted by `readTake`). On any error the capture stays the caller's.
-fn rereadOne(s: *State, gpa: Allocator, viewed: ViewedTake) !void {
-    var reading: ViewedTakeReading = (try readTake(s, gpa, viewed.capture, viewed.name.text())) orelse {
-        return error.NotACharacter;
-    };
-    errdefer reading.roled.deinit(gpa);
-    var prepared: mm.PreparedTake = try mm.prepareTake(gpa, reading.roled.take, reading.roled.roles, .{});
-    s.database.addTake(gpa, prepared) catch |err| {
-        prepared.deinit(gpa);
-        return err;
-    };
-    s.takes[s.take_count] = .{
-        .name = viewed.name,
-        .capture = viewed.capture,
-        .roled = reading.roled,
-        .units_per_metre = reading.units_per_metre,
-        .up_axis = reading.up_axis,
-        .database_take = s.database.takes.items.len - 1,
-    };
-    s.take_count += 1;
+/// The drop at `index` of the ones being read taken off the list, the others keeping their order.
+fn removePending(s: *State, index: usize) void {
+    copyForwards(PendingDrop, s.pending[index .. s.pending_count - 1], s.pending[index + 1 .. s.pending_count]);
+    s.pending_count -= 1;
 }
 
-/// Every take on screen read again from its capture, at the state's unit and up-axis choices - after a change of
-/// either. A take that can no longer be a character, or cannot be read again, is dropped with its reason.
-fn rereadAll(s: *State, gpa: Allocator) void {
-    var old_takes: [max_takes]ViewedTake = undefined;
-    const old_count: usize = s.take_count;
-    @memcpy(old_takes[0..old_count], s.takes[0..old_count]);
-    for (old_takes[0..old_count]) |*viewed| {
-        viewed.roled.deinit(gpa);
-    }
-    s.take_count = 0;
-    s.database.deinit(gpa);
-    s.database = .{ .features = .{} };
-    for (old_takes[0..old_count]) |*viewed| {
-        rereadOne(s, gpa, viewed.*) catch |err| {
-            const already_noted: bool = err == error.NotACharacter;
-            if (!already_noted) {
-                refuse(s, "{s}: {s}", .{ viewed.name.text(), @errorName(err) });
-            }
-            viewed.capture.deinit();
+/// Collects every drop whose job has landed (`jobs.Job.poll`), in the order they land - the first take finished is
+/// the first on screen - and leaves the others reading. A job that failed is noted with its kernel's error.
+fn landDrops(s: *State, gpa: Allocator) void {
+    var index: usize = 0;
+    while (index < s.pending_count) {
+        var drop: PendingDrop = s.pending[index];
+        const polled: ?[]const u8 = drop.job.poll() catch |err| {
+            const kernel_error: []const u8 = drop.job.errorName();
+            const reason: []const u8 = if (kernel_error.len > 0) kernel_error else @errorName(err);
+            refuse(s, "{s}: {s}", .{ drop.name.text(), reason });
+            drop.job.deinit();
+            gpa.free(drop.bytes);
+            removePending(s, index);
+            continue;
+        };
+        const reading_bytes: []const u8 = polled orelse {
+            s.pending[index] = drop;
+            index += 1;
+            continue;
+        };
+        removePending(s, index);
+        defer drop.job.deinit();
+        landDrop(s, gpa, .{ .name = drop.name, .bytes = drop.bytes }, reading_bytes) catch |err| {
+            refuse(s, "{s}: {s}", .{ drop.name.text(), @errorName(err) });
         };
     }
-    s.selected = @min(s.selected, s.take_count -| 1);
 }
 
-/// Drains the files dropped or picked since the last frame (`z.userfile`), as mocap_viewer does.
+/// Every drop read again at the page's unit and up-axis choices - after a change of either: the takes on screen let
+/// go and their bytes handed to jobs again, and the drops still being read started again at the new choices.
+fn rereadAll(s: *State, gpa: Allocator) void {
+    var drops: [max_takes]KeptDrop = undefined;
+    var drop_count: usize = 0;
+    for (s.takes[0..s.take_count]) |*viewed| {
+        viewed.roled.deinit(gpa);
+        drops[drop_count] = .{ .name = viewed.name, .bytes = viewed.bytes };
+        drop_count += 1;
+    }
+    for (s.pending[0..s.pending_count]) |*pending| {
+        pending.job.deinit();
+        drops[drop_count] = .{ .name = pending.name, .bytes = pending.bytes };
+        drop_count += 1;
+    }
+    s.take_count = 0;
+    s.pending_count = 0;
+    s.selected = 0;
+    s.database.deinit(gpa);
+    s.database = .{ .features = .{} };
+    for (drops[0..drop_count]) |drop| {
+        submitDrop(s, gpa, drop.name, drop.bytes);
+    }
+}
+
+/// Drains the files dropped or picked since the last frame (`z.userfile`), as mocap_viewer does, each handed to a job.
 fn pollUserFiles(s: *State, gpa: Allocator) void {
     while (z.userfile.pendingCount() > 0) {
         const size: usize = z.userfile.nextSize();
-        const too_large: bool = size == 0 or size > max_file_bytes;
+        const too_large: bool = size == 0 or size > kernels.max_drop_bytes;
         if (too_large) {
             refuse(s, "a file of {d} bytes: too large", .{size});
             z.userfile.discardNext();
@@ -366,17 +347,20 @@ fn pollUserFiles(s: *State, gpa: Allocator) void {
             z.userfile.discardNext();
             continue;
         };
-        defer gpa.free(buffer);
         const read: usize = z.userfile.readNext(buffer);
-        if (read == 0) {
-            refuse(s, "could not read {d} bytes", .{size});
-            z.userfile.discardNext();
+        const read_whole: bool = read == size;
+        if (!read_whole) {
+            refuse(s, "read {d} of {d} bytes", .{ read, size });
+            gpa.free(buffer);
+            // A read of nothing leaves the file waiting; any other read has already taken it off the queue.
+            const file_still_waits: bool = read == 0;
+            if (file_still_waits) {
+                z.userfile.discardNext();
+            }
             continue;
         }
         const name: []const u8 = if (name_length > 0) name_buffer[0..name_length] else "dropped file";
-        addDrop(s, gpa, buffer[0..read], name) catch |err| {
-            refuse(s, "{s}: {s}", .{ name, @errorName(err) });
-        };
+        submitDrop(s, gpa, .of("{s}", .{name}), buffer);
     }
 }
 
@@ -389,10 +373,16 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .gpa = gpa,
         .database = .{ .features = .{} },
     };
-    try addDrop(s, gpa, walk_take, "walk1_subject2 (LAFAN1 on Geno)");
+    const walk_bytes: []u8 = try gpa.dupe(u8, walk_take);
+    submitDrop(s, gpa, .of("{s}", .{"walk1_subject2 (LAFAN1 on Geno)"}), walk_bytes);
 }
 
 fn deinit(gpa: Allocator, s: *State) void {
+    for (s.pending[0..s.pending_count]) |*pending| {
+        pending.job.deinit();
+        gpa.free(pending.bytes);
+    }
+    s.pending_count = 0;
     clearTakes(s, gpa);
     s.database.deinit(gpa);
     gpa.free(s.positions);
@@ -505,26 +495,31 @@ fn drawPanel(
         for (s.refusals[0..s.refusal_count]) |*refusal| {
             u.textWrapped("refused - {s}", .{refusal.text()});
         }
+        const is_reading: bool = s.pending_count > 0;
+        if (is_reading) {
+            const where: []const u8 = if (jobs.parallel()) "in jobs" else "inline - no workers here";
+            u.textWrapped("reading {d} file(s), {s}...", .{ s.pending_count, where });
+        }
         u.separator();
         var reread: bool = false;
-        u.text("units ({s})", .{s.unit_choice.label()});
-        inline for (@typeInfo(UnitChoice).@"enum".field_names, 0..) |_, index| {
-            const choice: UnitChoice = @fromBackingInt(@intCast(index));
+        u.text("units ({s})", .{unitLabel(s.unit_choice)});
+        inline for (@typeInfo(mm.UnitChoice).@"enum".field_names, 0..) |_, index| {
+            const choice: mm.UnitChoice = @fromBackingInt(@intCast(index));
             if (index > 0) {
                 u.sameLine(.{});
             }
-            if (u.button(choice.label(), .{})) {
+            if (u.button(unitLabel(choice), .{})) {
                 reread = reread or choice != s.unit_choice;
                 s.unit_choice = choice;
             }
         }
-        u.text("up axis ({s})", .{s.up_choice.label()});
-        inline for (@typeInfo(UpChoice).@"enum".field_names, 0..) |_, index| {
-            const choice: UpChoice = @fromBackingInt(@intCast(index));
+        u.text("up axis ({s})", .{upLabel(s.up_choice)});
+        inline for (@typeInfo(mm.UpChoice).@"enum".field_names, 0..) |_, index| {
+            const choice: mm.UpChoice = @fromBackingInt(@intCast(index));
             if (index > 0) {
                 u.sameLine(.{});
             }
-            if (u.button(choice.label(), .{})) {
+            if (u.button(upLabel(choice), .{})) {
                 reread = reread or choice != s.up_choice;
                 s.up_choice = choice;
             }
@@ -548,7 +543,7 @@ fn drawPanel(
                 take.skeleton.jointCount(),
                 1 / viewed.units_per_metre,
                 @tagName(viewed.up_axis),
-                if (viewed.capture.up_axis_declared) "declared" else "guessed",
+                if (viewed.up_axis_declared) "declared" else "guessed",
             });
             if (!is_shown) {
                 // Every take's button says "view": the take's index tells them apart (this UI's button shows the
@@ -607,6 +602,7 @@ fn drawPanel(
 fn update(f: *z.Frame, s: *State) void {
     const gl: *z.WgpuGl = f.gl;
     pollUserFiles(s, s.gpa);
+    landDrops(s, s.gpa);
     const has_a_take: bool = s.take_count > 0;
     var frame: usize = 0;
     if (has_a_take) {

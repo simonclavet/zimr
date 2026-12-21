@@ -36731,8 +36731,7 @@ pub fn limpFall(
             @memset(data.applied_joint_forces, 0);
             rbt.step(model, data);
             if (fall.boxes) |boxes| {
-                rbt.clampHinges(model, data.joint_positions);
-                rbt.clampBalls(model, boxes, data.joint_positions);
+                keepInRanges(model, data, boxes);
             }
             rbt.kinematics(model, data);
             rbt.comPos(model, data);

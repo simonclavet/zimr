@@ -1208,3 +1208,43 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
     on screen - since `visibleLabelPart` (Dear ImGui's `##` rule) reaches combos and rows but not buttons: each take's
     button now gets its own id with `pushIdInt`. The button's gap is an engine note, not fixed here (ui.zig is shared).
     Rebuilt: web 335/335, smoke PASS (live bytes 0 -> 0), Windows 218/218.
+- Dec 20: MM2v committed and pushed (f803bb99, main 44ff3397 merged: 89fd9f48, landed in main by the leader; "merge
+  commit push, then continue with the job path"). THE JOB PATH (D2, one take a job), on Simon's word:
+  * `motion_matching.readDrop(gpa, bytes, choices) -> DropReading`: a drop's bytes read as a character - the capture
+    read, the unit and up axis chosen (D14's `UnitChoice`, `UpChoice` and the 1.8 m figure, moved from the viewer),
+    the roles found, the take made and prepared - or the reason it is refused: unreadable (the reader's error and
+    line), a role missing or out of its leg's chain, or TOO SHORT (a new reason: fewer than `min_drop_frames` = 2, the
+    motion being a difference between frames; one frame would have indexed past the take in a worker). The height for
+    `auto` now runs forward kinematics on the first frame only (the viewer posed every frame to read one).
+  * Its BYTES: `writeDropReading` / `readDropReading`, one reflective writer and reader over the reading's types -
+    every field in declared order, numbers little-endian in their own width (`usize` as 64 bits, so wasm32 and native
+    agree), an enum's value and a union's tag in 32 bits, slices as a length then elements, the numeric arrays in one
+    copy. A kind of value it does not know is a compile error, so a field the reading gains is written or the build
+    says why not. Reading refuses bytes cut short, running on, or of another kind (`error.MalformedDropReading`),
+    freeing whatever it had read; a length is checked against the bytes left before it sizes an allocation.
+  * The job: `examples/motion_matching/kernels.zig`, `readDropJob` - `readDrop` then `writeDropReading`; the header an
+    extern struct of the two choices; `max_input` 64 MB + the header, `max_output` 64 MB (a 4-minute take at 60 fps is
+    about 34 MB). The kernel wasm builds with zero imports: the job reaches only pure code.
+  * The page: each drop - the walk on arrival too - goes to a job; the page keeps its own copy of the bytes (a unit
+    or up-axis change submits them again; the plan's "bytes freed once prepared" gives way to the selector), collects
+    readings in the order they land, adds a character to the database (another skeleton starts it again, D15) and
+    notes a refusal with its reason. "reading N file(s), in jobs..." while any is out.
+  * TESTS. test-motion_matching 82 green (1 skipped): the walk read at `auto` stands 1.8 m at its first frame; read in
+    cm it is `testWalkTake` and its prepared take `prepareTake`'s, bit for bit; a character and each refusal written
+    and read back are themselves, bit for bit (compared field by field, named one by one - not walked as the
+    serialisation walks them); 35 cuts, a byte too many and another magic refused with nothing leaked; a two-frame
+    take prepares finite, a one-frame one is too short. NEW STEP test-motion-matching-job (build.zig, after
+    test-zimrnum-fit; the kernel wasm's modules plus the tests' assets): MM2v's test - the page's walk read and
+    prepared in a job (a thread natively) is the walk read inline, byte for byte; the unit asked of the job is the one
+    it reads in; a file that is no capture comes back refused. 3 green.
+  * Mutations, each failing its test by name: the first number of every array read back corrupted (round trip), the
+    unit choice ignored (centimetres), bytes running on accepted (refusals), a half-read struct not freed (2037
+    allocations leaked); the kernel ignoring the header's unit (the job's unit test).
+  * FOUND: the walk renamed headless ("Head" to "Hood") still read as a character - its `HeadEnd` joint answers the
+    role search's "head" names; the test renames both.
+  * Built: web 339/339 (the kernel wasm in it), smoke PASS (live bytes 0 -> 0), Windows 218/218. Seen headless on
+    Vulkan (the leader's standing OK for short runs): at frame 2 "reading 1 file(s), in jobs..." over an empty floor,
+    by 2 s the walk on screen - the same pose and database as read inline before (1200 frames, 1146 searchable, 34
+    numbers a row); 0 validation errors.
+  * Left for MM2v: files named on the command line natively (engine surface); the capsule figure lifted beside
+    `z.drawCapsule` once a second page draws one. Next stage: MM3, the search.
