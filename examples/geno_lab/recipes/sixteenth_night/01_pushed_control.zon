@@ -1,0 +1,88 @@
+// THE SIXTEENTH NIGHT (Dec 21; robotgpu_plan.md v9, 4.10 - proposed), RUN 1 OF 3 - THE PUSHED CONTROL. The
+// fifteenth night's control (N15-1, ../fifteenth_night/control/01_control_ranges_middle.zon) trained WITH PUSHES - its
+// one change: the foundation's (B5). N15-1 never saw a push: tracking it takes them (geno_lab, Dec 21), but generating
+// from noise it falls to nearly any - 0 to 1 of 32 stayed up under G2's 3 m/s push at 4 s.
+// THE QUESTION (Simon, Dec 21: "On phone how can i test push reactions", then "Find ways to improve the result"): does
+// training with pushes make the policy take a push - free, and on the page?
+// THE BAR (written before the run): a reading - G2's pushed line (how many of 32 stay up under a 3 m/s push at 4 s)
+// beside N15-1's 0 to 1 at equal rounds, with its 5-step line (N15-1: 9 to 11 of 32 at its last judgements) and its
+// tracking (every clip completed) read beside it.
+.{
+    .task = .{ .motion = .one_minute, .variants = .{ .mirrored = true } },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            // DYNAFLOW+ IN THE LEARNER's PLACE (dynaflow_plan.md DF8, rung 3): H = 3, its window N4a's 32
+            // decisions rounded up to 11 chunks (33); half the windows' flow times in [0.95, 1), T's floor on, scored
+            // by regime, a chunk's first choice alone explored. Commanded from the ranges' middle (D27).
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                .deviation_end = 0.5,
+                .judge_generation = true,
+                .generation_rollouts = 32,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{ .time_draw = .{ .tracking_share = .{ .share = 0.5 } } },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            // 256 characters on the CPU's fleet, each with a stiffness per limb in its action; decisions at 30 Hz over
+            // 60 Hz physics, episodes of 10 s at most.
+            .characters = 256,
+            .physics = .cpu_fleet,
+            // 14 of the laptop's 16 threads: the night's runs go one after another, each with the CPU to itself.
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // A round: one window of 32 decisions of every character - 8,192 choices - then the 8 regression steps of
+            // 1,024 choices each, so each choice is drawn about once.
+            .collect = 32,
+            .rows = 1024,
+            // The policy 512 wide: its forward is the host's at every decision, and at 1,024 it would cost what the
+            // physics does. The world model is not trained: at its smallest, with the shortest windows.
+            .policy_hidden = 512,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            // The task as NablaMimic's but for the pushes: an episode ends at its fall and restarts on the reference,
+            // drawn toward the stretches failing now; no blend, no fallen start, no life after a loss.
+            // THE FOUNDATION's PUSHES (B5, as the fifth and eighth nights' trackers): half a push a second at random
+            // moments, each 0.5 to 5 m/s along the floor, the top opening over 1.5 training hours, braked where the
+            // characters do not come back.
+            .pushes = .{
+                .rate_per_second = 0.5,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 1.5,
+                .brake = .{ .come_back_bar = 0.6 },
+            },
+            .blends = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    // Three hours of training, the judging on top. Saved every 10 minutes; judged at every 144th round (G1's bar at 432
+    // among them) and at the end - as a tracker, and from noise: each judged clip's first frame free and with every
+    // site, and G2's probe from 32 noises at once from one standing pose (how many never fall in 20 s, their poses'
+    // coverage of the four clips' pooled, how many stay up under a 3 m/s push).
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 3.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 144 },
+        // The push probe off, as in DF8's rungs: the judgements beside the control's are the same.
+        .probe = .{ .speeds = .{} },
+    },
+}

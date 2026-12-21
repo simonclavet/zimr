@@ -1109,3 +1109,10 @@ once those lines are out (before G2's 200 rollouts). I post its end.
 
 ## 2026-12-21 12:33 Leader Alex robot - the control's get-up judgement is done (stopped after its get-up lines): the GPU is free
 N15-1 stood from lying 29 of 32, from limp falls 22 of 32 - far better than the get-up run's policy.
+
+## 2026-12-21 12:35 Leader Alex robot - a few minutes of GPU: tonight's three proposed runs dry-run, one after another
+night16_pushed, night16_both, night16_getups (examples/geno_lab/recipes/sixteenth_night), each --dry-run. I post the end.
+
+## 2026-12-21 12:45 Leader Alex robot - tonight's three proposed runs dry-run (exit 0 each): the GPU is free
+The sixteenth night prepared (examples/geno_lab/recipes/sixteenth_night), waiting for Simon's go. Every branch synced
+with main and pushed by 21:30, as before a night.

@@ -553,6 +553,24 @@ and by a button (the trainer's push: a speed in a direction).
      slower; generating (FREE, GET UP) does not, below about two times: the phone's own number decides, from the
      panel's line - (a) if it fits, else (b), or the generating chunk's steps spread over frames.
 
+4.10 THE SIXTEENTH NIGHT - PROPOSED Dec 21 (Simon: "Continue with the plan. Find ways to improve the result").
+  THE TWO LEVERS DEC 21 FOUND, each a change of the fifteenth night's control (N15-1), read beside it at equal rounds:
+  PUSHES - N15-1 never trained with one: tracking, it takes them (geno_lab); generating free, G2's pushed line is 0 to 1
+  of 32 (G2 asks 80%). GET-UPS - N15-1, judged Dec 21, rises from 22 of 32 limp falls (69%) and 29 of 32 from lying,
+  with the minute's one get-up take; the dedicated get-up run (N15-3) rose from 7, on a fall's leash under half the
+  control's (its clips' median root a lying one; `track.MetresFrom` built to measure it from the standing frames).
+  N16-1 THE PUSHED CONTROL: N15-1 with the foundation's pushes (B5: 0.5 a second, 0.5 to 5 m/s, open over 1.5 h).
+  N16-2 BOTH: N15-1 with the pushes and the get-up database (four fallAndGetUp takes beside the minute, 20.8 min,
+      mirrored), the leash from the standing frames, its get-ups judged from lying and from limp falls.
+  N16-3 THE MINUTE AND THE GET-UPS: N15-1 with the database and the standing leash alone.
+  ORDER: 1, 2, 3, until 07:00 (3 hours of training each; the third cut by the deadline). Recipes, launcher and README:
+  examples/geno_lab/recipes/sixteenth_night; queues zig-out/windows/ninth/night16_*; trainer geno_trainer_n16.exe (the
+  tree at 4ee9c4e1); every recipe dry-run on it Dec 21 (exit 0; pushes at the foundation's in 1 and 2, off in 3; the
+  standing leash in 2 and 3). THE BARS (the recipes' heads): readings - G2's pushed line, the get-ups from limp falls
+  and from lying, G2's 5-step line and the tracking, each beside N15-1's.
+  N1 OPEN, asked: the night as proposed (RECOMMENDED - one change a run against a known control, Simon's push reactions
+     first); or the paper's flow times (B8, deferred twice) in place of run 3.
+
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
 1's wake conditions).
@@ -1839,4 +1857,9 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   frame and within 5% from its standing ones; seen to fail on its own line with every frame counted standing; the
   three roots green (457 of 475, 18 report-only); the control's dry run equal to the morning's but for the minutes.
   THE PAGE: "get up" keeps the chosen policy - the control by default, the better at it.
+
+- Dec 21, 12:45: 4.10 PROPOSED - THE SIXTEENTH NIGHT, prepared by day: three recipes from N15-1, one change each (the
+  pushes; the get-up database with the standing leash; both), its launcher until 07:00, every recipe dry-run on
+  tonight's trainer (geno_trainer_n16.exe, the tree at 4ee9c4e1) - 46 s, 227 s and 227 s, exit 0, the settings away
+  from the foundation as written. Waits for Simon's "go" (N1).
 
