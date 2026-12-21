@@ -14799,13 +14799,12 @@ pub const PolicyDecider = struct {
 /// A DYNAFLOW+ POLICY SHOWN (robotgpu_plan.md 4.9, PH2): its characters on the judge's own fleet - the run's options
 /// (`robot_dynaflow_trainer.Player.fleetOptions`) made a judge's (`robot_track.judgeOptions`: no shoves, no noise; its
 /// task the judge's, an episode ending at a fall), each started where `Judging` starts one - the policy's chunk actor
-/// (`robot_dynaflow_learner.ChunkActor`)
-/// acting - a chunk sampled at the first decision of each, then played a choice a decision - and the fleet stepping
-/// each decision's physics whole (`robot_track.Fleet.step`): what its run's judge plays, to the bit (the player's
-/// check, "a player's file plays the judge's chunks"). Decisions on the show's own clock (`stepForFrame`): real time,
-/// never faster, one decision a frame at most - a chunk is one unit of work, never more in a frame. Borrowed: the
-/// player, which must outlive the show and stay where it is. Memory: the caller's arena; `end` releases what the
-/// fleet holds beyond it.
+/// (`robot_dynaflow_learner.ChunkActor`) acting - a chunk sampled at the first decision of each, then played a choice a
+/// decision - and the fleet stepping each decision's physics whole (`robot_track.Fleet.step`): what its run's judge
+/// plays, to the bit (the player's check, "a player's file plays the judge's chunks"). Decisions on the show's own
+/// clock (`stepForFrame`): real time, never faster, one decision a frame at most - a chunk is one unit of work, never
+/// more in a frame. Borrowed: the player, which must outlive the show and stay where it is. Memory: the caller's arena;
+/// `end` releases what the fleet holds beyond it.
 pub const ChunkShow = struct {
     fleet: *robot_track.Fleet,
     chunk_actor: dynaflow_learner.ChunkActor,
