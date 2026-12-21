@@ -1067,3 +1067,11 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   `cel_bunny_proxy` bake from it - their pins held, the bytes the same. build.zig's two configure functions that only
   added the copy go; the external project names the new path. Checks: lint, asset-corpus (23 held), external-check,
   the five pages built for the web - 476/476.
+* Dec 21 - S6 step 2, the sounds: sample.ogg (2.3 MB) and test_sine.wav each had a second copy, at assets/ and
+  examples/assets/; their one copy is now where codecs' own tests embed them, src/assets/ - a relative `@embedFile`
+  cannot leave its module's folder (claude.md, "BEFORE DELETING A FILE, GREP ITS BASENAME"), so the file stays where
+  its tests hold it, as D9's robot models do. build.zig's `sample_ogg` and `test_sine_wav` modules read src/assets/;
+  build.zig.zon's paths, the template's notes and the file descriptions follow. How pages read the two (modules
+  every page gets) is decision S6-a's, with the fonts. Checks: lint, test-codecs (240 passed), asset-corpus (23 held,
+  6 notes), template-check, external-check, asset_costs, music_streaming and audio_sound_lab built for the web,
+  tripwires - 671/673, the one failure main's WGSL corpus.

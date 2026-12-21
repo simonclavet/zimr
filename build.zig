@@ -7403,11 +7403,12 @@ pub fn build(b: *std.Build) void {
     const shared_atkinson_mod: *Module = b.createModule(.{
         .root_source_file = b.path("examples/assets/fonts/atkinson_mono.ttf"),
     });
+    // The two sounds' one copy each is where codecs' own tests embed them, under src/ (asset_pipeline_plan.md, S6).
     const shared_wav_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("examples/assets/test_sine.wav"),
+        .root_source_file = b.path("src/assets/test_sine.wav"),
     });
     const shared_ogg_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("assets/sample.ogg"),
+        .root_source_file = b.path("src/assets/sample.ogg"),
     });
     var shader_cache = StringHashMap(ShaderDep).empty;
     var compute_kernel_cache: StringHashMap(*Module) = .empty;
