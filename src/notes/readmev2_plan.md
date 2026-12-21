@@ -307,7 +307,7 @@ Simon's word:
 | 4 | Models, skeletons, animation | 3D | `bone_socket` | `examples/bone_socket/bone_socket.zig` (the animation and the socket) | 180 |
 | 5 | Shapes from functions | procedural 3D shapes | `shapes_gallery` | `src/draw3d.zig:793` (`kleinUv`), `parametricMesh` | 170 |
 | 6 | Fractals | fractals | `mandel_julia` | `examples/mandel_julia_fs.zig:53-90` (the escape loop) | 170 |
-| 7 | A path tracer | the raytracer | `raytracer` | `examples/raytracer/raytracer.zig:587-615` (`rayColor`) | 170 |
+| 7 | A path tracer | the raytracer | `rt_sidebyside` (Dec 21; was `raytracer`) | `examples/rt_fs.zig` (`shaderMain`'s bounce loop, elided) | 170 |
 | 8 | Dear ImGui, ported | the UI | `ui_full_showcase` | `examples/ui_full_showcase/ui_full_showcase.zig` (one window's widgets) | 180 |
 | 9 | Two physics engines, one scene | the physics comparison | `physics_sidebyside` | `examples/physics_sidebyside/physics_sidebyside.zig:100-147, 196-197` | 190 |
 | 10 | A fluid on the GPU | the fluid sim | `fluid_sort` | `examples/fluid_sort/sort_kernels.zig:320-377` (`density`, a kernel) | 190 |
@@ -335,6 +335,10 @@ table. Most of it lives on in a tutorial, which section 17 links; what no tutori
 **AGREED (Simon, Dec 20): "Agree with D10"** - the fifteen demos above, in this order; an alternative only if a pick
 reads wrong once it runs in its box, on his word.
 
+**Amended (Simon, Dec 21): "The raytracer you put is just the image. It should be the sidebyside."** Section 7 runs
+`rt_sidebyside`: one path-tracing shader, `examples/rt_fs.zig`, on the CPU, on the GPU and at comptime. Its snippet is
+that shader's bounce loop; `raytracer` stays in the gallery.
+
 ### 3.2 A section
 
     <h3 id="pbr">One shader, three machines</h3>
@@ -343,10 +347,14 @@ reads wrong once it runs in its box, on his word.
     <figure class="demo-embed" data-demo="helmet_sw">
         <iframe title="helmet_sw - PBR on the CPU, the GPU and at compile time"></iframe>
         <figcaption>Live: the left half on the CPU, the right on the GPU, the corner baked by the compiler.
-            <a href="helmet_sw/">open &#8599;</a></figcaption>
+            <a href="helmet_sw/">open &#8599;</a> &middot; <a href="index.html#helmet_sw">code</a></figcaption>
     </figure>
 
 The empty frame is the black 16:9 box of 1.4 until the loader starts the app in it.
+
+**Amended (Simon, Dec 21): "The open link is good but we should also have a link to the code/viewer gallery page
+that we already have".** Every caption ends in two links: "open", the app's own page, and "code", the example gallery
+on that example (`index.html#<name>`, 1.6): the app running, its source files under it.
 
 ### 3.3 The loader
 
@@ -385,7 +393,8 @@ example as D1 wants, wasm sizes from `zig-out/web`:
 the toon bunny, its excerpt the band snap of its fragment shader. Eight demos, then - about 1,000 words more, some
 4,200 in all, under G3's 6,569. Each new excerpt checked by doc-sync, as D5 has it; the Go section links the goban
 tutorial. Left for another day: the other renderers (`deferred_render`, `decals`, `hybrid_render`), `rt_sidebyside`
-and `shadowmap_sw` (the three-machines story the helmet already tells), the small 2D games.
+and `shadowmap_sw` (the three-machines story the helmet already tells), the small 2D games. (`rt_sidebyside` came in
+on Dec 21, in place of `raytracer`: 3.1.)
 
 ## 4. Wiring - each edit named, each shared file on Alex's OK
 
@@ -607,3 +616,20 @@ posted on the board first); the browser check posted on the board, since it runs
   D6 amended (section 2.6); the lede's words diffed before and after - exactly the ten fixes, 602 to 605 words, nothing
   outside the lede changed; readme, doc-gate, doc-sync 18/18. `ready` sent to the leader for the restructure and this,
   one commit, before tonight's publish.
+- **Dec 21, 08:28 - the path tracer side by side, and a code link under every demo** (Simon: "The raytracer you put is
+  just the image. It should be the sidebyside. The open link is good but we should also have a link to the code/viewer
+  gallery page that we already have"): section 7 runs `rt_sidebyside` - `examples/rt_fs.zig`'s one shader on the CPU
+  (left of the line), the GPU (right of it) and the compiler (the corner, four samples a pixel) - and quotes that
+  shader's bounce loop, a loop because a shader cannot recurse; doc-sync's row trades `examples/raytracer/raytracer.zig`
+  for `examples/rt_fs.zig`. Each of the 25 captions ends "open ... &middot; code", the code link the gallery on that
+  example (`index.html#<name>`), and the reading paragraph says so (3.1 and 3.2 amended). The ray tracer course that
+  landed this morning (`raytracer-v2-tutorial.html`, d1e85dbc) had no link from either landing page, so doc-gate was
+  red on main: readmev2 links it now, a tutorial box in section 7 and a line in Tutorials' Graphics group; readme.html's
+  link is not this plan's (D9) and stays the gate's one finding. 4,696 words. rt-sidebyside, readme, doc-sync and
+  lint-check of doc_sync.zig green (doc-sync: readmev2 269 lines, 0 drifted); doc-gate's one finding readme.html's.
+  In the preview pane: rt_sidebyside runs in its box; its "code" link opens the gallery on it, its five source files
+  under it (rt_fs.zig among them). For the tweaks: the "CPU rt_fs" label sits on the panel's title bar, and the
+  fullscreen button covers the comptime corner, as in helmet_sw. Uncommitted.
+- **Dec 21, 08:29 - the gate green again:** the leader linked the course from readme.html (7b629d32, as gate
+  maintenance), so readmev2's tutorial box and Tutorials line now take that index's words and its place, the Graphics
+  group's last line. doc-gate: 20 pages, every page reached; readme and doc-gate 15/15. Uncommitted.
