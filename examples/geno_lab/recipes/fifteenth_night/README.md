@@ -62,4 +62,16 @@ deterministic: the control's, run twice on one binary, differed only in `trainin
 
 ## Read
 
-To be written the morning of Dec 21, with Simon.
+Read the morning of Dec 21, with Simon. The night ran 21:47 to 07:01, the queue as written: the get-up run 3.69 h,
+the side check 20.8 min, the control 3.62 h, the filter off stopped at its 07:00 deadline after 1.57 h (round 1935).
+No crash, no restart. G2's line below is its 32 rollouts from standing, free, five steps: how many never fell in 20 s.
+
+| run | read |
+|---|---|
+| `night15_getup` (get-ups) | GET-UPS FROM NOISE: from the get-up's lying frame 411, 1 to 5 of 32 stood from round 2736 on (16% at its best, 2 of 32 at the last, round 4346), 1.5 to 4.7 m apart, in 7 to 18 s; no rollout ended early. The final policy judged Dec 21 from the limp falls (kept in their boxes): 7 of 32 stood (22%), in 9.2 s, 3.4 m apart. The kept rollouts rise - two to kneeling, two to standing height - and sink back: it gets up, and falls again, as its takes do. As a tracker the get-up whole completed, 0.905, bodies 4.5 cm; from standing, free, 0 of 200 stay up |
+| `night15_control` | THE BEST GENERATION YET: G2's line 5 to 13 of 32 from round 1584 on, 11 of 32 (34%) at the last (4245), coverage up to 0.156 (N14-2: 0 of 200); every clip tracked whole - dance 0.960, get-up 0.907, walk 0.992, run 0.988 |
+| `night15_filter` | THE FILTER OFF LOSES: G2's line 0 to 1 of 32 to round 1935, where the control had 4 to 7 at the same rounds, at half its coverage; its tracking a little below the control's. B2 answered: the decision filter stays |
+| `night15_side` | MIXED at round 432 against N14-2 (the own pose with the filter on): the dance tracked closer (bodies 10 cm against 20), the get-up and the run worse; the filter does not explain the own pose's cost - and the ranges' middle (the control) now leads it |
+
+Captures to watch: each run's `g2_*_NN.bvh` in its folder (the last judgement's kept rollouts); the get-up policy's
+from the falls in `zig-out/windows/ninth/g2_view/n15_getup_final/`.
