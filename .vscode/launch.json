@@ -1080,17 +1080,6 @@
             "smartStep": true
         },
         {
-            "name": "Debug: helmet-compare",
-            "type": "chrome",
-            "request": "launch",
-            "url": "http://localhost:8080/helmet_compare/",
-            "webRoot": "${workspaceFolder}/zig-out/web",
-            "preLaunchTask": "zig: build helmet-compare",
-            "sourceMaps": true,
-            "userDataDir": true,
-            "smartStep": true
-        },
-        {
             "name": "Debug: helmet-sw",
             "type": "chrome",
             "request": "launch",
@@ -3654,6 +3643,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: zimr-raytracer-v2",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/zimr_raytracer_v2/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build zimr-raytracer-v2",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: zimrnum-field",
             "type": "chrome",
             "request": "launch",
@@ -4796,17 +4796,6 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build hello-world-owned-main (windows)"
-        },
-        {
-            "name": "Debug: helmet-compare (windows)",
-            "type": "lldb",
-            "request": "launch",
-            "program": "${workspaceFolder}/zig-out/windows/helmet_compare.exe",
-            "cwd": "${workspaceFolder}",
-            "initCommands": [
-                "settings set target.use-fast-stepping false"
-            ],
-            "preLaunchTask": "zig: build helmet-compare (windows)"
         },
         {
             "name": "Debug: helmet-sw (windows)",
@@ -7370,6 +7359,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build zimr-gallery (windows)"
+        },
+        {
+            "name": "Debug: zimr-raytracer-v2 (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/zimr_raytracer_v2.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build zimr-raytracer-v2 (windows)"
         },
         {
             "name": "Debug: zimrnum-field (windows)",

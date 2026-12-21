@@ -63,19 +63,26 @@
         .{ .name = "flex2_walk", .bvh = "assets/mocap/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 12.0, .tree = "assets/baked/flex2_walk.zclip" },
         .{ .name = "flex2_dance", .bvh = "assets/mocap/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "assets/baked/flex2_dance.zclip" },
     },
-    // A model (tools/bake_model.zig): a .glb with every image longer than `map_edge` halved until it fits, written
-    // again at `quality` - a base colour's JPEG with its chroma halved, every other with it full (an emissive's thin
-    // lights keep their colour) - and the rest of the file as it was. The bake is read back and held to its source
-    // before it is written.
+    // A model (tools/bake_model.zig): a .glb with every image longer than `map_edge` halved until it fits and every
+    // progressive JPEG made baseline, each written again at `quality` - a base colour's JPEG with its chroma halved,
+    // every other with it full (an emissive's thin lights keep their colour) - and the rest of the file as it was. The
+    // bake is read back and held to its source before it is written.
     .models = .{
-        // Every helmet page's helmet (helmet_maps_plan.md, H1 and H2): its five 2048 maps at 1024.
-        .{ .name = "damaged_helmet", .glb = "assets/models/damaged_helmet/damaged_helmet.glb", .map_edge = 1024, .quality = 90 },
+        // Every helmet page's helmet (helmet_maps_plan.md, H6): Khronos's five maps at 2048, the progressive
+        // metal/rough made baseline - at 1024 they looked much worse on the phone (M4).
+        .{ .name = "damaged_helmet", .glb = "assets/models/damaged_helmet/damaged_helmet.glb", .map_edge = 2048, .quality = 90 },
     },
     // A file read as it is, by what reads its text itself: one copy in the tree, however many programs and tests read
     // it. No baker makes it, so it has no line in the corpus.
     .files = .{
         // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
         .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
+        // The fifteenth night's DynaFlow+ control (N15-1, round 4245) as a page plays it: its player's file
+        // (`robot_dynaflow_trainer.Player`, written by `geno_trainer --judge-saved --player`) - the slow average alone,
+        // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).
+        .{ .name = "geno_policy_control", .path = "assets/policies/geno_policy_control.znet" },
+        // The fifteenth night's get-up policy (N15-3, round 4346), its player's file likewise: geno_lab's get-up.
+        .{ .name = "geno_policy_getup", .path = "assets/policies/geno_policy_getup.znet" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/characters/geno/geno_stance.bvh" },
         // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).

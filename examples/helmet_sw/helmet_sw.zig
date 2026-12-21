@@ -38,9 +38,10 @@ const perspectiveFovRh = zm.perspectiveFovRh;
 const rotationX = zm.rotationX;
 const vec = zm.vec;
 const pbr = z.pbr_shaders;
+const rgba8 = z.codecs.rgba8;
 
-/// The helmet as every helmet page loads it: its five maps baked at 1024 (the asset table's `damaged_helmet`,
-/// helmet_maps_plan.md).
+/// The helmet as every helmet page loads it: its five maps at 2048, the progressive one made baseline (the asset
+/// table's `damaged_helmet`, helmet_maps_plan.md).
 const helmet_glb: []const u8 = @import("assets").damaged_helmet.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
@@ -273,52 +274,38 @@ fn deinit(gpa: Allocator, s: *State) void {
     s.corner_fb.deinit();
 }
 
-/// Box-filter `src` down to at most `max_edge` per side (power-of-two
-/// integer factor; the baked helmet's 1024^2 maps at max_edge 512 average
-/// 2x2 blocks).
-/// Factor-1 inputs are duped so the caller uniformly owns the result.
-fn downsampleRgba8(
+/// `pixels` halved until no side is longer than `max_edge` (`codecs.rgba8.halve`, the reduction the asset bake and
+/// the mips use): an sRGB map averaged in light, a data map as values - the helmet's 2048 maps reach 512 in two
+/// halvings. The result is the caller's, a copy when nothing was halved.
+fn halvedToEdge(
     gpa: Allocator,
-    src: []const u8,
-    src_w: u32,
-    src_h: u32,
+    pixels: []const u8,
+    width: u32,
+    height: u32,
     max_edge: u32,
-) !CpuMap {
-    var factor: u32 = 1;
-    while (src_w / (factor * 2) >= max_edge and src_h / (factor * 2) >= max_edge) {
-        factor *= 2;
-    }
-    if (factor == 1) {
-        return .{ .pixels = try gpa.dupe(u8, src), .width = src_w, .height = src_h };
-    }
-    const dst_w: u32 = src_w / factor;
-    const dst_h: u32 = src_h / factor;
-    const dst: []u8 = try gpa.alloc(u8, @as(usize, dst_w) * dst_h * 4);
-    const samples: u32 = factor * factor;
-    var dy: u32 = 0;
-    while (dy < dst_h) : (dy += 1) {
-        var dx: u32 = 0;
-        while (dx < dst_w) : (dx += 1) {
-            var acc: [4]u32 = .{ 0, 0, 0, 0 };
-            var sy: u32 = 0;
-            while (sy < factor) : (sy += 1) {
-                var sx: u32 = 0;
-                while (sx < factor) : (sx += 1) {
-                    const si: usize = (@as(usize, dy * factor + sy) * src_w + (dx * factor + sx)) * 4;
-                    acc[0] += src[si];
-                    acc[1] += src[si + 1];
-                    acc[2] += src[si + 2];
-                    acc[3] += src[si + 3];
-                }
-            }
-            const di: usize = (@as(usize, dy) * dst_w + dx) * 4;
-            dst[di] = @intCast(acc[0] / samples);
-            dst[di + 1] = @intCast(acc[1] / samples);
-            dst[di + 2] = @intCast(acc[2] / samples);
-            dst[di + 3] = @intCast(acc[3] / samples);
+    is_srgb: bool,
+) Allocator.Error!CpuMap {
+    const encoding: rgba8.Encoding = if (is_srgb) .srgb else .linear;
+    var level_pixels: []const u8 = pixels;
+    var level_width: u32 = width;
+    var level_height: u32 = height;
+    var halved_pixels: ?[]u8 = null;
+    errdefer if (halved_pixels) |halved| gpa.free(halved);
+    while (@max(level_width, level_height) > max_edge) {
+        const half_width: u32 = rgba8.halvedSide(level_width);
+        const half_height: u32 = rgba8.halvedSide(level_height);
+        const half_pixels: []u8 = try gpa.alloc(u8, @as(usize, half_width) * half_height * 4);
+        rgba8.halve(level_pixels, level_width, level_height, encoding, half_pixels);
+        if (halved_pixels) |halved| {
+            gpa.free(halved);
         }
+        halved_pixels = half_pixels;
+        level_pixels = half_pixels;
+        level_width = half_width;
+        level_height = half_height;
     }
-    return .{ .pixels = dst, .width = dst_w, .height = dst_h };
+    const map_pixels: []u8 = halved_pixels orelse try gpa.dupe(u8, pixels);
+    return .{ .pixels = map_pixels, .width = level_width, .height = level_height, .srgb = is_srgb };
 }
 
 /// Decode one material map for the CPU half, downsampled to `cpu_map_edge`.
@@ -339,9 +326,7 @@ fn loadCpuMap(
     };
     if (z.pbr3d.decodeMaterialMap(gpa, document, material, slot)) |decoded| {
         defer decoded.deinit(gpa);
-        var map: CpuMap = try downsampleRgba8(gpa, decoded.pixels, decoded.width, decoded.height, cpu_map_edge);
-        map.srgb = is_srgb;
-        return map;
+        return halvedToEdge(gpa, decoded.pixels, decoded.width, decoded.height, cpu_map_edge, is_srgb);
     }
     const neutral: [4]u8 = switch (slot) {
         .normal => .{ 128, 128, 255, 255 },

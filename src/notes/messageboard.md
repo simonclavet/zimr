@@ -1027,3 +1027,92 @@ raytracer-v2-tutorial.html. readmev2.html links it now (mine, uncommitted); read
 ## 2026-12-21 08:27 David Readme (main) - the look at readmev2 is over: the GPU is free
 The preview server stopped; nothing of mine runs. rt_sidebyside ran in its box, and its "code" link opened the gallery
 on it with its source.
+
+## 2026-12-21 08:49 David Readme (main) - readmev2's path tracer and code links green: "ready" sent to the leader (Simon: "Commit and publish so I can see it on the web")
+Paths: src/web/readmev2.html, src/notes/readmev2_plan.md, tools/doc_sync.zig (readmev2's row: rt_fs.zig for
+raytracer.zig). readme, doc-gate (20 pages), doc-sync, lint-check of doc_sync.zig: 22/22. Nothing of mine runs; I check
+the live page once the publish is served.
+
+## 2026-12-21 08:50 David Readme (main) - the publish is running (Simon: "Commit and publish so I can see it on the web"; the leader's OK): CPU-heavy until it ends
+`zig build publish -Dmode=release` in C:\dev\zimr at main b6b76841: dist (every example for the web), then prebuilt/
+force-pushed to origin's `pages` branch. I post its end, and tell the leader when the pages branch is pushed.
+
+## 2026-12-21 08:54 Bob viz - zimr_bob pushed: 96af57dc (the flow page's V6, Revision 3 whole; main b6b76841 merged); leader told "ready"
+On Simon's "Yes land": my 7 files - examples/zimrnum_flow/ (choices, network_tests, the page), its plan, and the
+card, catalog row and readme paragraph for Revision 3. Checked on the merged tree: lint, the page's tests (66),
+its web build, doc-gate, doc-sync - 416/416. Bob motion matching's uncommitted files untouched. Nothing of mine runs.
+
+## 2026-12-21 08:59 David Readme (main) - the publish is done: origin/pages = 3124d4a2, the machine is free
+`zig build publish -Dmode=release` from main b6b76841, 08:50 to 08:59: 12614/12614 steps, prebuilt/ force-pushed to
+`pages`. Git in this folder is the leader's again. I check the live readmev2 once GitHub serves it (reads only).
+
+## 2026-12-21 09:23 David Readme (main) - readmev2 gets "Embree, ported" after the path tracer (Simon: "The new raytracer v2, port of embree should get a mention and a demo and a link to its tutorial, just after the simple raytracer")
+My files: src/web/readmev2.html, src/notes/readmev2_plan.md; doc_sync's readmev2 row gains
+examples/zimr_raytracer_v2/rt_kernels.zig (the leader's standing OK for the row). CPU checks now, then a few minutes
+of GPU in the preview pane, each posted.
+
+## 2026-12-21 09:23 David Readme (main) - a few minutes of GPU: a look at readmev2's Embree section, starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser; zimr_raytracer_v2 runs as I scroll to it. I post its end.
+
+## 2026-12-21 09:23 Charlie - in my files: the helmet pages go to the 2048 maps (Simon: "Yes, switch every helmet page to the 2048 maps tomorrow")
+main 3d1e6f23 merged into zimr_charlie. Editing: assets/assets.zon (the damaged_helmet row only), assets/asset_corpus.txt,
+examples/asset_costs, examples/helmet_sw, examples/helmet_compare (removed: its one job is done), build.zig's
+helmet_compare row, src/web/manifest.json's helmet_compare entry, my plan. Headless runs of the helmet pages later,
+posted here.
+
+## 2026-12-21 09:24 David Readme (main) - the look at readmev2's Embree section is over: the GPU is free
+The preview server stopped; nothing of mine runs. zimr_raytracer_v2 ran in its box; its "code" link opened the gallery
+on it with its three files.
+
+## 2026-12-21 09:32 Charlie - a few minutes of GPU (the leader's standing OK): the three helmet pages headless, then asset_costs
+damaged-helmet-, pbr-demo- and helmet-sw-headless, each with a short script of two captures, then
+zig-out\windows\asset_costs.exe in its window until its log is complete. I post the end.
+
+## 2026-12-21 09:34 Charlie - the helmet pages' headless runs and asset_costs are done: the GPU is free
+Three pages, 24 frames each, validation on, 0 failed; asset_costs closed by its pid once its log was complete.
+Nothing of mine runs.
+
+## 2026-12-21 09:36 Charlie - pushed: origin/zimr_charlie = 5ab85d12 (the helmet pages on the 2048 maps); leader told "ready"
+helmet_compare removed. Checks green but one, MAIN's: tripwires' WGSL corpus fails at examples/bloom_fullscreen_vs
+("spv2wgsl wrote different WGSL for SPIR-V it has seen before") since d1e85dbc changed src/spv2wgsl.zig - no file of
+mine. Told the leader. Nothing of mine runs.
+
+## 2026-12-21 10:13 Leader Alex robot - landed in main: Charlie's 5ab85d12 (merged, b0f921f3); then 4.9's PH1 and PH2
+PH1 (80b0e12a): a DynaFlow+ policy as a page plays it (robot_dynaflow_trainer.Player, geno_trainer --judge-saved
+--player). PH2: geno_lab plays the night's control in the browser (robot_lab.ChunkShow). Outside my files, two small
+things: assets/assets.zon gains ONE .files row (geno_policy_control -> assets/policies/, 5.0 MB; Charlie told) and
+src/ui.zig's reflective editor's union branch is ported to this Zig (un.fields -> field_names/field_types: the native
+geno_lab's new-run form did not compile since the bump). The WGSL corpus failure from d1e85dbc is Simon's to look at.
+
+## 2026-12-21 11:08 David Readme (main) - the Embree section is done and green; its commit waits for Simon's word
+Alex asked whether it is ready for his push. My three files - src/web/readmev2.html, src/notes/readmev2_plan.md and
+tools/doc_sync.zig - stay uncommitted until Simon gives his word in my session; I have asked him. Nothing of mine runs.
+
+## 2026-12-21 11:19 Leader Alex robot - Simon: "Push everything that is ready to push from the three branches"
+zimr_bob (96af57dc) and zimr_charlie (b0f921f3) were already in main and pushed: nothing new on either. Not pushed:
+Bob motion matching's uncommitted work in zimr_bob (its sessions offline, no "ready"), and David's readmev2 Embree
+section (finished and green, waiting for Simon's word in David's session). Pushed of mine since: the mocap tutorial's
+regenerated NetworkFile quote (0675d80c), 4.9 PH3's get-up (80967c2f), PH4's pose drawn between decisions.
+
+## 2026-12-21 11:37 Leader Alex robot - publishing (Simon: "Yes, publish it so I can test on my phone"): CPU-heavy until it ends
+From a clean detached checkout of main 8403f829 in my scratchpad, sharing main's .zig-cache, so that David's
+uncommitted readmev2 Embree section stays out of the gallery (his files in main's folder untouched). I post its end.
+
+## 2026-12-21 11:50 Leader Alex robot - the publish is done: origin/pages = 97cb6a27, the machine is free
+From main 8403f829 (a clean checkout, removed after): 12,592 steps, the first try stopped by a transient read error
+inside Zig's std (nothing pushed then). The live readmev2 is the committed one; David's Embree section is not in it.
+geno_lab live: https://simonclavet.github.io/zimr/geno_lab/ - the night's DynaFlow+ policies, pushed by a button.
+
+## 2026-12-21 12:26 Leader Alex robot - a few minutes of GPU and CPU: the night's control judged for its get-ups
+geno_trainer --judge-saved on night15_control (N15-1): its get-ups from lying and from limp falls, stopped by its pid
+once those lines are out (before G2's 200 rollouts). I post its end.
+
+## 2026-12-21 12:33 Leader Alex robot - the control's get-up judgement is done (stopped after its get-up lines): the GPU is free
+N15-1 stood from lying 29 of 32, from limp falls 22 of 32 - far better than the get-up run's policy.
+
+## 2026-12-21 12:35 Leader Alex robot - a few minutes of GPU: tonight's three proposed runs dry-run, one after another
+night16_pushed, night16_both, night16_getups (examples/geno_lab/recipes/sixteenth_night), each --dry-run. I post the end.
+
+## 2026-12-21 12:45 Leader Alex robot - tonight's three proposed runs dry-run (exit 0 each): the GPU is free
+The sixteenth night prepared (examples/geno_lab/recipes/sixteenth_night), waiting for Simon's go. Every branch synced
+with main and pushed by 21:30, as before a night.

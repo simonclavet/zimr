@@ -52,6 +52,7 @@ const bufPrint = std.fmt.bufPrint;
 const Random = std.Random;
 const NetworkFile = kit_mlp.NetworkFile;
 const _f32 = zm._f32;
+const vec = zm.vec;
 const assertf = zm.assertf;
 const _f64 = zm._f64;
 const Vec = zm.Vec;
@@ -398,6 +399,19 @@ pub const ClipJudgement = struct {
 /// look-aheads a chunk.
 pub const generation_sampler_steps: u32 = 5;
 
+/// HOW THE JUDGE's ACTOR GENERATES (G2's protocol, the paper's sampling): `tracking`'s settings (`actorSettings`)
+/// from noise - t0 = 0, `generation_sampler_steps` Euler steps, each chunk played whole - under the sites of
+/// `site_mask` (`dynaflow.every_site`, `dynaflow.no_site`). What every judgement from noise starts from, and a page's
+/// player generating (`Player.generationSettings`).
+pub fn generationSettingsOf(tracking: learner.ActorSettings, site_mask: dynaflow.SiteMask) learner.ActorSettings {
+    var settings: learner.ActorSettings = tracking;
+    settings.sampler.start_time = 0;
+    settings.sampler.steps = generation_sampler_steps;
+    settings.replan = false;
+    settings.site_mask = site_mask;
+    return settings;
+}
+
 /// How long generation is watched from a clip's first frame, at most.
 pub const generation_seconds: f32 = 10;
 
@@ -572,10 +586,19 @@ pub const GetUpRollouts = struct {
     coordinate_count: usize,
 };
 
-/// LIMITS THAT NEVER END AN EPISODE (`Run.judgeGetUps`): `base` with every distance and angle of `rbt.Termination` past
-/// reach - a body getting up from the floor is far off any reference it began from, and its watch is whole. A body
-/// whose numbers break still ends (`rbt.trackingBroken`).
-fn neverEnding(base: rbt.Termination) rbt.Termination {
+/// A GET-UP PROBE's FLEET OPTIONS (`Run.getUpOptions`; a page's get-up, `robot_lab.ChunkShow`): `judge_options` with
+/// the reference held where each body starts (`track.Fleet.Options.reference_held`) and no drift end.
+pub fn getUpOptionsOf(judge_options: track.Fleet.Options) track.Fleet.Options {
+    var options: track.Fleet.Options = judge_options;
+    options.reference_held = true;
+    options.task.drift_end = (track.Task{}).drift_end;
+    return options;
+}
+
+/// LIMITS THAT NEVER END AN EPISODE (`Run.judgeGetUps`; a page's get-up, `robot_lab.ChunkShow`): `base` with every
+/// distance and angle of `rbt.Termination` past reach - a body getting up from the floor is far off any reference it
+/// began from, and its watch is whole. A body whose numbers break still ends (`rbt.trackingBroken`).
+pub fn neverEnding(base: rbt.Termination) rbt.Termination {
     var never: rbt.Termination = base;
     const info = @typeInfo(rbt.Termination).@"struct";
     inline for (info.field_names, info.field_types) |name, field_type| {
@@ -1009,6 +1032,251 @@ pub const Progress = struct {
     }
 };
 
+/// THE POLICY AS A PLAYER's FILE (robotgpu_plan.md 4.9, PH1): what a page plays a night's policy from, with no kit
+/// and no run - written by the trainer from a run's policy (`Run.encodePlayer`; `geno_trainer --judge-saved
+/// --player=<file>`), read by `Player.read`. Its blocks are the policy's file's own, under their names and shapes:
+/// the slow average alone - the judge's weights, f32 as trained (P3) - laid out for `ChunkPolicy.fileShape` (the
+/// network's widths, the layout, the command form); the features' normaliser, the rule and the boxes (`Meaning`); and
+/// how the judge plays it (`play_block`). Half the policy's file: no trained weights, no progress, no critic.
+pub const player_file_name: []const u8 = "chunk_player.znet";
+
+/// A POLICY TO PLAY (`player_file_name`): the slow average and its forward, with everything the judge's actor and its
+/// fleet read - the actor's `Played` (`played`), its settings, tracking and generating (`trackingSettings`,
+/// `generationSettings`), and the fleet's options (`fleetOptions`) - so that a page plays the policy as its run's
+/// judge did, to the bit (robotgpu_plan.md 4.9's check). Memory: `gpa`'s, freed by `deinit`.
+pub const Player = struct {
+    /// HOW THE JUDGE PLAYS THE POLICY, a block of its own (its shape: `play_version`, then how many numbers it
+    /// holds): tracking's t0 and its sampler's Euler steps (`Recipe.judge_start_time`, `judge_steps`), whether every
+    /// decision replans its chunk (`Recipe.judge_replan`), and whether the action commands the limbs' stiffness
+    /// (`track.Fleet.Options.limb_stiffness`) - 1 or 0 for a yes or a no.
+    pub const play_block: []const u8 = "dynaflow_play";
+    const play_version: u32 = 1;
+    const play_names: [4][]const u8 = .{
+        "tracking's t0",
+        "tracking's sampler steps",
+        "whether every decision replans its chunk",
+        "whether the action commands the limbs' stiffness",
+    };
+    const play_shape: [2]u32 = .{ play_version, play_names.len };
+
+    /// The forward the weights run through (`learner.HostForward`), and the weights: the slow average, laid out as
+    /// the kit lays them.
+    forward: learner.HostForward,
+    weights: []f32,
+    /// The rule the rows are made under - its normaliser's numbers the player's own - the rows' layout, and what a
+    /// choice commands.
+    rule: dynaflow.BlockRule,
+    layout: dynaflow.ChunkLayout,
+    command: track.CommandForm,
+    /// The decision's filter (its shares, the joints' and the stiffnesses'), the action's scale and the condition's
+    /// times ahead, as trained.
+    shares: track.DecisionShares,
+    action_scale: f32,
+    times_ahead: []u32,
+    /// Every joint's rotation box, the training fleet's; null for a joint without.
+    boxes: []?rbt.RotationBox,
+    /// How the judge plays it (`play_block`).
+    tracking_start_time: f32,
+    tracking_steps: u32,
+    replans: bool,
+    limb_stiffness: bool,
+
+    /// The play block's numbers (`play_names`): the judge's, from its recipe, and whether the fleet's action commands
+    /// the limbs' stiffness.
+    fn playNumbers(recipe: Recipe, limb_stiffness: bool) [play_names.len]f32 {
+        const replans: f32 = if (recipe.judge_replan) 1 else 0;
+        const commands_stiffness: f32 = if (limb_stiffness) 1 else 0;
+        const numbers: [play_names.len]f32 = .{
+            recipe.judge_start_time,
+            _f32(recipe.judge_steps),
+            replans,
+            commands_stiffness,
+        };
+        return numbers;
+    }
+
+    /// THE PLAYER IN `bytes` (`Run.encodePlayer`'s): its sizes from the blocks' shapes, each block read and checked -
+    /// the layout's widths the network's, every number finite, every count whole - with no kit and no run. Refused
+    /// otherwise (`error.PlayerRefused`, or the file's own `kit_mlp.NetworkFile.ReadError`), nothing kept. Memory:
+    /// `gpa`'s, freed by `deinit`.
+    pub fn read(gpa: Allocator, bytes: []const u8) !Player {
+        // The network's widths, the rows' layout and the command, from the average's shape (`fileShape`).
+        var policy_shape: [8]u32 = undefined;
+        try NetworkFile.readShape(bytes, learner.average_block, &policy_shape);
+        const layout: dynaflow.ChunkLayout = .{
+            .decisions = policy_shape[3],
+            .feature_count = policy_shape[4],
+            .condition_width = policy_shape[5],
+            .action_width = policy_shape[6],
+        };
+        const command_number: u32 = policy_shape[7];
+        const command_count: usize = @typeInfo(track.CommandForm).@"enum".field_names.len;
+        const widths_agree: bool = layout.inputWidth() == policy_shape[0] and layout.outputWidth() == policy_shape[2];
+        if (!widths_agree or command_number >= command_count) {
+            return error.PlayerRefused;
+        }
+        var forward: learner.HostForward = try .init(gpa, policy_shape[0], policy_shape[1], policy_shape[2]);
+        errdefer forward.deinit(gpa);
+        const weights: []f32 = try gpa.alloc(f32, forward.weightCount());
+        errdefer gpa.free(weights);
+        try NetworkFile.readBlock(bytes, learner.average_block, &policy_shape, weights);
+        // The features' normaliser, mean then spread, in one allocation.
+        var normalizer_shape: [1]u32 = undefined;
+        try NetworkFile.readShape(bytes, Meaning.mean_block, &normalizer_shape);
+        const feature_numbers: usize = normalizer_shape[0];
+        const normalizer_numbers: []f32 = try gpa.alloc(f32, 2 * feature_numbers);
+        errdefer gpa.free(normalizer_numbers);
+        const mean: []f32 = normalizer_numbers[0..feature_numbers];
+        const spread: []f32 = normalizer_numbers[feature_numbers..];
+        try NetworkFile.readBlock(bytes, Meaning.mean_block, &normalizer_shape, mean);
+        try NetworkFile.readBlock(bytes, Meaning.spread_block, &normalizer_shape, spread);
+        // The rule: its named numbers, then the condition's times ahead.
+        var rule_shape: [2]u32 = undefined;
+        try NetworkFile.readShape(bytes, Meaning.rule_block, &rule_shape);
+        if (rule_shape[0] != Meaning.rule_version) {
+            return error.PlayerRefused;
+        }
+        const named_count: usize = Meaning.rule_names.len;
+        const rule_numbers: []f32 = try gpa.alloc(f32, named_count + rule_shape[1]);
+        defer gpa.free(rule_numbers);
+        try NetworkFile.readBlock(bytes, Meaning.rule_block, &rule_shape, rule_numbers);
+        // The boxes, a joint's numbers each (`Meaning.box_numbers`).
+        var boxes_shape: [1]u32 = undefined;
+        try NetworkFile.readShape(bytes, Meaning.boxes_block, &boxes_shape);
+        const joint_count: usize = boxes_shape[0];
+        const box_numbers: []f32 = try gpa.alloc(f32, joint_count * Meaning.box_numbers);
+        defer gpa.free(box_numbers);
+        try NetworkFile.readBlock(bytes, Meaning.boxes_block, &boxes_shape, box_numbers);
+        // How the judge plays it.
+        var play_numbers: [play_names.len]f32 = undefined;
+        try NetworkFile.readBlock(bytes, play_block, &play_shape, &play_numbers);
+        const usable: bool = robot_critic.allFinite(weights) and robot_critic.allFinite(normalizer_numbers) and
+            robot_critic.allFinite(rule_numbers) and robot_critic.allFinite(box_numbers) and
+            robot_critic.allFinite(&play_numbers);
+        if (!usable) {
+            return error.PlayerRefused;
+        }
+        const times_ahead_numbers: []const f32 = rule_numbers[named_count..];
+        const counts_whole: bool = isFlag(rule_numbers[0]) and isCount(rule_numbers[1]) and
+            isCount(play_numbers[1]) and isFlag(play_numbers[2]) and isFlag(play_numbers[3]) and
+            allCounts(times_ahead_numbers);
+        if (!counts_whole) {
+            return error.PlayerRefused;
+        }
+        const times_ahead: []u32 = try gpa.alloc(u32, times_ahead_numbers.len);
+        errdefer gpa.free(times_ahead);
+        for (times_ahead, times_ahead_numbers) |*ahead, number| {
+            ahead.* = @trunc(number);
+        }
+        const boxes: []?rbt.RotationBox = try gpa.alloc(?rbt.RotationBox, joint_count);
+        for (boxes, 0..) |*box, joint| {
+            const joint_numbers: []const f32 = box_numbers[joint * Meaning.box_numbers ..][0..Meaning.box_numbers];
+            const has_box: bool = joint_numbers[0] == 1;
+            box.* = if (has_box) .{
+                .center = joint_numbers[1..5].*,
+                .low = vec(joint_numbers[5], joint_numbers[6], joint_numbers[7]),
+                .high = vec(joint_numbers[8], joint_numbers[9], joint_numbers[10]),
+            } else null;
+        }
+        const player: Player = .{
+            .forward = forward,
+            .weights = weights,
+            .rule = .{
+                .normalizer = .{ .mean = mean, .spread = spread },
+                .root_target = rule_numbers[0] == 1,
+                .decision_steps = @trunc(rule_numbers[1]),
+            },
+            .layout = layout,
+            .command = @fromBackingInt(@intCast(command_number)),
+            .shares = .{ .offsets = rule_numbers[2], .stiffnesses = rule_numbers[3] },
+            .action_scale = rule_numbers[4],
+            .times_ahead = times_ahead,
+            .boxes = boxes,
+            .tracking_start_time = play_numbers[0],
+            .tracking_steps = @trunc(play_numbers[1]),
+            .replans = play_numbers[2] == 1,
+            .limb_stiffness = play_numbers[3] == 1,
+        };
+        return player;
+    }
+
+    pub fn deinit(player: *Player, gpa: Allocator) void {
+        gpa.free(player.boxes);
+        gpa.free(player.times_ahead);
+        // The normaliser's mean and spread are one allocation, the mean first.
+        const normalizer_numbers: []f32 = player.rule.normalizer.mean.ptr[0 .. 2 * player.rule.normalizer.mean.len];
+        gpa.free(normalizer_numbers);
+        gpa.free(player.weights);
+        player.forward.deinit(gpa);
+        player.* = undefined;
+    }
+
+    /// Whether a number is a flag: 0 or 1.
+    fn isFlag(number: f32) bool {
+        return number == 0 or number == 1;
+    }
+
+    /// Whether a number is a count: whole, from 0 to 2^24 (`Progress.most_whole`).
+    fn isCount(number: f32) bool {
+        const most: f32 = _f32(Progress.most_whole);
+        return number == @floor(number) and number >= 0 and number <= most;
+    }
+
+    fn allCounts(numbers: []const f32) bool {
+        for (numbers) |number| {
+            if (!isCount(number)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// WHAT THE ACTOR PLAYS (`learner.ChunkActor.Played`): the slow average through the player's forward, its rows
+    /// made under its rule and layout, with `sites` - the fleet's (`dynaflow.ConditionSites.find`).
+    pub fn played(player: *const Player, sites: dynaflow.ConditionSites) learner.ChunkActor.Played {
+        const what: learner.ChunkActor.Played = .{
+            .forward = &player.forward,
+            .weights = player.weights,
+            .rule = player.rule,
+            .layout = player.layout,
+            .sites = sites,
+        };
+        return what;
+    }
+
+    /// HOW THE JUDGE TRACKS (`actorSettings`): its t0 and steps, the learner's filter and times ahead, its replanning -
+    /// every site given. The seed is the actor's default: a page draws its own noise.
+    pub fn trackingSettings(player: *const Player) learner.ActorSettings {
+        const settings: learner.ActorSettings = .{
+            .sampler = .{
+                .start_time = player.tracking_start_time,
+                .steps = player.tracking_steps,
+                .shares = player.shares,
+            },
+            .times_ahead = player.times_ahead,
+            .replan = player.replans,
+        };
+        return settings;
+    }
+
+    /// HOW THE JUDGE GENERATES (`generationSettingsOf`): from noise, under the sites of `site_mask`.
+    pub fn generationSettings(player: *const Player, site_mask: dynaflow.SiteMask) learner.ActorSettings {
+        return generationSettingsOf(player.trackingSettings(), site_mask);
+    }
+
+    /// THE FLEET's OPTIONS AS THE JUDGE's (`Run.judge_options`): `base`'s - its characters, its task, its bodies -
+    /// with the player's action scale, decision length, command form, limbs' stiffness and rotation boxes.
+    pub fn fleetOptions(player: *const Player, base: track.Fleet.Options) track.Fleet.Options {
+        var options: track.Fleet.Options = base;
+        options.action_scale = player.action_scale;
+        options.decide_every = player.rule.decision_steps;
+        options.command = player.command;
+        options.limb_stiffness = player.limb_stiffness;
+        options.rotation_boxes = player.boxes;
+        return options;
+    }
+};
+
 /// THE CHUNK LEARNER's CRITIC KEPT IN ITS RUN's FILE (robotgpu_plan.md v9's B2), where the run has one
 /// (`learner.Options.critic`): one block - the fits it has taken, then its network's numbers
 /// (`robot_critic.ConditionCritic.copyNumbers`) - laid out for the network's shape. A run carried on reads it back
@@ -1098,7 +1366,7 @@ pub fn Run(comptime M: type) type {
     return struct {
         const Self = @This();
         const Learner = learner.Learner(M);
-        const Actor = learner.ChunkActor(M);
+        const Actor = learner.ChunkActor;
 
         chunk_learner: *Learner,
         model: *rbt.Model,
@@ -1220,6 +1488,36 @@ pub fn Run(comptime M: type) type {
             const has_critic: bool = kept_critic != null;
             const written: []const NetworkFile.Block = if (has_critic) &blocks else blocks[0 .. blocks.len - 1];
             return NetworkFile.encode(gpa, written);
+        }
+
+        /// THE POLICY AS A PLAYER's FILE's BYTES (`Player`; `player_file_name`): its slow average in its own block and
+        /// shape (`ChunkPolicy.fileBlocks`), the run's normaliser, rule and boxes as `encodePolicy` writes them, and
+        /// how the judge plays it (`Player.play_block`). Memory: with `gpa`, the caller's.
+        pub fn encodePlayer(self: *const Self, gpa: Allocator) ![]u8 {
+            const chunk_learner: *const Learner = self.chunk_learner;
+            const fleet_options: track.Fleet.Options = chunk_learner.fleet.options;
+            const policy_shape: [8]u32 = chunk_learner.policy.fileShape(fleet_options.command);
+            const policy_blocks: [2]NetworkFile.Block = chunk_learner.policy.fileBlocks(&policy_shape);
+            const average_place: usize = 1;
+            const normalizer: latent.Normalizer = chunk_learner.rule.normalizer;
+            const normalizer_shape: [1]u32 = .{@intCast(normalizer.mean.len)};
+            const rule_numbers: []f32 = try self.ruleNumbers(gpa);
+            defer gpa.free(rule_numbers);
+            const rule_shape: [2]u32 = self.ruleShape();
+            const box_numbers: []f32 = try self.boxNumbers(gpa);
+            defer gpa.free(box_numbers);
+            const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
+            const limb_stiffness: bool = fleet_options.limb_stiffness;
+            const play_numbers: [Player.play_names.len]f32 = Player.playNumbers(self.recipe, limb_stiffness);
+            const blocks: [6]NetworkFile.Block = .{
+                policy_blocks[average_place],
+                .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
+                .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
+                .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
+                .{ .name = Meaning.boxes_block, .shape = &boxes_shape, .numbers = box_numbers },
+                .{ .name = Player.play_block, .shape = &Player.play_shape, .numbers = &play_numbers },
+            };
+            return NetworkFile.encode(gpa, &blocks);
         }
 
         /// THE RULE's NUMBERS, as the file keeps them (`Meaning.rule_names`, then the condition's times ahead): what
@@ -1452,11 +1750,9 @@ pub fn Run(comptime M: type) type {
             const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
                 return error.PoseBodiesMissing;
             };
-            var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            settings.sampler.start_time = 0;
-            settings.sampler.steps = generation_sampler_steps;
-            settings.replan = false;
-            settings.site_mask = if (sites_given) dynaflow.every_site else dynaflow.no_site;
+            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            const site_mask: dynaflow.SiteMask = if (sites_given) dynaflow.every_site else dynaflow.no_site;
+            const settings: learner.ActorSettings = generationSettingsOf(tracking, site_mask);
             const whole_start = [_]usize{1};
             var judging: track.Judging = try .init(gpa, self.model, clip, self.judge_options, &whole_start);
             defer judging.deinit();
@@ -1544,11 +1840,8 @@ pub fn Run(comptime M: type) type {
             candidates: u32,
             lines: *ArrayList(track.ReturnLine),
         ) !void {
-            var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            settings.sampler.start_time = 0;
-            settings.sampler.steps = generation_sampler_steps;
-            settings.replan = false;
-            settings.site_mask = dynaflow.every_site;
+            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.every_site);
             settings.candidates = candidates;
             // Sized for every variant of every start: the probe's fleet keeps no more.
             const characters: usize = @max(starts.len * probe.variantCount(true), 1);
@@ -1602,12 +1895,10 @@ pub fn Run(comptime M: type) type {
             const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
                 return error.PoseBodiesMissing;
             };
-            var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            settings.sampler.start_time = 0;
+            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
             settings.sampler.steps = play.steps;
             settings.sampler.tells_jump = play.tells_jump;
-            settings.replan = false;
-            settings.site_mask = dynaflow.no_site;
             const probe: G2Probe = g2_probe;
             const start_clip: *const dance.Clip = clips[0];
             var options: track.Fleet.Options = self.judge_options;
@@ -1728,10 +2019,7 @@ pub fn Run(comptime M: type) type {
         /// (`playGetUps`): `track.Judging` gives every judged fleet the judge's task (`track.judgeTask`), whatever
         /// these options say.
         fn getUpOptions(self: *const Self) track.Fleet.Options {
-            var options: track.Fleet.Options = self.judge_options;
-            options.reference_held = true;
-            options.task.drift_end = (track.Task{}).drift_end;
-            return options;
+            return getUpOptionsOf(self.judge_options);
         }
 
         /// A GET-UP PROBE PLAYED (`judgeGetUps`, `judgeGetUpsFromFalls`): the policy's slow average from noise - t0 =
@@ -1754,12 +2042,10 @@ pub fn Run(comptime M: type) type {
             const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
                 return error.PoseBodiesMissing;
             };
-            var settings: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            settings.sampler.start_time = 0;
+            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
             settings.sampler.steps = RolloutPlay.five_steps.steps;
             settings.sampler.tells_jump = false;
-            settings.replan = false;
-            settings.site_mask = dynaflow.no_site;
             const probe: GetUpProbe = getup_probe;
             var options: track.Fleet.Options = self.getUpOptions();
             const start_clip: *const dance.Clip = starts.clip;
@@ -2036,11 +2322,11 @@ pub fn Run(comptime M: type) type {
         }
 
         /// WHAT THE JUDGE PLAYS: the chunk policy's slow average (5.6), read with the learner's rule, layout and
-        /// sites.
-        fn playedPolicy(self: *const Self) Actor.Played {
+        /// sites - what a page's player plays from its file (`Player.played`), to the bit.
+        pub fn playedPolicy(self: *const Self) Actor.Played {
             const chunk_learner: *const Learner = self.chunk_learner;
             const played: Actor.Played = .{
-                .policy = &chunk_learner.policy,
+                .forward = &chunk_learner.policy.host,
                 .weights = chunk_learner.policy.average,
                 .rule = chunk_learner.rule,
                 .layout = chunk_learner.layout,

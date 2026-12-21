@@ -41,8 +41,8 @@ const minute_dance_bvh = @embedFile("costs_minute_dance.bvh");
 const getup_bvh = @embedFile("costs_getup.bvh");
 const geno_stance_bvh = @embedFile("costs_geno_stance.bvh");
 const geno_fbx = @embedFile("costs_geno.fbx");
-/// The helmet as Khronos publishes it, its five maps at 2048 - what the helmet pages loaded until the helmet plan's M2
-/// - and as they load it since: baked, its maps at 1024 (assets/models/damaged_helmet; helmet_maps_plan.md).
+/// The helmet as Khronos publishes it, its five maps at 2048, and as the helmet pages load it: baked by the asset
+/// table, the same maps but the progressive metal/rough, made baseline (helmet_maps_plan.md, H6).
 const helmet_glb: []const u8 = @import("assets").damaged_helmet_source.bytes();
 const baked_helmet_glb: []const u8 = @import("assets").damaged_helmet.bytes();
 const tiles_png = @embedFile("costs_tiles.png");
@@ -103,9 +103,9 @@ fn buildHelmetMesh(gpa: Allocator, f: *z.Frame) !f64 {
     return finished - started;
 }
 
-/// One of the helmet's maps decoded to RGBA8, as `pbr3d.Renderer.loadGltf` decodes it before uploading.
-fn decodeHelmetMap(gpa: Allocator, slot: pbr3d.MaterialSlot) !f64 {
-    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, helmet_glb);
+/// One of `glb`'s maps decoded to RGBA8, as `pbr3d.Renderer.loadGltf` decodes it before uploading.
+fn decodeMapOf(gpa: Allocator, glb: []const u8, slot: pbr3d.MaterialSlot) !f64 {
+    var document: codecs.gltf.Data = try codecs.gltf.parse(gpa, glb);
     defer document.deinit();
     const material: ?codecs.gltf.Material = pbr3d.firstPrimitiveMaterial(document);
     const started: f64 = z.monotonicMilliseconds();
@@ -118,34 +118,40 @@ fn decodeHelmetMap(gpa: Allocator, slot: pbr3d.MaterialSlot) !f64 {
 
 fn decodeHelmetBaseColor(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
-    return decodeHelmetMap(gpa, .base_color);
+    return decodeMapOf(gpa, helmet_glb, .base_color);
 }
 
 fn decodeHelmetMetallic(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
-    return decodeHelmetMap(gpa, .metallic_roughness);
+    return decodeMapOf(gpa, helmet_glb, .metallic_roughness);
+}
+
+/// The metal/rough as the pages decode it: baseline, where Khronos's is progressive (helmet_maps_plan.md, H6).
+fn decodeBakedHelmetMetallic(gpa: Allocator, f: *z.Frame) !f64 {
+    _ = f;
+    return decodeMapOf(gpa, baked_helmet_glb, .metallic_roughness);
 }
 
 fn decodeHelmetNormal(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
-    return decodeHelmetMap(gpa, .normal);
+    return decodeMapOf(gpa, helmet_glb, .normal);
 }
 
 fn decodeHelmetOcclusion(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
-    return decodeHelmetMap(gpa, .occlusion);
+    return decodeMapOf(gpa, helmet_glb, .occlusion);
 }
 
 fn decodeHelmetEmissive(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
-    return decodeHelmetMap(gpa, .emissive);
+    return decodeMapOf(gpa, helmet_glb, .emissive);
 }
 
 /// The base colour decoded a second time, right after the five: the table's first JPEG decode pays the decoder's first
 /// touch of its code and its memory, and this one does not - the difference is that touch (helmet_maps_plan.md, M0).
 fn decodeHelmetBaseColorAgain(gpa: Allocator, f: *z.Frame) !f64 {
     _ = f;
-    return decodeHelmetMap(gpa, .base_color);
+    return decodeMapOf(gpa, helmet_glb, .base_color);
 }
 
 /// `glb`'s base colour uploaded as `pbr3d.Renderer.loadGltf` uploads a map - a texture made and written, one level,
@@ -175,10 +181,6 @@ fn uploadBaseColorOf(gpa: Allocator, f: *z.Frame, glb: []const u8) !f64 {
 
 fn uploadHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
     return uploadBaseColorOf(gpa, f, helmet_glb);
-}
-
-fn uploadBakedHelmetMap(gpa: Allocator, f: *z.Frame) !f64 {
-    return uploadBaseColorOf(gpa, f, baked_helmet_glb);
 }
 
 /// `glb`'s base colour uploaded as `pbr3d.Renderer.loadGltf` uploads a map since the helmet plan's M3: its mip chain
@@ -427,21 +429,25 @@ const page_measurements = [_]Measurement{
     .{ .label = "glTF -> mesh + tangents - helmet", .asset_bytes = helmet_glb.len, .run = buildHelmetMesh },
     .{ .label = "JPEG decode - helmet base colour", .asset_bytes = helmet_glb.len, .run = decodeHelmetBaseColor },
     .{ .label = "JPEG decode - helmet metal/rough", .asset_bytes = helmet_glb.len, .run = decodeHelmetMetallic },
+    .{
+        .label = "JPEG decode - metal/rough, baked",
+        .asset_bytes = baked_helmet_glb.len,
+        .run = decodeBakedHelmetMetallic,
+    },
     .{ .label = "JPEG decode - helmet normal", .asset_bytes = helmet_glb.len, .run = decodeHelmetNormal },
     .{ .label = "JPEG decode - helmet occlusion", .asset_bytes = helmet_glb.len, .run = decodeHelmetOcclusion },
     .{ .label = "JPEG decode - helmet emissive", .asset_bytes = helmet_glb.len, .run = decodeHelmetEmissive },
     .{ .label = "JPEG decode - base colour, again", .asset_bytes = helmet_glb.len, .run = decodeHelmetBaseColorAgain },
     .{ .label = "map upload - 2048 x 2048, one level", .asset_bytes = helmet_glb.len, .run = uploadHelmetMap },
-    .{ .label = "map upload - 1024 x 1024, baked", .asset_bytes = baked_helmet_glb.len, .run = uploadBakedHelmetMap },
     .{
-        .label = "map upload - 1024 + mip chain",
+        .label = "map upload - 2048 + mip chain",
         .asset_bytes = baked_helmet_glb.len,
         .run = uploadBakedHelmetMapWithMips,
     },
     .{ .label = "PBR renderer - the helmet pages'", .asset_bytes = 0, .run = makeHelmetRenderer },
-    .{ .label = "glTF load, whole - maps at 2048", .asset_bytes = helmet_glb.len, .run = loadHelmetWhole },
+    .{ .label = "glTF load, whole - Khronos's file", .asset_bytes = helmet_glb.len, .run = loadHelmetWhole },
     .{
-        .label = "glTF load, whole - baked, maps 1024",
+        .label = "glTF load, whole - baked (pages)",
         .asset_bytes = baked_helmet_glb.len,
         .run = loadBakedHelmetWhole,
     },
@@ -637,6 +643,14 @@ fn measureReencodedRow(s: *State) void {
     }
 }
 
+/// Whether every row is in: the table's, then the re-encodings' below it - the heading says "done" and the log is
+/// written only then.
+fn everyRowIsMeasured(s: *const State) bool {
+    const table_is_measured: bool = s.next_row >= measurements.len;
+    const reencodings_are_measured: bool = s.next_reencoding >= reencodings.len;
+    return table_is_measured and reencodings_are_measured;
+}
+
 /// One row a frame at most, two frames apart: the table's rows, then the re-encodings'.
 fn measureNextRowWhenDue(f: *z.Frame, s: *State) void {
     s.frames_since_last_row += 1;
@@ -670,8 +684,7 @@ fn drawTable(f: *z.Frame, s: *State) f32 {
     const bad: Color = .{ .r = 250, .g = 120, .b = 110, .a = 255 };
 
     var y: f32 = margin;
-    const still_measuring: bool = s.next_row < measurements.len;
-    const heading: []const u8 = if (still_measuring) "asset costs - measuring..." else "asset costs - done";
+    const heading: []const u8 = if (everyRowIsMeasured(s)) "asset costs - done" else "asset costs - measuring...";
     f.gl.text(.{ margin, y }, heading, .{ .size = text_size * 1.2, .color = bright, .font = &s.font });
     y += line_height * 1.5;
     f.gl.text(.{ margin, y }, "what", .{ .size = text_size, .color = dim, .font = &s.font });
@@ -779,8 +792,7 @@ fn drawReencodings(f: *z.Frame, s: *State, top: f32) void {
 
 /// The table and the re-encodings, row by row, to the log - the native program's console - once every row is in.
 fn logTableOnceComplete(s: *State) void {
-    const all_measured: bool = s.next_row >= measurements.len and s.next_reencoding >= reencodings.len;
-    if (!all_measured or s.table_logged) {
+    if (!everyRowIsMeasured(s) or s.table_logged) {
         return;
     }
     s.table_logged = true;
