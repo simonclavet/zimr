@@ -39,6 +39,8 @@ const WgpuGl = z.WgpuGl;
 pub const Style = struct {
     palette: []const Color,
     static_color: Color,
+    /// A body drawn lighter, to point it out: the one a press would take.
+    marked_body: ?phys.BodyIndex = null,
     sphere_rings: i32 = 12,
     sphere_slices: i32 = 16,
     capsule_slices: i32 = 12,
@@ -64,6 +66,16 @@ fn darkenColor(c: Color, factor: f32) Color {
         .g = @round(_f32(c.g) * f),
         .b = @round(_f32(c.b) * f),
         .a = c.a,
+    };
+}
+
+/// Halfway to white, whatever the shape: how a marked body is pointed out.
+fn lightenColor(color: Color) Color {
+    return .{
+        .r = color.r + (255 - color.r) / 2,
+        .g = color.g + (255 - color.g) / 2,
+        .b = color.b + (255 - color.b) / 2,
+        .a = color.a,
     };
 }
 
@@ -215,14 +227,17 @@ pub fn drawWorld(gl: *WgpuGl, world: *phys.World, style: Style) void {
         gl: *WgpuGl,
         world: *phys.World,
         style: Style,
+        marked_body: ?*const phys.Body,
     };
-    var ctx: Ctx = .{ .gl = gl, .world = world, .style = style };
+    const marked_body: ?*const phys.Body = if (style.marked_body) |index| &world.bodies.data[index] else null;
+    var ctx: Ctx = .{ .gl = gl, .world = world, .style = style, .marked_body = marked_body };
     world.bodies.forEach(struct {
         fn cb(cx: *Ctx, body: *const phys.Body) void {
             if (body.material == invisible_material) {
                 return;
             }
-            const color: Color = colorFor(cx.style, body);
+            const own_color: Color = colorFor(cx.style, body);
+            const color: Color = if (cx.marked_body == body) lightenColor(own_color) else own_color;
             const shape: *const phys.Shape = cx.world.shapes.get(body.shape);
             drawShape(cx.gl, cx.world, &cx.style, shape, body.com_pos, body.rot, color);
         }
