@@ -1079,6 +1079,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: helmet-compare",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/helmet_compare/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build helmet-compare"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: helmet-sw",
         "type": "chrome",
         "request": "launch",
@@ -4881,6 +4892,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build hello-world-owned-main (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: helmet-compare (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/helmet_compare.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build helmet-compare (windows)"
     },
     {
         "adapter": "CodeLLDB",

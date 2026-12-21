@@ -2265,6 +2265,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build helmet-compare",
+        "command": "zig",
+        "args": [
+            "build",
+            "helmet-compare",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release helmet-compare",
+        "command": "zig",
+        "args": [
+            "build",
+            "helmet-compare",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build helmet-sw",
         "command": "zig",
         "args": [
@@ -8834,6 +8857,17 @@
         "args": [
             "build",
             "hello-world-owned-main",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build helmet-compare (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "helmet-compare",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

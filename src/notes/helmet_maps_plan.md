@@ -296,3 +296,14 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   own (a drag turns it), nor names the old build steps. Left: the cost on the phone (M4). Of five copies of one
   reduction, the two the maps went through are now one; three still average bytes, for a later turn - the proxy
   baker's box (tools/mesh_bake.zig), raylib's `imageMipmaps` (src/image.zig) and helmet_sw's CPU maps.
+* Dec 20 (19:45) - M4 BEGUN, on Simon's word: "Yes, build the comparison page: the helmet at one angle, with a tap or
+  a key switching between the 2048 original and the 1024 bake." examples/helmet_compare: both helmets loaded at the
+  start (`damaged_helmet_source` and `damaged_helmet`, each mipped as pbr3d loads maps), damaged_helmet's opening angle
+  kept, a tap, a click or the space bar switching, a pinch or the wheel zooming (1.4 to 9, damaged_helmet's range),
+  a label saying which maps show. Its script (switch.script) checks on the laptop's GPU that the space bar and a click
+  switch: 8 frames, 0 validation errors; the frames differ by 0.17 at the opening distance, 1.95 at the nearest. Seen
+  there, at the nearest zoom: the visor's emissive HUD lines crisp and cyan at 2048, paler and softer at 1024.
+  Measured on the emissive alone at 1024 and q90, over its 3,680 coloured pixels: 4:2:0 (baked today) loses 18.5 of
+  saturation, its error 10.97; 4:4:4 loses 3.8, its error 4.20, for 46,276 bytes against 30,028 - the colour is the
+  chroma's loss, the softness the size's. Left: Simon's look at the page on the phone and the laptop (H2's condition),
+  and his word on whether the emissive keeps its chroma full.
