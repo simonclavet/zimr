@@ -1783,3 +1783,15 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   numbers wait for a publish. Next: PH3's modes - the push button first, then FREE and GET UP (generating: 4.3 ms
   natively, so the phone's number decides P4 there), and the policy's choice.
 
+- Dec 21, 10:16: 4.9's PH3, FIRST PART - THE PUSH AND FREE. geno_lab's panel (on a page sized to the viewport,
+  `ui.Ui.scaleToViewport`, about 30 characters across): "track" and "free" (`ChunkMode`: the judge's tracking, or
+  its generation from noise with no site - `Player.generationSettings`, G2's own) and "new noise" (the show's seed);
+  the PUSH - a speed of 1 to 3 m/s (2 at first) along the floor, away from the camera or in a direction drawn at
+  random ("random way"), the trainer's own push (`robot_track.Fleet.push`) - and reset, auto reset, the hand as
+  ever. SEEN in the laptop's browser: pushed at 2 m/s away from the camera while tracking, Geno carried back behind
+  his reference and still up; FREE generating. THE COST, the laptop's browser: tracking's chunk 1.2 to 1.3 ms;
+  generating's 8 to 10 ms (mean 8.2) - at PH0's bar already on the laptop, so on a phone two to five times slower a
+  hitch every tenth of a second while free: P4 waits for the phone's numbers, a worker (or the steps over frames) the
+  likely answer for FREE and GET UP. Still to come in PH3: GET UP (a lying start, a limp fall) and the choice of the
+  get-up policy (N15-3, a second 5 MB file).
+

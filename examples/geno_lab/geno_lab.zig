@@ -24,7 +24,9 @@
 //! instead - and the native lab, while no run is shown - is the night's DynaFlow+ policy (robotgpu_plan.md 4.9): its
 //! player's file in the page's own asset table (`geno_policy_control`, `robot_dynaflow_trainer.Player`), Geno tracking
 //! the dance with it as its run's judge played it (`robot_lab.ChunkShow`), the hand pulling as ever - and in the panel
-//! what its decisions cost on the device it runs on.
+//! what its decisions cost on the device it runs on. Or generating free, from noise and no site, as the judge's G2
+//! plays it ("new noise" draws another); and pushed by a button - the trainer's push, 1 to 3 m/s along the floor,
+//! away from the camera or in a direction drawn at random - to watch him take it.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -41,6 +43,8 @@ const track = z.robot_track;
 const geno = z.robot_geno;
 const lab = z.robot_lab;
 const dynaflow_trainer = z.robot_dynaflow_trainer;
+const dynaflow = z.robot_dynaflow;
+const dynaflow_learner = z.robot_dynaflow_learner;
 const native_os = z.native_os;
 
 const Allocator = std.mem.Allocator;
@@ -68,6 +72,8 @@ const splat = zm.splat;
 const _f32 = zm._f32;
 const clamp = zm.clamp;
 const _f64 = zm._f64;
+const atan2Rad = zm.atan2Rad;
+const pi = zm.pi;
 const log10 = zm.log10;
 const normalize3 = zm.normalize3;
 const bufPrint = std.fmt.bufPrint;
@@ -76,6 +82,7 @@ const sortSlice = std.mem.sort;
 const eql = std.mem.eql;
 const splitScalar = std.mem.splitScalar;
 const isAlphanumeric = std.ascii.isAlphanumeric;
+const Random = std.Random;
 
 const is_browser: bool = z.host.is_browser;
 const log = std.log.scoped(.lab);
@@ -508,6 +515,21 @@ fn readRunWatch(
 }
 
 // ---- The night's DynaFlow+ policy, played ----
+
+/// WHAT THE DYNAFLOW+ SHOW PLAYS (robotgpu_plan.md 4.9, PH3): the dance tracked, every site given at the judge's
+/// t0 and steps (`Player.trackingSettings`); or free, from noise with no site given, in the judge's generation's
+/// steps (`Player.generationSettings`, G2's own).
+const ChunkMode = enum {
+    track,
+    free,
+
+    fn label(mode: ChunkMode) []const u8 {
+        return switch (mode) {
+            .track => "tracking the dance",
+            .free => "free, from noise",
+        };
+    }
+};
 
 /// PH0's LINE IN THE PANEL (robotgpu_plan.md 4.9): what the DynaFlow+ show's decisions cost on the device it runs on -
 /// those that draw a chunk apart from the others - each the last one's milliseconds and the mean since the show began.
@@ -1249,6 +1271,16 @@ const State = struct {
     chunk_arena: *ArenaAllocator,
     chunk_show: ?lab.ChunkShow,
     chunk_timing: ChunkTiming,
+    /// What the show plays (`ChunkMode`), and the seed its noises are drawn from - another one each "new noise".
+    chunk_mode: ChunkMode,
+    chunk_seed: u32,
+    /// THE PUSH (this file's head, `pushShownCharacter`): its speed in m/s, whether its direction is drawn at random
+    /// rather than the camera's line of sight, a push the panel asked for - given once the frame's camera is known -
+    /// and the draws of its directions.
+    push_speed: f32,
+    push_at_random: bool,
+    push_asked: bool,
+    push_draws: Random.DefaultPrng,
 };
 
 fn runsFolderOf(s: *const State) []const u8 {
@@ -1758,8 +1790,19 @@ fn drawNewRunWindow(s: *State, u: ui.Ui, io: Io) void {
     }
 }
 
-/// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno tracking the dance from its first frame with the page's
-/// player, as the player's run's judge tracks it - the old show ended and its arena emptied first.
+/// How the show's actor plays its mode (`ChunkMode`), from the show's seed.
+fn chunkSettings(s: *const State) dynaflow_learner.ActorSettings {
+    var settings: dynaflow_learner.ActorSettings = switch (s.chunk_mode) {
+        .track => s.player.trackingSettings(),
+        .free => s.player.generationSettings(dynaflow.no_site),
+    };
+    settings.seed = s.chunk_seed;
+    return settings;
+}
+
+/// THE DYNAFLOW+ SHOW BEGUN AGAIN (`lab.ChunkShow`): one Geno from the dance's first frame with the page's player,
+/// playing as the player's run's judge plays the show's mode (`ChunkMode`), its noises drawn from the show's seed -
+/// the old show ended and its arena emptied first.
 fn startChunkShow(s: *State) !void {
     if (s.chunk_show) |*show| {
         show.end();
@@ -1775,10 +1818,22 @@ fn startChunkShow(s: *State) !void {
         first_frame,
         &s.player,
         base,
-        s.player.trackingSettings(),
+        chunkSettings(s),
     );
     s.chunk_show = show;
     s.chunk_timing = .{};
+}
+
+/// The DynaFlow+ show begun again in `mode`, a new noise drawn where `new_noise` - the status saying why where it
+/// could not start.
+fn restartChunkShow(s: *State, mode: ChunkMode, new_noise: bool) void {
+    s.chunk_mode = mode;
+    if (new_noise) {
+        s.chunk_seed +%= 1;
+    }
+    startChunkShow(s) catch |err| {
+        s.status = .print("the DynaFlow+ policy did not start: {s}", .{@errorName(err)});
+    };
 }
 
 /// THE CHARACTER's FLEET SHOWN: the run's, where one is shown (native), else the DynaFlow+ show's; null where neither.
@@ -1790,6 +1845,19 @@ fn shownFleet(s: *State) ?*track.Fleet {
         return show.fleet;
     }
     return null;
+}
+
+/// THE PUSH (this file's head): the shown character's whole body given `push_speed` m/s along the floor - the trainer's
+/// push (`robot_track.Fleet.push`) - along the camera's line of sight, away from the viewer, or in a direction drawn at
+/// random.
+fn pushShownCharacter(s: *State, camera: Camera3D) void {
+    const fleet: *track.Fleet = shownFleet(s) orelse return;
+    const line_of_sight: Vec = zUpOf(camera.target - camera.position);
+    const sight_direction: f32 = atan2Rad(line_of_sight[1], line_of_sight[0]);
+    const drawn_direction: f32 = 2 * pi * s.push_draws.random().float(f32);
+    const direction: f32 = if (s.push_at_random) drawn_direction else sight_direction;
+    const character: usize = 0;
+    fleet.push(character, s.push_speed, direction);
 }
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
@@ -1832,6 +1900,12 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.chunk_arena.* = ArenaAllocator.init(gpa);
     s.chunk_show = null;
     s.chunk_timing = .{};
+    s.chunk_mode = .track;
+    s.chunk_seed = (dynaflow_learner.ActorSettings{}).seed;
+    s.push_speed = 2;
+    s.push_at_random = false;
+    s.push_asked = false;
+    s.push_draws = Random.DefaultPrng.init(2612);
     z.profiler.freeze();
 
     s.runs = &.{};
@@ -2100,20 +2174,34 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     if (s.shown != null or s.chunk_show == null) {
         return;
     }
-    u.text("DynaFlow+: the night's control (N15-1) tracking the dance", .{});
-    _ = u.checkbox("reset episodes automatically", &s.resets_automatically);
+    u.text("DynaFlow+ N15-1, {s}", .{s.chunk_mode.label()});
+    if (u.button("track", .{})) {
+        restartChunkShow(s, .track, false);
+    }
+    u.sameLine(.{});
+    if (u.button("free", .{})) {
+        restartChunkShow(s, .free, false);
+    }
+    u.sameLine(.{});
+    if (u.button("new noise", .{})) {
+        restartChunkShow(s, s.chunk_mode, true);
+    }
+    // The push: its speed, its direction, and the button - given after the panel, once the camera is known.
+    _ = u.slider("push m/s", &s.push_speed, .{ .min = 1, .max = 3 });
+    if (u.button("push", .{})) {
+        s.push_asked = true;
+    }
+    u.sameLine(.{});
+    _ = u.checkbox("random way", &s.push_at_random);
     if (u.button("reset", .{})) {
         resetShownCharacter(s);
     }
     u.sameLine(.{});
-    u.text("or space; drag him to pull", .{});
+    _ = u.checkbox("auto reset", &s.resets_automatically);
     const timing: ChunkTiming = s.chunk_timing;
-    u.text("a chunk's decision {d:.2} ms (mean {d:.2}), any other {d:.2} ms (mean {d:.2})", .{
-        timing.chunk_last_ms,
-        timing.chunkMeanMs(),
-        timing.plain_last_ms,
-        timing.plainMeanMs(),
-    });
+    u.text("chunk {d:.1} ms (mean {d:.1})", .{ timing.chunk_last_ms, timing.chunkMeanMs() });
+    u.text("other {d:.1} ms (mean {d:.1})", .{ timing.plain_last_ms, timing.plainMeanMs() });
+    u.text("drag him to pull", .{});
 }
 
 /// THE SHOWN RUN's GET-UPS IN THE PANEL (native): the switch, what the last get-up came to and the counts - or why
@@ -2146,6 +2234,17 @@ fn drawGetUpsLines(s: *State, u: ui.Ui) void {
 fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
     const u: ui.Ui = s.ui_host.begin(f);
     const pointer_captured: bool = u.wantCaptureMouse();
+    // ON A PAGE, SIZED TO THE VIEWPORT (`ui.Ui.scaleToViewport`): a phone's whole width, a fraction of a wide
+    // screen's - about 30 characters across, the panel's longest line's.
+    if (comptime is_browser) {
+        const viewport_width: f32 = f.window.widthf();
+        const viewport_height: f32 = f.window.heightf();
+        const narrow: bool = ui.Ui.isNarrow(viewport_width);
+        const panel_width: f32 = if (narrow) viewport_width - 16 else @min(430.0, viewport_width * 0.34);
+        _ = u.scaleToViewport(panel_width, 30.0);
+        u.setNextWindowPos(.{ 8, 8 }, .{});
+        u.setNextWindowSize(.{ panel_width, @min(420.0, viewport_height * 0.5) }, .{});
+    }
     if (u.window("lab", .{ .initial_pos = .{ 4, 4 }, .initial_size = .{ 380, 500 } })) |window| {
         defer window.close();
         drawChunkShowLines(s, u);
@@ -2326,6 +2425,10 @@ fn update(f: *z.Frame, s: *State) void {
     }
     // The hand, before the camera (`updateHold`): a press on the character is the hand's, anywhere else the camera's.
     const camera_before: Camera3D = s.cam.camera(s.orbit_options);
+    if (s.push_asked) {
+        s.push_asked = false;
+        pushShownCharacter(s, camera_before);
+    }
     updateHold(s, f, camera_before, panel.pointer);
     // The camera follows the character, whom the dance carries around the room: it orbits his root, eased toward it
     // (`CameraFollow`) - but stays put while a hand holds him, so the hand's plane stays where the pointer sees it.
