@@ -6,7 +6,8 @@
 //! The options are the row's, as the asset table gives them - `map_edge=<texels> quality=<1 to 100>` - and the same
 //! text the asset corpus hashes. Every image longer than the edge is halved until it fits and written again
 //! (`codecs.gltf.bakeImages`): a base colour's JPEG with its chroma halved, every other JPEG with it full - an
-//! emissive map's thin lights keep their colour - and a PNG as PNG. The rest of the file is as it was.
+//! emissive map's thin lights keep their colour - and a PNG as PNG. A progressive JPEG is made baseline whatever its
+//! size. The rest of the file is as it was.
 //!
 //! Before writing, the bake is read back (`codecs.gltf.parse`) and held to the model: the same views, accessors and
 //! images, every view no image is in the same bytes, every image within the edge and every JPEG baseline - a model this

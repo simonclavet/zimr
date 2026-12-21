@@ -1418,9 +1418,10 @@ z.drawModelWires(f.gl, s.model, .{ 0, 0, 0 }, 1.0, zm.Color.darkgray);</code></p
                 decimated into a comptime proxy, a motion capture as a
                 <em>take</em> (its frames already floats, so it loads without
                 parsing text), a capture put onto a robot's joints as a
-                <em>clip</em>, a glTF <em>model</em> with its images made
-                smaller (each halved to the row's edge and written again, its
-                geometry as it was). A program lists the rows it embeds in its row of
+                <em>clip</em>, a glTF <em>model</em> with its images baked for
+                the pages (each one longer than the row's edge halved to it, a
+                progressive JPEG made baseline, its geometry as it was). A
+                program lists the rows it embeds in its row of
                 <code>build.zig</code>, and reads each by its name:
             </p>
 
