@@ -1825,3 +1825,18 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   seen loading and dancing there, no console error. What it waits for: Simon's look on his phone - pushing - and
   the panel's two lines there, which decide P4 for generating (FREE, GET UP).
 
+- Dec 21, 12:33: THE CONTROL GETS UP - AND WHY THE GET-UP RUN DID NOT. The night's control (N15-1, trained on the
+  minute, which holds the 18 s fall-and-get-up take), judged for get-ups by `--judge-saved` (stopped after them):
+  FROM LYING (the get-up's frame 411) 29 of 32 STOOD (91%), in 7.4 s; FROM LIMP FALLS 22 of 32 (69%), in 8.6 s, 1.12
+  m apart - against the get-up run's (N15-3, the get-up take and the database alone) 2 and 7 of 32. THE LEASH: a
+  fleet's metres are the median root height of its clips, and the get-up take's is a lying one - 0.47 of the G1's
+  metres against the dance's 1.02 (the existing measurement), its fall's leash 0.118 m against 0.255; the get-up run
+  trained on a leash under half the control's, its episodes ended two to two and a half times as often. BUILT:
+  `track.MetresFrom` (`Fleet.Options.metres_from`, the learner's `supertrack.metres_from`, default every frame - the
+  control unchanged): measured from its STANDING FRAMES alone (the root at half its highest or more,
+  `standingRootHeights`), the get-up take's metres are 0.998 - the dance's within 2%. CHECKED: "a fleet's metres from
+  its standing frames" - the dance's the same either way to the bit, the get-up's under 0.6 of the dance's from every
+  frame and within 5% from its standing ones; seen to fail on its own line with every frame counted standing; the
+  three roots green (457 of 475, 18 report-only); the control's dry run equal to the morning's but for the minutes.
+  THE PAGE: "get up" keeps the chosen policy - the control by default, the better at it.
+

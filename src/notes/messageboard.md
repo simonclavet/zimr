@@ -1102,3 +1102,10 @@ uncommitted readmev2 Embree section stays out of the gallery (his files in main'
 From main 8403f829 (a clean checkout, removed after): 12,592 steps, the first try stopped by a transient read error
 inside Zig's std (nothing pushed then). The live readmev2 is the committed one; David's Embree section is not in it.
 geno_lab live: https://simonclavet.github.io/zimr/geno_lab/ - the night's DynaFlow+ policies, pushed by a button.
+
+## 2026-12-21 12:26 Leader Alex robot - a few minutes of GPU and CPU: the night's control judged for its get-ups
+geno_trainer --judge-saved on night15_control (N15-1): its get-ups from lying and from limp falls, stopped by its pid
+once those lines are out (before G2's 200 rollouts). I post its end.
+
+## 2026-12-21 12:33 Leader Alex robot - the control's get-up judgement is done (stopped after its get-up lines): the GPU is free
+N15-1 stood from lying 29 of 32, from limp falls 22 of 32 - far better than the get-up run's policy.

@@ -1958,6 +1958,10 @@ pub const SuperTrackLearner = struct {
     decide_every: u32 = 2,
     /// The longest episode, in decisions (`robot_track.Fleet.Options.max_steps`): 300 at 30 Hz is 10 s.
     max_steps: u32 = 300,
+    /// WHICH FRAMES THE TRAINING FLEET's METRES - its fall's leash - ARE MEASURED FROM
+    /// (`robot_track.Fleet.Options.metres_from`): every frame of its clips, or its standing frames alone, for clips
+    /// that lie for minutes (a get-up database: measured from every frame, its leash is under half the dance's).
+    metres_from: robot_track.MetresFrom = .every_frame,
     /// Windows per update, the world model's window, and the policy's horizon (0: the world model's window) - as the
     /// learner's own options say (`resident.Options`).
     rows: u32 = 1024,
@@ -2418,7 +2422,7 @@ comptime {
             eql(u8, field_name, "fallen_starts") or eql(u8, field_name, "judged_start_share") or
             eql(u8, field_name, "aftermath_steps") or eql(u8, field_name, "aftermath_share") or
             eql(u8, field_name, "return_steps") or eql(u8, field_name, "decide_every") or
-            eql(u8, field_name, "max_steps") or
+            eql(u8, field_name, "max_steps") or eql(u8, field_name, "metres_from") or
             eql(u8, field_name, "curriculum") or eql(u8, field_name, "physics_threads") or
             eql(u8, field_name, "physics") or eql(u8, field_name, "limb_stiffness") or
             eql(u8, field_name, "teacher");

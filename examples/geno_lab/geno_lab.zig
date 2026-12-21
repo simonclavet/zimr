@@ -25,8 +25,9 @@
 //! player's file in the page's own asset table (`geno_policy_control`, `robot_dynaflow_trainer.Player`), Geno tracking
 //! the dance with it as its run's judge played it (`robot_lab.ChunkShow`), the hand pulling as ever - and in the panel
 //! what its decisions cost on the device it runs on. Or generating free, from noise and no site, as the judge's G2
-//! plays it ("new noise" draws another); or getting up from a limp fall, as the judge's get-up probe plays it, with
-//! the night's get-up policy (`geno_policy_getup`; either policy plays any of the three); and pushed by a button - the
+//! plays it ("new noise" draws another); or getting up from a limp fall, as the judge's get-up probe plays it - the
+//! control best (Dec 21, the night's policies judged from 32 limp falls each: the control 22 stood, the get-up
+//! policy 7), the get-up policy (`geno_policy_getup`) the other choice in any mode; and pushed by a button - the
 //! trainer's push, 1 to 3 m/s along the floor, away from the camera or in a direction drawn at random - to watch him
 //! take it.
 
@@ -2275,7 +2276,7 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
         return;
     }
     u.text("{s}, {s}", .{ s.policy.label(), s.chunk_mode.label() });
-    // The mode - a get-up with the get-up policy - then the policy, and another noise.
+    // The mode, then the policy - the control the better at getting up too - and another noise.
     if (u.button("track", .{})) {
         restartChunkShow(s, .track, s.policy, false);
     }
@@ -2285,7 +2286,7 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     }
     u.sameLine(.{});
     if (u.button("get up", .{})) {
-        restartChunkShow(s, .get_up, .get_up, false);
+        restartChunkShow(s, .get_up, s.policy, false);
     }
     if (u.button("N15-1", .{})) {
         restartChunkShow(s, s.chunk_mode, .control, false);

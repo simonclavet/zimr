@@ -13498,6 +13498,7 @@ fn superTrackFleetOptions(
         .decide_every = settings.decide_every,
         .max_steps = settings.max_steps,
         .reference_speed_range = variants.speed_range,
+        .metres_from = settings.metres_from,
     };
     return options;
 }

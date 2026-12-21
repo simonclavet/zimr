@@ -3074,6 +3074,40 @@ pub const StepRecording = struct {
     measures_decision_end: bool = true,
 };
 
+/// WHICH FRAMES A FLEET's METRES ARE MEASURED FROM (`Fleet.Options.metres_from`, `rbt.metresScale`): its standing
+/// root height is the median of its clips' root heights - over EVERY FRAME, or over its STANDING FRAMES alone, those
+/// whose root is at half its highest height or more (`standingRootHeights`). The median shrugs off a few lying frames,
+/// not minutes of them: Geno's fall-and-get-up take, alone, measures 0.47 of the G1's metres against the dance's 1.02 -
+/// its fall's leash under half the dance's, and a fleet training on falls and get-ups (the fifteenth night's get-up
+/// run) ends its episodes two to two and a half times as often. Measured from its standing frames, a get-up's metres
+/// are the standing body's, as the dance's are.
+pub const MetresFrom = enum {
+    every_frame,
+    standing_frames,
+};
+
+/// A standing root against a lying one (`standingRootHeights`): at this share of the highest root height or more.
+pub const standing_root_share: f32 = 0.5;
+
+/// THE STANDING FRAMES' ROOT HEIGHTS (`MetresFrom.standing_frames`): of `heights`, those at `standing_root_share` of
+/// the highest or more, in their order, into `out` (as long as `heights`); the slice of `out` they fill.
+pub fn standingRootHeights(heights: []const f32, out: []f32) []f32 {
+    var highest: f32 = 0;
+    for (heights) |height| {
+        highest = @max(highest, height);
+    }
+    const least_standing: f32 = standing_root_share * highest;
+    var count: usize = 0;
+    for (heights) |height| {
+        const stands: bool = height >= least_standing;
+        if (stands) {
+            out[count] = height;
+            count += 1;
+        }
+    }
+    return out[0..count];
+}
+
 /// A fleet of characters tracking clips, stepping together and filling a `Replay`.
 ///
 /// The loop per character per frame: take an action, turn it into PD targets on the reference
@@ -3119,6 +3153,10 @@ pub const Fleet = struct {
         /// training fleet's judges a policy commanded by pose in the ranges it trained in (dynaflow_plan.md 12.6,
         /// 2a). Null, the fleet measures its own from its clips.
         rotation_boxes: ?[]const ?rbt.RotationBox = null,
+        /// WHICH OF ITS CLIPS' FRAMES THE FLEET's METRES ARE MEASURED FROM (`MetresFrom`, `metres_scale`): every
+        /// frame - the median root height, which a few lying frames move little - or its standing frames alone, for
+        /// clips that lie for minutes.
+        metres_from: MetresFrom = .every_frame,
         /// What the characters are asked to do and when they have failed - see `Task`.
         task: Task = .{},
         /// Whether each decision's TRACKING QUALITY is measured (`quality`, `measureQuality`): the judge's fleets
@@ -3777,13 +3815,20 @@ pub const Fleet = struct {
         const has_free_root: bool = m.joint_count > 0 and m.joint_type[0] == .free;
         if (has_free_root) {
             const root_height_at: usize = m.joint_first_coordinate[0] + 2;
-            const root_heights: []f32 = try gpa.alloc(f32, 2 * frame_total);
+            // Every frame's height, the standing ones' (where asked), and the median's scratch.
+            const root_heights: []f32 = try gpa.alloc(f32, 3 * frame_total);
             defer gpa.free(root_heights);
-            for (root_heights[0..frame_total], 0..) |*height, frame| {
+            const every_height: []f32 = root_heights[0..frame_total];
+            for (every_height, 0..) |*height, frame| {
                 height.* = captured[frame * m.coordinate_count + root_height_at];
             }
+            const measured: []const f32 = switch (options.metres_from) {
+                .every_frame => every_height,
+                .standing_frames => standingRootHeights(every_height, root_heights[frame_total..][0..frame_total]),
+            };
+            const scratch: []f32 = root_heights[2 * frame_total ..][0..measured.len];
             const scales: SuperMimicScales = options.task.super_mimic;
-            fleet.metres_scale = rbt.metresScale(root_heights[0..frame_total], scales, root_heights[frame_total..]);
+            fleet.metres_scale = rbt.metresScale(measured, scales, scratch);
         }
         // THE LIMITS ITS EPISODES END AT, its metres now known (`taskTermination`): what the CPU's steps, the device's
         // judgement (`trackingSettings`) and the planners' trouble all read from here on - and SuperMimic's fall in

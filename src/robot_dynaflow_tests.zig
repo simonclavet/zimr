@@ -3520,6 +3520,48 @@ test "robot_dynaflow_trainer: the metres a judge's fleet falls in - each clip's 
     }
 }
 
+test "robot_dynaflow_trainer: a fleet's metres from its standing frames - a get-up's stand is the dance's" {
+    // Geno stands as tall whatever clip shows him standing. The dance stands in every frame: its metres are the same
+    // from every frame and from its standing frames alone, to the bit. The fall-and-get-up take lies for much of its
+    // 18 s: from every frame its median root is a lying one - under 0.6 of the dance's metres, the fifteenth night's
+    // short leash - while from its standing frames alone (`track.MetresFrom.standing_frames`) it measures the dance's
+    // within 5%.
+    const dancing: *robot_geno.GenoTask = try robot_geno.GenoTask.init(testing_allocator, .dance);
+    defer dancing.deinit();
+    const rising: *robot_geno.GenoTask = try robot_geno.GenoTask.init(testing_allocator, .getup);
+    defer rising.deinit();
+    const m: *rbt.Model = &dancing.imported.model;
+    var falling_task: track.Task = .{};
+    falling_task.termination_rule = .super_mimic_fall;
+    const ways = [_]track.MetresFrom{ .every_frame, .standing_frames };
+    var dance_metres: [2]f32 = undefined;
+    var getup_metres: [2]f32 = undefined;
+    for (ways, 0..) |way, index| {
+        const clip_sets = [_]*const dance.Clip{ &dancing.clip, &rising.clip };
+        for (clip_sets, 0..) |clip, set| {
+            const fleet: *track.Fleet = try .init(testing_allocator, m, &.{clip}, .{
+                .envs = 1,
+                .capacity = 4,
+                .task = falling_task,
+                .body_names = dancing.imported.names,
+                .metres_from = way,
+            });
+            defer fleet.deinit();
+            const metres: *[2]f32 = if (set == 0) &dance_metres else &getup_metres;
+            metres[index] = fleet.metres_scale;
+        }
+    }
+    report.print("\n  metres: the dance {d:.4} (every frame) {d:.4} (standing); the get-up {d:.4} {d:.4}", .{
+        dance_metres[0],
+        dance_metres[1],
+        getup_metres[0],
+        getup_metres[1],
+    });
+    try expectEqual(dance_metres[0], dance_metres[1]);
+    try expect(getup_metres[0] < 0.6 * dance_metres[0]);
+    try expectApproxEqAbs(dance_metres[1], getup_metres[1], 0.05 * dance_metres[1]);
+}
+
 test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a's places (DF8)" {
     // Every shared number distinct from the others, so that one in another's place shows. The window: N4a's 32
     // decisions at H = 3 are 11 chunks (33 decisions), at H = 1 32 chunks, and a recipe's own count wins. The slow
