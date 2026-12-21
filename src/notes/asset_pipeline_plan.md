@@ -1026,3 +1026,9 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   phone (sent 12:17). Version 1 closes with those two; S5, the helmet's maps, is planned next.
 * Dec 20 - D10 (Simon, with the helmet plan's H1): assets everywhere, uniformity reason enough - recorded in section 7
   with how it reads; the helmet plan (`helmet_maps_plan.md`) asks H2 next.
+* Dec 20 (16:30) - S5's M2 (helmet_maps_plan.md): the table gains a fifth kind, `models` - a .glb with its images made
+  smaller by `tools/bake_model.zig` (`codecs.gltf.bakeImages`), read back before it is written, held by the corpus like
+  every bake. The helmet's three identical copies - on S6's list - are one source, `assets/models/damaged_helmet/`, with
+  a README of its origin and licences, and every page that reads it reads a row: `damaged_helmet` (baked, maps at 1024)
+  in damaged_helmet, pbr_demo, helmet_sw and asset_costs, `damaged_helmet_source` in asset_costs, `helmet_proxy` baked
+  from it. src/web/readme.html names the kind. The corpus: 23 baked files.

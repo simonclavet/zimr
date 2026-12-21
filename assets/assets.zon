@@ -2,7 +2,7 @@
 // src/notes/asset_pipeline_plan.md). Paths are from the repo's root.
 //
 // A row names a file - snake_case - and says what it is made from and how: a file as it is, or one a baker makes from
-// its inputs (a proxy mesh, a take, a clip). Code reads a row by its name, the same way in a program and in a test:
+// its inputs (a proxy mesh, a take, a clip, a model). Code reads a row by its name, the same way in a program and in a test:
 //
 //     const geno_fbx: []const u8 = @import("assets").geno_fbx.bytes();
 //
@@ -19,7 +19,7 @@
     // for code the compiler runs, the comptime corners of the side-by-side examples.
     .proxy_meshes = .{
         // helmet_sw's corner.
-        .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/damaged_helmet.glb", .grid = 16, .texture_edge = 64 },
+        .{ .name = "helmet_proxy", .mesh = "assets/models/damaged_helmet/damaged_helmet.glb", .grid = 16, .texture_edge = 64 },
         // shadowmap_sw's corner, and its native check (`zig build shadowmap-sw-verify`).
         .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
         // The cel-shaded look's native check (`zig build cel-shading-verify`): finer, so the bands have surface.
@@ -63,9 +63,19 @@
         .{ .name = "flex2_walk", .bvh = "assets/mocap/lafan1/walk1_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 12.0, .tree = "assets/baked/flex2_walk.zclip" },
         .{ .name = "flex2_dance", .bvh = "assets/mocap/lafan1/dance2_subject2.bvh", .robot = "src/tests/fixtures/robot/humanoid_flex2.xml", .pose = "assets/mocap/lafan1/geno_stance.bvh", .method = .retarget, .seconds = 20.0, .tree = "assets/baked/flex2_dance.zclip" },
     },
+    // A model (tools/bake_model.zig): a .glb with every image longer than `map_edge` halved until it fits, written
+    // again at `quality` - a base colour's JPEG with its chroma halved, every other with it full (an emissive's thin
+    // lights keep their colour) - and the rest of the file as it was. The bake is read back and held to its source
+    // before it is written.
+    .models = .{
+        // Every helmet page's helmet (helmet_maps_plan.md, H1 and H2): its five 2048 maps at 1024.
+        .{ .name = "damaged_helmet", .glb = "assets/models/damaged_helmet/damaged_helmet.glb", .map_edge = 1024, .quality = 90 },
+    },
     // A file read as it is, by what reads its text itself: one copy in the tree, however many programs and tests read
     // it. No baker makes it, so it has no line in the corpus.
     .files = .{
+        // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
+        .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/characters/geno/geno_stance.bvh" },
         // Geno's bind pose, which `robot_geno.readPose` reads (a single frame of BVH).

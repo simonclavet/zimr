@@ -2265,6 +2265,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build helmet-compare",
+        "command": "zig",
+        "args": [
+            "build",
+            "helmet-compare",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release helmet-compare",
+        "command": "zig",
+        "args": [
+            "build",
+            "helmet-compare",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build helmet-sw",
         "command": "zig",
         "args": [
@@ -3201,6 +3224,29 @@
         "args": [
             "build",
             "monitors",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build motion-matching",
+        "command": "zig",
+        "args": [
+            "build",
+            "motion-matching",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release motion-matching",
+        "command": "zig",
+        "args": [
+            "build",
+            "motion-matching",
             "-Dplatform=web",
             "-Dmode=release"
         ],
@@ -8817,6 +8863,17 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build helmet-compare (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "helmet-compare",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build helmet-sw (windows)",
         "command": "zig",
         "args": [
@@ -9262,6 +9319,17 @@
         "args": [
             "build",
             "monitors",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build motion-matching (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "motion-matching",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

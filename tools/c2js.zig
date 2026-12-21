@@ -10964,6 +10964,7 @@ const C2jsArgs = struct {
     @"--audio-worklet-js-embed": ?[]const u8 = null,
     @"--external-js": ?[]const u8 = null,
     @"--main-js-embed": ?[]const u8 = null,
+    @"--start-on-load": bool = false,
     basename: ?[]const u8 = null,
 };
 
@@ -10989,6 +10990,9 @@ const c2js_cli: cli.Config(C2jsArgs) = .{
         // reads no C: see `main`.
         .@"--external-js" = .{ .description = "reference a shared runtime JS by URL instead of inlining it" },
         .@"--main-js-embed" = .{ .description = "inline this file, an earlier run's JS, as the page's main script" },
+        // For a script a page of its own loads - src/web/demo_loader.zig's - not a page this tool writes, whose boot
+        // calls `start()` itself.
+        .@"--start-on-load" = .{ .description = "end the JS with a call of its start() once the document is read" },
         .basename = .{ .description = "also write <basename>.js.map and point the JS at it" },
     },
 };
@@ -11100,6 +11104,20 @@ fn transpileStdin(io: Io, gpa: Allocator, args: C2jsArgs) ![]const u8 {
     return if (minify_out) try minify(gpa, t.out.items) else t.out.items;
 }
 
+/// What `--start-on-load` ends a plain program with: a call of its `start()` once the page's document has been read -
+/// at once when it has been (a deferred script runs after the reading), else on `DOMContentLoaded` - as the boot of a
+/// page this tool writes calls its main script's.
+const start_on_load_js: []const u8 =
+    \\
+    \\// c2js --start-on-load: the program's start(), once the page's document has been read.
+    \\if (document.readyState === "loading") {
+    \\  document.addEventListener("DOMContentLoaded", start);
+    \\} else {
+    \\  start();
+    \\}
+    \\
+;
+
 /// Program entry: get the run's JavaScript, then write it to stdout as it is or, with --html, as a page around it.
 pub fn main(init: std.process.Init) !void {
     // Use an arena for all transpiler allocations: it frees everything at once on
@@ -11121,6 +11139,12 @@ pub fn main(init: std.process.Init) !void {
     const audio_worklet_js_opt: ?[]const u8 = args.@"--audio-worklet-js-embed";
     const external_js_opt: ?[]const u8 = args.@"--external-js";
     const main_js_embed_opt: ?[]const u8 = args.@"--main-js-embed";
+    const start_on_load: bool = args.@"--start-on-load";
+    // A page this tool writes boots its main script itself: the flag is for a program another page loads.
+    if (start_on_load and html_out) {
+        try writeAllStderr(init.io, "c2js: --start-on-load is for a plain program, not a --html page\n");
+        std.process.exit(2);
+    }
 
     // Args are parsed (so --help / bad-flag errors never blocked on a stdin read). Now the run's JavaScript.
     //
@@ -11555,6 +11579,9 @@ pub fn main(init: std.process.Init) !void {
         try writeAllStdout(init.io, html);
     } else {
         try writeAllStdout(init.io, js_out);
+        if (start_on_load) {
+            try writeAllStdout(init.io, start_on_load_js);
+        }
     }
 }
 

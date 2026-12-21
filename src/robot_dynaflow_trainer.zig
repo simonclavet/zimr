@@ -44,10 +44,12 @@ const dance = @import("robot_dance.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
+const geno = @import("robot_geno.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const bufPrint = std.fmt.bufPrint;
+const Random = std.Random;
 const NetworkFile = kit_mlp.NetworkFile;
 const _f32 = zm._f32;
 const assertf = zm.assertf;
@@ -124,6 +126,11 @@ pub const Recipe = struct {
     /// each watched whole, nothing ending its episode: how many stand, how soon, how far apart, and their poses
     /// against the judged clips'. 0: none.
     getup_rollouts: u32 = 0,
+    /// GET-UPS FROM LIMP FALLS (robotgpu_plan.md v9's 4.8, GU3's first item; `Run.judgeGetUpsFromFalls`): at each
+    /// judgement, this many characters played from noise, each from its own LIMP FALL - shoved and tumbled off a
+    /// standing frame of the first judged clip and left limp (`geno.limpFall`), a lie no take holds - free, five Euler
+    /// steps, watched whole as `getup_rollouts`' are. `--judge-saved` plays them always. 0: none.
+    getup_fall_rollouts: u32 = 0,
     /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at the run's last judgement (F4: best of
     /// 1, 8 and 32 is some twelve minutes, too long for every judgement) and in `--judge-saved`, the returns' probe
     /// (`track.probeReturns`: fallen and blended starts beside their twins, no drifted ones - `returns_probe`) on each
@@ -230,6 +237,14 @@ pub const Recipe = struct {
         }
         if (recipe.judge_generation and !recipe.command.byPose()) {
             return "learner.supertrack.dynaflow.judge_generation: commanded by pose only (command = .pose or " ++
+                ".own_pose) - a tracker's choices are offsets on its reference";
+        }
+        if (recipe.getup_rollouts > 0 and !recipe.command.byPose()) {
+            return "learner.supertrack.dynaflow.getup_rollouts: commanded by pose only (command = .pose or " ++
+                ".own_pose) - a tracker's choices are offsets on its reference";
+        }
+        if (recipe.getup_fall_rollouts > 0 and !recipe.command.byPose()) {
+            return "learner.supertrack.dynaflow.getup_fall_rollouts: commanded by pose only (command = .pose or " ++
                 ".own_pose) - a tracker's choices are offsets on its reference";
         }
         return null;
@@ -459,15 +474,29 @@ pub const g2_probe: G2Probe = .{};
 /// first judged clip that has frames where the reference's head is under `lying_share` of its highest - noises played
 /// free (five Euler steps, no site given), each watched `watch_seconds` WHOLE: nothing ends an episode, neither a fall
 /// nor the deviation end, since a body that gets up leaves every reference it began from. A rollout STANDS where its
-/// head holds `stand_share` of the clip's highest head for `stand_hold_seconds`. `rollouts`: what `--judge-saved`
-/// plays (a run plays its recipe's `getup_rollouts`); `kept_rollouts` of them kept to be watched.
+/// head holds `stand_share` of the clip's highest head for `stand_hold_seconds`, on the floor (`floor_reach`).
+/// `rollouts`: what `--judge-saved` plays (a run plays its recipe's `getup_rollouts`); `kept_rollouts` of them kept to
+/// be watched.
 pub const GetUpProbe = struct {
     rollouts: u32 = 32,
     kept_rollouts: u32 = 4,
     lying_share: f32 = 1.0 / 3.0,
     stand_share: f32 = (track.ReturnProbe{}).standing_share,
     stand_hold_seconds: f32 = 1,
-    watch_seconds: f32 = 10,
+    /// A STAND IS HELD ON THE FLOOR: some body's lowest point (`track.State.lowest`) within this of it, in metres,
+    /// through the hold - a body thrown into the air with its head high is not standing (Dec 20: an untrained policy
+    /// flung limp-fallen bodies 2 m up, and their heads counted).
+    floor_reach: f32 = 0.05,
+    /// Watched 20 s, as G2's rollouts and the paper's: the get-up clip's own rise from its median lying frame holds its
+    /// stand 6.6 s in, and a lying pose does not say how long the takes lay there - a free generation may lie a while
+    /// before it rises (10 s as first written; N14-2's last policy lay still through all of them, Dec 20).
+    watch_seconds: f32 = 20,
+    /// The limp falls' seed (`Run.judgeGetUpsFromFalls`): the same falls at every judgement and for every policy, so
+    /// that two readings differ by their policies alone.
+    fall_seed: u64 = 20261220,
+    /// How each limp fall is made (`geno.LimpFall`: a shove of 0.5 to 3 m/s all round, a tumble, 4 s limp), its last
+    /// two frames kept - the lie, and the velocity it ends with.
+    limp_fall: geno.LimpFall = .{ .window_frames = 2 },
 };
 
 /// The get-up probe as written.
@@ -494,8 +523,21 @@ const LyingSearch = struct {
     first_head_high: f32 = 0,
 };
 
-/// HOW A POLICY GETS UP FROM NOISE (`Run.judgeGetUps`, `GetUpProbe`): `rollouts` characters from one lying pose -
-/// frame `start_frame` of the judged clip `start_clip` - each its own noise, watched `watched_seconds` whole; how many
+/// WHERE A GET-UP PROBE's BODIES START (`Run.playGetUps`): the clip they start on, each body's frame of it, the stand's
+/// measure (the reference's highest head), and how the reading names the start - a judged clip and its frame, or the
+/// limp falls (`from_falls`) made off the judged clip named.
+const GetUpStarts = struct {
+    clip: *const dance.Clip,
+    frames: []usize,
+    highest_head: f32,
+    named_clip: usize,
+    named_frame: usize,
+    from_falls: bool,
+};
+
+/// HOW A POLICY GETS UP FROM NOISE (`Run.judgeGetUps`, `Run.judgeGetUpsFromFalls`, `GetUpProbe`): `rollouts`
+/// characters from one lying pose - frame `start_frame` of the judged clip `start_clip` - or each from its own limp
+/// fall off that clip (`from_falls`), each its own noise, watched `watched_seconds` whole; how many
 /// STOOD, and of those how soon (the mean and the spread of the seconds to the hold's start); THE VARIETY - the mean
 /// distance between the stood ones' roots where each stood, in metres, on the floor; every watched pose against the
 /// judged clips' poses pooled (null where too few were watched to tell); and the first rollouts kept to be watched.
@@ -505,6 +547,8 @@ pub const GetUpRollouts = struct {
     found_lying: bool,
     lowest_share: f32,
     search: LyingSearch,
+    /// Whether each rollout began from its own limp fall (`Run.judgeGetUpsFromFalls`) rather than a clip's lying frame.
+    from_falls: bool = false,
     rollouts: u32,
     stood: u32,
     start_clip: usize,
@@ -513,6 +557,13 @@ pub const GetUpRollouts = struct {
     mean_seconds_to_stand: f32,
     spread_seconds_to_stand: f32,
     stood_places_apart: f32,
+    /// The rollouts whose episodes ended before the watch did, by why (`track.End`: a body whose numbers broke ends
+    /// as lost; the clip's end), and the soonest of those ends, in seconds - a watch meant whole, reported where it
+    /// was not.
+    ended_early: u32 = 0,
+    ended_lost: u32 = 0,
+    ended_at_clip_end: u32 = 0,
+    first_end_seconds: f32 = 0,
     coverage: ?zn.CoverageDensity,
     kept: []KeptRollout,
     frame_seconds: f32,
@@ -599,6 +650,90 @@ fn lyingStart(
     }
     first.lowest_share = lowest_share;
     return first;
+}
+
+/// LIMP FALLS AS ONE CLIP (`limpFallsClip`, `Run.judgeGetUpsFromFalls`): four frames a fall, one fall after the other -
+/// its last two, then its last twice more; fall k starts at frame 4k + 1.
+/// `highest_head`: the fallen-from clip's reference's highest head, the stand's measure.
+pub const LimpFalls = struct {
+    clip: dance.Clip,
+    starts: []usize,
+    highest_head: f32,
+};
+
+/// `count` LIMP FALLS AS ONE CLIP (GU3's first item; `Run.judgeGetUpsFromFalls`): each from its own standing frame of
+/// `clip` - spread over the frames where its reference stands (`track.standingStarts`, `probe.stand_share` of its
+/// highest head) - with the clip's own velocity there, shoved and tumbled by draws seeded `probe.fall_seed` and left
+/// limp (`geno.limpFall`: no servo, the joints' ranges and damping alone): lies no take holds. Each fall's last two
+/// frames, a clip frame apart, are its start - the pose and the velocity it ends with, the backward difference a start
+/// reads (`track.resetToFrame`) - fall k's at frame 4k + 1; then its last frame twice more, so that the reference held
+/// there stands still (no difference into the next fall) and every start leaves a decision (`Fleet.startAt`). KEPT IN
+/// THE RANGES where `boxes` are given: every step of each fall puts its hinges back in their ranges and its balls in
+/// their boxes (`geno.LimpFall.boxes`), so the body settles as it can lie - limp and free, Geno's balls turn as they
+/// please: a fall left 20 to 23 of them out of their boxes, the worst by 3.5 rad, a pose no body holds, which any pose
+/// command (a place inside the boxes) snapped back, throwing the body 2 m up (Dec 20). Null where the task names no
+/// head or the clip never stands. Memory: the clip and its starts in `arena`, never freed alone (no `deinit`); the
+/// falls' scratch from `gpa`, freed.
+pub fn limpFallsClip(
+    gpa: Allocator,
+    arena: Allocator,
+    m: *rbt.Model,
+    clip: *const dance.Clip,
+    options: track.Fleet.Options,
+    probe: GetUpProbe,
+    boxes: ?[]const ?rbt.RotationBox,
+    count: usize,
+) !?LimpFalls {
+    assertf(count >= 1, @src(), "{d} limp falls", .{count});
+    const heights: []f32 = try track.referenceHeadHeights(arena, m, clip, options) orelse return null;
+    var highest_head: f32 = 0;
+    for (heights) |height| {
+        highest_head = @max(highest_head, height);
+    }
+    const standing_frames: []usize =
+        try track.standingStarts(arena, m, clip, options, probe.stand_share, count) orelse return null;
+    const coordinate_count: usize = m.coordinate_count;
+    const fall_frames: usize = 2;
+    const frames_a_fall: usize = 4;
+    const frame_count: usize = frames_a_fall * count;
+    const targets: []f32 = try arena.alloc(f32, frame_count * coordinate_count);
+    const residual: []f32 = try arena.alloc(f32, frame_count);
+    const residual_body: []u32 = try arena.alloc(u32, frame_count);
+    @memset(residual, 0);
+    @memset(residual_body, 0);
+    const starts: []usize = try arena.alloc(usize, count);
+    var data: rbt.Data = try .init(gpa, m);
+    defer data.deinit();
+    var generator: Random.DefaultPrng = .init(probe.fall_seed);
+    const random: Random = generator.random();
+    var fall: geno.LimpFall = probe.limp_fall;
+    fall.window_frames = fall_frames;
+    fall.boxes = boxes;
+    for (standing_frames, 0..) |standing_frame, index| {
+        const first: usize = frames_a_fall * index;
+        const window: []f32 = targets[first * coordinate_count ..][0 .. fall_frames * coordinate_count];
+        try geno.limpFall(m, &data, clip, standing_frame, fall, random, clip.frame_time, window);
+        // Its last frame twice more: the reference held at its start stands still, and the start leaves a decision.
+        const last_frame: []const f32 = targets[(first + 1) * coordinate_count ..][0..coordinate_count];
+        for (first + fall_frames..first + frames_a_fall) |copy| {
+            @memcpy(targets[copy * coordinate_count ..][0..coordinate_count], last_frame);
+        }
+        starts[index] = first + 1;
+    }
+    const falls: LimpFalls = .{
+        .clip = .{
+            .gpa = arena,
+            .frame_count = frame_count,
+            .frame_time = clip.frame_time,
+            .nq = coordinate_count,
+            .targets = targets,
+            .residual = residual,
+            .residual_body = residual_body,
+        },
+        .starts = starts,
+        .highest_head = highest_head,
+    };
+    return falls;
 }
 
 /// HOW G2's ROLLOUTS PLAY (`Run.judgeGenerationRollouts`): `steps` Euler steps from the noise - each told its size
@@ -1584,19 +1719,33 @@ pub fn Run(comptime M: type) type {
             return judged;
         }
 
-        /// GET-UPS FROM NOISE (robotgpu_plan.md v9's 4.8, GU1; `Recipe.getup_rollouts`, `GetUpProbe`): the policy's
-        /// slow average from noise - t0 = 0, five Euler steps, every site masked - played by `rollouts` characters at
-        /// once from ONE LYING POSE of `clips` (`lyingStart`), each drawing its own noise, the reference held there and
-        /// NOTHING ENDING AN EPISODE (`neverEnding`, no deviation end): each watched `GetUpProbe.watch_seconds` whole.
-        /// A rollout STANDS where its head holds the stand height for the hold; read: how many, how soon, how far apart
-        /// they stood, and every watched pose against `clips`' poses pooled. Null where no clip lies. Memory: the
-        /// judge's fleet in `gpa`, freed; the rest in `arena`.
-        pub fn judgeGetUps(
+        /// THE FLEET's OPTIONS FOR A GET-UP PROBE (`judgeGetUps`, `judgeGetUpsFromFalls`): the judge's, the reference
+        /// held where each body starts, no drift end. What ends its episodes is set on the judged fleet itself
+        /// (`playGetUps`): `track.Judging` gives every judged fleet the judge's task (`track.judgeTask`), whatever
+        /// these options say.
+        fn getUpOptions(self: *const Self) track.Fleet.Options {
+            var options: track.Fleet.Options = self.judge_options;
+            options.reference_held = true;
+            options.task.drift_end = (track.Task{}).drift_end;
+            return options;
+        }
+
+        /// A GET-UP PROBE PLAYED (`judgeGetUps`, `judgeGetUpsFromFalls`): the policy's slow average from noise - t0 =
+        /// 0, five Euler steps, every site masked - played by `rollouts` characters at once from `starts`, each drawing
+        /// its own noise, the reference held where it began and NOTHING ENDING AN EPISODE but a body whose numbers
+        /// break (`neverEnding`, put on the judged fleet once it is made): each watched `GetUpProbe.watch_seconds`
+        /// whole. A rollout STANDS where its head holds the stand height - the probe's share of `starts.highest_head` -
+        /// for the hold, on the floor (`GetUpProbe.floor_reach`); read: how many, how soon, how far apart they stood,
+        /// which ended early and why, and every watched pose against `clips`' poses pooled; `search` said with them.
+        /// Null where the task names no head. Memory: the judge's fleet in `gpa`, freed; the rest in `arena`.
+        fn playGetUps(
             self: *Self,
             gpa: Allocator,
             arena: Allocator,
             clips: []const *const dance.Clip,
             rollouts: u32,
+            starts: GetUpStarts,
+            search: LyingSearch,
         ) !?GetUpRollouts {
             const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
                 return error.PoseBodiesMissing;
@@ -1608,47 +1757,30 @@ pub fn Run(comptime M: type) type {
             settings.replan = false;
             settings.site_mask = dynaflow.no_site;
             const probe: GetUpProbe = getup_probe;
-            var options: track.Fleet.Options = self.judge_options;
-            options.reference_held = true;
-            options.task.drift_end = (track.Task{}).drift_end;
-            options.task.termination_rule = .task_limits;
-            options.task.termination = neverEnding(options.task.termination);
-            const search: LyingSearch = try lyingStart(arena, self.model, clips, options, probe.lying_share);
-            const lying: LyingStart = search.start orelse {
-                const none_lies: GetUpRollouts = .{
-                    .found_lying = false,
-                    .lowest_share = search.lowest_share,
-                    .search = search,
-                    .rollouts = 0,
-                    .stood = 0,
-                    .start_clip = 0,
-                    .start_frame = 0,
-                    .watched_seconds = 0,
-                    .mean_seconds_to_stand = 0,
-                    .spread_seconds_to_stand = 0,
-                    .stood_places_apart = 0,
-                    .coverage = null,
-                    .kept = &.{},
-                    .frame_seconds = 0,
-                    .coordinate_count = 0,
-                };
-                return none_lies;
-            };
-            const start_clip: *const dance.Clip = clips[lying.clip];
+            var options: track.Fleet.Options = self.getUpOptions();
+            const start_clip: *const dance.Clip = starts.clip;
             const seconds_a_decision: f32 = track.secondsPerDecision(start_clip.frame_time, options.decide_every);
             const watch_decisions: usize = @round(probe.watch_seconds / seconds_a_decision);
             const hold_rounded: usize = @round(probe.stand_hold_seconds / seconds_a_decision);
             const hold_decisions: usize = @max(hold_rounded, 1);
             options.max_steps = @intCast(watch_decisions + 1);
-            const starts: []usize = try arena.alloc(usize, rollouts);
-            @memset(starts, lying.frame);
-            var judging: track.Judging = try .init(gpa, self.model, start_clip, options, starts);
+            const start_count: usize = starts.frames.len;
+            assertf(start_count == rollouts, @src(), "{d} starts, {d} rollouts", .{ start_count, rollouts });
+            var judging: track.Judging = try .init(gpa, self.model, start_clip, options, starts.frames);
             defer judging.deinit();
             const fleet: *track.Fleet = judging.fleet;
+            // NOTHING ENDS AN EPISODE BUT A BROKEN BODY. The judged fleet was given the judge's task
+            // (`track.judgeTask`): its episodes end at SuperMimic's fall - the root's height off the held reference's,
+            // or its lean - in metres measured from the judged clip. A body that gets up leaves the lying reference by
+            // far more than a fall's height, and a clip that only lies makes that height a few centimetres: every
+            // limit is put past reach here (`neverEnding`), after the fleet made them, so that only numbers that break
+            // end a watch (Dec 20: before this, a rising body was ended as fallen, and every limp fall at its first
+            // decision).
+            fleet.options.task.termination = neverEnding(fleet.options.task.termination);
             var chunk_actor: Actor = try .init(arena, fleet, self.playedPolicy(), settings);
             const m: *const rbt.Model = fleet.m;
             const head: usize = try track.headBody(options.task.head_body, options.body_names) orelse return null;
-            const stand_height: f32 = probe.stand_share * lying.highest_head;
+            const stand_height: f32 = probe.stand_share * starts.highest_head;
             const simulated: *track.State = try arena.create(track.State);
             simulated.* = try track.State.init(arena, m.body_count);
             const reference: *track.ReferenceScratch = try arena.create(track.ReferenceScratch);
@@ -1664,7 +1796,11 @@ pub fn Run(comptime M: type) type {
             const stood_at: []?usize = try arena.alloc(?usize, rollouts);
             @memset(stood_at, null);
             const stood_places: []Vec = try arena.alloc(Vec, rollouts);
-            // The first rollouts kept to be watched, each from its lying start.
+            // Each rollout's early end, where it had one: the decision and why.
+            const ended_at: []?usize = try arena.alloc(?usize, rollouts);
+            @memset(ended_at, null);
+            const end_reasons: []track.End = try arena.alloc(track.End, rollouts);
+            // The first rollouts kept to be watched, each from its start.
             const coordinate_count: usize = m.coordinate_count;
             const kept_count: usize = @min(probe.kept_rollouts, rollouts);
             const kept: []KeptRollout = try arena.alloc(KeptRollout, kept_count);
@@ -1680,9 +1816,12 @@ pub fn Run(comptime M: type) type {
                     if (!is_watched.*) {
                         continue;
                     }
-                    // Only a body whose numbers broke ends: it is watched no more.
+                    // An episode that ended - its body's numbers broken, or its clip's end - is watched no more, and
+                    // why is kept.
                     if (fleet.dones[character]) {
                         is_watched.* = false;
+                        ended_at[character] = decision;
+                        end_reasons[character] = fleet.ends[character];
                         continue;
                     }
                     track.stateOf(m, &fleet.data[character], simulated);
@@ -1694,7 +1833,15 @@ pub fn Run(comptime M: type) type {
                         kept[character].keep(fleet.data[character].joint_positions[0..coordinate_count]);
                     }
                     const head_up: bool = simulated.positions[head][2] >= stand_height;
-                    up_run[character] = if (head_up) up_run[character] + 1 else 0;
+                    // On the floor: some body's lowest point within reach of it - a body thrown into the air with its
+                    // head high is not standing.
+                    var lowest_point: f32 = zm.floatMax(f32);
+                    for (simulated.lowest) |height| {
+                        lowest_point = @min(lowest_point, height);
+                    }
+                    const on_floor: bool = lowest_point <= probe.floor_reach;
+                    const stands_now: bool = head_up and on_floor;
+                    up_run[character] = if (stands_now) up_run[character] + 1 else 0;
                     const holds_now: bool = up_run[character] >= hold_decisions and stood_at[character] == null;
                     if (holds_now) {
                         stood_at[character] = decision + 1 - hold_decisions;
@@ -1736,6 +1883,19 @@ pub fn Run(comptime M: type) type {
                 }
             }
             const places_apart: f64 = if (pairs > 0) distance_sum / _f64(pairs) else 0;
+            // The early ends, by why, and the soonest.
+            var ended_early: u32 = 0;
+            var ended_lost: u32 = 0;
+            var ended_at_clip_end: u32 = 0;
+            var first_end: usize = watch_decisions;
+            for (ended_at, end_reasons) |maybe_decision, reason| {
+                const decision: usize = maybe_decision orelse continue;
+                ended_early += 1;
+                ended_lost += @intFromBool(reason == .lost);
+                ended_at_clip_end += @intFromBool(reason == .clip_end);
+                first_end = @min(first_end, decision);
+            }
+            const first_end_seconds: f32 = if (ended_early > 0) _f32(first_end + 1) * seconds_a_decision else 0;
             // The data: every judged clip's own poses, a decision's frames apart, pooled.
             const frames_apart: usize = fleet.options.decide_every;
             var real_count: usize = 0;
@@ -1765,20 +1925,103 @@ pub fn Run(comptime M: type) type {
                 .found_lying = true,
                 .lowest_share = search.lowest_share,
                 .search = search,
+                .from_falls = starts.from_falls,
                 .rollouts = rollouts,
                 .stood = stood,
-                .start_clip = lying.clip,
-                .start_frame = lying.frame,
+                .start_clip = starts.named_clip,
+                .start_frame = starts.named_frame,
                 .watched_seconds = probe.watch_seconds,
                 .mean_seconds_to_stand = @floatCast(mean_seconds),
                 .spread_seconds_to_stand = @floatCast(@sqrt(spread_squared)),
                 .stood_places_apart = @floatCast(places_apart),
+                .ended_early = ended_early,
+                .ended_lost = ended_lost,
+                .ended_at_clip_end = ended_at_clip_end,
+                .first_end_seconds = first_end_seconds,
                 .coverage = coverage,
                 .kept = kept,
                 .frame_seconds = seconds_a_decision,
                 .coordinate_count = coordinate_count,
             };
             return judged;
+        }
+
+        /// GET-UPS FROM NOISE (robotgpu_plan.md v9's 4.8, GU1; `Recipe.getup_rollouts`, `GetUpProbe`): `rollouts`
+        /// characters from ONE LYING POSE of `clips` (`lyingStart`), played as `playGetUps` plays them. Where no clip
+        /// lies, nothing is played and the reading says how low the clips' heads go. Null where the task names no
+        /// head. Memory: the judge's fleet in `gpa`, freed; the rest in `arena`.
+        pub fn judgeGetUps(
+            self: *Self,
+            gpa: Allocator,
+            arena: Allocator,
+            clips: []const *const dance.Clip,
+            rollouts: u32,
+        ) !?GetUpRollouts {
+            const probe: GetUpProbe = getup_probe;
+            const options: track.Fleet.Options = self.getUpOptions();
+            const search: LyingSearch = try lyingStart(arena, self.model, clips, options, probe.lying_share);
+            const lying: LyingStart = search.start orelse {
+                const none_lies: GetUpRollouts = .{
+                    .found_lying = false,
+                    .lowest_share = search.lowest_share,
+                    .search = search,
+                    .rollouts = 0,
+                    .stood = 0,
+                    .start_clip = 0,
+                    .start_frame = 0,
+                    .watched_seconds = 0,
+                    .mean_seconds_to_stand = 0,
+                    .spread_seconds_to_stand = 0,
+                    .stood_places_apart = 0,
+                    .coverage = null,
+                    .kept = &.{},
+                    .frame_seconds = 0,
+                    .coordinate_count = 0,
+                };
+                return none_lies;
+            };
+            const frames: []usize = try arena.alloc(usize, rollouts);
+            @memset(frames, lying.frame);
+            const starts: GetUpStarts = .{
+                .clip = clips[lying.clip],
+                .frames = frames,
+                .highest_head = lying.highest_head,
+                .named_clip = lying.clip,
+                .named_frame = lying.frame,
+                .from_falls = false,
+            };
+            return self.playGetUps(gpa, arena, clips, rollouts, starts, search);
+        }
+
+        /// GET-UPS FROM LIMP FALLS (robotgpu_plan.md v9's 4.8, GU3's first item; `Recipe.getup_fall_rollouts`):
+        /// `rollouts` characters, each from ITS OWN LIMP FALL off the standing frames of the first of `clips`
+        /// (`limpFallsClip`: lies no take holds, the same falls at every judgement, kept in the judge's rotation boxes
+        /// - the training fleet's - as they fall), played as `playGetUps` plays them, the stand measured against that
+        /// clip's highest head. Null where the task names no head or the clip never stands. Memory: the judge's fleet
+        /// and the falls' scratch in `gpa`, freed; the rest in `arena`.
+        pub fn judgeGetUpsFromFalls(
+            self: *Self,
+            gpa: Allocator,
+            arena: Allocator,
+            clips: []const *const dance.Clip,
+            rollouts: u32,
+        ) !?GetUpRollouts {
+            const probe: GetUpProbe = getup_probe;
+            const options: track.Fleet.Options = self.getUpOptions();
+            const falls: *LimpFalls = try arena.create(LimpFalls);
+            const boxes: ?[]const ?rbt.RotationBox = options.rotation_boxes;
+            falls.* = try limpFallsClip(gpa, arena, self.model, clips[0], options, probe, boxes, rollouts) orelse
+                return null;
+            const no_search: LyingSearch = .{ .start = null, .lowest_share = 1 };
+            const starts: GetUpStarts = .{
+                .clip = &falls.clip,
+                .frames = falls.starts,
+                .highest_head = falls.highest_head,
+                .named_clip = 0,
+                .named_frame = 0,
+                .from_falls = true,
+            };
+            return self.playGetUps(gpa, arena, clips, rollouts, starts, no_search);
         }
 
         /// WHAT THE JUDGE PLAYS: the chunk policy's slow average (5.6), read with the learner's rule, layout and

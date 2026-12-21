@@ -2222,6 +2222,27 @@ fn buildWorkerJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
+/// THE LANDING PAGE'S DEMO LOADER - Zig, compiled to JavaScript as the web worker's program is (`buildWorkerJs`):
+///
+///     src/web/demo_loader.zig --(build-obj -ofmt=c)--> .c --(c2js --start-on-load)--> demo_loader.js
+///
+/// readmev2.html loads it from beside itself (`<script src="demo_loader.js" defer>`); `--start-on-load` ends it with
+/// a call of its `start()` once the page's document has been read. What it does is the file's own doc.
+fn demoLoaderJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
+    const to_c: *Run = b.addSystemCommand(&.{
+        b.graph.zig_exe,       "build-obj",
+        "-ofmt=c",             "-target",
+        "wasm32-freestanding", "-OReleaseSmall",
+    });
+    to_c.addFileArg(b.path("src/web/demo_loader.zig"));
+    const demo_loader_c: LazyPath = to_c.addPrefixedOutputFileArg("-femit-bin=", "demo_loader.c");
+
+    const to_js: *Run = b.addRunArtifact(c2js_exe);
+    to_js.addArg("--start-on-load");
+    to_js.setStdIn(.{ .lazy_path = demo_loader_c });
+    return to_js.captureStdOut(.{});
+}
+
 /// THE AUDIO WORKLET'S PROGRAM - Zig, compiled to JavaScript as the web worker's is.
 ///
 ///     src/audio_worklet.zig --(build-obj -ofmt=c, with zm)--> .c --(c2js)--> .js
@@ -4337,7 +4358,6 @@ fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
         .{ .import_name = "costs_getup.bvh", .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
         .{ .import_name = "costs_geno_stance.bvh", .path = "assets/mocap/lafan1/geno_stance.bvh" },
         .{ .import_name = "costs_geno.fbx", .path = "assets/characters/geno/geno.fbx" },
-        .{ .import_name = "costs_helmet.glb", .path = "examples/assets/DamagedHelmet.glb" },
         .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
         .{ .import_name = "costs_humanoid_flex2.xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
         .{ .import_name = "costs_geno.xml", .path = "src/tests/fixtures/robot/geno.xml" },
@@ -4369,15 +4389,6 @@ fn configureShadowmapSw(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
     mod.addAnonymousImport("bunny.obj", .{
         .root_source_file = ctx.b.path("examples/shadowmap/bunny.obj"),
-    });
-}
-
-/// pbr demo: engine WGSL + the raw helmet glb as a named embed (it lives outside
-/// the demo's package dir).
-fn configurePbr(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("DamagedHelmet.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/DamagedHelmet.glb"),
     });
 }
 
@@ -6572,6 +6583,19 @@ pub fn build(b: *std.Build) void {
     });
     take_bake_exe.root_module.addImport("cli", cli_mod);
     take_bake_exe.root_module.addImport("codecs", take_bake_codecs_mod);
+    // The model baker (tools/bake_model.zig): a .glb with its images made smaller (helmet_maps_plan.md, M2), on the
+    // take baker's codecs module. ReleaseFast for the baseline CPU, as every baker is: the baseline has no fused
+    // multiply-add, and the encoder's f32 sums run in one order, so the bytes it writes do not depend on the machine.
+    const model_bake_exe: *Compile = b.addExecutable(.{
+        .name = "bake_model",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/bake_model.zig"),
+            .target = baker_target,
+            .optimize = .ReleaseFast,
+        }),
+    });
+    model_bake_exe.root_module.addImport("cli", cli_mod);
+    model_bake_exe.root_module.addImport("codecs", take_bake_codecs_mod);
     // The clip baker (src/robot_bake_clip.zig): a capture copied onto Geno or retargeted onto a robot, as a clip.
     // Rooted in src/ to reach the robot files; ReleaseFast for the baseline CPU, as the take
     // baker is.
@@ -6590,6 +6614,7 @@ pub fn build(b: *std.Build) void {
         .mesh_bake = mesh_bake_exe,
         .take_bake = take_bake_exe,
         .clip_bake = clip_bake_pipeline_exe,
+        .model_bake = model_bake_exe,
     };
     const zimr_assets: *AssetPipeline = .init(b, "assets/assets.zon", asset_bakers);
     // The assets the tests read (`assets.<row>.bytes()` inside their `test` blocks): one module of the whole table,
@@ -7647,6 +7672,9 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/web/index.html"), .name = "index.html" },
         // The project landing page, with the launcher running live in an iframe.
         .{ .source = b.path("src/web/readme.html"), .name = "readme.html" },
+        // Its second version, built beside it until Simon switches (src/notes/readmev2_plan.md): live demos between
+        // the sections, started and stopped as the reader scrolls by `demo_loader.js` (`demoLoaderJs`).
+        .{ .source = b.path("src/web/readmev2.html"), .name = "readmev2.html" },
         .{ .source = cheatsheet_html, .name = "cheatsheet.html" },
         // The from-scratch graphics tutorial readme.html links to.
         .{ .source = b.path("src/web/tutorial.html"), .name = "tutorial.html" },
@@ -7687,7 +7715,8 @@ pub fn build(b: *std.Build) void {
         const inst_smoke: *InstallFile = b.addInstallFileWithDir(page_out, smoke_install, page.name);
         smoke_install_step.dependOn(&inst_smoke.step);
         doc_pages_step.dependOn(&inst.step);
-        if (eql(u8, page.name, "readme.html")) {
+        const is_landing_page: bool = eql(u8, page.name, "readme.html") or eql(u8, page.name, "readmev2.html");
+        if (is_landing_page) {
             // Standalone step so you can regenerate just the landing page
             // without triggering the full install graph (shader pipeline, lint,
             // every example).
@@ -7697,6 +7726,13 @@ pub fn build(b: *std.Build) void {
             cheatsheet_step.dependOn(&inst.step);
         }
     }
+
+    // readmev2.html's demo loader, installed beside it: Zig made JavaScript by c2js (`demoLoaderJs`).
+    const demo_loader_js: LazyPath = demoLoaderJs(b, c2js_exe);
+    const demo_loader_install: *InstallFile = b.addInstallFileWithDir(demo_loader_js, web_install, "demo_loader.js");
+    b.getInstallStep().dependOn(&demo_loader_install.step);
+    readme_step.dependOn(&demo_loader_install.step);
+    doc_pages_step.dependOn(&demo_loader_install.step);
 
     // (readme.html is produced by the docfmt loop above, along with every other
     // doc page; `zig build readme` still regenerates just that one.)
@@ -8040,7 +8076,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "asset_costs",
             .title = "zimr - asset costs",
-            .assets = &.{ "dance1_from_20s", "fall_and_get_up" },
+            .assets = &.{ "dance1_from_20s", "fall_and_get_up", "damaged_helmet", "damaged_helmet_source" },
             .configure = configureAssetCosts,
         },
         .{ .name = "plot3d_gallery", .title = "zimr - 3D plot gallery" },
@@ -8452,8 +8488,15 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "helmet_sw",
             .title = "zimr - WebGPU - one PBR shader: CPU | GPU",
-            .assets = &.{"helmet_proxy"},
+            .assets = &.{ "helmet_proxy", "damaged_helmet" },
             .configure = configureHelmetSw,
+        },
+        .{
+            // The helmet's maps at 2048 and at 1024 on one page, switched in place (helmet_maps_plan.md, M4).
+            .name = "helmet_compare",
+            .title = "zimr - WebGPU - the helmet's maps: 2048 | 1024",
+            .assets = &.{ "damaged_helmet", "damaged_helmet_source" },
+            .configure = wireEngineShaders,
         },
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
         // Own-frame 3D demos: the example IS the exe and drives its own GPU
@@ -8568,7 +8611,8 @@ pub fn build(b: *std.Build) void {
             .name = "pbr_demo",
             .title = "zimr · WebGPU · PBR-lit cube",
             .own_frame = true,
-            .configure = configurePbr,
+            .assets = &.{"damaged_helmet"},
+            .configure = wireEngineShaders,
         },
         .{
             .name = "shaders_normalmap_rendering",
@@ -8603,6 +8647,7 @@ pub fn build(b: *std.Build) void {
             .name = "damaged_helmet",
             .title = "zimr - WebGPU - damaged helmet",
             .own_frame = true,
+            .assets = &.{"damaged_helmet"},
             .configure = wireEngineShaders,
         },
         // Compute apps: regular examples that opt into GPU compute via
@@ -10090,6 +10135,18 @@ pub fn build(b: *std.Build) void {
     audio_page_test_run.addArtifactArg(audio_test_exe);
     audio_page_test_step.dependOn(&audio_page_test_run.step);
 
+    // THE LANDING PAGE'S DEMO LOADER, run in Node as readmev2.html loads it (`demoLoaderJs`) against stand-ins for the
+    // document, its observers and its timers: a demo starts once the page holds still, never more than the most run
+    // at once, and the room goes by the loader's rule. See `tools/c2js_cases/demo_loader_test.cjs`.
+    const demo_loader_test_step: *Step = steps.check(
+        "demo-loader-test",
+        "run the landing page's demo loader in Node: what starts, what stops, and never more than the most at once",
+        .{ .tier = .gate },
+    );
+    const demo_loader_test_run: *Run = b.addSystemCommand(&.{ "node", "tools/c2js_cases/demo_loader_test.cjs" });
+    demo_loader_test_run.addFileArg(demo_loader_js);
+    demo_loader_test_step.dependOn(&demo_loader_test_run.step);
+
     // ---- corpus: spv2wgsl's regression corpus (tools/wgsl_corpus.zig) ----
     // Every graphics shader the pipeline translated (`wgsl_corpus`, filled as each one is added), held to
     // tests/fixtures/wgsl_corpus.txt: no unresolved ids; the interface each shows the host - entry point, inputs,
@@ -10188,6 +10245,9 @@ pub fn build(b: *std.Build) void {
     // The take baker's own tests too (its options, its inputs' MD5): every take the check holds was baked by it.
     const take_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.take_bake.root_module });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(take_bake_tests).step);
+    // The model baker's tests too (its options): every model the check holds was baked by it.
+    const model_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.model_bake.root_module });
+    asset_corpus_cmd.step.dependOn(&b.addRunArtifact(model_bake_tests).step);
     // The clip baker's tests on a module of their own: the baker reaches robot_dance, robot_track, robot_geno and
     // robot_mjcf by path, so its test binary compiles their tests too, which read `assets` - and an import on the
     // baker's own module would rebuild the baker whenever a test's asset changed. The filter runs the baker's own two;
@@ -11273,6 +11333,10 @@ pub fn build(b: *std.Build) void {
             // tests touch no JavaScript handle (the panel's text builder), so they run here; what does touch them runs
             // in Node (`audio-page-test`). `zig build test-page_audio` runs it alone.
             "src/page_audio.zig",
+            // `web/demo_loader.zig` - the landing page's demo loader, a c2js program like page audio: its tests (which
+            // demo makes room) touch no JavaScript handle, so they run here; the loader whole runs in Node
+            // (`demo-loader-test`). `zig build test-demo_loader` runs it alone.
+            "src/web/demo_loader.zig",
             // `gpu.zig` - the descriptor encoders, whose tests round-trip every blob through `gpu_abi.zig`'s decoders
             // (the Vulkan host's reading). Its closure (`wgpu.zig`, `shader_introspect.zig`, `shader_interface`) is
             // shader-free.
@@ -12323,6 +12387,8 @@ pub fn build(b: *std.Build) void {
     gate_step.dependOn(audio_worklet_test_step);
     // The page's side of it, against a stand-in browser as strict as Chrome.
     gate_step.dependOn(audio_page_test_step);
+    // The landing page's demo loader, as the page loads it, against stand-ins for the page.
+    gate_step.dependOn(demo_loader_test_step);
     // c2js, which turns the page's own code - the bridge, page audio, the worklet's program - into JavaScript, against
     // its corpus: every case agrees with the same Zig compiled natively. A change in the C that Zig emits can break the
     // transpiler in forms the page's own tests never meet; the corpus holds those forms. About 100 s.

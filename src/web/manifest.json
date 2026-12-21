@@ -1205,6 +1205,14 @@
       "functions": []
     },
     {
+      "name": "helmet_compare",
+      "module": "models",
+      "stars": 2,
+      "title": "zimr - WebGPU - the helmet's maps: 2048 | 1024",
+      "description": "the Damaged Helmet at one angle, its maps switched by a tap or the space bar between Khronos's 2048 originals and the 1024 bake the helmet pages load; pinch or wheel to zoom",
+      "functions": []
+    },
+    {
       "name": "helmet_sw",
       "module": "models",
       "stars": 3,

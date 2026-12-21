@@ -123,6 +123,37 @@ const pairs = [_]Pair{
             "tools/flow_judge.zig",
         },
     },
+    .{
+        // The landing page's second version (src/notes/readmev2_plan.md, D5): each section's snippet is real code,
+        // from the example running beside it or the engine function it shows. One file per demo quoted.
+        .doc = "src/web/readmev2.html",
+        .srcs = &.{
+            "examples/helmet_sw/helmet_sw.zig",
+            "examples/hello_world/hello_world.zig",
+            "examples/fractal_tree/fractal_tree.zig",
+            "examples/bone_socket/bone_socket.zig",
+            // The parametric shapes shapes_gallery shows: the Klein bottle's function.
+            "src/draw3d.zig",
+            "examples/mandel_julia_fs.zig",
+            "examples/raytracer/raytracer.zig",
+            "examples/ui_full_showcase/ui_full_showcase.zig",
+            "examples/physics_sidebyside/physics_sidebyside.zig",
+            "examples/fluid_sort/sort_kernels.zig",
+            "examples/quadruped/quadruped.zig",
+            "examples/geno_dance/geno_dance.zig",
+            "examples/zimrnum_fit/kernels.zig",
+            "examples/zimrnum_flow/exact.zig",
+            "examples/magic_isomorphic_keyboard/magic_isomorphic_keyboard.zig",
+            "src/shaders/cel_fs.zig",
+            "examples/four_ways/escape.zig",
+            "examples/four_ways/four_ways.zig",
+            "examples/plot_demo/plot_demo.zig",
+            "examples/zimrphysics2d_demo/scenes.zig",
+            "examples/mpc_cartpole/mpc_cartpole.zig",
+            // The Go search the puzzles hero plays by (section 7, `runIteration`).
+            "examples/goban/goban.zig",
+        },
+    },
 };
 
 /// Replace the HTML entities a code block can legally contain. Deliberately not a general

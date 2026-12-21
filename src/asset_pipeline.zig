@@ -99,6 +99,19 @@ pub const ClipRow = struct {
     tree: []const u8,
 };
 
+/// A model (`tools/bake_model.zig`): a glTF binary (.glb) with its images made smaller - each one longer than
+/// `map_edge` halved until it fits and written again, a base colour's JPEG with its chroma halved and every other JPEG
+/// with it full, a PNG as PNG - and the rest of the file as it was.
+pub const ModelRow = struct {
+    name: []const u8,
+    /// The .glb, from the root of the table's package.
+    glb: []const u8,
+    /// The longest edge a baked image keeps, in texels.
+    map_edge: u32,
+    /// The quality the baked JPEGs are written at, 1 to 100.
+    quality: u8 = 90,
+};
+
 /// A file read as it is: no baker, one copy in the tree for every program and test that reads it.
 pub const FileRow = struct {
     name: []const u8,
@@ -111,11 +124,12 @@ pub const Table = struct {
     proxy_meshes: []const ProxyMeshRow = &.{},
     takes: []const TakeRow = &.{},
     clips: []const ClipRow = &.{},
+    models: []const ModelRow = &.{},
     files: []const FileRow = &.{},
 };
 
 /// What a row's file is, and so which baker makes it and how a module gives it.
-pub const Kind = enum { proxy_mesh, take, clip, file };
+pub const Kind = enum { proxy_mesh, take, clip, model, file };
 
 /// A row of the table, found by its name: its kind, and its place in its kind's list.
 const RowPlace = struct {
@@ -131,6 +145,8 @@ pub const Bakers = struct {
     take_bake: *Compile,
     /// `src/robot_bake_clip.zig`: a capture onto a robot, as a clip (ZCLIP001).
     clip_bake: *Compile,
+    /// `tools/bake_model.zig`: a .glb with its images made smaller.
+    model_bake: *Compile,
 };
 
 /// A clip row's options, as its baker reads them and the corpus hashes them.
@@ -142,6 +158,11 @@ fn clipOptions(owner: *Build, row: ClipRow) []const u8 {
         row.first,
         row.count,
     });
+}
+
+/// A model row's options, as its baker reads them and the corpus hashes them.
+fn modelOptions(owner: *Build, row: ModelRow) []const u8 {
+    return owner.fmt("map_edge={d} quality={d}", .{ row.map_edge, row.quality });
 }
 
 /// A take row's options, as its baker reads them and the corpus hashes them: the one text both take.
@@ -321,6 +342,10 @@ pub const AssetPipeline = struct {
             pipeline.addRow(row.name, .{ .kind = .clip, .index = index });
             checkTablePaths(table_path, row.name, &.{ row.bvh, row.robot, row.pose, row.tree });
         }
+        for (pipeline.table.models, 0..) |row, index| {
+            pipeline.addRow(row.name, .{ .kind = .model, .index = index });
+            checkTablePaths(table_path, row.name, &.{row.glb});
+        }
         for (pipeline.table.files, 0..) |row, index| {
             pipeline.addRow(row.name, .{ .kind = .file, .index = index });
             checkTablePaths(table_path, row.name, &.{row.path});
@@ -370,6 +395,7 @@ pub const AssetPipeline = struct {
             .take => pipeline.bakeTake(pipeline.table.takes[place.index]),
             // The checked-in file: what programs embed. The corpus bakes it afresh (`bakeClip`) to hold it.
             .clip => pipeline.owner.path(pipeline.table.clips[place.index].tree),
+            .model => pipeline.bakeModel(pipeline.table.models[place.index]),
             .file => pipeline.owner.path(pipeline.table.files[place.index].path),
         };
         pipeline.baked_files.put(pipeline.owner.allocator, name, baked) catch @panic("OOM");
@@ -386,6 +412,7 @@ pub const AssetPipeline = struct {
             .proxy_mesh => ".zig",
             .take => ".ztake",
             .clip => ".zclip",
+            .model => ".glb",
             .file => extension(pipeline.table.files[place.index].path),
         };
         return pipeline.owner.fmt("{s}{s}", .{ name, file_extension });
@@ -410,6 +437,16 @@ pub const AssetPipeline = struct {
         bake.addFileArg(b.path(row.bvh));
         const baked: LazyPath = bake.addOutputFileArg(b.fmt("{s}.ztake", .{row.name}));
         bake.addArg(takeOptions(b, row));
+        return baked;
+    }
+
+    /// `tools/bake_model.zig <model.glb> <out.glb> <options>`, the options the corpus hashes too.
+    fn bakeModel(pipeline: *AssetPipeline, row: ModelRow) LazyPath {
+        const b: *Build = pipeline.owner;
+        const bake: *Run = b.addRunArtifact(pipeline.bakers.model_bake);
+        bake.addFileArg(b.path(row.glb));
+        const baked: LazyPath = bake.addOutputFileArg(b.fmt("{s}.glb", .{row.name}));
+        bake.addArg(modelOptions(b, row));
         return baked;
     }
 
@@ -490,6 +527,9 @@ pub const AssetPipeline = struct {
         for (pipeline.table.clips) |row| {
             pipeline.addReadAsset(paths, out, row.name);
         }
+        for (pipeline.table.models) |row| {
+            pipeline.addReadAsset(paths, out, row.name);
+        }
         for (pipeline.table.files) |row| {
             pipeline.addReadAsset(paths, out, row.name);
         }
@@ -555,6 +595,9 @@ pub const AssetPipeline = struct {
         for (pipeline.table.clips) |row| {
             pipeline.addTreeCorpusRow(run, row);
         }
+        for (pipeline.table.models) |row| {
+            pipeline.addCorpusRow(run, row.name, .model, modelOptions(b, row), &.{row.glb});
+        }
         // Every path the table names, its own with them, as the table spells it: the corpus lists each file beside the
         // table that none of them names (the plan's 3.3).
         run.addArg(b.fmt("named={s}", .{pipeline.table_path}));
@@ -568,6 +611,9 @@ pub const AssetPipeline = struct {
             for ([_][]const u8{ row.bvh, row.robot, row.pose, row.tree }) |path| {
                 run.addArg(b.fmt("named={s}", .{path}));
             }
+        }
+        for (pipeline.table.models) |row| {
+            run.addArg(b.fmt("named={s}", .{row.glb}));
         }
         for (pipeline.table.files) |row| {
             run.addArg(b.fmt("named={s}", .{row.path}));

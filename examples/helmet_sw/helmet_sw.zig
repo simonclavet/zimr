@@ -39,7 +39,9 @@ const rotationX = zm.rotationX;
 const vec = zm.vec;
 const pbr = z.pbr_shaders;
 
-const helmet_glb = @embedFile("damaged_helmet.glb");
+/// The helmet as every helmet page loads it: its five maps baked at 1024 (the asset table's `damaged_helmet`,
+/// helmet_maps_plan.md).
+const helmet_glb: []const u8 = @import("assets").damaged_helmet.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
 const pbr_fs_wgsl = @embedFile("pbr_fs.wgsl");
@@ -272,7 +274,8 @@ fn deinit(gpa: Allocator, s: *State) void {
 }
 
 /// Box-filter `src` down to at most `max_edge` per side (power-of-two
-/// integer factor; a 2048^2 helmet map at max_edge 512 averages 4x4 blocks).
+/// integer factor; the baked helmet's 1024^2 maps at max_edge 512 average
+/// 2x2 blocks).
 /// Factor-1 inputs are duped so the caller uniformly owns the result.
 fn downsampleRgba8(
     gpa: Allocator,

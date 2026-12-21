@@ -4262,3 +4262,88 @@ test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {
     try expect(@abs(site_errors.relative_mm - 500.0) < 1.0e-2);
     try expect(@abs(site_errors.world_mm - 1118.034) < 1.0e-2);
 }
+
+test "robot_dynaflow_trainer: limp falls lie down, each its own way, in the boxes - no start stands (GU3)" {
+    // Geno's fall and get-up under his own task: four limp falls off its standing frames (`limpFallsClip`), kept as
+    // they fall in the boxes the clip's own rotations make (`rbt.rotationBoxes`, the fleet's margin). The falls' clip
+    // holds four frames a fall - its last two, its last twice more - fall k starting at frame 4k + 1, the frame after
+    // each start its start again: a reference held there stands still. Each start's head - read by forward kinematics,
+    // apart from the physics that made the fall - is under half the clip's highest: no start already stands; no ball of
+    // a start lies outside its box (a pose command, a place inside the boxes, would snap it back); and no two starts
+    // are one pose: each fall's draws are its own.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .getup);
+    defer task.deinit();
+    const m: *rbt.Model = &task.imported.model;
+    const options: track.Fleet.Options = .{
+        .decide_every = 2,
+        .task = robot_geno.tracking_task,
+        .body_names = task.imported.names,
+    };
+    const count: usize = 4;
+    const probe: dynaflow_trainer.GetUpProbe = dynaflow_trainer.getup_probe;
+    const boxes: []?rbt.RotationBox = try arena.alloc(?rbt.RotationBox, m.joint_count);
+    rbt.rotationBoxes(m, task.clip.targets, task.clip.frame_count, options.rotation_box_margin, boxes);
+    const falls: dynaflow_trainer.LimpFalls =
+        try dynaflow_trainer.limpFallsClip(testing_allocator, arena, m, &task.clip, options, probe, boxes, count) orelse
+        return error.TestUnexpectedResult;
+    try expectEqual(4 * count, falls.clip.frame_count);
+    const heights: []f32 = try track.referenceHeadHeights(arena, m, &falls.clip, options) orelse
+        return error.TestUnexpectedResult;
+    const coordinate_count: usize = m.coordinate_count;
+    for (falls.starts, 0..) |start, fall| {
+        try expectEqual(4 * fall + 1, start);
+        const reference_still: bool = eql(f32, falls.clip.pose(start), falls.clip.pose(start + 1));
+        try expect(reference_still);
+        const start_lies: bool = heights[start] < 0.5 * falls.highest_head;
+        // ...and rests on the floor, not through it (a pose turned into its boxes after the fall had a head 0.24 m
+        // under it).
+        const head_above_floor: bool = heights[start] > -0.02;
+        try expect(head_above_floor);
+        report.print("\n  GU3 limp fall {d}: head {d:.2} m (the clip's highest {d:.2} m), root {d:.2} m", .{
+            fall,
+            heights[start],
+            falls.highest_head,
+            falls.clip.pose(start)[2],
+        });
+        try expect(start_lies);
+    }
+    // No ball of a start outside its box - a pose command is a place inside its box, so a ball outside is pulled in
+    // by any command (left free as it fell, 20 to 23 balls a fall, the worst 3.5 rad out).
+    for (falls.starts, 0..) |start, fall| {
+        var widest_excess: f32 = 0;
+        var excess_sum: f32 = 0;
+        var balls_outside: usize = 0;
+        for (boxes, 0..) |maybe_box, joint| {
+            const box: rbt.RotationBox = maybe_box orelse continue;
+            const rotation: Quat = rbt.readJointCoordinates(m, joint, falls.clip.pose(start)).ballOrientation();
+            const excess: f32 = rbt.ballBoxExcess(rotation, box);
+            widest_excess = @max(widest_excess, excess);
+            excess_sum += excess;
+            balls_outside += @intFromBool(excess > 0);
+        }
+        report.print("\n  GU3 limp fall {d}: {d} balls outside the clip's boxes, by {d:.4} rad at most, {d:.4} all", .{
+            fall,
+            balls_outside,
+            widest_excess,
+            excess_sum,
+        });
+        const balls_inside: bool = widest_excess < 1.0e-3;
+        try expect(balls_inside);
+    }
+    // No two starts one pose: every pair apart by more than a tenth somewhere past the root's seven numbers.
+    for (falls.starts, 0..) |first_start, first| {
+        for (falls.starts[first + 1 ..]) |second_start| {
+            const first_pose: []const f32 = falls.clip.pose(first_start)[7..coordinate_count];
+            const second_pose: []const f32 = falls.clip.pose(second_start)[7..coordinate_count];
+            var widest: f32 = 0;
+            for (first_pose, second_pose) |first_number, second_number| {
+                widest = @max(widest, @abs(first_number - second_number));
+            }
+            const poses_differ: bool = widest > 0.1;
+            try expect(poses_differ);
+        }
+    }
+}

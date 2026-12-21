@@ -63,6 +63,7 @@ const _i64 = zm._i64;
 const _u32 = zm._u32;
 const _u8 = zm._u8;
 const _usize = zm._usize;
+const pow = zm.pow;
 
 /// The render-side types (`Mesh`, `Color`, ...) the loaders hand back.
 /// Re-exported so out-of-module consumers (e.g. the `mesh_bake` build
@@ -1342,6 +1343,8 @@ pub const gif = struct {
 // debug six months from now.
 
 pub const jpeg = struct {
+    const clamp = zm.clamp;
+
     pub const Error = error{
         // Structural problems with the byte stream
         InvalidSignature,
@@ -1439,6 +1442,12 @@ pub const jpeg = struct {
         stride: usize = 0, // row stride in pixels - may exceed actual width
         blocks_w: usize = 0, // number of 8x8 blocks horizontally
         blocks_h: usize = 0, // number of 8x8 blocks vertically
+        // The blocks an interleaved scan codes for this component: whole MCUs, the blocks past the picture's edge
+        // included (T.81, A.2.3) - more than `blocks_w` x `blocks_h` when the picture is not a whole number of MCUs.
+        // The pixel buffer and the progressive storage are laid out on this grid; a non-interleaved scan codes only
+        // the component's own `blocks_w` x `blocks_h` (A.2.2).
+        padded_blocks_w: usize = 0,
+        padded_blocks_h: usize = 0,
     };
 
     // Sniff a JPEG magic by SOI marker. Used as a defense-in-depth check when
@@ -1448,6 +1457,41 @@ pub const jpeg = struct {
         // (the start of the next marker), so a 3-byte check is more robust
         // than a 2-byte one.
         return bytes.len >= 3 and bytes[0] == 0xFF and bytes[1] == 0xD8 and bytes[2] == 0xFF;
+    }
+
+    /// Where `bytes`' frame header starts - its 0xFF - found by walking the segments after SOI: SOF0 to SOF15, but not
+    /// DHT (0xC4), JPG (0xC8) or DAC (0xCC), which share their range. Null when a scan, or the end, comes first.
+    fn frameHeaderAt(bytes: []const u8) ?usize {
+        var cursor: usize = 2;
+        while (cursor + 4 <= bytes.len) {
+            if (bytes[cursor] != 0xFF) {
+                return null;
+            }
+            const marker: u8 = bytes[cursor + 1];
+            const is_fill_byte: bool = marker == 0xFF;
+            if (is_fill_byte) {
+                cursor += 1;
+                continue;
+            }
+            const is_frame_header: bool = marker >= 0xC0 and marker <= 0xCF and marker != 0xC4 and marker != 0xC8 and
+                marker != 0xCC;
+            if (is_frame_header) {
+                return cursor;
+            }
+            const is_scan: bool = marker == 0xDA;
+            if (is_scan) {
+                return null;
+            }
+            const segment_length: usize = (_usize(bytes[cursor + 2]) << 8) | bytes[cursor + 3];
+            cursor += 2 + segment_length;
+        }
+        return null;
+    }
+
+    /// Whether `bytes` - a JPEG - is progressive: its frame header is SOF2.
+    pub fn isProgressive(bytes: []const u8) bool {
+        const frame_at: usize = frameHeaderAt(bytes) orelse return false;
+        return bytes[frame_at + 1] == 0xC2;
     }
 
     // ------------------------------------------------------------------------
@@ -2057,7 +2101,7 @@ pub const jpeg = struct {
                         while (bx < comp.h) : (bx += 1) {
                             const block_x: usize = mx * comp.h + bx;
                             const block_y: usize = my * comp.v + by;
-                            const block_idx: usize = block_y * comp.blocks_w + block_x;
+                            const block_idx: usize = block_y * comp.padded_blocks_w + block_x;
                             const block: *[64]i16 = prog_blocks[ci][block_idx * 64 ..][0..64];
                             try decodeOneBlock(
                                 br,
@@ -2080,7 +2124,7 @@ pub const jpeg = struct {
                 const comp: *Component = &components[ci];
                 const by: usize = @as(usize, mcu_idx) / comp.blocks_w;
                 const bx: usize = @as(usize, mcu_idx) % comp.blocks_w;
-                const block_idx: usize = by * comp.blocks_w + bx;
+                const block_idx: usize = by * comp.padded_blocks_w + bx;
                 const block: *[64]i16 = prog_blocks[ci][block_idx * 64 ..][0..64];
                 try decodeOneBlock(
                     br,
@@ -2146,7 +2190,7 @@ pub const jpeg = struct {
                 var bx: usize = 0;
                 while (bx < comp.blocks_w) : (bx += 1) {
                     var work: [64]i32 = @splat(0);
-                    const src: []const i16 = blocks[(by * comp.blocks_w + bx) * 64 ..][0..64];
+                    const src: []const i16 = blocks[(by * comp.padded_blocks_w + bx) * 64 ..][0..64];
                     var i: usize = 0;
                     while (i < 64) : (i += 1) {
                         work[i] = @as(i32, src[i]) * @as(i32, quant[i]);
@@ -2265,10 +2309,16 @@ pub const jpeg = struct {
             const p1a: i32 = (s2 + s6) * f2f(0.5411961);
             const t2: i32 = p1a + s6 * f2f(-1.847759065);
             const t3: i32 = p1a + s2 * f2f(0.765366865);
-            // Note the +(128 << 17) bias: this absorbs the JPEG mid-gray
-            // level shift here so we don't need a separate add-128 pass.
-            const t0: i32 = ((s0 + s4) * 4096) + (128 << 17);
-            const t1: i32 = ((s0 - s4) * 4096) + (128 << 17);
+            // The JPEG mid-gray level shift (+128) and half of the final
+            // step, both at the output's scale (2^17), ride in t0 and t1:
+            // each of the eight outputs below holds exactly one of them,
+            // once. The shift saves a separate add-128 pass; the half makes
+            // the `>> 17` round to nearest. Without it (until Dec 20) every
+            // sample was floored, half a step low on average - red a step
+            // low and blue 1.25 through JFIF's matrix.
+            const level_shift_and_half: i32 = (128 << 17) + (1 << 16);
+            const t0: i32 = ((s0 + s4) * 4096) + level_shift_and_half;
+            const t1: i32 = ((s0 - s4) * 4096) + level_shift_and_half;
             const x0: i32 = t0 + t3;
             const x3: i32 = t0 - t3;
             const x1: i32 = t1 + t2;
@@ -2294,8 +2344,8 @@ pub const jpeg = struct {
             const tt3: i32 = m3 + r1 + r4;
 
             // >>17 to peel off both the 4096 scale and the 8x = 2^3 we
-            // accumulated across the two passes; result is the final u8
-            // sample after clamp.
+            // accumulated across the two passes, rounded to nearest by the
+            // half in t0 and t1; result is the final u8 sample after clamp.
             block[row * 8 + 0] = (x0 + tt3) >> 17;
             block[row * 8 + 1] = (x1 + tt2) >> 17;
             block[row * 8 + 2] = (x2 + tt1) >> 17;
@@ -2503,15 +2553,26 @@ pub const jpeg = struct {
                     }
                     // Allocate per-component pixel buffers.  Component pixel
                     // resolution is (image_w * h / max_h, image_h * v / max_v),
-                    // rounded up to the nearest 8x8 block boundary.
+                    // rounded up to the nearest 8x8 block boundary - and the
+                    // buffer holds whole MCUs, the blocks an interleaved scan
+                    // codes past the picture's edge included (T.81, A.2.3).
+                    // Sized on the component's own blocks alone (until Dec
+                    // 20), a 4:2:0 or 4:2:2 picture whose width is 1 to 8
+                    // past a multiple of 16 wrapped its luma's padding block
+                    // over its own left edge, and a 4:2:0 picture whose
+                    // height is 1 to 8 past one wrote past its buffer's end.
+                    const mcus_across: usize = @divCeil(@as(usize, width), max_h * 8);
+                    const mcus_down: usize = @divCeil(@as(usize, height), max_v * 8);
                     var i: usize = 0;
                     while (i < nf) : (i += 1) {
                         const comp_w: usize = @divCeil(@as(usize, width) * components[i].h, max_h);
                         const comp_h: usize = @divCeil(@as(usize, height) * components[i].v, max_v);
                         const blocks_w: usize = @divCeil(comp_w, 8);
                         const blocks_h: usize = @divCeil(comp_h, 8);
-                        const stride: usize = blocks_w * 8;
-                        const buf: []u8 = allocator.alloc(u8, stride * blocks_h * 8) catch {
+                        const padded_blocks_w: usize = mcus_across * components[i].h;
+                        const padded_blocks_h: usize = mcus_down * components[i].v;
+                        const stride: usize = padded_blocks_w * 8;
+                        const buf: []u8 = allocator.alloc(u8, stride * padded_blocks_h * 8) catch {
                             return Error.OutOfMemory;
                         };
                         @memset(buf, 0);
@@ -2519,6 +2580,8 @@ pub const jpeg = struct {
                         components[i].stride = stride;
                         components[i].blocks_w = blocks_w;
                         components[i].blocks_h = blocks_h;
+                        components[i].padded_blocks_w = padded_blocks_w;
+                        components[i].padded_blocks_h = padded_blocks_h;
                         allocated[i] = buf;
 
                         // Progressive: allocate i16 block storage that
@@ -2526,7 +2589,7 @@ pub const jpeg = struct {
                         // Zeroed up front since refinement scans assume
                         // unset coefficients are 0.
                         if (progressive) {
-                            const block_count: usize = blocks_w * blocks_h * 64;
+                            const block_count: usize = padded_blocks_w * padded_blocks_h * 64;
                             const blocks_buf: []i16 = allocator.alloc(i16, block_count) catch {
                                 return Error.OutOfMemory;
                             };
@@ -2999,8 +3062,733 @@ pub const jpeg = struct {
     }
 
     // ------------------------------------------------------------------------
+    // Encoding: baseline JPEG - sequential DCT, Huffman - with the standard's own tables (ITU T.81, Annex K). The
+    // asset pipeline's model baker writes maps smaller with it (helmet_maps_plan.md); no page encodes.
+    // ------------------------------------------------------------------------
+
+    /// How an encoded picture keeps its two colour-difference channels, Cb and Cr.
+    pub const Chroma = enum {
+        /// At half the width and the height (4:2:0): a colour picture's usual choice, a quarter of the samples of
+        /// `full` for each of the two.
+        halved,
+        /// At every pixel (4:4:4): for maps whose channels are values rather than colour - normals,
+        /// metallic/roughness, occlusion - which halving would blur.
+        full,
+    };
+
+    pub const EncodeOptions = struct {
+        /// 1 to 100, libjpeg's scale of the standard quantization tables: 50 is them as printed, 100 every step 1.
+        quality: u8 = 90,
+        chroma: Chroma = .halved,
+    };
+
+    pub const EncodeError = error{
+        /// A width or height of 0 or past 65,535 (the frame header's 16 bits), or pixels not width x height x 4.
+        UnsupportedSize,
+        /// A quality outside 1 to 100.
+        UnsupportedQuality,
+        OutOfMemory,
+    };
+
+    /// The standard's luminance quantization table (K.1), in natural order: the steps at quality 50.
+    const standard_luma_steps: [64]u8 = .{
+        16, 11, 10, 16, 24,  40,  51,  61,
+        12, 12, 14, 19, 26,  58,  60,  55,
+        14, 13, 16, 24, 40,  57,  69,  56,
+        14, 17, 22, 29, 51,  87,  80,  62,
+        18, 22, 37, 56, 68,  109, 103, 77,
+        24, 35, 55, 64, 81,  104, 113, 92,
+        49, 64, 78, 87, 103, 121, 120, 101,
+        72, 92, 95, 98, 112, 100, 103, 99,
+    };
+
+    /// The standard's chrominance quantization table (K.2), in natural order.
+    const standard_chroma_steps: [64]u8 = .{
+        17, 18, 24, 47, 99, 99, 99, 99,
+        18, 21, 26, 66, 99, 99, 99, 99,
+        24, 26, 56, 99, 99, 99, 99, 99,
+        47, 66, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+        99, 99, 99, 99, 99, 99, 99, 99,
+    };
+
+    /// A Huffman table as a DHT segment carries it: how many codes there are of each length from 1 to 16 bits, then
+    /// the symbols in the order of their codes.
+    const HuffmanSpec = struct {
+        counts: [16]u8,
+        symbols: []const u8,
+    };
+
+    /// The standard's DC table for luminance (K.3): a symbol is the size in bits of a DC difference, 0 to 11.
+    const standard_dc_luma: HuffmanSpec = .{
+        .counts = .{ 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0 },
+        .symbols = &.{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 },
+    };
+
+    /// The standard's DC table for chrominance (K.4).
+    const standard_dc_chroma: HuffmanSpec = .{
+        .counts = .{ 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0 },
+        .symbols = &.{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 },
+    };
+
+    /// The standard's AC table for luminance (K.5): a symbol is a run of zero coefficients (its high four bits) and
+    /// the size of the next one (its low four); 0x00 ends a block early, 0xF0 is sixteen zeros.
+    const standard_ac_luma: HuffmanSpec = .{
+        .counts = .{ 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d },
+        .symbols = &.{
+            0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+            0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0,
+            0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28,
+            0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+            0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+            0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+            0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+            0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5,
+            0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+            0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+            0xf9, 0xfa,
+        },
+    };
+
+    /// The standard's AC table for chrominance (K.6).
+    const standard_ac_chroma: HuffmanSpec = .{
+        .counts = .{ 0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77 },
+        .symbols = &.{
+            0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
+            0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0,
+            0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+            0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+            0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+            0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+            0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5,
+            0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3,
+            0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda,
+            0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+            0xf9, 0xfa,
+        },
+    };
+
+    /// The AC symbol that ends a block whose remaining coefficients are all zero.
+    const end_of_block: u8 = 0x00;
+    /// The AC symbol for sixteen zero coefficients in a row.
+    const sixteen_zeros: u8 = 0xF0;
+
+    /// Each symbol's code and the code's length in bits: canonical codes, as T.81's Annex C makes them - one length's
+    /// codes one after the other, the next length's starting one past the last, shifted left one bit.
+    const HuffmanCodes = struct {
+        code_of: [256]u16,
+        length_of: [256]u5,
+
+        fn of(spec: HuffmanSpec) HuffmanCodes {
+            var codes: HuffmanCodes = .{ .code_of = @splat(0), .length_of = @splat(0) };
+            var next_code: u32 = 0;
+            var symbol_index: usize = 0;
+            for (spec.counts, 1..) |count, length| {
+                for (0..count) |_| {
+                    const symbol: u8 = spec.symbols[symbol_index];
+                    codes.code_of[symbol] = @intCast(next_code);
+                    codes.length_of[symbol] = @intCast(length);
+                    next_code += 1;
+                    symbol_index += 1;
+                }
+                next_code <<= 1;
+            }
+            return codes;
+        }
+    };
+
+    const dc_luma_codes: HuffmanCodes = .of(standard_dc_luma);
+    const dc_chroma_codes: HuffmanCodes = .of(standard_dc_chroma);
+    const ac_luma_codes: HuffmanCodes = .of(standard_ac_luma);
+    const ac_chroma_codes: HuffmanCodes = .of(standard_ac_chroma);
+
+    /// A standard quantization table scaled to `quality`, libjpeg's way (its jcparam.c): below 50 the steps grow as
+    /// 50 / quality, above it they shrink to 1 at 100; every step at least 1 and at most 255.
+    fn qualitySteps(standard: [64]u8, quality: u8) [64]u8 {
+        const quality_wide: u32 = _u32(quality);
+        const percent: u32 = if (quality_wide < 50) 5000 / quality_wide else 200 - 2 * quality_wide;
+        var steps: [64]u8 = undefined;
+        for (standard, &steps) |standard_step, *step| {
+            const scaled: u32 = (_u32(standard_step) * percent + 50) / 100;
+            step.* = _u8(clamp(scaled, 1, 255));
+        }
+        return steps;
+    }
+
+    /// The forward DCT's basis (T.81, A.3.3): entry (u, x) is C(u)/2 cos((2x + 1) u pi / 16), with C(0) = 1/sqrt(2)
+    /// and 1 otherwise - so a pass over the rows, then one over the columns, make the 2-D transform with its 1/4.
+    const dct_basis: [64]f32 = basis: {
+        const pi_exact: f64 = 3.14159265358979323846264338327950288;
+        var table: [64]f32 = undefined;
+        for (0..8) |frequency| {
+            const weight: f64 = if (frequency == 0) 1.0 / @sqrt(2.0) else 1.0;
+            for (0..8) |position| {
+                const angle: f64 = (2.0 * _f64(position) + 1.0) * _f64(frequency) * pi_exact / 16.0;
+                table[frequency * 8 + position] = _f32(weight / 2.0 * @cos(angle));
+            }
+        }
+        break :basis table;
+    };
+
+    /// The 2-D forward DCT of one block of level-shifted samples, natural order in and out: each row transformed,
+    /// then each column, every sum taken in the same order - so a block makes the same coefficients on every machine.
+    fn forwardDct(samples: *const [64]f32, out_coefficients: *[64]f32) void {
+        var rows_transformed: [64]f32 = undefined;
+        for (0..8) |row| {
+            for (0..8) |frequency| {
+                var sum: f32 = 0;
+                for (0..8) |column| {
+                    sum += dct_basis[frequency * 8 + column] * samples[row * 8 + column];
+                }
+                rows_transformed[row * 8 + frequency] = sum;
+            }
+        }
+        for (0..8) |vertical_frequency| {
+            for (0..8) |horizontal_frequency| {
+                var sum: f32 = 0;
+                for (0..8) |row| {
+                    sum += dct_basis[vertical_frequency * 8 + row] * rows_transformed[row * 8 + horizontal_frequency];
+                }
+                out_coefficients[vertical_frequency * 8 + horizontal_frequency] = sum;
+            }
+        }
+    }
+
+    /// A coefficient's size in the standard's sense (F.1.2.1): the bits of its magnitude, 0 for 0.
+    fn magnitudeBits(value: i32) u5 {
+        const magnitude: u32 = @abs(value);
+        return @intCast(32 - @clz(magnitude));
+    }
+
+    /// The `size` bits written after a size's code (F.1.2.1): a positive value as it is, a negative one less one, in
+    /// two's complement - in both cases its low `size` bits.
+    fn valueBits(value: i32, size: u5) u32 {
+        if (value >= 0) {
+            return @intCast(value);
+        }
+        const offset: i32 = (@as(i32, 1) << size) - 1;
+        return @intCast(value + offset);
+    }
+
+    /// Entropy-coded bits into bytes, the earliest bit highest, each 0xFF followed by a stuffed 0x00 (F.1.2.3) so the
+    /// data never reads as a marker.
+    const BitWriter = struct {
+        out: *ArrayList(u8),
+        gpa: Allocator,
+        /// The bits not yet written as a byte, `pending_count` of them, the earliest highest.
+        pending: u32 = 0,
+        pending_count: u5 = 0,
+
+        /// Appends the low `count` bits of `bits`, `count` at most 16.
+        fn write(writer: *BitWriter, bits: u32, count: u5) Allocator.Error!void {
+            if (count == 0) {
+                return;
+            }
+            const mask: u32 = (@as(u32, 1) << count) - 1;
+            writer.pending = (writer.pending << count) | (bits & mask);
+            writer.pending_count += count;
+            while (writer.pending_count >= 8) {
+                const shift: u5 = writer.pending_count - 8;
+                const byte: u8 = @truncate(writer.pending >> shift);
+                try writer.out.append(writer.gpa, byte);
+                if (byte == 0xFF) {
+                    try writer.out.append(writer.gpa, 0x00);
+                }
+                writer.pending_count = shift;
+                writer.pending &= (@as(u32, 1) << shift) - 1;
+            }
+        }
+
+        /// The last byte filled with ones (F.1.2.3): past the data, a decoder finds no code.
+        fn flush(writer: *BitWriter) Allocator.Error!void {
+            const has_partial_byte: bool = writer.pending_count > 0;
+            if (has_partial_byte) {
+                const fill: u5 = 8 - writer.pending_count;
+                try writer.write((@as(u32, 1) << fill) - 1, fill);
+            }
+        }
+    };
+
+    /// One 8 x 8 block of `plane` - `plane_width` samples a row, its top left at (`left`, `top`) - transformed,
+    /// quantized by `steps` and written: its DC as the difference from the component's last (`previous_dc`), then its
+    /// AC coefficients as runs of zeros and sizes, in zigzag order.
+    fn encodeBlock(
+        writer: *BitWriter,
+        plane: []const f32,
+        plane_width: usize,
+        left: usize,
+        top: usize,
+        steps: *const [64]u8,
+        dc_codes: *const HuffmanCodes,
+        ac_codes: *const HuffmanCodes,
+        previous_dc: *i32,
+    ) Allocator.Error!void {
+        var samples: [64]f32 = undefined;
+        for (0..8) |row| {
+            for (0..8) |column| {
+                samples[row * 8 + column] = plane[(top + row) * plane_width + left + column] - 128.0;
+            }
+        }
+        var coefficients: [64]f32 = undefined;
+        forwardDct(&samples, &coefficients);
+        // The levels in zigzag order: each coefficient divided by its step and rounded. An AC level is kept within
+        // the 10 bits the AC tables have sizes for, the DC within the 11 its differences need.
+        var levels: [64]i32 = undefined;
+        for (&levels, 0..) |*level, zigzag_index| {
+            const natural_index: u8 = dezigzag[zigzag_index];
+            const rounded: i32 = @round(coefficients[natural_index] / _f32(steps[natural_index]));
+            level.* = if (zigzag_index == 0) clamp(rounded, -1024, 1023) else clamp(rounded, -1023, 1023);
+        }
+        const dc_difference: i32 = levels[0] - previous_dc.*;
+        previous_dc.* = levels[0];
+        const dc_size: u5 = magnitudeBits(dc_difference);
+        try writer.write(dc_codes.code_of[dc_size], dc_codes.length_of[dc_size]);
+        try writer.write(valueBits(dc_difference, dc_size), dc_size);
+        var zero_run: u8 = 0;
+        for (levels[1..]) |ac_level| {
+            if (ac_level == 0) {
+                zero_run += 1;
+                continue;
+            }
+            while (zero_run >= 16) {
+                try writer.write(ac_codes.code_of[sixteen_zeros], ac_codes.length_of[sixteen_zeros]);
+                zero_run -= 16;
+            }
+            const ac_size: u5 = magnitudeBits(ac_level);
+            const symbol: u8 = (zero_run << 4) | _u8(ac_size);
+            try writer.write(ac_codes.code_of[symbol], ac_codes.length_of[symbol]);
+            try writer.write(valueBits(ac_level, ac_size), ac_size);
+            zero_run = 0;
+        }
+        const block_ends_in_zeros: bool = zero_run > 0;
+        if (block_ends_in_zeros) {
+            try writer.write(ac_codes.code_of[end_of_block], ac_codes.length_of[end_of_block]);
+        }
+    }
+
+    /// `plane` - `width` x `height`, both even - at half its width and height: each sample the mean of the four it
+    /// covers.
+    fn halvedPlane(
+        gpa: Allocator,
+        plane: []const f32,
+        width: usize,
+        height: usize,
+    ) Allocator.Error![]f32 {
+        const half_width: usize = width / 2;
+        const half: []f32 = try gpa.alloc(f32, half_width * (height / 2));
+        for (half, 0..) |*sample, index| {
+            const column: usize = (index % half_width) * 2;
+            const row: usize = (index / half_width) * 2;
+            const top_pair: f32 = plane[row * width + column] + plane[row * width + column + 1];
+            const bottom_pair: f32 = plane[(row + 1) * width + column] + plane[(row + 1) * width + column + 1];
+            sample.* = (top_pair + bottom_pair) * 0.25;
+        }
+        return half;
+    }
+
+    fn appendBigEndian16(
+        gpa: Allocator,
+        out: *ArrayList(u8),
+        value: u32,
+    ) Allocator.Error!void {
+        const bytes = [2]u8{ _u8(value >> 8), _u8(value & 0xFF) };
+        try out.appendSlice(gpa, &bytes);
+    }
+
+    fn appendHuffmanTable(
+        gpa: Allocator,
+        out: *ArrayList(u8),
+        class_and_id: u8,
+        spec: HuffmanSpec,
+    ) Allocator.Error!void {
+        try out.append(gpa, class_and_id);
+        try out.appendSlice(gpa, &spec.counts);
+        try out.appendSlice(gpa, spec.symbols);
+    }
+
+    /// The segments before the entropy-coded data: SOI; JFIF's APP0; both quantization tables, in zigzag order as a
+    /// DQT holds them; the frame header (SOF0: 8-bit samples, three components, the luma's sampling 2 x 2 when the
+    /// chroma is halved); the four Huffman tables; and the scan header (SOS: one scan of all three components).
+    fn writeEncodeHeaders(
+        gpa: Allocator,
+        out: *ArrayList(u8),
+        width: u32,
+        height: u32,
+        chroma_is_halved: bool,
+        luma_steps: [64]u8,
+        chroma_steps: [64]u8,
+    ) Allocator.Error!void {
+        const start_of_image = [_]u8{ 0xFF, 0xD8 };
+        const jfif_app0 = [_]u8{
+            0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        };
+        try out.appendSlice(gpa, &start_of_image);
+        try out.appendSlice(gpa, &jfif_app0);
+        const quantization_header = [_]u8{ 0xFF, 0xDB, 0x00, 0x84 };
+        try out.appendSlice(gpa, &quantization_header);
+        try out.append(gpa, 0x00);
+        for (dezigzag) |natural_index| {
+            try out.append(gpa, luma_steps[natural_index]);
+        }
+        try out.append(gpa, 0x01);
+        for (dezigzag) |natural_index| {
+            try out.append(gpa, chroma_steps[natural_index]);
+        }
+        const luma_sampling: u8 = if (chroma_is_halved) 0x22 else 0x11;
+        const frame_header = [_]u8{ 0xFF, 0xC0, 0x00, 0x11, 0x08 };
+        try out.appendSlice(gpa, &frame_header);
+        try appendBigEndian16(gpa, out, height);
+        try appendBigEndian16(gpa, out, width);
+        const frame_components = [_]u8{ 0x03, 0x01, luma_sampling, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01 };
+        try out.appendSlice(gpa, &frame_components);
+        const huffman_length: usize = 2 + 4 * (1 + 16) + standard_dc_luma.symbols.len + standard_ac_luma.symbols.len +
+            standard_dc_chroma.symbols.len + standard_ac_chroma.symbols.len;
+        const huffman_header = [_]u8{ 0xFF, 0xC4 };
+        try out.appendSlice(gpa, &huffman_header);
+        try appendBigEndian16(gpa, out, _u32(huffman_length));
+        try appendHuffmanTable(gpa, out, 0x00, standard_dc_luma);
+        try appendHuffmanTable(gpa, out, 0x10, standard_ac_luma);
+        try appendHuffmanTable(gpa, out, 0x01, standard_dc_chroma);
+        try appendHuffmanTable(gpa, out, 0x11, standard_ac_chroma);
+        const scan_header = [_]u8{ 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3F, 0x00 };
+        try out.appendSlice(gpa, &scan_header);
+    }
+
+    /// `pixels` - RGBA8, `width` x `height`, alpha ignored - encoded as a baseline JFIF JPEG with the standard's tables
+    /// scaled to `options.quality`. The bytes are allocated from `gpa` and are the caller's.
+    pub fn encode(
+        gpa: Allocator,
+        pixels: []const u8,
+        width: u32,
+        height: u32,
+        options: EncodeOptions,
+    ) EncodeError![]u8 {
+        const largest_edge: u32 = 65535;
+        const edges_fit: bool = width > 0 and height > 0 and width <= largest_edge and height <= largest_edge;
+        const pixels_fit: bool = pixels.len == _usize(width) * _usize(height) * 4;
+        if (!edges_fit or !pixels_fit) {
+            return error.UnsupportedSize;
+        }
+        const quality_fits: bool = options.quality >= 1 and options.quality <= 100;
+        if (!quality_fits) {
+            return error.UnsupportedQuality;
+        }
+        const chroma_is_halved: bool = options.chroma == .halved;
+        // An MCU is 16 x 16 pixels when the chroma is halved - four luma blocks, one block each of Cb and Cr - and
+        // 8 x 8 when it is full; the planes are padded to whole MCUs, the picture's edge pixels repeated.
+        const mcu_edge: usize = if (chroma_is_halved) 16 else 8;
+        const padded_width: usize = (_usize(width) + mcu_edge - 1) / mcu_edge * mcu_edge;
+        const padded_height: usize = (_usize(height) + mcu_edge - 1) / mcu_edge * mcu_edge;
+        const plane_size: usize = padded_width * padded_height;
+        const luma: []f32 = try gpa.alloc(f32, plane_size);
+        defer gpa.free(luma);
+        const blue_difference: []f32 = try gpa.alloc(f32, plane_size);
+        defer gpa.free(blue_difference);
+        const red_difference: []f32 = try gpa.alloc(f32, plane_size);
+        defer gpa.free(red_difference);
+        for (0..padded_height) |row| {
+            const source_row: usize = @min(row, _usize(height) - 1);
+            for (0..padded_width) |column| {
+                const source_column: usize = @min(column, _usize(width) - 1);
+                const pixel: usize = (source_row * _usize(width) + source_column) * 4;
+                const red: f32 = _f32(pixels[pixel]);
+                const green: f32 = _f32(pixels[pixel + 1]);
+                const blue: f32 = _f32(pixels[pixel + 2]);
+                const sample: usize = row * padded_width + column;
+                // JFIF's full-range conversion (BT.601), whose inverse the decoder applies.
+                luma[sample] = 0.299 * red + 0.587 * green + 0.114 * blue;
+                blue_difference[sample] = -0.168736 * red - 0.331264 * green + 0.5 * blue + 128.0;
+                red_difference[sample] = 0.5 * red - 0.418688 * green - 0.081312 * blue + 128.0;
+            }
+        }
+        const chroma_width: usize = if (chroma_is_halved) padded_width / 2 else padded_width;
+        const blue_chroma: []f32 = if (chroma_is_halved)
+            try halvedPlane(gpa, blue_difference, padded_width, padded_height)
+        else
+            blue_difference;
+        defer if (chroma_is_halved) gpa.free(blue_chroma);
+        const red_chroma: []f32 = if (chroma_is_halved)
+            try halvedPlane(gpa, red_difference, padded_width, padded_height)
+        else
+            red_difference;
+        defer if (chroma_is_halved) gpa.free(red_chroma);
+
+        const luma_steps: [64]u8 = qualitySteps(standard_luma_steps, options.quality);
+        const chroma_steps: [64]u8 = qualitySteps(standard_chroma_steps, options.quality);
+        var out: ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        try writeEncodeHeaders(gpa, &out, width, height, chroma_is_halved, luma_steps, chroma_steps);
+        var writer: BitWriter = .{ .out = &out, .gpa = gpa };
+        var previous_dc: [3]i32 = @splat(0);
+        const luma_blocks_per_mcu_edge: usize = mcu_edge / 8;
+        const mcus_across: usize = padded_width / mcu_edge;
+        const mcus_down: usize = padded_height / mcu_edge;
+        for (0..mcus_down) |mcu_row| {
+            for (0..mcus_across) |mcu_column| {
+                for (0..luma_blocks_per_mcu_edge) |block_row| {
+                    for (0..luma_blocks_per_mcu_edge) |block_column| {
+                        const left: usize = mcu_column * mcu_edge + block_column * 8;
+                        const top: usize = mcu_row * mcu_edge + block_row * 8;
+                        try encodeBlock(
+                            &writer,
+                            luma,
+                            padded_width,
+                            left,
+                            top,
+                            &luma_steps,
+                            &dc_luma_codes,
+                            &ac_luma_codes,
+                            &previous_dc[0],
+                        );
+                    }
+                }
+                const chroma_left: usize = mcu_column * 8;
+                const chroma_top: usize = mcu_row * 8;
+                try encodeBlock(
+                    &writer,
+                    blue_chroma,
+                    chroma_width,
+                    chroma_left,
+                    chroma_top,
+                    &chroma_steps,
+                    &dc_chroma_codes,
+                    &ac_chroma_codes,
+                    &previous_dc[1],
+                );
+                try encodeBlock(
+                    &writer,
+                    red_chroma,
+                    chroma_width,
+                    chroma_left,
+                    chroma_top,
+                    &chroma_steps,
+                    &dc_chroma_codes,
+                    &ac_chroma_codes,
+                    &previous_dc[2],
+                );
+            }
+        }
+        try writer.flush();
+        const end_of_image = [_]u8{ 0xFF, 0xD9 };
+        try out.appendSlice(gpa, &end_of_image);
+        return out.toOwnedSlice(gpa);
+    }
+
+    // ------------------------------------------------------------------------
     // Tests
     // ------------------------------------------------------------------------
+
+    /// A picture for the encoder's tests: colour ramps across and down, and a disc of another colour - smooth blocks
+    /// and edged ones, every channel varying. RGBA8 from `gpa`, the caller's.
+    fn encodeTestPicture(gpa: Allocator, width: u32, height: u32) ![]u8 {
+        const width_wide: usize = _usize(width);
+        const height_wide: usize = _usize(height);
+        const pixels: []u8 = try gpa.alloc(u8, width_wide * height_wide * 4);
+        const center_x: f32 = _f32(width) / 2.0;
+        const center_y: f32 = _f32(height) / 2.0;
+        const radius: f32 = _f32(@min(width, height)) / 4.0;
+        for (0..height_wide) |row| {
+            for (0..width_wide) |column| {
+                const pixel: usize = (row * width_wide + column) * 4;
+                const across: f32 = _f32(column) - center_x;
+                const down: f32 = _f32(row) - center_y;
+                const inside_disc: bool = across * across + down * down < radius * radius;
+                if (inside_disc) {
+                    pixels[pixel] = 230;
+                    pixels[pixel + 1] = 40;
+                    pixels[pixel + 2] = 200;
+                } else {
+                    pixels[pixel] = _u8(column * 255 / (width_wide - 1));
+                    pixels[pixel + 1] = _u8(row * 255 / (height_wide - 1));
+                    pixels[pixel + 2] = 128;
+                }
+                pixels[pixel + 3] = 255;
+            }
+        }
+        return pixels;
+    }
+
+    const PictureDifference = struct {
+        mean: f64,
+        largest: u8,
+    };
+
+    /// How far `decoded` lies from `original` over the colour channels, alpha left out: the mean difference and the
+    /// largest.
+    fn pictureDifference(original: []const u8, decoded: []const u8) PictureDifference {
+        var total: u64 = 0;
+        var largest: u8 = 0;
+        var compared: u64 = 0;
+        var pixel: usize = 0;
+        while (pixel < original.len) : (pixel += 4) {
+            for (0..3) |channel| {
+                const original_value: u8 = original[pixel + channel];
+                const decoded_value: u8 = decoded[pixel + channel];
+                const difference: u8 = if (original_value > decoded_value)
+                    original_value - decoded_value
+                else
+                    decoded_value - original_value;
+                total += difference;
+                largest = @max(largest, difference);
+                compared += 1;
+            }
+        }
+        return .{ .mean = _f64(total) / _f64(compared), .largest = largest };
+    }
+
+    /// Each colour channel's mean signed difference, `decoded` less `original`: a bias, where `pictureDifference`
+    /// measures a spread.
+    fn channelBias(original: []const u8, decoded: []const u8) [3]f64 {
+        var sums: [3]i64 = @splat(0);
+        var pixel: usize = 0;
+        while (pixel < original.len) : (pixel += 4) {
+            for (0..3) |channel| {
+                const original_value: i64 = original[pixel + channel];
+                const decoded_value: i64 = decoded[pixel + channel];
+                sums[channel] += decoded_value - original_value;
+            }
+        }
+        const pixel_count: f64 = _f64(original.len / 4);
+        var bias: [3]f64 = undefined;
+        for (&bias, sums) |*channel_bias, sum| {
+            channel_bias.* = _f64(sum) / pixel_count;
+        }
+        return bias;
+    }
+
+    /// FNV-1a over `bytes`: the encoder's output pinned with no hashing module.
+    fn fnv1a64(bytes: []const u8) u64 {
+        var hash: u64 = 0xcbf29ce484222325;
+        for (bytes) |byte| {
+            hash ^= byte;
+            hash *%= 0x100000001b3;
+        }
+        return hash;
+    }
+
+    test "jpeg encode: the AC tables give every run and size a code, each symbol once; the DC tables sizes 0 to 11" {
+        for ([_]HuffmanSpec{ standard_ac_luma, standard_ac_chroma }) |spec| {
+            var total: usize = 0;
+            for (spec.counts) |count| {
+                total += count;
+            }
+            try expectEqual(spec.symbols.len, total);
+            var seen: [256]bool = @splat(false);
+            for (spec.symbols) |symbol| {
+                try std.testing.expect(!seen[symbol]);
+                seen[symbol] = true;
+            }
+            // A run of 0 to 15 zeros before a size of 1 to 10, the end of a block and sixteen zeros: 162 symbols.
+            for (0..16) |run| {
+                for (1..11) |size| {
+                    try std.testing.expect(seen[run * 16 + size]);
+                }
+            }
+            try std.testing.expect(seen[end_of_block]);
+            try std.testing.expect(seen[sixteen_zeros]);
+        }
+        for ([_]HuffmanSpec{ standard_dc_luma, standard_dc_chroma }) |spec| {
+            var total: usize = 0;
+            for (spec.counts) |count| {
+                total += count;
+            }
+            try expectEqual(@as(usize, 12), total);
+            for (spec.symbols, 0..) |symbol, index| {
+                try expectEqual(index, _usize(symbol));
+            }
+        }
+    }
+
+    test "jpeg encode: a picture comes back through the decoder close to itself, its chroma halved or full" {
+        const gpa: Allocator = testing_allocator;
+        // 53 x 37: neither edge a multiple of 8, and each one 1 to 8 past a multiple of 16 - the encoder's padding with
+        // edge pixels crossed, and the decoder's whole MCUs: a 4:2:0 picture of this size wrapped its luma's padding
+        // blocks into its own left edge and wrote past its buffers until Dec 20.
+        const width: u32 = 53;
+        const height: u32 = 37;
+        const picture: []u8 = try encodeTestPicture(gpa, width, height);
+        defer gpa.free(picture);
+        var mean_of_chroma: [2]f64 = undefined;
+        for ([_]Chroma{ .halved, .full }, 0..) |chroma, chroma_index| {
+            const bytes: []u8 = try encode(gpa, picture, width, height, .{ .quality = 90, .chroma = chroma });
+            defer gpa.free(bytes);
+            const decoded: Image = try decode(gpa, bytes);
+            defer decoded.deinit(gpa);
+            try expectEqual(width, decoded.width);
+            try expectEqual(height, decoded.height);
+            const difference: PictureDifference = pictureDifference(picture, decoded.pixels);
+            mean_of_chroma[chroma_index] = difference.mean;
+            // Measured Dec 20: halved 4.45 mean, 122 largest (one colour sample shared across the disc's hard edge, as
+            // 4:2:0 does); full 2.36 and 48. A wrong transform or table misses these by tens on average, and the old
+            // decoder's wrapped left edge by about 10.
+            const mean_bound: f64 = if (chroma == .halved) 6.0 else 3.5;
+            const largest_bound: u8 = if (chroma == .halved) 160 else 64;
+            try std.testing.expect(difference.mean < mean_bound);
+            try std.testing.expect(difference.largest < largest_bound);
+        }
+        // Full chroma keeps more of the colour: its mean difference is the smaller.
+        try std.testing.expect(mean_of_chroma[1] < mean_of_chroma[0]);
+    }
+
+    test "jpeg encode: a lower quality makes fewer bytes, and out-of-range inputs are refused" {
+        const gpa: Allocator = testing_allocator;
+        const width: u32 = 61;
+        const height: u32 = 37;
+        const picture: []u8 = try encodeTestPicture(gpa, width, height);
+        defer gpa.free(picture);
+        var previous_length: usize = 0;
+        for ([_]u8{ 30, 75, 95 }) |quality| {
+            const bytes: []u8 = try encode(gpa, picture, width, height, .{ .quality = quality });
+            defer gpa.free(bytes);
+            try std.testing.expect(bytes.len > previous_length);
+            previous_length = bytes.len;
+        }
+        try expectError(error.UnsupportedQuality, encode(gpa, picture, width, height, .{ .quality = 0 }));
+        try expectError(error.UnsupportedQuality, encode(gpa, picture, width, height, .{ .quality = 101 }));
+        try expectError(error.UnsupportedSize, encode(gpa, picture, 0, height, .{}));
+        try expectError(error.UnsupportedSize, encode(gpa, picture, width + 1, height, .{}));
+    }
+
+    test "jpeg encode: one pixel comes back, and a picture's bytes are pinned" {
+        const gpa: Allocator = testing_allocator;
+        const one_pixel = [4]u8{ 200, 30, 90, 255 };
+        const pixel_bytes: []u8 = try encode(gpa, &one_pixel, 1, 1, .{});
+        defer gpa.free(pixel_bytes);
+        const pixel_back: Image = try decode(gpa, pixel_bytes);
+        defer pixel_back.deinit(gpa);
+        try expectEqual(@as(u32, 1), pixel_back.width);
+        const pixel_difference: PictureDifference = pictureDifference(&one_pixel, pixel_back.pixels);
+        try std.testing.expect(pixel_difference.largest <= 4);
+        // The bytes themselves, pinned: a change to the encoder that moves them shows here.
+        const picture: []u8 = try encodeTestPicture(gpa, 61, 37);
+        defer gpa.free(picture);
+        const bytes: []u8 = try encode(gpa, picture, 61, 37, .{ .quality = 85 });
+        defer gpa.free(bytes);
+        try expectEqual(@as(usize, 1104), bytes.len);
+        try expectEqual(@as(u64, 0x47fa985cda18a158), fnv1a64(bytes));
+    }
+
+    test "jpeg: decoding is unbiased - at quality 100, full chroma, no channel's mean moves darker or lighter" {
+        // The encoder rounds every coefficient to nearest, and .NET's decoder reads its files with no channel's mean
+        // off by more than 0.03 (helmet_maps_plan.md, Dec 20). Our inverse DCT floored its last step until Dec 20:
+        // every sample half a step low on average - red a step low and blue 1.25 through JFIF's matrix. Measured
+        // here: R -1.06, G +0.03, B -1.27 before the fix, R -0.03, G +0.02, B +0.00 after.
+        const gpa: Allocator = testing_allocator;
+        const width: u32 = 64;
+        const height: u32 = 48;
+        const picture: []u8 = try encodeTestPicture(gpa, width, height);
+        defer gpa.free(picture);
+        const bytes: []u8 = try encode(gpa, picture, width, height, .{ .quality = 100, .chroma = .full });
+        defer gpa.free(bytes);
+        const decoded: Image = try decode(gpa, bytes);
+        defer decoded.deinit(gpa);
+        const bias: [3]f64 = channelBias(picture, decoded.pixels);
+        for (bias) |channel_bias| {
+            try std.testing.expect(@abs(channel_bias) < 0.25);
+        }
+    }
 
     test "jpeg: rejects empty input" {
         const ta: Allocator = testing_allocator;
@@ -3017,6 +3805,20 @@ pub const jpeg = struct {
         try std.testing.expect(jpeg.isJpeg(&.{ 0xFF, 0xD8, 0xFF, 0xE0 }));
         try std.testing.expect(!jpeg.isJpeg(&.{ 0xFF, 0xD8 })); // too short
         try std.testing.expect(!jpeg.isJpeg(&.{ 0x89, 0x50, 0x4E })); // PNG
+    }
+
+    test "jpeg: isProgressive reads the frame header past the segments before it" {
+        // SOI, an APP0 of 4 bytes, then a frame header: SOF2 is progressive, SOF0 is not.
+        const progressive = [_]u8{ 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC2, 0x00, 0x0B };
+        const baseline = [_]u8{ 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x0B };
+        // A Huffman table (0xC4) sits in the frame headers' range and is none: the SOF2 after it is the frame.
+        const after_table = [_]u8{ 0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xC2, 0x00, 0x0B };
+        // A scan before any frame header: no frame to read.
+        const scan_first = [_]u8{ 0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xC2, 0x00, 0x0B };
+        try std.testing.expect(isProgressive(&progressive));
+        try std.testing.expect(!isProgressive(&baseline));
+        try std.testing.expect(isProgressive(&after_table));
+        try std.testing.expect(!isProgressive(&scan_first));
     }
 
     test "jpeg: decodes 16x16 progressive (SOF2)" {
@@ -11036,6 +11838,190 @@ pub const audio = struct {
     }
 };
 
+/// RGBA8 pixels made smaller: the one 2:1 reduction that the engine's mip chains
+/// (`WgpuTexture.createMipmappedFromPixels`) and the model baker (`gltf.bakeImages`) share, so a map baked smaller and
+/// a map's mip levels are averaged alike (helmet_maps_plan.md, M3).
+pub const rgba8 = struct {
+    /// How an image's bytes encode its values, which decides how they are averaged: sRGB colour - gamma-encoded, so
+    /// averaged in linear light, as a GPU filters it - or values averaged as they are: normals, metallic/roughness,
+    /// occlusion, a glyph's coverage. Averaged as bytes, sRGB colour darkens: the helmet's base colour came out 2.3
+    /// steps darker on average three levels down, 10 at six (measured Dec 20).
+    pub const Encoding = enum { srgb, linear };
+
+    /// A mip level's side below `side`: half, rounded down, and at least 1.
+    pub fn halvedSide(side: u32) u32 {
+        return @max(side / 2, 1);
+    }
+
+    /// sRGB's decoding of one channel (IEC 61966-2-1): encoded 0 to 1 into linear light 0 to 1.
+    fn srgbToLight(encoded: f64) f64 {
+        if (encoded <= 0.04045) {
+            return encoded / 12.92;
+        }
+        return pow((encoded + 0.055) / 1.055, 2.4);
+    }
+
+    /// Light's full scale in the tables below: 16 bits, finer than an sRGB byte's step everywhere (about 20 near
+    /// black, more above).
+    const light_scale: f64 = 65535.0;
+
+    /// Each sRGB byte's linear light, 0 to `light_scale`.
+    const light_of_byte: [256]u16 = table: {
+        @setEvalBranchQuota(100_000);
+        var table: [256]u16 = undefined;
+        for (&table, 0..) |*light, byte| {
+            light.* = @round(srgbToLight(_f64(byte) / 255.0) * light_scale);
+        }
+        break :table table;
+    };
+
+    /// The light where byte b + 1 begins: halfway, in sRGB, between b and b + 1. A light rounds to the nearest byte by
+    /// counting the thresholds it reaches.
+    const byte_thresholds: [255]u16 = table: {
+        @setEvalBranchQuota(100_000);
+        var table: [255]u16 = undefined;
+        for (&table, 0..) |*threshold, byte| {
+            threshold.* = @round(srgbToLight((_f64(byte) + 0.5) / 255.0) * light_scale);
+        }
+        break :table table;
+    };
+
+    /// The byte that the light of a bucket - light's top 12 bits - begins at: the thresholds its lowest light reaches.
+    /// A bucket spans 16 of light's steps and no two thresholds lie closer than about 20, so a light in it rounds to
+    /// this byte or the next.
+    const byte_of_bucket: [4096]u8 = table: {
+        @setEvalBranchQuota(100_000);
+        var table: [4096]u8 = undefined;
+        var byte: usize = 0;
+        for (&table, 0..) |*bucket_byte, bucket| {
+            const lowest_light: usize = bucket * 16;
+            while (byte < 255 and byte_thresholds[byte] <= lowest_light) {
+                byte += 1;
+            }
+            bucket_byte.* = byte;
+        }
+        break :table table;
+    };
+
+    /// The sRGB byte nearest `light`.
+    fn byteOfLight(light: u16) u8 {
+        var byte: u8 = byte_of_bucket[light >> 4];
+        const reaches_next: bool = byte < 255 and light >= byte_thresholds[byte];
+        if (reaches_next) {
+            byte += 1;
+        }
+        return byte;
+    }
+
+    /// `pixels` - `width` x `height` RGBA8 - halved into `out_pixels`, `halvedSide` of each side, 4 bytes a texel:
+    /// each texel the rounded mean of the two by two it covers, its colour channels in linear light when `encoding` is
+    /// `.srgb`, its alpha and every `.linear` channel as they are. An odd last row or column is left out, as a mip
+    /// chain's is; a side of 1 stays 1, its texels counted twice.
+    pub fn halve(
+        pixels: []const u8,
+        width: u32,
+        height: u32,
+        encoding: Encoding,
+        out_pixels: []u8,
+    ) void {
+        const source_width: usize = _usize(width);
+        const source_height: usize = _usize(height);
+        const half_width: usize = _usize(halvedSide(width));
+        const half_height: usize = _usize(halvedSide(height));
+        const sizes_fit: bool = pixels.len == source_width * source_height * 4 and
+            out_pixels.len == half_width * half_height * 4;
+        assertf(sizes_fit, @src(), "rgba8.halve: {d} bytes for {d} x {d}, {d} for the half", .{
+            pixels.len,
+            width,
+            height,
+            out_pixels.len,
+        });
+        for (0..half_height) |row| {
+            const top: usize = @min(row * 2, source_height - 1);
+            const bottom: usize = @min(top + 1, source_height - 1);
+            for (0..half_width) |column| {
+                const left: usize = @min(column * 2, source_width - 1);
+                const right: usize = @min(left + 1, source_width - 1);
+                const top_left: usize = (top * source_width + left) * 4;
+                const top_right: usize = (top * source_width + right) * 4;
+                const bottom_left: usize = (bottom * source_width + left) * 4;
+                const bottom_right: usize = (bottom * source_width + right) * 4;
+                const out_texel: usize = (row * half_width + column) * 4;
+                for (0..4) |channel| {
+                    const is_colour_in_light: bool = encoding == .srgb and channel < 3;
+                    if (is_colour_in_light) {
+                        const light_sum: u32 = _u32(light_of_byte[pixels[top_left + channel]]) +
+                            light_of_byte[pixels[top_right + channel]] +
+                            light_of_byte[pixels[bottom_left + channel]] +
+                            light_of_byte[pixels[bottom_right + channel]];
+                        out_pixels[out_texel + channel] = byteOfLight(@intCast((light_sum + 2) / 4));
+                    } else {
+                        const byte_sum: u32 = _u32(pixels[top_left + channel]) + pixels[top_right + channel] +
+                            pixels[bottom_left + channel] + pixels[bottom_right + channel];
+                        out_pixels[out_texel + channel] = _u8((byte_sum + 2) / 4);
+                    }
+                }
+            }
+        }
+    }
+
+    test "rgba8.halve: values averaged as they are - each texel the rounded mean of its two by two" {
+        // 3 x 2 halves to 1 x 1: the odd last column is left out, as a mip chain leaves it.
+        const pixels = [_]u8{
+            10, 20, 30, 255, 11, 21, 31, 255, 200, 100, 0, 255,
+            12, 22, 32, 255, 13, 23, 33, 255, 100, 50,  1, 255,
+        };
+        var half: [4]u8 = undefined;
+        halve(&pixels, 3, 2, .linear, &half);
+        // (10 + 11 + 12 + 13 + 2) / 4 = 12, and so on.
+        const expected = [_]u8{ 12, 22, 32, 255 };
+        try expectEqualSlices(u8, &expected, &half);
+    }
+
+    test "rgba8.halve: sRGB colour averaged in light - black and white make 188, not 128 - and alpha as it is" {
+        const pixels = [_]u8{
+            0, 0, 0, 0,   255, 255, 255, 0,
+            0, 0, 0, 255, 255, 255, 255, 255,
+        };
+        var half: [4]u8 = undefined;
+        halve(&pixels, 2, 2, .srgb, &half);
+        // Half of white's light is 0.5, which sRGB writes as 0.7354 - 187.5 of 255, so 188. The bytes' own mean, 128,
+        // is a fifth of white's light. The alpha's mean is the bytes': (0 + 0 + 255 + 255 + 2) / 4 = 128.
+        const expected = [_]u8{ 188, 188, 188, 128 };
+        try expectEqualSlices(u8, &expected, &half);
+    }
+
+    test "rgba8.halve: a flat colour comes back the byte it was - all 256 of them, sRGB and values alike" {
+        for (0..256) |byte_index| {
+            const byte: u8 = @intCast(byte_index);
+            const pixels: [16]u8 = @splat(byte);
+            const expected: [4]u8 = @splat(byte);
+            for ([_]Encoding{ .srgb, .linear }) |encoding| {
+                var half: [4]u8 = undefined;
+                halve(&pixels, 2, 2, encoding, &half);
+                try expectEqualSlices(u8, &expected, &half);
+            }
+        }
+    }
+
+    test "rgba8.halve: a side of 1 stays 1, its texels counted twice" {
+        // 1 x 4 halves to 1 x 2: each texel the mean of a column of two, each counted twice.
+        const pixels = [_]u8{
+            0,  0,  0,  0,
+            20, 20, 20, 20,
+            40, 40, 40, 40,
+            61, 61, 61, 61,
+        };
+        var half: [8]u8 = undefined;
+        halve(&pixels, 1, 4, .linear, &half);
+        // (0 + 0 + 20 + 20 + 2) / 4 = 10; (40 + 40 + 61 + 61 + 2) / 4 = 51.
+        const expected = [_]u8{ 10, 10, 10, 10, 51, 51, 51, 51 };
+        try expectEqualSlices(u8, &expected, &half);
+        try std.testing.expectEqual(@as(u32, 1), halvedSide(1));
+        try std.testing.expectEqual(@as(u32, 2), halvedSide(5));
+    }
+};
+
 pub const gltf = struct {
     const std_mod = std;
     const types_mod = types;
@@ -12160,10 +13146,26 @@ pub const gltf = struct {
         try std_mod.testing.expectError(Error.MalformedJson, readAccessor(u16, ta, d, acc));
     }
 
-    fn parseGlb(gpa: std_mod.mem.Allocator, bytes: []const u8) Error!Data {
+    /// A GLB's chunks: its JSON, and its BIN when it has one.
+    const GlbChunks = struct {
+        json: []const u8,
+        bin: ?[]const u8,
+    };
+
+    /// glTF's chunk types: the JSON's and the BIN's.
+    const json_chunk_type: u32 = 0x4E4F534A;
+    const bin_chunk_type: u32 = 0x004E4942;
+
+    /// `bytes` - a GLB, glTF's binary container - split into its chunks: a 12-byte header (the magic "glTF", version
+    /// 2, the length), the JSON chunk, then the BIN chunk if there is one.
+    fn splitGlb(bytes: []const u8) Error!GlbChunks {
         // GLB header: magic (4) + version (4) + length (4) = 12 bytes.
         if (bytes.len < 12) {
             return Error.TruncatedFile;
+        }
+        const is_glb: bool = std_mod.mem.eql(u8, bytes[0..4], "glTF");
+        if (!is_glb) {
+            return Error.InvalidMagic;
         }
         const version = std_mod.mem.readInt(u32, bytes[4..8], .little);
         if (version != 2) {
@@ -12179,8 +13181,8 @@ pub const gltf = struct {
             return Error.TruncatedFile;
         }
         const json_chunk_len = std_mod.mem.readInt(u32, bytes[12..16], .little);
-        const json_chunk_type = std_mod.mem.readInt(u32, bytes[16..20], .little);
-        if (json_chunk_type != 0x4E4F534A) {
+        const json_chunk_type_found = std_mod.mem.readInt(u32, bytes[16..20], .little);
+        if (json_chunk_type_found != json_chunk_type) {
             return Error.InvalidMagic;
         }
         if (20 + json_chunk_len > bytes.len) {
@@ -12196,7 +13198,7 @@ pub const gltf = struct {
         if (after_json + 8 <= bytes.len) {
             const bin_len = std_mod.mem.readInt(u32, bytes[after_json..][0..4], .little);
             const bin_type = std_mod.mem.readInt(u32, bytes[after_json + 4 ..][0..4], .little);
-            if (bin_type == 0x004E4942) { // "BIN\0"
+            if (bin_type == bin_chunk_type) { // "BIN\0"
                 const bin_start: usize = after_json + 8;
                 if (bin_start + bin_len <= bytes.len) {
                     bin_chunk = bytes[bin_start .. bin_start + bin_len];
@@ -12204,7 +13206,305 @@ pub const gltf = struct {
             }
         }
 
-        return parseJsonWithBin(gpa, json_bytes, bin_chunk);
+        return .{ .json = json_bytes, .bin = bin_chunk };
+    }
+
+    fn parseGlb(gpa: std_mod.mem.Allocator, bytes: []const u8) Error!Data {
+        const chunks: GlbChunks = try splitGlb(bytes);
+        return parseJsonWithBin(gpa, chunks.json, chunks.bin);
+    }
+
+    // ------------------------------------------------------------------------
+    // Baking: a GLB's images made smaller and everything else as it was - the asset pipeline's model kind
+    // (tools/bake_model.zig, helmet_maps_plan.md M2). No page bakes.
+    // ------------------------------------------------------------------------
+
+    /// How `bakeImages` makes a model's images smaller.
+    pub const ImageBake = struct {
+        /// The longest edge an image keeps, in texels: one longer is halved - a box filter at 2:1 - until it fits.
+        map_edge: u32,
+        /// The quality its JPEGs are written at (`jpeg.EncodeOptions.quality`, 1 to 100).
+        quality: u8 = 90,
+    };
+
+    pub const BakeError = Error || jpeg.Error || jpeg.EncodeError || png.Error || png.EncodeError || error{
+        /// A `map_edge` of 0: no image fits it.
+        UnsupportedMapEdge,
+    };
+
+    /// A GLB of `json` and `bin`, each chunk padded to 4 bytes - the JSON with spaces, the BIN with zeros - from
+    /// `gpa`, the caller's.
+    fn writeGlb(gpa: Allocator, json: []const u8, bin: []const u8) Allocator.Error![]u8 {
+        const json_padded: usize = std_mod.mem.alignForward(usize, json.len, 4);
+        const bin_padded: usize = std_mod.mem.alignForward(usize, bin.len, 4);
+        const total: usize = 12 + 8 + json_padded + 8 + bin_padded;
+        const out: []u8 = try gpa.alloc(u8, total);
+        @memcpy(out[0..4], "glTF");
+        std_mod.mem.writeInt(u32, out[4..8], 2, .little);
+        std_mod.mem.writeInt(u32, out[8..12], _u32(total), .little);
+        std_mod.mem.writeInt(u32, out[12..16], _u32(json_padded), .little);
+        std_mod.mem.writeInt(u32, out[16..20], json_chunk_type, .little);
+        @memcpy(out[20..][0..json.len], json);
+        @memset(out[20 + json.len ..][0 .. json_padded - json.len], ' ');
+        const bin_header: usize = 20 + json_padded;
+        std_mod.mem.writeInt(u32, out[bin_header..][0..4], _u32(bin_padded), .little);
+        std_mod.mem.writeInt(u32, out[bin_header + 4 ..][0..4], bin_chunk_type, .little);
+        @memcpy(out[bin_header + 8 ..][0..bin.len], bin);
+        @memset(out[bin_header + 8 + bin.len ..][0 .. bin_padded - bin.len], 0);
+        return out;
+    }
+
+    /// `value` as a whole number: its digits, as std.json keeps them with `parse_numbers` off, or an integer put there
+    /// since. Null for anything else, a negative number included.
+    fn jsonWhole(value: ?std_mod.json.Value) ?usize {
+        const known: std_mod.json.Value = value orelse return null;
+        return switch (known) {
+            .integer => |integer| if (integer >= 0) _usize(integer) else null,
+            .number_string => |digits| std_mod.fmt.parseInt(usize, digits, 10) catch null,
+            else => null,
+        };
+    }
+
+    /// The items of `value` when it is an array; none otherwise.
+    fn jsonItems(value: ?std_mod.json.Value) []const std_mod.json.Value {
+        const known: std_mod.json.Value = value orelse return &.{};
+        return if (known == .array) known.array.items else &.{};
+    }
+
+    /// The image a material's texture reference shows: `texture_info` is `{ "index": n }`, the image
+    /// `textures[n].source`.
+    fn textureImage(textures: []const std_mod.json.Value, texture_info: ?std_mod.json.Value) ?usize {
+        const info: std_mod.json.Value = texture_info orelse return null;
+        if (info != .object) {
+            return null;
+        }
+        const texture_index: usize = jsonWhole(info.object.get("index")) orelse return null;
+        if (texture_index >= textures.len or textures[texture_index] != .object) {
+            return null;
+        }
+        return jsonWhole(textures[texture_index].object.get("source"));
+    }
+
+    /// What a material shows an image as: its base colour or its emissive map - colour, sRGB-encoded - or data, whose
+    /// channels are values: a normal map, metallic/roughness, occlusion.
+    const ImageRole = enum { base_colour, emissive, data };
+
+    /// The roles a model's materials show one image in.
+    const ImageUse = struct {
+        base_colour: bool = false,
+        emissive: bool = false,
+        data: bool = false,
+
+        /// The roles of `use` and `other` together: an image shown two ways is baked for both.
+        fn merged(use: ImageUse, other: ImageUse) ImageUse {
+            return .{
+                .base_colour = use.base_colour or other.base_colour,
+                .emissive = use.emissive or other.emissive,
+                .data = use.data or other.data,
+            };
+        }
+    };
+
+    fn markImage(
+        uses: []ImageUse,
+        textures: []const std_mod.json.Value,
+        texture_info: ?std_mod.json.Value,
+        role: ImageRole,
+    ) void {
+        const image_index: usize = textureImage(textures, texture_info) orelse return;
+        if (image_index >= uses.len) {
+            return;
+        }
+        switch (role) {
+            .base_colour => uses[image_index].base_colour = true,
+            .emissive => uses[image_index].emissive = true,
+            .data => uses[image_index].data = true,
+        }
+    }
+
+    /// How `document`'s materials use each of its `image_count` images, by image: the core glTF references only - an
+    /// image an extension shows is in none, and is written as data is.
+    fn imageUses(
+        arena: Allocator,
+        document: std_mod.json.ObjectMap,
+        image_count: usize,
+    ) Allocator.Error![]ImageUse {
+        const uses: []ImageUse = try arena.alloc(ImageUse, image_count);
+        @memset(uses, .{});
+        const textures: []const std_mod.json.Value = jsonItems(document.get("textures"));
+        for (jsonItems(document.get("materials"))) |material_value| {
+            if (material_value != .object) {
+                continue;
+            }
+            const material: std_mod.json.ObjectMap = material_value.object;
+            markImage(uses, textures, material.get("emissiveTexture"), .emissive);
+            markImage(uses, textures, material.get("normalTexture"), .data);
+            markImage(uses, textures, material.get("occlusionTexture"), .data);
+            const metal_rough: std_mod.json.Value = material.get("pbrMetallicRoughness") orelse continue;
+            if (metal_rough != .object) {
+                continue;
+            }
+            markImage(uses, textures, metal_rough.object.get("baseColorTexture"), .base_colour);
+            markImage(uses, textures, metal_rough.object.get("metallicRoughnessTexture"), .data);
+        }
+        return uses;
+    }
+
+    /// An image's RGBA8 pixels, from the allocator its maker was given.
+    const Pixels = struct {
+        pixels: []u8,
+        width: u32,
+        height: u32,
+    };
+
+    /// The chroma a JPEG keeps for `use`: halved for a base colour alone - a picture's colour, which keeps well at half
+    /// the resolution - and full for every other: an emissive map's thin lights lost 18.5 of their saturation at half
+    /// (helmet_maps_plan.md, Dec 20; Simon: "we go with quality"), and a map of values is no colour at all.
+    fn chromaFor(use: ImageUse) jpeg.Chroma {
+        const is_base_colour_only: bool = use.base_colour and !use.emissive and !use.data;
+        return if (is_base_colour_only) .halved else .full;
+    }
+
+    /// How an image's values are encoded, for `use`: glTF's colour maps - a base colour, an emissive map - are sRGB,
+    /// every other map holds values (`rgba8.Encoding`); an image shown both ways is taken as values.
+    fn encodingFor(use: ImageUse) rgba8.Encoding {
+        const is_colour_only: bool = (use.base_colour or use.emissive) and !use.data;
+        return if (is_colour_only) .srgb else .linear;
+    }
+
+    /// One image's bytes made smaller as `bake` says: decoded, halved until its longest edge fits `bake.map_edge`
+    /// (`rgba8.halve`: a colour map in linear light, each side rounded down), and written again in its own format - a
+    /// JPEG with the chroma its `use` asks for, a PNG as PNG. `original` itself when it fits already and is not a
+    /// progressive JPEG, and when it is neither JPEG nor PNG. The bytes written are from `arena`.
+    fn bakeImage(
+        gpa: Allocator,
+        arena: Allocator,
+        original: []const u8,
+        bake: ImageBake,
+        use: ImageUse,
+    ) BakeError![]const u8 {
+        const is_png: bool = original.len >= png.png_signature.len and
+            std_mod.mem.eql(u8, original[0..png.png_signature.len], &png.png_signature);
+        const is_jpeg: bool = jpeg.isJpeg(original);
+        if (!is_png and !is_jpeg) {
+            return original;
+        }
+        var image: Pixels = if (is_png) png_image: {
+            const decoded: png.Image = try png.decode(gpa, original);
+            break :png_image .{ .pixels = decoded.pixels, .width = decoded.width, .height = decoded.height };
+        } else jpeg_image: {
+            const decoded: jpeg.Image = try jpeg.decode(gpa, original);
+            break :jpeg_image .{ .pixels = decoded.pixels, .width = decoded.width, .height = decoded.height };
+        };
+        defer gpa.free(image.pixels);
+        const fits: bool = @max(image.width, image.height) <= bake.map_edge;
+        const is_progressive: bool = is_jpeg and jpeg.isProgressive(original);
+        if (fits and !is_progressive) {
+            return original;
+        }
+        while (@max(image.width, image.height) > bake.map_edge) {
+            const half_width: u32 = rgba8.halvedSide(image.width);
+            const half_height: u32 = rgba8.halvedSide(image.height);
+            const half_pixels: []u8 = try gpa.alloc(u8, _usize(half_width) * _usize(half_height) * 4);
+            rgba8.halve(image.pixels, image.width, image.height, encodingFor(use), half_pixels);
+            gpa.free(image.pixels);
+            image = .{ .pixels = half_pixels, .width = half_width, .height = half_height };
+        }
+        if (is_png) {
+            return png.encode(arena, image.pixels, image.width, image.height);
+        }
+        return jpeg.encode(arena, image.pixels, image.width, image.height, .{
+            .quality = bake.quality,
+            .chroma = chromaFor(use),
+        });
+    }
+
+    /// `glb` with its images made smaller as `bake` says (`bakeImage`): a JPEG its materials show only as a base colour
+    /// keeps its chroma halved (4:2:0), every other gets it full (4:4:4) - an emissive map's thin lights lose their
+    /// colour at half, and normals, metallic/roughness and occlusion are values, not colour (`chromaFor`). The JSON's
+    /// every other value is as it was, each number as its own text, and so is the BIN's every other byte: the BIN is
+    /// laid out again, its views in their order, each one 4-byte aligned, and the views' offsets and lengths and the
+    /// buffer's length are written to match. A GLB from `gpa`, the caller's.
+    pub fn bakeImages(gpa: Allocator, glb: []const u8, bake: ImageBake) BakeError![]u8 {
+        if (bake.map_edge == 0) {
+            return error.UnsupportedMapEdge;
+        }
+        const chunks: GlbChunks = try splitGlb(glb);
+        const bin: []const u8 = chunks.bin orelse return Error.MissingRequiredField;
+        var arena_state: std_mod.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        const arena: Allocator = arena_state.allocator();
+        var root: std_mod.json.Value = std_mod.json.parseFromSliceLeaky(std_mod.json.Value, arena, chunks.json, .{
+            .parse_numbers = false,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return Error.OutOfMemory,
+            else => return Error.MalformedJson,
+        };
+        if (root != .object) {
+            return Error.MalformedJson;
+        }
+        const document: *std_mod.json.ObjectMap = &root.object;
+        const views_value: *std_mod.json.Value = document.getPtr("bufferViews") orelse
+            return Error.MissingRequiredField;
+        if (views_value.* != .array) {
+            return Error.MalformedJson;
+        }
+        const views: []std_mod.json.Value = views_value.array.items;
+        const images: []const std_mod.json.Value = jsonItems(document.get("images"));
+        const uses: []ImageUse = try imageUses(arena, document.*, images.len);
+        // Each view's use, from the images in it: two images in one view share its bake.
+        const view_uses: []?ImageUse = try arena.alloc(?ImageUse, views.len);
+        @memset(view_uses, null);
+        for (images, uses) |image_value, use| {
+            if (image_value != .object) {
+                continue;
+            }
+            const view_index: usize = jsonWhole(image_value.object.get("bufferView")) orelse continue;
+            if (view_index >= views.len) {
+                return Error.MalformedJson;
+            }
+            const known: ImageUse = view_uses[view_index] orelse .{};
+            view_uses[view_index] = known.merged(use);
+        }
+
+        var new_bin: ArrayList(u8) = .empty;
+        for (views, view_uses) |*view_value, view_use| {
+            if (view_value.* != .object) {
+                return Error.MalformedJson;
+            }
+            const view: *std_mod.json.ObjectMap = &view_value.object;
+            const buffer_index: usize = jsonWhole(view.get("buffer")) orelse return Error.MissingRequiredField;
+            const is_in_bin: bool = buffer_index == 0;
+            if (!is_in_bin) {
+                continue;
+            }
+            const offset: usize = jsonWhole(view.get("byteOffset")) orelse 0;
+            const byte_length: usize = jsonWhole(view.get("byteLength")) orelse return Error.MissingRequiredField;
+            const view_fits_bin: bool = offset <= bin.len and byte_length <= bin.len - offset;
+            if (!view_fits_bin) {
+                return Error.TruncatedFile;
+            }
+            const original: []const u8 = bin[offset..][0..byte_length];
+            const bytes: []const u8 = if (view_use) |use|
+                try bakeImage(gpa, arena, original, bake, use)
+            else
+                original;
+            const aligned_offset: usize = std_mod.mem.alignForward(usize, new_bin.items.len, 4);
+            try new_bin.appendNTimes(arena, 0, aligned_offset - new_bin.items.len);
+            try new_bin.appendSlice(arena, bytes);
+            try view.put(arena, "byteOffset", .{ .integer = _i64(aligned_offset) });
+            try view.put(arena, "byteLength", .{ .integer = _i64(bytes.len) });
+        }
+        const buffers_value: *std_mod.json.Value = document.getPtr("buffers") orelse return Error.MissingRequiredField;
+        const has_first_buffer: bool = buffers_value.* == .array and buffers_value.array.items.len > 0 and
+            buffers_value.array.items[0] == .object;
+        if (!has_first_buffer) {
+            return Error.MissingRequiredField;
+        }
+        const first_buffer: *std_mod.json.ObjectMap = &buffers_value.array.items[0].object;
+        try first_buffer.put(arena, "byteLength", .{ .integer = _i64(new_bin.items.len) });
+        const json: []u8 = try std_mod.json.Stringify.valueAlloc(arena, root, .{});
+        return writeGlb(gpa, json, new_bin.items);
     }
 
     test "gltf.parse rejects empty input" {
@@ -12307,6 +13607,120 @@ pub const gltf = struct {
         try std_mod.testing.expectEqual(@as(usize, 4), doc.buffers[0].byte_length);
         try std_mod.testing.expect(doc.buffers[0].data != null);
         try std_mod.testing.expectEqualSlices(u8, &bin_payload, doc.buffers[0].data.?);
+    }
+
+    /// Three positions for the bake's test model.
+    const bake_test_positions = [9]f32{ 0, 0, 0, 1.5, 0, 0, 0, 2.25, -3.125 };
+
+    /// The bake's test model's JSON, in std.json's own minified spelling - its accessor's bounds spelled as no number
+    /// written again would be (`1.50`, `2.25e0`). Its holes: the buffer's length, then each image view's offset and
+    /// length.
+    const bake_test_json: []const u8 = "{{\"asset\":{{\"version\":\"2.0\"}},\"buffers\":[{{\"byteLength\":{d}}}]," ++
+        "\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}}," ++
+        "{{\"buffer\":0,\"byteOffset\":{d},\"byteLength\":{d}}}," ++
+        "{{\"buffer\":0,\"byteOffset\":{d},\"byteLength\":{d}}}]," ++
+        "\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"," ++
+        "\"min\":[0,0,-3.125],\"max\":[1.50,2.25e0,0]}}]," ++
+        "\"images\":[{{\"bufferView\":1,\"mimeType\":\"image/jpeg\"}}," ++
+        "{{\"bufferView\":2,\"mimeType\":\"image/jpeg\"}}]," ++
+        "\"textures\":[{{\"source\":0}},{{\"source\":1}}]," ++
+        "\"materials\":[{{\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":0}}}}," ++
+        "\"normalTexture\":{{\"index\":1}}}}]}}";
+
+    /// The bake's test model: three positions, then the encoder's 64 x 48 test picture twice as JPEG - a base colour
+    /// (4:2:0) and a normal map (4:4:4) - each view 4-byte aligned. From `gpa`, the caller's.
+    fn bakeTestGlb(gpa: Allocator) ![]u8 {
+        const picture: []u8 = try jpeg.encodeTestPicture(gpa, 64, 48);
+        defer gpa.free(picture);
+        const colour_jpeg: []u8 = try jpeg.encode(gpa, picture, 64, 48, .{ .quality = 90, .chroma = .halved });
+        defer gpa.free(colour_jpeg);
+        const normal_jpeg: []u8 = try jpeg.encode(gpa, picture, 64, 48, .{ .quality = 90, .chroma = .full });
+        defer gpa.free(normal_jpeg);
+        var bin: ArrayList(u8) = .empty;
+        defer bin.deinit(gpa);
+        try bin.appendSlice(gpa, std_mod.mem.sliceAsBytes(&bake_test_positions));
+        const colour_offset: usize = bin.items.len;
+        try bin.appendSlice(gpa, colour_jpeg);
+        try bin.appendNTimes(gpa, 0, std_mod.mem.alignForward(usize, bin.items.len, 4) - bin.items.len);
+        const normal_offset: usize = bin.items.len;
+        try bin.appendSlice(gpa, normal_jpeg);
+        const json: []u8 = try std_mod.fmt.allocPrint(gpa, bake_test_json, .{
+            bin.items.len,
+            colour_offset,
+            colour_jpeg.len,
+            normal_offset,
+            normal_jpeg.len,
+        });
+        defer gpa.free(json);
+        return writeGlb(gpa, json, bin.items);
+    }
+
+    test "gltf.bakeImages: a model whose images already fit comes back byte for byte" {
+        const ta: Allocator = std_mod.testing.allocator;
+        const source: []u8 = try bakeTestGlb(ta);
+        defer ta.free(source);
+        const baked: []u8 = try bakeImages(ta, source, .{ .map_edge = 64 });
+        defer ta.free(baked);
+        try std_mod.testing.expectEqualSlices(u8, source, baked);
+    }
+
+    test "gltf.bakeImages: maps halved to the edge, colour 4:2:0 and data 4:4:4, every other byte and number kept" {
+        const ta: Allocator = std_mod.testing.allocator;
+        const source: []u8 = try bakeTestGlb(ta);
+        defer ta.free(source);
+        const baked: []u8 = try bakeImages(ta, source, .{ .map_edge = 32 });
+        defer ta.free(baked);
+        const chunks: GlbChunks = try splitGlb(baked);
+        try std_mod.testing.expect(std_mod.mem.indexOf(u8, chunks.json, "\"max\":[1.50,2.25e0,0]") != null);
+        var document: Data = try parse(ta, baked);
+        defer document.deinit();
+        const bin: []const u8 = document.buffers[0].data.?;
+        const positions_view: BufferView = document.buffer_views[0];
+        const positions_bytes: []const u8 = bin[positions_view.byte_offset..][0..positions_view.byte_length];
+        try std_mod.testing.expectEqualSlices(u8, std_mod.mem.sliceAsBytes(&bake_test_positions), positions_bytes);
+        const last_view: BufferView = document.buffer_views[2];
+        try std_mod.testing.expectEqual(last_view.byte_offset + last_view.byte_length, document.buffers[0].byte_length);
+        // The base colour's luma sampled 2 x 2 (its chroma halved), the normal map's 1 x 1 (its chroma full).
+        const luma_samplings = [2]u8{ 0x22, 0x11 };
+        for (document.images, luma_samplings) |image, luma_sampling| {
+            const view: BufferView = document.buffer_views[image.buffer_view.?];
+            try std_mod.testing.expect(view.byte_offset % 4 == 0);
+            const image_bytes: []const u8 = bin[view.byte_offset..][0..view.byte_length];
+            const decoded: jpeg.Image = try jpeg.decode(ta, image_bytes);
+            defer decoded.deinit(ta);
+            try std_mod.testing.expectEqual(@as(u32, 32), decoded.width);
+            try std_mod.testing.expectEqual(@as(u32, 24), decoded.height);
+            // The frame header: FF C0 (baseline), its length, the precision, height and width, the component count,
+            // then the luma's id and its sampling.
+            const frame_at: usize = jpeg.frameHeaderAt(image_bytes).?;
+            try std_mod.testing.expectEqual(@as(u8, 0xC0), image_bytes[frame_at + 1]);
+            try std_mod.testing.expectEqual(luma_sampling, image_bytes[frame_at + 11]);
+        }
+    }
+
+    test "gltf.bakeImages' rules: only a base colour keeps its chroma halved, and both colour maps average in light" {
+        const base_colour: ImageUse = .{ .base_colour = true };
+        const emissive: ImageUse = .{ .emissive = true };
+        const normal: ImageUse = .{ .data = true };
+        const base_colour_and_normal: ImageUse = base_colour.merged(normal);
+        try std_mod.testing.expectEqual(jpeg.Chroma.halved, chromaFor(base_colour));
+        try std_mod.testing.expectEqual(jpeg.Chroma.full, chromaFor(emissive));
+        try std_mod.testing.expectEqual(jpeg.Chroma.full, chromaFor(normal));
+        try std_mod.testing.expectEqual(jpeg.Chroma.full, chromaFor(base_colour_and_normal));
+        try std_mod.testing.expectEqual(rgba8.Encoding.srgb, encodingFor(base_colour));
+        try std_mod.testing.expectEqual(rgba8.Encoding.srgb, encodingFor(emissive));
+        try std_mod.testing.expectEqual(rgba8.Encoding.linear, encodingFor(normal));
+        try std_mod.testing.expectEqual(rgba8.Encoding.linear, encodingFor(base_colour_and_normal));
+    }
+
+    test "gltf.bakeImages: refuses a map edge of 0, and a model with no buffer views" {
+        const ta: Allocator = std_mod.testing.allocator;
+        const source: []u8 = try bakeTestGlb(ta);
+        defer ta.free(source);
+        try std_mod.testing.expectError(error.UnsupportedMapEdge, bakeImages(ta, source, .{ .map_edge = 0 }));
+        const viewless: []u8 = try writeGlb(ta, "{\"asset\":{\"version\":\"2.0\"}}", &.{});
+        defer ta.free(viewless);
+        try std_mod.testing.expectError(Error.MissingRequiredField, bakeImages(ta, viewless, .{ .map_edge = 32 }));
     }
 
     test "gltf.parseJson: bufferViews populated" {

@@ -1005,7 +1005,7 @@ fn lastDofOf(m: *const Model, body: u32) u32 {
 
 <pre><code class="zig">            const ndof: u32 = j.kind.dofCount();
             for (0..ndof) |k| {
-                const d: u32 = dof_n + @as(u32, @intCast(k));
+                const d: u32 = dof_n + _u32(k);
                 m.dof_body[d] = bi;
                 m.dof_joint[d] = jnt_n;
                 m.dof_parent[d] = prev_dof;
@@ -1657,8 +1657,8 @@ fn quotaFor(comptime spec: ModelSpec) u32 {
     var names: u32 = 0;
     var parts: u32 = 0;
     for (spec.bodies) |b| {
-        names += 1 + @as(u32, @intCast(b.joints.len + b.sites.len));
-        parts += @as(u32, @intCast(b.joints.len + b.sites.len + b.geoms.len));
+        names += 1 + _u32(b.joints.len + b.sites.len);
+        parts += _u32(b.joints.len + b.sites.len + b.geoms.len);
     }
     const bodies: u32 = @intCast(spec.bodies.len);
     // name-uniqueness is quadratic; everything else is linear in the parts.
@@ -2378,7 +2378,7 @@ pub inline fn velocityThroughJoint(
         var a: Motion = cacc[m.body_parent[bi]];
         const dof_adr: u32 = m.body_first_dof[bi];
         for (0..m.body_dof_count[bi]) |k| {
-            const dof: u32 = dof_adr + @as(u32, @intCast(k));
+            const dof: u32 = dof_adr + _u32(k);
             // The moving-axis term: even at constant joint velocity, a rotating axis
             // accelerates whatever is attached to it.
             a = a.add(d.dof_axis_rates[dof].scale(d.joint_velocities[dof]));

@@ -108,8 +108,9 @@ const drecon_bodies = geno.drecon_bodies;
 // Not part of it (see `robot_track.Task`): the action scale, which is each learner's (`student_scale`,
 // `supertrack_action_scale`), and a run's sizes, episode cap and seed.
 
-/// The motions a run on Geno can train. `getup` and `dance` are both the baked dance clip, getting up from the floor
-/// first or not. The others are SEVERAL clips at once, each character keeping one of them
+/// The motions a run on Geno can train. `getup` is LAFAN1's whole fall and get-up take alone, `dance` the baked dance
+/// clip (until Dec 20 the trainer gave `getup` the dance under the get-up's label, and this said "getting up from the
+/// floor first", which no code did). The others are SEVERAL clips at once, each character keeping one of them
 /// (`robot_track.ClipAssignment`): `dance_and_getup` the dance and LAFAN1's whole fall and get-up take (18 s of
 /// standing, falling, lying and getting up again); `one_minute` those two, 11 s of walking and 11 s of running - sixty
 /// seconds of motion. Several clips are SuperTrack's: PPO and EfficientTDMPC train one, and a run asking them for
@@ -131,8 +132,8 @@ pub const GenoMotion = enum {
     }
 
     /// The motion's clips, as every judgement and probe line names them - in the order the trainer holds Geno's
-    /// clips (the dance, the get-up, walking, running), so a motion's clips are the first of them. One label: one
-    /// clip.
+    /// clips (the dance, the get-up, walking, running); where each sits among the four is `clipPlaces`. One label:
+    /// one clip.
     pub fn clipLabels(motion: GenoMotion) []const []const u8 {
         return switch (motion) {
             .getup => &.{"get-up"},
@@ -156,10 +157,12 @@ pub const GenoMotion = enum {
     }
 
     /// What the motion's networks are trained for, carried in their weights file (`ppo_track.Options.tag`): a file
-    /// for another motion is refused. The two one-clip motions share the dance clip, and so one tag.
+    /// for another motion is refused. The get-up's is its own since Dec 20, when it became the get-up take - until
+    /// then it shared the dance's, the trainer giving it the dance.
     pub fn tag(motion: GenoMotion) u32 {
         return switch (motion) {
-            .getup, .dance => 3,
+            .getup => 6,
+            .dance => 3,
             .dance_and_getup => 4,
             .one_minute => 5,
         };
@@ -19160,4 +19163,14 @@ test "robot_lab: each motion's clips are where its labels say among Geno's four 
         }
     }
     try expectEqual(@as(usize, 1), GenoMotion.getup.clipPlaces()[0]);
+}
+
+test "robot_lab: no two motions share a weights file's tag - a file for another motion is refused" {
+    const field_names = @typeInfo(GenoMotion).@"enum".field_names;
+    inline for (field_names, 0..) |name, index| {
+        inline for (field_names[index + 1 ..]) |other_name| {
+            const tags_differ: bool = @field(GenoMotion, name).tag() != @field(GenoMotion, other_name).tag();
+            try expect(tags_differ);
+        }
+    }
 }

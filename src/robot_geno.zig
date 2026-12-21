@@ -2456,6 +2456,11 @@ pub const LimpFall = struct {
     tumble_spread: f32 = 1.5,
     seconds: f32 = 4,
     window_frames: usize = 90,
+    /// Where given, the fall KEPT IN THE JOINTS' RANGES: after every step each hinge put back inside its range and each
+    /// ball inside its rotation box (`rbt.clampHinges`, `rbt.clampBalls`), so the body settles as it can lie. Left
+    /// free, a limp Geno's balls turn as they please: a fall twisted 20 to 23 of them out of their boxes, up to
+    /// 3.5 rad - a pose no body holds (Dec 20). Null: the joints' own ranges and damping alone.
+    boxes: ?[]const ?rbt.RotationBox = null,
 };
 
 /// A LIMP FALL - a lying pose no actor made, the kind a perturbed body ends in. Geno is set at frame `frame` of `clip`
@@ -2516,6 +2521,10 @@ pub fn limpFall(
             try rbt.pushFloorContacts(model, data, ground);
             @memset(data.applied_joint_forces, 0);
             rbt.step(model, data);
+            if (fall.boxes) |boxes| {
+                rbt.clampHinges(model, data.joint_positions);
+                rbt.clampBalls(model, boxes, data.joint_positions);
+            }
             rbt.kinematics(model, data);
             rbt.comPos(model, data);
             rbt.crb(model, data);

@@ -9,8 +9,9 @@
 //!      application code, not presentation.
 //!   4. No webfont fetched: a documentation page needs nothing from the network.
 //!   5. No id used twice in a page: an anchor two headings share sends every link to the first.
-//!   6. The landing page reaches every page: readme.html links every other published page, and no `.html` page that
-//!      is not published - so a new page cannot go unlisted, and a moved one cannot leave a dead link behind.
+//!   6. The landing pages reach every page: readme.html - and its second version, readmev2.html, while it is built
+//!      beside it - links every other published page but the other landing page, and no `.html` page that is not
+//!      published - so a new page cannot go unlisted, and a moved one cannot leave a dead link behind.
 //!   7. Every `<pre>` closes before the next one opens: a block left open makes the rest of the page one
 //!      preformatted block - its prose unwrapped, its headings and figures inside it.
 //!
@@ -43,8 +44,10 @@ const marker: []const u8 = "<!--docfmt:style-->";
 
 /// index.html's <script> is the gallery's manifest-driven filter and search -
 /// application code that happens to live in a page this gate covers.  Named
-/// here so the exception is visible rather than implied.
-const script_ok = [_][]const u8{"index.html"};
+/// here so the exception is visible rather than implied.  readmev2.html's is
+/// its demo loader, Zig made JavaScript by c2js (src/web/demo_loader.zig),
+/// loaded from beside the page.
+const script_ok = [_][]const u8{ "index.html", "readmev2.html" };
 
 fn scriptAllowed(path: []const u8) bool {
     for (script_ok) |name| {
@@ -81,8 +84,19 @@ fn pageOf(arg: []const u8) Page {
     return .{ .name = basename(arg), .path = arg };
 }
 
-/// The page every other is reached from.
-const landing_page: []const u8 = "readme.html";
+/// The pages every other is reached from: the landing page, and its second version while it is built beside it
+/// (src/notes/readmev2_plan.md, D8) - which goes from this list when it becomes readme.html.
+const landing_pages = [_][]const u8{ "readme.html", "readmev2.html" };
+
+/// Whether the page published as `name` is a landing page.
+fn isLandingPage(name: []const u8) bool {
+    for (landing_pages) |landing_name| {
+        if (eql(u8, landing_name, name)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /// Whether `landing` links the page published as `name`: an `href` to it, alone or with an anchor.
 fn linksPage(landing: []const u8, name: []const u8) bool {
@@ -93,6 +107,24 @@ fn linksPage(landing: []const u8, name: []const u8) bool {
     }
     const anchored: []const u8 = bufPrint(&buffer, "href=\"{s}#", .{name}) catch return false;
     return indexOf(u8, landing, anchored) != null;
+}
+
+/// The published pages `landing` has no link to, in order - the landing pages aside: neither has to link the other.
+fn unreachedPages(
+    gpa: Allocator,
+    landing: []const u8,
+    published: []const Page,
+) ![]const []const u8 {
+    var unreached: ArrayList([]const u8) = .empty;
+    for (published) |page| {
+        if (isLandingPage(page.name)) {
+            continue;
+        }
+        if (!linksPage(landing, page.name)) {
+            try unreached.append(gpa, page.name);
+        }
+    }
+    return unreached.items;
 }
 
 /// The relative links from `landing` to `.html` pages that are not published, in order.
@@ -210,7 +242,7 @@ pub fn main(init: std.process.Init) !void {
     var failures: usize = 0;
     var checked: usize = 0;
     var pages: ArrayList(Page) = .empty;
-    var landing_source: ?[]const u8 = null;
+    var landing_sources: [landing_pages.len]?[]const u8 = @splat(null);
 
     for (args.pages) |arg| {
         const page: Page = pageOf(arg);
@@ -222,8 +254,10 @@ pub fn main(init: std.process.Init) !void {
             continue;
         };
         checked += 1;
-        if (eql(u8, page.name, landing_page)) {
-            landing_source = src;
+        for (landing_pages, &landing_sources) |landing_name, *landing_source| {
+            if (eql(u8, page.name, landing_name)) {
+                landing_source.* = src;
+            }
         }
 
         const markers: usize = countOf(src, marker);
@@ -274,22 +308,18 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // 6. The landing page reaches every page, and no page that is not published.
-    if (landing_source) |landing| {
-        for (pages.items) |page| {
-            if (eql(u8, page.name, landing_page)) {
-                continue;
-            }
-            if (!linksPage(landing, page.name)) {
-                try w.print("doc-gate: {s} has no link to {s} - a published page no reader can reach\n", .{
-                    landing_page,
-                    page.name,
-                });
-                failures += 1;
-            }
+    // 6. Each landing page reaches every page, and no page that is not published.
+    for (landing_pages, landing_sources) |landing_name, landing_source| {
+        const landing: []const u8 = landing_source orelse continue;
+        for (try unreachedPages(gpa, landing, pages.items)) |page_name| {
+            try w.print("doc-gate: {s} has no link to {s} - a published page no reader can reach\n", .{
+                landing_name,
+                page_name,
+            });
+            failures += 1;
         }
         for (try unpublishedLinks(gpa, landing, pages.items)) |target| {
-            try w.print("doc-gate: {s} links {s}, which is not a published page\n", .{ landing_page, target });
+            try w.print("doc-gate: {s} links {s}, which is not a published page\n", .{ landing_name, target });
             failures += 1;
         }
     }
@@ -322,6 +352,22 @@ test "doc_gate: the landing page's links - every page reached, none dangling" {
     const dangling: []const []const u8 = try unpublishedLinks(arena.allocator(), landing, &published);
     try expect(dangling.len == 1);
     try expectEqualStrings("notes/c.html", dangling[0]);
+}
+
+test "doc_gate: a landing page need not link the other landing page, but must link every other page" {
+    const gpa: Allocator = testing_allocator;
+    var arena: ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const published = [_]Page{
+        pageOf("readme.html=src/web/readme.html"),
+        pageOf("readmev2.html=src/web/readmev2.html"),
+        pageOf("a.html=src/a.html"),
+        pageOf("b.html=src/b.html"),
+    };
+    const landing: []const u8 = "<a href=\"a.html\">a</a>";
+    const unreached: []const []const u8 = try unreachedPages(arena.allocator(), landing, &published);
+    try expect(unreached.len == 1);
+    try expectEqualStrings("b.html", unreached[0]);
 }
 
 test "doc_gate: a page argument carries its published name" {

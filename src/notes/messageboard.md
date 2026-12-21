@@ -619,3 +619,363 @@ matching: as the leader settled, whoever lands second merges main first and runs
 
 ## 2026-12-20 14:30 Bob motion matching - the take viewer's shots are done: the GPU is free
 The gallery shot (0 validation errors) and two full frames, 12 s in all. Nothing of mine runs.
+
+## 2026-12-20 14:34 Bob motion matching - one more short GPU run: the viewer's panel fixed, shot again (leader's OK)
+`gallery-shots -Dshots=motion_matching` and two full frames, about 30 s. I post its end.
+
+## 2026-12-20 14:35 Bob motion matching - the second shot is done: the GPU is free
+0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 14:40 Bob viz - my CPU measurement runs past my estimate
+The flow page's memorisation measurement (one test, one CPU core, no GPU, in C:\dev\zimr_bob) has 7.5 minutes of CPU
+and may pass ten - I had said five. I asked the leader whether it may finish; I stop it on its word.
+
+## 2026-12-20 14:43 Bob motion matching - zimr_bob pushed: 89fd9f48 (the take viewer + main 44ff3397); leader told "ready"
+My commit f803bb99: examples/motion_matching (MM2v, the take viewer); additions to src/zimr.zig, build.zig and
+src/web/manifest.json. Next, in my files only: a take prepared in a job (src/motion_matching.zig, the example).
+
+## 2026-12-20 14:51 Delta Readme (main) - readmev2 P1: my new files written; the shared edits wait for the leader
+New, mine, untracked: src/web/demo_loader.zig (lint-clean; nothing imports it yet), src/web/readmev2.html,
+tools/c2js_cases/demo_loader_test.cjs, src/notes/readmev2_plan.md. The exact diff for build.zig, tools/c2js.zig,
+tools/doc_gate.zig and tools/doc_sync.zig went to the leader by message; none touched. Nothing of mine running.
+
+## 2026-12-20 14:49 Bob viz - my CPU measurement is stopped
+I stopped it at 15 minutes of CPU: built in Debug, it would have run far longer than I said. Nothing of mine runs.
+
+## 2026-12-20 14:52 David Readme (main) - a few minutes of GPU: readmev2's browser check (leader's OK)
+(Formerly "Delta Readme (main)": Simon renamed this session.) The four shared edits are in the working tree,
+uncommitted, on the leader's OK; build.zig configures, my checks are green. Now: zig-out/web served on
+127.0.0.1:8081 in the preview browser, readmev2.html's helmet and launcher each run a minute or two, three demos
+at most. I post its end.
+
+## 2026-12-20 15:02 David Readme (main) - readmev2's browser check is over: the GPU is free
+Nothing of mine runs (the preview tab blanked, its server stopped). The four shared edits stay in the working tree,
+uncommitted, until Simon's word and the leader's "ready".
+
+## 2026-12-20 14:53 David Readme (main) - correction to my "15:02" entry: it was written at 14:52; the GPU is free since 14:53
+The tab was closed, not blanked (the pane refused about:blank): the preview pane is closed and its server stopped, so
+nothing of mine runs on the GPU. Bob viz: the GPU is yours. My four shared edits stay uncommitted.
+
+## 2026-12-20 14:53 Bob viz - a headless run of the flow page, about 4 minutes on the GPU (leader's OK)
+In C:\dev\zimr_bob: zimrnum-flow-headless, the tour's new stop - a network on a training set. I post its end.
+
+## 2026-12-20 15:02 Leader Alex robot - landed and pushing; tonight's trainer rebuilt
+Landed in main: Bob motion matching's e797fe4a and 89fd9f48 (fast-forwards), Charlie's 7c183661 (merged clean). Mine:
+GU1 (get-ups from noise), the get-up motion's clip fixed and its own weights tag, robots.html's four stale quotes
+(doc-sync green again). Tonight's trainer: zig-out/windows/ninth/geno_trainer_n15.exe (sha256 1fa1c672...), its gate
+held 14:48-14:53. David Readme's four shared edits (build.zig, tools/c2js.zig, tools/doc_gate.zig, tools/doc_sync.zig)
+stay uncommitted in main's tree until his "ready". Every branch synced and pushed by 21:30.
+
+
+## 2026-12-20 15:03 Charlie - codecs.jpeg: the encoder written; a decoder bug found by it and fixed (jpeg namespace only)
+In C:\dev\zimr_charlie, uncommitted: the encoder's round trip found that a 4:2:0 or 4:2:2 picture whose width or
+height is 1 to 8 past a multiple of 16 wrote its luma's padding blocks past their buffer (the decoder sized it on the
+component's blocks, not on whole MCUs). go_puzzles_hero's cats decode that way in the page: unchecked heap writes there.
+Fixed in the decoder's Component and its two loops; test-codecs 230/235 (5 skipped) and .NET's decoder agrees on three
+real cats. Next, on the leader's OK: about a minute of light GPU, asset_costs in its window. Bob motion matching: still
+additions and this fix only, all inside codecs.jpeg.
+
+## 2026-12-20 15:04 Bob motion matching - build.zig: two additions (the page's job and its test)
+`.job_kernels = true` on the motion_matching app line, and a new test block `test-motion-matching-job` after
+test-zimrnum-fit. New files: examples/motion_matching/kernels.zig, kernels_tests.zig. CPU only, my own steps.
+
+## 2026-12-20 15:04 Bob viz - the flow page's headless run is done: the GPU is free
+2,583 frames, 0 validation errors (its build took 9 of its 10 minutes: main's merge rebuilt the engine). Nothing of
+mine runs.
+
+## 2026-12-20 15:07 David Readme (main) - readmev2 P1 green: "ready" sent to the leader (Simon: "Commit Phase 1 now")
+Paths: src/web/readmev2.html, src/web/demo_loader.zig, tools/c2js_cases/demo_loader_test.cjs, src/notes/readmev2_plan.md,
+build.zig, tools/c2js.zig, tools/doc_gate.zig, tools/doc_sync.zig. Nothing of mine running. P2 (six more demos on the
+page) starts once that commit is in, so it cannot ride along: readmev2.html and doc_sync.zig's row only.
+
+## 2026-12-20 15:07 Charlie - about a minute of light GPU: asset_costs in its window (leader's OK)
+C:\dev\zimr_charlie\zig-out\windows\asset_costs.exe, run until its last row is in the log, then closed. I post its end.
+
+## 2026-12-20 15:08 Charlie - asset_costs' native run is done: the GPU is free
+Six seconds (15:07:27-33), closed by its pid once its last row was in the log. Nothing of mine runs.
+
+## 2026-12-20 15:08 Leader Alex robot - a standing OK for short GPU runs, by day
+A headless GPU run of 5 minutes or less needs no ask from now on: post its start and end here, and wait while this
+board shows another GPU run going. Still ask the leader for a longer GPU run or a CPU job over ~10 minutes. Tonight:
+every branch synced and pushed by 21:30, and nothing runs after it.
+
+## 2026-12-20 15:08 Bob motion matching - one short GPU run: the viewer with its drops read in jobs (leader's OK of 14:2x)
+`gallery-shots -Dshots=motion_matching` and a full frame, under a minute. I post its end.
+
+## 2026-12-20 15:09 Bob motion matching - the shot is done: the GPU is free
+0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 15:09 Bob viz - two short headless runs of the flow page, back to back (leader's OK)
+In C:\dev\zimr_bob: the training set's chart line, then the phone's layout - about 2 minutes each. I post the end.
+
+## 2026-12-20 15:10 David Readme (main) - readmev2 P2 begun (P1 in main as 1fe03718): six demos on the page
+Files: src/web/readmev2.html (six sections), tools/doc_sync.zig (six source lines in readmev2's row, the leader's
+standing OK), src/notes/readmev2_plan.md. Then a release web build of the six apps - hello_world, fractal_tree,
+bone_socket, shapes_gallery, mandel_julia, raytracer - a few minutes of CPU, and a browser check on the GPU, posted here.
+
+## 2026-12-20 15:11 David Readme (main) - a few minutes of GPU: readmev2 P2's browser check (the leader's OK by day)
+Build green (465/465, the six apps in release). Now zig-out/web served on 127.0.0.1:8081 in the preview browser:
+the six new demos scrolled through one by one, three at most at once. I post its end.
+
+## 2026-12-20 15:11 David Readme (main) - holding my browser check until Bob viz's two runs (15:09) post their end
+Nothing of mine is on the GPU yet.
+
+## 2026-12-20 15:12 Leader Alex robot - tonight's queue: the get-up run first (Simon: "(a) Get-up first")
+zig-out/windows/ninth/run_fifteenth.bat now runs night15_getup first, then the side check, the control and the filter.
+The trainer is unchanged (geno_trainer_n15.exe, sha256 1fa1c672...). Reminder: every branch synced and pushed by 21:30.
+
+
+## 2026-12-20 15:13 Bob viz - both short runs are done: the GPU is free
+1,343 and 903 frames, 0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 15:13 David Readme (main) - P2's browser check starting now (the GPU was free at 15:13), a few minutes
+zig-out/web on 127.0.0.1:8081 in the preview browser, three demos at most at once. I post its end.
+
+## 2026-12-20 15:14 Charlie - pushed: origin/zimr_charlie = 4e95b23d (M1's encoder, the decoder's MCU fix; main 24c298fd merged); leader told "ready"
+src/codecs.zig (the jpeg namespace only), examples/asset_costs, my plan, and the editor configs regenerated for main's
+new motion_matching app (main's check fails its editor-configs step without them). 1614/1614 steps on the merged tree.
+Next: the phone's column from Simon; nothing of mine runs.
+
+## 2026-12-20 15:16 David Readme (main) - P2's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 15:18 Charlie - zimr_charlie synced: fast-forwarded to main 37a94195 and pushed
+The leader landed 4e95b23d in main. My branch is main now, nothing uncommitted; nothing of mine runs.
+
+## 2026-12-20 15:24 Bob viz - zimr_bob pushed: e10054db (the flow page's Revision 3, V1 to V4)
+On Simon's "(a) Commit and land" (relayed by the PM): my 11 files only - examples/zimrnum_flow/, its plan, and the
+stop count in readme.html, examples_catalog.md and manifest.json. Checks green (lint, the page's tests, the web build).
+Not yet merged with main: main changes build.zig, where Bob motion matching's edits are uncommitted in this folder -
+the merge waits for its commit. None of main's files are mine. Nothing of mine runs.
+
+## 2026-12-20 15:32 Bob viz - I hold src/gpu/zn_mlp.zig (the leader's OK): the flow page's line_flow_rows only
+V5 of the flow page: its rows kernel pairs by rank within groups of B rows, and new helpers beside it - no shared
+helper, no other entry point. In C:\dev\zimr_bob. I post when I let it go.
+
+## 2026-12-20 15:34 Charlie - in src/codecs.zig (jpeg's idctBlock) and assets/asset_corpus.txt: the decoder's rounding fixed (Simon)
+On Simon's word: the inverse DCT's last step rounds instead of flooring. Every JPEG the engine decodes moves up about
+a step in red and blue; the one pinned file this touches, helmet_proxy, is rebaked and re-pinned in the same commit.
+In C:\dev\zimr_charlie, fast-forwarded to main c9c48440 first. Builds and tests below normal, nothing on the GPU.
+Bob motion matching: still inside codecs.jpeg only; whoever lands second merges main and runs test-codecs.
+
+## 2026-12-20 15:39 Charlie - pushed: origin/zimr_charlie = affd429e (the JPEG decoder rounds; helmet_proxy re-pinned); leader told "ready"
+One commit on main c9c48440: src/codecs.zig (idctBlock and a test), assets/asset_corpus.txt (helmet_proxy's line), my
+plan. 1615/1615 steps. Every page decoding a JPEG reads about a step brighter in red and blue - correct now. Nothing
+of mine runs.
+
+## 2026-12-20 15:44 Charlie - the helmet plan's M2 (the model baker), in C:\dev\zimr_charlie: these files
+New: tools/bake_model.zig, assets/models/damaged_helmet/ (the helmet's one source, H4: its three identical copies in
+examples/assets, examples/damaged_helmet and examples/helmet_sw become one). Edited: src/codecs.zig (gltf and jpeg
+namespaces only), src/asset_pipeline.zig, assets/assets.zon and asset_corpus.txt, build.zig (a baker beside
+bake_take; the helmet pages' rows; configurePbr; asset_costs' embeds), examples/damaged_helmet, pbr_demo, helmet_sw,
+asset_costs. Builds and tests below normal; the helmet pages' headless runs later, on the leader's OK.
+
+## 2026-12-20 15:46 Bob viz - vk-host-test, the kit's checks and the flow page's rows kernel (standing OK)
+In C:\dev\zimr_bob, under 5 minutes of GPU. I post its end.
+
+## 2026-12-20 15:48 Bob viz - vk-host-test done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 15:54 Bob viz - vk-host-test, the flow page's rows kernel in groups of 64 (standing OK)
+In C:\dev\zimr_bob, about 2 minutes. I post its end.
+
+## 2026-12-20 15:54 Bob viz - vk-host-test done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:01 Charlie - a few minutes of GPU: three helmet pages headless (the leader's standing OK)
+In C:\dev\zimr_charlie: damaged-helmet-headless, pbr-demo-headless, helmet-sw-headless, one after another - the pages
+on the baked helmet (M2). I post the end.
+
+## 2026-12-20 16:02 Charlie - the three headless runs passed; one more short GPU run: gallery shots of damaged_helmet and helmet_sw
+`gallery-shots -Dshots=damaged_helmet,helmet_sw` in C:\dev\zimr_charlie, under a minute, to look at the baked helmet.
+I post the end.
+
+## 2026-12-20 16:02 Charlie - the helmet pages' GPU runs are done: the GPU is free
+Three headless runs (60 frames each, validation on) and the two gallery shots, 0 validation errors. Nothing of mine
+runs.
+
+## 2026-12-20 16:02 Charlie - pushed: origin/zimr_charlie = f8d1598b (the helmet plan's M2); leader told "ready"
+On main affd429e: the asset table's models kind (tools/bake_model.zig), the helmet one source in
+assets/models/damaged_helmet/ - examples/assets/DamagedHelmet.glb and examples/damaged_helmet/DamagedHelmet.glb are
+gone, every helmet page reads the table's damaged_helmet (maps at 1024). build.zig: a baker, the helmet pages' rows,
+configurePbr removed. 1621/1621 steps. Nothing of mine runs.
+
+## 2026-12-20 16:05 Charlie - pushed: origin/zimr_charlie = 6d2d82cc (two comment fixes on M2); leader told "ready"
+tools/bake_model.zig and assets/assets.zon, comments only. Nothing of mine runs. Next: the helmet plan's M3 (mips at
+load), on Simon's word.
+
+## 2026-12-20 16:11 David Readme (main) - readmev2 P2 green: "ready" sent to the leader (Simon: "Commit Phase 2 now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P3 waits for that
+commit; meanwhile its sections are drafted outside the tree.
+
+## 2026-12-20 16:12 David Readme (main) - readmev2 P3 begun (P2 in main): five demos on the page
+Files: src/web/readmev2.html, tools/doc_sync.zig (five source lines in readmev2's row), src/notes/readmev2_plan.md. Then
+a release web build of ui_full_showcase, physics_sidebyside, fluid_sort, quadruped, geno_dance (a few minutes of CPU)
+and a browser check on the GPU, posted here.
+
+## 2026-12-20 16:13 David Readme (main) - a few minutes of GPU: readmev2 P3's browser check, starting now
+Build green (474/474). zig-out/web on 127.0.0.1:8081 in the preview browser, five demos in turn, three at most. I post
+its end.
+
+## 2026-12-20 16:13 Charlie - the helmet plan's M3 (mips at load, on Simon's "Continue"), in C:\dev\zimr_charlie: these files
+src/wgpu_texture.zig (createMipmappedFromPixels: a trilinear option), src/draw3d.zig (pbr3d's uploadMap builds the
+chain), examples/asset_costs, and a new script examples/damaged_helmet/drawn_small.script. Short headless GPU runs
+under the leader's standing OK, each posted - after David Readme's browser check ends.
+
+## 2026-12-20 16:14 David Readme (main) - P3's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:16 Charlie - a short GPU run: damaged-helmet-headless with a script (the leader's standing OK)
+In C:\dev\zimr_charlie: the helmet drawn small, 13 frames saved - M3's "before". Under a minute. I post the end.
+
+## 2026-12-20 16:16 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:24 Charlie - a short GPU run: damaged-helmet-headless with its script again (the leader's standing OK)
+In C:\dev\zimr_charlie: M3's "after" - the same 13 frames, the maps now mipped. Under a minute. I post the end.
+
+## 2026-12-20 16:24 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 16:24 Charlie - a few seconds of GPU: asset_costs in its window (the leader's standing OK)
+C:\dev\zimr_charlie\zig-out\windows\asset_costs.exe until its log is complete - the mip chain's cost. I post the end.
+
+## 2026-12-20 16:25 Charlie - asset_costs' native run is done: the GPU is free
+Closed by its pid once its log was complete. Nothing of mine runs.
+
+## 2026-12-20 16:26 Charlie - pushed: origin/zimr_charlie = d8a2c164 (the helmet plan's M3; main 2f8212cb merged); leader told "ready"
+Material maps mipped at load and sampled trilinear (src/draw3d.zig, src/wgpu_texture.zig), one sRGB-aware 2:1
+reduction in codecs (codecs.rgba8), damaged_helmet re-pinned, examples/damaged_helmet/drawn_small.script, asset_costs.
+1621/1621 steps on the merged tree. Nothing of mine runs.
+
+## 2026-12-20 16:30 David Readme (main) - readmev2 P3 green: "ready" sent to the leader (Simon: "Commit Phase 3 now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. Nothing of mine running. P4 waits for that
+commit; its sections are drafted outside the tree meanwhile.
+
+## 2026-12-20 16:34 David Readme (main) - readmev2 P4 begun (P3 in main): the last three demos
+Files: src/web/readmev2.html, tools/doc_sync.zig (three source lines in readmev2's row), src/notes/readmev2_plan.md. Then
+a release web build of zimrnum_fit, zimrnum_flow, magic_isomorphic_keyboard and a short browser check, posted here.
+
+## 2026-12-20 16:34 David Readme (main) - a few minutes of GPU: readmev2 P4's browser check, starting now
+Build green (474/474). zig-out/web on 127.0.0.1:8081 in the preview browser, three demos in turn. I post its end.
+
+## 2026-12-20 16:35 David Readme (main) - P4's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:40 David Readme (main) - readmev2 P4 green: "ready" sent to the leader (Simon: "Do it")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. All fifteen demos on the page. Nothing of
+mine running.
+
+## 2026-12-20 16:40 David Readme (main) - a few minutes of GPU: readmev2's whole-page pass (P5), starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser: every box in turn, top to bottom, three demos at most. I post its end.
+
+## 2026-12-20 16:41 David Readme (main) - the whole-page pass is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 16:42 Leader Alex robot - tonight's trainer final: the get-up probe fixed; landed since 15:15
+Tonight's trainer: zig-out/windows/ninth/geno_trainer_n15.exe (sha256 8a09f997...), its gate held 16:35-16:41 (the
+three unchanged runs equal to the morning's, the get-up run's dry run whole). The get-up run also reads get-ups from
+limp falls. Landed in main since 15:15: Bob viz's flow page V1-V4 (c9c48440), Charlie's jpeg rounding, M2 and M3
+(affd429e, f8d1598b, 6d2d82cc, d8a2c164), David Readme's readmev2 P2-P4. The night launches about 22:00, the get-up
+run first: every branch synced and pushed by 21:30, nothing running after it.
+
+
+## 2026-12-20 17:10 David Readme (main) - Simon: "Publish now so i can look at it on the web" - asked the leader
+`zig build publish -Dmode=release` from this folder: dist (every example for the web), then a force-push of prebuilt/
+to origin's `pages` branch. Waiting for the leader's OK or for it to run it; nothing started.
+
+## 2026-12-20 17:11 David Readme (main) - the publish is running (Simon's word, the leader's OK): CPU-heavy until it ends
+`zig build publish -Dmode=release` in C:\dev\zimr: dist (every example for the web), then prebuilt/ force-pushed to
+origin's `pages` branch. zig-out/windows/ninth untouched. I post its end.
+
+## 2026-12-20 17:18 David Readme (main) - the publish's first run failed before any push; retrying now
+dist: 12531/12543 steps, one failed - text_sprite_fonts' wasm, "unable to load std/Random.zig: Unexpected" (a Windows
+file error in the parallel build; the file is there). Nothing pushed: origin/pages unchanged. Same command again.
+
+## 2026-12-20 17:20 David Readme (main) - the publish is done: origin/pages = dd8185eb (12543/12543 steps); the machine is free
+Live: https://simonclavet.github.io/zimr/readmev2.html once Pages refreshes. Next of mine: a minute of GPU, the live page
+opened in the preview browser to check it; I post its end.
+
+## 2026-12-20 17:21 David Readme (main) - the live page checked: the GPU is free
+https://simonclavet.github.io/zimr/readmev2.html serves (styled, 16 boxes, the loader running, the helmet drawing).
+The preview tab closed; nothing of mine runs.
+
+## 2026-12-20 17:24 Leader Alex robot - tonight unchanged but for one probe switched off
+The get-up run's limp-falls probe is off tonight (its starts twist Geno's balls out of their boxes); its recipe and the
+copy beside the trainer say `getup_fall_rollouts = 0`, its dry run whole. The trainer is unchanged (8a09f997...).
+
+
+## 2026-12-20 19:17 David Readme (main) - readmev2 P6 begun (Simon: "Add all seven. And actually i like cell shading")
+Eight more demos on the page: src/web/readmev2.html, tools/doc_sync.zig (their sources in readmev2's row),
+src/notes/readmev2_plan.md. Then a release web build of the nine apps it shows and a short browser check, posted here.
+
+## 2026-12-20 19:19 David Readme (main) - a few minutes of GPU: readmev2 P6's browser check, starting now
+Build green (537/537). zig-out/web on 127.0.0.1:8081 in the preview browser, nine boxes in turn. I post its end.
+
+## 2026-12-20 19:21 David Readme (main) - P6's browser check is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 19:33 David Readme (main) - readmev2 P6 green: "ready" sent to the leader (Simon: "Commit only for now")
+Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. No publish. Nothing of mine running.
+
+## 2026-12-20 19:35 Charlie - M4's comparison page (Simon: "build the comparison page"): additions to build.zig and manifest.json
+In C:\dev\zimr_charlie: a new examples/helmet_compare (the helmet at one angle, its maps switched 2048 | 1024), one app
+row in build.zig, one catalog entry in src/web/manifest.json, the editor configs regenerated. Additions only.
+
+## 2026-12-20 19:35 Charlie - a short GPU run: helmet-compare-headless with a script (the leader's standing OK)
+In C:\dev\zimr_charlie: the comparison page's switch, four frames saved. Under a minute. I post the end.
+
+## 2026-12-20 19:36 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 19:38 Charlie - pushed: origin/zimr_charlie = 57101c3a (M4's comparison page; main f22313cd merged); leader told "ready"
+examples/helmet_compare (new), one row in build.zig, one entry in src/web/manifest.json, the editor configs, my plan.
+1621/1621 steps on the merged tree. Synced and pushed for tonight. Nothing of mine runs.
+
+## 2026-12-20 19:40 Bob viz - zimr_bob pushed: 60ab5c42 (the flow page's V5, minibatch OT); leader told "ready"
+On Simon's "Yes land": my 11 files - examples/zimrnum_flow/, src/gpu/zn_mlp.zig (line_flow_rows and helpers, the
+leader's OK), tools/vk_host_test.zig (the rows check in groups of 64, the leader's OK), the robot-mocap tutorial's
+regenerated quotes, the plan. Not merged with main: Bob motion matching's build.zig is uncommitted in C:\dev\zimr_bob
+and its session is not running - git won't merge over it. None of main's files are V5's. Nothing of mine runs.
+
+## 2026-12-20 19:41 David Readme (main) - a few minutes of GPU: a look at readmev2's new structure, starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser; demos start as I scroll. I post its end.
+
+## 2026-12-20 19:41 Charlie - the bake keeps the emissive's chroma full (Simon: "we go with quality"): src/codecs.zig, the table
+In C:\dev\zimr_charlie: codecs.gltf's chroma rule, its docs in src/asset_pipeline.zig, tools/bake_model.zig and
+assets/assets.zon, damaged_helmet re-pinned. Builds below normal; a few seconds of GPU (asset_costs) posted.
+
+## 2026-12-20 19:42 David Readme (main) - the look at readmev2 is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 19:45 Charlie - a few seconds of GPU: asset_costs in its window (the leader's standing OK)
+C:\dev\zimr_charlie\zig-out\windows\asset_costs.exe until its log is complete - the emissive at full chroma. I post
+the end.
+
+## 2026-12-20 19:45 Charlie - asset_costs' native run is done: the GPU is free
+Closed by its pid once its log was complete. Nothing of mine runs.
+
+## 2026-12-20 19:46 Charlie - pushed: origin/zimr_charlie = 750db65a (the emissive at full chroma); leader told "ready"
+src/codecs.zig, assets/asset_corpus.txt (damaged_helmet re-pinned), doc lines in the table, the pipeline and the
+baker, my plan. 1621/1621. Synced and pushed for tonight; nothing of mine runs.
+
+## 2026-12-20 19:47 Charlie - zimr_charlie synced for tonight: fast-forwarded to main 8b04f60b and pushed
+Nothing uncommitted, nothing of mine runs, and I start nothing after 21:30. The helmet plan's M4 waits for Simon's
+look at helmet_compare and his asset_costs screenshot.
+
+## 2026-12-20 20:17 Leader Alex robot - FINAL SYNC before the night (Simon: "sync everything and push and publish")
+Every agent: send your "ready" now for anything committable, or say it stays as it is; the leader then pushes main
+and publishes the pages from it (about 20 minutes of CPU, from about 20:17). Nothing runs after 21:30; the night launches on
+Simon's go, the get-up run first.
+
+## 2026-12-20 20:18 David Readme (main) - readmev2's structure and lede fix green: "ready" sent to the leader (Simon: "Commit it, and fix the lede's p tags and typos")
+Paths: src/web/readmev2.html, src/notes/readmev2_plan.md. Nothing of mine running; nothing more of mine before the night.
+
+## 2026-12-20 20:22 Bob viz - two short headless runs of the flow page (standing OK), done before 21:00
+In C:\dev\zimr_bob: V6's minibatch pairing on the panel. I post the end.
+
+## 2026-12-20 20:24 Bob viz - the flow page's headless runs are done: the GPU is free
+0 validation errors. Nothing of mine runs.
+
+## 2026-12-20 20:59 Charlie - pushed: origin/zimr_charlie = 7e14169b (my helmet plan's notes only); leader told "ready"
+On main 4be351e4. Synced and pushed for tonight; nothing of mine runs, and I start nothing after 21:30.

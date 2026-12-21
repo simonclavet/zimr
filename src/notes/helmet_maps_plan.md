@@ -97,8 +97,9 @@ downsample on the CPU, nearest between levels).
    the images replaced, their buffer views re-laid. The output is still glTF: `loadGltf` reads it unchanged, the
    software renderer (helmet_sw) and the proxy baker too. The corpus pins it like every baked file.
 2. **The encoder: `codecs.jpeg.encode`** - baseline, Huffman with the standard tables, a quality setting; 4:2:0 for
-   colour maps, 4:4:4 for the data maps (normal, metallic/roughness, occlusion), whose channels are not colour. Its
-   test: encode, decode with our decoder, compare - and the decoded bytes of a known image pinned.
+   colour maps, 4:4:4 for the data maps (normal, metallic/roughness, occlusion), whose channels are not colour - and,
+   since H5, for the emissive too. Its test: encode, decode with our decoder, compare - and the decoded bytes of a
+   known image pinned.
 3. **Mips at load.** `uploadMap` builds the chain (a box filter, trilinear sampling for 3D): a third more upload, the
    shimmer gone. Measured on the phone with the rest.
 4. **One helmet.** Its three identical copies (examples/assets, examples/damaged_helmet, examples/helmet_sw) become one
@@ -127,7 +128,15 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 
 ## 6. Decisions
 
-**Open:** none - H2 decided; the decisions listed back for agreement (Dec 20).
+**Open:** H6 (Dec 20, after M4's look) - what the helmet pages use, now that Simon finds 2048 much better (H2's
+condition is not met: the journal, Dec 20 20:50). Asked of Simon:
+* (a) **2048 for every map** - the row's `map_edge` set to 2048: four maps come through byte for byte and the
+  progressive metal/rough is rewritten baseline (q90, 4:4:4: 1,364,825 bytes) - 3,838,080 bytes in all. The phone's
+  whole load about 0.55 s (0.65 s measured with the progressive map, less its estimated saving); 112 MB of maps on
+  the GPU with their mips. RECOMMENDED: the look Simon approved, and nothing to build.
+* (b) **the colour maps at 2048, the data maps at 1024** - a second edge in the row: about 2.33 MB, about 0.3 s on the
+  phone (estimated), 62 MB on the GPU. Code to write, and a second look on the phone (do normals at 1024 show?).
+* (c) **1024, as baked today** - 1,642,592 bytes, 0.16 s on the phone, 28 MB: what Simon found much worse.
 
 **Proposed, taken unless Simon says otherwise at the read-back:**
 * **H3 (a): mips built at load**, sampled trilinear - not baked into the GLB (that is KTX2's job, not glTF's), and not
@@ -143,6 +152,9 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
 * **H2 (Dec 20): (a)** - "1024 for every helmet page." One baked helmet for every page and platform; before it is
   called done, M4 shows 1024 and 2048 side by side on the phone and the laptop. Rejected: 2048 on laptops (b); the
   base colour kept at 2048 (c).
+* **H5 (Dec 20): the emissive keeps its chroma full** - "Yes, keep the emissive map's colour at full resolution (4:4:4)
+  in the bake: we go with quality." Its thin lights lost 18.5 of their saturation at 4:2:0, 3.8 at 4:4:4, for 16 KB
+  more. Only a base colour keeps its chroma halved now; section 4's item 2 is read with it.
 
 ## 7. Risks
 
@@ -169,3 +181,172 @@ baseline. About 565 -> 140 ms for the five, plus the mips' cost; the GLB 3.7 -> 
   the helmet's start natively; the base colour decoded again 51.5 ms (its first touch: about 7 ms). A headless run
   cannot time anything (its clock stands still within a frame, so its frames are the same everywhere): the native
   column was the window's run, closed once its last row was in. The page for the phone sent (built 14:27).
+* Dec 20 (15:05) - M1, THE ENCODER, on Simon's "continue": `codecs.jpeg.encode` (codecs.zig, the jpeg namespace) -
+  baseline JFIF in one scan, the standard's tables (T.81, Annex K) scaled by libjpeg's quality rule, the chroma halved
+  (4:2:0) or full (4:4:4), the planes padded to whole MCUs with the picture's edge pixels. The forward DCT is f32 on a
+  basis made at compile time, every sum in one fixed order: section 7's determinism risk, with no fused operations
+  (Zig's strict float mode). Its tests: the four Huffman tables complete; a 53 x 37 picture (ramps and a disc) through
+  our decoder - halved 4.45 mean and 122 largest, full 2.36 and 48 (bounds 6 / 160 and 3.5 / 64); the sizes ordered by
+  quality (30 < 75 < 95); the refusals; one pixel back within 4; a 61 x 37 picture's q85 bytes pinned (1,104 bytes,
+  FNV-1a 0x47fa985cda18a158). The pin is on the ENCODED bytes - what the corpus pins in M2 - not section 4's "decoded
+  bytes". Seen to fail: `valueBits`' offset for negative values broken, and both round trips fail on their own lines.
+  Independent: .NET's decoder reads our files - first two small ones, then every pixel of a real photo (below).
+* Dec 20 - THE ENCODER FOUND A BUG IN OUR DECODER. It sized each component's buffer on the component's own blocks, but
+  an interleaved scan codes whole MCUs (T.81, A.2.3). So a 4:2:0 or 4:2:2 picture whose width is 1 to 8 past a
+  multiple of 16 wrote its luma's last padding block over its own left edge (the stride a block short), and a 4:2:0
+  one whose height is 1 to 8 past wrote up to eight rows past the buffer's end - unchecked in a release build.
+  go_puzzles_hero's reward cats decode that way in the page (goban's `loadImageFromMemory`, codecs.jpeg.decode): most
+  are 4:2:0 or 4:2:2, 600 on a side (600 = 37 x 16 + 8). Fixed: `Component.padded_blocks_w` and `padded_blocks_h`,
+  whole MCUs, lay out the pixel buffer and the progressive store, and both scans' block index. Measured: the fixed
+  decoder against .NET's on three real cats (cat-02, cat-07, cat-10) - mean difference 0.9 to 1.3, the left 8 columns
+  as close as the rest; with the old stride, the test allocator found cat-02's heap metadata overwritten. Seen to fail:
+  the old stride crashes both encoder round trips, each on its own line. test-codecs 230/235 (5 skipped).
+* Dec 20 (15:08) - M1's SWEEP, NATIVELY: section 2.3's second question, M0's split. asset_costs gains a second table:
+  the base colour's pixels (decoded as the pages decode them) re-encoded by the new encoder at q25, 50, 75, 90 and 98
+  with the chroma halved and at q25, 75 and 98 full, each decoded again and timed apart from its encode. The Windows
+  build on the laptop, a 6 s run (the leader's OK):
+
+  | re-encoded | KB | encode ms | decode ms | mean difference |
+  |---|---|---|---|---|
+  | q25 4:2:0 | 230 | 92.9 | 43.1 | 5.76 |
+  | q50 4:2:0 | 387 | 104.4 | 47.2 | 4.78 |
+  | q75 4:2:0 | 847 | 112.2 | 54.9 | 3.12 |
+  | q90 4:2:0 | 1,129 | 121.3 | 57.2 | 1.63 |
+  | q98 4:2:0 | 1,886 | 123.8 | 63.3 | 0.86 |
+  | q25 4:4:4 | 284 | 145.0 | 65.5 | 5.60 |
+  | q75 4:4:4 | 914 | 165.3 | 78.5 | 3.02 |
+  | q98 4:4:4 | 2,190 | 172.5 | 84.7 | 0.85 |
+
+  The decode is not a straight line in its bytes: a megabyte costs 26.5 ms between q25 and q50 but 8 between q90 and
+  q98 - the entropy decoding goes by codes, one per non-zero coefficient, and a high quality's codes carry more bits
+  each. So the pixel work (the decode at no bytes) lies between 37 ms (the low qualities' slope carried to zero) and
+  42.5 ms (the least-squares line) at 4:2:0, and between 60 and 66 ms at 4:4:4; at equal bytes 4:4:4 costs 18 to 22 ms
+  more, its chroma's blocks doubled. The pages' base colour (914 KB, 57 ms in the same run) is about two thirds pixel
+  work and a third entropy decoding: section 2.1's reading of the phone's rows, measured natively. The encoder takes
+  93 to 124 ms for a 2048 map at 4:2:0 and 145 to 172 at 4:4:4 - the baker's cost, a quarter of it at 1024. For M2: a
+  data map at 4:4:4 (section 4, item 2) decodes about half again as slowly as at 4:2:0. The phone's column: the page,
+  built at 15:02, sent to Simon.
+* Dec 20 - THE INDEPENDENT CHECK, and a second finding in our decoder. cat-02 (600 x 600) re-encoded by our encoder at
+  q90, then decoded by .NET's decoder and by ours, every pixel compared. .NET reads our files 0.52 from the encoded
+  picture on average at 4:2:0 (0.46 at 4:4:4), largest 12 to 13 - the quality's own error - so the files say what the
+  encoder meant. Ours reads them 0.95 off, and that is a bias: red 1.0 and blue 1.25 steps low, green within 0.1, at
+  4:2:0 and 4:4:4 alike, where .NET's is within 0.03 on every channel. The cause, read in the code: `idctBlock`'s second
+  pass descales by `>> 17` with no rounding half (its comment says it rounds), so every Y, Cb and Cr sample is floored;
+  a sample 0.42 low on average makes red -1.0, green +0.02 and blue -1.16 through JFIF's matrix. Not fixed: it is older
+  than today, and fixing it moves every JPEG the engine decodes by about half a step - Simon is asked. For M2 it
+  matters: the baker decodes the maps with our decoder before re-encoding them, so a baked map would carry it twice.
+* Dec 20 (15:40) - THE DECODER'S ROUNDING FIXED, on Simon's word in this session: "Yes, fix the rounding now, before
+  M2: add the rounding half in idctBlock in src/codecs.zig, rebake and re-pin helmet_proxy in assets/asset_corpus.txt,
+  and land it the usual way." `idctBlock`'s second pass adds half its last step (`1 << 16`) beside the level shift in
+  t0 and t1 - each of the eight outputs holds exactly one of them, once - so its `>> 17` rounds to nearest. A new test
+  (the test picture at q100 with full chroma, through our encoder and decoder: every channel's mean within 0.25)
+  failed on its own line before the fix (R -1.06, G +0.03, B -1.27) and passes after it (R -0.03, G +0.02, B +0.00).
+  Against .NET's decoder on the three real cats, no encoder involved: the mean difference 1.06 / 0.93 / 1.32 before,
+  0.20 / 0.07 / 0.33 after; red's and blue's bias -1.0 to -1.7 before, every channel's under 0.01 after. The largest
+  differences left (7 to 28) sit at colour edges: we repeat the halved chroma where .NET interpolates it. The one baked
+  file it moves is helmet_proxy, whose baker decodes the base colour: the same inputs and options, other bytes (239,873
+  -> 239,983; its texture is decimal text, and brighter values carry more digits), re-pinned. The corpus's other 21
+  are as they were. test-codecs 231/236 (5 skipped).
+* Dec 20 (16:30) - M2, THE MODEL KIND, the plan going on after the rounding fix ("before M2"). The table gains a
+  `models` list (src/asset_pipeline.zig: `ModelRow`, its baker, its corpus row) and the helmet its one source, H4:
+  `assets/models/damaged_helmet/damaged_helmet.glb`, the three byte-identical copies (sha256 a1e3b04d...) made one, with
+  a README of where it comes from - Khronos's glTF-Sample-Assets credits ctxwing's rebuild under CC BY 4.0 and
+  theblueturtle_'s earlier version under CC BY-NC 4.0, so the model carries non-commercial terms. Rows: `damaged_helmet`
+  (the model, `map_edge = 1024`, `quality = 90`) for damaged_helmet, pbr_demo, helmet_sw and asset_costs;
+  `damaged_helmet_source` (a file row, the 2048 original) for asset_costs' before; `helmet_proxy` baked from the new
+  path, its bytes held. The baker: `codecs.gltf.bakeImages` - the GLB's JSON read with its numbers kept as their own
+  text, each image a material shows only as colour (base colour, emissive) written 4:2:0 and every other 4:4:4, each
+  one longer than the edge halved by a 2:1 box and written again (a progressive JPEG baseline even when it fits), the
+  BIN laid out again - and `tools/bake_model.zig`, which reads every bake back before writing it: the same views,
+  accessors and images, every geometry view the same bytes, every image within the edge and baseline. Tests: a model
+  whose images fit comes back byte for byte (the JSON as std.json writes it again, numbers verbatim); halved, the colour
+  map 4:2:0 and the data map 4:4:4, positions and the accessor's `1.50` / `2.25e0` kept; the box filter on a 3 x 2 by
+  hand; the frame header found past a Huffman table. Seen to fail: every map given the colour chroma.
+
+  The bake (3,773,916 -> 1,626,780 bytes; the plan expected about 1.4 MB, the data maps' full chroma the difference):
+
+  | map | source | baked |
+  |---|---|---|
+  | base colour | 935.6 KB, 2048, baseline 4:2:0 | 296.2 KB, 1024, baseline 4:2:0 |
+  | metallic/roughness | 1,300.7 KB, 2048, PROGRESSIVE 4:4:4 | 435.7 KB, 1024, baseline 4:4:4 |
+  | emissive | 97.5 KB, 2048, baseline 4:2:0 | 29.8 KB, 1024, baseline 4:2:0 |
+  | occlusion | 361.7 KB, 2048, baseline 4:2:0 | 159.4 KB, 1024, baseline 4:4:4 |
+  | normal | 517.8 KB, 2048, baseline 4:2:0 | 145.0 KB, 1024, baseline 4:4:4 |
+
+  The geometry's four views byte for byte, the accessors and the material as they were (read by Python). .NET's
+  decoder reads all five baked maps; against the source boxed 2:1, both read by .NET, the mean difference is 2.30
+  (base colour), 1.96, 0.11, 0.69 and 0.76 - the largest (19 to 127) at hard edges, the emissive's 127 on thin coloured
+  lines, whose chroma halves twice (the source's 4:2:0, then the bake's at 1024): for M4's side by side to look at.
+  The normal and occlusion maps were 4:2:0 at 2048, their chroma at 1024 - which 4:4:4 at 1024 keeps whole. The pages:
+  damaged_helmet and pbr_demo 4.99 MB, helmet_sw 5.47 MB (web, release).
+* Dec 20 (16:05) - M2's EXIT MET: the baked helmet loads in every helmet page - damaged-helmet-headless,
+  pbr-demo-headless and helmet-sw-headless on the laptop's GPU, 60 frames each under the validation layer, 0 errors
+  (the leader's standing OK) - and helmet_sw's smoke run in node. Gallery shots of damaged_helmet and helmet_sw show it
+  whole: the base colour, the emissive's cyan rings, the normals' relief. Its maps are 1024 and baseline (read by
+  Python and by .NET). Checks: lint-check, test-codecs, check and tripwires 1621/1621, template-check, the corpus 23
+  held. Next, M3 (mips at load), and M4 on the phone; the phone's column of M0 and M1 still waits for Simon.
+* Dec 20 (16:30) - M3, MIPS AT LOAD, on Simon's "Continue". pbr3d's `uploadMap` builds every material map's chain down
+  to 1 x 1 and samples it trilinear (`WgpuTexture.createMipmappedFromPixels`, which gains `mipmap_filter_linear`;
+  nearest stays its default, the glyph atlas's). Measured before writing it: averaging sRGB's bytes darkens - the
+  baked base colour's mips came out 0.43, 1.15, 2.33, 4.30, 6.96 and 10.21 steps darker on average at levels 1 to 6
+  than averaged in linear light (largest 54 to 61), the emissive 0.08 to 1.22, the bake's own 2048 -> 1024 halving
+  0.45 (largest 68). So one 2:1 reduction, `codecs.rgba8.halve` - colour in linear light through integer tables made
+  at compile time (an sRGB byte's light in 16 bits; the byte nearest a light from a 4,096-entry table and one
+  threshold), values as bytes, a mip level's size rounded down - replaces the mip chain's `boxDownsampleRgba8` and the
+  bake's `halvedPixels`. Values come out as before, bit for bit: the glyph atlas and the normalmap example (both
+  `rgba8_unorm`) unchanged, the helmet's three data maps byte-identical in the new bake. Its colour maps rebaked: the
+  base colour 0.46 brighter on average (predicted 0.45), the emissive 0.05 (predicted 0.07); damaged_helmet re-pinned
+  (1,626,344 bytes). Tests: a flat colour comes back its own byte, all 256, both encodings; black and white average to
+  188 in light, not the bytes' 128; values as bytes; a side of 1. Seen to fail: sRGB averaged as bytes.
+
+  The exit, on the laptop's GPU - examples/damaged_helmet/drawn_small.script: zoomed out to distance 9, turned by a
+  drag of a pixel a frame, frames saved: inside the helmet's box, the change from frame to frame over twelve frames of
+  the slow turn 2.54 before, 1.60 after - 37% less, the turn itself the rest; the still frame side by side, the
+  emissive rings whole and the lines continuous where they broke into dashes and sparkles. The cost natively: a 1024
+  map uploaded in 0.53 ms, with its chain in 3.39 ms; the whole baked helmet loaded in 101.4 ms with its mips (the
+  2048 source 371.1 ms with mips; 334 to 342 without, at M0). The page's header no longer says the helmet turns on its
+  own (a drag turns it), nor names the old build steps. Left: the cost on the phone (M4). Of five copies of one
+  reduction, the two the maps went through are now one; three still average bytes, for a later turn - the proxy
+  baker's box (tools/mesh_bake.zig), raylib's `imageMipmaps` (src/image.zig) and helmet_sw's CPU maps.
+* Dec 20 (19:45) - M4 BEGUN, on Simon's word: "Yes, build the comparison page: the helmet at one angle, with a tap or
+  a key switching between the 2048 original and the 1024 bake." examples/helmet_compare: both helmets loaded at the
+  start (`damaged_helmet_source` and `damaged_helmet`, each mipped as pbr3d loads maps), damaged_helmet's opening angle
+  kept, a tap, a click or the space bar switching, a pinch or the wheel zooming (1.4 to 9, damaged_helmet's range),
+  a label saying which maps show. Its script (switch.script) checks on the laptop's GPU that the space bar and a click
+  switch: 8 frames, 0 validation errors; the frames differ by 0.17 at the opening distance, 1.95 at the nearest. Seen
+  there, at the nearest zoom: the visor's emissive HUD lines crisp and cyan at 2048, paler and softer at 1024.
+  Measured on the emissive alone at 1024 and q90, over its 3,680 coloured pixels: 4:2:0 (baked today) loses 18.5 of
+  saturation, its error 10.97; 4:4:4 loses 3.8, its error 4.20, for 46,276 bytes against 30,028 - the colour is the
+  chroma's loss, the softness the size's. Left: Simon's look at the page on the phone and the laptop (H2's condition),
+  and his word on whether the emissive keeps its chroma full.
+* Dec 20 (19:50) - H5 DECIDED on Simon's word, M4's first decision: "Yes, keep the emissive map's colour at full
+  resolution (4:4:4) in the bake: we go with quality." codecs.gltf's roles split colour into a base colour and an
+  emissive map (`ImageUse`): both still average in linear light, only a base colour keeps its chroma halved
+  (`chromaFor`). A test holds both rules - a base colour, an emissive, a normal, a base colour shown as data too - and
+  fails, on its own line, with the emissive given the half chroma again. The rebake: the emissive 30,028 -> 46,276
+  bytes, 4:4:4 (as measured beforehand), the other four maps byte-identical; damaged_helmet 1,642,592 bytes,
+  re-pinned. Natively the whole baked load 101.42 ms, as before - its cost lost in the run's spread. Simon, the same
+  day: "I can't test the comparison page or take the asset_costs screenshot right now, so M4's by-eye check waits for
+  later." M4 waits there: the page and asset_costs (the last one sent) for his phone and laptop.
+* Dec 20 (20:50) - M4 LOOKED AT on the phone; Simon: "2048 is much better." His two shots of helmet_compare at a near
+  zoom: at 2048 the visor's HUD lines whole and sharp, at 1024 broken into dots, the scratches softer. H2's condition
+  is not met, so what the pages use is open again: H6 (section 6). His two runs of asset_costs (ms):
+
+  | row | run 1 | run 2 |
+  |---|---|---|
+  | map upload - 2048 x 2048, one level | 8.0 | 8.0 |
+  | map upload - 1024 x 1024, baked | 0.5 | 0.5 |
+  | map upload - 1024 + mip chain | 8.7 | 11.3 |
+  | JPEG decode - metal/rough (progressive, 2048) | 290.8 | 223.7 |
+  | glTF load, whole - maps at 2048 | 653.1 | 668.4 |
+  | glTF load, whole - baked, maps 1024 | 164.0 | 161.7 |
+
+  On the phone the baked helmet loads 4.0 to 4.1 times faster (natively 3.8: 383.9 against 101.4 ms), and a 1024
+  map's mips cost 8 to 11 ms. The re-encoding table (run 2, from its log): q90 4:2:0 1,128,292 bytes, decoded in
+  85.3 ms; q75 4:4:4 912,766 bytes, 134.6 ms; q98 4:4:4 2,191,293 bytes, 166.7 ms. Found for H6: the source's
+  metal/rough is its one progressive map and its slowest decode, and the bake rewrites a progressive JPEG baseline at
+  any edge (`bakeImage`). Baked at map_edge=2048 (0.6 s): the four other maps byte for byte, the metal/rough
+  1,364,825 bytes of baseline 4:4:4 - decoded near 146 ms on the phone by the re-encoding rows (between q75's and
+  q98's 4:4:4), against 224 to 291 progressive. And asset_costs says "done" while its re-encoding table still runs:
+  its heading reads only the first table (`still_measuring = s.next_row < measurements.len`), and Simon's first shot
+  shows "done" over three rows of "...".

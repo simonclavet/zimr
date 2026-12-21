@@ -1080,6 +1080,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: helmet-compare",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/helmet_compare/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build helmet-compare",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: helmet-sw",
             "type": "chrome",
             "request": "launch",
@@ -1526,6 +1537,17 @@
             "url": "http://localhost:8080/monitors/",
             "webRoot": "${workspaceFolder}/zig-out/web",
             "preLaunchTask": "zig: build monitors",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
+            "name": "Debug: motion-matching",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/motion_matching/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build motion-matching",
             "sourceMaps": true,
             "userDataDir": true,
             "smartStep": true
@@ -4776,6 +4798,17 @@
             "preLaunchTask": "zig: build hello-world-owned-main (windows)"
         },
         {
+            "name": "Debug: helmet-compare (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/helmet_compare.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build helmet-compare (windows)"
+        },
+        {
             "name": "Debug: helmet-sw (windows)",
             "type": "lldb",
             "request": "launch",
@@ -5225,6 +5258,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build monitors (windows)"
+        },
+        {
+            "name": "Debug: motion-matching (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/motion_matching.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build motion-matching (windows)"
         },
         {
             "name": "Debug: mpc-cartpole (windows)",
