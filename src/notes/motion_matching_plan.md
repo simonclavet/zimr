@@ -338,6 +338,21 @@ F12 (found in MM2, Dec 20) The hips' position in the anchor's frame is turned by
     minus it; the controller places joint 0 by plus the yaw (`controlled_character.h:1004`), so the hips' offset from
     the anchor comes out turned by twice the heading - a few centimetres wrong whenever the anchor faces away from +z.
     The walk's dump shows it: flomo's value is the port's turned by twice the yaw, to 1e-4. A plain bug (D9): fixed.
+F13 (found in MM4, Dec 21) The controller moves the root by the velocity of the frame a cursor ARRIVES at: it advances
+    each cursor (`controlled_character.h:564`) before sampling the root velocity (:700) and integrating it (:988). The
+    rows' velocity is the forward difference to the next frame, so even exact playback runs the anchor a frame ahead
+    of the pose. The port samples the root's motion where the cursor stood before it moved on - the frame it leaves -
+    and exact playback then lands on the take's own anchor, to the bit on the walk. A plain bug (D9): fixed.
+F14 (found in MM4, Dec 21) Lookahead dragging moves `dt / max(dt, T)` of the way toward a target T ahead of the frame
+    shown (:901-903): in steady motion the dragged pose settles one frame ahead of the motion, dt x its speed. At
+    `dt / (T + dt)` it holds steady motion exactly - the plan's own test of 7.7 ("holds the pose exactly"), with
+    flomo's share as its mutation. Fixed (D9).
+F15 (found in MM4, Dec 21) Two lengths for a bone: the database poses a take with the file's per-frame positions
+    (`TransformDataSampleFrame` reads every joint's position channels), the controller with the skeleton's offsets
+    (:790, :931). LAFAN1's knees change length by up to 2.7 mm from frame to frame (the right forearm 0.6 mm), so the
+    query's toes and head can differ from their database row by that much. NOT YET DECIDED: unify on the offsets in
+    the take reader (the database then sees the lengths the controller plays; MM2's comparisons with flomo's own
+    numbers would move by up to 2.7 mm at the knees' descendants), or keep flomo's split.
 
 ## 3. What zimr already has (and what it lacks)
 
@@ -1312,3 +1327,55 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   table once more (ReleaseFast), the database's tree now K = 8: near the table 4.2x the brute force on the fixture and
   2.2x on every Geno take (K = 64: 2.3x and 1.4x); a third of a spread off, 2.6x and 1.7x (1.6x and 1.2x); far, 1.6x
   and 1.2x. MM3 DONE: committed with main merged on Simon's word. Next: MM4, the controller, headless.
+- Dec 21: MM4 - THE CONTROLLER, HEADLESS (flomo's `ControlledCharacterUpdate`, steps 1 to 8 and 12; the plan's 7.3
+  and 7.7). `Controller` in `src/motion_matching.zig`: `init` for a database's skeleton, `startAt` (a take's frame,
+  one cursor at full weight), `step(database, input, dt)` in flomo's order in one function - the virtual control
+  (F2: one acceleration, 5.92), the early search (a big change of the stick, a 0.2 s cooldown, the stick sampled
+  every 15 ms), the mode (motion matching every 0.23 s, a random switch every 0.41 s, or PLAYBACK, a new mode: the
+  take as it is, cut to its next stretch at each segment's end - M-G1's exact playback), the cursors (at most 10,
+  zm's `DoubleSpring` for their weights: flomo's damping, the exponential exact where flomo approximates it), the
+  sampling and blend (two-axis rotations lerped and made orthonormal exactly), the blend mode (basic, or lookahead
+  dragging), the root motion, the forward kinematics in the world, the anchor's history (10 ms, 0.5 s, on the
+  controller's own clock - F1). `queryInputs` gathers the query into the one `FeatureInputs` (7.1): toes and head
+  from the pose before IK, toe velocities from the rows (F3), the past from the history, the trajectory planned at
+  the one acceleration, the aim planned from the pose's own at half a turn in half a second. `aimDirection`'s rule
+  lifted into `aimOfPose`, which the take's frames and the controller's pose share.
+  * Three findings, F13 and F14 fixed (D9), F15 open - section 2.10. And one change: a cursor faded to nothing is let
+    go and the shares taken again over the rest, so that they always sum to 1 (flomo kept the shares from before).
+  * TESTS (test-motion_matching 92 green, 2 skipped): exact playback of the walk, two seconds from three starts across
+    six cuts - with fixed bones its joints within 1.7e-6 m, the anchor exact, the yaw exact; with the bones as
+    captured, each joint within its chain's own changes of length (2.7 mm at most) - M-G1; the query gathered while
+    playing back is the row's own (toes, toe velocities, head, past; fixed bones, to 1e-4) - M-G1; the cursors'
+    shares sum to 1 at every step of a random tour that blends three at once; a scripted course (ahead, right, a
+    stop, back-left while aiming right) played twice, bit for bit, searching more than 20 times and moving more than a
+    metre; dragging holds steady motion exactly toward a target the lookahead ahead, and leaves 2-7 % of a jump after
+    three times the lookahead and a frame (F14).
+  * Mutations, each failing its test by name: the root's motion sampled after moving on (playback, query); flomo's
+    drag share (the drag); the quicker weights shared over the slower total (the shares); the history answering with
+    its newest sample, the toes not turned into the anchor's frame, the toe-velocity column misread (the query).
+  * Left for MM4 by the plan: none of its four tests; 7.7's jitter measurement on a real take (with MM8's measures).
+    The page (MM6) is next by D17's order - the controller steered by keys, a gamepad and the phone's sticks.
+
+- Dec 21: THE TREE COMPARED WITH RBMM's (Simon's later ball tree, for Unreal; "Are all differences justified?").
+  Measured outside the tree, by a scratch program holding L19 as it stands with each of RBMM's choices as a switch, on
+  3,284 queries the controller itself made - 12 minutes at 60 steps a second, the stick changing every 0.4 to 2.5 s,
+  0 to 4.5 m/s - over 9,384 rows (zimr's four walks and runs) and 121,698 rows (eight of flomo's takes, 60 fps).
+  * M-G4 ON THE CONTROLLER's OWN QUERIES: every answer the brute force's, at 33 us against 38 (9,384 rows) and 158 us
+    against 446 (121,698): 1.1x and 2.8x (2.5x in a second run). Its queries lie far from the table, as the noise of 1
+    does above, not that of 0.1. The gate's own course is still MM8's.
+  * OURS TO CHANGE (not applied, Simon to say): the clusters a node is cut into, `rows / K` rounded UP as RBMM's, not
+    down as flomo's. The same rows read through 6-8 % fewer nodes, 7-8 % less time at both sizes.
+  * MISSING FROM OURS: rows left out of one search (RBMM's exclusion ranges, the general form of F8's switch), and at
+    which row the winner was read - the median 2,161 of 4,908 on the large table. A budget of 8,000 rows is exact
+    99.3 % of the time there, one of 4,000 82 %, the distance then 3 % above the least on average.
+  * KEPT, measured: 20 rounds of 2-means (4 rounds read 5-10 % more rows, 6-15 % slower; the build 484 ms becomes 217);
+    K = 8 (16 is 1-5 % slower); the `break` at the first ball out of reach (draining the heap costs 2-4 %); equal rows
+    halved by position (8,000 of them: 895 nodes in 4 ms, against 7,985 in 0.9 s); the eight-lane sum (a scalar one
+    makes a search 1.4-1.6x slower); the rounding allowance (rows along one slanted line of 34 numbers, queries midway
+    between neighbours: without it 41 of 19,995 answer another row, 0.0013 % farther at worst; it costs about 2 %).
+  * WORTH LITTLE: the radius stored, not its square (1 %); flat child arrays (nothing at 9,384 rows, about 4 % at
+    121,698); the lent heap's struct held in a local (3 %).
+  * A first reading had every variant 5 % faster than ours: the baseline ran first in each round. The figures above
+    are from identical code entered several times and the order turned each round (it then agrees to 1.5 %).
+  * FOR MM6: `rebuild` takes 0.5 s at 121,698 rows, nearly all of it the tree, and `addTake` rebuilds at each take - a
+    drop of many files must add them all, then build once, in a job.
