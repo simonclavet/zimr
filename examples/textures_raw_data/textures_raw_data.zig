@@ -107,6 +107,11 @@ fn update(f: *z.Frame, s: *State) void {
         "fudesumi.png decoded on the CPU",
         .{ .size = 16, .color = c.darkgray, .font = &s.font },
     );
+    f.gl.text(
+        .{ 40, sh - 52 },
+        "by Eiden Marsal, CC BY-NC 4.0",
+        .{ .size = 12, .color = c.darkgray, .font = &s.font },
+    );
     z.endDrawing(f.gl);
 }
 

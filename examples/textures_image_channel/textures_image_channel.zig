@@ -13,6 +13,7 @@ const Color = zm.Color;
 const c = Color; // raylib's named palette (raywhite, orange, red, ...)
 
 const fudesumi_png: []const u8 = @import("assets").fudesumi.bytes();
+const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const State = struct {
     background: z.WgpuTexture,
@@ -23,10 +24,11 @@ const State = struct {
     alpha: z.WgpuTexture,
     src_w: f32,
     src_h: f32,
+    font: z.Font,
 };
 
 fn deinit(gpa: Allocator, s: *State) void {
-    _ = gpa;
+    z.unloadFont(gpa, s.font);
     s.background.deinit();
     s.full.deinit();
     s.red.deinit();
@@ -78,6 +80,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .alpha = z.loadTextureFromImage(f.gl, alpha_rgba),
         .src_w = _f32(src.width),
         .src_h = _f32(src.height),
+        .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 12),
     };
 }
 
@@ -98,6 +101,12 @@ fn update(f: *z.Frame, s: *State) void {
     f.gl.texture(.{ .x = 410, .y = 230, .width = hw, .height = hh }, s.blue, .{ .tint = c.blue });
     f.gl.texture(.{ .x = 600, .y = 230, .width = hw, .height = hh }, s.alpha, .{ .tint = c.white });
 
+    const credit_top: f32 = f.window.heightf() - 22;
+    f.gl.text(
+        .{ 14, credit_top },
+        "Fudesumi sprite by Eiden Marsal, CC BY-NC 4.0",
+        .{ .size = 12, .color = c.black, .font = &s.font },
+    );
     z.endDrawing(f.gl);
 }
 

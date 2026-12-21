@@ -10,17 +10,19 @@ const _usize = zm._usize;
 const c = z.colors;
 
 const scarfy_png = @embedFile("scarfy.png");
+const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const num_frames: u32 = 6;
 const frames_speed: u32 = 8;
 
 const State = struct {
     scarfy: z.WgpuTexture,
+    font: z.Font,
     current_frame: u32 = 0,
     frames_counter: u32 = 0,
 };
 
 fn deinit(gpa: Allocator, s: *State) void {
-    _ = gpa;
+    z.unloadFont(gpa, s.font);
     s.scarfy.deinit();
 }
 
@@ -35,7 +37,10 @@ fn uploadPng(gpa: Allocator, gl: *z.WgpuGl, png: []const u8) !z.WgpuTexture {
 }
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
-    s.* = .{ .scarfy = try uploadPng(gpa, f.gl, scarfy_png) };
+    s.* = .{
+        .scarfy = try uploadPng(gpa, f.gl, scarfy_png),
+        .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 12),
+    };
 }
 
 fn update(f: *z.Frame, s: *State) void {
@@ -65,6 +70,12 @@ fn update(f: *z.Frame, s: *State) void {
         },
     );
 
+    const credit_top: f32 = f.window.heightf() - 22;
+    f.gl.text(
+        .{ 14, credit_top },
+        "Scarfy sprite by Eiden Marsal, CC BY-NC 4.0",
+        .{ .size = 12, .color = c.white, .font = &s.font },
+    );
     z.endDrawing(f.gl);
 }
 

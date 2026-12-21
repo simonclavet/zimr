@@ -160,14 +160,14 @@ fn drawSprite(gl: anytype, s: *State) void {
     );
 }
 
-fn drawLabels(gl: anytype) void {
-    gl.text(.{ 20, 40 }, "USING DEFAULT SHADER", .{ .size = 14, .color = c.red });
-    gl.text(.{ 190, 40 }, "USING CUSTOM SHADER", .{ .size = 14, .color = c.red });
-    gl.text(.{ 370, 40 }, "USING DEFAULT SHADER", .{ .size = 14, .color = c.red });
+fn drawLabels(gl: anytype, font: *const z.Font) void {
+    gl.text(.{ 20, 40 }, "USING DEFAULT SHADER", .{ .size = 14, .color = c.red, .font = font });
+    gl.text(.{ 190, 40 }, "USING CUSTOM SHADER", .{ .size = 14, .color = c.red, .font = font });
+    gl.text(.{ 370, 40 }, "USING DEFAULT SHADER", .{ .size = 14, .color = c.red, .font = font });
     gl.text(
-        .{ 380, 428 },
-        "(c) Fudesumi sprite by Eiden Marsal",
-        .{ .size = 11, .color = c.gray },
+        .{ 14, 428 },
+        "Fudesumi sprite by Eiden Marsal, CC BY-NC 4.0",
+        .{ .size = 11, .color = c.gray, .font = font },
     );
 }
 
@@ -181,7 +181,7 @@ fn update(f: *z.Frame, s: *State) void {
     if (s.filter_everything) {
         // One shader mode around the whole frame - everything, including the labels, goes grey.
         z.beginShaderMode(gl, s.filter);
-        drawLabels(gl);
+        drawLabels(gl, &s.font);
         drawCircles(gl);
         drawRectangles(gl);
         drawTriangles(gl);
@@ -189,7 +189,7 @@ fn update(f: *z.Frame, s: *State) void {
         z.endShaderMode(gl);
     } else {
         // raylib's exact interleaving: default, custom, default, custom.
-        drawLabels(gl);
+        drawLabels(gl, &s.font);
         drawCircles(gl);
 
         z.beginShaderMode(gl, s.filter);

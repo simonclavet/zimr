@@ -13,11 +13,13 @@ const c = z.colors;
 const bg_png: []const u8 = @import("assets").cyberpunk_street_background.bytes();
 const mid_png: []const u8 = @import("assets").cyberpunk_street_midground.bytes();
 const fore_png: []const u8 = @import("assets").cyberpunk_street_foreground.bytes();
+const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const State = struct {
     bg: z.WgpuTexture,
     mid: z.WgpuTexture,
     fore: z.WgpuTexture,
+    font: z.Font,
     scroll_back: f32 = 0,
     scroll_mid: f32 = 0,
     scroll_fore: f32 = 0,
@@ -34,7 +36,7 @@ fn uploadPng(gpa: Allocator, gl: *z.WgpuGl, png: []const u8) !z.WgpuTexture {
 }
 
 fn deinit(gpa: Allocator, s: *State) void {
-    _ = gpa;
+    z.unloadFont(gpa, s.font);
     s.bg.deinit();
     s.mid.deinit();
     s.fore.deinit();
@@ -45,6 +47,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .bg = try uploadPng(gpa, f.gl, bg_png),
         .mid = try uploadPng(gpa, f.gl, mid_png),
         .fore = try uploadPng(gpa, f.gl, fore_png),
+        .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 12),
     };
 }
 
@@ -82,6 +85,12 @@ fn update(f: *z.Frame, s: *State) void {
     f.gl.texture(.{ .x = s.scroll_fore, .y = 70, .width = fw2, .height = fh2 }, s.fore, .{ .tint = c.white });
     f.gl.texture(.{ .x = fw2 + s.scroll_fore, .y = 70, .width = fw2, .height = fh2 }, s.fore, .{ .tint = c.white });
 
+    const credit_top: f32 = f.window.heightf() - 22;
+    f.gl.text(
+        .{ 14, credit_top },
+        "Cyberpunk Street Environment by Luis Zuno (@ansimuz), CC BY 3.0",
+        .{ .size = 12, .color = c.white, .font = &s.font },
+    );
     z.endDrawing(f.gl);
 }
 

@@ -8,9 +8,9 @@ metallic/roughness, emissive, occlusion and normal - in one binary glTF.
 | `damaged_helmet.glb` | `examples/assets/DamagedHelmet.glb`, `examples/damaged_helmet/DamagedHelmet.glb` and `examples/helmet_sw/damaged_helmet.glb`: three identical copies | the model as Khronos publishes it, unchanged |
 
 Made one file here on Dec 20 (helmet_maps_plan.md, H4). Read through the asset table: the row `damaged_helmet` is
-this file baked with its maps at 1024 by `tools/bake_model.zig` - a change to the original: each map halved and
-written again as baseline JPEG - which every helmet page loads; `damaged_helmet_source` is this file as it is (what
-asset_costs measures the bake against); `helmet_proxy` bakes helmet_sw's corner from it.
+this file baked by `tools/bake_model.zig` - a change to the original: its progressive metallic/roughness map written
+again as a baseline JPEG, the rest as it was - which every helmet page loads; `damaged_helmet_source` is this file as
+it is (what asset_costs measures the bake against); `helmet_proxy` bakes helmet_sw's corner from it.
 
 ## Licence
 
