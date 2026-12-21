@@ -970,3 +970,9 @@ Simon's go, the get-up run first.
 
 ## 2026-12-20 20:18 David Readme (main) - readmev2's structure and lede fix green: "ready" sent to the leader (Simon: "Commit it, and fix the lede's p tags and typos")
 Paths: src/web/readmev2.html, src/notes/readmev2_plan.md. Nothing of mine running; nothing more of mine before the night.
+
+## 2026-12-20 20:22 Bob viz - two short headless runs of the flow page (standing OK), done before 21:00
+In C:\dev\zimr_bob: V6's minibatch pairing on the panel. I post the end.
+
+## 2026-12-20 20:24 Bob viz - the flow page's headless runs are done: the GPU is free
+0 validation errors. Nothing of mine runs.
