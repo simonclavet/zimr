@@ -234,6 +234,9 @@ Simon's lede - 684 words, "I wrote this part of the readme myself" (readme.html:
 trims it.
 
 **AGREED (Simon, Dec 20): "Agree with D6".** The lede is copied into readmev2.html word for word.
+**Amended (Simon, Dec 20): "fix the lede's p tags and typos".** Each paragraph after the first opened with its
+`<p>` (sixteen were missing), and ten slips fixed: "have used", "are no boundaries", "most of" twice, "$150",
+"opinionated", "library", "etc.,", no comma before "(Windows", "are definitely". No other word changed.
 
 ### 2.7 Phones (D7)
 
@@ -589,3 +592,18 @@ posted on the board first); the browser check posted on the board, since it runs
   kinds; go_puzzles_hero has no fullscreen button of its own (its build row), so only its "open" link.
 - **Dec 20 - P6 to be committed, not published** (Simon: "Commit only for now. Improve the readme text and
   structure"): `ready` sent to the leader; the text and structure next, once that commit is in.
+- **Dec 20, 19:42 - the text and structure** (Simon: "Improve the readme text and structure"): the 22 sections
+  grouped in chapters (h2) - one source, every machine (the helmet, four_ways, the app); graphics; user interface;
+  simulation; machine learning - and sound, Go and the launcher each a chapter of its own, their headings raised; the
+  tutorials and the status raised too, the tutorial groups to h3. A paragraph on how to read the page (code checked
+  by the build, demos that start and stop, fullscreen, "open", the Zig loader) above a contents bar of the ten
+  chapters, where the bar had 24 links. Twelve tutorial boxes, readme.html's `tut` form under the heading, in the
+  tutorials index's own words. Fixed: the side-by-side Mandelbrot is its own shader (`mandelbrot_fs.zig`), on three
+  machines, not "the same" one beside the GPU; the flow page's mean flow said in words; repeats cut (the SPIR-V line
+  in Fractals, the fullscreen line in the helmet's caption). The page's description names today's platforms. The
+  lede untouched (D6). 4,488 words; the same 21 code blocks and 25 boxes; readme, doc-gate, doc-sync 18/18; seen in
+  the preview pane. Uncommitted.
+- **Dec 20, 20:18 - the lede's tags and typos** (Simon: "Commit it, and fix the lede's p tags and typos"):
+  D6 amended (section 2.6); the lede's words diffed before and after - exactly the ten fixes, 602 to 605 words, nothing
+  outside the lede changed; readme, doc-gate, doc-sync 18/18. `ready` sent to the leader for the restructure and this,
+  one commit, before tonight's publish.

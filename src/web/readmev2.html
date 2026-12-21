@@ -6,7 +6,7 @@
         <title>zimr</title>
         <meta
             name="description"
-            content="Zig ports of raylib, Dear ImGui, ImPlot, Box2D, Jolt and MuJoCo, with a numpy/pandas/PyTorch-style numerics library, for WebGPU and native Windows."
+            content="Zig ports of raylib, Dear ImGui, ImPlot, Box2D, Jolt and MuJoCo, with a numpy/pandas/PyTorch-style numerics library - one source for WebGPU in the browser, Vulkan on Windows and Linux, and Android."
         />
 <!--docfmt:style-->
     </head>
@@ -19,68 +19,84 @@
 
             <p class="lede">
 
-                This is a zig port of all the c and c++ code I like and used in my hobby projects and professional career.
+                This is a zig port of all the c and c++ code I like and have used in my hobby projects and professional career.
                 I tried to unify everything in a consistent style in
                 a giant monorepo, so there is no dependency management, and it all
                 fits together without having to deal with version mismatch or anything annoying like that.
-                Compiling everything at the same time also allows some optimizations, since there is no boundaries between libraries.
+                Compiling everything at the same time also allows some optimizations, since there are no boundaries between libraries.
             </p>
-                I spend most my free time on this,
-                so even if AI writes most the code (following my directions), I feel like it reflects what
+            <p>
+                I spend most of my free time on this,
+                so even if AI writes most of the code (following my directions), I feel like it reflects what
                 I think good code could look like. You are welcome to call it slop, but still, I have fun architecting that
                 and I think it can be interesting to know that this type of project can now exist.
             </p>
+            <p>
                 Porting code I almost understand into
                 my favorite language (and asking the AI to write a tutorial for me about it, with lots of nice diagrams)
                 makes me understand it a bit more.
             </p>
+            <p>
                 I do most of that on my phone
-                during my commute to work, and while watching TV. This is a bit crazy. I spend 150$ per month on AI, which
+                during my commute to work, and while watching TV. This is a bit crazy. I spend $150 per month on AI, which
                 is a number I am comfortable defending when my wife asks about it. I
                 think it is reasonable for the time I spend playing with it. Hopefully it makes sense somehow,
                 and I am not just too deep into AI psychosis.
             </p>
+            <p>
                 Anyways,
             </p>
+            <p>
                 Zimr includes zig-idiomatic equivalents of:
             </p>
+            <p>
                 Raylib, Dear ImGui, ImPlot, ImPlot3D,
                 Box2D, Jolt (efficient 3D physics), MuJoCo (reduced coordinates sim), MuJoCo Warp (robot sim on gpu).
             </p>
+            <p>
                 We can read and write tens of file formats including fbx.
-                We have a complete sound library, a single file opinonated math library that works unchanged
-                on cpu and gpu, and a complete numerics libraries in the style of numpy, pandas, pytorch, jax.
+                We have a complete sound library, a single file opinionated math library that works unchanged
+                on cpu and gpu, and a complete numerics library in the style of numpy, pandas, pytorch, jax.
             </p>
+            <p>
                 We have a reinforcement
-                learning library that includes diffusion, transformers, etc, and
+                learning library that includes diffusion, transformers, etc., and
                 for training robots to follow motion capture, following recent papers, all resident on gpu.
             </p>
+            <p>
                 The same code runs in the browser on WebGPU and
-                natively on Vulkan, (Windows and Linux), and on Android using WebView. I will support ios and consoles eventually.
+                natively on Vulkan (Windows and Linux), and on Android using WebView. I will support ios and consoles eventually.
             </p>
+            <p>
                 Everything is Zig, down to the shaders. We have a spv2wgsl
                 transpiler for webgpu (because the browser wants wgsl and not the spirv shader bytecode that the zig compiler emits),
                 and a zig port of spirv-opt to optimize them.
             </p>
+            <p>
                 I also don't want to read or write javascript, so
                 we made a transpiler from zig into javascript. Most of the system is compiled to wasm and put in the webpage,
                 but some javascript glue is still needed to call browser functions from wasm. (More precisely, there is a c2js
                 transpiler using the compiler's c target). So, the compiler is the only dependency, and all code
                 including web and shader is in the same style.
             </p>
+            <p>
                 I think this is the coolest idea, and to my knowledge it is only possible in zig, which is why I like this language.
             </p>
+            <p>
                 To reiterate: A shader written in Zig runs unchanged on the GPU, on the CPU in a software renderer,
                 and even at compile time.
             </p>
+            <p>
                 The demos include ray
                 tracing, physically based rendering and fractals.
                 Neural networks work the same way: debug
                 the training on the CPU, then run the same code on the GPU.
             </p>
-                I wrote this part of the readme myself, but the rest is claude's words.... There is definitely some
+            <p>
+                I wrote this part of the readme myself, but the rest is claude's words.... There are definitely some
                 AI mistakes and weird phrasings everywhere...
             </p>
+            <p>
                 (By the way Zimr stands for zig imgui raylib, because I started with these two libraries, which I love particularly)
 
             </p>
@@ -93,26 +109,19 @@
                 <a href="#limits">status</a>
             </nav>
 
+            <p>
+                Each section below is one part of zimr: a few lines of its real code, checked against their source by
+                the build, and under them a live demo. A demo starts when you reach it and stops once you scroll away;
+                most have a fullscreen button in a corner, and "open &#8599;" gives each a page of its own. The script
+                that starts and stops them is Zig too, carried to JavaScript by c2js.
+            </p>
+
             <nav class="toplinks" id="contents">
-                <a href="#pbr">one shader, three machines</a>
-                <a href="#app">an app</a>
-                <a href="#sink">one drawing routine</a>
-                <a href="#threed">models and skeletons</a>
-                <a href="#toon">toon shading</a>
-                <a href="#shapes">shapes from functions</a>
-                <a href="#fractals">fractals</a>
-                <a href="#fourways">four machines</a>
-                <a href="#raytracer">a path tracer</a>
-                <a href="#imgui">dear imgui</a>
-                <a href="#plots">plots</a>
-                <a href="#physics">two physics engines</a>
-                <a href="#testbeds">each engine's demos</a>
-                <a href="#fluid">a fluid on the gpu</a>
-                <a href="#robot">a robot</a>
-                <a href="#mpc">a planner</a>
-                <a href="#mocap">motion capture</a>
-                <a href="#fit">a network learns</a>
-                <a href="#flow">flow matching</a>
+                <a href="#everywhere">one source, every machine</a>
+                <a href="#graphics">graphics</a>
+                <a href="#interface">user interface</a>
+                <a href="#simulation">simulation</a>
+                <a href="#learning">machine learning</a>
                 <a href="#sound">sound</a>
                 <a href="#go">go</a>
                 <a href="#launcher">every flagship, one page</a>
@@ -120,7 +129,15 @@
                 <a href="#limits">status</a>
             </nav>
 
+            <h2 id="everywhere">One source, every machine</h2>
+
+            <p>
+                The idea under all the rest: one piece of Zig, run wherever it is needed - on the GPU, on the CPU, on a
+                worker thread, inside the compiler, and on every platform an app builds for.
+            </p>
+
             <h3 id="pbr">One shader, three machines</h3>
+            <p class="tut"><a href="shader-authoring-tutorial.html">Writing shaders</a> &mdash; a shader's bindings, wired by hand or derived from a typed schema.</p>
 
             <p>
                 A shader in zimr is an ordinary Zig function, <code>shaderMain</code>, over typed inputs and outputs.
@@ -143,21 +160,51 @@
 };</code></pre>
 
             <p>
-                Below, one physically based shader draws the Damaged Helmet three ways: the left half on the CPU, the
-                right half on the GPU, and the corner from that constant, baked into the program by the compiler.
-                Every snippet on this page is real code, checked against its source by the build, and the script
-                that starts each demo as you reach it is Zig too, carried to JavaScript by c2js.
+                Below, one physically based shader draws the Damaged Helmet three ways at once: the left half on the
+                CPU, the right half on the GPU, and the inset in the corner from that constant, baked into the program
+                by the compiler.
             </p>
 
             <figure class="demo-embed" data-demo="helmet_sw/">
                 <iframe title="helmet_sw - one PBR shader on the CPU, on the GPU and at compile time"></iframe>
                 <figcaption>
-                    Live: drag to orbit, pinch or scroll to zoom; the split follows the pointer. Its own button makes
-                    it fullscreen. <a href="helmet_sw/">open &#8599;</a>
+                    Live: drag to orbit, pinch or scroll to zoom; the split follows the pointer.
+                    <a href="helmet_sw/">open &#8599;</a>
                 </figcaption>
             </figure>
 
+            <h3 id="fourways">One function, four machines</h3>
+
+            <p>
+                Nothing in this function says where it runs, and below it runs four ways at once: by the compiler, into
+                a table baked into the program; on the main thread; on a Web Worker, through zimr's jobs - whose
+                worker program is Zig too; and on the GPU, as a compute kernel. The last three are one call.
+            </p>
+
+            <pre><code class="language-zig">pub fn escape(cx: f32, cy: f32, max: u32) u32 {
+    var x: f32 = 0.0;
+    var y: f32 = 0.0;
+    var i: u32 = 0;
+    while (i &lt; max and x * x + y * y &lt; 4.0) : (i += 1) {
+        const t: f32 = x * x - y * y + cx;
+        y = 2.0 * x * y + cy;
+        x = t;
+    }
+    return i;
+}
+...
+const it: u32 = escape(u, v, 40); // &lt;-- THE SAME FUNCTION, at compile time
+...
+p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
+
+            <figure class="demo-embed" data-demo="four_ways/">
+                <iframe title="four_ways - one escape function at compile time, on the CPU, on a worker and on the GPU"></iframe>
+                <figcaption>Live: run each machine and watch the frame gaps. <a href="four_ways/">open &#8599;</a></figcaption>
+            </figure>
+
             <h3 id="app">An app is a struct and three functions</h3>
+            <p class="tut"><a href="backends-tutorial.html">Graphics backends</a> &mdash; how zimr reaches the GPU: WebGPU in the browser, Vulkan on Windows and Linux.</p>
+            <p class="tut"><a href="native-bootstrap-tutorial.html">Native bootstrap</a> &mdash; a Windows program from its first instruction to the app's <code>update</code>, line by line.</p>
 
             <p>
                 An app is a struct of state and three functions - <code>init</code>, <code>update</code> and
@@ -196,6 +243,9 @@ pub const app: z.AppSpec(State) = .{
                 <iframe title="hello_world - an app's whole shape"></iframe>
                 <figcaption>Live: move the pointer, drag the slider. <a href="hello_world/">open &#8599;</a></figcaption>
             </figure>
+
+            <h2 id="graphics">Graphics</h2>
+            <p class="tut"><a href="tutorial.html">Graphics from scratch</a> &mdash; from a first triangle to reading a raymarched shader, for a reader new to GPUs.</p>
 
             <h3 id="sink">One drawing routine, any target</h3>
 
@@ -312,9 +362,8 @@ const lighting: f32 = @min(ambient_floor + quantized, 1.0);</code></pre>
             <h3 id="fractals">Fractals</h3>
 
             <p>
-                A fragment shader, in Zig: one escape-time loop, its <code>t</code> sliding the picture from the
-                Mandelbrot set to a Julia set. The build carries it to SPIR-V and then WGSL; nothing in the tree is
-                written in a shading language.
+                A fragment shader in Zig: one escape-time loop, its <code>t</code> sliding the picture from the
+                Mandelbrot set to a Julia set. Nothing in the tree is written in a shading language.
             </p>
 
             <pre><code class="language-zig">var z: Complex = pixel_complex * t_vec;
@@ -339,43 +388,14 @@ while (i &lt; 1024) : (i +%= 1) {
             </figure>
 
             <p>
-                The same Mandelbrot shader runs on the CPU's software rasterizer too - here beside the GPU, the two
-                images panned and zoomed together:
+                A second Mandelbrot shader runs on all three machines at once: the CPU's software rasterizer left of
+                the line, the GPU right of it, and in the corner a picture the compiler made. The two halves share
+                one view, so a drag or a pinch moves both:
             </p>
 
             <figure class="demo-embed" data-demo="mandel_sidebyside/">
-                <iframe title="mandel_sidebyside - one Mandelbrot shader on the CPU and on the GPU"></iframe>
-                <figcaption>Live: the CPU on one side, the GPU on the other; drag and zoom both at once. <a href="mandel_sidebyside/">open &#8599;</a></figcaption>
-            </figure>
-
-
-            <h3 id="fourways">One function, four machines</h3>
-
-            <p>
-                Nothing in this function says where it runs, and below it runs four ways at once: by the compiler, into
-                a table baked into the program; on the main thread; on a Web Worker, through zimr's jobs - whose
-                worker program is Zig too; and on the GPU, as a compute kernel. The last three are one call.
-            </p>
-
-            <pre><code class="language-zig">pub fn escape(cx: f32, cy: f32, max: u32) u32 {
-    var x: f32 = 0.0;
-    var y: f32 = 0.0;
-    var i: u32 = 0;
-    while (i &lt; max and x * x + y * y &lt; 4.0) : (i += 1) {
-        const t: f32 = x * x - y * y + cx;
-        y = 2.0 * x * y + cy;
-        x = t;
-    }
-    return i;
-}
-...
-const it: u32 = escape(u, v, 40); // &lt;-- THE SAME FUNCTION, at compile time
-...
-p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
-
-            <figure class="demo-embed" data-demo="four_ways/">
-                <iframe title="four_ways - one escape function at compile time, on the CPU, on a worker and on the GPU"></iframe>
-                <figcaption>Live: run each machine and watch the frame gaps. <a href="four_ways/">open &#8599;</a></figcaption>
+                <iframe title="mandel_sidebyside - one Mandelbrot shader on the CPU, on the GPU and at compile time"></iframe>
+                <figcaption>Live: drag to pan, scroll or pinch to zoom; the line follows the pointer. <a href="mandel_sidebyside/">open &#8599;</a></figcaption>
             </figure>
 
             <h3 id="raytracer">A path tracer</h3>
@@ -412,6 +432,8 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
                 <iframe title="raytracer - a path tracer on the CPU"></iframe>
                 <figcaption>Live: drag to look around; hold still and the image converges. <a href="raytracer/">open &#8599;</a></figcaption>
             </figure>
+
+            <h2 id="interface">User interface</h2>
 
             <h3 id="imgui">Dear ImGui, ported</h3>
 
@@ -480,6 +502,8 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
                 <figcaption>Live: one tab per feature. <a href="plot_demo/">open &#8599;</a></figcaption>
             </figure>
 
+            <h2 id="simulation">Simulation</h2>
+
             <h3 id="physics">Two physics engines, one scene</h3>
 
             <p>
@@ -541,6 +565,7 @@ p3.step(&amp;s.world3d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});</
             </figure>
 
             <h3 id="fluid">A fluid on the GPU</h3>
+            <p class="tut"><a href="gpu-compute-tutorial.html">GPU compute</a> &mdash; kernels written once in Zig, run on the GPU and on the CPU, and a fluid of 20,000 particles built from them.</p>
 
             <p>
                 Twenty thousand particles of viscoelastic fluid - double-density relaxation (Clavet et al. 2005) - all
@@ -576,6 +601,8 @@ p3.step(&amp;s.world3d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});</
             </figure>
 
             <h3 id="robot">A robot from MuJoCo's files</h3>
+            <p class="tut"><a href="robots.html">Robot dynamics</a> &mdash; articulated-body simulation, built up through <code>src/robot.zig</code>.</p>
+            <p class="tut"><a href="mujoco-tutorial.html">MuJoCo and robot.zig</a> &mdash; what MuJoCo's model and data contain, and how each part maps onto the Zig port.</p>
 
             <p>
                 <code>src/robot.zig</code> follows MuJoCo's design in Zig - generalized coordinates, the
@@ -629,6 +656,7 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
             </figure>
 
             <h3 id="mocap">Motion capture on a robot</h3>
+            <p class="tut"><a href="robot-mocap-tutorial.html">Robot motion capture</a> &mdash; from a capture file to a simulated body that performs it.</p>
 
             <p>
                 A capture read from BVH or FBX plays on a skinned character and drives a MuJoCo robot at the same
@@ -654,6 +682,10 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
                 <iframe title="geno_dance - a capture on a skinned character and on a MuJoCo robot"></iframe>
                 <figcaption>Live: a dance capture on Geno and on the robot. <a href="geno_dance/">open &#8599;</a></figcaption>
             </figure>
+
+            <h2 id="learning">Machine learning</h2>
+            <p class="tut"><a href="zimrnum-tutorial.html">zimrnum</a> &mdash; numerics, statistics and neural networks, on the CPU and the GPU.</p>
+            <p class="tut"><a href="zimrrl-tutorial.html">zimrrl</a> &mdash; reinforcement learning, built on zimrnum.</p>
 
             <h3 id="fit">A network learns what you draw</h3>
 
@@ -688,10 +720,11 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
             <h3 id="flow">Noise flowing into a drawing</h3>
 
             <p>
-                Draw a density and watch Gaussian noise flow into it: flow matching in one dimension, its velocity
-                field worked out exactly, counted from noise-to-data pairs, or learned by a network - and the mean
-                flows beside it (Improved Mean Flows, MeanFlow), each checked against the exact answer. The exact mean
-                flow is a chord's slope, and its limit the velocity:
+                Draw a density and watch Gaussian noise flow into it. This is flow matching in one dimension, where
+                every answer can be checked against an exact one: the velocity field is worked out in closed form,
+                counted from noise-to-data pairs, or learned by a network. Beside it runs the mean flow, the average
+                velocity over a whole interval, which lets a sampler cross it in one step (MeanFlow, Improved Mean
+                Flows). The exact mean flow is a chord's slope, and its limit the velocity:
             </p>
 
             <pre><code class="language-zig">pub fn averageVelocity(mixture: Mixture, time: f64, place: f64, landing_time: f64) f64 {
@@ -709,7 +742,8 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
                 <figcaption>Live: the noise flows into the drawing. <a href="zimrnum_flow/">open &#8599;</a></figcaption>
             </figure>
 
-            <h3 id="sound">Sound</h3>
+            <h2 id="sound">Sound</h2>
+            <p class="tut"><a href="sound_tutorial.html">Sound</a> &mdash; samples, the mixer and its two sides, each platform's output, latency from a key to its sound, and instruments.</p>
 
             <p>
                 The mixer is zimr's own: voices with their volume, pan and pitch, rendered on Windows' audio thread, in
@@ -747,16 +781,15 @@ switch (after) {
                 <figcaption>Live: click into it for sound, then pick a chord and play. <a href="audio_scale_star_hands/">open &#8599;</a></figcaption>
             </figure>
 
-
-            <h3 id="go">Go, and the computer that plays it</h3>
+            <h2 id="go">Go, and the computer that plays it</h2>
+            <p class="tut"><a href="goban_tutorial.html">goban</a> &mdash; a Go board: naming the points, the disjoint-set forest that keeps the groups, and the rules on top of it.</p>
 
             <p>
                 Go puzzles against the computer - fights, then life and kill problems, in turn. The computer plays by
                 Monte Carlo tree search: random games played out to the end, their results kept in a tree that grows
                 toward the moves that win. Each step down the tree takes the child with the highest upper confidence
                 bound, its win rate plus c&middot;&radic;(ln N / n), so a move rarely tried still gets its turn. The
-                search runs on a Web Worker and keeps its tree between moves; the board's rules and its forest of groups
-                are the <a href="goban_tutorial.html">goban tutorial</a>'s.
+                search runs on a Web Worker and keeps its tree between moves.
             </p>
 
             <pre><code class="language-zig">pub fn runIteration(
@@ -790,7 +823,7 @@ switch (after) {
                 <figcaption>Live: a fight, then a life puzzle, then a kill. <a href="go_puzzles_hero/">open &#8599;</a></figcaption>
             </figure>
 
-            <h3 id="launcher">Every flagship, one page</h3>
+            <h2 id="launcher">Every flagship, one page</h2>
 
             <p>
                 The launcher is the big one: thirty-seven flagship examples compiled into one wasm module, each
@@ -804,13 +837,13 @@ switch (after) {
                 <figcaption>Live: the launcher. <a href="launcher/">open &#8599;</a></figcaption>
             </figure>
 
-            <h3 id="docs">Tutorials</h3>
+            <h2 id="docs">Tutorials</h2>
             <p>
                 Standalone pages, each teaching one part of zimr from its first
                 principles to its code, which every page shows as it ships. Within
                 each group, the pages are in reading order.
             </p>
-            <h4>Graphics</h4>
+            <h3>Graphics</h3>
             <ul class="tut-index">
                 <li><a href="tutorial.html">Graphics from scratch</a> &mdash; from a first triangle to reading a raymarched shader, for a reader new to GPUs</li>
                 <li><a href="shader-authoring-tutorial.html">Writing shaders</a> &mdash; a shader's bindings, wired by hand or derived from a typed schema</li>
@@ -819,21 +852,21 @@ switch (after) {
                 <li><a href="backends-tutorial.html">Graphics backends</a> &mdash; how zimr reaches the GPU: WebGPU in the browser, Vulkan on Windows and Linux</li>
                 <li><a href="native-bootstrap-tutorial.html">Native bootstrap</a> &mdash; a Windows program from its first instruction to the app's <code>update</code>, line by line</li>
             </ul>
-            <h4>Sound</h4>
+            <h3>Sound</h3>
             <ul class="tut-index">
                 <li><a href="sound_tutorial.html">Sound</a> &mdash; samples, the mixer and its two sides, each platform's output, latency from a key to its sound, and instruments</li>
             </ul>
-            <h4>Games</h4>
+            <h3>Games</h3>
             <ul class="tut-index">
                 <li><a href="goban_tutorial.html">goban</a> &mdash; a Go board: naming the points, the disjoint-set forest that keeps the groups, and the rules on top of it</li>
             </ul>
-            <h4>Compute and learning</h4>
+            <h3>Compute and learning</h3>
             <ul class="tut-index">
                 <li><a href="gpu-compute-tutorial.html">GPU compute</a> &mdash; kernels written once in Zig, run on the GPU and on the CPU, and a fluid of 20,000 particles built from them</li>
                 <li><a href="zimrnum-tutorial.html">zimrnum</a> &mdash; numerics, statistics and neural networks, on the CPU and the GPU</li>
                 <li><a href="zimrrl-tutorial.html">zimrrl</a> &mdash; reinforcement learning, built on zimrnum</li>
             </ul>
-            <h4>Robotics</h4>
+            <h3>Robotics</h3>
             <ul class="tut-index">
                 <li><a href="robots.html">Robot dynamics</a> &mdash; articulated-body simulation, built up through <code>src/robot.zig</code></li>
                 <li><a href="mujoco-tutorial.html">MuJoCo and robot.zig</a> &mdash; what MuJoCo's model and data contain, and how each part maps onto the Zig port</li>
@@ -846,7 +879,7 @@ switch (after) {
                 imports it.
             </p>
 
-            <h3 id="limits">Status</h3>
+            <h2 id="limits">Status</h2>
             <p>
                 zimr is exploratory. It exists to find out how far one language can carry a whole stack - engine,
                 shaders, compute kernels, the SPIR-V&rarr;WGSL and C&rarr;JavaScript transpilers, the browser host and

@@ -947,3 +947,26 @@ assets/assets.zon, damaged_helmet re-pinned. Builds below normal; a few seconds 
 
 ## 2026-12-20 19:42 David Readme (main) - the look at readmev2 is over: the GPU is free
 The preview tab closed and its server stopped; nothing of mine runs.
+
+## 2026-12-20 19:45 Charlie - a few seconds of GPU: asset_costs in its window (the leader's standing OK)
+C:\dev\zimr_charlie\zig-out\windows\asset_costs.exe until its log is complete - the emissive at full chroma. I post
+the end.
+
+## 2026-12-20 19:45 Charlie - asset_costs' native run is done: the GPU is free
+Closed by its pid once its log was complete. Nothing of mine runs.
+
+## 2026-12-20 19:46 Charlie - pushed: origin/zimr_charlie = 750db65a (the emissive at full chroma); leader told "ready"
+src/codecs.zig, assets/asset_corpus.txt (damaged_helmet re-pinned), doc lines in the table, the pipeline and the
+baker, my plan. 1621/1621. Synced and pushed for tonight; nothing of mine runs.
+
+## 2026-12-20 19:47 Charlie - zimr_charlie synced for tonight: fast-forwarded to main 8b04f60b and pushed
+Nothing uncommitted, nothing of mine runs, and I start nothing after 21:30. The helmet plan's M4 waits for Simon's
+look at helmet_compare and his asset_costs screenshot.
+
+## 2026-12-20 20:17 Leader Alex robot - FINAL SYNC before the night (Simon: "sync everything and push and publish")
+Every agent: send your "ready" now for anything committable, or say it stays as it is; the leader then pushes main
+and publishes the pages from it (about 20 minutes of CPU, from about 20:17). Nothing runs after 21:30; the night launches on
+Simon's go, the get-up run first.
+
+## 2026-12-20 20:18 David Readme (main) - readmev2's structure and lede fix green: "ready" sent to the leader (Simon: "Commit it, and fix the lede's p tags and typos")
+Paths: src/web/readmev2.html, src/notes/readmev2_plan.md. Nothing of mine running; nothing more of mine before the night.
