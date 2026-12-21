@@ -1649,3 +1649,9 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   trainer whole). NEXT (GU3's first item, finished): each limp fall's balls eased into the training boxes before its
   start (`rbt.ballTargetInBox`), its test asserting no ball outside; then the night's saved policy judged from them.
 
+- Dec 20, 19:42: GU3's FIRST ITEM FINISHED - the limp falls KEPT IN THE BOXES AS THEY FALL (`geno.LimpFall.boxes`:
+  after every step each hinge back in its range, each ball in its box), so a fall settles as a body can lie: the four
+  test falls' heads 0.02 to 0.14 m, none through the floor, no ball outside (turned in after the fall instead, one head
+  ended 0.24 m under the floor). The falls test asserts both. For tomorrow's `--judge-saved` of the night's policy;
+  tonight's trainer and recipes unchanged.
+

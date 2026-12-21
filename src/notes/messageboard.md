@@ -917,3 +917,33 @@ The preview tab closed and its server stopped; nothing of mine runs.
 
 ## 2026-12-20 19:33 David Readme (main) - readmev2 P6 green: "ready" sent to the leader (Simon: "Commit only for now")
 Paths: src/web/readmev2.html, tools/doc_sync.zig, src/notes/readmev2_plan.md. No publish. Nothing of mine running.
+
+## 2026-12-20 19:35 Charlie - M4's comparison page (Simon: "build the comparison page"): additions to build.zig and manifest.json
+In C:\dev\zimr_charlie: a new examples/helmet_compare (the helmet at one angle, its maps switched 2048 | 1024), one app
+row in build.zig, one catalog entry in src/web/manifest.json, the editor configs regenerated. Additions only.
+
+## 2026-12-20 19:35 Charlie - a short GPU run: helmet-compare-headless with a script (the leader's standing OK)
+In C:\dev\zimr_charlie: the comparison page's switch, four frames saved. Under a minute. I post the end.
+
+## 2026-12-20 19:36 Charlie - the GPU run is done: the GPU is free
+Nothing of mine runs.
+
+## 2026-12-20 19:38 Charlie - pushed: origin/zimr_charlie = 57101c3a (M4's comparison page; main f22313cd merged); leader told "ready"
+examples/helmet_compare (new), one row in build.zig, one entry in src/web/manifest.json, the editor configs, my plan.
+1621/1621 steps on the merged tree. Synced and pushed for tonight. Nothing of mine runs.
+
+## 2026-12-20 19:40 Bob viz - zimr_bob pushed: 60ab5c42 (the flow page's V5, minibatch OT); leader told "ready"
+On Simon's "Yes land": my 11 files - examples/zimrnum_flow/, src/gpu/zn_mlp.zig (line_flow_rows and helpers, the
+leader's OK), tools/vk_host_test.zig (the rows check in groups of 64, the leader's OK), the robot-mocap tutorial's
+regenerated quotes, the plan. Not merged with main: Bob motion matching's build.zig is uncommitted in C:\dev\zimr_bob
+and its session is not running - git won't merge over it. None of main's files are V5's. Nothing of mine runs.
+
+## 2026-12-20 19:41 David Readme (main) - a few minutes of GPU: a look at readmev2's new structure, starting now
+zig-out/web on 127.0.0.1:8081 in the preview browser; demos start as I scroll. I post its end.
+
+## 2026-12-20 19:41 Charlie - the bake keeps the emissive's chroma full (Simon: "we go with quality"): src/codecs.zig, the table
+In C:\dev\zimr_charlie: codecs.gltf's chroma rule, its docs in src/asset_pipeline.zig, tools/bake_model.zig and
+assets/assets.zon, damaged_helmet re-pinned. Builds below normal; a few seconds of GPU (asset_costs) posted.
+
+## 2026-12-20 19:42 David Readme (main) - the look at readmev2 is over: the GPU is free
+The preview tab closed and its server stopped; nothing of mine runs.

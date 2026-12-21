@@ -653,8 +653,8 @@ fn lyingStart(
 }
 
 /// LIMP FALLS AS ONE CLIP (`limpFallsClip`, `Run.judgeGetUpsFromFalls`): four frames a fall, one fall after the other -
-/// its last two, then its last twice more; fall k starts at frame 4k + 1. `highest_head`: the fallen-from clip's
-/// reference's highest head, the stand's measure.
+/// its last two, then its last twice more; fall k starts at frame 4k + 1.
+/// `highest_head`: the fallen-from clip's reference's highest head, the stand's measure.
 pub const LimpFalls = struct {
     clip: dance.Clip,
     starts: []usize,
@@ -667,9 +667,13 @@ pub const LimpFalls = struct {
 /// limp (`geno.limpFall`: no servo, the joints' ranges and damping alone): lies no take holds. Each fall's last two
 /// frames, a clip frame apart, are its start - the pose and the velocity it ends with, the backward difference a start
 /// reads (`track.resetToFrame`) - fall k's at frame 4k + 1; then its last frame twice more, so that the reference held
-/// there stands still (no difference into the next fall) and every start leaves a decision (`Fleet.startAt`). Null
-/// where the task names no head or the clip never stands. Memory: the clip and its starts in `arena`, never freed
-/// alone (no `deinit`); the falls' scratch from `gpa`, freed.
+/// there stands still (no difference into the next fall) and every start leaves a decision (`Fleet.startAt`). KEPT IN
+/// THE RANGES where `boxes` are given: every step of each fall puts its hinges back in their ranges and its balls in
+/// their boxes (`geno.LimpFall.boxes`), so the body settles as it can lie - limp and free, Geno's balls turn as they
+/// please: a fall left 20 to 23 of them out of their boxes, the worst by 3.5 rad, a pose no body holds, which any pose
+/// command (a place inside the boxes) snapped back, throwing the body 2 m up (Dec 20). Null where the task names no
+/// head or the clip never stands. Memory: the clip and its starts in `arena`, never freed alone (no `deinit`); the
+/// falls' scratch from `gpa`, freed.
 pub fn limpFallsClip(
     gpa: Allocator,
     arena: Allocator,
@@ -677,6 +681,7 @@ pub fn limpFallsClip(
     clip: *const dance.Clip,
     options: track.Fleet.Options,
     probe: GetUpProbe,
+    boxes: ?[]const ?rbt.RotationBox,
     count: usize,
 ) !?LimpFalls {
     assertf(count >= 1, @src(), "{d} limp falls", .{count});
@@ -703,6 +708,7 @@ pub fn limpFallsClip(
     const random: Random = generator.random();
     var fall: geno.LimpFall = probe.limp_fall;
     fall.window_frames = fall_frames;
+    fall.boxes = boxes;
     for (standing_frames, 0..) |standing_frame, index| {
         const first: usize = frames_a_fall * index;
         const window: []f32 = targets[first * coordinate_count ..][0 .. fall_frames * coordinate_count];
@@ -1989,9 +1995,10 @@ pub fn Run(comptime M: type) type {
 
         /// GET-UPS FROM LIMP FALLS (robotgpu_plan.md v9's 4.8, GU3's first item; `Recipe.getup_fall_rollouts`):
         /// `rollouts` characters, each from ITS OWN LIMP FALL off the standing frames of the first of `clips`
-        /// (`limpFallsClip`: lies no take holds, the same falls at every judgement), played as `playGetUps` plays
-        /// them, the stand measured against that clip's highest head. Null where the task names no head or the clip
-        /// never stands. Memory: the judge's fleet and the falls' scratch in `gpa`, freed; the rest in `arena`.
+        /// (`limpFallsClip`: lies no take holds, the same falls at every judgement, kept in the judge's rotation boxes
+        /// - the training fleet's - as they fall), played as `playGetUps` plays them, the stand measured against that
+        /// clip's highest head. Null where the task names no head or the clip never stands. Memory: the judge's fleet
+        /// and the falls' scratch in `gpa`, freed; the rest in `arena`.
         pub fn judgeGetUpsFromFalls(
             self: *Self,
             gpa: Allocator,
@@ -2002,7 +2009,9 @@ pub fn Run(comptime M: type) type {
             const probe: GetUpProbe = getup_probe;
             const options: track.Fleet.Options = self.getUpOptions();
             const falls: *LimpFalls = try arena.create(LimpFalls);
-            falls.* = try limpFallsClip(gpa, arena, self.model, clips[0], options, probe, rollouts) orelse return null;
+            const boxes: ?[]const ?rbt.RotationBox = options.rotation_boxes;
+            falls.* = try limpFallsClip(gpa, arena, self.model, clips[0], options, probe, boxes, rollouts) orelse
+                return null;
             const no_search: LyingSearch = .{ .start = null, .lowest_share = 1 };
             const starts: GetUpStarts = .{
                 .clip = &falls.clip,

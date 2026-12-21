@@ -4263,12 +4263,14 @@ test "robot_dynaflow: MPJPE and G-MPJPE by hand, and over one site (DF7)" {
     try expect(@abs(site_errors.world_mm - 1118.034) < 1.0e-2);
 }
 
-test "robot_dynaflow_trainer: limp falls lie down, each its own way - no start stands, its reference still (GU3)" {
-    // Geno's fall and get-up under his own task: four limp falls off its standing frames (`limpFallsClip`). The
-    // falls' clip holds four frames a fall - its last two, its last twice more - fall k starting at frame 4k + 1, the
-    // frame after each start its start again: a reference held there stands still. Each start's
-    // head - read by forward kinematics, apart from the physics that made the fall - is under half the clip's
-    // highest: no start already stands. And no two starts are one pose: each fall's draws are its own.
+test "robot_dynaflow_trainer: limp falls lie down, each its own way, in the boxes - no start stands (GU3)" {
+    // Geno's fall and get-up under his own task: four limp falls off its standing frames (`limpFallsClip`), kept as
+    // they fall in the boxes the clip's own rotations make (`rbt.rotationBoxes`, the fleet's margin). The falls' clip
+    // holds four frames a fall - its last two, its last twice more - fall k starting at frame 4k + 1, the frame after
+    // each start its start again: a reference held there stands still. Each start's head - read by forward kinematics,
+    // apart from the physics that made the fall - is under half the clip's highest: no start already stands; no ball of
+    // a start lies outside its box (a pose command, a place inside the boxes, would snap it back); and no two starts
+    // are one pose: each fall's draws are its own.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -4282,8 +4284,10 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way - no start s
     };
     const count: usize = 4;
     const probe: dynaflow_trainer.GetUpProbe = dynaflow_trainer.getup_probe;
+    const boxes: []?rbt.RotationBox = try arena.alloc(?rbt.RotationBox, m.joint_count);
+    rbt.rotationBoxes(m, task.clip.targets, task.clip.frame_count, options.rotation_box_margin, boxes);
     const falls: dynaflow_trainer.LimpFalls =
-        try dynaflow_trainer.limpFallsClip(testing_allocator, arena, m, &task.clip, options, probe, count) orelse
+        try dynaflow_trainer.limpFallsClip(testing_allocator, arena, m, &task.clip, options, probe, boxes, count) orelse
         return error.TestUnexpectedResult;
     try expectEqual(4 * count, falls.clip.frame_count);
     const heights: []f32 = try track.referenceHeadHeights(arena, m, &falls.clip, options) orelse
@@ -4294,6 +4298,10 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way - no start s
         const reference_still: bool = eql(f32, falls.clip.pose(start), falls.clip.pose(start + 1));
         try expect(reference_still);
         const start_lies: bool = heights[start] < 0.5 * falls.highest_head;
+        // ...and rests on the floor, not through it (a pose turned into its boxes after the fall had a head 0.24 m
+        // under it).
+        const head_above_floor: bool = heights[start] > -0.02;
+        try expect(head_above_floor);
         report.print("\n  GU3 limp fall {d}: head {d:.2} m (the clip's highest {d:.2} m), root {d:.2} m", .{
             fall,
             heights[start],
@@ -4302,11 +4310,8 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way - no start s
         });
         try expect(start_lies);
     }
-    // REPORTED, NOT ASSERTED: how far each fall's balls lie outside the boxes the clip's own rotations make
-    // (`rbt.rotationBoxes`, the fleet's margin) - a pose command is a place inside its box, so a ball outside is
-    // pulled in by any command.
-    const boxes: []?rbt.RotationBox = try arena.alloc(?rbt.RotationBox, m.joint_count);
-    rbt.rotationBoxes(m, task.clip.targets, task.clip.frame_count, options.rotation_box_margin, boxes);
+    // No ball of a start outside its box - a pose command is a place inside its box, so a ball outside is pulled in
+    // by any command (left free as it fell, 20 to 23 balls a fall, the worst 3.5 rad out).
     for (falls.starts, 0..) |start, fall| {
         var widest_excess: f32 = 0;
         var excess_sum: f32 = 0;
@@ -4319,12 +4324,14 @@ test "robot_dynaflow_trainer: limp falls lie down, each its own way - no start s
             excess_sum += excess;
             balls_outside += @intFromBool(excess > 0);
         }
-        report.print("\n  GU3 limp fall {d}: {d} balls outside the clip's boxes, by {d:.2} rad at most, {d:.2} all", .{
+        report.print("\n  GU3 limp fall {d}: {d} balls outside the clip's boxes, by {d:.4} rad at most, {d:.4} all", .{
             fall,
             balls_outside,
             widest_excess,
             excess_sum,
         });
+        const balls_inside: bool = widest_excess < 1.0e-3;
+        try expect(balls_inside);
     }
     // No two starts one pose: every pair apart by more than a tenth somewhere past the root's seven numbers.
     for (falls.starts, 0..) |first_start, first| {

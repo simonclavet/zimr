@@ -36729,6 +36729,10 @@ pub fn limpFall(
             try rbt.pushFloorContacts(model, data, ground);
             @memset(data.applied_joint_forces, 0);
             rbt.step(model, data);
+            if (fall.boxes) |boxes| {
+                rbt.clampHinges(model, data.joint_positions);
+                rbt.clampBalls(model, boxes, data.joint_positions);
+            }
             rbt.kinematics(model, data);
             rbt.comPos(model, data);
             rbt.crb(model, data);
