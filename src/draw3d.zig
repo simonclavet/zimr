@@ -7927,6 +7927,135 @@ pub const draw_points = struct {
             gl.renderer().bindForPass(ps);
         }
     };
+
+    // ------------------------------------------------------------------------
+    // DrawComputeImage - zero-copy fullscreen display of a packed RGBA8 u32
+    // storage buffer written by a compute kernel (no CPU readback).
+    // ------------------------------------------------------------------------
+    const compute_image_vs_wgsl = @embedFile("compute_image_vs.wgsl");
+    const compute_image_fs_wgsl = @embedFile("compute_image_fs.wgsl");
+
+    const ComputeImageUniforms = extern struct {
+        width: u32,
+        height: u32,
+        pad0: u32 = 0,
+        pad1: u32 = 0,
+    };
+
+    const ComputeImageSchema = struct {
+        pub const ubo_group: u32 = 0;
+        pub const Ubo = ComputeImageUniforms;
+        pub const Storage = struct {
+            pixels: shader_iface.StorageBuf(u32, .read),
+        };
+    };
+
+    /// Zero-copy fullscreen display of a compute-written `[width * height]u32`
+    /// RGBA8 storage buffer. Works identically on WebGPU and native Vulkan.
+    pub const DrawComputeImage = struct {
+        pipeline: wgpu.RenderPipelineHandle,
+        resources: shader_runtime.Resources(ComputeImageSchema),
+        queue: wgpu.QueueHandle,
+        pixel_buffer: wgpu.BufferHandle,
+        pixel_offset: u64,
+
+        /// Build the fullscreen display pipeline bound to `pixels` (a storage
+        /// buffer holding packed RGBA8 `u32` values, row-major from top-left).
+        pub fn init(
+            f: *gpu.GpuFrame,
+            gpa: Allocator,
+            dev: wgpu.DeviceHandle,
+            queue: wgpu.QueueHandle,
+            color_format: wgpu.TextureFormat,
+            depth_format: wgpu.TextureFormat,
+            pixels: BufRegion,
+        ) !DrawComputeImage {
+            const vs_module: wgpu.ShaderModuleHandle =
+                wgpu.createShaderModuleWgsl(dev, compute_image_vs_wgsl, "compute_image_vs");
+            defer wgpu.destroyShaderModule(vs_module);
+            const fs_module: wgpu.ShaderModuleHandle =
+                wgpu.createShaderModuleWgsl(dev, compute_image_fs_wgsl, "compute_image_fs");
+            defer wgpu.destroyShaderModule(fs_module);
+
+            var resources = try shader_runtime.Resources(ComputeImageSchema).init(gpa, f, .{
+                .pixels = .{ .handle = pixels.handle, .offset = pixels.offset, .size = pixels.size },
+            });
+            errdefer resources.deinit();
+
+            const pipeline_layout: wgpu.PipelineLayoutHandle =
+                wgpu.createPipelineLayout(dev, &.{resources.bg_layouts[0]}, "compute_image_pl");
+            defer wgpu.destroyPipelineLayout(pipeline_layout);
+            const depth_mode: wgpu.DepthMode = if (depth_format == .undefined_) .none else .always;
+            const state: gpu.StateCombo = .fromParts(
+                .triangle_list,
+                .none,
+                depth_mode,
+                .none,
+                color_format,
+                depth_format,
+                1,
+            );
+            const pdesc: gpu.RenderPipelineDescriptor = .{
+                .vertex_buffer_layouts = &.{},
+                .vs_entry_point = "entry",
+                .fs_entry_point = "entry",
+                .state = state,
+            };
+            const blob: []const u8 = try gpu.encodeRenderPipelineDescriptor(gpa, pdesc);
+            defer gpa.free(blob);
+            const pipeline: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
+                dev,
+                pipeline_layout,
+                vs_module,
+                fs_module,
+                blob,
+                "compute_image",
+            );
+            return .{
+                .pipeline = pipeline,
+                .resources = resources,
+                .queue = queue,
+                .pixel_buffer = pixels.handle,
+                .pixel_offset = pixels.offset,
+            };
+        }
+
+        /// Free the render pipeline and bind-group resources. Does not destroy
+        /// the borrowed storage buffer (owned by the `Compute` pipeline).
+        pub fn deinit(self: *DrawComputeImage) void {
+            wgpu.destroyRenderPipeline(self.pipeline);
+            self.resources.deinit();
+        }
+
+        /// Draw the compute image fullscreen into the active 2D pass, then
+        /// restore the 2D pipeline so UI/text overlays keep drawing.
+        pub fn draw(
+            self: *DrawComputeImage,
+            gl: *WgpuGl,
+            width: u32,
+            height: u32,
+        ) void {
+            if (width == 0 or height == 0) {
+                return;
+            }
+            self.resources.writeUbo(.{
+                .width = width,
+                .height = height,
+            });
+            const ps: *gpu_iface.PassState = gl.pass;
+            gpu_iface.WgpuBackend.flushBatch(ps);
+            gpu_iface.WgpuBackend.setPipelineHandle(ps, self.pipeline);
+            gpu_iface.WgpuBackend.setBindGroup(ps, 0, self.resources.bind_groups[0]);
+            render_pass.draw(ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
+            gl.renderer().bindForPass(ps);
+        }
+
+        /// Upload host-computed RGBA8 bytes into the bound buffer (used when
+        /// toggling a `Compute` pipeline to `.cpu`).
+        pub fn uploadPixels(self: *DrawComputeImage, pixel_bytes: []const u8) void {
+            wgpu.queueWriteBuffer(self.queue, self.pixel_buffer, self.pixel_offset, pixel_bytes);
+        }
+    };
 };
 
 test "getScreenToWorldRay: center pixel looks down the camera axis" {

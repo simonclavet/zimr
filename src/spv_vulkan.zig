@@ -1739,9 +1739,9 @@ pub fn legalize(
         }
     }
 
-    // 2. The decorations to add: NonWritable on every vertex-stage storage buffer that is provably read-only. A
-    // written one is refused; one whose pointer escapes into a function call is left undecorated - legal under the
-    // device's vertex-stores feature, which the host enables - rather than guessed read-only.
+    // 2. The decorations to add: NonWritable on every vertex-stage or fragment-stage storage buffer that is provably
+    // read-only. A vertex-stage write is refused (WebGPU forbids it); an escaped pointer is left undecorated - legal
+    // under the device's vertex/fragment-stores features, which the host enables - rather than guessed read-only.
     var new_decorations: ArrayList(u32) = .empty;
     defer new_decorations.deinit(gpa);
     var decorated: AutoHashMapUnmanaged(u32, void) = .empty;
@@ -1749,7 +1749,9 @@ pub fn legalize(
     var uses: StorageUses = try storageUses(gpa, module);
     defer uses.deinit(gpa);
     for (module.entry_points.items) |entry_point| {
-        if (entry_point.execution_model != .Vertex) {
+        const is_graphics_stage: bool =
+            entry_point.execution_model == .Vertex or entry_point.execution_model == .Fragment;
+        if (!is_graphics_stage) {
             continue;
         }
         for (entry_point.interface) |global_id| {
@@ -1757,7 +1759,10 @@ pub fn legalize(
                 continue;
             }
             if (uses.written.contains(global_id)) {
-                return Error.VertexStageStorageWrite;
+                if (entry_point.execution_model == .Vertex) {
+                    return Error.VertexStageStorageWrite;
+                }
+                continue;
             }
             if (uses.escaped.contains(global_id)) {
                 continue;
@@ -2138,6 +2143,69 @@ test "spv_vulkan: a vertex shader's read-only storage gains NonWritable; a writt
     const written: []u32 = try assembleVertexStorage(gpa, .write);
     defer gpa.free(written);
     try expectError(Error.VertexStageStorageWrite, legalize(gpa, written, .{}));
+}
+
+/// A fragment shader using a storage buffer through a non-const pointer: no NonWritable initially.
+fn assembleFragmentStorage(gpa: Allocator, access: StorageAccess) Error![]u32 {
+    var assembler: Assembler = try .init(gpa, 40);
+    errdefer assembler.deinit(gpa);
+    try assembler.add(gpa, .Capability, &.{@backingInt(Capability.Shader)});
+    try assembler.add(gpa, .MemoryModel, &.{ 0, 1 });
+    try assembler.addWithString(gpa, .EntryPoint, &.{ @backingInt(ExecutionModel.Fragment), 1 }, "main", &.{ 20, 21 });
+    try assembler.addWithString(gpa, .Name, &.{20}, "pixels", &.{});
+    try assembler.add(gpa, .Decorate, &.{ 20, @backingInt(Decoration.DescriptorSet), 0 });
+    try assembler.add(gpa, .Decorate, &.{ 20, @backingInt(Decoration.Binding), 1 });
+    try assembler.add(gpa, .Decorate, &.{ 21, @backingInt(Decoration.Location), 0 });
+    try assembler.add(gpa, .Decorate, &.{ 11, @backingInt(Decoration.Block) });
+    try assembler.add(gpa, .MemberDecorate, &.{ 11, 0, @backingInt(Decoration.Offset), 0 });
+    try assembler.add(gpa, .TypeFloat, &.{ 10, 32 });
+    try assembler.add(gpa, .TypeVector, &.{ 12, 10, 4 });
+    try assembler.add(gpa, .TypeStruct, &.{ 11, 12 });
+    try assembler.add(gpa, .TypePointer, &.{ 13, @backingInt(StorageClass.StorageBuffer), 11 });
+    try assembler.add(gpa, .TypePointer, &.{ 14, @backingInt(StorageClass.Output), 12 });
+    try assembler.add(gpa, .TypePointer, &.{ 15, @backingInt(StorageClass.StorageBuffer), 12 });
+    try assembler.add(gpa, .Variable, &.{ 13, 20, @backingInt(StorageClass.StorageBuffer) });
+    try assembler.add(gpa, .Variable, &.{ 14, 21, @backingInt(StorageClass.Output) });
+    switch (access) {
+        .read => {},
+        .write => {
+            try assembler.add(gpa, .AccessChain, &.{ 15, 30, 20, 31 });
+            try assembler.add(gpa, .Store, &.{ 30, 32 });
+        },
+        .pass_to_function => {
+            try assembler.add(gpa, .FunctionCall, &.{ 33, 34, 35, 20 });
+        },
+    }
+    return assembler.words.toOwnedSlice(gpa);
+}
+
+test "spv_vulkan: a fragment shader's read-only storage gains NonWritable; a written one stays undecorated" {
+    const gpa: Allocator = testing_allocator;
+    const read_only: []u32 = try assembleFragmentStorage(gpa, .read);
+    defer gpa.free(read_only);
+    const legal_read: []u32 = try legalize(gpa, read_only, .{});
+    defer gpa.free(legal_read);
+    try expectEqual(read_only.len + 3, legal_read.len);
+    const read_reflection: Reflection = try reflect(gpa, legal_read, "main");
+    defer read_reflection.deinit(gpa);
+    for (read_reflection.globals) |global| {
+        if (global.id == 20) {
+            try expect(global.non_writable);
+            try expectEqualStrings("pixels", global.name);
+        }
+    }
+    const written: []u32 = try assembleFragmentStorage(gpa, .write);
+    defer gpa.free(written);
+    const legal_write: []u32 = try legalize(gpa, written, .{});
+    defer gpa.free(legal_write);
+    try expectEqual(written.len, legal_write.len);
+    const write_reflection: Reflection = try reflect(gpa, legal_write, "main");
+    defer write_reflection.deinit(gpa);
+    for (write_reflection.globals) |global| {
+        if (global.id == 20) {
+            try expect(!global.non_writable);
+        }
+    }
 }
 
 test "spv_vulkan: Linkage is refused; a missing binding, location or offset is reported" {
