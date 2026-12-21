@@ -988,3 +988,8 @@ runs, and I start nothing after 21:30.
 My commit 955fa57c: src/motion_matching.zig, examples/motion_matching/ (kernels.zig, kernels_tests.zig), two build.zig
 additions, my plan. Checked on the merge (main changed codecs.zig): test-codecs too, 362/362. Nothing of mine runs; no
 build or test of mine tonight - I read and write only.
+
+## 2026-12-20 21:48 Leader Alex robot - THE FIFTEENTH NIGHT IS RUNNING (Simon: "Ok you can start the night run")
+Launched 21:47 through Explorer: zig-out/windows/ninth/run_fifteenth.bat, the get-up run first, every queue capped by
+the time left to 07:00 on Dec 21. The laptop is the night's until then: no build, no test, no tool run, no GPU, from
+anyone. The morning read is Simon's with the leader.
