@@ -42,17 +42,57 @@ const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 pub const max_world_boxes: usize = 2048;
 pub const max_held_boxes: usize = 64;
 
-/// GPU-ready 48-byte oriented box descriptor matching `entity_box_vs.zig` (`3 x vec4<f32>`).
+/// GPU-ready 64-byte oriented box descriptor matching `entity_box_vs.zig` (`4 x vec4<f32>`).
+/// Supports arbitrary 3D `zimrphysics` rigid-body unit quaternions `(x, y, z, w)` with zero gimbal lock.
 pub const OrientedBoxInstance = extern struct {
-    /// xyz = box center (floating-origin local space for world pass; camera space for held pass),
-    /// w   = yaw angle around Z-up in radians.
-    center_yaw: [4]f32,
-    /// xyz = box half-extents in meters,
-    /// w   = pitch angle around local X axis in radians.
-    half_pitch: [4]f32,
+    /// xyz = box center (floating-origin local space for world pass; camera space for held pass).
+    center_pad: [4]f32,
+    /// xyz = box half-extents in meters.
+    half_pad: [4]f32,
+    /// xyzw = unit quaternion orientation `(x, y, z, w)`.
+    quat: [4]f32,
     /// rgb = surface albedo or texture tint in linear [0, 1],
     /// w   = `BlockTextureLayer` index (>= 0) or `-1.0` for solid untextured albedo.
     color_layer: [4]f32,
+
+    /// Build an instance from a `zimrphysics` body position and unit quaternion `(x, y, z, w)`.
+    pub fn fromQuat(
+        center: [3]f32,
+        half_extents: [3]f32,
+        q: [4]f32,
+        rgb: [3]f32,
+        layer: f32,
+    ) OrientedBoxInstance {
+        return .{
+            .center_pad = .{ center[0], center[1], center[2], 0.0 },
+            .half_pad = .{ half_extents[0], half_extents[1], half_extents[2], 0.0 },
+            .quat = q,
+            .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
+        };
+    }
+
+    /// Build an instance from Z-up yaw followed by local-X pitch (`q = q_yaw * q_pitch`).
+    pub fn fromYawPitch(
+        center: [3]f32,
+        half_extents: [3]f32,
+        yaw: f32,
+        pitch: f32,
+        rgb: [3]f32,
+        layer: f32,
+    ) OrientedBoxInstance {
+        const hy: f32 = yaw * 0.5;
+        const hp: f32 = pitch * 0.5;
+        const cz: f32 = cosRad(hy);
+        const sz: f32 = sinRad(hy);
+        const cx: f32 = cosRad(hp);
+        const sx: f32 = sinRad(hp);
+        return .{
+            .center_pad = .{ center[0], center[1], center[2], 0.0 },
+            .half_pad = .{ half_extents[0], half_extents[1], half_extents[2], 0.0 },
+            .quat = .{ cz * sx, sz * sx, sz * cx, cz * cx },
+            .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
+        };
+    }
 };
 
 /// Resolved tint RGB and texture array layer for one voxel box instance.
@@ -227,11 +267,14 @@ fn appendRotatedLocalBox(
     layer: f32,
 ) void {
     const rot: [3]f32 = rotateYawPitchLocal(local_offset, yaw, pitch);
-    appendBox(out_boxes, io_count, .{
-        .center_yaw = .{ origin[0] + rot[0], origin[1] + rot[1], origin[2] + rot[2], yaw },
-        .half_pitch = .{ half_extents[0], half_extents[1], half_extents[2], pitch },
-        .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
-    });
+    appendBox(out_boxes, io_count, OrientedBoxInstance.fromYawPitch(
+        .{ origin[0] + rot[0], origin[1] + rot[1], origin[2] + rot[2] },
+        half_extents,
+        yaw,
+        pitch,
+        rgb,
+        layer,
+    ));
 }
 
 fn appendPivotedLimbBox(
@@ -248,16 +291,18 @@ fn appendPivotedLimbBox(
 ) void {
     const pivot_rot: [3]f32 = rotateYawPitchLocal(pivot_local, yaw, 0.0);
     const limb_rot: [3]f32 = rotateYawPitchLocal(limb_from_pivot, yaw, limb_pitch);
-    appendBox(out_boxes, io_count, .{
-        .center_yaw = .{
+    appendBox(out_boxes, io_count, OrientedBoxInstance.fromYawPitch(
+        .{
             origin[0] + pivot_rot[0] + limb_rot[0],
             origin[1] + pivot_rot[1] + limb_rot[1],
             origin[2] + pivot_rot[2] + limb_rot[2],
-            yaw,
         },
-        .half_pitch = .{ half_extents[0], half_extents[1], half_extents[2], limb_pitch },
-        .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
-    });
+        half_extents,
+        yaw,
+        limb_pitch,
+        rgb,
+        layer,
+    ));
 }
 
 fn appendMobBoxes(
@@ -1009,11 +1054,14 @@ pub const WorldFxState = struct {
             const lx: f32 = @floatCast(drop.world_pos[0] - _f64(floating_origin[0]));
             const ly: f32 = @floatCast(drop.world_pos[1] - _f64(floating_origin[1]));
             const lz: f32 = @floatCast(drop.world_pos[2] - _f64(floating_origin[2]));
-            out_boxes[count] = .{
-                .center_yaw = .{ lx, ly, lz + bob, drop.spin_phase },
-                .half_pitch = .{ 0.16, 0.16, 0.16, 0.24 },
-                .color_layer = .{ vis.tint[0], vis.tint[1], vis.tint[2], vis.layer },
-            };
+            out_boxes[count] = OrientedBoxInstance.fromYawPitch(
+                .{ lx, ly, lz + bob },
+                .{ 0.16, 0.16, 0.16 },
+                drop.spin_phase,
+                0.24,
+                vis.tint,
+                vis.layer,
+            );
             count += 1;
         }
 
@@ -1027,11 +1075,14 @@ pub const WorldFxState = struct {
             const lx: f32 = @floatCast(pt.world_pos[0] - _f64(floating_origin[0]));
             const ly: f32 = @floatCast(pt.world_pos[1] - _f64(floating_origin[1]));
             const lz: f32 = @floatCast(pt.world_pos[2] - _f64(floating_origin[2]));
-            out_boxes[count] = .{
-                .center_yaw = .{ lx, ly, lz, pt.yaw_rad },
-                .half_pitch = .{ s, s, s, pt.pitch_rad },
-                .color_layer = .{ pt.color_rgb[0], pt.color_rgb[1], pt.color_rgb[2], pt.texture_layer },
-            };
+            out_boxes[count] = OrientedBoxInstance.fromYawPitch(
+                .{ lx, ly, lz },
+                .{ s, s, s },
+                pt.yaw_rad,
+                pt.pitch_rad,
+                pt.color_rgb,
+                pt.texture_layer,
+            );
             count += 1;
         }
 
@@ -1048,21 +1099,30 @@ pub const WorldFxState = struct {
             const sx: f32 = _f32(pos[0] - floating_origin[0]) + 0.5;
             const sy: f32 = _f32(pos[1] - floating_origin[1]) + 0.5;
             const sz: f32 = _f32(pos[2] - floating_origin[2]);
-            appendBox(out_boxes, &count, .{
-                .center_yaw = .{ sx, sy, sz + 0.42, 0.0 },
-                .half_pitch = .{ 0.06, 0.06, 0.42, 0.0 },
-                .color_layer = .{ 0.86, 0.78, 0.68, bark_layer },
-            });
-            appendBox(out_boxes, &count, .{
-                .center_yaw = .{ sx, sy, sz + 0.86, 0.35 },
-                .half_pitch = .{ 0.46, 0.05, 0.24, 0.0 },
-                .color_layer = .{ 1.0, 0.96, 0.88, plank_layer },
-            });
-            appendBox(out_boxes, &count, .{
-                .center_yaw = .{ sx + 0.018, sy - 0.048, sz + 0.86, 0.35 },
-                .half_pitch = .{ 0.39, 0.012, 0.18, 0.0 },
-                .color_layer = .{ 0.92, 0.87, 0.74, -1.0 },
-            });
+            appendBox(out_boxes, &count, OrientedBoxInstance.fromYawPitch(
+                .{ sx, sy, sz + 0.42 },
+                .{ 0.06, 0.06, 0.42 },
+                0.0,
+                0.0,
+                .{ 0.86, 0.78, 0.68 },
+                bark_layer,
+            ));
+            appendBox(out_boxes, &count, OrientedBoxInstance.fromYawPitch(
+                .{ sx, sy, sz + 0.86 },
+                .{ 0.46, 0.05, 0.24 },
+                0.35,
+                0.0,
+                .{ 1.0, 0.96, 0.88 },
+                plank_layer,
+            ));
+            appendBox(out_boxes, &count, OrientedBoxInstance.fromYawPitch(
+                .{ sx + 0.018, sy - 0.048, sz + 0.86 },
+                .{ 0.39, 0.012, 0.18 },
+                0.35,
+                0.0,
+                .{ 0.92, 0.87, 0.74 },
+                -1.0,
+            ));
         }
 
         return @intCast(count);
@@ -1180,11 +1240,14 @@ pub const WorldFxState = struct {
                             -1.0,
                         );
                     } else {
-                        appendBox(out_boxes, &count, .{
-                            .center_yaw = .{ base_x, base_y, base_z + 0.04, base_yaw - 0.15 },
-                            .half_pitch = .{ 0.145, 0.145, 0.145, base_pitch + 0.20 },
-                            .color_layer = .{ vis.tint[0], vis.tint[1], vis.tint[2], vis.layer },
-                        });
+                        appendBox(out_boxes, &count, OrientedBoxInstance.fromYawPitch(
+                            .{ base_x, base_y, base_z + 0.04 },
+                            .{ 0.145, 0.145, 0.145 },
+                            base_yaw - 0.15,
+                            base_pitch + 0.20,
+                            vis.tint,
+                            vis.layer,
+                        ));
                     }
                 } else {
                     const col: [3]f32 = if (item_id == item_reg.built_ins.gold_ingot)
@@ -1193,19 +1256,25 @@ pub const WorldFxState = struct {
                         .{ 0.80, 0.84, 0.88 }
                     else
                         .{ 0.34, 0.34, 0.38 };
-                    appendBox(out_boxes, &count, .{
-                        .center_yaw = .{ base_x, base_y, base_z + 0.02, base_yaw },
-                        .half_pitch = .{ 0.11, 0.06, 0.045, base_pitch + 0.25 },
-                        .color_layer = .{ col[0], col[1], col[2], -1.0 },
-                    });
+                    appendBox(out_boxes, &count, OrientedBoxInstance.fromYawPitch(
+                        .{ base_x, base_y, base_z + 0.02 },
+                        .{ 0.11, 0.06, 0.045 },
+                        base_yaw,
+                        base_pitch + 0.25,
+                        col,
+                        -1.0,
+                    ));
                 }
             },
             .empty => {
-                appendBox(out_boxes, &count, .{
-                    .center_yaw = .{ base_x + 0.05, base_y - 0.06, base_z - 0.04, base_yaw + 0.12 },
-                    .half_pitch = .{ 0.075, 0.18, 0.075, base_pitch - 0.10 },
-                    .color_layer = .{ 0.86, 0.68, 0.54, -1.0 },
-                });
+                appendBox(out_boxes, &count, OrientedBoxInstance.fromYawPitch(
+                    .{ base_x + 0.05, base_y - 0.06, base_z - 0.04 },
+                    .{ 0.075, 0.18, 0.075 },
+                    base_yaw + 0.12,
+                    base_pitch - 0.10,
+                    .{ 0.86, 0.68, 0.54 },
+                    -1.0,
+                ));
             },
         }
 

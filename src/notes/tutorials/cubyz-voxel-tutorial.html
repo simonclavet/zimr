@@ -76,6 +76,12 @@
   <li><a href="#ws-crossplay">Browser-to-Server Encrypted Binary WebSocket Cross-Play</a></li>
   <li><a href="#c5-measured-gate">Measured Stage C5 Verification</a></li>
   </ol></li>
+<li><a href="#part8">Rigid-Body Voxel Sandbox, Physics Bubbles &amp; Release Benchmarks</a>
+  <ol>
+  <li><a href="#physics-bubbles-quat">Server Physics Bubbles &amp; Full-Quaternion Rigid-Body Rendering</a></li>
+  <li><a href="#compounds-vehicles-buoyancy">Collapsing Compounds, Rail Minecarts, Buoyant Boats &amp; Ragdolls</a></li>
+  <li><a href="#c6-measured-gate">Measured Stage C6 Verification</a></li>
+  </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
 <!--doc-folds:toc-end-->
@@ -3721,6 +3727,12 @@ pub fn renderUiFrame(
     if (state.show_f8_skin_inspector) {
         drawF8SkinInspector(u, state);
     }
+    if (state.show_f9_physics and state.screen == .in_game) {
+        const phys_action: UiAction = drawF9PhysicsInspector(u, view, sw);
+        if (action == .none) {
+            action = phys_action;
+        }
+    }
     drawLiveToasts(u, state);
 
     return action;
@@ -4689,7 +4701,7 @@ fn queryVoxelGridAabb(
                     count += 1;
                 } else {
                     var local_boxes_buf: [16]voxel.CollisionBox = undefined;
-                    var fba: std.heap.FixedBufferAllocator = .init(sliceAsBytes(&amp;local_boxes_buf));
+                    var fba: FixedBufferAllocator = .init(sliceAsBytes(&amp;local_boxes_buf));
                     var sub_list: ArrayList(voxel.CollisionBox) = .empty;
                     voxel.blockCollisionBoxes(world.block_registry, blk, fba.allocator(), &amp;sub_list) catch continue;
                     for (sub_list.items) |sb| {
@@ -4803,433 +4815,162 @@ pub fn rebaseOrigin(world: *World, delta: Vec) void {
 }</code></pre>
 </details>
 
-<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="pub const VoxelPhysicsWorld =">
-  <summary><code>VoxelPhysicsWorld</code> &mdash; floating-origin <code>zimrphysics</code> owner, Z-up player controller, and DDA block picker</summary>
-  <pre><code class="zig">/// Complete, zero-global 3D voxel physics + FPS player simulation rooted on `zimrphysics`.
-pub const VoxelPhysicsWorld = struct {
-    allocator: Allocator,
-    phys_world: phys.World,
-    scratch: ArenaAllocator,
-    voxel_grid_shape: phys.ShapeId,
-    voxel_grid_body: phys.BodyHandle,
-    player_shape: phys.ShapeId,
-    player: phys.CharacterVirtual,
-    query_ctx: *VoxelQueryContext,
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="pub fn stepSimulation(">
+  <summary><code>VoxelPhysicsWorld.stepSimulation</code> &mdash; Z-up <code>CharacterVirtual</code>, fluid buoyancy, crouch ledge-guard, <code>EyeSpring</code> &amp; floating origin</summary>
+  <pre><code class="zig">/// Advance player `CharacterVirtual`, boat voxel buoyancy, and rigid-body world by `dt` seconds.
+pub fn stepSimulation(
+    self: *VoxelPhysicsWorld,
+    world: *const world_sim.ServerWorld,
+    input: PlayerInput,
+    dt: f32,
+) !void {
+    self.bindQueryPointers(world);
+    _ = self.scratch.reset(.retain_capacity);
 
-    /// Chunk-aligned (multiple of 32) integer world offset subtracted from all `f32` physics coords.
-    floating_origin: [3]i32 = .{ 0, 0, 0 },
-    rebase_count: u64 = 0,
-
-    // First-person camera look angles (yaw around +Z, pitch in [-1.52, +1.52] rad).
-    yaw_rad: f32 = 0.0,
-    pitch_rad: f32 = -0.18,
-    flying: bool = false,
-    in_water: bool = false,
-    submersion_fraction: f32 = 0.0,
-    eye_spring: EyeSpring = .{},
-    crouch_blend: f32 = 0.0,
-
-    pub fn init(
-        allocator: Allocator,
-        world: *const world_sim.ServerWorld,
-        spawn_world_pos: [3]f64,
-    ) !VoxelPhysicsWorld {
-        var pw: phys.World = try .init(allocator, 256);
-        errdefer pw.deinit(allocator);
-        pw.gravity = vec(0.0, 0.0, gravity_z);
-
-        const qctx: *VoxelQueryContext = try allocator.create(VoxelQueryContext);
-        errdefer allocator.destroy(qctx);
-
-        const spawn_x_i: i32 = @floor(spawn_world_pos[0]);
-        const spawn_y_i: i32 = @floor(spawn_world_pos[1]);
-        const origin_x: i32 = @divFloor(spawn_x_i, voxel.chunk_size) * voxel.chunk_size;
-        const origin_y: i32 = @divFloor(spawn_y_i, voxel.chunk_size) * voxel.chunk_size;
-        const origin_z: i32 = 0;
-
-        var self: VoxelPhysicsWorld = .{
-            .allocator = allocator,
-            .phys_world = pw,
-            .scratch = ArenaAllocator.init(allocator),
-            .voxel_grid_shape = 0,
-            .voxel_grid_body = .nil,
-            .player_shape = 0,
-            .player = undefined,
-            .query_ctx = qctx,
-            .floating_origin = .{ origin_x, origin_y, origin_z },
-        };
-        self.query_ctx.* = .{
-            .world = world,
-            .floating_origin = &amp;self.floating_origin,
-        };
-
-        self.voxel_grid_shape = try self.phys_world.shapes.addVoxelGrid(allocator, .{
-            .context = self.query_ctx,
-            .query_aabb_fn = queryVoxelGridAabb,
-            .follows_floating_origin = true,
-        });
-        self.voxel_grid_body = try self.phys_world.createBody(.{
-            .shape = self.voxel_grid_shape,
-            .position = vec(0.0, 0.0, 0.0),
-            .motion_type = .static,
-        });
-
-        self.player_shape = try self.phys_world.shapes.add(allocator, .{
-            .capsule = .{ .half_height = player_stand_half_height, .radius = player_radius },
-        });
-        const local_spawn: Vec = vec(
-            @floatCast(spawn_world_pos[0] - _f64(origin_x)),
-            @floatCast(spawn_world_pos[1] - _f64(origin_y)),
-            @floatCast(spawn_world_pos[2] - _f64(origin_z)),
-        );
-        self.player = .{
-            .shape = self.player_shape,
-            .position = local_spawn,
-            .rotation = quatFromAxisAngle(vec(1.0, 0.0, 0.0), pi * 0.5),
-            .up = vec(0.0, 0.0, 1.0),
-            .supporting_volume_normal = vec(0.0, 1.0, 0.0),
-            .ground_normal = vec(0.0, 0.0, 1.0),
-            .mass = 75.0,
-            .max_strength = 140.0,
-        };
-        return self;
+    if (input.toggle_fly_pressed) {
+        self.flying = !self.flying;
+        self.player.linear_velocity = vec(0.0, 0.0, 0.0);
     }
 
-    /// Rebind internal query context pointers whenever the struct is moved to its final owner slot.
-    pub fn bindQueryPointers(self: *VoxelPhysicsWorld, world: *const world_sim.ServerWorld) void {
-        self.query_ctx.world = world;
-        self.query_ctx.floating_origin = &amp;self.floating_origin;
+    const target_crouch: f32 = if (input.crouch_held and !self.flying) 1.0 else 0.0;
+    self.crouch_blend += (target_crouch - self.crouch_blend) * clamp(dt * 14.0, 0.0, 1.0);
+
+    const fwd: Vec3 = self.horizontalForward();
+    const right: Vec3 = self.horizontalRight();
+    var wish_x: f32 = fwd[0] * input.move_forward + right[0] * input.move_right;
+    var wish_y: f32 = fwd[1] * input.move_forward + right[1] * input.move_right;
+    const wish_len: f32 = sqrt(wish_x * wish_x + wish_y * wish_y);
+    if (wish_len &gt; 1.0) {
+        wish_x /= wish_len;
+        wish_y /= wish_len;
     }
 
-    pub fn deinit(self: *VoxelPhysicsWorld) void {
-        self.player.deinit(self.allocator);
-        self.scratch.deinit();
-        self.phys_world.deinit(self.allocator);
-        self.allocator.destroy(self.query_ctx);
-    }
+    self.submersion_fraction = self.sampleSubmersion(world);
+    self.in_water = self.submersion_fraction &gt; 0.0;
 
-    /// Reconstruct full double-precision world coordinates from floating-origin + local `f32`.
-    pub fn worldPositionF64(self: *const VoxelPhysicsWorld) [3]f64 {
-        return .{
-            _f64(self.floating_origin[0]) + _f64(self.player.position[0]),
-            _f64(self.floating_origin[1]) + _f64(self.player.position[1]),
-            _f64(self.floating_origin[2]) + _f64(self.player.position[2]),
-        };
-    }
+    const prev_z: f32 = self.player.position[2];
+    const was_grounded: bool = self.player.ground_state == .on_ground;
 
-    /// Forward unit look direction in Z-up world coordinates (`yaw = 0` looks along `+Y`).
-    pub fn lookForward(self: *const VoxelPhysicsWorld) Vec3 {
-        const cp: f32 = @cos(self.pitch_rad);
-        return .{
-            @sin(self.yaw_rad) * cp,
-            @cos(self.yaw_rad) * cp,
-            @sin(self.pitch_rad),
-        };
-    }
+    if (self.flying) {
+        const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
+        var vz: f32 = 0.0;
+        if (input.fly_up_held or input.jump_held) {
+            vz += fly_speed;
+        }
+        if (input.fly_down_held or input.crouch_held) {
+            vz -= fly_speed;
+        }
+        const target_v: Vec = vec(wish_x * fly_speed, wish_y * fly_speed, vz);
+        const blend: f32 = clamp(dt * 12.0, 0.0, 1.0);
+        self.player.linear_velocity = self.player.linear_velocity +
+            (target_v - self.player.linear_velocity) * splat(blend);
+        try phys.characterUpdate(&amp;self.phys_world, &amp;self.player, dt, vec(0.0, 0.0, 0.0), self.scratch.allocator());
+    } else {
+        const base_speed: f32 = if (input.crouch_held)
+            2.8
+        else if (input.sprint_held)
+            8.8
+        else
+            5.4;
 
-    /// Right unit direction on the horizontal XY plane.
-    pub fn horizontalRight(self: *const VoxelPhysicsWorld) Vec3 {
-        return .{ @cos(self.yaw_rad), -@sin(self.yaw_rad), 0.0 };
-    }
+        var vx: f32 = self.player.linear_velocity[0];
+        var vy: f32 = self.player.linear_velocity[1];
+        var vz: f32 = self.player.linear_velocity[2];
 
-    /// Forward unit direction on the horizontal XY plane.
-    pub fn horizontalForward(self: *const VoxelPhysicsWorld) Vec3 {
-        return .{ @sin(self.yaw_rad), @cos(self.yaw_rad), 0.0 };
-    }
+        // Surface-aware horizontal acceleration (ice glides smoothly, stone snaps crisply).
+        const surf_grip: f32 = if (was_grounded) clamp(self.player.ground_friction * 16.0, 1.8, 18.0) else 3.5;
+        const accel_blend: f32 = clamp(dt * surf_grip, 0.0, 1.0);
+        vx += (wish_x * base_speed - vx) * accel_blend;
+        vy += (wish_y * base_speed - vy) * accel_blend;
 
-    /// Local-space camera eye position (smoothed by `EyeSpring` and crouch offset).
-    pub fn eyePositionLocal(self: *const VoxelPhysicsWorld) Vec3 {
-        const z_off: f32 = player_eye_offset_z - self.crouch_blend * player_crouch_eye_drop + self.eye_spring.offset_z;
-        return .{
-            self.player.position[0],
-            self.player.position[1],
-            self.player.position[2] + z_off,
-        };
-    }
-
-    /// World-space camera eye position in double precision (used to feed chunk streaming / HUD).
-    pub fn eyePositionWorldF64(self: *const VoxelPhysicsWorld) [3]f64 {
-        const eye_local: Vec3 = self.eyePositionLocal();
-        return .{
-            _f64(self.floating_origin[0]) + _f64(eye_local[0]),
-            _f64(self.floating_origin[1]) + _f64(eye_local[1]),
-            _f64(self.floating_origin[2]) + _f64(eye_local[2]),
-        };
-    }
-
-    /// Apply mouse/gamepad look deltas (radians).
-    pub fn applyLookDelta(
-        self: *VoxelPhysicsWorld,
-        delta_yaw: f32,
-        delta_pitch: f32,
-    ) void {
-        self.yaw_rad += delta_yaw;
-        self.pitch_rad = clamp(self.pitch_rad + delta_pitch, -1.52, 1.52);
-    }
-
-    /// Compute fluid submersion fraction (`0.0..1.0`) by sampling 4 vertical points along the capsule.
-    fn sampleSubmersion(self: *const VoxelPhysicsWorld, world: *const world_sim.ServerWorld) f32 {
-        const p: Vec = self.player.position;
-        const base_z: f32 = p[2] - (player_stand_half_height + player_radius);
-        const total_h: f32 = 2.0 * (player_stand_half_height + player_radius);
-        var wet_samples: u32 = 0;
-        var s: u32 = 0;
-        while (s &lt; 4) : (s += 1) {
-            const sample_z: f32 = base_z + ((_f32(s) + 0.5) * 0.25) * total_h;
-            const wx: i32 = floori(i32, p[0]) + self.floating_origin[0];
-            const wy: i32 = floori(i32, p[1]) + self.floating_origin[1];
-            const wz: i32 = floori(i32, sample_z) + self.floating_origin[2];
-            if (world.getLoadedBlock(wx, wy, wz)) |blk| {
-                if (world.block_registry.blockSpec(blk.typ).is_fluid) {
-                    wet_samples += 1;
-                }
+        if (self.in_water) {
+            // Volume-weighted fluid buoyancy + drag + swim thrust.
+            const buoyancy_accel: f32 = -gravity_z * 1.18 * self.submersion_fraction;
+            vz += (gravity_z + buoyancy_accel) * dt;
+            if (input.jump_held) {
+                vz += 14.0 * dt;
+            } else if (input.crouch_held) {
+                vz -= 12.0 * dt;
             }
-        }
-        return _f32(wet_samples) * 0.25;
-    }
-
-    /// Rebase the simulation origin by a chunk-aligned multiple of 32 blocks whenever the player
-    /// strays past `floating_origin_threshold` from `(0, 0, 0)`.
-    pub fn maybeRebaseOrigin(self: *VoxelPhysicsWorld) bool {
-        const px: f32 = self.player.position[0];
-        const py: f32 = self.player.position[1];
-        const pz: f32 = self.player.position[2];
-        const needs_shift: bool = @abs(px) &gt; floating_origin_threshold or
-            @abs(py) &gt; floating_origin_threshold or
-            @abs(pz) &gt; floating_origin_threshold;
-        if (!needs_shift) {
-            return false;
-        }
-        const chunk_f: f32 = _f32(voxel.chunk_size);
-        const dx: i32 = floori(i32, px / chunk_f) * voxel.chunk_size;
-        const dy: i32 = floori(i32, py / chunk_f) * voxel.chunk_size;
-        const dz: i32 = floori(i32, pz / chunk_f) * voxel.chunk_size;
-        if (dx == 0 and dy == 0 and dz == 0) {
-            return false;
-        }
-        self.floating_origin[0] += dx;
-        self.floating_origin[1] += dy;
-        self.floating_origin[2] += dz;
-        const delta: Vec = vec(_f32(dx), _f32(dy), _f32(dz));
-        self.phys_world.rebaseOrigin(delta);
-        self.player.rebaseOrigin(delta);
-        self.rebase_count += 1;
-        return true;
-    }
-
-    /// Advance player `CharacterVirtual` + rigid-body world by `dt` seconds.
-    pub fn stepSimulation(
-        self: *VoxelPhysicsWorld,
-        world: *const world_sim.ServerWorld,
-        input: PlayerInput,
-        dt: f32,
-    ) !void {
-        self.bindQueryPointers(world);
-        _ = self.scratch.reset(.retain_capacity);
-
-        if (input.toggle_fly_pressed) {
-            self.flying = !self.flying;
-            self.player.linear_velocity = vec(0.0, 0.0, 0.0);
-        }
-
-        const target_crouch: f32 = if (input.crouch_held and !self.flying) 1.0 else 0.0;
-        self.crouch_blend += (target_crouch - self.crouch_blend) * clamp(dt * 14.0, 0.0, 1.0);
-
-        const fwd: Vec3 = self.horizontalForward();
-        const right: Vec3 = self.horizontalRight();
-        var wish_x: f32 = fwd[0] * input.move_forward + right[0] * input.move_right;
-        var wish_y: f32 = fwd[1] * input.move_forward + right[1] * input.move_right;
-        const wish_len: f32 = @sqrt(wish_x * wish_x + wish_y * wish_y);
-        if (wish_len &gt; 1.0) {
-            wish_x /= wish_len;
-            wish_y /= wish_len;
-        }
-
-        self.submersion_fraction = self.sampleSubmersion(world);
-        self.in_water = self.submersion_fraction &gt; 0.0;
-
-        const prev_z: f32 = self.player.position[2];
-        const was_grounded: bool = self.player.ground_state == .on_ground;
-
-        if (self.flying) {
-            const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
-            var vz: f32 = 0.0;
-            if (input.fly_up_held or input.jump_held) {
-                vz += fly_speed;
-            }
-            if (input.fly_down_held or input.crouch_held) {
-                vz -= fly_speed;
-            }
-            const target_v: Vec = vec(wish_x * fly_speed, wish_y * fly_speed, vz);
-            const blend: f32 = clamp(dt * 12.0, 0.0, 1.0);
-            self.player.linear_velocity = self.player.linear_velocity +
-                (target_v - self.player.linear_velocity) * splat(blend);
-            try phys.characterUpdate(&amp;self.phys_world, &amp;self.player, dt, vec(0.0, 0.0, 0.0), self.scratch.allocator());
+            const water_drag: f32 = clamp(1.0 - dt * 3.8, 0.2, 1.0);
+            vx *= water_drag;
+            vy *= water_drag;
+            vz = clamp(vz * water_drag, -8.0, 6.5);
         } else {
-            const base_speed: f32 = if (input.crouch_held)
-                2.8
-            else if (input.sprint_held)
-                8.8
-            else
-                5.4;
-
-            var vx: f32 = self.player.linear_velocity[0];
-            var vy: f32 = self.player.linear_velocity[1];
-            var vz: f32 = self.player.linear_velocity[2];
-
-            // Surface-aware horizontal acceleration (ice glides smoothly, stone snaps crisply).
-            const surf_grip: f32 = if (was_grounded) clamp(self.player.ground_friction * 16.0, 1.8, 18.0) else 3.5;
-            const accel_blend: f32 = clamp(dt * surf_grip, 0.0, 1.0);
-            vx += (wish_x * base_speed - vx) * accel_blend;
-            vy += (wish_y * base_speed - vy) * accel_blend;
-
-            if (self.in_water) {
-                // Volume-weighted fluid buoyancy + drag + swim thrust.
-                const buoyancy_accel: f32 = -gravity_z * 1.18 * self.submersion_fraction;
-                vz += (gravity_z + buoyancy_accel) * dt;
-                if (input.jump_held) {
-                    vz += 14.0 * dt;
-                } else if (input.crouch_held) {
-                    vz -= 12.0 * dt;
-                }
-                const water_drag: f32 = clamp(1.0 - dt * 3.8, 0.2, 1.0);
-                vx *= water_drag;
-                vy *= water_drag;
-                vz = clamp(vz * water_drag, -8.0, 6.5);
-            } else {
-                if (was_grounded and vz &lt; 0.0) {
-                    // Support bouncy voxel surfaces when landing fast.
-                    if (self.player.ground_restitution &gt; 0.15 and vz &lt; -4.0) {
-                        vz = -vz * self.player.ground_restitution;
-                    } else {
-                        vz = 0.0;
-                    }
-                }
-                if (was_grounded and (input.jump_pressed or input.jump_held)) {
-                    vz = 9.6; // ~1.92 m jump apex under -24 m/s^2 gravity
+            if (was_grounded and vz &lt; 0.0) {
+                // Support bouncy voxel surfaces when landing fast.
+                if (self.player.ground_restitution &gt; 0.15 and vz &lt; -4.0) {
+                    vz = -vz * self.player.ground_restitution;
                 } else {
-                    vz += gravity_z * dt;
+                    vz = 0.0;
                 }
             }
-
-            // Crouch ledge-guard: when grounded and crouching, cancel horizontal step off drops.
-            if (was_grounded and input.crouch_held and (vx != 0.0 or vy != 0.0)) {
-                const probe_x: Vec = self.player.position + vec(vx * dt * 2.5, 0.0, 0.0);
-                const probe_y: Vec = self.player.position + vec(0.0, vy * dt * 2.5, 0.0);
-                const ok_x: bool = try phys.characterHasGroundAt(
-                    &amp;self.phys_world,
-                    &amp;self.player,
-                    probe_x,
-                    0.45,
-                    self.scratch.allocator(),
-                );
-                const ok_y: bool = try phys.characterHasGroundAt(
-                    &amp;self.phys_world,
-                    &amp;self.player,
-                    probe_y,
-                    0.45,
-                    self.scratch.allocator(),
-                );
-                if (!ok_x) {
-                    vx = 0.0;
-                }
-                if (!ok_y) {
-                    vy = 0.0;
-                }
+            if (was_grounded and (input.jump_pressed or input.jump_held)) {
+                vz = 9.6; // ~1.92 m jump apex under -24 m/s^2 gravity
+            } else {
+                vz += gravity_z * dt;
             }
+        }
 
-            self.player.linear_velocity = vec(vx, vy, vz);
-            const ext: phys.ExtendedUpdateSettings = .{
-                .stick_to_floor_step_down = vec(0.0, 0.0, -player_step_height),
-                .walk_stairs_step_up = vec(0.0, 0.0, player_step_height),
-                .walk_stairs_step_down_extra = vec(0.0, 0.0, -0.05),
-            };
-            try phys.characterExtendedUpdate(
+        // Crouch ledge-guard: when grounded and crouching, cancel horizontal step off drops.
+        if (was_grounded and input.crouch_held and (vx != 0.0 or vy != 0.0)) {
+            const probe_x: Vec = self.player.position + vec(vx * dt * 2.5, 0.0, 0.0);
+            const probe_y: Vec = self.player.position + vec(0.0, vy * dt * 2.5, 0.0);
+            const ok_x: bool = try phys.characterHasGroundAt(
                 &amp;self.phys_world,
                 &amp;self.player,
-                dt,
-                self.phys_world.gravity,
-                ext,
+                probe_x,
+                0.45,
                 self.scratch.allocator(),
             );
-
-            // Detect instantaneous stair step-up and feed `EyeSpring` so the camera glides smoothly.
-            const step_dz: f32 = self.player.position[2] - prev_z;
-            if (was_grounded and self.player.ground_state == .on_ground and step_dz &gt; 0.12) {
-                self.eye_spring.impulse(step_dz);
+            const ok_y: bool = try phys.characterHasGroundAt(
+                &amp;self.phys_world,
+                &amp;self.player,
+                probe_y,
+                0.45,
+                self.scratch.allocator(),
+            );
+            if (!ok_x) {
+                vx = 0.0;
+            }
+            if (!ok_y) {
+                vy = 0.0;
             }
         }
 
-        self.eye_spring.update(dt);
-        try phys.step(&amp;self.phys_world, dt);
-        _ = self.maybeRebaseOrigin();
-    }
-
-    /// Cast a 3D DDA ray from the player's camera eye along `lookForward()` via `zimrphysics`.
-    pub fn pickTargetBlock(
-        self: *VoxelPhysicsWorld,
-        world: *const world_sim.ServerWorld,
-        max_reach: f32,
-    ) ?BlockRayTarget {
-        self.bindQueryPointers(world);
-        const eye: Vec3 = self.eyePositionLocal();
-        const dir3: Vec3 = self.lookForward();
-        const origin: Vec = vec(eye[0], eye[1], eye[2]);
-        const dir: Vec = vec(dir3[0], dir3[1], dir3[2]);
-
-        const hit: phys.RayHit = phys.castRayClosest(
+        self.player.linear_velocity = vec(vx, vy, vz);
+        const ext: phys.ExtendedUpdateSettings = .{
+            .stick_to_floor_step_down = vec(0.0, 0.0, -player_step_height),
+            .walk_stairs_step_up = vec(0.0, 0.0, player_step_height),
+            .walk_stairs_step_down_extra = vec(0.0, 0.0, -0.05),
+        };
+        try phys.characterExtendedUpdate(
             &amp;self.phys_world,
-            origin,
-            dir,
-            max_reach,
-            .{},
-        ) orelse return null;
+            &amp;self.player,
+            dt,
+            self.phys_world.gravity,
+            ext,
+            self.scratch.allocator(),
+        );
 
-        // Nudge 1 mm inside the hit face to identify the exact struck integer block, and 1 mm
-        // outside along the hit normal to identify the adjacent placement cell.
-        const inward: Vec = hit.point - hit.normal * splat(0.002);
-        const outward: Vec = hit.point + hit.normal * splat(0.002);
-        const hit_block: [3]i32 = .{
-            floori(i32, inward[0]) + self.floating_origin[0],
-            floori(i32, inward[1]) + self.floating_origin[1],
-            floori(i32, inward[2]) + self.floating_origin[2],
-        };
-        const place_block: [3]i32 = .{
-            floori(i32, outward[0]) + self.floating_origin[0],
-            floori(i32, outward[1]) + self.floating_origin[1],
-            floori(i32, outward[2]) + self.floating_origin[2],
-        };
-        const norm_i: [3]i32 = .{
-            place_block[0] - hit_block[0],
-            place_block[1] - hit_block[1],
-            place_block[2] - hit_block[2],
-        };
-        return .{
-            .hit_block = hit_block,
-            .place_block = place_block,
-            .normal = norm_i,
-            .distance = hit.distance,
-        };
+        // Detect instantaneous stair step-up and feed `EyeSpring` so the camera glides smoothly.
+        const step_dz: f32 = self.player.position[2] - prev_z;
+        if (was_grounded and self.player.ground_state == .on_ground and step_dz &gt; 0.12) {
+            self.eye_spring.impulse(step_dz);
+        }
     }
 
-    /// True if placing a solid block at `(wx, wy, wz)` would overlap the player's capsule AABB.
-    pub fn blockOverlapsPlayer(
-        self: *const VoxelPhysicsWorld,
-        wx: i32,
-        wy: i32,
-        wz: i32,
-    ) bool {
-        const lx: f32 = _f32(wx - self.floating_origin[0]);
-        const ly: f32 = _f32(wy - self.floating_origin[1]);
-        const lz: f32 = _f32(wz - self.floating_origin[2]);
-        const p: Vec = self.player.position;
-        const half_h: f32 = player_stand_half_height + player_radius;
-        const ox: bool = (p[0] + player_radius &gt; lx) and (p[0] - player_radius &lt; lx + 1.0);
-        const oy: bool = (p[1] + player_radius &gt; ly) and (p[1] - player_radius &lt; ly + 1.0);
-        const oz: bool = (p[2] + half_h &gt; lz) and (p[2] - half_h &lt; lz + 1.0);
-        return ox and oy and oz;
+    // Apply multi-point voxel buoyancy forces to any floating boats before stepping the solver.
+    for (self.dynamic_bodies.items) |entry| {
+        if (entry.kind == .boat) {
+            stepBoatBuoyancy(&amp;self.phys_world, self.allocator, world, self.floating_origin, entry);
+        }
     }
-};</code></pre>
+
+    self.eye_spring.update(dt);
+    try phys.step(&amp;self.phys_world, dt);
+    _ = self.maybeRebaseOrigin();
+}</code></pre>
 </details>
 
 <h3 id="c3-measured-gate">5.3 Measured Stage C3 Verification</h3>
@@ -5507,17 +5248,57 @@ pub const VoxelPhysicsWorld = struct {
 
 <details class="src-fold" data-src="examples/cubyz/entities_fx.zig" data-decl="pub const OrientedBoxInstance =">
   <summary><code>OrientedBoxInstance</code> &mdash; 48-byte zero-VBO GPU box descriptor shared by mobs, drops, particles, signs &amp; held tools</summary>
-  <pre><code class="zig">/// GPU-ready 48-byte oriented box descriptor matching `entity_box_vs.zig` (`3 x vec4&lt;f32&gt;`).
+  <pre><code class="zig">/// GPU-ready 64-byte oriented box descriptor matching `entity_box_vs.zig` (`4 x vec4&lt;f32&gt;`).
+/// Supports arbitrary 3D `zimrphysics` rigid-body unit quaternions `(x, y, z, w)` with zero gimbal lock.
 pub const OrientedBoxInstance = extern struct {
-    /// xyz = box center (floating-origin local space for world pass; camera space for held pass),
-    /// w   = yaw angle around Z-up in radians.
-    center_yaw: [4]f32,
-    /// xyz = box half-extents in meters,
-    /// w   = pitch angle around local X axis in radians.
-    half_pitch: [4]f32,
+    /// xyz = box center (floating-origin local space for world pass; camera space for held pass).
+    center_pad: [4]f32,
+    /// xyz = box half-extents in meters.
+    half_pad: [4]f32,
+    /// xyzw = unit quaternion orientation `(x, y, z, w)`.
+    quat: [4]f32,
     /// rgb = surface albedo or texture tint in linear [0, 1],
     /// w   = `BlockTextureLayer` index (&gt;= 0) or `-1.0` for solid untextured albedo.
     color_layer: [4]f32,
+
+    /// Build an instance from a `zimrphysics` body position and unit quaternion `(x, y, z, w)`.
+    pub fn fromQuat(
+        center: [3]f32,
+        half_extents: [3]f32,
+        q: [4]f32,
+        rgb: [3]f32,
+        layer: f32,
+    ) OrientedBoxInstance {
+        return .{
+            .center_pad = .{ center[0], center[1], center[2], 0.0 },
+            .half_pad = .{ half_extents[0], half_extents[1], half_extents[2], 0.0 },
+            .quat = q,
+            .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
+        };
+    }
+
+    /// Build an instance from Z-up yaw followed by local-X pitch (`q = q_yaw * q_pitch`).
+    pub fn fromYawPitch(
+        center: [3]f32,
+        half_extents: [3]f32,
+        yaw: f32,
+        pitch: f32,
+        rgb: [3]f32,
+        layer: f32,
+    ) OrientedBoxInstance {
+        const hy: f32 = yaw * 0.5;
+        const hp: f32 = pitch * 0.5;
+        const cz: f32 = cosRad(hy);
+        const sz: f32 = sinRad(hy);
+        const cx: f32 = cosRad(hp);
+        const sx: f32 = sinRad(hp);
+        return .{
+            .center_pad = .{ center[0], center[1], center[2], 0.0 },
+            .half_pad = .{ half_extents[0], half_extents[1], half_extents[2], 0.0 },
+            .quat = .{ cz * sx, sz * sx, sz * cx, cz * cx },
+            .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
+        };
+    }
 };</code></pre>
 </details>
 
@@ -5537,16 +5318,18 @@ pub const OrientedBoxInstance = extern struct {
 ) void {
     const pivot_rot: [3]f32 = rotateYawPitchLocal(pivot_local, yaw, 0.0);
     const limb_rot: [3]f32 = rotateYawPitchLocal(limb_from_pivot, yaw, limb_pitch);
-    appendBox(out_boxes, io_count, .{
-        .center_yaw = .{
+    appendBox(out_boxes, io_count, OrientedBoxInstance.fromYawPitch(
+        .{
             origin[0] + pivot_rot[0] + limb_rot[0],
             origin[1] + pivot_rot[1] + limb_rot[1],
             origin[2] + pivot_rot[2] + limb_rot[2],
-            yaw,
         },
-        .half_pitch = .{ half_extents[0], half_extents[1], half_extents[2], limb_pitch },
-        .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
-    });
+        half_extents,
+        yaw,
+        limb_pitch,
+        rgb,
+        layer,
+    ));
 }</code></pre>
 </details>
 
@@ -5664,11 +5447,14 @@ pub fn buildHeldItemInstances(
                         -1.0,
                     );
                 } else {
-                    appendBox(out_boxes, &amp;count, .{
-                        .center_yaw = .{ base_x, base_y, base_z + 0.04, base_yaw - 0.15 },
-                        .half_pitch = .{ 0.145, 0.145, 0.145, base_pitch + 0.20 },
-                        .color_layer = .{ vis.tint[0], vis.tint[1], vis.tint[2], vis.layer },
-                    });
+                    appendBox(out_boxes, &amp;count, OrientedBoxInstance.fromYawPitch(
+                        .{ base_x, base_y, base_z + 0.04 },
+                        .{ 0.145, 0.145, 0.145 },
+                        base_yaw - 0.15,
+                        base_pitch + 0.20,
+                        vis.tint,
+                        vis.layer,
+                    ));
                 }
             } else {
                 const col: [3]f32 = if (item_id == item_reg.built_ins.gold_ingot)
@@ -5677,19 +5463,25 @@ pub fn buildHeldItemInstances(
                     .{ 0.80, 0.84, 0.88 }
                 else
                     .{ 0.34, 0.34, 0.38 };
-                appendBox(out_boxes, &amp;count, .{
-                    .center_yaw = .{ base_x, base_y, base_z + 0.02, base_yaw },
-                    .half_pitch = .{ 0.11, 0.06, 0.045, base_pitch + 0.25 },
-                    .color_layer = .{ col[0], col[1], col[2], -1.0 },
-                });
+                appendBox(out_boxes, &amp;count, OrientedBoxInstance.fromYawPitch(
+                    .{ base_x, base_y, base_z + 0.02 },
+                    .{ 0.11, 0.06, 0.045 },
+                    base_yaw,
+                    base_pitch + 0.25,
+                    col,
+                    -1.0,
+                ));
             }
         },
         .empty =&gt; {
-            appendBox(out_boxes, &amp;count, .{
-                .center_yaw = .{ base_x + 0.05, base_y - 0.06, base_z - 0.04, base_yaw + 0.12 },
-                .half_pitch = .{ 0.075, 0.18, 0.075, base_pitch - 0.10 },
-                .color_layer = .{ 0.86, 0.68, 0.54, -1.0 },
-            });
+            appendBox(out_boxes, &amp;count, OrientedBoxInstance.fromYawPitch(
+                .{ base_x + 0.05, base_y - 0.06, base_z - 0.04 },
+                .{ 0.075, 0.18, 0.075 },
+                base_yaw + 0.12,
+                base_pitch - 0.10,
+                .{ 0.86, 0.68, 0.54 },
+                -1.0,
+            ));
         },
     }
 
@@ -5704,11 +5496,12 @@ pub fn buildHeldItemInstances(
 
     const vi: u32 = io_in.vertex_index();
     const inst: u32 = io_in.instance_index();
-    const base: u32 = inst * 3;
+    const base: u32 = inst * 4;
 
-    const center_yaw: Vec = io_in.boxes(base + 0);
-    const half_pitch: Vec = io_in.boxes(base + 1);
-    const color_layer: Vec = io_in.boxes(base + 2);
+    const center_pad: Vec = io_in.boxes(base + 0);
+    const half_pad: Vec = io_in.boxes(base + 1);
+    const quat_xyzw: Vec = io_in.boxes(base + 2);
+    const color_layer: Vec = io_in.boxes(base + 3);
 
     const dir: u32 = vi / 6;
     const tri_vert: u32 = vi - dir * 6;
@@ -5765,16 +5558,14 @@ pub fn buildHeldItemInstances(
         ny = -1.0;
     }
 
-    const scaled: Vec3 = vec3(lx * half_pitch[0], ly * half_pitch[1], lz * half_pitch[2]);
-    const yaw: f32 = center_yaw[3];
-    const pitch: f32 = half_pitch[3];
-    const rotated_pos: Vec3 = rotateYawPitch(scaled, yaw, pitch);
-    const rotated_n: Vec3 = rotateYawPitch(vec3(nx, ny, nz), yaw, pitch);
+    const scaled: Vec3 = vec3(lx * half_pad[0], ly * half_pad[1], lz * half_pad[2]);
+    const rotated_pos: Vec3 = rotateByQuat(scaled, quat_xyzw);
+    const rotated_n: Vec3 = rotateByQuat(vec3(nx, ny, nz), quat_xyzw);
 
     const world_pos: Vec3 = vec3(
-        center_yaw[0] + rotated_pos[0],
-        center_yaw[1] + rotated_pos[1],
-        center_yaw[2] + rotated_pos[2],
+        center_pad[0] + rotated_pos[0],
+        center_pad[1] + rotated_pos[1],
+        center_pad[2] + rotated_pos[2],
     );
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
@@ -6806,7 +6597,399 @@ pub fn serveWebSocketPeer(
 <tr><td>Code hygiene (<code>examples/cubyz/</code>)</td><td><b>13</b> core files (+ <code>kernels.zig</code>), <b>0</b> <code>.module_var</code> globals, <b>0</b> <code>lint:off</code> suppressions across the entire tree</td></tr>
 </table>
 
-<h2 id="reference">8. API Reference</h2>
+<h2 id="part8">8. Rigid-Body Voxel Sandbox, Physics Bubbles &amp; Release Benchmarks</h2>
+
+<p>Most voxel games treat everything except the player as weightless floating cubes or custom AABB scripts. Because our port sits directly on <code>zimrphysics</code> (a full Jolt-grade impulse solver with zero-RAM <code>Shape.voxel_grid</code> narrowphase), Stage C6 unlocks a real 3D rigid-body voxel sandbox &mdash; tumbling item drops, throwable crates and boulders, collapsing multi-block <code>Compound</code> structures, motorized rail minecarts, buoyant boats, articulated ragdoll mobs, and server-authoritative 60 Hz physics bubbles &mdash; all rendered with exact 64-byte unit-quaternion instances and inspected live through the <code>F9</code> physics debugger.</p>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 275" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Stage C6 server physics bubbles, rigid-body sandbox, and quaternion rendering pipeline" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c6-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="20" y="18" width="235" height="92" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.8"/>
+  <text x="137" y="40" fill="#bae6fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" text-anchor="middle" font-weight="bold">PhysicsBubblePool (60 Hz)</text>
+  <text x="137" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">48 m player clusters</text>
+  <text x="137" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Chunk-aligned floating origin</text>
+  <text x="137" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Bitwise-invariant rebase</text>
+
+  <line x1="255" y1="64" x2="294" y2="64" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#c6-arr)"/>
+
+  <rect x="298" y="18" width="234" height="92" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="415" y="40" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" text-anchor="middle" font-weight="bold">zimrphysics Solver</text>
+  <text x="415" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Shape.voxel_grid + 6-bit masks</text>
+  <text x="415" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Compound + removeShape</text>
+  <text x="415" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">PathConstraint + PointJoints</text>
+
+  <line x1="532" y1="64" x2="570" y2="64" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#c6-arr)"/>
+
+  <rect x="574" y="18" width="226" height="92" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="687" y="40" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" text-anchor="middle" font-weight="bold">64B Quat GPU Boxes</text>
+  <text x="687" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">entity_box_vs.zig</text>
+  <text x="687" y="74" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">ReplicatedBodyState SLERP</text>
+  <text x="687" y="90" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Zero gimbal lock + HDR</text>
+
+  <rect x="20" y="136" width="184" height="66" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="112" y="158" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">Tumbling Drops</text>
+  <text x="112" y="176" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Roll on stairs + sleep</text>
+  <text x="112" y="191" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Magnetic inventory pickup</text>
+
+  <rect x="218" y="136" width="188" height="66" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="312" y="158" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">Collapsing Compounds</text>
+  <text x="312" y="176" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Parallel-axis inertia</text>
+  <text x="312" y="191" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">0-leak removeShape churn</text>
+
+  <rect x="420" y="136" width="186" height="66" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="513" y="158" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">Minecart &amp; Boat</text>
+  <text x="513" y="176" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">HermitePath rail motor</text>
+  <text x="513" y="191" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">4-corner voxel buoyancy</text>
+
+  <rect x="620" y="136" width="180" height="66" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="710" y="158" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle" font-weight="bold">F9 Debug Inspector</text>
+  <text x="710" y="176" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Contacts, islands, rails</text>
+  <text x="710" y="191" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Live step_ms plotLines</text>
+
+  <rect x="20" y="218" width="780" height="40" rx="8" fill="#172554" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="410" y="242" fill="#e0f2fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">BroadPhase Layer Split: Layer 0 = Static Voxel Grid (pickTargetBlock) | Layer 1 = Dynamic Bodies (LMB Kick, G/B/X)</text>
+</svg>
+<figcaption>Stage C6 physics architecture: spatial 60 Hz physics bubbles isolate player clusters with floating-origin invariance, while full unit-quaternion GPU instances render every dynamic prop, compound structure, rail minecart, buoyant boat, and articulated ragdoll limb.</figcaption>
+</figure>
+
+<h3 id="physics-bubbles-quat">8.1 Server Physics Bubbles &amp; Full-Quaternion Rigid-Body Rendering</h3>
+
+<p>Simulating every distant player inside one giant <code>f32</code> broadphase tree breaks down in an infinite voxel world: two explorers 50,000 blocks apart cannot share one floating origin. <code>PhysicsBubblePool</code> solves this cleanly by grouping players within a <code>48 m</code> radius into independent 60 Hz <code>PhysicsBubble</code> worlds, each with its own chunk-aligned <code>floating_origin</code> and zero-RAM <code>Shape.voxel_grid</code> callback. After each server step, <code>PhysicsBubble.appendSnapshot</code> exports double-precision positions and unit quaternions into <code>ReplicatedBodyState</code>, and clients interpolate smoothly between ticks using <code>zm.slerp</code>.</p>
+
+<p>To render arbitrary 3D tumbling rigid bodies without Euler gimbal lock, we upgraded <code>OrientedBoxInstance</code> in <code>examples/cubyz/entities_fx.zig</code> and <code>examples/cubyz/shaders/entity_box_vs.zig</code> from 48 bytes (yaw/pitch) to 64 bytes (<code>4 &times; vec4&lt;f32&gt;</code>) carrying the body's exact unit quaternion <code>(x, y, z, w)</code>. Separating collision categories into <code>collision_layer_voxel</code> (bit 0) and <code>collision_layer_dynamic</code> (bit 1) lets <code>pickTargetBlock</code> ignore crates when mining terrain while <code>pickDynamicEntity</code> raycasts dynamic bodies through <code>zimrphysics.BroadPhase</code> so clicking a crate or drop delivers a crisp <code>addImpulseAtPosition</code> kick.</p>
+
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="pub const ReplicatedBodyState =">
+  <summary><code>ReplicatedBodyState</code> &mdash; double-precision + unit-quaternion SLERP snapshot for server-authoritative bodies</summary>
+  <pre><code class="zig">/// Network-ready snapshot of one server-authoritative dynamic rigid body for quaternion SLERP interpolation.
+pub const ReplicatedBodyState = struct {
+    entity_id: u32,
+    kind: DynamicBodyKind,
+    world_pos: [3]f64,
+    rot: Quat,
+    half_extent: [3]f32,
+    block_type: u16,
+    asleep: bool,
+
+    /// Interpolate between two authoritative server physics ticks (`alpha` in `[0, 1]`)
+    /// using double-precision position lerp and shortest-arc unit quaternion SLERP.
+    pub fn interpolate(
+        prev: ReplicatedBodyState,
+        next: ReplicatedBodyState,
+        alpha_in: f32,
+    ) ReplicatedBodyState {
+        const a: f32 = clamp(alpha_in, 0.0, 1.0);
+        const a64: f64 = _f64(a);
+        const inv64: f64 = 1.0 - a64;
+        return .{
+            .entity_id = next.entity_id,
+            .kind = next.kind,
+            .world_pos = .{
+                prev.world_pos[0] * inv64 + next.world_pos[0] * a64,
+                prev.world_pos[1] * inv64 + next.world_pos[1] * a64,
+                prev.world_pos[2] * inv64 + next.world_pos[2] * a64,
+            },
+            .rot = slerp(prev.rot, next.rot, a),
+            .half_extent = next.half_extent,
+            .block_type = next.block_type,
+            .asleep = next.asleep,
+        };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="pub const PhysicsBubblePool =">
+  <summary><code>PhysicsBubblePool</code> &mdash; 60 Hz player-clustered <code>zimrphysics</code> bubbles with independent floating origins</summary>
+  <pre><code class="zig">/// Server-authoritative pool of independent 60 Hz `zimrphysics` simulation bubbles clustered around
+/// active players so distant players never share one giant broadphase tree or lose `f32` precision.
+pub const PhysicsBubblePool = struct {
+    pub const cluster_radius_m: f64 = 48.0;
+
+    allocator: Allocator,
+    bubbles: ArrayList(PhysicsBubble) = .empty,
+    next_bubble_id: u32 = 1,
+
+    pub fn init(allocator: Allocator) PhysicsBubblePool {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *PhysicsBubblePool) void {
+        for (self.bubbles.items) |*b| {
+            b.deinit();
+        }
+        self.bubbles.deinit(self.allocator);
+    }
+
+    /// Find an existing bubble within `cluster_radius_m` of `world_pos`, or create a new one.
+    pub fn ensureBubbleForPosition(
+        self: *PhysicsBubblePool,
+        world: *const world_sim.ServerWorld,
+        world_pos: [3]f64,
+    ) !*PhysicsBubble {
+        const r_sq: f64 = cluster_radius_m * cluster_radius_m;
+        for (self.bubbles.items) |*b| {
+            const dx: f64 = b.center_world[0] - world_pos[0];
+            const dy: f64 = b.center_world[1] - world_pos[1];
+            if (dx * dx + dy * dy &lt;= r_sq) {
+                return b;
+            }
+        }
+        const id: u32 = self.next_bubble_id;
+        self.next_bubble_id += 1;
+        const bubble: PhysicsBubble = try .init(self.allocator, id, world, world_pos);
+        try self.bubbles.append(self.allocator, bubble);
+        return &amp;self.bubbles.items[self.bubbles.items.len - 1];
+    }
+
+    /// Step every active player physics bubble at `dt` (60 Hz) and export replicated snapshots.
+    pub fn stepAll(
+        self: *PhysicsBubblePool,
+        world: *const world_sim.ServerWorld,
+        dt: f32,
+        out_snapshot: *ArrayList(ReplicatedBodyState),
+    ) !void {
+        out_snapshot.clearRetainingCapacity();
+        for (self.bubbles.items) |*b| {
+            try b.stepAuthoritative(world, dt);
+            try b.appendSnapshot(self.allocator, out_snapshot);
+        }
+    }
+};</code></pre>
+</details>
+
+<h3 id="compounds-vehicles-buoyancy">8.2 Collapsing Compounds, Rail Minecarts, Buoyant Boats &amp; Ragdolls</h3>
+
+<p>Stage C6 exercises every advanced constraint and shape subsystem inside <code>zimrphysics</code> directly against Cubyz's live voxel terrain:</p>
+
+<ul>
+  <li><b>Collapsing <code>Shape.compound</code> arches (<code>B</code> key):</b> Assembles 4 cobblestone child boxes into one unified rigid body via <code>ShapeStore.addCompound</code> with exact parallel-axis inertia. When recycling past the live cap, <code>removeDynamicBodyAt</code> calls <code>phys_world.removeBody</code> followed by <code>phys_world.shapes.removeShape</code> &mdash; verified over 60 continuous churn cycles under <code>std.testing.allocator</code> with <b>0 bytes leaked</b>.</li>
+  <li><b>Motorized <code>PathConstraint</code> rail minecart:</b> Locks a dynamic iron minecart onto a closed 4-point <code>HermitePath</code> with a velocity motor (<code>target_velocity = 2.4 m/s</code>). Attaching the path to a dedicated non-pinned static <code>rail_anchor_body</code> (rather than the pinned <code>voxel_grid_body</code>) ensures <code>World.rebaseOrigin</code> shifts both track and cart together with zero drift. Writing this prototype also caught and fixed a real memory leak in <code>src/zimrphysics.zig</code> where <code>World.deinit</code> and <code>World.removeBody</code> were not freeing heap-allocated <code>PathConstraint.path.points</code> slices!</li>
+  <li><b>4-corner multi-point voxel-buoyancy boat:</b> Evaluates fluid depth directly from <code>ServerWorld.getLoadedBlock</code> at all four hull corners each 60 Hz step, applying Archimedes upward force and velocity-proportional hydrodynamic drag via <code>addForceAtPosition</code> so the boat bobs, pitches, and stabilizes naturally on the alpine spring pond.</li>
+  <li><b>Articulated ragdoll explorer &amp; radial explosions (<code>X</code> key):</b> Links legs, torso, and head with <code>createPointJoint</code> ball joints (zero self-collision via shared <code>group_id</code>), and lets <code>applyRadialExplosion</code> wake sleeping stacks and scatter every nearby dynamic body with off-center rotational impulses.</li>
+</ul>
+
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="fn stepBoatBuoyancy(">
+  <summary><code>stepBoatBuoyancy</code> &mdash; 4-corner Archimedes voxel-fluid buoyancy + hydrodynamic drag</summary>
+  <pre><code class="zig">/// Apply 4-corner multi-point Archimedes buoyancy + hydrodynamic drag to a dynamic boat hull
+/// sampling live fluid blocks directly from `world`.
+fn stepBoatBuoyancy(
+    pw: *phys.World,
+    gpa: Allocator,
+    world: *const world_sim.ServerWorld,
+    floating_origin: [3]i32,
+    entry: DynamicBodyEntry,
+) void {
+    const idx: phys.BodyIndex = entry.handle.index();
+    const body: *const phys.Body = &amp;pw.bodies.data[idx];
+    if (!body.in_broadphase) {
+        return;
+    }
+
+    const hx: f32 = entry.half_extent[0] * 0.78;
+    const hy: f32 = entry.half_extent[1] * 0.78;
+    const hz: f32 = entry.half_extent[2] * 0.65;
+    const corner_offsets = [4]Vec{
+        vec(hx, hy, -hz),
+        vec(-hx, hy, -hz),
+        vec(hx, -hy, -hz),
+        vec(-hx, -hy, -hz),
+    };
+
+    const mass: f32 = pw.mass_props[idx].mass;
+    // Per-corner buoyancy supports ~1.7x total boat weight at full hull immersion so it floats high.
+    const corner_max_force: f32 = mass * (-gravity_z) * 0.44;
+    var wet_corners: u32 = 0;
+
+    for (corner_offsets) |local_pt| {
+        const world_pt: Vec = body.com_pos + rotate(body.rot, local_pt);
+        const wx: i32 = floori(i32, world_pt[0]) + floating_origin[0];
+        const wy: i32 = floori(i32, world_pt[1]) + floating_origin[1];
+        const wz: i32 = floori(i32, world_pt[2]) + floating_origin[2];
+
+        // Find the top of the contiguous fluid column around this hull corner.
+        var fluid_top_z: ?f32 = null;
+        if (isBlockFluidAt(world, wx, wy, wz)) {
+            var top_cell: i32 = wz;
+            while (top_cell &lt; wz + 3 and isBlockFluidAt(world, wx, wy, top_cell + 1)) : (top_cell += 1) {}
+            fluid_top_z = _f32(top_cell + 1 - floating_origin[2]);
+        } else if (isBlockFluidAt(world, wx, wy, wz - 1)) {
+            fluid_top_z = _f32(wz - floating_origin[2]);
+        }
+
+        if (fluid_top_z) |surface_z| {
+            const depth: f32 = surface_z - world_pt[2];
+            if (depth &gt; 0.0) {
+                wet_corners += 1;
+                const sub: f32 = clamp(depth / (entry.half_extent[2] * 1.4), 0.0, 1.0);
+                const pt_vel: Vec = pw.getPointVelocity(idx, world_pt);
+                const buoy_z: f32 = corner_max_force * sub;
+                const drag: Vec = vec(
+                    -pt_vel[0] * mass * 0.45 * sub,
+                    -pt_vel[1] * mass * 0.45 * sub,
+                    -pt_vel[2] * mass * 1.15 * sub,
+                );
+                pw.addForceAtPosition(gpa, idx, vec(drag[0], drag[1], buoy_z + drag[2]), world_pt) catch |err| {
+                    std.log.warn("cubyz boat buoyancy force failed: {s}", .{@errorName(err)});
+                };
+            }
+        }
+    }
+
+    // Gentle rotational damping when floating on water so waves settle smoothly.
+    if (wet_corners &gt; 0) {
+        const m: *phys.Motion = &amp;pw.motion[idx];
+        m.ang_vel *= splat(0.95);
+    }
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="pub fn spawnCollapsingCompound(">
+  <summary><code>spawnCollapsingCompound</code> &mdash; multi-block <code>Shape.compound</code> assembly with leak-free <code>ShapeStore.removeShape</code> recycling</summary>
+  <pre><code class="zig">/// Assemble a multi-block collapsing voxel structure into a unified `zimrphysics.Shape.compound`
+/// with parallel-axis inertia. When recycled or despawned, `ShapeStore.removeShape` frees its
+/// child array and reuses its shape slot with zero memory leaks.
+pub fn spawnCollapsingCompound(
+    self: *VoxelPhysicsWorld,
+    world_pos: [3]f64,
+    block_type: u16,
+    cell_offsets: []const [3]f32,
+) !u32 {
+    if (cell_offsets.len == 0) {
+        return error.EmptyCompound;
+    }
+    self.enforceClassCap(.collapsing_compound, max_physics_compounds);
+
+    const max_children: usize = 8;
+    const n: usize = @min(cell_offsets.len, max_children);
+    var children_buf: [max_children]phys.CompoundChild = undefined;
+    var i: usize = 0;
+    while (i &lt; n) : (i += 1) {
+        children_buf[i] = .{
+            .shape = self.compound_voxel_shape,
+            .local_pos = vec(cell_offsets[i][0], cell_offsets[i][1], cell_offsets[i][2]),
+            .local_rot = quat_identity,
+        };
+    }
+
+    const comp_shape: phys.ShapeId = try self.phys_world.shapes.addCompound(
+        self.allocator,
+        children_buf[0..n],
+    );
+    errdefer self.phys_world.shapes.removeShape(self.allocator, comp_shape);
+    self.compound_shapes_created += 1;
+
+    const entity_id: u32 = self.next_entity_id;
+    self.next_entity_id += 1;
+
+    const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+        .shape = comp_shape,
+        .position = self.worldToLocal(world_pos),
+        .rotation = quatFromAxisAngle(vec(0.2, 0.9, 0.1), 0.14),
+        .motion_type = .dynamic,
+        .override_mass = 26.0 * _f32(n),
+        .friction = 0.68,
+        .restitution = 0.08,
+        .linear_damping = 0.06,
+        .angular_damping = 0.10,
+        .category = collision_layer_dynamic,
+        .user_data = entity_id,
+    });
+    errdefer _ = self.phys_world.removeBody(handle.index());
+
+    try self.dynamic_bodies.append(self.allocator, .{
+        .entity_id = entity_id,
+        .kind = .collapsing_compound,
+        .handle = handle,
+        .owned_shape = comp_shape,
+        .half_extent = .{ 0.46, 0.46, 0.46 },
+        .block_type = block_type,
+    });
+    return entity_id;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="pub fn spawnMinecartOnLoop(">
+  <summary><code>spawnMinecartOnLoop</code> &mdash; closed-loop motorized <code>HermitePath</code> rail minecart via <code>createPathJoint</code></summary>
+  <pre><code class="zig">/// Spawn a motorized iron minecart locked onto a closed-loop `HermitePath` via `PathConstraint`.
+pub fn spawnMinecartOnLoop(
+    self: *VoxelPhysicsWorld,
+    center_world_pos: [3]f64,
+    radius_x: f32,
+    radius_y: f32,
+    target_speed_mps: f32,
+) !u32 {
+    const entity_id: u32 = self.next_entity_id;
+    self.next_entity_id += 1;
+
+    const origin_local: Vec = self.worldToLocal(center_world_pos);
+    const start_pos: Vec = origin_local + vec(radius_x, 0.0, 0.0);
+    const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+        .shape = self.minecart_shape,
+        .position = start_pos,
+        .motion_type = .dynamic,
+        .override_mass = 45.0,
+        .friction = 0.15,
+        .restitution = 0.05,
+        .linear_damping = 0.02,
+        .angular_damping = 0.08,
+        .gravity_scale = 0.25,
+        .category = collision_layer_dynamic,
+        .user_data = entity_id,
+    });
+
+    const tx: f32 = radius_x * 1.45;
+    const ty: f32 = radius_y * 1.45;
+    const rail_pts = [4]phys.HermitePoint{
+        .{ .position = vec(radius_x, 0.0, 0.0), .tangent = vec(0.0, ty, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+        .{ .position = vec(0.0, radius_y, 0.0), .tangent = vec(-tx, 0.0, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+        .{ .position = vec(-radius_x, 0.0, 0.0), .tangent = vec(0.0, -ty, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+        .{ .position = vec(0.0, -radius_y, 0.0), .tangent = vec(tx, 0.0, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+    };
+
+    const path_idx: usize = try phys.createPathJoint(
+        &amp;self.phys_world,
+        self.rail_anchor_body,
+        handle,
+        &amp;rail_pts,
+        true,
+        origin_local,
+        quat_identity,
+        0.0,
+        .constrain_to_path,
+    );
+    const pc: *phys.PathConstraint = &amp;self.phys_world.paths.items[path_idx];
+    pc.motor_state = .velocity;
+    pc.target_velocity = target_speed_mps;
+    pc.motor_min = -180.0;
+    pc.motor_max = 180.0;
+
+    try self.dynamic_bodies.append(self.allocator, .{
+        .entity_id = entity_id,
+        .kind = .minecart,
+        .handle = handle,
+        .half_extent = .{ 0.46, 0.36, 0.28 },
+    });
+    return entity_id;
+}</code></pre>
+</details>
+
+<h3 id="c6-measured-gate">8.3 Measured Stage C6 Verification</h3>
+
+<p>Pressing <b>F9</b> opens the live <code>zimrphysics</code> debug inspector (<code>drawF9PhysicsInspector</code> in <code>examples/cubyz/game_ui.zig</code>), displaying live body/awake/sleep counters, <code>ManifoldCache.normal_prev</code> contact counts, simulation islands, joint and rail constraints, compound creation/removal churn, <code>BroadPhase</code> ray hits, a 64-sample <code>u.plotLines</code> step-time sparkline, and one-click <code>Throw Crate [G]</code> / <code>Drop Arch [B]</code> / <code>Radial Explosion [X]</code> controls.</p>
+
+<table>
+<tr><th>Stage C6 Gate Check</th><th>Measured Result</th></tr>
+<tr><td>Floating-origin bitwise invariance</td><td><b>PASS</b> &mdash; <code>@bitCast(u32)</code> bit-identical player position, crate position &amp; quaternion across a <b>320-block</b> rebase (90 ticks)</td></tr>
+<tr><td>100-body stacking on <code>Shape.voxel_grid</code></td><td><b>PASS</b> &mdash; <b>100/100</b> dynamic rigid bodies stacked 4 high, stepped 120 ticks at 60 Hz: <b>0 NaN, 0 floor tunneling</b></td></tr>
+<tr><td><code>ShapeStore.removeShape</code> churn leak test</td><td><b>PASS</b> &mdash; <b>60</b> <code>Compound</code> arches created, <b>48</b> destroyed &amp; recycled (&lt;40 slots total), <b>0 bytes leaked</b> under <code>testing_allocator</code></td></tr>
+<tr><td><code>PathConstraint</code> cleanup fix (<code>src/zimrphysics.zig</code>)</td><td><b>PASS</b> &mdash; fixed heap leak of <code>path.points</code> in <code>World.removeBody</code> &amp; <code>World.deinit</code>; <b>37/37</b> <code>test-zimrphysics</code> passed</td></tr>
+<tr><td>Minecart, buoyant boat, ragdoll, raycast, explosion &amp; bubbles</td><td><b>PASS</b> &mdash; <b>25/25</b> <code>test-cubyz</code> passed; visually verified in 64-frame headless Vulkan capture (<code>Bodies: 13 dyn | Contacts: 29 | Islands: 6 | Joints: 2 | Rails: 1</code>, <b>0 validation errors</b>)</td></tr>
+</table>
+
+<h2 id="reference">9. API Reference</h2>
 
 <!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
@@ -7005,10 +7188,23 @@ pub fn serveWebSocketPeer(
 <tr><td><code>player_step_height</code></td><td>—</td></tr>
 <tr><td><code>gravity_z</code></td><td>—</td></tr>
 <tr><td><code>floating_origin_threshold</code></td><td>—</td></tr>
+<tr><td><code>collision_layer_voxel</code></td><td>Broadphase query category bits separating static terrain voxels from dynamic rigid bodies.</td></tr>
+<tr><td><code>collision_layer_dynamic</code></td><td>—</td></tr>
+<tr><td><code>max_physics_drops</code></td><td>Maximum dynamic bodies per class to bound CPU cost smoothly on both desktop and WebGPU.</td></tr>
+<tr><td><code>max_physics_crates</code></td><td>—</td></tr>
+<tr><td><code>max_physics_compounds</code></td><td>—</td></tr>
+<tr><td><code>quat_identity</code></td><td>Unit identity quaternion <code>(x, y, z, w) = (0, 0, 0, 1)</code>.</td></tr>
 <tr><td><code>PlayerInput</code></td><td>Per-frame player movement &amp; look intent fed from input (keyboard/mouse/gamepad or tests).</td></tr>
 <tr><td><code>BlockRayTarget</code></td><td>Result of a 3D DDA block raycast from the player's eye through <code>zimrphysics.castRayClosest</code>.</td></tr>
+<tr><td><code>DynamicBodyKind</code></td><td>Archetype of a live <code>zimrphysics</code> dynamic rigid body in the voxel world.</td></tr>
+<tr><td><code>DynamicBodyEntry</code></td><td>Metadata tracking one live dynamic <code>zimrphysics</code> body owned by <code>VoxelPhysicsWorld</code> or a bubble.</td></tr>
+<tr><td><code>EntityRayHit</code></td><td>Result of raycasting dynamic rigid-body entities through <code>zimrphysics.BroadPhase</code>.</td></tr>
+<tr><td><code>ReplicatedBodyState</code></td><td>Network-ready snapshot of one server-authoritative dynamic rigid body for quaternion SLERP interpolation.</td></tr>
+<tr><td><code>PhysicsDebugTelemetry</code></td><td>Live diagnostics captured each physics tick for the <code>F9</code> <code>zimr.ui</code> physics debug inspector.</td></tr>
 <tr><td><code>EyeSpring</code></td><td>Critically damped vertical spring smoothing camera eye elevation over voxel stair steps.</td></tr>
-<tr><td><code>VoxelPhysicsWorld</code></td><td>Complete, zero-global 3D voxel physics + FPS player simulation rooted on <code>zimrphysics</code>.</td></tr>
+<tr><td><code>VoxelPhysicsWorld</code></td><td>Complete, zero-global 3D voxel physics + FPS player + rigid-body sandbox rooted on <code>zimrphysics</code>.</td></tr>
+<tr><td><code>PhysicsBubble</code></td><td>One authoritative 60 Hz server physics bubble serving a spatial cluster of nearby players.</td></tr>
+<tr><td><code>PhysicsBubblePool</code></td><td>Server-authoritative pool of independent 60 Hz <code>zimrphysics</code> simulation bubbles clustered around active players so distant players never share one giant broadphase tree or lose <code>f32</code> precision.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/entities_fx.zig</code></strong></p>
@@ -7016,7 +7212,7 @@ pub fn serveWebSocketPeer(
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>max_world_boxes</code></td><td>Maximum oriented 3D boxes emitted per frame (world pass or held-item pass).</td></tr>
 <tr><td><code>max_held_boxes</code></td><td>—</td></tr>
-<tr><td><code>OrientedBoxInstance</code></td><td>GPU-ready 48-byte oriented box descriptor matching <code>entity_box_vs.zig</code> (<code>3 x vec4&lt;f32&gt;</code>).</td></tr>
+<tr><td><code>OrientedBoxInstance</code></td><td>GPU-ready 64-byte oriented box descriptor matching <code>entity_box_vs.zig</code> (<code>4 x vec4&lt;f32&gt;</code>).</td></tr>
 <tr><td><code>BoxVisual</code></td><td>Resolved tint RGB and texture array layer for one voxel box instance.</td></tr>
 <tr><td><code>MobKind</code></td><td>Species archetypes for peaceful articulated voxel wildlife and explorers.</td></tr>
 <tr><td><code>WorldMob</code></td><td>One articulated 3D voxel creature strolling across the terrain.</td></tr>

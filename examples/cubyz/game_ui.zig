@@ -12,6 +12,7 @@ const items = @import("items.zig");
 const terrain = @import("terrain.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
+const physics = @import("physics.zig");
 
 const Allocator = std.mem.Allocator;
 const Color = zm.Color;
@@ -117,6 +118,9 @@ pub const UiAction = union(enum) {
     run_local_net_handshake: void,
     connect_remote_server: void,
     disconnect_remote_server: void,
+    throw_crate: void,
+    drop_compound: void,
+    trigger_explosion: void,
     quit: void,
 };
 
@@ -161,6 +165,8 @@ pub const LiveWorldView = struct {
     remote_connecting: bool = false,
     remote_status: []const u8 = "Offline",
     audio_active: bool = false,
+    phys_telemetry: physics.PhysicsDebugTelemetry = .{},
+    targeted_entity_kind: ?physics.DynamicBodyKind = null,
 };
 
 /// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once to GPU (`1` texture slot).
@@ -451,6 +457,7 @@ pub const UiState = struct {
     day_phase: f32 = 0.42,
     show_f3_debug: bool = false,
     show_f8_skin_inspector: bool = false,
+    show_f9_physics: bool = false,
 
     // Chat + Slash commands.
     chat_open: bool = false,
@@ -771,6 +778,9 @@ pub fn handleShortcuts(f: *z.Frame, u: Ui, state: *UiState) void {
     }
     if (z.isKeyPressed(f.input, .f8)) {
         state.show_f8_skin_inspector = !state.show_f8_skin_inspector;
+    }
+    if (z.isKeyPressed(f.input, .f9)) {
+        state.show_f9_physics = !state.show_f9_physics;
     }
 
     if (z.isKeyPressed(f.input, .escape)) {
@@ -1449,10 +1459,10 @@ fn drawInGameHud(
         }
     }
 
-    // 5. Top-right quick sandbox actions when in-game (test vitals trail, open sign editor, save).
+    // 5. Top-right quick sandbox actions when in-game (inventory, sign, physics inspector, vitals).
     if (state.screen == .in_game) {
         const qa_w: f32 = 212.0;
-        const qa_h: f32 = 152.0;
+        const qa_h: f32 = 184.0;
         const qa_pos: Vec2 = z.ui_real.hudAnchorOrigin(cw, ch, .{ qa_w, qa_h }, .top_right, .{ 16, 14 });
         u.setNextWindowPos(qa_pos, .{ .once = false });
         u.setNextWindowSize(.{ qa_w, qa_h }, .{ .once = false });
@@ -1468,6 +1478,9 @@ fn drawInGameHud(
             defer w.close();
             if (u.button("Inventory [E]", .{ .size = .{ qa_w - 28.0, 28 } })) {
                 state.screen = .inventory;
+            }
+            if (u.button("Physics [F9]", .{ .size = .{ qa_w - 28.0, 28 } })) {
+                state.show_f9_physics = !state.show_f9_physics;
             }
             if (u.button("Edit Sign", .{ .size = .{ qa_w - 28.0, 28 } })) {
                 state.screen = .sign_editor;
@@ -1804,6 +1817,88 @@ fn drawF8SkinInspector(u: Ui, state: *UiState) void {
     }
 }
 
+fn drawF9PhysicsInspector(
+    u: Ui,
+    view: LiveWorldView,
+    sw: f32,
+) UiAction {
+    var action: UiAction = .none;
+    const panel_w: f32 = 348.0;
+    const panel_h: f32 = 326.0;
+    const x: f32 = @max(16.0, sw - panel_w - 16.0);
+    u.setNextWindowPos(.{ x, 208.0 }, .{ .once = false });
+    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+    if (u.window("F9 zimrphysics Inspector", .{
+        .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
+    })) |w| {
+        defer w.close();
+        const t: physics.PhysicsDebugTelemetry = view.phys_telemetry;
+
+        var b1: [128]u8 = undefined;
+        u.richText(bufPrint(&b1, "Bodies: #78e09a{d}## dyn ({d} awake / {d} sleep) | {d} total", .{
+            t.dynamic_bodies,
+            t.awake_bodies,
+            t.sleeping_bodies,
+            t.total_bodies,
+        }) catch "Bodies");
+
+        var b2: [128]u8 = undefined;
+        u.richText(bufPrint(&b2, "Contacts: #ffd264{d}## | Islands: {d} | Joints: {d} | Rails: {d}", .{
+            t.active_contacts,
+            t.island_count,
+            t.joint_constraints,
+            t.path_constraints,
+        }) catch "Contacts");
+
+        var b3: [128]u8 = undefined;
+        u.richText(bufPrint(&b3, "Compounds: +{d} / -{d} removed | Rebases: {d}", .{
+            t.compound_shapes_created,
+            t.compound_shapes_removed,
+            t.rebase_count,
+        }) catch "Compounds");
+
+        var b4: [128]u8 = undefined;
+        u.richText(bufPrint(&b4, "Player: {d:.1} m/s | mu={d:.2} e={d:.2} | {s}", .{
+            t.player_speed_mps,
+            t.player_ground_friction,
+            t.player_ground_restitution,
+            if (view.player_grounded) "GROUND" else if (view.player_in_water) "WATER" else "AIR",
+        }) catch "Player");
+
+        if (view.targeted_entity_kind) |ek| {
+            var b5: [96]u8 = undefined;
+            u.richText(bufPrint(&b5, "BroadPhase Ray Hit: #7cd6ff{s}## (LMB kicks)", .{@tagName(ek)}) catch "Hit");
+        }
+
+        var ov_buf: [64]u8 = undefined;
+        const ov: []const u8 = bufPrint(&ov_buf, "step {d:.2} ms (avg {d:.2} ms)", .{
+            t.last_step_ms,
+            t.avg_step_ms,
+        }) catch "step";
+        u.plotLines("", &t.step_history_ms, .{
+            .overlay = ov,
+            .min = 0.0,
+            .max = 2.5,
+            .width = panel_w - 28.0,
+            .height = 64.0,
+        });
+
+        u.separator();
+        u.richText("#ffd264**Rigid-Body Sandbox**## (hotkeys G / B / X):");
+        if (u.button("Throw Crate [G]", .{ .size = .{ 154, 30 } })) {
+            action = .throw_crate;
+        }
+        u.sameLine(.{});
+        if (u.button("Drop Arch [B]", .{ .size = .{ 154, 30 } })) {
+            action = .drop_compound;
+        }
+        if (u.button("Radial Explosion Impulse [X]", .{ .size = .{ panel_w - 28.0, 30 } })) {
+            action = .trigger_explosion;
+        }
+    }
+    return action;
+}
+
 fn drawLiveToasts(u: Ui, state: *const UiState) void {
     var active_entries: [6]ToastEntry = undefined;
     var count: usize = 0;
@@ -1872,6 +1967,12 @@ pub fn renderUiFrame(
     }
     if (state.show_f8_skin_inspector) {
         drawF8SkinInspector(u, state);
+    }
+    if (state.show_f9_physics and state.screen == .in_game) {
+        const phys_action: UiAction = drawF9PhysicsInspector(u, view, sw);
+        if (action == .none) {
+            action = phys_action;
+        }
     }
     drawLiveToasts(u, state);
 

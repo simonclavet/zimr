@@ -515,6 +515,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
     const Vec2 = zm.Vec2;
+    const Vec3 = zm.Vec3;
+    const _f32 = zm._f32;
     const _f64 = zm._f64;
     const _u32 = zm._u32;
     const clamp = zm.clamp;
@@ -755,6 +757,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         mesh_storage: ?meshing.MeshStorage = null,
         phys_world: ?physics.VoxelPhysicsWorld = null,
         target_block: ?physics.BlockRayTarget = null,
+        target_entity: ?physics.EntityRayHit = null,
         chunk_jobs: [max_inflight_chunk_jobs]ChunkJobSlot = @splat(.{}),
         worker_result_buf: []u8 = &.{},
         worker_jobs_completed: u64 = 0,
@@ -800,6 +803,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             s.session = null;
         }
         s.target_block = null;
+        s.target_entity = null;
         s.sim_accum_sec = 0.0;
         s.phys_accum_sec = 0.0;
     }
@@ -1141,6 +1145,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (s.phys_world) |*pw| {
             pw.bindQueryPointers(active_world);
             pw.pitch_rad = -0.22;
+            if (build_showcase) {
+                pw.populateSpawnSandbox(
+                    active_world,
+                    &s.session.?.assets.items_reg,
+                    dry_xy,
+                    col_z,
+                ) catch |err| {
+                    std.log.warn("cubyz populateSpawnSandbox failed: {s}", .{@errorName(err)});
+                };
+            }
+            pw.refreshTelemetry(0.0);
         }
         s.fx.populateSpawnScene(active_world, &s.session.?.assets.items_reg, dry_xy, col_z) catch |err| {
             std.log.warn("cubyz populateSpawnScene failed: {s}", .{@errorName(err)});
@@ -1582,6 +1597,82 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return .{ .typ = active.assets.blocks.built_ins.cobblestone, .data = 0 };
     }
 
+    fn throwCrateFromCamera(s: *AppState) void {
+        const active: *ServerSession = &(s.session orelse return);
+        const pw: *physics.VoxelPhysicsWorld = &(s.phys_world orelse return);
+        const eye_w: [3]f64 = pw.eyePositionWorldF64();
+        const dir: Vec3 = pw.lookForward();
+        const spawn_w: [3]f64 = .{
+            eye_w[0] + _f64(dir[0]) * 1.6,
+            eye_w[1] + _f64(dir[1]) * 1.6,
+            eye_w[2] + _f64(dir[2]) * 1.6,
+        };
+        const vel: [3]f32 = .{ dir[0] * 11.5, dir[1] * 11.5, dir[2] * 11.5 + 3.2 };
+        const is_boulder: bool = (s.frame_counter & 1) == 1;
+        const blk_t: u16 = if (is_boulder)
+            active.assets.blocks.built_ins.cobblestone
+        else
+            active.assets.blocks.built_ins.oak_planks;
+        _ = pw.spawnCrateOrBoulder(spawn_w, vel, is_boulder, blk_t) catch |err| {
+            std.log.warn("cubyz throwCrateFromCamera failed: {s}", .{@errorName(err)});
+            return;
+        };
+        s.voxel_audio.playSfx(s.voxel_audio.place_sfx, s.ui_state.settings, 0.85);
+        s.ui_state.pushToast(
+            if (is_boulder) "#cbd5e1Tossed 3D physics boulder##" else "#ffd264Tossed 3D physics crate##",
+            .{ .r = 236, .g = 190, .b = 76, .a = 255 },
+        );
+    }
+
+    fn dropCompoundAhead(s: *AppState) void {
+        const active: *ServerSession = &(s.session orelse return);
+        const pw: *physics.VoxelPhysicsWorld = &(s.phys_world orelse return);
+        const eye_w: [3]f64 = pw.eyePositionWorldF64();
+        const fwd: Vec3 = pw.horizontalForward();
+        const spawn_w: [3]f64 = .{
+            eye_w[0] + _f64(fwd[0]) * 5.0,
+            eye_w[1] + _f64(fwd[1]) * 5.0,
+            eye_w[2] + 3.0,
+        };
+        const arch_cells = [_][3]f32{
+            .{ -0.48, 0.0, 0.0 },
+            .{ 0.48, 0.0, 0.0 },
+            .{ -0.48, 0.0, 0.94 },
+            .{ 0.48, 0.0, 0.94 },
+        };
+        _ = pw.spawnCollapsingCompound(spawn_w, active.assets.blocks.built_ins.cobblestone, &arch_cells) catch |err| {
+            std.log.warn("cubyz dropCompoundAhead failed: {s}", .{@errorName(err)});
+            return;
+        };
+        s.voxel_audio.playSfx(s.voxel_audio.break_sfx, s.ui_state.settings, 0.72);
+        s.ui_state.pushToast("#7cd6ffDropped collapsing 4-block Compound arch##", .{
+            .r = 96,
+            .g = 186,
+            .b = 248,
+            .a = 255,
+        });
+    }
+
+    fn triggerExplosionAhead(s: *AppState) void {
+        const pw: *physics.VoxelPhysicsWorld = &(s.phys_world orelse return);
+        const eye_w: [3]f64 = pw.eyePositionWorldF64();
+        const fwd: Vec3 = pw.horizontalForward();
+        const blast_w: [3]f64 = .{
+            eye_w[0] + _f64(fwd[0]) * 5.5,
+            eye_w[1] + _f64(fwd[1]) * 5.5,
+            eye_w[2] - 0.8,
+        };
+        const hits: u32 = pw.applyRadialExplosion(blast_w, 12.0, 220.0);
+        s.voxel_audio.playSfx(s.voxel_audio.break_sfx, s.ui_state.settings, 0.55);
+        var buf: [96]u8 = undefined;
+        const msg: []const u8 = bufPrint(
+            &buf,
+            "#ff9070Radial impulse:## launched {d} rigid bodies!",
+            .{hits},
+        ) catch "Radial impulse!";
+        s.ui_state.pushToast(msg, .{ .r = 236, .g = 112, .b = 80, .a = 255 });
+    }
+
     fn stepPlayerAndWorldInteractions(
         f: *z.Frame,
         s: *AppState,
@@ -1609,6 +1700,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 const sens: f32 = 0.0026 * s.ui_state.settings.mouse_sensitivity;
                 const pitch_sign: f32 = if (s.ui_state.settings.invert_y) 1.0 else -1.0;
                 pw.applyLookDelta(-delta[0] * sens, delta[1] * sens * pitch_sign);
+            }
+            if (z.isKeyPressed(f.input, .g)) {
+                throwCrateFromCamera(s);
+            }
+            if (z.isKeyPressed(f.input, .b)) {
+                dropCompoundAhead(s);
+            }
+            if (z.isKeyPressed(f.input, .x)) {
+                triggerExplosionAhead(s);
             }
         }
 
@@ -1646,10 +1746,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             s.voxel_audio.playSfx(s.voxel_audio.jump_sfx, s.ui_state.settings, 1.0);
         }
 
-        // Fixed 60 Hz `zimrphysics` simulation ticks.
+        // Fixed 60 Hz `zimrphysics` simulation ticks with live monotonic step-time measurement.
         s.phys_accum_sec = @min(s.phys_accum_sec + dt, 0.12);
         const phys_step: f32 = 1.0 / 60.0;
         var substeps: u32 = 0;
+        const step_t0_ms: f64 = z.monotonicMilliseconds();
         while (s.phys_accum_sec >= phys_step and substeps < 4) : (substeps += 1) {
             pw.stepSimulation(&active.world, input, phys_step) catch {
                 s.phys_accum_sec = 0.0;
@@ -1658,6 +1759,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             input.jump_pressed = false;
             input.toggle_fly_pressed = false;
             s.phys_accum_sec -= phys_step;
+        }
+        const step_elapsed_ms: f32 = @floatCast(@max(z.monotonicMilliseconds() - step_t0_ms, 0.0));
+        if (substeps > 0) {
+            pw.refreshTelemetry(step_elapsed_ms / _f32(substeps));
         }
 
         const wpos: [3]f64 = pw.worldPositionF64();
@@ -1688,16 +1793,25 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         const drops_before: usize = s.fx.drops.items.len;
         s.fx.step(&active.world, &active.assets.items_reg, wpos, horiz_speed, grounded, player_inv, dt);
-        if (s.fx.drops.items.len < drops_before) {
+        const phys_collected: u32 = pw.stepDynamicDropsCollection(&active.assets.items_reg, player_inv, dt);
+        if (s.fx.drops.items.len < drops_before or phys_collected > 0) {
             s.voxel_audio.playSfx(s.voxel_audio.pickup_sfx, s.ui_state.settings, 1.15);
         }
 
         s.target_block = pw.pickTargetBlock(&active.world, 6.5);
+        s.target_entity = pw.pickDynamicEntity(6.5);
 
         if (playing and pointer_locked) {
-            if (s.target_block) |tb| {
-                if (z.isMouseButtonPressed(f.input, .left)) {
-                    s.fx.triggerSwing();
+            if (z.isMouseButtonPressed(f.input, .left)) {
+                s.fx.triggerSwing();
+                const hit_entity_closer: bool = if (s.target_entity) |eh|
+                    (if (s.target_block) |tb| eh.distance <= tb.distance else true)
+                else
+                    false;
+                if (hit_entity_closer) {
+                    pw.pushTargetedEntity(s.target_entity.?, 180.0);
+                    s.voxel_audio.playSfx(s.voxel_audio.place_sfx, s.ui_state.settings, 0.80);
+                } else if (s.target_block) |tb| {
                     const hx: i32 = tb.hit_block[0];
                     const hy: i32 = tb.hit_block[1];
                     const hz: i32 = tb.hit_block[2];
@@ -1713,8 +1827,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         s.fx.spawnBlockBreakBurst(&active.assets.blocks, hx, hy, hz, hit_blk.typ, 14) catch |err| {
                             std.log.warn("cubyz break burst failed: {s}", .{@errorName(err)});
                         };
-                        s.fx.spawnDroppedBlock(&active.assets.items_reg, hx, hy, hz, hit_blk.typ) catch |err| {
-                            std.log.warn("cubyz spawn drop failed: {s}", .{@errorName(err)});
+                        _ = pw.spawnTumblingDrop(
+                            .{ _f64(hx) + 0.5, _f64(hy) + 0.5, _f64(hz) + 0.5 },
+                            .{ 0.6, -0.4, 3.6 },
+                            hit_blk.typ,
+                            active.assets.items_reg.built_ins.cobblestone,
+                            1,
+                        ) catch |err| {
+                            std.log.warn("cubyz spawn physics drop failed: {s}", .{@errorName(err)});
                         };
                         s.voxel_audio.playSfx(s.voxel_audio.break_sfx, s.ui_state.settings, 0.95);
                         if (s.remote.phase == .connected) {
@@ -1726,7 +1846,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             }
                         }
                     }
-                } else if (z.isMouseButtonPressed(f.input, .right)) {
+                }
+            } else if (z.isMouseButtonPressed(f.input, .right)) {
+                if (s.target_block) |tb| {
                     s.fx.triggerSwing();
                     const px_b: i32 = tb.place_block[0];
                     const py_b: i32 = tb.place_block[1];
@@ -1954,9 +2076,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             view.player_grounded = pw.player.ground_state == .on_ground;
             view.player_flying = pw.flying;
             view.player_in_water = pw.in_water;
+            view.phys_telemetry = pw.telemetry;
         }
         if (s.target_block) |tb| {
             view.target_block = tb.hit_block;
+        }
+        if (s.target_entity) |eh| {
+            view.targeted_entity_kind = eh.kind;
         }
 
         const action: game_ui.UiAction = game_ui.renderUiFrame(f, u, &s.ui_state, &s.skin_atlas, view);
@@ -1977,6 +2103,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .run_local_net_handshake => runLocalHandshakeCheck(s),
             .connect_remote_server => beginRemoteServerConnect(s),
             .disconnect_remote_server => s.remote.disconnect(s.gpa),
+            .throw_crate => throwCrateFromCamera(s),
+            .drop_compound => dropCompoundAhead(s),
+            .trigger_explosion => triggerExplosionAhead(s),
             .quit => {
                 if (comptime z.host.drives_own_frames) {
                     z.requestQuit();

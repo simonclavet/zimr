@@ -3,9 +3,7 @@
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
-const cosRad = zm.cosRad;
 const mulMatPoint = zm.mulMatPoint;
-const sinRad = zm.sinRad;
 const vec3 = zm.vec3;
 const vec4 = zm.vec4;
 const shader_io = @import("entity_box_vs_io.zig");
@@ -14,18 +12,24 @@ const shader_externs = @import("entity_box_vs_externs");
 pub const Io = shader_externs.IoT(shader_io.Ubo);
 pub const Out = shader_externs.Out;
 
-fn rotateYawPitch(v: Vec3, yaw: f32, pitch: f32) Vec3 {
-    // Pitch around local X axis first, then yaw around Z-up axis.
-    const cp: f32 = cosRad(pitch);
-    const sp: f32 = sinRad(pitch);
-    const py: f32 = v[1] * cp - v[2] * sp;
-    const pz: f32 = v[1] * sp + v[2] * cp;
-
-    const cy: f32 = cosRad(yaw);
-    const sy: f32 = sinRad(yaw);
-    const rx: f32 = v[0] * cy - py * sy;
-    const ry: f32 = v[0] * sy + py * cy;
-    return vec3(rx, ry, pz);
+fn rotateByQuat(v: Vec3, q: Vec) Vec3 {
+    const qx: f32 = q[0];
+    const qy: f32 = q[1];
+    const qz: f32 = q[2];
+    const qw: f32 = q[3];
+    // t = 2 * cross(q.xyz, v)
+    const tx: f32 = 2.0 * (qy * v[2] - qz * v[1]);
+    const ty: f32 = 2.0 * (qz * v[0] - qx * v[2]);
+    const tz: f32 = 2.0 * (qx * v[1] - qy * v[0]);
+    // v' = v + qw * t + cross(q.xyz, t)
+    const cx: f32 = qy * tz - qz * ty;
+    const cy: f32 = qz * tx - qx * tz;
+    const cz: f32 = qx * ty - qy * tx;
+    return vec3(
+        v[0] + qw * tx + cx,
+        v[1] + qw * ty + cy,
+        v[2] + qw * tz + cz,
+    );
 }
 
 pub fn shaderMain(io_in: Io) Out {
@@ -33,11 +37,12 @@ pub fn shaderMain(io_in: Io) Out {
 
     const vi: u32 = io_in.vertex_index();
     const inst: u32 = io_in.instance_index();
-    const base: u32 = inst * 3;
+    const base: u32 = inst * 4;
 
-    const center_yaw: Vec = io_in.boxes(base + 0);
-    const half_pitch: Vec = io_in.boxes(base + 1);
-    const color_layer: Vec = io_in.boxes(base + 2);
+    const center_pad: Vec = io_in.boxes(base + 0);
+    const half_pad: Vec = io_in.boxes(base + 1);
+    const quat_xyzw: Vec = io_in.boxes(base + 2);
+    const color_layer: Vec = io_in.boxes(base + 3);
 
     const dir: u32 = vi / 6;
     const tri_vert: u32 = vi - dir * 6;
@@ -94,16 +99,14 @@ pub fn shaderMain(io_in: Io) Out {
         ny = -1.0;
     }
 
-    const scaled: Vec3 = vec3(lx * half_pitch[0], ly * half_pitch[1], lz * half_pitch[2]);
-    const yaw: f32 = center_yaw[3];
-    const pitch: f32 = half_pitch[3];
-    const rotated_pos: Vec3 = rotateYawPitch(scaled, yaw, pitch);
-    const rotated_n: Vec3 = rotateYawPitch(vec3(nx, ny, nz), yaw, pitch);
+    const scaled: Vec3 = vec3(lx * half_pad[0], ly * half_pad[1], lz * half_pad[2]);
+    const rotated_pos: Vec3 = rotateByQuat(scaled, quat_xyzw);
+    const rotated_n: Vec3 = rotateByQuat(vec3(nx, ny, nz), quat_xyzw);
 
     const world_pos: Vec3 = vec3(
-        center_yaw[0] + rotated_pos[0],
-        center_yaw[1] + rotated_pos[1],
-        center_yaw[2] + rotated_pos[2],
+        center_pad[0] + rotated_pos[0],
+        center_pad[1] + rotated_pos[1],
+        center_pad[2] + rotated_pos[2],
     );
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);

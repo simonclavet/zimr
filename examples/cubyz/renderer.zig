@@ -2073,8 +2073,10 @@ pub const WorldRenderer = struct {
             self.cull_pipe.run("buildChunkIndirectDraws", count);
         }
 
-        // 3. Build and upload 3D world entities + first-person held-item boxes.
-        const world_box_count: u32 = fx.buildWorldBoxInstances(world, fo, self.staging_world_boxes);
+        // 3. Build and upload 3D world entities, zimrphysics rigid bodies, and held-item boxes.
+        var world_box_count_usize: usize = fx.buildWorldBoxInstances(world, fo, self.staging_world_boxes);
+        phys_world.emitDynamicBodyInstances(world.block_registry, self.staging_world_boxes, &world_box_count_usize);
+        const world_box_count: u32 = @intCast(world_box_count_usize);
         if (world_box_count > 0) {
             z.wgpu.queueWriteBuffer(
                 f.gpu.queue,
