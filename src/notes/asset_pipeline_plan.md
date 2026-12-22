@@ -596,7 +596,7 @@ maps come next, Geno's character once his pages feel slow.
      (the leader's word first), and the robot family's 72 `@embedFile`s of its fixtures (D10: the leader's files, at
      its time).
   4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
-  5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme.
+  5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme. DONE Dec 21.
   EXIT: no asset twice in the tree, none read around the table; every page builds.
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
@@ -1131,3 +1131,10 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   robot_3d for the web, template-check, external-check, check, tripwires - 1641/1643, the one failure main's WGSL
   corpus; goban and robot_3d seen headless, validation on, 0 errors. Left of S6: step 5 (the notes made failures: three
   LAFAN captures no row names), flow_player's recording, the robot family's fixtures.
+* Dec 21 (19:20) - S6 step 5 DONE: a file under assets/ that no row names FAILS asset-corpus now, and is named (3.3).
+  The last three were LAFAN1 captures of subject 5: run1 and pushandstumble1 deleted on Simon's word ("Do 1 and 3", to
+  "may I delete run1_subject5.bvh and pushandstumble1_subject5.bvh"), read by nothing; walk1 kept, with a row
+  (`walk1_subject5_bvh`), for the motion matching page's second skeleton (Bob). A project's table is held the same way.
+  Seen: a stray file fails the check with its name, and the tree without it holds 23 with 0 notes. Checks: lint,
+  asset-corpus with its own tests (9), template-check, tripwires - 598/600, the one failure main's WGSL corpus. Left of
+  S6: flow_player's recording, tomorrow, with the leader's OK; the robot family's fixtures, at the leader's time.

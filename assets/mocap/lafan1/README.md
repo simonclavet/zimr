@@ -28,14 +28,16 @@ single-frame jump past 0.15 rad. They do put the body through the floor where gr
 help - 3 cm for walking, running and dancing, 10 cm for the get-up, which spends its time lying
 down.
 
-## The motion-matching set: LAFAN1 on its own skeleton
+## The motion-matching take: LAFAN1 on its own skeleton
 
-Three takes by subject 5 on LAFAN's own 22-bone skeleton, converted from the motion-matching
-database in Holden's Motion-Matching demo by `tools/lafan_db.zig` (which verifies every file it
-writes against the database, joint by joint, to 0.001 cm): `walk1_subject5.bvh`,
-`run1_subject5.bvh` (60 s each) and `pushandstumble1_subject5.bvh` (4.7 s). They are resampled to
-60 fps and play 10% faster, by that database's design. Kept for the motion-matching work later,
-and as a second route to the same takes.
+`walk1_subject5.bvh`: 60 s of a walk by subject 5 on LAFAN's own 22-bone skeleton, converted from
+the motion-matching database in Holden's Motion-Matching demo by `tools/lafan_db.zig` (which
+verifies every file it writes against the database, joint by joint, to 0.001 cm). It is resampled
+to 60 fps and plays 10% faster, by that database's design. The motion matching page's second
+skeleton is tried with it (the asset table's row `walk1_subject5_bvh`).
+
+The tool writes two more takes from the same database, `run1_subject5.bvh` and
+`pushandstumble1_subject5.bvh`. They were here until Dec 21, read by nothing.
 
     zig build lafan-db -- <path to database.bin> assets/mocap/lafan1 60
 

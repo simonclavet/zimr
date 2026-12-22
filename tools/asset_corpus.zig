@@ -14,7 +14,7 @@
 //!   * a `tree` row whose file in the tree is not this build's bake: a FAILURE - the file is stale.
 //!
 //! After the rows, `named=<path>` for every path the table names, the table's own with them: each file in the table's
-//! folder that none of them names is a note - a source read around the table, or one nothing reads (the plan's 3.3).
+//! folder that none of them names is a FAILURE - a source read around the table, or one nothing reads (the plan's 3.3).
 //! A README.md, a licence and the corpus need no row.
 //!
 //! `--refresh` writes the corpus from this build, and copies each `tree` row's bake over its file in the tree.
@@ -356,8 +356,8 @@ fn filesNoRowNames(
     return unnamed.items;
 }
 
-/// Holds every row to the corpus, and notes `unnamed` - the files beside the table that no row names; returns the
-/// exit code.
+/// Holds every row to the corpus, and the folder to the table: `unnamed`, the files beside it that no row names, has to
+/// be empty. Returns the exit code.
 fn checkCorpus(
     arena: Allocator,
     io: Io,
@@ -425,8 +425,7 @@ fn checkCorpus(
         }
     }
     for (unnamed) |path| {
-        notes += 1;
-        try out.print("note: {s}: no row names it - a source read around the table, or one nothing reads\n", .{path});
+        try out.print("FAIL {s}: no row of the asset table names it - give it one, or delete it\n", .{path});
     }
     if (failures > 0) {
         try out.print("FAIL asset corpus: {d} of {d} baked files not as {s} holds them\n", .{
@@ -434,6 +433,11 @@ fn checkCorpus(
             rows.len,
             corpus_path,
         });
+    }
+    if (unnamed.len > 0) {
+        try out.print("FAIL asset corpus: {d} files beside the table that no row names\n", .{unnamed.len});
+    }
+    if (failures > 0 or unnamed.len > 0) {
         return 1;
     }
     try out.print("ok asset corpus: {d} baked files held to {s}, {d} notes\n", .{ rows.len, corpus_path, notes });
@@ -649,4 +653,20 @@ test "filesNoRowNames: what the table names, a README, a licence and the corpus 
     try expectEqual(@as(usize, 2), unnamed.len);
     try expectEqualStrings("assets/mocap/Walk.bvh", unnamed[0]);
     try expectEqualStrings("assets/stray.ogg", unnamed[1]);
+}
+
+test "checkCorpus: a file no row names fails the check, and is named" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const io: Io = std.testing.io;
+    const nothing_pinned: StringHashMap(Pin) = .empty;
+    var report: Writer.Allocating = .init(arena);
+    const corpus: []const u8 = "assets/asset_corpus.txt";
+    const clean: u8 = try checkCorpus(arena, io, corpus, nothing_pinned, &.{}, &.{}, &report.writer);
+    try expectEqual(@as(u8, 0), clean);
+    const unnamed = [_][]const u8{"assets/stray.ogg"};
+    const with_a_stray: u8 = try checkCorpus(arena, io, corpus, nothing_pinned, &.{}, &unnamed, &report.writer);
+    try expectEqual(@as(u8, 1), with_a_stray);
+    try expect(findIgnoreCase(report.written(), "FAIL assets/stray.ogg") != null);
 }
