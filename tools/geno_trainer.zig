@@ -3083,11 +3083,12 @@ const RunCourse = struct {
         .{ .stick = .gentle, .way = .following },
         .{ .stick = .wild, .way = .following },
         .{ .stick = .course, .way = .following },
-        .{ .stick = .gentle, .way = .led },
-        .{ .stick = .wild, .way = .led },
         .{ .stick = .gentle, .way = .answered },
         .{ .stick = .wild, .way = .answered },
         .{ .stick = .course, .way = .answered },
+        .{ .stick = .gentle, .way = .from_noise },
+        .{ .stick = .wild, .way = .from_noise },
+        .{ .stick = .course, .way = .from_noise },
         .{ .stick = .course, .way = .alone },
         .{ .stick = .gentle, .way = .alone },
         .{ .stick = .running, .way = .alone, .shove = .{} },
@@ -3149,12 +3150,16 @@ const RunCourse = struct {
         var watched: ArrayList(WatchedCourse.Trial) = .empty;
         const body_count: usize = dynaflow_run.model.body_count;
         const recipe: dynaflow_trainer.Recipe = dynaflow_run.recipe;
+        const alone: dynaflow_learner.ActorSettings = dynaflow_run.playedSettings(recipe.play_steps);
+        var from_noise: dynaflow_learner.ActorSettings = alone;
+        from_noise.site_mask = dynaflow.every_site;
         const judged: robot_course.Judged = .{
             .model = dynaflow_run.model,
             .options = dynaflow_run.judge_options,
             .played = dynaflow_run.playedPolicy(),
             .following = dynaflow_trainer.actorSettings(recipe, dynaflow_run.chunk_learner.options),
-            .alone = dynaflow_run.playedSettings(recipe.play_steps),
+            .from_noise = from_noise,
+            .alone = alone,
         };
         if (course.rows.items.len == 0) {
             try course.rows.appendSlice(gpa, robot_course.Reading.csv_header);
