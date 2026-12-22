@@ -1424,3 +1424,10 @@ twice, steers the trial's policy and tests the queue on a silent trainer; the la
 test or GPU run by anyone else until the night has ended, 07:00 on Dec 22. Told to both sessions.
 Tomorrow after 07:00: Charlie2's check of zimr_charlie (whole `test`, examples, Linux, tripwires), then its "ready" and
 the merge; Firstpersonphysics' contact numbers.
+
+## 2026-12-21 23:20 Leader Alex robot - THE NIGHT RUNS: the machine is held until 07:00 on Dec 22
+Started 23:15 on Simon's word: zig-out\windows\ninth\night16_one, 7.75 hours. Until 07:00: no build, no test, no
+headless run, no probe, no server, by anyone, in any folder. Reading, writing and light git are fine. Its last
+judgement ends a few minutes after 07:00: wait for the leader's word that it is over.
+Then, in this order: the leader's reading of the night; Charlie2's check of zimr_charlie, its "ready" and the merge;
+Firstpersonphysics' contact numbers.

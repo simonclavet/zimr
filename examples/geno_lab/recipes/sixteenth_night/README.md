@@ -3,7 +3,8 @@
 Simon, Dec 21: "The goal now is to train tonight one very powerfull dynaflow+ model that can both get up from falls,
 resist perturbations, dance randomly when we toggle a checkbox, and walk in a desired direction when we use wasd or left
 stick on a controler." robotgpu_plan.md v9, 4.11. Launched only on Simon's "go" (`run_sixteenth.bat`, through Explorer),
-until 07:00 on Dec 22: one run, `one_policy/01_one_policy.zon`, from nothing, queue `night16_one`.
+until 07:00 on Dec 22: one run, `one_policy/01_one_policy.zon`, from nothing, queue `night16_one`. It started at
+23:15 on Dec 21.
 
 What each of the four needs, and where it comes from in training:
 
@@ -21,6 +22,7 @@ And what the day's tests found missing, whatever he is asked (the plan's journal
 | he falls where nobody puts him back on a clip | half the episodes begin on a body another episode left (`carry_on`) |
 | played from noise he looks at his own guess again and again, a loop no window trained; in one look from little noise he keeps his feet, and obeys nothing | 45 of 100 characters act a window exactly as at play (`rehearsal`): two in three in one look from a quarter of the noise, the third in five looks from all of it |
 | the pushes never opened past 0.6 m/s: their brake counted every reference lost, and he loses his every 2 s, on his feet | the brake counts falls alone (`brake_counts_falls`) |
+| sent another way he stops, and never sets off again (the 45-minute trial of this recipe, 22:11 to 22:59): the walks and runs held 8 starts from standing in five minutes | three more pieces of the same takes, a minute with 11 starts, every way round - added after the trial, their gain not tried |
 
 How he is played: on his feet in one look from a quarter of the noise, down in five looks from all of it. The bars,
 written before the run, are the recipe's head. The page he is shown on: geno_lab, its "steer" mode.
