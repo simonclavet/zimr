@@ -19,6 +19,7 @@ const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const robot_course = @import("robot_course.zig");
+const robot_stream = @import("robot_stream.zig");
 const compute_host = @import("compute_host.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
@@ -6310,17 +6311,49 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
     const four: robot_course.Threads = .{ .count = 4, .io = threaded.io() };
     var readings: std.EnumArray(robot_course.Way, robot_course.Reading) = .initUndefined();
     for (std.enums.values(robot_course.Way)) |way| {
-        const by_one: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, .{});
-        const by_four: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four);
+        const by_one: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, .{}, null);
+        const by_four: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four, null);
         try expectEqualDeep(by_one, by_four);
         try expectEqual(@as(u32, count), by_one.characters);
         try expect(by_one.fell > 0);
         try expect(by_one.seconds_watched > 0.5 and by_one.seconds_watched < 8.1);
         // Shoved, he reads otherwise.
         const shove: robot_course.Shove = .{ .at_seconds = 0.1, .up_again_seconds = 0.1 };
-        const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four);
+        const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four, null);
         try expect(shoved.seconds_watched != by_one.seconds_watched);
         readings.set(way, by_one);
+
+        // Kept to be watched, he reads the same; and what is kept is his: up as he begins, down or bent over where his
+        // fall was read in. A follower's minute ends there; one alone is seen to its end.
+        const body_count: usize = fleet.m.body_count;
+        const decide_every: usize = judged.options.decide_every;
+        const recording: robot_course.Recording = try .init(arena, &minutes, body_count, decide_every);
+        const watched: robot_course.Reading =
+            try robot_course.judge(gpa, judged, &minutes, way, null, four, &recording);
+        try expectEqualDeep(by_one, watched);
+        const head: usize = (try track.headBody(judged.options.task.head_body, judged.options.body_names)).?;
+        var fell: u32 = 0;
+        for (recording.characters, &clips, 0..) |recorded, *clip, character| {
+            const fell_at: usize = recorded.fell_at orelse continue;
+            fell += 1;
+            const standing_height: f32 = recorded.own[head][2];
+            const height_as_he_fell: f32 = recorded.own[fell_at * body_count + head][2];
+            try expect(standing_height > 1);
+            try expect(height_as_he_fell < 0.9 * standing_height);
+            // The decision that ends a minute is read by nobody, and kept by nobody.
+            const whole_minute: usize = (frame_count - 1 - robot_stream.SlotShape.present) / decide_every;
+            const kept: usize = if (way == .alone) whole_minute - 1 else fell_at + 1;
+            try expectEqual(kept, recorded.moment_count);
+            // Motion matching's bodies are its own frame's, and what was asked is asked there.
+            if (way != .led) {
+                const frame: usize = robot_stream.SlotShape.present + decide_every * (fell_at + 1);
+                const root: Vec = recorded.matched[fell_at * body_count + fleet.root];
+                const place: []const f32 = clip.targets[frame * clip.nq ..][0..3];
+                try expectEqualDeep([3]f32{ place[0], place[1], place[2] }, [3]f32{ root[0], root[1], root[2] });
+                try expectEqualDeep(inputs[character][frame], recorded.inputs[fell_at]);
+            }
+        }
+        try expectEqual(by_one.fell, fell);
     }
     // A leader who waits for him is nearer than one who goes on.
     try expect(readings.get(.led).root_apart.median() < 0.8 * readings.get(.following).root_apart.median());
