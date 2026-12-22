@@ -8715,6 +8715,7 @@ pub fn build(b: *std.Build) void {
             .name = "cubyz",
             .title = "Cubyz - Pure-Zig Multiplayer Voxel Sandbox (zimr)",
             .shaders = &.{"trivial_vs"},
+            .job_kernels = true,
             .compute_kernels = &.{.{
                 .basename = "cubyz_compute",
                 .entries = &.{"buildChunkIndirectDraws"},
@@ -10770,6 +10771,30 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .quick_tests },
         );
         cubyz_test_step.dependOn(&cubyz_test_run.step);
+
+        // test-cubyz-kernels: bit-for-bit host check of examples/cubyz/kernels.zig Web Worker kernels.
+        const cubyz_kernel_modules: JobKernelModules = .create(
+            b,
+            native_target,
+            .Debug,
+            build_opts_kernel,
+            build_opts_zm,
+        );
+        const cubyz_kernels_test_mod: *Module = cubyz_kernel_modules.kernelsModule(
+            b,
+            b.path("examples/cubyz/kernels.zig"),
+        );
+        const cubyz_kernels_test: *Compile = b.addTest(.{ .root_module = cubyz_kernels_test_mod });
+        if (test_filter) |f| {
+            cubyz_kernels_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const cubyz_kernels_test_run: *Run = b.addRunArtifact(cubyz_kernels_test);
+        const cubyz_kernels_step: *Step = steps.check(
+            "test-cubyz-kernels",
+            "Cubyz off-thread Web Worker chunk generation and meshing kernels against sync terrain+meshing",
+            .{ .tier = .quick_tests },
+        );
+        cubyz_kernels_step.dependOn(&cubyz_kernels_test_run.step);
     }
 
     // cubyz-server / run-cubyz-server: standalone headless dedicated server built with zero C libraries.

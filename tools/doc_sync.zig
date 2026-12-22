@@ -197,6 +197,7 @@ const pairs = [_]Pair{
             "examples/cubyz/world_sim.zig",
             "examples/cubyz/net_protocol.zig",
             "examples/cubyz/meshing.zig",
+            "examples/cubyz/kernels.zig",
             "examples/cubyz/physics.zig",
             "examples/cubyz/entities_fx.zig",
             "examples/cubyz/cubyz_compute.zig",
@@ -227,6 +228,9 @@ const pairs = [_]Pair{
             "src/x11.zig",
             "src/alsa.zig",
             "src/zimrphysics.zig",
+            "src/web.zig",
+            "src/bridge.zig",
+            "src/jobs.zig",
         },
     },
 };

@@ -988,6 +988,44 @@ pub const MeshStorage = struct {
         }
     }
 
+    /// Install a pre-built mesh produced off-thread by `kernels.zig` (`zimr.jobs` Web Worker or
+    /// native job thread) directly into `MeshStorage` and mark it dirty for GPU arena upload.
+    pub fn installPrebuiltMesh(
+        self: *MeshStorage,
+        pos: voxel.ChunkPosition,
+        bounds: MeshBounds,
+        opaque_faces: []align(1) const FaceData,
+        transparent_faces: []align(1) const FaceData,
+    ) Allocator.Error!*ChunkMeshEntry {
+        const entry_ptr: *ChunkMeshEntry = blk: {
+            if (self.entries.get(pos)) |existing| {
+                break :blk existing;
+            }
+            const created: *ChunkMeshEntry = try self.allocator.create(ChunkMeshEntry);
+            errdefer self.allocator.destroy(created);
+            created.* = .{ .pos = pos };
+            try self.entries.put(self.allocator, pos, created);
+            break :blk created;
+        };
+
+        entry_ptr.opaque_faces.clearRetainingCapacity();
+        try entry_ptr.opaque_faces.ensureTotalCapacity(self.allocator, opaque_faces.len);
+        for (opaque_faces) |face| {
+            entry_ptr.opaque_faces.appendAssumeCapacity(face);
+        }
+        entry_ptr.transparent_faces.clearRetainingCapacity();
+        try entry_ptr.transparent_faces.ensureTotalCapacity(self.allocator, transparent_faces.len);
+        for (transparent_faces) |face| {
+            entry_ptr.transparent_faces.appendAssumeCapacity(face);
+        }
+        entry_ptr.bounds = bounds;
+        entry_ptr.revision = self.next_revision;
+        entry_ptr.gpu_dirty = true;
+        self.next_revision += 1;
+        self.total_remeshes += 1;
+        return entry_ptr;
+    }
+
     /// Mesh every loaded chunk in `world` that does not yet have a cached entry.
     pub fn syncMissingChunks(self: *MeshStorage, world: *const world_sim.ServerWorld) Allocator.Error!usize {
         var rebuilt: usize = 0;

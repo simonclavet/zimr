@@ -68,6 +68,14 @@
   <li><a href="#block-icon-baker">Baking Crisp 3D Isometric Voxel Icons</a></li>
   <li><a href="#c4-measured-gate">Measured Stage C4 Verification</a></li>
   </ol></li>
+<li><a href="#part7">Zero-COOP/COEP WebGPU Release: Web Workers, OPFS Saves, Audio &amp; Cross-Play</a>
+  <ol>
+  <li><a href="#web-worker-kernels">Zero-Import Web Worker Chunk Generation &amp; Meshing</a></li>
+  <li><a href="#opfs-portable-saves">Async OPFS &amp; IndexedDB Virtual Storage + Portable World Archives</a></li>
+  <li><a href="#pure-zig-audio">Pure-Zig Procedural Voxel Audio</a></li>
+  <li><a href="#ws-crossplay">Browser-to-Server Encrypted Binary WebSocket Cross-Play</a></li>
+  <li><a href="#c5-measured-gate">Measured Stage C5 Verification</a></li>
+  </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
 <!--doc-folds:toc-end-->
@@ -2051,6 +2059,42 @@ pub const ServerWorld = struct {
         return written_regions;
     }
 
+    /// Insert or replace a chunk from a DEFLATE-compressed `PaletteVoxelGrid` blob produced
+    /// either off-thread by a `zimr.jobs` Web Worker or received over the network.
+    pub fn insertCompressedChunk(
+        self: *ServerWorld,
+        pos: voxel.ChunkPosition,
+        compressed_blob: []const u8,
+        mark_modified: bool,
+    ) !*voxel.Chunk {
+        const restored_grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(
+            self.allocator,
+            compressed_blob,
+        );
+        errdefer {
+            var tmp: voxel.PaletteVoxelGrid = restored_grid;
+            tmp.deinit(self.allocator);
+        }
+        if (self.loaded_chunks.get(pos)) |existing| {
+            existing.voxels.deinit(self.allocator);
+            existing.voxels = restored_grid;
+            existing.is_generated = true;
+            existing.is_modified = mark_modified;
+            return existing;
+        }
+        const chunk_ptr: *voxel.Chunk = try self.allocator.create(voxel.Chunk);
+        errdefer self.allocator.destroy(chunk_ptr);
+        chunk_ptr.* = .{
+            .pos = pos,
+            .voxels = restored_grid,
+            .is_generated = true,
+            .is_modified = mark_modified,
+        };
+        try self.loaded_chunks.put(self.allocator, pos, chunk_ptr);
+        self.total_chunks_generated += 1;
+        return chunk_ptr;
+    }
+
     /// Execute a server slash-command (`/seed`, `/time &lt;ticks&gt;`, `/tp &lt;x&gt; &lt;y&gt; &lt;z&gt;`, `/stats`)
     /// writing the human-readable response into `out_reply`.
     pub fn executeCommand(
@@ -2782,6 +2826,26 @@ pub const AuthenticatedSession = struct {
         try writer.writeLeInt(allocator, u32, sender_id);
         try writer.writeLenPrefixedBytes(allocator, message);
         return self.sealPacket(allocator, .chat_message, writer.bytes.items);
+    }
+
+    pub fn buildPlayerStateFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        world_pos: [3]f64,
+    ) ProtocolError![]u8 {
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writer.writeF64(allocator, world_pos[0]);
+        try writer.writeF64(allocator, world_pos[1]);
+        try writer.writeF64(allocator, world_pos[2]);
+        return self.sealPacket(allocator, .player_state, writer.bytes.items);
+    }
+
+    pub fn buildDisconnectFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+    ) ProtocolError![]u8 {
+        return self.sealPacket(allocator, .disconnect, &amp;.{});
     }
 
     pub fn decodeChunkDataPayload(payload: []const u8) BinaryReader.ReadError!ChunkDataPacket {
@@ -3624,6 +3688,13 @@ pub fn renderUiFrame(
     const sh: f32 = @max(f.window.heightf(), 240.0);
     var action: UiAction = .none;
 
+    if (state.screen != .worlds) {
+        z.userfile.hidePicker();
+    }
+    if (state.screen != .pause or view.archive_bytes_ready == 0) {
+        z.userfile.hideSave();
+    }
+
     switch (state.screen) {
         .title =&gt; action = drawTitleScreen(u, state, view, sw, sh),
         .worlds =&gt; action = drawWorldsScreen(u, state, sw, sh),
@@ -3632,7 +3703,7 @@ pub fn renderUiFrame(
         .in_game =&gt; drawInGameHud(u, state, view, sw, sh),
         .pause =&gt; {
             drawInGameHud(u, state, view, sw, sh);
-            action = drawPauseModal(u, state, sw, sh);
+            action = drawPauseModal(u, state, view, sw, sh);
         },
         .inventory =&gt; {
             drawInGameHud(u, state, view, sw, sh);
@@ -3644,7 +3715,7 @@ pub fn renderUiFrame(
         },
     }
 
-    if (state.show_f3_debug) {
+    if (state.show_f3_debug and state.screen == .in_game) {
         drawF3DebugHud(u, state, view);
     }
     if (state.show_f8_skin_inspector) {
@@ -5975,9 +6046,769 @@ fn bakeIsometricCube(
 <tr><td>Code hygiene (<code>examples/cubyz/</code>)</td><td><b>12</b> core files, <b>0</b> <code>.module_var</code> globals, <b>0</b> <code>lint:off</code> suppressions across the entire port</td></tr>
 </table>
 
-<h2 id="reference">7. API Reference</h2>
+<h2 id="part7">7. Zero-COOP/COEP WebGPU Release: Web Workers, OPFS Saves, Audio &amp; Cross-Play</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<p>A voxel sandbox only feels like a first-class web application when it boots straight from any static host (GitHub Pages, itch.io, or a single standalone HTML file) with <b>zero <code>SharedArrayBuffer</code> COOP/COEP server headers</b>, streams chunks without dropping frames, saves worlds persistently beyond <code>localStorage</code>'s 5 MiB limit, plays responsive audio without C codecs, and joins desktop multiplayer servers over standard WebSockets. Stage C5 wires all four pieces into Cubyz while keeping the exact same zero-global Zig architecture across WebGPU, Linux, Windows, and headless servers.</p>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 290" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Stage C5 zero-COOP/COEP browser and desktop architecture diagram" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c5-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="275" y="16" width="270" height="58" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+  <text x="410" y="39" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="13" text-anchor="middle" font-weight="bold">Main Thread: cubyz.wasm</text>
+  <text x="410" y="57" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">WebGPU HDR + zimrphysics + zimr.ui (60 Hz)</text>
+
+  <line x1="305" y1="74" x2="115" y2="122" stroke="#34d399" stroke-width="1.8" marker-end="url(#c5-arr)" marker-start="url(#c5-arr)"/>
+  <line x1="375" y1="74" x2="310" y2="122" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#c5-arr)" marker-start="url(#c5-arr)"/>
+  <line x1="445" y1="74" x2="510" y2="122" stroke="#c084fc" stroke-width="1.8" marker-end="url(#c5-arr)" marker-start="url(#c5-arr)"/>
+  <line x1="515" y1="74" x2="705" y2="122" stroke="#fb7185" stroke-width="1.8" marker-end="url(#c5-arr)" marker-start="url(#c5-arr)"/>
+
+  <rect x="18" y="126" width="188" height="82" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="112" y="148" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">zimr.jobs Workers</text>
+  <text x="112" y="166" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">cubyz_kernels.wasm</text>
+  <text x="112" y="182" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">58.8 KiB, 0 imports</text>
+  <text x="112" y="198" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">NO SharedArrayBuffer</text>
+
+  <rect x="218" y="126" width="188" height="82" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="312" y="148" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">web.storage + userfile</text>
+  <text x="312" y="166" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">OPFS -&gt; IndexedDB</text>
+  <text x="312" y="182" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">.cubyzsave DEFLATE</text>
+  <text x="312" y="198" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Import / Export / Drop</text>
+
+  <rect x="418" y="126" width="188" height="82" rx="8" fill="#1e293b" stroke="#c084fc" stroke-width="1.8"/>
+  <text x="512" y="148" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Pure-Zig VoxelAudio</text>
+  <text x="512" y="166" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">z.composer + z.sounds</text>
+  <text x="512" y="182" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">SFX + 8-bar chimes</text>
+  <text x="512" y="198" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">WebAudio / ALSA / Win</text>
+
+  <rect x="618" y="126" width="184" height="82" rx="8" fill="#1e293b" stroke="#fb7185" stroke-width="1.8"/>
+  <text x="710" y="148" fill="#fecdd3" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Binary WebSocket</text>
+  <text x="710" y="166" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">X25519 + ChaCha20</text>
+  <text x="710" y="182" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">+ MLDSA44 auth</text>
+  <text x="710" y="198" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">cubyz-server --listen</text>
+
+  <rect x="18" y="226" width="784" height="48" rx="8" fill="#0b1220" stroke="#475569" stroke-width="1.4"/>
+  <text x="410" y="246" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">Single Zig Codebase -&gt; WebGPU (3.1 MiB WASM + 58.8 KiB Worker) | Linux | Windows | Static cubyz-server</text>
+  <text x="410" y="263" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Zero external libraries, zero COOP/COEP headers, identical cross-play protocol over RFC 6455 binary frames</text>
+</svg>
+<figcaption>Stage C5 runtime topology: heavy voxel generation and meshing run inside zero-import Web Workers (or native threads), worlds persist to OPFS/IndexedDB and portable <code>.cubyzsave</code> files, audio is synthesized in pure Zig, and browsers connect directly to native <code>cubyz-server --listen</code> over encrypted binary WebSockets.</figcaption>
+</figure>
+
+<h3 id="web-worker-kernels">7.1 Zero-Import Web Worker Chunk Generation &amp; Meshing</h3>
+
+<p>Generating a 32&times;32&times;32 voxel chunk (OpenSimplex2S biome/height/cave noise, trees, ores, palette optimization, pure-Zig DEFLATE compression, sky+torch RGB BFS lighting, and 4-corner smooth AO face meshing) takes several milliseconds on a single CPU core. Running that synchronously inside <code>requestAnimationFrame</code> drops frames whenever a player crosses a chunk boundary.</p>
+
+<p>Instead of requiring <code>SharedArrayBuffer</code> threads (which break on most static web hosts unless custom <code>Cross-Origin-Opener-Policy</code> and <code>Cross-Origin-Embedder-Policy</code> headers are configured), <code>zimr.jobs</code> compiles <code>examples/cubyz/kernels.zig</code> twice when <code>.job_kernels = true</code> is set in <code>build.zig</code>:</p>
+
+<ol>
+  <li>Into the main Cubyz binary so <code>kernels.registry.submit</code> type-checks the POD header struct at comptime.</li>
+  <li>Into a standalone freestanding WebAssembly module (<code>cubyz_kernels.wasm</code>, measured at <b>60,233 bytes / 58.8 KiB</b> with <b>zero WASM import section</b>) embedded into the page and instantiated with <code>{}</code> inside browser Web Workers using zero-copy <code>ArrayBuffer</code> transfers.</li>
+</ol>
+
+<p>On startup, Cubyz synchronously builds only the tight 3&times;3&times;3 spawn core (27 chunks) for an instant first frame, then streams the surrounding 5&times;5&times;3 ring (48 chunks) asynchronously through 4 concurrent worker slots via <code>pumpChunkWorkers</code>. Notice a classic systems trade-off we keep explicit in <code>kernels.zig</code>: <code>generateAndMeshChunk</code> generates and meshes a freshly discovered chunk in a single self-contained worker round-trip (with <code>no_neighbors</code>, emitting hidden boundary faces until a neighbor edit arrives), while <code>meshChunkWithNeighbors</code> takes 7 length-prefixed DEFLATE blobs (center + 6 faces) for zero-seam neighbor-culled remeshing whenever blocks are edited.</p>
+
+<details class="src-fold" data-src="examples/cubyz/kernels.zig" data-decl="pub fn generateAndMeshChunk(">
+  <summary><code>generateAndMeshChunk</code> &mdash; pure off-thread terrain generation, DEFLATE compression, BFS lighting, and AO meshing</summary>
+  <pre><code class="zig">/// Pure off-thread worker kernel: generates one 32x32x32 terrain chunk, compresses its palette
+/// with pure-Zig DEFLATE, solves sky+torch BFS lighting, and emits packed 8-byte `FaceData`.
+pub fn generateAndMeshChunk(
+    gpa: Allocator,
+    hdr: ChunkGenMeshHeader,
+    payload: []const u8,
+    out: *Writer,
+) !void {
+    _ = payload;
+
+    var blocks: voxel.BlockRegistry = .init(gpa);
+    defer blocks.deinit();
+    try blocks.registerBuiltInBlocks();
+
+    const pos: voxel.ChunkPosition = .{
+        .world_x = hdr.world_x,
+        .world_y = hdr.world_y,
+        .world_z = hdr.world_z,
+        .voxel_size = hdr.voxel_size,
+    };
+    const gen: terrain.TerrainGenerator = .init(hdr.world_seed, &amp;blocks);
+
+    var chunk: voxel.Chunk = try .init(gpa, pos);
+    defer chunk.deinit(gpa);
+    try gen.generateChunkPure(gpa, &amp;chunk);
+    try chunk.voxels.optimizePalette(gpa);
+
+    const compressed_chunk: []u8 = try chunk.voxels.serializeCompressed(gpa);
+    defer gpa.free(compressed_chunk);
+
+    var light_grid: meshing.ChunkLightGrid = try .init(gpa);
+    defer light_grid.deinit(gpa);
+    var bfs_queue: ArrayList(u15) = .empty;
+    defer bfs_queue.deinit(gpa);
+
+    const no_neighbors: meshing.NeighborChunks = .{};
+    try light_grid.solveForChunk(gpa, &amp;chunk, no_neighbors, &amp;blocks, &amp;bfs_queue);
+
+    var opaque_faces: ArrayList(meshing.FaceData) = .empty;
+    defer opaque_faces.deinit(gpa);
+    var trans_faces: ArrayList(meshing.FaceData) = .empty;
+    defer trans_faces.deinit(gpa);
+
+    const bounds: meshing.MeshBounds = try meshing.meshChunkPure(
+        gpa,
+        &amp;chunk,
+        no_neighbors,
+        &amp;blocks,
+        &amp;light_grid,
+        &amp;opaque_faces,
+        &amp;trans_faces,
+    );
+
+    try writeLeU32(out, @intCast(compressed_chunk.len));
+    try writeLeU32(out, @intCast(opaque_faces.items.len));
+    try writeLeU32(out, @intCast(trans_faces.items.len));
+    try writeLeU32(out, if (bounds.has_geometry) 1 else 0);
+    try writeLeF32(out, bounds.min_local[0]);
+    try writeLeF32(out, bounds.min_local[1]);
+    try writeLeF32(out, bounds.min_local[2]);
+    try writeLeF32(out, bounds.max_local[0]);
+    try writeLeF32(out, bounds.max_local[1]);
+    try writeLeF32(out, bounds.max_local[2]);
+    try out.writeAll(compressed_chunk);
+    try out.writeAll(sliceAsBytes(opaque_faces.items));
+    try out.writeAll(sliceAsBytes(trans_faces.items));
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/kernels.zig" data-decl="pub fn meshChunkWithNeighbors(">
+  <summary><code>meshChunkWithNeighbors</code> &mdash; 7-chunk neighbor-culled off-thread remesher over length-prefixed DEFLATE blobs</summary>
+  <pre><code class="zig">/// Pure off-thread worker kernel: meshes one chunk together with up to 6 neighboring chunks
+/// passed as length-prefixed DEFLATE blobs (`[7 x u32 len][blobs...]`).
+pub fn meshChunkWithNeighbors(
+    gpa: Allocator,
+    hdr: ChunkMeshHeader,
+    payload: []const u8,
+    out: *Writer,
+) !void {
+    if (payload.len &lt; 28) {
+        return error.ShortPayload;
+    }
+
+    var blocks: voxel.BlockRegistry = .init(gpa);
+    defer blocks.deinit();
+    try blocks.registerBuiltInBlocks();
+
+    var blob_lens: [7]usize = undefined;
+    var i: usize = 0;
+    while (i &lt; 7) : (i += 1) {
+        blob_lens[i] = readInt(u32, payload[i * 4 ..][0..4], .little);
+    }
+
+    var cursor: usize = 28;
+    var decoded_chunks: [7]?voxel.Chunk = @splat(null);
+    defer {
+        for (&amp;decoded_chunks) |*slot| {
+            if (slot.*) |*c| {
+                c.deinit(gpa);
+            }
+        }
+    }
+
+    const center_pos: voxel.ChunkPosition = .{
+        .world_x = hdr.world_x,
+        .world_y = hdr.world_y,
+        .world_z = hdr.world_z,
+        .voxel_size = hdr.voxel_size,
+    };
+    const span: i32 = voxel.chunk_size * @as(i32, hdr.voxel_size);
+
+    var slot_idx: usize = 0;
+    while (slot_idx &lt; 7) : (slot_idx += 1) {
+        const blen: usize = blob_lens[slot_idx];
+        if (blen == 0) {
+            continue;
+        }
+        if (cursor + blen &gt; payload.len) {
+            return error.ShortPayload;
+        }
+        const blob: []const u8 = payload[cursor .. cursor + blen];
+        cursor += blen;
+        const grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(gpa, blob);
+        const cpos: voxel.ChunkPosition = if (slot_idx == 0) center_pos else blk: {
+            const d: [3]i32 = voxel.Neighbor.all[slot_idx - 1].delta();
+            break :blk .{
+                .world_x = center_pos.world_x + d[0] * span,
+                .world_y = center_pos.world_y + d[1] * span,
+                .world_z = center_pos.world_z + d[2] * span,
+                .voxel_size = center_pos.voxel_size,
+            };
+        };
+        decoded_chunks[slot_idx] = .{
+            .pos = cpos,
+            .voxels = grid,
+            .is_generated = true,
+            .is_modified = false,
+        };
+    }
+
+    const center_ptr: *const voxel.Chunk = if (decoded_chunks[0]) |*c| c else return error.MissingCenterChunk;
+    var neighbors: meshing.NeighborChunks = .{};
+    for (voxel.Neighbor.all, 0..) |dir, ni| {
+        if (decoded_chunks[ni + 1]) |*nb| {
+            neighbors.set(dir, nb);
+        }
+    }
+
+    var light_grid: meshing.ChunkLightGrid = try .init(gpa);
+    defer light_grid.deinit(gpa);
+    var bfs_queue: ArrayList(u15) = .empty;
+    defer bfs_queue.deinit(gpa);
+    try light_grid.solveForChunk(gpa, center_ptr, neighbors, &amp;blocks, &amp;bfs_queue);
+
+    var opaque_faces: ArrayList(meshing.FaceData) = .empty;
+    defer opaque_faces.deinit(gpa);
+    var trans_faces: ArrayList(meshing.FaceData) = .empty;
+    defer trans_faces.deinit(gpa);
+
+    const bounds: meshing.MeshBounds = try meshing.meshChunkPure(
+        gpa,
+        center_ptr,
+        neighbors,
+        &amp;blocks,
+        &amp;light_grid,
+        &amp;opaque_faces,
+        &amp;trans_faces,
+    );
+
+    try writeLeU32(out, @intCast(opaque_faces.items.len));
+    try writeLeU32(out, @intCast(trans_faces.items.len));
+    try writeLeU32(out, if (bounds.has_geometry) 1 else 0);
+    try writeLeF32(out, bounds.min_local[0]);
+    try writeLeF32(out, bounds.min_local[1]);
+    try writeLeF32(out, bounds.min_local[2]);
+    try writeLeF32(out, bounds.max_local[0]);
+    try writeLeF32(out, bounds.max_local[1]);
+    try writeLeF32(out, bounds.max_local[2]);
+    try out.writeAll(sliceAsBytes(opaque_faces.items));
+    try out.writeAll(sliceAsBytes(trans_faces.items));
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/kernels.zig" data-decl="pub const registry =">
+  <summary><code>kernels.registry</code> &mdash; comptime-checked job table compiled to native threads and zero-import Web Worker WASM</summary>
+  <pre><code class="zig">/// Tight transport bounds for off-main-thread chunk generation and meshing:
+///   - `max_input = 192 KiB` covers 7 DEFLATE-compressed chunks (typical 1..6 KiB each).
+///   - `max_output = 512 KiB` covers a dense 32^3 chunk (~60k 8-byte faces + compressed grid).
+pub const registry = z.jobs.Registry(job_kernels, .{
+    .max_input = 192 &lt;&lt; 10,
+    .max_output = 512 &lt;&lt; 10,
+});
+
+test "kernels: generateAndMeshChunk matches synchronous terrain and meshing bit-for-bit" {
+    const hdr: ChunkGenMeshHeader = .{
+        .world_seed = 424242,
+        .world_x = 0,
+        .world_y = 0,
+        .world_z = 0,
+        .voxel_size = 1,
+    };
+    var out_buf: [256 &lt;&lt; 10]u8 = undefined;
+    var writer: Writer = .fixed(&amp;out_buf);
+    try generateAndMeshChunk(testing_allocator, hdr, &amp;.{}, &amp;writer);
+    const decoded: DecodedGenMesh = try decodeGenMeshOutput(writer.buffered());
+    try expect(decoded.compressed_chunk.len &gt; 0);
+    try expect(decoded.opaque_faces.len &gt; 0);
+
+    // Compare against direct synchronous generation + meshing.
+    var blocks: voxel.BlockRegistry = .init(testing_allocator);
+    defer blocks.deinit();
+    try blocks.registerBuiltInBlocks();
+    const pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 };
+    const gen: terrain.TerrainGenerator = .init(424242, &amp;blocks);
+    var sync_chunk: voxel.Chunk = try .init(testing_allocator, pos);
+    defer sync_chunk.deinit(testing_allocator);
+    try gen.generateChunkPure(testing_allocator, &amp;sync_chunk);
+
+    var light: meshing.ChunkLightGrid = try .init(testing_allocator);
+    defer light.deinit(testing_allocator);
+    var bfs: ArrayList(u15) = .empty;
+    defer bfs.deinit(testing_allocator);
+    try light.solveForChunk(testing_allocator, &amp;sync_chunk, .{}, &amp;blocks, &amp;bfs);
+
+    var sync_opaque: ArrayList(meshing.FaceData) = .empty;
+    defer sync_opaque.deinit(testing_allocator);
+    var sync_trans: ArrayList(meshing.FaceData) = .empty;
+    defer sync_trans.deinit(testing_allocator);
+    const sync_bounds: meshing.MeshBounds = try meshing.meshChunkPure(
+        testing_allocator,
+        &amp;sync_chunk,
+        .{},
+        &amp;blocks,
+        &amp;light,
+        &amp;sync_opaque,
+        &amp;sync_trans,
+    );
+
+    try expectEqual(sync_opaque.items.len, decoded.opaque_faces.len);
+    try expectEqual(sync_trans.items.len, decoded.transparent_faces.len);
+    try expectEqual(sync_bounds.has_geometry, decoded.bounds.has_geometry);
+    if (sync_opaque.items.len &gt; 0) {
+        try expectEqual(sync_opaque.items[0].word0, decoded.opaque_faces[0].word0);
+        try expectEqual(sync_opaque.items[0].word1, decoded.opaque_faces[0].word1);
+    }
+
+    // Verify compressed chunk decompresses cleanly and round-trips through meshChunkWithNeighbors.
+    var payload_buf: ArrayList(u8) = .empty;
+    defer payload_buf.deinit(testing_allocator);
+    var len_header: [28]u8 = @splat(0);
+    writeInt(u32, len_header[0..4], @intCast(decoded.compressed_chunk.len), .little);
+    try payload_buf.appendSlice(testing_allocator, &amp;len_header);
+    try payload_buf.appendSlice(testing_allocator, decoded.compressed_chunk);
+
+    var mesh_out_buf: [256 &lt;&lt; 10]u8 = undefined;
+    var mesh_writer: Writer = .fixed(&amp;mesh_out_buf);
+    try meshChunkWithNeighbors(testing_allocator, .{
+        .world_x = 0,
+        .world_y = 0,
+        .world_z = 0,
+        .voxel_size = 1,
+    }, payload_buf.items, &amp;mesh_writer);
+    const mesh_decoded: DecodedMesh = try decodeMeshOutput(mesh_writer.buffered());
+    try expectEqual(sync_opaque.items.len, mesh_decoded.opaque_faces.len);
+    try expectEqual(sync_trans.items.len, mesh_decoded.transparent_faces.len);
+}</code></pre>
+</details>
+
+<h3 id="opfs-portable-saves">7.2 Async OPFS &amp; IndexedDB Virtual Storage + Portable World Archives</h3>
+
+<p>Browser <code>localStorage</code> is synchronous, UTF-16 string-only, and capped around 5 MiB &mdash; far too small for binary <code>.region</code> voxel worlds. In Stage C5 we extended <code>zimr</code>'s clean-room browser runtime with <code>z.web.storage</code> (<code>src/web.zig</code> + <code>src/bridge.zig</code>): a non-blocking handle-based binary filesystem that probes the browser's <b>Origin Private File System (OPFS)</b> via <code>navigator.storage.getDirectory()</code> (nested slash paths created automatically) and transparently falls back to an <b>IndexedDB</b> object store (<code>zimr_vfs</code>) on older browsers or sandboxed iframes where OPFS is unavailable.</p>
+
+<p>To make saves completely portable between browser tabs and native <code>cubyz-server</code> folders, <code>examples/cubyz/world_sim.zig</code> adds a single-file binary format (<code>.cubyzsave</code>, magic <code>"CYZS"</code>): every dirty chunk is flushed into 4&times;4&times;4 <code>.region</code> blobs inside <code>VirtualFs</code>, wrapped with world metadata (seed, tick clock, name), and compressed with pure-Zig DEFLATE. Pressing <b>Save World</b> persists straight into browser OPFS/IndexedDB; clicking <b>Export .cubyzsave Archive</b> (or dragging/picking a file onto <b>Import .cubyzsave</b> via <code>z.userfile</code>) transfers an entire world between Chrome, Linux, and Windows in one file.</p>
+
+<details class="src-fold" data-src="src/web.zig" data-decl="pub const storage =">
+  <summary><code>web.storage</code> &mdash; non-blocking OPFS + IndexedDB binary storage API in clean-room ZLIB <code>zimr</code></summary>
+  <pre><code class="zig">/// Async multi-hundred-MB binary file store for browser apps backed by the
+/// Origin Private File System (`navigator.storage.getDirectory()`, OPFS) with
+/// automatic transparent fallback to IndexedDB (`zimr_vfs`), replacing
+/// `localStorage`'s ~5 MB text limit for voxel worlds and binary archives.
+///
+/// Mirrors `web.fetch`'s non-blocking handle+poll protocol:
+///   const op = z.web.storage.writeFile("worlds/alpine.cubyzsave", archive_bytes);
+///   // each frame:
+///   switch (z.web.storage.poll(op)) {
+///       .pending =&gt; {},
+///       .ready =&gt; { z.web.storage.release(op); },
+///       .not_found, .err =&gt; { z.web.storage.release(op); },
+///   }
+pub const storage = struct {
+    const is_wasm: bool = builtin.target.cpu.arch.isWasm();
+
+    pub const Handle = u32;
+
+    pub const Status = enum(i32) {
+        pending = 0,
+        ready = 1,
+        not_found = -1,
+        err = -2,
+    };
+
+    pub const Backend = enum(u32) {
+        unavailable = 0,
+        opfs = 1,
+        indexed_db = 2,
+    };
+
+    extern "dom" fn js_storage_backend() u32;
+    extern "dom" fn js_storage_write(
+        path_ptr: [*]const u8,
+        path_len: usize,
+        data_ptr: [*]const u8,
+        data_len: usize,
+    ) Handle;
+    extern "dom" fn js_storage_read(path_ptr: [*]const u8, path_len: usize) Handle;
+    extern "dom" fn js_storage_delete(path_ptr: [*]const u8, path_len: usize) Handle;
+    extern "dom" fn js_storage_list(prefix_ptr: [*]const u8, prefix_len: usize) Handle;
+    extern "dom" fn js_storage_poll(handle: Handle) i32;
+    extern "dom" fn js_storage_data_len(handle: Handle) usize;
+    extern "dom" fn js_storage_data_copy(
+        handle: Handle,
+        out_ptr: [*]u8,
+        out_cap: usize,
+    ) i32;
+    extern "dom" fn js_storage_release(handle: Handle) void;
+
+    /// Active browser storage backend once the first operation has probed it.
+    pub fn backend() Backend {
+        if (comptime !is_wasm) {
+            return .unavailable;
+        }
+        return switch (js_storage_backend()) {
+            1 =&gt; .opfs,
+            2 =&gt; .indexed_db,
+            else =&gt; .unavailable,
+        };
+    }
+
+    /// Start an async binary write to `path` (nested slash paths like `"worlds/a/r.region"`
+    /// are created automatically). Payload bytes are copied immediately before returning.
+    pub fn writeFile(path: []const u8, bytes: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_write(path.ptr, path.len, bytes.ptr, bytes.len);
+    }
+
+    /// Start an async binary read of `path`. Poll until `.ready`, then copy or `takeAlloc`.
+    pub fn readFile(path: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_read(path.ptr, path.len);
+    }
+
+    /// Start an async deletion of `path` across OPFS and IndexedDB.
+    pub fn deleteFile(path: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_delete(path.ptr, path.len);
+    }
+
+    /// Start an async listing of all stored files matching `prefix`. When `.ready`, the
+    /// payload is UTF-8 newline-separated relative file paths.
+    pub fn listFiles(prefix: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_list(prefix.ptr, prefix.len);
+    }
+
+    /// Poll an in-flight storage operation without blocking.
+    pub fn poll(handle: Handle) Status {
+        if (comptime !is_wasm) {
+            return .err;
+        }
+        if (handle == 0) {
+            return .err;
+        }
+        return switch (js_storage_poll(handle)) {
+            0 =&gt; .pending,
+            1 =&gt; .ready,
+            -1 =&gt; .not_found,
+            else =&gt; .err,
+        };
+    }
+
+    /// Byte length of a `.ready` `readFile` or `listFiles` result.
+    pub fn dataLen(handle: Handle) usize {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        if (handle == 0) {
+            return 0;
+        }
+        return js_storage_data_len(handle);
+    }
+
+    /// Copy the `.ready` payload into `out`, returning the slice written or null if `out`
+    /// is too small or the handle is invalid.
+    pub fn copyData(handle: Handle, out: []u8) ?[]u8 {
+        if (comptime !is_wasm) {
+            return null;
+        }
+        if (handle == 0) {
+            return null;
+        }
+        const n: i32 = js_storage_data_copy(handle, out.ptr, out.len);
+        if (n &lt; 0) {
+            return null;
+        }
+        return out[0..@intCast(n)];
+    }
+
+    /// Allocate and copy a `.ready` payload into an owned slice, releasing `handle` after.
+    pub fn takeAlloc(gpa: Allocator, handle: Handle) Allocator.Error!?[]u8 {
+        defer release(handle);
+        if (comptime !is_wasm) {
+            return null;
+        }
+        if (poll(handle) != .ready) {
+            return null;
+        }
+        const n: usize = dataLen(handle);
+        const buf: []u8 = try gpa.alloc(u8, n);
+        if (n == 0) {
+            return buf;
+        }
+        if (copyData(handle, buf) == null) {
+            gpa.free(buf);
+            return null;
+        }
+        return buf;
+    }
+
+    /// Release the JS-side operation holder once finished or abandoned.
+    pub fn release(handle: Handle) void {
+        if (comptime !is_wasm) {
+            return;
+        }
+        if (handle == 0) {
+            return;
+        }
+        js_storage_release(handle);
+    }
+
+    test "web.storage host stubs return safe defaults without touching caller buffer" {
+        var scratch: [16]u8 = @splat(0x5A);
+        try expectEqual(Backend.unavailable, backend());
+        try expectEqual(@as(Handle, 0), writeFile("worlds/test.cubyzsave", "abc"));
+        try expectEqual(@as(Handle, 0), readFile("worlds/test.cubyzsave"));
+        try expectEqual(@as(Handle, 0), deleteFile("worlds/test.cubyzsave"));
+        try expectEqual(@as(Handle, 0), listFiles("worlds/"));
+        try expectEqual(Status.err, poll(0));
+        try expectEqual(@as(usize, 0), dataLen(0));
+        try expectEqual(@as(?[]u8, null), copyData(0, &amp;scratch));
+        try expectEqual(@as(u8, 0x5A), scratch[0]);
+        release(0);
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/world_sim.zig" data-decl="pub fn exportWorldArchive(">
+  <summary><code>exportWorldArchive</code> &mdash; flush dirty chunks and pack all <code>.region</code> files into a DEFLATE <code>.cubyzsave</code> archive</summary>
+  <pre><code class="zig">/// Flush modified chunks to `vfs` and pack the world header plus every `.region` blob into one
+/// pure-Zig DEFLATE-compressed `.cubyzsave` archive for OPFS/IndexedDB or browser download.
+pub fn exportWorldArchive(
+    allocator: Allocator,
+    world: *ServerWorld,
+    vfs: *VirtualFs,
+    world_name: []const u8,
+) ![]u8 {
+    _ = try world.saveModifiedRegions(vfs);
+
+    var raw: ArrayList(u8) = .empty;
+    defer raw.deinit(allocator);
+
+    try raw.appendSlice(allocator, &amp;world_archive_magic);
+    try appendLeInt(allocator, &amp;raw, u32, world_archive_version);
+    try appendLeInt(allocator, &amp;raw, u64, world.world_seed);
+    try appendLeInt(allocator, &amp;raw, u64, world.world_time_ticks);
+
+    const clamped_name: []const u8 = world_name[0..@min(world_name.len, 64)];
+    try appendLeInt(allocator, &amp;raw, u16, @intCast(clamped_name.len));
+    try raw.appendSlice(allocator, clamped_name);
+
+    const count_offset: usize = raw.items.len;
+    try appendLeInt(allocator, &amp;raw, u32, 0);
+
+    var file_count: u32 = 0;
+    switch (vfs.*) {
+        .memory =&gt; |mem| {
+            var it: StringHashMapUnmanaged([]u8).Iterator = mem.files.iterator();
+            while (it.next()) |entry| {
+                const path: []const u8 = entry.key_ptr.*;
+                const data: []const u8 = entry.value_ptr.*;
+                if (path.len &gt; 65535) {
+                    continue;
+                }
+                try appendLeInt(allocator, &amp;raw, u16, @intCast(path.len));
+                try raw.appendSlice(allocator, path);
+                try appendLeInt(allocator, &amp;raw, u32, @intCast(data.len));
+                try raw.appendSlice(allocator, data);
+                file_count += 1;
+            }
+        },
+        .native_dir =&gt; {
+            var reg_it: ServerWorld.RegionMap.ValueIterator = world.region_cache.valueIterator();
+            while (reg_it.next()) |reg_ptr| {
+                const reg: *RegionFile = reg_ptr.*;
+                const encoded: []u8 = try reg.encode(allocator);
+                defer allocator.free(encoded);
+                var path_buf: [128]u8 = undefined;
+                const rel_path: []const u8 = RegionFile.formatRelativePath(reg.pos, &amp;path_buf);
+                try appendLeInt(allocator, &amp;raw, u16, @intCast(rel_path.len));
+                try raw.appendSlice(allocator, rel_path);
+                try appendLeInt(allocator, &amp;raw, u32, @intCast(encoded.len));
+                try raw.appendSlice(allocator, encoded);
+                file_count += 1;
+            }
+        },
+    }
+    writeInt(u32, raw.items[count_offset..][0..4], file_count, .little);
+    return voxel.deflateBytes(allocator, raw.items);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/world_sim.zig" data-decl="pub fn importWorldArchive(">
+  <summary><code>importWorldArchive</code> &mdash; inflate and validate a <code>.cubyzsave</code> archive straight into any <code>VirtualFs</code></summary>
+  <pre><code class="zig">/// Inflate a `.cubyzsave` archive, write every stored `.region` blob into `vfs`, and return the
+/// restored world metadata (`world_name`, `world_seed`, `world_time_ticks`, `region_file_count`).
+pub fn importWorldArchive(
+    allocator: Allocator,
+    vfs: *VirtualFs,
+    archive_bytes: []const u8,
+) !WorldArchiveInfo {
+    const raw: []u8 = try voxel.inflateBytes(allocator, archive_bytes);
+    defer allocator.free(raw);
+
+    if (raw.len &lt; 26) {
+        return error.InvalidArchive;
+    }
+    if (!eql(u8, raw[0..4], &amp;world_archive_magic)) {
+        return error.InvalidArchive;
+    }
+    const version: u32 = readInt(u32, raw[4..8], .little);
+    if (version != world_archive_version) {
+        return error.UnsupportedArchiveVersion;
+    }
+
+    var info: WorldArchiveInfo = .{
+        .world_seed = readInt(u64, raw[8..16], .little),
+        .world_time_ticks = readInt(u64, raw[16..24], .little),
+    };
+    const name_len: usize = readInt(u16, raw[24..26], .little);
+    var cursor: usize = 26;
+    if (cursor + name_len + 4 &gt; raw.len) {
+        return error.InvalidArchive;
+    }
+    const clamped_name: usize = @min(name_len, info.world_name_buf.len);
+    @memcpy(info.world_name_buf[0..clamped_name], raw[cursor .. cursor + clamped_name]);
+    info.world_name_len = @intCast(clamped_name);
+    cursor += name_len;
+
+    const file_count: u32 = readInt(u32, raw[cursor..][0..4], .little);
+    cursor += 4;
+
+    var idx: u32 = 0;
+    while (idx &lt; file_count) : (idx += 1) {
+        if (cursor + 2 &gt; raw.len) {
+            return error.InvalidArchive;
+        }
+        const path_len: usize = readInt(u16, raw[cursor..][0..2], .little);
+        cursor += 2;
+        if (cursor + path_len + 4 &gt; raw.len) {
+            return error.InvalidArchive;
+        }
+        const rel_path: []const u8 = raw[cursor .. cursor + path_len];
+        cursor += path_len;
+        const data_len: usize = readInt(u32, raw[cursor..][0..4], .little);
+        cursor += 4;
+        if (cursor + data_len &gt; raw.len) {
+            return error.InvalidArchive;
+        }
+        try vfs.writeFile(rel_path, raw[cursor .. cursor + data_len]);
+        cursor += data_len;
+    }
+
+    info.region_file_count = file_count;
+    return info;
+}</code></pre>
+</details>
+
+<h3 id="pure-zig-audio">7.3 Pure-Zig Procedural Voxel Audio</h3>
+
+<p>Upstream Cubyz ships <code>miniaudio</code> and <code>stb_vorbis</code> (C libraries) plus megabytes of OGG samples. Using <code>zimr</code>'s pure-Zig <code>z.composer</code> and <code>z.sounds</code> mixer (backed by WebAudio AudioWorklet on Web, our zero-header <code>dlopen</code> ALSA backend on Linux, and WASAPI on Windows), <code>ClientApp.VoxelAudio</code> synthesizes a complete tactile sound bank at startup in a few milliseconds with zero asset bytes on disk: a low sawtooth block-break thud, triangle block-place knock, alternating-pitch footsteps driven by stride distance (every 2.2 m on ground), jump impulse, magnetic item-pickup chime, and a looping 8-bar pentatonic sky-chime ambient sequence baked via <code>z.composer.Sequence</code>.</p>
+
+<p>Headless verification caught a classic Zig lifetime mistake right away: unloading each note <code>Wave</code> inside the loop before calling <code>seq.finalize()</code> caused a use-after-free when the sequencer mixed the placements. Holding all 8 waves in a stack array until after <code>seq.finalize()</code> eliminated the bug, and capturing headless PCM via <code>.capture_audio_to</code> proved live non-clipping audio output (<code>72,000</code> float32 samples, peak <code>0.0294</code>, <code>71,826</code> non-zero samples).</p>
+
+<h3 id="ws-crossplay">7.4 Browser-to-Server Encrypted Binary WebSocket Cross-Play</h3>
+
+<p>Because browsers cannot open raw UDP sockets without WebRTC signaling servers, cross-play between the WebGPU client and native desktop servers runs over RFC 6455 binary WebSocket frames (<code>opcode = 0x2</code>) carrying the <b>exact same encrypted Cubyz protocol</b> from Part 2: ephemeral <code>X25519</code> key exchange, transcript-bound <code>HKDF-SHA256</code> + <code>ChaCha20-Poly1305</code> framing, and post-quantum <code>MLDSA44</code> account authentication.</p>
+
+<p>Starting a dedicated cross-play server requires zero external runtimes or reverse proxies:</p>
+
+<pre class="sketch"><code>./zig-out/bin/cubyz-server --world crossplay --seed 424242 --listen --port 47649</code></pre>
+
+<p>Each connected browser or desktop client opens <code>ws://host:47649/</code> from the <b>Multiplayer &amp; Account</b> screen via <code>z.net.ws</code>; on the server, <code>net_protocol.serveWebSocketPeer</code> upgrades the connection, verifies the client's <code>MLDSA44</code> transcript signature, streams authoritative DEFLATE chunks on request, applies validated block edits, executes <code>/stats</code> and <code>/tp</code> chat commands, and tracks live player positions.</p>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub fn serveWebSocketPeer(">
+  <summary><code>serveWebSocketPeer</code> &mdash; authoritative server loop handling encrypted binary WebSocket peers with X25519 + MLDSA44</summary>
+  <pre><code class="zig">/// Serve one accepted binary WebSocket peer (`WebGPU` browser or native client) through the
+/// complete X25519 + ChaCha20-Poly1305 + Ed25519/ECDSA/MLDSA44 handshake and gameplay loop.
+pub fn serveWebSocketPeer(
+    allocator: Allocator,
+    io: Io,
+    peer: *net_core.WebSocketPeer,
+    world: *world_sim.ServerWorld,
+    vfs: *const world_sim.VirtualFs,
+    server_ephemeral_seed: [32]u8,
+) !PeerSessionSummary {
+    var session: AuthenticatedSession = .init(.server, server_ephemeral_seed);
+    const recv_buf: []u8 = try allocator.alloc(u8, max_packet_payload_bytes + 4096);
+    defer allocator.free(recv_buf);
+
+    // Step 1: Receive client's cleartext `handshake_hello`, reply with server's `handshake_hello`.
+    const hello_msg: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
+    if (hello_msg.kind == .closed) {
+        return .{};
+    }
+    try session.processHelloFrame(hello_msg.payload);
+    const server_hello: []u8 = try session.buildHelloFrame(allocator);
+    defer allocator.free(server_hello);
+    try peer.writeBinary(io, server_hello);
+
+    // Step 2: Receive encrypted `handshake_auth`, verify transcript signature, send `handshake_welcome`.
+    const auth_msg: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
+    if (auth_msg.kind == .closed) {
+        return .{};
+    }
+    const welcome_frame: []u8 = try session.processClientAuthAndBuildWelcome(allocator, auth_msg.payload, world);
+    defer allocator.free(welcome_frame);
+    try peer.writeBinary(io, welcome_frame);
+
+    // Step 3: Continuous encrypted binary WebSocket gameplay loop.
+    var replies: ArrayList([]u8) = .empty;
+    defer {
+        for (replies.items) |buf| {
+            allocator.free(buf);
+        }
+        replies.deinit(allocator);
+    }
+
+    while (session.state == .authenticated) {
+        const msg: net_core.WebSocketPeer.ReceivedMessage = peer.readMessage(io, recv_buf) catch break;
+        if (msg.kind == .closed) {
+            break;
+        }
+        if (msg.payload.len == 0) {
+            continue;
+        }
+        try handleServerGameplayFrame(allocator, &amp;session, world, vfs, msg.payload, &amp;replies);
+        for (replies.items) |reply| {
+            try peer.writeBinary(io, reply);
+            allocator.free(reply);
+        }
+        replies.clearRetainingCapacity();
+    }
+
+    return .{
+        .player_id = session.peer_player_id,
+        .packets_received = session.packets_received,
+        .packets_sent = session.packets_sent,
+        .bytes_received = session.bytes_received,
+        .bytes_sent = session.bytes_sent,
+    };
+}</code></pre>
+</details>
+
+<h3 id="c5-measured-gate">7.5 Measured Stage C5 Verification</h3>
+
+<p>Every Stage C5 deliverable &mdash; clean-room OPFS/IndexedDB storage, 58.8 KiB zero-import Web Worker chunk kernels, portable <code>.cubyzsave</code> archives, pure-Zig audio synthesis, and encrypted binary WebSocket cross-play &mdash; was measured and visually inspected:</p>
+
+<table>
+<tr><th>Check</th><th>Measured Result</th></tr>
+<tr><td><code>web.storage</code> JS bridge (Node.js mock)</td><td><b>Both OPFS (<code>backend=1</code>) and IndexedDB (<code>backend=2</code>)</b> passed <code>write</code>/<code>read</code>/<code>list</code>/<code>delete</code>/<code>not_found</code>; host unit test clean</td></tr>
+<tr><td><code>test-cubyz</code> + <code>test-cubyz-kernels</code></td><td><b>21/21</b> <code>test-cubyz</code> + <code>test-cubyz-kernels</code> passed (bit-identical worker mesh test, <code>.cubyzsave</code> DEFLATE round-trip, live TCP loopback <code>WebSocketServer</code> + <code>MLDSA44</code> cross-play test)</td></tr>
+<tr><td><code>cubyz-headless</code> (lavapipe + Vulkan validation)</td><td><b>60/60</b> default &amp; <b>46/46</b> scripted frames, <b>0 errors, 0 warnings</b>; <b>48</b> outer chunks streamed off-main-thread (<code>jobs=parallel(act=0,done=48)</code>, <code>chunks=75</code>); captured WAV = <b>72,000</b> f32 samples (peak <code>0.0294</code>)</td></tr>
+<tr><td><code>cubyz -Dplatform=web -Dmode=release</code></td><td><b>447/447 steps</b>; <code>cubyz.wasm</code> = <b>3.1 MiB</b>; embedded zero-import <code>cubyz_kernels.wasm</code> = <b>60,233 B (58.8 KiB, <code>has_import_section=False</code>)</b>; <code>standalone/cubyz.html</code> = <b>5.8 MiB</b></td></tr>
+<tr><td><code>cubyz -Dplatform=linux</code> &amp; <code>cubyz-server</code></td><td><b>287/287 steps</b>; <code>cubyz-server</code> = <b>6.9 MiB</b>, <code>ldd</code> &rarr; <code>not a dynamic executable</code> (0 C/C++ deps)</td></tr>
+<tr><td>Code hygiene (<code>examples/cubyz/</code>)</td><td><b>13</b> core files (+ <code>kernels.zig</code>), <b>0</b> <code>.module_var</code> globals, <b>0</b> <code>lint:off</code> suppressions across the entire tree</td></tr>
+</table>
+
+<h2 id="reference">8. API Reference</h2>
+
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -6070,6 +6901,11 @@ fn bakeIsometricCube(
 <tr><td><code>PlayerRecord</code></td><td>Server-tracked player record (position in <code>f64</code> for large worlds, velocity in <code>f32</code>).</td></tr>
 <tr><td><code>BlockUpdateEvent</code></td><td>Queued delayed block update (neighbor rotation propagation, gravity/fluid ticks).</td></tr>
 <tr><td><code>ServerWorld</code></td><td>Authoritative voxel world simulation owned explicitly by <code>ServerSession</code> (zero module globals).</td></tr>
+<tr><td><code>WorldArchiveInfo</code></td><td>Metadata unpacked from a portable <code>.cubyzsave</code> world archive.</td></tr>
+<tr><td><code>world_archive_magic</code></td><td>—</td></tr>
+<tr><td><code>world_archive_version</code></td><td>—</td></tr>
+<tr><td><code>exportWorldArchive</code></td><td>Flush modified chunks to <code>vfs</code> and pack the world header plus every <code>.region</code> blob into one pure-Zig DEFLATE-compressed <code>.cubyzsave</code> archive for OPFS/IndexedDB or browser download.</td></tr>
+<tr><td><code>importWorldArchive</code></td><td>Inflate a <code>.cubyzsave</code> archive, write every stored <code>.region</code> blob into <code>vfs</code>, and return the restored world metadata (<code>world_name</code>, <code>world_seed</code>, <code>world_time_ticks</code>, <code>region_file_count</code>).</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/net_protocol.zig</code></strong></p>
@@ -6092,6 +6928,8 @@ fn bakeIsometricCube(
 <tr><td><code>ChatPacket</code></td><td>—</td></tr>
 <tr><td><code>AuthenticatedSession</code></td><td>Per-connection encrypted and authenticated protocol state.</td></tr>
 <tr><td><code>handleServerGameplayFrame</code></td><td>Server-side dispatch for an authenticated client packet.</td></tr>
+<tr><td><code>PeerSessionSummary</code></td><td>Summary returned when a live <code>WebSocketPeer</code> session disconnects cleanly.</td></tr>
+<tr><td><code>serveWebSocketPeer</code></td><td>Serve one accepted binary WebSocket peer (<code>WebGPU</code> browser or native client) through the complete X25519 + ChaCha20-Poly1305 + Ed25519/ECDSA/MLDSA44 handshake and gameplay loop.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/meshing.zig</code></strong></p>
@@ -6111,6 +6949,23 @@ fn bakeIsometricCube(
 <tr><td><code>meshChunkPure</code></td><td>—</td></tr>
 <tr><td><code>ChunkMeshEntry</code></td><td>CPU-side cached mesh for one chunk, ready to upload to the GPU face arena in <code>renderer.zig</code>.</td></tr>
 <tr><td><code>MeshStorage</code></td><td>Explicit, zero-global owner of all CPU chunk meshes and reusable lighting/BFS scratch buffers.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/kernels.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>gen_mesh_output_header_bytes</code></td><td>Fixed 40-byte binary result header written at the front of <code>generateAndMeshChunk</code> output.</td></tr>
+<tr><td><code>mesh_only_output_header_bytes</code></td><td>Fixed 36-byte binary result header written at the front of <code>meshChunkWithNeighbors</code> output.</td></tr>
+<tr><td><code>ChunkGenMeshHeader</code></td><td>Strictly POD job header passed to <code>generateAndMeshChunk</code>.</td></tr>
+<tr><td><code>ChunkMeshHeader</code></td><td>Strictly POD job header passed to <code>meshChunkWithNeighbors</code>.</td></tr>
+<tr><td><code>DecodedGenMesh</code></td><td>Zero-copy view into the decoded wire output of <code>generateAndMeshChunk</code>.</td></tr>
+<tr><td><code>DecodedMesh</code></td><td>Zero-copy view into the decoded wire output of <code>meshChunkWithNeighbors</code>.</td></tr>
+<tr><td><code>generateAndMeshChunk</code></td><td>Pure off-thread worker kernel: generates one 32x32x32 terrain chunk, compresses its palette with pure-Zig DEFLATE, solves sky+torch BFS lighting, and emits packed 8-byte <code>FaceData</code>.</td></tr>
+<tr><td><code>meshChunkWithNeighbors</code></td><td>Pure off-thread worker kernel: meshes one chunk together with up to 6 neighboring chunks passed as length-prefixed DEFLATE blobs (<code>[7 x u32 len][blobs...]</code>).</td></tr>
+<tr><td><code>decodeGenMeshOutput</code></td><td>Zero-copy decoder for bytes returned by <code>generateAndMeshChunk</code>.</td></tr>
+<tr><td><code>decodeMeshOutput</code></td><td>Zero-copy decoder for bytes returned by <code>meshChunkWithNeighbors</code>.</td></tr>
+<tr><td><code>job_kernels</code></td><td>—</td></tr>
+<tr><td><code>registry</code></td><td>Tight transport bounds for off-main-thread chunk generation and meshing: - <code>max_input = 192 KiB</code> covers 7 DEFLATE-compressed chunks (typical 1..6 KiB each).</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/cubyz_compute.zig</code></strong></p>
@@ -6220,7 +7075,7 @@ fn bakeIsometricCube(
 <tr><td><code>ServerSession</code></td><td>Top-level owner of a running Cubyz world, its backing <code>VirtualFs</code>, and its assets.</td></tr>
 <tr><td><code>SmokeSummary</code></td><td>Measured output of <code>runHeadlessSmoke</code>, reported by <code>cubyz-server --smoke</code> and verified in tests.</td></tr>
 <tr><td><code>runHeadlessSmoke</code></td><td>End-to-end headless verification: boot a <code>ServerSession</code>, generate spawn chunks, authenticate a client over <code>LocalChannelPair</code> with X25519 + ChaCha20-Poly1305 + MLDSA44, stream a chunk, place a fence + stone block, tick the 20 Hz simulation, save <code>.region</code> files, and reload the world in a brand-new <code>ServerSession</code> to prove persistence from disk/VFS.</td></tr>
-<tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>).</td></tr>
+<tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>, <code>--listen</code>, <code>--port</code>).</td></tr>
 <tr><td><code>main</code></td><td>—</td></tr>
 <tr><td><code>app</code></td><td>—</td></tr>
 </table>

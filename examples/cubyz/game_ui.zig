@@ -112,8 +112,11 @@ pub const UiAction = union(enum) {
         world_index: usize,
     },
     save_world: void,
+    export_world: void,
     return_to_title: void,
     run_local_net_handshake: void,
+    connect_remote_server: void,
+    disconnect_remote_server: void,
     quit: void,
 };
 
@@ -149,6 +152,15 @@ pub const LiveWorldView = struct {
     player_in_water: bool = false,
     pointer_locked: bool = false,
     target_block: ?[3]i32 = null,
+    workers_parallel: bool = false,
+    worker_jobs_active: u32 = 0,
+    worker_jobs_completed: u64 = 0,
+    storage_backend: []const u8 = "memory",
+    archive_bytes_ready: usize = 0,
+    remote_connected: bool = false,
+    remote_connecting: bool = false,
+    remote_status: []const u8 = "Offline",
+    audio_active: bool = false,
 };
 
 /// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once to GPU (`1` texture slot).
@@ -947,13 +959,17 @@ fn drawWorldsScreen(
         }
 
         u.separator();
-        if (u.button("Play Selected", .{ .size = .{ 180, 36 } })) {
+        if (u.button("Play Selected", .{ .size = .{ 150, 36 } })) {
             if (state.selected_world_index < state.world_count) {
                 action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
             }
         }
         u.sameLine(.{});
-        if (u.button("Delete Selected", .{ .size = .{ 160, 36 } })) {
+        const import_origin: Vec2 = u.getCursorScreenPos();
+        _ = u.button("Import .cubyzsave", .{ .size = .{ 170, 36 } });
+        z.userfile.setPickerRect(import_origin[0], import_origin[1], 170.0, 36.0, ".cubyzsave");
+        u.sameLine(.{});
+        if (u.button("Delete", .{ .size = .{ 96, 36 } })) {
             if (state.world_count > 1 and state.selected_world_index < state.world_count) {
                 var k: usize = state.selected_world_index + 1;
                 while (k < state.world_count) : (k += 1) {
@@ -967,7 +983,7 @@ fn drawWorldsScreen(
             }
         }
         u.sameLine(.{});
-        if (u.button("Back", .{ .size = .{ 110, 36 } })) {
+        if (u.button("Back", .{ .size = .{ 84, 36 } })) {
             state.screen = .title;
         }
     }
@@ -983,8 +999,8 @@ fn drawMultiplayerScreen(
     sh: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_w: f32 = @min(580.0, sw - 40.0);
-    const panel_h: f32 = @min(420.0, sh - 40.0);
+    const panel_w: f32 = @min(600.0, sw - 40.0);
+    const panel_h: f32 = @min(440.0, sh - 40.0);
     u.setNextWindowPos(.{ (sw - panel_w) * 0.5, (sh - panel_h) * 0.5 }, .{ .once = false });
     u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
 
@@ -992,7 +1008,7 @@ fn drawMultiplayerScreen(
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
     })) |w| {
         defer w.close();
-        u.richText("#78e09a**Encrypted Pure-Zig Transport**## (X25519 + ChaCha20-Poly1305 + MLDSA44)");
+        u.richText("#78e09a**Encrypted Binary WebSocket Cross-Play**## (X25519 + ChaCha20-Poly1305 + MLDSA44)");
         u.separator();
 
         _ = u.inputText("Server URL", &state.server_addr_buf, &state.server_addr_len, .{});
@@ -1009,12 +1025,30 @@ fn drawMultiplayerScreen(
         ) catch "Key ready";
         u.richText(fp_line);
 
+        var conn_buf: [144]u8 = undefined;
+        const conn_line: []const u8 = bufPrint(
+            &conn_buf,
+            "#9fb2c8Remote Server Status: #7cd6ff{s}##",
+            .{view.remote_status},
+        ) catch "Offline";
+        u.richText(conn_line);
+
         u.separator();
-        if (u.button("Test Local Encrypted Handshake", .{ .size = .{ 270, 38 } })) {
+        if (view.remote_connected or view.remote_connecting) {
+            if (u.button("Disconnect Server", .{ .size = .{ 200, 38 } })) {
+                action = .disconnect_remote_server;
+            }
+        } else {
+            if (u.button("Connect via WebSocket", .{ .size = .{ 210, 38 } })) {
+                action = .connect_remote_server;
+            }
+        }
+        u.sameLine(.{});
+        if (u.button("Test Local Handshake", .{ .size = .{ 200, 38 } })) {
             action = .run_local_net_handshake;
         }
         u.sameLine(.{});
-        if (u.button("Back", .{ .size = .{ 110, 38 } })) {
+        if (u.button("Back", .{ .size = .{ 96, 38 } })) {
             state.screen = .title;
         }
 
@@ -1022,7 +1056,7 @@ fn drawMultiplayerScreen(
             var status_buf: [128]u8 = undefined;
             const status_line: []const u8 = bufPrint(
                 &status_buf,
-                "#78e09aHandshake verified:## LocalChannelPair sealed {d} bytes with zero sockets.",
+                "#78e09aHandshake verified:## sealed {d} bytes with zero C crypto libraries.",
                 .{view.last_net_encrypted_bytes},
             ) catch "Handshake verified";
             u.richText(status_line);
@@ -1454,10 +1488,16 @@ fn drawInGameHud(
     }
 }
 
-fn drawPauseModal(u: Ui, state: *UiState, sw: f32, sh: f32) UiAction {
+fn drawPauseModal(
+    u: Ui,
+    state: *UiState,
+    view: LiveWorldView,
+    sw: f32,
+    sh: f32,
+) UiAction {
     var action: UiAction = .none;
-    const panel_w: f32 = 340.0;
-    const panel_h: f32 = 276.0;
+    const panel_w: f32 = 360.0;
+    const panel_h: f32 = 324.0;
     u.setNextWindowPos(.{ (sw - panel_w) * 0.5, (sh - panel_h) * 0.5 }, .{ .once = false });
     u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
 
@@ -1469,8 +1509,15 @@ fn drawPauseModal(u: Ui, state: *UiState, sw: f32, sh: f32) UiAction {
         if (u.button("Resume Game", .{ .size = .{ bw, 38 } })) {
             state.screen = .in_game;
         }
-        if (u.button("Save World (.region)", .{ .size = .{ bw, 36 } })) {
+        if (u.button("Save World (OPFS / .region)", .{ .size = .{ bw, 36 } })) {
             action = .save_world;
+        }
+        const save_origin: Vec2 = u.getCursorScreenPos();
+        if (u.button("Export .cubyzsave Archive", .{ .size = .{ bw, 36 } })) {
+            action = .export_world;
+        }
+        if (view.archive_bytes_ready > 0) {
+            z.userfile.setSaveRect(save_origin[0], save_origin[1], bw, 36.0);
         }
         if (u.button("Settings", .{ .size = .{ bw, 36 } })) {
             state.return_screen = .pause;
@@ -1671,7 +1718,7 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
     if (u.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
         .offset = .{ 16, 112 },
-        .size = .{ 540, 256 },
+        .size = .{ 560, 236 },
         .show_background = true,
     })) |h| {
         defer h.close();
@@ -1703,6 +1750,15 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
             view.arena_capacity_faces,
             view.transparent_arena_used_faces,
         }) catch "Arenas");
+        var l3c: [160]u8 = undefined;
+        u.richText(bufPrint(&l3c, "C5: jobs={s}(act={d},done={d}) | save={s} | sfx={s} | net={s}", .{
+            if (view.workers_parallel) "parallel" else "inline",
+            view.worker_jobs_active,
+            view.worker_jobs_completed,
+            view.storage_backend,
+            if (view.audio_active) "on" else "off",
+            view.remote_status,
+        }) catch "C5");
         var l4: [128]u8 = undefined;
         u.richText(bufPrint(&l4, "Origin: ({d}, {d}, {d}) | gnd={s} fly={s} eye_h2o={s}", .{
             view.floating_origin[0],
@@ -1784,6 +1840,13 @@ pub fn renderUiFrame(
     const sh: f32 = @max(f.window.heightf(), 240.0);
     var action: UiAction = .none;
 
+    if (state.screen != .worlds) {
+        z.userfile.hidePicker();
+    }
+    if (state.screen != .pause or view.archive_bytes_ready == 0) {
+        z.userfile.hideSave();
+    }
+
     switch (state.screen) {
         .title => action = drawTitleScreen(u, state, view, sw, sh),
         .worlds => action = drawWorldsScreen(u, state, sw, sh),
@@ -1792,7 +1855,7 @@ pub fn renderUiFrame(
         .in_game => drawInGameHud(u, state, view, sw, sh),
         .pause => {
             drawInGameHud(u, state, view, sw, sh);
-            action = drawPauseModal(u, state, sw, sh);
+            action = drawPauseModal(u, state, view, sw, sh);
         },
         .inventory => {
             drawInGameHud(u, state, view, sw, sh);
@@ -1804,7 +1867,7 @@ pub fn renderUiFrame(
         },
     }
 
-    if (state.show_f3_debug) {
+    if (state.show_f3_debug and state.screen == .in_game) {
         drawF3DebugHud(u, state, view);
     }
     if (state.show_f8_skin_inspector) {

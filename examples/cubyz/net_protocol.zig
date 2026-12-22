@@ -21,10 +21,13 @@ const world_sim = @import("world_sim.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const Io = std.Io;
+const Thread = std.Thread;
 const Ed25519 = std.crypto.sign.Ed25519;
 const EcdsaP256Sha256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 const MLDSA44 = std.crypto.sign.mldsa.MLDSA44;
 const Sha512 = std.crypto.hash.sha2.Sha512;
+const bufPrint = std.fmt.bufPrint;
 const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
 const asBytes = std.mem.asBytes;
@@ -777,6 +780,26 @@ pub const AuthenticatedSession = struct {
         return self.sealPacket(allocator, .chat_message, writer.bytes.items);
     }
 
+    pub fn buildPlayerStateFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        world_pos: [3]f64,
+    ) ProtocolError![]u8 {
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writer.writeF64(allocator, world_pos[0]);
+        try writer.writeF64(allocator, world_pos[1]);
+        try writer.writeF64(allocator, world_pos[2]);
+        return self.sealPacket(allocator, .player_state, writer.bytes.items);
+    }
+
+    pub fn buildDisconnectFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+    ) ProtocolError![]u8 {
+        return self.sealPacket(allocator, .disconnect, &.{});
+    }
+
     pub fn decodeChunkDataPayload(payload: []const u8) BinaryReader.ReadError!ChunkDataPacket {
         var reader: BinaryReader = .init(payload);
         const pos: voxel.ChunkPosition = try reader.readChunkPos();
@@ -886,6 +909,82 @@ pub fn handleServerGameplayFrame(
             return error.WrongHandshakeState;
         },
     }
+}
+
+/// Summary returned when a live `WebSocketPeer` session disconnects cleanly.
+pub const PeerSessionSummary = struct {
+    player_id: u32 = 0,
+    packets_received: u64 = 0,
+    packets_sent: u64 = 0,
+    bytes_received: u64 = 0,
+    bytes_sent: u64 = 0,
+};
+
+/// Serve one accepted binary WebSocket peer (`WebGPU` browser or native client) through the
+/// complete X25519 + ChaCha20-Poly1305 + Ed25519/ECDSA/MLDSA44 handshake and gameplay loop.
+pub fn serveWebSocketPeer(
+    allocator: Allocator,
+    io: Io,
+    peer: *net_core.WebSocketPeer,
+    world: *world_sim.ServerWorld,
+    vfs: *const world_sim.VirtualFs,
+    server_ephemeral_seed: [32]u8,
+) !PeerSessionSummary {
+    var session: AuthenticatedSession = .init(.server, server_ephemeral_seed);
+    const recv_buf: []u8 = try allocator.alloc(u8, max_packet_payload_bytes + 4096);
+    defer allocator.free(recv_buf);
+
+    // Step 1: Receive client's cleartext `handshake_hello`, reply with server's `handshake_hello`.
+    const hello_msg: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
+    if (hello_msg.kind == .closed) {
+        return .{};
+    }
+    try session.processHelloFrame(hello_msg.payload);
+    const server_hello: []u8 = try session.buildHelloFrame(allocator);
+    defer allocator.free(server_hello);
+    try peer.writeBinary(io, server_hello);
+
+    // Step 2: Receive encrypted `handshake_auth`, verify transcript signature, send `handshake_welcome`.
+    const auth_msg: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
+    if (auth_msg.kind == .closed) {
+        return .{};
+    }
+    const welcome_frame: []u8 = try session.processClientAuthAndBuildWelcome(allocator, auth_msg.payload, world);
+    defer allocator.free(welcome_frame);
+    try peer.writeBinary(io, welcome_frame);
+
+    // Step 3: Continuous encrypted binary WebSocket gameplay loop.
+    var replies: ArrayList([]u8) = .empty;
+    defer {
+        for (replies.items) |buf| {
+            allocator.free(buf);
+        }
+        replies.deinit(allocator);
+    }
+
+    while (session.state == .authenticated) {
+        const msg: net_core.WebSocketPeer.ReceivedMessage = peer.readMessage(io, recv_buf) catch break;
+        if (msg.kind == .closed) {
+            break;
+        }
+        if (msg.payload.len == 0) {
+            continue;
+        }
+        try handleServerGameplayFrame(allocator, &session, world, vfs, msg.payload, &replies);
+        for (replies.items) |reply| {
+            try peer.writeBinary(io, reply);
+            allocator.free(reply);
+        }
+        replies.clearRetainingCapacity();
+    }
+
+    return .{
+        .player_id = session.peer_player_id,
+        .packets_received = session.packets_received,
+        .packets_sent = session.packets_sent,
+        .bytes_received = session.bytes_received,
+        .bytes_sent = session.bytes_sent,
+    };
 }
 
 // ============================================================================
@@ -1085,4 +1184,175 @@ test "tampered auth signature is rejected before player joins world" {
         server_s.processClientAuthAndBuildWelcome(allocator, forged_frame, &world),
     );
     try expectEqual(@as(usize, 0), world.players.items.len);
+}
+
+test "WebSocketServer + native_websocket cross-play: X25519 + MLDSA44 handshake, chunk stream, block edit, and /stats" {
+    if (comptime cubyz_opts.enable_client) {
+        return;
+    }
+    const allocator: Allocator = testing_allocator;
+    const items = @import("items.zig");
+
+    var threaded: Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io: Io = threaded.io();
+
+    var blocks: voxel.BlockRegistry = try .initDefault(allocator);
+    defer blocks.deinit();
+    var item_reg: items.ItemRegistry = try .initDefault(allocator, &blocks);
+    defer item_reg.deinit();
+    var vfs: world_sim.VirtualFs = .initMemory(allocator);
+    defer vfs.deinit();
+    var world: world_sim.ServerWorld = .init(allocator, 887766, &blocks, &item_reg);
+    defer world.deinit();
+
+    var ws_server: net_core.WebSocketServer = try .listenLoopbackIpv4(io, 0);
+    defer ws_server.deinit(io);
+    const port: u16 = ws_server.localPort();
+
+    const ServerThreadCtx = struct {
+        alloc: Allocator,
+        io_handle: Io,
+        server: *net_core.WebSocketServer,
+        world_ptr: *world_sim.ServerWorld,
+        vfs_ptr: *const world_sim.VirtualFs,
+        summary: PeerSessionSummary = .{},
+        had_error: bool = false,
+
+        fn run(ctx: *@This()) void {
+            var peer: net_core.WebSocketPeer = ctx.server.accept(ctx.io_handle) catch {
+                ctx.had_error = true;
+                return;
+            };
+            defer peer.close(ctx.io_handle);
+            const server_seed: [32]u8 = @splat(0x4C);
+            ctx.summary = serveWebSocketPeer(
+                ctx.alloc,
+                ctx.io_handle,
+                &peer,
+                ctx.world_ptr,
+                ctx.vfs_ptr,
+                server_seed,
+            ) catch {
+                ctx.had_error = true;
+                return;
+            };
+        }
+    };
+
+    var srv_ctx: ServerThreadCtx = .{
+        .alloc = allocator,
+        .io_handle = io,
+        .server = &ws_server,
+        .world_ptr = &world,
+        .vfs_ptr = &vfs,
+    };
+    const srv_thread: Thread = try .spawn(.{}, ServerThreadCtx.run, .{&srv_ctx});
+    var srv_joined: bool = false;
+    defer if (!srv_joined) {
+        srv_thread.join();
+    };
+
+    var url_buf: [64]u8 = undefined;
+    const url: []const u8 = try bufPrint(&url_buf, "ws://127.0.0.1:{d}/", .{port});
+    const ws_handle: net_core.native_websocket.Handle = net_core.native_websocket.open(url);
+    defer net_core.native_websocket.close(ws_handle);
+
+    // Wait for TCP + RFC 6455 HTTP 101 upgrade to complete.
+    var wait_spins: usize = 0;
+    while (net_core.native_websocket.state(ws_handle) == .connecting and wait_spins < 400) : (wait_spins += 1) {
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try expectEqual(net_core.native_websocket.State.open, net_core.native_websocket.state(ws_handle));
+
+    const pollReply = struct {
+        fn waitMsg(
+            io_h: Io,
+            h: net_core.native_websocket.Handle,
+            buf: []u8,
+        ) ![]const u8 {
+            var tries: usize = 0;
+            while (tries < 400) : (tries += 1) {
+                if (net_core.native_websocket.poll(h, buf)) |msg| {
+                    return msg;
+                }
+                try io_h.sleep(.fromMilliseconds(5), .awake);
+            }
+            return error.TimedOut;
+        }
+    }.waitMsg;
+
+    var client_session: AuthenticatedSession = .init(.client, @splat(0x7A));
+    var key_ring: AccountKeyRing = try .initFromAccountPhrase(allocator, "crossplay browser player");
+    defer key_ring.deinit();
+
+    const recv_buf: []u8 = try allocator.alloc(u8, 65536);
+    defer allocator.free(recv_buf);
+
+    // 1. Exchange handshake_hello over real binary WebSocket frames.
+    const client_hello: []u8 = try client_session.buildHelloFrame(allocator);
+    defer allocator.free(client_hello);
+    net_core.native_websocket.sendBinary(ws_handle, client_hello);
+
+    const server_hello_msg: []const u8 = try pollReply(io, ws_handle, recv_buf);
+    try client_session.processHelloFrame(server_hello_msg);
+
+    // 2. Send encrypted MLDSA44 transcript-signed auth and receive encrypted welcome.
+    const auth_frame: []u8 = try client_session.buildClientAuthFrame(
+        allocator,
+        "WebPlayer",
+        &key_ring,
+        .mldsa44,
+        null,
+    );
+    defer allocator.free(auth_frame);
+    net_core.native_websocket.sendBinary(ws_handle, auth_frame);
+
+    const welcome_msg: []const u8 = try pollReply(io, ws_handle, recv_buf);
+    const welcome: WelcomeInfo = try client_session.processWelcomeFrame(allocator, welcome_msg);
+    try expectEqual(@as(u64, 887766), welcome.world_seed);
+
+    // 3. Stream a real DEFLATE chunk, place a block, and run `/stats`.
+    const req_pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 };
+    const req_frame: []u8 = try client_session.buildChunkRequestFrame(allocator, req_pos);
+    defer allocator.free(req_frame);
+    net_core.native_websocket.sendBinary(ws_handle, req_frame);
+
+    const chunk_msg: []const u8 = try pollReply(io, ws_handle, recv_buf);
+    const chunk_pkt: DecodedPacket = try client_session.openPacket(allocator, chunk_msg);
+    defer chunk_pkt.deinit(allocator);
+    try expectEqual(ProtocolId.chunk_data, chunk_pkt.protocol_id);
+    const cdata: ChunkDataPacket = try AuthenticatedSession.decodeChunkDataPayload(chunk_pkt.payload);
+    try expect(cdata.pos.eqlPos(req_pos));
+
+    const placed: voxel.Block = .{ .typ = blocks.built_ins.torch, .data = 0 };
+    const edit_frame: []u8 = try client_session.buildBlockUpdateFrame(allocator, .{ 2, 3, 24 }, placed);
+    defer allocator.free(edit_frame);
+    net_core.native_websocket.sendBinary(ws_handle, edit_frame);
+
+    const edit_msg: []const u8 = try pollReply(io, ws_handle, recv_buf);
+    const edit_pkt: DecodedPacket = try client_session.openPacket(allocator, edit_msg);
+    defer edit_pkt.deinit(allocator);
+    try expectEqual(ProtocolId.block_update, edit_pkt.protocol_id);
+
+    const stats_frame: []u8 = try client_session.buildChatFrame(allocator, welcome.player_id, "/stats");
+    defer allocator.free(stats_frame);
+    net_core.native_websocket.sendBinary(ws_handle, stats_frame);
+
+    const stats_msg: []const u8 = try pollReply(io, ws_handle, recv_buf);
+    const stats_pkt: DecodedPacket = try client_session.openPacket(allocator, stats_msg);
+    defer stats_pkt.deinit(allocator);
+    const chat_reply: ChatPacket = try AuthenticatedSession.decodeChatPayload(stats_pkt.payload);
+    try expect(indexOf(u8, chat_reply.message, "Chunks loaded: 1") != null);
+
+    // 4. Clean disconnect so server thread exits promptly.
+    const bye_frame: []u8 = try client_session.buildDisconnectFrame(allocator);
+    defer allocator.free(bye_frame);
+    net_core.native_websocket.sendBinary(ws_handle, bye_frame);
+
+    srv_thread.join();
+    srv_joined = true;
+    try expect(!srv_ctx.had_error);
+    try expectEqual(welcome.player_id, srv_ctx.summary.player_id);
+    try expect(srv_ctx.summary.bytes_sent > 0);
 }

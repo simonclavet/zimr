@@ -45,6 +45,8 @@ pub const GameSettings = struct {
     tick_count: u32 = 20,
     spawn_radius_chunks: i32 = 1,
     smoke_mode: bool = true,
+    listen_ws: bool = false,
+    listen_port: u16 = 47649,
 };
 
 /// Explicit, zero-global owner of all immutable block, item, and crafting registries.
@@ -343,7 +345,8 @@ pub fn runHeadlessSmoke(
     return summary;
 }
 
-/// Parse CLI flags for `cubyz-server` (`--world`, `--seed`, `--save-dir`, `--ticks`, `--spawn-radius`, `--smoke`).
+/// Parse CLI flags for `cubyz-server` (`--world`, `--seed`, `--save-dir`, `--ticks`,
+/// `--spawn-radius`, `--smoke`, `--listen`, `--port`).
 pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
     var settings: GameSettings = .{};
     var idx: usize = 1;
@@ -351,6 +354,11 @@ pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
         const arg: []const u8 = args[idx];
         if (eql(u8, arg, "--smoke")) {
             settings.smoke_mode = true;
+            continue;
+        }
+        if (eql(u8, arg, "--listen")) {
+            settings.listen_ws = true;
+            settings.smoke_mode = false;
             continue;
         }
         if (idx + 1 >= args.len) {
@@ -368,11 +376,75 @@ pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
             settings.tick_count = try parseInt(u32, value, 10);
         } else if (eql(u8, arg, "--spawn-radius")) {
             settings.spawn_radius_chunks = try parseInt(i32, value, 10);
+        } else if (eql(u8, arg, "--port")) {
+            settings.listen_port = try parseInt(u16, value, 10);
         } else {
             return error.UnknownOption;
         }
     }
     return settings;
+}
+
+fn runWebSocketDedicatedServer(
+    gpa: Allocator,
+    io: Io,
+    settings: GameSettings,
+    out: *Io.Writer,
+) !void {
+    var session: ServerSession = try .init(gpa, io, settings);
+    defer session.deinit();
+
+    // Pre-generate spawn ring around origin so first browser join streams instantly.
+    const r: i32 = settings.spawn_radius_chunks;
+    var cy: i32 = -r;
+    while (cy <= r) : (cy += 1) {
+        var cx: i32 = -r;
+        while (cx <= r) : (cx += 1) {
+            _ = try session.world.getOrGenerateChunk(&session.vfs, .{
+                .world_x = cx * voxel.chunk_size,
+                .world_y = cy * voxel.chunk_size,
+                .world_z = 0,
+                .voxel_size = 1,
+            });
+        }
+    }
+
+    const bind_addr: Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = settings.listen_port } };
+    var ws_server: net_core.WebSocketServer = try .listen(io, bind_addr);
+    defer ws_server.deinit(io);
+
+    try out.print(
+        "cubyz-server listening on ws://0.0.0.0:{d} world='{s}' seed={d} (X25519+ChaCha20-Poly1305+MLDSA44)\n",
+        .{ ws_server.localPort(), settings.world_name, settings.world_seed },
+    );
+    try out.flush();
+
+    var conn_seq: u64 = 0;
+    while (true) {
+        var peer: net_core.WebSocketPeer = ws_server.accept(io) catch continue;
+        defer peer.close(io);
+        conn_seq += 1;
+        var ephemeral_seed: [32]u8 = undefined;
+        io.random(&ephemeral_seed);
+        const peer_summary: net_protocol.PeerSessionSummary = net_protocol.serveWebSocketPeer(
+            gpa,
+            io,
+            &peer,
+            &session.world,
+            &session.vfs,
+            ephemeral_seed,
+        ) catch |err| {
+            try out.print("cubyz-server peer #{d} ended with {s}\n", .{ conn_seq, @errorName(err) });
+            try out.flush();
+            continue;
+        };
+        const saved: usize = session.world.saveModifiedRegions(&session.vfs) catch 0;
+        try out.print(
+            "cubyz-server peer #{d} player_id={d} rx={d}B tx={d}B regions_flushed={d}\n",
+            .{ conn_seq, peer_summary.player_id, peer_summary.bytes_received, peer_summary.bytes_sent, saved },
+        );
+        try out.flush();
+    }
 }
 
 fn runServerCli(init: std.process.Init, out: *Io.Writer) !void {
@@ -381,11 +453,16 @@ fn runServerCli(init: std.process.Init, out: *Io.Writer) !void {
     const settings: GameSettings = parseServerArgs(args) catch |err| {
         try out.print(
             "cubyz-server: {t}. Usage: cubyz-server [--world <name>] [--seed <u64>] " ++
-                "[--save-dir <dir>] [--ticks <u32>] [--spawn-radius <i32>] [--smoke]\n",
+                "[--save-dir <dir>] [--ticks <u32>] [--spawn-radius <i32>] [--smoke | --listen --port <u16>]\n",
             .{err},
         );
         return err;
     };
+
+    if (settings.listen_ws) {
+        try runWebSocketDedicatedServer(gpa, init.io, settings, out);
+        return;
+    }
 
     const summary: SmokeSummary = try runHeadlessSmoke(gpa, init.io, settings);
     try out.print(
@@ -430,6 +507,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const zm = @import("zm");
     const game_ui = @import("game_ui.zig");
     const renderer = @import("renderer.zig");
+    const kernels = @import("kernels.zig");
     const menu_bg_io = @import("cubyz_menu_bg_io");
     const trivial_vs_io = @import("cubyz_trivial_vs_io");
     const menu_bg_wgsl = @embedFile("menu_background_fs.wgsl");
@@ -438,8 +516,229 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
     const Vec2 = zm.Vec2;
     const _f64 = zm._f64;
+    const _u32 = zm._u32;
     const clamp = zm.clamp;
     const sqrt = zm.sqrt;
+
+    const max_inflight_chunk_jobs: usize = 4;
+
+    const ChunkJobSlot = struct {
+        active: bool = false,
+        pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 },
+        job: z.jobs.Job = .{},
+    };
+
+    /// Pure-Zig procedural voxel sound bank (zero external audio files, zero C audio libs).
+    const VoxelAudio = struct {
+        audio: z.AudioState = .{},
+        break_sfx: z.Sound = .{},
+        place_sfx: z.Sound = .{},
+        step_sfx: z.Sound = .{},
+        jump_sfx: z.Sound = .{},
+        pickup_sfx: z.Sound = .{},
+        ambient_loop: z.Sound = .{},
+        ready: bool = false,
+        stride_accum_m: f32 = 0.0,
+        was_grounded: bool = true,
+
+        fn init(gpa: Allocator, f: *z.Frame) VoxelAudio {
+            z.audio_device.init(f.audio_device);
+            var out: VoxelAudio = .{};
+            const sr: u32 = 44100;
+
+            const break_w: z.Wave = z.composer.tone(&out.audio.waves, gpa, .{
+                .frequency_hz = 135.0,
+                .duration_ms = 95,
+                .shape = .sawtooth,
+                .amplitude = 0.42,
+                .sample_rate = sr,
+                .envelope = .{ .attack_ms = 1.0, .release_ms = 75.0 },
+            }) catch return out;
+            defer z.waves.unload(&out.audio.waves, break_w);
+            out.break_sfx = z.sounds.loadFromWave(&out.audio.sounds, f.audio_device, gpa, break_w) catch return out;
+
+            const place_w: z.Wave = z.composer.tone(&out.audio.waves, gpa, .{
+                .frequency_hz = 210.0,
+                .duration_ms = 65,
+                .shape = .triangle,
+                .amplitude = 0.36,
+                .sample_rate = sr,
+                .envelope = .{ .attack_ms = 1.0, .release_ms = 52.0 },
+            }) catch return out;
+            defer z.waves.unload(&out.audio.waves, place_w);
+            out.place_sfx = z.sounds.loadFromWave(&out.audio.sounds, f.audio_device, gpa, place_w) catch return out;
+
+            const step_w: z.Wave = z.composer.tone(&out.audio.waves, gpa, .{
+                .frequency_hz = 95.0,
+                .duration_ms = 42,
+                .shape = .triangle,
+                .amplitude = 0.24,
+                .sample_rate = sr,
+                .envelope = .{ .attack_ms = 1.0, .release_ms = 34.0 },
+            }) catch return out;
+            defer z.waves.unload(&out.audio.waves, step_w);
+            out.step_sfx = z.sounds.loadFromWave(&out.audio.sounds, f.audio_device, gpa, step_w) catch return out;
+
+            const jump_w: z.Wave = z.composer.tone(&out.audio.waves, gpa, .{
+                .frequency_hz = 290.0,
+                .duration_ms = 110,
+                .shape = .sine,
+                .amplitude = 0.22,
+                .sample_rate = sr,
+                .envelope = .{ .attack_ms = 4.0, .release_ms = 90.0 },
+            }) catch return out;
+            defer z.waves.unload(&out.audio.waves, jump_w);
+            out.jump_sfx = z.sounds.loadFromWave(&out.audio.sounds, f.audio_device, gpa, jump_w) catch return out;
+
+            const pickup_w: z.Wave = z.composer.tone(&out.audio.waves, gpa, .{
+                .frequency_hz = 660.0,
+                .duration_ms = 90,
+                .shape = .sine,
+                .amplitude = 0.28,
+                .sample_rate = sr,
+                .envelope = .{ .attack_ms = 2.0, .release_ms = 75.0 },
+            }) catch return out;
+            defer z.waves.unload(&out.audio.waves, pickup_w);
+            out.pickup_sfx = z.sounds.loadFromWave(&out.audio.sounds, f.audio_device, gpa, pickup_w) catch return out;
+
+            // Gentle 8-bar pentatonic sky-chime ambient loop (C4-D4-E4-G4-A4-G4-E4-D4).
+            const notes = [8]f32{ 261.63, 293.66, 329.63, 392.00, 440.00, 392.00, 329.63, 293.66 };
+            var seq: z.composer.Sequence = .init(&out.audio.waves, gpa, sr, 1);
+            defer seq.deinit();
+            var chimes: [8]?z.Wave = @splat(null);
+            defer {
+                for (chimes) |chime_opt| {
+                    if (chime_opt) |w| {
+                        z.waves.unload(&out.audio.waves, w);
+                    }
+                }
+            }
+            const step_frames: u32 = sr * 2;
+            seq.length_frames = step_frames * 8;
+            for (notes, 0..) |freq, ni| {
+                const chime: z.Wave = z.composer.tone(&out.audio.waves, gpa, .{
+                    .frequency_hz = freq,
+                    .duration_ms = 1400,
+                    .shape = .sine,
+                    .amplitude = 0.08,
+                    .sample_rate = sr,
+                    .envelope = .{ .attack_ms = 180.0, .release_ms = 900.0 },
+                }) catch break;
+                chimes[ni] = chime;
+                seq.add(chime, _u32(ni) * step_frames) catch break;
+            }
+            if (seq.finalize()) |amb_w| {
+                defer z.waves.unload(&out.audio.waves, amb_w);
+                if (z.sounds.loadFromWave(&out.audio.sounds, f.audio_device, gpa, amb_w)) |snd| {
+                    out.ambient_loop = snd;
+                    z.sounds.setLooping(&out.audio.sounds, out.ambient_loop, true);
+                    z.sounds.setVolume(&out.audio.sounds, out.ambient_loop, 0.0);
+                    z.sounds.play(&out.audio.sounds, out.ambient_loop);
+                } else |_| {}
+            } else |_| {}
+
+            out.ready = true;
+            return out;
+        }
+
+        fn deinit(self: *VoxelAudio) void {
+            if (!self.ready) {
+                return;
+            }
+            z.sounds.unload(&self.audio.sounds, self.break_sfx);
+            z.sounds.unload(&self.audio.sounds, self.place_sfx);
+            z.sounds.unload(&self.audio.sounds, self.step_sfx);
+            z.sounds.unload(&self.audio.sounds, self.jump_sfx);
+            z.sounds.unload(&self.audio.sounds, self.pickup_sfx);
+            z.sounds.unload(&self.audio.sounds, self.ambient_loop);
+            self.ready = false;
+        }
+
+        fn playSfx(
+            self: *VoxelAudio,
+            snd: z.Sound,
+            settings: game_ui.ClientSettings,
+            pitch: f32,
+        ) void {
+            if (!self.ready) {
+                return;
+            }
+            const vol: f32 = clamp(settings.master_volume * settings.sfx_volume, 0.0, 1.0);
+            if (vol <= 0.001) {
+                return;
+            }
+            z.sounds.setVolume(&self.audio.sounds, snd, vol);
+            z.sounds.setPitch(&self.audio.sounds, snd, pitch);
+            z.sounds.play(&self.audio.sounds, snd);
+        }
+
+        fn syncMusicVolume(self: *VoxelAudio, settings: game_ui.ClientSettings) void {
+            if (!self.ready) {
+                return;
+            }
+            const vol: f32 = clamp(settings.master_volume * settings.music_volume, 0.0, 1.0);
+            z.sounds.setVolume(&self.audio.sounds, self.ambient_loop, vol);
+        }
+    };
+
+    const RemoteConnPhase = enum(u8) {
+        disconnected,
+        ws_connecting,
+        awaiting_hello,
+        awaiting_welcome,
+        connected,
+    };
+
+    /// Non-blocking binary WebSocket multiplayer client state machine over `z.net.ws`.
+    const RemoteServerLink = struct {
+        phase: RemoteConnPhase = .disconnected,
+        ws_handle: z.net.ws.Handle = 0,
+        session: ?net_protocol.AuthenticatedSession = null,
+        key_ring: ?net_protocol.AccountKeyRing = null,
+        player_id: u32 = 0,
+        state_send_accum: f32 = 0.0,
+        status_buf: [96]u8 = @splat(0),
+        status_len: usize = 0,
+
+        fn initOffline() RemoteServerLink {
+            var link: RemoteServerLink = .{};
+            link.setStatus("Offline");
+            return link;
+        }
+
+        fn setStatus(self: *RemoteServerLink, text: []const u8) void {
+            const n: usize = @min(text.len, self.status_buf.len);
+            @memcpy(self.status_buf[0..n], text[0..n]);
+            self.status_len = n;
+        }
+
+        fn statusSlice(self: *const RemoteServerLink) []const u8 {
+            return self.status_buf[0..self.status_len];
+        }
+
+        fn disconnect(self: *RemoteServerLink, gpa: Allocator) void {
+            if (self.phase == .connected and self.ws_handle != 0) {
+                if (self.session) |*sess| {
+                    if (sess.buildDisconnectFrame(gpa)) |bye| {
+                        defer gpa.free(bye);
+                        z.net.ws.sendBinary(self.ws_handle, bye);
+                    } else |_| {}
+                }
+            }
+            if (self.ws_handle != 0) {
+                z.net.ws.close(self.ws_handle);
+                self.ws_handle = 0;
+            }
+            if (self.key_ring) |*ring| {
+                ring.deinit();
+                self.key_ring = null;
+            }
+            self.session = null;
+            self.player_id = 0;
+            self.phase = .disconnected;
+            self.setStatus("Offline");
+        }
+    };
 
     pub const AppState = struct {
         gpa: Allocator,
@@ -449,12 +748,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         menu_bg_shader: z.shader.LoadedShader(menu_bg_io),
         world_renderer: renderer.WorldRenderer,
         fx: entities_fx.WorldFxState,
+        voxel_audio: VoxelAudio,
         ui_state: game_ui.UiState,
         caps: z.wgpu.DeviceCapabilities,
         session: ?ServerSession = null,
         mesh_storage: ?meshing.MeshStorage = null,
         phys_world: ?physics.VoxelPhysicsWorld = null,
         target_block: ?physics.BlockRayTarget = null,
+        chunk_jobs: [max_inflight_chunk_jobs]ChunkJobSlot = @splat(.{}),
+        worker_result_buf: []u8 = &.{},
+        worker_jobs_completed: u64 = 0,
+        opfs_write_handle: z.web.storage.Handle = 0,
+        opfs_list_handle: z.web.storage.Handle = 0,
+        last_archive_bytes: ?[]u8 = null,
+        remote: RemoteServerLink = RemoteServerLink.initOffline(),
+        ws_recv_buf: []u8 = &.{},
         sim_accum_sec: f32 = 0.0,
         phys_accum_sec: f32 = 0.0,
         stream_cursor: usize = 0,
@@ -466,7 +774,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         frame_counter: u32 = 0,
     };
 
+    fn cancelChunkJobs(s: *AppState) void {
+        for (&s.chunk_jobs) |*slot| {
+            if (slot.active) {
+                slot.job.deinit();
+                slot.active = false;
+            }
+        }
+    }
+
     fn tearDownActiveWorld(s: *AppState) void {
+        cancelChunkJobs(s);
         s.fx.clear();
         if (s.phys_world) |*pw| {
             pw.deinit();
@@ -487,7 +805,29 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     fn deinitState(gpa: Allocator, s: *AppState) void {
+        s.remote.disconnect(gpa);
         tearDownActiveWorld(s);
+        if (s.opfs_write_handle != 0) {
+            z.web.storage.release(s.opfs_write_handle);
+            s.opfs_write_handle = 0;
+        }
+        if (s.opfs_list_handle != 0) {
+            z.web.storage.release(s.opfs_list_handle);
+            s.opfs_list_handle = 0;
+        }
+        if (s.last_archive_bytes) |buf| {
+            gpa.free(buf);
+            s.last_archive_bytes = null;
+        }
+        if (s.worker_result_buf.len > 0) {
+            gpa.free(s.worker_result_buf);
+            s.worker_result_buf = &.{};
+        }
+        if (s.ws_recv_buf.len > 0) {
+            gpa.free(s.ws_recv_buf);
+            s.ws_recv_buf = &.{};
+        }
+        s.voxel_audio.deinit();
         s.fx.deinit();
         s.world_renderer.deinit();
         s.menu_bg_shader.deinit();
@@ -644,15 +984,65 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         };
     }
 
-    /// Lazily stream up to `max_new_chunks` missing chunks around the player's current chunk so
-    /// walking across infinite terrain keeps framerate smooth without generation hitches.
-    fn streamChunksAroundPlayer(
+    fn isChunkInFlight(s: *const AppState, pos: voxel.ChunkPosition) bool {
+        for (s.chunk_jobs) |slot| {
+            if (slot.active and slot.pos.eqlPos(pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn activeChunkJobCount(s: *const AppState) u32 {
+        var count: u32 = 0;
+        for (s.chunk_jobs) |slot| {
+            if (slot.active) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    /// Off-main-thread chunk streaming via `zimr.jobs` (`examples/cubyz/kernels.zig`):
+    /// polls completed Web Worker / background thread jobs into `ServerWorld` + `MeshStorage`,
+    /// then dispatches missing nearby chunks without stalling the render loop.
+    fn pumpChunkWorkers(
+        s: *AppState,
         active: *ServerSession,
         meshes: *meshing.MeshStorage,
         pw: *const physics.VoxelPhysicsWorld,
         radius_xy: i32,
-        max_new_chunks: usize,
     ) void {
+        // 1. Collect landed worker jobs (zero allocations on landing frame).
+        for (&s.chunk_jobs) |*slot| {
+            if (!slot.active) {
+                continue;
+            }
+            const landed_or_null: ?[]const u8 = slot.job.pollInto(s.worker_result_buf) catch {
+                slot.job.deinit();
+                slot.active = false;
+                continue;
+            };
+            const landed_bytes: []const u8 = landed_or_null orelse continue;
+            if (kernels.decodeGenMeshOutput(landed_bytes)) |decoded| {
+                _ = active.world.insertCompressedChunk(slot.pos, decoded.compressed_chunk, false) catch |err| {
+                    std.log.warn("cubyz worker insert chunk failed: {s}", .{@errorName(err)});
+                };
+                _ = meshes.installPrebuiltMesh(
+                    slot.pos,
+                    decoded.bounds,
+                    decoded.opaque_faces,
+                    decoded.transparent_faces,
+                ) catch |err| {
+                    std.log.warn("cubyz worker install mesh failed: {s}", .{@errorName(err)});
+                };
+                s.worker_jobs_completed += 1;
+            } else |_| {}
+            slot.job.deinit();
+            slot.active = false;
+        }
+
+        // 2. Submit missing chunks around the player into free worker slots.
         const wpos: [3]f64 = pw.worldPositionF64();
         const px: i32 = @floor(wpos[0]);
         const py: i32 = @floor(wpos[1]);
@@ -661,74 +1051,78 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const pcy: i32 = @divFloor(py, voxel.chunk_size);
         const pcz: i32 = @divFloor(pz, voxel.chunk_size);
 
-        var generated: usize = 0;
         var dz: i32 = -1;
-        while (dz <= 1 and generated < max_new_chunks) : (dz += 1) {
+        while (dz <= 1) : (dz += 1) {
             var dy: i32 = -radius_xy;
-            while (dy <= radius_xy and generated < max_new_chunks) : (dy += 1) {
+            while (dy <= radius_xy) : (dy += 1) {
                 var dx: i32 = -radius_xy;
-                while (dx <= radius_xy and generated < max_new_chunks) : (dx += 1) {
+                while (dx <= radius_xy) : (dx += 1) {
+                    var free_slot: ?*ChunkJobSlot = null;
+                    for (&s.chunk_jobs) |*slot| {
+                        if (!slot.active) {
+                            free_slot = slot;
+                            break;
+                        }
+                    }
+                    const dst_slot: *ChunkJobSlot = free_slot orelse return;
                     const pos: voxel.ChunkPosition = .{
                         .world_x = (pcx + dx) * voxel.chunk_size,
                         .world_y = (pcy + dy) * voxel.chunk_size,
                         .world_z = (pcz + dz) * voxel.chunk_size,
                         .voxel_size = 1,
                     };
-                    if (active.world.loaded_chunks.get(pos) == null) {
-                        _ = active.world.getOrGenerateChunk(&active.vfs, pos) catch continue;
-                        _ = meshes.rebuildChunk(&active.world, pos) catch |err| blk: {
-                            std.log.warn("cubyz stream mesh rebuild failed: {s}", .{@errorName(err)});
-                            break :blk null;
-                        };
-                        generated += 1;
+                    const already_present: bool = active.world.loaded_chunks.get(pos) != null or
+                        isChunkInFlight(s, pos);
+                    if (already_present) {
+                        continue;
+                    }
+                    const hdr: kernels.ChunkGenMeshHeader = .{
+                        .world_seed = active.world.world_seed,
+                        .world_x = pos.world_x,
+                        .world_y = pos.world_y,
+                        .world_z = pos.world_z,
+                        .voxel_size = @intCast(pos.voxel_size),
+                    };
+                    if (kernels.registry.submit(s.gpa, kernels.generateAndMeshChunk, hdr, &.{})) |job| {
+                        dst_slot.* = .{ .active = true, .pos = pos, .job = job };
+                    } else |_| {
+                        return;
                     }
                 }
             }
         }
     }
 
-    fn launchSelectedWorld(f: *z.Frame, s: *AppState, world_index: usize) void {
-        if (world_index >= s.ui_state.world_count) {
-            return;
-        }
-        tearDownActiveWorld(s);
-        const summary: *game_ui.WorldSummary = &s.ui_state.worlds[world_index];
-        var new_session: ServerSession = ServerSession.init(s.gpa, null, .{
-            .world_name = summary.nameSlice(),
-            .world_seed = summary.seed,
-            .save_dir = null,
-            .spawn_radius_chunks = 2,
-        }) catch {
-            s.ui_state.pushToast("#ff8474Failed to initialize world session##", .{
-                .r = 228,
-                .g = 76,
-                .b = 72,
-                .a = 255,
-            });
-            return;
-        };
-
+    fn launchSessionWithWorld(
+        f: *z.Frame,
+        s: *AppState,
+        new_session_in: ServerSession,
+        world_name: []const u8,
+        world_index: ?usize,
+        gamemode: world_sim.Gamemode,
+        build_showcase: bool,
+    ) void {
+        var new_session: ServerSession = new_session_in;
         const player_name: []const u8 = s.ui_state.player_name_buf[0..s.ui_state.player_name_len];
         const final_name: []const u8 = if (player_name.len > 0) player_name else "Explorer";
         const player: *world_sim.PlayerRecord = new_session.world.addPlayer(final_name) catch {
             new_session.deinit();
             return;
         };
-        player.gamemode = summary.gamemode;
+        player.gamemode = gamemode;
         if (new_session.world.inventories.get(player.inventory_id)) |inv| {
             game_ui.populateStarterInventory(inv, &new_session.assets.items_reg);
         }
 
-        // Locate scenic dry land near the origin and generate a spawn ring around it.
         const dry_xy: [2]i32 = findDrySpawnLocation(&new_session.world.terrain_generator);
         const col_z: i32 = new_session.world.terrain_generator.sampleColumn(dry_xy[0], dry_xy[1]).surface_height;
         const spawn_cx: i32 = @divFloor(dry_xy[0], voxel.chunk_size);
         const spawn_cy: i32 = @divFloor(dry_xy[1], voxel.chunk_size);
         const spawn_cz: i32 = @divFloor(col_z, voxel.chunk_size);
-        const initial_radius: i32 = if (comptime z.host.kind == .headless) 2 else 2;
-        generateSpawnRing(&new_session, spawn_cx, spawn_cy, spawn_cz, initial_radius);
-        buildSpawnShowcase(&new_session, dry_xy, col_z);
-        summary.chunks_generated = new_session.world.total_chunks_generated;
+        generateSpawnRing(&new_session, spawn_cx, spawn_cy, spawn_cz, 1);
+        if (build_showcase) {
+            buildSpawnShowcase(&new_session, dry_xy, col_z);
+        }
 
         var meshes: meshing.MeshStorage = meshing.MeshStorage.init(s.gpa) catch {
             new_session.deinit();
@@ -746,15 +1140,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         s.phys_world = physics.VoxelPhysicsWorld.init(s.gpa, active_world, spawn_pos) catch null;
         if (s.phys_world) |*pw| {
             pw.bindQueryPointers(active_world);
-            // Pitch slightly downward so the spawn panorama frames pond, pavilion, wildlife, and hills.
             pw.pitch_rad = -0.22;
         }
-        s.fx.populateSpawnScene(
-            active_world,
-            &s.session.?.assets.items_reg,
-            dry_xy,
-            col_z,
-        ) catch |err| {
+        s.fx.populateSpawnScene(active_world, &s.session.?.assets.items_reg, dry_xy, col_z) catch |err| {
             std.log.warn("cubyz populateSpawnScene failed: {s}", .{@errorName(err)});
         };
         s.world_renderer.syncMeshes(f.gpu.queue, &s.mesh_storage.?) catch |err| {
@@ -764,33 +1152,374 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         s.sim_accum_sec = 0.0;
         s.phys_accum_sec = 0.0;
         s.ui_state.active_world_index = world_index;
+        if (world_index) |wi| {
+            if (wi < s.ui_state.world_count) {
+                s.ui_state.worlds[wi].chunks_generated = s.session.?.world.total_chunks_generated;
+            }
+        }
         s.ui_state.screen = .in_game;
 
         var msg_buf: [120]u8 = undefined;
         const msg: []const u8 = bufPrint(
             &msg_buf,
             "#78e09aEntered {s}## ({d} chunks meshed)",
-            .{ summary.nameSlice(), s.mesh_storage.?.entries.count() },
+            .{ world_name, s.mesh_storage.?.entries.count() },
         ) catch "World loaded";
         s.ui_state.pushToast(msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
     }
 
-    fn saveActiveWorld(s: *AppState) void {
-        if (s.session) |*active| {
-            const written: usize = active.world.saveModifiedRegions(&active.vfs) catch 0;
-            s.regions_saved_total += written;
-            if (s.ui_state.active_world_index) |idx| {
-                if (idx < s.ui_state.world_count) {
-                    s.ui_state.worlds[idx].regions_saved += written;
+    fn launchSelectedWorld(f: *z.Frame, s: *AppState, world_index: usize) void {
+        if (world_index >= s.ui_state.world_count) {
+            return;
+        }
+        tearDownActiveWorld(s);
+        const summary: *game_ui.WorldSummary = &s.ui_state.worlds[world_index];
+        const new_session: ServerSession = ServerSession.init(s.gpa, null, .{
+            .world_name = summary.nameSlice(),
+            .world_seed = summary.seed,
+            .save_dir = null,
+            .spawn_radius_chunks = 2,
+        }) catch {
+            s.ui_state.pushToast("#ff8474Failed to initialize world session##", .{
+                .r = 228,
+                .g = 76,
+                .b = 72,
+                .a = 255,
+            });
+            return;
+        };
+        launchSessionWithWorld(f, s, new_session, summary.nameSlice(), world_index, summary.gamemode, true);
+    }
+
+    fn storageBackendLabel() []const u8 {
+        return switch (z.web.storage.backend()) {
+            .opfs => "OPFS",
+            .indexed_db => "IndexedDB",
+            .unavailable => if (comptime z.host.kind == .web) "web-pending" else "memory",
+        };
+    }
+
+    fn saveOrExportActiveWorld(s: *AppState, announce_export: bool) void {
+        const active: *ServerSession = &(s.session orelse return);
+        const world_name: []const u8 = if (s.ui_state.active_world_index) |idx|
+            (if (idx < s.ui_state.world_count) s.ui_state.worlds[idx].nameSlice() else "cubyz_world")
+        else
+            "cubyz_world";
+
+        const archive: []u8 = world_sim.exportWorldArchive(
+            s.gpa,
+            &active.world,
+            &active.vfs,
+            world_name,
+        ) catch {
+            s.ui_state.pushToast("#ff8474Failed to build .cubyzsave archive##", .{
+                .r = 228,
+                .g = 76,
+                .b = 72,
+                .a = 255,
+            });
+            return;
+        };
+
+        if (s.last_archive_bytes) |old| {
+            s.gpa.free(old);
+        }
+        s.last_archive_bytes = archive;
+        s.regions_saved_total += 1;
+        if (s.ui_state.active_world_index) |idx| {
+            if (idx < s.ui_state.world_count) {
+                s.ui_state.worlds[idx].regions_saved += 1;
+            }
+        }
+
+        var file_name_buf: [96]u8 = undefined;
+        const file_name: []const u8 = bufPrint(&file_name_buf, "{s}.cubyzsave", .{world_name}) catch "world.cubyzsave";
+        z.userfile.offerDownload(archive, file_name);
+
+        // Persist asynchronously to browser OPFS / IndexedDB when running on WebAssembly.
+        if (comptime z.host.kind == .web) {
+            if (s.opfs_write_handle != 0) {
+                z.web.storage.release(s.opfs_write_handle);
+            }
+            var path_buf: [112]u8 = undefined;
+            const path: []const u8 = bufPrint(&path_buf, "worlds/{s}", .{file_name}) catch "worlds/world.cubyzsave";
+            s.opfs_write_handle = z.web.storage.writeFile(path, archive);
+        }
+
+        var msg_buf: [128]u8 = undefined;
+        const msg: []const u8 = if (announce_export)
+            (bufPrint(&msg_buf, "#78e09aReady to download {s}## ({d} B)", .{
+                file_name,
+                archive.len,
+            }) catch "Export ready")
+        else
+            (bufPrint(&msg_buf, "#ffd264Saved {s}## ({d} B, {s})", .{
+                world_name,
+                archive.len,
+                storageBackendLabel(),
+            }) catch "World saved");
+        s.ui_state.pushToast(msg, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+    }
+
+    fn pollOpfsAndUserfileImports(f: *z.Frame, s: *AppState) void {
+        if (s.opfs_write_handle != 0) {
+            const st: z.web.storage.Status = z.web.storage.poll(s.opfs_write_handle);
+            if (st != .pending) {
+                z.web.storage.release(s.opfs_write_handle);
+                s.opfs_write_handle = 0;
+                if (st == .ready) {
+                    var buf: [96]u8 = undefined;
+                    const txt: []const u8 = bufPrint(&buf, "#78e09aPersisted to browser {s}##", .{
+                        storageBackendLabel(),
+                    }) catch "Saved to browser storage";
+                    s.ui_state.pushToast(txt, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
                 }
             }
-            var msg_buf: [112]u8 = undefined;
-            const msg: []const u8 = bufPrint(
-                &msg_buf,
-                "#ffd264Saved world## ({d} modified .region archive(s) flushed)",
-                .{written},
-            ) catch "World saved";
-            s.ui_state.pushToast(msg, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+        }
+        if (s.opfs_list_handle != 0) {
+            const st: z.web.storage.Status = z.web.storage.poll(s.opfs_list_handle);
+            if (st != .pending) {
+                if (z.web.storage.takeAlloc(s.gpa, s.opfs_list_handle) catch null) |listing| {
+                    defer s.gpa.free(listing);
+                    if (listing.len > 0) {
+                        s.ui_state.pushToast("#7cd6ffBrowser OPFS saves detected##", .{
+                            .r = 96,
+                            .g = 186,
+                            .b = 248,
+                            .a = 255,
+                        });
+                    }
+                }
+                s.opfs_list_handle = 0;
+            }
+        }
+
+        // Poll dragged-and-dropped or picked `.cubyzsave` files via `z.userfile`.
+        if (z.userfile.pendingCount() > 0) {
+            const size: u32 = z.userfile.nextSize();
+            if (size > 0 and size <= 16 * 1024 * 1024) {
+                if (s.gpa.alloc(u8, size)) |buf| {
+                    defer s.gpa.free(buf);
+                    const read_len: u32 = z.userfile.readNext(buf);
+                    if (read_len > 0) {
+                        var vfs: world_sim.VirtualFs = .initMemory(s.gpa);
+                        if (world_sim.importWorldArchive(s.gpa, &vfs, buf[0..read_len])) |info| {
+                            tearDownActiveWorld(s);
+                            if (ServerSession.init(s.gpa, null, .{
+                                .world_name = info.nameSlice(),
+                                .world_seed = info.world_seed,
+                                .save_dir = null,
+                                .spawn_radius_chunks = 2,
+                            })) |restored_in| {
+                                var restored: ServerSession = restored_in;
+                                restored.vfs.deinit();
+                                restored.vfs = vfs;
+                                restored.world.world_time_ticks = info.world_time_ticks;
+                                launchSessionWithWorld(f, s, restored, info.nameSlice(), null, .survival, false);
+                                return;
+                            } else |_| {}
+                        } else |_| {}
+                        vfs.deinit();
+                        s.ui_state.pushToast("#ff8474Invalid .cubyzsave archive##", .{
+                            .r = 228,
+                            .g = 76,
+                            .b = 72,
+                            .a = 255,
+                        });
+                    }
+                } else |_| {
+                    z.userfile.discardNext();
+                }
+            } else {
+                z.userfile.discardNext();
+            }
+        }
+    }
+
+    fn beginRemoteServerConnect(s: *AppState) void {
+        s.remote.disconnect(s.gpa);
+        const url: []const u8 = s.ui_state.server_addr_buf[0..s.ui_state.server_addr_len];
+        if (url.len == 0) {
+            s.remote.setStatus("Empty URL");
+            return;
+        }
+        const phrase: []const u8 = s.ui_state.account_phrase_buf[0..s.ui_state.account_phrase_len];
+        const final_phrase: []const u8 = if (phrase.len > 0) phrase else "cubyz explorer";
+        s.remote.key_ring = net_protocol.AccountKeyRing.initFromAccountPhrase(s.gpa, final_phrase) catch {
+            s.remote.setStatus("Key derivation failed");
+            return;
+        };
+        var ephemeral_seed: [32]u8 = @splat(0x5C);
+        ephemeral_seed[0] ^= @truncate(s.frame_counter);
+        s.remote.session = net_protocol.AuthenticatedSession.init(.client, ephemeral_seed);
+        s.remote.ws_handle = z.net.ws.open(url);
+        if (s.remote.ws_handle == 0) {
+            s.remote.disconnect(s.gpa);
+            s.remote.setStatus("Socket open failed");
+            return;
+        }
+        s.remote.phase = .ws_connecting;
+        s.remote.setStatus("Connecting WebSocket...");
+    }
+
+    fn pollRemoteServerLink(f: *z.Frame, s: *AppState, dt: f32) void {
+        if (s.remote.phase == .disconnected) {
+            return;
+        }
+        const ws_state: z.net.ws.State = z.net.ws.state(s.remote.ws_handle);
+        if (ws_state == .closed) {
+            s.remote.disconnect(s.gpa);
+            s.remote.setStatus("Disconnected");
+            s.ui_state.pushToast("#ff9070Remote server disconnected##", .{
+                .r = 228,
+                .g = 92,
+                .b = 76,
+                .a = 255,
+            });
+            return;
+        }
+        if (s.remote.phase == .ws_connecting) {
+            if (ws_state == .open) {
+                if (s.remote.session) |*sess| {
+                    if (sess.buildHelloFrame(s.gpa)) |hello| {
+                        defer s.gpa.free(hello);
+                        z.net.ws.sendBinary(s.remote.ws_handle, hello);
+                        s.remote.phase = .awaiting_hello;
+                        s.remote.setStatus("Handshaking (X25519)...");
+                    } else |_| {}
+                }
+            }
+            return;
+        }
+
+        while (z.net.ws.poll(s.remote.ws_handle, s.ws_recv_buf)) |msg| {
+            const sess: *net_protocol.AuthenticatedSession = &(s.remote.session orelse break);
+            switch (s.remote.phase) {
+                .awaiting_hello => {
+                    sess.processHelloFrame(msg) catch {
+                        s.remote.disconnect(s.gpa);
+                        s.remote.setStatus("Hello rejected");
+                        return;
+                    };
+                    const ring: *const net_protocol.AccountKeyRing = &(s.remote.key_ring orelse return);
+                    const name: []const u8 = s.ui_state.player_name_buf[0..s.ui_state.player_name_len];
+                    const final_name: []const u8 = if (name.len > 0) name else "Explorer";
+                    const auth: []u8 = sess.buildClientAuthFrame(s.gpa, final_name, ring, .mldsa44, null) catch {
+                        s.remote.disconnect(s.gpa);
+                        s.remote.setStatus("Auth failed");
+                        return;
+                    };
+                    defer s.gpa.free(auth);
+                    z.net.ws.sendBinary(s.remote.ws_handle, auth);
+                    s.remote.phase = .awaiting_welcome;
+                    s.remote.setStatus("Signing (MLDSA44)...");
+                },
+                .awaiting_welcome => {
+                    const welcome: net_protocol.WelcomeInfo = sess.processWelcomeFrame(s.gpa, msg) catch {
+                        s.remote.disconnect(s.gpa);
+                        s.remote.setStatus("Auth rejected");
+                        return;
+                    };
+                    s.remote.player_id = welcome.player_id;
+                    s.remote.phase = .connected;
+                    s.last_net_handshake_ok = true;
+                    s.last_net_encrypted_bytes = sess.bytes_sent + sess.bytes_received;
+                    s.remote.setStatus("Connected (MLDSA44)");
+
+                    tearDownActiveWorld(s);
+                    if (ServerSession.init(s.gpa, null, .{
+                        .world_name = "Remote Server",
+                        .world_seed = welcome.world_seed,
+                        .save_dir = null,
+                        .spawn_radius_chunks = 1,
+                    })) |remote_sess| {
+                        launchSessionWithWorld(f, s, remote_sess, "Remote Server", null, .survival, false);
+                        // Request origin chunk from authoritative server right away.
+                        if (sess.buildChunkRequestFrame(s.gpa, .{
+                            .world_x = 0,
+                            .world_y = 0,
+                            .world_z = 0,
+                            .voxel_size = 1,
+                        })) |req| {
+                            defer s.gpa.free(req);
+                            z.net.ws.sendBinary(s.remote.ws_handle, req);
+                        } else |_| {}
+                    } else |_| {}
+                },
+                .connected => {
+                    const pkt: net_protocol.DecodedPacket = sess.openPacket(s.gpa, msg) catch continue;
+                    defer pkt.deinit(s.gpa);
+                    s.last_net_encrypted_bytes = sess.bytes_sent + sess.bytes_received;
+                    switch (pkt.protocol_id) {
+                        .chunk_data => {
+                            if (net_protocol.AuthenticatedSession.decodeChunkDataPayload(pkt.payload)) |cd| {
+                                if (s.session) |*active| {
+                                    _ = active.world.insertCompressedChunk(
+                                        cd.pos,
+                                        cd.compressed_voxels,
+                                        false,
+                                    ) catch |err| {
+                                        std.log.warn("cubyz remote insert chunk: {s}", .{@errorName(err)});
+                                    };
+                                    if (s.mesh_storage) |*ms| {
+                                        _ = ms.rebuildChunk(&active.world, cd.pos) catch |err| {
+                                            std.log.warn("cubyz remote remesh chunk: {s}", .{@errorName(err)});
+                                        };
+                                    }
+                                }
+                            } else |_| {}
+                        },
+                        .block_update => {
+                            if (net_protocol.AuthenticatedSession.decodeBlockUpdatePayload(pkt.payload)) |bu| {
+                                if (s.session) |*active| {
+                                    active.world.setBlock(
+                                        &active.vfs,
+                                        bu.world_pos[0],
+                                        bu.world_pos[1],
+                                        bu.world_pos[2],
+                                        bu.block,
+                                    ) catch |err| {
+                                        std.log.warn("cubyz remote setBlock: {s}", .{@errorName(err)});
+                                    };
+                                    if (s.mesh_storage) |*ms| {
+                                        ms.rebuildAroundWorldBlock(
+                                            &active.world,
+                                            bu.world_pos[0],
+                                            bu.world_pos[1],
+                                            bu.world_pos[2],
+                                        ) catch |err| {
+                                            std.log.warn("cubyz remote remesh block: {s}", .{@errorName(err)});
+                                        };
+                                    }
+                                }
+                            } else |_| {}
+                        },
+                        .chat_message => {
+                            if (net_protocol.AuthenticatedSession.decodeChatPayload(pkt.payload)) |cp| {
+                                s.ui_state.pushChat(cp.message);
+                            } else |_| {}
+                        },
+                        else => {},
+                    }
+                },
+                else => {},
+            }
+        }
+
+        // Stream player position to remote server at 10 Hz when connected.
+        if (s.remote.phase == .connected) {
+            s.remote.state_send_accum += dt;
+            if (s.remote.state_send_accum >= 0.10) {
+                s.remote.state_send_accum = 0.0;
+                if (s.phys_world) |*pw| {
+                    if (s.remote.session) |*sess| {
+                        if (sess.buildPlayerStateFrame(s.gpa, pw.worldPositionF64())) |pf| {
+                            defer s.gpa.free(pf);
+                            z.net.ws.sendBinary(s.remote.ws_handle, pf);
+                        } else |_| {}
+                    }
+                }
+            }
         }
     }
 
@@ -868,8 +1597,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             z.enableCursor(f.input);
         }
 
-        // Click on the 3D viewport to capture mouse for FPS camera look; RMB drag also looks
-        // smoothly when unlocked.
         if (playing) {
             const ui_probe: z.ui_real.Ui = .{ .ctx = &s.ui_host.ctx };
             const ui_wants_mouse: bool = ui_probe.wantCaptureMouse();
@@ -914,6 +1641,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             };
         }
 
+        const jumped_now: bool = input.jump_pressed and pw.player.ground_state == .on_ground and !pw.flying;
+        if (jumped_now) {
+            s.voxel_audio.playSfx(s.voxel_audio.jump_sfx, s.ui_state.settings, 1.0);
+        }
+
         // Fixed 60 Hz `zimrphysics` simulation ticks.
         s.phys_accum_sec = @min(s.phys_accum_sec + dt, 0.12);
         const phys_step: f32 = 1.0 / 60.0;
@@ -928,7 +1660,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             s.phys_accum_sec -= phys_step;
         }
 
-        // Keep authoritative ServerWorld player position synchronized with physics body.
         const wpos: [3]f64 = pw.worldPositionF64();
         var player_inv: ?*items.Inventory = null;
         if (active.world.players.items.len > 0) {
@@ -940,18 +1671,29 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             player_inv = active.world.inventories.get(active.world.players.items[0].inventory_id);
         }
 
-        // Advance articulated mobs, spinning dropped items, break particles, and viewmodel bob/swing.
         const horiz_speed: f32 = sqrt(
             pw.player.linear_velocity[0] * pw.player.linear_velocity[0] +
                 pw.player.linear_velocity[1] * pw.player.linear_velocity[1],
         );
         const grounded: bool = pw.player.ground_state == .on_ground;
-        s.fx.step(&active.world, &active.assets.items_reg, wpos, horiz_speed, grounded, player_inv, dt);
+        if (grounded and horiz_speed > 0.6) {
+            s.voxel_audio.stride_accum_m += horiz_speed * dt;
+            if (s.voxel_audio.stride_accum_m >= 2.2) {
+                s.voxel_audio.stride_accum_m = 0.0;
+                const pitch: f32 = if ((s.frame_counter & 1) == 0) 0.94 else 1.08;
+                s.voxel_audio.playSfx(s.voxel_audio.step_sfx, s.ui_state.settings, pitch);
+            }
+        }
+        s.voxel_audio.was_grounded = grounded;
 
-        // 3D DDA block raycast along camera view ray.
+        const drops_before: usize = s.fx.drops.items.len;
+        s.fx.step(&active.world, &active.assets.items_reg, wpos, horiz_speed, grounded, player_inv, dt);
+        if (s.fx.drops.items.len < drops_before) {
+            s.voxel_audio.playSfx(s.voxel_audio.pickup_sfx, s.ui_state.settings, 1.15);
+        }
+
         s.target_block = pw.pickTargetBlock(&active.world, 6.5);
 
-        // Left-click break block / Right-click place selected block when mouse is captured.
         if (playing and pointer_locked) {
             if (s.target_block) |tb| {
                 if (z.isMouseButtonPressed(f.input, .left)) {
@@ -969,11 +1711,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             std.log.warn("cubyz remesh after break failed: {s}", .{@errorName(err)});
                         };
                         s.fx.spawnBlockBreakBurst(&active.assets.blocks, hx, hy, hz, hit_blk.typ, 14) catch |err| {
-                            std.log.warn("cubyz break particles failed: {s}", .{@errorName(err)});
+                            std.log.warn("cubyz break burst failed: {s}", .{@errorName(err)});
                         };
                         s.fx.spawnDroppedBlock(&active.assets.items_reg, hx, hy, hz, hit_blk.typ) catch |err| {
-                            std.log.warn("cubyz drop spawn failed: {s}", .{@errorName(err)});
+                            std.log.warn("cubyz spawn drop failed: {s}", .{@errorName(err)});
                         };
+                        s.voxel_audio.playSfx(s.voxel_audio.break_sfx, s.ui_state.settings, 0.95);
+                        if (s.remote.phase == .connected) {
+                            if (s.remote.session) |*sess| {
+                                if (sess.buildBlockUpdateFrame(s.gpa, .{ hx, hy, hz }, voxel.Block.air)) |bf| {
+                                    defer s.gpa.free(bf);
+                                    z.net.ws.sendBinary(s.remote.ws_handle, bf);
+                                } else |_| {}
+                            }
+                        }
                     }
                 } else if (z.isMouseButtonPressed(f.input, .right)) {
                     s.fx.triggerSwing();
@@ -997,17 +1748,25 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                                 place_blk.typ,
                                 6,
                             ) catch |err| {
-                                std.log.warn("cubyz place puff failed: {s}", .{@errorName(err)});
+                                std.log.warn("cubyz place burst failed: {s}", .{@errorName(err)});
                             };
+                            s.voxel_audio.playSfx(s.voxel_audio.place_sfx, s.ui_state.settings, 1.04);
+                            if (s.remote.phase == .connected) {
+                                if (s.remote.session) |*sess| {
+                                    if (sess.buildBlockUpdateFrame(s.gpa, .{ px_b, py_b, pz_b }, place_blk)) |bf| {
+                                        defer s.gpa.free(bf);
+                                        z.net.ws.sendBinary(s.remote.ws_handle, bf);
+                                    } else |_| {}
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Lazily stream up to 2 chunks per frame as the player explores beyond spawn.
-        const stream_radius: i32 = if (comptime z.host.kind == .headless) 1 else 2;
-        streamChunksAroundPlayer(active, meshes, pw, stream_radius, 2);
+        // Stream surrounding chunks off the main thread via `zimr.jobs` Web Workers / threads.
+        pumpChunkWorkers(s, active, meshes, pw, 2);
         s.world_renderer.syncMeshes(f.gpu.queue, meshes) catch |err| {
             std.log.warn("cubyz mesh sync failed: {s}", .{@errorName(err)});
         };
@@ -1043,6 +1802,11 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         var world_renderer: renderer.WorldRenderer = try .init(gpa, f, caps);
         errdefer world_renderer.deinit();
 
+        const worker_buf: []u8 = try gpa.alloc(u8, kernels.registry.max_output);
+        errdefer gpa.free(worker_buf);
+        const ws_buf: []u8 = try gpa.alloc(u8, net_protocol.max_packet_payload_bytes + 4096);
+        errdefer gpa.free(ws_buf);
+
         s.* = .{
             .gpa = gpa,
             .font = font,
@@ -1051,10 +1815,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .menu_bg_shader = bg_shader,
             .world_renderer = world_renderer,
             .fx = entities_fx.WorldFxState.init(gpa, 0xC0B7_2026),
+            .voxel_audio = VoxelAudio.init(gpa, f),
             .ui_state = game_ui.UiState.initDefault(),
             .caps = caps,
+            .worker_result_buf = worker_buf,
+            .ws_recv_buf = ws_buf,
         };
-        // Bind GPU indirect compute pipe now that `s.world_renderer` lives at its final address.
+        if (comptime z.host.kind == .web) {
+            s.opfs_list_handle = z.web.storage.listFiles("worlds/");
+        }
         s.world_renderer.attachGpuCullPipe(f) catch |err| {
             std.log.warn("cubyz gpu cull pipe falling back to CPU twin: {s}", .{@errorName(err)});
         };
@@ -1069,17 +1838,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         s.smoothed_fps = s.smoothed_fps * 0.90 + inst_fps * 0.10;
         s.smoothed_frame_ms = s.smoothed_frame_ms * 0.90 + (dt * 1000.0) * 0.10;
         s.ui_state.tick(dt);
+        s.voxel_audio.syncMusicVolume(s.ui_state.settings);
 
-        // In headless Vulkan verification (`zbuild cubyz-headless`), exercise 10 frames of title UI
-        // and then auto-launch world 0 so all 3D shaders, texture arrays, indirect compute culling,
-        // dual-source water/glass, 3D entities, and `zimrphysics` run under Vulkan validation.
+        pollOpfsAndUserfileImports(f, s);
+        pollRemoteServerLink(f, s, dt);
+
         if (comptime z.host.kind == .headless) {
             if (s.frame_counter == 10 and s.session == null) {
                 launchSelectedWorld(f, s, 0);
             }
         }
 
-        // Advance active world at fixed 20 Hz simulation steps + 60 Hz physics.
         if (s.session) |*active| {
             const world_is_running: bool = s.ui_state.screen == .in_game or
                 s.ui_state.screen == .inventory or
@@ -1102,7 +1871,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
-        // 1. Render either the live 3D voxel world or the animated menu panorama backdrop.
         z.clearViewport(f, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
         const has_3d_world: bool = s.session != null and s.phys_world != null;
         if (has_3d_world) {
@@ -1141,7 +1909,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             z.drawFullscreenTriangle(f.gl);
         }
 
-        // 2. Build and render Cubyz's game-styled UI and HUD on top.
         const u: z.ui_real.Ui = s.ui_host.begin(f);
         const rstats: renderer.RenderStats = s.world_renderer.last_stats;
         var view: game_ui.LiveWorldView = .{
@@ -1165,6 +1932,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .bloom_active = rstats.bloom_active,
             .eye_in_water = rstats.eye_in_water,
             .pointer_locked = z.isPointerLocked(f.input),
+            .workers_parallel = z.jobs.parallel(),
+            .worker_jobs_active = activeChunkJobCount(s),
+            .worker_jobs_completed = s.worker_jobs_completed,
+            .storage_backend = storageBackendLabel(),
+            .archive_bytes_ready = if (s.last_archive_bytes) |b| b.len else 0,
+            .remote_connected = s.remote.phase == .connected,
+            .remote_connecting = s.remote.phase != .disconnected and s.remote.phase != .connected,
+            .remote_status = s.remote.statusSlice(),
+            .audio_active = s.voxel_audio.ready,
         };
         if (s.session) |*active| {
             view.world = &active.world;
@@ -1189,14 +1965,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         switch (action) {
             .none => {},
             .launch_world => |req| launchSelectedWorld(f, s, req.world_index),
-            .save_world => saveActiveWorld(s),
+            .save_world => saveOrExportActiveWorld(s, false),
+            .export_world => saveOrExportActiveWorld(s, true),
             .return_to_title => {
                 z.enableCursor(f.input);
+                s.remote.disconnect(s.gpa);
                 tearDownActiveWorld(s);
                 s.ui_state.active_world_index = null;
                 s.ui_state.screen = .title;
             },
             .run_local_net_handshake => runLocalHandshakeCheck(s),
+            .connect_remote_server => beginRemoteServerConnect(s),
+            .disconnect_remote_server => s.remote.disconnect(s.gpa),
             .quit => {
                 if (comptime z.host.drives_own_frames) {
                     z.requestQuit();
@@ -1347,7 +2127,7 @@ test "runHeadlessSmoke verifies spawn gen, MLDSA44 streaming, simulation ticks, 
 }
 
 test "parseServerArgs parses all supported flags" {
-    const argv = [_][:0]const u8{
+    const smoke_argv = [_][:0]const u8{
         "cubyz-server",
         "--world",
         "alpha",
@@ -1361,11 +2141,26 @@ test "parseServerArgs parses all supported flags" {
         "2",
         "--smoke",
     };
-    const parsed: GameSettings = try parseServerArgs(&argv);
+    const parsed: GameSettings = try parseServerArgs(&smoke_argv);
     try expectEqualStrings("alpha", parsed.world_name);
     try expectEqual(@as(u64, 12345), parsed.world_seed);
     try expectEqualStrings("/tmp/world_alpha", parsed.save_dir.?);
     try expectEqual(@as(u32, 40), parsed.tick_count);
     try expectEqual(@as(i32, 2), parsed.spawn_radius_chunks);
     try expect(parsed.smoke_mode);
+    try expect(!parsed.listen_ws);
+
+    const listen_argv = [_][:0]const u8{
+        "cubyz-server",
+        "--world",
+        "crossplay",
+        "--listen",
+        "--port",
+        "47650",
+    };
+    const listen_cfg: GameSettings = try parseServerArgs(&listen_argv);
+    try expectEqualStrings("crossplay", listen_cfg.world_name);
+    try expect(listen_cfg.listen_ws);
+    try expect(!listen_cfg.smoke_mode);
+    try expectEqual(@as(u16, 47650), listen_cfg.listen_port);
 }

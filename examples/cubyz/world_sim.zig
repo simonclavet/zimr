@@ -622,6 +622,42 @@ pub const ServerWorld = struct {
         return written_regions;
     }
 
+    /// Insert or replace a chunk from a DEFLATE-compressed `PaletteVoxelGrid` blob produced
+    /// either off-thread by a `zimr.jobs` Web Worker or received over the network.
+    pub fn insertCompressedChunk(
+        self: *ServerWorld,
+        pos: voxel.ChunkPosition,
+        compressed_blob: []const u8,
+        mark_modified: bool,
+    ) !*voxel.Chunk {
+        const restored_grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(
+            self.allocator,
+            compressed_blob,
+        );
+        errdefer {
+            var tmp: voxel.PaletteVoxelGrid = restored_grid;
+            tmp.deinit(self.allocator);
+        }
+        if (self.loaded_chunks.get(pos)) |existing| {
+            existing.voxels.deinit(self.allocator);
+            existing.voxels = restored_grid;
+            existing.is_generated = true;
+            existing.is_modified = mark_modified;
+            return existing;
+        }
+        const chunk_ptr: *voxel.Chunk = try self.allocator.create(voxel.Chunk);
+        errdefer self.allocator.destroy(chunk_ptr);
+        chunk_ptr.* = .{
+            .pos = pos,
+            .voxels = restored_grid,
+            .is_generated = true,
+            .is_modified = mark_modified,
+        };
+        try self.loaded_chunks.put(self.allocator, pos, chunk_ptr);
+        self.total_chunks_generated += 1;
+        return chunk_ptr;
+    }
+
     /// Execute a server slash-command (`/seed`, `/time <ticks>`, `/tp <x> <y> <z>`, `/stats`)
     /// writing the human-readable response into `out_reply`.
     pub fn executeCommand(
@@ -671,6 +707,158 @@ pub const ServerWorld = struct {
         return "Unknown command";
     }
 };
+
+/// Metadata unpacked from a portable `.cubyzsave` world archive.
+pub const WorldArchiveInfo = struct {
+    world_name_buf: [64]u8 = @splat(0),
+    world_name_len: u8 = 0,
+    world_seed: u64 = 0,
+    world_time_ticks: u64 = 0,
+    region_file_count: u32 = 0,
+
+    pub fn nameSlice(self: *const WorldArchiveInfo) []const u8 {
+        return self.world_name_buf[0..self.world_name_len];
+    }
+};
+
+pub const world_archive_magic: [4]u8 = .{ 'C', 'Y', 'Z', 'S' };
+pub const world_archive_version: u32 = 1;
+
+fn appendLeInt(
+    allocator: Allocator,
+    out: *ArrayList(u8),
+    comptime T: type,
+    value: T,
+) Allocator.Error!void {
+    var buf: [@sizeOf(T)]u8 = undefined;
+    writeInt(T, &buf, value, .little);
+    try out.appendSlice(allocator, &buf);
+}
+
+/// Flush modified chunks to `vfs` and pack the world header plus every `.region` blob into one
+/// pure-Zig DEFLATE-compressed `.cubyzsave` archive for OPFS/IndexedDB or browser download.
+pub fn exportWorldArchive(
+    allocator: Allocator,
+    world: *ServerWorld,
+    vfs: *VirtualFs,
+    world_name: []const u8,
+) ![]u8 {
+    _ = try world.saveModifiedRegions(vfs);
+
+    var raw: ArrayList(u8) = .empty;
+    defer raw.deinit(allocator);
+
+    try raw.appendSlice(allocator, &world_archive_magic);
+    try appendLeInt(allocator, &raw, u32, world_archive_version);
+    try appendLeInt(allocator, &raw, u64, world.world_seed);
+    try appendLeInt(allocator, &raw, u64, world.world_time_ticks);
+
+    const clamped_name: []const u8 = world_name[0..@min(world_name.len, 64)];
+    try appendLeInt(allocator, &raw, u16, @intCast(clamped_name.len));
+    try raw.appendSlice(allocator, clamped_name);
+
+    const count_offset: usize = raw.items.len;
+    try appendLeInt(allocator, &raw, u32, 0);
+
+    var file_count: u32 = 0;
+    switch (vfs.*) {
+        .memory => |mem| {
+            var it: StringHashMapUnmanaged([]u8).Iterator = mem.files.iterator();
+            while (it.next()) |entry| {
+                const path: []const u8 = entry.key_ptr.*;
+                const data: []const u8 = entry.value_ptr.*;
+                if (path.len > 65535) {
+                    continue;
+                }
+                try appendLeInt(allocator, &raw, u16, @intCast(path.len));
+                try raw.appendSlice(allocator, path);
+                try appendLeInt(allocator, &raw, u32, @intCast(data.len));
+                try raw.appendSlice(allocator, data);
+                file_count += 1;
+            }
+        },
+        .native_dir => {
+            var reg_it: ServerWorld.RegionMap.ValueIterator = world.region_cache.valueIterator();
+            while (reg_it.next()) |reg_ptr| {
+                const reg: *RegionFile = reg_ptr.*;
+                const encoded: []u8 = try reg.encode(allocator);
+                defer allocator.free(encoded);
+                var path_buf: [128]u8 = undefined;
+                const rel_path: []const u8 = RegionFile.formatRelativePath(reg.pos, &path_buf);
+                try appendLeInt(allocator, &raw, u16, @intCast(rel_path.len));
+                try raw.appendSlice(allocator, rel_path);
+                try appendLeInt(allocator, &raw, u32, @intCast(encoded.len));
+                try raw.appendSlice(allocator, encoded);
+                file_count += 1;
+            }
+        },
+    }
+    writeInt(u32, raw.items[count_offset..][0..4], file_count, .little);
+    return voxel.deflateBytes(allocator, raw.items);
+}
+
+/// Inflate a `.cubyzsave` archive, write every stored `.region` blob into `vfs`, and return the
+/// restored world metadata (`world_name`, `world_seed`, `world_time_ticks`, `region_file_count`).
+pub fn importWorldArchive(
+    allocator: Allocator,
+    vfs: *VirtualFs,
+    archive_bytes: []const u8,
+) !WorldArchiveInfo {
+    const raw: []u8 = try voxel.inflateBytes(allocator, archive_bytes);
+    defer allocator.free(raw);
+
+    if (raw.len < 26) {
+        return error.InvalidArchive;
+    }
+    if (!eql(u8, raw[0..4], &world_archive_magic)) {
+        return error.InvalidArchive;
+    }
+    const version: u32 = readInt(u32, raw[4..8], .little);
+    if (version != world_archive_version) {
+        return error.UnsupportedArchiveVersion;
+    }
+
+    var info: WorldArchiveInfo = .{
+        .world_seed = readInt(u64, raw[8..16], .little),
+        .world_time_ticks = readInt(u64, raw[16..24], .little),
+    };
+    const name_len: usize = readInt(u16, raw[24..26], .little);
+    var cursor: usize = 26;
+    if (cursor + name_len + 4 > raw.len) {
+        return error.InvalidArchive;
+    }
+    const clamped_name: usize = @min(name_len, info.world_name_buf.len);
+    @memcpy(info.world_name_buf[0..clamped_name], raw[cursor .. cursor + clamped_name]);
+    info.world_name_len = @intCast(clamped_name);
+    cursor += name_len;
+
+    const file_count: u32 = readInt(u32, raw[cursor..][0..4], .little);
+    cursor += 4;
+
+    var idx: u32 = 0;
+    while (idx < file_count) : (idx += 1) {
+        if (cursor + 2 > raw.len) {
+            return error.InvalidArchive;
+        }
+        const path_len: usize = readInt(u16, raw[cursor..][0..2], .little);
+        cursor += 2;
+        if (cursor + path_len + 4 > raw.len) {
+            return error.InvalidArchive;
+        }
+        const rel_path: []const u8 = raw[cursor .. cursor + path_len];
+        cursor += path_len;
+        const data_len: usize = readInt(u32, raw[cursor..][0..4], .little);
+        cursor += 4;
+        if (cursor + data_len > raw.len) {
+            return error.InvalidArchive;
+        }
+        try vfs.writeFile(rel_path, raw[cursor .. cursor + data_len]);
+        cursor += data_len;
+    }
+
+    info.region_file_count = file_count;
+    return info;
+}
 
 // ============================================================================
 // Unit Tests
@@ -732,4 +920,43 @@ test "ServerWorld: generate, edit blocks with neighbor fence sync, save 4x4x4 .r
         try expectEqual(@as(u16, 0b0010), reloaded_fence.data);
         try expectEqual(block_reg.built_ins.stone, reloaded.getLoadedBlock(5, 4, 100).?.typ);
     }
+}
+
+test "exportWorldArchive and importWorldArchive round-trip multi-region saves losslessly" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    try block_reg.registerBuiltInBlocks();
+
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    try item_reg.registerBuiltInItems(&block_reg);
+
+    var src_vfs: VirtualFs = .initMemory(testing_allocator);
+    defer src_vfs.deinit();
+
+    const archive: []u8 = blk: {
+        var world: ServerWorld = .init(testing_allocator, 991122, &block_reg, &item_reg);
+        defer world.deinit();
+        world.world_time_ticks = 4321;
+        try world.setBlock(&src_vfs, 3, 5, 100, .fromType(block_reg.built_ins.gold_ore));
+        try world.setBlock(&src_vfs, 3, 6, 100, .fromType(block_reg.built_ins.torch));
+        break :blk try exportWorldArchive(testing_allocator, &world, &src_vfs, "Alpine Archive");
+    };
+    defer testing_allocator.free(archive);
+
+    var dst_vfs: VirtualFs = .initMemory(testing_allocator);
+    defer dst_vfs.deinit();
+    const info: WorldArchiveInfo = try importWorldArchive(testing_allocator, &dst_vfs, archive);
+    try expectEqualStrings("Alpine Archive", info.nameSlice());
+    try expectEqual(@as(u64, 991122), info.world_seed);
+    try expectEqual(@as(u64, 4321), info.world_time_ticks);
+    try expectEqual(@as(u32, 1), info.region_file_count);
+
+    var restored: ServerWorld = .init(testing_allocator, info.world_seed, &block_reg, &item_reg);
+    defer restored.deinit();
+    const pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 96, .voxel_size = 1 };
+    _ = try restored.getOrGenerateChunk(&dst_vfs, pos);
+    try expectEqual(@as(u64, 1), restored.total_chunks_loaded_from_disk);
+    try expectEqual(block_reg.built_ins.gold_ore, restored.getLoadedBlock(3, 5, 100).?.typ);
+    try expectEqual(block_reg.built_ins.torch, restored.getLoadedBlock(3, 6, 100).?.typ);
 }
