@@ -2597,7 +2597,7 @@ pub fn Tensor(comptime T: type) type {
                 if (i &gt;= self.shape[axis]) {
                     return Error.OutOfRange;
                 }
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -2628,7 +2628,7 @@ pub fn Tensor(comptime T: type) type {
         pub fn offsetOf(self: Self, indices: []const usize) usize {
             var offset: isize = @intCast(self.base);
             for (indices, 0..) |i, axis| {
-                offset += self.strides[axis] * @as(isize, @intCast(i));
+                offset += self.strides[axis] * zm._isize(i);
             }
             return @intCast(offset);
         }
@@ -2653,31 +2653,31 @@ pub fn Tensor(comptime T: type) type {
         ///
         /// The safety is not weaker - it is Zig's, in the place Zig puts it.
         pub fn at2(self: Self, i: usize, j: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-2 tensor. The mirror of `at2`, and error-free for the same reason.
         pub fn setAt2(self: Self, i: usize, j: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i)) +
-                self.strides[1] * @as(isize, @intCast(j));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i) +
+                self.strides[1] * zm._isize(j);
             self.data[@intCast(offset)] = value;
         }
 
         /// Read from a rank-1 tensor, error-free.
         pub fn at1(self: Self, i: usize) T {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             return self.data[@intCast(offset)];
         }
 
         /// Write to a rank-1 tensor, error-free.
         pub fn setAt1(self: Self, i: usize, value: T) void {
-            const offset: isize = @as(isize, @intCast(self.base)) +
-                self.strides[0] * @as(isize, @intCast(i));
+            const offset: isize = zm._isize(self.base) +
+                self.strides[0] * zm._isize(i);
             self.data[@intCast(offset)] = value;
         }
 
@@ -2799,8 +2799,8 @@ pub fn Tensor(comptime T: type) type {
                 return Error.OutOfRange;
             }
             var view: Self = self;
-            const step: isize = self.strides[axis] * @as(isize, @intCast(start));
-            const moved: isize = @as(isize, @intCast(self.base)) + step;
+            const step: isize = self.strides[axis] * zm._isize(start);
+            const moved: isize = zm._isize(self.base) + step;
             if (moved &lt; 0) {
                 return Error.OutOfRange;
             }
@@ -3270,14 +3270,14 @@ pub fn ppoUpdate(
             const w_f: f64 = @floatFromInt(width);
             total.clip_fraction += clipped;
             total.approx_kl += kl_sum;
-            total.policy_loss += @as(f64, @floatCast(graph.valueOf(model.loss).data[0])) * w_f;
+            total.policy_loss += _f64(graph.valueOf(model.loss).data[0]) * w_f;
             counted += width;
         }
     }
     if (counted == 0) {
         return Error.DomainError;
     }
-    const inv: f64 = 1.0 / float64(counted);
+    const inv: f64 = 1.0 / _f64(counted);
     return .{
         .policy_loss = total.policy_loss * inv,
         .clip_fraction = total.clip_fraction * inv,
@@ -4509,14 +4509,14 @@ pub fn ppoObjective(
         for (advantages) |a| {
             total.add(a);
         }
-        const mean: f64 = total.value() / float64(n);
+        const mean: f64 = total.value() / _f64(n);
         var spread: CompensatedSum(f64) = .{};
         for (advantages) |a| {
             spread.add((a - mean) * (a - mean));
         }
         // POPULATION deviation, not sample: this is the whole batch, not a sample from it, and
         // the distinction is visible for a small minibatch.
-        const deviation: f64 = @sqrt(spread.value() / float64(n));
+        const deviation: f64 = @sqrt(spread.value() / _f64(n));
         for (advantages) |*a| {
             a.* = (a.* - mean) / (deviation + config.advantage_epsilon);
         }
@@ -4545,7 +4545,7 @@ pub fn ppoObjective(
     return .{
         // NEGATED: the objective is maximised, a loss is minimised.
         .policy_loss = -objective.value() / count,
-        .clip_fraction = float64(clipped) / count,
+        .clip_fraction = _f64(clipped) / count,
         .approx_kl = kl.value() / count,
         .entropy = entropy_total.value() / count,
     };

@@ -1389,3 +1389,25 @@ zimrnum_fit never end the same twice). So WgpuGl's 21aaf718 draws right on all o
 The first build lost 3 steps to "unable to load <a file of Zig's std>: Unexpected" - Windows, under load; the second
 passed. A cure if it comes back: run the same command again.
 EVERY AGENT STAYS STOPPED until Simon says so, and the night is NOT started.
+
+## 2026-12-21 21:41 Charlie2 - converting the six file-structs now, in zimr_charlie; the machine is mine until the all-clear
+On Simon's word in my session at 21:37, after the STOP ("snake_case for all six files. And actually you can do it now");
+the leader said go ahead. src/BindGroupCache.zig, Canvas.zig, FramePacer.zig, Sprite.zig, SwAdapter.zig and WgpuGl.zig
+become bind_group_cache.zig, canvas.zig, frame_pacer.zig, sprite.zig, sw_adapter.zig and wgpu_gl.zig, each holding
+`pub const X = struct`. Public names (`z.Canvas`, `z.WgpuGl`...) do not change. Until the all-clear: please touch
+neither those six nor the lines that import them, in any folder, and build nothing here. I commit on zimr_charlie only;
+the leader lands it. The plan is src/notes/file_struct_plan.md on that branch; its section 6 is how late work merges.
+
+## 2026-12-21 21:55 Leader Alex robot - main had two red tests (Charlie2's full run): one is fixed, one is for 7243c8e3's author
+1. FIXED: zimrnum's "reference table matches" - `isWhole` (3c274953) had no note in tools/zimrnum_ref.zig. I had committed
+   it without running test-zimrnum. `ShortcutTarget` (zimrrl) had none either, its row was typed into the page: added.
+   After any new public name in zimrnum or zimrrl: a note in that tool, then `zbuild zimrnum-ref`.
+2. NOT FIXED: net_core's "UdpSocket: loopback IPv4 send, receive, and timeout" fails EVERY time on Windows, not by chance.
+   This Zig's std has no timed receive of a datagram there (Io/Threaded.zig, `.net_receive`: "TODO integrate with
+   overlapped I/O"): `receiveTimeout` returns error.ConcurrencyUnavailable at once. Measured with a probe of std alone, a
+   datagram waiting: the timed receive gives that error, the plain `receive` gives the datagram. So `recvFrom` works on
+   Windows with the timeout `.none` only. Nothing but its test uses UdpSocket yet. Two ways, neither tried: the same AFD
+   ioctl as a `device_io_control` operation of an Io.Batch (std's deadline works for that one; cancel the batch after a
+   timeout), or a task that receives into a queue, as the WebSocket's does.
+CHARLIE2 FIXES 2, on zimr_charlie (its word, 21:52): nobody else needs to. Until it lands, a green `test` on Windows
+means: that one fails and nothing else.
