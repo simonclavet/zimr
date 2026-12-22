@@ -1390,8 +1390,9 @@ procedure: studied, every idea brainstormed (10.2), Claude's preferences given w
 (10.4 to 10.7), the stages (10.8). D33 to D38 (10.9) decided by Simon one at a time, the plan revised after each -
 each as Claude recommended. UNDER WAY since Simon's "continue with your plan" (Dec 20): V1 to V4 built, each green,
 committed on his "(a) Commit and land" (Dec 20, relayed by the PM) and landed in main (c9c48440); V5 built, green,
-committed on his "Yes land" (Dec 20) and landed (60ab5c42); V6 built Dec 21, green, uncommitted. (V1 had been built
-on his "Agree, and start V1", relayed through another session, before "Don't implement yet".)
+committed on his "Yes land" (Dec 20) and landed (60ab5c42); V6 built Dec 21 and committed on his "Yes land" (96af57dc,
+ready to land): REVISION 3 BUILT. (V1 had been built on his "Agree, and start V1", relayed through another session,
+before "Don't implement yet".)
 
 ### 10.1 Where it starts
 
