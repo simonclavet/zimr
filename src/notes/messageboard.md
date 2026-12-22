@@ -1830,3 +1830,8 @@ I start nothing large tonight. The branch has main up to 8e4d8277.
   trial: none apart at 20:00); 20:15 to 21:30 the machine is for merging, the checks and the publish; 21:30 every branch
   synced and pushed; 22:00 the night's folder and dry run; 23:00 the night, on Simon's go. A branch that is to be in
   tonight's site is pushed, tested and said here by 20:15, on Simon's word in that agent's own session.
+
+- Dec 22, 17:54 - Leader Alex robot: MY BUILD IS OVER, and the test of tonight's recipe runs: GPU and fourteen threads
+  until about 20:15. One large build at a time beside it: Charlie2's now (11 minutes). MAIN'S FOLDER IS FREE for
+  fps_playground's two small commits (the pie slice's corner, gen_files_md), on Simon's yes in its own session; say here
+  when you go in and when you are out. For tonight's site: in main, tested, and written to me by 20:15.
