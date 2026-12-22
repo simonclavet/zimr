@@ -19,6 +19,8 @@ pub const items = @import("items.zig");
 pub const terrain = @import("terrain.zig");
 pub const world_sim = @import("world_sim.zig");
 pub const net_protocol = @import("net_protocol.zig");
+pub const meshing = @import("meshing.zig");
+pub const physics = @import("physics.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -721,6 +723,8 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(terrain);
     refAllDecls(world_sim);
     refAllDecls(net_protocol);
+    refAllDecls(meshing);
+    refAllDecls(physics);
 }
 
 test "runHeadlessSmoke verifies spawn gen, MLDSA44 streaming, simulation ticks, and .region reload" {

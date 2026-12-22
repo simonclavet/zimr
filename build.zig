@@ -10684,6 +10684,26 @@ pub fn build(b: *std.Build) void {
             .link_libc = false,
             .link_libcpp = false,
         });
+        const cubyz_prof_opts_test: *Options = b.addOptions();
+        cubyz_prof_opts_test.addOption(bool, "profile_enabled", false);
+        const cubyz_profiler_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/profiler.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_profiler_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_profiler_test_mod.addOptions("build_options", cubyz_prof_opts_test);
+        const cubyz_phys_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/zimrphysics.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_phys_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_phys_test_mod.addImport("profiler", cubyz_profiler_test_mod);
         const cubyz_test_mod: *Module = b.createModule(.{
             .root_source_file = b.path("examples/cubyz/cubyz.zig"),
             .target = native_target,
@@ -10696,6 +10716,7 @@ pub fn build(b: *std.Build) void {
         cubyz_test_mod.addOptions("cubyz_opts", cubyz_headless_opts);
         cubyz_test_mod.addImport("zm", zimrmath_mod);
         cubyz_test_mod.addImport("net_core", cubyz_net_core_test_mod);
+        cubyz_test_mod.addImport("zimrphysics", cubyz_phys_test_mod);
         const cubyz_test: *Compile = b.addTest(.{ .root_module = cubyz_test_mod });
         if (test_filter) |f| {
             cubyz_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
@@ -10703,7 +10724,7 @@ pub fn build(b: *std.Build) void {
         const cubyz_test_run: *Run = b.addRunArtifact(cubyz_test);
         const cubyz_test_step: *Step = steps.check(
             "test-cubyz",
-            "The Cubyz port's voxel, terrain, inventory, persistence, and encrypted net tests",
+            "The Cubyz port's voxel, terrain, inventory, meshing, physics, persistence, and encrypted net tests",
             .{ .tier = .quick_tests },
         );
         cubyz_test_step.dependOn(&cubyz_test_run.step);
@@ -10718,6 +10739,26 @@ pub fn build(b: *std.Build) void {
             .link_libc = false,
             .link_libcpp = false,
         });
+        const cubyz_prof_opts_srv: *Options = b.addOptions();
+        cubyz_prof_opts_srv.addOption(bool, "profile_enabled", false);
+        const cubyz_profiler_srv_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/profiler.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_profiler_srv_mod.addImport("zm", zimrmath_mod);
+        cubyz_profiler_srv_mod.addOptions("build_options", cubyz_prof_opts_srv);
+        const cubyz_phys_srv_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/zimrphysics.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_phys_srv_mod.addImport("zm", zimrmath_mod);
+        cubyz_phys_srv_mod.addImport("profiler", cubyz_profiler_srv_mod);
         const cubyz_server_mod: *Module = b.createModule(.{
             .root_source_file = b.path("examples/cubyz/cubyz.zig"),
             .target = native_target,
@@ -10730,6 +10771,7 @@ pub fn build(b: *std.Build) void {
         cubyz_server_mod.addOptions("cubyz_opts", cubyz_server_opts);
         cubyz_server_mod.addImport("zm", zimrmath_mod);
         cubyz_server_mod.addImport("net_core", cubyz_net_core_srv_mod);
+        cubyz_server_mod.addImport("zimrphysics", cubyz_phys_srv_mod);
         const cubyz_server_exe: *Compile = b.addExecutable(.{
             .name = "cubyz-server",
             .root_module = cubyz_server_mod,
