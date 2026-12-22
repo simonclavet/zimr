@@ -1,6 +1,6 @@
 # robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-STATUS (Dec 22 2026, 09:30): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
+STATUS (Dec 22 2026, 09:45): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
 is built. THE RUN STARTS TONIGHT AT 23:00, on Simon's go, from scratch, to about 07:00.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
@@ -273,11 +273,14 @@ THE WHOLE
 4.8 WHAT IS WRITTEN, AND WHERE
 
     file                          whose     what
-    src/motion_matching.zig       Bob       an exact drag, and a facing that holds when he lies; a heap per controller,
-                                            so that threads can share one database; a search table per kind (running,
-                                            dance); forced stretches; the foot that steps; A START FROM A BODY: two
-                                            poses a frame apart, at the frame I name or the one its search finds, the
-                                            gap closed in the time I give
+    src/motion_matching.zig       Bob       its own plan, `motion_matching_better_plan.md`, 4.1 to 4.8: an exact drag,
+                                            and a facing that holds when he lies; the search's heap lent by the caller,
+                                            one a thread (0.5 MB over 73 minutes: one a controller would be 128 MB); a
+                                            search table per kind (running, dance), with ranges of a take that no search
+                                            may enter; forced stretches, one replaced by another at any moment, the
+                                            virtual control riding on the motion meanwhile; the foot that steps, never
+                                            during a stretch; A START FROM A BODY in two calls: the nearest frame and
+                                            the size of the gap, then the start, the gap closed in the time I give
     src/character_input.zig  NEW  Alex      the struct, and its 9 numbers for a policy: imports the math, nothing else
     src/matched_character.zig NEW Alex      the motion matching character of 4.2 on Bob's controller: its states, the 56
                                             segments, the search for a body that is down. No physics, no GPU: testable
@@ -328,7 +331,8 @@ PASSED ITS CHECKS, and the night runs the trial's own files. Nothing new enters 
     rung 3   starting again from the body where told the input alone; the condition of 4.5     the design
     rung 4   real stumbles as the answer to a shove                                            if there is time
 
-THE HOURS - my own estimates, builds of 6 minutes counted; Bob gave 45 to 55 minutes for four of his six pieces.
+THE HOURS - my own estimates, builds of 6 minutes counted. BOB'S, from Simon's go in its session: the drag, the heap,
+the tables and the stretches in 75 minutes, the foot that steps 40 later, the start from a body 45 after that.
 
     09:15   the decisions, one at a time; the go
     09:45   Bob: the drag, the heap, the tables, the stretches; then the foot that steps, the start from a body
@@ -391,8 +395,9 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
   * EVERYBODY LIES ON THE FLOOR in the first hours. The quarter of 4.4 holds it.
   * TOO MANY MOTIONS FOR EIGHT HOURS. The table shows which rows never improve; tomorrow's night drops or splits them.
   * THE STREAM IS JERKY WHERE IT BLENDS. Measured at 11:00, before anything trains on it.
-  * THE MACHINE: 15 GB of memory, one large build at a time. The database is about 250 MB for 73 minutes (by its row's
-    width). Windows Update is not paused, and the GPU's power cap is still unexplained.
+  * THE MACHINE: 15 GB of memory, one large build at a time. The database is about 350 MB for the 73 minutes of running
+    and 460 with the floor and the dance (1,330 bytes a frame, by Bob's count; 347,582 frames). Windows Update is not
+    paused, and the GPU's power cap is still unexplained.
   * THE DAY IS SHORT. The ladder is the answer: at any hour there is a rung to start from.
 
 ## 9. What Simon decides
@@ -429,9 +434,9 @@ Asked one at a time, the recommendation first.
   BOB                 `motion_matching.zig`, 4.8's first row, in its order. Its own page's builds after
                       Firstpersonphysics.
   CHARLIE2            free since 08:47: the lab's menu, from rung 1's code on.
-  FIRSTPERSONPHYSICS  its contact fix: in main this morning if Simon says so in its session, or out of the folder by
-                      09:45. Geno meets the floor alone (self_collision is off), and those contacts are the same to the
-                      bit with it and without.
+  FIRSTPERSONPHYSICS  its contact fix: tested, out of main's folder since 09:39, in main when Simon says so in its
+                      session. Geno meets the floor alone (self_collision is off), and those contacts are the same to
+                      the bit with it and without: the night does not need it.
   CHARLIE ASSETS      flow_player's recording, builds outside the day tests.
   THE MACHINE: the day tests (15:00, 17:30) and the trial (20:00) hold the GPU; no large build beside them.
 
@@ -469,3 +474,7 @@ Asked one at a time, the recommendation first.
   LANDED MEANWHILE: zbuild's fix (9085d2f5): on Windows a stopped build is stopped whole.
   BEFORE THAT: zimr_charlie be28fe90 in main (the six file-structs; lint starts again on Windows, green on main;
   the robot tests 1,463 passed on zimrphysics as of 1fd51fea).
+- Dec 22, 09:36 to 09:45: BOB'S PLAN READ, its 4.1 to 4.8 agreed, six requests sent (now in 4.8's first row).
+  MEASURED FOR IT: are our 60 frames a second 30 with one put in between? Not the plain middle: on four takes the worst
+  joint of a frame is 0.3 to 1.0 degree from the middle of its neighbours in the median, on the half that is nearer.
+  The stream keeps the 60.
