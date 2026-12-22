@@ -1,17 +1,20 @@
-//! Zero-global multiplayer protocol and cryptographic authentication for the Cubyz zimr port.
+//! Encrypted multiplayer wire protocol and cryptographic player identity (`examples/cubyz/net_protocol.zig`).
 //!
-//! Replaces Cubyz's global `key_collection.storage`, `clientReceiveList[256]`, and `libressl`/UDP
-//! globals with flat, explicit structs built directly on `zimr`'s clean-room `net_core` primitives
-//! (`SecureChannel`, `LocalChannelPair`, `UdpSocket`, `WebSocketServer`) and `std.crypto`.
+//! Built directly on `zimr`'s pure-Zig `net_core` (`SecureChannel`, `LocalChannelPair`,
+//! `WebSocketServer`) and Zig's `std.crypto`, replacing upstream's global packet dispatch tables
+//! and C TLS libraries with flat, explicit structs. Both WebGPU browser clients and native desktop
+//! clients talk to the exact same binary WebSocket server loop (`serveWebSocketPeer`).
 //!
-//! Handshake overview:
-//!   1. Cleartext `handshake_hello` exchange: both peers exchange ephemeral X25519 public keys and
-//!      derive directional `ChaCha20Poly1305` keys plus a canonical 32-byte SHA-256 `transcriptHash`.
-//!   2. Encrypted `handshake_auth` (client -> server): client sends its username, chosen signature
+//! How a connection comes up:
+//!   1. Cleartext `handshake_hello`: both sides trade ephemeral X25519 public keys and derive
+//!      directional ChaCha20-Poly1305 stream keys plus a shared 32-byte SHA-256 `transcriptHash`.
+//!   2. Encrypted `handshake_auth` (client -> server): the client sends its username, signature
 //!      algorithm (`ed25519`, `ecdsa_p256_sha256`, or post-quantum `mldsa44`), public key, and a
-//!      signature over `transcriptHash`, binding identity to this exact encrypted channel.
-//!   3. Encrypted `handshake_welcome` (server -> client): server assigns `player_id`, world seed,
-//!      and initial spawn coordinates. All subsequent gameplay packets flow over `SecureChannel`.
+//!      signature over `transcriptHash` -- binding the player's identity to this exact session.
+//!   3. Encrypted `handshake_welcome` (server -> client): the server registers the player in
+//!      `ServerWorld` and returns their `player_id`, `world_seed`, and spawn coordinates.
+//!      From there on, every chunk, block edit, position update, and chat message rides encrypted
+//!      inside `SecureChannel`.
 
 const std = @import("std");
 const cubyz_opts = @import("cubyz_opts");
@@ -44,13 +47,14 @@ pub const protocol_version: u32 = 1;
 pub const max_packet_payload_bytes: usize = 512 * 1024;
 pub const max_player_name_bytes: usize = 48;
 
-/// Signature algorithms supported for player account identity, matching Cubyz's three-key model
-/// so servers can migrate smoothly if one algorithm is ever deprecated.
+/// The three signature algorithms supported for player accounts, mirroring Cubyz's multi-key
+/// identity model so servers can transition smoothly if one algorithm is ever retired.
 pub const AccountKeyType = enum(u8) {
     ed25519 = 0,
     ecdsa_p256_sha256 = 1,
     mldsa44 = 2,
 
+    /// Exact wire length in bytes of an encoded public key for this algorithm.
     pub fn publicKeyEncodedLength(self: AccountKeyType) usize {
         return switch (self) {
             .ed25519 => Ed25519.PublicKey.encoded_length,
@@ -59,6 +63,7 @@ pub const AccountKeyType = enum(u8) {
         };
     }
 
+    /// Exact wire length in bytes of a detached signature for this algorithm.
     pub fn signatureEncodedLength(self: AccountKeyType) usize {
         return switch (self) {
             .ed25519 => Ed25519.Signature.encoded_length,
@@ -68,7 +73,9 @@ pub const AccountKeyType = enum(u8) {
     }
 };
 
-/// Decoded public key of any supported account signature algorithm.
+/// Decoded public key for any of the three supported account algorithms.
+/// Used on the server during `AuthenticatedSession.processClientAuthAndBuildWelcome` to verify the
+/// client's transcript signature before admitting them into `ServerWorld`.
 pub const AccountPublicKey = union(AccountKeyType) {
     ed25519: Ed25519.PublicKey,
     ecdsa_p256_sha256: EcdsaP256Sha256.PublicKey,
@@ -85,6 +92,7 @@ pub const AccountPublicKey = union(AccountKeyType) {
         SignatureMismatch,
     };
 
+    /// Parse raw public key bytes received inside `handshake_auth`, rejecting malformed encodings.
     pub fn decodeBytes(key_type: AccountKeyType, raw_bytes: []const u8) DecodeError!AccountPublicKey {
         if (raw_bytes.len != key_type.publicKeyEncodedLength()) {
             return error.InvalidKeyLength;
@@ -112,6 +120,7 @@ pub const AccountPublicKey = union(AccountKeyType) {
         };
     }
 
+    /// Serialize this public key into `out_buffer` for sending in `buildClientAuthFrame`.
     pub fn encodeBytes(self: AccountPublicKey, out_buffer: []u8) error{BufferTooSmall}![]u8 {
         const key_type: AccountKeyType = std.meta.activeTag(self);
         const needed: usize = key_type.publicKeyEncodedLength();
@@ -136,6 +145,8 @@ pub const AccountPublicKey = union(AccountKeyType) {
         return out_buffer[0..needed];
     }
 
+    /// Check that `signature_bytes` is a valid signature over `message` under this public key.
+    /// Called by `processClientAuthAndBuildWelcome` with `message = transcriptHash`.
     pub fn verifySignature(
         self: AccountPublicKey,
         message: []const u8,
@@ -169,8 +180,9 @@ pub const AccountPublicKey = union(AccountKeyType) {
     }
 };
 
-/// Explicit, zero-global owner of a player's three deterministic signing key pairs derived from
-/// an account phrase using Cubyz's salted 2,048-round SHA-512 key derivation function.
+/// A player's three deterministic signing key pairs derived from their account passphrase.
+/// Created by `ClientApp.beginRemoteServerConnect` (`cubyz.zig`) when connecting to a server,
+/// and wiped with `std.crypto.secureZero` on disconnect so private keys do not linger in RAM.
 pub const AccountKeyRing = struct {
     ed25519: Ed25519.KeyPair,
     ecdsa_p256_sha256: EcdsaP256Sha256.KeyPair,
@@ -186,58 +198,60 @@ pub const AccountKeyRing = struct {
 
     pub const DeriveError = Allocator.Error || error{KeyDerivationFailed};
 
+    /// Stretch `(account_phrase || salt)` through 2,048 streaming SHA-512 rounds without allocating
+    /// a temporary heap buffer, wiping intermediate stack digests before returning the 32-byte seed.
     fn deriveSeed32(
-        allocator: Allocator,
         account_phrase: []const u8,
         salt: []const u8,
-    ) Allocator.Error![32]u8 {
-        const salted: []u8 = try allocator.alloc(u8, account_phrase.len + salt.len);
-        defer {
-            std.crypto.secureZero(u8, salted);
-            allocator.free(salted);
-        }
-        @memcpy(salted[0..account_phrase.len], account_phrase);
-        @memcpy(salted[account_phrase.len..], salt);
-
+    ) [32]u8 {
         var digest: [64]u8 = undefined;
         defer std.crypto.secureZero(u8, &digest);
-        Sha512.hash(salted, &digest, .{});
+        var hasher: Sha512 = .init(.{});
+        hasher.update(account_phrase);
+        hasher.update(salt);
+        hasher.final(&digest);
 
+        var next_digest: [64]u8 = undefined;
+        defer std.crypto.secureZero(u8, &next_digest);
         var round: usize = 1;
         while (round < kdf_rounds) : (round += 1) {
-            var next_digest: [64]u8 = undefined;
             Sha512.hash(&digest, &next_digest, .{});
             digest = next_digest;
         }
         return digest[0..32].*;
     }
 
+    /// Deterministically derive Ed25519, ECDSA-P256, and post-quantum MLDSA44 key pairs from a
+    /// passphrase. Called by `ClientApp.beginRemoteServerConnect` (`cubyz.zig`) and smoke tests.
     pub fn initFromAccountPhrase(allocator: Allocator, account_phrase: []const u8) DeriveError!AccountKeyRing {
-        var ed_seed: [32]u8 = try deriveSeed32(allocator, account_phrase, ed25519_salt);
-        defer std.crypto.secureZero(u8, &ed_seed);
-        var ec_seed: [32]u8 = try deriveSeed32(allocator, account_phrase, ecdsa_salt);
-        defer std.crypto.secureZero(u8, &ec_seed);
-        var pq_seed: [32]u8 = try deriveSeed32(allocator, account_phrase, mldsa_salt);
-        defer std.crypto.secureZero(u8, &pq_seed);
+        _ = allocator;
+        var ed25519_seed: [32]u8 = deriveSeed32(account_phrase, ed25519_salt);
+        defer std.crypto.secureZero(u8, &ed25519_seed);
+        var ecdsa_seed: [32]u8 = deriveSeed32(account_phrase, ecdsa_salt);
+        defer std.crypto.secureZero(u8, &ecdsa_seed);
+        var mldsa_seed: [32]u8 = deriveSeed32(account_phrase, mldsa_salt);
+        defer std.crypto.secureZero(u8, &mldsa_seed);
 
-        const ed_pair: Ed25519.KeyPair = Ed25519.KeyPair.generateDeterministic(ed_seed) catch
+        const ed25519_key_pair: Ed25519.KeyPair = Ed25519.KeyPair.generateDeterministic(ed25519_seed) catch
             return error.KeyDerivationFailed;
-        const ec_pair: EcdsaP256Sha256.KeyPair = EcdsaP256Sha256.KeyPair.generateDeterministic(ec_seed) catch
+        const ecdsa_key_pair: EcdsaP256Sha256.KeyPair = EcdsaP256Sha256.KeyPair.generateDeterministic(ecdsa_seed) catch
             return error.KeyDerivationFailed;
-        const pq_pair: MLDSA44.KeyPair = MLDSA44.KeyPair.generateDeterministic(pq_seed) catch
+        const mldsa_key_pair: MLDSA44.KeyPair = MLDSA44.KeyPair.generateDeterministic(mldsa_seed) catch
             return error.KeyDerivationFailed;
 
         return .{
-            .ed25519 = ed_pair,
-            .ecdsa_p256_sha256 = ec_pair,
-            .mldsa44 = pq_pair,
+            .ed25519 = ed25519_key_pair,
+            .ecdsa_p256_sha256 = ecdsa_key_pair,
+            .mldsa44 = mldsa_key_pair,
         };
     }
 
+    /// Zero out all secret key material in memory. Called by `RemoteServerLink.disconnect` (`cubyz.zig`).
     pub fn deinit(self: *AccountKeyRing) void {
         std.crypto.secureZero(u8, asBytes(self));
     }
 
+    /// Extract the tagged public key matching `key_type` so `buildClientAuthFrame` can send it.
     pub fn publicKey(self: *const AccountKeyRing, key_type: AccountKeyType) AccountPublicKey {
         return switch (key_type) {
             .ed25519 => .{ .ed25519 = self.ed25519.public_key },
@@ -247,12 +261,12 @@ pub const AccountKeyRing = struct {
     }
 
     /// Sign `message` with `key_type` and write the encoded signature bytes into `out_buffer`.
-    /// Passing `noise_opt = null` produces deterministic signatures (ideal for reproducible tests).
+    /// Passing `signing_noise = null` makes signatures deterministic, which is handy in tests.
     pub fn signMessage(
         self: *const AccountKeyRing,
         key_type: AccountKeyType,
         message: []const u8,
-        noise_opt: ?[32]u8,
+        signing_noise: ?[32]u8,
         out_buffer: []u8,
     ) error{ BufferTooSmall, SigningFailed }![]u8 {
         const needed: usize = key_type.signatureEncodedLength();
@@ -261,21 +275,21 @@ pub const AccountKeyRing = struct {
         }
         switch (key_type) {
             .ed25519 => {
-                const sig: Ed25519.Signature = self.ed25519.sign(message, noise_opt) catch
+                const signature: Ed25519.Signature = self.ed25519.sign(message, signing_noise) catch
                     return error.SigningFailed;
-                const encoded: [Ed25519.Signature.encoded_length]u8 = sig.toBytes();
+                const encoded: [Ed25519.Signature.encoded_length]u8 = signature.toBytes();
                 @memcpy(out_buffer[0..encoded.len], &encoded);
             },
             .ecdsa_p256_sha256 => {
-                const sig: EcdsaP256Sha256.Signature = self.ecdsa_p256_sha256.sign(message, noise_opt) catch
+                const signature: EcdsaP256Sha256.Signature = self.ecdsa_p256_sha256.sign(message, signing_noise) catch
                     return error.SigningFailed;
-                const encoded: [EcdsaP256Sha256.Signature.encoded_length]u8 = sig.toBytes();
+                const encoded: [EcdsaP256Sha256.Signature.encoded_length]u8 = signature.toBytes();
                 @memcpy(out_buffer[0..encoded.len], &encoded);
             },
             .mldsa44 => {
-                const sig: MLDSA44.Signature = self.mldsa44.sign(message, noise_opt) catch
+                const signature: MLDSA44.Signature = self.mldsa44.sign(message, signing_noise) catch
                     return error.SigningFailed;
-                const encoded: [MLDSA44.Signature.encoded_length]u8 = sig.toBytes();
+                const encoded: [MLDSA44.Signature.encoded_length]u8 = signature.toBytes();
                 @memcpy(out_buffer[0..encoded.len], &encoded);
             },
         }
@@ -283,7 +297,8 @@ pub const AccountKeyRing = struct {
     }
 };
 
-/// Flat enum of every wire packet kind. Replaces Cubyz's runtime-registered 256-slot global table.
+/// Flat enum of every wire packet kind (1-byte tag at the front of every plaintext packet).
+/// Replaces upstream's runtime-registered 256-slot global dispatch table with an exhaustive switch.
 pub const ProtocolId = enum(u8) {
     handshake_hello = 1,
     handshake_auth = 2,
@@ -298,7 +313,8 @@ pub const ProtocolId = enum(u8) {
     disconnect = 11,
 };
 
-/// Simple little-endian binary writer backed by an explicit `ArrayList(u8)`.
+/// Minimal little-endian packet builder used for variable-length payloads (`handshake_auth`,
+/// `chunk_data`, and `chat_message`). Fixed-size packets write straight to stack arrays instead.
 pub const BinaryWriter = struct {
     bytes: ArrayList(u8) = .empty,
 
@@ -349,6 +365,7 @@ pub const BinaryWriter = struct {
         try self.bytes.appendSlice(allocator, data);
     }
 
+    /// Write a `u32le` byte count followed by `data`. Paired with `BinaryReader.readLenPrefixedBytes`.
     pub fn writeLenPrefixedBytes(
         self: *BinaryWriter,
         allocator: Allocator,
@@ -359,6 +376,7 @@ pub const BinaryWriter = struct {
         try self.bytes.appendSlice(allocator, data);
     }
 
+    /// Encode a 16-byte `ChunkPosition` `(world_x, world_y, world_z, voxel_size)`.
     pub fn writeChunkPos(
         self: *BinaryWriter,
         allocator: Allocator,
@@ -371,7 +389,8 @@ pub const BinaryWriter = struct {
     }
 };
 
-/// Bounds-checked little-endian binary reader over an immutable byte slice.
+/// Bounds-checked little-endian parser over an incoming packet slice.
+/// Every read fails gracefully with a `ReadError` instead of panicking on truncated network bytes.
 pub const BinaryReader = struct {
     data: []const u8,
     cursor: usize = 0,
@@ -426,6 +445,7 @@ pub const BinaryReader = struct {
         return slice;
     }
 
+    /// Read a `u32le`-prefixed byte slice, rejecting anything larger than `max_bytes`.
     pub fn readLenPrefixedBytes(self: *BinaryReader, max_bytes: usize) ReadError![]const u8 {
         const len_u32: u32 = try self.readLeInt(u32);
         const len: usize = @intCast(len_u32);
@@ -440,20 +460,33 @@ pub const BinaryReader = struct {
         return fromInt(EnumType, raw) orelse return error.InvalidEnumTag;
     }
 
+    /// Decode and strictly validate a `ChunkPosition` from untrusted network bytes.
+    /// Rejects non-power-of-two LOD scales and unaligned coordinates (e.g. `world_x = 7` at LOD 1)
+    /// so a misbehaving peer can never force the server to cache duplicate misaligned chunks.
     pub fn readChunkPos(self: *BinaryReader) ReadError!voxel.ChunkPosition {
-        const wx: i32 = try self.readLeInt(i32);
-        const wy: i32 = try self.readLeInt(i32);
-        const wz: i32 = try self.readLeInt(i32);
+        const world_x: i32 = try self.readLeInt(i32);
+        const world_y: i32 = try self.readLeInt(i32);
+        const world_z: i32 = try self.readLeInt(i32);
         const raw_voxel_size: u32 = try self.readLeInt(u32);
         const valid_voxel_size: bool = raw_voxel_size >= 1 and raw_voxel_size <= 32 and
             (raw_voxel_size & (raw_voxel_size - 1)) == 0;
         if (!valid_voxel_size) {
             return error.InvalidEnumTag;
         }
-        return .{ .world_x = wx, .world_y = wy, .world_z = wz, .voxel_size = @intCast(raw_voxel_size) };
+        const voxel_size_i32: i32 = @intCast(raw_voxel_size);
+        const chunk_span_mask: i32 = voxel.chunk_size * voxel_size_i32 - 1;
+        const is_chunk_aligned: bool =
+            (world_x & chunk_span_mask) == 0 and
+            (world_y & chunk_span_mask) == 0 and
+            (world_z & chunk_span_mask) == 0;
+        if (!is_chunk_aligned) {
+            return error.InvalidEnumTag;
+        }
+        return .{ .world_x = world_x, .world_y = world_y, .world_z = world_z, .voxel_size = @intCast(raw_voxel_size) };
     }
 };
 
+/// Linear state machine tracking where a peer is in the handshake lifecycle.
 pub const HandshakeState = enum(u8) {
     awaiting_hello = 0,
     awaiting_auth = 1,
@@ -462,6 +495,7 @@ pub const HandshakeState = enum(u8) {
     disconnected = 4,
 };
 
+/// Owned plaintext packet returned by `AuthenticatedSession.openPacket`. Caller must call `deinit`.
 pub const DecodedPacket = struct {
     protocol_id: ProtocolId,
     payload: []u8,
@@ -471,6 +505,7 @@ pub const DecodedPacket = struct {
     }
 };
 
+/// Server handshake parameters unpacked by the client in `processWelcomeFrame`.
 pub const WelcomeInfo = struct {
     player_id: u32,
     world_seed: u64,
@@ -478,23 +513,36 @@ pub const WelcomeInfo = struct {
     server_tick: u64,
 };
 
+/// Zero-copy view into a decrypted `.chunk_data` packet payload.
 pub const ChunkDataPacket = struct {
     pos: voxel.ChunkPosition,
     compressed_voxels: []const u8,
 };
 
+/// Decoded `.block_update` packet (sent both client -> server as an edit request and server -> client
+/// as an authoritative confirmation).
 pub const BlockUpdatePacket = struct {
     world_pos: [3]i32,
     block: voxel.Block,
 };
 
+/// Zero-copy view into a decrypted `.chat_message` payload (`sender_id == 0` means server reply).
 pub const ChatPacket = struct {
     sender_id: u32,
     message: []const u8,
 };
 
-/// Per-connection encrypted and authenticated protocol state. Owned explicitly by the caller
-/// (client or server peer list) with zero global state.
+/// Sanity guard for incoming `.player_state` coordinates so NaN or +/-infinity can never poison
+/// `ServerWorld.players` or trigger float-to-int panics downstream.
+fn isFinitePlayerCoord(coordinate: f64) bool {
+    const is_not_nan: bool = coordinate == coordinate;
+    const is_within_world_bounds: bool = coordinate >= -1.0e9 and coordinate <= 1.0e9;
+    return is_not_nan and is_within_world_bounds;
+}
+
+/// Per-connection encrypted protocol state machine.
+/// Held inside `RemoteServerLink` on the client (`cubyz.zig`) and on the stack of
+/// `serveWebSocketPeer` on the dedicated server. Carries zero global state.
 pub const AuthenticatedSession = struct {
     role: net_core.SecureChannel.Role,
     state: HandshakeState = .awaiting_hello,
@@ -518,8 +566,15 @@ pub const AuthenticatedSession = struct {
         EmptyPacket,
         UnknownProtocolId,
         CryptoError,
+        InvalidBlockType,
+        InvalidPlayerPosition,
+        InvalidUtf8Message,
+        UnexpectedFrameKind,
     } || BinaryReader.ReadError || AccountPublicKey.DecodeError || AccountPublicKey.VerifyError || Allocator.Error;
 
+    /// Start a new unauthenticated session with a fresh 32-byte ephemeral X25519 seed.
+    /// Called by `ClientApp.beginRemoteServerConnect` (using OS/WASI CSPRNG bytes) and by
+    /// `serveWebSocketPeer` for each accepted connection.
     pub fn init(role: net_core.SecureChannel.Role, ephemeral_secret_seed: [32]u8) AuthenticatedSession {
         return .{
             .role = role,
@@ -528,33 +583,34 @@ pub const AuthenticatedSession = struct {
         };
     }
 
+    /// Return the authenticated peer's username (populated on the server once `handshake_auth` passes).
     pub fn peerName(self: *const AuthenticatedSession) []const u8 {
         return self.peer_name_buf[0..self.peer_name_len];
     }
 
-    /// Build the cleartext `handshake_hello` frame containing protocol version, sender role, and
-    /// our ephemeral X25519 public key.
+    /// Step 1 (both sides): pack our cleartext `handshake_hello` containing `protocol_version`,
+    /// our role (`.client` or `.server`), and our 32-byte ephemeral X25519 public key.
+    /// Called by `ClientApp.pollRemoteServerLink` right after WebSocket open and by `serveWebSocketPeer`.
     pub fn buildHelloFrame(self: *AuthenticatedSession, allocator: Allocator) Allocator.Error![]u8 {
-        var writer: BinaryWriter = .{};
-        errdefer writer.deinit(allocator);
-        try writer.writeU8(allocator, @backingInt(ProtocolId.handshake_hello));
-        try writer.writeLeInt(allocator, u32, protocol_version);
-        try writer.writeU8(allocator, @backingInt(self.role));
-        try writer.writeSlice(allocator, &self.channel.local_public_key);
-        const frame: []u8 = try writer.bytes.toOwnedSlice(allocator);
+        const frame: []u8 = try allocator.alloc(u8, 1 + 4 + 1 + 32);
+        frame[0] = @backingInt(ProtocolId.handshake_hello);
+        writeInt(u32, frame[1..5], protocol_version, .little);
+        frame[5] = @backingInt(self.role);
+        @memcpy(frame[6..38], &self.channel.local_public_key);
         self.bytes_sent += frame.len;
         self.packets_sent += 1;
         return frame;
     }
 
-    /// Consume the peer's cleartext `handshake_hello` frame and complete X25519 key derivation.
+    /// Step 1 receive (both sides): verify the peer's protocol version and opposite role, then finish
+    /// X25519 key agreement so `self.channel` is ready for ChaCha20-Poly1305 encryption.
     pub fn processHelloFrame(self: *AuthenticatedSession, frame: []const u8) ProtocolError!void {
         if (self.state != .awaiting_hello) {
             return error.WrongHandshakeState;
         }
         var reader: BinaryReader = .init(frame);
-        const proto: ProtocolId = try reader.readEnum(ProtocolId);
-        if (proto != .handshake_hello) {
+        const protocol_id: ProtocolId = try reader.readEnum(ProtocolId);
+        if (protocol_id != .handshake_hello) {
             return error.WrongHandshakeState;
         }
         const remote_version: u32 = try reader.readLeInt(u32);
@@ -566,9 +622,9 @@ pub const AuthenticatedSession = struct {
         if (roles_match) {
             return error.InvalidRole;
         }
-        const pk_slice: []const u8 = try reader.readSlice(32);
-        const peer_pk: [32]u8 = pk_slice[0..32].*;
-        self.channel.completeHandshake(peer_pk) catch return error.CryptoError;
+        const peer_public_key_slice: []const u8 = try reader.readSlice(32);
+        const peer_public_key: [32]u8 = peer_public_key_slice[0..32].*;
+        self.channel.completeHandshake(peer_public_key) catch return error.CryptoError;
 
         self.bytes_received += frame.len;
         self.packets_received += 1;
@@ -578,7 +634,9 @@ pub const AuthenticatedSession = struct {
         };
     }
 
-    /// Seal an arbitrary `(protocol_id, payload)` pair inside an authenticated `ChaCha20Poly1305` frame.
+    /// Encrypt and authenticate `(protocol_id || payload)` using `ChaCha20Poly1305`.
+    /// Small packets (`<= 511 B` -- position updates, block edits, chunk requests) stage plaintext on
+    /// the stack to avoid a second heap allocation per packet.
     pub fn sealPacket(
         self: *AuthenticatedSession,
         allocator: Allocator,
@@ -588,20 +646,32 @@ pub const AuthenticatedSession = struct {
         if (!self.channel.handshake_complete) {
             return error.HandshakeNotComplete;
         }
-        const plaintext: []u8 = try allocator.alloc(u8, 1 + payload.len);
-        defer allocator.free(plaintext);
-        plaintext[0] = @backingInt(protocol_id);
-        @memcpy(plaintext[1..], payload);
-
-        const out_frame: []u8 = try allocator.alloc(u8, plaintext.len + net_core.SecureChannel.frame_overhead);
+        const plaintext_len: usize = 1 + payload.len;
+        const out_frame: []u8 = try allocator.alloc(u8, plaintext_len + net_core.SecureChannel.frame_overhead);
         errdefer allocator.free(out_frame);
-        const sealed: []const u8 = self.channel.sealFrame(plaintext, out_frame) catch return error.CryptoError;
+
+        var stack_plaintext_buf: [512]u8 = undefined;
+        const sealed: []const u8 = if (plaintext_len <= stack_plaintext_buf.len) blk: {
+            stack_plaintext_buf[0] = @backingInt(protocol_id);
+            @memcpy(stack_plaintext_buf[1..plaintext_len], payload);
+            break :blk self.channel.sealFrame(stack_plaintext_buf[0..plaintext_len], out_frame) catch
+                return error.CryptoError;
+        } else blk: {
+            const heap_plaintext: []u8 = try allocator.alloc(u8, plaintext_len);
+            defer allocator.free(heap_plaintext);
+            heap_plaintext[0] = @backingInt(protocol_id);
+            @memcpy(heap_plaintext[1..], payload);
+            break :blk self.channel.sealFrame(heap_plaintext, out_frame) catch return error.CryptoError;
+        };
         self.bytes_sent += sealed.len;
         self.packets_sent += 1;
         return out_frame;
     }
 
-    /// Open an authenticated `ChaCha20Poly1305` frame and return its owned `(protocol_id, payload)`.
+    /// Authenticate and decrypt an incoming `ChaCha20Poly1305` frame into an owned `DecodedPacket`.
+    /// Enforces both minimum tag overhead and `max_packet_payload_bytes` before allocating.
+    /// Called on every post-hello frame by both `ClientApp.pollRemoteServerLink` and
+    /// `handleServerGameplayFrame`.
     pub fn openPacket(
         self: *AuthenticatedSession,
         allocator: Allocator,
@@ -610,26 +680,33 @@ pub const AuthenticatedSession = struct {
         if (!self.channel.handshake_complete) {
             return error.HandshakeNotComplete;
         }
-        if (frame.len < net_core.SecureChannel.frame_overhead + 1) {
+        const min_frame_bytes: usize = net_core.SecureChannel.frame_overhead + 1;
+        if (frame.len < min_frame_bytes) {
             return error.EmptyPacket;
+        }
+        const max_frame_bytes: usize = max_packet_payload_bytes + net_core.SecureChannel.frame_overhead + 1;
+        if (frame.len > max_frame_bytes) {
+            return error.PayloadTooLarge;
         }
         const max_plain_len: usize = frame.len - net_core.SecureChannel.frame_overhead;
         const plain_buf: []u8 = try allocator.alloc(u8, max_plain_len);
         defer allocator.free(plain_buf);
 
-        const opened: []const u8 = self.channel.openFrame(frame, plain_buf) catch return error.CryptoError;
-        if (opened.len == 0) {
+        const opened_bytes: []const u8 = self.channel.openFrame(frame, plain_buf) catch return error.CryptoError;
+        if (opened_bytes.len == 0) {
             return error.EmptyPacket;
         }
-        const proto: ProtocolId = fromInt(ProtocolId, opened[0]) orelse return error.UnknownProtocolId;
-        const payload_copy: []u8 = try allocator.dupe(u8, opened[1..]);
+        const protocol_id: ProtocolId = fromInt(ProtocolId, opened_bytes[0]) orelse return error.UnknownProtocolId;
+        const payload_copy: []u8 = try allocator.dupe(u8, opened_bytes[1..]);
 
         self.bytes_received += frame.len;
         self.packets_received += 1;
-        return .{ .protocol_id = proto, .payload = payload_copy };
+        return .{ .protocol_id = protocol_id, .payload = payload_copy };
     }
 
-    /// Client step: build encrypted `handshake_auth` signing `SecureChannel.transcriptHash()`.
+    /// Step 2 (client): sign the channel's `transcriptHash()` with the chosen account key (usually
+    /// post-quantum `.mldsa44`) and seal the resulting `handshake_auth` frame.
+    /// Called by `ClientApp.pollRemoteServerLink` (`cubyz.zig`) right after `processHelloFrame`.
     pub fn buildClientAuthFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
@@ -641,27 +718,33 @@ pub const AuthenticatedSession = struct {
         if (self.role != .client or self.state != .awaiting_welcome) {
             return error.WrongHandshakeState;
         }
-        const transcript: [32]u8 = self.channel.transcriptHash() orelse return error.HandshakeNotComplete;
+        const transcript_hash: [32]u8 = self.channel.transcriptHash() orelse return error.HandshakeNotComplete;
 
-        var pk_buf: [MLDSA44.PublicKey.encoded_length]u8 = undefined;
-        const pk_bytes: []u8 = key_ring.publicKey(key_type).encodeBytes(&pk_buf) catch return error.CryptoError;
-
-        var sig_buf: [MLDSA44.Signature.encoded_length]u8 = undefined;
-        const sig_bytes: []u8 = key_ring.signMessage(key_type, &transcript, signing_noise, &sig_buf) catch
+        var public_key_buf: [MLDSA44.PublicKey.encoded_length]u8 = undefined;
+        const public_key_bytes: []u8 = key_ring.publicKey(key_type).encodeBytes(&public_key_buf) catch
             return error.CryptoError;
+
+        var signature_buf: [MLDSA44.Signature.encoded_length]u8 = undefined;
+        const signature_bytes: []u8 = key_ring.signMessage(
+            key_type,
+            &transcript_hash,
+            signing_noise,
+            &signature_buf,
+        ) catch return error.CryptoError;
 
         var writer: BinaryWriter = .{};
         defer writer.deinit(allocator);
         try writer.writeLenPrefixedBytes(allocator, player_name);
         try writer.writeU8(allocator, @backingInt(key_type));
-        try writer.writeLenPrefixedBytes(allocator, pk_bytes);
-        try writer.writeLenPrefixedBytes(allocator, sig_bytes);
+        try writer.writeLenPrefixedBytes(allocator, public_key_bytes);
+        try writer.writeLenPrefixedBytes(allocator, signature_bytes);
 
         return self.sealPacket(allocator, .handshake_auth, writer.bytes.items);
     }
 
-    /// Server step: verify encrypted `handshake_auth` signature against `transcriptHash()`,
-    /// register the player in `world`, and return the encrypted `handshake_welcome` frame.
+    /// Step 2 (server): decrypt `handshake_auth`, validate UTF-8 username and signature against
+    /// `transcriptHash()`, admit the player into `world`, and return the encrypted `handshake_welcome`.
+    /// Called by `serveWebSocketPeer` before entering the live gameplay loop.
     pub fn processClientAuthAndBuildWelcome(
         self: *AuthenticatedSession,
         allocator: Allocator,
@@ -686,12 +769,12 @@ pub const AuthenticatedSession = struct {
             return error.InvalidUtf8Name;
         }
         const key_type: AccountKeyType = try reader.readEnum(AccountKeyType);
-        const pk_bytes: []const u8 = try reader.readLenPrefixedBytes(MLDSA44.PublicKey.encoded_length);
-        const sig_bytes: []const u8 = try reader.readLenPrefixedBytes(MLDSA44.Signature.encoded_length);
+        const public_key_bytes: []const u8 = try reader.readLenPrefixedBytes(MLDSA44.PublicKey.encoded_length);
+        const signature_bytes: []const u8 = try reader.readLenPrefixedBytes(MLDSA44.Signature.encoded_length);
 
-        const decoded_pk: AccountPublicKey = try .decodeBytes(key_type, pk_bytes);
-        const transcript: [32]u8 = self.channel.transcriptHash() orelse return error.HandshakeNotComplete;
-        try decoded_pk.verifySignature(&transcript, sig_bytes);
+        const decoded_public_key: AccountPublicKey = try .decodeBytes(key_type, public_key_bytes);
+        const transcript_hash: [32]u8 = self.channel.transcriptHash() orelse return error.HandshakeNotComplete;
+        try decoded_public_key.verifySignature(&transcript_hash, signature_bytes);
 
         const player: *world_sim.PlayerRecord = try world.addPlayer(name_slice);
         @memcpy(self.peer_name_buf[0..name_slice.len], name_slice);
@@ -700,18 +783,19 @@ pub const AuthenticatedSession = struct {
         self.peer_key_type = key_type;
         self.state = .authenticated;
 
-        var writer: BinaryWriter = .{};
-        defer writer.deinit(allocator);
-        try writer.writeLeInt(allocator, u32, player.id);
-        try writer.writeLeInt(allocator, u64, world.world_seed);
-        try writer.writeF64(allocator, player.position[0]);
-        try writer.writeF64(allocator, player.position[1]);
-        try writer.writeF64(allocator, player.position[2]);
-        try writer.writeLeInt(allocator, u64, world.tick_count);
-        return self.sealPacket(allocator, .handshake_welcome, writer.bytes.items);
+        var payload_buf: [4 + 8 + 24 + 8]u8 = undefined;
+        writeInt(u32, payload_buf[0..4], player.id, .little);
+        writeInt(u64, payload_buf[4..12], world.world_seed, .little);
+        writeInt(u64, payload_buf[12..20], @bitCast(player.position[0]), .little);
+        writeInt(u64, payload_buf[20..28], @bitCast(player.position[1]), .little);
+        writeInt(u64, payload_buf[28..36], @bitCast(player.position[2]), .little);
+        writeInt(u64, payload_buf[36..44], world.tick_count, .little);
+        return self.sealPacket(allocator, .handshake_welcome, &payload_buf);
     }
 
-    /// Client step: consume encrypted `handshake_welcome` and transition to `.authenticated`.
+    /// Step 3 (client): unpack the server's encrypted `handshake_welcome` and flip state to
+    /// `.authenticated`. Called by `ClientApp.pollRemoteServerLink` (`cubyz.zig`) to boot the local
+    /// mirror world with the server's seed.
     pub fn processWelcomeFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
@@ -726,7 +810,7 @@ pub const AuthenticatedSession = struct {
             return error.WrongHandshakeState;
         }
         var reader: BinaryReader = .init(packet.payload);
-        const info: WelcomeInfo = .{
+        const welcome_info: WelcomeInfo = .{
             .player_id = try reader.readLeInt(u32),
             .world_seed = try reader.readLeInt(u64),
             .spawn_pos = .{
@@ -736,37 +820,44 @@ pub const AuthenticatedSession = struct {
             },
             .server_tick = try reader.readLeInt(u64),
         };
-        self.peer_player_id = info.player_id;
+        self.peer_player_id = welcome_info.player_id;
         self.state = .authenticated;
-        return info;
+        return welcome_info;
     }
 
+    /// Build an encrypted `.chunk_request` asking the server to stream one 32x32x32 chunk.
+    /// Called by `ClientApp.pollRemoteServerLink` (`cubyz.zig`) after receiving welcome.
     pub fn buildChunkRequestFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
-        pos: voxel.ChunkPosition,
+        chunk_pos: voxel.ChunkPosition,
     ) ProtocolError![]u8 {
-        var writer: BinaryWriter = .{};
-        defer writer.deinit(allocator);
-        try writer.writeChunkPos(allocator, pos);
-        return self.sealPacket(allocator, .chunk_request, writer.bytes.items);
+        var payload_buf: [16]u8 = undefined;
+        writeInt(i32, payload_buf[0..4], chunk_pos.world_x, .little);
+        writeInt(i32, payload_buf[4..8], chunk_pos.world_y, .little);
+        writeInt(i32, payload_buf[8..12], chunk_pos.world_z, .little);
+        writeInt(u32, payload_buf[12..16], chunk_pos.voxel_size, .little);
+        return self.sealPacket(allocator, .chunk_request, &payload_buf);
     }
 
+    /// Build an encrypted `.block_update` frame for one world block edit.
+    /// Sent client -> server by `ClientApp.stepPlayerAndWorldInteractions` on break/place, and
+    /// echoed back server -> client by `handleServerGameplayFrame` with the authoritative block.
     pub fn buildBlockUpdateFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
         world_pos: [3]i32,
         block: voxel.Block,
     ) ProtocolError![]u8 {
-        var writer: BinaryWriter = .{};
-        defer writer.deinit(allocator);
-        try writer.writeLeInt(allocator, i32, world_pos[0]);
-        try writer.writeLeInt(allocator, i32, world_pos[1]);
-        try writer.writeLeInt(allocator, i32, world_pos[2]);
-        try writer.writeLeInt(allocator, u32, @bitCast(block));
-        return self.sealPacket(allocator, .block_update, writer.bytes.items);
+        var payload_buf: [16]u8 = undefined;
+        writeInt(i32, payload_buf[0..4], world_pos[0], .little);
+        writeInt(i32, payload_buf[4..8], world_pos[1], .little);
+        writeInt(i32, payload_buf[8..12], world_pos[2], .little);
+        writeInt(u32, payload_buf[12..16], @bitCast(block), .little);
+        return self.sealPacket(allocator, .block_update, &payload_buf);
     }
 
+    /// Build an encrypted `.chat_message` frame (also carries `/` slash commands to the server).
     pub fn buildChatFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
@@ -780,19 +871,22 @@ pub const AuthenticatedSession = struct {
         return self.sealPacket(allocator, .chat_message, writer.bytes.items);
     }
 
+    /// Build an encrypted `.player_state` packet carrying the player's `f64` world position.
+    /// Sent at 10 Hz by `ClientApp.pollRemoteServerLink` (`cubyz.zig`) while connected.
     pub fn buildPlayerStateFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
         world_pos: [3]f64,
     ) ProtocolError![]u8 {
-        var writer: BinaryWriter = .{};
-        defer writer.deinit(allocator);
-        try writer.writeF64(allocator, world_pos[0]);
-        try writer.writeF64(allocator, world_pos[1]);
-        try writer.writeF64(allocator, world_pos[2]);
-        return self.sealPacket(allocator, .player_state, writer.bytes.items);
+        var payload_buf: [24]u8 = undefined;
+        writeInt(u64, payload_buf[0..8], @bitCast(world_pos[0]), .little);
+        writeInt(u64, payload_buf[8..16], @bitCast(world_pos[1]), .little);
+        writeInt(u64, payload_buf[16..24], @bitCast(world_pos[2]), .little);
+        return self.sealPacket(allocator, .player_state, &payload_buf);
     }
 
+    /// Build a clean encrypted `.disconnect` notice sent by `RemoteServerLink.disconnect` (`cubyz.zig`)
+    /// so the server releases the player right away instead of waiting for TCP timeout.
     pub fn buildDisconnectFrame(
         self: *AuthenticatedSession,
         allocator: Allocator,
@@ -800,32 +894,38 @@ pub const AuthenticatedSession = struct {
         return self.sealPacket(allocator, .disconnect, &.{});
     }
 
+    /// Decode a `.chunk_data` payload received by `ClientApp.pollRemoteServerLink` (`cubyz.zig`).
     pub fn decodeChunkDataPayload(payload: []const u8) BinaryReader.ReadError!ChunkDataPacket {
         var reader: BinaryReader = .init(payload);
-        const pos: voxel.ChunkPosition = try reader.readChunkPos();
-        const compressed: []const u8 = try reader.readLenPrefixedBytes(max_packet_payload_bytes);
-        return .{ .pos = pos, .compressed_voxels = compressed };
+        const chunk_pos: voxel.ChunkPosition = try reader.readChunkPos();
+        const compressed_voxels: []const u8 = try reader.readLenPrefixedBytes(max_packet_payload_bytes);
+        return .{ .pos = chunk_pos, .compressed_voxels = compressed_voxels };
     }
 
+    /// Decode a `.block_update` payload (used on both client and server sides).
     pub fn decodeBlockUpdatePayload(payload: []const u8) BinaryReader.ReadError!BlockUpdatePacket {
         var reader: BinaryReader = .init(payload);
-        const wx: i32 = try reader.readLeInt(i32);
-        const wy: i32 = try reader.readLeInt(i32);
-        const wz: i32 = try reader.readLeInt(i32);
+        const world_x: i32 = try reader.readLeInt(i32);
+        const world_y: i32 = try reader.readLeInt(i32);
+        const world_z: i32 = try reader.readLeInt(i32);
         const raw_block: u32 = try reader.readLeInt(u32);
-        return .{ .world_pos = .{ wx, wy, wz }, .block = @bitCast(raw_block) };
+        return .{ .world_pos = .{ world_x, world_y, world_z }, .block = @bitCast(raw_block) };
     }
 
+    /// Decode a `.chat_message` payload (capped at 4 KiB per message).
     pub fn decodeChatPayload(payload: []const u8) BinaryReader.ReadError!ChatPacket {
         var reader: BinaryReader = .init(payload);
         const sender_id: u32 = try reader.readLeInt(u32);
-        const msg: []const u8 = try reader.readLenPrefixedBytes(4096);
-        return .{ .sender_id = sender_id, .message = msg };
+        const message: []const u8 = try reader.readLenPrefixedBytes(4096);
+        return .{ .sender_id = sender_id, .message = message };
     }
 };
 
-/// Server-side dispatch for an authenticated client packet. Appends zero or more encrypted reply
-/// frames (caller owns every slice) into `out_replies`.
+/// Authoritative server-side packet router called by `serveWebSocketPeer` (live server) and
+/// `runHeadlessSmoke` (`cubyz.zig`) for every encrypted client frame after authentication.
+/// Validates untrusted fields (chunk alignment, block type bounds, finite player coords, valid UTF-8)
+/// before touching `world`, then appends zero or more encrypted reply frames into `out_replies`
+/// (caller owns and frees every slice).
 pub fn handleServerGameplayFrame(
     allocator: Allocator,
     session: *AuthenticatedSession,
@@ -843,64 +943,87 @@ pub fn handleServerGameplayFrame(
     switch (packet.protocol_id) {
         .chunk_request => {
             var reader: BinaryReader = .init(packet.payload);
-            const pos: voxel.ChunkPosition = try reader.readChunkPos();
-            const chunk_ptr: *voxel.Chunk = try world.getOrGenerateChunk(vfs, pos);
-            const compressed: []u8 = try chunk_ptr.voxels.serializeCompressed(allocator);
-            defer allocator.free(compressed);
+            const chunk_pos: voxel.ChunkPosition = try reader.readChunkPos();
+            const chunk_ptr: *voxel.Chunk = try world.getOrGenerateChunk(vfs, chunk_pos);
+            const compressed_voxels: []u8 = try chunk_ptr.voxels.serializeCompressed(allocator);
+            defer allocator.free(compressed_voxels);
 
             var writer: BinaryWriter = .{};
             defer writer.deinit(allocator);
-            try writer.writeChunkPos(allocator, pos);
-            try writer.writeLenPrefixedBytes(allocator, compressed);
-            const reply: []u8 = try session.sealPacket(allocator, .chunk_data, writer.bytes.items);
-            try out_replies.append(allocator, reply);
+            try writer.writeChunkPos(allocator, chunk_pos);
+            try writer.writeLenPrefixedBytes(allocator, compressed_voxels);
+            const reply_frame: []u8 = try session.sealPacket(allocator, .chunk_data, writer.bytes.items);
+            try out_replies.append(allocator, reply_frame);
         },
         .block_update => {
-            const upd: BlockUpdatePacket = try AuthenticatedSession.decodeBlockUpdatePayload(packet.payload);
-            try world.setBlock(vfs, upd.world_pos[0], upd.world_pos[1], upd.world_pos[2], upd.block);
-            const confirmed: voxel.Block = world.getLoadedBlock(
-                upd.world_pos[0],
-                upd.world_pos[1],
-                upd.world_pos[2],
-            ) orelse upd.block;
-            const reply: []u8 = try session.buildBlockUpdateFrame(allocator, upd.world_pos, confirmed);
-            try out_replies.append(allocator, reply);
+            const block_update: BlockUpdatePacket = try AuthenticatedSession.decodeBlockUpdatePayload(packet.payload);
+            const valid_block_type: bool = block_update.block.typ < world.block_registry.specs.items.len;
+            if (!valid_block_type) {
+                return error.InvalidBlockType;
+            }
+            try world.setBlock(
+                vfs,
+                block_update.world_pos[0],
+                block_update.world_pos[1],
+                block_update.world_pos[2],
+                block_update.block,
+            );
+            const confirmed_block: voxel.Block = world.getLoadedBlock(
+                block_update.world_pos[0],
+                block_update.world_pos[1],
+                block_update.world_pos[2],
+            ) orelse block_update.block;
+            const reply_frame: []u8 = try session.buildBlockUpdateFrame(
+                allocator,
+                block_update.world_pos,
+                confirmed_block,
+            );
+            try out_replies.append(allocator, reply_frame);
         },
         .player_state => {
             var reader: BinaryReader = .init(packet.payload);
-            const px: f64 = try reader.readF64();
-            const py: f64 = try reader.readF64();
-            const pz: f64 = try reader.readF64();
+            const player_x: f64 = try reader.readF64();
+            const player_y: f64 = try reader.readF64();
+            const player_z: f64 = try reader.readF64();
+            const coords_valid: bool =
+                isFinitePlayerCoord(player_x) and isFinitePlayerCoord(player_y) and isFinitePlayerCoord(player_z);
+            if (!coords_valid) {
+                return error.InvalidPlayerPosition;
+            }
             for (world.players.items) |*player| {
                 if (player.id == session.peer_player_id) {
-                    player.position = .{ px, py, pz };
+                    player.position = .{ player_x, player_y, player_z };
                     break;
                 }
             }
         },
         .chat_message => {
             const chat: ChatPacket = try AuthenticatedSession.decodeChatPayload(packet.payload);
+            if (!std.unicode.utf8ValidateSlice(chat.message)) {
+                return error.InvalidUtf8Message;
+            }
             const is_slash_command: bool = chat.message.len > 0 and chat.message[0] == '/';
             if (is_slash_command) {
-                var player_index: usize = 0;
-                for (world.players.items, 0..) |player, idx| {
+                var maybe_player_index: ?usize = null;
+                for (world.players.items, 0..) |player, player_index| {
                     if (player.id == session.peer_player_id) {
-                        player_index = idx;
+                        maybe_player_index = player_index;
                         break;
                     }
                 }
+                const target_player_index: usize = maybe_player_index orelse world.players.items.len;
                 var reply_buf: [256]u8 = undefined;
-                const reply_text: []const u8 = world.executeCommand(player_index, chat.message, &reply_buf);
-                const reply: []u8 = try session.buildChatFrame(allocator, 0, reply_text);
-                try out_replies.append(allocator, reply);
+                const reply_text: []const u8 = world.executeCommand(target_player_index, chat.message, &reply_buf);
+                const reply_frame: []u8 = try session.buildChatFrame(allocator, 0, reply_text);
+                try out_replies.append(allocator, reply_frame);
             } else {
-                const echo: []u8 = try session.buildChatFrame(allocator, session.peer_player_id, chat.message);
-                try out_replies.append(allocator, echo);
+                const echo_frame: []u8 = try session.buildChatFrame(allocator, session.peer_player_id, chat.message);
+                try out_replies.append(allocator, echo_frame);
             }
         },
         .keepalive => {
-            const reply: []u8 = try session.sealPacket(allocator, .keepalive, packet.payload);
-            try out_replies.append(allocator, reply);
+            const reply_frame: []u8 = try session.sealPacket(allocator, .keepalive, packet.payload);
+            try out_replies.append(allocator, reply_frame);
         },
         .disconnect => {
             session.state = .disconnected;
@@ -911,7 +1034,7 @@ pub fn handleServerGameplayFrame(
     }
 }
 
-/// Summary returned when a live `WebSocketPeer` session disconnects cleanly.
+/// Traffic and player summary returned by `serveWebSocketPeer` once a peer disconnects.
 pub const PeerSessionSummary = struct {
     player_id: u32 = 0,
     packets_received: u64 = 0,
@@ -920,8 +1043,10 @@ pub const PeerSessionSummary = struct {
     bytes_sent: u64 = 0,
 };
 
-/// Serve one accepted binary WebSocket peer (`WebGPU` browser or native client) through the
-/// complete X25519 + ChaCha20-Poly1305 + Ed25519/ECDSA/MLDSA44 handshake and gameplay loop.
+/// Run the full lifecycle of one accepted binary WebSocket client (browser WebGPU or native):
+/// X25519 hello -> encrypted Ed25519/ECDSA/MLDSA44 auth -> welcome -> live gameplay loop.
+/// Called by `runWebSocketServer` in `cubyz.zig` (`cubyz-server --listen`) for each incoming peer.
+/// Always removes the player from `world` via `defer` when the connection drops or errors out.
 pub fn serveWebSocketPeer(
     allocator: Allocator,
     io: Io,
@@ -934,48 +1059,55 @@ pub fn serveWebSocketPeer(
     const recv_buf: []u8 = try allocator.alloc(u8, max_packet_payload_bytes + 4096);
     defer allocator.free(recv_buf);
 
-    // Step 1: Receive client's cleartext `handshake_hello`, reply with server's `handshake_hello`.
-    const hello_msg: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
-    if (hello_msg.kind == .closed) {
+    // 1. Trade cleartext X25519 hellos to establish the encrypted channel.
+    const hello_message: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
+    if (hello_message.kind == .closed) {
         return .{};
     }
-    try session.processHelloFrame(hello_msg.payload);
-    const server_hello: []u8 = try session.buildHelloFrame(allocator);
-    defer allocator.free(server_hello);
-    try peer.writeBinary(io, server_hello);
+    if (hello_message.kind != .binary) {
+        return error.UnexpectedFrameKind;
+    }
+    try session.processHelloFrame(hello_message.payload);
+    const server_hello_frame: []u8 = try session.buildHelloFrame(allocator);
+    defer allocator.free(server_hello_frame);
+    try peer.writeBinary(io, server_hello_frame);
 
-    // Step 2: Receive encrypted `handshake_auth`, verify transcript signature, send `handshake_welcome`.
-    const auth_msg: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
-    if (auth_msg.kind == .closed) {
+    // 2. Verify the client's encrypted transcript signature and welcome them into the world.
+    const auth_message: net_core.WebSocketPeer.ReceivedMessage = try peer.readMessage(io, recv_buf);
+    if (auth_message.kind == .closed) {
         return .{};
     }
-    const welcome_frame: []u8 = try session.processClientAuthAndBuildWelcome(allocator, auth_msg.payload, world);
+    if (auth_message.kind != .binary) {
+        return error.UnexpectedFrameKind;
+    }
+    const welcome_frame: []u8 = try session.processClientAuthAndBuildWelcome(allocator, auth_message.payload, world);
     defer allocator.free(welcome_frame);
+    defer world.removePlayer(session.peer_player_id);
     try peer.writeBinary(io, welcome_frame);
 
-    // Step 3: Continuous encrypted binary WebSocket gameplay loop.
+    // 3. Pump encrypted gameplay frames until the client disconnects or sends a malformed frame.
     var replies: ArrayList([]u8) = .empty;
-    defer {
-        for (replies.items) |buf| {
-            allocator.free(buf);
-        }
-        replies.deinit(allocator);
-    }
+    defer replies.deinit(allocator);
 
     while (session.state == .authenticated) {
-        const msg: net_core.WebSocketPeer.ReceivedMessage = peer.readMessage(io, recv_buf) catch break;
-        if (msg.kind == .closed) {
+        const incoming_message: net_core.WebSocketPeer.ReceivedMessage = peer.readMessage(io, recv_buf) catch break;
+        if (incoming_message.kind == .closed) {
             break;
         }
-        if (msg.payload.len == 0) {
+        const should_skip_frame: bool = incoming_message.kind != .binary or incoming_message.payload.len == 0;
+        if (should_skip_frame) {
             continue;
         }
-        try handleServerGameplayFrame(allocator, &session, world, vfs, msg.payload, &replies);
-        for (replies.items) |reply| {
-            try peer.writeBinary(io, reply);
-            allocator.free(reply);
+        defer {
+            for (replies.items) |reply_frame| {
+                allocator.free(reply_frame);
+            }
+            replies.clearRetainingCapacity();
         }
-        replies.clearRetainingCapacity();
+        try handleServerGameplayFrame(allocator, &session, world, vfs, incoming_message.payload, &replies);
+        for (replies.items) |reply_frame| {
+            try peer.writeBinary(io, reply_frame);
+        }
     }
 
     return .{

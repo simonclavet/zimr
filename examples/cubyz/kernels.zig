@@ -1,14 +1,16 @@
-//! Cubyz Pure Off-Main-Thread Worker Kernels (`examples/cubyz/kernels.zig`)
+//! Pure off-main-thread chunk worker kernels (`examples/cubyz/kernels.zig`).
 //!
-//! Compiled TWICE by `zimr`'s build graph when `.job_kernels = true`:
-//!   1. Into the main Cubyz app (so `registry.submit` checks header types at comptime);
-//!   2. Into a standalone, freestanding, ZERO-IMPORT `cubyz_kernels.wasm` instantiated with `{}`
-//!      inside browser Web Workers -- requiring ZERO `SharedArrayBuffer` and ZERO COOP/COEP headers!
+//! This file is a bit special: `zimr`'s build graph compiles it twice when `.job_kernels = true`:
+//!   1. Directly into the main Cubyz app, so `registry.submit` checks header types at compile time.
+//!   2. Into a tiny, freestanding, zero-import `cubyz_kernels.wasm` module that browser Web Workers
+//!      instantiate with `{}` -- no `SharedArrayBuffer` and no COOP/COEP headers required.
 //!
-//! On native desktop builds, `zimr.jobs` runs the exact same kernels on its background thread pool
-//! (`std.Io.Threaded`); in sandboxed iframes without Web Workers it falls back inline automatically.
+//! On desktop builds, `zimr.jobs` runs the exact same functions on its background thread pool
+//! (`std.Io.Threaded`). If a browser environment blocks Web Workers (for example a sandboxed
+//! iframe), `zimr.jobs` quietly falls back to running them inline so the game still works.
 //!
-//! Architectural invariant: ZERO mutable module globals, ZERO DOM/GPU/WASI imports.
+//! Because these kernels run inside an isolated worker memory space, they stay completely pure:
+//! no mutable globals, no DOM/GPU/WASI imports, just bytes in and bytes out.
 //! Licensed under GNU GPLv3 (see `examples/cubyz/LICENSE`).
 
 const std = @import("std");
@@ -29,13 +31,16 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
-/// Fixed 40-byte binary result header written at the front of `generateAndMeshChunk` output.
+/// Fixed 40-byte little-endian header placed at the start of `generateAndMeshChunk`'s output stream:
+/// `[chunk_len, opaque_count, transparent_count, has_geometry, min_xyz (3x f32), max_xyz (3x f32)]`.
 pub const gen_mesh_output_header_bytes: usize = 40;
 
-/// Fixed 36-byte binary result header written at the front of `meshChunkWithNeighbors` output.
+/// Fixed 36-byte little-endian header placed at the start of `meshChunkWithNeighbors`'s output stream:
+/// same layout as `gen_mesh_output_header_bytes`, minus `chunk_len` since no voxel grid is returned.
 pub const mesh_only_output_header_bytes: usize = 36;
 
-/// Strictly POD job header passed to `generateAndMeshChunk`.
+/// Plain-old-data job header sent to `generateAndMeshChunk` by `ClientApp.pumpChunkWorkers` in
+/// `cubyz.zig`. Must remain an `extern struct` so it crosses the Web Worker boundary verbatim.
 pub const ChunkGenMeshHeader = extern struct {
     world_seed: u64,
     world_x: i32,
@@ -45,7 +50,8 @@ pub const ChunkGenMeshHeader = extern struct {
     pad: u16 = 0,
 };
 
-/// Strictly POD job header passed to `meshChunkWithNeighbors`.
+/// Plain-old-data job header sent to `meshChunkWithNeighbors` when remeshing a chunk whose
+/// compressed voxel data and up to 6 face neighbors are packed into the job payload.
 pub const ChunkMeshHeader = extern struct {
     world_x: i32,
     world_y: i32,
@@ -54,7 +60,8 @@ pub const ChunkMeshHeader = extern struct {
     pad: u16 = 0,
 };
 
-/// Zero-copy view into the decoded wire output of `generateAndMeshChunk`.
+/// Zero-copy slices pointing straight into the caller's worker result buffer after
+/// `decodeGenMeshOutput` validates the wire layout. Valid until the caller reuses that buffer.
 pub const DecodedGenMesh = struct {
     compressed_chunk: []const u8,
     opaque_faces: []align(1) const meshing.FaceData,
@@ -62,32 +69,42 @@ pub const DecodedGenMesh = struct {
     bounds: meshing.MeshBounds,
 };
 
-/// Zero-copy view into the decoded wire output of `meshChunkWithNeighbors`.
+/// Zero-copy slices pointing into the worker result buffer for `meshChunkWithNeighbors`.
 pub const DecodedMesh = struct {
     opaque_faces: []align(1) const meshing.FaceData,
     transparent_faces: []align(1) const meshing.FaceData,
     bounds: meshing.MeshBounds,
 };
 
-fn writeLeU32(out: *Writer, v: u32) !void {
-    var b: [4]u8 = undefined;
-    writeInt(u32, &b, v, .little);
-    try out.writeAll(&b);
+/// Little-endian u32 wire helper shared by both worker kernels when writing result headers.
+fn writeLeU32(out: *Writer, value: u32) !void {
+    var encoded_bytes: [4]u8 = undefined;
+    writeInt(u32, &encoded_bytes, value, .little);
+    try out.writeAll(&encoded_bytes);
 }
 
-fn writeLeF32(out: *Writer, v: f32) !void {
-    try writeLeU32(out, @bitCast(v));
+/// Little-endian f32 wire helper used for serializing `MeshBounds` coordinates into job outputs.
+fn writeLeF32(out: *Writer, value: f32) !void {
+    try writeLeU32(out, @bitCast(value));
 }
 
+/// Companion to `writeLeF32`, called by `decodeGenMeshOutput` and `decodeMeshOutput` on the main thread.
 fn readLeF32(bytes: []const u8) f32 {
     return @bitCast(readInt(u32, bytes[0..4], .little));
 }
 
-/// Pure off-thread worker kernel: generates one 32x32x32 terrain chunk, compresses its palette
-/// with pure-Zig DEFLATE, solves sky+torch BFS lighting, and emits packed 8-byte `FaceData`.
+/// Off-main-thread chunk streaming kernel: builds one 32x32x32 terrain chunk from `world_seed`,
+/// compresses its palette with pure-Zig DEFLATE, solves sky + torch BFS light, and emits packed
+/// 8-byte `FaceData` arrays for both opaque and transparent passes.
+///
+/// Called by `ClientApp.pumpChunkWorkers` (in `cubyz.zig`) via `kernels.registry.submit` whenever
+/// the player moves into range of unloaded chunks. Doing generation, compression, and initial
+/// meshing in a single background trip keeps the main render loop stutter-free; once the chunk
+/// lands, the main thread simply inserts the compressed grid, installs the mesh, and re-meshes
+/// any already-loaded face neighbors to stitch border seams.
 pub fn generateAndMeshChunk(
     gpa: Allocator,
-    hdr: ChunkGenMeshHeader,
+    header: ChunkGenMeshHeader,
     payload: []const u8,
     out: *Writer,
 ) !void {
@@ -97,18 +114,17 @@ pub fn generateAndMeshChunk(
     defer blocks.deinit();
     try blocks.registerBuiltInBlocks();
 
-    const pos: voxel.ChunkPosition = .{
-        .world_x = hdr.world_x,
-        .world_y = hdr.world_y,
-        .world_z = hdr.world_z,
-        .voxel_size = hdr.voxel_size,
+    const chunk_pos: voxel.ChunkPosition = .{
+        .world_x = header.world_x,
+        .world_y = header.world_y,
+        .world_z = header.world_z,
+        .voxel_size = header.voxel_size,
     };
-    const gen: terrain.TerrainGenerator = .init(hdr.world_seed, &blocks);
+    const terrain_generator: terrain.TerrainGenerator = .init(header.world_seed, &blocks);
 
-    var chunk: voxel.Chunk = try .init(gpa, pos);
+    var chunk: voxel.Chunk = try .init(gpa, chunk_pos);
     defer chunk.deinit(gpa);
-    try gen.generateChunkPure(gpa, &chunk);
-    try chunk.voxels.optimizePalette(gpa);
+    try terrain_generator.generateChunkPure(gpa, &chunk);
 
     const compressed_chunk: []u8 = try chunk.voxels.serializeCompressed(gpa);
     defer gpa.free(compressed_chunk);
@@ -117,14 +133,17 @@ pub fn generateAndMeshChunk(
     defer light_grid.deinit(gpa);
     var bfs_queue: ArrayList(u15) = .empty;
     defer bfs_queue.deinit(gpa);
+    try bfs_queue.ensureTotalCapacity(gpa, 2048);
 
     const no_neighbors: meshing.NeighborChunks = .{};
     try light_grid.solveForChunk(gpa, &chunk, no_neighbors, &blocks, &bfs_queue);
 
     var opaque_faces: ArrayList(meshing.FaceData) = .empty;
     defer opaque_faces.deinit(gpa);
-    var trans_faces: ArrayList(meshing.FaceData) = .empty;
-    defer trans_faces.deinit(gpa);
+    try opaque_faces.ensureTotalCapacity(gpa, 4096);
+    var transparent_faces: ArrayList(meshing.FaceData) = .empty;
+    defer transparent_faces.deinit(gpa);
+    try transparent_faces.ensureTotalCapacity(gpa, 512);
 
     const bounds: meshing.MeshBounds = try meshing.meshChunkPure(
         gpa,
@@ -133,12 +152,12 @@ pub fn generateAndMeshChunk(
         &blocks,
         &light_grid,
         &opaque_faces,
-        &trans_faces,
+        &transparent_faces,
     );
 
     try writeLeU32(out, @intCast(compressed_chunk.len));
     try writeLeU32(out, @intCast(opaque_faces.items.len));
-    try writeLeU32(out, @intCast(trans_faces.items.len));
+    try writeLeU32(out, @intCast(transparent_faces.items.len));
     try writeLeU32(out, if (bounds.has_geometry) 1 else 0);
     try writeLeF32(out, bounds.min_local[0]);
     try writeLeF32(out, bounds.min_local[1]);
@@ -148,14 +167,18 @@ pub fn generateAndMeshChunk(
     try writeLeF32(out, bounds.max_local[2]);
     try out.writeAll(compressed_chunk);
     try out.writeAll(sliceAsBytes(opaque_faces.items));
-    try out.writeAll(sliceAsBytes(trans_faces.items));
+    try out.writeAll(sliceAsBytes(transparent_faces.items));
 }
 
-/// Pure off-thread worker kernel: meshes one chunk together with up to 6 neighboring chunks
-/// passed as length-prefixed DEFLATE blobs (`[7 x u32 len][blobs...]`).
+/// Off-main-thread neighbor-aware remeshing kernel: unpacks a center chunk plus up to 6 optional
+/// face neighbors from a length-prefixed payload (`[7 x u32 byte lengths][DEFLATE blobs...]`),
+/// runs full cross-border lighting + AO meshing, and streams out the resulting face arrays.
+///
+/// Useful when a chunk arrives from a multiplayer server or gets edited and we want a worker
+/// thread to rebuild its border-culled mesh without touching `ServerWorld` directly.
 pub fn meshChunkWithNeighbors(
     gpa: Allocator,
-    hdr: ChunkMeshHeader,
+    header: ChunkMeshHeader,
     payload: []const u8,
     out: *Writer,
 ) !void {
@@ -167,64 +190,64 @@ pub fn meshChunkWithNeighbors(
     defer blocks.deinit();
     try blocks.registerBuiltInBlocks();
 
-    var blob_lens: [7]usize = undefined;
-    var i: usize = 0;
-    while (i < 7) : (i += 1) {
-        blob_lens[i] = readInt(u32, payload[i * 4 ..][0..4], .little);
+    var blob_lengths: [7]usize = undefined;
+    var blob_index: usize = 0;
+    while (blob_index < 7) : (blob_index += 1) {
+        blob_lengths[blob_index] = readInt(u32, payload[blob_index * 4 ..][0..4], .little);
     }
 
     var cursor: usize = 28;
     var decoded_chunks: [7]?voxel.Chunk = @splat(null);
     defer {
         for (&decoded_chunks) |*slot| {
-            if (slot.*) |*c| {
-                c.deinit(gpa);
+            if (slot.*) |*chunk| {
+                chunk.deinit(gpa);
             }
         }
     }
 
     const center_pos: voxel.ChunkPosition = .{
-        .world_x = hdr.world_x,
-        .world_y = hdr.world_y,
-        .world_z = hdr.world_z,
-        .voxel_size = hdr.voxel_size,
+        .world_x = header.world_x,
+        .world_y = header.world_y,
+        .world_z = header.world_z,
+        .voxel_size = header.voxel_size,
     };
-    const span: i32 = voxel.chunk_size * @as(i32, hdr.voxel_size);
+    const chunk_span: i32 = voxel.chunk_size * @as(i32, header.voxel_size);
 
-    var slot_idx: usize = 0;
-    while (slot_idx < 7) : (slot_idx += 1) {
-        const blen: usize = blob_lens[slot_idx];
-        if (blen == 0) {
+    var slot_index: usize = 0;
+    while (slot_index < 7) : (slot_index += 1) {
+        const blob_byte_len: usize = blob_lengths[slot_index];
+        if (blob_byte_len == 0) {
             continue;
         }
-        if (cursor + blen > payload.len) {
+        if (blob_byte_len > payload.len - cursor) {
             return error.ShortPayload;
         }
-        const blob: []const u8 = payload[cursor .. cursor + blen];
-        cursor += blen;
+        const blob: []const u8 = payload[cursor .. cursor + blob_byte_len];
+        cursor += blob_byte_len;
         const grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(gpa, blob);
-        const cpos: voxel.ChunkPosition = if (slot_idx == 0) center_pos else blk: {
-            const d: [3]i32 = voxel.Neighbor.all[slot_idx - 1].delta();
+        const chunk_pos: voxel.ChunkPosition = if (slot_index == 0) center_pos else blk: {
+            const step_delta: [3]i32 = voxel.Neighbor.all[slot_index - 1].delta();
             break :blk .{
-                .world_x = center_pos.world_x + d[0] * span,
-                .world_y = center_pos.world_y + d[1] * span,
-                .world_z = center_pos.world_z + d[2] * span,
+                .world_x = center_pos.world_x + step_delta[0] * chunk_span,
+                .world_y = center_pos.world_y + step_delta[1] * chunk_span,
+                .world_z = center_pos.world_z + step_delta[2] * chunk_span,
                 .voxel_size = center_pos.voxel_size,
             };
         };
-        decoded_chunks[slot_idx] = .{
-            .pos = cpos,
+        decoded_chunks[slot_index] = .{
+            .pos = chunk_pos,
             .voxels = grid,
             .is_generated = true,
             .is_modified = false,
         };
     }
 
-    const center_ptr: *const voxel.Chunk = if (decoded_chunks[0]) |*c| c else return error.MissingCenterChunk;
+    const center_chunk: *const voxel.Chunk = if (decoded_chunks[0]) |*chunk| chunk else return error.MissingCenterChunk;
     var neighbors: meshing.NeighborChunks = .{};
-    for (voxel.Neighbor.all, 0..) |dir, ni| {
-        if (decoded_chunks[ni + 1]) |*nb| {
-            neighbors.set(dir, nb);
+    for (voxel.Neighbor.all, 0..) |direction, neighbor_index| {
+        if (decoded_chunks[neighbor_index + 1]) |*neighbor_chunk| {
+            neighbors.set(direction, neighbor_chunk);
         }
     }
 
@@ -232,25 +255,28 @@ pub fn meshChunkWithNeighbors(
     defer light_grid.deinit(gpa);
     var bfs_queue: ArrayList(u15) = .empty;
     defer bfs_queue.deinit(gpa);
-    try light_grid.solveForChunk(gpa, center_ptr, neighbors, &blocks, &bfs_queue);
+    try bfs_queue.ensureTotalCapacity(gpa, 2048);
+    try light_grid.solveForChunk(gpa, center_chunk, neighbors, &blocks, &bfs_queue);
 
     var opaque_faces: ArrayList(meshing.FaceData) = .empty;
     defer opaque_faces.deinit(gpa);
-    var trans_faces: ArrayList(meshing.FaceData) = .empty;
-    defer trans_faces.deinit(gpa);
+    try opaque_faces.ensureTotalCapacity(gpa, 4096);
+    var transparent_faces: ArrayList(meshing.FaceData) = .empty;
+    defer transparent_faces.deinit(gpa);
+    try transparent_faces.ensureTotalCapacity(gpa, 512);
 
     const bounds: meshing.MeshBounds = try meshing.meshChunkPure(
         gpa,
-        center_ptr,
+        center_chunk,
         neighbors,
         &blocks,
         &light_grid,
         &opaque_faces,
-        &trans_faces,
+        &transparent_faces,
     );
 
     try writeLeU32(out, @intCast(opaque_faces.items.len));
-    try writeLeU32(out, @intCast(trans_faces.items.len));
+    try writeLeU32(out, @intCast(transparent_faces.items.len));
     try writeLeU32(out, if (bounds.has_geometry) 1 else 0);
     try writeLeF32(out, bounds.min_local[0]);
     try writeLeF32(out, bounds.min_local[1]);
@@ -259,77 +285,103 @@ pub fn meshChunkWithNeighbors(
     try writeLeF32(out, bounds.max_local[1]);
     try writeLeF32(out, bounds.max_local[2]);
     try out.writeAll(sliceAsBytes(opaque_faces.items));
-    try out.writeAll(sliceAsBytes(trans_faces.items));
+    try out.writeAll(sliceAsBytes(transparent_faces.items));
 }
 
-/// Zero-copy decoder for bytes returned by `generateAndMeshChunk`.
+/// Overflow-checked helper turning a wire face count into a byte count for the two decoders below.
+/// Guards 32-bit wasm32 builds where a bogus count in a corrupt buffer could otherwise wrap `usize`.
+fn checkedFaceByteCount(face_count: usize) error{InvalidWorkerOutput}!usize {
+    const face_size: usize = @sizeOf(meshing.FaceData);
+    const mul_result: struct { usize, u1 } = @mulWithOverflow(face_count, face_size);
+    if (mul_result[1] != 0) {
+        return error.InvalidWorkerOutput;
+    }
+    return mul_result[0];
+}
+
+/// Overflow-checked offset addition used by `decodeGenMeshOutput` and `decodeMeshOutput`.
+fn checkedAddSize(a: usize, b: usize) error{InvalidWorkerOutput}!usize {
+    const add_result: struct { usize, u1 } = @addWithOverflow(a, b);
+    if (add_result[1] != 0) {
+        return error.InvalidWorkerOutput;
+    }
+    return add_result[0];
+}
+
+/// Validate and slice the raw output buffer produced by `generateAndMeshChunk`.
+/// Called on the main thread by `ClientApp.pumpChunkWorkers` (in `cubyz.zig`) right after
+/// `slot.job.pollInto` reports a completed chunk. Allocates nothing; returns slices directly
+/// into `bytes` so the main thread can hand them straight to `ServerWorld` and `MeshStorage`.
 pub fn decodeGenMeshOutput(bytes: []const u8) error{InvalidWorkerOutput}!DecodedGenMesh {
     if (bytes.len < gen_mesh_output_header_bytes) {
         return error.InvalidWorkerOutput;
     }
     const chunk_len: usize = readInt(u32, bytes[0..4], .little);
     const opaque_count: usize = readInt(u32, bytes[4..8], .little);
-    const trans_count: usize = readInt(u32, bytes[8..12], .little);
-    const has_geom: bool = readInt(u32, bytes[12..16], .little) != 0;
+    const transparent_count: usize = readInt(u32, bytes[8..12], .little);
+    const has_geometry: bool = readInt(u32, bytes[12..16], .little) != 0;
     const bounds: meshing.MeshBounds = .{
         .min_local = .{ readLeF32(bytes[16..20]), readLeF32(bytes[20..24]), readLeF32(bytes[24..28]) },
         .max_local = .{ readLeF32(bytes[28..32]), readLeF32(bytes[32..36]), readLeF32(bytes[36..40]) },
-        .has_geometry = has_geom,
+        .has_geometry = has_geometry,
     };
 
-    const opaque_bytes: usize = opaque_count * @sizeOf(meshing.FaceData);
-    const trans_bytes: usize = trans_count * @sizeOf(meshing.FaceData);
-    const expected_total: usize = gen_mesh_output_header_bytes + chunk_len + opaque_bytes + trans_bytes;
+    const opaque_bytes: usize = try checkedFaceByteCount(opaque_count);
+    const transparent_bytes: usize = try checkedFaceByteCount(transparent_count);
+    const chunk_data_start: usize = gen_mesh_output_header_bytes;
+    const opaque_faces_start: usize = try checkedAddSize(chunk_data_start, chunk_len);
+    const transparent_faces_start: usize = try checkedAddSize(opaque_faces_start, opaque_bytes);
+    const expected_total: usize = try checkedAddSize(transparent_faces_start, transparent_bytes);
     if (bytes.len != expected_total) {
         return error.InvalidWorkerOutput;
     }
-    const c_start: usize = gen_mesh_output_header_bytes;
-    const o_start: usize = c_start + chunk_len;
-    const t_start: usize = o_start + opaque_bytes;
     return .{
-        .compressed_chunk = bytes[c_start..o_start],
-        .opaque_faces = bytesAsSlice(meshing.FaceData, bytes[o_start..t_start]),
-        .transparent_faces = bytesAsSlice(meshing.FaceData, bytes[t_start..expected_total]),
+        .compressed_chunk = bytes[chunk_data_start..opaque_faces_start],
+        .opaque_faces = bytesAsSlice(meshing.FaceData, bytes[opaque_faces_start..transparent_faces_start]),
+        .transparent_faces = bytesAsSlice(meshing.FaceData, bytes[transparent_faces_start..expected_total]),
         .bounds = bounds,
     };
 }
 
-/// Zero-copy decoder for bytes returned by `meshChunkWithNeighbors`.
+/// Validate and slice the raw output buffer produced by `meshChunkWithNeighbors`.
+/// Zero-copy companion to `decodeGenMeshOutput` for mesh-only worker jobs.
 pub fn decodeMeshOutput(bytes: []const u8) error{InvalidWorkerOutput}!DecodedMesh {
     if (bytes.len < mesh_only_output_header_bytes) {
         return error.InvalidWorkerOutput;
     }
     const opaque_count: usize = readInt(u32, bytes[0..4], .little);
-    const trans_count: usize = readInt(u32, bytes[4..8], .little);
-    const has_geom: bool = readInt(u32, bytes[8..12], .little) != 0;
+    const transparent_count: usize = readInt(u32, bytes[4..8], .little);
+    const has_geometry: bool = readInt(u32, bytes[8..12], .little) != 0;
     const bounds: meshing.MeshBounds = .{
         .min_local = .{ readLeF32(bytes[12..16]), readLeF32(bytes[16..20]), readLeF32(bytes[20..24]) },
         .max_local = .{ readLeF32(bytes[24..28]), readLeF32(bytes[28..32]), readLeF32(bytes[32..36]) },
-        .has_geometry = has_geom,
+        .has_geometry = has_geometry,
     };
-    const opaque_bytes: usize = opaque_count * @sizeOf(meshing.FaceData);
-    const trans_bytes: usize = trans_count * @sizeOf(meshing.FaceData);
-    const expected_total: usize = mesh_only_output_header_bytes + opaque_bytes + trans_bytes;
+    const opaque_bytes: usize = try checkedFaceByteCount(opaque_count);
+    const transparent_bytes: usize = try checkedFaceByteCount(transparent_count);
+    const opaque_faces_start: usize = mesh_only_output_header_bytes;
+    const transparent_faces_start: usize = try checkedAddSize(opaque_faces_start, opaque_bytes);
+    const expected_total: usize = try checkedAddSize(transparent_faces_start, transparent_bytes);
     if (bytes.len != expected_total) {
         return error.InvalidWorkerOutput;
     }
-    const o_start: usize = mesh_only_output_header_bytes;
-    const t_start: usize = o_start + opaque_bytes;
     return .{
-        .opaque_faces = bytesAsSlice(meshing.FaceData, bytes[o_start..t_start]),
-        .transparent_faces = bytesAsSlice(meshing.FaceData, bytes[t_start..expected_total]),
+        .opaque_faces = bytesAsSlice(meshing.FaceData, bytes[opaque_faces_start..transparent_faces_start]),
+        .transparent_faces = bytesAsSlice(meshing.FaceData, bytes[transparent_faces_start..expected_total]),
         .bounds = bounds,
     };
 }
 
+/// Export table read by `zimr.jobs.Registry` to generate worker dispatch IDs and WASM exports.
 pub const job_kernels = .{
     .{ "generateAndMeshChunk", generateAndMeshChunk },
     .{ "meshChunkWithNeighbors", meshChunkWithNeighbors },
 };
 
-/// Tight transport bounds for off-main-thread chunk generation and meshing:
-///   - `max_input = 192 KiB` covers 7 DEFLATE-compressed chunks (typical 1..6 KiB each).
-///   - `max_output = 512 KiB` covers a dense 32^3 chunk (~60k 8-byte faces + compressed grid).
+/// Compile-time job registry used by `ClientApp.pumpChunkWorkers` to submit chunk jobs.
+/// Buffer caps stay intentionally tight so each Web Worker stays lightweight:
+///   - `max_input = 192 KiB` easily holds 7 DEFLATE-compressed chunks (usually 1..6 KiB each).
+///   - `max_output = 512 KiB` fits even a very noisy 32^3 chunk (~60k 8-byte faces + voxel grid).
 pub const registry = z.jobs.Registry(job_kernels, .{
     .max_input = 192 << 10,
     .max_output = 512 << 10,
