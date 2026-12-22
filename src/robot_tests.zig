@@ -40,6 +40,12 @@ pub const robot_dynaflow = @import("robot_dynaflow.zig");
 /// DynaFlow+'s chunk policy on the kit, acted by the host, and the learner that acts a window in chunks.
 pub const robot_dynaflow_learner = @import("robot_dynaflow_learner.zig");
 pub const robot_dynaflow_tests = @import("robot_dynaflow_tests.zig");
+/// What a motion asks of Geno that no body can do, measured before any training.
+pub const stream_measures = @import("stream_measures.zig");
+/// The motion matching character on Geno, and the stream a training fleet follows.
+pub const robot_stream = @import("robot_stream.zig");
+/// The minutes a policy is judged by, followed and alone.
+pub const robot_course = @import("robot_course.zig");
 pub const robot_world = @import("robot_world.zig");
 pub const robot_supertrack = @import("robot_supertrack.zig");
 pub const robot_latent = @import("robot_latent.zig");

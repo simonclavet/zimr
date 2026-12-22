@@ -17,6 +17,9 @@
 //!     THE ORDER (v9's 4.11)           what a player asks: a style and the path ahead (`Order`, `orderInto`) - in
 //!                                     training the reference's own (`referenceOrder`), at play a stick's
 //!                                     (`Steering`)
+//!     THE INPUT (v10's 4.5)           what gameplay asks every frame (`character_input.zig`) and the path behind the
+//!                                     body (`inputInto`), in the order's place - in training the input that played
+//!                                     the reference (`InputBook`, `referenceInput`), at play the game's own
 //!     THE CHUNK POLICY's ROW (5.3)    what the policy reads at a chunk's first decision (`ChunkLayout`,
 //!                                     `chunkRowInto`): X_t between the noise and X_1 (`targetChunk`, `flowPointInto`),
 //!                                     a flow time a decision and the step size (`flowTimesInto`), the condition, the
@@ -64,8 +67,10 @@ const track = @import("robot_track.zig");
 const dance = @import("robot_dance.zig");
 const latent = @import("robot_latent.zig");
 const gradient = @import("robot_track_gradient.zig");
+const character_input = @import("character_input.zig");
 
 const Allocator = std.mem.Allocator;
+const CharacterInput = character_input.CharacterInput;
 const eql = std.mem.eql;
 const assertf = zm.assertf;
 const poseSeenFrom = zm.poseSeenFrom;
@@ -549,6 +554,15 @@ pub const every_site: SiteMask = @splat(true);
 /// the clip reaches the policy through it.
 pub const no_site: SiteMask = @splat(false);
 
+/// Whether `mask` gives a site at all.
+pub fn givesASite(mask: SiteMask) bool {
+    return for (mask) |is_given| {
+        if (is_given) {
+            break true;
+        }
+    } else false;
+}
+
 /// The bodies named `wanted` among a model's body names by tree index (`robot_mjcf.Imported.names`), in `wanted`'s
 /// order - or null if one is missing: a model that is not Geno's.
 fn bodiesNamed(
@@ -615,23 +629,22 @@ pub fn conditionWidth(times_ahead: []const u32) usize {
     return times_ahead.len * numbers_per_time;
 }
 
-/// THE HEADING FRAME of a root (5.2): at the root, turned only about the world's up, as far as the root faces
-/// (`track.rootHeadingRad`, with the fleet's `root_facing`) - the root's frame with its lean and roll taken away, so a
-/// site's place in it says where to reach whatever the body's tilt.
-pub fn headingFrame(root: rbt.Pose, root_facing: Vec) rbt.Pose {
-    const heading_rad: f32 = track.rootHeadingRad(root.rot, root_facing);
+/// THE HEADING FRAME of a root (5.2): at the root, turned only about the world's up, as far as the root heads as
+/// `fleet` reads a heading (`track.Fleet.headingRad`) - the root's frame with its lean and roll taken away, so a site's
+/// place in it says where to reach whatever the body's tilt.
+pub fn headingFrame(fleet: *const track.Fleet, root: rbt.Pose) rbt.Pose {
+    const heading_rad: f32 = fleet.headingRad(root.rot);
     const frame: rbt.Pose = .{ .pos = root.pos, .rot = quatFromAxisAngle(vec(0, 0, 1), heading_rad) };
     return frame;
 }
 
 /// A POSE AS COVERAGE READS IT (5.9): the bodies `bodies` of the whole-body state `state` seen from its root's
-/// heading frame (`headingFrame`, with the fleet's `root_facing`) - each body's place less the root's, turned into the
-/// frame - three numbers a body, into `out_point` (`pose_point_width`). A character's state and a reference's alike:
-/// where it stands and which way it faces taken away, the points of two motions compare.
+/// heading frame (`headingFrame`) - each body's place less the root's, turned into the frame - three numbers a body,
+/// into `out_point` (`pose_point_width`). A character's state and a reference's alike, of one `fleet`: where it stands
+/// and which way it faces taken away, the points of two motions compare.
 pub fn posePointInto(
+    fleet: *const track.Fleet,
     state: track.State,
-    root: usize,
-    root_facing: Vec,
     bodies: PoseBodies,
     out_point: []f32,
 ) void {
@@ -639,7 +652,7 @@ pub fn posePointInto(
         out_point.len,
         pose_point_width,
     });
-    const frame: rbt.Pose = headingFrame(bodyPose(state, root), root_facing);
+    const frame: rbt.Pose = headingFrame(fleet, bodyPose(state, fleet.root));
     const into_frame: Quat = conjugate(frame.rot);
     for (bodies.bodies, 0..) |body, place| {
         const position: Vec = rotate(into_frame, state.positions[body] - frame.pos);
@@ -677,7 +690,7 @@ pub fn conditionInto(
         conditionWidth(times_ahead),
     });
     track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
-    const frame: rbt.Pose = headingFrame(bodyPose(scratch.simulated.*, fleet.root), fleet.root_facing);
+    const frame: rbt.Pose = headingFrame(fleet, bodyPose(scratch.simulated.*, fleet.root));
     const into_frame: Quat = conjugate(frame.rot);
     const clip: *const dance.Clip = fleet.clips[fleet.clip_of[character]];
     for (times_ahead, masks, 0..) |decisions_ahead, mask, time_index| {
@@ -777,38 +790,39 @@ pub const Order = struct {
     }
 };
 
-/// The numbers a path's point gives (`orderInto`): its place and the direction it faces, two each.
+/// The numbers a path's point gives (`pathInto`): its place and the direction it faces, two each.
 pub const numbers_per_path_point: usize = 4;
 
-/// The order's numbers in the condition, after the sites': the path's points, the path's bit, the style's one-hot -
-/// 17.
-pub const order_width: usize = numbers_per_path_point * path_times.len + 1 + style_count;
+/// A path's numbers (`pathInto`): 12.
+pub const path_width: usize = numbers_per_path_point * path_times.len;
 
-/// The condition's width with the order (`has_order`) or without it - the sites' alone (`conditionWidth`).
-pub fn orderedConditionWidth(times_ahead: []const u32, has_order: bool) usize {
-    const sites_width: usize = conditionWidth(times_ahead);
-    return if (has_order) sites_width + order_width else sites_width;
+/// The order's numbers in the condition, after the sites': the path's, the path's bit, the style's one-hot - 17.
+pub const order_width: usize = path_width + 1 + style_count;
+
+/// A PATH AS THE POLICY READS IT, into `out` (`path_width`), seen from the character's heading frame `frame`
+/// (`headingFrame`): each point's place less the character's and the way it faces, along the frame's x and y.
+fn pathInto(path: Path, frame: rbt.Pose, out: []f32) void {
+    assertf(out.len == path_width, @src(), "pathInto: {d} numbers, want {d}", .{ out.len, path_width });
+    const into_frame: Quat = conjugate(frame.rot);
+    for (path, 0..) |point, index| {
+        const place: Vec = rotate(into_frame, point.place - frame.pos);
+        const facing_in_world: Vec = vec(@cos(point.heading_rad), @sin(point.heading_rad), 0);
+        const facing: Vec = rotate(into_frame, facing_in_world);
+        const numbers: []f32 = out[index * numbers_per_path_point ..][0..numbers_per_path_point];
+        numbers[0] = place[0];
+        numbers[1] = place[1];
+        numbers[2] = facing[0];
+        numbers[3] = facing[1];
+    }
 }
 
 /// THE ORDER AS THE POLICY READS IT, into `out` (`order_width`), seen from the character's heading frame `frame`
-/// (`headingFrame`): each path point's place less the character's and the way it faces, along the frame's x and y;
-/// 1 where a path is given; the style's one-hot. What is not given is zeros.
+/// (`headingFrame`): the path (`pathInto`); 1 where one is given; the style's one-hot. What is not given is zeros.
 pub fn orderInto(order: Order, frame: rbt.Pose, out: []f32) void {
     assertf(out.len == order_width, @src(), "orderInto: {d} numbers, want {d}", .{ out.len, order_width });
     @memset(out, 0);
-    const path_width: usize = numbers_per_path_point * path_times.len;
     if (order.path) |path| {
-        const into_frame: Quat = conjugate(frame.rot);
-        for (path, 0..) |point, index| {
-            const place: Vec = rotate(into_frame, point.place - frame.pos);
-            const facing_in_world: Vec = vec(@cos(point.heading_rad), @sin(point.heading_rad), 0);
-            const facing: Vec = rotate(into_frame, facing_in_world);
-            const numbers: []f32 = out[index * numbers_per_path_point ..][0..numbers_per_path_point];
-            numbers[0] = place[0];
-            numbers[1] = place[1];
-            numbers[2] = facing[0];
-            numbers[3] = facing[1];
-        }
+        pathInto(path, frame, out[0..path_width]);
         out[path_width] = 1;
     }
     if (order.style) |style| {
@@ -826,7 +840,7 @@ pub fn referencePath(fleet: *const track.Fleet, character: usize, rule: BlockRul
         const root: rbt.Pose = fleet.referenceRootAt(clip_index, clock);
         point.* = .{
             .place = vec(root.pos[0], root.pos[1], 0),
-            .heading_rad = track.rootHeadingRad(root.rot, fleet.root_facing),
+            .heading_rad = fleet.headingRad(root.rot),
         };
     }
     return path;
@@ -1015,6 +1029,232 @@ pub const Steering = struct {
 };
 
 // =============================================================================
+// THE INPUT (robotgpu_plan.md v10's 4.5): what gameplay asks of the character, and the path its own body has behind it
+// =============================================================================
+
+/// The input's numbers in the condition, after the sites': what is asked (`character_input.numbersInto`), the path
+/// behind, its bit - 22.
+pub const input_width: usize = character_input.number_count + path_width + 1;
+
+/// WHAT A CONDITION TELLS AFTER ITS SITES: nothing more; the order (`orderInto`), which v9's policies read; or the
+/// input (`inputInto`), v10's.
+pub const AfterSites = enum {
+    nothing,
+    order,
+    input,
+
+    /// How many numbers it takes.
+    pub fn width(told: AfterSites) usize {
+        return switch (told) {
+            .nothing => 0,
+            .order => order_width,
+            .input => input_width,
+        };
+    }
+
+    /// How a fleet reads a heading for a policy told this: untilted for the input's, flattened for every other, as
+    /// they were trained.
+    fn heading(told: AfterSites) track.Heading {
+        return if (told == .input) .untilted else .flattened;
+    }
+
+    /// `base` AS THE OPTIONS OF THE FLEET A POLICY TOLD THIS IS TRAINED, JUDGED OR PLAYED ON: its heading, and the path
+    /// behind each character kept where the policy reads one.
+    pub fn fleetOptions(told: AfterSites, base: track.Fleet.Options) track.Fleet.Options {
+        var options: track.Fleet.Options = base;
+        options.heading = told.heading();
+        options.keeps_path = told == .input;
+        return options;
+    }
+
+    /// Whether a fleet of `options` is one for a policy told this (`fleetOptions`).
+    pub fn fitsFleet(told: AfterSites, options: track.Fleet.Options) bool {
+        const has_path: bool = options.keeps_path or told != .input;
+        return has_path and options.heading == told.heading();
+    }
+};
+
+/// The condition's width: the sites' (`conditionWidth`), then `told`'s.
+pub fn toldConditionWidth(times_ahead: []const u32, told: AfterSites) usize {
+    return conditionWidth(times_ahead) + told.width();
+}
+
+/// WHAT A CONDITION OF `condition_width` NUMBERS TELLS AFTER ITS SITES: a policy's file keeps its condition's width,
+/// and no two of the kinds are as wide. Null: no condition is so wide.
+pub fn afterSitesOf(condition_width: usize, times_ahead: []const u32) ?AfterSites {
+    for ([_]AfterSites{ .nothing, .order, .input }) |told| {
+        if (condition_width == toldConditionWidth(times_ahead, told)) {
+            return told;
+        }
+    }
+    return null;
+}
+
+/// A DIRECTION OF THE ROBOT's WORLD, z up, IN THE GAME's, y up, where an input's directions are: a quarter turn about
+/// x, the one Geno's captures were stood up by (`robot_geno.y_up_to_z_up`) undone.
+pub fn toGameWorld(direction: Vec) Vec {
+    return vec(direction[0], direction[2], -direction[1]);
+}
+
+/// A direction of the game's world in the robot's (`toGameWorld` undone).
+pub fn toRobotWorld(direction: Vec) Vec {
+    return vec(direction[0], -direction[2], direction[1]);
+}
+
+/// WHAT WAS ASKED AT EVERY FRAME, clip by clip: `inputs[i]` holds an input a frame of `clips[i]`, the one that played
+/// it. A clip is looked for at the fleet's own index first - a stream has hundreds, a slot a character - and then by
+/// itself, so that a judge's fleet of one clip reads what the fleet that trains on all of them reads. Borrowed: whoever
+/// writes a slot's frames again, between two rounds, writes their inputs with them.
+pub const InputBook = struct {
+    clips: []const *const dance.Clip = &.{},
+    inputs: []const []const CharacterInput = &.{},
+
+    /// The inputs of `clip`, clip `clip_index` of its fleet - or null, a clip the book does not hold.
+    fn ofClip(
+        book: InputBook,
+        clip_index: usize,
+        clip: *const dance.Clip,
+    ) ?[]const CharacterInput {
+        const is_at_its_index: bool = clip_index < book.clips.len and book.clips[clip_index] == clip;
+        if (is_at_its_index) {
+            return book.inputs[clip_index];
+        }
+        for (book.clips, book.inputs) |held, inputs| {
+            if (held == clip) {
+                return inputs;
+            }
+        }
+        return null;
+    }
+
+    /// WHETHER THE BOOK HOLDS EVERY CLIP OF `fleet`, an input a frame: what a fleet acted under its reference's inputs
+    /// must have (`referenceInput`).
+    pub fn holdsClipsOf(book: InputBook, fleet: *const track.Fleet) bool {
+        for (fleet.clips, 0..) |clip, clip_index| {
+            const inputs: []const CharacterInput = book.ofClip(clip_index, clip) orelse return false;
+            if (inputs.len != clip.frame_count) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+/// `input` as the motion it played answers it once placed: its two directions turned with the motion.
+fn placedInput(input: CharacterInput, placement: rbt.ReferencePlacement) CharacterInput {
+    var placed: CharacterInput = input;
+    placed.velocity = toGameWorld(placement.placeDirection(toRobotWorld(input.velocity)));
+    if (input.aim_direction) |aim| {
+        placed.aim_direction = toGameWorld(placement.placeDirection(toRobotWorld(aim)));
+    }
+    return placed;
+}
+
+/// THE INPUT CHARACTER `character`'s REFERENCE ANSWERS, for a chunk that begins now. Told no site, the input that plays
+/// the reference's next frame. Told some (`gives_sites`), the one that played the frame they show, `times_ahead`'s
+/// first - as at play, where motion matching runs that far ahead of the body that follows it. A reference turned about
+/// the vertical (`rbt.ReferencePlacement`) answers its input turned with it.
+pub fn referenceInput(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    times_ahead: []const u32,
+    book: InputBook,
+    gives_sites: bool,
+) CharacterInput {
+    const steps_ahead: u32 = if (gives_sites) times_ahead[0] * rule.decision_steps else 1;
+    const clock: rbt.ReferenceClock = fleet.clockAhead(character, steps_ahead);
+    const clip_index: usize = fleet.clip_of[character];
+    const clip: *const dance.Clip = fleet.clips[clip_index];
+    const held_inputs: ?[]const CharacterInput = book.ofClip(clip_index, clip);
+    const is_held: bool = held_inputs != null;
+    assertf(is_held, @src(), "clip {d} has no inputs: none of the book's {d}", .{ clip_index, book.clips.len });
+    const inputs: []const CharacterInput = held_inputs.?;
+    const last_frame: u32 = @intCast(clip.frame_count - 1);
+    const frame: u32 = clock.head.clipTime(last_frame).frame;
+    return placedInput(inputs[frame], clock.placement);
+}
+
+/// THE PATH BEHIND CHARACTER `character`: where its own body was `path_times` decisions ago, wherever its reference
+/// stood (`track.Fleet.placeBehind`) - or null, its episode too young for the farthest.
+pub fn pathBehind(fleet: *const track.Fleet, character: usize) ?Path {
+    var path: Path = undefined;
+    for (&path, path_times) |*point, decisions_ago| {
+        const behind: track.PlaceBehind = fleet.placeBehind(character, decisions_ago) orelse return null;
+        point.* = .{ .place = behind.place, .heading_rad = behind.heading_rad };
+    }
+    return path;
+}
+
+/// THE INPUT AS THE POLICY READS IT, into `out` (`input_width`), seen from the character's heading frame `frame`
+/// (`headingFrame`) - one function in training, for the judge and at play:
+///
+///     [ what is asked: 9 (`character_input.numbersInto`) | the path behind: 12 (`pathInto`) | 1 where one is given ]
+///
+/// What is asked is always there; a path that is not given is zeros.
+pub fn inputInto(input: CharacterInput, behind: ?Path, frame: rbt.Pose, out: []f32) void {
+    assertf(out.len == input_width, @src(), "inputInto: {d} numbers, want {d}", .{ out.len, input_width });
+    @memset(out, 0);
+    const asked_width: usize = character_input.number_count;
+    const forward: Vec = toGameWorld(rotate(frame.rot, vec(1, 0, 0)));
+    character_input.numbersInto(input, forward, out[0..asked_width]);
+    if (behind) |path| {
+        pathInto(path, frame, out[asked_width..][0..path_width]);
+        out[asked_width + path_width] = 1;
+    }
+}
+
+/// The time a plain clip's velocity is averaged over (`inputsOfClip`): about half a step, so that what is asked is
+/// where the body goes, not how its hips sway.
+const asked_velocity_seconds: f32 = 0.25;
+
+/// THE INPUTS A PLAIN CLIP ANSWERS, one a frame, for a take that no player made: at each frame the velocity of its root
+/// along the ground, averaged over `asked_velocity_seconds` about the frame, the way its root heads there whatever its
+/// tilt (`track.untiltedHeadingRad`), and `action`. The clip need not be one of `fleet`'s, whose model it is a motion
+/// of. Memory: `gpa`'s, the caller's.
+pub fn inputsOfClip(
+    gpa: Allocator,
+    fleet: *const track.Fleet,
+    clip: *const dance.Clip,
+    action: CharacterInput.Action,
+) ![]CharacterInput {
+    const inputs: []CharacterInput = try gpa.alloc(CharacterInput, clip.frame_count);
+    errdefer gpa.free(inputs);
+    const places: []Vec = try gpa.alloc(Vec, clip.frame_count);
+    defer gpa.free(places);
+    var data: rbt.Data = try .init(gpa, fleet.m);
+    defer data.deinit();
+    var state: track.State = try .init(gpa, fleet.m.body_count);
+    defer state.deinit(gpa);
+    for (inputs, places, 0..) |*input, *place, frame| {
+        fleet.referenceStateInto(clip, @intCast(frame), &data, &state);
+        const root: rbt.Pose = bodyPose(state, fleet.root);
+        const heading_rad: f32 = track.untiltedHeadingRad(root.rot, fleet.root_facing, fleet.root_up);
+        place.* = vec(root.pos[0], root.pos[1], 0);
+        input.* = .{
+            .aim_direction = toGameWorld(vec(@cos(heading_rad), @sin(heading_rad), 0)),
+            .action = action,
+        };
+    }
+    const rounded_frames: usize = @round(0.5 * asked_velocity_seconds / clip.frame_time);
+    const frames_each_way: usize = @max(rounded_frames, 1);
+    for (inputs, 0..) |*input, frame| {
+        const first: usize = frame -| frames_each_way;
+        const last: usize = @min(frame + frames_each_way, clip.frame_count - 1);
+        const seconds: f32 = _f32(last - first) * clip.frame_time;
+        input.velocity = toGameWorld((places[last] - places[first]) / splat(seconds));
+    }
+    return inputs;
+}
+
+/// WHETHER A RUN's POLICY READS THE INPUT, and in how many of its windows a character is told the path behind it as
+/// well: the rest of the time it learns to do without. What is asked is told in every one.
+pub const InputDraw = struct {
+    enabled: bool = false,
+    path_behind: f32 = 0.5,
+};
+
+// =============================================================================
 // THE CHUNK POLICY's ROW (5.3, F1, F2): what the policy reads at a chunk's first decision, and the window's draws
 // =============================================================================
 
@@ -1039,7 +1279,7 @@ pub const ChunkLayout = struct {
     decisions: usize,
     /// The state's features (387 on Geno); a block is these and the root target's slots (`blockWidth`).
     feature_count: usize,
-    /// The condition's numbers (`conditionWidth`).
+    /// The condition's numbers (`toldConditionWidth`).
     condition_width: usize,
     /// A decision's choice (`track.actionWidth`); the action before has as many.
     action_width: usize,
@@ -1243,12 +1483,25 @@ pub const WindowDraw = struct {
     mask_draw: MaskDraw = .{},
     /// Whether the policy reads orders, and how often each part of one is given (`OrderDraw`).
     order_draw: OrderDraw = .{},
+    /// Whether the policy reads the input, and how often the path behind is given with it (`InputDraw`). Not with
+    /// orders: a condition tells one thing after its sites.
+    input_draw: InputDraw = .{},
     /// Whether each chunk of a window draws a flow time of its own (`chunkFlowTime`), in place of the window's one
     /// that its chunks share (5.4, the paper's): each chunk then trains at a noise of its own, as each is sampled.
     time_per_chunk: bool = false,
 
     /// The streams of a window's draws, one a kind.
-    pub const Stream = enum(u32) { flow_time, mask, noise, order };
+    pub const Stream = enum(u32) { flow_time, mask, noise, order, path_behind };
+
+    /// What the policy's condition tells after its sites.
+    pub fn afterSites(rule: WindowDraw) AfterSites {
+        const reads_one_at_most: bool = !(rule.order_draw.enabled and rule.input_draw.enabled);
+        assertf(reads_one_at_most, @src(), "a policy that reads orders and the input both", .{});
+        if (rule.order_draw.enabled) {
+            return .order;
+        }
+        return if (rule.input_draw.enabled) .input else .nothing;
+    }
 
     /// The generator of window `window`'s draws of kind `stream`.
     fn streamOf(rng: zn.Rng, stream: Stream, window: u32) zn.Rng {
@@ -1285,6 +1538,17 @@ pub const WindowDraw = struct {
         character: u32,
     ) OrderGiven {
         return rule.order_draw.draw(streamOf(rng, .order, window), character);
+    }
+
+    /// Whether character `character` is told the path behind it in window `window`.
+    pub fn pathBehindGiven(
+        rule: WindowDraw,
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+    ) bool {
+        const drawn: f32 = streamOf(rng, .path_behind, window).unitFloat(f32, character);
+        return rule.input_draw.enabled and drawn < rule.input_draw.path_behind;
     }
 
     /// Character `character`'s noise X_0 for chunk `chunk` of window `window`, into `out_noise`: N(0, I) in the

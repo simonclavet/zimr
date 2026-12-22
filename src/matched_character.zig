@@ -1,0 +1,1462 @@
+//! matched_character - THE MOTION MATCHING CHARACTER THAT DOES WHAT GAMEPLAY ASKS (robotgpu_plan.md v10, 4.2 and 4.3)
+//!
+//! `MatchedCharacter` takes a `CharacterInput` a frame and plays it on motion matching's controller: he travels as the
+//! stick asks, lies down on the side asked, gets up - running on where a speed is asked - and dances. He may also be
+//! put where a body is, standing, falling or lying (`answerBody`): from there he shows the way on.
+//!
+//!     Motions            what he can do, read from takes: the travel takes, which are searched; and those only played,
+//!                        in stretches - a dance, and visits to the floor, cut into WAYS DOWN and WAYS UP
+//!     Postures           each frame that is played in stretches, as thirteen joints' places and speeds: the frame a
+//!                        body is nearest to, whichever way it is turned about the vertical
+//!     MatchedCharacter   what he is doing (`Doing`), and the step that takes him from one thing to the next
+//!
+//! No physics and no GPU: y up, metres, the takes' own joints. `robot_stream` copies him onto Geno, for a policy to
+//! train on and for the lab.
+
+const std = @import("std");
+const zm = @import("zm");
+const character_flow = @import("character_flow.zig");
+const character_input = @import("character_input.zig");
+const motion_matching = @import("motion_matching.zig");
+
+const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
+const EnumSet = std.EnumSet;
+const testing_allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const Random = std.Random;
+
+const Vec = zm.Vec;
+const Quat = zm.Quat;
+const angleBetween = zm.angleBetween;
+const vec = zm.vec;
+const splat = zm.splat;
+const rotate = zm.rotate;
+const rotateAboutYUp = zm.rotateAboutYUp;
+const atan2Rad = zm.atan2Rad;
+const dot3 = zm.dot3;
+const length3 = zm.length3;
+const clamp = zm.clamp;
+const inf = zm.inf;
+const assertf = zm.assertf;
+const _f32 = zm._f32;
+const _f64 = zm._f64;
+const _u32 = zm._u32;
+const _usize = zm._usize;
+const tau = zm.tau;
+
+const CharacterInput = character_input.CharacterInput;
+const Controller = motion_matching.Controller;
+const Database = motion_matching.Database;
+const PreparedTake = motion_matching.PreparedTake;
+const SearchHeap = motion_matching.SearchHeap;
+const Stretch = motion_matching.Stretch;
+const TakeRoles = motion_matching.TakeRoles;
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE MOTIONS: what each take is for
+// ------------------------------------------------------------------------------------------------------------------
+
+/// WHICH SIDE A BODY LIES ON.
+pub const Side = enum {
+    back,
+    front,
+    side,
+
+    /// The side a body lies on whose hips face `hips_forward` (unit): up, down, or neither.
+    fn ofForward(hips_forward: Vec) Side {
+        const faces_up: bool = hips_forward[1] > 0.6;
+        const faces_down: bool = hips_forward[1] < -0.6;
+        return if (faces_up) .back else if (faces_down) .front else .side;
+    }
+
+    /// What asks for it.
+    pub fn action(side: Side) CharacterInput.Action {
+        return switch (side) {
+            .back => .lie_on_back,
+            .front => .lie_on_front,
+            .side => .lie_on_side,
+        };
+    }
+
+    /// The side `asked` asks for, null where it asks for no lie.
+    pub fn asked(asked_action: CharacterInput.Action) ?Side {
+        return switch (asked_action) {
+            .lie_on_back => .back,
+            .lie_on_front => .front,
+            .lie_on_side => .side,
+            .move, .dance => null,
+        };
+    }
+};
+
+/// ONE VISIT TO THE FLOOR, in its take's frames: he goes down from `first`, lies from `down` to `rise`, and is on his
+/// feet again at `last`.
+pub const FloorVisit = struct {
+    first: u32,
+    down: u32,
+    rise: u32,
+    last: u32,
+    /// Whether its way down, and its way up, are among those the character takes.
+    goes_down: bool = true,
+    gets_up: bool = true,
+};
+
+/// WHAT A TAKE IS FOR.
+pub const TakeUse = union(enum) {
+    /// Searched as he travels.
+    travel,
+    /// Danced: from the frame that fits him best, on to its end.
+    dance,
+    /// Gone down by, and got up by.
+    floor: FloorVisit,
+};
+
+/// A take of the character's motions: its file's name, without its folder or `.bvh`, and what it is for. A list of
+/// these is a file of its own (`motions.zon`).
+pub const MotionTake = struct {
+    name: []const u8,
+    use: TakeUse,
+};
+
+/// A take's file, read: a BVH on Geno's skeleton, y up, in centimetres.
+pub const TakeFile = struct {
+    take: MotionTake,
+    bytes: []const u8,
+};
+
+/// WHO WATCHES THE TAKES AS THEY ARE READ (`Motions.init`): told each one, in order, while its poses are at hand - they
+/// are not kept.
+pub const TakeWatcher = struct {
+    context: *anyopaque,
+    takeRead: *const fn (
+        context: *anyopaque,
+        take: character_flow.Take,
+        use: TakeUse,
+    ) anyerror!void,
+};
+
+/// A WAY DOWN: from his feet to lying still.
+pub const WayDown = struct {
+    /// Its take, among the database's.
+    take: u32,
+    first: u32,
+    /// The first frame he lies.
+    down: u32,
+    /// The last frame he lies on `side`: held, for as long as the lie is asked.
+    hold: u32,
+    side: Side,
+    /// How fast he comes into it, in m/s.
+    entry_speed: f32,
+};
+
+/// A way up that ends faster than this, in m/s, runs on.
+const running_on_from: f32 = 1.5;
+
+/// A WAY UP: from lying to his feet.
+pub const WayUp = struct {
+    take: u32,
+    /// He lies on `side` from here to `rise`: he may be taken over at any of these frames.
+    from: u32,
+    rise: u32,
+    last: u32,
+    side: Side,
+    /// How fast he goes at its end, in m/s.
+    exit_speed: f32,
+
+    /// Whether he is off at a run, where the others leave him standing or strolling.
+    pub fn runsOn(way: WayUp) bool {
+        return way.exit_speed >= running_on_from;
+    }
+};
+
+/// A stretch of the dance, which is counted in pieces of this many frames: ten seconds at 60 a second.
+pub const dance_piece_frames: u32 = 600;
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE POSTURES: which frame a body is nearest to
+// ------------------------------------------------------------------------------------------------------------------
+
+/// The joints a posture is read by: the hips, the chest, the head, the elbows, the hands, the knees, the ankles, the
+/// toes.
+pub const posture_joint_count: usize = 13;
+
+/// A joint's speed counts as the distance it goes in this long: 1 m/s beside 0.2 m.
+const posture_velocity_seconds: f32 = 0.2;
+
+/// WHICH JOINTS a take's postures are read by.
+const PostureJoints = struct {
+    joints: [posture_joint_count]usize,
+
+    /// The joints of `roles`' take, whose parents are `parents`. A take without hands has its chest in their place, and
+    /// in the elbows'.
+    fn of(roles: TakeRoles, parents: []const i32) PostureJoints {
+        const left_hand: usize = roles.hands[0] orelse roles.chest;
+        const right_hand: usize = roles.hands[1] orelse roles.chest;
+        const left_elbow: usize = if (roles.hands[0]) |hand| _usize(parents[hand]) else roles.chest;
+        const right_elbow: usize = if (roles.hands[1]) |hand| _usize(parents[hand]) else roles.chest;
+        return .{ .joints = .{
+            roles.hips,
+            roles.chest,
+            roles.head,
+            left_elbow,
+            right_elbow,
+            left_hand,
+            right_hand,
+            roles.legs[0].shin,
+            roles.legs[1].shin,
+            roles.legs[0].foot,
+            roles.legs[1].foot,
+            roles.legs[0].toe,
+            roles.legs[1].toe,
+        } };
+    }
+};
+
+/// A POSTURE: each joint's place from the point of the floor under the hips, and its velocity times
+/// `posture_velocity_seconds`. The first joint is the hips.
+pub const Posture = struct {
+    places: [posture_joint_count]Vec,
+    velocities: [posture_joint_count]Vec,
+
+    /// The posture of joints at `now` that were at `before` `seconds` earlier.
+    pub fn of(
+        now: [posture_joint_count]Vec,
+        before: [posture_joint_count]Vec,
+        seconds: f32,
+    ) Posture {
+        const under_the_hips: Vec = vec(now[0][0], 0, now[0][2]);
+        var posture: Posture = undefined;
+        for (&posture.places, &posture.velocities, now, before) |*place, *velocity, there, there_before| {
+            place.* = there - under_the_hips;
+            velocity.* = (there - there_before) * splat(posture_velocity_seconds / seconds);
+        }
+        return posture;
+    }
+};
+
+/// How far apart two postures are, once the second is turned about the vertical to lie on the first as well as it can.
+pub const PostureDistance = struct {
+    /// The root mean square over the joints, their places and their speeds together, in metres.
+    metres: f32,
+    /// The turn that was given to the second, in radians.
+    turn_rad: f32,
+};
+
+/// HOW FAR `other` IS FROM `body` (`PostureDistance`): in closed form. Turned by an angle a, the sum over the joints of
+/// |p - R(a) q|^2 is |p|^2 + |q|^2 less twice the heights' part and less twice (C cos a + S sin a), which is least at
+/// a = atan2(S, C).
+pub fn postureDistance(body: Posture, other: Posture) PostureDistance {
+    var squares: f32 = 0;
+    var heights: f32 = 0;
+    var along: f32 = 0;
+    var across: f32 = 0;
+    for (body.places ++ body.velocities, other.places ++ other.velocities) |p, q| {
+        squares += dot3(p, p) + dot3(q, q);
+        heights += p[1] * q[1];
+        // `rotateAboutYUp` carries q to (qx cos + qz sin, qy, -qx sin + qz cos).
+        along += p[0] * q[0] + p[2] * q[2];
+        across += p[0] * q[2] - p[2] * q[0];
+    }
+    const least_squares: f32 = squares - 2 * heights - 2 * @sqrt(along * along + across * across);
+    return .{
+        .metres = @sqrt(@max(least_squares, 0) / _f32(posture_joint_count)),
+        .turn_rad = atan2Rad(across, along),
+    };
+}
+
+/// WHAT A FRAME THAT IS PLAYED IN STRETCHES IS PART OF.
+pub const PostureKind = enum {
+    /// A way down's first third of a second, where he is taken over from his feet.
+    entering,
+    /// The rest of a way down.
+    going_down,
+    /// Lying at the end of a way down.
+    lying,
+    /// Lying at the start of a way up.
+    about_to_rise,
+    rising,
+    dancing,
+};
+
+/// How long a way down may be entered for, in frames.
+const entry_frames: u32 = 20;
+
+/// Where a posture comes from: a frame of a take, and the way - or the dance's piece - it belongs to.
+pub const PostureRow = struct {
+    take: u32,
+    frame: u32,
+    kind: PostureKind,
+    way: u32,
+    /// The side he lies on at the way's lying end; a dance's says nothing.
+    side: Side,
+};
+
+/// The posture nearest to a body, and how near.
+pub const NearestPosture = struct {
+    row: PostureRow,
+    metres: f32,
+};
+
+/// EVERY FRAME THAT IS PLAYED IN STRETCHES, AS A POSTURE - one in two, 30 a second.
+pub const Postures = struct {
+    rows: ArrayList(PostureRow) = .empty,
+    postures: ArrayList(Posture) = .empty,
+
+    fn deinit(postures: *Postures, gpa: Allocator) void {
+        postures.rows.deinit(gpa);
+        postures.postures.deinit(gpa);
+        postures.* = undefined;
+    }
+
+    /// Which rows a search reads.
+    pub const Among = struct {
+        kinds: EnumSet(PostureKind),
+        side: ?Side = null,
+
+        fn holds(among: Among, row: PostureRow) bool {
+            const is_of_a_kind: bool = among.kinds.contains(row.kind);
+            const is_on_the_side: bool = if (among.side) |side| row.side == side else true;
+            return is_of_a_kind and is_on_the_side;
+        }
+    };
+
+    /// The row nearest to `body` among those, or null: there is none.
+    pub fn nearest(postures: Postures, body: Posture, among: Among) ?NearestPosture {
+        var best: ?NearestPosture = null;
+        for (postures.rows.items, postures.postures.items) |row, posture| {
+            if (!among.holds(row)) {
+                continue;
+            }
+            const metres: f32 = postureDistance(body, posture).metres;
+            const is_nearer: bool = if (best) |so_far| metres < so_far.metres else true;
+            if (is_nearer) {
+                best = .{ .row = row, .metres = metres };
+            }
+        }
+        return best;
+    }
+
+    /// Of each way among those, its row nearest to `body`, into `out_of_each` - a place a way, null where it has none.
+    pub fn nearestOfEach(
+        postures: Postures,
+        body: Posture,
+        among: Among,
+        out_of_each: []?NearestPosture,
+    ) void {
+        @memset(out_of_each, null);
+        for (postures.rows.items, postures.postures.items) |row, posture| {
+            if (!among.holds(row)) {
+                continue;
+            }
+            const metres: f32 = postureDistance(body, posture).metres;
+            const so_far: *?NearestPosture = &out_of_each[row.way];
+            const is_nearer: bool = if (so_far.*) |best| metres < best.metres else true;
+            if (is_nearer) {
+                so_far.* = .{ .row = row, .metres = metres };
+            }
+        }
+    }
+};
+
+/// The most ways down, ways up, or pieces of dance.
+pub const most_ways: usize = 64;
+
+// ------------------------------------------------------------------------------------------------------------------
+// WHAT HE CAN DO
+// ------------------------------------------------------------------------------------------------------------------
+
+/// HOW HIS TAKES ARE PREPARED: the anchor and the aim both the hips' own, untilted, which hold as he lies down
+/// (`motion_matching.untiltedForward`).
+const preparation: motion_matching.TakePreparation = .{ .anchor = .steady(.hips), .aim_from = .hips };
+
+/// How long after he touches down a body has settled on the side it will lie on, in frames.
+const settling_frames: u32 = 12;
+
+/// How long before it rises a way up may be taken over, in frames: three quarters of a second.
+const take_over_frames: u32 = 45;
+
+/// How high the chest is over the lowest joint.
+fn chestHeight(joints: [posture_joint_count]Vec) f32 {
+    var lowest: f32 = inf(f32);
+    for (joints) |joint| {
+        lowest = @min(lowest, joint[1]);
+    }
+    return joints[1][1] - lowest;
+}
+
+/// EVERYTHING THE CHARACTER CAN DO: read once, then only read - one of these serves any number of characters.
+pub const Motions = struct {
+    gpa: Allocator,
+    /// The takes, in the order they were given; the travel takes in its first search table, the others in none.
+    database: Database,
+    ways_down: ArrayList(WayDown) = .empty,
+    ways_up: ArrayList(WayUp) = .empty,
+    /// The dance's take, its last frame and its pieces (`dance_piece_frames`); none given: he cannot dance.
+    dance_take: ?u32 = null,
+    dance_last: u32 = 0,
+    dance_piece_count: u32 = 0,
+    postures: Postures = .{},
+    posture_joints: PostureJoints,
+    /// How high a standing chest is over the lowest joint, in metres: the mean over the first travel take.
+    standing_chest_height: f32,
+
+    pub const Error = error{
+        /// A take that could not be read as a character.
+        UnreadableTake,
+        /// No travel take: he could not stand.
+        NoTravelTake,
+        /// A visit whose frames are not in order, or not in its take; a second dance; more ways than `most_ways`.
+        BadMotionList,
+    };
+
+    /// The motions of `files`, every take read and prepared, `watcher` told each. The files' bytes are not kept.
+    pub fn init(
+        gpa: Allocator,
+        files: []const TakeFile,
+        watcher: ?TakeWatcher,
+    ) !Motions {
+        var new_takes: ArrayList(motion_matching.NewTake) = .empty;
+        defer new_takes.deinit(gpa);
+        var taken_over: bool = false;
+        defer {
+            if (!taken_over) {
+                for (new_takes.items) |*new_take| {
+                    new_take.prepared.deinit(gpa);
+                }
+            }
+        }
+        var motions: Motions = .{
+            .gpa = gpa,
+            .database = .{ .features = .{} },
+            .posture_joints = undefined,
+            .standing_chest_height = 0,
+        };
+        errdefer {
+            motions.ways_down.deinit(gpa);
+            motions.ways_up.deinit(gpa);
+            motions.postures.deinit(gpa);
+        }
+        for (files, 0..) |file, take_index| {
+            var reading: motion_matching.DropReading = try motion_matching.readDrop(gpa, file.bytes, .{
+                .units = .centimetres,
+                .up = .y_up,
+                .preparation = preparation,
+            });
+            const character: *motion_matching.DroppedCharacter = switch (reading) {
+                .character => |*character| character,
+                else => return error.UnreadableTake,
+            };
+            defer character.roled.deinit(gpa);
+            const is_searched: bool = file.take.use == .travel;
+            new_takes.append(gpa, .{
+                .prepared = character.prepared,
+                .table = if (is_searched) 0 else null,
+            }) catch |err| {
+                character.prepared.deinit(gpa);
+                return err;
+            };
+            if (watcher) |told| {
+                try told.takeRead(told.context, character.roled.take, file.take.use);
+            }
+            motions.posture_joints = .of(character.roled.roles, character.roled.take.skeleton.parents);
+            var poses: motion_matching.TakePoses = try motion_matching.posesOfTake(gpa, character.roled.take);
+            defer poses.deinit(gpa);
+            const read: ReadTake = .{
+                .index = @intCast(take_index),
+                .poses = poses,
+                .roles = character.roled.roles,
+                .prepared = character.prepared,
+            };
+            switch (file.take.use) {
+                .travel => {
+                    const is_the_first: bool = motions.standing_chest_height == 0;
+                    if (is_the_first) {
+                        motions.standing_chest_height = motions.meanChestHeight(read);
+                    }
+                },
+                .dance => try motions.addDance(read),
+                .floor => |visit| try motions.addVisit(read, visit),
+            }
+        }
+        const can_stand: bool = motions.standing_chest_height > 0;
+        if (!can_stand) {
+            return error.NoTravelTake;
+        }
+        const too_many_ways: bool = motions.ways_down.items.len > most_ways or
+            motions.ways_up.items.len > most_ways or motions.dance_piece_count > most_ways;
+        if (too_many_ways) {
+            return error.BadMotionList;
+        }
+        try motions.database.addTakes(gpa, new_takes.items);
+        taken_over = true;
+        return motions;
+    }
+
+    pub fn deinit(motions: *Motions) void {
+        const gpa: Allocator = motions.gpa;
+        motions.database.deinit(gpa);
+        motions.ways_down.deinit(gpa);
+        motions.ways_up.deinit(gpa);
+        motions.postures.deinit(gpa);
+        motions.* = undefined;
+    }
+
+    /// A take being read: its place among the takes, its poses, its joints' roles, and what is kept of it.
+    const ReadTake = struct {
+        index: u32,
+        poses: motion_matching.TakePoses,
+        roles: TakeRoles,
+        prepared: PreparedTake,
+
+        fn hipsForward(read: ReadTake, frame: usize) Vec {
+            const hips_rotation: Quat = read.poses.global_rotations[read.poses.at(frame, read.roles.hips)];
+            return rotate(hips_rotation, read.roles.hips_forward);
+        }
+
+        fn anchorSpeed(read: ReadTake, frame: usize) f32 {
+            return length3(read.prepared.motion.velocities[frame]);
+        }
+    };
+
+    fn jointsOfFrame(
+        motions: *const Motions,
+        read: ReadTake,
+        frame: usize,
+    ) [posture_joint_count]Vec {
+        var joints: [posture_joint_count]Vec = undefined;
+        for (&joints, motions.posture_joints.joints) |*place, joint| {
+            place.* = read.poses.global_positions[read.poses.at(frame, joint)];
+        }
+        return joints;
+    }
+
+    fn meanChestHeight(motions: *const Motions, read: ReadTake) f32 {
+        var height_sum: f32 = 0;
+        for (0..read.poses.frame_count) |frame| {
+            height_sum += chestHeight(motions.jointsOfFrame(read, frame));
+        }
+        return height_sum / _f32(read.poses.frame_count);
+    }
+
+    /// Frame `frame` of `read` added to the postures: one of `kind`, of way `way`.
+    fn addPosture(
+        motions: *Motions,
+        read: ReadTake,
+        frame: u32,
+        kind: PostureKind,
+        way: usize,
+        side: Side,
+    ) !void {
+        const frame_before: usize = frame -| 1;
+        const frame_at: usize = frame_before + 1;
+        const posture: Posture = .of(
+            motions.jointsOfFrame(read, frame_at),
+            motions.jointsOfFrame(read, frame_before),
+            read.prepared.frame_seconds,
+        );
+        try motions.postures.rows.append(motions.gpa, .{
+            .take = read.index,
+            .frame = frame,
+            .kind = kind,
+            .way = _u32(way),
+            .side = side,
+        });
+        try motions.postures.postures.append(motions.gpa, posture);
+    }
+
+    fn addDance(motions: *Motions, read: ReadTake) !void {
+        const has_one: bool = motions.dance_take != null;
+        if (has_one) {
+            return error.BadMotionList;
+        }
+        const frame_count: u32 = @intCast(read.poses.frame_count);
+        motions.dance_take = read.index;
+        motions.dance_last = frame_count - 1;
+        motions.dance_piece_count = (frame_count + dance_piece_frames - 1) / dance_piece_frames;
+        // He dances on for two seconds at least from wherever he enters it.
+        const last_entry: u32 = frame_count -| 120;
+        var frame: u32 = 0;
+        while (frame < last_entry) : (frame += 2) {
+            try motions.addPosture(read, frame, .dancing, frame / dance_piece_frames, .side);
+        }
+    }
+
+    /// `visit`'s way down and its way up, as far as it is taken by them.
+    fn addVisit(motions: *Motions, read: ReadTake, visit: FloorVisit) !void {
+        const in_order: bool = visit.first < visit.down and visit.down < visit.rise and visit.rise < visit.last;
+        const in_the_take: bool = visit.last < read.poses.frame_count;
+        if (!in_order or !in_the_take) {
+            return error.BadMotionList;
+        }
+        if (visit.goes_down) {
+            const settled: u32 = @min(visit.down + settling_frames, visit.rise);
+            const side: Side = .ofForward(read.hipsForward(settled));
+            var hold: u32 = settled;
+            while (hold < visit.rise and Side.ofForward(read.hipsForward(hold + 1)) == side) {
+                hold += 1;
+            }
+            const way: usize = motions.ways_down.items.len;
+            try motions.ways_down.append(motions.gpa, .{
+                .take = read.index,
+                .first = visit.first,
+                .down = visit.down,
+                .hold = hold,
+                .side = side,
+                .entry_speed = read.anchorSpeed(visit.first),
+            });
+            var frame: u32 = visit.first;
+            while (frame <= hold) : (frame += 2) {
+                const is_entering: bool = frame < visit.first + entry_frames;
+                const is_lying: bool = frame >= visit.down;
+                const kind: PostureKind = if (is_entering) .entering else if (is_lying) .lying else .going_down;
+                try motions.addPosture(read, frame, kind, way, side);
+            }
+        }
+        if (visit.gets_up) {
+            const side: Side = .ofForward(read.hipsForward(visit.rise));
+            const earliest: u32 = @max(visit.down, visit.rise -| take_over_frames);
+            var from: u32 = visit.rise;
+            while (from > earliest and Side.ofForward(read.hipsForward(from - 1)) == side) {
+                from -= 1;
+            }
+            const way: usize = motions.ways_up.items.len;
+            try motions.ways_up.append(motions.gpa, .{
+                .take = read.index,
+                .from = from,
+                .rise = visit.rise,
+                .last = visit.last,
+                .side = side,
+                .exit_speed = read.anchorSpeed(visit.last),
+            });
+            var frame: u32 = from;
+            while (frame <= visit.last) : (frame += 2) {
+                const lies_still: bool = frame <= visit.rise;
+                try motions.addPosture(read, frame, if (lies_still) .about_to_rise else .rising, way, side);
+            }
+        }
+    }
+
+    /// The dance's piece that frame `frame` is of.
+    pub fn dancePieceOf(frame: f64) u32 {
+        const whole_frame: u32 = @trunc(@max(frame, 0));
+        return whole_frame / dance_piece_frames;
+    }
+};
+
+// ------------------------------------------------------------------------------------------------------------------
+// THE CHARACTER
+// ------------------------------------------------------------------------------------------------------------------
+
+/// WHAT HE IS DOING.
+pub const Doing = enum { travelling, going_down, lying, getting_up, dancing };
+
+/// WHICH WAY HE TAKES, WHERE SEVERAL FIT HIM. By default the one that fits him best: at play, and in answer to a body.
+/// A player in training, who wants the hard ones met, names a way down, and weighs the ways up and the pieces of the
+/// dance: drawn, then, among those that fit.
+pub const Taste = struct {
+    /// The way down taken if it fits, and approached at its own speed until it does.
+    way_down: ?u32 = null,
+    /// One weight a way up; none: no draw.
+    ways_up: []const f32 = &.{},
+    /// One weight a piece of the dance; none: no draw.
+    dance_pieces: []const f32 = &.{},
+    /// What they are drawn by, from 0 up to 1.
+    draw: f32 = 0,
+};
+
+/// HOW HE GOES FROM ONE THING TO THE NEXT.
+pub const Settings = struct {
+    /// Motion matching's own.
+    controller: motion_matching.ControllerSettings = .{},
+    /// A way fits him that is no further from his posture than this, in metres (`PostureDistance`).
+    fits_within: f32 = 0.25,
+    /// Asked to lie where no way fits, he slows to the nearest one's speed, for this long at most.
+    approach_seconds: f32 = 1,
+    /// How long each is blended in over.
+    down_blend_seconds: f32 = 0.25,
+    up_blend_seconds: f32 = 0.4,
+    dance_blend_seconds: f32 = 0.3,
+    /// How much further a way up may be, in metres, that runs on as he is asked to, or stands as he is asked to.
+    run_on_metres: f32 = 0.15,
+    /// He is down with his chest under this share of its standing height, and up again over that one.
+    down_share: f32 = 0.65,
+    up_share: f32 = 0.9,
+};
+
+/// HOW LONG THE GAP between a body and the frame it goes on from takes to close, in seconds: a tenth where it is small,
+/// a second at most, for a limp heap - so that no joint has to turn much faster than 2.5 rad/s for it, nor the root go
+/// much faster than 0.7 m/s.
+fn closingSeconds(gap: motion_matching.BodyGap) f32 {
+    return clamp(@max(gap.worst_joint_rad / 2.5, gap.root_metres / 0.7), 0.1, 1);
+}
+
+/// ONE OF `candidates` - a place a way, null where a way has none: the nearest; or, with `weights`, one a way, drawn
+/// among those within `fits_within` - by `draw`, from 0 up to 1 - and the nearest where none is. Null: there is none.
+fn chooseAmong(
+    candidates: []const ?NearestPosture,
+    weights: []const f32,
+    draw: f32,
+    fits_within: f32,
+) ?NearestPosture {
+    var nearest: ?NearestPosture = null;
+    var weight_sum: f32 = 0;
+    for (candidates, 0..) |candidate, way| {
+        const found: NearestPosture = candidate orelse continue;
+        const is_nearer: bool = if (nearest) |so_far| found.metres < so_far.metres else true;
+        if (is_nearer) {
+            nearest = found;
+        }
+        const is_drawn_among: bool = weights.len > 0 and found.metres <= fits_within;
+        weight_sum += if (is_drawn_among) weights[way] else 0;
+    }
+    if (weight_sum <= 0) {
+        return nearest;
+    }
+    var left: f32 = draw * weight_sum;
+    var last_drawn: ?NearestPosture = null;
+    for (candidates, weights) |candidate, weight| {
+        const found: NearestPosture = candidate orelse continue;
+        const can_be_drawn: bool = found.metres <= fits_within and weight > 0;
+        if (!can_be_drawn) {
+            continue;
+        }
+        last_drawn = found;
+        left -= weight;
+        if (left < 0) {
+            break;
+        }
+    }
+    return last_drawn;
+}
+
+/// The most joints a skeleton may have here.
+const most_joints: usize = 128;
+
+/// The joints a posture is read by, of the body `pose` on the takes' skeleton.
+fn jointsOfBody(motions: *const Motions, pose: motion_matching.BodyPose) [posture_joint_count]Vec {
+    const skeleton: character_flow.Skeleton = motions.database.takes.items[0].skeleton;
+    const joint_count: usize = skeleton.jointCount();
+    assertf(joint_count <= most_joints, @src(), "a skeleton of {d} joints, {d} at most", .{ joint_count, most_joints });
+    var local_positions: [most_joints]Vec = undefined;
+    var global_positions: [most_joints]Vec = undefined;
+    var global_rotations: [most_joints]Quat = undefined;
+    @memcpy(local_positions[0..joint_count], skeleton.offsets);
+    local_positions[0] = pose.root_position;
+    character_flow.forwardKinematics(
+        skeleton.parents,
+        local_positions[0..joint_count],
+        pose.local_rotations,
+        global_positions[0..joint_count],
+        global_rotations[0..joint_count],
+    );
+    var joints: [posture_joint_count]Vec = undefined;
+    for (&joints, motions.posture_joints.joints) |*place, joint| {
+        place.* = global_positions[joint];
+    }
+    return joints;
+}
+
+/// The way the body `pose` faces along the ground: its hips', their tilt undone. The hips are the skeleton's root.
+fn forwardOfBody(motions: *const Motions, pose: motion_matching.BodyPose) Vec {
+    const roles: TakeRoles = motions.database.takes.items[0].roles;
+    const hips_rotation: Quat = pose.local_rotations[roles.hips];
+    return motion_matching.untiltedForward(hips_rotation, roles.hips_forward, roles.hips_up);
+}
+
+/// THE MOTION MATCHING CHARACTER (this file's head).
+pub const MatchedCharacter = struct {
+    settings: Settings,
+    controller: Controller,
+    doing: Doing = .travelling,
+    /// Which way down, way up or piece of the dance: what `doing` says.
+    way: u32 = 0,
+    /// Whether a body he answered last was down (`Settings.down_share`, `up_share`).
+    body_is_down: bool = false,
+    /// How long he has been asked to lie and has not yet begun to.
+    approach_seconds: f32 = 0,
+    /// His joints a step ago, and how long that step was: his posture's speeds.
+    joints_before: [posture_joint_count]Vec = @splat(splat(0)),
+    seconds_before: f32 = 0,
+
+    /// A character standing at the origin, facing +z.
+    pub fn init(
+        gpa: Allocator,
+        motions: *const Motions,
+        settings: Settings,
+    ) Allocator.Error!MatchedCharacter {
+        return .{
+            .settings = settings,
+            .controller = try Controller.init(gpa, &motions.database, settings.controller),
+        };
+    }
+
+    pub fn deinit(character: *MatchedCharacter, gpa: Allocator) void {
+        character.controller.deinit(gpa);
+        character.* = undefined;
+    }
+
+    /// The way he faces along the ground (unit): his hips', their tilt undone, so that it holds as he lies.
+    pub fn forward(character: *const MatchedCharacter, motions: *const Motions) Vec {
+        const roles: TakeRoles = motions.database.takes.items[0].roles;
+        const hips_rotation: Quat = character.controller.global_rotations[roles.hips];
+        return motion_matching.untiltedForward(hips_rotation, roles.hips_forward, roles.hips_up);
+    }
+
+    /// ONE STEP OF `seconds`, asked `input`: what he does next is decided (`decide`), then the controller steps.
+    /// Allocates nothing. `heap` is the thread's own (`Database.makeSearchHeap`).
+    pub fn step(
+        character: *MatchedCharacter,
+        motions: *const Motions,
+        heap: *SearchHeap,
+        input: CharacterInput,
+        taste: Taste,
+        seconds: f32,
+    ) void {
+        const velocity: Vec = character.decide(motions, input, taste, seconds);
+        character.joints_before = character.joints(motions);
+        character.seconds_before = seconds;
+        const asked: motion_matching.ControlInput = .{
+            .velocity = velocity,
+            .aim_direction = input.facing(character.forward(motions)),
+        };
+        character.controller.step(&motions.database, heap, asked, seconds);
+    }
+
+    /// His joints, as a posture reads them.
+    fn joints(character: *const MatchedCharacter, motions: *const Motions) [posture_joint_count]Vec {
+        var places: [posture_joint_count]Vec = undefined;
+        for (&places, motions.posture_joints.joints) |*place, joint| {
+            place.* = character.controller.global_positions[joint];
+        }
+        return places;
+    }
+
+    /// His posture now. Before his first step he has no speed.
+    fn posture(character: *const MatchedCharacter, motions: *const Motions) Posture {
+        const now: [posture_joint_count]Vec = character.joints(motions);
+        const has_stepped: bool = character.seconds_before > 0;
+        return if (has_stepped) .of(now, character.joints_before, character.seconds_before) else .of(now, now, 1);
+    }
+
+    /// WHAT HE DOES NEXT, from what he is doing and what he is asked. Returns the velocity the controller is asked:
+    /// the input's own, or, on the way to a way down, that way's.
+    fn decide(
+        character: *MatchedCharacter,
+        motions: *const Motions,
+        input: CharacterInput,
+        taste: Taste,
+        seconds: f32,
+    ) Vec {
+        const side_asked: ?Side = .asked(input.action);
+        const dance_asked: bool = input.action == .dance and motions.dance_take != null;
+        const progress: ?motion_matching.StretchProgress = character.controller.stretchProgress(&motions.database);
+        switch (character.doing) {
+            .travelling => {
+                if (side_asked) |side| {
+                    return character.goDown(motions, input, side, taste, seconds);
+                }
+                character.approach_seconds = 0;
+                if (dance_asked) {
+                    character.dance(motions, taste);
+                }
+            },
+            .going_down => {
+                const way: WayDown = motions.ways_down.items[character.way];
+                const frame: f64 = if (progress) |played| played.frame else _f64(way.hold);
+                const has_landed: bool = frame >= _f64(way.down);
+                if (has_landed) {
+                    character.doing = .lying;
+                }
+            },
+            .lying => {
+                // Put on a body, he lies only once the gap to it has closed: a way up begun before that would be
+                // blended in from where he is not.
+                const has_come_to_lie: bool = character.controller.gapClosedShare() == 1;
+                const is_to_get_up: bool = side_asked == null and has_come_to_lie;
+                if (is_to_get_up) {
+                    character.getUp(motions, input, taste);
+                }
+            },
+            .getting_up => {
+                const is_up: bool = progress == null;
+                if (is_up) {
+                    character.doing = .travelling;
+                }
+            },
+            .dancing => {
+                if (!dance_asked) {
+                    character.controller.endStretch();
+                    character.doing = .travelling;
+                } else if (progress) |played| {
+                    character.way = Motions.dancePieceOf(played.frame);
+                } else {
+                    character.dance(motions, taste);
+                }
+            },
+        }
+        return input.velocity;
+    }
+
+    /// HE GOES DOWN on `side`: by the way wished for or, without a wish, the one nearest to him - entered in its first
+    /// moments. Until that one fits he comes to its speed - the velocity returned - and once the approach is over he
+    /// goes down by the nearest one, whatever the wish.
+    fn goDown(
+        character: *MatchedCharacter,
+        motions: *const Motions,
+        input: CharacterInput,
+        side: Side,
+        taste: Taste,
+        seconds: f32,
+    ) Vec {
+        var of_each: [most_ways]?NearestPosture = undefined;
+        const candidates: []?NearestPosture = of_each[0..motions.ways_down.items.len];
+        const entries: EnumSet(PostureKind) = .initOne(.entering);
+        const body: Posture = character.posture(motions);
+        motions.postures.nearestOfEach(body, .{ .kinds = entries, .side = side }, candidates);
+        const nearest: NearestPosture = chooseAmong(candidates, &.{}, 0, 0) orelse return input.velocity;
+        const wished: NearestPosture = if (taste.way_down) |way| candidates[way] orelse nearest else nearest;
+        character.approach_seconds += seconds;
+        const fits: bool = wished.metres <= character.settings.fits_within;
+        const has_waited: bool = character.approach_seconds > character.settings.approach_seconds;
+        if (!fits and !has_waited) {
+            const ahead: Vec = character.forward(motions);
+            return ahead * splat(motions.ways_down.items[wished.row.way].entry_speed);
+        }
+        const chosen: NearestPosture = if (fits) wished else nearest;
+        const way: WayDown = motions.ways_down.items[chosen.row.way];
+        character.approach_seconds = 0;
+        character.doing = .going_down;
+        character.way = chosen.row.way;
+        character.controller.playStretch(&motions.database, .{
+            .take = way.take,
+            .first_frame = chosen.row.frame,
+            .last_frame = way.hold,
+            .blend_seconds = character.settings.down_blend_seconds,
+            .at_the_end = .hold,
+        });
+        return input.velocity;
+    }
+
+    /// HE GETS UP, from lying: by a way whose lying start fits him - one that runs on where a speed is asked, one that
+    /// stays where none is.
+    fn getUp(
+        character: *MatchedCharacter,
+        motions: *const Motions,
+        input: CharacterInput,
+        taste: Taste,
+    ) void {
+        var of_each: [most_ways]?NearestPosture = undefined;
+        const candidates: []?NearestPosture = of_each[0..motions.ways_up.items.len];
+        const lying_starts: EnumSet(PostureKind) = .initOne(.about_to_rise);
+        const body: Posture = character.posture(motions);
+        motions.postures.nearestOfEach(body, .{ .kinds = lying_starts }, candidates);
+        const is_to_run: bool = length3(input.velocity) >= running_on_from;
+        for (candidates, motions.ways_up.items) |*candidate, way| {
+            const ends_as_asked: bool = way.runsOn() == is_to_run;
+            if (candidate.*) |*found| {
+                found.metres += if (ends_as_asked) 0 else character.settings.run_on_metres;
+            }
+        }
+        const fits_within: f32 = character.settings.fits_within;
+        const chosen: NearestPosture = chooseAmong(candidates, taste.ways_up, taste.draw, fits_within) orelse return;
+        const way: WayUp = motions.ways_up.items[chosen.row.way];
+        character.doing = .getting_up;
+        character.way = chosen.row.way;
+        character.controller.playStretch(&motions.database, .{
+            .take = way.take,
+            .first_frame = chosen.row.frame,
+            .last_frame = way.last,
+            .blend_seconds = character.settings.up_blend_seconds,
+            .at_the_end = .search,
+        });
+    }
+
+    /// HE DANCES: from the frame of the dance that fits him, on to its end.
+    fn dance(character: *MatchedCharacter, motions: *const Motions, taste: Taste) void {
+        const dance_take: u32 = motions.dance_take orelse return;
+        var of_each: [most_ways]?NearestPosture = undefined;
+        const candidates: []?NearestPosture = of_each[0..motions.dance_piece_count];
+        const dancing: EnumSet(PostureKind) = .initOne(.dancing);
+        const body: Posture = character.posture(motions);
+        motions.postures.nearestOfEach(body, .{ .kinds = dancing }, candidates);
+        const fits_within: f32 = character.settings.fits_within;
+        const chosen: NearestPosture = chooseAmong(candidates, taste.dance_pieces, taste.draw, fits_within) orelse
+            return;
+        character.doing = .dancing;
+        character.way = chosen.row.way;
+        character.controller.playStretch(&motions.database, .{
+            .take = dance_take,
+            .first_frame = chosen.row.frame,
+            .last_frame = motions.dance_last,
+            .blend_seconds = character.settings.dance_blend_seconds,
+            .at_the_end = .search,
+        });
+    }
+
+    /// PUT WHERE A BODY IS (4.3), and asked `input`: his first frame is the body's, moving as it moves, and he goes on
+    /// from the frame nearest to it.
+    ///   * A BODY THAT IS UP travels on, goes down or dances, as asked.
+    ///   * A BODY THAT IS DOWN - lying, or on its way down or up - lies on where a lie is asked, on the side asked if
+    ///     it is near, and gets up where none is: from the frame nearest to it, lying at a way up's start, half way up
+    ///     one, or still falling.
+    ///   * BETWEEN THE TWO it is what it was (`Settings.down_share`, `up_share`).
+    /// `gap_seconds` says how long the gap between the body and that frame takes to close (`closingSeconds`).
+    pub fn answerBody(
+        character: *MatchedCharacter,
+        motions: *const Motions,
+        heap: *SearchHeap,
+        body: motion_matching.Body,
+        input: CharacterInput,
+    ) void {
+        const database: *const Database = &motions.database;
+        const now: [posture_joint_count]Vec = jointsOfBody(motions, body.now);
+        const before: [posture_joint_count]Vec = jointsOfBody(motions, body.before);
+        const body_posture: Posture = .of(now, before, body.seconds_between);
+        const standing_share: f32 = chestHeight(now) / motions.standing_chest_height;
+        if (standing_share < character.settings.down_share) {
+            character.body_is_down = true;
+        } else if (standing_share > character.settings.up_share) {
+            character.body_is_down = false;
+        }
+        character.approach_seconds = 0;
+        const found: ?NearestPosture = character.nearestToBody(motions, body_posture, input.action);
+        const nearest: NearestPosture = found orelse {
+            const asked: motion_matching.ControlInput = .{
+                .velocity = input.velocity,
+                .aim_direction = input.facing(forwardOfBody(motions, body.now)),
+            };
+            const match: ?motion_matching.BodyMatch =
+                character.controller.nearestToBody(database, heap, body, asked);
+            const has_a_match: bool = match != null;
+            assertf(has_a_match, @src(), "answerBody: no travel frame to start from", .{});
+            character.doing = .travelling;
+            character.way = 0;
+            const start: motion_matching.BodyStart = .{ .frame = match.?.take_frame };
+            character.controller.startFromBody(database, body, start, closingSeconds(match.?.gap));
+            character.keepJoints(before, body.seconds_between);
+            return;
+        };
+        const row: PostureRow = nearest.row;
+        character.way = row.way;
+        character.doing = switch (row.kind) {
+            .entering, .going_down => .going_down,
+            .lying => .lying,
+            .about_to_rise, .rising => .getting_up,
+            .dancing => .dancing,
+        };
+        const last_frame: u32 = switch (character.doing) {
+            .travelling => row.frame,
+            .going_down, .lying => motions.ways_down.items[row.way].hold,
+            .getting_up => motions.ways_up.items[row.way].last,
+            .dancing => motions.dance_last,
+        };
+        const holds: bool = character.doing == .going_down or character.doing == .lying;
+        const stretch: Stretch = .{
+            .take = row.take,
+            .first_frame = row.frame,
+            .last_frame = last_frame,
+            .at_the_end = if (holds) .hold else .search,
+        };
+        const take_frame: motion_matching.TakeFrame = .{ .take = row.take, .frame = row.frame };
+        const gap: motion_matching.BodyGap = motion_matching.gapToBody(database, body, take_frame);
+        character.controller.startFromBody(database, body, .{ .stretch = stretch }, closingSeconds(gap));
+        character.keepJoints(before, body.seconds_between);
+    }
+
+    fn keepJoints(
+        character: *MatchedCharacter,
+        before: [posture_joint_count]Vec,
+        seconds: f32,
+    ) void {
+        character.joints_before = before;
+        character.seconds_before = seconds;
+    }
+
+    /// The posture a body goes on from (`answerBody`), or null: it is up, and travels.
+    fn nearestToBody(
+        character: *const MatchedCharacter,
+        motions: *const Motions,
+        body: Posture,
+        action: CharacterInput.Action,
+    ) ?NearestPosture {
+        const postures: Postures = motions.postures;
+        if (Side.asked(action)) |side| {
+            const ways_down: EnumSet(PostureKind) = if (character.body_is_down)
+                .initMany(&.{ .going_down, .lying })
+            else
+                .initMany(&.{ .entering, .going_down });
+            const on_the_side: ?NearestPosture = postures.nearest(body, .{ .kinds = ways_down, .side = side });
+            const on_any: ?NearestPosture = postures.nearest(body, .{ .kinds = ways_down });
+            const asked: NearestPosture = on_the_side orelse return on_any;
+            const is_near_enough: bool = asked.metres <= on_any.?.metres + character.settings.fits_within;
+            return if (is_near_enough) asked else on_any;
+        }
+        if (character.body_is_down) {
+            const to_his_feet: EnumSet(PostureKind) = .initMany(&.{ .going_down, .about_to_rise, .rising });
+            return postures.nearest(body, .{ .kinds = to_his_feet });
+        }
+        const is_to_dance: bool = action == .dance;
+        return if (is_to_dance) postures.nearest(body, .{ .kinds = .initOne(.dancing) }) else null;
+    }
+};
+
+// ------------------------------------------------------------------------------------------------------------------
+// TESTS
+// ------------------------------------------------------------------------------------------------------------------
+
+const assets = @import("assets");
+const report = @import("test_report.zig");
+
+const step_seconds: f32 = 1.0 / 60.0;
+
+/// The repository's visit to the floor, down on his back and up again, by the frames of its file.
+const test_visit: FloorVisit = .{ .first = 59, .down = 272, .rise = 545, .last = 779 };
+
+/// The repository's own captures as a character's motions: a walk and a run, one visit to the floor, and five seconds
+/// of a dance.
+fn testMotions(gpa: Allocator) !Motions {
+    const files = [_]TakeFile{
+        .{ .take = .{ .name = "walk", .use = .travel }, .bytes = assets.walk_bvh.bytes() },
+        .{ .take = .{ .name = "run", .use = .travel }, .bytes = assets.run_bvh.bytes() },
+        .{ .take = .{ .name = "floor", .use = .{ .floor = test_visit } }, .bytes = assets.fall_and_get_up_bvh.bytes() },
+        .{ .take = .{ .name = "dance", .use = .dance }, .bytes = assets.dance1_300_frames_bvh.bytes() },
+    };
+    return Motions.init(gpa, &files, null);
+}
+
+/// A character's body as a simulated one would be handed to `answerBody`: his pose now, and a step ago.
+const TestBody = struct {
+    now_rotations: [most_joints]Quat = undefined,
+    before_rotations: [most_joints]Quat = undefined,
+    now_place: Vec = splat(0),
+    before_place: Vec = splat(0),
+    joint_count: usize = 0,
+
+    /// Kept after every step: what was now is before.
+    fn keep(body: *TestBody, controller: *const Controller) void {
+        body.before_rotations = body.now_rotations;
+        body.before_place = body.now_place;
+        body.joint_count = controller.local_rotations.len;
+        @memcpy(body.now_rotations[0..body.joint_count], controller.local_rotations);
+        body.now_rotations[0] = controller.global_rotations[0];
+        body.now_place = controller.global_positions[0];
+    }
+
+    fn asBody(body: *const TestBody) motion_matching.Body {
+        return .{
+            .now = .{ .root_position = body.now_place, .local_rotations = body.now_rotations[0..body.joint_count] },
+            .before = .{
+                .root_position = body.before_place,
+                .local_rotations = body.before_rotations[0..body.joint_count],
+            },
+            .seconds_between = step_seconds,
+        };
+    }
+};
+
+/// How far the joint that went farthest went, from `before` to the controller's pose now, in metres.
+fn farthestStep(controller: *const Controller, before: []const Vec) f32 {
+    var farthest: f32 = 0;
+    for (controller.global_positions, before) |there, there_before| {
+        farthest = @max(farthest, length3(there - there_before));
+    }
+    return farthest;
+}
+
+test "matched_character: two postures are as far apart as at the best of all turns" {
+    var random_source: Random.DefaultPrng = .init(7);
+    const random: Random = random_source.random();
+    for (0..20) |_| {
+        var postures: [2]Posture = undefined;
+        for (&postures) |*posture| {
+            for (&posture.places, &posture.velocities) |*place, *velocity| {
+                place.* = vec(random.floatNorm(f32) * 0.3, random.float(f32), random.floatNorm(f32) * 0.3);
+                velocity.* = splat(0.1) * vec(random.floatNorm(f32), random.floatNorm(f32), random.floatNorm(f32));
+            }
+        }
+        const body: Posture = postures[0];
+        const other: Posture = postures[1];
+        const found: PostureDistance = postureDistance(body, other);
+        var least: f32 = inf(f32);
+        const turn_count: usize = 720;
+        for (0..turn_count) |turn| {
+            const angle: f32 = tau * _f32(turn) / _f32(turn_count);
+            var squares: f32 = 0;
+            for (body.places ++ body.velocities, other.places ++ other.velocities) |p, q| {
+                const apart: Vec = p - rotateAboutYUp(q, angle);
+                squares += dot3(apart, apart);
+            }
+            least = @min(least, @sqrt(squares / _f32(posture_joint_count)));
+        }
+        try expectApproxEqAbs(least, found.metres, 1.0e-3);
+        // Turned by the angle it gives, the other is that far away.
+        var squares: f32 = 0;
+        for (body.places ++ body.velocities, other.places ++ other.velocities) |p, q| {
+            const apart: Vec = p - rotateAboutYUp(q, found.turn_rad);
+            squares += dot3(apart, apart);
+        }
+        try expectApproxEqAbs(found.metres, @sqrt(squares / _f32(posture_joint_count)), 1.0e-4);
+    }
+}
+
+test "matched_character: the frame nearest to a body is found, of all and of each way, of what is asked" {
+    const gpa: Allocator = testing_allocator;
+    var postures: Postures = .{};
+    defer postures.deinit(gpa);
+    // Row i holds its hands i metres over the hips: a body that holds them at 2.2 m is nearest to row 2, then 3.
+    const Row = struct { kind: PostureKind, way: u32, side: Side };
+    const rows = [_]Row{
+        .{ .kind = .lying, .way = 0, .side = .back },
+        .{ .kind = .lying, .way = 0, .side = .back },
+        .{ .kind = .rising, .way = 1, .side = .front },
+        .{ .kind = .lying, .way = 1, .side = .front },
+        .{ .kind = .lying, .way = 1, .side = .front },
+    };
+    var body: Posture = .{ .places = @splat(splat(0)), .velocities = @splat(splat(0)) };
+    for (rows, 0..) |row, index| {
+        body.places[5] = vec(0, _f32(index), 0);
+        try postures.postures.append(gpa, body);
+        const frame: u32 = @intCast(index);
+        const kept: PostureRow = .{ .take = 0, .frame = frame, .kind = row.kind, .way = row.way, .side = row.side };
+        try postures.rows.append(gpa, kept);
+    }
+    body.places[5] = vec(0, 2.2, 0);
+    const every_kind: EnumSet(PostureKind) = .full;
+    const lying: EnumSet(PostureKind) = .initOne(.lying);
+    try expectEqual(@as(u32, 2), postures.nearest(body, .{ .kinds = every_kind }).?.row.frame);
+    try expectEqual(@as(u32, 3), postures.nearest(body, .{ .kinds = lying }).?.row.frame);
+    try expectEqual(@as(u32, 1), postures.nearest(body, .{ .kinds = lying, .side = .back }).?.row.frame);
+    try expect(postures.nearest(body, .{ .kinds = lying, .side = .side }) == null);
+    var of_each: [3]?NearestPosture = undefined;
+    postures.nearestOfEach(body, .{ .kinds = lying }, &of_each);
+    try expectEqual(@as(u32, 1), of_each[0].?.row.frame);
+    try expectEqual(@as(u32, 3), of_each[1].?.row.frame);
+    try expect(of_each[2] == null);
+}
+
+test "matched_character: with weights a way is drawn among those that fit, without them the nearest is taken" {
+    const near: PostureRow = .{ .take = 0, .frame = 1, .kind = .entering, .way = 0, .side = .back };
+    var far: PostureRow = near;
+    far.way = 1;
+    var middle: PostureRow = near;
+    middle.way = 3;
+    const candidates = [_]?NearestPosture{
+        .{ .row = near, .metres = 0.1 },
+        .{ .row = far, .metres = 0.5 },
+        null,
+        .{ .row = middle, .metres = 0.2 },
+    };
+    const weights = [_]f32{ 1, 100, 5, 3 };
+    try expectEqual(@as(u32, 0), chooseAmong(&candidates, &.{}, 0.9, 0.25).?.row.way);
+    // Of the two that fit, one time in four the first, and three the other: never the far one, however heavy.
+    try expectEqual(@as(u32, 0), chooseAmong(&candidates, &weights, 0.24, 0.25).?.row.way);
+    try expectEqual(@as(u32, 3), chooseAmong(&candidates, &weights, 0.26, 0.25).?.row.way);
+    try expectEqual(@as(u32, 3), chooseAmong(&candidates, &weights, 0.999, 0.25).?.row.way);
+    // Where none fits, the nearest.
+    try expectEqual(@as(u32, 0), chooseAmong(&candidates, &weights, 0.5, 0.05).?.row.way);
+    const none = [_]?NearestPosture{ null, null };
+    try expect(chooseAmong(&none, &.{}, 0, 1) == null);
+}
+
+test "matched_character: a visit to the floor is a way down and a way up, on the side he lies" {
+    const gpa: Allocator = testing_allocator;
+    var motions: Motions = try testMotions(gpa);
+    defer motions.deinit();
+    try expectEqual(@as(usize, 1), motions.ways_down.items.len);
+    try expectEqual(@as(usize, 1), motions.ways_up.items.len);
+    const way_down: WayDown = motions.ways_down.items[0];
+    const way_up: WayUp = motions.ways_up.items[0];
+    report.print("\n  down from frame {d} on, lying from {d}, held at {d}, on his {s}, entered at {d:.2} m/s\n", .{
+        way_down.first,
+        way_down.down,
+        way_down.hold,
+        @tagName(way_down.side),
+        way_down.entry_speed,
+    });
+    report.print("  up from frame {d}, rising at {d}, up at {d}, from his {s}, leaving at {d:.2} m/s\n", .{
+        way_up.from,
+        way_up.rise,
+        way_up.last,
+        @tagName(way_up.side),
+        way_up.exit_speed,
+    });
+    try expectEqual(Side.back, way_down.side);
+    try expectEqual(Side.back, way_up.side);
+    // He lies on his back to the end of the lie, where the way up takes over.
+    try expect(way_down.hold > way_down.down + settling_frames);
+    try expect(way_down.hold <= test_visit.rise);
+    try expect(way_up.from >= test_visit.rise - take_over_frames and way_up.from < way_up.rise);
+    try expect(!way_up.runsOn());
+    // Geno's chest stands about 1.2 m over his toes.
+    try expectApproxEqAbs(@as(f32, 1.2), motions.standing_chest_height, 0.15);
+    try expectEqual(@as(u32, 1), motions.dance_piece_count);
+}
+
+test "matched_character: he walks, lies down, gets up, runs and dances as he is asked, and nothing jumps" {
+    const gpa: Allocator = testing_allocator;
+    var motions: Motions = try testMotions(gpa);
+    defer motions.deinit();
+    var heap: SearchHeap = try motions.database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    var character: MatchedCharacter = try .init(gpa, &motions, .{});
+    defer character.deinit(gpa);
+
+    const Asked = struct { seconds: f32, input: CharacterInput, ends: Doing };
+    const script = [_]Asked{
+        .{ .seconds = 3, .input = .{ .velocity = vec(0, 0, 1.4) }, .ends = .travelling },
+        // Two seconds past the end of the capture's own lie.
+        .{ .seconds = 11, .input = .{ .action = .lie_on_back }, .ends = .lying },
+        .{ .seconds = 6, .input = .{}, .ends = .travelling },
+        .{ .seconds = 3, .input = .{ .velocity = vec(3, 0, 0) }, .ends = .travelling },
+        .{ .seconds = 3, .input = .{ .action = .dance }, .ends = .dancing },
+        .{ .seconds = 2, .input = .{}, .ends = .travelling },
+    };
+    const joint_count: usize = character.controller.global_positions.len;
+    const before: []Vec = try gpa.alloc(Vec, joint_count);
+    defer gpa.free(before);
+    var fastest: f32 = 0;
+    for (script, 0..) |asked, part| {
+        const step_count: usize = @trunc(asked.seconds / step_seconds);
+        for (0..step_count) |step_index| {
+            @memcpy(before, character.controller.global_positions);
+            character.step(&motions, &heap, asked.input, .{}, step_seconds);
+            const is_the_first: bool = part == 0 and step_index == 0;
+            const speed: f32 = farthestStep(&character.controller, before) / step_seconds;
+            if (!is_the_first) {
+                fastest = @max(fastest, speed);
+            }
+        }
+        const chest: f32 = chestHeight(character.joints(&motions)) / motions.standing_chest_height;
+        report.print("  {d}: asked {s}, he ends {s}, his chest at {d:.2} of its height, at {d:.2} m/s\n", .{
+            part,
+            @tagName(asked.input.action),
+            @tagName(character.doing),
+            chest,
+            length3(character.controller.root_velocity),
+        });
+        try expectEqual(asked.ends, character.doing);
+        const lies: bool = asked.ends == .lying;
+        try expect(if (lies) chest < 0.4 else chest > 0.85);
+    }
+    report.print("  the fastest joint went {d:.1} m/s\n", .{fastest});
+    // The fastest goes 4.5 m/s; with no blend into the way down it goes 6.7, and into the dance 7.5.
+    try expect(fastest < 6);
+}
+
+test "matched_character: put where a body is, he begins on it - and goes on, lies on or gets up as asked" {
+    const gpa: Allocator = testing_allocator;
+    var motions: Motions = try testMotions(gpa);
+    defer motions.deinit();
+    var heap: SearchHeap = try motions.database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    var leader: MatchedCharacter = try .init(gpa, &motions, .{});
+    defer leader.deinit(gpa);
+    var character: MatchedCharacter = try .init(gpa, &motions, .{});
+    defer character.deinit(gpa);
+    var body: TestBody = .{};
+
+    const Case = struct {
+        /// How long the leader has been lying down for, or walking.
+        seconds: f32,
+        input: CharacterInput,
+        asked: CharacterInput,
+        first: Doing,
+    };
+    const walks: CharacterInput = .{ .velocity = vec(0, 0, 1.4) };
+    const lies: CharacterInput = .{ .action = .lie_on_back };
+    const cases = [_]Case{
+        .{ .seconds = 2, .input = walks, .asked = walks, .first = .travelling },
+        .{ .seconds = 8, .input = lies, .asked = lies, .first = .lying },
+        .{ .seconds = 0.1, .input = lies, .asked = walks, .first = .getting_up },
+        .{ .seconds = 8, .input = walks, .asked = walks, .first = .travelling },
+    };
+    const joint_count: usize = leader.controller.global_positions.len;
+    const before: []Vec = try gpa.alloc(Vec, joint_count);
+    defer gpa.free(before);
+    for (cases) |case| {
+        const step_count: usize = @trunc(case.seconds / step_seconds);
+        for (0..step_count) |_| {
+            leader.step(&motions, &heap, case.input, .{}, step_seconds);
+            body.keep(&leader.controller);
+        }
+        @memcpy(before, leader.controller.global_positions);
+        character.answerBody(&motions, &heap, body.asBody(), case.asked);
+        const first: Doing = character.doing;
+        // He is in the body's posture and moves as it does: what his next way is chosen by.
+        const apart: PostureDistance = postureDistance(leader.posture(&motions), character.posture(&motions));
+        try expect(apart.metres < 1.0e-3);
+        character.step(&motions, &heap, case.asked, .{}, step_seconds);
+        const step_away: f32 = farthestStep(&character.controller, before);
+        report.print("  asked {s}: he is {s}, and his first step carries a joint {d:.1} mm\n", .{
+            @tagName(case.asked.action),
+            @tagName(first),
+            step_away * 1000,
+        });
+        try expectEqual(case.first, first);
+        // One step on from the body: as far as its own fastest joint goes in a step, and no jump.
+        try expect(step_away < 0.08);
+        // Eleven seconds on, past the end of any stretch he was put on: he lies on where he was asked to, and is up
+        // where he was not.
+        for (0..660) |_| {
+            character.step(&motions, &heap, case.asked, .{}, step_seconds);
+        }
+        const lies_on: bool = first == .lying;
+        const height: f32 = chestHeight(character.joints(&motions)) / motions.standing_chest_height;
+        try expectEqual(if (lies_on) Doing.lying else Doing.travelling, character.doing);
+        try expect(if (lies_on) height < 0.4 else height > 0.85);
+    }
+
+    // A BODY THAT LIES WITH ITS HEAD TURNED ASIDE, and that is to get up: it does once the gap has closed, and no
+    // sooner - a way up begun before was blended in from where he was not, and a falling body turned over at 27 rad/s.
+    const head: usize = motions.database.takes.items[0].roles.head;
+    for (0..480) |_| {
+        leader.step(&motions, &heap, lies, .{}, step_seconds);
+        body.keep(&leader.controller);
+    }
+    const well_aside: Quat = zm.quatFromNormAxisAngle(vec(0, 1, 0), 1);
+    for ([_]*[most_joints]Quat{ &body.now_rotations, &body.before_rotations }) |rotations| {
+        rotations[head] = zm.qmul(rotations[head], well_aside);
+    }
+    character.answerBody(&motions, &heap, body.asBody(), lies);
+    try expectEqual(Doing.lying, character.doing);
+    var frames_lying: usize = 0;
+    while (character.doing == .lying and frames_lying < 120) : (frames_lying += 1) {
+        character.step(&motions, &heap, walks, .{}, step_seconds);
+        const rose_too_soon: bool = character.doing != .lying and character.controller.gapClosedShare() < 1;
+        try expect(!rose_too_soon);
+    }
+    report.print("  asked to get up as he lands, he does {d} frames later\n", .{frames_lying});
+    try expectEqual(Doing.getting_up, character.doing);
+    try expect(frames_lying > 12 and frames_lying < 30);
+    for (0..480) |_| {
+        leader.step(&motions, &heap, walks, .{}, step_seconds);
+        body.keep(&leader.controller);
+    }
+
+    // A BODY THAT NO TAKE HOLDS, its head turned a radian aside: he brings it back, and in no jump - 2.5 rad/s on the
+    // whole (`closingSeconds`), under twice that at the fastest.
+    const aside: Quat = zm.quatFromNormAxisAngle(vec(0, 1, 0), 1);
+    for ([_]*[most_joints]Quat{ &body.now_rotations, &body.before_rotations }) |rotations| {
+        rotations[head] = zm.qmul(rotations[head], aside);
+    }
+    character.answerBody(&motions, &heap, body.asBody(), walks);
+    const turned_aside: Quat = character.controller.local_rotations[head];
+    try expect(angleBetween(turned_aside, body.now_rotations[head]) < 1.0e-3);
+    var fastest_turn: f32 = 0;
+    for (0..30) |_| {
+        const head_before: Quat = character.controller.local_rotations[head];
+        character.step(&motions, &heap, walks, .{}, step_seconds);
+        const turned: f32 = angleBetween(character.controller.local_rotations[head], head_before);
+        fastest_turn = @max(fastest_turn, turned / step_seconds);
+    }
+    const brought_back: f32 = angleBetween(character.controller.local_rotations[head], turned_aside);
+    report.print("  his head, a radian aside, comes back {d:.2} rad in half a second, at {d:.1} rad/s at most\n", .{
+        brought_back,
+        fastest_turn,
+    });
+    try expect(brought_back > 0.8);
+    try expect(fastest_turn < 5.5);
+}
