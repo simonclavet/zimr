@@ -21,8 +21,9 @@
 //! A trainer keeps running when the lab closes.
 //!
 //! Run folders are files by path, which a page does not have: in a web build the list is left out. What a page shows
-//! instead - and the native lab, while no run is shown - is the night's DynaFlow+ policy (robotgpu_plan.md 4.9): its
-//! player's file in the page's own asset table (`geno_policy_one`, `robot_dynaflow_trainer.Player`), and Geno DOES AS
+//! instead - and the native lab, while no run is shown (its panel's first button takes the run shown away) - is the
+//! night's DynaFlow+ policy (robotgpu_plan.md 4.9): its player's file in the page's own asset table
+//! (`geno_policy_one`, `robot_dynaflow_trainer.Player`), and Geno DOES AS
 //! HE IS TOLD (`ChunkMode.steer`, robotgpu_plan.md 4.11): he goes where W A S D, a controller's left stick or a thumb
 //! on the glass sends him, dances while nobody does and "dance" is ticked, and gets up by himself, from noise and the
 //! order alone. Or he tracks the dance as his run's judge played him (`robot_lab.ChunkShow`), the hand pulling as ever
@@ -1509,6 +1510,17 @@ fn openRunGetUps(s: *State, io: Io, name: []const u8, run_folder: []const u8) vo
     s.getups_absent = .print("", .{});
 }
 
+/// Takes the shown run away: he who is steered is back (`State.chunk_show`), as he was when the run came. Nothing
+/// where no run is shown. The run's get-ups stay open, for the next time it is shown (`openRunGetUps`).
+fn closeShownRun(s: *State) void {
+    const shown: *ShownRun = if (s.shown) |*loaded| loaded else return;
+    unloadRun(s.gpa, shown);
+    s.shown = null;
+    s.selected_run = null;
+    // The hand held a body of the run's.
+    s.hold = null;
+}
+
 /// Shows the run at `index` of the list with the policy file `policy_name`, in place of the one shown.
 fn showRunWith(
     s: *State,
@@ -1516,10 +1528,7 @@ fn showRunWith(
     index: usize,
     policy_name: []const u8,
 ) void {
-    if (s.shown) |*previous| {
-        unloadRun(s.gpa, previous);
-        s.shown = null;
-    }
+    closeShownRun(s);
     s.hold = null;
     s.selected_run = index;
     var path_buffer: [1200]u8 = undefined;
@@ -2311,10 +2320,16 @@ fn resetShownCharacter(s: *State) void {
     }
 }
 
-/// THE DYNAFLOW+ SHOW IN THE PANEL, while no run is shown (this file's head): which policy plays, the episodes' reset,
-/// and what its decisions cost here (PH0's line, `ChunkTiming`).
+/// THE DYNAFLOW+ SHOW IN THE PANEL (this file's head): which policy plays, the episodes' reset, and what its decisions
+/// cost here (PH0's line, `ChunkTiming`) - or, while a run is shown in its place, the button that brings it back.
 fn drawChunkShowLines(s: *State, u: ui.Ui) void {
-    if (s.shown != null or s.chunk_show == null) {
+    if (s.chunk_show == null) {
+        return;
+    }
+    if (s.shown != null) {
+        if (u.button("back to the one you steer", .{})) {
+            closeShownRun(s);
+        }
         return;
     }
     u.text("{s}, {s}", .{ s.policy.label(), s.chunk_mode.label() });
