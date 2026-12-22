@@ -81,9 +81,18 @@ const Sprite = @import("Sprite.zig");
 const shapes2d = @import("shapes2d.zig");
 
 // Max vertices buffered for one begin/end primitive group before the adapter
-// assembles + emits. A single shape (rect, circle fan, polyline) stays well
-// under this; it only bounds one immediate-mode group, not the whole frame.
-const max_group_vertices: usize = 256;
+// assembles + emits; a longer shape (a large circle's outline is hundreds of
+// vertices) goes out in several groups. A full group must end on a whole
+// triangle and on a whole quad: with 256 = 85 triangles + 1 vertex, that vertex
+// was dropped and every later triangle of the shape took its neighbour's corner.
+const max_group_vertices: usize = 252;
+comptime {
+    const holds_whole_triangles: bool = max_group_vertices % 3 == 0;
+    const holds_whole_quads: bool = max_group_vertices % 4 == 0;
+    if (!holds_whole_triangles or !holds_whole_quads) {
+        @compileError("max_group_vertices must be a multiple of 3 and of 4: a full group is emitted as it stands");
+    }
+}
 
 /// A buffered immediate-mode vertex: position is already in MODELVIEW space
 /// (the stack transform applied at vertex-call time); the shader applies the
@@ -354,8 +363,9 @@ pub fn vertex3f(
     z: f32,
 ) void {
     if (self.group_len >= max_group_vertices) {
-        // Group overflow: assemble what we have, then keep going. (For the
-        // strip-free modes we emit here this never splits a primitive.)
+        // Group overflow: assemble what we have, then keep going. A full group
+        // ends on a whole triangle or quad (see max_group_vertices), so none is
+        // split.
         self.flushGroup();
         self.group_len = 0;
     }
@@ -1213,6 +1223,55 @@ test "one `gl: anytype` scene fn compiles against WgpuGl" {
     dummy_pass.batch = null; // emits become no-ops
     var gl: WgpuGl = .init(&dummy_renderer, &dummy_pass);
     Scene.draw(&gl);
+}
+
+test "a shape of more vertices than one group holds reaches the batch whole" {
+    const t: type = std_for_tests.testing;
+    const batch: *gpu_iface.ShapesBatch = try t.allocator.create(gpu_iface.ShapesBatch);
+    defer t.allocator.destroy(batch);
+    batch.* = .{};
+    var dummy_renderer: ?Renderer2D = @as(?Renderer2D, null);
+    var dummy_pass: PassState = undefined;
+    dummy_pass.batch = batch;
+    var gl: WgpuGl = .init(&dummy_renderer, &dummy_pass);
+
+    // A hundred of each in one begin/end, more than a group holds. Each stands at its own x, so a vertex that is lost
+    // or that slips into the next one shows.
+    const shape_count: usize = 100;
+    gl.begin(.triangles);
+    for (0..shape_count) |i| {
+        const x: f32 = @floatFromInt(i);
+        gl.vertex2f(x, 0.0);
+        gl.vertex2f(x + 0.5, 0.0);
+        gl.vertex2f(x, 1.0);
+    }
+    gl.end();
+    try t.expectEqual(@as(u32, 3 * shape_count), batch.vertex_count);
+    for (0..shape_count) |i| {
+        const x: f32 = @floatFromInt(i);
+        try t.expectEqual([2]f32{ x, 0.0 }, batch.vertices[3 * i].pos);
+        try t.expectEqual([2]f32{ x + 0.5, 0.0 }, batch.vertices[3 * i + 1].pos);
+        try t.expectEqual([2]f32{ x, 1.0 }, batch.vertices[3 * i + 2].pos);
+    }
+
+    // A quad goes out as two triangles, its first corner in both.
+    batch.* = .{};
+    gl.begin(.quads);
+    for (0..shape_count) |i| {
+        const x: f32 = @floatFromInt(i);
+        gl.vertex2f(x, 0.0);
+        gl.vertex2f(x + 0.5, 0.0);
+        gl.vertex2f(x + 0.5, 1.0);
+        gl.vertex2f(x, 1.0);
+    }
+    gl.end();
+    try t.expectEqual(@as(u32, 6 * shape_count), batch.vertex_count);
+    for (0..shape_count) |i| {
+        const x: f32 = @floatFromInt(i);
+        try t.expectEqual([2]f32{ x, 0.0 }, batch.vertices[6 * i].pos);
+        try t.expectEqual([2]f32{ x, 0.0 }, batch.vertices[6 * i + 3].pos);
+        try t.expectEqual([2]f32{ x, 1.0 }, batch.vertices[6 * i + 5].pos);
+    }
 }
 
 // ----------------------------------------------------------------------------
