@@ -2093,7 +2093,9 @@ fn projectHas(b: *std.Build, sub_path: []const u8) bool {
 ///   4. for each of `app_deps` (`App.app_deps`), examples/<d>/<d>.zig, the other
 ///      example's file this one imports as the module `<d>`;
 ///   5. for each of `kernel_deps` (`App.kernel_deps`), examples/<d>/kernels.zig,
-///      which this one's kernels.zig imports as `k_<d>`.
+///      which this one's kernels.zig imports as `k_<d>`;
+///   6. examples/<name>/LICENSE, where there is one: ported code is shown with the
+///      licence it is used under (cubyz's GPL).
 ///
 /// Measured over all 304 gallery examples, that is exactly what each one imports
 /// from examples/, except gltf_textured's quad_glb_data.zig, a generated 1 KB byte
@@ -2137,6 +2139,10 @@ fn installExampleSource(
     }
     for (kernel_deps) |dep| {
         addExampleSourceFile(b, run, b.fmt("examples/{s}/kernels.zig", .{dep}));
+    }
+    const licence: []const u8 = b.fmt("{s}/LICENSE", .{folder});
+    if (projectHas(b, licence)) {
+        addExampleSourceFile(b, run, licence);
     }
     const web_dir: std.Build.InstallDir = .{ .custom = b.fmt("web/{s}", .{name}) };
     return b.addInstallFileWithDir(source_json, web_dir, "source.json");
