@@ -465,19 +465,121 @@ fn queueDroppedFiles() void {
     }
 }
 
-// lint:off module-var: whether the missing file dialogs were said, once for the run
-var has_said_no_file_dialogs: bool = false;
-
-/// A press on the app's Load or Save button asked for a file dialog, which Linux does not have yet (linux_port_plan.md,
-/// stage L8: zenity or kdialog): the request is said once, and dropped.
-fn dropDialogRequest() void {
-    if (files.dialog == .none) {
+/// Reads a UTF-8 file path into the shared file queue on Linux (XDND drops and zenity/kdialog Open dialogs).
+fn queueFileLinux(path: []const u8) void {
+    if (files.count == file_queue_capacity or path.len == 0) {
         return;
     }
+    const max_file_bytes: usize = 256 * 1024 * 1024;
+    const maybe_bytes: ?[]u8 = native_os.readWhole(file_heap, native_os.servicesIo(), path, max_file_bytes) catch
+        return;
+    const bytes: []u8 = maybe_bytes orelse return;
+    const last_sep: ?usize = std.mem.lastIndexOfScalar(u8, path, '/');
+    const base_name: []const u8 = if (last_sep) |at| path[at + 1 ..] else path;
+    const name: []u8 = file_heap.dupe(u8, base_name) catch {
+        file_heap.free(bytes);
+        return;
+    };
+    files.queue[files.count] = .{ .name = name, .bytes = bytes };
+    files.count += 1;
+}
+
+/// Writes the offered file bytes to `path` on Linux via `native_os.writeWhole`.
+fn writeOfferedFileLinux(path: []const u8) void {
+    if (path.len == 0) {
+        return;
+    }
+    native_os.writeWhole(file_heap, native_os.servicesIo(), path, files.offered_bytes) catch |err| {
+        var msg_buf: [160]u8 = undefined;
+        const msg: []const u8 = bufPrint(
+            &msg_buf,
+            "linux save dialog: could not write file ({s})",
+            .{@errorName(err)},
+        ) catch "linux save dialog: could not write file";
+        console.log(.warn, msg);
+    };
+}
+
+/// Runs a modal desktop file dialog (`zenity` first, then `kdialog`) and copies the chosen path into `out_path`.
+fn runLinuxDialogTool(argv: []const []const u8, out_path: []u8) ?[]const u8 {
+    const result: std.process.RunResult = std.process.run(file_heap, native_os.servicesIo(), .{
+        .argv = argv,
+    }) catch return null;
+    defer file_heap.free(result.stdout);
+    defer file_heap.free(result.stderr);
+    const succeeded: bool = switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!succeeded) {
+        return null;
+    }
+    const trimmed: []const u8 = trim(u8, result.stdout, " \t\r\n");
+    if (trimmed.len == 0 or trimmed.len > out_path.len) {
+        return null;
+    }
+    @memcpy(out_path[0..trimmed.len], trimmed);
+    return out_path[0..trimmed.len];
+}
+
+// lint:off module-var: whether missing Linux file dialog tools were logged once
+var has_said_no_file_dialogs: bool = false;
+
+/// Opens a Linux desktop file dialog via `zenity` or `kdialog` for Load/Save button presses (stage L8).
+fn runFileDialogLinux() void {
+    const dialog: FileDialog = files.dialog;
     files.dialog = .none;
+    if (dialog == .none) {
+        return;
+    }
+    var path_buf: [file_path_room]u8 = undefined;
+    switch (dialog) {
+        .none => {},
+        .open => {
+            const zenity_argv = [_][]const u8{ "zenity", "--file-selection", "--title=Open File" };
+            const kdialog_argv = [_][]const u8{ "kdialog", "--getopenfilename", "." };
+            if (runLinuxDialogTool(&zenity_argv, &path_buf) orelse runLinuxDialogTool(&kdialog_argv, &path_buf)) |p| {
+                queueFileLinux(p);
+                return;
+            }
+        },
+        .save => {
+            const name: []const u8 = files.offered_name[0..files.offered_name_length];
+            var filename_arg_buf: [file_name_room + 16]u8 = undefined;
+            const filename_arg: []const u8 = std.fmt.bufPrint(
+                &filename_arg_buf,
+                "--filename={s}",
+                .{if (name.len > 0) name else "untitled"},
+            ) catch "--filename=untitled";
+            const zenity_argv = [_][]const u8{
+                "zenity",
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                filename_arg,
+            };
+            const kdialog_argv = [_][]const u8{
+                "kdialog",
+                "--getsavefilename",
+                if (name.len > 0) name else "untitled",
+            };
+            if (runLinuxDialogTool(&zenity_argv, &path_buf) orelse runLinuxDialogTool(&kdialog_argv, &path_buf)) |p| {
+                writeOfferedFileLinux(p);
+                return;
+            }
+        },
+    }
     if (!has_said_no_file_dialogs) {
         has_said_no_file_dialogs = true;
-        console.log(.warn, "file dialogs are not written for Linux yet: the Load and Save buttons do nothing");
+        console.log(.warn, "linux file dialog cancelled or neither zenity nor kdialog is installed");
+    }
+}
+
+/// Drains local file paths dropped onto the X11 window via XDND into the shared file queue (stage L8).
+fn queueDroppedFilesLinux() void {
+    var path_buf: [file_path_room]u8 = undefined;
+    while (window.takeDroppedPath(&path_buf)) |dropped_path| {
+        queueFileLinux(dropped_path);
     }
 }
 
@@ -495,10 +597,10 @@ fn deliverInput(receive_event: EventFunction) void {
         receive_event(event);
     }
     input.clear();
-    // A dialog a press asked for opens once the frame's input is delivered; dropped files join the queue. Both are
-    // Win32's: on X11 the request is said and dropped until they are written.
+    // A dialog a press asked for opens once the frame's input is delivered; dropped files join the queue.
     if (comptime native_window.is_x11) {
-        dropDialogRequest();
+        runFileDialogLinux();
+        queueDroppedFilesLinux();
     } else {
         runFileDialog();
         queueDroppedFiles();

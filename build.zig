@@ -11681,6 +11681,9 @@ pub fn build(b: *std.Build) void {
             // values. Built here without the C library, so its two tests that need it (the environment, the Vulkan
             // loader) skip; the others need only `std.Io` and the system's own calls.
             "src/native_os.zig",
+            // `alsa.zig` & `x11.zig` - Linux dynamic sound/window layers: pure ABI, pointer lock, clipboard & XDND.
+            "src/alsa.zig",
+            "src/x11.zig",
             // `codecs.zig` - the image and audio codecs: PNG, GIF, WAV, Ogg Vorbis. Every root here imports it already;
             // `zig build test-codecs` runs its own tests alone.
             "src/codecs.zig",
