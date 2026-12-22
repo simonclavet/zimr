@@ -259,7 +259,8 @@ fn drawPanel(
     if (m == .comptime_) {
         // The binary holds these characters. There is no loop for them anywhere in the
         // program - the answer existed before the program did.
-        const cw: f32 = @min(size[0] / _f32(ascii_w + 1), fsz * 0.5);
+        const cw_for_height: f32 = (size[1] - fsz * 4.4) / (_f32(ascii_h) * 1.5); // clear of the line at the bottom
+        const cw: f32 = @min(size[0] / _f32(ascii_w + 1), cw_for_height, fsz * 0.5);
         var yy: f32 = body_y;
         for (ascii_art) |row| {
             f.gl.text(.{ at[0] + fsz * 0.4, yy }, &row, .{
@@ -377,16 +378,21 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, z.colors.slate_900);
     const w: f32 = f.window.widthf();
     const h: f32 = f.window.heightf();
+    // A tall window, a phone's, stacks everything: the controls, the source, the four panels. A
+    // wide one, such as a demo's box in a page, has no height for that: the source takes the left
+    // and the panels the right.
+    const is_wide: bool = w > 1.3 * h;
+    const source_w: f32 = if (is_wide) w * 0.45 else w;
     // Twice the old size. The SOURCE gets its own, smaller size: it is code, its longest
     // line is ~56 characters, and a monospace listing that overflows the canvas is worse
     // than a small one.
-    const fsz: f32 = clamp(w / 26.0, 16.0, 30.0);
-    const src_fsz: f32 = clamp(w / 54.0, 9.0, 15.0);
+    const fsz: f32 = if (is_wide) clamp(w / 58.0, 11.0, 22.0) else clamp(w / 26.0, 16.0, 30.0);
+    const src_fsz: f32 = if (is_wide) clamp(source_w / 36.0, 7.0, 16.0) else clamp(w / 54.0, 9.0, 15.0);
 
     // The control bar goes at the TOP. It used to sit at the bottom of a canvas taller than
     // a phone viewport, which put it off-screen entirely - the demo shipped with no reachable
-    // RUN button.
-    const bar_h: f32 = fsz * 5.6;
+    // RUN button. A wide window holds all of it in one row.
+    const bar_h: f32 = if (is_wide) fsz * 3.0 else fsz * 5.6;
     var y: f32 = bar_h + fsz * 0.8;
 
     // ---- the source. It is seven lines, so show it, and let the viewer confirm there is
@@ -426,13 +432,16 @@ fn update(f: *z.Frame, s: *State) void {
     );
     y += fsz * 1.6;
 
-    // ---- four panels.
-    const panel_w: f32 = (w - fsz * 3.0) / 2.0;
-    const panel_h: f32 = (h - y - fsz * 3.0) / 2.0;
-    drawPanel(f, s, .comptime_, .{ fsz, y }, .{ panel_w, panel_h }, fsz);
-    drawPanel(f, s, .cpu, .{ fsz * 2.0 + panel_w, y }, .{ panel_w, panel_h }, fsz);
-    drawPanel(f, s, .worker, .{ fsz, y + panel_h + fsz }, .{ panel_w, panel_h }, fsz);
-    drawPanel(f, s, .gpu, .{ fsz * 2.0 + panel_w, y + panel_h + fsz }, .{ panel_w, panel_h }, fsz);
+    // ---- four panels, two by two: under the text, or to the right of it.
+    const corner: Vec2 = if (is_wide) .{ source_w, bar_h + fsz * 0.8 } else .{ fsz, y };
+    const margin_below: f32 = if (is_wide) fsz else fsz * 2.0;
+    const panel: Vec2 = .{ (w - corner[0] - fsz * 2.0) / 2.0, (h - corner[1] - fsz - margin_below) / 2.0 };
+    const right: f32 = corner[0] + panel[0] + fsz;
+    const below: f32 = corner[1] + panel[1] + fsz;
+    drawPanel(f, s, .comptime_, corner, panel, fsz);
+    drawPanel(f, s, .cpu, .{ right, corner[1] }, panel, fsz);
+    drawPanel(f, s, .worker, .{ corner[0], below }, panel, fsz);
+    drawPanel(f, s, .gpu, .{ right, below }, panel, fsz);
 
     // ---- controls. A WINDOW is not optional: `u.button` outside one draws nothing, which
     // is how the first build shipped with no RUN button and four panels of zeroes.
@@ -472,8 +481,11 @@ fn update(f: *z.Frame, s: *State) void {
             dispatch(s, .gpu);
         }
 
-        // Row 2 - the cost knob. No keyboard on a phone, so halve/double buttons rather
-        // than a slider: the whole useful range in a few taps.
+        // Row 2, or the rest of row 1 in a wide window - the cost knob. No keyboard on a phone,
+        // so halve/double buttons rather than a slider: the whole useful range in a few taps.
+        if (is_wide) {
+            u.sameLine(.{});
+        }
         if (u.button("iter /2", .{ .size = .{ bw * 0.8, bh } })) {
             s.max_iter = @max(64, s.max_iter / 2);
         }

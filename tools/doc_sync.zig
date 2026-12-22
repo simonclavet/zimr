@@ -16,6 +16,7 @@
 //!   * `<pre class="bad">`    - deliberately WRONG code, shown to explain a bug.
 //!   * `<pre class="sketch">` - illustrative usage that is not literally in the source.
 //!   * a line ending in `...` - an elision.
+//!   * a comment opening with `// raylib: ` or `// ImGui: ` - the other library's line, set over ours.
 //! Anything else must match, which is the point: the default is "this is real code".
 //!
 //! Zig rather than Python because the house rule is that tooling is Zig (the analysis and
@@ -129,6 +130,9 @@ const pairs = [_]Pair{
         .doc = "src/web/readmev2.html",
         .srcs = &.{
             "examples/helmet_sw/helmet_sw.zig",
+            // One Mandelbrot shader on the CPU, on the GPU and at comptime: its loop, and its three callers.
+            "examples/mandelbrot_fs.zig",
+            "examples/mandel_sidebyside/mandel_sidebyside.zig",
             "examples/hello_world/hello_world.zig",
             "examples/fractal_tree/fractal_tree.zig",
             "examples/bone_socket/bone_socket.zig",
@@ -141,6 +145,8 @@ const pairs = [_]Pair{
             "src/gpu/rt_kernels.zig",
             "examples/ui_full_showcase/ui_full_showcase.zig",
             "examples/physics_sidebyside/physics_sidebyside.zig",
+            // The first-person demo's hand: the speed it gives a held cube (`Hand.carry`).
+            "examples/fps_playground/fps_playground.zig",
             "examples/fluid_sort/sort_kernels.zig",
             "examples/quadruped/quadruped.zig",
             "examples/geno_dance/geno_dance.zig",
@@ -155,6 +161,11 @@ const pairs = [_]Pair{
             "examples/mpc_cartpole/mpc_cartpole.zig",
             // The Go search the puzzles hero plays by (section 7, `runIteration`).
             "examples/goban/goban.zig",
+            // Under the hood: the page's own script, the math library, a rule of the linter's, the entity store.
+            "src/web/demo_loader.zig",
+            "src/zimrmath.zig",
+            "tools/zimrlint.zig",
+            "examples/ecs_solar_system/ecs_solar_system.zig",
             // The last section, building zimr and a project of your own: a machine's setup and smoke check
             // (AGENTS.md), and the starter project's commands, dependency and build function (template/).
             "AGENTS.md",
@@ -212,6 +223,12 @@ fn unescape(gpa: Allocator, html: []const u8) ![]u8 {
         i += 1;
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// Whether `line` is a comment showing another library's line over ours, for a reader who comes from it: such a line is
+/// in none of our sources.
+fn quotesAnotherLibrary(line: []const u8) bool {
+    return startsWith(u8, line, "// raylib: ") or startsWith(u8, line, "// ImGui: ");
 }
 
 /// A `<pre ...>` opening tag carries a class that exempts the block from checking.
@@ -282,7 +299,7 @@ fn checkPair(gpa: Allocator, io: Io, pair: Pair) !Report {
         var lines = splitScalar(u8, plain, '\n');
         while (lines.next()) |raw| {
             const line: []const u8 = trim(u8, raw, " \t\r");
-            if (line.len == 0 or endsWith(u8, line, "...")) {
+            if (line.len == 0 or endsWith(u8, line, "...") or quotesAnotherLibrary(line)) {
                 continue;
             }
             rep.checked += 1;
@@ -300,6 +317,14 @@ fn checkPair(gpa: Allocator, io: Io, pair: Pair) !Report {
         }
     }
     return rep;
+}
+
+test "doc_sync: only a comment naming the other library is let through" {
+    const expect = std.testing.expect;
+    try expect(quotesAnotherLibrary("// raylib: float dt = GetFrameTime();"));
+    try expect(quotesAnotherLibrary("// ImGui: ImGui::SameLine();"));
+    try expect(!quotesAnotherLibrary("// raylib's own example"));
+    try expect(!quotesAnotherLibrary("const dt: f32 = f.time.delta_time; // raylib: GetFrameTime()"));
 }
 
 /// The command line (std's cli, `src/command_line.zig`): none - but the parser still gives it `--help` and refuses

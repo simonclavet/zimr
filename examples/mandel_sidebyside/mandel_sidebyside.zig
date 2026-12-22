@@ -373,7 +373,8 @@ fn update(f: *z.Frame, s: *State) void {
     if (ui.window("Mandelbrot", .{ .initial_pos = .{ panel_x, panel_y }, .initial_size = .{ panel_w, panel_h } })) |w| {
         defer w.close();
         ui.text("ONE shader, 3 targets:", .{});
-        ui.text("CPU (left) | GPU (right) | comptime (corner)", .{});
+        ui.text("CPU left, GPU right,", .{});
+        ui.text("the compiler in the corner", .{});
         _ = ui.slider("max iterations", &s.max_iter, .{ .min = 20, .max = 300 });
         if (ui.button("reset view", .{})) {
             s.center = initial_center;
@@ -383,8 +384,9 @@ fn update(f: *z.Frame, s: *State) void {
     s.ui_host.render(f);
 
     // ---- Labels + comptime corner inset (bottom-right): the third target ----
+    // The CPU's label is at the bottom left: the panel has the top.
     f.gl.text(
-        .{ 16, 14 },
+        .{ 16, vh - 38 },
         "CPU mandel_fs",
         .{ .size = 22, .color = .{ .r = 235, .g = 235, .b = 245, .a = 255 }, .font = &s.font },
     );

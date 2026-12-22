@@ -2243,6 +2243,23 @@ fn demoLoaderJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
+/// `escape`, the function `examples/four_ways` runs on four machines, as JavaScript: what the landing page shows it
+/// becomes (`docfmt --made-js`). To C and then through c2js, as the demo loader goes; no page runs it.
+fn escapeJavascript(b: *std.Build, c2js_exe: *Compile) LazyPath {
+    const to_c: *Run = b.addSystemCommand(&.{
+        b.graph.zig_exe,       "build-obj",
+        "-ofmt=c",             "-target",
+        "wasm32-freestanding", "-OReleaseSmall",
+    });
+    to_c.addFileArg(b.path("examples/four_ways/escape_javascript.zig"));
+    to_c.addFileInput(b.path("examples/four_ways/escape.zig"));
+    const escape_c: LazyPath = to_c.addPrefixedOutputFileArg("-femit-bin=", "escape_javascript.c");
+
+    const to_js: *Run = b.addRunArtifact(c2js_exe);
+    to_js.setStdIn(.{ .lazy_path = escape_c });
+    return to_js.captureStdOut(.{});
+}
+
 /// THE AUDIO WORKLET'S PROGRAM - Zig, compiled to JavaScript as the web worker's is.
 ///
 ///     src/audio_worklet.zig --(build-obj -ofmt=c, with zm)--> .c --(c2js)--> .js
@@ -6880,6 +6897,27 @@ pub fn build(b: *std.Build) void {
     );
     dag_png_step.dependOn(&dag_png_run.step);
 
+    // share-card: the picture a link to zimr shows in a chat, drawn by zimr from the gallery's thumbnails, like
+    // dag-png's. `zig build gallery-shots` makes those, on the GPU; this only reads them.
+    const share_card_exe: *Compile = b.addExecutable(.{
+        .name = "share_card",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/share_card.zig"),
+            .target = host_target,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    share_card_exe.root_module.addImport("cli", cli_mod);
+    share_card_exe.root_module.addImport("zimr", zimr_native_mod);
+    share_card_exe.root_module.addImport("zm", zimrmath_mod);
+    const share_card_run: *Run = b.addRunArtifact(share_card_exe);
+    share_card_run.has_side_effects = true;
+    const share_card_step: *Step = steps.writes(
+        "share-card",
+        "Draw the picture a shared link shows, src/notes/share_card.png, from the gallery's thumbnails",
+    );
+    share_card_step.dependOn(&share_card_run.step);
+
     var shader_pipeline = ShaderPipeline.init(
         b,
         null,
@@ -7735,6 +7773,15 @@ pub fn build(b: *std.Build) void {
         doc_gate_run.addPrefixedFileArg(b.fmt("{s}=", .{page.name}), page.source);
         const fmt_run: *Run = b.addRunArtifact(docfmt_exe);
         fmt_run.setStdIn(.{ .lazy_path = page.source });
+        if (eql(u8, page.name, "readmev2.html")) {
+            // What the build makes of one function, `escape`, for the page to show beside it: the WGSL of the kernel
+            // that calls it, and the JavaScript c2js writes.
+            const escape_kernel: LazyPath = b.path("examples/four_ways/escape_kernel.zig");
+            const kernel_wgsl: LazyPath = shader_pipeline.addCompute(escape_kernel, "mandel", false, false);
+            fmt_run.addPrefixedFileArg("--made-wgsl=", kernel_wgsl);
+            fmt_run.addPrefixedFileArg("--made-js=", escapeJavascript(b, c2js_exe));
+            fmt_run.addArg("--made-function=escape_escape");
+        }
         const page_out: LazyPath = fmt_run.captureStdOut(.{});
         const inst: *InstallFile = b.addInstallFileWithDir(page_out, web_install, page.name);
         b.getInstallStep().dependOn(&inst.step);
@@ -7759,6 +7806,15 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&demo_loader_install.step);
     readme_step.dependOn(&demo_loader_install.step);
     doc_pages_step.dependOn(&demo_loader_install.step);
+    // Two pictures zimr draws of itself: the import graph in layers (`zig build dag-png`), which readmev2.html's map
+    // links, and the one a link to the page shows in a chat (`zig build share-card`).
+    for ([_][]const u8{ "dag.png", "share_card.png" }) |picture| {
+        const picture_source: LazyPath = b.path(b.fmt("src/notes/{s}", .{picture}));
+        const picture_install: *InstallFile = b.addInstallFileWithDir(picture_source, web_install, picture);
+        b.getInstallStep().dependOn(&picture_install.step);
+        readme_step.dependOn(&picture_install.step);
+        doc_pages_step.dependOn(&picture_install.step);
+    }
 
     // (readme.html is produced by the docfmt loop above, along with every other
     // doc page; `zig build readme` still regenerates just that one.)
@@ -8078,6 +8134,8 @@ pub fn build(b: *std.Build) void {
         // Simon's ball tree (zimrnum's L19) drawn: points, balls level by level, a search's visited nodes
         // (`src/notes/motion_matching_plan.md`, D16).
         .{ .name = "ball_tree_lab", .title = "zimr - ball tree lab" },
+        // The import graph of src/ as a map to explore, its data written by `zig build dag-png` (tools/dag_png.zig)
+        .{ .name = "import_map", .title = "zimr - the import map" },
         // flomo's motion matching (motion_matching_plan.md); today its take viewer (MM2v), the walk on arrival - each
         // drop read and prepared in a job (`examples/motion_matching/kernels.zig`, D2)
         .{ .name = "motion_matching", .title = "zimr - motion matching", .assets = &.{"walk"}, .job_kernels = true },
@@ -11155,7 +11213,13 @@ pub fn build(b: *std.Build) void {
         "Test the dev server, example_source, docfmt, the doc gate, android_apk and the ABI checks' writers",
         .{ .tier = .invariants },
     );
-    for ([_][]const u8{ "tools/serve.zig", "tools/example_source.zig", "tools/docfmt.zig" }) |tool_root| {
+    const small_tools = [_][]const u8{
+        "tools/serve.zig",
+        "tools/example_source.zig",
+        "tools/docfmt.zig",
+        "tools/doc_sync.zig",
+    };
+    for (small_tools) |tool_root| {
         const tool_test: *Compile = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(tool_root),
