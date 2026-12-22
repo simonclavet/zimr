@@ -1,7 +1,7 @@
 # robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-STATUS (Dec 22 2026, 09:10): DRAFT. It waits for Simon's answers to D32 to D35 (section 9), asked one at a time, and
-for the go. Nothing of it is built. THE RUN STARTS TONIGHT AT 23:00, on Simon's go, from scratch, to about 07:00.
+STATUS (Dec 22 2026, 09:20): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
+is built. THE RUN STARTS TONIGHT AT 23:00, on Simon's go, from scratch, to about 07:00.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -15,6 +15,9 @@ make the best plan ever for the day. We start the run at 23h"
 And the goal it serves (Simon, the same morning): "a character we can control with different techniques: in physics or
 not, with all different code we have."
 
+And how he is steered (Simon, 09:06): "https://arxiv.org/html/2610.38027v1 is metatron but we dont want to use text to
+control characters. We want a more traditional little input struct that is passed from higher level gameplay."
+
 v9 (Dec 19 to 22) is `archive/robotgpu_plan_v9.md`, whole, its journal with it. What stays in force from it: section 11.
 
 HOW TO READ THIS FILE
@@ -25,14 +28,16 @@ HOW TO READ THIS FILE
 
 NAMES. THE MOTION MATCHING CHARACTER is a kinematic Geno played by Bob's `motion_matching.zig`. THE SIMULATED CHARACTER
 is Geno in physics, driven by the policy. A ROUND is one step of training: 33 decisions, 1.1 s of motion, of 256
-characters, about 1.8 s of clock. THE SITES are six points of the body, 0.13 s ahead. THE ORDER is what a player says:
-the state he is to be in, and where to go. TRACKING is being told the sites; GENERATING is being told the order alone.
+characters, about 1.8 s of clock. THE SITES are six points of the body, 0.13 s ahead. THE INPUT is the small
+struct that gameplay fills, or in training a random player: where to go, where to face, what to do (4.5). TRACKING is
+being told the sites; GENERATING is being told the input alone. Last night's word for it was THE ORDER.
 
 ## 1. The goal
 
 One character, steered. The stick makes him walk, run, turn, stop. A button lies him down, in one of many ways; another
 gets him up, and with the stick pushed he gets up running. A checkbox makes him dance. A shove makes him stumble, or
 fall and get up again. In physics or not, by any of our techniques, chosen from a menu in the lab.
+ONE SMALL STRUCT STEERS HIM, filled by gameplay every frame, the same whatever drives him (4.5).
 
 Tonight's part: ONE POLICY, from scratch, that does all of it in physics, trained on what a motion matching character
 does while somebody plays with it.
@@ -80,6 +85,23 @@ fall takes, the body looked at every 0.1 s):
 turns of over 60 degrees in 0.8 s, sprints to 5.3 m/s. Last night trained on 18 minutes in all.
 REAL REACTIONS TO SHOVES: pushAndStumble1, three subjects, 11 minutes; pushAndFall1, two subjects, 5.5 minutes.
 
+2.6 METATRON, READ WHOLE (NVIDIA, arXiv 2610.38027). Trackers learn whole references with PPO; one policy is then
+distilled from them that reads PARTIAL goals - its "prompt" is numbers, not text: timed targets for body parts, a
+velocity, a few example poses for a style, each of which may be left out. Small programs turn a joystick into those
+goals; the language models only help to write the programs. What it tells us:
+  * A PARTIAL ORDER HAS MANY RIGHT ANSWERS, AND LEARNING THEIR AVERAGE IS THE TRAP. They say so of their own problem,
+    and answer it with a latent learned from the whole reference. It is 2.2, found by others. Our answer is D32: motion
+    matching started again from his body gives ONE answer to one body and one input.
+  * AN ORDER NEVER MET IN TRAINING DOES STRANGE THINGS: 2 m/s asked at once from rest often makes their robot roll
+    forward, so they ramp the order up. They read the velocity off captured motion, where nobody held a stick. Our
+    stream IS played with a stick: sudden orders are in the training, exactly as gameplay gives them.
+  * DOWN AND UP AGAIN need two thresholds, or the state flickers: down under 65 % of his standing height, up over 90 %.
+  * They keep ONE NOISE for a whole episode, so that he does not change his mind at every step. We draw one a chunk.
+  * Theirs holds harder shoves than a generator with a tracker behind it (75 % against none at 800 and 1,000 N); they
+    add that the comparison does not say which choice makes the difference. It speaks for technique 3 over 2 (4.9).
+  * THE SCALE: 20 GPUs for that last policy alone. We have a laptop, the gradient through the physics, and fewer
+    motions.
+
 ## 3. The brainstorm
 
 HOW THE STREAM REACHES THE TRAINER
@@ -88,12 +110,12 @@ HOW THE STREAM REACHES THE TRAINER
   2  A SHARED POOL of slots, rewritten as the run goes. More variety, but several characters share a slot, so it cannot
      be rewritten under them, and the fleet's tables of hard moments go stale with it. NOT KEPT.
   3  ONE LIVE MOTION MATCHING CHARACTER BESIDE EACH SIMULATED ONE, 256 of them, as in DReCon. Nothing shared, nothing
-     stale; about 2 % of a round by the numbers of 2.3. KEPT: it is the design.
+     stale; 1 to 2 % of a round by the numbers of 2.3. KEPT: it is the design.
 
 WHO FOLLOWS WHOM
   4  He always follows, the motion matching character never looks back (DReCon). KEPT where he is told the sites.
-  5  THE MOTION MATCHING CHARACTER STARTS AGAIN FROM THE SIMULATED BODY at every round, where he is told the order
-     alone: he is scored against what motion matching would do from where he IS. KEPT, my first choice (D32). Close to
+  5  THE MOTION MATCHING CHARACTER STARTS AGAIN FROM THE SIMULATED BODY at every round, where he is told the input
+     alone: he is scored against what motion matching would do from where he IS. KEPT (D32, Simon's choice). Close to
      it in print: Heracles (arXiv 2603.27756) rebuilds its reference from the robot's state; without training on
      disturbed states it loses the most of its whole ablation, 90.6 % to 78.6 %. Three searches this morning, not a
      review, found nobody who trains a generating policy on motion matching's answers.
@@ -109,94 +131,122 @@ THE FLOOR
      tonight only if the first day test shows no rise at all.
 
 WHAT HE IS TOLD
-  12 The state from the director's own decision, not from the pose's height. KEPT (Simon's "down state, dance state").
-  13 The path ahead, as now, and THE PATH BEHIND, his own, new. KEPT (Simon's "past and future traj"). Half the windows
-     do without the path behind, so that we can tell whether it helps: a policy that reads its own past can learn to go
-     on doing what it was doing.
-  14 Motion matching's own query (toes, head, path) as the condition. LATER: elegant, and one more unknown tonight.
+  12 ONE INPUT STRUCT for everybody: the player fills it, motion matching plays it, the policy reads it. KEPT (Simon's).
+     Motion matching is the one teacher that comes with its own input: what he is told at play is what he was told in
+     training, to the bit.
+  13 WHAT IS DRAWN AT RANDOM IS TOLD, or there is one answer. A lie-down drawn from 56 and told only as "lie down" would
+     teach the average of 56 ways to begin. So the input says on his back, front or side, and among those the one that
+     fits his body best is played. KEPT.
+  14 THE PATH BEHIND, the body's own, which motion matching's search reads too. KEPT (Simon's "past traj"). Half the
+     windows do without it, so that we can tell whether it helps.
+  15 THE PATH AHEAD, as last night: where gameplay wants him in a third, two thirds and one second. D34.
+  16 ONE NOISE FOR A WHOLE EPISODE (METATRON's). A LEVER for after the first day test, if he hesitates.
+  17 A lying pose, or any pose, as the goal. LATER.
 
 HARD MOTIONS
-  15 A table of every kind of motion with how often he fails it; hard ones drawn more. KEPT (Simon's).
-  16 After a fall, the same thing again at once, half the time. KEPT.
-  17 A stick that gets nastier as he gets better: reversals, short holds, stops. KEPT, as rows of the table.
+  18 A table of every kind of motion with how often he fails it; hard ones drawn more. KEPT (Simon's).
+  19 After a fall, the same thing again at once, half the time. KEPT.
+  20 A stick that gets nastier as he gets better: reversals, short holds, stops. KEPT, as rows of the table.
 
 MORE VARIETY
-  18 Half the characters mirrored. KEPT: it doubles everything for nothing.
-  19 REAL STUMBLES: LAFAN1's pushAndStumble takes as the answer to a shove, found by the body's own speed. It is what
+  21 Half the characters mirrored. KEPT: it doubles everything for nothing.
+  22 REAL STUMBLES: LAFAN1's pushAndStumble takes as the answer to a shove, found by the body's own speed. It is what
      "stumble realistically" asked for on Dec 21. KEPT as the last rung (D35).
-  20 Falling on purpose, protected, under a shove too big to hold (pushAndFall). LATER.
+  23 Falling on purpose, protected, under a shove too big to hold (pushAndFall). LATER.
 
 THE FEET
-  21 Leg IK on. KEPT (Simon's).
-  22 A foot left behind STEPS instead of sliding: a small arc on the way. KEPT: 18 slides a minute is 6 s of a minute
+  24 Leg IK on. KEPT (Simon's).
+  25 A foot left behind STEPS instead of sliding: a small arc on the way. KEPT: 18 slides a minute is 6 s of a minute
      that no foot in physics can copy.
 
 THE WHOLE
-  23 PURE DReCon TONIGHT: a tracker alone, motion matching the brain. NOT KEPT as the whole night - Simon asked for the
+  26 PURE DReCon TONIGHT: a tracker alone, motion matching the brain. NOT KEPT as the whole night - Simon asked for the
      generating flow - but it is inside: the same policy tracks, and it is what the lab's second technique plays.
 
 ## 4. The design
 
 4.1 A ROUND, for each of the 256 characters:
 
-    the draw: is he told the SITES, or the ORDER ALONE?        (as last night: 27 windows in 100, and 73)
+    the draw: is he told the SITES, or the INPUT ALONE?        (as last night: 27 windows in 100, and 73)
          |                                  |
-    told the sites                     told the order alone
+    told the sites                     told the input alone
     his motion matching                his motion matching character starts again
     character plays on;                from the simulated body, as it is now;
-    he must keep up                    same stick, same state
+    he must keep up                    the same player goes on playing
          |                                  |
-         +--> about 2.2 s of it written into this character's own slot, copied onto Geno
-         +--> the state, the path ahead, the path behind read from it
+         +--> the round's 1.1 s of it, and a little after, written into this character's own slot, copied onto Geno
+         +--> beside each decision, the input the player gave at that moment
     then the round as it is today: 33 decisions of physics, its gradient, the network's steps
     then the table of hard motions counts who fell, doing what
 
-  The slot holds the round's 66 frames and the second after it, which the path ahead reads. About 29,000 steps of motion
-  matching a round at 15 us: 0.03 s over 14 threads, if it scales, of a round's 1.8.
+  The slot holds the round's 66 frames and the 8 after it that the sites look ahead to (a whole second after it, if D34
+  gives him a path to read). About 19,000 steps of motion matching a round, at 15 us: 0.02 s over 14 threads, if it
+  scales, of a round's 1.8.
 
-4.2 THE DIRECTOR, one per motion matching character: who plays with it. Its states and what it does in each:
-    TRAVEL    a stick drawn at random: a speed from standing to a sprint, a way, held 0.5 to 3 s, then changed: turned,
-              reversed, let go. Searches the 73 minutes of running, and nothing else.
-    LIE DOWN  a segment drawn from the 56. He slows to its entry speed, enters at the frame that fits best, and it is
-              played through as one stretch. Then he lies: as long as the take does, or held 0 to 3 s more.
-    GET UP    drawn among the get-ups whose lying pose is near his (4.3), blended in over 0.3 to 0.5 s while he lies,
-              played through. A get-up that runs on hands its own way and speed to the stick, so the run goes on.
-    DANCE     a stretch of 5 to 15 s of a dance take, entered at the frame that fits best.
-  Time shares to begin with: travel 45 %, the floor 35 %, dance 20 %; the table (4.6) moves them within each kind.
+4.2 THE MOTION MATCHING CHARACTER takes a `CharacterInput` (4.5) and plays it. It is the lab's technique 1 as it stands.
+    TRAVEL       `move`, on his feet: Bob's controller, the velocity and the facing asked, over the 73 minutes of
+                 running and nothing else.
+    GOING DOWN   a lie asked, on his feet: he slows to the segment's entry speed, enters at the frame that fits best,
+                 and it is played through as one stretch.
+    LYING        as long as the lie is asked: the take's own, then held.
+    GETTING UP   `move` or `dance`, lying: among the get-ups whose lying pose is near his (4.3), one that RUNS ON if a
+                 speed is asked, a calm one if not; blended in over 0.3 to 0.5 s while he lies, played through. The run
+                 it ends in is handed to the stick.
+    DANCING      `dance`, on his feet: the dance frame that fits his body best, and the take goes on from there.
+  WHICH SEGMENT: for who is told the sites, any of the kind asked, drawn from the table (4.6), so that all 56 are met;
+  for who is told the input alone, the one that fits his body best (idea 13).
+  THE PLAYER, in training only: somebody must hold the stick. He asks for a speed from standing to a sprint, a way, held
+  0.5 to 3 s, then changed: turned, reversed, let go; a lie, for 1 to 5 s; up again, half the time with a speed asked at
+  once; a dance, 5 to 15 s. Shares of the time to begin with: travel 45 %, the floor 35 %, dance 20 %.
 
 4.3 A BODY THAT IS DOWN - fallen, limp, or halfway to the floor - is answered by its own search, over the frames of the
   56 visits: the nearest by the joints' places and speeds, turned about the vertical to fit best. That one distance
   gives what Bob's three limits lack: the facing, face up from face down, the height. THE GAP between the body and the
   frame found is then closed by a critically damped spring that starts with the body's own speeds and takes as long as
   the gap needs: 0.1 s for a small one, about a second for a limp heap. It is mine, laid over the controller's pose.
+  HE IS DOWN with his chest, above his lowest point, under 65 % of its standing height, and UP AGAIN over 90 %
+  (METATRON's two thresholds); in between he stays what he was. Down and not asked to lie, he gets up.
 
-4.4 WHO FOLLOWS WHOM (D32).
+4.4 WHO FOLLOWS WHOM (D32: decided, Simon: "A is my answer").
   TOLD THE SITES he follows, and an episode ends as last night's: a fall, or half a metre off. He is put back on his
   motion matching character, where it is at that moment. The stream never waits.
-  TOLD THE ORDER ALONE he leads: 4.1's right branch. A round is long enough (1.1 s) for a drift to cost him, and short
+  TOLD THE INPUT ALONE he leads: 4.1's right branch. A round is long enough (1.1 s) for a drift to cost him, and short
   enough that he is never scored against somebody far away. The same two ends hold inside the round.
   A FIFTH OF THE EPISODES BEGIN ON A BODY THAT FELL: the 256 limp falls of last night, and the bodies his own failures
   left, both answered by 4.3. Never more than a quarter of the characters fallen at once: early on everybody falls.
 
-4.5 THE CONDITION, all of it read from what motion matching did (Simon's words):
+4.5 THE INPUT, AND WHAT THE POLICY READS (D34).
 
-    what                  numbers   in training                                 at play
-    the state             4         the director's, from the moment it decides  the buttons, the checkbox
-    the path ahead        12 + 1    where he was to be, and facing, at 0.33,    D34
-                                    0.67 and 1 s
-    the path behind       12 + 1    the simulated body's own, as long ago       the same
-    the six sites         42        motion matching's pose, 0.13 s ahead        tracking: the same; generating: none
+    /// What gameplay asks of the character, every frame.
+    pub const CharacterInput = struct {
+        /// Where to go and how fast, in m/s along the ground. Zero: stand still.
+        velocity: Vec = splat(0),
+        /// The way to face. Null: the way he goes.
+        aim_direction: ?Vec = null,
+        /// What to do. Asking a character that lies down to move gets him up, running if a speed is asked.
+        action: enum { move, lie_on_back, lie_on_front, lie_on_side, dance } = .move,
+    };
 
-  The state's four: travel; going down or lying; getting up; dancing. One function fills it for training, for the judge
-  and for the lab, so that what he is told at play is what he was told at school.
+  Bob's `ControlInput` is its first two fields. In the network it is 9 numbers, seen from his own heading: the velocity
+  2, the facing 2, the action 5. It is always given: no window goes without it.
 
-4.6 THE TABLE OF HARD MOTIONS. Its rows: running by speed (4) and by what the stick does (straight, turn, turn back,
-  start, stop); each of the 56 lie-downs; each of the 56 get-ups; the dances in pieces of 10 s. Each row keeps its
-  failures for the time spent in it, over the last minutes. THE DRAW: half evenly over the rows, half by their failures,
-  no row over 4 times its even share. After a fall, half the time the same row again at once, begun a second before it.
-  Written into the log at every judgement: it says what he cannot do, by name.
+    what                 numbers   in training                                       at play
+    the input            9         the player's, as motion matching was given it     gameplay's
+                                   at that very decision
+    the path behind      12 + 1    his own body's, 0.33, 0.67 and 1 s ago            the same
+    the six sites        42        motion matching's pose, 0.13 s ahead              tracking: the same; else none
 
-4.7 THE FEET. The leg IK is on in the stream. A foot that is left behind steps (idea 22). MEASURED ON GENO, after the
+  One function fills it for training, for the judge and for the lab. A stick that changes in the middle of a round is
+  read when it changes, never before. Last night's order (a style, a path) stays in the code for the policies that read
+  it.
+
+4.6 THE TABLE OF HARD MOTIONS, which the player draws from. Its rows: running by speed (4) and by what the stick does
+  (straight, turn, turn back, start, stop); each of the 56 lie-downs; each of the 56 get-ups; the dances in pieces of 10
+  s. Each row keeps its failures for the time spent in it, over the last minutes. THE DRAW: half evenly over the rows,
+  half by their failures, no row over 4 times its even share. After a fall, half the time the same row again at once,
+  begun a second before it. Written into the log at every judgement: it says what he cannot do, by name.
+
+4.7 THE FEET. The leg IK is on in the stream. A foot that is left behind steps (idea 25). MEASURED ON GENO, after the
   copy, before any training: toe slip while standing, how much a frame is lifted out of the floor, joints out of range,
   the fastest joint against the takes' own.
 
@@ -206,31 +256,35 @@ THE WHOLE
     src/motion_matching.zig       Bob       a heap per controller, so that threads can share one database; a search
                                             table per kind (running, dance); forced stretches; a start searched from a
                                             body's toes, head and speeds; the foot that steps
-    src/motion_director.zig  NEW  Alex      the states, the draws, the stick, the 56 segments, the table of hard
-                                            motions. No physics, no GPU: testable alone
-    src/robot_stream.zig     NEW  Alex      one motion matching character on Geno: the copy, the lift out of the floor,
-                                            the search for a body that is down, the spring that closes the gap; then 256
-                                            of them and their slots, on the physics' threads
+    src/character_input.zig  NEW  Alex      the struct, and its 9 numbers for a policy: imports the math, nothing else
+    src/matched_character.zig NEW Alex      the motion matching character of 4.2 on Bob's controller: its states, the 56
+                                            segments, the search for a body that is down, the spring that closes the
+                                            gap. No physics, no GPU: testable alone
+    src/robot_stream.zig     NEW  Alex      its copy onto Geno, the lift out of the floor; the random player and the
+                                            table of hard motions; then 256 of them and their slots, on the physics'
+                                            threads
     src/robot_track.zig           Alex      a restart on one's own slot, at the present frame; the slots' roots
                                             read by thread
-    src/robot_dynaflow.zig,       Alex      the order with the path behind; the window's draws asked before the round
+    src/robot_dynaflow.zig,       Alex      the condition of 4.5; the window's draws asked before the round
       robot_dynaflow_learner.zig
     robot_dynaflow_trainer.zig,   Alex      the recipe's `.stream`; the stream before each round; the judge's course
       tools/geno_trainer.zig
     the lab (robot_lab.zig,       Charlie2  the menu "driven by" (4.9)
       examples/geno_lab)
 
-  The curriculum's bins, `carry_on` and the pairing of limp falls with a clip are not used on slots: the director, the
+  The curriculum's bins, `carry_on` and the pairing of limp falls with a clip are not used on slots: the table, the
   answers and 4.3 take their place. The joints' boxes and the features' normaliser are measured on ten minutes of stream
   played before the start, since a slot is empty then.
 
-4.9 THE LAB (this morning's proposal, unchanged in aim). One Geno, one stick, one menu, "driven by":
+4.9 THE LAB (this morning's proposal, unchanged in aim). One Geno, one `CharacterInput` filled from the keys, the stick
+  and the buttons, one menu, "driven by":
     1  MOTION MATCHING, no physics
     2  MOTION MATCHING IN PHYSICS: it moves first, the policy follows its sites, and it is pulled back to the body when
        he is late or shoved. Playable today with last night's policy
-    3  THE POLICY ON ITS ORDER: he generates; the state from the buttons, the path from D34
+    3  THE POLICY ON THE INPUT: he generates, and motion matching is not there at all: no takes in memory, on the web
+      too
     4  later: the flow's own motion, and planning
-  All of them through `robot_stream.zig`, the code that trained him.
+  All of them read the one struct, and 1 and 2 are `matched_character.zig`, the code that trained him.
 
 ## 5. The day
 
@@ -239,15 +293,14 @@ PASSED ITS CHECKS, and the night runs the trial's own files. Nothing new enters 
 
     rung 1   the stream played beforehand, an hour of it, as clips                             the fallback
     rung 2   256 live motion matching characters, followed; the table of hard motions          DReCon, and more
-    rung 3   starting again from the body where told the order alone; the whole condition,     the design
-             the path behind with it
+    rung 3   starting again from the body where told the input alone; the condition of 4.5     the design
     rung 4   the foot that steps; real stumbles as the answer to a shove                       if there is time
 
 THE HOURS - my own estimates, builds of 6 minutes counted; Bob gives 45 to 55 minutes for his four pieces.
 
     09:15   the decisions, one at a time; the go
     09:45   Bob: the heap, the tables, the stretches; then the start from a body, the foot that steps
-            Alex: the director, one character on Geno: rung 1
+            Alex: the input, the motion matching character, its copy on Geno, the player: rung 1
     11:00   LOOKED AT AND MEASURED: ten minutes of stream drawn for Simon; 4.7's numbers; last night's policy following
             a stream it has never seen (two minutes): how often he falls says whether it can be followed at all
     11:30   rung 2: the slots, the restarts, the table; ten minutes of training from nothing
@@ -279,22 +332,22 @@ judgement every 1,440 rounds. The network and its learning are last night's: if 
 
 ## 7. The bars, set before the run
 
-THE COURSE, a minute on orders, 32 characters, seeds never trained on: stand, walk, turn left, run, turn back, stop, lie
+THE COURSE, a minute of inputs, 32 characters, seeds never trained on: stand, walk, turn left, run, turn back, stop, lie
 down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
     what                                                       last night            the bar
     following motion matching through the course, no fall      not measured          28 of 32, 5 cm off (median)
-    the course on the order alone, no fall                     he stands             16 of 32
+    the course on the input alone, no fall                     he stands             16 of 32
       and he moves: limbs' speed against the stream's          about an eighth       60 % or more
       and he goes: speed asked, way asked                      the first way only    70 %, within 30 degrees
     up again from a limp fall in 6 s, following                -                     28 of 32
-    up again from a limp fall in 6 s, order alone              1 of 32               16 of 32
+    up again from a limp fall in 6 s, input alone              1 of 32               16 of 32
     shoved at 3 m/s while running: up, or up again in 6 s      -                     24 of 32
-    told to dance 20 s, order alone                            32 of 32, standing    24 of 32, limbs at 60 %
+    told to dance 20 s, input alone                            32 of 32, standing    24 of 32, limbs at 60 %
 
   A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. One judgement scatters by
   about 4 of 32, so the last three are read together.
-  THE FIRST DAY TEST passes if, at round 1,440, he moves (30 % of the stream's limb speed on the order alone) and turns
+  THE FIRST DAY TEST passes if, at round 1,440, he moves (30 % of the stream's limb speed on the input alone) and turns
   after the first change of way. If he stands there too, 2.2 is wrong, and the night takes rung 2 while I look for why.
 
 ## 8. The risks
@@ -311,28 +364,23 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
 ## 9. What Simon decides
 
-Asked one at a time, the recommendation first. Decided: none yet.
+Asked one at a time, the recommendation first.
 
-  D32 WHO FOLLOWS WHOM, WHEN HE IS TOLD THE ORDER ALONE.
-    (a) RECOMMENDED - THE MOTION MATCHING CHARACTER STARTS AGAIN FROM THE SIMULATED BODY, EVERY ROUND (1.1 s). He is
-        scored against what motion matching would do from where he is. FOR: aims at the cause of last night's standing;
-        falls and shoves are answered by real motion; the lab plays him with the same code. AGAINST: never tried here;
-        one and a half to two hours of today.
-    (b) HE ALWAYS FOLLOWS, as in DReCon. FOR: simplest, safest, a better tracker for certain. AGAINST: told the order
-        alone, he is again scored against somebody he cannot see.
-    (c) IT STARTS AGAIN AT EVERY DECISION. FOR: the tightest. AGAINST: the reference forgives every drift; and 11 to 33
-        times the work.
-  D33 WHICH GET-UP.
-    (a) RECOMMENDED - ANY THAT FITS THE WAY HE LIES, the hard ones more often; at play the stick chooses: pushed, one
-        that runs on; at rest, a calm one. AGAINST: a short blend on the floor.
-    (b) THE LIE-DOWN's OWN, as captured. FOR: seamless. AGAINST: 56 fixed pairs; the same rise after the same fall.
-    (c) ANY AT RANDOM. FOR: the most variety. AGAINST: from his back into a rise from his front, he would spin on the
-        floor as no body can.
-  D34 AT PLAY, WHERE THE PATH AHEAD COMES FROM, when he generates.
-    (a) RECOMMENDED - MOTION MATCHING RUN A SECOND AHEAD OF THE BODY, at every decision (60 steps, about a millisecond).
-        He is then never told a path he was not trained on. AGAINST: the takes must be in memory at play: Bob's small
-        set on the web, all of it on Windows.
-    (b) THE STICK's SPRING, as today. FOR: no takes at play. AGAINST: 2.1's last line.
+  D32 WHO FOLLOWS WHOM, WHEN HE IS TOLD THE INPUT ALONE. DECIDED (Simon, 09:08: "A is my answer"): THE MOTION MATCHING
+    CHARACTER STARTS AGAIN FROM THE SIMULATED BODY, EVERY ROUND (1.1 s). Not taken: that he always follows, as in DReCon
+    (told the input alone, he would again be scored against somebody he cannot see); a new start at every decision (it
+    forgives every drift, at 11 to 33 times the work).
+  D33 WHICH GET-UP. SETTLED BY THE STRUCT, unless Simon says otherwise: one that fits the way he lies; one that runs on
+    when a speed is asked. Not taken: the lie-down's own, as captured (56 fixed pairs); any at random (from his back
+    into a rise from his front, he would spin on the floor as no body can).
+  D34 WHAT IS IN THE INPUT STRUCT. No text: decided (Simon, 09:06). Its fields:
+    (a) RECOMMENDED - WHAT A PLAYER WANTS: velocity, facing, action (4.5). FOR: the smallest; motion matching is played
+        by the same one, so training hands him exactly what gameplay will; no takes needed at play. AGAINST: gameplay
+        cannot say "be there in half a second".
+    (b) THE PATH: where he is to be, and facing, in 0.33, 0.67 and 1 s, and the action. FOR: exact, for an AI on a path
+        or a scene. AGAINST: gameplay must make paths that a body would take, and last night's stick did not (2.1).
+    (c) BOTH: (a) always, the path beside it when gameplay has one, in half the training. FOR: serves both. AGAINST:
+        part of the night goes to a second way of saying the same.
   D35 WHAT IS IN TONIGHT's STREAM.
     (a) RECOMMENDED - RUNNING, THE FLOOR, THE DANCE; and the real stumbles if the first day test is good.
     (b) RUNNING AND THE FLOOR. FOR: less to learn in eight hours. AGAINST: no dance tomorrow morning.
@@ -343,11 +391,14 @@ Asked one at a time, the recommendation first. Decided: none yet.
 
 ## 10. Who does what
 
-  ALEX (leader)       this plan, the director, the stream, the trainer, the judge, the night; alone runs git in main.
+  ALEX (leader)       this plan, the input, the motion matching character, the stream, the trainer, the judge, the
+                      night; alone runs git in main.
   BOB                 `motion_matching.zig`, 4.8's first row, in this order: the heap, the tables, the stretches, the
                       start from a body, the foot that steps. Its own page's builds after Firstpersonphysics.
   CHARLIE2            free since 08:47: the lab's menu, from rung 1's code on.
-  FIRSTPERSONPHYSICS  its contact fix, compared with 1fd51fea; nothing of it enters tonight's trainer.
+  FIRSTPERSONPHYSICS  its contact fix: in main this morning if Simon says so in its session, or out of the folder by
+                      09:45. Geno meets the floor alone (self_collision is off), and those contacts are the same to the
+                      bit with it and without.
   CHARLIE ASSETS      flow_player's recording, builds outside the day tests.
   THE MACHINE: the day tests (15:00, 17:30) and the trial (20:00) hold the GPU; no large build beside them.
 
@@ -371,5 +422,11 @@ Asked one at a time, the recommendation first. Decided: none yet.
   tried the forced stretch on a temporary copy of its file.
   CORRECTED ON THE WAY: "25 get-ups that run on" (a scan by hips height) became 16 once the bodies were drawn and looked
   at every 0.1 s: the nine others sat or knelt.
-  LANDED MEANWHILE: zimr_charlie be28fe90 in main (the six file-structs; lint starts again on Windows, green on main;
+- Dec 22, 09:04 to 09:20: SIMON ANSWERED D32 ("A is my answer") and gave METATRON's page: no text, a small input struct
+  from gameplay. Read whole (2.6). The condition is now that struct (4.5): the state one-hot and the path ahead are gone
+  from it, the player's own input is there instead. "What is drawn is told" (idea 13) came of it, and two thresholds for
+  being down. D33 is settled by it, D34 asked anew. Last night's trainer was built before 1fd51fea: its engine misplaced
+  contacts of a sphere against a capsule, a pair Geno never has, so its readings stand.
+  LANDED MEANWHILE: zbuild's fix (9085d2f5): on Windows a stopped build is stopped whole.
+  BEFORE THAT: zimr_charlie be28fe90 in main (the six file-structs; lint starts again on Windows, green on main;
   the robot tests 1,463 passed on zimrphysics as of 1fd51fea).
