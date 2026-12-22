@@ -3,8 +3,8 @@
 STATUS (Dec 20, v15 FINAL - every decision agreed Dec 19 - and UNDER WAY since Simon's go, Dec 20: "You can start
 working on the plan in the bob branch"): written after a full read of flomo and a survey of zimr. MM0 to MM4 and the
 take viewer (MM2v) DONE (Dec 21): the database, its search and the controller, checked against flomo's own numbers.
-MM6: the page steers since Dec 21, by hand or by drops; its panels and Simon's own captures come next. Where the work
-stands is the journal (section 11).
+MM6: the page steers since Dec 21, by hand or by drops; its panels come next. Where the work stands is the journal
+(section 11).
   * D1 DECIDED (section 9): motion matching first, no machine learning, the feet included, and the product a page
     where dropped BVH or FBX becomes a controllable character at once. That settled D8 and D11 too.
   * D2 DECIDED: any humanoid skeleton; capsules first, then Geno's mesh, then the FBX's own skin.
@@ -20,6 +20,7 @@ stands is the journal (section 11).
   * D18 DECIDED (Dec 21): the search tree's nodes hold 8 children, not 64 - measured fastest on our tables (M-G4).
   * D19 DECIDED (Dec 21): a take's bones are each of one length, the skeleton's (F15); the search tree's clusters are
     counted rounded up, as RBMM's.
+  * D20 DECIDED (Dec 21): LiXin's captures are never used; motion matching is tested on LAFAN1.
   * D6 DECIDED: one configurable anchor, flomo's and Holden's as presets, the hips and the root motion from one
     trajectory.
   * D7 DECIDED: flomo's two blend modes ported and configurable; inertialisation later, as a third mode.
@@ -115,9 +116,8 @@ THE GATES (each has its test or measurement in section 8):
     20, push 18, fall 15, ground 14, multiple 10, jumps 8). zimr's robot work already reads these
     (`robotgpu_plan.md` D26; 14 of them copied to `zig-out/windows/ninth/lafan`).
   * `lafan/fbx`, `motorica-retarget` (Geno.fbx, bind and stance), `Geno.bin`.
-  * `timi/`: about 380 Xsens FBX captures from a game studio's motion-matching shoot (idle, strafing, sprint, jump,
-    dodge, combo, parry, stairs), plus a few converted `xs_*.fbx.bvh`. Their licence is unknown: they stay local,
-    never in a page and never in git (D2).
+  * `timi/`: LiXin's captures, NEVER USED (D20): about 380 Xsens FBX files from a game studio's motion-matching shoot,
+    plus a few converted `xs_*.fbx.bvh`.
 * No trained network weights exist anywhere: `saved/` is gitignored and empty. A port of the networks retrains.
 
 ### 2.1 The database, built offline (`anim_database.h`, `AnimDatabaseRebuild` :1380-2721)
@@ -359,17 +359,9 @@ F15 (found in MM4, Dec 21) Two lengths for a bone: the database poses a take wit
     playback of the walk as captured is exact. flomo's own reading stays beside it (`takeAsCaptured`), for the tests
     against its numbers. A limit: a BVH that gives its joints positions over OFFSETs of zero would collapse to a
     point; none at hand is so written.
-F16 (found in MM6, Dec 21) Simon's LiXin captures (`data/timi/*.fbx`) are refused, "no spine". `findRoles` lacks
-    Unreal's names, and their "root", a node on the floor above the hips, would be taken for the hips before "pelvis"
-    is; `fromFbx` gives positions to the root joint alone, and `segmentRowsOfTake` wants the hips to be joint 0. TO DO,
-    with MM6's dropped files, in three places:
-    * `codecs.bvh.findRoles`: spine_02 where Mixamo has Spine1 (spine_01 is its Spine), spine_03 for the chest, calf_l
-      and ball_l for a leg; "root" asked for only where nothing is named hips, hip or pelvis.
-    * `codecs.bvh.fromFbx`: an option that gives the hips' joint its positions too, wherever it hangs;
-      `readDroppedCapture` asks for it.
-    * `character_flow.takeOfCapture`: a take may begin at a joint that is not the capture's root - the transforms of
-      the joints above it folded into its own, frame by frame, and what does not hang from it left out. A BVH with a
-      "reference" node above its hips then reads as well.
+F16 (found in MM6, Dec 21; CLOSED by D20) LiXin's captures (`data/timi/*.fbx`) are refused, "no spine", and stay
+    refused: nothing is to be done for them. What it shows is a limit of D2's "any humanoid": a skeleton with Unreal's
+    names, or one whose hips hang from a node on the floor, is not read.
 F17 (found in MM6, Dec 21) The up axis guessed from the bones' offsets (D14) is wrong on LAFAN1's own skeleton: every
     bone lies along x and the rotations stand it up, so its walk read as z up and lay on its side. Fixed: up is the
     way from the toes to the head, summed over 32 frames spread through the take (`stanceOfCapture`).
@@ -828,7 +820,6 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
          * on arrival the page prepares them exactly as a drop, and the first drop replaces them;
        * a `check.script` course for headless runs.
        STEERABLE SINCE DEC 21 (the journal). STILL TO DO:
-       * Simon's LiXin captures (F16);
        * section 7.4's panels: the feature weights and future times, rebuilding live; the anchor's preset and settings;
          the blend's; the debug toggles; the search's cost and the blend stack as plots;
        * the files' own bytes let go once read (F22), and M-G3 measured on a phone;
@@ -980,6 +971,10 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
       * F15 by its option A: a take's bones are fixed at the skeleton's offsets when it is read;
       * the clusters a tree's node is cut into, `rows / K`, are rounded UP as RBMM's, not down as flomo's: 6 to 8 %
         fewer nodes and 7 to 8 % less time a search, the same answers.
+  D20 DECIDED (Simon, Dec 21: "We dont want to do any lixin captures ever. We should use lafan for mm tests"):
+      * LiXin's captures (`data/timi`) are not read, tried or measured, in the page or beside it: F16 is closed;
+      * motion matching is tested and measured on LAFAN1: on Geno, and on LAFAN1's own skeleton where a second one is
+        needed.
 
 ## 10. Risks
 
@@ -998,7 +993,7 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   difference: measured on the course before deciding.
 * SHARED FILES: build.zig, zimr.zig, zimrnum, zimrmath, codecs, draw3d and character_flow are edited by other
   work; every touch is an announced addition.
-* LICENCES: LAFAN1 is CC BY-NC-ND (zimr already ships cuts of it); the timi captures stay off pages and out of git.
+* LICENCES: LAFAN1 is CC BY-NC-ND (zimr already ships cuts of it).
 
 ## 11. Journal
 
@@ -1529,3 +1524,8 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
     refused by its name. Web 347/347, Windows 223/223, the smoke test 330/330.
   * SEEN AND LEFT: the feet slide, which is MM5's; and a run asked for at 2.7 m/s comes at 1.6 to 1.7, since the set
     holds few seconds of running.
+- Dec 21: D20 DECIDED (Simon: "We dont want to do any lixin captures ever. We should use lafan for mm tests"). F16 is
+  closed and its list of work taken out; no LiXin file is in the tree. MM6 goes on with section 7.4's panels. Of the
+  motion matching tests that read a capture, one does not read LAFAN1: "a take of another skeleton is refused" reads
+  2FeetJump. TO DO FIRST, once the night is over and tests may run: that test on LAFAN1's own skeleton, a fixture
+  already (`own_skeleton_bvh`).
