@@ -1017,6 +1017,9 @@ pub const SelfTeaching = struct {
 /// last look is the chunk's row, played, scored against the reference and walked back as every other's. Where the
 /// policy reads the input, it is told what its reference answers, as every other. A character that jumps (`Shortcut`)
 /// or self-teaches (`SelfTeaching`) does not rehearse.
+/// SOME REHEARSE FOLLOWING (`following_share`): given every site, as he is played behind motion matching
+/// (`robot_course.Way.from_noise`). Measured Dec 22 on a policy that had rehearsed only alone, on a gentle stick: a
+/// fall every 168 s alone; behind motion matching every 20 s in the tracking regime, every 57 s from noise.
 pub const Rehearsal = struct {
     /// The share of a window's characters that rehearse, each drawn a window (`stepsOf`). 0: none.
     share: f32 = 0,
@@ -1028,15 +1031,28 @@ pub const Rehearsal = struct {
     /// disturbs (Dec 21, the day test's policy in one step: 4 of 32 on their feet after 20 s at the whole of it, 28 at
     /// a quarter). Not 0: characters who stand alike would all move alike.
     one_step_noise: f32 = 0.25,
+    /// Of those who rehearse, the share that follows: told where to be, in one step always.
+    following_share: f32 = 0,
 
     /// In how many Euler steps character `character`'s chunks are played in window `window` - 0: it does not rehearse
     /// - on the rehearsal's stream `rng`.
     pub fn stepsOf(rehearsal: Rehearsal, rng: zn.Rng, window: u32, character: u32) u32 {
         const window_rng: zn.Rng = rng.split(window);
         const rehearses: bool = window_rng.split(0).unitFloat(f32, character) < rehearsal.share;
-        const in_one_step: bool = window_rng.split(1).unitFloat(f32, character) < rehearsal.one_step_share;
+        const is_drawn_in_one: bool = window_rng.split(1).unitFloat(f32, character) < rehearsal.one_step_share;
+        const in_one_step: bool = is_drawn_in_one or rehearsal.isFollowing(rng, window, character);
         const steps: u32 = if (in_one_step) 1 else rehearsal.steps;
         return if (rehearses) steps else 0;
+    }
+
+    /// Whether character `character` follows in window `window`, if it rehearses at all.
+    pub fn isFollowing(
+        rehearsal: Rehearsal,
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+    ) bool {
+        return rng.split(window).split(2).unitFloat(f32, character) < rehearsal.following_share;
     }
 };
 
@@ -1574,6 +1590,7 @@ pub fn Learner(comptime M: type) type {
             const rehearsal: Rehearsal = options.rehearsal;
             const rehearsal_usable: bool = rehearsal.share >= 0 and rehearsal.share <= 1 and
                 rehearsal.one_step_share >= 0 and rehearsal.one_step_share <= 1 and rehearsal.steps >= 1 and
+                rehearsal.following_share >= 0 and rehearsal.following_share <= 1 and
                 rehearsal.one_step_noise >= 0;
             assertf(rehearsal_usable, @src(), "a rehearsal of share {d}, {d} of it in one step from {d} of the " ++
                 "noise, the others in {d}", .{
@@ -2126,8 +2143,8 @@ pub fn Learner(comptime M: type) type {
         };
 
         /// CHARACTER `character`'s DRAWS FOR THE WINDOW ABOUT TO BE ACTED (`window_number`): its flow time, what it is
-        /// told, and which teacher it has. One that rehearses is told what a player tells: no site, and the order whole
-        /// (`beginChunk` then leaves its path to travel alone).
+        /// told, and which teacher it has. One that rehearses is told what a player tells: no site, or every site where
+        /// it follows, and the order whole (`beginChunk` then leaves its path to travel alone).
         fn drawsOf(self: *const Self, character: usize) CharacterDraws {
             const drawn: u32 = @intCast(character);
             const window_number: u32 = self.window_number;
@@ -2150,7 +2167,8 @@ pub fn Learner(comptime M: type) type {
                 .rehearsed_steps = if (has_own_target) 0 else played_steps,
             };
             if (draws.rehearsed_steps > 0) {
-                draws.mask = dynaflow.no_site;
+                const follows: bool = options.rehearsal.isFollowing(rehearsal_rng, window_number, drawn);
+                draws.mask = if (follows) dynaflow.every_site else dynaflow.no_site;
                 draws.orders_given = .whole;
             }
             return draws;

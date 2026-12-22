@@ -281,6 +281,11 @@ pub const Recipe = struct {
         const rehearsal: learner.Rehearsal = recipe.rehearsal;
         const rehearsal_share_usable: bool = rehearsal.share >= 0 and rehearsal.share <= 1;
         const one_step_share_usable: bool = rehearsal.one_step_share >= 0 and rehearsal.one_step_share <= 1;
+        const following_share_usable: bool = rehearsal.following_share >= 0 and rehearsal.following_share <= 1;
+        if (!following_share_usable) {
+            return "learner.supertrack.dynaflow.rehearsal.following_share: the share of those who rehearse that " ++
+                "follow, from 0 to 1";
+        }
         if (!rehearsal_share_usable or !one_step_share_usable) {
             return "learner.supertrack.dynaflow.rehearsal: share and one_step_share are shares, from 0 to 1 (share " ++
                 "0: off)";
