@@ -102,6 +102,10 @@ pub const StoreOp = gpu_abi.StoreOp;
 pub const PrimitiveTopology = gpu_abi.PrimitiveTopology;
 pub const CullMode = gpu_abi.CullMode;
 pub const BlendMode = gpu_abi.BlendMode;
+pub const ColorWriteMask = gpu_abi.ColorWriteMask;
+pub const TextureSampleType = gpu_abi.TextureSampleType;
+pub const CapabilityFlags = gpu_abi.CapabilityFlags;
+pub const DeviceCapabilities = gpu_abi.DeviceCapabilities;
 pub const DepthMode = gpu_abi.DepthMode;
 pub const VertexFormat = gpu_abi.VertexFormat;
 pub const VertexStepMode = gpu_abi.VertexStepMode;
@@ -120,6 +124,13 @@ pub const ColorF32 = gpu_abi.ColorF32;
 extern "wgpu" fn js_init_device() u32;
 extern "wgpu" fn js_device_get_queue(device: u32) u32;
 extern "wgpu" fn js_device_workgroup_storage_limit(device: u32) u32;
+extern "wgpu" fn js_device_get_capabilities(
+    device: u32,
+    out_words_ptr: [*]u32,
+    out_words_len: u32,
+) void;
+extern "wgpu" fn js_queue_begin_upload_batch(queue: u32) void;
+extern "wgpu" fn js_queue_end_upload_batch(queue: u32) void;
 extern "wgpu" fn js_get_surface() u32;
 extern "wgpu" fn js_surface_get_current_texture(surface: u32) u32;
 extern "wgpu" fn js_surface_present(surface: u32) void;
@@ -159,6 +170,15 @@ extern "wgpu" fn js_device_create_texture(
     mip_level_count: u32,
     array_layers: u32,
 ) u32;
+extern "wgpu" fn js_device_create_texture_cube(
+    device: u32,
+    size: u32,
+    format: u32,
+    usage: u32,
+    label_ptr: [*]const u8,
+    label_len: usize,
+    mip_level_count: u32,
+) u32;
 extern "wgpu" fn js_texture_create_view(texture: u32) u32;
 extern "wgpu" fn js_texture_create_view_mip(
     texture: u32,
@@ -167,6 +187,7 @@ extern "wgpu" fn js_texture_create_view_mip(
 ) u32;
 extern "wgpu" fn js_texture_create_view_array(texture: u32, layer_count: u32) u32;
 extern "wgpu" fn js_texture_create_view_layer(texture: u32, layer: u32) u32;
+extern "wgpu" fn js_texture_create_view_cube(texture: u32) u32;
 extern "wgpu" fn js_texture_destroy(texture: u32) void;
 extern "wgpu" fn js_bind_group_destroy(id: u32) void;
 extern "wgpu" fn js_bind_group_layout_destroy(id: u32) void;
@@ -197,6 +218,19 @@ extern "wgpu" fn js_queue_write_texture_region(
     data_ptr: [*]const u8,
     data_len: usize,
 ) void;
+extern "wgpu" fn js_queue_write_texture_layer(
+    queue: u32,
+    texture: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+    data_ptr: [*]const u8,
+    data_len: usize,
+    mip_level: u32,
+    array_layer: u32,
+) void;
 
 // --- Sampler ---
 extern "wgpu" fn js_device_create_sampler(
@@ -205,6 +239,14 @@ extern "wgpu" fn js_device_create_sampler(
     min_filter_linear: u32,
     address_mode: u32,
     mipmap_filter_linear: u32,
+) u32;
+extern "wgpu" fn js_device_create_sampler_aniso(
+    device: u32,
+    mag_filter_linear: u32,
+    min_filter_linear: u32,
+    address_mode: u32,
+    mipmap_filter_linear: u32,
+    max_anisotropy: u32,
 ) u32;
 
 // --- Shader module ---
@@ -335,6 +377,21 @@ extern "wgpu" fn js_encoder_begin_render_pass(
     depth_view: u32, // 0 = no depth
     resolve_view: u32, // 0 = no MSAA resolve
 ) u32;
+extern "wgpu" fn js_encoder_begin_render_pass_ex(
+    encoder: u32,
+    color_view: u32,
+    clear_r: f32,
+    clear_g: f32,
+    clear_b: f32,
+    clear_a: f32,
+    load_op: u32,
+    store_op: u32,
+    depth_view: u32,
+    resolve_view: u32,
+    depth_load_op: u32,
+    depth_clear_value: f32,
+    depth_read_only: u32,
+) u32;
 // MRT sibling: N color attachments in one pass.  `views_ptr` points at a
 // wasm-memory array of `views_len` u32 texture-view HANDLES (the same table
 // handles the single-view call takes); one clear/load/store applies to all.
@@ -385,6 +442,32 @@ extern "wgpu" fn js_render_pass_draw_indexed(
     base_vertex: i32,
     first_instance: u32,
 ) void;
+extern "wgpu" fn js_render_pass_draw_indirect(
+    pass: u32,
+    indirect_buffer: u32,
+    indirect_offset: u64,
+) void;
+extern "wgpu" fn js_render_pass_draw_indexed_indirect(
+    pass: u32,
+    indirect_buffer: u32,
+    indirect_offset: u64,
+) void;
+extern "wgpu" fn js_render_pass_multi_draw_indexed_indirect(
+    pass: u32,
+    indirect_buffer: u32,
+    indirect_offset: u64,
+    draw_count: u32,
+    stride: u32,
+) void;
+extern "wgpu" fn js_render_pass_set_viewport(
+    pass: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    min_depth: f32,
+    max_depth: f32,
+) void;
 extern "wgpu" fn js_render_pass_set_scissor_rect(
     pass: u32,
     x: u32,
@@ -420,6 +503,9 @@ const web_host = struct {
     pub const initDevice = js_init_device;
     pub const deviceGetQueue = js_device_get_queue;
     pub const deviceWorkgroupStorageLimit = js_device_workgroup_storage_limit;
+    pub const deviceGetCapabilities = js_device_get_capabilities;
+    pub const queueBeginUploadBatch = js_queue_begin_upload_batch;
+    pub const queueEndUploadBatch = js_queue_end_upload_batch;
     pub const getSurface = js_get_surface;
     pub const surfaceGetCurrentTexture = js_surface_get_current_texture;
     pub const surfacePresent = js_surface_present;
@@ -432,10 +518,12 @@ const web_host = struct {
     pub const bufferDestroy = js_buffer_destroy;
     pub const queueWriteBuffer = js_queue_write_buffer;
     pub const deviceCreateTexture = js_device_create_texture;
+    pub const deviceCreateTextureCube = js_device_create_texture_cube;
     pub const textureCreateView = js_texture_create_view;
     pub const textureCreateViewMip = js_texture_create_view_mip;
     pub const textureCreateViewArray = js_texture_create_view_array;
     pub const textureCreateViewLayer = js_texture_create_view_layer;
+    pub const textureCreateViewCube = js_texture_create_view_cube;
     pub const textureDestroy = js_texture_destroy;
     pub const bindGroupDestroy = js_bind_group_destroy;
     pub const bindGroupLayoutDestroy = js_bind_group_layout_destroy;
@@ -447,7 +535,9 @@ const web_host = struct {
     pub const textureViewDestroy = js_texture_view_destroy;
     pub const queueWriteTexture = js_queue_write_texture;
     pub const queueWriteTextureRegion = js_queue_write_texture_region;
+    pub const queueWriteTextureLayer = js_queue_write_texture_layer;
     pub const deviceCreateSampler = js_device_create_sampler;
+    pub const deviceCreateSamplerAniso = js_device_create_sampler_aniso;
     pub const deviceCreateShaderModuleWgsl = js_device_create_shader_module_wgsl;
     pub const deviceCreateBindGroupLayout = js_device_create_bind_group_layout;
     pub const deviceCreateBindGroup = js_device_create_bind_group;
@@ -465,6 +555,7 @@ const web_host = struct {
     pub const encoderCopyTextureToBuffer = js_encoder_copy_texture_to_buffer;
     pub const queueSubmit = js_queue_submit;
     pub const encoderBeginRenderPass = js_encoder_begin_render_pass;
+    pub const encoderBeginRenderPassEx = js_encoder_begin_render_pass_ex;
     pub const encoderBeginRenderPassMrt = js_encoder_begin_render_pass_mrt;
     pub const renderPassSetPipeline = js_render_pass_set_pipeline;
     pub const renderPassSetBindGroup = js_render_pass_set_bind_group;
@@ -472,6 +563,10 @@ const web_host = struct {
     pub const renderPassSetIndexBuffer = js_render_pass_set_index_buffer;
     pub const renderPassDraw = js_render_pass_draw;
     pub const renderPassDrawIndexed = js_render_pass_draw_indexed;
+    pub const renderPassDrawIndirect = js_render_pass_draw_indirect;
+    pub const renderPassDrawIndexedIndirect = js_render_pass_draw_indexed_indirect;
+    pub const renderPassMultiDrawIndexedIndirect = js_render_pass_multi_draw_indexed_indirect;
+    pub const renderPassSetViewport = js_render_pass_set_viewport;
     pub const renderPassSetScissorRect = js_render_pass_set_scissor_rect;
     pub const renderPassEnd = js_render_pass_end;
     pub const encoderBeginComputePass = js_encoder_begin_compute_pass;
@@ -550,6 +645,34 @@ pub fn workgroupStorageLimit(device: DeviceHandle) u32 {
         return 0;
     }
     return gpu_host.deviceWorkgroupStorageLimit(@backingInt(device));
+}
+
+/// Query optional GPU feature flags and adapter limits (dual-source blend, multi-draw indirect,
+/// depth clip control, max texture array layers, max storage buffer binding size).
+pub fn deviceCapabilities(device: DeviceHandle) DeviceCapabilities {
+    if (comptime !host.has_gpu) {
+        return .{};
+    }
+    var words: [DeviceCapabilities.wire_word_count]u32 = @splat(0);
+    gpu_host.deviceGetCapabilities(@backingInt(device), &words, DeviceCapabilities.wire_word_count);
+    return DeviceCapabilities.fromWords(words);
+}
+
+/// Begin coalescing queue buffer/texture upload pipeline barriers on hosts that emit per-write
+/// staging barriers (Vulkan). Paired with `endUploadBatch`. Safe no-op on WebGPU/headless-none.
+pub fn beginUploadBatch(queue: QueueHandle) void {
+    if (comptime !host.has_gpu) {
+        return;
+    }
+    gpu_host.queueBeginUploadBatch(@backingInt(queue));
+}
+
+/// End an upload batch begun with `beginUploadBatch`, emitting one coalesced synchronization barrier.
+pub fn endUploadBatch(queue: QueueHandle) void {
+    if (comptime !host.has_gpu) {
+        return;
+    }
+    gpu_host.queueEndUploadBatch(@backingInt(queue));
 }
 
 pub fn getSurface() SurfaceHandle {
@@ -1144,6 +1267,8 @@ pub const TextureDesc = struct {
     mip_level_count: u32 = 1,
     /// Array layer count (1 = single layer). >1 makes a 2d-array texture.
     array_layers: u32 = 1,
+    /// When true, allocates a 6-layer cube-compatible texture (`width == height`, `array_layers == 6`).
+    is_cubemap: bool = false,
     label: []const u8 = "",
 };
 
@@ -1152,6 +1277,17 @@ pub fn createTexture(device: DeviceHandle, desc: TextureDesc) TextureHandle {
         return .invalid;
     }
     bumpHandle(.texture, 1);
+    if (desc.is_cubemap) {
+        return @fromBackingInt(@intCast(gpu_host.deviceCreateTextureCube(
+            @backingInt(device),
+            desc.width,
+            @backingInt(desc.format),
+            @bitCast(desc.usage),
+            desc.label.ptr,
+            desc.label.len,
+            desc.mip_level_count,
+        )));
+    }
     return @fromBackingInt(@intCast(gpu_host.deviceCreateTexture(
         @backingInt(device),
         desc.width,
@@ -1207,6 +1343,15 @@ pub fn createTextureViewLayer(texture: TextureHandle, layer: u32) TextureViewHan
     }
     bumpHandle(.texture_view, 1);
     return @fromBackingInt(@intCast(gpu_host.textureCreateViewLayer(@backingInt(texture), layer)));
+}
+
+/// A cube-map view covering all 6 faces of a texture created with `is_cubemap = true`.
+pub fn createTextureViewCube(texture: TextureHandle) TextureViewHandle {
+    if (comptime !host.has_gpu) {
+        return .invalid;
+    }
+    bumpHandle(.texture_view, 1);
+    return @fromBackingInt(@intCast(gpu_host.textureCreateViewCube(@backingInt(texture))));
 }
 
 pub fn destroyTexture(texture: TextureHandle) void {
@@ -1343,11 +1488,43 @@ pub fn queueWriteTextureRegion(
     );
 }
 
+/// Write a 2D image or sub-rectangle into an explicit `(mip_level, array_layer)` of a 2d-array or cube texture.
+pub fn queueWriteTextureLayer(
+    queue: QueueHandle,
+    texture: TextureHandle,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+    data: []const u8,
+    mip_level: u32,
+    array_layer: u32,
+) void {
+    if (comptime !host.has_gpu) {
+        return;
+    }
+    gpu_host.queueWriteTextureLayer(
+        @backingInt(queue),
+        @backingInt(texture),
+        x,
+        y,
+        width,
+        height,
+        bytes_per_row,
+        data.ptr,
+        data.len,
+        mip_level,
+        array_layer,
+    );
+}
+
 pub const SamplerDesc = struct {
     mag_filter_linear: bool = false,
     min_filter_linear: bool = false,
     mipmap_filter_linear: bool = false,
     address_mode: AddressMode = .clamp_to_edge,
+    max_anisotropy: u16 = 1,
 
     pub const AddressMode = gpu_abi.AddressMode;
 };
@@ -1357,6 +1534,16 @@ pub fn createSampler(device: DeviceHandle, desc: SamplerDesc) SamplerHandle {
         return .invalid;
     }
     bumpHandle(.sampler, 1);
+    if (desc.max_anisotropy > 1) {
+        return @fromBackingInt(@intCast(gpu_host.deviceCreateSamplerAniso(
+            @backingInt(device),
+            @intFromBool(desc.mag_filter_linear),
+            @intFromBool(desc.min_filter_linear),
+            @backingInt(desc.address_mode),
+            @intFromBool(desc.mipmap_filter_linear),
+            desc.max_anisotropy,
+        )));
+    }
     return @fromBackingInt(@intCast(gpu_host.deviceCreateSampler(
         @backingInt(device),
         @intFromBool(desc.mag_filter_linear),
@@ -1445,6 +1632,13 @@ pub const render_pass = struct {
         load_op: LoadOp = .load,
         store_op: StoreOp = .store,
         depth_view: ?TextureViewHandle = null,
+        /// Depth load op when `depth_view` is set (default `.clear` to `depth_clear_value`).
+        depth_load_op: LoadOp = .clear,
+        /// Depth clear value when `depth_load_op == .clear` (1.0 for standard Z, 0.0 for reversed-Z).
+        depth_clear_value: f32 = 1.0,
+        /// When true, the depth attachment is read-only for the pass (allows depth-testing and sampling
+        /// without writes).
+        depth_read_only: bool = false,
         /// MSAA resolve target: when set, the multisampled `color_view` is
         /// resolved into this 1-sample, sampleable view at pass end.
         resolve_view: ?TextureViewHandle = null,
@@ -1455,6 +1649,26 @@ pub const render_pass = struct {
         // If a clear color is set, override load_op to .clear.
         const load_op: LoadOp = if (desc.clear != null) LoadOp.clear else desc.load_op;
         const clear = desc.clear orelse ColorF32{ .r = 0, .g = 0, .b = 0, .a = 1 };
+        const needs_extended_depth: bool = desc.depth_load_op != .clear or
+            desc.depth_clear_value != 1.0 or
+            desc.depth_read_only;
+        if (needs_extended_depth) {
+            return @fromBackingInt(@intCast(wgpu_js.beginRenderPassEx(
+                @backingInt(desc.encoder),
+                @backingInt(desc.color_view),
+                clear.r,
+                clear.g,
+                clear.b,
+                clear.a,
+                @backingInt(load_op),
+                @backingInt(desc.store_op),
+                if (desc.depth_view) |dv| @backingInt(dv) else 0,
+                if (desc.resolve_view) |rv| @backingInt(rv) else 0,
+                @backingInt(desc.depth_load_op),
+                desc.depth_clear_value,
+                @intFromBool(desc.depth_read_only),
+            )));
+        }
 
         return @fromBackingInt(@intCast(wgpu_js.beginRenderPass(
             @backingInt(desc.encoder),
@@ -1609,6 +1823,59 @@ pub const render_pass = struct {
         );
     }
 
+    /// Issue one non-indexed draw whose 4-u32 command lives in `indirect_buffer` at `indirect_offset`.
+    pub fn drawIndirect(
+        pass: RenderPassEncoderHandle,
+        indirect_buffer: BufferHandle,
+        indirect_offset: u64,
+    ) void {
+        wgpu_js.renderPassDrawIndirect(@backingInt(pass), @backingInt(indirect_buffer), indirect_offset);
+    }
+
+    /// Issue one indexed draw whose 5-u32 command lives in `indirect_buffer` at `indirect_offset`.
+    pub fn drawIndexedIndirect(
+        pass: RenderPassEncoderHandle,
+        indirect_buffer: BufferHandle,
+        indirect_offset: u64,
+    ) void {
+        wgpu_js.renderPassDrawIndexedIndirect(@backingInt(pass), @backingInt(indirect_buffer), indirect_offset);
+    }
+
+    /// Issue `draw_count` indexed indirect draws starting at `indirect_offset`, spaced by `stride` bytes
+    /// (minimum 20 bytes). Uses hardware `vkCmdDrawIndexedIndirect` on Vulkan when supported, and falls back
+    /// to an unrolled indexed-indirect loop on WebGPU or drivers without `multiDrawIndirect`.
+    pub fn multiDrawIndexedIndirect(
+        pass: RenderPassEncoderHandle,
+        indirect_buffer: BufferHandle,
+        indirect_offset: u64,
+        draw_count: u32,
+        stride: u32,
+    ) void {
+        if (draw_count == 0) {
+            return;
+        }
+        wgpu_js.renderPassMultiDrawIndexedIndirect(
+            @backingInt(pass),
+            @backingInt(indirect_buffer),
+            indirect_offset,
+            draw_count,
+            stride,
+        );
+    }
+
+    /// Set the pass viewport in backing pixels (top-left origin, matching WebGPU's `setViewport`).
+    pub fn setViewport(
+        pass: RenderPassEncoderHandle,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        min_depth: f32,
+        max_depth: f32,
+    ) void {
+        wgpu_js.renderPassSetViewport(@backingInt(pass), x, y, w, h, min_depth, max_depth);
+    }
+
     /// Restrict subsequent draws to the rect (x, y, w, h) in BACKING pixels
     /// (origin top-left). The caller computes backing px from logical coords.
     pub fn setScissorRect(
@@ -1657,6 +1924,41 @@ pub const render_pass = struct {
                 store_op,
                 depth_view,
                 resolve_view,
+            );
+        }
+
+        inline fn beginRenderPassEx(
+            encoder: u32,
+            color_view: u32,
+            clear_r: f32,
+            clear_g: f32,
+            clear_b: f32,
+            clear_a: f32,
+            load_op: u32,
+            store_op: u32,
+            depth_view: u32,
+            resolve_view: u32,
+            depth_load_op: u32,
+            depth_clear_value: f32,
+            depth_read_only: u32,
+        ) u32 {
+            if (comptime !host.has_gpu) {
+                return 0;
+            }
+            return gpu_host.encoderBeginRenderPassEx(
+                encoder,
+                color_view,
+                clear_r,
+                clear_g,
+                clear_b,
+                clear_a,
+                load_op,
+                store_op,
+                depth_view,
+                resolve_view,
+                depth_load_op,
+                depth_clear_value,
+                depth_read_only,
             );
         }
 
@@ -1764,6 +2066,56 @@ pub const render_pass = struct {
                 return;
             }
             gpu_host.renderPassDrawIndexed(pass, ic, instc, fi, bv, finst);
+        }
+
+        inline fn renderPassDrawIndirect(
+            pass: u32,
+            indirect_buffer: u32,
+            indirect_offset: u64,
+        ) void {
+            if (comptime !host.has_gpu) {
+                return;
+            }
+            gpu_host.renderPassDrawIndirect(pass, indirect_buffer, indirect_offset);
+        }
+
+        inline fn renderPassDrawIndexedIndirect(
+            pass: u32,
+            indirect_buffer: u32,
+            indirect_offset: u64,
+        ) void {
+            if (comptime !host.has_gpu) {
+                return;
+            }
+            gpu_host.renderPassDrawIndexedIndirect(pass, indirect_buffer, indirect_offset);
+        }
+
+        inline fn renderPassMultiDrawIndexedIndirect(
+            pass: u32,
+            indirect_buffer: u32,
+            indirect_offset: u64,
+            draw_count: u32,
+            stride: u32,
+        ) void {
+            if (comptime !host.has_gpu) {
+                return;
+            }
+            gpu_host.renderPassMultiDrawIndexedIndirect(pass, indirect_buffer, indirect_offset, draw_count, stride);
+        }
+
+        inline fn renderPassSetViewport(
+            pass: u32,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            min_depth: f32,
+            max_depth: f32,
+        ) void {
+            if (comptime !host.has_gpu) {
+                return;
+            }
+            gpu_host.renderPassSetViewport(pass, x, y, w, h, min_depth, max_depth);
         }
 
         inline fn renderPassSetScissorRect(

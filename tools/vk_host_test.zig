@@ -100,6 +100,7 @@ const sinTurns = zm.sinTurns;
 const Vec = zm.Vec;
 const _i32 = zm._i32;
 const _u32 = zm._u32;
+const _u8 = zm._u8;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const Wyhash = std.hash.Wyhash;
 const Random = std.Random;
@@ -14874,6 +14875,569 @@ test "large writes round after round add at most one staging chunk, used again e
     defer timer.report();
     const opened: TestDevice = try .open();
     try expect(try churnLargeWrites(opened.device, opened.queue));
+    try opened.expectNoNewValidationErrors();
+}
+
+fn spvOp(opcode: u16, word_count: u16) u32 {
+    return (@as(u32, word_count) << 16) | opcode;
+}
+
+/// Minimal SPIR-V 1.0 vertex shader: reads clip-space `vec4` at location 0 and writes `BuiltIn Position`.
+fn spvPassthroughVsWords() [69]u32 {
+    return .{
+        0x07230203, 0x00010000, 0, 12, 0,
+        spvOp(17, 2), 1, // OpCapability Shader
+        spvOp(14, 3), 0, 1, // OpMemoryModel Logical GLSL450
+        spvOp(15, 7), 0, 9, 0x6e69616d, 0, 7, 8, // OpEntryPoint Vertex %9 "main" %7 %8
+        spvOp(71, 4), 7, 30, 0, // OpDecorate %7 Location 0
+        spvOp(71, 4), 8, 11, 0, // OpDecorate %8 BuiltIn Position
+        spvOp(19, 2), 1, // %1 = OpTypeVoid
+        spvOp(33, 3), 2, 1, // %2 = OpTypeFunction %1
+        spvOp(22, 3), 3, 32, // %3 = OpTypeFloat 32
+        spvOp(23, 4), 4, 3, 4, // %4 = OpTypeVector %3 4
+        spvOp(32, 4), 5, 1, 4, // %5 = OpTypePointer Input %4
+        spvOp(32, 4), 6, 3, 4, // %6 = OpTypePointer Output %4
+        spvOp(59, 4), 5, 7, 1, // %7 = OpVariable %5 Input
+        spvOp(59, 4), 6, 8, 3, // %8 = OpVariable %6 Output
+        spvOp(54, 5), 1, 9, 0, 2, // %9 = OpFunction %1 None %2
+        spvOp(248, 2), 10, // %10 = OpLabel
+        spvOp(61, 4), 4, 11, 7, // %11 = OpLoad %4 %7
+        spvOp(62, 3), 8, 11, // OpStore %8 %11
+        spvOp(253, 1), // OpReturn
+        spvOp(56, 1), // OpFunctionEnd
+    };
+}
+
+/// Minimal SPIR-V 1.0 fragment shader writing constant RGBA color to location 0.
+fn spvSolidColorFsWords(rgba: [4]f32) [78]u32 {
+    return .{
+        0x07230203, 0x00010000, 0, 14, 0,
+        spvOp(17, 2), 1, // OpCapability Shader
+        spvOp(14, 3), 0, 1, // OpMemoryModel Logical GLSL450
+        spvOp(15, 6), 4, 12, 0x6e69616d, 0, 6, // OpEntryPoint Fragment %12 "main" %6
+        spvOp(16, 3), 12, 7, // OpExecutionMode %12 OriginUpperLeft
+        spvOp(71, 4), 6, 30, 0, // OpDecorate %6 Location 0
+        spvOp(19, 2), 1, // %1 = OpTypeVoid
+        spvOp(33, 3), 2, 1, // %2 = OpTypeFunction %1
+        spvOp(22, 3), 3, 32, // %3 = OpTypeFloat 32
+        spvOp(23, 4), 4, 3, 4, // %4 = OpTypeVector %3 4
+        spvOp(32, 4), 5, 3, 4, // %5 = OpTypePointer Output %4
+        spvOp(59, 4), 5, 6,  3, // %6 = OpVariable %5 Output
+        spvOp(43, 4), 3, 7,  @bitCast(rgba[0]),
+        spvOp(43, 4), 3, 8,  @bitCast(rgba[1]),
+        spvOp(43, 4), 3, 9,  @bitCast(rgba[2]),
+        spvOp(43, 4), 3, 10, @bitCast(rgba[3]),
+        spvOp(44, 7), 4, 11, 7, 8, 9, 10, // %11 = OpConstantComposite %4 %7 %8 %9 %10
+        spvOp(54, 5), 1, 12, 0, 2, // %12 = OpFunction %1 None %2
+        spvOp(248, 2), 13, // %13 = OpLabel
+        spvOp(62, 3), 6, 11, // OpStore %6 %11
+        spvOp(253, 1), // OpReturn
+        spvOp(56, 1), // OpFunctionEnd
+    };
+}
+
+/// Minimal SPIR-V 1.0 dual-source fragment shader writing `src0` (location 0, index 0) and `src1`
+/// (location 0, index 1).
+fn spvDualSourceFsWords(src0: [4]f32, src1: [4]f32) [121]u32 {
+    return .{
+        0x07230203, 0x00010000, 0, 22, 0,
+        spvOp(17, 2), 1, // OpCapability Shader
+        spvOp(14, 3), 0, 1, // OpMemoryModel Logical GLSL450
+        spvOp(15, 7), 4, 20, 0x6e69616d, 0, 6, 14, // OpEntryPoint Fragment %20 "main" %6 %14
+        spvOp(16, 3), 20, 7, // OpExecutionMode %20 OriginUpperLeft
+        spvOp(71, 4), 6, 30, 0, // OpDecorate %6 Location 0
+        spvOp(71, 4), 6, 32, 0, // OpDecorate %6 Index 0
+        spvOp(71, 4), 14, 30, 0, // OpDecorate %14 Location 0
+        spvOp(71, 4), 14, 32, 1, // OpDecorate %14 Index 1
+        spvOp(19, 2), 1, // %1 = OpTypeVoid
+        spvOp(33, 3), 2, 1, // %2 = OpTypeFunction %1
+        spvOp(22, 3), 3, 32, // %3 = OpTypeFloat 32
+        spvOp(23, 4), 4, 3, 4, // %4 = OpTypeVector %3 4
+        spvOp(32, 4), 5, 3, 4, // %5 = OpTypePointer Output %4
+        spvOp(59, 4), 5, 6, 3, // %6 = OpVariable %5 Output
+        spvOp(59, 4), 5,  14,                3, // %14 = OpVariable %5 Output
+        spvOp(43, 4), 3,  7,                 @bitCast(src0[0]),
+        spvOp(43, 4), 3,  8,                 @bitCast(src0[1]),
+        spvOp(43, 4), 3,  9,                 @bitCast(src0[2]),
+        spvOp(43, 4), 3,  10,                @bitCast(src0[3]),
+        spvOp(44, 7), 4,  11,                7,
+        8,            9,  10,                spvOp(43, 4),
+        3,            15, @bitCast(src1[0]), spvOp(43, 4),
+        3,            16, @bitCast(src1[1]), spvOp(43, 4),
+        3,            17, @bitCast(src1[2]), spvOp(43, 4),
+        3,            18, @bitCast(src1[3]), spvOp(44, 7),
+        4,            19, 15,                16,
+        17,           18,
+        spvOp(54, 5), 1, 20, 0, 2, // %20 = OpFunction %1 None %2
+        spvOp(248, 2), 21, // %21 = OpLabel
+        spvOp(62, 3), 6, 11, // OpStore %6 %11
+        spvOp(62, 3), 14, 19, // OpStore %14 %19
+        spvOp(253, 1), // OpReturn
+        spvOp(56, 1), // OpFunctionEnd
+    };
+}
+
+fn readRgbaPixel(
+    device: wgpu.DeviceHandle,
+    queue: wgpu.QueueHandle,
+    texture: wgpu.TextureHandle,
+    width: u32,
+    height: u32,
+    px: u32,
+    py: u32,
+) ![4]u8 {
+    const pitch: u32 = 256;
+    const total_bytes: u32 = pitch * height;
+    const readback: wgpu.BufferHandle = wgpu.createBuffer(device, .{
+        .size = total_bytes,
+        .usage = .{ .copy_src = true, .copy_dst = true },
+        .label = "c1 pixel readback",
+    });
+    defer wgpu.destroyBuffer(readback);
+    const enc: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(device);
+    wgpu.copyTextureToBuffer(enc, texture, readback, pitch, width, height);
+    wgpu.queueSubmit(queue, wgpu.finishCommandEncoder(enc));
+    const buf: []u8 = try testing.allocator.alloc(u8, total_bytes);
+    defer testing.allocator.free(buf);
+    try expect(readBufferInto(device, queue, readback, buf));
+    const at: usize = @as(usize, py) * pitch + @as(usize, px) * 4;
+    return .{ buf[at], buf[at + 1], buf[at + 2], buf[at + 3] };
+}
+
+test "stage C1: deviceCapabilities, GpuMemoryPool suballocation, and upload batching" {
+    const opened: TestDevice = try .open();
+    const caps: wgpu.DeviceCapabilities = wgpu.deviceCapabilities(opened.device);
+    try expect(caps.max_texture_array_layers >= 256);
+    try expect(caps.max_storage_buffer_binding_size >= 128 * 1024 * 1024);
+    try expect(caps.max_sampler_anisotropy >= 1);
+
+    // Allocate 64 device-local 64 KiB buffers; GpuMemoryPool should satisfy all 64 with at most 1 new VkDeviceMemory.
+    const allocs_before: u32 = vulkan_host.statistics().memory_allocations;
+    const count: usize = 64;
+    const buf_bytes: usize = 64 * 1024;
+    var buffers: [count]wgpu.BufferHandle = undefined;
+    for (&buffers) |*handle| {
+        handle.* = wgpu.createBuffer(opened.device, .{
+            .size = buf_bytes,
+            .usage = .{ .storage = true, .copy_src = true, .copy_dst = true },
+            .label = "c1 pooled buf",
+        });
+    }
+    const allocs_after: u32 = vulkan_host.statistics().memory_allocations;
+    try expect(allocs_after <= allocs_before + 1);
+
+    // Coalesce all 64 writes into a single upload batch and verify distinct offsets & visibility.
+    var payload: [256]u8 = undefined;
+    wgpu.beginUploadBatch(opened.queue);
+    for (buffers, 0..) |handle, i| {
+        @memset(&payload, @intCast(0x20 + i));
+        wgpu.queueWriteBuffer(opened.queue, handle, 0, &payload);
+    }
+    wgpu.endUploadBatch(opened.queue);
+    const flush_enc: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(opened.device);
+    wgpu.queueSubmit(opened.queue, wgpu.finishCommandEncoder(flush_enc));
+
+    for ([_]usize{ 0, 31, 63 }) |idx| {
+        var back: [256]u8 = @splat(0);
+        try expect(readBufferInto(opened.device, opened.queue, buffers[idx], &back));
+        try expectEqual(_u8(0x20 + idx), back[0]);
+        try expectEqual(_u8(0x20 + idx), back[255]);
+    }
+
+    // Free half the buffers, drain the GPU, and reallocate 32 more: free-list reuse must add 0 VkDeviceMemory blocks.
+    var i: usize = 0;
+    while (i < count) : (i += 2) {
+        wgpu.destroyBuffer(buffers[i]);
+    }
+    const drain_enc: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(opened.device);
+    wgpu.queueSubmit(opened.queue, wgpu.finishCommandEncoder(drain_enc));
+    vulkan_host.queueWaitIdle(@backingInt(opened.queue));
+    const allocs_mid: u32 = vulkan_host.statistics().memory_allocations;
+    i = 0;
+    while (i < count) : (i += 2) {
+        buffers[i] = wgpu.createBuffer(opened.device, .{
+            .size = buf_bytes,
+            .usage = .{ .storage = true, .copy_dst = true },
+            .label = "c1 reused buf",
+        });
+    }
+    try expectEqual(allocs_mid, vulkan_host.statistics().memory_allocations);
+    for (buffers) |handle| {
+        wgpu.destroyBuffer(handle);
+    }
+    try opened.expectNoNewValidationErrors();
+}
+
+test "stage C1: cubemap, multi-layer texture writes, anisotropic sampler, and depth read-only pass" {
+    const opened: TestDevice = try .open();
+    const cube: wgpu.TextureHandle = wgpu.createTexture(opened.device, .{
+        .width = 4,
+        .height = 4,
+        .format = .rgba8_unorm,
+        .usage = .{ .texture_binding = true, .copy_dst = true },
+        .array_layers = 6,
+        .is_cubemap = true,
+        .label = "c1 skybox cube",
+    });
+    defer wgpu.destroyTexture(cube);
+    const cube_view: wgpu.TextureViewHandle = wgpu.createTextureViewCube(cube);
+    defer wgpu.destroyTextureView(cube_view);
+
+    wgpu.beginUploadBatch(opened.queue);
+    var face_pixels: [4 * 4 * 4]u8 = undefined;
+    for (0..6) |face| {
+        @memset(&face_pixels, @intCast(30 + face * 30));
+        wgpu.queueWriteTextureLayer(
+            opened.queue,
+            cube,
+            0,
+            0,
+            4,
+            4,
+            16,
+            &face_pixels,
+            0,
+            @intCast(face),
+        );
+    }
+    wgpu.endUploadBatch(opened.queue);
+
+    const aniso_sampler: wgpu.SamplerHandle = wgpu.createSampler(opened.device, .{
+        .mag_filter_linear = true,
+        .min_filter_linear = true,
+        .mipmap_filter_linear = true,
+        .address_mode = .repeat,
+        .max_anisotropy = 16,
+    });
+    defer wgpu.destroySampler(aniso_sampler);
+
+    const color_tex: wgpu.TextureHandle = wgpu.createTexture(opened.device, .{
+        .width = 8,
+        .height = 4,
+        .format = .rgba8_unorm,
+        .usage = .{ .render_attachment = true, .copy_src = true },
+        .label = "c1 depth-ro color",
+    });
+    defer wgpu.destroyTexture(color_tex);
+    const color_view: wgpu.TextureViewHandle = wgpu.createTextureView(color_tex);
+    defer wgpu.destroyTextureView(color_view);
+
+    const depth_tex: wgpu.TextureHandle = wgpu.createTexture(opened.device, .{
+        .width = 8,
+        .height = 4,
+        .format = .depth32_float,
+        .usage = .{ .render_attachment = true, .texture_binding = true },
+        .label = "c1 depth-ro depth",
+    });
+    defer wgpu.destroyTexture(depth_tex);
+    const depth_view: wgpu.TextureViewHandle = wgpu.createTextureView(depth_tex);
+    defer wgpu.destroyTextureView(depth_view);
+
+    const enc: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(opened.device);
+    const pass1: wgpu.RenderPassEncoderHandle = wgpu.render_pass.begin(.{
+        .encoder = enc,
+        .color_view = color_view,
+        .clear = .{ .r = 0.25, .g = 0.5, .b = 0.75, .a = 1.0 },
+        .depth_view = depth_view,
+        .depth_load_op = .clear,
+        .depth_clear_value = 0.0,
+        .depth_read_only = false,
+    });
+    wgpu.render_pass.setViewport(pass1, 0, 0, 8, 4, 0.0, 1.0);
+    wgpu.render_pass.end(pass1);
+
+    const pass2: wgpu.RenderPassEncoderHandle = wgpu.render_pass.begin(.{
+        .encoder = enc,
+        .color_view = color_view,
+        .load_op = .load,
+        .depth_view = depth_view,
+        .depth_load_op = .load,
+        .depth_read_only = true,
+    });
+    wgpu.render_pass.end(pass2);
+    wgpu.queueSubmit(opened.queue, wgpu.finishCommandEncoder(enc));
+
+    const px: [4]u8 = try readRgbaPixel(opened.device, opened.queue, color_tex, 8, 4, 4, 2);
+    try expect(@abs(@as(i32, px[0]) - 64) <= 1);
+    try expect(@abs(@as(i32, px[1]) - 128) <= 1);
+    try expect(@abs(@as(i32, px[2]) - 191) <= 1);
+    try opened.expectNoNewValidationErrors();
+}
+
+test "stage C1: indirect draws, viewport, color_write_mask=none, subtractive & dual_source blend" {
+    const opened: TestDevice = try .open();
+    const caps: wgpu.DeviceCapabilities = wgpu.deviceCapabilities(opened.device);
+
+    const vs_words: [69]u32 = spvPassthroughVsWords();
+    const vs_mod: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(
+        opened.device,
+        sliceAsBytes(&vs_words),
+        "c1 vs",
+    );
+    defer wgpu.destroyShaderModule(vs_mod);
+
+    const fs_solid_words: [78]u32 = spvSolidColorFsWords(.{ 0.2, 0.2, 0.2, 1.0 });
+    const fs_solid_mod: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(
+        opened.device,
+        sliceAsBytes(&fs_solid_words),
+        "c1 fs solid",
+    );
+    defer wgpu.destroyShaderModule(fs_solid_mod);
+
+    const pipe_layout: wgpu.PipelineLayoutHandle = wgpu.createPipelineLayout(opened.device, &.{}, "c1 empty pl");
+    defer wgpu.destroyPipelineLayout(pipe_layout);
+
+    const vbl = [_]z.gpu.VertexBufferLayout{.{
+        .array_stride = 16,
+        .step_mode = .vertex,
+        .attributes = &.{.{ .format = .float32x4, .offset = 0, .shader_location = 0 }},
+    }};
+
+    // 1. Pipeline with opaque write + depth less-equal (tests multiDrawIndexedIndirect + setViewport).
+    const opaque_blob: []u8 = try z.gpu.encodeRenderPipelineDescriptor(testing.allocator, .{
+        .vertex_buffer_layouts = &vbl,
+        .vs_entry_point = "main",
+        .fs_entry_point = "main",
+        .state = .{
+            .blend = @backingInt(wgpu.BlendMode.none),
+            .depth = @backingInt(wgpu.DepthMode.less_equal),
+            .color_format = @backingInt(wgpu.TextureFormat.rgba8_unorm),
+            .depth_format = @backingInt(wgpu.TextureFormat.depth32_float),
+            .depth_clamp = true,
+        },
+    });
+    defer testing.allocator.free(opaque_blob);
+    const opaque_pipe: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
+        opened.device,
+        pipe_layout,
+        vs_mod,
+        fs_solid_mod,
+        opaque_blob,
+        "c1 opaque",
+    );
+    defer wgpu.destroyRenderPipeline(opaque_pipe);
+
+    // 2. Pipeline with color_write_mask = .none (writes depth only, leaves color untouched).
+    const depth_only_blob: []u8 = try z.gpu.encodeRenderPipelineDescriptor(testing.allocator, .{
+        .vertex_buffer_layouts = &vbl,
+        .vs_entry_point = "main",
+        .fs_entry_point = "main",
+        .state = .{
+            .blend = @backingInt(wgpu.BlendMode.none),
+            .depth = @backingInt(wgpu.DepthMode.less_equal),
+            .color_format = @backingInt(wgpu.TextureFormat.rgba8_unorm),
+            .depth_format = @backingInt(wgpu.TextureFormat.depth32_float),
+            .color_write_mask = @backingInt(wgpu.ColorWriteMask.none),
+        },
+    });
+    defer testing.allocator.free(depth_only_blob);
+    const depth_only_pipe: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
+        opened.device,
+        pipe_layout,
+        vs_mod,
+        fs_solid_mod,
+        depth_only_blob,
+        "c1 depth only",
+    );
+    defer wgpu.destroyRenderPipeline(depth_only_pipe);
+
+    // 3. Pipeline with subtractive blend (dst - src).
+    const sub_blob: []u8 = try z.gpu.encodeRenderPipelineDescriptor(testing.allocator, .{
+        .vertex_buffer_layouts = &vbl,
+        .vs_entry_point = "main",
+        .fs_entry_point = "main",
+        .state = .{
+            .blend = @backingInt(wgpu.BlendMode.subtractive),
+            .depth = @backingInt(wgpu.DepthMode.none),
+            .color_format = @backingInt(wgpu.TextureFormat.rgba8_unorm),
+        },
+    });
+    defer testing.allocator.free(sub_blob);
+    const sub_pipe: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
+        opened.device,
+        pipe_layout,
+        vs_mod,
+        fs_solid_mod,
+        sub_blob,
+        "c1 subtractive",
+    );
+    defer wgpu.destroyRenderPipeline(sub_pipe);
+
+    // Fullscreen triangle at z=0.25 (closer) and another at z=0.75 (farther).
+    const verts = [_][4]f32{
+        .{ -1.0, -1.0, 0.25, 1.0 },
+        .{ 3.0, -1.0, 0.25, 1.0 },
+        .{ -1.0, 3.0, 0.25, 1.0 },
+        .{ -1.0, -1.0, 0.75, 1.0 },
+        .{ 3.0, -1.0, 0.75, 1.0 },
+        .{ -1.0, 3.0, 0.75, 1.0 },
+    };
+    const indices = [_]u32{ 0, 1, 2, 3, 4, 5 };
+    const vb: wgpu.BufferHandle = wgpu.createBuffer(opened.device, .{
+        .size = @sizeOf(@TypeOf(verts)),
+        .usage = .{ .vertex = true, .copy_dst = true },
+        .label = "c1 vb",
+    });
+    defer wgpu.destroyBuffer(vb);
+    const ib: wgpu.BufferHandle = wgpu.createBuffer(opened.device, .{
+        .size = @sizeOf(@TypeOf(indices)),
+        .usage = .{ .index = true, .copy_dst = true },
+        .label = "c1 ib",
+    });
+    defer wgpu.destroyBuffer(ib);
+    // Two indexed indirect commands (5 u32s each): draw 0 = indices 0..3 (z=0.25), draw 1 = indices 3..6 (z=0.75).
+    const indexed_cmds = [_]u32{
+        3, 1, 0, 0, 0,
+        3, 1, 3, 0, 0,
+    };
+    const non_indexed_cmd = [_]u32{ 3, 1, 0, 0 };
+    const ind_buf: wgpu.BufferHandle = wgpu.createBuffer(opened.device, .{
+        .size = 64,
+        .usage = .{ .indirect = true, .copy_dst = true },
+        .label = "c1 indirect",
+    });
+    defer wgpu.destroyBuffer(ind_buf);
+    wgpu.beginUploadBatch(opened.queue);
+    wgpu.queueWriteBuffer(opened.queue, vb, 0, sliceAsBytes(&verts));
+    wgpu.queueWriteBuffer(opened.queue, ib, 0, sliceAsBytes(&indices));
+    wgpu.queueWriteBuffer(opened.queue, ind_buf, 0, sliceAsBytes(&indexed_cmds));
+    wgpu.queueWriteBuffer(opened.queue, ind_buf, 40, sliceAsBytes(&non_indexed_cmd));
+    wgpu.endUploadBatch(opened.queue);
+
+    const color_tex: wgpu.TextureHandle = wgpu.createTexture(opened.device, .{
+        .width = 8,
+        .height = 4,
+        .format = .rgba8_unorm,
+        .usage = .{ .render_attachment = true, .copy_src = true },
+        .label = "c1 target",
+    });
+    defer wgpu.destroyTexture(color_tex);
+    const color_view: wgpu.TextureViewHandle = wgpu.createTextureView(color_tex);
+    defer wgpu.destroyTextureView(color_view);
+    const depth_tex: wgpu.TextureHandle = wgpu.createTexture(opened.device, .{
+        .width = 8,
+        .height = 4,
+        .format = .depth32_float,
+        .usage = .{ .render_attachment = true },
+        .label = "c1 depth",
+    });
+    defer wgpu.destroyTexture(depth_tex);
+    const depth_view: wgpu.TextureViewHandle = wgpu.createTextureView(depth_tex);
+    defer wgpu.destroyTextureView(depth_view);
+
+    // Pass A: clear color to (0.8, 0.6, 0.4, 1.0) & depth to 1.0; draw depth-only at z=0.25 on left half [0..4],
+    // so left half keeps cleared color (color_write_mask=none) AND rejects farther z=0.75 draw on Pass B!
+    const enc1: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(opened.device);
+    const pass_a: wgpu.RenderPassEncoderHandle = wgpu.render_pass.begin(.{
+        .encoder = enc1,
+        .color_view = color_view,
+        .clear = .{ .r = 0.8, .g = 0.6, .b = 0.4, .a = 1.0 },
+        .depth_view = depth_view,
+    });
+    wgpu.render_pass.setVertexBuffer(pass_a, .{ .slot = 0, .buffer = vb });
+    wgpu.render_pass.setIndexBuffer(pass_a, .{ .buffer = ib, .format = .uint32 });
+    wgpu.render_pass.setViewport(pass_a, 0, 0, 4, 4, 0, 1);
+    // lint:off raw-pass-state-bind: low-level Vulkan host test has no WgpuBackend PassState
+    wgpu.render_pass.setPipeline(pass_a, depth_only_pipe);
+    wgpu.render_pass.drawIndirect(pass_a, ind_buf, 40);
+    wgpu.render_pass.end(pass_a);
+
+    // Pass B: load color & depth; draw farther z=0.75 across full [0..8] via drawIndexedIndirect.
+    // Left half [0..4] fails depth test (0.75 > 0.25) -> stays (0.8, 0.6, 0.4).
+    // Right half [4..8] passes depth test (0.75 < 1.0) -> becomes (0.2, 0.2, 0.2).
+    const pass_b: wgpu.RenderPassEncoderHandle = wgpu.render_pass.begin(.{
+        .encoder = enc1,
+        .color_view = color_view,
+        .load_op = .load,
+        .depth_view = depth_view,
+        .depth_load_op = .load,
+    });
+    wgpu.render_pass.setVertexBuffer(pass_b, .{ .slot = 0, .buffer = vb });
+    wgpu.render_pass.setIndexBuffer(pass_b, .{ .buffer = ib, .format = .uint32 });
+    // lint:off raw-pass-state-bind: low-level Vulkan host test has no WgpuBackend PassState
+    wgpu.render_pass.setPipeline(pass_b, opaque_pipe);
+    wgpu.render_pass.drawIndexedIndirect(pass_b, ind_buf, 20);
+    wgpu.render_pass.end(pass_b);
+    wgpu.queueSubmit(opened.queue, wgpu.finishCommandEncoder(enc1));
+
+    const left_px: [4]u8 = try readRgbaPixel(opened.device, opened.queue, color_tex, 8, 4, 1, 2);
+    const right_px: [4]u8 = try readRgbaPixel(opened.device, opened.queue, color_tex, 8, 4, 6, 2);
+    try expect(@abs(@as(i32, left_px[0]) - 204) <= 1); // 0.8 * 255
+    try expect(@abs(@as(i32, left_px[1]) - 153) <= 1); // 0.6 * 255
+    try expect(@abs(@as(i32, left_px[2]) - 102) <= 1); // 0.4 * 255
+    try expect(@abs(@as(i32, right_px[0]) - 51) <= 1); // 0.2 * 255
+
+    // Pass C: subtractive blend (dst - 0.2) via multiDrawIndexedIndirect (2 draws on left half -> -0.4? No, 1 draw on
+    // right half? Let's run 2 draws of 0.2 across full screen -> left becomes (0.4, 0.2, 0.0, 1.0)!).
+    const enc2: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(opened.device);
+    const pass_c: wgpu.RenderPassEncoderHandle = wgpu.render_pass.begin(.{
+        .encoder = enc2,
+        .color_view = color_view,
+        .load_op = .load,
+    });
+    wgpu.render_pass.setVertexBuffer(pass_c, .{ .slot = 0, .buffer = vb });
+    wgpu.render_pass.setIndexBuffer(pass_c, .{ .buffer = ib, .format = .uint32 });
+    // lint:off raw-pass-state-bind: low-level Vulkan host test has no WgpuBackend PassState
+    wgpu.render_pass.setPipeline(pass_c, sub_pipe);
+    wgpu.render_pass.multiDrawIndexedIndirect(pass_c, ind_buf, 0, 2, 20);
+    wgpu.render_pass.end(pass_c);
+    wgpu.queueSubmit(opened.queue, wgpu.finishCommandEncoder(enc2));
+
+    const sub_px: [4]u8 = try readRgbaPixel(opened.device, opened.queue, color_tex, 8, 4, 1, 2);
+    try expect(@abs(@as(i32, sub_px[0]) - 102) <= 2); // (0.8 - 0.4) * 255
+    try expect(@abs(@as(i32, sub_px[1]) - 51) <= 2); // (0.6 - 0.4) * 255
+    try expectEqual(@as(u8, 0), sub_px[2]); // clamp(0.4 - 0.4, 0)
+    try expectEqual(@as(u8, 255), sub_px[3]); // destination alpha preserved
+
+    // Pass D: dual-source blend when supported (src0 + dst * src1):
+    // clear to (0.8, 0.4, 0.2, 1.0), draw src0=(0.1, 0.2, 0.3, 1.0), src1=(0.5, 0.5, 0.5, 1.0) -> (0.5, 0.4, 0.4, 1.0).
+    if (caps.flags.dual_source_blend) {
+        const fs_dual_words: [121]u32 = spvDualSourceFsWords(.{ 0.1, 0.2, 0.3, 1.0 }, .{ 0.5, 0.5, 0.5, 1.0 });
+        const fs_dual_mod: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(
+            opened.device,
+            sliceAsBytes(&fs_dual_words),
+            "c1 fs dual",
+        );
+        defer wgpu.destroyShaderModule(fs_dual_mod);
+        const dual_blob: []u8 = try z.gpu.encodeRenderPipelineDescriptor(testing.allocator, .{
+            .vertex_buffer_layouts = &vbl,
+            .vs_entry_point = "main",
+            .fs_entry_point = "main",
+            .state = .{
+                .blend = @backingInt(wgpu.BlendMode.dual_source),
+                .depth = @backingInt(wgpu.DepthMode.none),
+                .color_format = @backingInt(wgpu.TextureFormat.rgba8_unorm),
+            },
+        });
+        defer testing.allocator.free(dual_blob);
+        const dual_pipe: wgpu.RenderPipelineHandle = wgpu.createRenderPipeline(
+            opened.device,
+            pipe_layout,
+            vs_mod,
+            fs_dual_mod,
+            dual_blob,
+            "c1 dual source",
+        );
+        defer wgpu.destroyRenderPipeline(dual_pipe);
+
+        const enc3: wgpu.CommandEncoderHandle = wgpu.createCommandEncoder(opened.device);
+        const pass_d: wgpu.RenderPassEncoderHandle = wgpu.render_pass.begin(.{
+            .encoder = enc3,
+            .color_view = color_view,
+            .clear = .{ .r = 0.8, .g = 0.4, .b = 0.2, .a = 1.0 },
+        });
+        wgpu.render_pass.setVertexBuffer(pass_d, .{ .slot = 0, .buffer = vb });
+        // lint:off raw-pass-state-bind: low-level Vulkan host test has no WgpuBackend PassState
+        wgpu.render_pass.setPipeline(pass_d, dual_pipe);
+        wgpu.render_pass.draw(pass_d, .{ .vertex_count = 3 });
+        wgpu.render_pass.end(pass_d);
+        wgpu.queueSubmit(opened.queue, wgpu.finishCommandEncoder(enc3));
+
+        const dual_px: [4]u8 = try readRgbaPixel(opened.device, opened.queue, color_tex, 8, 4, 4, 2);
+        try expect(@abs(@as(i32, dual_px[0]) - 128) <= 2); // (0.1 + 0.8*0.5) * 255
+        try expect(@abs(@as(i32, dual_px[1]) - 102) <= 2); // (0.2 + 0.4*0.5) * 255
+        try expect(@abs(@as(i32, dual_px[2]) - 102) <= 2); // (0.3 + 0.2*0.5) * 255
+    }
     try opened.expectNoNewValidationErrors();
 }
 

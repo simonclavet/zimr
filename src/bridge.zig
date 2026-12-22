@@ -1127,6 +1127,11 @@ const BridgeGlobals = struct {
         // The workgroup memory the device was granted (`maxComputeWorkgroupStorageSize`): WebGPU's default until the
         // device resolves with the adapter's own.
         max_workgroup_storage: f64 = 16384,
+        // Granted optional feature bits & voxel limits populated once requestDevice resolves.
+        cap_flags: u32 = @as(u32, 1) << 4,
+        max_texture_array_layers: u32 = 256,
+        max_storage_buffer_binding_size: f64 = 128 * 1024 * 1024,
+        max_buffer_size: f64 = 256 * 1024 * 1024,
         format_list: Value = .{ .h = 0 }, // lazily-built JS array of format names
         /// The page's TextEncoder, made once at boot (`main`'s long-lived handles): made lazily, the first use could
         /// fall inside a frame's handle scope, or a listener's, and the handle would be reclaimed when it closed.
@@ -1950,6 +1955,45 @@ const ZimrWgpu = struct {
     fn jsDeviceWorkgroupStorageLimit(_: f64) f64 {
         return g.wgpu.max_workgroup_storage;
     }
+    fn jsDeviceGetCapabilities(_: f64, out_words_ptr: f64, out_words_len: f64) void {
+        const requested_words: u32 = @trunc(out_words_len);
+        const word_count: u32 = @min(requested_words, 7);
+        if (word_count == 0) {
+            return;
+        }
+        const storage_u64: u64 = @trunc(g.wgpu.max_storage_buffer_binding_size);
+        const buf_u64: u64 = @trunc(g.wgpu.max_buffer_size);
+        const words = [7]u32{
+            g.wgpu.cap_flags,
+            g.wgpu.max_texture_array_layers,
+            @truncate(storage_u64),
+            @truncate(storage_u64 >> 32),
+            @truncate(buf_u64),
+            @truncate(buf_u64 >> 32),
+            16, // WebGPU 1.0 standard maxSamplerAnisotropy
+        };
+        const byte_ptr: u32 = @trunc(out_words_ptr);
+        const mem_buf: Value = g.boot.module_exports.get("memory").get("buffer");
+        const dv: Value = global().get("DataView").new(.{
+            mem_buf,
+            Value{ .h = js_num(@floatFromInt(byte_ptr)) },
+            Value{ .h = js_num(@floatFromInt(word_count * 4)) },
+        });
+        const little_endian: Value = global().get("Boolean").call(
+            "call",
+            .{ Value{ .h = 0 }, Value{ .h = js_num(1) } },
+        );
+        var i: u32 = 0;
+        while (i < word_count) : (i += 1) {
+            _ = dv.call("setUint32", .{
+                Value{ .h = js_num(@floatFromInt(i * 4)) },
+                Value{ .h = js_num(@floatFromInt(words[i])) },
+                little_endian,
+            });
+        }
+    }
+    fn jsQueueBeginUploadBatch(_: f64) void {}
+    fn jsQueueEndUploadBatch(_: f64) void {}
     fn jsGetSurface() f64 {
         if (!g.wgpu.have_canvas) {
             const doc: Value = (Value{ .h = js_global() }).get("document");
@@ -3067,12 +3111,13 @@ const ZimrWgpu = struct {
         });
         _ = reporter.call("call", .{ global(), module });
     }
-    fn jsDeviceCreateSampler(
+    fn jsDeviceCreateSamplerAniso(
         _: f64,
         mag_linear: f64,
         min_linear: f64,
         address_mode: f64,
         mipmap_linear: f64,
+        max_anisotropy: f64,
     ) f64 {
         const desc: Value = global().get("Object").new(.{});
         desc.set("magFilter", if (mag_linear != 0) str("linear") else str("nearest"));
@@ -3086,8 +3131,20 @@ const ZimrWgpu = struct {
             str("clamp-to-edge");
         desc.set("addressModeU", mode);
         desc.set("addressModeV", mode);
+        if (max_anisotropy > 1) {
+            desc.set("maxAnisotropy", Value{ .h = js_num(max_anisotropy) });
+        }
         const sampler: Value = g.boot.gpu_device.call("createSampler", .{desc});
         return @floatFromInt(tblInsert(sampler));
+    }
+    fn jsDeviceCreateSampler(
+        _: f64,
+        mag_linear: f64,
+        min_linear: f64,
+        address_mode: f64,
+        mipmap_linear: f64,
+    ) f64 {
+        return jsDeviceCreateSamplerAniso(0, mag_linear, min_linear, address_mode, mipmap_linear, 1);
     }
 
     // ---- command encoding (the 3a slice; passes land in 3d) ---------------
@@ -3145,7 +3202,7 @@ const ZimrWgpu = struct {
     }
 
     // ---- render pass (flat params, no descriptor blob) ---------------------
-    fn jsEncoderBeginRenderPass(
+    fn jsEncoderBeginRenderPassEx(
         encoder: f64,
         color_view: f64,
         clear_r: f64,
@@ -3156,6 +3213,9 @@ const ZimrWgpu = struct {
         store_op: f64,
         depth_view: f64,
         resolve_view: f64,
+        depth_load_op: f64,
+        depth_clear_value: f64,
+        depth_read_only: f64,
     ) f64 {
         const enc: Value = tblGet(encoder);
         const view: Value = tblGet(color_view);
@@ -3187,9 +3247,16 @@ const ZimrWgpu = struct {
             if (!dv.isNull()) {
                 const datt: Value = global().get("Object").new(.{});
                 datt.set("view", dv);
-                datt.set("depthLoadOp", str("clear"));
-                datt.set("depthStoreOp", str("store"));
-                datt.set("depthClearValue", Value{ .h = js_num(1.0) });
+                if (depth_read_only != 0) {
+                    // WebGPU forbids setting depthLoadOp/depthStoreOp when depthReadOnly is true.
+                    datt.set("depthReadOnly", global().get("Boolean").call("call", .{ Value{ .h = 0 }, numValue(1) }));
+                } else {
+                    datt.set("depthLoadOp", if (depth_load_op == 1) str("clear") else str("load"));
+                    datt.set("depthStoreOp", str("store"));
+                    if (depth_load_op == 1) {
+                        datt.set("depthClearValue", Value{ .h = js_num(depth_clear_value) });
+                    }
+                }
                 desc.set("depthStencilAttachment", datt);
             }
         }
@@ -3207,6 +3274,34 @@ const ZimrWgpu = struct {
             g.wgpu.ts_cursor += 2;
         }
         return @floatFromInt(tblInsert(enc.call("beginRenderPass", .{desc})));
+    }
+    fn jsEncoderBeginRenderPass(
+        encoder: f64,
+        color_view: f64,
+        clear_r: f64,
+        clear_g: f64,
+        clear_b: f64,
+        clear_a: f64,
+        load_op: f64,
+        store_op: f64,
+        depth_view: f64,
+        resolve_view: f64,
+    ) f64 {
+        return jsEncoderBeginRenderPassEx(
+            encoder,
+            color_view,
+            clear_r,
+            clear_g,
+            clear_b,
+            clear_a,
+            load_op,
+            store_op,
+            depth_view,
+            resolve_view,
+            1, // clear
+            1.0,
+            0, // writable
+        );
     }
     // ---- MRT render pass: N color attachments from a wasm-memory handle
     //      array (u32 LE view handles), one clear/load/store for all,
@@ -3353,6 +3448,64 @@ const ZimrWgpu = struct {
             Value{ .h = js_num(first_instance) },
         });
     }
+    fn jsRenderPassDrawIndirect(
+        pass: f64,
+        indirect_buffer: f64,
+        indirect_offset: f64,
+    ) void {
+        const p: Value = tblGet(pass);
+        const buf: Value = tblGet(indirect_buffer);
+        if (!p.isNull() and !buf.isNull()) {
+            _ = p.call("drawIndirect", .{ buf, Value{ .h = js_num(indirect_offset) } });
+        }
+    }
+    fn jsRenderPassDrawIndexedIndirect(
+        pass: f64,
+        indirect_buffer: f64,
+        indirect_offset: f64,
+    ) void {
+        const p: Value = tblGet(pass);
+        const buf: Value = tblGet(indirect_buffer);
+        if (!p.isNull() and !buf.isNull()) {
+            _ = p.call("drawIndexedIndirect", .{ buf, Value{ .h = js_num(indirect_offset) } });
+        }
+    }
+    fn jsRenderPassMultiDrawIndexedIndirect(
+        pass: f64,
+        indirect_buffer: f64,
+        indirect_offset: f64,
+        draw_count: f64,
+        stride: f64,
+    ) void {
+        const p: Value = tblGet(pass);
+        const buf: Value = tblGet(indirect_buffer);
+        if (p.isNull() or buf.isNull()) {
+            return;
+        }
+        const n: u32 = @trunc(draw_count);
+        const eff_stride: f64 = @max(stride, 20.0);
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            const idx_f: f64 = @floatFromInt(i);
+            const off: f64 = indirect_offset + idx_f * eff_stride;
+            _ = p.call("drawIndexedIndirect", .{ buf, Value{ .h = js_num(off) } });
+        }
+    }
+    fn jsRenderPassSetViewport(
+        pass: f64,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        min_depth: f64,
+        max_depth: f64,
+    ) void {
+        const p: Value = tblGet(pass);
+        if (p.isNull()) {
+            return;
+        }
+        _ = p.call("setViewport", .{ x, y, w, h, min_depth, max_depth });
+    }
     fn jsRenderPassSetScissorRect(
         pass: f64,
         x: f64,
@@ -3468,6 +3621,29 @@ const ZimrWgpu = struct {
         }
         return @floatFromInt(tblInsert(g.boot.gpu_device.call("createTexture", .{desc})));
     }
+    fn jsDeviceCreateTextureCube(
+        _: f64,
+        size_px: f64,
+        format: f64,
+        usage: f64,
+        label_ptr: f64,
+        label_len: f64,
+        mip_level_count: f64,
+    ) f64 {
+        const size: Value = global().get("Object").new(.{});
+        size.set("width", Value{ .h = js_num(size_px) });
+        size.set("height", Value{ .h = js_num(size_px) });
+        size.set("depthOrArrayLayers", Value{ .h = js_num(6) });
+        const desc: Value = global().get("Object").new(.{});
+        desc.set("size", size);
+        desc.set("format", formatName(@trunc(format)));
+        desc.set("usage", Value{ .h = js_num(@floatFromInt(decodeTextureUsage(@trunc(usage)))) });
+        desc.set("label", modString(label_ptr, label_len));
+        if (mip_level_count > 1) {
+            desc.set("mipLevelCount", Value{ .h = js_num(mip_level_count) });
+        }
+        return @floatFromInt(tblInsert(g.boot.gpu_device.call("createTexture", .{desc})));
+    }
     fn jsTextureCreateView(texture: f64) f64 {
         const tex: Value = tblGet(texture);
         if (tex.isNull()) {
@@ -3506,6 +3682,17 @@ const ZimrWgpu = struct {
         desc.set("baseArrayLayer", Value{ .h = js_num(layer) });
         desc.set("arrayLayerCount", Value{ .h = js_num(1) });
         desc.set("mipLevelCount", Value{ .h = js_num(1) });
+        return @floatFromInt(tblInsert(tex.call("createView", .{desc})));
+    }
+    fn jsTextureCreateViewCube(texture: f64) f64 {
+        const tex: Value = tblGet(texture);
+        if (tex.isNull()) {
+            return 0;
+        }
+        const desc: Value = global().get("Object").new(.{});
+        desc.set("dimension", str("cube"));
+        desc.set("baseArrayLayer", Value{ .h = js_num(0) });
+        desc.set("arrayLayerCount", Value{ .h = js_num(6) });
         return @floatFromInt(tblInsert(tex.call("createView", .{desc})));
     }
     fn jsTextureDestroy(texture: f64) void {
@@ -3593,6 +3780,42 @@ const ZimrWgpu = struct {
         const extent: Value = global().get("Object").new(.{});
         extent.set("width", width);
         extent.set("height", height);
+        _ = g.boot.gpu_queue.call("writeTexture", .{ dst, modBytes(data_ptr, data_len), layout, extent });
+    }
+    /// Upload a sub-rectangle into a specific mip level and array layer (or cubemap face).
+    fn jsQueueWriteTextureLayer(
+        _: f64,
+        texture: f64,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        bytes_per_row: f64,
+        data_ptr: f64,
+        data_len: f64,
+        mip_level: f64,
+        array_layer: f64,
+    ) void {
+        const tex: Value = tblGet(texture);
+        if (tex.isNull()) {
+            return;
+        }
+        const origin: Value = global().get("Object").new(.{});
+        origin.set("x", x);
+        origin.set("y", y);
+        origin.set("z", array_layer);
+        const dst: Value = global().get("Object").new(.{});
+        dst.set("texture", tex);
+        if (mip_level != 0) {
+            dst.set("mipLevel", Value{ .h = js_num(mip_level) });
+        }
+        dst.set("origin", origin);
+        const layout: Value = global().get("Object").new(.{});
+        layout.set("bytesPerRow", bytes_per_row);
+        const extent: Value = global().get("Object").new(.{});
+        extent.set("width", width);
+        extent.set("height", height);
+        extent.set("depthOrArrayLayers", Value{ .h = js_num(1) });
         _ = g.boot.gpu_queue.call("writeTexture", .{ dst, modBytes(data_ptr, data_len), layout, extent });
     }
 
@@ -3696,7 +3919,14 @@ const ZimrWgpu = struct {
                 },
                 4 => {
                     const texture: Value = global().get("Object").new(.{});
-                    texture.set("sampleType", str("float"));
+                    const sample_type: Value = switch (extra) {
+                        1 => str("unfilterable-float"),
+                        2 => str("depth"),
+                        3 => str("sint"),
+                        4 => str("uint"),
+                        else => str("float"),
+                    };
+                    texture.set("sampleType", sample_type);
                     texture.set("viewDimension", viewDimStr(view_dim));
                     entry.set("texture", texture);
                 },
@@ -3824,16 +4054,23 @@ const ZimrWgpu = struct {
         }
         return str("none");
     }
-    fn blendComponent(comptime src: []const u8, comptime dst: []const u8) Value {
+    fn blendComponentOp(
+        comptime src: []const u8,
+        comptime dst: []const u8,
+        comptime op: []const u8,
+    ) Value {
         const out: Value = global().get("Object").new(.{});
         out.set("srcFactor", str(src));
         out.set("dstFactor", str(dst));
-        out.set("operation", str("add"));
+        out.set("operation", str(op));
         return out;
     }
+    fn blendComponent(comptime src: []const u8, comptime dst: []const u8) Value {
+        return blendComponentOp(src, dst, "add");
+    }
     fn blendStateFor(mode: u32, target: Value) void {
-        // 0 none; 1 alpha; 2 additive; 3 multiply; 4 premultiplied - the
-        // engine's whole blending vocabulary, matching the TS bridge.
+        // 0 none; 1 alpha; 2 additive; 3 multiply; 4 premultiplied;
+        // 5 dual_source (one, src1); 6 subtractive (reverse-subtract dst - src).
         const blend: Value = global().get("Object").new(.{});
         switch (mode) {
             1 => {
@@ -3858,6 +4095,14 @@ const ZimrWgpu = struct {
                 blend.set("color", blendComponent("one", "one-minus-src-alpha"));
                 blend.set("alpha", blendComponent("one", "one-minus-src-alpha"));
             },
+            5 => {
+                blend.set("color", blendComponent("one", "src1"));
+                blend.set("alpha", blendComponent("one", "src1-alpha"));
+            },
+            6 => {
+                blend.set("color", blendComponentOp("one", "one", "reverse-subtract"));
+                blend.set("alpha", blendComponent("zero", "one"));
+            },
             else => return,
         }
         target.set("blend", blend);
@@ -3879,6 +4124,7 @@ const ZimrWgpu = struct {
         label_len: f64,
     ) f64 {
         var c: Cursor = .make(descriptor_ptr, descriptor_len);
+        const desc_len_bytes: u32 = @trunc(descriptor_len);
         const vertex_buffers: Value = global().get("Array").new(.{});
         const vbl_count: u32 = c.u32At();
         var i: u32 = 0;
@@ -3930,6 +4176,24 @@ const ZimrWgpu = struct {
             _ = reflect.call("set", .{ constants_obj, cname, numValue(cval) });
         }
 
+        // MRT tail: extra color target formats for locations 1..N.
+        const extra_target_count: u32 = c.u32At();
+        var extra_formats: [8]u32 = @splat(0);
+        var ti: u32 = 0;
+        while (ti < extra_target_count) : (ti += 1) {
+            const fmt_word: u32 = c.u32At();
+            if (ti < extra_formats.len) {
+                extra_formats[ti] = fmt_word;
+            }
+        }
+        // Optional Stage C1 tail: color_write_mask (0=all, 1=none) and depth_clamp (0/1).
+        var color_write_mask: u32 = 0;
+        var depth_clamp: u32 = 0;
+        if (c.offset + 8 <= desc_len_bytes) {
+            color_write_mask = c.u32At();
+            depth_clamp = c.u32At();
+        }
+
         const desc: Value = global().get("Object").new(.{});
         desc.set("label", modString(label_ptr, label_len));
         desc.set("layout", tblGet(layout));
@@ -3944,17 +4208,18 @@ const ZimrWgpu = struct {
         const target: Value = global().get("Object").new(.{});
         target.set("format", formatName(color_format));
         blendStateFor(blend, target);
+        if (color_write_mask == 1) {
+            target.set("writeMask", numValue(0));
+        }
         const targets: Value = global().get("Array").new(.{});
         _ = targets.call("push", .{target});
-        // MRT tail: extra color targets for locations 1..N.  Blend-free by
-        // design - the only multi-target consumer today is the G-buffer, and
-        // blending positions/normals would be nonsense.  Encoded LAST in the
-        // blob (see gpu.zig encodeRenderPipelineDescriptor).
-        const extra_target_count: u32 = c.u32At();
-        var ti: u32 = 0;
-        while (ti < extra_target_count) : (ti += 1) {
+        var ei: u32 = 0;
+        while (ei < extra_target_count and ei < extra_formats.len) : (ei += 1) {
             const extra: Value = global().get("Object").new(.{});
-            extra.set("format", formatName(c.u32At()));
+            extra.set("format", formatName(extra_formats[ei]));
+            if (color_write_mask == 1) {
+                extra.set("writeMask", numValue(0));
+            }
             _ = targets.call("push", .{extra});
         }
         const fragment: Value = global().get("Object").new(.{});
@@ -3968,6 +4233,10 @@ const ZimrWgpu = struct {
         const primitive: Value = global().get("Object").new(.{});
         primitive.set("topology", topologyName(topo));
         primitive.set("cullMode", cullModeName(cull));
+        const has_depth_clip_control: bool = (g.wgpu.cap_flags & (@as(u32, 1) << 2)) != 0;
+        if (depth_clamp != 0 and has_depth_clip_control) {
+            primitive.set("unclippedDepth", global().get("Boolean").call("call", .{ Value{ .h = 0 }, numValue(1) }));
+        }
         desc.set("primitive", primitive);
         const multisample: Value = global().get("Object").new(.{});
         multisample.set("count", numValue(@floatFromInt(sample_count)));
@@ -4194,6 +4463,9 @@ const ZimrWgpu = struct {
         ns.set("js_init_device", funcNum(&jsInitDevice));
         ns.set("js_device_get_queue", funcNum(&jsDeviceGetQueue));
         ns.set("js_device_workgroup_storage_limit", funcNum(&jsDeviceWorkgroupStorageLimit));
+        ns.set("js_device_get_capabilities", funcNum(&jsDeviceGetCapabilities));
+        ns.set("js_queue_begin_upload_batch", funcNum(&jsQueueBeginUploadBatch));
+        ns.set("js_queue_end_upload_batch", funcNum(&jsQueueEndUploadBatch));
         ns.set("js_get_surface", funcNum(&jsGetSurface));
         ns.set("js_surface_get_current_texture", funcNum(&jsSurfaceGetCurrentTexture));
         ns.set("js_surface_present", funcNum(&jsSurfacePresent));
@@ -4207,10 +4479,12 @@ const ZimrWgpu = struct {
         ns.set("js_queue_write_buffer", funcNum(&jsQueueWriteBuffer));
         ns.set("js_device_create_shader_module_wgsl", funcNum(&jsDeviceCreateShaderModuleWgsl));
         ns.set("js_device_create_sampler", funcNum(&jsDeviceCreateSampler));
+        ns.set("js_device_create_sampler_aniso", funcNum(&jsDeviceCreateSamplerAniso));
         ns.set("js_device_create_command_encoder", funcNum(&jsDeviceCreateCommandEncoder));
         ns.set("js_command_encoder_finish", funcNum(&jsCommandEncoderFinish));
         ns.set("js_queue_submit", funcNum(&jsQueueSubmit));
         ns.set("js_encoder_begin_render_pass", funcNum(&jsEncoderBeginRenderPass));
+        ns.set("js_encoder_begin_render_pass_ex", funcNum(&jsEncoderBeginRenderPassEx));
         ns.set("js_encoder_begin_render_pass_mrt", funcNum(&jsEncoderBeginRenderPassMrt));
         ns.set("js_render_pass_set_pipeline", funcNum(&jsRenderPassSetPipeline));
         ns.set("js_render_pass_set_bind_group", funcNum(&jsRenderPassSetBindGroup));
@@ -4218,6 +4492,10 @@ const ZimrWgpu = struct {
         ns.set("js_render_pass_set_index_buffer", funcNum(&jsRenderPassSetIndexBuffer));
         ns.set("js_render_pass_draw", funcNum(&jsRenderPassDraw));
         ns.set("js_render_pass_draw_indexed", funcNum(&jsRenderPassDrawIndexed));
+        ns.set("js_render_pass_draw_indirect", funcNum(&jsRenderPassDrawIndirect));
+        ns.set("js_render_pass_draw_indexed_indirect", funcNum(&jsRenderPassDrawIndexedIndirect));
+        ns.set("js_render_pass_multi_draw_indexed_indirect", funcNum(&jsRenderPassMultiDrawIndexedIndirect));
+        ns.set("js_render_pass_set_viewport", funcNum(&jsRenderPassSetViewport));
         ns.set("js_render_pass_set_scissor_rect", funcNum(&jsRenderPassSetScissorRect));
         ns.set("js_render_pass_end", funcNum(&jsRenderPassEnd));
         ns.set("js_encoder_begin_compute_pass", funcNum(&jsEncoderBeginComputePass));
@@ -4226,10 +4504,12 @@ const ZimrWgpu = struct {
         ns.set("js_compute_pass_dispatch_workgroups", funcNum(&jsComputePassDispatchWorkgroups));
         ns.set("js_compute_pass_end", funcNum(&jsComputePassEnd));
         ns.set("js_device_create_texture", funcNum(&jsDeviceCreateTexture));
+        ns.set("js_device_create_texture_cube", funcNum(&jsDeviceCreateTextureCube));
         ns.set("js_texture_create_view", funcNum(&jsTextureCreateView));
         ns.set("js_texture_create_view_mip", funcNum(&jsTextureCreateViewMip));
         ns.set("js_texture_create_view_array", funcNum(&jsTextureCreateViewArray));
         ns.set("js_texture_create_view_layer", funcNum(&jsTextureCreateViewLayer));
+        ns.set("js_texture_create_view_cube", funcNum(&jsTextureCreateViewCube));
         ns.set("js_texture_destroy", funcNum(&jsTextureDestroy));
         ns.set("js_bind_group_destroy", funcNum(&jsBindGroupDestroy));
         ns.set("js_bind_group_layout_destroy", funcNum(&jsBindGroupLayoutDestroy));
@@ -4241,6 +4521,7 @@ const ZimrWgpu = struct {
         ns.set("js_texture_view_destroy", funcNum(&jsTextureViewDestroy));
         ns.set("js_queue_write_texture", funcNum(&jsQueueWriteTexture));
         ns.set("js_queue_write_texture_region", funcNum(&jsQueueWriteTextureRegion));
+        ns.set("js_queue_write_texture_layer", funcNum(&jsQueueWriteTextureLayer));
         ns.set("js_device_create_bind_group_layout", funcNum(&jsDeviceCreateBindGroupLayout));
         ns.set("js_device_create_bind_group", funcNum(&jsDeviceCreateBindGroup));
         ns.set("js_device_create_pipeline_layout", funcNum(&jsDeviceCreatePipelineLayout));
@@ -7283,27 +7564,60 @@ const ZimrBoot = struct {
                 // would REJECT requestDevice and black-screen the boot.
                 const adapter_features: Value = adapter.get("features");
                 const has_timestamp_query: bool = adapter_features.call("has", .{str("timestamp-query")}).truthy();
+                const has_dual_source: bool = adapter_features.call("has", .{str("dual-source-blending")}).truthy();
+                const has_indirect_first_instance: bool =
+                    adapter_features.call("has", .{str("indirect-first-instance")}).truthy();
+                const has_depth_clip_control: bool =
+                    adapter_features.call("has", .{str("depth-clip-control")}).truthy();
                 g.boot.timestamp_supported = has_timestamp_query;
 
-                // WORKGROUP MEMORY: WebGPU grants 16 KB unless asked, and a kernel
-                // that keeps its working set there - robotgpu's Newton holds a
-                // world's Hessian - needs more. The adapter's own limit is asked
-                // for: within what the adapter supports, so it is never refused.
+                // WORKGROUP MEMORY & VOXEL LIMITS: WebGPU grants conservative defaults unless asked (16 KB workgroup
+                // storage, 256 texture array layers, 128 MB storage bindings). Request the adapter's own limits so
+                // every request stays within what the adapter advertises and is never refused.
                 const device_desc: Value = global().get("Object").new(.{});
                 const required_limits: Value = global().get("Object").new(.{});
                 const adapter_limits: Value = adapter.get("limits");
                 const adapter_workgroup_storage: f64 = adapter_limits.getNum("maxComputeWorkgroupStorageSize");
-                const storage_is_usable: bool = adapter_workgroup_storage >= 1; // false for NaN too
-                if (storage_is_usable) {
-                    const storage_value: Value = .{ .h = js_num(adapter_workgroup_storage) };
-                    required_limits.set("maxComputeWorkgroupStorageSize", storage_value);
+                if (adapter_workgroup_storage >= 1) {
+                    required_limits.set(
+                        "maxComputeWorkgroupStorageSize",
+                        Value{ .h = js_num(adapter_workgroup_storage) },
+                    );
+                }
+                const adapter_array_layers: f64 = adapter_limits.getNum("maxTextureArrayLayers");
+                if (adapter_array_layers >= 1) {
+                    required_limits.set("maxTextureArrayLayers", Value{ .h = js_num(adapter_array_layers) });
+                }
+                const adapter_storage_binding: f64 = adapter_limits.getNum("maxStorageBufferBindingSize");
+                if (adapter_storage_binding >= 1) {
+                    required_limits.set("maxStorageBufferBindingSize", Value{ .h = js_num(adapter_storage_binding) });
+                }
+                const adapter_buffer_size: f64 = adapter_limits.getNum("maxBufferSize");
+                if (adapter_buffer_size >= 1) {
+                    required_limits.set("maxBufferSize", Value{ .h = js_num(adapter_buffer_size) });
                 }
                 device_desc.set("requiredLimits", required_limits);
-                // requestDevice(...) -> a promise of the GPUDevice. Request the
-                // timestamp-query feature only when the adapter advertises it.
+                // requestDevice(...) -> a promise of the GPUDevice. Request optional
+                // features only when the adapter advertises them.
+                const required_features: Value = global().get("Array").new(.{});
+                var feature_count: u32 = 0;
                 if (has_timestamp_query) {
-                    const required_features: Value = global().get("Array").new(.{});
                     _ = required_features.call("push", .{str("timestamp-query")});
+                    feature_count += 1;
+                }
+                if (has_dual_source) {
+                    _ = required_features.call("push", .{str("dual-source-blending")});
+                    feature_count += 1;
+                }
+                if (has_indirect_first_instance) {
+                    _ = required_features.call("push", .{str("indirect-first-instance")});
+                    feature_count += 1;
+                }
+                if (has_depth_clip_control) {
+                    _ = required_features.call("push", .{str("depth-clip-control")});
+                    feature_count += 1;
+                }
+                if (feature_count > 0) {
                     device_desc.set("requiredFeatures", required_features);
                 }
                 const device_promise: Value = adapter.call("requestDevice", .{device_desc});
@@ -7317,15 +7631,40 @@ const ZimrBoot = struct {
                 const device: Value = v;
                 g.boot.gpu_device = device;
                 g.boot.gpu_queue = device.get("queue");
-                const max_texture_dim: f64 = device.get("limits").getNum("maxTextureDimension2D");
+                const device_limits: Value = device.get("limits");
+                const max_texture_dim: f64 = device_limits.getNum("maxTextureDimension2D");
                 const limit_is_usable: bool = max_texture_dim >= 1; // false for NaN too
                 if (limit_is_usable) {
                     g.wgpu.max_backing_dim = max_texture_dim;
                 }
-                const granted_workgroup_storage: f64 = device.get("limits").getNum("maxComputeWorkgroupStorageSize");
+                const granted_workgroup_storage: f64 = device_limits.getNum("maxComputeWorkgroupStorageSize");
                 if (granted_workgroup_storage >= 1) {
                     g.wgpu.max_workgroup_storage = granted_workgroup_storage;
                 }
+                const granted_array_layers: f64 = device_limits.getNum("maxTextureArrayLayers");
+                if (granted_array_layers >= 1) {
+                    g.wgpu.max_texture_array_layers = @trunc(granted_array_layers);
+                }
+                const granted_storage_binding: f64 = device_limits.getNum("maxStorageBufferBindingSize");
+                if (granted_storage_binding >= 1) {
+                    g.wgpu.max_storage_buffer_binding_size = granted_storage_binding;
+                }
+                const granted_buffer_size: f64 = device_limits.getNum("maxBufferSize");
+                if (granted_buffer_size >= 1) {
+                    g.wgpu.max_buffer_size = granted_buffer_size;
+                }
+                const device_features: Value = device.get("features");
+                var cap_flags: u32 = @as(u32, 1) << 4; // sampler_anisotropy is core WebGPU 1.0
+                if (device_features.call("has", .{str("dual-source-blending")}).truthy()) {
+                    cap_flags |= @as(u32, 1) << 0;
+                }
+                if (device_features.call("has", .{str("indirect-first-instance")}).truthy()) {
+                    cap_flags |= @as(u32, 1) << 1;
+                }
+                if (device_features.call("has", .{str("depth-clip-control")}).truthy()) {
+                    cap_flags |= @as(u32, 1) << 2;
+                }
+                g.wgpu.cap_flags = cap_flags;
                 // Surface GPU validation errors instead of silently going black.
                 _ = device.call("addEventListener", .{ str("uncapturederror"), func(&onGpuError) });
                 // And the device itself going away, which no error event reports.
