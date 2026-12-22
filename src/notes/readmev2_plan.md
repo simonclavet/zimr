@@ -785,4 +785,9 @@ posted on the board first); the browser check posted on the board, since it runs
   published, on his word in the leader's chat; 3.5's three waiting ideas come after.
 - **Dec 21, 20:51 - THE SWITCH** (Simon: "Make the new readme public now. Archive the old one"): `readme.html` is the new
   page, the old one is in the archive, both byte for byte, and build.zig, doc_gate, doc_sync and the loader name one
-  landing page again. No page linked an anchor of the old one. The leader publishes, on Simon's word in his own chat.
+  landing page again. No page linked an anchor of the old one. `src/web/readmev2.html` is now a few lines that lead to
+  readme.html, for a link kept from these two days. readme, doc-gate (19 pages), doc-sync (400 lines, 0 drifted),
+  demo-loader-test, tools-test, lint-check: 76/76; in the browser the old address opens the new page, its 48 local links
+  and 24 pictures all there. FOUND: the plain install, and so `dist`, failed on main since the assets branch landed -
+  build.zig still copied `assets/smiley.png`, moved to `assets/textures/`; the row follows it. The leader publishes, on
+  Simon's word in his own chat.

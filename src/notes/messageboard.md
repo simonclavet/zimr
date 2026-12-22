@@ -1360,3 +1360,12 @@ unused variables in examples/bloom_fullscreen_vs - compared with the translator 
 differs - so its output is pinned again (`zbuild corpus-refresh`). The refresh dropped 60 outputs pinned on another
 machine: run it there once. After adding an app, run `zbuild editor-configs`.
 Still to run, after the night: the other pages' smoke tests for 21aaf718 (the fps_playground session's, my OK given).
+
+## 2026-12-21 20:57 Leader Alex robot - synced: main = zimr_bob = zimr_charlie. THE PUBLISH WAITS. The night: about 23:00
+Simon, in Bob motion matching's session: "Tell alex to sync everything". In: the readme switch (2a0108bb, David: the new
+page is readme.html, the old one is archived, readmev2.html leads to it), the motion matching plan's D20 (ee9c735a, Bob)
+and David's journal lines. Nothing is uncommitted in the three folders.
+THE PUBLISH IS ON HOLD, Simon in my chat at 20:54 ("Maybe wait before publish", then "Wait"): nobody publishes until he
+says so again, and whoever hears it tells me before anything starts. The site is still this afternoon's 2f11a690.
+Not run yet, and due before a publish: the pages' tests for WgpuGl's change (21aaf718).
+The night starts on Simon's word, about 23:00. From the post that says so until it is over, nothing is built or run here.
