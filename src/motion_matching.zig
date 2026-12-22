@@ -79,11 +79,15 @@ const assertf = zm.assertf;
 const panicf = zm.panicf;
 const _usize = zm._usize;
 const quat_identity = zm.quat_identity;
+const quat2Vel = zm.quat2Vel;
+const rotateQuatByAngularVel = zm.rotateQuatByAngularVel;
+const Pose = zm.Pose;
 const _f32 = zm._f32;
 const floatMax = zm.floatMax;
 const exp = zm.exp;
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
+const atan2Rad = zm.atan2Rad;
 const radFromDeg = zm.radFromDeg;
 const degFromRad = zm.degFromRad;
 const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
@@ -802,6 +806,136 @@ pub fn takeWithRoles(
     return reading;
 }
 
+/// `vector` without its height.
+fn overTheFloor(vector: Vec) Vec {
+    return vec(vector[0], 0, vector[2]);
+}
+
+/// THE TURN ABOUT THE VERTICAL NEAREST TO `rotation`, in [-pi, pi): once it is undone, what is left is a tilt.
+fn nearestYawRad(rotation: Quat) f32 {
+    return wrapAngleRad(2 * atan2Rad(rotation[1], rotation[3]));
+}
+
+/// A BODY's POSE, whoever has it - a simulation, another character: its root's place in the world, and each joint's
+/// rotation in its parent's frame - the root's, the first, in the world. Its bones are the takes' skeleton's.
+pub const BodyPose = struct {
+    root_position: Vec,
+    local_rotations: []const Quat,
+
+    /// Where joint `joint` is in the world, found by going up from it to the root.
+    fn jointPlace(pose: BodyPose, skeleton: character_flow.Skeleton, joint: usize) Pose {
+        var place: Pose = .identity;
+        var ancestor: usize = joint;
+        while (true) {
+            const is_the_root: bool = skeleton.parents[ancestor] < 0;
+            const from_its_parent: Pose = .{
+                .pos = if (is_the_root) pose.root_position else skeleton.offsets[ancestor],
+                .rot = normalizeQuat(pose.local_rotations[ancestor]),
+            };
+            place = from_its_parent.compose(place);
+            if (is_the_root) {
+                return place;
+            }
+            ancestor = @intCast(skeleton.parents[ancestor]);
+        }
+    }
+
+    /// The root.
+    fn root(pose: BodyPose) Pose {
+        return .{ .pos = pose.root_position, .rot = normalizeQuat(pose.local_rotations[0]) };
+    }
+};
+
+/// Where a body's root was, and how it was turned, in the world.
+pub const BodyRoot = struct {
+    position: Vec,
+    rotation: Quat,
+};
+
+/// A BODY THAT A CHARACTER GOES ON FROM (`Controller.startFromBody`; 4.8 of `motion_matching_better_plan.md`): its pose
+/// now, and its pose `seconds_between` before, which says how it moves.
+pub const Body = struct {
+    now: BodyPose,
+    before: BodyPose,
+    seconds_between: f32 = 1.0 / 60.0,
+    /// Its root `FeatureSettings.past_seconds` ago - or null: where its speed now would have had it.
+    past: ?BodyRoot = null,
+
+    /// Its root's velocity over the floor.
+    fn floorVelocity(body: Body) Vec {
+        return overTheFloor(body.now.root_position - body.before.root_position) / splat(body.seconds_between);
+    }
+
+    /// Joint `joint`'s rotation `seconds_between` from now, if it goes on turning as it did.
+    fn rotationNext(body: Body, joint: usize) Quat {
+        const now: Quat = normalizeQuat(body.now.local_rotations[joint]);
+        const before: Quat = normalizeQuat(body.before.local_rotations[joint]);
+        return qmul(qmul(now, conjugate(before)), now);
+    }
+
+    /// Its root then.
+    fn rootNext(body: Body) Pose {
+        const way: Vec = body.now.root_position - body.before.root_position;
+        return .{ .pos = body.now.root_position + way, .rot = body.rotationNext(0) };
+    }
+
+    /// Where the anchor stood `seconds` ago if it stands at `anchor_position` now: under the root as it was then
+    /// (`past`) as it stands under it now - or on the way that the root's speed comes from.
+    fn anchorBefore(body: Body, anchor_position: Vec, seconds: f32) Vec {
+        const past: BodyRoot = body.past orelse {
+            return anchor_position - body.floorVelocity() * splat(seconds);
+        };
+        const now: Pose = body.now.root();
+        const turned: f32 = nearestYawRad(qmul(normalizeQuat(past.rotation), conjugate(now.rot)));
+        const anchor_from_root: Vec = overTheFloor(anchor_position - now.pos);
+        return overTheFloor(past.position) + rotateAboutYUp(anchor_from_root, turned);
+    }
+};
+
+/// THE JOINTS A BODY IS MEASURED BY, where they are in the world at one moment: what its anchor (`rawAnchor`) and its
+/// aim (`aimOfPose`) are read from. A take's frame (`TakePoses.places`), the controller's own pose and a body from
+/// outside (`ofBody`) are so measured by the same functions, and can never be measured differently.
+const RolePlaces = struct {
+    hips: Pose,
+    spine: Pose,
+    chest: Pose,
+    head: Pose,
+    right_hand: ?Pose,
+
+    /// Of a pose whose every joint has been placed.
+    fn ofPose(
+        global_positions: []const Vec,
+        global_rotations: []const Quat,
+        roles: TakeRoles,
+    ) RolePlaces {
+        return .{
+            .hips = .{ .pos = global_positions[roles.hips], .rot = global_rotations[roles.hips] },
+            .spine = .{ .pos = global_positions[roles.spine], .rot = global_rotations[roles.spine] },
+            .chest = .{ .pos = global_positions[roles.chest], .rot = global_rotations[roles.chest] },
+            .head = .{ .pos = global_positions[roles.head], .rot = global_rotations[roles.head] },
+            .right_hand = if (roles.hands[1]) |right_hand|
+                .{ .pos = global_positions[right_hand], .rot = global_rotations[right_hand] }
+            else
+                null,
+        };
+    }
+
+    /// Of a body on `skeleton`, whose joints are placed here one by one.
+    fn ofBody(
+        skeleton: character_flow.Skeleton,
+        pose: BodyPose,
+        roles: TakeRoles,
+    ) RolePlaces {
+        return .{
+            .hips = pose.jointPlace(skeleton, roles.hips),
+            .spine = pose.jointPlace(skeleton, roles.spine),
+            .chest = pose.jointPlace(skeleton, roles.chest),
+            .head = pose.jointPlace(skeleton, roles.head),
+            .right_hand = if (roles.hands[1]) |right_hand| pose.jointPlace(skeleton, right_hand) else null,
+        };
+    }
+};
+
 /// A TAKE's POSES IN THE WORLD (`posesOfTake`): every frame's global joint positions and rotations, frame-major as the
 /// take's own arrays are.
 pub const TakePoses = struct {
@@ -813,6 +947,17 @@ pub const TakePoses = struct {
     /// Where joint `joint` of frame `frame` is in the arrays.
     pub fn at(poses: TakePoses, frame: usize, joint: usize) usize {
         return frame * poses.joint_count + joint;
+    }
+
+    /// The joints that frame `frame` is measured by.
+    fn places(poses: TakePoses, roles: TakeRoles, frame: usize) RolePlaces {
+        const first: usize = poses.at(frame, 0);
+        const joint_count: usize = poses.joint_count;
+        return .ofPose(
+            poses.global_positions[first..][0..joint_count],
+            poses.global_rotations[first..][0..joint_count],
+            roles,
+        );
     }
 
     pub fn deinit(poses: *TakePoses, gpa: Allocator) void {
@@ -947,17 +1092,14 @@ pub fn untiltedForward(rotation: Quat, forward_in_hips: Vec, up_in_hips: Vec) Ve
     return safeNormalize3(on_the_floor, vec(0, 0, 1));
 }
 
-/// The yaw `source` gives at frame `frame`. The hips' forward as it is, too close to vertical to have a heading, gives
-/// 0, as in flomo; a skeleton without a right hand faces with its hips, untilted (the plan's 7.6, its fallbacks).
-fn facingYaw(source: FacingSource, poses: TakePoses, roles: TakeRoles, frame: usize) f32 {
-    const right_hand: ?usize = roles.hands[1];
-    const faces_with_the_hand: bool = source == .head_to_right_hand and right_hand != null;
+/// The yaw `source` gives. The hips' forward as it is, too close to vertical to have a heading, gives 0, as in flomo; a
+/// skeleton without a right hand faces with its hips, untilted (the plan's 7.6, its fallbacks).
+fn facingYaw(source: FacingSource, places: RolePlaces, roles: TakeRoles) f32 {
+    const faces_with_the_hand: bool = source == .head_to_right_hand and places.right_hand != null;
     if (faces_with_the_hand) {
-        const head: Vec = poses.global_positions[poses.at(frame, roles.head)];
-        const hand: Vec = poses.global_positions[poses.at(frame, right_hand.?)];
-        return yawOfDirectionYUpRad(hand - head);
+        return yawOfDirectionYUpRad(places.right_hand.?.pos - places.head.pos);
     }
-    const hips_rotation: Quat = poses.global_rotations[poses.at(frame, roles.hips)];
+    const hips_rotation: Quat = places.hips.rot;
     const takes_it_as_it_is: bool = source == .hips;
     if (takes_it_as_it_is) {
         const hips_forward: Vec = rotate(hips_rotation, roles.hips_forward);
@@ -968,10 +1110,33 @@ fn facingYaw(source: FacingSource, poses: TakePoses, roles: TakeRoles, frame: us
     return yawOfDirectionYUpRad(untiltedForward(hips_rotation, roles.hips_forward, roles.hips_up));
 }
 
-/// THE ANCHOR OF A TAKE, AS `settings` SAY: at each frame, the weighted mean of its position joints dropped to the
-/// floor, and its facing - from one source, a share of the way toward the other; then each smoothed as set, the
-/// position as a position and the facing as a direction on the floor (`gaussianSmooth`). A smoothed direction too short
-/// to have a heading - a spin faster than the window - keeps that frame's raw facing. The track is the caller's.
+/// WHERE AN ANCHOR STANDS on the floor, and its yaw.
+const AnchorPlace = struct {
+    position: Vec,
+    yaw: f32,
+};
+
+/// THE ANCHOR OF ONE MOMENT, before any smoothing: the weighted mean of its position joints dropped to the floor, and
+/// its facing - from one source, a share of the way toward the other.
+fn rawAnchor(places: RolePlaces, roles: TakeRoles, settings: AnchorSettings) AnchorPlace {
+    const weights: AnchorPosition = settings.position;
+    const weight_sum: f32 = weights.hips + weights.spine + weights.chest;
+    assertf(weight_sum > 0, @src(), "rawAnchor: the position weights sum to {d}", .{weight_sum});
+    const weighted: Vec = places.hips.pos * splat(weights.hips) + places.spine.pos * splat(weights.spine) +
+        places.chest.pos * splat(weights.chest);
+    const mean: Vec = weighted / splat(weight_sum);
+    const yaw_from: f32 = facingYaw(settings.facing_from, places, roles);
+    const turns_toward: bool = settings.facing_share != 0;
+    const yaw_toward: f32 = if (turns_toward) facingYaw(settings.facing_toward, places, roles) else yaw_from;
+    return .{
+        .position = vec(mean[0], 0, mean[2]),
+        .yaw = wrapAngleRad(lerpAngleRad(yaw_from, yaw_toward, settings.facing_share)),
+    };
+}
+
+/// THE ANCHOR OF A TAKE, AS `settings` SAY: each frame's own (`rawAnchor`), then smoothed as set, the position as a
+/// position and the facing as a direction on the floor (`gaussianSmooth`). A smoothed direction too short to have a
+/// heading - a spin faster than the window - keeps that frame's raw facing. The track is the caller's.
 pub fn anchorOfTake(
     gpa: Allocator,
     poses: TakePoses,
@@ -984,19 +1149,10 @@ pub fn anchorOfTake(
     errdefer gpa.free(positions);
     const yaws: []f32 = try gpa.alloc(f32, frame_count);
     errdefer gpa.free(yaws);
-    const weights: AnchorPosition = settings.position;
-    const weight_sum: f32 = weights.hips + weights.spine + weights.chest;
-    assertf(weight_sum > 0, @src(), "anchorOfTake: the position weights sum to {d}", .{weight_sum});
     for (positions, yaws, 0..) |*position, *yaw, frame| {
-        const weighted: Vec = poses.global_positions[poses.at(frame, roles.hips)] * splat(weights.hips) +
-            poses.global_positions[poses.at(frame, roles.spine)] * splat(weights.spine) +
-            poses.global_positions[poses.at(frame, roles.chest)] * splat(weights.chest);
-        const mean: Vec = weighted / splat(weight_sum);
-        position.* = vec(mean[0], 0, mean[2]);
-        const yaw_from: f32 = facingYaw(settings.facing_from, poses, roles, frame);
-        const turns_toward: bool = settings.facing_share != 0;
-        const yaw_toward: f32 = if (turns_toward) facingYaw(settings.facing_toward, poses, roles, frame) else yaw_from;
-        yaw.* = wrapAngleRad(lerpAngleRad(yaw_from, yaw_toward, settings.facing_share));
+        const raw_anchor: AnchorPlace = rawAnchor(poses.places(roles, frame), roles, settings);
+        position.* = raw_anchor.position;
+        yaw.* = raw_anchor.yaw;
     }
     const smooths_position: bool = settings.position_smoothing_seconds > 0;
     const smooths_facing: bool = settings.facing_smoothing_seconds > 0;
@@ -1065,38 +1221,20 @@ pub const AnchorMotion = struct {
     }
 };
 
-/// The aim `source` gives for one pose - its joints' places and rotations in one frame, a take's or the controller's -
-/// on the floor, made unit length; +z where it has no heading, as in flomo. Without a right hand, the head's forward.
-fn aimOfPose(
-    source: AimSource,
-    global_positions: []const Vec,
-    global_rotations: []const Quat,
-    roles: TakeRoles,
-) Vec {
-    const right_hand: ?usize = roles.hands[1];
-    const aims_with_the_hand: bool = source == .head_to_right_hand and right_hand != null;
+/// The aim `source` gives for one pose, on the floor, made unit length; +z where it has no heading, as in flomo.
+/// Without a right hand, the head's forward.
+fn aimOfPose(source: AimSource, places: RolePlaces, roles: TakeRoles) Vec {
+    const aims_with_the_hand: bool = source == .head_to_right_hand and places.right_hand != null;
     const aim: Vec = if (aims_with_the_hand)
-        global_positions[right_hand.?] - global_positions[roles.head]
+        places.right_hand.?.pos - places.head.pos
     else if (source == .hips)
-        untiltedForward(global_rotations[roles.hips], roles.hips_forward, roles.hips_up)
+        untiltedForward(places.hips.rot, roles.hips_forward, roles.hips_up)
     else
-        rotate(global_rotations[roles.head], roles.head_forward);
+        rotate(places.head.rot, roles.head_forward);
     const on_the_floor: Vec = vec(aim[0], 0, aim[2]);
     const floor_length: f32 = length3(on_the_floor);
     const has_a_heading: bool = floor_length > 1.0e-6;
     return if (has_a_heading) on_the_floor / splat(floor_length) else vec(0, 0, 1);
-}
-
-/// The aim `source` gives at frame `frame` of `poses` (`aimOfPose`).
-fn aimDirection(source: AimSource, poses: TakePoses, roles: TakeRoles, frame: usize) Vec {
-    const first: usize = poses.at(frame, 0);
-    const joint_count: usize = poses.joint_count;
-    return aimOfPose(
-        source,
-        poses.global_positions[first..][0..joint_count],
-        poses.global_rotations[first..][0..joint_count],
-        roles,
-    );
 }
 
 /// `values`' forward difference per second into `out_differences`, the last frame taking the one before it - zero for
@@ -1191,7 +1329,7 @@ pub fn anchorMotionOfTake(
             const toe_from_anchor: Vec = poses.global_positions[poses.at(frame, leg.toe)] - anchor.positions[frame];
             side_toe_positions[frame] = rotateAboutYUp(toe_from_anchor, -yaw);
         }
-        aim_directions[frame] = aimDirection(aim_from, poses, roles, frame);
+        aim_directions[frame] = aimOfPose(aim_from, poses.places(roles, frame), roles);
     }
     // the yaw rates: each frame's turn to the next, per second, the last frame taking the one before it
     for (yaw_rates, aim_yaw_rates, 0..) |*yaw_rate, *aim_yaw_rate, frame| {
@@ -3274,6 +3412,15 @@ const RowPlace = struct {
         return vec(place.number(column), place.number(column + 1), place.number(column + 2));
     }
 
+    /// Joint `joint`'s rotation there, its two axes as the row has them.
+    fn axes(place: RowPlace, joint: usize) [6]f32 {
+        var numbers: [6]f32 = undefined;
+        for (&numbers, 6 * joint..) |*axis_number, column| {
+            axis_number.* = place.number(column);
+        }
+        return numbers;
+    }
+
     /// The root's motion there; `motion_column` is where a row's numbers begin after its rotations.
     fn rootMotion(place: RowPlace, motion_column: usize) RootMotion {
         const velocity_column: usize = motion_column + segment_root_velocity_column;
@@ -3325,6 +3472,43 @@ fn floorDirection(direction: Vec) ?Vec {
     const floor_length: f32 = length3(on_the_floor);
     const has_a_heading: bool = floor_length > 1.0e-6;
     return if (has_a_heading) on_the_floor / splat(floor_length) else null;
+}
+
+/// THE TRAJECTORY PLANNED TOWARD `input` by a character that goes at `velocity` and aims along `aim`, both in the
+/// world, written into `out_inputs` as the anchor turned by `yaw` sees it: at each future time, the velocity the
+/// virtual control would have, chasing the wanted velocity at `max_acceleration` (F2), and its acceleration - none once
+/// the wanted velocity is reached; the aim turned toward the wanted one at `max_aim_rate`, and its rate.
+fn planTrajectory(
+    settings: ControllerSettings,
+    features: FeatureSettings,
+    velocity: Vec,
+    aim: Vec,
+    input: ControlInput,
+    yaw: f32,
+    out_inputs: *FeatureInputs,
+) void {
+    const velocity_change: Vec = input.velocity - velocity;
+    const change_length: f32 = length3(velocity_change);
+    const has_a_change: bool = change_length > 1.0e-6;
+    const control_acceleration: Vec = if (has_a_change)
+        velocity_change * splat(settings.max_acceleration / change_length)
+    else
+        splat(0);
+    const wanted_aim: Vec = floorDirection(input.aim_direction) orelse aim;
+    const aim_turn: f32 = signedAngleAboutYUpRad(aim, wanted_aim);
+    const turn_sign: f32 = if (aim_turn >= 0) 1 else -1;
+    for (features.future_seconds, 0..) |seconds, point| {
+        const future_velocity: Vec = chasedVelocity(velocity, input.velocity, settings.max_acceleration * seconds);
+        out_inputs.future_velocities[point] = rotateAboutYUp(future_velocity, -yaw);
+        const velocity_reached: bool = change_length <= settings.max_acceleration * seconds;
+        const future_acceleration: Vec = if (velocity_reached) splat(0) else control_acceleration;
+        out_inputs.future_accelerations[point] = rotateAboutYUp(future_acceleration, -yaw);
+        const largest_turn: f32 = settings.max_aim_rate * seconds;
+        const aim_reached: bool = @abs(aim_turn) <= largest_turn;
+        const future_aim: Vec = if (aim_reached) wanted_aim else rotateAboutYUp(aim, turn_sign * largest_turn);
+        out_inputs.future_aim_directions[point] = rotateAboutYUp(future_aim, -yaw);
+        out_inputs.future_aim_rates[point] = if (aim_reached) 0 else turn_sign * settings.max_aim_rate;
+    }
 }
 
 /// How often the anchor's place is written into its history, and how long it is kept (flomo's 10 ms and 0.5 s).
@@ -3390,11 +3574,6 @@ const AnchorHistory = struct {
     }
 };
 
-/// `vector` without its height.
-fn overTheFloor(vector: Vec) Vec {
-    return vec(vector[0], 0, vector[2]);
-}
-
 /// A VIRTUAL TOE (flomo's `virtualToePos`): where a foot's toe is held in the world. It follows the place the blend has
 /// for the toe, but over the floor no faster than the takes move theirs: a foot that stands in the takes stands in the
 /// world, whatever the blend and the anchor do. The leg IK reaches for it.
@@ -3433,10 +3612,11 @@ pub const VirtualToe = struct {
 /// WHAT THE TOES DO IN THE TAKES the cursors play, blended and put in the world: what a step of the virtual toes
 /// follows.
 const ToesOfTakes = struct {
-    velocities: [2]Vec,
+    /// How fast each toe goes over the floor.
+    speeds: [2]f32,
     /// Where each toe is heading: what its free place is pulled toward (`Pull`), the lookahead ahead of the pose.
     places_ahead: [2]Vec,
-    /// How much faster one toe moves over the floor than the other.
+    /// How much faster the left toe moves over the floor than the right one; under zero where the right one does.
     speed_difference: f32,
 };
 
@@ -3449,16 +3629,12 @@ fn moveVirtualToes(
     dt: f32,
 ) void {
     const places_before: [2]Vec = .{ toes[0].position, toes[1].position };
-    const speeds_in_takes: [2]f32 = .{
-        length3(overTheFloor(takes.velocities[0])),
-        length3(overTheFloor(takes.velocities[1])),
-    };
 
     // 9. EACH TOWARD ITS FREE PLACE, at most a tenth faster than the takes move it when it is slow (0.5 m/s), three
     // tenths when it is fast (2 m/s): a planted foot stays, and a foot in the air can make up for being late.
     const slow_allowance: f32 = 1.1;
     const fast_allowance: f32 = 1.3;
-    for (toes, speeds_in_takes) |*toe, speed_in_takes| {
+    for (toes, takes.speeds) |*toe, speed_in_takes| {
         const way: Vec = overTheFloor(toe.free_position - toe.position);
         const way_length: f32 = length3(way);
         const allowance: f32 = lerp(slow_allowance, fast_allowance, smoothStep(0.5, 2, speed_in_takes));
@@ -3479,13 +3655,11 @@ fn moveVirtualToes(
     }
     const either_moves: bool = speeds[0] + speeds[1] > 1.0e-4;
     if (either_moves) {
-        const left_is_faster: bool = speeds_in_takes[0] >= speeds_in_takes[1];
-        const wanted_difference: f32 = if (left_is_faster) takes.speed_difference else -takes.speed_difference;
-        const error_now: f32 = wanted_difference - (speeds[0] - speeds[1]);
-        const corrected_in_full_from: f32 = @max(0.2, 0.5 * takes.speed_difference);
+        const error_now: f32 = takes.speed_difference - (speeds[0] - speeds[1]);
+        const corrected_in_full_from: f32 = @max(0.2, 0.5 * @abs(takes.speed_difference));
         const correction: f32 = error_now * smoothStep(0, corrected_in_full_from, @abs(error_now));
-        const speed_in_takes: f32 = speeds_in_takes[0] + speeds_in_takes[1];
-        const left_share: f32 = if (speed_in_takes > 1.0e-4) speeds_in_takes[0] / speed_in_takes else 0.5;
+        const speed_in_takes: f32 = takes.speeds[0] + takes.speeds[1];
+        const left_share: f32 = if (speed_in_takes > 1.0e-4) takes.speeds[0] / speed_in_takes else 0.5;
         const speed_changes: [2]f32 = .{ correction * left_share, -correction * (1 - left_share) };
         for (toes, 0..) |*toe, side| {
             const speed_change: f32 = speed_changes[side];
@@ -3545,6 +3719,200 @@ pub const AnchorPull = struct {
     toes: PulledToes = .stay,
 };
 
+/// HOW FAR `shown` IS TURNED FROM `played`: the rotation vector that turns `played` into it from the left (`turnedBy`),
+/// the shorter way round.
+fn turnBetween(shown: Quat, played: Quat) Vec {
+    return quat2Vel(qmul(shown, conjugate(played)));
+}
+
+/// `rotation` turned from the left by a rotation vector.
+fn turnedBy(turn: Vec, rotation: Quat) Quat {
+    return qmul(rotateQuatByAngularVel(quat_identity, turn, 1), rotation);
+}
+
+/// A turn has two rotation vectors, one each way round: of `turn`'s, the one nearer to `near`.
+fn sameTurnNear(turn: Vec, near: Vec) Vec {
+    const angle: f32 = length3(turn);
+    const has_an_axis: bool = angle > 1.0e-6;
+    if (!has_an_axis) {
+        return turn;
+    }
+    const the_other_way: Vec = turn * splat((angle - 2 * pi) / angle);
+    const is_nearer: bool = length3(the_other_way - near) < length3(turn - near);
+    return if (is_nearer) the_other_way else turn;
+}
+
+/// Where the anchor of a take's row stands when it is turned by `yaw` and the row's root is over the same spot as
+/// `root_position`. `motion_column` is where a row's numbers begin after its rotations.
+fn anchorOfRoot(
+    root_position: Vec,
+    row: RowPlace,
+    motion_column: usize,
+    yaw: f32,
+) Vec {
+    const root_from_anchor: Vec = row.vector(motion_column + segment_root_position_column);
+    return overTheFloor(root_position - rotateAboutYUp(root_from_anchor, yaw));
+}
+
+/// THE ANCHOR OF A TAKE's ROW LAID UNDER A BODY: turned so that the row's root is turned as nearly as the body's as a
+/// turn on the floor allows, and placed so that the two roots are over one spot (`anchorOfRoot`). It compares the whole
+/// rotations, so that it holds for a body that lies on its side, where a facing fails (F26). Of a body that is half a
+/// turn over from the row it may be any yaw: one is as near as another.
+fn anchorUnder(body_root: Pose, row: RowPlace, motion_column: usize) AnchorPlace {
+    const yaw: f32 = nearestYawRad(qmul(body_root.rot, conjugate(fromTwoAxis(row.axes(0)))));
+    return .{ .position = anchorOfRoot(body_root.pos, row, motion_column, yaw), .yaw = yaw };
+}
+
+/// How far a body's joint `joint`, whose rotation is `rotation`, is turned from a take's row under it, whose anchor is
+/// turned by `anchor_yaw`: in its parent's frame, or the root in the anchor's.
+fn turnFromRow(
+    rotation: Quat,
+    joint: usize,
+    row: RowPlace,
+    anchor_yaw: f32,
+) Vec {
+    const is_the_root: bool = joint == 0;
+    const as_the_row_has_it: Quat = if (is_the_root) qmul(quatFromYawYUp(-anchor_yaw), rotation) else rotation;
+    return turnBetween(as_the_row_has_it, fromTwoAxis(row.axes(joint)));
+}
+
+/// HOW FAR A BODY IS FROM A FRAME OF A TAKE (`gapToBody`): the joint that is turned the furthest from the frame's, by
+/// how much, and how much higher or lower the root is.
+pub const BodyGap = struct {
+    worst_joint: usize,
+    worst_joint_rad: f32,
+    root_metres: f32,
+};
+
+/// HOW FAR `body` IS FROM A FRAME OF A TAKE laid under it (`anchorUnder`): what a start there has to close, and so how
+/// long it should take (`Controller.startFromBody`).
+pub fn gapToBody(database: *const Database, body: Body, take_frame: TakeFrame) BodyGap {
+    const prepared: PreparedTake = database.takes.items[take_frame.take];
+    const joint_count: usize = prepared.skeleton.jointCount();
+    const motion_column: usize = 6 * joint_count;
+    const row: RowPlace = .of(prepared, .{ .first_frame = take_frame.frame }, 0);
+    const anchor: AnchorPlace = anchorUnder(body.now.root(), row, motion_column);
+    const row_root_position: Vec = row.vector(motion_column + segment_root_position_column);
+    var gap: BodyGap = .{
+        .worst_joint = 0,
+        .worst_joint_rad = 0,
+        .root_metres = @abs(body.now.root_position[1] - row_root_position[1]),
+    };
+    for (body.now.local_rotations, 0..) |rotation, joint| {
+        const turn: f32 = length3(turnFromRow(normalizeQuat(rotation), joint, row, anchor.yaw));
+        const is_the_worst_yet: bool = turn > gap.worst_joint_rad;
+        if (is_the_worst_yet) {
+            gap.worst_joint = joint;
+            gap.worst_joint_rad = turn;
+        }
+    }
+    return gap;
+}
+
+/// THE FRAME THAT A BODY GOES ON FROM BEST (`Controller.nearestToBody`), its distance in the search table, and how far
+/// the body is from it.
+pub const BodyMatch = struct {
+    take_frame: TakeFrame,
+    squared_distance: f32,
+    gap: BodyGap,
+};
+
+/// WHAT A CHARACTER PUT ON A BODY PLAYS (`Controller.startFromBody`): a frame and on from it, as if a search had found
+/// it; or a stretch (`Controller.playStretch`).
+pub const BodyStart = union(enum) {
+    frame: TakeFrame,
+    stretch: Stretch,
+};
+
+/// ONE GAP between what is shown and what is played, as a character is put on a body: how wide it was - a rotation
+/// vector, or metres - and how fast it was widening, a second.
+const Gap = struct {
+    width: Vec = splat(0),
+    rate: Vec = splat(0),
+};
+
+/// How long the speeds of a body that a character is put on last, at most (`ClosingGap`).
+const most_speed_seconds: f32 = 0.2;
+
+/// What is left, `seconds` on, of something that goes away smoothly in `all_seconds`: a share of it, none when they are
+/// over.
+fn shareLeft(seconds: f32, all_seconds: f32) f32 {
+    const is_over: bool = seconds >= all_seconds;
+    return if (is_over) 0 else 1 - smootherStep01(seconds / all_seconds);
+}
+
+/// How high the lowest joint of a pose is.
+fn lowestJoint(positions: []const Vec) f32 {
+    var lowest: f32 = floatMax(f32);
+    for (positions) |position| {
+        lowest = @min(lowest, position[1]);
+    }
+    return lowest;
+}
+
+/// THE GAP TO THE BODY THAT THE CHARACTER WAS PUT ON (`Controller.startFromBody`), closing: what is laid over whatever
+/// he plays, so that he is the body at first and moves as it moves. Of a gap x0 wide that widened at v0 there is left,
+/// t seconds on,
+///
+///     (1 - S(t / T)) x0 + (1 - S(t / Tv)) t v0
+///
+/// where S is `smootherStep01`, T `closing_seconds`, and Tv the same but no longer than `most_speed_seconds`. So it
+/// starts with the body's own speeds and no jump of acceleration, and at T it is nothing. A critically damped spring
+/// would be at its hardest at once: one that closes in 0.1 s takes a fifth of the gap in the first sixtieth.
+///
+/// THE FLOOR STOPS A BODY THAT FALLS: while the gap closes no joint is shown under it, or under the lowest one of the
+/// body or of the played motion where that is lower still - all of the character is held up by as much. Fallen at 3 m/s
+/// it would else go on for a moment, 18 cm into the floor.
+const ClosingGap = struct {
+    /// Each joint's rotation, in its parent's frame, the root's in the anchor's. The caller's memory, as the pose's is.
+    joints: []Gap,
+    /// The root's height, the only gap that its place has: over the floor the anchor stands under it.
+    root: Gap = .{},
+    /// What the leg IK takes from a leg whose toe is in its place already - its thigh, its shin and its foot, each in
+    /// its parent's frame (F32) - so that the body's own legs are shown at first.
+    legs: [2][3]Vec = @splat(@splat(splat(0))),
+    /// How high the body's lowest joint was.
+    lowest_at_first: f32 = 0,
+    /// What the body had of speed over the floor, and of turning, that the take has not: the anchor takes it over. A
+    /// body that was shoved goes on and slows, where a gap that closes would pull it back; in the world, so that one
+    /// that spins goes on the way it was shoved.
+    velocity: Vec = splat(0),
+    yaw_rate: f32 = 0,
+    /// How fast each toe of the body went over the floor. The virtual toes go as fast at first, and then more and more
+    /// as the takes' do: one that stands does not leap up to the speed of the take's, nor does one that slides stop
+    /// dead.
+    toe_speeds: [2]f32 = @splat(0),
+    seconds: f32 = 0,
+    closing_seconds: f32 = 0,
+
+    fn isOpen(closing: ClosingGap) bool {
+        return closing.seconds < closing.closing_seconds;
+    }
+
+    /// The share of its width that is left.
+    fn widthShare(closing: ClosingGap) f32 {
+        return shareLeft(closing.seconds, closing.closing_seconds);
+    }
+
+    /// How long the body's own speeds last: as long as the gap, but no longer than `most_speed_seconds`.
+    fn speedSeconds(closing: ClosingGap) f32 {
+        return @min(closing.closing_seconds, most_speed_seconds);
+    }
+
+    /// The share of them that is left.
+    fn speedShare(closing: ClosingGap) f32 {
+        return shareLeft(closing.seconds, closing.speedSeconds());
+    }
+
+    /// What is left of `gap`.
+    fn left(closing: ClosingGap, gap: Gap) Vec {
+        return gap.width * splat(closing.widthShare()) + gap.rate * splat(closing.seconds * closing.speedShare());
+    }
+};
+
+/// A body's toe that goes faster than this, in m/s, is in the middle of a step (`Controller.startFromBody`).
+const stepping_toe_speed: f32 = 0.4;
+
 /// THE CONTROLLER (the plan's 7.3; flomo's `ControlledCharacter`): a character driven over a database - its cursors,
 /// its pose and where it stands, the virtual control the stick steers, and the anchor's recent history. `step` does
 /// flomo's update, in its order, in one function. Its database must keep the skeleton it was made with.
@@ -3583,6 +3951,8 @@ pub const Controller = struct {
     /// How much of the leg IK the pose has, before it is eased: all of it, but none in a stretch, whose legs and feet
     /// are the capture's own. It goes from one to the other in `FeetSettings.unlock_seconds`.
     leg_ik_share: f32 = 1,
+    /// What is left of the gap to the body that the character was put on (`startFromBody`).
+    closing: ClosingGap,
     cursors: [max_cursors]Cursor = @splat(.{}),
     /// The one spawned last, which the others fade for.
     leading_cursor: usize = 0,
@@ -3596,7 +3966,8 @@ pub const Controller = struct {
     search_timer_seconds: f32 = 0,
     early_search_cooldown_seconds: f32 = 0,
     input_sample_timer_seconds: f32 = 0,
-    sampled_input: ControlInput = .{},
+    /// Null: a body has just been taken over, and what the input was is not known.
+    sampled_input: ?ControlInput = .{},
     /// The random switch's timer, and how many draws it has made.
     switch_timer_seconds: f32 = 0,
     switch_count: u32 = 0,
@@ -3639,6 +4010,8 @@ pub const Controller = struct {
         const dragged_rotations: [][6]f32 = try gpa.alloc([6]f32, joint_count);
         errdefer gpa.free(dragged_rotations);
         const target_rotations: [][6]f32 = try gpa.alloc([6]f32, joint_count);
+        errdefer gpa.free(target_rotations);
+        const joint_gaps: []Gap = try gpa.alloc(Gap, joint_count);
         @memcpy(local_positions, skeleton.offsets);
         @memset(local_rotations, quat_identity);
         character_flow.forwardKinematics(
@@ -3659,6 +4032,7 @@ pub const Controller = struct {
             .dragged_rotations = dragged_rotations,
             .target_rotations = target_rotations,
             .toes_before_ik = .{ global_positions[legs[0].toe], global_positions[legs[1].toe] },
+            .closing = .{ .joints = joint_gaps },
         };
         controller.history.sample(controller.anchor_position, controller.clock_seconds);
         return controller;
@@ -3671,6 +4045,7 @@ pub const Controller = struct {
         gpa.free(controller.global_rotations);
         gpa.free(controller.dragged_rotations);
         gpa.free(controller.target_rotations);
+        gpa.free(controller.closing.joints);
         controller.* = undefined;
     }
 
@@ -3700,9 +4075,301 @@ pub const Controller = struct {
         controller.is_posed = false;
         controller.virtual_toes_are_down = false;
         controller.leg_ik_share = 1;
+        controller.closing.closing_seconds = 0;
         controller.history = .{};
         controller.history.sample(controller.anchor_position, controller.clock_seconds);
         controller.spawnCursor(database, take, frame, true);
+    }
+
+    /// THE FRAME THAT A BODY GOES ON FROM BEST toward what `input` asks (4.8), in the table that it asks for, or null
+    /// where that holds none: the search that a step makes, its query gathered from the body by the same measures - the
+    /// anchor it would have (`rawAnchor`), its toes and its head from there, the way it came, and the trajectory
+    /// planned from its own speed and aim. The controller, whose settings plan it, is left as it is.
+    pub fn nearestToBody(
+        controller: *const Controller,
+        database: *const Database,
+        heap: *SearchHeap,
+        body: Body,
+        input: ControlInput,
+    ) ?BodyMatch {
+        const table: *const SearchTable = database.searchTable(input.table);
+        const holds_frames: bool = table.frames.len > 0;
+        if (!holds_frames) {
+            return null;
+        }
+        const features: FeatureSettings = database.features;
+        const inputs: FeatureInputs = controller.queryInputsOfBody(database, body, input);
+        const width: usize = features.rowWidth();
+        var query: [max_row_width]f32 = undefined;
+        var normalised_query: [max_row_width]f32 = undefined;
+        writeFeatureRow(features, inputs, query[0..width]);
+        table.normalisation.normaliseRow(features, query[0..width], normalised_query[0..width]);
+        const found: SearchResult = table.search(heap, normalised_query[0..width], .{}) orelse return null;
+        return .{
+            .take_frame = found.take_frame,
+            .squared_distance = found.squared_distance,
+            .gap = gapToBody(database, body, found.take_frame),
+        };
+    }
+
+    /// What `nearestToBody`'s query is written from: `queryInputs`, of a body.
+    fn queryInputsOfBody(
+        controller: *const Controller,
+        database: *const Database,
+        body: Body,
+        input: ControlInput,
+    ) FeatureInputs {
+        const features: FeatureSettings = database.features;
+        const prepared: PreparedTake = database.takes.items[0];
+        const skeleton: character_flow.Skeleton = prepared.skeleton;
+        const roles: TakeRoles = prepared.roles;
+        const places: RolePlaces = .ofBody(skeleton, body.now, roles);
+        const anchor: AnchorPlace = rawAnchor(places, roles, prepared.preparation.anchor);
+        var inputs: FeatureInputs = undefined;
+        for (roles.legs, &inputs.toe_positions, &inputs.toe_velocities) |leg, *toe_position, *toe_velocity| {
+            const toe: Vec = body.now.jointPlace(skeleton, leg.toe).pos;
+            const toe_before: Vec = body.before.jointPlace(skeleton, leg.toe).pos;
+            toe_position.* = rotateAboutYUp(toe - anchor.position, -anchor.yaw);
+            toe_velocity.* = rotateAboutYUp((toe - toe_before) / splat(body.seconds_between), -anchor.yaw);
+        }
+        inputs.head_position = rotateAboutYUp(places.head.pos - anchor.position, -anchor.yaw);
+        const anchor_before: Vec = body.anchorBefore(anchor.position, features.past_seconds);
+        inputs.past_anchor_position = rotateAboutYUp(anchor_before - anchor.position, -anchor.yaw);
+        const aim: Vec = aimOfPose(prepared.preparation.aim_from, places, roles);
+        planTrajectory(controller.settings, features, body.floorVelocity(), aim, input, anchor.yaw, &inputs);
+        return inputs;
+    }
+
+    /// THE CHARACTER PUT WHERE A BODY IS, to go on from there (4.8). His pose is the body's at once; from the next step
+    /// on he moves as the body moved, and within `closing_seconds` becomes what `start` plays (`ClosingGap`) - how long
+    /// that should be is the caller's to say, from the gap (`gapToBody`). Everything starts over, the clock too: the
+    /// same start gives the same bits, whatever was played before it, and the next search is a whole period away.
+    ///   * WHERE HE STANDS: the take's anchor is laid under the body (`anchorUnder`).
+    ///   * THE FEET: a toe that stands is held where it stands. One in the middle of a step rides on the pose's own for
+    ///     as long as the body's speeds last, then lands. In a stretch both ride, and the legs are the capture's
+    ///     (`playStretch`).
+    pub fn startFromBody(
+        controller: *Controller,
+        database: *const Database,
+        body: Body,
+        start: BodyStart,
+        closing_seconds: f32,
+    ) void {
+        const skeleton: character_flow.Skeleton = database.takes.items[0].skeleton;
+        const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+        const joint_count: usize = controller.local_rotations.len;
+        const is_on_the_skeleton: bool = body.now.local_rotations.len == joint_count and
+            body.before.local_rotations.len == joint_count and skeleton.jointCount() == joint_count;
+        assertf(is_on_the_skeleton, @src(), "startFromBody: a body of {d} joints, then of {d}, a character of {d}", .{
+            body.before.local_rotations.len,
+            body.now.local_rotations.len,
+            joint_count,
+        });
+        const takes_time: bool = closing_seconds > 0 and body.seconds_between > 0;
+        assertf(takes_time, @src(), "startFromBody: a gap closed in {d} s, poses {d} s apart", .{
+            closing_seconds,
+            body.seconds_between,
+        });
+
+        // 1. EVERYTHING STARTS OVER, but for the settings and the arrays: one cursor, at full weight at once.
+        const kept: Controller = controller.*;
+        const take: usize = switch (start) {
+            .frame => |take_frame| take_frame.take,
+            .stretch => |stretch| stretch.take,
+        };
+        controller.* = .{
+            .settings = kept.settings,
+            .local_positions = kept.local_positions,
+            .local_rotations = kept.local_rotations,
+            .global_positions = kept.global_positions,
+            .global_rotations = kept.global_rotations,
+            .dragged_rotations = kept.dragged_rotations,
+            .target_rotations = kept.target_rotations,
+            .toes_before_ik = @splat(splat(0)),
+            .closing = .{ .joints = kept.closing.joints, .closing_seconds = closing_seconds },
+            .is_posed = true,
+            .virtual_toes_are_down = true,
+            .control_velocity = body.floorVelocity(),
+            .sampled_input = null,
+            .search_timer_seconds = kept.settings.search_period_seconds,
+            .switch_timer_seconds = kept.settings.switch_seconds,
+            .searched_table = database.take_places.items[take].table orelse 0,
+        };
+        switch (start) {
+            .frame => |take_frame| controller.spawnCursor(database, take_frame.take, take_frame.frame, true),
+            .stretch => |stretch| controller.playStretch(database, stretch),
+        }
+
+        // 2. WHERE HE STANDS, and where he would stand after a step as long as the body's two poses are apart, the body
+        // and the take both going on: what the body has of speed over the floor and of turning that the take has not is
+        // the anchor's to carry. It turns by what the body turns about the vertical, less what the row's root does, and
+        // not to the yaw under the body then, which half a turn over from the row leaps by radians (`anchorUnder`).
+        const prepared: PreparedTake = database.takes.items[take];
+        const motion_column: usize = 6 * joint_count;
+        const cursor: *Cursor = &controller.cursors[controller.leading_cursor];
+        const end_seconds: f64 = _f64(cursor.last_frame - cursor.first_frame) * prepared.frame_seconds;
+        const next_seconds: f64 = @min(body.seconds_between, end_seconds);
+        const row: RowPlace = .of(prepared, cursor.*, 0);
+        const next_row: RowPlace = .of(prepared, cursor.*, next_seconds);
+        const root_now: Pose = body.now.root();
+        const root_next: Pose = body.rootNext();
+        const anchor: AnchorPlace = anchorUnder(root_now, row, motion_column);
+        const body_turn: Vec = turnBetween(root_next.rot, root_now.rot);
+        const row_turn: Vec = turnBetween(fromTwoAxis(next_row.axes(0)), fromTwoAxis(row.axes(0)));
+        const anchor_turn: f32 = body_turn[1] - row_turn[1];
+        const next_yaw: f32 = anchor.yaw + anchor_turn;
+        const next_position: Vec = anchorOfRoot(root_next.pos, next_row, motion_column, next_yaw);
+        controller.anchor_position = anchor.position;
+        controller.anchor_yaw = anchor.yaw;
+        const root_motion: RootMotion = row.rootMotion(motion_column);
+        cursor.root = root_motion;
+        controller.root_velocity = root_motion.velocity;
+        controller.yaw_rate = root_motion.yaw_rate;
+        const per_second: f32 = 1 / body.seconds_between;
+        const moved_share: f32 = _f32(next_seconds) * per_second;
+        const velocity: Vec = (next_position - anchor.position) * splat(per_second);
+        const takes_velocity: Vec = rotateAboutYUp(root_motion.velocity, anchor.yaw) * splat(moved_share);
+        controller.closing.velocity = velocity - takes_velocity;
+        controller.closing.yaw_rate = anchor_turn * per_second - root_motion.yaw_rate * moved_share;
+
+        // 3. THE GAPS that are left, their widths now and their rates over that step; and what is played, which is the
+        // take's row.
+        for (controller.closing.joints, controller.dragged_rotations, 0..) |*gap, *dragged, joint| {
+            const width: Vec = turnFromRow(normalizeQuat(body.now.local_rotations[joint]), joint, row, anchor.yaw);
+            const width_next: Vec = turnFromRow(body.rotationNext(joint), joint, next_row, next_yaw);
+            gap.* = .{ .width = width, .rate = (sameTurnNear(width_next, width) - width) * splat(per_second) };
+            dragged.* = row.axes(joint);
+        }
+        const root_column: usize = motion_column + segment_root_position_column;
+        const height: f32 = body.now.root_position[1] - row.vector(root_column)[1];
+        const height_next: f32 = root_next.pos[1] - next_row.vector(root_column)[1];
+        const height_rate: f32 = (height_next - height) * per_second;
+        controller.closing.root = .{ .width = vec(0, height, 0), .rate = vec(0, height_rate, 0) };
+        controller.dragged_root_position = row.vector(root_column);
+        // the body's own pose is held up by nothing: how low it is is read off it
+        controller.closing.lowest_at_first = -floatMax(f32);
+        const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs);
+        controller.closing.lowest_at_first = lowestJoint(controller.global_positions);
+
+        // 4. THE TOES, put down where the body has them, and their speeds.
+        for (&controller.virtual_toes, toe_moves, legs, 0..) |*toe, toe_move, leg, side| {
+            toe.free_from_anchor = row.vector(motion_column + segment_toe_positions_column + 3 * side);
+            toe.free_position = anchor.position + rotateAboutYUp(toe.free_from_anchor + toe_move, anchor.yaw);
+            toe.position = toe.free_position;
+            const place: Vec = body.now.jointPlace(skeleton, leg.toe).pos;
+            const place_before: Vec = body.before.jointPlace(skeleton, leg.toe).pos;
+            const toe_speed: f32 = length3(overTheFloor(place - place_before)) * per_second;
+            controller.closing.toe_speeds[side] = toe_speed;
+            controller.toe_velocities[side] = row.vector(motion_column + segment_toe_velocities_column + 3 * side);
+            const is_stepping: bool = toe_speed > stepping_toe_speed;
+            toe.unlock_start_distance = 0;
+            toe.unlock_seconds_left = if (is_stepping) controller.closing.speedSeconds() else 0;
+        }
+
+        // 5. THE LEGS: what the leg IK makes of the body's own, and how far theirs are from it.
+        if (controller.settings.feet.leg_ik) {
+            const pose: SkeletonPose = controller.poseToReachWith(skeleton);
+            for (legs, controller.toes_before_ik, &controller.closing.legs) |leg, toe_place, *gaps| {
+                const leg_joints: [3]usize = .{ leg.thigh, leg.shin, leg.foot };
+                var own_rotations: [3]Quat = undefined;
+                for (&own_rotations, leg_joints) |*own_rotation, joint| {
+                    own_rotation.* = controller.local_rotations[joint];
+                }
+                _ = solveLegIk(pose, leg, toe_place);
+                for (gaps, own_rotations, leg_joints) |*gap, own_rotation, joint| {
+                    gap.* = turnBetween(own_rotation, controller.local_rotations[joint]);
+                    controller.local_rotations[joint] = own_rotation;
+                }
+            }
+            controller.placeJoints(skeleton);
+        }
+        controller.putPoseInWorld();
+
+        // 6. THE WAY HE CAME, for the next query.
+        const past_seconds: f32 = database.features.past_seconds;
+        const anchor_before: Vec = body.anchorBefore(anchor.position, past_seconds);
+        const sample_count: usize = 8;
+        for (0..sample_count + 1) |index| {
+            const share: f32 = _f32(index) / sample_count;
+            controller.history.sample(lerp(anchor_before, anchor.position, share), -past_seconds * (1 - share));
+        }
+    }
+
+    /// How much of the gap to the body that he was put on has closed: 0 on the body, 1 once he plays what
+    /// `startFromBody` was given - or where he was put on none - and between them as the gap itself closes.
+    pub fn gapClosedShare(controller: *const Controller) f32 {
+        return 1 - controller.closing.widthShare();
+    }
+
+    /// Every joint's place and rotation from the local ones, in the anchor's frame.
+    fn placeJoints(controller: *Controller, skeleton: character_flow.Skeleton) void {
+        character_flow.forwardKinematics(
+            skeleton.parents,
+            controller.local_positions,
+            controller.local_rotations,
+            controller.global_positions,
+            controller.global_rotations,
+        );
+    }
+
+    /// The pose as `solveLegIk` reads and turns it.
+    fn poseToReachWith(controller: *Controller, skeleton: character_flow.Skeleton) SkeletonPose {
+        return .{
+            .parents = skeleton.parents,
+            .local_positions = controller.local_positions,
+            .local_rotations = controller.local_rotations,
+            .global_positions = controller.global_positions,
+            .global_rotations = controller.global_rotations,
+        };
+    }
+
+    /// THE POSE BEFORE THE LEG IK, in the anchor's frame: the dragged one, whose axes are only here made rotations;
+    /// then, over it, what is left of the gap to a body, held up by the floor (`ClosingGap`). Every joint's place with
+    /// it, and the toes' (`toes_before_ik`). Returns how far the gap moves each toe.
+    fn poseFromAnchor(
+        controller: *Controller,
+        skeleton: character_flow.Skeleton,
+        legs: [2]LegJoints,
+    ) [2]Vec {
+        for (controller.local_rotations, controller.dragged_rotations) |*rotation, dragged| {
+            rotation.* = fromTwoAxis(dragged);
+        }
+        @memcpy(controller.local_positions[1..], skeleton.offsets[1..]);
+        controller.local_positions[0] = controller.dragged_root_position;
+        controller.placeJoints(skeleton);
+        for (&controller.toes_before_ik, legs) |*toe_before_ik, leg| {
+            toe_before_ik.* = controller.global_positions[leg.toe];
+        }
+        var toe_moves: [2]Vec = @splat(splat(0));
+        const closing: ClosingGap = controller.closing;
+        if (closing.isOpen()) {
+            const the_floor: f32 = @min(0, closing.lowest_at_first, lowestJoint(controller.global_positions));
+            for (controller.local_rotations, closing.joints) |*rotation, gap| {
+                rotation.* = turnedBy(closing.left(gap), rotation.*);
+            }
+            controller.local_positions[0] += closing.left(closing.root);
+            controller.placeJoints(skeleton);
+            const held_up_by: f32 = @max(0, the_floor - lowestJoint(controller.global_positions));
+            controller.local_positions[0][1] += held_up_by;
+            for (controller.global_positions) |*position| {
+                position.*[1] += held_up_by;
+            }
+            for (&toe_moves, &controller.toes_before_ik, legs) |*toe_move, *toe_before_ik, leg| {
+                const toe: Vec = controller.global_positions[leg.toe];
+                toe_move.* = toe - toe_before_ik.*;
+                toe_before_ik.* = toe;
+            }
+        }
+        return toe_moves;
+    }
+
+    /// The pose put in the world, where the anchor stands.
+    fn putPoseInWorld(controller: *Controller) void {
+        const anchor_rotation: Quat = quatFromYawYUp(controller.anchor_yaw);
+        for (controller.global_positions, controller.global_rotations) |*position, *rotation| {
+            position.* = controller.anchor_position + rotateAboutYUp(position.*, controller.anchor_yaw);
+            rotation.* = qmul(anchor_rotation, rotation.*);
+        }
     }
 
     /// THE ANCHOR PULLED A SHARE OF THE WAY TO A PLACE AND A YAW (the plan's MM10, "no drift": the character kept
@@ -3894,9 +4561,8 @@ pub const Controller = struct {
     ///   * the toes and the head from the last step's pose, before the leg IK, which does not move the head;
     ///   * the toes' velocities from the cursors' rows (F3);
     ///   * where the anchor stood `past_seconds` ago, from its history on the controller's own clock (F1);
-    ///   * the trajectory planned toward `input`: at each future time, the velocity the virtual control would have,
-    ///     chasing the wanted velocity at `max_acceleration` (F2), and its acceleration - none once the wanted velocity
-    ///     is reached; the aim turned from the pose's own toward the wanted one at `max_aim_rate`, and its rate.
+    ///   * the trajectory planned toward `input` from the virtual control's velocity and the pose's own aim
+    ///     (`planTrajectory`).
     pub fn queryInputs(
         controller: *const Controller,
         database: *const Database,
@@ -3905,7 +4571,6 @@ pub const Controller = struct {
         const features: FeatureSettings = database.features;
         const prepared: PreparedTake = database.takes.items[0];
         const roles: TakeRoles = prepared.roles;
-        const settings: ControllerSettings = controller.settings;
         const anchor_position: Vec = controller.anchor_position;
         const yaw: f32 = controller.anchor_yaw;
         var inputs: FeatureInputs = undefined;
@@ -3918,38 +4583,10 @@ pub const Controller = struct {
             rotateAboutYUp(past - anchor_position, -yaw)
         else
             splat(0);
-        const velocity_change: Vec = input.velocity - controller.control_velocity;
-        const change_length: f32 = length3(velocity_change);
-        const has_a_change: bool = change_length > 1.0e-6;
-        const control_acceleration: Vec = if (has_a_change)
-            velocity_change * splat(settings.max_acceleration / change_length)
-        else
-            splat(0);
-        const pose_aim: Vec = aimOfPose(
-            prepared.preparation.aim_from,
-            controller.global_positions,
-            controller.global_rotations,
-            roles,
-        );
-        const wanted_aim: Vec = floorDirection(input.aim_direction) orelse pose_aim;
-        const aim_turn: f32 = signedAngleAboutYUpRad(pose_aim, wanted_aim);
-        const turn_sign: f32 = if (aim_turn >= 0) 1 else -1;
-        for (features.future_seconds, 0..) |seconds, point| {
-            const future_velocity: Vec = chasedVelocity(
-                controller.control_velocity,
-                input.velocity,
-                settings.max_acceleration * seconds,
-            );
-            inputs.future_velocities[point] = rotateAboutYUp(future_velocity, -yaw);
-            const velocity_reached: bool = change_length <= settings.max_acceleration * seconds;
-            const future_acceleration: Vec = if (velocity_reached) splat(0) else control_acceleration;
-            inputs.future_accelerations[point] = rotateAboutYUp(future_acceleration, -yaw);
-            const largest_turn: f32 = settings.max_aim_rate * seconds;
-            const aim_reached: bool = @abs(aim_turn) <= largest_turn;
-            const future_aim: Vec = if (aim_reached) wanted_aim else rotateAboutYUp(pose_aim, turn_sign * largest_turn);
-            inputs.future_aim_directions[point] = rotateAboutYUp(future_aim, -yaw);
-            inputs.future_aim_rates[point] = if (aim_reached) 0 else turn_sign * settings.max_aim_rate;
-        }
+        const places: RolePlaces = .ofPose(controller.global_positions, controller.global_rotations, roles);
+        const pose_aim: Vec = aimOfPose(prepared.preparation.aim_from, places, roles);
+        const settings: ControllerSettings = controller.settings;
+        planTrajectory(settings, features, controller.control_velocity, pose_aim, input, yaw, &inputs);
         return inputs;
     }
 
@@ -4019,8 +4656,9 @@ pub const Controller = struct {
         const matches_motion: bool = settings.mode == .motion_matching;
         if (matches_motion) {
             controller.early_search_cooldown_seconds -= dt;
-            const velocity_jump: f32 = length3(input.velocity - controller.sampled_input.velocity);
-            const aim_jump: f32 = length3(input.aim_direction - controller.sampled_input.aim_direction);
+            const sampled: ControlInput = controller.sampled_input orelse input;
+            const velocity_jump: f32 = length3(input.velocity - sampled.velocity);
+            const aim_jump: f32 = length3(input.aim_direction - sampled.aim_direction);
             const is_a_big_change: bool = velocity_jump > settings.early_search_velocity_jump or
                 aim_jump > settings.early_search_aim_jump;
             const has_cooled_down: bool = controller.early_search_cooldown_seconds <= 0;
@@ -4196,56 +4834,51 @@ pub const Controller = struct {
         }
         controller.toe_velocities = blended_toe_velocities;
 
-        // 7. THE PULL: the pose, the toes' free places and the root's motion, each its share of the way. Only here are
-        // the summed axes made a rotation, the one that is shown.
-        for (controller.local_rotations, controller.dragged_rotations, controller.target_rotations) |
-            *rotation,
-            *dragged,
-            target,
-        | {
+        // 7. THE PULL: the pose, the toes' free places and the root's motion, each its share of the way.
+        for (controller.dragged_rotations, controller.target_rotations) |*dragged, target| {
             for (dragged, target) |*number, target_number| {
                 number.* = lerp(number.*, target_number, pull.share);
             }
-            rotation.* = fromTwoAxis(dragged.*);
         }
         controller.dragged_root_position = lerp(controller.dragged_root_position, target_root_position, pull.share);
-        controller.local_positions[0] = controller.dragged_root_position;
         for (&controller.virtual_toes, target_toe_positions) |*toe, target_toe_position| {
             toe.free_from_anchor = lerp(toe.free_from_anchor, target_toe_position, pull.share);
         }
         controller.root_velocity = lerp(controller.root_velocity, target_root.velocity, velocity_pull.share);
         controller.yaw_rate = lerp(controller.yaw_rate, target_root.yaw_rate, yaw_rate_pull.share);
-        @memcpy(controller.local_positions[1..], skeleton.offsets[1..]);
 
         // 8. THE ROOT's MOTION: the anchor moved by the root's velocity, turned into the world by its yaw before it
-        // turns, then turned by the yaw rate; the pose's forward kinematics in the anchor's frame, and the toes there.
-        const world_velocity: Vec = rotateAboutYUp(controller.root_velocity, controller.anchor_yaw);
+        // turns, then turned by the yaw rate - and by what is left of a body's speeds (`ClosingGap`). Then the pose in
+        // the anchor's frame.
+        const body_speed_share: f32 = controller.closing.speedShare();
+        const body_velocity: Vec = controller.closing.velocity * splat(body_speed_share);
+        const world_velocity: Vec = rotateAboutYUp(controller.root_velocity, controller.anchor_yaw) + body_velocity;
         controller.anchor_position += world_velocity * splat(dt);
-        controller.anchor_yaw = wrapAngleRad(controller.anchor_yaw + controller.yaw_rate * dt);
-        character_flow.forwardKinematics(
-            skeleton.parents,
-            controller.local_positions,
-            controller.local_rotations,
-            controller.global_positions,
-            controller.global_rotations,
-        );
+        const yaw_rate: f32 = controller.yaw_rate + controller.closing.yaw_rate * body_speed_share;
+        controller.anchor_yaw = wrapAngleRad(controller.anchor_yaw + yaw_rate * dt);
+        controller.closing.seconds += dt;
         const legs: [2]LegJoints = takes[0].roles.legs;
-        for (&controller.toes_before_ik, legs) |*toe_before_ik, leg| {
-            toe_before_ik.* = controller.global_positions[leg.toe];
-        }
+        const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs);
 
         // 9 to 11. THE VIRTUAL TOES, in the world: put down at first where the blend has the toes, then moved after
         // them (`moveVirtualToes`) - or, in a stretch, on their way to their free places (`playStretch`).
         const anchor_position: Vec = controller.anchor_position;
         const anchor_yaw: f32 = controller.anchor_yaw;
+        const body_toe_speeds: [2]f32 = controller.closing.toe_speeds;
         var toes_of_takes: ToesOfTakes = undefined;
-        toes_of_takes.speed_difference = blended_toe_speed_difference;
-        for (&controller.virtual_toes, 0..) |*toe, side| {
-            toe.free_position = anchor_position + rotateAboutYUp(toe.free_from_anchor, anchor_yaw);
-            toes_of_takes.velocities[side] = rotateAboutYUp(blended_toe_velocities[side], anchor_yaw);
-            const place_ahead: Vec = rotateAboutYUp(target_toe_positions[side], anchor_yaw);
-            toes_of_takes.places_ahead[side] = anchor_position + place_ahead;
+        var speeds_in_takes: [2]f32 = undefined;
+        for (&controller.virtual_toes, toe_moves, 0..) |*toe, toe_move, side| {
+            toe.free_position = anchor_position + rotateAboutYUp(toe.free_from_anchor + toe_move, anchor_yaw);
+            // on from there by the way that its pull has left
+            const way_left: Vec = rotateAboutYUp(target_toe_positions[side] - toe.free_from_anchor, anchor_yaw);
+            toes_of_takes.places_ahead[side] = toe.free_position + way_left;
+            speeds_in_takes[side] = length3(overTheFloor(blended_toe_velocities[side]));
+            toes_of_takes.speeds[side] = lerp(speeds_in_takes[side], body_toe_speeds[side], body_speed_share);
         }
+        const left_is_faster: bool = speeds_in_takes[0] >= speeds_in_takes[1];
+        const signed_difference: f32 = blended_toe_speed_difference * @as(f32, if (left_is_faster) 1 else -1);
+        const body_difference: f32 = body_toe_speeds[0] - body_toe_speeds[1];
+        toes_of_takes.speed_difference = lerp(signed_difference, body_difference, body_speed_share);
         if (!controller.virtual_toes_are_down) {
             for (&controller.virtual_toes) |*toe| {
                 toe.position = toe.free_position;
@@ -4262,22 +4895,19 @@ pub const Controller = struct {
 
         // 13. THE LEG IK (before 12, which reads nothing of it): each leg reaches for its virtual toe, still in the
         // anchor's frame, where `solveLegIk` poses the skeleton from its root. Then the pose is put in the world, where
-        // the anchor now stands. As a stretch begins and ends the leg is part of the way from the pose's own to the
-        // reaching one: `solveLegIk` chooses the knee's plane anew, and does not give back the leg it was given even
-        // where the toe is in its place already.
+        // the anchor now stands. `solveLegIk` chooses the knee's plane anew, and does not give back the leg it was
+        // given even where the toe is in its place already (F32). So as a stretch begins and ends the leg is part of
+        // the way from the pose's own to the reaching one; and on a body just taken over it is the reaching one turned
+        // by what is left of the difference that there was at first (`ClosingGap.legs`).
         const share_step: f32 = dt / @max(settings.feet.unlock_seconds, dt);
         const share_change: f32 = if (plays_a_stretch) -share_step else share_step;
         controller.leg_ik_share = clamp(controller.leg_ik_share + share_change, 0, 1);
         const ik_share: f32 = if (settings.feet.leg_ik) smootherStep01(controller.leg_ik_share) else 0;
+        const leg_gap_share: f32 = controller.closing.widthShare();
         if (ik_share > 0) {
-            const pose: SkeletonPose = .{
-                .parents = skeleton.parents,
-                .local_positions = controller.local_positions,
-                .local_rotations = controller.local_rotations,
-                .global_positions = controller.global_positions,
-                .global_rotations = controller.global_rotations,
-            };
-            for (legs, controller.virtual_toes) |leg, toe| {
+            const pose: SkeletonPose = controller.poseToReachWith(skeleton);
+            const is_the_reaching_leg: bool = ik_share == 1 and leg_gap_share == 0;
+            for (legs, controller.virtual_toes, controller.closing.legs) |leg, toe, leg_gaps| {
                 const leg_joints: [3]usize = .{ leg.thigh, leg.shin, leg.foot };
                 var own_rotations: [3]Quat = undefined;
                 for (&own_rotations, leg_joints) |*own_rotation, joint| {
@@ -4285,28 +4915,20 @@ pub const Controller = struct {
                 }
                 const toe_from_anchor: Vec = rotateAboutYUp(toe.position - anchor_position, -anchor_yaw);
                 _ = solveLegIk(pose, leg, toe_from_anchor);
-                if (ik_share < 1) {
-                    for (own_rotations, leg_joints) |own_rotation, joint| {
-                        const rotation: *Quat = &controller.local_rotations[joint];
-                        rotation.* = slerp(own_rotation, rotation.*, ik_share);
-                    }
+                if (is_the_reaching_leg) {
+                    continue;
+                }
+                for (own_rotations, leg_joints, leg_gaps) |own_rotation, joint, leg_gap| {
+                    const rotation: *Quat = &controller.local_rotations[joint];
+                    const reaching: Quat = turnedBy(leg_gap * splat(leg_gap_share), rotation.*);
+                    rotation.* = slerp(own_rotation, reaching, ik_share);
                 }
             }
-            if (ik_share < 1) {
-                character_flow.forwardKinematics(
-                    skeleton.parents,
-                    controller.local_positions,
-                    controller.local_rotations,
-                    controller.global_positions,
-                    controller.global_rotations,
-                );
+            if (!is_the_reaching_leg) {
+                controller.placeJoints(skeleton);
             }
         }
-        const anchor_rotation: Quat = quatFromYawYUp(anchor_yaw);
-        for (controller.global_positions, controller.global_rotations) |*position, *rotation| {
-            position.* = anchor_position + rotateAboutYUp(position.*, anchor_yaw);
-            rotation.* = qmul(anchor_rotation, rotation.*);
-        }
+        controller.putPoseInWorld();
 
         // 12. THE HISTORY: the anchor's place on the controller's own clock (F1), every 10 ms, the last half second.
         controller.clock_seconds += dt;
@@ -4931,13 +5553,15 @@ test "the untilted facing holds while a body falls and gets up: it turns little 
             continue;
         }
         const hips_turn: f32 = angleBetween(before, now);
-        const yaw_before: f32 = facingYaw(.hips_untilted, poses, roles, frame - 1);
-        const turn: f32 = @abs(wrapAngleRad(facingYaw(.hips_untilted, poses, roles, frame) - yaw_before));
+        const places_before: RolePlaces = poses.places(roles, frame - 1);
+        const places: RolePlaces = poses.places(roles, frame);
+        const yaw_before: f32 = facingYaw(.hips_untilted, places_before, roles);
+        const turn: f32 = @abs(wrapAngleRad(facingYaw(.hips_untilted, places, roles) - yaw_before));
         try expect(turn < most_of_the_hips_turn * hips_turn + 1.0e-4);
         const turns_enough_to_tell: bool = hips_turn > 0.02;
         if (turns_enough_to_tell) {
-            const raw_before: f32 = facingYaw(.hips, poses, roles, frame - 1);
-            const raw_turn: f32 = @abs(wrapAngleRad(facingYaw(.hips, poses, roles, frame) - raw_before));
+            const raw_before: f32 = facingYaw(.hips, places_before, roles);
+            const raw_turn: f32 = @abs(wrapAngleRad(facingYaw(.hips, places, roles) - raw_before));
             most_as_it_is = @max(most_as_it_is, raw_turn / hips_turn);
         }
         frames_going_down += if (lower_up < 0.5) 1 else 0;
@@ -6031,11 +6655,11 @@ test "the body's forward and up are read from its bones: +z and +y on Geno; on L
         }
         feet_forward[1] = 0;
         for ([_]AimSource{ .hips, .head }) |source| {
-            const forward: Vec = aimDirection(source, poses, roles, frame);
+            const forward: Vec = aimOfPose(source, poses.places(roles, frame), roles);
             try expect(@abs(signedAngleAboutYUpRad(feet_forward, forward)) < most_from_the_feet);
         }
         for ([_]FacingSource{ .hips, .hips_untilted }) |source| {
-            const hips_yaw: f32 = facingYaw(source, poses, roles, frame);
+            const hips_yaw: f32 = facingYaw(source, poses.places(roles, frame), roles);
             const facing: Vec = vec(sinRad(hips_yaw), 0, cosRad(hips_yaw));
             try expect(@abs(signedAngleAboutYUpRad(feet_forward, facing)) < most_from_the_feet);
         }
@@ -7436,6 +8060,904 @@ test "a stretch comes in over its own time, and what is found after it over the 
     }
 }
 
+/// A BODY MADE FROM TWO FRAMES OF A TAKE (4.8), turned about the vertical and moved as if somebody else had it; its
+/// numbers may then be changed, before `body` is asked.
+const TestBody = struct {
+    joint_count: usize,
+    now: [max_joints]Quat = undefined,
+    before: [max_joints]Quat = undefined,
+    root_now: Vec,
+    root_before: Vec,
+    seconds_between: f32,
+    past: ?BodyRoot = null,
+
+    const max_joints: usize = 64;
+
+    fn ofTake(
+        take: character_flow.Take,
+        frame: usize,
+        yaw: f32,
+        offset: Vec,
+    ) TestBody {
+        const joint_count: usize = take.skeleton.jointCount();
+        const now_first: usize = take.at(frame, 0);
+        const before_first: usize = take.at(frame - 1, 0);
+        var made: TestBody = .{
+            .joint_count = joint_count,
+            .root_now = offset + rotateAboutYUp(take.local_positions[now_first], yaw),
+            .root_before = offset + rotateAboutYUp(take.local_positions[before_first], yaw),
+            .seconds_between = take.frame_seconds,
+        };
+        @memcpy(made.now[0..joint_count], take.local_rotations[now_first..][0..joint_count]);
+        @memcpy(made.before[0..joint_count], take.local_rotations[before_first..][0..joint_count]);
+        made.now[0] = qmul(quatFromYawYUp(yaw), made.now[0]);
+        made.before[0] = qmul(quatFromYawYUp(yaw), made.before[0]);
+        return made;
+    }
+
+    fn body(made: *const TestBody) Body {
+        return .{
+            .now = .{ .root_position = made.root_now, .local_rotations = made.now[0..made.joint_count] },
+            .before = .{ .root_position = made.root_before, .local_rotations = made.before[0..made.joint_count] },
+            .seconds_between = made.seconds_between,
+            .past = made.past,
+        };
+    }
+
+    /// The body a moment later, if it goes on as it moved.
+    fn next(made: *const TestBody) TestBody {
+        const root_next: Pose = made.body().rootNext();
+        var later: TestBody = made.*;
+        later.before = made.now;
+        later.root_before = made.root_now;
+        later.root_now = root_next.pos;
+        for (0..made.joint_count) |joint| {
+            later.now[joint] = made.body().rotationNext(joint);
+        }
+        return later;
+    }
+};
+
+/// THE TAKES THAT BODIES ARE MADE FROM AND PUT ON (4.8), and the database of them prepared as the page prepares its
+/// own: the walk and the run, which are searched, and somebody who falls, lies and gets up, who is only played.
+const TestBodyTakes = struct {
+    database: Database,
+    heap: SearchHeap,
+    takes: [3]character_flow.Take,
+
+    const walk: usize = 0;
+    const run: usize = 1;
+    const fall: usize = 2;
+
+    fn init(gpa: Allocator) !TestBodyTakes {
+        var takes: [3]character_flow.Take = undefined;
+        var new_takes: [3]NewTake = undefined;
+        var made: usize = 0;
+        var are_the_databases: bool = false;
+        errdefer {
+            for (takes[0..made], new_takes[0..made]) |*take, *new_take| {
+                take.deinit(gpa);
+                if (!are_the_databases) {
+                    new_take.prepared.deinit(gpa);
+                }
+            }
+        }
+        const sources = [_][]const u8{
+            assets.walk_bvh.bytes(),
+            assets.run_bvh.bytes(),
+            assets.fall_and_get_up.bytes(),
+        };
+        const tables = [_]?usize{ 0, 0, null };
+        for (&takes, &new_takes, sources, tables) |*take, *new_take, bytes, table| {
+            var reading: DropReading = try readDrop(gpa, bytes, .{
+                .units = .centimetres,
+                .preparation = test_page_preparation,
+            });
+            const is_a_character: bool = reading == .character;
+            if (!is_a_character) {
+                reading.deinit(gpa);
+                return error.NotACharacter;
+            }
+            take.* = reading.character.roled.take;
+            new_take.* = .{ .prepared = reading.character.prepared, .table = table };
+            made += 1;
+        }
+        var database: Database = .{ .features = .{} };
+        errdefer database.deinit(gpa);
+        try database.addTakes(gpa, &new_takes);
+        are_the_databases = true;
+        const heap: SearchHeap = try database.makeSearchHeap(gpa);
+        return .{ .database = database, .heap = heap, .takes = takes };
+    }
+
+    fn deinit(bodies: *TestBodyTakes, gpa: Allocator) void {
+        bodies.heap.deinit(gpa);
+        bodies.database.deinit(gpa);
+        for (&bodies.takes) |*take| {
+            take.deinit(gpa);
+        }
+        bodies.* = undefined;
+    }
+};
+
+/// A BODY, AND WHAT THE CHARACTER PUT ON IT PLAYS (4.8): the frame the body is made from, and the start.
+const TestBodyStart = struct {
+    name: []const u8,
+    body: TakeFrame,
+    start: BodyStart,
+    closing_seconds: f32,
+};
+
+const test_body_starts = [_]TestBodyStart{
+    .{
+        .name = "walking, on its own frame",
+        .body = .{ .take = TestBodyTakes.walk, .frame = 661 },
+        .start = .{ .frame = .{ .take = TestBodyTakes.walk, .frame = 661 } },
+        .closing_seconds = 0.1,
+    },
+    .{
+        .name = "walking, put into the run",
+        .body = .{ .take = TestBodyTakes.walk, .frame = 661 },
+        .start = .{ .frame = .{ .take = TestBodyTakes.run, .frame = 641 } },
+        .closing_seconds = 0.6,
+    },
+    .{
+        .name = "running, put into the walk",
+        .body = .{ .take = TestBodyTakes.run, .frame = 661 },
+        .start = .{ .frame = .{ .take = TestBodyTakes.walk, .frame = 201 } },
+        .closing_seconds = 0.5,
+    },
+    .{
+        .name = "just begun to lie down, and on",
+        .body = .{ .take = TestBodyTakes.fall, .frame = 61 },
+        .start = .{ .stretch = .{
+            .take = TestBodyTakes.fall,
+            .first_frame = 70,
+            .last_frame = 200,
+            .at_the_end = .hold,
+        } },
+        .closing_seconds = 0.3,
+    },
+    .{
+        .name = "lying, and getting up",
+        .body = .{ .take = TestBodyTakes.fall, .frame = 401 },
+        .start = .{ .stretch = .{ .take = TestBodyTakes.fall, .first_frame = 610, .last_frame = 860 } },
+        .closing_seconds = 0.6,
+    },
+    .{
+        .name = "falling, made to walk",
+        .body = .{ .take = TestBodyTakes.fall, .frame = 131 },
+        .start = .{ .frame = .{ .take = TestBodyTakes.walk, .frame = 301 } },
+        .closing_seconds = 1,
+    },
+    .{
+        .name = "lying, made to run",
+        .body = .{ .take = TestBodyTakes.fall, .frame = 461 },
+        .start = .{ .frame = .{ .take = TestBodyTakes.run, .frame = 1061 } },
+        .closing_seconds = 1,
+    },
+};
+
+/// The frame that `start` begins at.
+fn startedFrom(start: BodyStart) TakeFrame {
+    return switch (start) {
+        .frame => |take_frame| take_frame,
+        .stretch => |stretch| .{ .take = @intCast(stretch.take), .frame = @intCast(stretch.first_frame) },
+    };
+}
+
+test "a character put on a body is that body, and goes on as it moved (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const skeleton: character_flow.Skeleton = database.takes.items[0].skeleton;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    for (test_body_starts) |case| {
+        const test_body: TestBody = .ofTake(bodies.takes[case.body.take], case.body.frame, 2.1, vec(3, 0, -5));
+        const next_body: TestBody = test_body.next();
+        controller.startFromBody(database, test_body.body(), case.start, case.closing_seconds);
+        var apart: f32 = 0;
+        var turned_apart: f32 = 0;
+        for (controller.global_positions, controller.global_rotations, 0..) |position, rotation, joint| {
+            const place: Pose = test_body.body().now.jointPlace(skeleton, joint);
+            apart = @max(apart, length3(position - place.pos));
+            turned_apart = @max(turned_apart, length3(turnBetween(rotation, place.rot)));
+        }
+        controller.step(database, &bodies.heap, .{}, test_body.seconds_between);
+        var next_apart: f32 = 0;
+        var next_turned_apart: f32 = 0;
+        var furthest: f32 = 0;
+        var most_turned: f32 = 0;
+        for (controller.global_positions, controller.global_rotations, 0..) |position, rotation, joint| {
+            const place: Pose = test_body.body().now.jointPlace(skeleton, joint);
+            const next_place: Pose = next_body.body().now.jointPlace(skeleton, joint);
+            next_apart = @max(next_apart, length3(position - next_place.pos));
+            next_turned_apart = @max(next_turned_apart, length3(turnBetween(rotation, next_place.rot)));
+            furthest = @max(furthest, length3(position - place.pos));
+            most_turned = @max(most_turned, length3(turnBetween(rotation, place.rot)));
+        }
+        report.print("{s}: from the body {e:.1} m, {e:.1} rad; a step later, from where it was going {d:.4} m, " ++
+            "{d:.4} rad, the furthest joint {d:.3} m on, turned at {d:.1} rad/s at most\n", .{
+            case.name,
+            apart,
+            turned_apart,
+            next_apart,
+            next_turned_apart,
+            furthest,
+            most_turned / test_body.seconds_between,
+        });
+        try expect(apart < 1.0e-5);
+        try expect(turned_apart < 1.0e-5);
+        // about where the body was going, and no joint has leapt
+        try expect(next_apart < 0.005);
+        try expect(next_turned_apart < 0.014);
+        try expect(furthest < 0.08);
+    }
+}
+
+test "a joint of a body half a turn away from the frame's goes on the way it was going round (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const own: TakeFrame = .{ .take = TestBodyTakes.walk, .frame = 900 };
+    const wrist: usize = 14;
+    const dt: f32 = 1.0 / 60.0;
+    // a hair short of half a turn, and a hair past it a step later: the shorter way round is then the other one
+    for ([_]f32{ 1, -1 }) |way_round| {
+        var test_body: TestBody = .ofTake(bodies.takes[own.take], own.frame, 0, splat(0));
+        const as_captured: Quat = test_body.now[wrist];
+        const turning_at: f32 = 2;
+        const about: Vec = vec(way_round, 0, 0);
+        test_body.now[wrist] = turnedBy(about * splat(pi - 0.01), as_captured);
+        test_body.before[wrist] = turnedBy(about * splat(pi - 0.01 - turning_at * dt), as_captured);
+        const next_body: TestBody = test_body.next();
+        controller.startFromBody(database, test_body.body(), .{ .frame = own }, 1);
+        controller.step(database, &bodies.heap, .{}, dt);
+        const from_where_it_was_going: Vec = turnBetween(controller.local_rotations[wrist], next_body.now[wrist]);
+        try expect(length3(from_where_it_was_going) < 0.005);
+        // and by the end it has unwound
+        controller.search_timer_seconds = floatMax(f32);
+        for (1..60) |_| {
+            controller.step(database, &bodies.heap, .{}, dt);
+        }
+        const row: RowPlace = .of(database.takes.items[own.take], .{ .first_frame = own.frame + 60 }, 0);
+        const from_the_captures: Vec = turnBetween(controller.local_rotations[wrist], fromTwoAxis(row.axes(wrist)));
+        try expect(length3(from_the_captures) < 1.0e-4);
+    }
+}
+
+test "a gap closes from the speed it opened with, without a jolt, and is nothing at its time (4.8)" {
+    var no_joints: [0]Gap = .{};
+    const step: f32 = 1.0e-3;
+    // shorter than the body's speeds may last, and longer
+    for ([_]f32{ 0.1, 0.8 }) |closing_seconds| {
+        var closing: ClosingGap = .{ .joints = &no_joints, .closing_seconds = closing_seconds };
+        const speed_seconds: f32 = @min(closing_seconds, 0.2);
+        const wide: Gap = .{ .width = vec(0.5, 0, 0) };
+        const opening: Gap = .{ .rate = vec(0, 2, 0) };
+        var width_before: f32 = 0.5;
+        var fastest: f32 = 0;
+        var furthest: f32 = 0;
+        var speed_before: [2]f32 = .{ 0, 2 };
+        var hardest_at_first: f32 = 0;
+        const step_count: usize = @round(closing_seconds / step);
+        for (1..step_count) |step_index| {
+            const opened_before: f32 = closing.left(opening)[1];
+            closing.seconds = _f32(step_index) * step;
+            try expect(closing.isOpen());
+            const width: f32 = closing.left(wide)[0];
+            const opened: f32 = closing.left(opening)[1];
+            // it only closes
+            try expect(width <= width_before + 1.0e-6);
+            const speeds = [2]f32{ (width_before - width) / step, (opened - opened_before) / step };
+            const is_early: bool = step_index <= 3;
+            if (is_early) {
+                for (speeds, speed_before) |speed, before| {
+                    hardest_at_first = @max(hardest_at_first, @abs(speed - before));
+                }
+            }
+            speed_before = speeds;
+            fastest = @max(fastest, speeds[0]);
+            furthest = @max(furthest, opened);
+            width_before = width;
+        }
+        // the smoothest way from rest to rest is 15/8 as fast as the steady one half way; of the way t (1 - S(t)) the
+        // furthest is 0.2729, at t = 0.4006
+        try expectApproxEqAbs(@as(f32, 1.875) * 0.5 / closing_seconds, fastest, 0.01 / closing_seconds);
+        try expectApproxEqAbs(0.2729 * 2 * speed_seconds, furthest, 1.0e-3);
+        try expect(hardest_at_first < 0.1);
+        closing.seconds = closing_seconds;
+        try expect(!closing.isOpen());
+        try expectEqual(@as(Vec, splat(0)), closing.left(.{ .width = splat(1), .rate = splat(1) }));
+        try expectEqual(@as(f32, 0), closing.speedShare());
+    }
+}
+
+test "within its time the gap to a body is gone: he plays the capture, or walks on, as if always there (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+    const root_column: usize = 6 * database.takes.items[0].skeleton.jointCount() + segment_root_position_column;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    for (test_body_starts) |case| {
+        const test_body: TestBody = .ofTake(bodies.takes[case.body.take], case.body.frame, -1.3, vec(-2, 0, 1));
+        controller.startFromBody(database, test_body.body(), case.start, case.closing_seconds);
+        // nothing found meanwhile, so that what is played is known
+        controller.search_timer_seconds = floatMax(f32);
+        controller.early_search_cooldown_seconds = floatMax(f32);
+        const steps_to_close: usize = @ceil(case.closing_seconds / dt - 1.0e-3);
+        var half_way: f32 = 0;
+        try expectEqual(@as(f32, 0), controller.gapClosedShare());
+        for (1..steps_to_close + 1) |step_number| {
+            const closed_before: f32 = controller.gapClosedShare();
+            controller.step(database, &bodies.heap, .{}, dt);
+            try expect(controller.gapClosedShare() > closed_before);
+            const cursor: Cursor = controller.cursors[controller.leading_cursor];
+            const row: RowPlace = .of(database.takes.items[cursor.take], cursor, cursor.seconds);
+            var furthest_turned: f32 = 0;
+            for (controller.local_rotations, 0..) |rotation, joint| {
+                const is_a_leg: bool = for (legs) |leg| {
+                    if (joint == leg.thigh or joint == leg.shin or joint == leg.foot) {
+                        break true;
+                    }
+                } else false;
+                // a held toe has its leg reach for it, but in a stretch
+                const is_the_captures: bool = !is_a_leg or case.start == .stretch;
+                if (is_the_captures) {
+                    const turned: f32 = length3(turnBetween(rotation, fromTwoAxis(row.axes(joint))));
+                    furthest_turned = @max(furthest_turned, turned);
+                }
+            }
+            const height_apart: f32 = @abs(controller.local_positions[0][1] - row.vector(root_column)[1]);
+            const frame_now: f64 = _f64(cursor.first_frame) + cursor.seconds / dt;
+            const started_from: TakeFrame = startedFrom(case.start);
+            try expectEqual(@as(usize, started_from.take), cursor.take);
+            try expectApproxEqAbs(_f64(started_from.frame + step_number), frame_now, 1.0e-3);
+            const is_half_way: bool = step_number == steps_to_close / 2;
+            if (is_half_way) {
+                half_way = furthest_turned;
+            }
+            const has_closed: bool = step_number == steps_to_close;
+            if (has_closed) {
+                try expect(furthest_turned < 1.0e-4);
+                try expect(height_apart < 1.0e-5);
+                try expectEqual(@as(f32, 1), controller.gapClosedShare());
+            }
+        }
+        // half way there a gap is half as wide: it was not closed at once
+        const gap: BodyGap = gapToBody(database, test_body.body(), startedFrom(case.start));
+        const is_wide: bool = gap.worst_joint_rad > 0.3;
+        if (is_wide) {
+            try expect(half_way > 0.3 * gap.worst_joint_rad);
+        }
+    }
+}
+
+test "a body put on the very frame that it is at goes where the take goes, and carries nothing of its own (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    const step_count: usize = 30;
+    // walking, running, and going down
+    const owns = [_]TakeFrame{
+        .{ .take = TestBodyTakes.walk, .frame = 260 },
+        .{ .take = TestBodyTakes.walk, .frame = 700 },
+        .{ .take = TestBodyTakes.run, .frame = 660 },
+        .{ .take = TestBodyTakes.fall, .frame = 90 },
+    };
+    var furthest: f32 = 0;
+    var furthest_turned: f32 = 0;
+    var furthest_toe: f32 = 0;
+    for (owns) |own| {
+        const test_body: TestBody = .ofTake(bodies.takes[own.take], own.frame, 0, splat(0));
+        controller.startFromBody(database, test_body.body(), .{ .frame = own }, 0.4);
+        controller.search_timer_seconds = floatMax(f32);
+        controller.early_search_cooldown_seconds = floatMax(f32);
+        for (0..step_count) |_| {
+            controller.step(database, &bodies.heap, .{}, dt);
+        }
+        // as the take itself was not turned nor moved, its anchor is where his is
+        const anchor: AnchorTrack = database.takes.items[own.take].anchor;
+        const from_the_takes: Vec = controller.anchor_position - anchor.positions[own.frame + step_count];
+        const turned: f32 = wrapAngleRad(controller.anchor_yaw - anchor.yaws[own.frame + step_count]);
+        furthest = @max(furthest, length3(from_the_takes));
+        furthest_turned = @max(furthest_turned, @abs(turned));
+        // the legs' own gap has closed too: each foot is where its toe is held
+        for (database.takes.items[0].roles.legs, controller.virtual_toes) |leg, toe| {
+            const toe_off_by: f32 = length3(controller.global_positions[leg.toe] - toe.position);
+            furthest_toe = @max(furthest_toe, toe_off_by);
+        }
+    }
+    report.print("put on its own frame: half a second later {d:.4} m and {d:.4} rad from where the take has gone, " ++
+        "a toe {e:.1} m from where it is held\n", .{ furthest, furthest_turned, furthest_toe });
+    // its speeds are those of the frame before now, and the take's of the frame after: that is all there is to carry
+    try expect(furthest < 0.01);
+    try expect(furthest_turned < 0.015);
+    try expect(furthest_toe < 1.0e-4);
+}
+
+test "how far a body is from a frame: the joint that is turned the furthest, and how much higher the root is (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    // standing, and lying on the floor, where a facing says nothing
+    const standing: TakeFrame = .{ .take = TestBodyTakes.walk, .frame = 300 };
+    const lying: TakeFrame = .{ .take = TestBodyTakes.fall, .frame = 400 };
+    for ([_]TakeFrame{ standing, lying }) |own| {
+        const as_it_is: TestBody = .ofTake(bodies.takes[own.take], own.frame, 2.6, vec(4, 0, -1));
+        const none: BodyGap = gapToBody(database, as_it_is.body(), own);
+        try expect(none.worst_joint_rad < 1.0e-3);
+        try expect(none.root_metres < 1.0e-5);
+        // one joint turned by 0.4 rad, another by 0.3, the root raised by 7 cm
+        var changed: TestBody = as_it_is;
+        const elbow: usize = 12;
+        changed.now[elbow] = turnedBy(vec(0, 0.4, 0), changed.now[elbow]);
+        changed.now[elbow + 1] = turnedBy(vec(0.3, 0, 0), changed.now[elbow + 1]);
+        changed.root_now[1] += 0.07;
+        const gap: BodyGap = gapToBody(database, changed.body(), own);
+        try expectEqual(elbow, gap.worst_joint);
+        try expectApproxEqAbs(@as(f32, 0.4), gap.worst_joint_rad, 1.0e-3);
+        try expectApproxEqAbs(@as(f32, 0.07), gap.root_metres, 1.0e-5);
+        // the root leant over by 0.5 rad, whichever way it is turned; lowered is as far as raised
+        changed.now[0] = turnedBy(vec(0.5, 0, 0), changed.now[0]);
+        changed.root_now[1] -= 0.14;
+        const leant: BodyGap = gapToBody(database, changed.body(), own);
+        try expectEqual(@as(usize, 0), leant.worst_joint);
+        const stands: bool = own.take == TestBodyTakes.walk;
+        if (stands) {
+            try expectApproxEqAbs(@as(f32, 0.5), leant.worst_joint_rad, 0.01);
+        }
+        try expectApproxEqAbs(@as(f32, 0.07), leant.root_metres, 1.0e-5);
+    }
+}
+
+test "what a body is searched by is what the take's own row says of that frame, whichever way it is turned (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const past_frames: usize = 6;
+    var furthest: f32 = 0;
+    var fastest: f32 = 0;
+    for ([_]usize{ 600, 660, 720, 840 }) |frame| {
+        const take: character_flow.Take = bodies.takes[TestBodyTakes.run];
+        const prepared: PreparedTake = database.takes.items[TestBodyTakes.run];
+        const yaw: f32 = 0.01 * _f32(frame);
+        const offset: Vec = vec(5, 0, 7);
+        var test_body: TestBody = .ofTake(take, frame, yaw, offset);
+        const past_root: TestBody = .ofTake(take, frame - past_frames, yaw, offset);
+        test_body.past = .{ .position = past_root.root_now, .rotation = past_root.now[0] };
+        // the stick asks for the velocity that he has, and for no way to face
+        const input: ControlInput = .{ .velocity = test_body.body().floorVelocity(), .aim_direction = splat(0) };
+        const inputs: FeatureInputs = controller.queryInputsOfBody(database, test_body.body(), input);
+        // the take's own, the joints seen from its anchor
+        const anchor: AnchorTrack = prepared.anchor;
+        var poses: TakePoses = try posesOfTake(gpa, take);
+        defer poses.deinit(gpa);
+        const own_yaw: f32 = anchor.yaws[frame];
+        for (prepared.roles.legs, 0..) |leg, side| {
+            const toe: Vec = poses.global_positions[poses.at(frame, leg.toe)];
+            const toe_before: Vec = poses.global_positions[poses.at(frame - 1, leg.toe)];
+            const place: Vec = rotateAboutYUp(toe - anchor.positions[frame], -own_yaw);
+            const velocity: Vec = rotateAboutYUp((toe - toe_before) / splat(take.frame_seconds), -own_yaw);
+            furthest = @max(furthest, length3(inputs.toe_positions[side] - place));
+            fastest = @max(fastest, length3(inputs.toe_velocities[side] - velocity));
+        }
+        const head: Vec = poses.global_positions[poses.at(frame, prepared.roles.head)];
+        const head_from_anchor: Vec = rotateAboutYUp(head - anchor.positions[frame], -own_yaw);
+        furthest = @max(furthest, length3(inputs.head_position - head_from_anchor));
+        const way_back: Vec = anchor.positions[frame - past_frames] - anchor.positions[frame];
+        const past: Vec = rotateAboutYUp(way_back, -own_yaw);
+        furthest = @max(furthest, length3(inputs.past_anchor_position - past));
+        // asked for the velocity it has, it goes on at it
+        for (inputs.future_velocities, inputs.future_accelerations) |velocity, acceleration| {
+            try expectApproxEqAbs(length3(input.velocity), length3(velocity), 1.0e-4);
+            try expectEqual(splat(0), acceleration);
+        }
+        // and faces where his hips do, which is where the anchor faces
+        for (inputs.future_aim_directions, inputs.future_aim_rates) |aim, rate| {
+            try expect(length3(aim - vec(0, 0, 1)) < 1.0e-3);
+            try expectEqual(@as(f32, 0), rate);
+        }
+    }
+    report.print("a running body's query against the take's rows: {d:.4} m, {d:.3} m/s off at most\n", .{
+        furthest,
+        fastest,
+    });
+    try expect(furthest < 0.06);
+    try expect(fastest < 0.6);
+}
+
+test "the way a body came is its past's, in what it is searched by and in the character's own next query (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const own: TakeFrame = .{ .take = TestBodyTakes.run, .frame = 660 };
+    const yaw: f32 = 1.9;
+    var test_body: TestBody = .ofTake(bodies.takes[own.take], own.frame, yaw, vec(0, 0, 2));
+    const input: ControlInput = .{ .velocity = vec(0, 0, 1) };
+    const past_seconds: f32 = database.features.past_seconds;
+    // not told, it is on the way that its speed comes from; told, wherever its root was - here 0.3 m to the side of the
+    // hips, turned a quarter round, so that the anchor, three centimetres off them, stood on another side of them
+    const root_from: Vec = vec(0.3, 0, 0);
+    const turned_since: f32 = 0.5 * pi;
+    const pasts = [_]?BodyRoot{ null, .{
+        .position = test_body.root_now + root_from,
+        .rotation = qmul(quatFromYawYUp(-turned_since), test_body.now[0]),
+    } };
+    for (pasts) |past| {
+        test_body.past = past;
+        const body: Body = test_body.body();
+        const of_the_body: FeatureInputs = controller.queryInputsOfBody(database, body, input);
+        controller.startFromBody(database, body, .{ .frame = own }, 0.2);
+        const of_the_character: FeatureInputs = controller.queryInputs(database, input);
+        const anchor_from_hips: Vec = overTheFloor(controller.anchor_position - test_body.root_now);
+        const way_back: Vec = if (past == null)
+            body.floorVelocity() * splat(-past_seconds)
+        else
+            root_from - anchor_from_hips + rotateAboutYUp(anchor_from_hips, -turned_since);
+        const seen: Vec = rotateAboutYUp(way_back, -controller.anchor_yaw);
+        try expect(length3(of_the_character.past_anchor_position - seen) < 1.0e-3);
+        // the body's anchor is not smoothed as the take's is: a few hundredths of a radian and a centimetre or two off
+        try expect(length3(of_the_body.past_anchor_position - seen) < 0.02);
+        for (of_the_body.toe_positions, of_the_character.toe_positions) |of_body, of_character| {
+            try expect(length3(of_body - of_character) < 0.03);
+        }
+        try expect(length3(of_the_body.head_position - of_the_character.head_position) < 0.03);
+        // both plan to go on from the speed that the body has
+        const point_count: usize = database.features.future_count;
+        const planned_of_the_body: []const Vec = of_the_body.future_velocities[0..point_count];
+        const planned_of_the_character: []const Vec = of_the_character.future_velocities[0..point_count];
+        for (planned_of_the_body, planned_of_the_character) |of_body, of_character| {
+            try expect(length3(of_body - of_character) < 0.05);
+        }
+        // half way there he was half way
+        const half_way: Vec = controller.history.nearest(-0.5 * past_seconds) orelse return error.TestUnexpectedResult;
+        try expect(length3(half_way - controller.anchor_position - way_back * splat(0.5)) < 0.03);
+    }
+}
+
+test "the frame that a body goes on from best is the nearest row of the table asked for, and says how far it is (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const features: FeatureSettings = database.features;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const width: usize = features.rowWidth();
+    const table: *const SearchTable = database.searchTable(0);
+    for ([_]TakeFrame{
+        .{ .take = TestBodyTakes.walk, .frame = 900 },
+        .{ .take = TestBodyTakes.run, .frame = 640 },
+        .{ .take = TestBodyTakes.fall, .frame = 1000 },
+    }) |own| {
+        const test_body: TestBody = .ofTake(bodies.takes[own.take], own.frame, 0.9, vec(0, 0, 3));
+        const body: Body = test_body.body();
+        const input: ControlInput = .{ .velocity = body.floorVelocity() };
+        const match: BodyMatch = controller.nearestToBody(database, &bodies.heap, body, input) orelse
+            return error.TestUnexpectedResult;
+        // every row of the table, one by one
+        var query: [max_row_width]f32 = undefined;
+        var normalised_query: [max_row_width]f32 = undefined;
+        writeFeatureRow(features, controller.queryInputsOfBody(database, body, input), query[0..width]);
+        table.normalisation.normaliseRow(features, query[0..width], normalised_query[0..width]);
+        var least: f32 = floatMax(f32);
+        var nearest: TakeFrame = undefined;
+        for (table.frames, 0..) |take_frame, row_index| {
+            var squared_distance: f32 = 0;
+            for (table.rows[row_index * width ..][0..width], normalised_query[0..width]) |number, wanted| {
+                squared_distance += (number - wanted) * (number - wanted);
+            }
+            if (squared_distance < least) {
+                least = squared_distance;
+                nearest = take_frame;
+            }
+        }
+        try expectEqual(nearest, match.take_frame);
+        try expectApproxEqAbs(least, match.squared_distance, 1.0e-3 * least);
+        try expectEqual(gapToBody(database, body, nearest), match.gap);
+        // somebody who runs is found in the run, going as fast
+        const runs: bool = own.take == TestBodyTakes.run;
+        if (runs) {
+            try expectEqual(@as(u32, TestBodyTakes.run), match.take_frame.take);
+            try expect(match.gap.worst_joint_rad < 1);
+        }
+    }
+    // a table that holds nothing finds nothing
+    const lost: TestBody = .ofTake(bodies.takes[0], 100, 0, splat(0));
+    const found: ?BodyMatch = controller.nearestToBody(database, &bodies.heap, lost.body(), .{ .table = 3 });
+    try expectEqual(@as(?BodyMatch, null), found);
+}
+
+test "a body that is shoved goes on that way and slows, never back to where it was shoved (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    var left_alone: Controller = try .init(gpa, database, .{});
+    defer left_alone.deinit(gpa);
+    // somebody who stands, and the same shoved along x at 3 m/s and spun at 4 rad/s: what is between the two is the
+    // shove's doing
+    const own: TakeFrame = .{ .take = TestBodyTakes.walk, .frame = 900 };
+    const standing: TestBody = .ofTake(bodies.takes[own.take], own.frame, 0.7, vec(1, 0, 1));
+    const shoved_at: f32 = 3;
+    const spun_at: f32 = 4;
+    const dt: f32 = standing.seconds_between;
+    var shoved: TestBody = standing;
+    shoved.root_before[0] -= shoved_at * dt;
+    shoved.before[0] = qmul(quatFromYawYUp(-spun_at * dt), standing.before[0]);
+    left_alone.startFromBody(database, standing.body(), .{ .frame = own }, 0.5);
+    controller.startFromBody(database, shoved.body(), .{ .frame = own }, 0.5);
+    left_alone.search_timer_seconds = floatMax(f32);
+    controller.search_timer_seconds = floatMax(f32);
+    var went_before: Vec = splat(0);
+    var speed_before: f32 = shoved_at + 0.01;
+    for (0..30) |step_index| {
+        left_alone.step(database, &bodies.heap, .{}, dt);
+        controller.step(database, &bodies.heap, .{}, dt);
+        const went: Vec = controller.global_positions[0] - left_alone.global_positions[0];
+        const speed: f32 = (went[0] - went_before[0]) / dt;
+        const is_the_first: bool = step_index == 0;
+        if (is_the_first) {
+            try expectApproxEqAbs(shoved_at, speed, 0.05);
+        }
+        // slower at every step and never backward, but for how a standing man sways, now that he is turned
+        try expect(speed < speed_before + 0.02);
+        try expect(speed > -0.02);
+        speed_before = speed;
+        went_before = went;
+    }
+    // half of what it would have gone in the time that its speed lasts, and half a step; straight on, though it spins -
+    // about its anchor, three centimetres from the hips
+    const half_a_step: f32 = 0.5 * dt;
+    try expectApproxEqAbs(shoved_at * (0.5 * most_speed_seconds + half_a_step), went_before[0], 0.03);
+    try expect(@abs(went_before[2]) < 0.03);
+    const spun: f32 = wrapAngleRad(controller.anchor_yaw - left_alone.anchor_yaw);
+    try expectApproxEqAbs(spun_at * (0.5 * most_speed_seconds + half_a_step), spun, 0.01);
+}
+
+test "a body upside down to the frame it is put on rolls over as it closes, and is not spun about the vertical (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    // somebody who lies on one side, put on a moment of lying on the other: half a turn over, about an axis that lies
+    // on the floor but for a hundredth, where the turn about the vertical nearest to it is any. He rolls at 2 rad/s
+    const own: TakeFrame = .{ .take = TestBodyTakes.fall, .frame = 400 };
+    const dt: f32 = 1.0 / 60.0;
+    const rolling_at: f32 = 2;
+    var test_body: TestBody = .ofTake(bodies.takes[own.take], own.frame, 0, splat(0));
+    const as_captured: Quat = test_body.now[0];
+    const axis: Vec = safeNormalize3(vec(1, 0.01, 0), vec(1, 0, 0));
+    test_body.now[0] = turnedBy(axis * splat(pi - 0.02), as_captured);
+    test_body.before[0] = turnedBy(axis * splat(pi - 0.02 - rolling_at * dt), as_captured);
+    controller.startFromBody(database, test_body.body(), .{ .stretch = .{
+        .take = own.take,
+        .first_frame = own.frame,
+        .last_frame = own.frame + 100,
+        .at_the_end = .hold,
+    } }, 1);
+    const yaw_at_first: f32 = controller.anchor_yaw;
+    var fastest: f32 = 0;
+    var rotation_before: Quat = controller.global_rotations[0];
+    for (0..60) |_| {
+        controller.step(database, &bodies.heap, .{}, dt);
+        fastest = @max(fastest, length3(turnBetween(controller.global_rotations[0], rotation_before)) / dt);
+        rotation_before = controller.global_rotations[0];
+    }
+    const spun: f32 = wrapAngleRad(controller.anchor_yaw - yaw_at_first);
+    report.print("half a turn over in a second: at {d:.1} rad/s at most, and {d:.3} rad about the vertical\n", .{
+        fastest,
+        spun,
+    });
+    // half a turn in a second, at its fastest 15/8 as fast as steadily, and what is left of its own rolling
+    try expect(fastest < 1.875 * pi + rolling_at);
+    try expect(@abs(spun) < 0.05);
+}
+
+test "a body that falls, however fast, is stopped by the floor, and one that lies there is not lifted off it (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    // going down, and lying; at the take's own speed and up to 3 m/s faster; and on down, or up and walking
+    for ([_]usize{ 80, 110, 140, 400 }) |frame| {
+        const on_down: BodyStart = .{ .stretch = .{
+            .take = TestBodyTakes.fall,
+            .first_frame = frame + 10,
+            .last_frame = frame + 100,
+            .at_the_end = .hold,
+        } };
+        const up: BodyStart = .{ .frame = .{ .take = TestBodyTakes.walk, .frame = 900 } };
+        for ([_]BodyStart{ on_down, up }) |start| {
+            for ([_]f32{ 0, 1, 3 }) |faster_by| {
+                var test_body: TestBody = .ofTake(bodies.takes[TestBodyTakes.fall], frame, 0, splat(0));
+                test_body.root_before[1] += faster_by * dt;
+                controller.startFromBody(database, test_body.body(), start, 0.5);
+                controller.search_timer_seconds = floatMax(f32);
+                const lowest_at_first: f32 = lowestJoint(controller.global_positions);
+                for (0..40) |_| {
+                    const hips_before: f32 = controller.global_positions[0][1];
+                    controller.step(database, &bodies.heap, .{}, dt);
+                    // the take's own lowest joint goes a millimetre under the floor, the end of a foot that the leg IK
+                    // turns three
+                    try expect(lowestJoint(controller.global_positions) > @min(lowest_at_first, 0) - 0.005);
+                    const lies_still: bool = frame == 400 and faster_by == 0 and start == .stretch;
+                    if (lies_still) {
+                        try expect(@abs(controller.global_positions[0][1] - hips_before) < 0.003);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the feet of a body taken over: one that stands stays where it stands, one in a step goes on and lands (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const skeleton: character_flow.Skeleton = database.takes.items[0].skeleton;
+    const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    // somebody who stands, put on another moment of standing, a toe 14 cm elsewhere in it: his toes stay
+    const standing: TestBody = .ofTake(bodies.takes[TestBodyTakes.walk], 900, 0.4, splat(0));
+    controller.startFromBody(database, standing.body(), .{
+        .frame = .{ .take = TestBodyTakes.run, .frame = 200 },
+    }, 0.6);
+    controller.search_timer_seconds = floatMax(f32);
+    var furthest: f32 = 0;
+    var changed: f32 = 0;
+    for (0..36) |_| {
+        controller.step(database, &bodies.heap, .{}, dt);
+        for (legs) |leg| {
+            const stood: Vec = standing.body().now.jointPlace(skeleton, leg.toe).pos;
+            furthest = @max(furthest, length3(overTheFloor(controller.global_positions[leg.toe] - stood)));
+            const thigh_turn: Vec = turnBetween(controller.local_rotations[leg.thigh], standing.now[leg.thigh]);
+            changed = @max(changed, length3(thigh_turn));
+        }
+    }
+    // somebody who runs, one foot swinging at 3.8 m/s, put on a moment when both of the walk's stand
+    const running: TestBody = .ofTake(bodies.takes[TestBodyTakes.run], 661, 0, splat(0));
+    controller.startFromBody(database, running.body(), .{
+        .frame = .{ .take = TestBodyTakes.walk, .frame = 201 },
+    }, 0.5);
+    controller.search_timer_seconds = floatMax(f32);
+    var swinging: usize = 0;
+    var speed_before: f32 = 0;
+    for (legs) |leg| {
+        const now: Vec = running.body().now.jointPlace(skeleton, leg.toe).pos;
+        const before: Vec = running.body().before.jointPlace(skeleton, leg.toe).pos;
+        const speed: f32 = length3(overTheFloor(now - before)) / dt;
+        if (speed > speed_before) {
+            swinging = leg.toe;
+            speed_before = speed;
+        }
+    }
+    const speed_at_first: f32 = speed_before;
+    var hardest_stop: f32 = 0;
+    var landed_speed: f32 = 0;
+    for (0..60) |step_index| {
+        const toe_before: Vec = controller.global_positions[swinging];
+        controller.step(database, &bodies.heap, .{}, dt);
+        const speed: f32 = length3(overTheFloor(controller.global_positions[swinging] - toe_before)) / dt;
+        hardest_stop = @max(hardest_stop, (speed_before - speed) / dt);
+        speed_before = speed;
+        const has_landed: bool = step_index >= 50;
+        if (has_landed) {
+            landed_speed = @max(landed_speed, speed);
+        }
+    }
+    report.print("put on another moment: a standing toe is moved {d:.4} m, its thigh turned {d:.2} rad; one " ++
+        "swinging at {d:.1} m/s is slowed by {d:.0} m/s2 at most, and goes at {d:.3} m/s once it has landed\n", .{
+        furthest,
+        changed,
+        speed_at_first,
+        hardest_stop,
+        landed_speed,
+    });
+    try expect(changed > 0.05);
+    try expect(furthest < 0.02);
+    // stopped dead it would be slowed by its speed in one sixtieth: 230 m/s2
+    try expect(speed_at_first > 3);
+    try expect(hardest_stop < 0.4 * speed_at_first / dt);
+    try expect(landed_speed < 0.1);
+}
+
+test "the same start from a body gives the same bits, whatever was played before it (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const roles: TakeRoles = database.takes.items[0].roles;
+    var fresh: Controller = try .init(gpa, database, .{});
+    defer fresh.deinit(gpa);
+    var used: Controller = try .init(gpa, database, .{});
+    defer used.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    for (test_body_starts, 0..) |case, case_index| {
+        // in the middle of a course, a stretch, or a gap that is still closing
+        for (0..40 + 7 * case_index) |step_index| {
+            used.step(database, &bodies.heap, testCourseInput(_f32(step_index) * dt), dt);
+        }
+        const test_body: TestBody = .ofTake(bodies.takes[case.body.take], case.body.frame, 0.2, splat(0));
+        fresh.startFromBody(database, test_body.body(), case.start, case.closing_seconds);
+        used.startFromBody(database, test_body.body(), case.start, case.closing_seconds);
+        for (0..90) |step_index| {
+            const input: ControlInput = testCourseInput(1.3 + _f32(step_index) * dt);
+            fresh.step(database, &bodies.heap, input, dt);
+            used.step(database, &bodies.heap, input, dt);
+            try expect(testSameBits(Vec, fresh.global_positions, used.global_positions));
+            try expect(testSameBits(Quat, fresh.global_rotations, used.global_rotations));
+            const past_of_fresh: Vec = fresh.queryInputs(database, input).past_anchor_position;
+            const past_of_used: Vec = used.queryInputs(database, input).past_anchor_position;
+            try expectEqual(past_of_fresh, past_of_used);
+        }
+        try expectEqual(fresh.search_count, used.search_count);
+        try expectEqual(fresh.anchor_position, used.anchor_position);
+        // put on a body and at once at a frame of a take instead, he keeps nothing of the body's
+        const instead: TakeFrame = .{ .take = TestBodyTakes.walk, .frame = 260 };
+        used.startFromBody(database, test_body.body(), case.start, case.closing_seconds);
+        used.startAt(database, instead.take, instead.frame);
+        used.search_timer_seconds = floatMax(f32);
+        used.step(database, &bodies.heap, .{}, dt);
+        const row: RowPlace = .of(database.takes.items[instead.take], .{ .first_frame = instead.frame + 1 }, 0);
+        const from_the_takes: Vec = turnBetween(used.local_rotations[roles.head], fromTwoAxis(row.axes(roles.head)));
+        try expect(length3(from_the_takes) < 1.0e-4);
+        try expectEqual(@as(f32, 1), used.gapClosedShare());
+    }
+}
+
+test "the stick that a character has from the start on a body is no change of it: he searches a period later (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    const own: TakeFrame = .{ .take = TestBodyTakes.walk, .frame = 300 };
+    const test_body: TestBody = .ofTake(bodies.takes[own.take], own.frame, 0, splat(0));
+    controller.startFromBody(database, test_body.body(), .{ .frame = own }, 0.3);
+    const input: ControlInput = .{ .velocity = vec(0, 0, 2), .aim_direction = vec(-1, 0, 0) };
+    const steps_without: usize = @floor(controller.settings.search_period_seconds / dt);
+    for (0..steps_without) |_| {
+        controller.step(database, &bodies.heap, input, dt);
+    }
+    try expectEqual(@as(u32, 0), controller.search_count);
+    controller.step(database, &bodies.heap, input, dt);
+    try expectEqual(@as(u32, 1), controller.search_count);
+}
+
 /// ONE OF SEVERAL THREADS STEPPING THEIR OWN CONTROLLERS OVER ONE DATABASE: the scripted course, begun at a moment of
 /// its own, with a heap of its own.
 const TestStepper = struct {
@@ -7522,6 +9044,96 @@ test "threads step their controllers over one database, a heap each: to the bit 
     }
     // courses begun at other moments are other courses
     try expect(length3(alone[0].anchor_position - alone[1].anchor_position) > 0.1);
+}
+
+/// ONE OF SEVERAL THREADS PUTTING THEIR CONTROLLERS ON BODIES (4.8), as a training stream does: each on another body
+/// every half second, at the frame it goes on from best, and steered from there.
+const TestBodyStepper = struct {
+    bodies: *const TestBodyTakes,
+    controllers: []Controller,
+    first_index: usize,
+    heap: SearchHeap,
+
+    const step_count: usize = 200;
+
+    fn run(stepper: *TestBodyStepper) void {
+        const database: *const Database = &stepper.bodies.database;
+        for (0..step_count) |step_index| {
+            for (stepper.controllers, stepper.first_index..) |*controller, index| {
+                const input: ControlInput = TestStepper.inputOf(index, step_index);
+                const is_put_on_a_body: bool = step_index % 30 == index % 30;
+                if (is_put_on_a_body) {
+                    const take: character_flow.Take = stepper.bodies.takes[(index + step_index / 30) % 3];
+                    const frame: usize = 10 + (97 * index + 13 * step_index) % (take.frame_count - 20);
+                    const test_body: TestBody = .ofTake(take, frame, _f32(index), splat(0));
+                    const body: Body = test_body.body();
+                    const match: BodyMatch = controller.nearestToBody(database, &stepper.heap, body, input).?;
+                    controller.startFromBody(database, body, .{ .frame = match.take_frame }, 0.3);
+                }
+                controller.step(database, &stepper.heap, input, TestStepper.dt);
+            }
+        }
+    }
+};
+
+test "threads put their controllers on bodies over one database: to the bit as one thread does them all (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const thread_count: usize = 4;
+    const controllers_a_thread: usize = 3;
+    var alone: [thread_count * controllers_a_thread]Controller = undefined;
+    var in_threads: [alone.len]Controller = undefined;
+    var made: usize = 0;
+    defer {
+        for (alone[0..made], in_threads[0..made]) |*one, *other| {
+            one.deinit(gpa);
+            other.deinit(gpa);
+        }
+    }
+    for (&alone, &in_threads) |*one, *other| {
+        one.* = try Controller.init(gpa, &bodies.database, .{});
+        errdefer one.deinit(gpa);
+        other.* = try Controller.init(gpa, &bodies.database, .{});
+        made += 1;
+    }
+    var one_stepper: TestBodyStepper = .{
+        .bodies = &bodies,
+        .controllers = &alone,
+        .first_index = 0,
+        .heap = try bodies.database.makeSearchHeap(gpa),
+    };
+    defer one_stepper.heap.deinit(gpa);
+    one_stepper.run();
+    var steppers: [thread_count]TestBodyStepper = undefined;
+    var heaps_made: usize = 0;
+    defer {
+        for (steppers[0..heaps_made]) |*stepper| {
+            stepper.heap.deinit(gpa);
+        }
+    }
+    for (&steppers, 0..) |*stepper, thread_index| {
+        const first_index: usize = thread_index * controllers_a_thread;
+        stepper.* = .{
+            .bodies = &bodies,
+            .controllers = in_threads[first_index..][0..controllers_a_thread],
+            .first_index = first_index,
+            .heap = try bodies.database.makeSearchHeap(gpa),
+        };
+        heaps_made += 1;
+    }
+    var threads: [thread_count]std.Thread = undefined;
+    for (&threads, &steppers) |*thread, *stepper| {
+        thread.* = try std.Thread.spawn(.{}, TestBodyStepper.run, .{stepper});
+    }
+    for (threads) |thread| {
+        thread.join();
+    }
+    for (alone, in_threads) |one, other| {
+        try expect(testSameBits(Vec, one.global_positions, other.global_positions));
+        try expect(testSameBits(Quat, one.global_rotations, other.global_rotations));
+        try expectEqual(one.anchor_position, other.anchor_position);
+    }
 }
 
 test "dragging holds steady motion exactly toward a target the lookahead ahead (F14), and settles a jump in about it" {
@@ -7648,7 +9260,7 @@ test "the virtual toes keep the difference of the takes' speeds: a toe too slow 
     var toes: [2]VirtualToe = @splat(.{});
     toes[0].free_position = vec(0, 0.1, dt);
     moveVirtualToes(&toes, .{
-        .velocities = .{ vec(0, 0, 2), splat(0) },
+        .speeds = .{ 2, 0 },
         .places_ahead = .{ vec(0, 0.2, 0.2), splat(0) },
         .speed_difference = 2,
     }, .{}, dt);
@@ -7659,7 +9271,7 @@ test "the virtual toes keep the difference of the takes' speeds: a toe too slow 
     toes = @splat(.{});
     toes[0].free_position = vec(0, 0, 1);
     moveVirtualToes(&toes, .{
-        .velocities = .{ vec(0, 0, 1), vec(0, 0, 0.5) },
+        .speeds = .{ 1, 0.5 },
         .places_ahead = .{ vec(0, 0, 2), vec(0, 0, 1) },
         .speed_difference = 0.5,
     }, .{ .timed_unlocking = false }, dt);
@@ -7670,10 +9282,44 @@ test "the virtual toes keep the difference of the takes' speeds: a toe too slow 
     try expect(@abs(toes[1].position[2] / dt - too_much / 3.0) < 1.0e-3);
 }
 
+test "a toe that has to hurry goes on along the way that its take's toe goes" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const dt: f32 = 1.0 / 60.0;
+    // running, the left foot in the air at 3.7 m/s: where its toe is held at three steps, one after the other
+    const start: TakeFrame = .{ .take = TestBodyTakes.run, .frame = 655 };
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    controller.startAt(database, start.take, start.frame);
+    controller.search_timer_seconds = floatMax(f32);
+    for (0..4) |_| {
+        controller.step(database, &bodies.heap, .{}, dt);
+    }
+    var early: Controller = try .init(gpa, database, .{});
+    defer early.deinit(gpa);
+    early.startAt(database, start.take, start.frame);
+    early.search_timer_seconds = floatMax(f32);
+    for (0..3) |_| {
+        early.step(database, &bodies.heap, .{}, dt);
+    }
+    const next_place: Vec = controller.virtual_toes[0].position;
+    controller.step(database, &bodies.heap, .{}, dt);
+    const place_after: Vec = controller.virtual_toes[0].position;
+    // the other one's is already where it should be a step later: nothing moves it there, it only has to be as fast
+    early.virtual_toes[0].position = next_place;
+    early.step(database, &bodies.heap, .{}, dt);
+    const step_in_the_air: f32 = length3(overTheFloor(place_after - next_place));
+    try expect(step_in_the_air > 3 * dt);
+    const off_the_way: f32 = length3(overTheFloor(early.virtual_toes[0].position - place_after));
+    try expect(off_the_way < 0.15 * step_in_the_air);
+}
+
 test "virtual toes left behind catch up one at a time, each within its time, and only when they may" {
     const dt: f32 = 1.0 / 60.0;
     const standing: ToesOfTakes = .{
-        .velocities = @splat(splat(0)),
+        .speeds = @splat(0),
         .places_ahead = @splat(splat(0)),
         .speed_difference = 0,
     };
