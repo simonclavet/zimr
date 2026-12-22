@@ -1,7 +1,8 @@
 # A better motion matching - the plan (v3, Dec 22 2026)
 
-STATUS: UNDER WAY since Dec 22, 11:12, on Simon's go for pieces 1 to 6 (D21). The journal (section 10) says which are in
-main. Pieces 7 to 10 and the decisions D22 to D26 wait for him, one question at a time.
+STATUS: UNDER WAY since Dec 22, 11:12, on Simon's go for pieces 1 to 6 (D21). Built: 1 to 4 and 6; 5, the foot that
+steps, is next. The journal (section 10) says more. Pieces 7 to 10 and the decisions D22 to D26 wait for him, one
+question at a time.
 
 Simon, Dec 22: "Brainstorm and plan ways to make our motion matching system better. Synchronise with alex so we use it
 correctly in dynaflow+." Written by the session "Bob motion matching" after `motion_matching_plan.md` (the port, whose
@@ -190,16 +191,26 @@ EVERY IDEA, AND WHAT BECOMES OF IT
   in a stretch: there the feet are the capture's own.
 
 4.8 THE START FROM A BODY, in two calls. The body is two poses a frame apart: the root's place and the joints' own
-  turns, y up, Geno's joints in their file's order.
-    1. THE NEAREST FRAME to a body and an input: the take, the frame, and THE SIZE OF THE GAP - its worst joint in
-       radians, the root in metres. The features' past is 0.1 s back: the root's place then is given, or taken from the
-       two poses. A body that is down needs no such call: Alex picks its stretch himself.
-    2. THE START: the body, a frame, a time.
-         - the anchor: that frame's own, laid over the body - a live body has only a raw one, a take's is smoothed;
-         - the gap, joint by joint, closed by a critically damped spring that starts with the body's own speeds and
-           takes the time given, all of it before the leg IK;
-         - the virtual toes: the body's own, where they are; one that stands still on the ground is locked there;
-         - the virtual control: the body's own speed and facing.
+  turns, y up, Geno's joints in their file's order. BUILT; a star marks what came out otherwise than planned.
+    1. THE NEAREST FRAME to a body and an input (`nearestToBody`): the take, the frame, and THE SIZE OF THE GAP - its
+       worst joint in radians, the root's height in metres. The features' past is 0.1 s back: the root's place then is
+       given, or taken from the two poses. A body that is down needs no such call: Alex picks its stretch himself.
+    2. THE START (`startFromBody`): the body, a frame or a stretch, a time.
+         - the anchor: that frame's own, laid under the body by the whole turn of the root, so that it holds for a body
+           that lies. Of one half a turn over from the frame any yaw is as near as another: it rolls over as the gap
+           closes, and is not spun about the vertical;
+         * the gap, joint by joint, closes along `smootherStep01` in the time given, and the body's own speeds go on
+           beside it and fade in 0.2 s. The spring that was planned is at its hardest at once: one that closes in 0.1 s
+           takes a fifth of the gap in the first sixtieth;
+         * what the body has of speed over the floor and of turning that the take has not is the anchor's, in the world,
+           for those 0.2 s: a gap that closes would pull a shoved body back to where it was shoved;
+         - the virtual toes: where the body has them, at first as fast as the body's. One in the middle of a step (over
+           0.4 m/s) rides on the pose's for those 0.2 s, then lands; one that stands is held;
+         * the legs: the leg IK changes even a leg whose toe is in its place (F32), so what it takes from the body's own
+           is measured at the start, and closes with the rest;
+         * the floor: while the gap closes no joint goes under it. A body thrown down at 3 m/s went on for 18 cm;
+         - the virtual control: the body's own speed. The stick that he is given first is no change of it, and the next
+           search is a whole period away.
   THE CHECK, Alex's: the first frame out is the body to a millimetre, and leaves at the body's own speeds.
 
 THE SIGNATURES, as sent to Alex at 12:08, who writes `src/matched_character.zig` against them (Allocator, Vec and Quat
@@ -221,6 +232,7 @@ as ever; `Database` and `Controller` stand for pointers to them, const where not
     Controller.nearestToBody(Database, *SearchHeap, body, input) ?{ take_frame, squared_distance, gap }
     gapToBody(Database, body, take_frame) { worst_joint, worst_joint_rad, root_metres }          a free function
     Controller.startFromBody(*, Database, body, { frame: TakeFrame } or { stretch: Stretch }, closing_seconds)
+    Controller.gapClosedShare(*) f32                                       0 on the body, 1 once the gap has closed
 
 ## 5. With DynaFlow+ (plan v10)
 
@@ -285,6 +297,21 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 13:28 to 15:20: PIECE 6 BUILT, the start from a body (4.8), before the foot that steps, as Alex's training
+  needs it first. Seven bodies - walking, running, going down, lying, put on their own frame or on quite another: the
+  first pose is the body within 1.2e-6 m and 6.3e-7 rad, and a step later no joint is more than 4.3 mm or 0.0125 rad
+  from where the body's own speeds take it. 600 starts drawn at random, half of them shoved by about 1.5 m/s, in m/s2:
+
+                                                      nothing carried    as built
+      a toe's change of velocity in the first step        13               2       (mean, not shoved)
+      the same, shoved                                    72               2
+      the largest, shoved                                307              34
+
+  Three bugs of the first version, which Alex already had, were found by asking what its tests did not: a body half a
+  turn over from its frame spun its anchor (180 rad/s; now it rolls over at 5.8), one that fell fast went 18 cm into the
+  floor, and a shoved one's way bent as it turned. 40 mutations, 40 red, though ten of them passed unseen at first: a
+  test was missing for each. The bench is piece 2's, but for one figure of 41 by one part in 40,000. Alex's trainer has
+  run on it since 14:18.
 - Dec 22, 12:21 to 13:28: PIECE 4 BUILT, the stretches (4.6). A stretch of the run, blended in over a walk, is the
   capture: every joint within 5e-7 rad and the root within 1.2e-7 m once it has come in, no search made, and the search
   that follows starts from the run's speed though the stick asked to stand. Held at its last frame it stands still for
