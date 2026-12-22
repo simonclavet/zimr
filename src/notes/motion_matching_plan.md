@@ -1,9 +1,10 @@
 # motion_matching_plan.md - flomo's motion matching, native to zimr
 
 STATUS (Dec 20, v15 FINAL - every decision agreed Dec 19 - and UNDER WAY since Simon's go, Dec 20: "You can start
-working on the plan in the bob branch"): written after a full read of flomo and a survey of zimr. MM0 DONE (Dec 20):
-the fixtures, flomo's own numbers for two of them, and their reader (`src/motion_matching.zig`); MM1 next. Where the
-work stands is the journal (section 11).
+working on the plan in the bob branch"): written after a full read of flomo and a survey of zimr. MM0 to MM4 and the
+take viewer (MM2v) DONE (Dec 21): the database, its search and the controller, checked against flomo's own numbers.
+MM6: the page steers since Dec 21, by hand or by drops; its panels and Simon's own captures come next. Where the work
+stands is the journal (section 11).
   * D1 DECIDED (section 9): motion matching first, no machine learning, the feet included, and the product a page
     where dropped BVH or FBX becomes a controllable character at once. That settled D8 and D11 too.
   * D2 DECIDED: any humanoid skeleton; capsules first, then Geno's mesh, then the FBX's own skin.
@@ -17,6 +18,8 @@ work stands is the journal (section 11).
   * D17 DECIDED (Dec 20): the order changed so that something runs on screen early - a take viewer right after
     MM2 (MM2v), and the page (MM6) before the feet (MM5).
   * D18 DECIDED (Dec 21): the search tree's nodes hold 8 children, not 64 - measured fastest on our tables (M-G4).
+  * D19 DECIDED (Dec 21): a take's bones are each of one length, the skeleton's (F15); the search tree's clusters are
+    counted rounded up, as RBMM's.
   * D6 DECIDED: one configurable anchor, flomo's and Holden's as presets, the hips and the root motion from one
     trajectory.
   * D7 DECIDED: flomo's two blend modes ported and configurable; inertialisation later, as a third mode.
@@ -78,8 +81,9 @@ THE GATES (each has its test or measurement in section 8):
         repeated bitwise.
   M-G3  DROP TO CONTROL. Measured from the drop to a controllable character:
         * one 4-minute LAFAN1-resolved take (about 80 MB of text) on the laptop's Chrome, within a bar set from
-          the first measurement (MM6);
-        * the page at 60 fps throughout, the reading and preparing in workers;
+          the first measurement (MM6): 2.5 s, where it took 1.8 to 2.1 (Dec 21);
+        * the page at 60 fps throughout, the reading and preparing in workers - NOT YET: the take's landing holds its
+          longest frame for 41 to 65 ms (F22 says what is left);
         * several takes dropped together: control as soon as the first is ready;
         * the phone: a smaller take, the same rules, and the search under a millisecond.
   M-G4  THE TREE. On every query of the course and on every database row, the ball tree returns the brute force's
@@ -350,9 +354,82 @@ F14 (found in MM4, Dec 21) Lookahead dragging moves `dt / max(dt, T)` of the way
 F15 (found in MM4, Dec 21) Two lengths for a bone: the database poses a take with the file's per-frame positions
     (`TransformDataSampleFrame` reads every joint's position channels), the controller with the skeleton's offsets
     (:790, :931). LAFAN1's knees change length by up to 2.7 mm from frame to frame (the right forearm 0.6 mm), so the
-    query's toes and head can differ from their database row by that much. NOT YET DECIDED: unify on the offsets in
-    the take reader (the database then sees the lengths the controller plays; MM2's comparisons with flomo's own
-    numbers would move by up to 2.7 mm at the knees' descendants), or keep flomo's split.
+    query's toes and head can differ from their database row by that much. Fixed (D19): `takeWithRoles` puts every
+    joint but the root at its offset, so that the database is measured on the very bones the controller plays, and
+    playback of the walk as captured is exact. flomo's own reading stays beside it (`takeAsCaptured`), for the tests
+    against its numbers. A limit: a BVH that gives its joints positions over OFFSETs of zero would collapse to a
+    point; none at hand is so written.
+F16 (found in MM6, Dec 21) Simon's LiXin captures (`data/timi/*.fbx`) are refused, "no spine". `findRoles` lacks
+    Unreal's names, and their "root", a node on the floor above the hips, would be taken for the hips before "pelvis"
+    is; `fromFbx` gives positions to the root joint alone, and `segmentRowsOfTake` wants the hips to be joint 0. TO DO,
+    with MM6's dropped files, in three places:
+    * `codecs.bvh.findRoles`: spine_02 where Mixamo has Spine1 (spine_01 is its Spine), spine_03 for the chest, calf_l
+      and ball_l for a leg; "root" asked for only where nothing is named hips, hip or pelvis.
+    * `codecs.bvh.fromFbx`: an option that gives the hips' joint its positions too, wherever it hangs;
+      `readDroppedCapture` asks for it.
+    * `character_flow.takeOfCapture`: a take may begin at a joint that is not the capture's root - the transforms of
+      the joints above it folded into its own, frame by frame, and what does not hang from it left out. A BVH with a
+      "reference" node above its hips then reads as well.
+F17 (found in MM6, Dec 21) The up axis guessed from the bones' offsets (D14) is wrong on LAFAN1's own skeleton: every
+    bone lies along x and the rotations stand it up, so its walk read as z up and lay on its side. Fixed: up is the
+    way from the toes to the head, summed over 32 frames spread through the take (`stanceOfCapture`).
+F18 (found in MM6, Dec 21) flomo takes a body's forward as its hips' +z, and its head's (`FacingSource`, `AimSource`).
+    That is Geno's forward, not every skeleton's: on LAFAN1's own, the character played back 37 degrees off its feet.
+    Fixed: the forward in the hips' frame is read from the thighs and the spine (`readForwards`) - exactly +z on Geno,
+    +y on LAFAN1's own, 15 degrees off its feet now. It is read take by take, and the controller's query uses the
+    first take's: takes of one skeleton have agreed so far.
+F19 (found in MM6, Dec 21) A LAFAN1 take opens on a T-pose held for 2 to 3 s, and no feature sees the arms: with whole
+    takes in the database, a character that stopped stood in a T for 19 to 23 % of the time. Fixed: a binding pose
+    held at either end of a take - standing, the hands further apart than 0.6 of the height - is not searched, nor is
+    the half second beside it (`framesOfMotion`). The tree's own `walk1_subject2` and `run1_subject2` open on the end
+    of one, for 1.1 and 1.4 s.
+F20 (found in MM6, Dec 21) The auto unit measured a figure by its highest joint at the first frame (flomo's rule, D14),
+    so takes of one skeleton read in different units by the pose each begins in: Geno's at 81 to 92 units a metre. A
+    character going from one take to another had its hips 12 % higher over the same legs. Fixed: the unit is read from
+    the bones (`figureHeightOf`) - a thigh, a shin and the back from the hips up to the head are 0.831 of a person's
+    height (Drillis and Contini). Units a metre found, against the true ones:
+        Geno (LAFAN1 resolved)    98.5   for 100     flomo's rule: 80.8 to 92.2, take by take
+        LAFAN1's own skeleton    104.2   for 100                   86.5 to 89.4
+        Mixamo's (FBX)            97.0   for 100     its file says 100, which wins
+        CMU's jump (inches)       37.5   for 39.37                 31.9
+F21 (found in MM6, Dec 21, by eye: the anchor's arrow pointed 40 degrees off the way the character walked) Simon's
+    settings turn the anchor halfway from the hips toward the right hand, and take the aim from that hand too: made for
+    his aiming takes. A walker's hand hangs at its side, so there it turned the anchor 29 to 42 degrees to the right -
+    and jumped, by 160 degrees in one frame at the worst, whenever the hand passed under the head: at each of the
+    starters' 8 turns of over 20 degrees in a frame the hand is within 6 cm of being straight under it. The hips hang
+    from the anchor, so they shook. Fixed: the anchor faces the way the aim is read (`AnchorSettings.steady`), smoothed
+    over 0.25 s as 7.6's first guess was; flomo has both rules, `Hips` and `HeadToRightHand`. Measured over the starter
+    set, whose aim is the hips', six seeds (the hips: their yaw's acceleration, rms, rad/s2; the takes played on: 8):
+        anchor                                  score    hips, course by course    from the hips' facing
+        flomo's                                 0.527    32 to 152                 35 to 38 degrees
+        Holden's                                0.521     5 to 9                    1 to 2
+        7.6's first guess                       0.507    13 to 26                  35 to 38
+        flomo's, facing with the hips           0.505     6 to 12                   0
+        THE STEADY ONE: 0.25 s, with the hips   0.496     6 to 9                    0
+    With an aiming take beside a walk and a run, whole, and the aim the hand's, two seeds, the order turns round: 0.976
+    for the steady one, which is the first guess there, 0.990 for flomo's, 1.40 to 1.47 for those facing with the hips.
+F22 (found in MM6, Dec 21) What a landing costs the page's frame. A 4-minute take read and prepared in its job still
+    held the page for 147 ms when it landed (81.7 MB of text, 14,269 frames, the laptop's Chrome), and a second one
+    dropped with it for 315. Three causes, two of them fixed:
+    * The search's tree: 39 of the 44 ms that adding the take costs natively. Built in a job of its own now, as 7.2
+      asked, every row read by the searches until it comes: 98 ms, and 96 for the second take.
+    * Everything in one frame: the file copied into the page and then to its job; the job's result copied, read back
+      and added. A step a frame now (`landNextDrop`): 41 to 65 ms for one take, and about 30 when it is dropped. Two
+      takes were only measured so while the machine was short of memory: to measure again.
+    * NOT FIXED: the browser's `memory.grow`, 21 of the 47 ms left in a profile of the landing. Zig's wasm allocator
+      asks for every large array by itself, and in Chrome a call costs about 1 ms for 1 MiB and about 4 ms for 16 or
+      for 64. An allocator of zimr's own that grows 16 MiB at a time would serve every page: an engine choice, Simon's.
+    The page's memory: 190 MiB with one such take, 500 with two, most of it the files' own bytes, kept so that a change
+    of the unit or of the up axis can read them again. A take already read could be scaled and turned instead and its
+    file let go, as 7.2 has it: wanted for the phone.
+    The page's memory watch (`memwatch.zig`) took each such load for a leak, and said so in red over the page: 128 MiB
+    climbed and not yet settled was one. One frame's growth now counts for 8 MiB at most, so a load is a step, and a
+    leak of any size still warns.
+F23 (found in MM6, Dec 21) Several files dropped together all took the last one's name, and came in the order their
+    reads happened to end: `bridge.zig` kept the name in one variable while several reads were in flight. Every page
+    that takes drops had it. Fixed: a file has its record and its place from the moment it is given, and one the browser
+    cannot read gives its place up with a warning, where it was silent. The bridge has no tests: seen in Chrome with
+    four made files, the first the slowest to read, one unreadable, one no capture.
 
 ## 3. What zimr already has (and what it lacks)
 
@@ -559,7 +636,7 @@ A change of weight or of future times rebuilds the features in milliseconds, wit
 Sizes, at about 1.3 KB a frame:
   * a 4-minute take at 60 fps is about 20 MB;
   * all LAFAN1 locomotion (96 minutes) about 450 MB, which is within wasm32's reach but not a phone's.
-The dropped file's bytes are freed as soon as its take is prepared.
+The dropped file's bytes are freed as soon as its take is prepared. (NOT YET: the page keeps them, F22.)
 
 ### 7.3 The controller
 `Controller.step(database, input, dt)` does flomo's 13 steps in order (2.4), in one long, visible function as flomo
@@ -629,8 +706,11 @@ it. The FLOMO preset keeps flomo's 0.2 s velocity smoothing on top, so it reprod
 PRESETS:
 * FLOMO.
 * HOLDEN - the simulation bone.
+* STEADY, the page's since Dec 21 (F21): Spine1; 0.25 s; the hips, and halfway toward head-to-right-hand only where the
+  aim is the hand's; 0.25 s; 0. `TakePreparation` alone still defaults to FLOMO, which the tests against flomo's
+  numbers read.
 * THE DEFAULT, chosen on the measured course (MM8: root-velocity error, foot slip, pops, how a stick turn is
-  followed). The first guess: Spine1; 0.25 s; the hips, halfway toward head-to-right-hand; 0.25 s; 0.
+  followed): STEADY has won its first reading, on the starter set.
 
 FALLBACKS FOR DROPS:
 * No hands: the facing's second source falls back to the hips, and the panel says so.
@@ -741,11 +821,18 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
        * drop to jobs to character;
        * the first measurement of drop-to-control, which sets M-G3's bar;
        * the starter set (D3):
-         * a small packer, `tools/mm_pack.zig`, flow_pack's pattern, read back and compared;
-         * the packed minutes beside the page, about 1.6 MB, their choice shown to Simon - which walk, run and aim
-           minutes cover the sticks' range;
+         * no packer of its own: `bvh-trim` writes zimr's baked takes (`.ztake`), one frame in two and without the
+           joints' positions, each compared with its capture (Dec 21);
+         * three minutes in the page, 1.65 MB, their choice shown to Simon - strolling, walking, jogging, running, and
+           no aiming take, which made it hold a rifle while it walked (Dec 21, the journal);
          * on arrival the page prepares them exactly as a drop, and the first drop replaces them;
        * a `check.script` course for headless runs.
+       STEERABLE SINCE DEC 21 (the journal). STILL TO DO:
+       * Simon's LiXin captures (F16);
+       * section 7.4's panels: the feature weights and future times, rebuilding live; the anchor's preset and settings;
+         the blend's; the debug toggles; the search's cost and the blend stack as plots;
+       * the files' own bytes let go once read (F22), and M-G3 measured on a phone;
+       * files named on the command line, natively.
   MM7  THE MESHES: Geno's for Geno skeletons, then the dropped FBX's own skin.
   MM8  THE MEASURED COURSE (M-G2): the table every improvement is read against, journalled. Its first use:
        choosing the anchor's default preset (7.6).
@@ -864,8 +951,10 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
       * The plan is committed and pushed on `zimr_bob`.
       * The work starts on Simon's go, after he agrees with the list of decisions.
   D14 DECIDED (Simon, Dec 19: "A"):
-      * BVH: the up axis guessed from the bone offsets, the root's own offset excluded;
-      * the viewer's m/cm/inch/feet/auto selector, auto (a 1.8 m figure) by default, and an up-axis toggle;
+      * BVH: the up axis guessed from the bone offsets, the root's own offset excluded - since Dec 21 read from the
+        poses instead, the guess kept for a capture with no figure to measure (F17);
+      * the viewer's m/cm/inch/feet/auto selector, auto (a 1.8 m figure) by default, and an up-axis toggle - the
+        figure measured by its bones since Dec 21, not by its first pose (F20);
       * FBX: `GlobalSettings` (`UnitScaleFactor`, `UpAxis`) read first;
       * the stick's full speed read from the data (the fast end of the anchor's speeds over the legal frames), not
         flomo's fixed 2 m/s.
@@ -886,6 +975,11 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
       the larger table. K = 64 was Simon's choice for flomo's benchmark, 800,000 points of 20 numbers, a scale these
       tables do not reach; the timing table (`-Dtest-report`) keeps trying 8, 16, 32 and 64, so the choice can be
       measured again as the databases grow.
+  D19 DECIDED (Simon, Dec 21: "Push and continue. I agree with you for the decisions"), asked with MM4's findings and
+      with the comparison to RBMM's tree:
+      * F15 by its option A: a take's bones are fixed at the skeleton's offsets when it is read;
+      * the clusters a tree's node is cut into, `rows / K`, are rounded UP as RBMM's, not down as flomo's: 6 to 8 %
+        fewer nodes and 7 to 8 % less time a search, the same answers.
 
 ## 10. Risks
 
@@ -1071,9 +1165,9 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   * Tests (test-codecs 226 green, 5 skipped, none of them these): the formats told apart (LAFAN1's 300 frames,
     2FeetJump, its baked take, drop_kick and dance1 FBX - both y up in centimetres, as their bytes say); an ASCII FBX
     and a broken BVH's line; drop_kick's own `UpAxis` set to 0 in a copy (refused) and to 2 (z up, declared); a test
-    humanoid written as BVH text - y up, z up, toe-less, a root 5 m along z, a name prefix; the roles on LAFAN1, 2FeetJump,
-    Mixamo, Xsens names and the toe-less humanoid; a missing head and a broken right leg named. Mutation: the root
-    kept in the up-axis sum fails the up-axis test alone.
+    humanoid written as BVH text - y up, z up, toe-less, a root 5 m along z, a name prefix; the roles on LAFAN1,
+    2FeetJump, Mixamo, Xsens names and the toe-less humanoid; a missing head and a broken right leg named. Mutation:
+    the root kept in the up-axis sum fails the up-axis test alone.
   Next in MM1: the take reader beside `character_flow.readTake` (unit scale, the up-axis turn, a foot's end site
   kept; main merged first, test-character_flow), then the capsules.
 - Dec 20: D17 decided on Simon's word: MM2v (a take viewer) after MM2, and MM6 (the page) before MM5 (the feet).
@@ -1229,9 +1323,10 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
     of the anchor - TRUE OF THE TAKE, measured on the BVH itself: over its 20 s the hips stay inside a box about
     0.5 m across, moving 7.8 cm in the 0.8 s after 2 s and 5.8 cm after 5 s (34 cm at most, after 4 s).
   * FOUND ON SCREEN, fixed: the panel was 380 px of a fixed font, its long lines cut at its edge; it is now sized to
-    the viewport (`scaleToViewport`, the house rule) and wraps them. And `ui.Ui.button` shows its whole label - "view##0"
-    on screen - since `visibleLabelPart` (Dear ImGui's `##` rule) reaches combos and rows but not buttons: each take's
-    button now gets its own id with `pushIdInt`. The button's gap is an engine note, not fixed here (ui.zig is shared).
+    the viewport (`scaleToViewport`, the house rule) and wraps them. And `ui.Ui.button` shows its whole label -
+    "view##0" on screen - since `visibleLabelPart` (Dear ImGui's `##` rule) reaches combos and rows but not buttons:
+    each take's button now gets its own id with `pushIdInt`. The button's gap is an engine note, not fixed here (ui.zig
+    is shared).
     Rebuilt: web 335/335, smoke PASS (live bytes 0 -> 0), Windows 218/218.
 - Dec 20: MM2v committed and pushed (f803bb99, main 44ff3397 merged: 89fd9f48, landed in main by the leader; "merge
   commit push, then continue with the job path"). THE JOB PATH (D2, one take a job), on Simon's word:
@@ -1363,7 +1458,7 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   * M-G4 ON THE CONTROLLER's OWN QUERIES: every answer the brute force's, at 33 us against 38 (9,384 rows) and 158 us
     against 446 (121,698): 1.1x and 2.8x (2.5x in a second run). Its queries lie far from the table, as the noise of 1
     does above, not that of 0.1. The gate's own course is still MM8's.
-  * OURS TO CHANGE (not applied, Simon to say): the clusters a node is cut into, `rows / K` rounded UP as RBMM's, not
+  * OURS TO CHANGE (APPLIED later that day, D19): the clusters a node is cut into, `rows / K` rounded UP as RBMM's, not
     down as flomo's. The same rows read through 6-8 % fewer nodes, 7-8 % less time at both sizes.
   * MISSING FROM OURS: rows left out of one search (RBMM's exclusion ranges, the general form of F8's switch), and at
     which row the winner was read - the median 2,161 of 4,908 on the large table. A budget of 8,000 rows is exact
@@ -1379,3 +1474,58 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
     are from identical code entered several times and the order turned each round (it then agrees to 1.5 %).
   * FOR MM6: `rebuild` takes 0.5 s at 121,698 rows, nearly all of it the tree, and `addTake` rebuilds at each take - a
     drop of many files must add them all, then build once, in a job.
+- Dec 21: D19 APPLIED (Simon: "Push and continue. I agree with you for the decisions"), MM4 committed and pushed first
+  (3ead22d9).
+  * The tree: `@divCeil` in `BallTree`, with `expectBallTreeSound` holding every node to what a search relies on. On
+    the comparison's own queries, 330 nodes a search become 305 and 989 become 926; 33.4 us become 31.1 and 157.7
+    become 145.3. Every answer the brute force's.
+  * The bones (F15): `takeWithRoles` fixes them, `takeAsCaptured` keeps flomo's reading for the tests against its
+    numbers. M-G1's playback no longer needs its allowance for the bones' stretch.
+- Dec 21: MM6 - THE PAGE, BEGUN WITH WHAT ITS CHARACTER MOVES BY. The 20 s of walk the viewer arrived with could not be
+  steered by: a stick at rest or off its one heading found nothing near it.
+  * THE STARTER SET (D3): four cuts of LAFAN1 on Geno - strolling, walking, jogging, running; 3 minutes, 5,400 frames,
+    1.65 MB in `assets/mocap/lafan1/starter/`, whose README has the commands and the measurements. `bvh-trim` gained
+    `--every=<n>` (30 fps is followed as well as 60, on half the bytes) and `--root-positions-only`, and stores a
+    channel that never moves once. Each cut against its capture, frame for frame by a scratch program: its farthest
+    joint 0.000000 m off, against 0.06 to 0.19 m for the frame after.
+  * CHOSEN BY A COURSE, headless, six seeds: stroll, walk, jog, run and strafe, with stops. With the anchor the page
+    ended on (F21), the error of the velocity is 11, 23, 30, 45 and 55 % of what was asked; the direction is within 2 to
+    3 degrees (16 strafing), the feet 5 to 6 degrees from the way it goes (9 strafing), and a stop leaves 0.03 to
+    0.04 m/s. It jogs at 0.71 of the speed asked and runs at 0.55: the set's fast end holds few seconds. Its score,
+    0.496, lies near both whole captures' (0.477, 491 s) and ahead of the walk's alone (0.612, 257 s).
+  * NO AIMING TAKE, a departure from D3's "walk, run and aim" for Simon to see: with one, strafing's error falls from
+    46 % to 41-43 %, and the character holds a rifle through 15 to 40 % of ordinary walking - no feature sees the arms.
+  * THE STICK's FULL SPEED (D14): `Database.movingSpeed(share)`, the speed that share of the moving frames (over
+    0.3 m/s) do not pass; at 0.95 the set says 2.7 m/s. Frames that stand are left out, or a take that stands for a
+    minute would be a slower one.
+  * THE AIM RULE: with no aim asked, Geno walked backwards at some headings, since the takes hold such steps. The page
+    reads its takes with their aim along the hips' forward, and asks the character to face the way it goes unless the
+    aim stick points elsewhere; the aim's weight stays flomo's 0.6.
+  * EIGHT FINDINGS on the way, F16 to F23 (section 2.10): F16, Simon's LiXin captures, waits for the dropped files; the
+    others are fixed, F22 in part, each with a test seen red by its mutation but F23's, which is the browser's side. F17
+    and F18 needed a second skeleton: `walk1_subject5_cut.bvh`, 8 frames of LAFAN1's own, joins the fixtures.
+  * THE LARGEST FILE the page reads is 128 MiB, no longer 64: 47 of flomo's 77 captures are over 64, none over 128
+    (aiming2_subject3, 107 MB, 18,343 frames).
+- Dec 21: MM6 - THE PAGE STEERS. `examples/motion_matching` is MM2v's viewer grown, no second program: two views of one
+  database, STEER and TAKES.
+  * HANDS: the left stick asks for a velocity, the right one for a way to face - a gamepad's; the keys' (W A S D for
+    half the stick, all of it with Shift, and the arrows); or the two drawn on the glass, for thumbs or a mouse. They
+    add up to no more than one stick, past a dead zone; `steering.zig` has these rules, each with its test. With the aim
+    left alone it faces the way it goes. A finger that lands on no stick and not on the panel turns the camera, two come
+    nearer.
+  * THE GROUND and the camera go along with the character, and each capsule casts a flat shadow along the light the
+    shader shades with: it shows whether a foot is down.
+  * A DROP: read and prepared in a job, two at a time, landed in the list's order a step a frame (F22). The user's first
+    take replaces the starters, and one of another skeleton the rest (D15). Once every file has landed the tree is built
+    in a job of its own (`kernels.buildTreeJob`; `Database.tree_builder`): until it comes a search reads every row and
+    answers the same, and the tree of an earlier table is not taken (`Database.installTree`).
+  * M-G3's FIRST MEASUREMENT, in the laptop's Chrome. run1_subject2, 81.7 MB and 14,269 frames: steerable 1.8 to 2.1 s
+    after the drop, the page's longest frame 41 to 65 ms. With walk1_subject1 dropped beside it, 171 MB in all: the
+    first steerable after 1.7 s, the second in the database after 2.0.
+  * RUN: `check.script` headless on Vulkan, 1,417 frames, no line failed and no validation message, its ten pictures
+    looked at one by one; the gallery's shot of it, a row of `gallery_shot_recipes`. In Chrome at 1100 x 760; and with
+    real touches at a phone's size, upright and on its side - 812 x 375 and the smallest, 568 x 320 - where the panel
+    begins with its texts folded so that both sticks keep their corners. A file that is empty or over the limit is
+    refused by its name. Web 347/347, Windows 223/223, the smoke test 330/330.
+  * SEEN AND LEFT: the feet slide, which is MM5's; and a run asked for at 2.7 m/s comes at 1.6 to 1.7, since the set
+    holds few seconds of running.

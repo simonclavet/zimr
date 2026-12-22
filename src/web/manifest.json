@@ -872,7 +872,7 @@
       "module": "core",
       "stars": 4,
       "title": "zimr - motion matching",
-      "description": "flomo's motion matching on any dropped BVH or FBX: today the take viewer - its takes as capsules, their anchor, future path, aim and roles",
+      "description": "flomo's motion matching: walk and run a character with a gamepad, the keys or two sticks on the glass, each of its poses taken from captured motion - or from the BVH and FBX takes you drop",
       "functions": []
     },
     {

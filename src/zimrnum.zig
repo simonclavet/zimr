@@ -20836,9 +20836,13 @@ pub fn coverageDensity(
 // for one row - and both answer with the lowest-numbered of the rows at the least distance. A ball is set aside only
 // when its lower bound, lowered a little to absorb rounding, is above the best distance found.
 //
-// ONE CHANGE FROM FLOMO's: a cluster the 2-means cannot split - every row the same point - is halved by position.
-// flomo's leaves one side empty there, each node then gives up just its representative, and a run of equal rows
-// builds a tree as deep as the run is long.
+// TWO CHANGES FROM FLOMO's:
+//   * A cluster the 2-means cannot split - every row the same point - is halved by position. flomo's leaves one side
+//     empty there, each node then gives up just its representative, and a run of equal rows builds a tree as deep as
+//     the run is long.
+//   * A node's rows are cut into as many clusters as full leaves would need to hold them, rounded UP (Simon's later
+//     tree, RBMM's) where flomo rounds down: 17 rows at K = 8 make three clusters, not two too big for a leaf. On
+//     motion matching's tables a search reads as many rows through 6-8 % fewer nodes, in 7-8 % less time.
 
 /// THE NEAREST ROW of a table to a query (`nearestRow`, `BallTree`): its index and its squared distance.
 pub const NearestRow = struct {
@@ -21389,11 +21393,11 @@ pub fn BallTree(comptime children_per_node: usize) type {
 
         /// THE TREE OF `table`'s rows (this section's head): breadth first from the root, which holds every row. A
         /// node of `children_per_node` rows or fewer is a leaf, each row a representative with nothing under it.
-        /// Another's rows are split into clusters of near-equal radius - as many as a node holds, or one for every
-        /// node's worth of rows, and at least two - each cluster's representative the row nearest its mean, its ball
-        /// reaching the farthest of the cluster's other rows, which make the child node. Errors: DomainError for a
-        /// dimension of 0 or an empty table; ShapeMismatch for a table that is not whole rows; UnsupportedShape for
-        /// more rows than a u32 can number; OutOfMemory.
+        /// Another's rows are split into clusters of near-equal radius - as many as full leaves would need to hold
+        /// them, rounded up, at least two and at most as many as a node holds - each cluster's representative the row
+        /// nearest its mean, its ball reaching the farthest of the cluster's other rows, which make the child node.
+        /// Errors: DomainError for a dimension of 0 or an empty table; ShapeMismatch for a table that is not whole
+        /// rows; UnsupportedShape for more rows than a u32 can number; OutOfMemory.
         pub fn build(
             gpa: Allocator,
             table: []const f32,
@@ -21449,7 +21453,8 @@ pub fn BallTree(comptime children_per_node: usize) type {
                     representatives_placed += task_rows.len;
                     continue;
                 }
-                const wanted: usize = scalarClamp(task_rows.len / children_per_node, 2, children_per_node);
+                const full_leaves_needed: usize = @divCeil(task_rows.len, children_per_node);
+                const wanted: usize = scalarClamp(full_leaves_needed, 2, children_per_node);
                 const clusters: []const RowRange = splitter.partition(table, task_rows, wanted);
                 representatives_placed += clusters.len;
                 for (clusters, 0..) |cluster, child| {
@@ -21504,6 +21509,49 @@ pub fn BallTree(comptime children_per_node: usize) type {
             gpa.free(tree.nodes);
             gpa.free(tree.representative_rows);
             tree.* = undefined;
+        }
+
+        /// WHETHER EVERY INDEX OF THE TREE POINTS WHERE IT MAY - so for any tree `build` made, and what a tree that
+        /// came back from bytes must show before it is searched, since `nearest` follows its indices without a look.
+        /// The nodes stand breadth first, each child node the next one that none has named yet; their representatives
+        /// follow one another, as many as the table has rows, each one of its rows. What the rows and the radii hold is
+        /// not judged.
+        pub fn isWhole(tree: *const Tree) bool {
+            const rows_hold_numbers: bool = tree.dimension > 0;
+            if (!rows_hold_numbers) {
+                return false;
+            }
+            const number_count: usize = tree.representative_rows.len;
+            const whole_rows: bool = number_count % tree.dimension == 0;
+            const rows_are_all_there: bool = whole_rows and number_count / tree.dimension == tree.row_count;
+            if (!rows_are_all_there) {
+                return false;
+            }
+            var next_child_node: usize = 1; // the root is nobody's child
+            var representatives_seen: usize = 0;
+            for (tree.nodes, 0..) |node, node_index| {
+                const is_named: bool = node_index < next_child_node;
+                const holds_rows: bool = node.child_count > 0 and node.child_count <= children_per_node;
+                const follows_the_last: bool = node.first_representative == representatives_seen;
+                if (!is_named or !holds_rows or !follows_the_last) {
+                    return false;
+                }
+                representatives_seen += node.child_count;
+                const rows: []const u32 = node.representative_of[0..node.child_count];
+                const child_nodes: []const u32 = node.child_nodes[0..node.child_count];
+                for (rows, child_nodes) |row, child_node| {
+                    const is_a_row: bool = row < tree.row_count;
+                    const has_nothing_under: bool = child_node == no_node;
+                    const is_the_next: bool = child_node == next_child_node;
+                    if (!is_a_row or !(has_nothing_under or is_the_next)) {
+                        return false;
+                    }
+                    if (is_the_next) {
+                        next_child_node += 1;
+                    }
+                }
+            }
+            return next_child_node == tree.nodes.len and representatives_seen == tree.row_count;
         }
 
         /// A heap with room for this tree's searches (`nearest`).
@@ -21646,9 +21694,11 @@ fn makeTestQueries(
     return queries;
 }
 
-/// A ball tree's shape: every row of the table the representative of exactly one child, its numbers copied; and every
-/// row under a child within that child's ball.
+/// A ball tree's shape: every row of the table the representative of exactly one child, its numbers copied; every row
+/// under a child within that child's ball; and every node cut as `BallTree` says - a node of no more rows than it can
+/// hold a leaf, another's children as many as full leaves would need for its rows, rounded up.
 fn expectBallTreeSound(comptime Tree: type, tree: Tree, table: []const f32) !void {
+    try expect(tree.isWhole());
     const dimension: usize = tree.dimension;
     const seen: []bool = try testing_allocator.alloc(bool, tree.row_count);
     defer testing_allocator.free(seen);
@@ -21666,6 +21716,34 @@ fn expectBallTreeSound(comptime Tree: type, tree: Tree, table: []const f32) !voi
     for (seen) |row_seen| {
         try expect(row_seen);
     }
+    // how each node was cut, from the last back: a node's children come after it, so theirs are counted first
+    const rows_at: []usize = try testing_allocator.alloc(usize, tree.nodes.len);
+    defer testing_allocator.free(rows_at);
+    var next_node: usize = tree.nodes.len;
+    while (next_node > 0) {
+        next_node -= 1;
+        const node: Tree.Node = tree.nodes[next_node];
+        const most_children: usize = node.representative_of.len;
+        var rows_here: usize = node.child_count;
+        var balls_here: usize = 0;
+        for (node.child_nodes[0..node.child_count]) |under| {
+            if (under != Tree.no_node) {
+                try expect(under > next_node);
+                rows_here += rows_at[under];
+                balls_here += 1;
+            }
+        }
+        rows_at[next_node] = rows_here;
+        const fits_a_leaf: bool = rows_here <= most_children;
+        if (fits_a_leaf) {
+            try expectEqual(0, balls_here);
+        } else {
+            const full_leaves_needed: usize = (rows_here + most_children - 1) / most_children;
+            const wanted: usize = scalarClamp(full_leaves_needed, 2, most_children);
+            try expectEqual(wanted, node.child_count);
+        }
+    }
+    try expectEqual(tree.row_count, rows_at[0]);
     var waiting_nodes: ArrayList(u32) = .empty;
     defer waiting_nodes.deinit(testing_allocator);
     for (tree.nodes) |node| {
@@ -21819,6 +21897,97 @@ test "zn.BallTree: the brute force's row to the bit, on correlated rows, repeats
     var scratch: BallTreeScratch = try tree.makeScratch(gpa);
     defer scratch.deinit(gpa);
     try expectError(Error.ShapeMismatch, tree.nearest(&.{ 0, 0 }, .{}, &scratch));
+}
+
+test "zn.BallTree: a tree with one index off - a row, a child node, a count, a place - is not whole" {
+    const gpa: Allocator = testing_allocator;
+    const dimension: usize = 5;
+    const row_count: usize = 200;
+    var table: [row_count * dimension]f32 = undefined;
+    correlatedTestRows(Rng.init(29), dimension, &table);
+    const Tree = BallTree(8);
+    var tree: Tree = try .build(gpa, &table, dimension, .{});
+    defer tree.deinit(gpa);
+    try expect(tree.isWhole());
+    const nodes: []Tree.Node = try gpa.dupe(Tree.Node, tree.nodes);
+    defer gpa.free(nodes);
+    var broken: Tree = tree;
+    broken.nodes = nodes;
+    const last: usize = nodes.len - 1;
+    // a row past the table's
+    nodes[last].representative_of[0] = row_count;
+    try expect(!broken.isWhole());
+    @memcpy(nodes, tree.nodes);
+    // the root's first child node: itself, which would be searched for ever; one that another names; one past the last
+    for ([_]u32{ 0, tree.nodes[0].child_nodes[1], @intCast(tree.nodes.len) }) |child_node| {
+        nodes[0].child_nodes[0] = child_node;
+        try expect(!broken.isWhole());
+    }
+    // a node that none names
+    nodes[0].child_nodes[0] = Tree.no_node;
+    try expect(!broken.isWhole());
+    @memcpy(nodes, tree.nodes);
+    // more children than a node holds, then none
+    for ([_]u32{ 9, 0 }) |child_count| {
+        nodes[last].child_count = child_count;
+        try expect(!broken.isWhole());
+    }
+    @memcpy(nodes, tree.nodes);
+    // a row that no node holds
+    try expect(nodes[last].child_count > 1);
+    nodes[last].child_count -= 1;
+    try expect(!broken.isWhole());
+    @memcpy(nodes, tree.nodes);
+    // a node's representatives one place off
+    nodes[last].first_representative += 1;
+    try expect(!broken.isWhole());
+    @memcpy(nodes, tree.nodes);
+    try expect(broken.isWhole());
+    // rows missing, a number too many, nodes missing, a table of other rows, rows of no numbers
+    broken.representative_rows = tree.representative_rows[dimension..];
+    try expect(!broken.isWhole());
+    var one_number_more: [row_count * dimension + 1]f32 = undefined;
+    @memcpy(one_number_more[0 .. row_count * dimension], tree.representative_rows);
+    broken.representative_rows = &one_number_more;
+    try expect(!broken.isWhole());
+    broken = tree;
+    broken.nodes = tree.nodes[0..last];
+    try expect(!broken.isWhole());
+    broken = tree;
+    broken.row_count = row_count + 1;
+    try expect(!broken.isWhole());
+    broken.row_count = maxInt(usize);
+    try expect(!broken.isWhole());
+    broken = tree;
+    broken.dimension = 0;
+    try expect(!broken.isWhole());
+    // two rows, a root alone: with itself under one of them, then a child node that is not there
+    var small: Tree = try .build(gpa, table[0 .. 2 * dimension], dimension, .{});
+    defer small.deinit(gpa);
+    try expect(small.isWhole());
+    for ([_]u32{ 0, 1, 2 }) |child_node| {
+        small.nodes[0].child_nodes[0] = child_node;
+        try expect(!small.isWhole());
+    }
+    small.nodes[0].child_nodes[0] = Tree.no_node;
+    // the same two rows in two nodes: the second named by itself alone, so that no search reaches it; then by the root
+    var pair: [2]Tree.Node = .{ small.nodes[0], small.nodes[0] };
+    pair[0].child_count = 1;
+    pair[1].child_count = 1;
+    pair[1].first_representative = 1;
+    pair[1].representative_of[0] = small.nodes[0].representative_of[1];
+    pair[1].child_nodes[0] = 1;
+    var apart: Tree = small;
+    apart.nodes = &pair;
+    try expect(!apart.isWhole());
+    pair[0].child_nodes[0] = 1;
+    pair[1].child_nodes[0] = Tree.no_node;
+    try expect(apart.isWhole());
+    // both rows in the root, and under it a node of none
+    pair[0].child_count = 2;
+    pair[1].child_count = 0;
+    pair[1].first_representative = 2;
+    try expect(!apart.isWhole());
 }
 
 test "zn.BallTree: a budget of rows stops a search near it, never with a row nearer than the exact search's" {

@@ -8,6 +8,10 @@
 //!     fixtures in `src/tests/fixtures/motion_matching/` (its README says how each was made).
 //!   * MM1: `gaussianSmooth`, flomo's smoothing of the anchor's velocity and acceleration, and `solveLegIk`, its leg
 //!     IK, with the one change from flomo's that `idealKneePosition` explains.
+//!   * MM2: a capture read as a character (`takeWithRoles`), its anchor, its feature rows and its segment rows
+//!     (`prepareTake`), and the `Database` of prepared takes; `readDrop`, which does it all for a dropped file.
+//!   * MM3: the search, by brute force and by the ball tree (`Database.search`).
+//!   * MM4: the `Controller`: the stick's input in, a pose out, step by step.
 //!
 //! COORDINATES are a capture's own: y up, metres. Rotations are zimrmath's quaternions. flomo's `Rot6d` - the first
 //! two columns of a rotation's matrix, the turned x axis and then the turned y axis - is `zm.twoAxis`, number for
@@ -29,9 +33,12 @@ const indexOf = std.mem.indexOf;
 const allocPrint = std.fmt.allocPrint;
 const splitScalar = std.mem.splitScalar;
 const SplitIterator = std.mem.SplitIterator;
+const sortSlice = std.mem.sort;
+const asc = std.sort.asc;
 const testing_allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const expectError = std.testing.expectError;
 const Writer = Io.Writer;
@@ -57,6 +64,8 @@ const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
 const acosRad = zm.acosRad;
 const angleBetween = zm.angleBetween;
 const clamp = zm.clamp;
+const clamp01 = zm.clamp01;
+const sign = zm.sign;
 const isFinite = zm.isFinite;
 const assertf = zm.assertf;
 const panicf = zm.panicf;
@@ -67,6 +76,8 @@ const floatMax = zm.floatMax;
 const exp = zm.exp;
 const sinRad = zm.sinRad;
 const cosRad = zm.cosRad;
+const radFromDeg = zm.radFromDeg;
+const degFromRad = zm.degFromRad;
 const yawOfDirectionYUpRad = zm.yawOfDirectionYUpRad;
 const lerpAngleRad = zm.lerpAngleRad;
 const wrapAngleRad = zm.wrapAngleRad;
@@ -574,6 +585,11 @@ pub const TakeRoles = struct {
     legs: [2]LegJoints,
     /// The left hand, then the right; null where the capture has none.
     hands: [2]?usize,
+    /// WHICH WAY THE BODY FACES, IN THE HIPS' OWN FRAME AND IN THE HEAD's: directions their rotations turn into the
+    /// forward in the world, read from the take's poses (`readForwards`; the plan's F18). +z on Geno, as flomo takes
+    /// it on every skeleton; +y on LAFAN1's own.
+    hips_forward: Vec = vec(0, 0, 1),
+    head_forward: Vec = vec(0, 0, 1),
 };
 
 /// A CAPTURE MADE A TAKE, WITH ITS ROLES (`takeWithRoles`).
@@ -625,11 +641,83 @@ fn takeRolesOf(
     };
 }
 
-/// A CAPTURE READ AS A CHARACTER: its roles found by name (`codecs.bvh.findRoles`); then its take (`character_flow
-/// .takeOfCapture`, every joint but the fingers) at `units_per_metre` and turned from `up_axis`, a foot's end site
-/// kept where the skeleton has no toe joint; then the roles as the take's joints. The take is the caller's
-/// (`RoledTake.deinit`).
-pub fn takeWithRoles(
+/// How many of a take's frames say how its figure stands (`stanceOfCapture`) and which way it faces (`readForwards`):
+/// its first, and others spread evenly after it.
+const pose_sample_frames: usize = 32;
+
+/// The one of a joint's own axes, taken either way, nearest `direction`.
+fn nearestOwnAxis(direction: Vec) Vec {
+    const sizes: Vec = @abs(direction);
+    const is_along_x: bool = sizes[0] >= sizes[1] and sizes[0] >= sizes[2];
+    if (is_along_x) {
+        return vec(sign(direction[0]), 0, 0);
+    }
+    const is_along_y: bool = sizes[1] >= sizes[2];
+    return if (is_along_y) vec(0, sign(direction[1]), 0) else vec(0, 0, sign(direction[2]));
+}
+
+/// THE FORWARDS OF `roles` READ FROM `take`'s POSES (`TakeRoles.hips_forward`, `TakeRoles.head_forward`; F18).
+/// * The hips': the way from the right thigh to the left, crossed with the way up to the spine joint - bones the hips
+///   hold, so a body lying down or crawling says the same as one standing. It is the hips' own axis nearest that way
+///   when that axis is square to the thighs, as every capture at hand has it, so that Geno's is exactly flomo's +z.
+/// * The head's: the hips' forward as the head sees it, summed over the sampled frames, the upright ones counting most.
+///   It is the hips' own direction when the two are within 60 degrees - a clip spent looking aside does not turn it -
+///   and the head's nearest axis otherwise.
+/// A take whose thighs and spine give no direction keeps +z for both.
+fn readForwards(gpa: Allocator, take: character_flow.Take, roles: *TakeRoles) !void {
+    const joint_count: usize = take.skeleton.jointCount();
+    const positions: []Vec = try gpa.alloc(Vec, joint_count);
+    defer gpa.free(positions);
+    const rotations: []Quat = try gpa.alloc(Quat, joint_count);
+    defer gpa.free(rotations);
+    const sample_count: usize = @min(take.frame_count, pose_sample_frames);
+    var left_in_hips: Vec = splat(0);
+    var up_in_hips: Vec = splat(0);
+    var hips_seen_by_head: [pose_sample_frames]Quat = undefined;
+    var uprightness: [pose_sample_frames]f32 = undefined;
+    for (0..sample_count) |sample| {
+        const first: usize = take.at(sample * take.frame_count / sample_count, 0);
+        character_flow.forwardKinematics(
+            take.skeleton.parents,
+            take.local_positions[first..][0..joint_count],
+            take.local_rotations[first..][0..joint_count],
+            positions,
+            rotations,
+        );
+        const left_thigh: Vec = positions[roles.legs[0].thigh];
+        const right_thigh: Vec = positions[roles.legs[1].thigh];
+        const into_hips: Quat = conjugate(rotations[roles.hips]);
+        left_in_hips += rotate(into_hips, left_thigh - right_thigh);
+        up_in_hips += rotate(into_hips, positions[roles.spine] - (left_thigh + right_thigh) * splat(0.5));
+        hips_seen_by_head[sample] = qmul(conjugate(rotations[roles.head]), rotations[roles.hips]);
+        const hips_to_head: Vec = positions[roles.head] - positions[roles.hips];
+        const rise: f32 = clamp01(hips_to_head[1] / @max(length3(hips_to_head), 1.0e-6));
+        uprightness[sample] = rise * rise;
+    }
+    const across_the_hips: Vec = cross(left_in_hips, up_in_hips);
+    const has_a_direction: bool = length3(across_the_hips) > 1.0e-6;
+    if (!has_a_direction) {
+        return;
+    }
+    const measured_forward: Vec = normalize3(across_the_hips);
+    const own_axis: Vec = nearestOwnAxis(measured_forward);
+    const degrees_off_square: f32 = 12;
+    const axis_is_square_to_thighs: bool =
+        @abs(dot3(own_axis, normalize3(left_in_hips))) < sinRad(radFromDeg(degrees_off_square));
+    roles.hips_forward = if (axis_is_square_to_thighs) own_axis else measured_forward;
+    var forward_in_head: Vec = splat(0);
+    for (hips_seen_by_head[0..sample_count], uprightness[0..sample_count]) |hips_turn, weight| {
+        forward_in_head += rotate(hips_turn, roles.hips_forward) * splat(weight);
+    }
+    const degrees_aside: f32 = 60;
+    const is_near_the_hips_own: bool =
+        dot3(forward_in_head, roles.hips_forward) >= length3(forward_in_head) * cosRad(radFromDeg(degrees_aside));
+    roles.head_forward = if (is_near_the_hips_own) roles.hips_forward else nearestOwnAxis(forward_in_head);
+}
+
+/// `takeWithRoles`, each joint left where the capture puts it, frame by frame - what flomo's database reads, so what
+/// the tests against flomo's own numbers read.
+fn takeAsCaptured(
     gpa: Allocator,
     data: codecs.bvh.Data,
     units_per_metre: f32,
@@ -657,8 +745,39 @@ pub fn takeWithRoles(
     };
     var take: character_flow.Take = try character_flow.takeOfCapture(gpa, data, .{}, reading, take_joint_of);
     errdefer take.deinit(gpa);
-    const roles: TakeRoles = try takeRolesOf(capture_roles, take_joint_of, take.skeleton.parents);
+    var roles: TakeRoles = try takeRolesOf(capture_roles, take_joint_of, take.skeleton.parents);
+    try readForwards(gpa, take, &roles);
     return .{ .ready = .{ .take = take, .roles = roles } };
+}
+
+/// `take`'s BONES EACH OF ONE LENGTH (the plan's F15, D19): every joint but the root put at the skeleton's offset in
+/// every frame. A capture with positions on every joint lets its bones stretch - LAFAN1's knees stray up to 5 mm from
+/// their average place, itself within 2 mm of the offset - and the controller poses the skeleton by its offsets: read
+/// so, the database's toes and head are measured on the very bones the controller plays.
+fn fixBoneLengths(take: character_flow.Take) void {
+    for (0..take.frame_count) |frame| {
+        for (take.skeleton.offsets[1..], 1..) |offset, joint| {
+            take.local_positions[take.at(frame, joint)] = offset;
+        }
+    }
+}
+
+/// A CAPTURE READ AS A CHARACTER: its roles found by name (`codecs.bvh.findRoles`); then its take (`character_flow
+/// .takeOfCapture`, every joint but the fingers) at `units_per_metre` and turned from `up_axis`, a foot's end site
+/// kept where the skeleton has no toe joint; then the roles as the take's joints; then its bones made each of one
+/// length (`fixBoneLengths`). The take is the caller's (`RoledTake.deinit`).
+pub fn takeWithRoles(
+    gpa: Allocator,
+    data: codecs.bvh.Data,
+    units_per_metre: f32,
+    up_axis: codecs.bvh.UpAxis,
+) !TakeReading {
+    const reading: TakeReading = try takeAsCaptured(gpa, data, units_per_metre, up_axis);
+    switch (reading) {
+        .ready => |roled| fixBoneLengths(roled.take),
+        .missing, .not_in_chain => {},
+    }
+    return reading;
 }
 
 /// A TAKE's POSES IN THE WORLD (`posesOfTake`): every frame's global joint positions and rotations, frame-major as the
@@ -714,16 +833,25 @@ pub const AnchorPosition = struct {
     chest: f32 = 0,
 };
 
-/// WHERE THE ANCHOR's FACING COMES FROM (`AnchorSettings`): the hips' forward - their +z turned by their rotation, as
-/// flomo takes it - or the direction from the head to the right hand; each seen on the floor.
+/// WHERE THE ANCHOR's FACING COMES FROM (`AnchorSettings`): the hips' forward (`TakeRoles.hips_forward`) or the
+/// direction from the head to the right hand; each seen on the floor.
 pub const FacingSource = enum {
     hips,
     head_to_right_hand,
 };
 
+/// WHERE THE AIM COMES FROM (`anchorMotionOfTake`): flomo's three aim modes (`AimDirectionMode`) - the direction from
+/// the head to the right hand, or the head's or the hips' forward (`TakeRoles.head_forward`, `TakeRoles.hips_forward`)
+/// - each seen on the floor. A skeleton without a right hand aims with its head (the plan's 7.5).
+pub const AimSource = enum(u8) {
+    head_to_right_hand,
+    head,
+    hips,
+};
+
 /// THE ANCHOR, CONFIGURABLE (the plan's 7.6, D6): the root on the floor that root motion moves, that the hips hang
 /// from, and that the features are measured in. flomo's magic anchor and Holden's simulation bone are two of its
-/// settings (`flomo`, `holden`).
+/// settings (`flomo`, `holden`); the page of `examples/motion_matching` uses a third (`steady`).
 pub const AnchorSettings = struct {
     position: AnchorPosition = .{},
     /// Seconds of zero-phase Gaussian smoothing on the position (`gaussianSmooth`); 0 leaves it raw.
@@ -750,6 +878,20 @@ pub const AnchorSettings = struct {
         .position_smoothing_seconds = 0.5,
         .facing_smoothing_seconds = 1,
     };
+
+    /// THE ANCHOR FOR TAKES WHOSE AIM IS READ FROM `aim_from` (F21): Spine1 on the floor and the facing, each smoothed
+    /// over a quarter of a second, the root moving by the anchor's own derivative. It faces the way the aim is read:
+    /// with the hips - or, where the aim is the right hand's, as in takes with a rifle, halfway from the hips toward
+    /// it, as flomo's does. With the hand at a walker's side that half turns the anchor 40 degrees to the right, and
+    /// back and forth as the arm swings: the hips, which hang from it, shake.
+    pub fn steady(aim_from: AimSource) AnchorSettings {
+        const aims_with_the_hand: bool = aim_from == .head_to_right_hand;
+        return .{
+            .position_smoothing_seconds = 0.25,
+            .facing_share = if (aims_with_the_hand) 0.5 else 0,
+            .facing_smoothing_seconds = 0.25,
+        };
+    }
 };
 
 /// THE ANCHOR OVER A TAKE (`anchorOfTake`): where it stands at every frame, on the floor, and its yaw (`
@@ -771,7 +913,7 @@ fn facingYaw(source: FacingSource, poses: TakePoses, roles: TakeRoles, frame: us
     const right_hand: ?usize = roles.hands[1];
     const facing_from_hips: bool = source == .hips or right_hand == null;
     if (facing_from_hips) {
-        const hips_forward: Vec = rotate(poses.global_rotations[poses.at(frame, roles.hips)], vec(0, 0, 1));
+        const hips_forward: Vec = rotate(poses.global_rotations[poses.at(frame, roles.hips)], roles.hips_forward);
         const on_the_floor: Vec = vec(hips_forward[0], 0, hips_forward[2]);
         const has_a_heading: bool = length3(on_the_floor) > 1.0e-6;
         return if (has_a_heading) yawOfDirectionYUpRad(on_the_floor) else 0;
@@ -838,15 +980,6 @@ pub fn anchorOfTake(
     return .{ .positions = positions, .yaws = yaws };
 }
 
-/// WHERE THE AIM COMES FROM (`anchorMotionOfTake`): flomo's three aim modes (`AimDirectionMode`) - the direction from
-/// the head to the right hand, or the head's or the hips' forward (their +z turned by their rotation) - each seen on
-/// the floor. A skeleton without a right hand aims with its head (the plan's 7.5).
-pub const AimSource = enum {
-    head_to_right_hand,
-    head,
-    hips,
-};
-
 /// THE ANCHOR's MOTION, AND THE HIPS, TOES AND AIM SEEN FROM IT (`anchorMotionOfTake`): flomo's magic-anchor tracks
 /// (anim_database.h :1904-2375), frame by frame.
 pub const AnchorMotion = struct {
@@ -897,11 +1030,12 @@ fn aimOfPose(
 ) Vec {
     const right_hand: ?usize = roles.hands[1];
     const aims_with_the_hand: bool = source == .head_to_right_hand and right_hand != null;
-    const forward_joint: usize = if (source == .hips) roles.hips else roles.head;
     const aim: Vec = if (aims_with_the_hand)
         global_positions[right_hand.?] - global_positions[roles.head]
+    else if (source == .hips)
+        rotate(global_rotations[roles.hips], roles.hips_forward)
     else
-        rotate(global_rotations[forward_joint], vec(0, 0, 1));
+        rotate(global_rotations[roles.head], roles.head_forward);
     const on_the_floor: Vec = vec(aim[0], 0, aim[2]);
     const floor_length: f32 = length3(on_the_floor);
     const has_a_heading: bool = floor_length > 1.0e-6;
@@ -1047,6 +1181,12 @@ pub const TakePreparation = struct {
     lookahead_seconds: f32 = 0.07,
 };
 
+/// A stretch of a take's frames: from `first` up to `end`, which is not in it.
+pub const FrameRange = struct {
+    first: usize,
+    end: usize,
+};
+
 /// A TAKE PREPARED FOR THE DATABASE (`prepareTake`, the plan's 7.2): what a cursor plays - each frame's segment row -
 /// and what the feature rows are gathered from - the anchor, its motion, the head and the toes' velocities in its
 /// frame - with the skeleton and its roles. The poses are not kept: a change of feature settings gathers the rows
@@ -1065,6 +1205,8 @@ pub const PreparedTake = struct {
     toe_velocities: [2][]Vec,
     /// Each frame's segment row (`segmentRowsOfTake`), `segmentRowWidth(skeleton.jointCount())` numbers each.
     segment_rows: []f32,
+    /// The take without the binding pose it may open or close on (`framesOfMotion`; F19).
+    motion_frames: FrameRange,
 
     pub fn deinit(prepared: *PreparedTake, gpa: Allocator) void {
         prepared.skeleton.deinit(gpa);
@@ -1529,6 +1671,15 @@ pub fn frameIsLegal(
     return frame >= frames_needed_behind and frames_ahead >= frames_needed_ahead;
 }
 
+/// Whether a search may land on `frame` of `prepared`: what its features and its segment need fits around it
+/// (`frameIsLegal`), and it is motion, not a binding pose.
+fn isSearchable(prepared: PreparedTake, features: FeatureSettings, frame: usize) bool {
+    const is_motion: bool = frame >= prepared.motion_frames.first and frame < prepared.motion_frames.end;
+    const segment_seconds: f32 = prepared.preparation.segment_seconds;
+    return is_motion and
+        frameIsLegal(features, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds);
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // THE SEGMENT ROWS (MM2; the plan's 7.2 - flomo's PoseFeatures)
 // ------------------------------------------------------------------------------------------------------------------
@@ -1636,6 +1787,77 @@ pub fn segmentRowsOfTake(
     return rows;
 }
 
+/// Hands this share of the figure's height apart, or more, are held out to the sides: a T-pose's are 0.84 of it apart
+/// on Geno, an A-pose's 0.65 (its arms 45 degrees down), a standing body's 0.3 to 0.4.
+const arms_out_share: f32 = 0.6;
+/// How long the arms take to come down from a binding pose, or to go up to one.
+const arms_down_seconds: f32 = 0.5;
+
+/// The speed over which a frame counts as moving, in m/s (`Database.movingSpeed`): standing still, a body sways its
+/// spine at a tenth or two of a metre a second.
+const moving_speed: f32 = 0.3;
+
+/// Whether the body stands still at `frame` with its arms held out to the sides: `hands` further apart than
+/// `arms_out_share` of the height from its lower toe to its head, and the anchor slower than `moving_speed`.
+fn standsWithArmsOut(
+    poses: TakePoses,
+    roles: TakeRoles,
+    hands: [2]usize,
+    velocities: []const Vec,
+    frame: usize,
+) bool {
+    const left_hand: Vec = poses.global_positions[poses.at(frame, hands[0])];
+    const right_hand: Vec = poses.global_positions[poses.at(frame, hands[1])];
+    const head: Vec = poses.global_positions[poses.at(frame, roles.head)];
+    const left_toe: Vec = poses.global_positions[poses.at(frame, roles.legs[0].toe)];
+    const right_toe: Vec = poses.global_positions[poses.at(frame, roles.legs[1].toe)];
+    const height: f32 = head[1] - @min(left_toe[1], right_toe[1]);
+    const arms_are_out: bool = length3(left_hand - right_hand) > arms_out_share * height;
+    const stands_still: bool = length3(velocities[frame]) < moving_speed;
+    return arms_are_out and stands_still;
+}
+
+/// THE FRAMES OF A TAKE THAT ARE MOTION: all of them but A BINDING POSE HELD AT EITHER END (the plan's F19). A capture
+/// opens, and may close, on its actor standing still with the arms out, for a skeleton to be fitted to - every LAFAN1
+/// take for 2 to 3 s. No feature sees the arms, so a search for a standing frame lands there as readily as on a real
+/// one: with whole takes, a character that stopped stood in a T for a fifth of the time. Half a second beside the pose
+/// goes with it, while the arms come down. A take that holds its arms out from end to end, or whose hands have no
+/// name, keeps every frame.
+fn framesOfMotion(
+    poses: TakePoses,
+    roles: TakeRoles,
+    velocities: []const Vec,
+    frame_seconds: f32,
+) FrameRange {
+    const whole_take: FrameRange = .{ .first = 0, .end = poses.frame_count };
+    const left_hand: usize = roles.hands[0] orelse return whole_take;
+    const right_hand: usize = roles.hands[1] orelse return whole_take;
+    const hands: [2]usize = .{ left_hand, right_hand };
+    var first: usize = 0;
+    while (first < whole_take.end and standsWithArmsOut(poses, roles, hands, velocities, first)) {
+        first += 1;
+    }
+    const never_moves_on: bool = first == whole_take.end;
+    if (never_moves_on) {
+        return whole_take;
+    }
+    // `first` is no binding pose, so this stops at it at the latest
+    var end: usize = whole_take.end;
+    while (standsWithArmsOut(poses, roles, hands, velocities, end - 1)) {
+        end -= 1;
+    }
+    const frames_beside: usize = @ceil(arms_down_seconds / frame_seconds);
+    const opens_on_it: bool = first > 0;
+    const closes_on_it: bool = end < whole_take.end;
+    if (opens_on_it) {
+        first = @min(first + frames_beside, end);
+    }
+    if (closes_on_it) {
+        end = @max(end -| frames_beside, first);
+    }
+    return .{ .first = first, .end = end };
+}
+
 /// A TAKE PREPARED (the plan's 7.2): its poses (`posesOfTake`), its anchor (`anchorOfTake`) and that anchor's motion
 /// (`anchorMotionOfTake`), the head and the toes' velocities in the anchor's frame, and its segment rows
 /// (`segmentRowsOfTake`) - everything the database needs, and the skeleton copied; the poses are dropped. A pure
@@ -1684,6 +1906,7 @@ pub fn prepareTake(
         .head_positions = head_positions,
         .toe_velocities = .{ left_toe_velocities, right_toe_velocities },
         .segment_rows = segment_rows,
+        .motion_frames = framesOfMotion(poses, roles, motion.velocities, frame_seconds),
     };
 }
 
@@ -1699,8 +1922,18 @@ pub const TakeFrame = struct {
 pub const search_tree_children: usize = 8;
 
 /// THE BALL TREE OVER A DATABASE's SEARCH TABLE (E4, D5): zimrnum's `BallTree`, built with the table
-/// (`Database.rebuild`).
+/// (`Database.rebuild`) or by the database's owner (`TreeBuilder`).
 pub const SearchTree = zn.BallTree(search_tree_children);
+
+/// THE TREE OF A SEARCH TABLE, the same whoever builds it (`TreeBuilder`): of `search_rows`, whole rows of `width`
+/// numbers, at least one. Errors: `SearchTree.build`'s.
+pub fn searchTreeOf(
+    gpa: Allocator,
+    search_rows: []const f32,
+    width: usize,
+) zn.Error!SearchTree {
+    return SearchTree.build(gpa, search_rows, width, .{});
+}
 
 /// THE TREE OVER THE SEARCH TABLE, and the heap its searches use - so that a search allocates nothing
 /// (`Database.search`).
@@ -1708,13 +1941,20 @@ const SearchIndex = struct {
     tree: SearchTree,
     scratch: zn.BallTreeScratch,
 
-    /// The tree of `search_rows` - whole rows of `width` numbers, at least one - and the heap its searches use.
+    /// `tree`, the index's from here, and the heap its searches use. On an error the tree stays the caller's.
+    fn of(gpa: Allocator, tree: SearchTree) Allocator.Error!SearchIndex {
+        // A heap's only failure is its allocation.
+        const scratch: zn.BallTreeScratch = tree.makeScratch(gpa) catch return error.OutOfMemory;
+        return .{ .tree = tree, .scratch = scratch };
+    }
+
+    /// The tree of `search_rows` (`searchTreeOf`) and the heap its searches use.
     fn build(
         gpa: Allocator,
         search_rows: []const f32,
         width: usize,
     ) Allocator.Error!SearchIndex {
-        var tree: SearchTree = SearchTree.build(gpa, search_rows, width, .{}) catch |err| switch (err) {
+        var tree: SearchTree = searchTreeOf(gpa, search_rows, width) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.DomainError, error.ShapeMismatch, error.UnsupportedShape, error.OutOfRange => panicf(
                 @src(),
@@ -1723,9 +1963,7 @@ const SearchIndex = struct {
             ),
         };
         errdefer tree.deinit(gpa);
-        // A heap's only failure is its allocation.
-        const scratch: zn.BallTreeScratch = tree.makeScratch(gpa) catch return error.OutOfMemory;
-        return .{ .tree = tree, .scratch = scratch };
+        return .of(gpa, tree);
     }
 
     fn deinit(index: *SearchIndex, gpa: Allocator) void {
@@ -1733,6 +1971,17 @@ const SearchIndex = struct {
         index.scratch.deinit(gpa);
         index.* = undefined;
     }
+};
+
+/// WHO BUILDS A DATABASE's TREE (`Database.tree_builder`), nearly all of what a rebuild costs: 39 of the 44 ms that one
+/// 4-minute take (14,018 legal frames) takes to be added on the laptop, and in its browser two to three times that -
+/// frames that a page would miss.
+pub const TreeBuilder = enum {
+    /// `Database.rebuild`, before it returns.
+    rebuild,
+    /// The database's owner, elsewhere and later - a page in a job: it hands back the tree of `search_rows`
+    /// (`searchTreeOf`, `Database.installTree`). Until then a search reads every legal row, and answers the same.
+    owner,
 };
 
 /// HOW A DATABASE IS SEARCHED (`Database.search`): by reading every legal row - the brute force, the plan's E2, the
@@ -1762,9 +2011,11 @@ pub const SearchResult = struct {
 /// THE MOTION DATABASE (the plan's 7.2): prepared takes of one skeleton, one after the other, and - rebuilt from them
 /// whenever a take is added or the feature settings change (`rebuild`) - every frame's raw feature row, their
 /// normalisation, every row normalised, the SEARCH TABLE - the legal rows' normalised features (`frameIsLegal`), one
-/// after another, each with the take and frame it came from - and the ball tree over it (MM3, `search`).
+/// after another, each with the take and frame it came from - and the ball tree over it (MM3, `search`), which its
+/// owner may build instead (`TreeBuilder`).
 pub const Database = struct {
     features: FeatureSettings,
+    tree_builder: TreeBuilder = .rebuild,
     takes: ArrayList(PreparedTake) = .empty,
     /// Where each take's rows begin among all the rows.
     take_first_rows: ArrayList(usize) = .empty,
@@ -1773,8 +2024,12 @@ pub const Database = struct {
     normalised_rows: []f32 = &.{},
     search_rows: []f32 = &.{},
     search_frames: []TakeFrame = &.{},
-    /// The tree over the search table and its searches' heap; null while no frame is legal.
+    /// The tree over the search table and its searches' heap; null while no frame is legal, and until the owner's comes
+    /// (`TreeBuilder.owner`).
     search_index: ?SearchIndex = null,
+    /// Which search table this is: one more with each `rebuild`, so that the tree of an earlier one is told
+    /// (`installTree`).
+    table_version: u32 = 0,
 
     pub const Error = error{
         /// A take whose skeleton is not the database's - other joint names or other parents (D15: the page replaces
@@ -1789,6 +2044,38 @@ pub const Database = struct {
             count += prepared.frame_count;
         }
         return count;
+    }
+
+    /// HOW FAST THE DATABASE MOVES (D14: the stick's full deflection asks for the data's fast end): the speed, in m/s,
+    /// that `share` of its moving frames - the legal ones whose anchor goes faster than `moving_speed` - do not pass.
+    /// Frames that stand are left out, so a capture that also stands for a minute is not a slower one. Null when no
+    /// frame moves.
+    pub fn movingSpeed(
+        database: Database,
+        gpa: Allocator,
+        share: f32,
+    ) Allocator.Error!?f32 {
+        const speeds: []f32 = try gpa.alloc(f32, database.search_frames.len);
+        defer gpa.free(speeds);
+        var moving_count: usize = 0;
+        for (database.search_frames) |take_frame| {
+            const prepared: PreparedTake = database.takes.items[take_frame.take];
+            const speed: f32 = length3(prepared.motion.velocities[take_frame.frame]);
+            const moves: bool = speed > moving_speed;
+            if (moves) {
+                speeds[moving_count] = speed;
+                moving_count += 1;
+            }
+        }
+        const nothing_moves: bool = moving_count == 0;
+        if (nothing_moves) {
+            return null;
+        }
+        const moving_speeds: []f32 = speeds[0..moving_count];
+        sortSlice(f32, moving_speeds, {}, asc(f32));
+        return zn.quantileSorted(f32, moving_speeds, share) catch |err| {
+            panicf(@src(), "movingSpeed: a share of {d}, not one from 0 to 1: {s}", .{ share, @errorName(err) });
+        };
     }
 
     /// Adds `prepared`, which the database then owns, and rebuilds. On any error - a take of another skeleton
@@ -1825,9 +2112,9 @@ pub const Database = struct {
     }
 
     /// EVERY ROW BUILT AGAIN under `features`: the raw rows gathered from the prepared takes
-    /// (`writeFeatureRowsOfTake`), their normalisation, the normalised rows, the search table and its tree - each new
-    /// one made before the old is freed, so a failure leaves the database as it was. A weight or future-time change
-    /// costs this, never the poses.
+    /// (`writeFeatureRowsOfTake`), their normalisation, the normalised rows, the search table and its tree - unless the
+    /// owner builds that (`TreeBuilder`) - each new one made before the old is freed, so a failure leaves the database
+    /// as it was. A weight or future-time change costs this, never the poses.
     pub fn rebuild(
         database: *Database,
         gpa: Allocator,
@@ -1852,8 +2139,7 @@ pub const Database = struct {
         var legal_count: usize = 0;
         for (database.takes.items) |prepared| {
             for (0..prepared.frame_count) |frame| {
-                const segment_seconds: f32 = prepared.preparation.segment_seconds;
-                if (frameIsLegal(features, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds)) {
+                if (isSearchable(prepared, features, frame)) {
                     legal_count += 1;
                 }
             }
@@ -1865,8 +2151,7 @@ pub const Database = struct {
         var search_row: usize = 0;
         for (database.takes.items, database.take_first_rows.items, 0..) |prepared, first_row, take_index| {
             for (0..prepared.frame_count) |frame| {
-                const segment_seconds: f32 = prepared.preparation.segment_seconds;
-                if (!frameIsLegal(features, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds)) {
+                if (!isSearchable(prepared, features, frame)) {
                     continue;
                 }
                 const normalised_row: []const f32 = normalised_rows[(first_row + frame) * width ..][0..width];
@@ -1875,8 +2160,8 @@ pub const Database = struct {
                 search_row += 1;
             }
         }
-        const table_has_rows: bool = search_rows.len > 0;
-        const search_index: ?SearchIndex = if (table_has_rows) try SearchIndex.build(gpa, search_rows, width) else null;
+        const builds_the_tree: bool = search_rows.len > 0 and database.tree_builder == .rebuild;
+        const search_index: ?SearchIndex = if (builds_the_tree) try .build(gpa, search_rows, width) else null;
         database.freeRows(gpa);
         database.features = features;
         database.raw_rows = raw_rows;
@@ -1885,6 +2170,38 @@ pub const Database = struct {
         database.search_rows = search_rows;
         database.search_frames = search_frames;
         database.search_index = search_index;
+        database.table_version +%= 1;
+    }
+
+    /// THE TREE ITS OWNER BUILT (`TreeBuilder.owner`), the database's from here. `tree` is of the search table that
+    /// `table_version` names: the database's own version when its rows were handed over. The tree of an earlier table
+    /// is not taken - the rows it numbers are others now. Returns whether it was: a tree not taken stays the caller's,
+    /// and so on an error.
+    pub fn installTree(
+        database: *Database,
+        gpa: Allocator,
+        tree: SearchTree,
+        table_version: u32,
+    ) Allocator.Error!bool {
+        const is_of_this_table: bool = table_version == database.table_version;
+        if (!is_of_this_table) {
+            return false;
+        }
+        const width: usize = database.features.rowWidth();
+        const row_count: usize = database.search_frames.len;
+        const has_its_shape: bool = tree.dimension == width and tree.row_count == row_count;
+        assertf(has_its_shape, @src(), "installTree: a tree of {d} rows of {d}, a table of {d} rows of {d}", .{
+            tree.row_count,
+            tree.dimension,
+            row_count,
+            width,
+        });
+        const index: SearchIndex = try .of(gpa, tree);
+        if (database.search_index) |*replaced| {
+            replaced.deinit(gpa);
+        }
+        database.search_index = index;
+        return true;
     }
 
     /// The rows `rebuild` made, freed, and the tree with them.
@@ -1904,6 +2221,7 @@ pub const Database = struct {
     /// database's width (`FeatureNormalisation.normaliseRow`), every number finite; the answer the search table's row
     /// at the least squared distance - the lowest-numbered at a tie, by either method, so that the two agree to the
     /// bit - or null while no frame is legal. The tree's search borrows the database's heap: one search at a time.
+    /// While the owner's tree has not come (`TreeBuilder.owner`), `.tree` reads every row too, whatever its budget.
     pub fn search(
         database: *Database,
         query: []const f32,
@@ -1914,17 +2232,17 @@ pub const Database = struct {
         for (query, 0..) |number, column| {
             assertf(isFinite(number), @src(), "search: the query's number {d} is {d}", .{ column, number });
         }
-        const index: *SearchIndex = if (database.search_index) |*built| built else return null;
+        const no_frame_is_legal: bool = database.search_frames.len == 0;
+        if (no_frame_is_legal) {
+            return null;
+        }
         switch (options.method) {
-            .brute_force => {
-                const nearest: zn.NearestRow = zn.nearestRow(database.search_rows, width, query) catch |err| panicf(
-                    @src(),
-                    "search: the brute force over {d} rows of {d}: {s}",
-                    .{ database.search_frames.len, width, @errorName(err) },
-                );
-                return database.resultOf(nearest, database.search_frames.len);
-            },
+            .brute_force => return database.searchEveryRow(query),
             .tree => {
+                const index: *SearchIndex = if (database.search_index) |*built|
+                    built
+                else
+                    return database.searchEveryRow(query);
                 const tree_search: zn.BallTreeSearch = .{ .row_budget = options.row_budget };
                 const answer: zn.BallTreeAnswer = index.tree.nearest(query, tree_search, &index.scratch) catch |err|
                     panicf(@src(), "search: the tree over {d} rows of {d}: {s}", .{
@@ -1935,6 +2253,16 @@ pub const Database = struct {
                 return database.resultOf(answer.nearest, answer.rows_read);
             },
         }
+    }
+
+    /// THE BRUTE FORCE (E2): the row of the search table nearest `query`, every one of them read.
+    fn searchEveryRow(database: *const Database, query: []const f32) SearchResult {
+        const width: usize = database.features.rowWidth();
+        const row_count: usize = database.search_frames.len;
+        const nearest: zn.NearestRow = zn.nearestRow(database.search_rows, width, query) catch |err| {
+            panicf(@src(), "search: the brute force over {d} rows of {d}: {s}", .{ row_count, width, @errorName(err) });
+        };
+        return database.resultOf(nearest, row_count);
     }
 
     /// The search table's row `nearest` names, as a search's result.
@@ -1966,8 +2294,8 @@ pub const Database = struct {
 // A DROP READ AS A CHARACTER, AND ITS BYTES (MM2v; D2 - one take a job)
 // ------------------------------------------------------------------------------------------------------------------
 
-/// THE UNIT A DROP IS READ IN (D14): the file's own when it says (an FBX's `UnitScaleFactor`), else a figure
-/// `auto_figure_height_metres` tall (`auto`) - or one the person picks.
+/// THE UNIT A DROP IS READ IN (D14): the file's own when it says (an FBX's `UnitScaleFactor`), else the one that makes
+/// its figure, by its bones, `auto_figure_height_metres` tall (`auto`) - or one the person picks.
 pub const UnitChoice = enum(u8) {
     auto,
     metres,
@@ -1976,15 +2304,16 @@ pub const UnitChoice = enum(u8) {
     feet,
 };
 
-/// THE UP AXIS A DROP IS READ WITH (D14): the file's declared one or the guessed one (`auto`), or one picked.
+/// THE UP AXIS A DROP IS READ WITH (D14): the one the file declares, else the one its figure stands along (`auto`,
+/// `stanceOfCapture`) - or one picked.
 pub const UpChoice = enum(u8) {
     auto,
     y_up,
     z_up,
 };
 
-/// How tall `UnitChoice.auto` makes a capture whose file names no unit: its highest joint at the first frame this
-/// many metres up - flomo's and mocap_viewer's figure.
+/// How tall a person `UnitChoice.auto` takes a capture's figure for when its file names no unit, from the soles to the
+/// top of the head (`figureHeightOf`).
 pub const auto_figure_height_metres: f32 = 1.8;
 
 /// The fewest frames a dropped take may have: its motion is a difference between frames (`anchorMotionOfTake`).
@@ -2005,7 +2334,7 @@ pub const DroppedCharacter = struct {
     prepared: PreparedTake,
     units_per_metre: f32,
     up_axis: codecs.bvh.UpAxis,
-    /// Whether the file declared its up axis, rather than the reader guessing it.
+    /// Whether the file declared its up axis, rather than its poses showing it.
     up_axis_declared: bool,
 
     pub fn deinit(character: *DroppedCharacter, gpa: Allocator) void {
@@ -2057,53 +2386,92 @@ pub const DropReading = union(enum) {
     }
 };
 
-/// The highest joint's height at the first frame, in the capture's own units, among the joints `takeWithRoles` keeps
-/// - null when the capture cannot be a character (the real reading then says why) or stands no higher than the floor.
-fn heightInFileUnits(
-    gpa: Allocator,
-    data: codecs.bvh.Data,
+/// HOW A CAPTURE's FIGURE STANDS (`stanceOfCapture`), in the file's own axes and units: which axis its poses say is up,
+/// and how tall it is by its bones (`figureHeightOf`).
+const CaptureStance = struct {
     up_axis: codecs.bvh.UpAxis,
-) !?f32 {
-    var reading: TakeReading = try takeWithRoles(gpa, data, 1, up_axis);
+    figure_height: ?f32,
+};
+
+/// What share of a person's height the bones of `figureHeightOf` add up to: a thigh and a shin 0.491, the back from the
+/// hips to the chin, where a skeleton has its head's joint, 0.340 (Drillis and Contini's proportions of the body).
+const bones_share_of_height: f32 = 0.491 + 0.340;
+
+/// HOW TALL A FIGURE IS BY ITS BONES, soles to the top of the head, in its skeleton's own units: a thigh, a shin and
+/// the back from the hips up to the head, which are `bones_share_of_height` of it - null for bones with no length.
+///
+/// The same for every take of a skeleton, however its figure stands, so that takes read each in a job of its own agree
+/// on their unit (F20). By how high the head is at the first frame, flomo's rule, Geno's takes read at 81 to 92 units a
+/// metre, by the pose they begin in - and a character going from one to another had its hips 12 percent higher over the
+/// same legs.
+fn figureHeightOf(skeleton: character_flow.Skeleton, roles: TakeRoles) ?f32 {
+    var bones_length: f32 = 0;
+    for (roles.legs) |leg| {
+        const thigh_and_shin: f32 = length3(skeleton.offsets[leg.shin]) + length3(skeleton.offsets[leg.foot]);
+        bones_length += thigh_and_shin / 2.0;
+    }
+    // up the back, joint by joint; a head that does not hang from the hips is followed to the root
+    var joint: usize = roles.head;
+    while (joint != roles.hips and skeleton.parents[joint] >= 0) {
+        bones_length += length3(skeleton.offsets[joint]);
+        joint = _usize(skeleton.parents[joint]);
+    }
+    const has_a_length: bool = bones_length > 1.0e-6;
+    return if (has_a_length) bones_length / bones_share_of_height else null;
+}
+
+/// `data`'s figure measured as the file writes it - null when it cannot be a character, and the real reading then says
+/// why. UP IS THE WAY FROM THE TOES TO THE HEAD, summed over a few frames spread over the take (`pose_sample_frames`),
+/// so that a capture that starts lying down, or spends its time on the floor, reads as it should. The bones' offsets
+/// cannot say it (`codecs.bvh.guessUpAxis`): LAFAN1's own skeleton lays each bone along x, and its rotations stand it
+/// up - by its offsets it reads as z up, and its walk lies on its side.
+fn stanceOfCapture(gpa: Allocator, data: codecs.bvh.Data) !?CaptureStance {
+    const sample_count: usize = @min(data.frame_count, pose_sample_frames);
+    const has_a_first_frame: bool = sample_count > 0;
+    if (!has_a_first_frame) {
+        return null;
+    }
+    // The same capture with the sampled frames alone: `data`'s joints, copies of its rows.
+    const sampled_rows: []f32 = try gpa.alloc(f32, sample_count * data.channel_count);
+    defer gpa.free(sampled_rows);
+    for (0..sample_count) |sample| {
+        const frame: usize = sample * data.frame_count / sample_count;
+        @memcpy(sampled_rows[sample * data.channel_count ..][0..data.channel_count], data.frame(frame));
+    }
+    var sampled: codecs.bvh.Data = data;
+    sampled.frame_count = sample_count;
+    sampled.motion = sampled_rows;
+    var reading: TakeReading = try takeWithRoles(gpa, sampled, 1, .y);
     const roled: *RoledTake = switch (reading) {
         .ready => |*ready| ready,
         .missing, .not_in_chain => return null,
     };
     defer roled.deinit(gpa);
-    const take: character_flow.Take = roled.take;
-    const has_a_first_frame: bool = take.frame_count > 0;
-    if (!has_a_first_frame) {
-        return null;
+    var poses: TakePoses = try posesOfTake(gpa, roled.take);
+    defer poses.deinit(gpa);
+    const roles: TakeRoles = roled.roles;
+    var toes_to_head: Vec = splat(0);
+    for (0..sample_count) |sample| {
+        const head: Vec = poses.global_positions[poses.at(sample, roles.head)];
+        const left_toe: Vec = poses.global_positions[poses.at(sample, roles.legs[0].toe)];
+        const right_toe: Vec = poses.global_positions[poses.at(sample, roles.legs[1].toe)];
+        toes_to_head += head - (left_toe + right_toe) * splat(0.5);
     }
-    const joint_count: usize = take.skeleton.jointCount();
-    const positions: []Vec = try gpa.alloc(Vec, joint_count);
-    defer gpa.free(positions);
-    const rotations: []Quat = try gpa.alloc(Quat, joint_count);
-    defer gpa.free(rotations);
-    character_flow.forwardKinematics(
-        take.skeleton.parents,
-        take.local_positions[0..joint_count],
-        take.local_rotations[0..joint_count],
-        positions,
-        rotations,
-    );
-    var height: f32 = 0;
-    for (positions) |position| {
-        height = @max(height, position[1]);
-    }
-    const stands_above_the_floor: bool = height > 1.0e-6;
-    return if (stands_above_the_floor) height else null;
+    const head_is_up_along_z: bool = toes_to_head[2] > toes_to_head[1];
+    return .{
+        .up_axis = if (head_is_up_along_z) .z else .y,
+        .figure_height = figureHeightOf(roled.take.skeleton, roles),
+    };
 }
 
 /// How many of the capture's own units make a metre under `choice` (D14). `auto` takes the file's unit when it names
 /// one; otherwise it makes the figure `auto_figure_height_metres` tall - and reads a capture with nothing to measure
 /// in centimetres, a BVH's usual unit.
 fn unitsPerMetreOf(
-    gpa: Allocator,
     capture: codecs.bvh.DroppedCapture,
     choice: UnitChoice,
-    up_axis: codecs.bvh.UpAxis,
-) !f32 {
+    stance: ?CaptureStance,
+) f32 {
     return switch (choice) {
         .metres => 1,
         .centimetres => 100,
@@ -2113,16 +2481,28 @@ fn unitsPerMetreOf(
             if (capture.metres_per_unit) |metres_per_unit| {
                 break :auto 1 / metres_per_unit;
             }
-            const height: f32 = (try heightInFileUnits(gpa, capture.data, up_axis)) orelse break :auto 100;
-            break :auto height / auto_figure_height_metres;
+            const measured: CaptureStance = stance orelse break :auto 100;
+            const figure_height: f32 = measured.figure_height orelse break :auto 100;
+            break :auto figure_height / auto_figure_height_metres;
         },
     };
 }
 
-/// The up axis a capture is read with under `choice`.
-fn upAxisOf(capture: codecs.bvh.DroppedCapture, choice: UpChoice) codecs.bvh.UpAxis {
+/// The up axis a capture is read with under `choice`. `auto` takes the one the file declares, else the one its figure
+/// stands along; a capture with no figure to measure keeps the guess of its bones.
+fn upAxisOf(
+    capture: codecs.bvh.DroppedCapture,
+    choice: UpChoice,
+    stance: ?CaptureStance,
+) codecs.bvh.UpAxis {
     return switch (choice) {
-        .auto => capture.up_axis,
+        .auto => auto: {
+            if (capture.up_axis_declared) {
+                break :auto capture.up_axis;
+            }
+            const measured: CaptureStance = stance orelse break :auto capture.up_axis;
+            break :auto measured.up_axis;
+        },
         .y_up => .y,
         .z_up => .z,
     };
@@ -2144,8 +2524,9 @@ pub fn readDrop(gpa: Allocator, bytes: []const u8, choices: DropChoices) !DropRe
         return .{ .unreadable = .of(@errorName(err), diagnostic.line) };
     };
     defer capture.deinit();
-    const up_axis: codecs.bvh.UpAxis = upAxisOf(capture, choices.up);
-    const units_per_metre: f32 = try unitsPerMetreOf(gpa, capture, choices.units, up_axis);
+    const stance: ?CaptureStance = try stanceOfCapture(gpa, capture.data);
+    const up_axis: codecs.bvh.UpAxis = upAxisOf(capture, choices.up, stance);
+    const units_per_metre: f32 = unitsPerMetreOf(capture, choices.units, stance);
     var roled: RoledTake = switch (try takeWithRoles(gpa, capture.data, units_per_metre, up_axis)) {
         .ready => |ready| ready,
         .missing => |role| return .{ .missing = role },
@@ -2170,7 +2551,15 @@ pub fn readDrop(gpa: Allocator, bytes: []const u8, choices: DropChoices) !DropRe
 
 /// The bytes of a drop's reading begin with these (`writeDropReading`): bytes of another kind, or of a layout this
 /// reader does not know, are refused rather than read as a take. Its digit is the layout's version.
-const drop_reading_magic: []const u8 = "zimr motion matching drop 1\n";
+const drop_reading_magic: []const u8 = "zimr motion matching drop 2\n";
+
+/// The bytes of a search tree begin with these (`writeSearchTree`), for the same reasons.
+const search_tree_magic: []const u8 = "zimr motion matching tree 1\n";
+
+// WHAT A JOB HANDS ITS PAGE AS BYTES (`writeResult`, `readResult`) - a drop's reading, a search tree: its magic, then
+// every field in its declared order, each number little-endian in its own width (a `usize` in 64 bits), an enum or a
+// union's tag as its value in 32 bits, an optional as a byte saying whether it holds one, a slice as its length and
+// then its elements, the arrays of numbers in one copy.
 
 /// Whether a slice of `T` goes to bytes in one copy (`writeValue`): a number of a width every target agrees on, or a
 /// vector of them - never `usize`, whose width is the target's.
@@ -2183,15 +2572,15 @@ fn isPlainNumbers(comptime T: type) bool {
     };
 }
 
-/// One value of a drop's reading as bytes (`writeDropReading`), whatever kind of value the reading holds - and a
-/// compile error for a kind it does not, so a field the reading gains is written, or the build says why not.
+/// One value of a job's result as bytes (`writeResult`), whatever kind of value the result holds - and a compile error
+/// for a kind it does not, so a field that a result gains is written, or the build says why not.
 fn writeValue(comptime T: type, value: T, out: *Writer) Writer.Error!void {
     switch (@typeInfo(T)) {
         .void => {},
         .bool => try out.writeByte(@intFromBool(value)),
         .int => |int| {
             if (int.bits % 8 != 0) {
-                @compileError("writeDropReading: a " ++ @typeName(T) ++ " is not a whole number of bytes");
+                @compileError("writeResult: a " ++ @typeName(T) ++ " is not a whole number of bytes");
             }
             const Wire: type = if (T == usize) u64 else if (T == isize) i64 else T;
             const wire_value: Wire = value;
@@ -2199,7 +2588,7 @@ fn writeValue(comptime T: type, value: T, out: *Writer) Writer.Error!void {
         },
         .float => {
             if (T != f32) {
-                @compileError("writeDropReading: a drop's reading holds f32 numbers, not " ++ @typeName(T));
+                @compileError("writeResult: a job's result holds f32 numbers, not " ++ @typeName(T));
             }
             const bits: u32 = @bitCast(value);
             try writeValue(u32, bits, out);
@@ -2232,7 +2621,7 @@ fn writeValue(comptime T: type, value: T, out: *Writer) Writer.Error!void {
             }
         },
         .@"union" => |info| {
-            const Tag: type = info.tag_type orelse @compileError("writeDropReading: an untagged union cannot be read");
+            const Tag: type = info.tag_type orelse @compileError("writeResult: an untagged union cannot be read");
             const tag: Tag = value;
             try writeValue(Tag, tag, out);
             switch (value) {
@@ -2241,7 +2630,7 @@ fn writeValue(comptime T: type, value: T, out: *Writer) Writer.Error!void {
         },
         .pointer => |pointer| {
             if (pointer.size != .slice) {
-                @compileError("writeDropReading: a pointer means nothing in another program: " ++ @typeName(T));
+                @compileError("writeResult: a pointer means nothing in another program: " ++ @typeName(T));
             }
             try writeValue(usize, value.len, out);
             if (comptime isPlainNumbers(pointer.child)) {
@@ -2252,48 +2641,63 @@ fn writeValue(comptime T: type, value: T, out: *Writer) Writer.Error!void {
                 }
             }
         },
-        else => @compileError("writeDropReading: a drop's reading holds no " ++ @typeName(T)),
+        else => @compileError("writeResult: a job's result holds no " ++ @typeName(T)),
     }
 }
 
-/// A DROP's READING AS BYTES - what a page's job hands the page (`readDropReading` reads them back, bit for bit): the
-/// magic, then every field of the reading in its declared order - each number little-endian in its own width (a
-/// `usize` in 64 bits), an enum or a union's tag as its value in 32 bits, an optional as a byte saying whether it
-/// holds one, a slice as its length and then its elements, the arrays of numbers in one copy.
-pub fn writeDropReading(reading: DropReading, out: *Writer) Writer.Error!void {
+/// A job's result as bytes: `magic`, then `result` (`writeValue`).
+fn writeResult(
+    comptime T: type,
+    magic: []const u8,
+    result: T,
+    out: *Writer,
+) Writer.Error!void {
     comptime {
         if (native_endian != .little) {
-            @compileError("writeDropReading copies numbers as they lie in memory: a little-endian target's layout");
+            @compileError("writeResult copies numbers as they lie in memory: a little-endian target's layout");
         }
     }
-    try out.writeAll(drop_reading_magic);
-    try writeValue(DropReading, reading, out);
+    try out.writeAll(magic);
+    try writeValue(T, result, out);
 }
 
-/// THE BYTES OF A DROP's READING, being read (`readDropReading`): where the next value starts.
-const DropReadingBytes = struct {
+/// A DROP's READING AS BYTES - what the job that read the drop hands the page (`readDropReading` reads them back, bit
+/// for bit).
+pub fn writeDropReading(reading: DropReading, out: *Writer) Writer.Error!void {
+    return writeResult(DropReading, drop_reading_magic, reading, out);
+}
+
+/// A SEARCH TREE AS BYTES - what the job that built it (`TreeBuilder.owner`) hands the page (`readSearchTree` reads
+/// them back, bit for bit).
+pub fn writeSearchTree(tree: SearchTree, out: *Writer) Writer.Error!void {
+    return writeResult(SearchTree, search_tree_magic, tree, out);
+}
+
+/// THE BYTES OF A JOB's RESULT, being read (`readResult`): where the next value starts.
+const ResultBytes = struct {
     bytes: []const u8,
     next: usize = 0,
 
-    /// The next `count` bytes - `error.MalformedDropReading` past the end.
-    fn take(cursor: *DropReadingBytes, count: usize) error{MalformedDropReading}![]const u8 {
+    /// The next `count` bytes - `error.MalformedBytes` past the end.
+    fn take(cursor: *ResultBytes, count: usize) error{MalformedBytes}![]const u8 {
         const bytes_left: usize = cursor.bytes.len - cursor.next;
         const has_them: bool = count <= bytes_left;
         if (!has_them) {
-            return error.MalformedDropReading;
+            return error.MalformedBytes;
         }
         const taken: []const u8 = cursor.bytes[cursor.next..][0..count];
         cursor.next += count;
         return taken;
     }
 
-    fn bytesLeft(cursor: DropReadingBytes) usize {
+    fn bytesLeft(cursor: ResultBytes) usize {
         return cursor.bytes.len - cursor.next;
     }
 };
 
-/// Why reading a drop's reading back fails: no memory, or bytes `writeDropReading` did not write.
-pub const DropReadingError = Allocator.Error || error{MalformedDropReading};
+/// Why a job's result is not read back (`readDropReading`, `readSearchTree`): no memory, or bytes that its writer did
+/// not write.
+pub const ReadBackError = Allocator.Error || error{MalformedBytes};
 
 /// What `readValue` allocated for a value, freed: a value read only in part is freed as far as it was read.
 fn freeValue(comptime T: type, gpa: Allocator, value: T) void {
@@ -2330,13 +2734,13 @@ fn freeValue(comptime T: type, gpa: Allocator, value: T) void {
     }
 }
 
-/// One value of a drop's reading read back (`readDropReading`), as `writeValue` wrote it; every slice allocated from
-/// `gpa`. On an error nothing read is kept.
+/// One value of a job's result read back (`readResult`), as `writeValue` wrote it; every slice allocated from `gpa`. On
+/// an error nothing read is kept.
 fn readValue(
     comptime T: type,
     gpa: Allocator,
-    cursor: *DropReadingBytes,
-) DropReadingError!T {
+    cursor: *ResultBytes,
+) ReadBackError!T {
     switch (@typeInfo(T)) {
         .void => return {},
         .bool => {
@@ -2344,7 +2748,7 @@ fn readValue(
             return switch (byte) {
                 0 => false,
                 1 => true,
-                else => error.MalformedDropReading,
+                else => error.MalformedBytes,
             };
         },
         .int => {
@@ -2353,7 +2757,7 @@ fn readValue(
             const wire_value: Wire = readInt(Wire, wire_bytes[0..@sizeOf(Wire)], .little);
             const fits: bool = wire_value <= maxInt(T);
             if (!fits) {
-                return error.MalformedDropReading;
+                return error.MalformedBytes;
             }
             return @intCast(wire_value);
         },
@@ -2370,7 +2774,7 @@ fn readValue(
         },
         .@"enum" => {
             const tag_value: u32 = try readValue(u32, gpa, cursor);
-            return enumFromInt(T, tag_value) orelse error.MalformedDropReading;
+            return enumFromInt(T, tag_value) orelse error.MalformedBytes;
         },
         .optional => |optional| {
             const holds_a_value: bool = try readValue(bool, gpa, cursor);
@@ -2411,7 +2815,7 @@ fn readValue(
             return result;
         },
         .@"union" => |info| {
-            const Tag: type = info.tag_type orelse @compileError("readDropReading: an untagged union cannot be read");
+            const Tag: type = info.tag_type orelse @compileError("readResult: an untagged union cannot be read");
             const tag: Tag = try readValue(Tag, gpa, cursor);
             switch (tag) {
                 inline else => |known_tag| {
@@ -2428,7 +2832,7 @@ fn readValue(
             const element_bytes: usize = if (comptime isPlainNumbers(pointer.child)) @sizeOf(pointer.child) else 1;
             const fits_in_the_bytes_left: bool = element_count <= cursor.bytesLeft() / element_bytes;
             if (!fits_in_the_bytes_left) {
-                return error.MalformedDropReading;
+                return error.MalformedBytes;
             }
             const elements: []pointer.child = try gpa.alloc(pointer.child, element_count);
             var elements_read: usize = 0;
@@ -2450,27 +2854,52 @@ fn readValue(
             }
             return elements;
         },
-        else => @compileError("readDropReading: a drop's reading holds no " ++ @typeName(T)),
+        else => @compileError("readResult: a job's result holds no " ++ @typeName(T)),
     }
+}
+
+/// A job's result read back from the bytes `writeResult` wrote with `magic`, every slice allocated from `gpa`. Bytes of
+/// another kind, cut short or running on past the result are `error.MalformedBytes`, and nothing is kept.
+fn readResult(
+    comptime T: type,
+    gpa: Allocator,
+    magic: []const u8,
+    bytes: []const u8,
+) ReadBackError!T {
+    var cursor: ResultBytes = .{ .bytes = bytes };
+    const first_bytes: []const u8 = try cursor.take(magic.len);
+    const is_this_kind: bool = eql(u8, first_bytes, magic);
+    if (!is_this_kind) {
+        return error.MalformedBytes;
+    }
+    const result: T = try readValue(T, gpa, &cursor);
+    const every_byte_is_read: bool = cursor.bytesLeft() == 0;
+    if (!every_byte_is_read) {
+        freeValue(T, gpa, result);
+        return error.MalformedBytes;
+    }
+    return result;
 }
 
 /// A DROP's READING READ BACK from the bytes `writeDropReading` wrote - in a page, the result of the job that read the
 /// drop. Every array is allocated from `gpa` (`DropReading.deinit`). Bytes of another kind, cut short or running on
-/// past the reading are `error.MalformedDropReading`, and nothing is kept.
-pub fn readDropReading(gpa: Allocator, bytes: []const u8) DropReadingError!DropReading {
-    var cursor: DropReadingBytes = .{ .bytes = bytes };
-    const magic: []const u8 = try cursor.take(drop_reading_magic.len);
-    const is_a_drop_reading: bool = eql(u8, magic, drop_reading_magic);
-    if (!is_a_drop_reading) {
-        return error.MalformedDropReading;
+/// past the reading are `error.MalformedBytes`, and nothing is kept.
+pub fn readDropReading(gpa: Allocator, bytes: []const u8) ReadBackError!DropReading {
+    return readResult(DropReading, gpa, drop_reading_magic, bytes);
+}
+
+/// A SEARCH TREE READ BACK from the bytes `writeSearchTree` wrote - in a page, the result of the job that built it -
+/// for `Database.installTree`. Its arrays are allocated from `gpa` (`SearchTree.deinit`). Bytes of another kind, cut
+/// short, running on past the tree, or of a tree that points outside itself or its table (`zn.BallTree(K).isWhole`: a
+/// search follows it without a look) are `error.MalformedBytes`, and nothing is kept.
+pub fn readSearchTree(gpa: Allocator, bytes: []const u8) ReadBackError!SearchTree {
+    var tree: SearchTree = try readResult(SearchTree, gpa, search_tree_magic, bytes);
+    const can_be_searched: bool = tree.isWhole();
+    if (!can_be_searched) {
+        tree.deinit(gpa);
+        return error.MalformedBytes;
     }
-    var reading: DropReading = try readValue(DropReading, gpa, &cursor);
-    const every_byte_is_read: bool = cursor.bytesLeft() == 0;
-    if (!every_byte_is_read) {
-        reading.deinit(gpa);
-        return error.MalformedDropReading;
-    }
-    return reading;
+    return tree;
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -3656,12 +4085,50 @@ const assets = @import("assets");
 const report = @import("test_report.zig");
 
 /// LAFAN1's walk on Geno (`assets/lafan1/walk1_subject2.bvh`), read as a dropped capture and made a take with its
-/// roles, in centimetres and y up as flomo read it.
+/// roles, in centimetres and y up as flomo read it - each joint where the capture puts it, as flomo's database has it,
+/// so that flomo's own numbers can be asked for closely (`takeAsCaptured`).
 fn testWalkTake(gpa: Allocator) !RoledTake {
     var capture: codecs.bvh.DroppedCapture = try codecs.bvh.readDroppedCapture(gpa, assets.walk_bvh.bytes(), null);
     defer capture.deinit();
-    const reading: TakeReading = try takeWithRoles(gpa, capture.data, 100, .y);
+    const reading: TakeReading = try takeAsCaptured(gpa, capture.data, 100, .y);
     return reading.ready;
+}
+
+/// A capture's bytes read as a drop and made a take with its roles, `units_per_metre` of its units a metre, y up.
+fn testRoledTakeOf(gpa: Allocator, bytes: []const u8, units_per_metre: f32) !RoledTake {
+    var capture: codecs.bvh.DroppedCapture = try codecs.bvh.readDroppedCapture(gpa, bytes, null);
+    defer capture.deinit();
+    const reading: TakeReading = try takeWithRoles(gpa, capture.data, units_per_metre, .y);
+    return reading.ready;
+}
+
+/// Whether two slices hold the same bits.
+fn testSameBits(comptime T: type, left: []const T, right: []const T) bool {
+    return eql(u8, sliceAsBytes(left), sliceAsBytes(right));
+}
+
+test "a capture read as a character has bones of one length: its joints at their offsets, its root and turns kept" {
+    const gpa: Allocator = testing_allocator;
+    var as_captured: RoledTake = try testWalkTake(gpa);
+    defer as_captured.deinit(gpa);
+    var character: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
+    defer character.deinit(gpa);
+    const captured: character_flow.Take = as_captured.take;
+    const fixed: character_flow.Take = character.take;
+    try expect(testSameBits(Quat, captured.local_rotations, fixed.local_rotations));
+    try expect(testSameBits(Vec, captured.skeleton.offsets, fixed.skeleton.offsets));
+    var largest_stretch: f32 = 0;
+    for (0..fixed.frame_count) |frame| {
+        const root: usize = fixed.at(frame, 0);
+        try expectEqual(captured.local_positions[root], fixed.local_positions[root]);
+        for (fixed.skeleton.offsets[1..], 1..) |offset, joint| {
+            const at: usize = fixed.at(frame, joint);
+            try expectEqual(offset, fixed.local_positions[at]);
+            largest_stretch = @max(largest_stretch, length3(captured.local_positions[at] - offset));
+        }
+    }
+    // the capture did stretch its bones, by millimetres: 2.7 mm at a knee
+    try expect(largest_stretch > 2.0e-3 and largest_stretch < 4.0e-3);
 }
 
 /// The index, among the dump's joints (`joint_names`, one a line), of the joint named `name`.
@@ -3760,6 +4227,34 @@ test "the FLOMO anchor on the walk is flomo's magic anchor: Spine1 on the floor,
     }
     try expect(largest_position_gap < 1.0e-4);
     try expect(largest_yaw_gap < 1.0e-4);
+}
+
+test "the steady anchor faces the way the aim is read: with the hips, or halfway from them to the right hand (F21)" {
+    const gpa: Allocator = testing_allocator;
+    var roled: RoledTake = try testWalkTake(gpa);
+    defer roled.deinit(gpa);
+    var poses: TakePoses = try posesOfTake(gpa, roled.take);
+    defer poses.deinit(gpa);
+    const roles: TakeRoles = roled.roles;
+    const frame_seconds: f32 = roled.take.frame_seconds;
+    var with_the_hips: AnchorTrack = try anchorOfTake(gpa, poses, roles, .steady(.hips), frame_seconds);
+    defer with_the_hips.deinit(gpa);
+    var toward_the_hand: AnchorTrack = try anchorOfTake(gpa, poses, roles, .steady(.head_to_right_hand), frame_seconds);
+    defer toward_the_hand.deinit(gpa);
+    const most_degrees_from_the_hips: f32 = 3;
+    const most_from_the_hips: f32 = radFromDeg(most_degrees_from_the_hips);
+    var summed_toward_the_hand: f32 = 0;
+    for (with_the_hips.yaws, toward_the_hand.yaws, 0..) |yaw_with_the_hips, yaw_toward_the_hand, frame| {
+        // the way Geno's hips face: their +z, seen on the floor
+        const hips_forward: Vec = rotate(poses.global_rotations[poses.at(frame, roles.hips)], vec(0, 0, 1));
+        const hips_yaw: f32 = yawOfDirectionYUpRad(vec(hips_forward[0], 0, hips_forward[2]));
+        try expect(@abs(wrapAngleRad(yaw_with_the_hips - hips_yaw)) < most_from_the_hips);
+        summed_toward_the_hand += wrapAngleRad(yaw_toward_the_hand - hips_yaw);
+    }
+    // a walker's right hand hangs at its side: half the way toward it is some 40 degrees to the right, a negative yaw
+    const mean_degrees_toward_the_hand: f32 = degFromRad(summed_toward_the_hand / _f32(poses.frame_count));
+    try expect(mean_degrees_toward_the_hand < -30);
+    try expect(mean_degrees_toward_the_hand > -45);
 }
 
 test "the anchor's facing smoothed as a direction: a spin in place keeps its heading through half a turn and back" {
@@ -4201,14 +4696,6 @@ test "a segment row with no lookahead is the frame's own pose: its rotations, th
     }
 }
 
-/// A capture's bytes read as a drop and made a take with its roles, in centimetres and y up.
-fn testRoledTakeOf(gpa: Allocator, bytes: []const u8, units_per_metre: f32) !RoledTake {
-    var capture: codecs.bvh.DroppedCapture = try codecs.bvh.readDroppedCapture(gpa, bytes, null);
-    defer capture.deinit();
-    const reading: TakeReading = try takeWithRoles(gpa, capture.data, units_per_metre, .y);
-    return reading.ready;
-}
-
 /// `bytes` read, prepared and added to `database`.
 fn testAddTake(gpa: Allocator, database: *Database, bytes: []const u8) !void {
     var roled: RoledTake = try testRoledTakeOf(gpa, bytes, 100);
@@ -4238,13 +4725,19 @@ test "the database of the walk and the aiming cut: each take's own rows, normali
         defer gpa.free(own_rows);
         try expect(eql(f32, own_rows, database.raw_rows[first_row * width ..][0 .. prepared.frame_count * width]));
     }
-    // the search table: every legal frame of each take, in order, its normalised row bit for bit
+    // The search table: every legal frame of each take, in order, its normalised row bit for bit - but the walk's
+    // binding pose (F19). It opens on a T-pose, its hands 0.83 of its height apart, which come within 0.6 of it at
+    // frame 34; half a second more goes with it.
+    const walk_moves_from: usize = 34 + 30;
     var expected_count: usize = 0;
     var search_row: usize = 0;
     for (database.takes.items, database.take_first_rows.items, 0..) |prepared, first_row, take_index| {
         for (0..prepared.frame_count) |frame| {
             const segment_seconds: f32 = prepared.preparation.segment_seconds;
-            if (!frameIsLegal(settings, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds)) {
+            const is_the_binding_pose: bool = take_index == 0 and frame < walk_moves_from;
+            const is_legal: bool =
+                frameIsLegal(settings, segment_seconds, frame, prepared.frame_count, prepared.frame_seconds);
+            if (is_the_binding_pose or !is_legal) {
                 continue;
             }
             expected_count += 1;
@@ -4256,7 +4749,7 @@ test "the database of the walk and the aiming cut: each take's own rows, normali
         }
     }
     try expectEqual(expected_count, database.search_frames.len);
-    try expect(database.search_frames[0].take == 0 and database.search_frames[0].frame == 6);
+    try expect(database.search_frames[0].take == 0 and database.search_frames[0].frame == walk_moves_from);
     // every number finite
     for ([_][]const f32{ database.raw_rows, database.normalised_rows, database.search_rows }) |numbers| {
         for (numbers) |number| {
@@ -4294,6 +4787,113 @@ test "a weight and future-time change rebuilds the database bit for bit as a fre
     try expectEqual(@as(u32, 1139), last.frame);
 }
 
+test "the data's fast end is its moving frames': the share asked lies under it, and a take that only stands leaves it" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    try testAddTake(gpa, &database, assets.walk_bvh.bytes());
+    const share: f32 = 0.95;
+    const fast_speed: f32 = (try database.movingSpeed(gpa, share)).?;
+    var moving_count: usize = 0;
+    var under_count: usize = 0;
+    for (database.search_frames) |take_frame| {
+        const speed: f32 = length3(database.takes.items[0].motion.velocities[take_frame.frame]);
+        if (speed > 0.3) {
+            moving_count += 1;
+            if (speed <= fast_speed) {
+                under_count += 1;
+            }
+        }
+    }
+    const share_under: f32 = _f32(under_count) / _f32(moving_count);
+    try expect(@abs(share_under - share) < 0.01);
+    // the walk's first frame held for its 20 s, as a second take: a stand, which is no slower a walk
+    var standing: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
+    defer standing.deinit(gpa);
+    const joint_count: usize = standing.take.skeleton.jointCount();
+    for (1..standing.take.frame_count) |frame| {
+        const first: usize = standing.take.at(frame, 0);
+        @memcpy(standing.take.local_positions[first..][0..joint_count], standing.take.local_positions[0..joint_count]);
+        @memcpy(standing.take.local_rotations[first..][0..joint_count], standing.take.local_rotations[0..joint_count]);
+    }
+    var standing_only: Database = .{ .features = .{} };
+    defer standing_only.deinit(gpa);
+    for ([_]*Database{ &database, &standing_only }) |destination| {
+        var prepared: PreparedTake = try prepareTake(gpa, standing.take, standing.roles, .{});
+        destination.addTake(gpa, prepared) catch |err| {
+            prepared.deinit(gpa);
+            return err;
+        };
+    }
+    try expectEqual(fast_speed, (try database.movingSpeed(gpa, share)).?);
+    try expectEqual(@as(?f32, null), try standing_only.movingSpeed(gpa, share));
+}
+
+test "a binding pose at a take's ends is not searched: the walk with a T-pose held before it and after it" {
+    const gpa: Allocator = testing_allocator;
+    var walk: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
+    defer walk.deinit(gpa);
+    var stance: RoledTake = try testRoledTakeOf(gpa, assets.lafan1_geno_stance.bytes(), 100);
+    defer stance.deinit(gpa);
+    const take: character_flow.Take = walk.take;
+    const joint_count: usize = take.skeleton.jointCount();
+    try expectEqual(joint_count, stance.take.skeleton.jointCount());
+    // the T-pose - every joint's turn but the root's - over the first 90 frames and the last 60, the root still
+    const t_pose: []const Quat = stance.take.local_rotations[1..joint_count];
+    const opening: FrameRange = .{ .first = 0, .end = 90 };
+    const closing: FrameRange = .{ .first = 1140, .end = 1200 };
+    for ([_]FrameRange{ opening, closing }, [_]usize{ 90, 1139 }) |held, walked_frame| {
+        const walked: usize = take.at(walked_frame, 0);
+        for (held.first..held.end) |frame| {
+            const first: usize = take.at(frame, 0);
+            take.local_positions[first] = take.local_positions[walked];
+            take.local_rotations[first] = take.local_rotations[walked];
+            @memcpy(take.local_rotations[first + 1 ..][0..t_pose.len], t_pose);
+        }
+    }
+    var prepared: PreparedTake = try prepareTake(gpa, take, walk.roles, .{});
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    database.addTake(gpa, prepared) catch |err| {
+        prepared.deinit(gpa);
+        return err;
+    };
+    // half a second beside each goes with it; what is left, frames 120 to 1109, is all legal
+    try expectEqual(@as(usize, 1110 - 120), database.search_frames.len);
+    try expectEqual(TakeFrame{ .take = 0, .frame = 120 }, database.search_frames[0]);
+    try expectEqual(TakeFrame{ .take = 0, .frame = 1109 }, database.search_frames[database.search_frames.len - 1]);
+}
+
+test "arms held out by a body that moves are motion, and stay searched: the run, its first second in the T-pose" {
+    const gpa: Allocator = testing_allocator;
+    var run: RoledTake = try testRoledTakeOf(gpa, assets.run_bvh.bytes(), 100);
+    defer run.deinit(gpa);
+    var stance: RoledTake = try testRoledTakeOf(gpa, assets.lafan1_geno_stance.bytes(), 100);
+    defer stance.deinit(gpa);
+    const t_pose: []const Quat = stance.take.local_rotations[1..run.take.skeleton.jointCount()];
+    // the run from the first frame that keeps moving for a second
+    var whole: PreparedTake = try prepareTake(gpa, run.take, run.roles, .{});
+    defer whole.deinit(gpa);
+    var moving_frames: usize = 0;
+    var frame: usize = 0;
+    while (moving_frames < 60) : (frame += 1) {
+        const moves: bool = length3(whole.motion.velocities[frame]) > 0.5;
+        moving_frames = if (moves) moving_frames + 1 else 0;
+    }
+    const first_row: usize = run.take.at(frame - 60, 0);
+    var from_there: character_flow.Take = run.take;
+    from_there.local_positions = run.take.local_positions[first_row..];
+    from_there.local_rotations = run.take.local_rotations[first_row..];
+    from_there.frame_count = run.take.frame_count - (frame - 60);
+    for (0..60) |held_frame| {
+        const first: usize = from_there.at(held_frame, 0);
+        @memcpy(from_there.local_rotations[first + 1 ..][0..t_pose.len], t_pose);
+    }
+    var prepared: PreparedTake = try prepareTake(gpa, from_there, run.roles, .{});
+    defer prepared.deinit(gpa);
+    try expectEqual(FrameRange{ .first = 0, .end = from_there.frame_count }, prepared.motion_frames);
+}
+
 test "a take of another skeleton is refused, and stays the caller's to free" {
     const gpa: Allocator = testing_allocator;
     var database: Database = .{ .features = .{} };
@@ -4325,29 +4925,33 @@ test "a database out of memory for a rebuild hands the take back and stays as it
     try expectEqual(@as(usize, 0), database.rowCount());
 }
 
-/// The walk's BVH cut to its first `frame_count` frames: its hierarchy, a frame count saying so, its frame time, and
-/// that many lines of motion.
-fn testWalkCut(gpa: Allocator, frame_count: usize) ![]u8 {
+/// `frame_count` frames of the walk's BVH from `first_frame` on: its hierarchy, a frame count saying so, its frame
+/// time, and those lines of motion.
+fn testWalkFrames(gpa: Allocator, first_frame: usize, frame_count: usize) ![]u8 {
     const walk: []const u8 = assets.walk_bvh.bytes();
     const frames_line: usize = indexOf(u8, walk, "Frames:") orelse return error.NoMotion;
     const frame_time_line: usize = indexOf(u8, walk, "Frame Time:") orelse return error.NoMotion;
-    const first_motion_line: usize = frame_time_line + 1 + (findScalar(u8, walk[frame_time_line..], '\n') orelse
+    const motion_lines: usize = frame_time_line + 1 + (findScalar(u8, walk[frame_time_line..], '\n') orelse
         return error.NoMotion);
-    var motion_end: usize = first_motion_line;
+    var cut_start: usize = motion_lines;
+    for (0..first_frame) |_| {
+        cut_start += 1 + (findScalar(u8, walk[cut_start..], '\n') orelse return error.NoMotion);
+    }
+    var cut_end: usize = cut_start;
     for (0..frame_count) |_| {
-        motion_end += 1 + (findScalar(u8, walk[motion_end..], '\n') orelse return error.NoMotion);
+        cut_end += 1 + (findScalar(u8, walk[cut_end..], '\n') orelse return error.NoMotion);
     }
     return allocPrint(gpa, "{s}Frames: {d}\n{s}{s}", .{
         walk[0..frames_line],
         frame_count,
-        walk[frame_time_line..first_motion_line],
-        walk[first_motion_line..motion_end],
+        walk[frame_time_line..motion_lines],
+        walk[cut_start..cut_end],
     });
 }
 
-/// Whether two slices hold the same bits.
-fn testSameBits(comptime T: type, left: []const T, right: []const T) bool {
-    return eql(u8, sliceAsBytes(left), sliceAsBytes(right));
+/// The walk's BVH cut to its first `frame_count` frames.
+fn testWalkCut(gpa: Allocator, frame_count: usize) ![]u8 {
+    return testWalkFrames(gpa, 0, frame_count);
 }
 
 /// Expects two skeletons to be the same, bit for bit.
@@ -4377,6 +4981,7 @@ fn testExpectSamePreparedTake(left: PreparedTake, right: PreparedTake) !void {
     try expectEqual(left.frame_count, right.frame_count);
     try expectEqual(@as(u32, @bitCast(left.frame_seconds)), @as(u32, @bitCast(right.frame_seconds)));
     try expectEqual(left.preparation, right.preparation);
+    try expectEqual(left.motion_frames, right.motion_frames);
     try expect(testSameBits(Vec, left.anchor.positions, right.anchor.positions));
     try expect(testSameBits(f32, left.anchor.yaws, right.anchor.yaws));
     try expect(testSameBits(Vec, left.motion.velocities, right.motion.velocities));
@@ -4433,41 +5038,169 @@ fn testDropReadingBytes(gpa: Allocator, reading: DropReading) ![]u8 {
     return allocating.toOwnedSlice();
 }
 
-test "a drop read as a character: the walk's highest joint 1.8 m up at its first frame, y up as guessed" {
+test "a drop read as a character: y up as it stands, and in centimetres, which its bones tell within a twentieth" {
     const gpa: Allocator = testing_allocator;
     var reading: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{});
     defer reading.deinit(gpa);
     const character: DroppedCharacter = reading.character;
     try expectEqual(codecs.bvh.UpAxis.y, character.up_axis);
     try expect(!character.up_axis_declared);
-    const take: character_flow.Take = character.roled.take;
-    const joint_count: usize = take.skeleton.jointCount();
-    const positions: []Vec = try gpa.alloc(Vec, joint_count);
-    defer gpa.free(positions);
-    const rotations: []Quat = try gpa.alloc(Quat, joint_count);
-    defer gpa.free(rotations);
-    character_flow.forwardKinematics(
-        take.skeleton.parents,
-        take.local_positions[0..joint_count],
-        take.local_rotations[0..joint_count],
-        positions,
-        rotations,
-    );
-    var height: f32 = 0;
-    for (positions) |position| {
-        height = @max(height, position[1]);
-    }
-    try expect(@abs(height - auto_figure_height_metres) < 1.0e-5);
-    // The walk is in centimetres: Geno's head joint, its highest without end sites, stands a little under 1.8 m.
-    try expect(character.units_per_metre > 80 and character.units_per_metre < 100);
+    try expect(@abs(character.units_per_metre - 100) < 5);
 }
 
-test "a drop read in centimetres is the take flomo's walk dump was made from, prepared as the database prepares it" {
+test "takes of one skeleton read in one unit, whatever pose each begins in: the walk, from its T-pose and from later" {
+    const gpa: Allocator = testing_allocator;
+    var whole: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{});
+    defer whole.deinit(gpa);
+    const first_frames = [_]usize{ 300, 450, 700 };
+    var lowest_head: f32 = floatMax(f32);
+    for (first_frames) |first_frame| {
+        const later_cut: []u8 = try testWalkFrames(gpa, first_frame, 60);
+        defer gpa.free(later_cut);
+        var later: DropReading = try readDrop(gpa, later_cut, .{});
+        defer later.deinit(gpa);
+        try expectEqual(whole.character.units_per_metre, later.character.units_per_metre);
+        lowest_head = @min(lowest_head, later.character.prepared.head_positions[0][1]);
+    }
+    // the cuts do begin in lower poses than the whole take: a unit read from the first pose would differ
+    try expect(whole.character.prepared.head_positions[0][1] > lowest_head + 0.02);
+}
+
+/// LAFAN1's walk1 by subject 5, its first 8 frames, on LAFAN1's own skeleton: each bone along x, stood up by the
+/// rotations (the fixtures' README). In centimetres and y up.
+const own_skeleton_bvh: []const u8 = @embedFile("tests/fixtures/motion_matching/walk1_subject5_cut.bvh");
+
+/// A y-up BVH's text as the z-up BVH of the same motion, the caller's to free: every vector (x, y, z) become
+/// (x, -z, y), and every turn about y become one about z, about z one about -y. Channels are renamed and numbers
+/// negated, so no number is rounded.
+fn testTurnedZUp(gpa: Allocator, y_up_bytes: []const u8) ![]u8 {
+    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, y_up_bytes, null);
+    defer capture.deinit();
+    const arena: Allocator = capture.arena.allocator();
+    const joints: []codecs.bvh.Joint = try arena.dupe(codecs.bvh.Joint, capture.joints);
+    const motion: []f32 = try arena.dupe(f32, capture.motion);
+    var column: usize = 0;
+    for (joints) |*joint| {
+        const y_up_offset: [3]f32 = joint.offset;
+        joint.offset = .{ y_up_offset[0], -y_up_offset[2], y_up_offset[1] };
+        const channels: []codecs.bvh.Channel = try arena.dupe(codecs.bvh.Channel, joint.channels);
+        for (channels) |*channel| {
+            const goes_to_minus_y: bool = channel.* == .z_position or channel.* == .z_rotation;
+            if (goes_to_minus_y) {
+                for (0..capture.frame_count) |frame| {
+                    motion[frame * capture.channel_count + column] *= -1;
+                }
+            }
+            channel.* = switch (channel.*) {
+                .x_position => .x_position,
+                .y_position => .z_position,
+                .z_position => .y_position,
+                .x_rotation => .x_rotation,
+                .y_rotation => .z_rotation,
+                .z_rotation => .y_rotation,
+            };
+            column += 1;
+        }
+        joint.channels = channels;
+    }
+    capture.joints = joints;
+    capture.motion = motion;
+    return codecs.bvh.encode(gpa, capture);
+}
+
+test "a drop's up axis is the way its figure stands: LAFAN1's own skeleton, its bones along x, y up and turned z up" {
+    const gpa: Allocator = testing_allocator;
+    var reading: DropReading = try readDrop(gpa, own_skeleton_bvh, .{});
+    defer reading.deinit(gpa);
+    const character: DroppedCharacter = reading.character;
+    try expectEqual(codecs.bvh.UpAxis.y, character.up_axis);
+    // in centimetres: its bones tell the unit within a twentieth, though they lie along x
+    try expect(@abs(character.units_per_metre - 100) < 5);
+    const z_up_bytes: []u8 = try testTurnedZUp(gpa, own_skeleton_bvh);
+    defer gpa.free(z_up_bytes);
+    var z_up_reading: DropReading = try readDrop(gpa, z_up_bytes, .{});
+    defer z_up_reading.deinit(gpa);
+    const z_up_character: DroppedCharacter = z_up_reading.character;
+    try expectEqual(codecs.bvh.UpAxis.z, z_up_character.up_axis);
+    try expect(@abs(z_up_character.units_per_metre - character.units_per_metre) < 1.0e-3);
+    try expectEqual(character.roled.roles, z_up_character.roled.roles);
+    // the same motion, whichever way the file had up
+    var poses: TakePoses = try posesOfTake(gpa, character.roled.take);
+    defer poses.deinit(gpa);
+    var z_up_poses: TakePoses = try posesOfTake(gpa, z_up_character.roled.take);
+    defer z_up_poses.deinit(gpa);
+    try expectEqual(poses.global_positions.len, z_up_poses.global_positions.len);
+    for (poses.global_positions, z_up_poses.global_positions) |position, z_up_position| {
+        try expect(length3(position - z_up_position) < 1.0e-4);
+    }
+}
+
+test "the body's forward is read from its bones: +z on Geno, as in flomo; on LAFAN1's own skeleton, with the feet" {
+    const gpa: Allocator = testing_allocator;
+    var walk: RoledTake = try testWalkTake(gpa);
+    defer walk.deinit(gpa);
+    try expectEqual(vec(0, 0, 1), walk.roles.hips_forward);
+    try expectEqual(vec(0, 0, 1), walk.roles.head_forward);
+    var own_skeleton: RoledTake = try testRoledTakeOf(gpa, own_skeleton_bvh, 100);
+    defer own_skeleton.deinit(gpa);
+    const roles: TakeRoles = own_skeleton.roles;
+    var poses: TakePoses = try posesOfTake(gpa, own_skeleton.take);
+    defer poses.deinit(gpa);
+    const degrees_from_the_feet: f32 = 25;
+    const most_from_the_feet: f32 = radFromDeg(degrees_from_the_feet);
+    for (0..poses.frame_count) |frame| {
+        // where the feet point, each from its ankle to its toe: a direction `readForwards` never looks at
+        var feet_forward: Vec = splat(0);
+        for (roles.legs) |leg| {
+            feet_forward += poses.global_positions[poses.at(frame, leg.toe)];
+            feet_forward -= poses.global_positions[poses.at(frame, leg.foot)];
+        }
+        feet_forward[1] = 0;
+        for ([_]AimSource{ .hips, .head }) |source| {
+            const forward: Vec = aimDirection(source, poses, roles, frame);
+            try expect(@abs(signedAngleAboutYUpRad(feet_forward, forward)) < most_from_the_feet);
+        }
+        const hips_yaw: f32 = facingYaw(.hips, poses, roles, frame);
+        const facing: Vec = vec(sinRad(hips_yaw), 0, cosRad(hips_yaw));
+        try expect(@abs(signedAngleAboutYUpRad(feet_forward, facing)) < most_from_the_feet);
+    }
+}
+
+test "a drop that starts lying down keeps its up axis: the walk, laid flat for the first third of its frames" {
+    const gpa: Allocator = testing_allocator;
+    const walk_cut: []u8 = try testWalkCut(gpa, 90);
+    defer gpa.free(walk_cut);
+    var capture: codecs.bvh.Data = try codecs.bvh.parse(gpa, walk_cut, null);
+    defer capture.deinit();
+    const hips_channels = [_]codecs.bvh.Channel{
+        .x_position,
+        .y_position,
+        .z_position,
+        .z_rotation,
+        .y_rotation,
+        .x_rotation,
+    };
+    try expectEqualSlices(codecs.bvh.Channel, &hips_channels, capture.joints[0].channels);
+    const motion: []f32 = try capture.arena.allocator().dupe(f32, capture.motion);
+    for (0..capture.frame_count / 3) |frame| {
+        // a quarter turn about x and nothing else: from the toes to the head is along z
+        const hips_turns: *[3]f32 = motion[frame * capture.channel_count ..][3..6];
+        hips_turns.* = .{ 0, 0, 90 };
+    }
+    capture.motion = motion;
+    const bytes: []u8 = try codecs.bvh.encode(gpa, capture);
+    defer gpa.free(bytes);
+    var reading: DropReading = try readDrop(gpa, bytes, .{});
+    defer reading.deinit(gpa);
+    try expectEqual(codecs.bvh.UpAxis.y, reading.character.up_axis);
+}
+
+test "a drop read in centimetres is its capture's take with its roles, prepared as the database prepares it" {
     const gpa: Allocator = testing_allocator;
     var reading: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{ .units = .centimetres });
     defer reading.deinit(gpa);
     const character: DroppedCharacter = reading.character;
-    var walk: RoledTake = try testWalkTake(gpa);
+    var walk: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
     defer walk.deinit(gpa);
     try testExpectSameTake(walk.take, character.roled.take);
     try expectEqual(walk.roles, character.roled.roles);
@@ -4519,17 +5252,17 @@ test "a drop's reading refuses bytes it did not write - cut short anywhere, run 
     // is refused, and whatever was read before the cut is freed (the testing allocator counts every byte).
     const early_cuts = [_]usize{ 3, drop_reading_magic.len, drop_reading_magic.len + 6, drop_reading_magic.len + 40 };
     for (early_cuts) |cut| {
-        try expectError(error.MalformedDropReading, readDropReading(gpa, bytes[0..cut]));
+        try expectError(error.MalformedBytes, readDropReading(gpa, bytes[0..cut]));
     }
     for (1..32) |part| {
         const cut: usize = part * bytes.len / 32;
-        try expectError(error.MalformedDropReading, readDropReading(gpa, bytes[0..cut]));
+        try expectError(error.MalformedBytes, readDropReading(gpa, bytes[0..cut]));
     }
     const run_on: []u8 = try allocPrint(gpa, "{s}!", .{bytes});
     defer gpa.free(run_on);
-    try expectError(error.MalformedDropReading, readDropReading(gpa, run_on));
+    try expectError(error.MalformedBytes, readDropReading(gpa, run_on));
     bytes[0] ^= 1;
-    try expectError(error.MalformedDropReading, readDropReading(gpa, bytes));
+    try expectError(error.MalformedBytes, readDropReading(gpa, bytes));
 }
 
 test "a drop of two frames prepares, every number finite; of one frame it is too short to move" {
@@ -4692,6 +5425,119 @@ test "the search: a database with no legal frame - a take of two frames - answer
     @memset(query, 0);
     try expect(database.search(query, .{ .method = .brute_force }) == null);
     try expect(database.search(query, .{ .method = .tree }) == null);
+}
+
+/// `tree` as bytes (`writeSearchTree`), the caller's.
+fn testSearchTreeBytes(gpa: Allocator, tree: SearchTree) ![]u8 {
+    var allocating: Writer.Allocating = .init(gpa);
+    errdefer allocating.deinit();
+    try writeSearchTree(tree, &allocating.writer);
+    return allocating.toOwnedSlice();
+}
+
+test "the search: the owner's tree, across as bytes, answers as the rebuild's, and before it every row is read" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkAndAimingDatabase(gpa);
+    defer database.deinit(gpa);
+    var owned: Database = .{ .features = .{}, .tree_builder = .owner };
+    defer owned.deinit(gpa);
+    try testAddTake(gpa, &owned, assets.walk_bvh.bytes());
+    try testAddTake(gpa, &owned, aiming_bvh);
+    try expectEqual(@as(u32, 2), owned.table_version);
+    try expect(owned.search_index == null);
+    const width: usize = owned.features.rowWidth();
+    // the owner's tree, as its job builds it and its page reads it back
+    var built: SearchTree = try searchTreeOf(gpa, owned.search_rows, width);
+    defer built.deinit(gpa);
+    const bytes: []u8 = try testSearchTreeBytes(gpa, built);
+    defer gpa.free(bytes);
+    var read_back: SearchTree = try readSearchTree(gpa, bytes);
+    var is_the_databases: bool = false;
+    defer {
+        if (!is_the_databases) {
+            read_back.deinit(gpa);
+        }
+    }
+    // the tree the rebuild made of the same takes, node for node and number for number
+    const rebuilt: SearchTree = database.search_index.?.tree;
+    try expectEqual(rebuilt.dimension, read_back.dimension);
+    try expectEqual(rebuilt.row_count, read_back.row_count);
+    try expectEqualSlices(SearchTree.Node, rebuilt.nodes, read_back.nodes);
+    try expect(testSameBits(f32, rebuilt.representative_rows, read_back.representative_rows));
+    const query: []f32 = try gpa.alloc(f32, width);
+    defer gpa.free(query);
+    const rng: zn.Rng = .init(19);
+    const row_count: usize = owned.search_frames.len;
+    for ([_]bool{ false, true }) |has_its_tree| {
+        if (has_its_tree) {
+            is_the_databases = try owned.installTree(gpa, read_back, owned.table_version);
+            try expect(is_the_databases);
+        }
+        var row: usize = 0;
+        while (row < row_count) : (row += 7) {
+            testNoisyQuery(owned, row, 0.5, rng, query);
+            const expected: SearchResult = database.search(query, .{}) orelse return error.NoLegalFrame;
+            const answer: SearchResult = owned.search(query, .{}) orelse return error.NoLegalFrame;
+            try expectEqual(expected.search_row, answer.search_row);
+            try expectEqual(expected.squared_distance, answer.squared_distance);
+            const expected_rows_read: usize = if (has_its_tree) expected.rows_read else row_count;
+            try expectEqual(expected_rows_read, answer.rows_read);
+        }
+    }
+}
+
+test "the search: the tree of an earlier table is not taken, and the next rebuild lets the owner's tree go" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = .{ .features = .{}, .tree_builder = .owner };
+    defer database.deinit(gpa);
+    try testAddTake(gpa, &database, assets.walk_bvh.bytes());
+    const width: usize = database.features.rowWidth();
+    const first_version: u32 = database.table_version;
+    var early: SearchTree = try searchTreeOf(gpa, database.search_rows, width);
+    defer early.deinit(gpa);
+    try testAddTake(gpa, &database, aiming_bvh);
+    try expect(!try database.installTree(gpa, early, first_version));
+    try expect(database.search_index == null);
+    var late: SearchTree = try searchTreeOf(gpa, database.search_rows, width);
+    var is_the_databases: bool = false;
+    defer {
+        if (!is_the_databases) {
+            late.deinit(gpa);
+        }
+    }
+    is_the_databases = try database.installTree(gpa, late, database.table_version);
+    try expect(is_the_databases);
+    try expect(database.search_index != null);
+    // the same features again: the same rows, but another table, whose tree the owner has yet to build
+    try database.rebuild(gpa, database.features);
+    try expect(database.search_index == null);
+}
+
+test "the search: a tree's bytes are refused cut short, run on, of another kind, or pointing outside the tree" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    try testAddTake(gpa, &database, assets.walk_bvh.bytes());
+    const tree: SearchTree = database.search_index.?.tree;
+    const bytes: []u8 = try testSearchTreeBytes(gpa, tree);
+    defer gpa.free(bytes);
+    for ([_]usize{ 3, search_tree_magic.len, search_tree_magic.len + 10, bytes.len / 2, bytes.len - 1 }) |cut| {
+        try expectError(error.MalformedBytes, readSearchTree(gpa, bytes[0..cut]));
+    }
+    const run_on: []u8 = try allocPrint(gpa, "{s}!", .{bytes});
+    defer gpa.free(run_on);
+    try expectError(error.MalformedBytes, readSearchTree(gpa, run_on));
+    // a drop's reading is another kind
+    try expectError(error.MalformedBytes, readDropReading(gpa, bytes));
+    // the root's first child node: the root itself, which a search would visit for ever
+    const nodes: []SearchTree.Node = try gpa.dupe(SearchTree.Node, tree.nodes);
+    defer gpa.free(nodes);
+    nodes[0].child_nodes[0] = 0;
+    var circular: SearchTree = tree;
+    circular.nodes = nodes;
+    const circular_bytes: []u8 = try testSearchTreeBytes(gpa, circular);
+    defer gpa.free(circular_bytes);
+    try expectError(error.MalformedBytes, readSearchTree(gpa, circular_bytes));
 }
 
 test "a rebuild out of memory at any one of its allocations leaves the database as it was, and still searchable" {
@@ -4869,36 +5715,10 @@ test "the search's timings, by brute force and by the tree: the fixture, and eve
 
 // ---- MM4: the controller -----------------------------------------------------------------------------------------
 
-/// HOW A TEST's WALK KEEPS ITS BONES (F15): as captured - its knees change length by up to 2.7 mm from frame to frame,
-/// as LAFAN1's do - or fixed at the skeleton's offsets, the lengths a segment row's pose has, as flomo's controller's.
-const TestBoneLengths = enum {
-    as_captured,
-    fixed,
-};
-
-/// `take`'s joints but the root put back at the skeleton's offsets in every frame: its bones of fixed length.
-fn testFixBoneLengths(take: character_flow.Take) void {
-    for (0..take.frame_count) |frame| {
-        for (take.skeleton.offsets[1..], 1..) |offset, joint| {
-            take.local_positions[take.at(frame, joint)] = offset;
-        }
-    }
-}
-
-/// The walk, its bones as `bone_lengths` says.
-fn testWalkWithBones(gpa: Allocator, bone_lengths: TestBoneLengths) !RoledTake {
-    const walk: RoledTake = try testWalkTake(gpa);
-    const fixes_lengths: bool = bone_lengths == .fixed;
-    if (fixes_lengths) {
-        testFixBoneLengths(walk.take);
-    }
-    return walk;
-}
-
 /// The walk prepared to be played back exactly: its anchor's root velocity unsmoothed - played forward, it lands on
 /// the take's own anchor (the plan's 7.6) - and no lookahead, so that a segment row's pose is its frame's own.
-fn testExactWalkDatabase(gpa: Allocator, bone_lengths: TestBoneLengths) !Database {
-    var roled: RoledTake = try testWalkWithBones(gpa, bone_lengths);
+fn testExactWalkDatabase(gpa: Allocator) !Database {
+    var roled: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
     defer roled.deinit(gpa);
     var anchor: AnchorSettings = .flomo;
     anchor.root_velocity_smoothing_seconds = 0;
@@ -4913,68 +5733,50 @@ fn testExactWalkDatabase(gpa: Allocator, bone_lengths: TestBoneLengths) !Databas
     return database;
 }
 
-/// How far a joint of `take` at `frame` may stand from where a pose of the skeleton's own bone lengths puts it: the
-/// sum of how far each joint of its chain, the root's aside, stands from its offset that frame - a turn keeps a length.
-fn testChainLengthChange(take: character_flow.Take, frame: usize, joint: usize) f32 {
-    var change: f32 = 0;
-    var chain_joint: usize = joint;
-    while (chain_joint > 0) {
-        const local_position: Vec = take.local_positions[take.at(frame, chain_joint)];
-        change += length3(local_position - take.skeleton.offsets[chain_joint]);
-        chain_joint = _usize(take.skeleton.parents[chain_joint]);
-    }
-    return change;
-}
-
 test "the controller plays the walk back exactly - one cursor, no lookahead: its poses and anchor the take's (M-G1)" {
     const gpa: Allocator = testing_allocator;
-    for ([_]TestBoneLengths{ .fixed, .as_captured }) |bone_lengths| {
-        var database: Database = try testExactWalkDatabase(gpa, bone_lengths);
-        defer database.deinit(gpa);
-        var controller: Controller = try .init(gpa, &database, .{ .mode = .playback, .blend = .{ .mode = .basic } });
-        defer controller.deinit(gpa);
-        const prepared: PreparedTake = database.takes.items[0];
-        var walk: RoledTake = try testWalkWithBones(gpa, bone_lengths);
-        defer walk.deinit(gpa);
-        var poses: TakePoses = try posesOfTake(gpa, walk.take);
-        defer poses.deinit(gpa);
-        var largest_joint_gap: f32 = 0;
-        var largest_anchor_gap: f32 = 0;
-        var largest_yaw_gap: f32 = 0;
-        // two seconds from each start, across six segments and their cuts
-        for ([_]usize{ 100, 500, 900 }) |start_frame| {
-            controller.startAt(&database, 0, start_frame);
-            for (1..121) |steps| {
-                controller.step(&database, .{}, prepared.frame_seconds);
-                const frame: usize = start_frame + steps;
-                for (controller.global_positions, 0..) |position, joint| {
-                    const joint_gap: f32 = length3(position - poses.global_positions[poses.at(frame, joint)]);
-                    // fixed bones: the take's own pose; bones as captured: within their changes of length (F15)
-                    const allowed_gap: f32 = 1.0e-5 + testChainLengthChange(walk.take, frame, joint);
-                    try expect(joint_gap <= allowed_gap);
-                    largest_joint_gap = @max(largest_joint_gap, joint_gap);
-                }
-                const anchor_gap: f32 = length3(controller.anchor_position - prepared.anchor.positions[frame]);
-                largest_anchor_gap = @max(largest_anchor_gap, anchor_gap);
-                const yaw_gap: f32 = @abs(wrapAngleRad(controller.anchor_yaw - prepared.anchor.yaws[frame]));
-                largest_yaw_gap = @max(largest_yaw_gap, yaw_gap);
+    var database: Database = try testExactWalkDatabase(gpa);
+    defer database.deinit(gpa);
+    var controller: Controller = try .init(gpa, &database, .{ .mode = .playback, .blend = .{ .mode = .basic } });
+    defer controller.deinit(gpa);
+    const prepared: PreparedTake = database.takes.items[0];
+    var walk: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
+    defer walk.deinit(gpa);
+    var poses: TakePoses = try posesOfTake(gpa, walk.take);
+    defer poses.deinit(gpa);
+    var largest_joint_gap: f32 = 0;
+    var largest_anchor_gap: f32 = 0;
+    var largest_yaw_gap: f32 = 0;
+    // two seconds from each start, across six segments and their cuts
+    for ([_]usize{ 100, 500, 900 }) |start_frame| {
+        controller.startAt(&database, 0, start_frame);
+        for (1..121) |steps| {
+            controller.step(&database, .{}, prepared.frame_seconds);
+            const frame: usize = start_frame + steps;
+            for (controller.global_positions, 0..) |position, joint| {
+                const joint_gap: f32 = length3(position - poses.global_positions[poses.at(frame, joint)]);
+                largest_joint_gap = @max(largest_joint_gap, joint_gap);
             }
+            const anchor_gap: f32 = length3(controller.anchor_position - prepared.anchor.positions[frame]);
+            largest_anchor_gap = @max(largest_anchor_gap, anchor_gap);
+            const yaw_gap: f32 = @abs(wrapAngleRad(controller.anchor_yaw - prepared.anchor.yaws[frame]));
+            largest_yaw_gap = @max(largest_yaw_gap, yaw_gap);
         }
-        report.print("exact playback, bones {s}: joints {e} m, anchor {e} m, yaw {e} rad at most\n", .{
-            @tagName(bone_lengths),
-            largest_joint_gap,
-            largest_anchor_gap,
-            largest_yaw_gap,
-        });
-        try expect(largest_anchor_gap < 1.0e-5);
-        try expect(largest_yaw_gap < 1.0e-5);
     }
+    report.print("exact playback: joints {e} m, anchor {e} m, yaw {e} rad at most\n", .{
+        largest_joint_gap,
+        largest_anchor_gap,
+        largest_yaw_gap,
+    });
+    // the bones have one length, in the take and in the controller's pose (F15, D19): every joint lands
+    try expect(largest_joint_gap < 1.0e-5);
+    try expect(largest_anchor_gap < 1.0e-5);
+    try expect(largest_yaw_gap < 1.0e-5);
 }
 
 test "the query a controller gathers playing the walk back is the walk's own row: its toes, head and past (M-G1)" {
     const gpa: Allocator = testing_allocator;
-    // bones of fixed length: the row's toes and head measured as the controller's pose has them (F15)
-    var database: Database = try testExactWalkDatabase(gpa, .fixed);
+    var database: Database = try testExactWalkDatabase(gpa);
     defer database.deinit(gpa);
     var controller: Controller = try .init(gpa, &database, .{ .mode = .playback, .blend = .{ .mode = .basic } });
     defer controller.deinit(gpa);

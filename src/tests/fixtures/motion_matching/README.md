@@ -1,16 +1,18 @@
 # Motion-matching fixtures
 
 The test data of `src/motion_matching.zig` (`src/notes/motion_matching_plan.md`, stage MM0): flomo's own numbers,
-which the port is checked against (decision D10), and a capture whose aim moves independently of its walk.
+which the port is checked against (decision D10), a capture whose aim moves independently of its walk, and one of a
+skeleton turned otherwise than Geno's.
 
 | file | what it is | size |
 |---|---|---|
-| `flomo_walk1_subject2.mmdump` | flomo's database for `assets/lafan1/walk1_subject2.bvh` (Geno, 20 s at 60 fps, no fingers) | 1.2 MB |
+| `flomo_walk1_subject2.mmdump` | flomo's database for `assets/mocap/lafan1/walk1_subject2.bvh` (Geno, 20 s at 60 fps, no fingers) | 1.2 MB |
 | `aiming1_subject1_cut.bvh` | 6 s of LAFAN1-resolved `aiming1_subject1` on Geno, fingers dropped: walking at about 0.9 m/s while aiming 40 degrees aside on average, 82 at most, the aim turning at 89 degrees a second on average | 1.0 MB |
 | `flomo_aiming1_subject1_cut.mmdump` | flomo's database for the cut above | 0.4 MB |
+| `walk1_subject5_cut.bvh` | the first 8 frames of LAFAN1's own `walk1_subject5`, on LAFAN1's own skeleton, standing with its arms down: y up in the poses, while the spine's bones lie along x | 8 KB |
 
 LAFAN1 is Ubisoft La Forge's dataset (CC BY-NC-ND 4.0), here as Holden's LaFAN resolved on Geno, like the clips in
-`assets/lafan1`.
+`assets/mocap/lafan1`.
 
 ## The dumps
 
@@ -49,7 +51,7 @@ Visual Studio 2022 Community instance (`-DCMAKE_GENERATOR_INSTANCE`; the BuildTo
 
 To regenerate, from the folder holding a built `flomo.exe` (its `flomo_config.json` is read from flomo's source root):
 
-    flomo.exe -dumpmm C:/dev/zimr_bob/assets/lafan1/walk1_subject2.bvh flomo_walk1_subject2.mmdump
+    flomo.exe -dumpmm C:/dev/zimr_bob/assets/mocap/lafan1/walk1_subject2.bvh flomo_walk1_subject2.mmdump
     flomo.exe -dumpmm aiming1_subject1_cut.bvh flomo_aiming1_subject1_cut.mmdump
 
 ## The aiming cut
@@ -59,3 +61,10 @@ To regenerate, from the folder holding a built `flomo.exe` (its `flomo_config.js
 Frames 3180 to 3540 of the take's 14,367: the six seconds, among those of frames 600 to 3600, where the character
 walks the whole time and the aim moves most - read from a flomo dump of those 50 seconds (the aim's angle to the
 anchor's velocity, and its rate).
+
+## The cut on LAFAN1's own skeleton (Dec 21)
+
+`walk1_subject5.bvh` as `zig build lafan-db` writes it out of Holden's database (`assets/mocap/lafan1` held it until Dec
+21) up to its eighth frame - the first 142 lines - with `Frames: 3600` made `Frames: 8`. Its hips' and spine's joints
+are turned otherwise than Geno's, so it tells a rule read from the poses from one read from the offsets: the up axis,
+and which of a joint's own axes points forward (the plan's F17 and F18).

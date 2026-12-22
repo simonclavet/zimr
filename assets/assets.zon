@@ -124,6 +124,13 @@
         .{ .name = "dance1_fbx", .path = "assets/mocap/lafan1/dance1_subject2.fbx" },
         // A static mesh as FBX, with no skeleton: the FBX reader's fixture for refusing to invent one.
         .{ .name = "static_mesh_fbx", .path = "assets/sample.fbx" },
+        // The motion matching page's starter set, what its character walks and runs by until a file is dropped: three
+        // minutes of LAFAN1 on Geno at 30 fps, no fingers, each cut baked as a take (motion_matching_plan.md, D3; how
+        // they were chosen and made: the README.md beside them).
+        .{ .name = "starter_walk_from_3s", .path = "assets/mocap/lafan1/starter/walk1_subject1_from_3s.ztake" },
+        .{ .name = "starter_walk_from_45s", .path = "assets/mocap/lafan1/starter/walk1_subject1_from_45s.ztake" },
+        .{ .name = "starter_run_from_15s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_15s.ztake" },
+        .{ .name = "starter_run_from_120s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_120s.ztake" },
         // LAFAN1's walk and its fall and get-up as their text, for the readers of BVH text (`character_flow.readTake`);
         // the same captures baked are the takes `walk` and `fall_and_get_up`.
         .{ .name = "walk_bvh", .path = "assets/mocap/lafan1/walk1_subject2.bvh" },

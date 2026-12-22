@@ -1003,8 +1003,9 @@ const EventRecord = extern struct { code: u32, a: f32, b: f32 };
 /// Drag-and-drop + file-picker state. See `web.zig`'s `userfile` namespace for the protocol
 /// and for why the picker must be a real DOM element rather than a wasm-drawn button.
 const UserFile = struct {
-    /// JS array of `{ name, bytes }`, oldest first. Files land here only once their
-    /// `arrayBuffer()` has resolved, so anything in the queue is complete and readable.
+    /// JS array of `{ name, bytes }`, in the order the files were given. A record is here from the moment its file
+    /// is accepted, without its `bytes` until they are read (`ufOnRead`): the page is shown the files from the head
+    /// to the first still being read (`ufPendingCount`).
     queue: Value = .{ .h = 0 },
     /// The transparent `<input type="file">` parked over the caller's Load button.
     input: Value = .{ .h = 0 },
@@ -1016,8 +1017,6 @@ const UserFile = struct {
     /// Drop listeners are attached once, lazily - attaching them at boot would mean every
     /// page paid for a feature almost none of them use.
     listening: bool = false,
-    /// The name of the file whose `arrayBuffer()` is currently in flight.
-    pending_name: Value = .{ .h = 0 },
 };
 
 /// The window the watch measures the table's rise over: 30 seconds - long enough that a slow leak adds up.
@@ -6416,24 +6415,37 @@ const ZimrBoot = struct {
         }
     }
 
-    /// A resolved `arrayBuffer()`: push `{ name, bytes }` onto the queue.
-    ///
-    /// The name is carried on the promise itself (`p.__zimr_name`) rather than in a Zig-side
-    /// map, because several reads can be in flight at once and the transpiler forbids closures
-    /// - so the only place to hang per-operation state is the JS object already in hand.
-    fn ufOnBuffer(buf_h: Handle) void {
-        ufEnsureQueue();
-        const buf: Value = .{ .h = buf_h };
-        const rec: Value = global().get("Object").new(.{});
-        rec.set("bytes", global().get("Uint8Array").new(.{buf}));
-        rec.set("name", g.userfile.pending_name);
-        _ = g.userfile.queue.call("push", .{rec});
+    /// A file's read has ended: its bytes go into its record, which has its place in the queue. A file the browser
+    /// could not read - moved or deleted since it was chosen - gives its place up, and the console says so.
+    fn ufOnRead(ended_h: Handle) void {
+        const read_and_record: Value = .{ .h = ended_h };
+        const read: Value = read_and_record.call("at", .{num(0)});
+        const record: Value = read_and_record.call("at", .{num(1)}).get("value");
+        const buffer: Value = read.get("value");
+        const was_read: bool = buffer.truthy();
+        if (was_read) {
+            record.set("bytes", global().get("Uint8Array").new(.{buffer}));
+            return;
+        }
+        const place: Value = g.userfile.queue.call("indexOf", .{record});
+        _ = g.userfile.queue.call("splice", .{ place, num(1) });
+        const complaint: Value = str("zimr: a file could not be read:");
+        _ = console().call("warn", .{ complaint, record.get("name"), read.get("reason") });
     }
 
+    /// A file given to the page: its place in the queue taken now, and its bytes read into it (`ufOnRead`).
+    ///
+    /// Several files are read at once and the smallest is read first, so each read carries its own record along, in
+    /// a `Promise.allSettled` of the two (the transpiler forbids closures). With the name in one variable instead,
+    /// every file of a drop had the last one's, and they came in the order their reads happened to end.
     fn ufAcceptFile(file: Value) void {
-        // Remember the name before the read starts; `ufOnBuffer` has no other way to get it.
-        g.userfile.pending_name = file.get("name").keep();
-        ignoreRejection(file.call("arrayBuffer", .{}).call("then", .{func(&ufOnBuffer)}));
+        ufEnsureQueue();
+        const record: Value = global().get("Object").new(.{});
+        record.set("name", file.get("name"));
+        _ = g.userfile.queue.call("push", .{record});
+        const read_and_record: Value = global().get("Array").call("of", .{ file.call("arrayBuffer", .{}), record });
+        const both_ended: Value = global().get("Promise").call("allSettled", .{read_and_record});
+        _ = both_ended.call("then", .{func(&ufOnRead)});
     }
 
     fn ufOnDragOver(ev: Handle) void {
@@ -6486,11 +6498,21 @@ const ZimrBoot = struct {
         _ = target.call("addEventListener", .{ str("drop"), func(&ufOnDrop) });
     }
 
+    /// How many files can be taken: those read, from the head to the first that is not, so that they come out in the
+    /// order they were given.
     fn ufPendingCount() f64 {
         if (g.userfile.queue.h == 0) {
             return 0;
         }
-        return js_to_num(g.userfile.queue.get("length").h);
+        const record_count: f64 = js_to_num(g.userfile.queue.get("length").h);
+        var read_count: f64 = 0;
+        while (read_count < record_count) : (read_count += 1) {
+            const is_read: bool = g.userfile.queue.call("at", .{num(read_count)}).get("bytes").truthy();
+            if (!is_read) {
+                break;
+            }
+        }
+        return read_count;
     }
 
     fn ufHead() Value {

@@ -17,8 +17,10 @@ the same retargeting path (`geno_stance.bvh` here as the rest pose, the LAFAN ma
 
 They come from Holden's **LaFAN resolved** (LAFAN1 retargeted onto Geno), cut out of the full
 takes and stripped of their forty finger joints - no robot here has fingers, and they were two
-thirds of the file. Each clip's window skips the binding pose at the start of a take; the get-up's
-covers a whole standing → fall → ground → rise cycle. Regenerate any of them with:
+thirds of the file. Each clip's window skips the held binding pose at the start of a take - but
+`walk1_subject2.bvh` and `run1_subject2.bvh` still open on the arms' way down from it, for their
+first 1.1 and 1.4 seconds (found Dec 21, motion_matching_plan.md's F19). The get-up's covers a whole
+standing → fall → ground → rise cycle. Regenerate any of them with:
 
     zig build bvh-trim -- <take>.bvh assets/mocap/lafan1/<name>.bvh <first frame> <frames> Thumb Index Middle Ring Pinky
 
@@ -38,6 +40,11 @@ writes against the database, joint by joint, to 0.001 cm): `walk1_subject5.bvh`,
 and as a second route to the same takes.
 
     zig build lafan-db -- <path to database.bin> assets/mocap/lafan1 60
+
+## The starter set: what the motion matching page walks and runs by
+
+`starter/`: three minutes of LAFAN1 on Geno at 30 fps, in four baked takes (1.65 MB), the database the page's
+character moves by until a file is dropped on it. How they were chosen, and the commands: `starter/README.md`.
 
 ## Licence
 

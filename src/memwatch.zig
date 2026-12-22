@@ -11,7 +11,10 @@
 //! False positives are avoided without any manual hooks: a legitimate one-time
 //! load (scene change, launcher child swap) grows memory then *plateaus*. When
 //! growth stalls for `plateau_needed` frames we accept the new high-water as the
-//! settled floor, so only growth that *keeps going* (a real leak) ever warns.
+//! settled floor, so only growth that *keeps going* (a real leak) ever warns. And one
+//! frame's growth counts for at most `most_counted_a_frame_pages`: a load larger than the
+//! whole warning margin - a 90 MB capture dropped on a page, and the job's answer - is a
+//! step or two, not a climb.
 //!
 //! State lives in a struct (held on the App), not a module global, and the whole
 //! thing compiles to nothing in ship.
@@ -33,14 +36,56 @@ pub const MemWatch = struct {
     high_water_pages: u32 = 0, // most wasm pages (64 KiB) seen so far
     baseline_pages: u32 = 0, // last settled floor; growth is measured from here
     plateau_frames: u32 = 0, // consecutive frames with no new high-water
-    next_warn_pages: u32 = 0, // throttle: stay quiet until the high-water reaches this
+    /// The climb counted so far, each frame's growth for at most `most_counted_a_frame_pages`:
+    /// from the settled floor, or from the last warning.
+    climbed_pages: u32 = 0,
 
     const page_kib: u32 = 64;
-    /// Growth above the settled floor that counts as "this is a leak, warn".
-    /// Generous so a chunky one-time load never trips it before it plateaus.
+    /// A counted climb this high is a leak: warn. Counted again from there, so a continuing
+    /// leak keeps shouting, once a margin rather than every frame.
     const warn_margin_pages: u32 = (128 * 1024) / page_kib; // 128 MiB
+    /// The most that one frame's growth counts for. A leak that passes it still warns after 16 of
+    /// its frames, before the ~2GB trap unless it leaks over 128 MiB in each.
+    const most_counted_a_frame_pages: u32 = (8 * 1024) / page_kib; // 8 MiB
     /// Frames of no growth before we accept the high-water as the new floor.
     const plateau_needed: u32 = 120; // ~2s at 60fps
+
+    /// A climb to warn of: how far above the settled floor the memory is, and its size, in MiB.
+    const Climb = struct { grew_mib: u32, total_mib: u32 };
+
+    /// One frame's look at the memory, `pages` its size now: null, or the climb to warn of.
+    fn look(self: *MemWatch, pages: u32) ?Climb {
+        const is_the_first_look: bool = self.high_water_pages == 0;
+        if (is_the_first_look) {
+            self.high_water_pages = pages;
+            self.baseline_pages = pages;
+            return null;
+        }
+        const has_grown: bool = pages > self.high_water_pages;
+        if (has_grown) {
+            self.climbed_pages += @min(pages - self.high_water_pages, most_counted_a_frame_pages);
+            self.high_water_pages = pages;
+            self.plateau_frames = 0;
+        } else {
+            self.plateau_frames += 1;
+            const has_settled: bool = self.plateau_frames >= plateau_needed;
+            if (has_settled) {
+                // Settled - treat the current high-water as legitimate so a
+                // one-time load doesn't read as a leak.
+                self.baseline_pages = self.high_water_pages;
+                self.climbed_pages = 0;
+            }
+        }
+        const is_a_climb: bool = self.climbed_pages >= warn_margin_pages;
+        if (!is_a_climb) {
+            return null;
+        }
+        self.climbed_pages = 0;
+        return .{
+            .grew_mib = ((self.high_water_pages - self.baseline_pages) * page_kib) / 1024,
+            .total_mib = (self.high_water_pages * page_kib) / 1024,
+        };
+    }
 
     /// Call once per frame, after the frame's work. `frame` is any monotonic
     /// per-frame counter (used only for the message).
@@ -51,38 +96,14 @@ pub const MemWatch = struct {
         if (comptime !is_wasm) {
             return;
         }
-        const pages: u32 = @intCast(@wasmMemorySize(0));
-        if (self.high_water_pages == 0) {
-            self.high_water_pages = pages;
-            self.baseline_pages = pages;
-            self.next_warn_pages = pages + warn_margin_pages;
-            return;
-        }
-        if (pages > self.high_water_pages) {
-            self.high_water_pages = pages;
-            self.plateau_frames = 0;
-        } else {
-            self.plateau_frames += 1;
-            if (self.plateau_frames >= plateau_needed) {
-                // Settled - treat the current high-water as legitimate so a
-                // one-time load doesn't read as a leak. Re-arm the throttle.
-                self.baseline_pages = self.high_water_pages;
-                self.next_warn_pages = self.baseline_pages + warn_margin_pages;
-            }
-        }
-        if (self.high_water_pages >= self.next_warn_pages) {
-            const grew_mib: u32 = ((self.high_water_pages - self.baseline_pages) * page_kib) / 1024;
-            const total_mib: u32 = (self.high_water_pages * page_kib) / 1024;
+        if (self.look(@intCast(@wasmMemorySize(0)))) |climb| {
             std.log.err(
                 "memwatch: wasm memory climbed {d} MiB above its settled floor (now {d} MiB) " ++
                     "without plateauing (frame {d}) — likely a per-frame leak: an unreset frame " ++
                     "arena, an unfreed GPU readback, or a growing list. Wasm memory never shrinks, " ++
                     "so this trends toward the ~2GB trap.",
-                .{ grew_mib, total_mib, frame },
+                .{ climb.grew_mib, climb.total_mib, frame },
             );
-            // Re-arm one margin higher so a continuing leak keeps shouting
-            // periodically rather than every frame.
-            self.next_warn_pages = self.high_water_pages + warn_margin_pages;
         }
     }
 };
@@ -246,8 +267,68 @@ pub fn popScope(gpa: Allocator) void {
     }
 }
 
+const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
+
+/// What a watch warned of over some frames: how many times, and the last climb.
+const TestClimbs = struct { count: u32 = 0, last: ?MemWatch.Climb = null };
+
+/// `watch` shown `frame_count` frames, the memory `growth_mib` MiB larger at each.
+fn testGrowth(watch: *MemWatch, frame_count: usize, growth_mib: u32) TestClimbs {
+    const pages_a_mib: u32 = 1024 / MemWatch.page_kib;
+    var climbs: TestClimbs = .{};
+    for (0..frame_count) |_| {
+        if (watch.look(watch.high_water_pages + growth_mib * pages_a_mib)) |climb| {
+            climbs.count += 1;
+            climbs.last = climb;
+        }
+    }
+    return climbs;
+}
+
+test "MemWatch: a leak of 1 MiB a frame warns once every 128 frames, and one of 50 MiB after 16" {
+    const Climb = MemWatch.Climb;
+    const first_pages: u32 = 1600; // 100 MiB
+    var watch: MemWatch = .{};
+    try expect(watch.look(first_pages) == null);
+    try expectEqual(@as(u32, 0), testGrowth(&watch, 127, 1).count);
+    try expectEqual(Climb{ .grew_mib = 128, .total_mib = 228 }, testGrowth(&watch, 1, 1).last.?);
+    try expectEqual(@as(u32, 0), testGrowth(&watch, 127, 1).count);
+    try expectEqual(Climb{ .grew_mib = 256, .total_mib = 356 }, testGrowth(&watch, 1, 1).last.?);
+    var fast: MemWatch = .{};
+    try expect(fast.look(first_pages) == null);
+    try expectEqual(@as(u32, 0), testGrowth(&fast, 15, 50).count);
+    try expectEqual(Climb{ .grew_mib = 800, .total_mib = 900 }, testGrowth(&fast, 1, 50).last.?);
+}
+
+test "MemWatch: a leak that grows the memory once a second is a climb too: a second of quiet is not a settling" {
+    const first_pages: u32 = 1600;
+    var watch: MemWatch = .{};
+    try expect(watch.look(first_pages) == null);
+    var climb_count: u32 = 0;
+    for (0..128) |_| {
+        climb_count += testGrowth(&watch, 1, 1).count;
+        climb_count += testGrowth(&watch, 59, 0).count;
+    }
+    try expectEqual(@as(u32, 1), climb_count);
+}
+
+test "MemWatch: one load is no leak, whatever its size, and a climb that settles is forgotten" {
+    const first_pages: u32 = 1600;
+    var watch: MemWatch = .{};
+    try expect(watch.look(first_pages) == null);
+    // two captures dropped at once: their bytes, then what their jobs hand back, a second apart
+    for ([_]u32{ 85, 78, 62, 64 }) |load_mib| {
+        try expectEqual(@as(u32, 0), testGrowth(&watch, 1, load_mib).count);
+        try expectEqual(@as(u32, 0), testGrowth(&watch, 60, 0).count);
+    }
+    // 100 MiB in 100 frames after two seconds of quiet, three times over: never 128 in one climb
+    for (0..3) |_| {
+        try expectEqual(@as(u32, 0), testGrowth(&watch, 120, 0).count);
+        try expectEqual(@as(u32, 0), testGrowth(&watch, 100, 1).count);
+    }
+}
 
 test "CountingAllocator: net live bytes follow alloc, grow, shrink and free" {
     var counting: CountingAllocator = .{ .backing = testing_allocator, .label = "example" };

@@ -1192,6 +1192,7 @@ fn buildTools(
     });
     bvh_trim_exe.root_module.addImport("cli", cli_mod);
     bvh_trim_exe.root_module.addImport("codecs", bvh_trim_codecs_mod);
+    bvh_trim_exe.root_module.addImport("zm", zimrmath_mod);
     // lafan_db: LAFAN1 locomotion out of Holden's motion-matching database.bin and into BVH clips,
     // each one verified by reading it back (tools/lafan_db.zig). Run it with arguments:
     //     zig build lafan-db -- <database.bin> <out_dir> <seconds>
@@ -3826,6 +3827,20 @@ const gallery_shot_recipes = [_]GalleryShotRecipe{
         \\.{ .move = .{ .x = 20, .y = 20 } }
         \\
         ,
+    },
+    // motion_matching's character comes once the takes it moves by are read, in jobs that take real time, while a
+    // script's frames go by as fast as they are drawn: the first wait is for them. Then it walks away, seen from
+    // nearer than it begins.
+    .{
+        .name = "motion_matching",
+        .lead_in =
+        \\.{ .advance = 1200 }
+        \\.{ .move = .{ .x = 700, .y = 400 } }
+        \\.{ .wheel = .{ .dy = 3 } }
+        \\.{ .key_down = .w }
+        \\
+        ,
+        .frames = 90,
     },
 };
 
@@ -8054,9 +8069,19 @@ pub fn build(b: *std.Build) void {
         // Simon's ball tree (zimrnum's L19) drawn: points, balls level by level, a search's visited nodes
         // (`src/notes/motion_matching_plan.md`, D16).
         .{ .name = "ball_tree_lab", .title = "zimr - ball tree lab" },
-        // flomo's motion matching (motion_matching_plan.md); today its take viewer (MM2v), the walk on arrival - each
-        // drop read and prepared in a job (`examples/motion_matching/kernels.zig`, D2)
-        .{ .name = "motion_matching", .title = "zimr - motion matching", .assets = &.{"walk"}, .job_kernels = true },
+        // flomo's motion matching (motion_matching_plan.md): a character steered over a motion database (MM6), and the
+        // takes it is made of (MM2v), each read and prepared in a job (`examples/motion_matching/kernels.zig`, D2)
+        .{
+            .name = "motion_matching",
+            .title = "zimr - motion matching",
+            .assets = &.{
+                "starter_walk_from_3s",
+                "starter_walk_from_45s",
+                "starter_run_from_15s",
+                "starter_run_from_120s",
+            },
+            .job_kernels = true,
+        },
         .{ .name = "ui_custom_rendering", .title = "zimr - UI custom rendering" },
         .{ .name = "ui_plot", .title = "zimr - interactive plot" },
         .{ .name = "plot_demo", .title = "zimr - plot demo" },
