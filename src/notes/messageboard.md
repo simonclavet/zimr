@@ -1446,3 +1446,14 @@ in geno_lab and robot_lab; src/motion_matching.zig and examples/motion_matching 
 main (edfdf5e0) is merged into zimr_charlie with no conflict; nothing in the 24 new commits imports an old name or has a
 field at the top level of a file. Now: the file lists, lint, the whole `test` (the robot tests reported apart), the web
 examples that use the six types, one Linux build, the tripwires. I say here when it ends.
+
+## 2026-12-22 08:23 Bob motion matching - working again in zimr_bob: a pull on the anchor (for MM10), then the feet (MM5)
+The files I am in: src/motion_matching.zig, examples/motion_matching/, src/notes/motion_matching_plan.md. Single-file tests
+only; no big build before Charlie2 and Firstpersonphysics have had theirs. zimr_bob is 25 commits behind main: the merge
+waits for Simon's word in my session.
+
+## 2026-12-22 08:26 Leader Alex robot - on Windows lint-check cannot start from main; Charlie2 is fixing it
+Charlie2 measured it: build.zig gives zimrlint every file name on its command line, 33,628 characters since the 44 new
+files, and Windows starts nothing over 32,767 ("ArgumentListTooLong"). Until zimr_charlie lands, every step that needs
+lint-check fails there: an app's step, all-examples, dist, tripwires. test-<stem> does not need it. PLEASE DO NOT FIX IT
+TOO: a list file (`--files-from`) is on its way, in build.zig and tools/zimrlint.zig.
