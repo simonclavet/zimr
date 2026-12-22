@@ -160,16 +160,22 @@ pub const gpu_stack_capacity: usize = 48;
 /// Primary geometry capacity per target tier (stays well under the 128 MB
 /// WebGPU / lavapipe per-buffer ceiling). All word counts derive directly from
 /// `src/bvtree.zig` stride constants so CPU packing and GPU loading cannot drift.
-pub const max_tris: u32 = if (is_web_tier) 65_536 else 262_144;
+pub const max_tris: u32 = if (is_web_tier) 140_000 else 600_000;
 /// Worst-case BVH2 holds `2 * max_tris` nodes (8 words/node); the same budget
 /// holds `max_tris * 2 / 3` QBVH8 nodes (24 words/node) - generous for both.
 pub const max_node_words: u32 = max_tris * 2 * bvh.bvh2_node_words;
 pub const max_tri_words: u32 = max_tris * bvh.tri_vertex_words;
 pub const max_meta_words: u32 = max_tris * bvh.tri_meta_words;
+/// Packed RGBA8 2D texture atlas appended right after `b_prim_meta[0..max_meta_words)`
+/// so textured PBR scenes keep the strict <= 8 GPU storage buffer budget on every device.
+pub const tex_atlas_width: u32 = if (is_web_tier) 1024 else 2048;
+pub const tex_atlas_height: u32 = if (is_web_tier) 1024 else 2048;
+pub const tex_atlas_pixels: u32 = tex_atlas_width * tex_atlas_height;
+pub const tex_atlas_base: u32 = max_meta_words;
 pub const max_instances: u32 = if (is_web_tier) 2048 else 8192;
 pub const max_instance_vec4s: u32 = max_instances * bvh.instance_vec4s;
 pub const max_materials: u32 = 256;
-pub const material_vec4s: u32 = 4;
+pub const material_vec4s: u32 = 7;
 pub const max_material_vec4s: u32 = max_materials * material_vec4s;
 pub const stats_word_count: u32 = 16;
 
@@ -198,11 +204,13 @@ pub const stat_bounds_max_z: u32 = 14;
 /// Total `BVH2` / `QBVH8` nodes updated by GPU bottom-up refit (`k.atomicAdd`).
 pub const stat_refit_nodes: u32 = 15;
 
-/// Material type codes stored in `materials[id * 4 + 0].w`.
+/// Material type codes stored in `materials[id * material_vec4s + 0].w`.
 pub const material_diffuse: u32 = 0;
 pub const material_metal: u32 = 1;
 pub const material_dielectric: u32 = 2;
 pub const material_emissive: u32 = 3;
+/// Coated glTF 2.0 Metallic-Roughness Principled PBR material with optional 2D atlas textures.
+pub const material_principled: u32 = 4;
 
 /// Diagnostic visualization modes selected by `Params.debug_view`.
 pub const debug_shaded: u32 = 0;
@@ -218,31 +226,73 @@ pub const light_directional_sky: u32 = 0;
 pub const light_indoor_point: u32 = 1;
 /// Uniform unit `(1, 1, 1)` sky dome with zero direct lights (white-furnace test).
 pub const light_furnace: u32 = 2;
+/// Dark studio cyclorama with warm key softbox, cool rim softbox, and directional key NEE.
+pub const light_studio: u32 = 3;
 
 /// Integrator modes selected by `Params.integrator_mode`.
 pub const integrator_path_trace: u32 = 0;
 pub const integrator_direct: u32 = 1;
 
-/// Plain material description packed into 4 `Vec` slots in `Buffers.materials`.
+/// Plain material description packed into 7 `Vec` slots in `Buffers.materials`:
+///   - `w0`: `(albedo.rgb, kind)`
+///   - `w1`: `(emission.rgb, roughness)`
+///   - `w2`: `(ior, metallic, transmission, 0)`
+///   - `w3`: `(sigma_a.rgb, has_volume)` - Beer-Lambert absorption `(1/m)` for volumetric glass
+///   - `w4`: `base_color_rect` `(x_px, y_px, w_px, h_px)` in `b_prim_meta[tex_atlas_base..]`
+///   - `w5`: `mr_rect` `(x_px, y_px, w_px, h_px)` (glTF `G = roughness`, `B = metallic`)
+///   - `w6`: `emissive_rect` `(x_px, y_px, w_px, h_px)` (sRGB emissive RGB)
 pub const Material = struct {
     albedo: Vec = vec(0.75, 0.75, 0.75),
     emission: Vec = vec(0.0, 0.0, 0.0),
     kind: u32 = material_diffuse,
     roughness: f32 = 0.0,
     ior: f32 = 1.5,
+    metallic: f32 = 0.0,
+    transmission: f32 = 0.0,
+    sigma_a: Vec = vec(0.0, 0.0, 0.0),
+    has_volume: bool = false,
+    base_color_rect: Vec = vec4(0.0, 0.0, 0.0, 0.0),
+    mr_rect: Vec = vec4(0.0, 0.0, 0.0, 0.0),
+    emissive_rect: Vec = vec4(0.0, 0.0, 0.0, 0.0),
+
+    /// Build a Beer-Lambert volumetric dielectric (`KHR_materials_volume`) from linear
+    /// `attenuation_color` reached at `attenuation_distance` meters.
+    pub fn volumetricGlass(
+        attenuation_color: Vec,
+        attenuation_distance: f32,
+        ior: f32,
+        roughness: f32,
+    ) Material {
+        const dist: f32 = @max(attenuation_distance, 1.0e-4);
+        const cr: f32 = clamp(attenuation_color[0], 1.0e-4, 1.0);
+        const cg: f32 = clamp(attenuation_color[1], 1.0e-4, 1.0);
+        const cb: f32 = clamp(attenuation_color[2], 1.0e-4, 1.0);
+        return .{
+            .albedo = vec(cr, cg, cb),
+            .kind = material_dielectric,
+            .roughness = roughness,
+            .ior = ior,
+            .transmission = 1.0,
+            .sigma_a = vec(-@log(cr) / dist, -@log(cg) / dist, -@log(cb) / dist),
+            .has_volume = true,
+        };
+    }
 
     pub fn pack(self: Material) [material_vec4s]Vec {
         return .{
             vec4(self.albedo[0], self.albedo[1], self.albedo[2], _f32(self.kind)),
             vec4(self.emission[0], self.emission[1], self.emission[2], self.roughness),
-            vec4(self.ior, 0.0, 0.0, 0.0),
-            vec4(0.0, 0.0, 0.0, 0.0),
+            vec4(self.ior, self.metallic, self.transmission, 0.0),
+            vec4(self.sigma_a[0], self.sigma_a[1], self.sigma_a[2], if (self.has_volume) 1.0 else 0.0),
+            self.base_color_rect,
+            self.mr_rect,
+            self.emissive_rect,
         };
     }
 };
 
 /// Range-based readback (`requestRange`) avoids allocating a full `Buffers` CPU mirror
-/// (saving 18.4 MB of WASM heap on mobile browsers and 67 MB on native desktop).
+/// (saving WASM heap on mobile browsers and RAM on native desktop).
 pub const config = k.Config{
     .max = max_pixels,
     .workgroup = 64,
@@ -261,11 +311,12 @@ pub const Buffers = struct {
     nodes: [max_node_words]u32,
     /// Raw triangle vertices `(v0, v1, v2)` as 9 `f32` words per triangle.
     prims: [max_tri_words]u32,
-    /// Per-triangle metadata (`word 0`: `prim_id`, `word 1`: `material_id | geom_id << 16`).
-    prim_meta: [max_meta_words]u32,
+    /// Per-triangle metadata (`[0..max_meta_words)`, 8 words/tri: IDs, smooth normals, Q4.11 UVs)
+    /// plus packed RGBA8 2D texture atlas (`[tex_atlas_base .. +tex_atlas_pixels)`).
+    prim_meta: [max_meta_words + tex_atlas_pixels]u32,
     /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
     instances: [max_instance_vec4s]Vec,
-    /// Material table (4 `Vec` per material: albedo/kind, emission/roughness, IOR, pad).
+    /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
     materials: [max_material_vec4s]Vec,
     /// Linear HDR pixel accumulator (`[0..max_pixels)`), shared Wavefront float state /
     /// `denoise_ping` (`[P.wf_vec_base .. +wf_vec_pool)`), and `denoise_pong` (`[P.denoise_pong_base .. +max_pixels)`).
@@ -382,6 +433,15 @@ pub const Params = extern struct {
     /// `0` = read `denoise_ping` / write `denoise_pong`; `1` = read `denoise_pong` / write `denoise_ping`.
     denoise_src_is_pong: u32 = 0,
     _pad_denoise_0: u32 = 0,
+
+    /// Base `u32` offset in `Buffers.prim_meta` for the packed RGBA8 2D texture atlas.
+    /// Passed via `Params` (like `wf_vec_base`/`gbuf_base`) because SPIR-V shaders compile
+    /// independently of wasm32 vs native host buffer capacities.
+    tex_atlas_base: u32 = tex_atlas_base,
+    /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
+    tex_atlas_width: u32 = tex_atlas_width,
+    _pad_atlas_0: u32 = 0,
+    _pad_atlas_1: u32 = 0,
 };
 
 /// Native Vulkan per-dispatch push constants (`Pipe.runPushed`), used by
@@ -572,14 +632,89 @@ fn loadMaterial(material_id: u32) Material {
     const w0: Vec = b_materials[base + 0];
     const w1: Vec = b_materials[base + 1];
     const w2: Vec = b_materials[base + 2];
-    const kind_u32: u32 = @trunc(clamp(w0[3] + 0.5, 0.0, 3.0));
+    const w3: Vec = b_materials[base + 3];
+    const kind_u32: u32 = @trunc(clamp(w0[3] + 0.5, 0.0, 4.0));
     return .{
         .albedo = vec(w0[0], w0[1], w0[2]),
         .emission = vec(w1[0], w1[1], w1[2]),
         .kind = kind_u32,
         .roughness = w1[3],
         .ior = w2[0],
+        .metallic = w2[1],
+        .transmission = w2[2],
+        .sigma_a = vec(w3[0], w3[1], w3[2]),
+        .has_volume = w3[3] > 0.5,
+        .base_color_rect = b_materials[base + 4],
+        .mr_rect = b_materials[base + 5],
+        .emissive_rect = b_materials[base + 6],
     };
+}
+
+/// Fast, zero-`pow` sRGB `[0..255]` byte -> linear `[0, 1]` float (cubic fit, max error < 5e-4,
+/// bit-identical across CPU, Vulkan SPIR-V, and WebGPU WGSL).
+inline fn srgbByteToLinear(byte_val: u32) f32 {
+    const c: f32 = _f32(byte_val) * (1.0 / 255.0);
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+/// Unpack one RGBA8 `u32` texel from the 2D atlas in `b_prim_meta[tex_atlas_base..]` as RGB `Vec`.
+inline fn unpackAtlasTexel(packed_rgba: u32, is_srgb: bool) Vec {
+    const r_u: u32 = packed_rgba & 0xFF;
+    const g_u: u32 = (packed_rgba >> 8) & 0xFF;
+    const b_u: u32 = (packed_rgba >> 16) & 0xFF;
+    if (is_srgb) {
+        return vec(srgbByteToLinear(r_u), srgbByteToLinear(g_u), srgbByteToLinear(b_u));
+    }
+    return vec(_f32(r_u) * (1.0 / 255.0), _f32(g_u) * (1.0 / 255.0), _f32(b_u) * (1.0 / 255.0));
+}
+
+/// Bilinearly sample a packed RGBA8 tile `rect = (x0, y0, w, h)` from `b_prim_meta[tex_atlas_base..]`
+/// at wrapped texture coordinate `uv`. Clamps bilinear taps strictly inside `[0, w-1] x [0, h-1]`
+/// so adjacent atlas tiles never bleed across borders.
+fn sampleAtlasBilinear(rect: Vec, uv: Vec, is_srgb: bool) Vec {
+    const x0_u: u32 = @trunc(@max(rect[0], 0.0));
+    const y0_u: u32 = @trunc(@max(rect[1], 0.0));
+    const w_f: f32 = @max(rect[2], 1.0);
+    const h_f: f32 = @max(rect[3], 1.0);
+    const w_u: u32 = @trunc(w_f);
+    const h_u: u32 = @trunc(h_f);
+    const max_x: u32 = if (w_u > 1) w_u - 1 else 0;
+    const max_y: u32 = if (h_u > 1) h_u - 1 else 0;
+
+    const u_wrap: f32 = uv[0] - @floor(uv[0]);
+    const v_wrap: f32 = uv[1] - @floor(uv[1]);
+    const fx: f32 = clamp(u_wrap * w_f - 0.5, 0.0, _f32(max_x));
+    const fy: f32 = clamp(v_wrap * h_f - 0.5, 0.0, _f32(max_y));
+    const ix0: u32 = @trunc(fx);
+    const iy0: u32 = @trunc(fy);
+    const ix1: u32 = @min(ix0 + 1, max_x);
+    const iy1: u32 = @min(iy0 + 1, max_y);
+    const tx: f32 = fx - _f32(ix0);
+    const ty: f32 = fy - _f32(iy0);
+
+    const row0: u32 = P.tex_atlas_base + (y0_u + iy0) * P.tex_atlas_width;
+    const row1: u32 = P.tex_atlas_base + (y0_u + iy1) * P.tex_atlas_width;
+    const c00: Vec = unpackAtlasTexel(b_prim_meta[row0 + x0_u + ix0], is_srgb);
+    const c10: Vec = unpackAtlasTexel(b_prim_meta[row0 + x0_u + ix1], is_srgb);
+    const c01: Vec = unpackAtlasTexel(b_prim_meta[row1 + x0_u + ix0], is_srgb);
+    const c11: Vec = unpackAtlasTexel(b_prim_meta[row1 + x0_u + ix1], is_srgb);
+    const top: Vec = c00 + (c10 - c00) * splat(tx);
+    const bot: Vec = c01 + (c11 - c01) * splat(tx);
+    return top + (bot - top) * splat(ty);
+}
+
+/// Interpolate packed Q4.11 vertex UVs at `hit` using barycentrics `(1 - u - v, u, v)`.
+inline fn resolveHitUv(hit: GpuHit) Vec {
+    const meta_base: u32 = hit.tri_index * bvh.tri_meta_words;
+    const packed_ids: u32 = b_prim_meta[meta_base + 1];
+    if ((packed_ids & bvh.tri_meta_uv_bit) == 0) {
+        return vec(0.0, 0.0, 0.0);
+    }
+    const uv0: Vec = bvh.unpackUvQ16(b_prim_meta[meta_base + 5]);
+    const uv1: Vec = bvh.unpackUvQ16(b_prim_meta[meta_base + 6]);
+    const uv2: Vec = bvh.unpackUvQ16(b_prim_meta[meta_base + 7]);
+    const bary_w: f32 = clamp01(1.0 - hit.u - hit.v);
+    return uv0 * splat(bary_w) + uv1 * splat(hit.u) + uv2 * splat(hit.v);
 }
 
 /// Narkowicz (2015) ACES filmic tonemapping curve via `zm.acesFilmic`, clamping
@@ -767,6 +902,33 @@ fn outdoorSkyColor(dir: Vec, sun_dir: Vec) Vec {
     const sun_alignment: f32 = clamp01(dot3(dir, normalize3(sun_dir)));
     const sun_glow: f32 = pow(sun_alignment, 96.0) * 1.2 + pow(sun_alignment, 512.0) * 5.0;
     return sky_color + vec(1.0, 0.94, 0.80) * splat(sun_glow);
+}
+
+/// Studio photography softbox cyclorama environment (`light_studio`): dark charcoal
+/// gradient with a warm key softbox, cool rim softbox, and overhead fill strip so curved
+/// armor, copper, and Beer-Lambert glass show crisp studio reflections and deep contrast.
+fn studioSkyColor(dir: Vec, key_dir: Vec, include_key_box: bool) Vec {
+    const elev: f32 = clamp01(dir[1] * 0.5 + 0.5);
+    const lower_bg: Vec = vec(0.045, 0.048, 0.058);
+    const upper_bg: Vec = vec(0.11, 0.135, 0.185);
+    var col: Vec = lerp(lower_bg, upper_bg, elev);
+
+    // Subtle cool rim softbox on the opposite upper-left-back hemisphere.
+    const rim_dir: Vec = normalize3(vec(-0.72, 0.54, -0.44));
+    const rim_dot: f32 = clamp01(dot3(dir, rim_dir));
+    const rim_box: f32 = pow(rim_dot, 14.0) * 1.85;
+    col = col + vec(0.68, 0.82, 1.0) * splat(rim_box);
+
+    // Overhead soft fill strip for clean metallic/glass top-edge separation.
+    const top_dot: f32 = clamp01(dir[1]);
+    col = col + vec(0.42, 0.44, 0.48) * splat(pow(top_dot, 8.0) * 0.75);
+
+    if (include_key_box) {
+        const key_dot: f32 = clamp01(dot3(dir, normalize3(key_dir)));
+        const key_box: f32 = pow(key_dot, 22.0) * 3.8 + pow(key_dot, 128.0) * 4.5;
+        col = col + vec(1.0, 0.92, 0.80) * splat(key_box);
+    }
+    return col;
 }
 
 /// Sentinel returned by `intersectSlabDynamic` on a box miss (strictly less than
@@ -1601,6 +1763,8 @@ inline fn evalPathMissSky(ray_dir: Vec, sun_dir: Vec, prev_was_specular: bool) V
         vec(1.0, 1.0, 1.0)
     else if (P.light_kind == light_indoor_point)
         vec(0.015, 0.018, 0.024)
+    else if (P.light_kind == light_studio)
+        studioSkyColor(ray_dir, sun_dir, prev_was_specular or P.enable_shadows == 0)
     else if (prev_was_specular or P.enable_shadows == 0)
         outdoorSkyColor(ray_dir, sun_dir)
     else
@@ -1922,6 +2086,11 @@ pub fn wfShadowQbvh8(id: u32) void {
     wfShadowTile(.qbvh8, id);
 }
 
+/// Rec. 709 linear luminance `0.2126 R + 0.7152 G + 0.0722 B` (clamped `>= 0`).
+inline fn luminance3(c: Vec) f32 {
+    return @max(c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722, 0.0);
+}
+
 /// Wavefront Stage 3 (Path GI material evaluation): evaluate all four physical BSDFs
 /// (`material_emissive`, Heitz GGX VNDF `material_metal` + MIS NEE, `material_dielectric`,
 /// and `material_diffuse` + R2 QMC / Veach Power-Heuristic MIS NEE), write the persistent
@@ -2009,12 +2178,67 @@ pub fn wfShadeBounce(id: u32) void {
     const hit_n: HitNormals = resolveHitNormals(hit, ray_dir);
     const hit_pos: Vec = ray_origin + ray_dir * splat(hit.t);
     const mat: Material = loadMaterial(material_id);
+    const has_any_tex: bool = mat.base_color_rect[2] > 0.0 or
+        mat.mr_rect[2] > 0.0 or
+        mat.emissive_rect[2] > 0.0;
+    const hit_uv: Vec = if (has_any_tex) resolveHitUv(hit) else vec(0.0, 0.0, 0.0);
+
+    var eff_albedo: Vec = mat.albedo;
+    if (mat.base_color_rect[2] > 0.0) {
+        eff_albedo = eff_albedo * sampleAtlasBilinear(mat.base_color_rect, hit_uv, true);
+    }
+    var eff_roughness: f32 = mat.roughness;
+    var eff_metallic: f32 = mat.metallic;
+    if (mat.mr_rect[2] > 0.0) {
+        const mr_sample: Vec = sampleAtlasBilinear(mat.mr_rect, hit_uv, false);
+        eff_roughness = clamp01(eff_roughness * mr_sample[1]);
+        eff_metallic = clamp01(eff_metallic * mr_sample[2]);
+    }
+    var eff_emissive: Vec = mat.emission;
+    if (mat.emissive_rect[2] > 0.0) {
+        eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
+    }
+
+    var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
+    var active_kind: u32 = mat.kind;
+    var spec_f0: Vec = eff_albedo;
+    var spec_weight: f32 = 1.0;
+    var diff_albedo: Vec = eff_albedo;
+    var gbuf_kind: u32 = mat.kind;
+
+    if (mat.kind == material_principled) {
+        const emit_lum: f32 = luminance3(eff_emissive);
+        if (emit_lum > 1.0e-5) {
+            bounce_contrib = throughput * eff_emissive;
+        }
+        gbuf_kind = if (emit_lum > 0.25)
+            material_emissive
+        else if (eff_metallic >= 0.5)
+            material_metal
+        else
+            material_diffuse;
+
+        const cos_v: f32 = clamp01(dot3(-ray_dir, hit_n.shade_n));
+        const omc: f32 = 1.0 - cos_v;
+        const omc2: f32 = omc * omc;
+        const fresnel_d: f32 = 0.04 + 0.96 * (omc2 * omc2 * omc);
+        const p_spec: f32 = clamp(eff_metallic + (1.0 - eff_metallic) * fresnel_d, 0.05, 1.0);
+        if (randF32(&rng) < p_spec) {
+            active_kind = material_metal;
+            spec_f0 = lerp(vec(0.04, 0.04, 0.04), eff_albedo, eff_metallic);
+            spec_weight = 1.0 / p_spec;
+        } else {
+            active_kind = material_diffuse;
+            const diff_scale: f32 = ((1.0 - eff_metallic) * (1.0 - fresnel_d)) / @max(1.0 - p_spec, 1.0e-4);
+            diff_albedo = eff_albedo * splat(diff_scale);
+        }
+    }
+
     if (write_gbuf) {
-        writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, mat.albedo, mat.kind);
+        writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
     }
     const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
 
-    var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
     var next_origin: Vec = ray_origin;
     var next_dir: Vec = ray_dir;
     var next_bsdf_pdf: f32 = 0.0;
@@ -2024,12 +2248,12 @@ pub fn wfShadeBounce(id: u32) void {
     var has_shadow: bool = false;
     var alive: bool = true;
 
-    if (mat.kind == material_emissive) {
+    if (active_kind == material_emissive) {
         const direct_hit: bool = prev_was_specular or
             P.enable_shadows == 0 or
             P.light_kind != light_indoor_point;
         if (direct_hit) {
-            bounce_contrib = throughput * mat.emission;
+            bounce_contrib = throughput * eff_emissive;
         } else {
             // Veach Power-Heuristic MIS weight for a diffuse or rough-metal BSDF ray
             // hitting the horizontal ceiling area light (matches NEE PDF identically).
@@ -2039,27 +2263,32 @@ pub fn wfShadeBounce(id: u32) void {
                 const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                 const pdf_nee: f32 = @max(hit.t * hit.t, 0.04) / (area * light_cos);
                 const mis_w: f32 = misPowerWeight(prev_bsdf_pdf, pdf_nee);
-                bounce_contrib = throughput * mat.emission * splat(mis_w);
+                bounce_contrib = throughput * eff_emissive * splat(mis_w);
             }
         }
         alive = false;
-    } else if (mat.kind == material_metal) {
-        const r_clamped: f32 = clamp01(mat.roughness);
+    } else if (active_kind == material_metal) {
+        const r_clamped: f32 = clamp01(eff_roughness);
         const wo: Vec = -ray_dir;
         if (r_clamped < 0.02) {
-            // Perfect mirror conductor: exact delta reflection (energy-conserving `1.0` in furnace).
+            // Perfect mirror conductor or smooth dielectric coat: exact delta reflection.
             var reflected: Vec = reflect3(ray_dir, hit_n.shade_n);
             const refl_geom_dot: f32 = dot3(reflected, hit_n.geom_ff);
             if (refl_geom_dot < 0.01) {
                 reflected = normalize3(reflected + hit_n.geom_ff * splat(0.01 - refl_geom_dot));
             }
-            throughput = throughput * mat.albedo;
+            if (mat.kind == material_principled) {
+                const cos_v: f32 = clamp01(dot3(wo, hit_n.shade_n));
+                throughput = throughput * schlickFresnelVec(spec_f0, cos_v) * splat(spec_weight);
+            } else {
+                throughput = throughput * spec_f0;
+            }
             next_origin = shadow_origin;
             next_dir = normalize3(reflected);
             prev_was_specular = true;
             next_bsdf_pdf = 0.0;
         } else {
-            // Heitz (2018) GGX VNDF microfacet metal + explicit MIS NEE for rough conductors.
+            // Heitz (2018) GGX VNDF microfacet specular + explicit MIS NEE for rough conductors/coats.
             const alpha: f32 = clamp(r_clamped * r_clamped, 0.0004, 1.0);
             const n_dot_v: f32 = @max(dot3(wo, hit_n.shade_n), 1.0e-4);
             const use_metal_nee: bool = r_clamped >= 0.05 and
@@ -2091,8 +2320,8 @@ pub fn wfShadeBounce(id: u32) void {
                             const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
                             const d_val: f32 = ggxD(n_dot_h, alpha);
                             const g2: f32 = 1.0 / (1.0 + ggxLambda(n_dot_v, alpha) + ggxLambda(n_dot_l, alpha));
-                            const fresnel: Vec = schlickFresnelVec(mat.albedo, v_dot_h);
-                            const brdf_cos: Vec = fresnel * splat((d_val * g2) / (4.0 * n_dot_v));
+                            const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
+                            const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
                             const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
                             const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
@@ -2105,7 +2334,8 @@ pub fn wfShadeBounce(id: u32) void {
                         }
                     }
                 } else {
-                    const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(0.024));
+                    const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
+                    const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(key_jitter));
                     const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
                     if (n_dot_l > 1.0e-4 and dot3(jittered_sun, hit_n.geom_ff) > 0.0) {
                         const h_raw: Vec = wo + jittered_sun;
@@ -2116,10 +2346,13 @@ pub fn wfShadeBounce(id: u32) void {
                             const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
                             const d_val: f32 = @min(ggxD(n_dot_h, alpha), 32.0);
                             const g2: f32 = 1.0 / (1.0 + ggxLambda(n_dot_v, alpha) + ggxLambda(n_dot_l, alpha));
-                            const fresnel: Vec = schlickFresnelVec(mat.albedo, v_dot_h);
-                            const brdf_cos: Vec = fresnel * splat((d_val * g2) / (4.0 * n_dot_v));
-                            const sun_radiance: Vec = vec(2.6, 2.35, 1.95);
-                            nee_contrib = throughput * brdf_cos * sun_radiance;
+                            const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
+                            const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
+                            const key_rad: Vec = if (P.light_kind == light_studio)
+                                vec(3.1, 2.85, 2.50)
+                            else
+                                vec(2.6, 2.35, 1.95);
+                            nee_contrib = throughput * brdf_cos * key_rad;
                             shadow_ray_dir = jittered_sun;
                             shadow_t_far = 1.0e5;
                             has_shadow = true;
@@ -2144,11 +2377,11 @@ pub fn wfShadeBounce(id: u32) void {
             if (dot3(wi, hit_n.geom_ff) > 0.0 and n_dot_l > 1.0e-4) {
                 const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_sample), 1.0e-4);
                 const v_dot_h: f32 = @max(dot3(wo, h_sample), 1.0e-4);
-                const fresnel: Vec = schlickFresnelVec(mat.albedo, v_dot_h);
+                const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
                 const lv: f32 = ggxLambda(n_dot_v, alpha);
                 const ll: f32 = ggxLambda(n_dot_l, alpha);
                 const g_ratio: f32 = (1.0 + lv) / (1.0 + lv + ll);
-                throughput = throughput * fresnel * splat(g_ratio);
+                throughput = throughput * fresnel * splat(g_ratio * spec_weight);
                 next_origin = shadow_origin;
                 next_dir = wi;
                 next_bsdf_pdf = (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
@@ -2157,7 +2390,17 @@ pub fn wfShadeBounce(id: u32) void {
                 alive = false;
             }
         }
-    } else if (mat.kind == material_dielectric) {
+    } else if (active_kind == material_dielectric) {
+        // Beer-Lambert volumetric absorption (`KHR_materials_volume`) along interior glass segments.
+        if (!hit_n.front_face and mat.has_volume) {
+            const atten: Vec = vec(
+                exp(-mat.sigma_a[0] * hit.t),
+                exp(-mat.sigma_a[1] * hit.t),
+                exp(-mat.sigma_a[2] * hit.t),
+            );
+            throughput = throughput * atten;
+        }
+
         const ior: f32 = @max(mat.ior, 1.0001);
         const eta_ratio: f32 = if (hit_n.front_face) (1.0 / ior) else ior;
         const cos_theta: f32 = clamp01(dot3(-ray_dir, hit_n.shade_n));
@@ -2171,7 +2414,7 @@ pub fn wfShadeBounce(id: u32) void {
         const fresnel: f32 = r0 + (1.0 - r0) * (omc2 * omc2 * one_minus_cos);
 
         const do_reflect: bool = (k_refract < 0.0) or (randF32(&rng) < fresnel);
-        const fuzz: f32 = clamp01(mat.roughness) * clamp01(mat.roughness);
+        const fuzz: f32 = clamp01(eff_roughness) * clamp01(eff_roughness);
         if (do_reflect) {
             var dir_r: Vec = reflect3(ray_dir, hit_n.shade_n);
             const g_dot: f32 = dot3(dir_r, hit_n.geom_ff);
@@ -2198,7 +2441,9 @@ pub fn wfShadeBounce(id: u32) void {
                     dir_t = cand;
                 }
             }
-            throughput = throughput * mat.albedo;
+            if (!mat.has_volume) {
+                throughput = throughput * eff_albedo;
+            }
             next_origin = hit_pos - hit_n.geom_ff * splat(1.0e-3);
             next_dir = normalize3(dir_t);
         }
@@ -2232,19 +2477,23 @@ pub fn wfShadeBounce(id: u32) void {
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
                     const lamp_mat: Material = loadMaterial(3);
-                    nee_contrib = throughput * mat.albedo * lamp_mat.emission *
+                    nee_contrib = throughput * diff_albedo * lamp_mat.emission *
                         splat(inv_pi * area * geom_term * mis_w);
                     shadow_ray_dir = l_dir;
                     shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
                     has_shadow = true;
                 }
             } else {
-                // Soft outdoor sun disc NEE (subtle penumbra via angular jitter).
-                const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(0.024));
+                // Soft outdoor sun disc or studio softbox key NEE (penumbra via angular jitter).
+                const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
+                const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(key_jitter));
                 const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
                 if (n_dot_l > 0.0) {
-                    const sun_radiance: Vec = vec(2.6, 2.35, 1.95);
-                    nee_contrib = throughput * mat.albedo * sun_radiance * splat(n_dot_l * inv_pi);
+                    const key_rad: Vec = if (P.light_kind == light_studio)
+                        vec(3.1, 2.85, 2.50)
+                    else
+                        vec(2.6, 2.35, 1.95);
+                    nee_contrib = throughput * diff_albedo * key_rad * splat(n_dot_l * inv_pi);
                     shadow_ray_dir = jittered_sun;
                     shadow_t_far = 1.0e5;
                     has_shadow = true;
@@ -2263,7 +2512,7 @@ pub fn wfShadeBounce(id: u32) void {
         }
 
         // Exact cosine-weighted hemisphere scatter (`N + sampleUnitSphere` -> `pdf = cos(theta)/pi`).
-        throughput = throughput * mat.albedo;
+        throughput = throughput * diff_albedo;
         const raw_scatter: Vec = hit_n.shade_n + sampleUnitSphere(&rng);
         const scatter_len_sq: f32 = dot3(raw_scatter, raw_scatter);
         var scatter_dir: Vec = if (scatter_len_sq > 1.0e-8)
@@ -2379,6 +2628,8 @@ pub fn wfShadeDebug(id: u32) void {
             writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
             radiance = if (P.light_kind == light_indoor_point)
                 vec(0.03, 0.035, 0.045)
+            else if (P.light_kind == light_studio)
+                studioSkyColor(primary_dir, sun_dir, true)
             else
                 outdoorSkyColor(primary_dir, sun_dir);
         } else {
@@ -2436,9 +2687,20 @@ pub fn wfShadeDebug(id: u32) void {
             }
         } else {
             const mat: Material = loadMaterial(material_id);
-            writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, mat.albedo, mat.kind);
+            const has_tex: bool = mat.base_color_rect[2] > 0.0 or mat.emissive_rect[2] > 0.0;
+            const hit_uv: Vec = if (has_tex) resolveHitUv(hit) else vec(0.0, 0.0, 0.0);
+            var eff_albedo: Vec = mat.albedo;
+            if (mat.base_color_rect[2] > 0.0) {
+                eff_albedo = eff_albedo * sampleAtlasBilinear(mat.base_color_rect, hit_uv, true);
+            }
+            var eff_emissive: Vec = mat.emission;
+            if (mat.emissive_rect[2] > 0.0) {
+                eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
+            }
+            const gbuf_kind: u32 = if (mat.kind == material_principled) material_diffuse else mat.kind;
+            writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
             if (mat.kind == material_emissive) {
-                radiance = mat.emission;
+                radiance = eff_emissive;
             } else {
                 const hit_pos: Vec = primary_origin + primary_dir * splat(hit.t);
                 const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
@@ -2459,12 +2721,16 @@ pub fn wfShadeDebug(id: u32) void {
                     direct_scale = (P.light_intensity / (dist_sq + 0.35)) * inv_pi;
                     direct_tint = vec(1.0, 0.95, 0.86);
                     ambient_light = splat(0.14 * (0.65 + 0.35 * hit_n.shade_n[1]));
+                } else if (P.light_kind == light_studio) {
+                    direct_scale = 1.65;
+                    ambient_light = vec(0.22, 0.25, 0.31) *
+                        splat(0.35 + 0.35 * clamp01(hit_n.shade_n[1] * 0.5 + 0.5));
                 }
 
                 const n_dot_l: f32 = @max(dot3(hit_n.shade_n, light_dir), 0.0);
-                radiance = mat.albedo * ambient_light;
+                radiance = eff_albedo * ambient_light + eff_emissive;
                 if (n_dot_l > 0.0) {
-                    const direct_contrib: Vec = mat.albedo * direct_tint * splat(n_dot_l * direct_scale);
+                    const direct_contrib: Vec = eff_albedo * direct_tint * splat(n_dot_l * direct_scale);
                     if (P.enable_shadows != 0) {
                         b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(
                             direct_contrib[0],
@@ -2520,11 +2786,6 @@ pub fn wfAccumulate(id: u32) void {
     const clean_radiance: Vec = sanitizeSampleRadiance(raw_radiance, sample_clamp);
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
     storeAccumulatedSamples(pixel_index, clean_radiance, 1.0);
-}
-
-/// Rec. 709 linear luminance `0.2126 R + 0.7152 G + 0.0722 B` (clamped `>= 0`).
-inline fn luminance3(c: Vec) f32 {
-    return @max(c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722, 0.0);
 }
 
 /// Compress unbounded linear HDR radiance into `[0, 1)` via Reinhard `c / (1 + c)`
@@ -4859,4 +5120,108 @@ test "rt_kernels: Veach MIS, R2 QMC, and Heitz GGX VNDF rough metal conserve ene
         try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
         try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
     }
+}
+
+test "rt_kernels: bilinear 2D texture atlas, Principled PBR white-furnace, and Beer-Lambert glass" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. Write a 2x2 red/green/blue/white tile at (10, 12) surrounded by sentinel cyan (zero bleed check).
+    g.P = .{
+        .tex_atlas_base = tex_atlas_base,
+        .tex_atlas_width = tex_atlas_width,
+    };
+    const x0: u32 = 10;
+    const y0: u32 = 12;
+    const rect: Vec = vec4(_f32(x0), _f32(y0), 2.0, 2.0);
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 0)] = 0xFF00_00FF; // red
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 1)] = 0xFF00_FF00; // green
+    g.B.prim_meta[tex_atlas_base + (y0 + 1) * tex_atlas_width + (x0 + 0)] = 0xFFFF_0000; // blue
+    g.B.prim_meta[tex_atlas_base + (y0 + 1) * tex_atlas_width + (x0 + 1)] = 0xFFFF_FFFF; // white
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 2)] = 0xFFFF_FF00; // neighbor guard
+
+    const mid: Vec = sampleAtlasBilinear(rect, vec(0.5, 0.5, 0.0), false);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[0], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[1], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[2], 1.0e-2);
+    // Corner at u = 0.01 clamps strictly inside pixel (0, 0) = pure red (zero neighbor bleed).
+    const corner: Vec = sampleAtlasBilinear(rect, vec(0.01, 0.01, 0.0), false);
+    try expectApproxEqAbs(@as(f32, 1.0), corner[0], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.0), corner[1], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.0), corner[2], 1.0e-2);
+
+    // 2. Material.volumetricGlass Beer-Lambert absorption: thicker optical path absorbs more blue/green.
+    var sphere_tris: ArrayList(bvh.Triangle) = .empty;
+    defer sphere_tris.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &sphere_tris, vec(0.0, 0.0, 0.0), 0.75, 16, 12, 0);
+    var qbvh: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, sphere_tris.items, .{ .quality = .medium });
+    defer qbvh.deinit(gpa);
+    qbvh.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    const w: u32 = 8;
+    const h: u32 = 8;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 0.0, 2.2),
+        .target = vec(0.0, 0.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    // 2a. Principled coated dielectric white-furnace conservation (`albedo = 1, metallic = 0.25, roughness = 0.35`).
+    const principled_mat: Material = .{
+        .albedo = vec(1.0, 1.0, 1.0),
+        .kind = material_principled,
+        .roughness = 0.35,
+        .metallic = 0.25,
+    };
+    const packed_p: [material_vec4s]Vec = principled_mat.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_p);
+    @memset(&g.B.stats, 0);
+
+    const params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .sample_count = 1,
+        .samples_per_frame = 24,
+        .max_bounces = 8,
+        .node_count = _u32(qbvh.nodes.len),
+        .light_kind = light_furnace,
+        .enable_shadows = 0,
+        .integrator_mode = integrator_path_trace,
+        .firefly_clamp = 0.0,
+        .clear_accum = 1,
+    };
+    runWavefrontTileCpu(.qbvh8, params, false);
+    const p_center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+    const p_avg: f32 = p_center[0] / p_center[3];
+    try expect(p_avg >= 0.72 and p_avg <= 1.04);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+
+    // 2b. Amber Beer-Lambert glass sphere in unit furnace: red transmits far stronger than blue.
+    const amber_glass: Material = .volumetricGlass(vec(0.92, 0.64, 0.06), 0.5, 1.5, 0.0);
+    const packed_g: [material_vec4s]Vec = amber_glass.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_g);
+    @memset(&g.B.stats, 0);
+    runWavefrontTileCpu(.qbvh8, params, false);
+    const g_center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+    const g_r: f32 = g_center[0] / g_center[3];
+    const g_b: f32 = g_center[2] / g_center[3];
+    try expect(g_r > 0.55);
+    try expect(g_r > g_b * 3.0);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
 }

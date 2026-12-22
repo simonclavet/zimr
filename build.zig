@@ -7756,6 +7756,7 @@ pub fn build(b: *std.Build) void {
         .{ "src/web/readmev2.html", "readmev2.html" },
         // Runtime assets fetched by examples via `f.loader.loadFileData`.
         .{ "assets/textures/smiley.png", "assets/smiley.png" },
+        .{ "assets/models/dragon_attenuation/dragon_attenuation.glb", "assets/dragon_attenuation.glb" },
     }) |pair| {
         const inst: *InstallFile = b.addInstallFileWithDir(b.path(pair[0]), web_install, pair[1]);
         b.getInstallStep().dependOn(&inst.step);
@@ -9388,6 +9389,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "zimr_raytracer_v2",
             .title = "zimr - Raytracer v2 (BVTree + Path Tracer)",
+            .assets = &.{ "damaged_helmet_rt", "barn_lamp_rt", "bunny" },
             .compute_kernels = &.{.{
                 .basename = "rt_kernels",
                 .source_path = "src/gpu/rt_kernels.zig",
