@@ -27,14 +27,14 @@ const draw2d = @import("draw2d.zig");
 
 const Allocator = std.mem.Allocator;
 const Image = types.Image;
-const Sprite = @import("Sprite.zig");
+const Sprite = @import("sprite.zig");
 const Rectangle = types.Rectangle;
 const Color = zm.Color;
 const Vec2 = zm.Vec2;
 const Rect = plot.Rect;
 const clamp = zm.clamp;
 
-/// The file *is* the Canvas: `@import("Canvas.zig")` gives this struct.
+/// The file *is* the Canvas: `@import("canvas.zig")` gives this struct.
 const Canvas = @This();
 
 /// Canvas construction options.

@@ -197,7 +197,7 @@ pub const ShapesBatch = struct {
     /// black-shapes). Callers MUST flush first; this asserts they did. In debug
     /// it panics at the offending call instead of silently corrupting; in
     /// release it's a no-cost direct store. (The texture-bind paths in
-    /// WgpuGl.zig flush via flushBeforeMaterialSwap before calling this.)
+    /// wgpu_gl.zig flush via flushBeforeMaterialSwap before calling this.)
     pub fn bindTextureGroup(self: *ShapesBatch, bg: wgpu.BindGroupHandle) void {
         assert(self.vertex_count == 0, @src()); // flush before swapping material
         self.current_texture_bind_group = bg;

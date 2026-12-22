@@ -1,5 +1,5 @@
 //! lint:alias SwAdapter
-//! src/SwAdapter.zig - the raster (software rasterizer) renderer-trait adapter.
+//! src/sw_adapter.zig - the raster (software rasterizer) renderer-trait adapter.
 //!
 //! Wraps `*raster.Context` behind the `gl: anytype` renderer interface so the
 //! SAME scene-drawing code runs on the software rasterizer and on the GPU
@@ -21,7 +21,7 @@ const text2d = @import("text2d.zig");
 const draw2d = @import("draw2d.zig");
 const Matrix = Mat;
 
-/// The file *is* the SwAdapter: `@import("SwAdapter.zig")` gives this struct.
+/// The file *is* the SwAdapter: `@import("sw_adapter.zig")` gives this struct.
 const SwAdapter = @This();
 
 /// Blend recipe shared across the renderer adapters. Minimal by design - the

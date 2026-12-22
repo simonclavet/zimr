@@ -89,7 +89,7 @@ const memwatch = @import("memwatch.zig");
 const leakwatch = @import("leakwatch.zig");
 const sound = @import("sound.zig");
 const gpu_iface = @import("gpu_iface.zig");
-const BindGroupCache = @import("BindGroupCache.zig");
+const BindGroupCache = @import("bind_group_cache.zig");
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const _u32 = zm._u32;
@@ -115,12 +115,12 @@ pub const colorFromHSV = types.colorFromHSV;
 // namespace pulls no GL/WebGL surface into the wasm.
 const input = @import("runtime.zig").input;
 const FrameTimeFilter = @import("runtime.zig").core.FrameTimeFilter;
-const FramePacer = @import("FramePacer.zig");
+const FramePacer = @import("frame_pacer.zig");
 
 const GpuFrame = gpu.GpuFrame;
 const Backend = gpu_iface.WgpuBackend;
 const Renderer2D = renderer_2d.Renderer2D;
-pub const WgpuGl = @import("WgpuGl.zig");
+pub const WgpuGl = @import("wgpu_gl.zig");
 const PassState = gpu_iface.PassState;
 
 // ============================================================================

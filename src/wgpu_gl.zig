@@ -1,5 +1,5 @@
 //! lint:alias WgpuGl
-//! src/WgpuGl.zig - the WebGPU `gl: anytype` adapter (the "third renderer").
+//! src/wgpu_gl.zig - the WebGPU `gl: anytype` adapter (the "third renderer").
 //!
 //! Two comptime contracts describe what a `gl` must provide - `types.requireGl` (the 2D drawing
 //! surface) and `renderer_trait.requireGlScene` (that, plus scene setup) - so a single
@@ -77,7 +77,7 @@ const image_mod = @import("image.zig"); // lint:off canonical-alias: `image` is 
 const text2d = @import("text2d.zig");
 const glyph_atlas = @import("glyph_atlas.zig");
 const Font = @import("types.zig").Font;
-const Sprite = @import("Sprite.zig");
+const Sprite = @import("sprite.zig");
 const shapes2d = @import("shapes2d.zig");
 
 // Max vertices buffered for one begin/end primitive group before the adapter
@@ -201,7 +201,7 @@ fn clampScissorRect(
     };
 }
 
-/// The file *is* WgpuGl: `@import("WgpuGl.zig")` gives this struct.
+/// The file *is* WgpuGl: `@import("wgpu_gl.zig")` gives this struct.
 const WgpuGl = @This();
 
 renderer_slot: *?Renderer2D,

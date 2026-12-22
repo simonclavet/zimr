@@ -97,7 +97,7 @@ const builtin = @import("builtin");
 // All cross-file deps go via direct `@import` of the sibling
 // file. ui.zig is a regular file in the zimr module - within
 // the module, file imports may cycle (wgpu_app.zig imports ui.zig
-// for the UiHost bridge, ui.zig imports WgpuGl.zig
+// for the UiHost bridge, ui.zig imports wgpu_gl.zig
 // for the `Frame` type). This is how the "high-level zimr can
 // use ui, ui can use Frame" property is achieved without
 // architectural surgery.
@@ -108,7 +108,7 @@ const text2d = @import("text2d.zig");
 const shapes2d = @import("shapes2d.zig");
 const easings = @import("easings.zig");
 const draw2d = @import("draw2d.zig");
-const Sprite = @import("Sprite.zig");
+const Sprite = @import("sprite.zig");
 
 const build_options = @import("build_options");
 /// Inert renderer handle for host-test builds (GL-retirement P4: the GL
@@ -126,7 +126,7 @@ pub const TestGlStub = shapes2d.TestGl;
 /// host-test module - where rendering goes through raster (`renderToBytes`),
 /// never through this handle.
 pub const Gl = if (build_options.ui_backend_wgpu)
-    @import("WgpuGl.zig")
+    @import("wgpu_gl.zig")
 else
     TestGlStub;
 

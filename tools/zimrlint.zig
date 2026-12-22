@@ -6692,7 +6692,7 @@ fn runUnusedPrivateGlobals(ctx: Ctx) !void {
             // For a fn it means the OPPOSITE: a private method is reached as
             // `self.flushGroup()`, so skipping `.`-preceded names made every such
             // method look dead -- and `--fix` deleted three of them from
-            // WgpuGl.zig before this was caught. Counting them can only overcount
+            // wgpu_gl.zig before this was caught. Counting them can only overcount
             // (a missed dead fn), which is the safe direction.
             if (!is_fn and i > 0 and tags[i - 1] == .period) {
                 continue;

@@ -3,9 +3,9 @@
 //! no device. Excluded from the style gate via build.zig `deletion_skip`.
 const std = @import("std");
 const Io = std.Io;
-const Canvas = @import("Canvas.zig");
+const Canvas = @import("canvas.zig");
 const image = @import("image.zig");
-const Sprite = @import("Sprite.zig");
+const Sprite = @import("sprite.zig");
 
 pub fn main() !void {
     const gpa = std.heap.page_allocator;

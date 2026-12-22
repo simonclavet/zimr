@@ -1,5 +1,5 @@
 //! lint:alias BindGroupCache
-// src/BindGroupCache.zig - bind group cache keyed by texture handle.
+// src/bind_group_cache.zig - bind group cache keyed by texture handle.
 //
 // In raylib-style 2D rendering, the same texture is drawn dozens or
 // hundreds of times per frame.  Each draw needs a bind group that
@@ -34,7 +34,7 @@ const testing_allocator = std.testing.allocator;
 const asBytes = std.mem.asBytes;
 const wgpu = @import("wgpu.zig");
 
-/// The file *is* the BindGroupCache: `@import("BindGroupCache.zig")` gives this struct.
+/// The file *is* the BindGroupCache: `@import("bind_group_cache.zig")` gives this struct.
 const BindGroupCache = @This();
 
 /// Cache key for Group 1 bind groups.  For the simple 2D path where
