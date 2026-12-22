@@ -18,10 +18,13 @@
         "tools",
         "webtests",
         "readme.md",
-        // From assets/, the table build.zig reads as it configures and the fonts
-        // every app can embed - not the whole directory, which is mostly mocap
-        // data. build.zig's `requirePackaged` holds this list to what it needs.
+        // From assets/, the table build.zig reads as it configures, and the fonts
+        // and the two sounds every app can embed - not the whole directory, which
+        // is mostly mocap data. build.zig's `requirePackaged` holds this list to
+        // what it needs.
         "assets/assets.zon",
         "assets/fonts",
+        "assets/audio/sample.ogg",
+        "assets/audio/test_sine.wav",
     },
 }

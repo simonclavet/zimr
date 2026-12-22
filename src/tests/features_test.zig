@@ -135,7 +135,7 @@ test "render texture: the nearest/linear choice reaches SamplerDesc unchanged" {
 test "audio: test_sine.wav decodes to real PCM" {
     const sound = @import("../sound.zig");
     const types = @import("../types.zig");
-    const wav_bytes: []const u8 = @embedFile("../assets/test_sine.wav");
+    const wav_bytes: []const u8 = @import("assets").test_sine_wav.bytes();
 
     const gpa: Allocator = testing_allocator;
     var tbl: sound.waves.AllocTable = .{};

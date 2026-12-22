@@ -388,15 +388,14 @@ pub const descriptions = [_]Entry{
             "wgsl-primary collapse.",
     },
     .{
-        .path = "src/assets/sample.ogg",
-        .text = "The one Ogg sample: EMBEDDED BY src/codecs.zig via a relative `@embedFile`, which " ++
-            "cannot leave src/, and by build.zig's `sample_ogg` module for the pages. " ++
-            "Deleting this breaks `zig build test` while `zig build tripwires` stays green.",
+        .path = "assets/audio/sample.ogg",
+        .text = "96 seconds of stereo Ogg Vorbis: the asset table's `sample_ogg`, which every page " ++
+            "can embed, and which the tests of codecs and sound decode.",
     },
     .{
-        .path = "src/assets/test_sine.wav",
-        .text = "The one WAV sample: embedded by src/codecs.zig and src/tests/features_test.zig, and " ++
-            "by build.zig's `test_sine_wav` module for the pages (see src/assets/sample.ogg).",
+        .path = "assets/audio/test_sine.wav",
+        .text = "Half a second of a computed 440 Hz sine, 16-bit mono at 22,050 Hz: the asset table's " ++
+            "`test_sine_wav`, which every page can embed, and which the tests of codecs and sound decode.",
     },
     .{
         .path = "src/notes/math_audit.csv",

@@ -10,6 +10,9 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 const readInt = std.mem.readInt;
+/// The streams compared: the sample every page can embed, and this check's own, in corpus/ beside this file.
+const assets = @import("assets");
+const Asset = assets.Asset;
 const codecs = @import("codecs");
 
 /// stb_vorbis's decoder, as its header declares the four functions this test uses.
@@ -94,7 +97,7 @@ fn decodeWithEngine(allocator: Allocator, bytes: []const u8) ![]f32 {
 
 test "the sample: every frame within 1e-4 of stb_vorbis's" {
     const allocator: Allocator = testing_allocator;
-    const bytes: []const u8 = codecs.audio.ogg.sample_ogg;
+    const bytes: []const u8 = assets.sample_ogg.bytes();
     const stb: StbFrames = try decodeWithStb(allocator, bytes);
     defer allocator.free(stb.frames);
     const engine_frames: []f32 = try decodeWithEngine(allocator, bytes);
@@ -142,11 +145,10 @@ test "the sample: every frame within 1e-4 of stb_vorbis's" {
 /// A stream of the corpus, and what its frames are held to: stb_vorbis's decoding of it, or for a stream stb_vorbis
 /// decodes wrong, every `libvorbis_stride`th frame of libvorbis's own, kept beside it.
 const CorpusStream = struct {
-    name: []const u8,
-    bytes: []const u8,
+    sound: Asset,
     /// Every `libvorbis_stride`th frame of libvorbis's decoding, interleaved little-endian f32 - libvorbis through
     /// libsndfile 1.2.2; null where stb_vorbis's decoding is the reference.
-    libvorbis_strided: ?[]const u8 = null,
+    libvorbis_strided: ?Asset = null,
 };
 
 /// The stride of a stream's frames kept from libvorbis's decoding: 53, a prime, so that the frames kept fall at every
@@ -163,18 +165,14 @@ const libvorbis_stride: usize = 53;
 /// ffmpeg's, which agree with each other and with the engine within 4e-7, stay under 0.9 - so it is held to
 /// libvorbis's own decoding instead.
 const corpus = [_]CorpusStream{
-    .{ .name = "mono_44100", .bytes = @embedFile("corpus/mono_44100.ogg") },
-    .{ .name = "mono_22050_low", .bytes = @embedFile("corpus/mono_22050_low.ogg") },
-    .{ .name = "stereo_8000_low", .bytes = @embedFile("corpus/stereo_8000_low.ogg") },
-    .{ .name = "stereo_48000_high", .bytes = @embedFile("corpus/stereo_48000_high.ogg") },
-    .{ .name = "channels_3_44100", .bytes = @embedFile("corpus/channels_3_44100.ogg") },
-    .{ .name = "channels_4_44100", .bytes = @embedFile("corpus/channels_4_44100.ogg") },
-    .{ .name = "channels_5_44100", .bytes = @embedFile("corpus/channels_5_44100.ogg") },
-    .{
-        .name = "surround_6ch_48000",
-        .bytes = @embedFile("corpus/surround_6ch_48000.ogg"),
-        .libvorbis_strided = @embedFile("corpus/surround_6ch_48000.libvorbis_every_53.f32"),
-    },
+    .{ .sound = assets.vorbis_mono_44100 },
+    .{ .sound = assets.vorbis_mono_22050_low },
+    .{ .sound = assets.vorbis_stereo_8000_low },
+    .{ .sound = assets.vorbis_stereo_48000_high },
+    .{ .sound = assets.vorbis_channels_3_44100 },
+    .{ .sound = assets.vorbis_channels_4_44100 },
+    .{ .sound = assets.vorbis_channels_5_44100 },
+    .{ .sound = assets.vorbis_surround_48000, .libvorbis_strided = assets.vorbis_surround_48000_frames },
 };
 
 /// The largest difference between the engine's frames and the stream's reference - stb_vorbis's decoding, or the
@@ -192,7 +190,8 @@ fn judgeCorpusStream(
     channels: usize,
 ) !CorpusVerdict {
     var largest_difference: f32 = 0;
-    if (stream.libvorbis_strided) |strided_bytes| {
+    if (stream.libvorbis_strided) |strided| {
+        const strided_bytes: []const u8 = strided.bytes();
         const sample_count: usize = strided_bytes.len / 4;
         const kept_frames: usize = sample_count / channels;
         const engine_frame_count: usize = engine_frames.len / channels;
@@ -212,7 +211,7 @@ fn judgeCorpusStream(
         const is_count_close: bool = engine_frame_count - (kept_frames - 1) * libvorbis_stride <= libvorbis_stride;
         return .{ .largest_difference = largest_difference, .is_count_equal = is_count_close };
     }
-    const stb: StbFrames = try decodeWithStb(allocator, stream.bytes);
+    const stb: StbFrames = try decodeWithStb(allocator, stream.sound.bytes());
     defer allocator.free(stb.frames);
     const compared: usize = @min(stb.frames.len, engine_frames.len);
     for (stb.frames[0..compared], engine_frames[0..compared]) |stb_sample, engine_sample| {
@@ -225,10 +224,11 @@ test "the corpus: every stream's frames within 1e-4 of its reference's" {
     const allocator: Allocator = testing_allocator;
     var failed_count: usize = 0;
     for (corpus) |stream| {
-        const engine_frames: []f32 = try decodeWithEngine(allocator, stream.bytes);
+        const stream_bytes: []const u8 = stream.sound.bytes();
+        const engine_frames: []f32 = try decodeWithEngine(allocator, stream_bytes);
         defer allocator.free(engine_frames);
         // What the stream's setup holds: the residue types, the most submaps, the most coupling steps.
-        var reader: codecs.audio.ogg.PacketReader = .init(allocator, stream.bytes);
+        var reader: codecs.audio.ogg.PacketReader = .init(allocator, stream_bytes);
         defer reader.deinit();
         var headers: codecs.audio.vorbis.Headers = try codecs.audio.vorbis.readHeaders(allocator, &reader);
         defer headers.deinit();
@@ -249,7 +249,7 @@ test "the corpus: every stream's frames within 1e-4 of its reference's" {
             "{s}: {d} channels, {d} frames; residue types 0 {} 1 {} 2 {}; submaps {d}, coupling steps {d}; " ++
                 "against {s}: largest difference {e:.3}, counts agree {}\n",
             .{
-                stream.name,
+                stream.sound.name,
                 channels,
                 engine_frames.len / channels,
                 residue_types[0],

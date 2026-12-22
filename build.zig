@@ -5769,13 +5769,15 @@ fn wireHostTestImports(
 /// `zig build vorbis-reference`: the engine's Vorbis decoder against stb_vorbis, decoding the same file, compared frame
 /// by frame (`tools/vorbis_reference/vorbis_reference.zig`). stb_vorbis.c - public domain, Sean Barrett's - is built
 /// with zig's C compiler into this test alone: a reference for the decoder's tests, never part of the engine. The
-/// engine's codecs come in as a module of their own, with the math and zimrnum they import.
+/// engine's codecs come in as a module of their own, with the math and zimrnum they import, and the streams compared
+/// from the asset table (`test_assets` in `build`).
 fn addVorbisReferenceStep(
     b: *std.Build,
     steps: *StepRegistry,
     native_target: std.Build.ResolvedTarget,
     zimrmath_mod: *std.Build.Module,
     zimrnum_mod: *std.Build.Module,
+    test_assets: *std.Build.Module,
 ) void {
     const codecs_mod: *std.Build.Module = b.createModule(.{
         .root_source_file = b.path("src/codecs.zig"),
@@ -5791,6 +5793,7 @@ fn addVorbisReferenceStep(
         .link_libc = true,
     });
     reference_mod.addImport("codecs", codecs_mod);
+    reference_mod.addImport("assets", test_assets);
     reference_mod.addCSourceFile(.{
         .file = b.path("tools/vorbis_reference/stb_vorbis.c"),
         .flags = &.{ "-O2", "-DSTB_VORBIS_NO_STDIO", "-DSTB_VORBIS_NO_PUSHDATA_API" },
@@ -12156,7 +12159,7 @@ pub fn build(b: *std.Build) void {
             }
         }
 
-        addVorbisReferenceStep(b, &steps, native_target, zimrmath_mod, zimrnum_mod);
+        addVorbisReferenceStep(b, &steps, native_target, zimrmath_mod, zimrnum_mod, test_assets);
 
         // -- THE ENGINE's TESTS ON ZIMR's RUNNER, ACROSS THE CORES --
         //

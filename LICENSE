@@ -162,7 +162,7 @@ issue.
 - `assets/textures/booth.png`, `patterns.png` and `raylib_logo.png`:
   from raylib's examples, not in its tables.
 - `assets/textures/smiley.png`.
-- `src/assets/sample.ogg`, `src/assets/test_sine.wav`.
+- `assets/audio/sample.ogg`.
 
 ### The Unitree Go1's notice
 

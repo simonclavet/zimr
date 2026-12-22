@@ -78,12 +78,12 @@
         // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
         .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
         // The two fonts and the two sounds every app can embed: build.zig gives each to every page as a module of its
-        // row's name (`shared_file_rows`), so a page lists none of them. The sounds stay under src/, where codecs' own
-        // tests embed them.
+        // row's name (`shared_file_rows`), so a page lists none of them. The sounds are what the tests of codecs and of
+        // sound play, too.
         .{ .name = "atkinson_mono_ttf", .path = "assets/fonts/atkinson_mono.ttf" },
         .{ .name = "roboto_mono_ttf", .path = "assets/fonts/roboto_mono.ttf" },
-        .{ .name = "sample_ogg", .path = "src/assets/sample.ogg" },
-        .{ .name = "test_sine_wav", .path = "src/assets/test_sine.wav" },
+        .{ .name = "sample_ogg", .path = "assets/audio/sample.ogg" },
+        .{ .name = "test_sine_wav", .path = "assets/audio/test_sine.wav" },
         // The Stanford bunny (bun_zipper), drawn whole by five pages (assets/models/bunny/README.md).
         .{ .name = "bunny", .path = "assets/models/bunny/bunny.obj" },
         // The pictures the examples show: their authors and licences are in assets/textures/README.md.
@@ -182,6 +182,23 @@
         // The running and the first dance as their text, for Geno's joint ranges (`robot_geno.measureRanges`).
         .{ .name = "run_bvh", .path = "assets/mocap/lafan1/run1_subject2.bvh" },
         .{ .name = "dance1_bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
+        // The streams the Vorbis decoder is held to beside `sample_ogg` (`zig build vorbis-reference`), kept with that
+        // check: each against stb_vorbis's decoding of it, the six-channel one against libvorbis's, one frame in 53.
+        .{ .name = "vorbis_mono_44100", .path = "tools/vorbis_reference/corpus/mono_44100.ogg" },
+        .{ .name = "vorbis_mono_22050_low", .path = "tools/vorbis_reference/corpus/mono_22050_low.ogg" },
+        .{ .name = "vorbis_stereo_8000_low", .path = "tools/vorbis_reference/corpus/stereo_8000_low.ogg" },
+        .{ .name = "vorbis_stereo_48000_high", .path = "tools/vorbis_reference/corpus/stereo_48000_high.ogg" },
+        .{ .name = "vorbis_channels_3_44100", .path = "tools/vorbis_reference/corpus/channels_3_44100.ogg" },
+        .{ .name = "vorbis_channels_4_44100", .path = "tools/vorbis_reference/corpus/channels_4_44100.ogg" },
+        .{ .name = "vorbis_channels_5_44100", .path = "tools/vorbis_reference/corpus/channels_5_44100.ogg" },
+        .{ .name = "vorbis_surround_48000", .path = "tools/vorbis_reference/corpus/surround_6ch_48000.ogg" },
+        .{ .name = "vorbis_surround_48000_frames", .path = "tools/vorbis_reference/corpus/surround_6ch_48000.libvorbis_every_53.f32" },
+        // Compiled shaders spv2wgsl's two gates are tested on, kept with the tests' fixtures: the decal's fragment shader
+        // as a device refused it and as it was mended, and the ambient occlusion blur's without its decorations and with.
+        .{ .name = "decal_fs_nonuniform_spv", .path = "src/tests/fixtures/uniformity/sampler_nonuniform.spv" },
+        .{ .name = "decal_fs_uniform_spv", .path = "src/tests/fixtures/uniformity/sampler_uniform.spv" },
+        .{ .name = "ssao_blur_undecorated_spv", .path = "src/tests/fixtures/decorations/ssao_blur_2307_undecorated.spv" },
+        .{ .name = "ssao_blur_decorated_spv", .path = "src/tests/fixtures/decorations/ssao_blur_decorated.spv" },
     },
     // A folder of files read together, each as it is: `assets.<row>.files()` gives every file of the folder that ends in
     // `extension`, in the order of their names. A file put there is in the next build.
