@@ -41,6 +41,7 @@ const testing_allocator = std.testing.allocator;
 const trim = std.mem.trim;
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const asBytes = std.mem.asBytes;
 const indexOf = std.mem.indexOf;
 const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
@@ -2033,6 +2034,25 @@ pub const LocalChannelPair = struct {
 // lint:off arch-check: net_core is std-only without host.zig; wasm32 has no POSIX/Winsock sockets
 const has_os_sockets: bool = !builtin.target.cpu.arch.isWasm();
 
+const is_windows: bool = builtin.target.os.tag == .windows;
+
+/// The question Windows' socket driver (AFD) answers for Winsock's `select`: which of these sockets have something to
+/// receive? Zig's std names the request, `IOCTL.AFD.POLL`, and not its contents. This one asks about a single socket.
+const WindowsSocketPoll = extern struct {
+    /// How long the driver may wait for an answer, in steps of 100 ns: below zero, that long from now; `wait_forever`.
+    timeout: i64,
+    /// Asked: how many sockets follow. Answered: how many of them have something.
+    socket_count: u32 = 1,
+    is_exclusive: u32 = 0,
+    socket: std.Io.net.Socket.Handle,
+    events: u32 = something_to_receive,
+    status: i32 = 0,
+
+    const something_to_receive: u32 = 0x1;
+    const nanoseconds_per_step: i64 = 100;
+    const wait_forever: i64 = 0x7fff_ffff_ffff_ffff;
+};
+
 /// One received UDP datagram: the sender's IP address and the payload slice inside the
 /// caller's receive buffer.
 pub const UdpDatagram = struct {
@@ -2099,7 +2119,9 @@ pub const UdpSocket = struct {
         }
     }
 
-    /// Receive one datagram into `out_buffer`, returning `null` when `timeout` expires.
+    /// Receive one datagram into `out_buffer`, or `null` when `timeout` expires first: a datagram that comes later
+    /// waits for the next call, and `out_buffer` is the caller's again. One larger than `out_buffer` is dropped with
+    /// `error.MessageOversize`, never cut short. One receiver at a time.
     pub fn recvFrom(
         self: *const UdpSocket,
         io: Io,
@@ -2109,17 +2131,67 @@ pub const UdpSocket = struct {
         if (comptime !has_os_sockets) {
             return error.UnsupportedPlatform;
         } else {
-            const incoming: Io.net.IncomingMessage = self.socket.receiveTimeout(io, out_buffer, timeout) catch |err| {
-                if (err == error.Timeout) {
-                    return null;
+            const deadline: Io.Timeout = timeout.toDeadline(io);
+            // On Windows the deadline is `waitForDatagram`'s, and the receive after it finds something at once.
+            const receive_deadline: Io.Timeout = if (is_windows) .none else deadline;
+            while (true) {
+                if (comptime is_windows) {
+                    const has_datagram: bool = try self.waitForDatagram(io, deadline);
+                    if (!has_datagram) {
+                        return null;
+                    }
                 }
-                return err;
-            };
-            return .{
-                .from = incoming.from,
-                .payload = incoming.data,
-            };
+                const incoming: Io.net.IncomingMessage = self.socket.receiveTimeout(
+                    io,
+                    out_buffer,
+                    receive_deadline,
+                ) catch |err| switch (err) {
+                    error.Timeout => return null,
+                    // Windows tells of an earlier `sendTo` here: nobody was at that address. A player who left is no
+                    // fault of this socket, and the other players' datagrams are still to come.
+                    error.ConnectionRefused => continue,
+                    else => |other| return other,
+                };
+                const was_cut_short: bool = incoming.flags.trunc;
+                if (was_cut_short) {
+                    return error.MessageOversize;
+                }
+                return .{
+                    .from = incoming.from,
+                    .payload = incoming.data,
+                };
+            }
         }
+    }
+
+    /// WINDOWS: waits until there is something to receive, or until `deadline`; whether there is.
+    ///
+    /// This Zig's std gives a receive no deadline there (`Io/Threaded.zig`, `.net_receive`: "TODO integrate with
+    /// overlapped I/O"), and one made by hand could not be taken back: std's `Batch.cancel` first waits, with no end,
+    /// for something to arrive. So the socket's driver keeps the deadline, and a receive is made only when it finds
+    /// something: none is left pending, to take a later datagram or to write into a buffer its caller has back.
+    fn waitForDatagram(self: *const UdpSocket, io: Io, deadline: Io.Timeout) !bool {
+        const windows = std.os.windows;
+        const timeout: i64 = if (deadline.toDurationFromNow(io)) |time_left| relative: {
+            const nanoseconds_left: i96 = @max(0, time_left.raw.nanoseconds); // below zero: the deadline has passed
+            const steps_left: i96 = @divTrunc(nanoseconds_left, WindowsSocketPoll.nanoseconds_per_step);
+            const longest_wait: i64 = @intCast(@min(steps_left, WindowsSocketPoll.wait_forever));
+            break :relative -longest_wait;
+        } else WindowsSocketPoll.wait_forever;
+
+        var poll: WindowsSocketPoll = .{ .timeout = timeout, .socket = self.socket.handle };
+        const operation: Io.Operation = .{ .device_io_control = .{
+            .file = .{ .handle = self.socket.handle, .flags = .{ .nonblocking = true } },
+            .code = windows.IOCTL.AFD.POLL,
+            .in = asBytes(&poll),
+            .out = asBytes(&poll),
+        } };
+        const answer: Io.Operation.Result = try io.operate(operation);
+        return switch (answer.device_io_control.u.Status) {
+            // Given no time to wait, the driver says `SUCCESS` with nothing there too: only the count tells.
+            .SUCCESS, .TIMEOUT => poll.socket_count > 0,
+            else => |status| windows.unexpectedStatus(status),
+        };
     }
 
     pub fn close(self: *UdpSocket, io: Io) void {
@@ -2582,6 +2654,68 @@ test "UdpSocket: loopback IPv4 send, receive, and timeout" {
     const fast_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(15), .clock = .awake } };
     const empty_poll: ?UdpDatagram = try server_udp.recvFrom(io, &recv_buf, fast_timeout);
     try expect(empty_poll == null);
+}
+
+/// A receive's patience, in the tests below.
+fn patience(milliseconds: i64) std.Io.Timeout {
+    return .{ .duration = .{ .raw = .fromMilliseconds(milliseconds), .clock = .awake } };
+}
+
+test "UdpSocket: a datagram that comes after a timeout waits for the next receive" {
+    const io: std.Io = std.testing.io;
+    var server: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer server.close(io);
+    var client: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer client.close(io);
+
+    // No patience at all is a game loop's own question, once a frame: is there one now?
+    const untouched: [64]u8 = @splat(0xaa);
+    var timed_out_buffer: [64]u8 = untouched;
+    for ([_]i64{ 0, 5 }) |milliseconds| {
+        const nothing: ?UdpDatagram = try server.recvFrom(io, &timed_out_buffer, patience(milliseconds));
+        try expect(nothing == null);
+    }
+
+    try client.sendTo(io, server.localAddress(), "late");
+    var next_buffer: [64]u8 = undefined;
+    const datagram: UdpDatagram = (try server.recvFrom(io, &next_buffer, patience(2000))).?;
+    try expectEqualStrings("late", datagram.payload);
+    try expectEqualSlices(u8, &untouched, &timed_out_buffer);
+}
+
+test "UdpSocket: a peer that is gone fails no receive of the others' datagrams" {
+    const io: std.Io = std.testing.io;
+    var server: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer server.close(io);
+    var client: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer client.close(io);
+
+    var leaver: UdpSocket = try .openLoopbackIpv4(io, 0);
+    const address_of_nobody: std.Io.net.IpAddress = leaver.localAddress();
+    leaver.close(io);
+    var buffer: [64]u8 = undefined;
+    try server.sendTo(io, address_of_nobody, "are you there?");
+    try expect(try server.recvFrom(io, &buffer, patience(20)) == null);
+
+    try server.sendTo(io, address_of_nobody, "and now?");
+    try client.sendTo(io, server.localAddress(), "still here");
+    const datagram: UdpDatagram = (try server.recvFrom(io, &buffer, patience(2000))).?;
+    try expectEqualStrings("still here", datagram.payload);
+}
+
+test "UdpSocket: a datagram larger than the buffer is refused, never cut short" {
+    const io: std.Io = std.testing.io;
+    var server: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer server.close(io);
+    var client: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer client.close(io);
+
+    try client.sendTo(io, server.localAddress(), "twelve bytes");
+    try client.sendTo(io, server.localAddress(), "it fits.");
+    var small_buffer: [8]u8 = undefined;
+    try expectError(error.MessageOversize, server.recvFrom(io, &small_buffer, patience(2000)));
+    const datagram: UdpDatagram = (try server.recvFrom(io, &small_buffer, patience(2000))).?;
+    try expectEqualStrings("it fits.", datagram.payload);
 }
 
 test "websocket: server handshake parser and response match RFC 6455" {
