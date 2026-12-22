@@ -8859,6 +8859,11 @@ pub const World = struct {
         world.constraints.deinit(gpa);
         world.vehicles.deinit(gpa);
         world.six_dof.deinit(gpa);
+        for (world.paths.items) |p| {
+            if (p.path.points.len > 0) {
+                gpa.free(p.path.points);
+            }
+        }
         world.paths.deinit(gpa);
         world.soft_bodies.deinit(gpa);
         world.broadphase.nodes.deinit(gpa);
@@ -9040,7 +9045,17 @@ pub const World = struct {
         // 3. Joints that reference the body (back-to-front so swapRemove stays correct).
         removeConstraintsReferencing(Constraint, &world.constraints, idx);
         removeConstraintsReferencing(SixDofConstraint, &world.six_dof, idx);
-        removeConstraintsReferencing(PathConstraint, &world.paths, idx);
+        var pi_idx: usize = world.paths.items.len;
+        while (pi_idx > 0) {
+            pi_idx -= 1;
+            const pc: PathConstraint = world.paths.items[pi_idx];
+            if (pc.body_a == idx or pc.body_b == idx) {
+                if (pc.path.points.len > 0) {
+                    world.allocator.free(pc.path.points);
+                }
+                _ = world.paths.swapRemove(pi_idx);
+            }
+        }
 
         // 4. Warm-start cache + contact-event sets, so a recycled index can't inherit dead data.
         world.cache.removeBody(world.allocator, idx);
@@ -16530,6 +16545,7 @@ pub fn createPathJoint(
     const body_b: *const Body = &world.bodies.data[b];
 
     const owned: []HermitePoint = try world.allocator.alloc(HermitePoint, points.len);
+    errdefer world.allocator.free(owned);
     @memcpy(owned, points);
     const path: HermitePath = .{ .points = owned, .looping = looping };
 
@@ -19707,4 +19723,41 @@ test "stage C3: Z-up CharacterVirtual walks voxel stairs, reads surface friction
     const off_ledge: bool = try characterHasGroundAt(&world, &char, vec(3.6, 0.5, 0.90), 0.35, arena.allocator());
     try expect(on_floor);
     try expect(!off_ledge);
+}
+
+test "PathConstraint points are freed cleanly by removeBody and World.deinit" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 16);
+    defer world.deinit(gpa);
+
+    const box_s: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.5, 0.5, 0.5), .convex_radius = 0.02 },
+    });
+    const rail_anchor: BodyHandle = try world.createBody(.{
+        .shape = box_s,
+        .position = vec(0.0, 0.0, 0.0),
+        .motion_type = .static,
+    });
+    const cart_a: BodyHandle = try world.createBody(.{
+        .shape = box_s,
+        .position = vec(0.0, 0.0, 1.0),
+        .motion_type = .dynamic,
+    });
+    const cart_b: BodyHandle = try world.createBody(.{
+        .shape = box_s,
+        .position = vec(2.0, 0.0, 1.0),
+        .motion_type = .dynamic,
+    });
+
+    const pts = [_]HermitePoint{
+        .{ .position = vec(0.0, 0.0, 1.0), .tangent = vec(2.0, 0.0, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+        .{ .position = vec(4.0, 0.0, 1.0), .tangent = vec(2.0, 0.0, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+    };
+    _ = try createPathJoint(&world, rail_anchor, cart_a, &pts, false, vec(0.0, 0.0, 0.0), quat_identity, 0.0, .free);
+    _ = try createPathJoint(&world, rail_anchor, cart_b, &pts, false, vec(0.0, 0.0, 0.0), quat_identity, 0.5, .free);
+    try expectEqual(@as(usize, 2), world.paths.items.len);
+
+    // Removing cart_a must free its HermitePoint slice; cart_b's slice is freed by World.deinit.
+    try expect(world.removeBody(cart_a.index()));
+    try expectEqual(@as(usize, 1), world.paths.items.len);
 }
