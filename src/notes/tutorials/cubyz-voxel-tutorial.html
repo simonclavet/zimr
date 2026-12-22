@@ -21,7 +21,7 @@
 <div class="note">
 <b>What this tutorial builds.</b> A voxel sandbox like Cubyz combines half a dozen classic systems problems into one executable: compact 3D chunk compression, sub-voxel block rotation and collision, infinite multi-LOD procedural terrain, region-batched disk and browser saves, end-to-end encrypted multiplayer, GPU indirect terrain meshing, and rigid-body character physics. We build the entire port directly inside <code>examples/cubyz/</code> with <b>zero external dependencies except <code>zimr</code></b> (<code>link_libc = false</code>, <code>link_libcpp = false</code>) and <b>zero mutable module globals</b>.
 <br><br>
-<b>How to read the code.</b> This tutorial grows alongside each implementation stage (C0 through C7). Every key struct and algorithm is embedded inside an expandable fold pulled directly from <code>examples/cubyz/</code>, <code>src/net_core.zig</code>, and <code>src/codecs.zig</code> on every build so the prose and the running code can never drift apart.
+<b>How to read the code.</b> This tutorial grows alongside each implementation stage (C0 through C7). Every key struct and algorithm is embedded inside an expandable fold pulled directly from <code>examples/cubyz/</code> and the underlying <code>zimr</code> engine modules (<code>src/net_core.zig</code>, <code>src/codecs.zig</code>, <code>src/gpu_abi.zig</code>, <code>src/wgpu*.zig</code>, <code>src/spv2wgsl.zig</code>, <code>src/x11.zig</code>, <code>src/alsa.zig</code>) on every build so the prose and the running code can never drift apart.
 </div>
 
 <div class="note" id="contents">
@@ -40,6 +40,12 @@
   <li><a href="#region-storage">Virtual Filesystems &amp; 4&times;4&times;4</a></li>
   <li><a href="#encrypted-net">Pure-Zig Encrypted &amp; Post-Quantum Multiplayer</a></li>
   <li><a href="#png-codec">Pure-Zig PNG Assets: Catching a Real Bug Across 1,137 Textures</a></li>
+  </ol></li>
+<li><a href="#part3">Portable GPU, Shaders &amp; Linux Parity for Voxel Worlds</a>
+  <ol>
+  <li><a href="#gpu-abi-pool">Capability Negotiation, Vulkan Suballocation &amp; Indirect Draws</a></li>
+  <li><a href="#voxel-shaders">Voxel Shader Resources &amp; Zero-Compiler-Patch Dual-Source Blending</a></li>
+  <li><a href="#linux-parity">Zero-Header Linux Desktop Parity (X11 L4&ndash;L8, ALSA &amp; Evdev)</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -2901,7 +2907,312 @@ fn inflateZlib(allocator: Allocator, input: []const u8, output: []u8) !void {
 }</code></pre>
 </details>
 
-<h2 id="reference">3. API Reference</h2>
+<h2 id="part3">3. Portable GPU, Shaders &amp; Linux Parity for Voxel Worlds</h2>
+
+<p>Before drawing our first voxel chunk or textured game menu, a voxel sandbox puts four sharp demands on its graphics and platform layers that simple 2D demos never hit. First, streaming hundreds of 32&sup3; chunks creates thousands of buffers and staging uploads &mdash; which quickly exhausts Vulkan's hard 4,096 <code>vkAllocateMemory</code> ceiling and stalls the GPU if every write issues a full pipeline barrier. Second, Cubyz renders terrain using GPU-driven indirect draws, 2D texture arrays for hundreds of block textures, cubemaps for sky/reflections, read-only depth textures for underwater volumetric fog, and dual-source blending for colored stained glass. Third, every single shader is written once in Zig and must compile cleanly to <em>both</em> native Vulkan SPIR-V and browser WebGPU WGSL without dragging in <code>glslang</code> or C++ SPIRV-Tools. Fourth, running natively on Linux without GLFW, miniaudio, or tinyfiledialogs requires pointer lock, X11 clipboard, ALSA audio, evdev gamepads, and desktop file dialogs loaded cleanly at runtime.</p>
+
+<p>In Stage C1 we added all of these capabilities directly to clean-room ZLIB <code>zimr/src/</code> so every future 3D game in <code>zimr</code> inherits them automatically.</p>
+
+<h3 id="gpu-abi-pool">3.1 Capability Negotiation, Vulkan Suballocation &amp; Indirect Draws</h3>
+
+<p>WebGPU adapters vary widely between desktop Dawn/wgpu and mobile Safari/Android: some expose <code>dual-source-blending</code> and 2,048 texture array layers, while others cap array layers at 256 and lack dual-source blending. Rather than hard-coding desktop assumptions and crashing on mobile, <code>zimr</code> probes optional features and limits once during device creation (both in Vulkan's <code>wgpu_vulkan.zig</code> and the browser JS bridge <code>src/bridge.zig</code>) and publishes one compact <code>DeviceCapabilities</code> snapshot through <code>wgpu.deviceCapabilities()</code>.</p>
+
+<p>On native Vulkan, we eliminated two scalability bottlenecks that would choke a streaming voxel engine:</p>
+
+<ul>
+  <li><b>64 MiB typed <code>GpuMemoryPool</code> suballocation:</b> Instead of one <code>vkAllocateMemory</code> per buffer or texture (which fails around 4,096 allocations on NVIDIA/AMD), <code>GpuMemoryPool</code> carves resources out of 64 MiB sorted free-range blocks keyed by <code>(memory_type_index, is_image)</code>. Separating linear buffers from optimal images automatically honors Vulkan's <code>bufferImageGranularity</code> rule with zero extra padding waste.</li>
+  <li><b>Coalesced upload batching (<code>beginUploadBatch</code> / <code>endUploadBatch</code>):</b> Bulk chunk uploads stage into a single batched command buffer and emit one combined memory barrier at batch end instead of stalling after every individual <code>queueWriteBuffer</code> or <code>queueWriteTextureLayer</code>.</li>
+  <li><b>Portable multi-draw indirect &amp; depth/viewport controls:</b> <code>wgpu.render_pass</code> gained <code>setViewport</code> (needed for held-item <code>0.0..0.001</code> depth slicing), <code>depth_load_op</code> / <code>depth_read_only</code> render pass attachments, <code>ColorWriteMask.none</code> + <code>depth_clamp</code> for occlusion passes, <code>BlendMode.dual_source</code> / <code>.subtractive</code>, multi-layer <code>queueWriteTextureLayer</code>, cube map views, and <code>multiDrawIndexedIndirect</code> (which maps to native <code>vkCmdDrawIndexedIndirect</code> on Vulkan and loops <code>drawIndexedIndirect</code> on WebGPU).</li>
+</ul>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 285" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Portable Zig GPU pipeline across Vulkan and WebGPU backends" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c1-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="24" y="18" width="772" height="44" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.8"/>
+  <text x="410" y="37" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">Zig Game &amp; Shaders (examples/cubyz/)</text>
+  <text x="410" y="53" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">wgpu.deviceCapabilities() &middot; multiDrawIndexedIndirect &middot; Sampler2DArray / SamplerCube / DepthTexture2D &middot; blend_src_1</text>
+
+  <line x1="210" y1="62" x2="210" y2="94" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c1-arr)"/>
+  <line x1="610" y1="62" x2="610" y2="94" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c1-arr)"/>
+
+  <rect x="24" y="98" width="372" height="104" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="210" y="120" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">Native Vulkan (wgpu_vulkan.zig)</text>
+  <text x="210" y="139" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">GpuMemoryPool: 64 MiB free-list blocks</text>
+  <text x="210" y="155" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">(buffer vs. image granularity separation)</text>
+  <text x="210" y="171" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">vkCmdDrawIndexedIndirect &middot; beginUploadBatch</text>
+  <text x="210" y="187" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">spv_vulkan.legalize: blend_src_1 &rarr; Index 0/1</text>
+
+  <rect x="424" y="98" width="372" height="104" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="610" y="120" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">WebGPU / WASM (bridge.zig + spv2wgsl)</text>
+  <text x="610" y="139" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">adapter feature/limit negotiation</text>
+  <text x="610" y="155" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">drawIndexedIndirect loop &middot; origin.z = layer</text>
+  <text x="610" y="171" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">texture_2d_array / texture_cube / depth_2d</text>
+  <text x="610" y="187" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">enable dual_source_blending; @blend_src(0/1)</text>
+
+  <line x1="210" y1="202" x2="210" y2="228" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c1-arr)"/>
+  <line x1="610" y1="202" x2="610" y2="228" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c1-arr)"/>
+
+  <rect x="24" y="232" width="772" height="38" rx="8" fill="#0b1220" stroke="#a78bfa" stroke-width="1.4"/>
+  <text x="410" y="255" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">Verified on lavapipe (Vulkan 1.3 + validation: 0 errors) &amp; naga WGSL validator on every build</text>
+</svg>
+<figcaption>One Zig shader and one <code>wgpu</code> call site drive both native Vulkan (with 64 MiB memory suballocation and coalesced upload barriers) and browser WebGPU (with negotiated adapter limits and automatic WGSL lowering).</figcaption>
+</figure>
+
+<details class="src-fold" data-src="src/gpu_abi.zig" data-decl="pub const DeviceCapabilities =">
+  <summary><code>gpu_abi.DeviceCapabilities</code> &mdash; portable GPU feature and limit snapshot</summary>
+  <pre><code class="zig">/// Host-neutral GPU capabilities &amp; limits (serialized as 7 u32 words across the wasm/native ABI boundary).
+pub const DeviceCapabilities = struct {
+    pub const wire_word_count: usize = 7;
+
+    flags: CapabilityFlags = .{},
+    max_texture_array_layers: u32 = 256,
+    max_storage_buffer_binding_size: u64 = 128 * 1024 * 1024,
+    max_buffer_size: u64 = 256 * 1024 * 1024,
+    max_sampler_anisotropy: u32 = 1,
+
+    pub fn toWords(self: DeviceCapabilities) [wire_word_count]u32 {
+        return .{
+            @bitCast(self.flags),
+            self.max_texture_array_layers,
+            @truncate(self.max_storage_buffer_binding_size),
+            @truncate(self.max_storage_buffer_binding_size &gt;&gt; 32),
+            @truncate(self.max_buffer_size),
+            @truncate(self.max_buffer_size &gt;&gt; 32),
+            self.max_sampler_anisotropy,
+        };
+    }
+
+    pub fn fromWords(words: [wire_word_count]u32) DeviceCapabilities {
+        const storage_lo: u64 = words[2];
+        const storage_hi: u64 = words[3];
+        const buf_lo: u64 = words[4];
+        const buf_hi: u64 = words[5];
+        return .{
+            .flags = @bitCast(words[0]),
+            .max_texture_array_layers = words[1],
+            .max_storage_buffer_binding_size = storage_lo | (storage_hi &lt;&lt; 32),
+            .max_buffer_size = buf_lo | (buf_hi &lt;&lt; 32),
+            .max_sampler_anisotropy = @max(words[6], 1),
+        };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/wgpu_vulkan.zig" data-decl="const GpuMemoryPool =">
+  <summary><code>GpuMemoryPool</code> &mdash; 64 MiB free-list Vulkan memory suballocator</summary>
+  <pre><code class="zig">/// Chunked free-list suballocator over Vulkan device memory blocks, keeping `vkAllocateMemory` counts far below
+/// driver limits (often 4096) even when streaming thousands of voxel chunk meshes and textures.
+const GpuMemoryPool = struct {
+    const block_bytes: u64 = 64 &lt;&lt; 20;
+    const max_suballoc_bytes: u64 = 32 &lt;&lt; 20;
+
+    blocks: ArrayList(PoolBlock) = .empty,
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/wgpu.zig" data-in="pub const render_pass =" data-decl="pub fn multiDrawIndexedIndirect(">
+  <summary><code>render_pass.multiDrawIndexedIndirect</code> &mdash; GPU-driven multi-draw across Vulkan and WebGPU</summary>
+  <pre><code class="zig">/// Issue `draw_count` indexed indirect draws starting at `indirect_offset`, spaced by `stride` bytes
+/// (minimum 20 bytes). Uses hardware `vkCmdDrawIndexedIndirect` on Vulkan when supported, and falls back
+/// to an unrolled indexed-indirect loop on WebGPU or drivers without `multiDrawIndirect`.
+pub fn multiDrawIndexedIndirect(
+    pass: RenderPassEncoderHandle,
+    indirect_buffer: BufferHandle,
+    indirect_offset: u64,
+    draw_count: u32,
+    stride: u32,
+) void {
+    if (draw_count == 0) {
+        return;
+    }
+    wgpu_js.renderPassMultiDrawIndexedIndirect(
+        @backingInt(pass),
+        @backingInt(indirect_buffer),
+        indirect_offset,
+        draw_count,
+        stride,
+    );
+}</code></pre>
+</details>
+
+<h3 id="voxel-shaders">3.2 Voxel Shader Resources &amp; Zero-Compiler-Patch Dual-Source Blending</h3>
+
+<p>Because <code>zimr</code> compiles Zig shader files directly to SPIR-V (native Vulkan) and translates that SPIR-V to WGSL (WebGPU) via <code>src/spv2wgsl.zig</code>, adding Cubyz's voxel texture types means threading three new resource descriptors end-to-end through <code>shader_builtins.zig</code>, <code>shader_interface.zig</code>, <code>shader_introspect.zig</code>, <code>gen_shader_externs.zig</code>, and <code>spv2wgsl.zig</code>:</p>
+
+<ul>
+  <li><b>2D Texture Arrays (<code>Sampler2DArray</code>):</b> SPIR-V packs <code>(u, v, layer)</code> into a single <code>vec3&lt;f32&gt;</code> coordinate for <code>OpImageSampleExplicitLod</code>, whereas WGSL requires separate arguments <code>textureSampleLevel(tex, samp, coord.xy, i32(coord.z), lod)</code>. <code>spv2wgsl.emitImageSample</code> detects arrayed 2D images and performs that split automatically.</li>
+  <li><b>Cubemaps (<code>SamplerCube</code>) &amp; Depth Textures (<code>DepthTexture2D</code>):</b> WGSL forbids a type parameter on depth textures (<code>texture_depth_2d</code>, never <code>texture_depth_2d&lt;f32&gt;</code>), requires an integer LOD argument on <code>textureSampleLevel</code>, and returns scalar <code>f32</code> where SPIR-V expects a <code>vec4&lt;f32&gt;</code>. <code>spv2wgsl.imageTypeName</code> and <code>emitImageSample</code> handle all three differences transparently, while <code>shader_runtime_wgpu.zig</code> emits <code>TextureSampleType.depth</code> and non-filtering sampler bindings in the bind group layout.</li>
+  <li><b>Dual-source blending without patching Zig:</b> Colored stained glass in Cubyz outputs two fragment colors at location 0: additive tint in <code>color</code> (<code>Index 0</code>) and multiplicative RGB transmittance in <code>blend_src_1</code> (<code>Index 1</code>). Zig 0.18's <code>@extern</code> decorations expose <code>.location</code> and <code>.flat</code>, but not SPIR-V <code>Index</code> (decoration 32). Instead of forking the compiler, both backends share one clean convention: a fragment shader declares a second output named <code>blend_src_1</code>. On WebGPU, <code>spv2wgsl.zig</code> emits <code>enable dual_source_blending;</code> and decorates the outputs <code>@location(0) @blend_src(0)</code> and <code>@location(0) @blend_src(1)</code>; on native Vulkan, <code>spv_vulkan.legalize</code> rewrites <code>blend_src_1</code> to <code>Location 0, Index 1</code> and tags the primary color output <code>Index 0</code>. Explicit SPIR-V <code>OpDecorate ... Index N</code> is honored identically on both paths.</li>
+</ul>
+
+<details class="src-fold" data-src="src/shader_interface.zig" data-decl="pub fn Sampler2DArray(">
+  <summary><code>Sampler2DArray</code> &mdash; typed 2D texture-array binding in Zig shader schemas</summary>
+  <pre><code class="zig">/// Marker type for a 2D texture array (`texture_2d_array&lt;f32&gt;`) bound to a material-map slot.
+pub fn Sampler2DArray(comptime tag: MaterialMapIndex, comptime config: SamplerConfig) type {
+    return samplerMarker(
+        @backingInt(tag),
+        .material_map,
+        tag,
+        .d2_array,
+        .float,
+        config,
+        "Sampler2DArray(." ++ @tagName(tag) ++ ", ...)",
+    );
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/spv2wgsl.zig" data-decl="fn imageTypeName(">
+  <summary><code>spv2wgsl.imageTypeName</code> &mdash; SPIR-V image dimensions and depth flags to WGSL types</summary>
+  <pre><code class="zig">fn imageTypeName(
+    arena: Allocator,
+    dim: u32,
+    depth: u32,
+    arrayed: u32,
+    ms: u32,
+    sampled: u32,
+    stype: []const u8,
+) ![]const u8 {
+    // dim: 0=1D 1=2D 2=3D 3=Cube
+    // depth: 0=not depth, 1=depth, 2=unknown
+    // sampled: 1=sampled, 2=storage, 0=unknown (treated as sampled).
+    const storage: bool = sampled == 2;
+    const is_depth: bool = depth == 1 and !storage;
+    const dim_str: []const u8 = switch (dim) {
+        0 =&gt; "1d",
+        1 =&gt; if (ms != 0) "multisampled_2d" else "2d",
+        2 =&gt; "3d",
+        3 =&gt; "cube",
+        else =&gt; "2d",
+    };
+    const arr_str: []const u8 = if (arrayed != 0) "_array" else "";
+    if (storage) {
+        return allocPrint(arena, "texture_storage_{s}{s}&lt;rgba8unorm, write&gt;", .{ dim_str, arr_str });
+    } else if (is_depth) {
+        return allocPrint(arena, "texture_depth_{s}{s}", .{ dim_str, arr_str });
+    } else {
+        return allocPrint(arena, "texture_{s}{s}&lt;{s}&gt;", .{ dim_str, arr_str, stype });
+    }
+}</code></pre>
+</details>
+
+<h3 id="linux-parity">3.3 Zero-Header Linux Desktop Parity (X11 L4&ndash;L8, ALSA &amp; Evdev)</h3>
+
+<p>Running Cubyz natively on Linux without GLFW, miniaudio, or tinyfiledialogs means closing five real desktop features in <code>src/x11.zig</code>, <code>src/alsa.zig</code>, <code>src/platform/linux.zig</code>, and <code>src/native_loop.zig</code> &mdash; all with zero C headers at compile time:</p>
+
+<ul>
+  <li><b>Pointer lock &amp; cursors (L4):</b> <code>x11.Window.lockPointer</code> installs an invisible 1&times;1 pixmap cursor, grabs the pointer with <code>XGrabPointer</code>, and warps back to the window center. To prevent infinite feedback loops, <code>lockedMotionDelta</code> ignores the synthetic motion event whose coordinates match the warp target and accumulates only true user deltas.</li>
+  <li><b>Clipboard, keep-awake &amp; URL launch (L5):</b> Full X11 <code>CLIPBOARD</code> selection ownership (<code>TARGETS</code>, <code>UTF8_STRING</code>, <code>STRING</code>, and <code>CLIPBOARD_MANAGER</code> hand-off on close), periodic <code>XResetScreenSaver</code> when <code>keepAwake(true)</code> is active, and non-blocking <code>xdg-open</code> via <code>native_os.ChildProgram</code>.</li>
+  <li><b>Runtime-loaded ALSA audio (L6):</b> <code>src/alsa.zig</code> dynamically opens <code>libasound.so.2</code> via <code>dlopen</code>, silences stderr chatter via <code>snd_lib_error_set_handler</code>, and drives a dedicated pull thread writing 512-frame stereo float32 blocks with underrun recovery (<code>snd_pcm_recover</code>). Inside headless CI containers where no sound device exists, it cleanly degrades to a real-time silent drain loop so audio callbacks and clocks keep ticking without failing.</li>
+  <li><b>Linux evdev gamepads (L7) &amp; XDND / file dialogs (L8):</b> Non-blocking scans of <code>/dev/input/event0..31</code> probe capabilities via <code>EVIOCGBIT</code>/<code>EVIOCGABS</code>, map standard axes/triggers/hats/buttons to the W3C gamepad layout, and drive dual-motor <code>FF_RUMBLE</code> force feedback. Drag-and-drop implements XDND v5 (<code>text/uri-list</code> percent-decoding in <code>parseFileUriList</code>), while Open/Save dialogs invoke <code>zenity</code> (with <code>kdialog</code> fallback).</li>
+</ul>
+
+<details class="src-fold" data-src="src/x11.zig" data-decl="pub fn lockedMotionDelta(">
+  <summary><code>x11.lockedMotionDelta</code> &mdash; warp-center pointer lock delta math</summary>
+  <pre><code class="zig">pub fn lockedMotionDelta(
+    pointer_x: i32,
+    pointer_y: i32,
+    center_x: i32,
+    center_y: i32,
+) ?MotionDelta {
+    const dx: i32 = pointer_x - center_x;
+    const dy: i32 = pointer_y - center_y;
+    if (dx == 0 and dy == 0) {
+        return null;
+    }
+    return .{ .dx = dx, .dy = dy };
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/x11.zig" data-decl="pub fn parseFileUriList(">
+  <summary><code>x11.parseFileUriList</code> &mdash; XDND v5 <code>file://</code> URI list decoder</summary>
+  <pre><code class="zig">/// Parse an XDND `text/uri-list` payload into local filesystem paths (`file://` or `file://localhost/` only),
+/// ignoring comments (`#`), empty lines, and non-file schemes. Writes null-free slices into `out_storage` and
+/// returns the count of decoded paths stored in `out_slices`.
+pub fn parseFileUriList(
+    uri_list: []const u8,
+    out_storage: []u8,
+    out_slices: [][]const u8,
+) usize {
+    var count: usize = 0;
+    var storage_used: usize = 0;
+    var lines: SplitIterator(u8, .scalar) = splitScalar(u8, uri_list, '\n');
+    while (lines.next()) |raw_line| {
+        if (count &gt;= out_slices.len) {
+            break;
+        }
+        const line: []const u8 = trim(u8, raw_line, " \t\r");
+        if (line.len == 0 or line[0] == '#') {
+            continue;
+        }
+        const raw_path: []const u8 = if (startsWith(u8, line, "file://localhost/"))
+            line["file://localhost".len..]
+        else if (startsWith(u8, line, "file:///"))
+            line["file://".len..]
+        else
+            continue;
+        const decoded: []const u8 = decodePercentPath(raw_path, out_storage[storage_used..]);
+        if (decoded.len == 0) {
+            continue;
+        }
+        out_slices[count] = decoded;
+        storage_used += decoded.len;
+        count += 1;
+    }
+    return count;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/alsa.zig" data-decl="pub const Asound =">
+  <summary><code>alsa.Asound</code> &mdash; zero-header dynamic <code>libasound.so.2</code> function table</summary>
+  <pre><code class="zig">/// libasound's playback functions, resolved at run time by their exact C symbol names.
+pub const Asound = struct {
+    snd_pcm_open: *const fn (
+        pcmp: *?*Pcm,
+        name: [*:0]const u8,
+        stream: c_int,
+        mode: c_int,
+    ) callconv(.c) c_int,
+    snd_pcm_close: *const fn (pcm: *Pcm) callconv(.c) c_int,
+    snd_pcm_set_params: *const fn (
+        pcm: *Pcm,
+        format: c_int,
+        access: c_int,
+        channels: c_uint,
+        rate: c_uint,
+        soft_resample: c_int,
+        latency: c_uint,
+    ) callconv(.c) c_int,
+    snd_pcm_get_params: *const fn (
+        pcm: *Pcm,
+        buffer_size: *Uframes,
+        period_size: *Uframes,
+    ) callconv(.c) c_int,
+    snd_pcm_wait: *const fn (pcm: *Pcm, timeout_ms: c_int) callconv(.c) c_int,
+    snd_pcm_avail_update: *const fn (pcm: *Pcm) callconv(.c) Sframes,
+    snd_pcm_delay: *const fn (pcm: *Pcm, delayp: *Sframes) callconv(.c) c_int,
+    snd_pcm_writei: *const fn (
+        pcm: *Pcm,
+        buffer: *const anyopaque,
+        size: Uframes,
+    ) callconv(.c) Sframes,
+    snd_pcm_recover: *const fn (
+        pcm: *Pcm,
+        err: c_int,
+        silent: c_int,
+    ) callconv(.c) c_int,
+    snd_pcm_start: *const fn (pcm: *Pcm) callconv(.c) c_int,
+    snd_pcm_state: *const fn (pcm: *Pcm) callconv(.c) c_int,
+    snd_pcm_drop: *const fn (pcm: *Pcm) callconv(.c) c_int,
+    snd_strerror: *const fn (errnum: c_int) callconv(.c) [*:0]const u8,
+    snd_lib_error_set_handler: *const fn (handler: ?*const anyopaque) callconv(.c) c_int,
+};</code></pre>
+</details>
+
+<h2 id="reference">4. API Reference</h2>
 
 <!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>

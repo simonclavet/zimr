@@ -41,6 +41,9 @@ test {
     _ = template;
     _ = headless;
     _ = unwritten;
+    if (comptime native_window.is_x11) {
+        _ = linux;
+    }
 }
 
 test "the headless platform keeps the contract" {

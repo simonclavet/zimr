@@ -240,22 +240,44 @@ pub fn shared(loc: BindingLocation) SharedLocation {
 ///
 /// For samplers not tied to a `MaterialMapIndex` (e.g. shadow maps,
 /// secondary render targets), use `Sampler2D_atSlot(N, .{})` instead.
-pub fn Sampler2D(comptime tag: MaterialMapIndex, comptime config: SamplerConfig) type {
-    // Comptime check: can't have both .pinned and .shared.
+/// Texture view dimensionality carried by a `Samplers` field marker.
+pub const TextureViewDim = enum { d2, d2_array, cube };
+
+/// Texture sample type carried by a `Samplers` field marker.
+pub const TextureSampleKind = enum { float, unfilterable_float, depth, sint, uint };
+
+fn samplerMarker(
+    comptime slot_index: u32,
+    comptime sampler_kind: SamplerKind,
+    comptime maybe_map_index: ?MaterialMapIndex,
+    comptime dim: TextureViewDim,
+    comptime sample_type: TextureSampleKind,
+    comptime config: SamplerConfig,
+    comptime label: []const u8,
+) type {
     if (config.pinned != null and config.shared != null) {
-        @compileError(
-            "Sampler2D(." ++ @tagName(tag) ++ ", ...): " ++
-                "`.pinned` and `.shared` are mutually exclusive — " ++
-                "`.pinned` for per-shader explicit cells, `.shared` for " ++
-                "cross-shader coupling.  Pick one.",
-        );
+        @compileError(label ++ ": `.pinned` and `.shared` are mutually exclusive.");
     }
     return struct {
-        pub const slot: u32 = @backingInt(tag);
-        pub const kind: SamplerKind = .material_map;
-        pub const map_index: MaterialMapIndex = tag;
+        pub const slot: u32 = slot_index;
+        pub const kind: SamplerKind = sampler_kind;
+        pub const map_index: MaterialMapIndex = maybe_map_index orelse .albedo;
+        pub const view_dim: TextureViewDim = dim;
+        pub const sample_kind: TextureSampleKind = sample_type;
         pub const sampler_config: SamplerConfig = config;
     };
+}
+
+pub fn Sampler2D(comptime tag: MaterialMapIndex, comptime config: SamplerConfig) type {
+    return samplerMarker(
+        @backingInt(tag),
+        .material_map,
+        tag,
+        .d2,
+        .float,
+        config,
+        "Sampler2D(." ++ @tagName(tag) ++ ", ...)",
+    );
 }
 
 /// Marker type for a sampler bound to an explicit texture-unit slot,
@@ -263,17 +285,78 @@ pub fn Sampler2D(comptime tag: MaterialMapIndex, comptime config: SamplerConfig)
 /// outside the material-map loop (shadow maps live at slot 8 by
 /// convention, render-target inputs typically at slot 10+, etc.).
 pub fn Sampler2D_atSlot(comptime n: u32, comptime config: SamplerConfig) type {
-    if (config.pinned != null and config.shared != null) {
-        @compileError("Sampler2D_atSlot: .pinned and .shared are mutually exclusive.");
-    }
-    return struct {
-        pub const slot: u32 = n;
-        pub const kind: SamplerKind = .explicit;
-        pub const sampler_config: SamplerConfig = config;
-    };
+    return samplerMarker(n, .explicit, null, .d2, .float, config, "Sampler2D_atSlot");
 }
 
-/// Future: `SamplerCube`, `Sampler3D`, `Sampler2DArray`.  Same pattern.
+/// Marker type for a 2D texture array (`texture_2d_array<f32>`) bound to a material-map slot.
+pub fn Sampler2DArray(comptime tag: MaterialMapIndex, comptime config: SamplerConfig) type {
+    return samplerMarker(
+        @backingInt(tag),
+        .material_map,
+        tag,
+        .d2_array,
+        .float,
+        config,
+        "Sampler2DArray(." ++ @tagName(tag) ++ ", ...)",
+    );
+}
+
+/// Marker type for a 2D texture array (`texture_2d_array<f32>`) bound to an explicit slot.
+pub fn Sampler2DArray_atSlot(comptime n: u32, comptime config: SamplerConfig) type {
+    return samplerMarker(n, .explicit, null, .d2_array, .float, config, "Sampler2DArray_atSlot");
+}
+
+/// Marker type for a cubemap texture (`texture_cube<f32>`) bound to a material-map slot.
+pub fn SamplerCube(comptime tag: MaterialMapIndex, comptime config: SamplerConfig) type {
+    return samplerMarker(
+        @backingInt(tag),
+        .material_map,
+        tag,
+        .cube,
+        .float,
+        config,
+        "SamplerCube(." ++ @tagName(tag) ++ ", ...)",
+    );
+}
+
+/// Marker type for a cubemap texture (`texture_cube<f32>`) bound to an explicit slot.
+pub fn SamplerCube_atSlot(comptime n: u32, comptime config: SamplerConfig) type {
+    return samplerMarker(n, .explicit, null, .cube, .float, config, "SamplerCube_atSlot");
+}
+
+/// Marker type for a sampled 2D depth texture (`texture_depth_2d`) bound to a material-map slot.
+pub fn DepthTexture2D(comptime tag: MaterialMapIndex, comptime config: SamplerConfig) type {
+    return samplerMarker(
+        @backingInt(tag),
+        .material_map,
+        tag,
+        .d2,
+        .depth,
+        config,
+        "DepthTexture2D(." ++ @tagName(tag) ++ ", ...)",
+    );
+}
+
+/// Marker type for a sampled 2D depth texture (`texture_depth_2d`) bound to an explicit slot.
+pub fn DepthTexture2D_atSlot(comptime n: u32, comptime config: SamplerConfig) type {
+    return samplerMarker(n, .explicit, null, .d2, .depth, config, "DepthTexture2D_atSlot");
+}
+
+/// Read `view_dim` from a sampler marker type (defaults to `.d2` for older custom markers).
+pub fn samplerViewDim(comptime FieldT: type) TextureViewDim {
+    if (@typeInfo(FieldT) != .@"struct") {
+        return .d2;
+    }
+    return if (@hasDecl(FieldT, "view_dim")) @field(FieldT, "view_dim") else .d2;
+}
+
+/// Read `sample_kind` from a sampler marker type (defaults to `.float` for older custom markers).
+pub fn samplerSampleKind(comptime FieldT: type) TextureSampleKind {
+    if (@typeInfo(FieldT) != .@"struct") {
+        return .float;
+    }
+    return if (@hasDecl(FieldT, "sample_kind")) @field(FieldT, "sample_kind") else .float;
+}
 
 // ===========================================================================
 // RESOURCE BINDING PLACEMENT - THE single source of truth
@@ -301,7 +384,7 @@ pub fn Sampler2D_atSlot(comptime n: u32, comptime config: SamplerConfig) type {
 /// `shader_introspect.ResolvedField.Origin` (kept in sync by value).
 pub const SamplerSlotOrigin = enum { solver_default, pinned, shared };
 
-/// The resolved location of one `Samplers` field. A Sampler2D occupies TWO
+/// The resolved location of one `Samplers` field. A texture/sampler entry occupies TWO
 /// WebGPU bindings: the texture at `binding` and its paired sampler at
 /// `binding + 1`.
 pub const SamplerSlot = struct {
@@ -310,6 +393,8 @@ pub const SamplerSlot = struct {
     binding: u32,
     origin: SamplerSlotOrigin,
     stages: Stages = .{ .fragment = true },
+    view_dim: TextureViewDim = .d2,
+    sample_kind: TextureSampleKind = .float,
 };
 
 /// Field count of a `Samplers` struct - the length of `solveSamplerSlots`'s
@@ -327,7 +412,7 @@ pub fn samplerFieldCount(comptime SamplersT: type) usize {
 /// algorithm drifted, producing two on-device Dawn failures: a binding
 /// collision and a texture/sampler type mismatch.)
 ///
-/// Each `Sampler2D` takes TWO bindings - texture at N, paired sampler at N+1
+/// Each sampler takes TWO bindings - texture at N, paired sampler at N+1
 /// (the generated shader declares both; the host mirrors it). A
 /// free (unpinned/unshared) sampler takes the lowest N in `sampler_group`
 /// where BOTH N and N+1 are unclaimed, then advances by 2. Without reserving
@@ -348,7 +433,7 @@ pub fn solveSamplerSlots(comptime SamplersT: type) [samplerFieldCount(SamplersT)
             if (!@hasDecl(field_type, "sampler_config")) {
                 @compileError("`Samplers` field `" ++ field_name ++ "` of type `" ++
                     @typeName(field_type) ++ "` is not a sampler marker " ++
-                    "(`Sampler2D(.<tag>, <config>)` / `Sampler2D_atSlot(...)`).");
+                    "(`Sampler2D` / `Sampler2DArray` / `SamplerCube` / `DepthTexture2D`).");
             }
             const cfg: SamplerConfig = @field(field_type, "sampler_config");
             if (cfg.pinned) |p| {
@@ -365,12 +450,28 @@ pub fn solveSamplerSlots(comptime SamplersT: type) [samplerFieldCount(SamplersT)
         var next_free: u32 = 0;
         for (sinfo.field_types, 0..) |field_type, i| {
             const cfg: SamplerConfig = @field(field_type, "sampler_config");
+            const dim: TextureViewDim = samplerViewDim(field_type);
+            const sample_type: TextureSampleKind = samplerSampleKind(field_type);
             if (cfg.pinned) |p| {
-                slots[i] = .{ .group = p.group, .binding = p.binding, .origin = .pinned, .stages = cfg.stages };
+                slots[i] = .{
+                    .group = p.group,
+                    .binding = p.binding,
+                    .origin = .pinned,
+                    .stages = cfg.stages,
+                    .view_dim = dim,
+                    .sample_kind = sample_type,
+                };
                 continue;
             }
             if (cfg.shared) |s| {
-                slots[i] = .{ .group = s.group, .binding = s.binding, .origin = .shared, .stages = cfg.stages };
+                slots[i] = .{
+                    .group = s.group,
+                    .binding = s.binding,
+                    .origin = .shared,
+                    .stages = cfg.stages,
+                    .view_dim = dim,
+                    .sample_kind = sample_type,
+                };
                 continue;
             }
             const g: u32 = sampler_group;
@@ -383,7 +484,14 @@ pub fn solveSamplerSlots(comptime SamplersT: type) [samplerFieldCount(SamplersT)
             claimed[g] |= @as(u64, 1) << @intCast(b);
             claimed[g] |= @as(u64, 1) << @intCast(b + 1);
             next_free = b + 2;
-            slots[i] = .{ .group = g, .binding = b, .origin = .solver_default, .stages = cfg.stages };
+            slots[i] = .{
+                .group = g,
+                .binding = b,
+                .origin = .solver_default,
+                .stages = cfg.stages,
+                .view_dim = dim,
+                .sample_kind = sample_type,
+            };
         }
         break :blk slots;
     };

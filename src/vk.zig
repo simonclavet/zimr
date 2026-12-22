@@ -291,11 +291,13 @@ pub const AttachmentLoadOp = enum(i32) {
 pub const AttachmentStoreOp = enum(i32) {
     store = 0,
     dont_care = 1,
+    none = 1000301000,
     _,
 };
 
 pub const ImageViewType = enum(i32) {
     @"2d" = 1,
+    cube = 3,
     @"2d_array" = 5,
     _,
 };
@@ -444,11 +446,17 @@ pub const BlendFactor = enum(i32) {
     one_minus_src_alpha = 7,
     dst_alpha = 8,
     one_minus_dst_alpha = 9,
+    src1_color = 15,
+    one_minus_src1_color = 16,
+    src1_alpha = 17,
+    one_minus_src1_alpha = 18,
     _,
 };
 
 pub const BlendOp = enum(i32) {
     add = 0,
+    subtract = 1,
+    reverse_subtract = 2,
     _,
 };
 
@@ -3882,6 +3890,22 @@ pub const PfnCmdDrawIndexed = *const fn (
     first_instance: u32,
 ) callconv(call_conv) void;
 
+pub const PfnCmdDrawIndirect = *const fn (
+    command_buffer: CommandBuffer,
+    buffer: Buffer,
+    offset: DeviceSize,
+    draw_count: u32,
+    stride: u32,
+) callconv(call_conv) void;
+
+pub const PfnCmdDrawIndexedIndirect = *const fn (
+    command_buffer: CommandBuffer,
+    buffer: Buffer,
+    offset: DeviceSize,
+    draw_count: u32,
+    stride: u32,
+) callconv(call_conv) void;
+
 pub const PfnCmdSetViewport = *const fn (
     command_buffer: CommandBuffer,
     first_viewport: u32,
@@ -4091,6 +4115,8 @@ pub const DeviceDispatch = struct {
     cmdBindIndexBuffer: PfnCmdBindIndexBuffer,
     cmdDraw: PfnCmdDraw,
     cmdDrawIndexed: PfnCmdDrawIndexed,
+    cmdDrawIndirect: PfnCmdDrawIndirect,
+    cmdDrawIndexedIndirect: PfnCmdDrawIndexedIndirect,
     cmdSetViewport: PfnCmdSetViewport,
     cmdSetScissor: PfnCmdSetScissor,
     cmdDispatch: PfnCmdDispatch,

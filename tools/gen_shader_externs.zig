@@ -447,10 +447,17 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
             const group: u32 = slots[i].group;
             const texture_binding: u32 = slots[i].binding;
             const sampler_binding: u32 = texture_binding + 1;
+            const tex_ptr_expr: []const u8 = if (slots[i].sample_kind == .depth)
+                "_sb.DepthTexture2DPtr()"
+            else switch (slots[i].view_dim) {
+                .d2 => "_sb.Texture2DPtr()",
+                .d2_array => "_sb.Texture2DArrayPtr()",
+                .cube => "_sb.TextureCubePtr()",
+            };
             try writer.print(
-                "pub const _tex_{s} = @extern(_sb.Texture2DPtr(), " ++
+                "pub const _tex_{s} = @extern({s}, " ++
                     ".{{ .name = \"{s}\", " ++ descriptor_decoration_fmt ++ " }});\n",
-                .{ field_name, field_name, group, texture_binding },
+                .{ field_name, tex_ptr_expr, field_name, group, texture_binding },
             );
             try writer.print(
                 "pub const _smp_{s} = @extern(_sb.SamplerPtr(), " ++
@@ -871,30 +878,115 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
     // "pointless discard of function parameter" check.
     if (@hasDecl(IfaceMod, "Samplers")) {
         const info = @typeInfo(IfaceMod.Samplers).@"struct";
-        inline for (info.field_names) |field_name| {
-            // SPIR-V: `sampleLod` is `inline`, so OpSampledImage + the implicit-LOD
-            // sample land right here, reading the two global handles directly -
-            // spv2wgsl turns that into `textureSample(texture0, texture0_sampler, uv)`.
-            try writer.print(
-                "        pub fn {s}(self: @This(), uv: @Vector(2, f32)) @Vector(4, f32) {{\n" ++
-                    "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
-                    "                return zm_mod.sampleLod(_Spirv._tex_{s}, _Spirv._smp_{s}, uv);\n" ++
-                    "            }}\n" ++
-                    "            return sampleTextureRgba8(self._{s}, uv);\n" ++
-                    "        }}\n",
-                .{ field_name, field_name, field_name, field_name },
-            );
-            // Explicit-LOD twin - legal in a VERTEX shader (no derivatives).
-            // CPU path ignores `lod` and samples the base level.
-            try writer.print(
-                "        pub fn {s}Level(self: @This(), uv: @Vector(2, f32), lod: f32) @Vector(4, f32) {{\n" ++
-                    "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
-                    "                return zm_mod.sampleLevel(_Spirv._tex_{s}, _Spirv._smp_{s}, uv, lod);\n" ++
-                    "            }}\n" ++
-                    "            return sampleTextureRgba8(self._{s}, uv);\n" ++
-                    "        }}\n",
-                .{ field_name, field_name, field_name, field_name },
-            );
+        const slots = shader_iface.solveSamplerSlots(IfaceMod.Samplers);
+        inline for (info.field_names, 0..) |field_name, i| {
+            const slot: shader_iface.SamplerSlot = slots[i];
+            if (slot.sample_kind == .depth) {
+                try writer.print(
+                    "        pub fn {s}(self: @This(), uv: @Vector(2, f32)) f32 {{\n" ++
+                        "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                        "                return zm_mod.sampleDepth2D(_Spirv._tex_{s}, _Spirv._smp_{s}, uv);\n" ++
+                        "            }}\n" ++
+                        "            return sampleTextureRgba8(self._{s}, uv)[0];\n" ++
+                        "        }}\n",
+                    .{ field_name, field_name, field_name, field_name },
+                );
+                try writer.print(
+                    "        pub fn {s}Level(self: @This(), uv: @Vector(2, f32), lod: f32) f32 {{\n" ++
+                        "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                        "                return zm_mod.sampleDepth2DLevel(" ++
+                        "_Spirv._tex_{s}, _Spirv._smp_{s}, uv, lod);\n" ++
+                        "            }}\n" ++
+                        "            return sampleTextureRgba8(self._{s}, uv)[0];\n" ++
+                        "        }}\n",
+                    .{ field_name, field_name, field_name, field_name },
+                );
+                try writer.print(
+                    "        pub fn {s}Fetch(self: @This(), coord: @Vector(2, i32)) f32 {{\n" ++
+                        "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                        "                return zm_mod.fetchDepth2D(_Spirv._tex_{s}, coord);\n" ++
+                        "            }}\n" ++
+                        "            _ = self;\n" ++
+                        "            _ = coord;\n" ++
+                        "            return 1.0;\n" ++
+                        "        }}\n",
+                    .{ field_name, field_name },
+                );
+            } else switch (slot.view_dim) {
+                .d2 => {
+                    // SPIR-V: `sampleLod` is `inline`, so OpSampledImage + the implicit-LOD
+                    // sample land right here, reading the two global handles directly -
+                    // spv2wgsl turns that into `textureSample(texture0, texture0_sampler, uv)`.
+                    try writer.print(
+                        "        pub fn {s}(self: @This(), uv: @Vector(2, f32)) @Vector(4, f32) {{\n" ++
+                            "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                            "                return zm_mod.sampleLod(_Spirv._tex_{s}, _Spirv._smp_{s}, uv);\n" ++
+                            "            }}\n" ++
+                            "            return sampleTextureRgba8(self._{s}, uv);\n" ++
+                            "        }}\n",
+                        .{ field_name, field_name, field_name, field_name },
+                    );
+                    // Explicit-LOD twin - legal in a VERTEX shader (no derivatives).
+                    // CPU path ignores `lod` and samples the base level.
+                    try writer.print(
+                        "        pub fn {s}Level(self: @This(), uv: @Vector(2, f32), lod: f32) @Vector(4, f32) {{\n" ++
+                            "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                            "                return zm_mod.sampleLevel(_Spirv._tex_{s}, _Spirv._smp_{s}, uv, lod);\n" ++
+                            "            }}\n" ++
+                            "            return sampleTextureRgba8(self._{s}, uv);\n" ++
+                            "        }}\n",
+                        .{ field_name, field_name, field_name, field_name },
+                    );
+                },
+                .d2_array => {
+                    try writer.print(
+                        "        pub fn {s}(self: @This(), uv: @Vector(2, f32), layer: f32) @Vector(4, f32) {{\n" ++
+                            "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                            "                return zm_mod.sampleLodArray(" ++
+                            "_Spirv._tex_{s}, _Spirv._smp_{s}, uv, layer);\n" ++
+                            "            }}\n" ++
+                            "            _ = layer;\n" ++
+                            "            return sampleTextureRgba8(self._{s}, uv);\n" ++
+                            "        }}\n",
+                        .{ field_name, field_name, field_name, field_name },
+                    );
+                    try writer.print(
+                        "        pub fn {s}Level(" ++
+                            "self: @This(), uv: @Vector(2, f32), layer: f32, lod: f32) @Vector(4, f32) {{\n" ++
+                            "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                            "                return zm_mod.sampleLevelArray(" ++
+                            "_Spirv._tex_{s}, _Spirv._smp_{s}, uv, layer, lod);\n" ++
+                            "            }}\n" ++
+                            "            _ = layer;\n" ++
+                            "            _ = lod;\n" ++
+                            "            return sampleTextureRgba8(self._{s}, uv);\n" ++
+                            "        }}\n",
+                        .{ field_name, field_name, field_name, field_name },
+                    );
+                },
+                .cube => {
+                    try writer.print(
+                        "        pub fn {s}(self: @This(), dir: @Vector(3, f32)) @Vector(4, f32) {{\n" ++
+                            "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                            "                return zm_mod.sampleLodCube(_Spirv._tex_{s}, _Spirv._smp_{s}, dir);\n" ++
+                            "            }}\n" ++
+                            "            return sampleTextureRgba8(self._{s}, .{{ dir[0], dir[1] }});\n" ++
+                            "        }}\n",
+                        .{ field_name, field_name, field_name, field_name },
+                    );
+                    try writer.print(
+                        "        pub fn {s}Level(self: @This(), dir: @Vector(3, f32), lod: f32) @Vector(4, f32) {{\n" ++
+                            "            if (comptime _builtin.target.cpu.arch.isSpirv()) {{\n" ++
+                            "                return zm_mod.sampleLevelCube(" ++
+                            "_Spirv._tex_{s}, _Spirv._smp_{s}, dir, lod);\n" ++
+                            "            }}\n" ++
+                            "            _ = lod;\n" ++
+                            "            return sampleTextureRgba8(self._{s}, .{{ dir[0], dir[1] }});\n" ++
+                            "        }}\n",
+                        .{ field_name, field_name, field_name, field_name },
+                    );
+                },
+            }
         }
     }
     // Storage-buffer accessor methods - `pub fn positions(self, i) Elem`.

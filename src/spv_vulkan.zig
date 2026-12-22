@@ -284,6 +284,7 @@ pub const Decoration = enum(u32) {
     Coherent = 23,
     NonWritable = 24,
     Location = 30,
+    Index = 32,
     Binding = 33,
     DescriptorSet = 34,
     Offset = 35,
@@ -526,6 +527,8 @@ pub const Decorations = struct {
     descriptor_set: ?u32 = null,
     binding: ?u32 = null,
     location: ?u32 = null,
+    location_start: ?usize = null,
+    index: ?u32 = null,
     builtin: ?BuiltIn = null,
     non_writable: bool = false,
     block: bool = false,
@@ -739,7 +742,11 @@ pub const Module = struct {
         switch (@as(Decoration, @fromBackingInt(@intCast(operands[1])))) {
             .DescriptorSet => decorations.descriptor_set = literal,
             .Binding => decorations.binding = literal,
-            .Location => decorations.location = literal,
+            .Location => {
+                decorations.location = literal;
+                decorations.location_start = start;
+            },
+            .Index => decorations.index = literal,
             .BuiltIn => decorations.builtin = if (literal) |value| @fromBackingInt(@intCast(value)) else null,
             .NonWritable => decorations.non_writable = true,
             .Block, .BufferBlock => decorations.block = true,
@@ -1791,6 +1798,67 @@ pub fn legalize(
         }
     }
 
+    // 3b. Dual-source fragment outputs: Zig's `@extern` decorations expose `.location` and `.flat`, not SPIR-V
+    // `Index` (32). A fragment entry declaring an output named `blend_src_1` without an explicit `Index` opts into
+    // dual-source blending (matching spv2wgsl): rewrite `blend_src_1` to Location 0 Index 1 and mark the primary
+    // Location 0 color output Index 0.
+    for (module.entry_points.items) |entry_point| {
+        if (entry_point.execution_model != .Fragment) {
+            continue;
+        }
+        var blend1_id: ?u32 = null;
+        for (entry_point.interface) |global_id| {
+            const variable: Module.Variable = module.variables.get(global_id) orelse continue;
+            if (variable.storage_class != .Output) {
+                continue;
+            }
+            const var_name: []const u8 = module.names.get(global_id) orelse continue;
+            const dec: Decorations = module.decorations.get(global_id) orelse .{};
+            if (dec.index == null and eql(u8, var_name, "blend_src_1")) {
+                blend1_id = global_id;
+                break;
+            }
+        }
+        const b1: u32 = blend1_id orelse continue;
+        const b1_dec: Decorations = module.decorations.get(b1) orelse .{};
+        if (b1_dec.location != 0) {
+            if (b1_dec.location_start) |loc_start| {
+                try dropped_starts.put(gpa, loc_start, {});
+            }
+            try new_decorations.appendSlice(gpa, &.{
+                instructionHead(.Decorate, 4),
+                b1,
+                @backingInt(Decoration.Location),
+                0,
+            });
+        }
+        try new_decorations.appendSlice(gpa, &.{
+            instructionHead(.Decorate, 4),
+            b1,
+            @backingInt(Decoration.Index),
+            1,
+        });
+        for (entry_point.interface) |global_id| {
+            if (global_id == b1) {
+                continue;
+            }
+            const variable: Module.Variable = module.variables.get(global_id) orelse continue;
+            if (variable.storage_class != .Output) {
+                continue;
+            }
+            const dec: Decorations = module.decorations.get(global_id) orelse .{};
+            if (dec.builtin == null and dec.index == null and (dec.location == null or dec.location == 0)) {
+                try new_decorations.appendSlice(gpa, &.{
+                    instructionHead(.Decorate, 4),
+                    global_id,
+                    @backingInt(Decoration.Index),
+                    0,
+                });
+                break;
+            }
+        }
+    }
+
     // A struct holding a runtime array without Block cannot be expressed in Vulkan, used or not.
     if (structWithRuntimeArrayOutsideBlock(module) != null) {
         return Error.RuntimeArrayOutsideBlock;
@@ -2763,4 +2831,35 @@ test "spv_vulkan: the placeholders' encoding is kompute's - the same lengths dec
     try expect(MatrixPlaceholders.decode(64) == null);
     try expect(MatrixPlaceholders.decode(0xC3_1010) == null);
     try expect(MatrixPlaceholders.decode(0xC0_0010) == null);
+}
+
+test "spv_vulkan: stage C1 dual-source blend_src_1 output promoted to Location 0 Index 0/1" {
+    const gpa: Allocator = testing_allocator;
+    var assembler: Assembler = try .init(gpa, 16);
+    defer assembler.deinit(gpa);
+    try assembler.add(gpa, .Capability, &.{@backingInt(Capability.Shader)});
+    try assembler.add(gpa, .MemoryModel, &.{ 0, 1 });
+    // EntryPoint Fragment %10 "main" %6 %7
+    try assembler.add(gpa, .EntryPoint, &.{ @backingInt(ExecutionModel.Fragment), 10, 0x6e69616d, 0, 6, 7 });
+    try assembler.add(gpa, .Name, &.{ 6, 0x6f6c6f63, 0x00000072 }); // "color"
+    try assembler.add(gpa, .Name, &.{ 7, 0x6e656c62, 0x72735f64, 0x00315f63 }); // "blend_src_1"
+    try assembler.add(gpa, .Decorate, &.{ 6, @backingInt(Decoration.Location), 0 });
+    try assembler.add(gpa, .Decorate, &.{ 7, @backingInt(Decoration.Location), 1 });
+    try assembler.add(gpa, .TypeFloat, &.{ 2, 32 });
+    try assembler.add(gpa, .TypeVector, &.{ 3, 2, 4 });
+    try assembler.add(gpa, .TypePointer, &.{ 4, @backingInt(StorageClass.Output), 3 });
+    try assembler.add(gpa, .Variable, &.{ 4, 6, @backingInt(StorageClass.Output) });
+    try assembler.add(gpa, .Variable, &.{ 4, 7, @backingInt(StorageClass.Output) });
+
+    const legal: []u32 = try legalize(gpa, assembler.words.items, .{});
+    defer gpa.free(legal);
+    var parsed: Module = try .parse(gpa, legal);
+    defer parsed.deinit(gpa);
+
+    const dec0: Decorations = parsed.decorations.get(6).?;
+    const dec1: Decorations = parsed.decorations.get(7).?;
+    try expectEqual(@as(?u32, 0), dec0.location);
+    try expectEqual(@as(?u32, 0), dec0.index);
+    try expectEqual(@as(?u32, 0), dec1.location);
+    try expectEqual(@as(?u32, 1), dec1.index);
 }

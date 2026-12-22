@@ -199,6 +199,13 @@ const pairs = [_]Pair{
             "examples/cubyz/cubyz.zig",
             "src/net_core.zig",
             "src/codecs.zig",
+            "src/gpu_abi.zig",
+            "src/wgpu.zig",
+            "src/wgpu_vulkan.zig",
+            "src/shader_interface.zig",
+            "src/spv2wgsl.zig",
+            "src/x11.zig",
+            "src/alsa.zig",
         },
     },
 };
