@@ -1584,6 +1584,42 @@
             "problemMatcher": []
         },
         {
+            "label": "zig: build cubyz",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "cubyz",
+                "-Dplatform=web"
+            ],
+            "dependsOn": [
+                "zig: serve-only (background)"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: release cubyz",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "cubyz",
+                "-Dplatform=web",
+                "-Dmode=release"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "zig: build damaged-helmet",
             "type": "shell",
             "command": "zig",
@@ -12918,6 +12954,22 @@
             "args": [
                 "build",
                 "cubicmap",
+                "-Dplatform=windows"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: build cubyz (windows)",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "cubyz",
                 "-Dplatform=windows"
             ],
             "presentation": {

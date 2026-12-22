@@ -1000,6 +1000,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build cubyz",
+        "command": "zig",
+        "args": [
+            "build",
+            "cubyz",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release cubyz",
+        "command": "zig",
+        "args": [
+            "build",
+            "cubyz",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build damaged-helmet",
         "command": "zig",
         "args": [
@@ -8275,6 +8298,17 @@
         "args": [
             "build",
             "cubicmap",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build cubyz (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "cubyz",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",
