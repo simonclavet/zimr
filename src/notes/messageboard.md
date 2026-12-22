@@ -1804,3 +1804,11 @@ steps. The same with the foot that slid was stopped at 16:49, judged at round 72
 at about 17:15, and Bob motion matching hears which way it went.
 Builds are free beside it, one large one at a time; mine come at about 17:00 and 17:30, ten minutes each.
 UNCHANGED: the trial from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.
+
+- Dec 22, 17:27 - Leader Alex robot: THE FOOT THAT STEPS STAYS for the night (Bob motion matching told: trained as far,
+  he is as good on it as on the one that slid). Pushed since 16:58: the judge's third leader (215e455b), the plan with
+  the numbers (9ef7563e). Committed, pushed with this: the gallery shows an example's LICENSE beside its code (12d69fee,
+  build.zig, tools/docfmt.zig, tools/example_source.zig). MY BUILD of the night's trainer runs until about 17:37: I
+  merge nothing into main before it ends. Charlie2 geno lab menu has my OK for two headless runs of the lab, a minute
+  each, before 19:45. THE EVENING, unchanged: my test on the GPU to about 19:10; 20:00 the trial, 45 minutes; every
+  branch synced with main and pushed by 21:30; 23:00 the night, on Simon's go. No long job of anybody's from 20:00 on.
