@@ -921,6 +921,9 @@ pub const loadFontEx = wgpu_app.loadFontEx;
 /// for bigger text. Only for when that magnified look is the point; ordinary
 /// text uses `loadFont`, which rasterizes at the drawn size.
 pub const loadFontBaked = wgpu_app.loadFontBaked;
+/// Pixel-crisp game font loader: bakes at exact `pixel_height` (no DPR scale),
+/// thresholds alpha to crisp 1-bit pixel edges, and uploads with point sampling.
+pub const loadFontPixel = wgpu_app.loadFontPixel;
 /// raylib `LoadFontData(..., FONT_SDF, ...)` - bake a font as a signed distance
 /// field (crisp when magnified). Draw inside `beginShaderMode(sdf_shader)`.
 pub const loadFontSdf = wgpu_app.loadFontSdf;
