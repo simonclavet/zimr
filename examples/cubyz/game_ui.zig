@@ -22,6 +22,7 @@ const terrain = @import("terrain.zig");
 const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
+const backcountry = @import("backcountry.zig");
 
 const Allocator = std.mem.Allocator;
 const Color = zm.Color;
@@ -51,6 +52,7 @@ pub const MenuScreen = enum {
     pause,
     inventory,
     sign_editor,
+    dead,
 };
 
 /// Saved world summary row shown on the Singleplayer Worlds screen.
@@ -131,6 +133,7 @@ pub const UiAction = union(enum) {
     save_world: void,
     export_world: void,
     save_sign: void,
+    respawn_at_camp: void,
     return_to_title: void,
     run_local_net_handshake: void,
     connect_remote_server: void,
@@ -141,8 +144,8 @@ pub const UiAction = union(enum) {
     quit: void,
 };
 
-/// Snapshot of live world, renderer, worker, audio, network, and physics stats passed into
-/// `renderUiFrame` each frame by `ClientApp` (`cubyz.zig`).
+/// Snapshot of live world, renderer, worker, audio, network, physics, and backcountry survival
+/// stats passed into `renderUiFrame` each frame by `ClientApp` (`cubyz.zig`).
 pub const LiveWorldView = struct {
     world: ?*world_sim.ServerWorld = null,
     blocks: ?*const voxel.BlockRegistry = null,
@@ -160,7 +163,7 @@ pub const LiveWorldView = struct {
     drawn_faces: u64 = 0,
     transparent_faces: u64 = 0,
     arena_used_faces: u32 = 0,
-    arena_capacity_faces: u32 = 1_125_000,
+    arena_capacity_faces: u32 = 2_000_000,
     transparent_arena_used_faces: u32 = 0,
     entity_boxes_drawn: u32 = 0,
     using_gpu_indirect: bool = false,
@@ -185,6 +188,17 @@ pub const LiveWorldView = struct {
     audio_active: bool = false,
     phys_telemetry: physics.PhysicsDebugTelemetry = .{},
     targeted_entity_kind: ?physics.DynamicBodyKind = null,
+    // Outfirst Trails backcountry survival & wayfinding view fields (zero HUD bars!).
+    clock_phase_label: []const u8 = "Day",
+    clock_day_number: u32 = 0,
+    survival_cue: backcountry.SurvivalCue = .none,
+    death_cause: backcountry.DeathCause = .none,
+    distance_hiked_m: f64 = 0.0,
+    flags_placed_count: usize = 0,
+    active_fire_elements: usize = 0,
+    live_firewood_count: usize = 0,
+    interact_prompt: []const u8 = "",
+    has_e_interact: bool = false,
 };
 
 /// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once at startup (`ClientApp.initState`).
@@ -681,6 +695,45 @@ pub fn visualForItemStack(
             if (item_id == built_ins.stick) {
                 break :blk .{ .color = .{ .r = 152, .g = 110, .b = 66, .a = 255 }, .code = "SK" };
             }
+            if (item_id == built_ins.firewood_twig) {
+                break :blk .{ .color = .{ .r = 158, .g = 114, .b = 66, .a = 255 }, .code = "TW" };
+            }
+            if (item_id == built_ins.firewood_branch) {
+                break :blk .{ .color = .{ .r = 132, .g = 88, .b = 50, .a = 255 }, .code = "BR" };
+            }
+            if (item_id == built_ins.firewood_log) {
+                break :blk .{ .color = .{ .r = 104, .g = 68, .b = 38, .a = 255 }, .code = "LG" };
+            }
+            if (item_id == built_ins.river_stone) {
+                break :blk .{ .color = .{ .r = 138, .g = 144, .b = 152, .a = 255 }, .code = "RS" };
+            }
+            if (item_id == built_ins.matches) {
+                break :blk .{ .color = .{ .r = 216, .g = 62, .b = 46, .a = 255 }, .code = "MT" };
+            }
+            if (item_id == built_ins.bow_drill) {
+                break :blk .{ .color = .{ .r = 178, .g = 122, .b = 58, .a = 255 }, .code = "BD" };
+            }
+            if (item_id == built_ins.trail_flag) {
+                break :blk .{ .color = .{ .r = 248, .g = 124, .b = 26, .a = 255 }, .code = "FL" };
+            }
+            if (item_id == built_ins.brass_compass) {
+                break :blk .{ .color = .{ .r = 220, .g = 174, .b = 62, .a = 255 }, .code = "CP" };
+            }
+            if (item_id == built_ins.plant_fiber) {
+                break :blk .{ .color = .{ .r = 196, .g = 172, .b = 110, .a = 255 }, .code = "FB" };
+            }
+            if (item_id == built_ins.raw_rabbit or item_id == built_ins.raw_trout) {
+                break :blk .{ .color = .{ .r = 208, .g = 112, .b = 110, .a = 255 }, .code = "RW" };
+            }
+            if (item_id == built_ins.cooked_rabbit or item_id == built_ins.cooked_trout) {
+                break :blk .{ .color = .{ .r = 186, .g = 108, .b = 48, .a = 255 }, .code = "CK" };
+            }
+            if (item_id == built_ins.charred_meat) {
+                break :blk .{ .color = .{ .r = 46, .g = 40, .b = 38, .a = 255 }, .code = "CH" };
+            }
+            if (item_id == built_ins.wild_berries) {
+                break :blk .{ .color = .{ .r = 204, .g = 42, .b = 62, .a = 255 }, .code = "WB" };
+            }
             break :blk .{ .color = .{ .r = 128, .g = 156, .b = 180, .a = 255 }, .code = "IT" };
         },
     };
@@ -827,9 +880,9 @@ pub fn quickTransferSlot(
     return moved_any;
 }
 
-/// Stock a newly launched world's player inventory with starter building blocks, torches, ingots,
-/// and a freshly forged iron pickaxe. Called by `ClientApp.launchSessionWithWorld` in `cubyz.zig`
-/// (and unit tests).
+/// Stock a newly launched world's player inventory with backcountry trail gear on the hotbar
+/// (Forged Pickaxe, Matches, Dry Twigs, Medium Branches, River Stones, Trail Flags, Brass Compass,
+/// Raw Rabbit, Raw Brook Trout) and classic Cubyz building blocks in the backpack.
 pub fn populateStarterInventory(
     inventory: *items.Inventory,
     item_registry: *const items.ItemRegistry,
@@ -842,7 +895,20 @@ pub fn populateStarterInventory(
         built_ins.stick,
     );
 
+    // Hotbar (slots 0..8): immediately ready to hike, blaze trails, build a fire, and cook!
     _ = inventory.insertStack(item_registry, items.ItemStack.fromTool(pickaxe));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.matches, 30));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_twig, 6));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_branch, 4));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.firewood_log, 2));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.trail_flag, 16));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.brass_compass, 1));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_rabbit, 2));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.river_stone, 6));
+
+    // Backpack (slots 9..35): spare food, cordage, plus classic Cubyz sandbox blocks & metals.
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.raw_trout, 2));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.plant_fiber, 6));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.stone, 48));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.dirt, 32));
     _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.oak_log, 16));
@@ -862,11 +928,16 @@ pub fn applyTheme(ui: Ui, state: *const UiState, atlas: *const UiSkinAtlas) void
     ui.ctx.style.skin = if (state.settings.use_9slice_skin) &atlas.skin else null;
 }
 
-/// Process global UI hotkeys every frame before drawing menus (`Esc`, `E`/`I`, `T`, `F3`, `F8`,
+/// Process global UI hotkeys every frame before drawing menus (`Esc`, `I`/`Tab`/`E`, `T`, `F3`, `F8`,
 /// `F9`, hotbar `1..9`, and mouse wheel hotbar scrolling). Called at the start of `renderUiFrame`.
-/// Carefully respects `ui.wantCaptureKeyboard()` so typing in chat or world-name inputs never
-/// accidentally toggles inventory or closes a modal out from under the cursor.
-pub fn handleShortcuts(frame: *z.Frame, ui: Ui, state: *UiState) void {
+/// When aiming directly at a backcountry pickup (`view.has_e_interact`), `E` is left to world pickup
+/// while `I` and `Tab` always open the backpack cleanly.
+pub fn handleShortcuts(
+    frame: *z.Frame,
+    ui: Ui,
+    state: *UiState,
+    view: LiveWorldView,
+) void {
     const keyboard_captured: bool = ui.wantCaptureKeyboard();
     const typing_text: bool = keyboard_captured or state.chat_open;
 
@@ -897,7 +968,7 @@ pub fn handleShortcuts(frame: *z.Frame, ui: Ui, state: *UiState) void {
             .pause, .inventory, .sign_editor => state.screen = .in_game,
             .worlds, .multiplayer => state.screen = .title,
             .settings => state.screen = state.return_screen,
-            .title => {},
+            .title, .dead => {},
         }
         return;
     }
@@ -907,8 +978,9 @@ pub fn handleShortcuts(frame: *z.Frame, ui: Ui, state: *UiState) void {
     }
 
     if (state.screen == .in_game) {
-        const toggle_inventory: bool = z.isKeyPressed(frame.input, .e) or z.isKeyPressed(frame.input, .i);
-        if (toggle_inventory) {
+        const open_inv_direct: bool = z.isKeyPressed(frame.input, .i) or z.isKeyPressed(frame.input, .tab);
+        const open_inv_e: bool = z.isKeyPressed(frame.input, .e) and !view.has_e_interact;
+        if (open_inv_direct or open_inv_e) {
             state.screen = .inventory;
             return;
         }
@@ -932,7 +1004,7 @@ pub fn handleShortcuts(frame: *z.Frame, ui: Ui, state: *UiState) void {
             state.selected_hotbar_slot = (state.selected_hotbar_slot + 1) % 9;
         }
     } else if (state.screen == .inventory) {
-        if (z.isKeyPressed(frame.input, .e) or z.isKeyPressed(frame.input, .i)) {
+        if (z.isKeyPressed(frame.input, .e) or z.isKeyPressed(frame.input, .i) or z.isKeyPressed(frame.input, .tab)) {
             state.screen = .in_game;
         }
     }
@@ -951,7 +1023,7 @@ fn drawTitleScreen(
 
     // Centered hero title card.
     const panel_width: f32 = @min(440.0, screen_width - 40.0);
-    const panel_height: f32 = 380.0;
+    const panel_height: f32 = 388.0;
     positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -12.0);
 
     if (ui.window("##cubyz_title", .{
@@ -964,9 +1036,9 @@ fn drawTitleScreen(
         },
     })) |window| {
         defer window.close();
-        ui.richText("#ffd264**CUBYZ** ##*Pure-Zig Voxel Sandbox*");
+        ui.richText("#ffd264**OUTFIRST TRAILS** ##*Backcountry Voxel Survival*");
         ui.richTextWrapped(
-            "Zero C dependencies, native #7cd6ffVulkan## & #78e09aWebGPU##, powered by #ffbe66zimr##.",
+            "Untouched peaks, physics campfires, no map -- pure Zig #7cd6ffVulkan## & #78e09aWebGPU##.",
             panel_width - 32.0,
         );
         ui.separator();
@@ -975,7 +1047,7 @@ fn drawTitleScreen(
         if (ui.button("Play Singleplayer", .{ .size = .{ button_width, 42 } })) {
             state.screen = .worlds;
         }
-        if (ui.button("Quick Launch World", .{ .size = .{ button_width, 40 } })) {
+        if (ui.button("Quick Launch Trailhead", .{ .size = .{ button_width, 40 } })) {
             action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
         }
         if (ui.button("Multiplayer & Account", .{ .size = .{ button_width, 40 } })) {
@@ -1378,9 +1450,9 @@ fn submitChatLine(state: *UiState, view: LiveWorldView) void {
     state.chat_open = false;
 }
 
-/// Draw the full gameplay HUD: center reticle, top-left world/biome banner, bottom-center vitals
-/// and 9-slot hotbar, bottom-left chat box, and top-right quick action buttons.
-/// Called by `renderUiFrame` whenever a world is active (stays visible behind Pause/Inventory/Sign modals).
+/// Draw the full gameplay HUD: center reticle, contextual interaction prompt, top-left day/biome
+/// ribbon, quiet lower-center survival cues (zero progress bars!), 9-slot hotbar, bottom-left chat
+/// box, and compact top-right quick action buttons.
 fn drawInGameHud(
     ui: Ui,
     state: *UiState,
@@ -1388,37 +1460,64 @@ fn drawInGameHud(
     screen_width: f32,
     screen_height: f32,
 ) void {
+    const canvas_w: f32 = _f32(@max(ui.ctx.canvas_w, 1));
+    const canvas_h: f32 = _f32(@max(ui.ctx.canvas_h, 1));
     _ = screen_width;
     _ = screen_height;
 
-    // 1. Center reticle (only when no modal menu is covering gameplay).
+    // 1. Center reticle + quiet contextual prompt directly beneath it.
     if (state.screen == .in_game and !state.chat_open) {
         ui.drawCrosshair(state.settings.crosshair_style, 16.0, 2.0, .{ .r = 248, .g = 248, .b = 242, .a = 235 });
+        if (view.interact_prompt.len > 0) {
+            const prompt_w: f32 = 380.0;
+            const prompt_h: f32 = 32.0;
+            ui.setNextWindowPos(.{ (canvas_w - prompt_w) * 0.5, canvas_h * 0.5 + 24.0 }, .{ .once = false });
+            ui.setNextWindowSize(.{ prompt_w, prompt_h }, .{ .once = false });
+            if (ui.window("##hud_prompt", .{
+                .flags = .{
+                    .no_title_bar = true,
+                    .no_resize = true,
+                    .no_move = true,
+                    .no_scrollbar = true,
+                    .no_saved_settings = true,
+                    .no_inputs = true,
+                    .no_background = true,
+                },
+            })) |prompt_win| {
+                defer prompt_win.close();
+                var pbuf: [140]u8 = undefined;
+                const pline: []const u8 = bufPrint(&pbuf, "#f6ebd4{s}##", .{view.interact_prompt}) catch
+                    view.interact_prompt;
+                ui.richText(pline);
+            }
+        }
     }
 
     // 2. Top-left click-through status ribbon (never steals mouse capture).
     if (ui.beginHudLayer("##hud_banner", .{
         .anchor = .top_left,
         .offset = .{ 16, 14 },
-        .size = .{ 440, 88 },
+        .size = .{ 446, 88 },
         .show_background = true,
     })) |hud_layer| {
         defer hud_layer.close();
         const world_name: []const u8 = if (state.active_world_index) |world_index|
-            (if (world_index < state.world_count) state.worlds[world_index].nameSlice() else "World")
+            (if (world_index < state.world_count) state.worlds[world_index].nameSlice() else "Trailhead")
         else
-            "Sandbox";
-        var title_buf: [128]u8 = undefined;
+            "Backcountry";
+        var title_buf: [144]u8 = undefined;
         const mode_tag: []const u8 = if (view.player_flying)
             "#7cd6ffFLY##"
         else if (view.player_in_water)
             "#64b8ffSWIM##"
         else if (view.player_grounded)
-            "#78e09aWALK##"
+            "#78e09aHIKE##"
         else
             "#ffd264AIR##";
-        const title_line: []const u8 = bufPrint(&title_buf, "#ffd264**{s}**## [{s}] [F] Fly [E] Inv [F3] Info", .{
+        const title_line: []const u8 = bufPrint(&title_buf, "#ffd264**{s}**## Day {d} ({s}) [{s}]", .{
             world_name,
+            view.clock_day_number + 1,
+            view.clock_phase_label,
             mode_tag,
         }) catch world_name;
         ui.richText(title_line);
@@ -1437,10 +1536,8 @@ fn drawInGameHud(
             var pos_buf: [144]u8 = undefined;
             const pos_line: []const u8 = bufPrint(
                 &pos_buf,
-                "#9fb2c8XYZ ({d:.1}, {d:.1}, {d:.1}) | Biome: #78e09a{s}##",
+                "#9fb2c8Elev {d:.0} m | #78e09a{s}## | [I] Pack [E] Pick up [R] Flip/Color",
                 .{
-                    view.player_world_pos[0],
-                    view.player_world_pos[1],
                     view.player_world_pos[2],
                     @tagName(state.last_biome_kind),
                 },
@@ -1448,17 +1545,55 @@ fn drawInGameHud(
             ui.richText(pos_line);
         }
         if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
-            ui.richText("#b8cbe0Click viewport to lock mouse | WASD + Space + LMB/RMB##");
+            ui.richText("#b8cbe0Click viewport to lock mouse | WASD + LMB/RMB + E##");
         }
     }
 
-    // 3. Bottom-center Vitals (Health, Energy, Oxygen) + 9-Slot Hotbar!
+    // 3. Quiet lower-center survival text cue (invisible Hunger & Night Cold -- zero HUD bars!).
+    if (state.screen == .in_game and view.survival_cue != .none) {
+        const cue_w: f32 = 460.0;
+        const cue_h: f32 = 34.0;
+        ui.setNextWindowPos(.{ (canvas_w - cue_w) * 0.5, canvas_h - 134.0 }, .{ .once = false });
+        ui.setNextWindowSize(.{ cue_w, cue_h }, .{ .once = false });
+        if (ui.window("##hud_survival_cue", .{
+            .flags = .{
+                .no_title_bar = true,
+                .no_resize = true,
+                .no_move = true,
+                .no_scrollbar = true,
+                .no_saved_settings = true,
+                .no_inputs = true,
+                .no_background = true,
+            },
+        })) |cue_win| {
+            defer cue_win.close();
+            const color_prefix: []const u8 = switch (view.survival_cue) {
+                .getting_cold => "#9cd8ff",
+                .freezing => "#6cc4ff**",
+                .warming_up => "#ffbe66",
+                .starving => "#ff8c78**",
+                .hungry, .very_hungry => "#f2d6a0",
+                .none => "#ffffff",
+            };
+            const suffix: []const u8 = switch (view.survival_cue) {
+                .freezing, .starving => "**##",
+                else => "##",
+            };
+            var cue_buf: [140]u8 = undefined;
+            const cue_line: []const u8 = bufPrint(&cue_buf, "{s}{s}{s}", .{
+                color_prefix,
+                view.survival_cue.message(),
+                suffix,
+            }) catch view.survival_cue.message();
+            ui.richText(cue_line);
+        }
+    }
+
+    // 4. Clean 9-Slot Hotbar at bottom-center (zero stat bars!).
     const slot_size: f32 = 50.0;
     const hotbar_width: f32 = slot_size * 9.0 + 8.0 * 8.0 + 28.0;
-    const hotbar_height: f32 = 124.0;
+    const hotbar_height: f32 = 76.0;
     const hotbar_interactive: bool = state.screen == .in_game;
-    const canvas_w: f32 = _f32(@max(ui.ctx.canvas_w, 1));
-    const canvas_h: f32 = _f32(@max(ui.ctx.canvas_h, 1));
     const hotbar_pos: Vec2 = z.ui_real.hudAnchorOrigin(
         canvas_w,
         canvas_h,
@@ -1480,38 +1615,6 @@ fn drawInGameHud(
         },
     })) |window| {
         defer window.close();
-
-        // Three smooth stat bars across the top of the hotbar frame.
-        const bar_width: f32 = (hotbar_width - 48.0) / 3.0;
-        var health_buf: [32]u8 = undefined;
-        const health_label: []const u8 = bufPrint(&health_buf, "HP {d:.0}/{d:.0}", .{
-            state.player_health,
-            state.player_max_health,
-        }) catch "HP";
-        ui.statBar("hud_hp", state.player_health, state.player_max_health, .{
-            .size = .{ bar_width, 18 },
-            .fill_color = .{ .r = 212, .g = 58, .b = 64, .a = 255 },
-            .segments = 10,
-            .label = health_label,
-        });
-        ui.sameLine(.{});
-        var energy_buf: [32]u8 = undefined;
-        const energy_label: []const u8 = bufPrint(&energy_buf, "EN {d:.0}", .{state.player_energy}) catch "EN";
-        ui.statBar("hud_en", state.player_energy, state.player_max_energy, .{
-            .size = .{ bar_width, 18 },
-            .fill_color = .{ .r = 224, .g = 166, .b = 54, .a = 255 },
-            .segments = 5,
-            .label = energy_label,
-        });
-        ui.sameLine(.{});
-        var oxygen_buf: [32]u8 = undefined;
-        const oxygen_label: []const u8 = bufPrint(&oxygen_buf, "O2 {d:.0}%", .{state.player_oxygen}) catch "O2";
-        ui.statBar("hud_o2", state.player_oxygen, state.player_max_oxygen, .{
-            .size = .{ bar_width, 18 },
-            .fill_color = .{ .r = 68, .g = 178, .b = 228, .a = 255 },
-            .segments = 5,
-            .label = oxygen_label,
-        });
 
         // 9 hotbar slots bound directly to the active player's real `items.Inventory`.
         const maybe_inventory: ?*items.Inventory = activePlayerInventory(view);
@@ -1564,7 +1667,7 @@ fn drawInGameHud(
         }
     }
 
-    // 4. Bottom-left chat log & interactive slash command bar.
+    // 5. Bottom-left chat log & interactive slash command bar.
     const chat_width: f32 = 410.0;
     const chat_height: f32 = if (state.chat_open) 210.0 else 155.0;
     const chat_pos: Vec2 = z.ui_real.hudAnchorOrigin(
@@ -1572,7 +1675,7 @@ fn drawInGameHud(
         canvas_h,
         .{ chat_width, chat_height },
         .bottom_left,
-        .{ 16, 150 },
+        .{ 16, 110 },
     );
     ui.setNextWindowPos(chat_pos, .{ .once = false });
     ui.setNextWindowSize(.{ chat_width, chat_height }, .{ .once = false });
@@ -1607,10 +1710,10 @@ fn drawInGameHud(
         }
     }
 
-    // 5. Top-right quick sandbox actions when in-game (inventory, sign, physics inspector, vitals).
+    // 6. Compact top-right quick actions when in-game (Backpack, Physics F9, Edit Sign).
     if (state.screen == .in_game) {
-        const actions_width: f32 = 212.0;
-        const actions_height: f32 = 184.0;
+        const actions_width: f32 = 196.0;
+        const actions_height: f32 = 118.0;
         const actions_pos: Vec2 = z.ui_real.hudAnchorOrigin(
             canvas_w,
             canvas_h,
@@ -1630,7 +1733,7 @@ fn drawInGameHud(
             },
         })) |window| {
             defer window.close();
-            if (ui.button("Inventory [E]", .{ .size = .{ actions_width - 28.0, 28 } })) {
+            if (ui.button("Backpack [I]", .{ .size = .{ actions_width - 28.0, 28 } })) {
                 state.screen = .inventory;
             }
             if (ui.button("Physics [F9]", .{ .size = .{ actions_width - 28.0, 28 } })) {
@@ -1639,20 +1742,60 @@ fn drawInGameHud(
             if (ui.button("Edit Sign", .{ .size = .{ actions_width - 28.0, 28 } })) {
                 state.screen = .sign_editor;
             }
-            if (ui.button("Test Hit (-15 HP)", .{ .size = .{ actions_width - 28.0, 28 } })) {
-                state.player_health = @max(5.0, state.player_health - 15.0);
-                state.pushToast("#ff8474Took 15 damage! Watch the golden damage trail.##", .{
-                    .r = 228,
-                    .g = 76,
-                    .b = 72,
-                    .a = 255,
-                });
-            }
-            if (ui.button("Heal (+25 HP)", .{ .size = .{ actions_width - 28.0, 28 } })) {
-                state.player_health = @min(state.player_max_health, state.player_health + 25.0);
-            }
         }
     }
+}
+
+/// Quiet translucent death summary screen shown on hypothermia or starvation.
+/// Keeps the entire world, camps, trail flags, cairns, and gear intact when waking at last camp.
+fn drawDeathModal(
+    ui: Ui,
+    view: LiveWorldView,
+    screen_width: f32,
+    screen_height: f32,
+) UiAction {
+    var action: UiAction = .none;
+    const panel_width: f32 = 410.0;
+    const panel_height: f32 = 264.0;
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
+
+    if (ui.window("Backcountry Trail Log", .{
+        .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
+    })) |window| {
+        defer window.close();
+        var head_buf: [120]u8 = undefined;
+        const headline: []const u8 = bufPrint(&head_buf, "#9cd8ff**{s}**##", .{
+            view.death_cause.headline(),
+        }) catch "You collapsed in the backcountry.";
+        ui.richText(headline);
+        ui.separator();
+
+        var stats_buf: [160]u8 = undefined;
+        const stats_line: []const u8 = bufPrint(
+            &stats_buf,
+            "Days survived: #ffd264{d}## | Hiked: #78e09a{d:.2} km## | Flags placed: #ff9c48{d}##",
+            .{
+                view.clock_day_number + 1,
+                view.distance_hiked_m / 1000.0,
+                view.flags_placed_count,
+            },
+        ) catch "Expedition paused";
+        ui.richTextWrapped(stats_line, panel_width - 28.0);
+        ui.richTextWrapped(
+            "#9fb2c8Your camps, wood piles, cairns, and trail flags remain intact in the valley.##",
+            panel_width - 28.0,
+        );
+        ui.separator();
+
+        const button_width: f32 = panel_width - 28.0;
+        if (ui.button("Wake at Last Campfire / Trailhead", .{ .size = .{ button_width, 38 } })) {
+            action = .respawn_at_camp;
+        }
+        if (ui.button("Return to Title Screen", .{ .size = .{ button_width, 34 } })) {
+            action = .return_to_title;
+        }
+    }
+    return action;
 }
 
 /// Render the centered Pause modal (Resume, Save World, Export `.cubyzsave`, Settings, Return to Title).
@@ -2150,7 +2293,7 @@ pub fn renderUiFrame(
     view: LiveWorldView,
 ) UiAction {
     applyTheme(ui, state, atlas);
-    handleShortcuts(frame, ui, state);
+    handleShortcuts(frame, ui, state, view);
 
     const screen_width: f32 = @max(frame.window.widthf(), 320.0);
     const screen_height: f32 = @max(frame.window.heightf(), 240.0);
@@ -2180,6 +2323,9 @@ pub fn renderUiFrame(
         .sign_editor => {
             drawInGameHud(ui, state, view, screen_width, screen_height);
             action = drawSignEditorModal(ui, state, screen_width, screen_height);
+        },
+        .dead => {
+            action = drawDeathModal(ui, view, screen_width, screen_height);
         },
     }
 

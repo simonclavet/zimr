@@ -108,7 +108,8 @@ pub const BlockRayTarget = struct {
 };
 
 /// Archetype of a live `zimrphysics` dynamic rigid body; drives both rendering (`emitDynamicBodyInstances`)
-/// and class-specific behavior (buoyancy for boats, magnetic pickup for item drops).
+/// and class-specific behavior (buoyancy for boats, magnetic pickup for item drops, freeform fire
+/// simulation for firewood, radiant cooking for dropped food, and hearth stone stacking).
 pub const DynamicBodyKind = enum(u8) {
     item_drop,
     crate,
@@ -119,6 +120,26 @@ pub const DynamicBodyKind = enum(u8) {
     ragdoll_torso,
     ragdoll_head,
     ragdoll_legs,
+    firewood_twig,
+    firewood_branch,
+    firewood_log,
+    hearth_stone,
+    cooking_food,
+
+    /// True for any of the three physical firewood classes (kindling twig, medium branch, thick log).
+    pub fn isFirewood(self: DynamicBodyKind) bool {
+        return self == .firewood_twig or self == .firewood_branch or self == .firewood_log;
+    }
+};
+
+/// Instantaneous world + floating-origin-local pose queried by `backcountry.zig` to sync
+/// `FirewoodRecord` and `CookingRecord` transforms directly from `zimrphysics`.
+pub const DynamicBodyPose = struct {
+    world_pos: [3]f64,
+    local_pos: Vec,
+    rot: Quat,
+    asleep: bool,
+    body_index: phys.BodyIndex,
 };
 
 /// Bookkeeping record for one live dynamic rigid body owned by a `VoxelPhysicsWorld` or `PhysicsBubble`.
@@ -137,7 +158,8 @@ pub const DynamicBodyEntry = struct {
 
 /// Result of raycasting dynamic rigid bodies via `VoxelPhysicsWorld.pickDynamicEntity`.
 /// Used by `ClientApp.stepPlayerAndWorldInteractions` (`cubyz.zig`) so left-clicking a crate or
-/// ragdoll kicks it at the exact point you aimed at, and displayed in `game_ui.zig`'s F9 inspector.
+/// ragdoll kicks it at the exact point you aimed at, and so Matches ignite firewood at the exact
+/// struck point on the bark.
 pub const EntityRayHit = struct {
     entity_id: u32,
     body_index: phys.BodyIndex,
@@ -686,6 +708,11 @@ pub const VoxelPhysicsWorld = struct {
     ragdoll_torso_shape: phys.ShapeId,
     ragdoll_head_shape: phys.ShapeId,
     ragdoll_legs_shape: phys.ShapeId,
+    firewood_twig_shape: phys.ShapeId,
+    firewood_branch_shape: phys.ShapeId,
+    firewood_log_shape: phys.ShapeId,
+    hearth_stone_shape: phys.ShapeId,
+    cooking_food_shape: phys.ShapeId,
     player: phys.CharacterVirtual,
     query_ctx: *VoxelQueryContext,
     dynamic_bodies: ArrayList(DynamicBodyEntry) = .empty,
@@ -716,7 +743,7 @@ pub const VoxelPhysicsWorld = struct {
         world: *const world_sim.ServerWorld,
         spawn_world_pos: [3]f64,
     ) !VoxelPhysicsWorld {
-        var phys_world: phys.World = try .init(allocator, 384);
+        var phys_world: phys.World = try .init(allocator, 512);
         errdefer phys_world.deinit(allocator);
         phys_world.gravity = vec(0.0, 0.0, gravity_z);
 
@@ -752,6 +779,11 @@ pub const VoxelPhysicsWorld = struct {
             .ragdoll_torso_shape = 0,
             .ragdoll_head_shape = 0,
             .ragdoll_legs_shape = 0,
+            .firewood_twig_shape = 0,
+            .firewood_branch_shape = 0,
+            .firewood_log_shape = 0,
+            .hearth_stone_shape = 0,
+            .cooking_food_shape = 0,
             .player = undefined,
             .query_ctx = query_ctx,
             .floating_origin = initial_origin,
@@ -798,6 +830,22 @@ pub const VoxelPhysicsWorld = struct {
         });
         self.ragdoll_legs_shape = try self.phys_world.shapes.add(allocator, .{
             .box = .{ .half_extent = vec(0.18, 0.12, 0.30), .convex_radius = 0.02 },
+        });
+        // Backcountry firewood & camp shapes: collider half-extents >= 0.046 m (> 2.25x slop).
+        self.firewood_twig_shape = try self.phys_world.shapes.add(allocator, .{
+            .box = .{ .half_extent = vec(0.270, 0.046, 0.046), .convex_radius = 0.015 },
+        });
+        self.firewood_branch_shape = try self.phys_world.shapes.add(allocator, .{
+            .box = .{ .half_extent = vec(0.470, 0.054, 0.054), .convex_radius = 0.018 },
+        });
+        self.firewood_log_shape = try self.phys_world.shapes.add(allocator, .{
+            .box = .{ .half_extent = vec(0.640, 0.078, 0.078), .convex_radius = 0.022 },
+        });
+        self.hearth_stone_shape = try self.phys_world.shapes.add(allocator, .{
+            .box = .{ .half_extent = vec(0.110, 0.090, 0.075), .convex_radius = 0.02 },
+        });
+        self.cooking_food_shape = try self.phys_world.shapes.add(allocator, .{
+            .box = .{ .half_extent = vec(0.100, 0.070, 0.050), .convex_radius = 0.015 },
         });
 
         // Dedicated non-pinned static anchor for `PathConstraint` rail tracks so `World.rebaseOrigin`
@@ -935,6 +983,203 @@ pub const VoxelPhysicsWorld = struct {
             self.phys_world.shapes.removeShape(self.allocator, shape_id);
             self.compound_shapes_removed += 1;
         }
+    }
+
+    /// Look up and remove a dynamic body by its monotonic `entity_id`. Used by `backcountry.zig`
+    /// when a firewood branch burns down to ash, dehydrates into stasis, or is picked up.
+    pub fn removeDynamicBodyById(self: *VoxelPhysicsWorld, entity_id: u32) bool {
+        for (self.dynamic_bodies.items, 0..) |entry, slot_index| {
+            if (entry.entity_id == entity_id) {
+                self.removeDynamicBodyAt(slot_index);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Wake every dynamic body within `radius_m` of `center_local`.
+    /// MUST be called by `backcountry.zig` immediately BEFORE `removeDynamicBodyById` on a
+    /// burned-out stick because `zimrphysics.World.removeBody` does not auto-wake sleeping bodies
+    /// resting on top of the removed body!
+    pub fn wakeDynamicBodiesNear(
+        self: *VoxelPhysicsWorld,
+        center_local: Vec,
+        radius_m: f32,
+    ) void {
+        const radius_sq: f32 = radius_m * radius_m;
+        for (self.dynamic_bodies.items) |entry| {
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (!body.in_broadphase or !body.asleep) {
+                continue;
+            }
+            const diff: Vec = body.com_pos - center_local;
+            const dist_sq: f32 = diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2];
+            if (dist_sq <= radius_sq) {
+                self.phys_world.wakeBody(self.allocator, body_index) catch |err| {
+                    std.log.warn("cubyz wakeDynamicBodiesNear failed: {s}", .{@errorName(err)});
+                };
+            }
+        }
+    }
+
+    /// Query the live double-precision world pose and quaternion of a dynamic rigid body by
+    /// `entity_id`. Called by `backcountry.zig` to sync firewood transforms and resolve local flames.
+    pub fn findDynamicBodyPose(self: *const VoxelPhysicsWorld, entity_id: u32) ?DynamicBodyPose {
+        for (self.dynamic_bodies.items) |entry| {
+            if (entry.entity_id != entity_id) {
+                continue;
+            }
+            const body_index: phys.BodyIndex = entry.handle.index();
+            const body: *const phys.Body = &self.phys_world.bodies.data[body_index];
+            if (!body.in_broadphase) {
+                return null;
+            }
+            return .{
+                .world_pos = .{
+                    _f64(self.floating_origin[0]) + _f64(body.com_pos[0]),
+                    _f64(self.floating_origin[1]) + _f64(body.com_pos[1]),
+                    _f64(self.floating_origin[2]) + _f64(body.com_pos[2]),
+                },
+                .local_pos = body.com_pos,
+                .rot = body.rot,
+                .asleep = body.asleep,
+                .body_index = body_index,
+            };
+        }
+        return null;
+    }
+
+    /// Spawn a physical firewood rigid body (`firewood_twig`, `firewood_branch`, or `firewood_log`)
+    /// with high wood friction, low restitution, settling damping, and `inertia_multiplier = 1.35`
+    /// so freeform campfire piles stack tightly and sleep cleanly without jitter.
+    pub fn spawnFirewoodBody(
+        self: *VoxelPhysicsWorld,
+        world_pos: [3]f64,
+        rot: Quat,
+        initial_vel: [3]f32,
+        kind: DynamicBodyKind,
+        item_id: u16,
+    ) !u32 {
+        const shape_id: phys.ShapeId = switch (kind) {
+            .firewood_twig => self.firewood_twig_shape,
+            .firewood_branch => self.firewood_branch_shape,
+            else => self.firewood_log_shape,
+        };
+        const half_extent: [3]f32 = switch (kind) {
+            .firewood_twig => .{ 0.270, 0.046, 0.046 },
+            .firewood_branch => .{ 0.470, 0.054, 0.054 },
+            else => .{ 0.640, 0.078, 0.078 },
+        };
+        const mass: f32 = switch (kind) {
+            .firewood_twig => 0.45,
+            .firewood_branch => 1.85,
+            else => 5.60,
+        };
+        const entity_id: u32 = self.next_entity_id;
+        self.next_entity_id += 1;
+
+        const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+            .shape = shape_id,
+            .position = self.worldToLocal(world_pos),
+            .rotation = rot,
+            .motion_type = .dynamic,
+            .override_mass = mass,
+            .inertia_multiplier = 1.35,
+            .friction = 0.85,
+            .restitution = 0.03,
+            .linear_damping = 0.35,
+            .angular_damping = 0.65,
+            .category = collision_layer_dynamic,
+            .user_data = entity_id,
+        });
+        errdefer _ = self.phys_world.removeBody(handle.index());
+
+        const body_index: phys.BodyIndex = handle.index();
+        self.phys_world.motion[body_index].lin_vel = vec(initial_vel[0], initial_vel[1], initial_vel[2]);
+        try self.dynamic_bodies.append(self.allocator, .{
+            .entity_id = entity_id,
+            .kind = kind,
+            .handle = handle,
+            .half_extent = half_extent,
+            .item_id = item_id,
+        });
+        return entity_id;
+    }
+
+    /// Spawn a heavy smooth river stone rigid body for freeform campfire rings or creek scatter.
+    pub fn spawnHearthStoneBody(
+        self: *VoxelPhysicsWorld,
+        world_pos: [3]f64,
+        rot: Quat,
+        initial_vel: [3]f32,
+        item_id: u16,
+    ) !u32 {
+        self.enforceClassCap(.hearth_stone, 64);
+        const entity_id: u32 = self.next_entity_id;
+        self.next_entity_id += 1;
+        const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+            .shape = self.hearth_stone_shape,
+            .position = self.worldToLocal(world_pos),
+            .rotation = rot,
+            .motion_type = .dynamic,
+            .override_mass = 4.2,
+            .friction = 0.90,
+            .restitution = 0.04,
+            .linear_damping = 0.25,
+            .angular_damping = 0.45,
+            .category = collision_layer_dynamic,
+            .user_data = entity_id,
+        });
+        errdefer _ = self.phys_world.removeBody(handle.index());
+
+        const body_index: phys.BodyIndex = handle.index();
+        self.phys_world.motion[body_index].lin_vel = vec(initial_vel[0], initial_vel[1], initial_vel[2]);
+        try self.dynamic_bodies.append(self.allocator, .{
+            .entity_id = entity_id,
+            .kind = .hearth_stone,
+            .handle = handle,
+            .half_extent = .{ 0.110, 0.090, 0.075 },
+            .item_id = item_id,
+        });
+        return entity_id;
+    }
+
+    /// Spawn a physical piece of wild rabbit or brook trout resting by the fire to cook.
+    pub fn spawnCookingFoodBody(
+        self: *VoxelPhysicsWorld,
+        world_pos: [3]f64,
+        rot: Quat,
+        initial_vel: [3]f32,
+        item_id: u16,
+    ) !u32 {
+        const entity_id: u32 = self.next_entity_id;
+        self.next_entity_id += 1;
+        const handle: phys.BodyHandle = try self.phys_world.createBody(.{
+            .shape = self.cooking_food_shape,
+            .position = self.worldToLocal(world_pos),
+            .rotation = rot,
+            .motion_type = .dynamic,
+            .override_mass = 0.6,
+            .friction = 0.88,
+            .restitution = 0.02,
+            .linear_damping = 0.30,
+            .angular_damping = 0.55,
+            .category = collision_layer_dynamic,
+            .user_data = entity_id,
+        });
+        errdefer _ = self.phys_world.removeBody(handle.index());
+
+        const body_index: phys.BodyIndex = handle.index();
+        self.phys_world.motion[body_index].lin_vel = vec(initial_vel[0], initial_vel[1], initial_vel[2]);
+        try self.dynamic_bodies.append(self.allocator, .{
+            .entity_id = entity_id,
+            .kind = .cooking_food,
+            .handle = handle,
+            .half_extent = .{ 0.100, 0.070, 0.050 },
+            .item_id = item_id,
+        });
+        return entity_id;
     }
 
     /// Keep dynamic body counts bounded by evicting the oldest body (`smallest entity_id`) of `kind`
@@ -2144,6 +2389,19 @@ pub const VoxelPhysicsWorld = struct {
                     );
                     io_count.* += 1;
                 },
+                .hearth_stone => {
+                    out_boxes[io_count.*] = entities_fx.OrientedBoxInstance.fromQuat(
+                        body_pos,
+                        entry.half_extent,
+                        body_rot,
+                        .{ 0.72, 0.75, 0.78 },
+                        _f32(@backingInt(meshing.BlockTextureLayer.river_pebbles)),
+                    );
+                    io_count.* += 1;
+                },
+                // Firewood (char/glow crust) and cooking food (raw -> golden -> charred) are emitted
+                // in Tier 1 priority by `backcountry.BackcountryState.emitTier1Boxes` so they never double-draw.
+                .firewood_twig, .firewood_branch, .firewood_log, .cooking_food => {},
             }
         }
     }
