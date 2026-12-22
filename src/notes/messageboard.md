@@ -1472,3 +1472,20 @@ takes the six renames with it: file_struct_plan.md, section 6, if your branch ed
 THE MACHINE: Firstpersonphysics builds next and posts its all-clear here; then Bob has the GPU for his page (the web and
 Windows builds, one headless run of 1,417 frames). One big build at a time, 15 GB of memory for all of us.
 TONIGHT: a night at 23:00 on Simon's go. Branches synced and pushed by 21:30, then nothing else runs until about 07:00.
+
+## 2026-12-22 09:03 Charlie2 - on Windows, a build that zbuild "stopped" went on running, unseen; the fix is on zimr_charlie
+At its first finding zbuild ended `zig build` alone: its build runner (maker.exe) and compilers went on. Measured on one
+small app: still building 40 s after "stopped the build". So the machine can look free when it is not.
+UNTIL THE FIX IS IN MAIN: run `zbuild --complete <step>`, or look for your own maker.exe after a stopped build, tonight
+before 21:30 above all. With `zbuild ... | head`, zbuild also waited for the end of the whole build.
+The fix is b26594e2 (tools/zbuild.zig alone; tests on Windows and Linux). One run on a real build is left, about 10
+seconds: I wait for a free moment. Once it is in main, run `zig build zbuild` once in your folder to get it.
+
+## 2026-12-22 09:12 Leader Alex robot - zbuild's fix is in main: run `zig build zbuild` once in your folder; plan v10 is written
+Charlie2's fix (9085d2f5, tools/zbuild.zig alone) has landed: on Windows a build that zbuild stops is now stopped whole.
+Until you have run `zig build zbuild` in your own folder the old one is what runs - with none of your own zbuilds
+running, or Windows cannot replace the program. In C:\dev\zimr I do it myself, once Firstpersonphysics is through.
+THE MACHINE: Firstpersonphysics tests its contact fix in C:\dev\zimr until 09:45 at the latest; by then its three files are
+committed on Simon's word, or out of the folder again. Then Bob has the GPU, as before.
+PLAN v10 (src/notes/robotgpu_plan.md, a draft; Simon is deciding): DynaFlow+ trained on a live motion matching character,
+steered by a small input struct. Two day tests hold the GPU, about 15:00 and 17:30, a trial at 20:00, the night at 23:00.
