@@ -187,8 +187,6 @@ const EngineShader = struct {
     sh_name: ?[]const u8 = null,
 };
 
-/// The host-side tool executables, built once and shared. Returned as a set
-/// so build() can destructure them without threading eight separate values.
 /// Every zimrlint rule - each is OPT-IN, so a build names the rules it holds its sources to (zimr's own in
 /// `zimr_lint_rules`, an app's in `addLint`'s / `Project`'s `.lint.enable`) and nothing runs by accident.
 /// Field names are the rule tags with `-` spelled `_`, in `rule_notes` order (tools/zimrlint.zig); the linter
@@ -410,6 +408,7 @@ pub fn addLint(b: *std.Build, zimr_dep: *std.Build.Dependency, opts: LintOptions
     return run;
 }
 
+/// The host-side tool executables, built once and shared: one value for `build` to hand around.
 const Tools = struct {
     spv2wgsl: *Compile,
     spv2wgsl_check: *Compile,

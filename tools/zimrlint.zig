@@ -4490,11 +4490,6 @@ fn checkEmbedByPath(
     }
 }
 
-/// `debug-print` - bans `std.debug.print` in engine code (`src/`).
-///
-/// std.debug.print bypasses `std_options` and writes to the raw stderr
-/// writer, whose wasm path traps under ReleaseSmall - a SILENT freeze in
-/// a release standalone (a real bug: a UI font-misconfig diagnostic took
 /// `no-std-timer` - flags `std.time.Timer` (and it fires only on that exact
 /// field-access path). This pinned std (0.17-dev) has no `std.time.Timer`
 /// (nor `nanoTimestamp`/`milliTimestamp`), so reaching for it fails to compile
@@ -4547,6 +4542,11 @@ fn checkStdTimer(
     );
 }
 
+/// `debug-print` - bans `std.debug.print` in engine code (`src/`).
+///
+/// std.debug.print bypasses `std_options` and writes to the raw stderr
+/// writer, whose wasm path traps under ReleaseSmall - a SILENT freeze in
+/// a release standalone (a real bug: a UI font-misconfig diagnostic took
 /// down `wgpu-ui-demo` this way).  The one sanctioned sink is `std.log.*`,
 /// which funnels through `std_options.logFn` -> `web.zig`'s `dom.log` ->
 /// `js_log` on wasm (and stderr on host).  Scoped to `src/` because the
