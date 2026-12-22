@@ -1,9 +1,9 @@
 # No more file-as-struct: the plan
 
-**Status:** v3, Dec 22, 2026 - **done and checked on `zimr_charlie`**, on Simon's go ("snake_case for all six files. And
-actually you can do it now"); `rename` is 9b798820, `wrap` is 76cbbe49, `guard` is 71873f01. Left: landing in main, and
-the change to `claude.md`, which waits for Simon's word in the leader's chat (section 5, commit 4). What was run:
-section 11.
+**Status:** v3, Dec 22, 2026 - **done, and in main since Dec 22 (be28fe90)**, on Simon's go ("snake_case for all six
+files. And actually you can do it now"); `rename` is 9b798820, `wrap` is 76cbbe49, `guard` is 71873f01. Left: the change
+to `claude.md`, which waits for Simon's word in the leader's chat (section 5, commit 4); this file then moves to
+`archive/`. What was run: section 11.
 **Asked by Simon, Dec 21:** zimr stops using the file-as-struct idiom, because he does not like it. It will be hard to
 merge and will annoy the agents working on these files, so the plan is to be detailed and robust; it is implemented
 at night, while no other agent has anything checked out.
@@ -297,3 +297,5 @@ and `test_font_render.zig`); the late-branch merge both ways; the revert.
 - Dec 22: `z.ui`'s `Gl` reads `...` in the cheatsheet because its value was exactly the page's 72 characters and is 80
   now: left so. `files.html` had not been regenerated since Oct 25: most of its difference is two months of others'
   files.
+- Dec 22, 08:52: **landed.** The leader moved main to be28fe90, the three commits unsquashed, so that git goes on
+  following the six renames; `lint-check` on main was green after it.
