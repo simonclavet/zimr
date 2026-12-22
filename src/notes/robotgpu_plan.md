@@ -435,8 +435,8 @@ Asked one at a time, the recommendation first.
                       Firstpersonphysics.
   CHARLIE2            free since 08:47: the lab's menu, from rung 1's code on.
   FIRSTPERSONPHYSICS  its contact fix: tested, out of main's folder since 09:39, in main when Simon says so in its
-                      session. Geno meets the floor alone (self_collision is off), and those contacts are the same to
-                      the bit with it and without: the night does not need it.
+                      session. The night does not need it: he trains on robot.zig's own floor (`.robot_floor`), and
+                      no training step calls zimrphysics.
   CHARLIE ASSETS      flow_player's recording, builds outside the day tests.
   THE MACHINE: the day tests (15:00, 17:30) and the trial (20:00) hold the GPU; no large build beside them.
 
@@ -483,3 +483,8 @@ Asked one at a time, the recommendation first.
   first now. Its test (`test-geno_trainer`, in the gate) watches a quiet shell, and fails on the old order. Tonight's
   trainer must be built from a main that holds it. A PAGE'S RUNTIME (33b9dd13): a web app built alone installs
   `web/zimr.js` too, in zimr and in a project that depends on it. Found by Bob.
+- Dec 22, 10:10: CORRECTED, and nothing of the plan moves: TRAINING NEVER CALLS ZIMRPHYSICS. The floor is made by
+  robot.zig's own plane functions (`Task.contacts`, `.robot_floor` since Nov 11; the DynaFlow+ trainer refuses the
+  other source, and the device uses the same functions). I had taken the box of `Fleet.floorWorld` for his floor: each
+  character has one, and it is never stepped. Found when Firstpersonphysics asked what depends on zimrphysics' box
+  against box: no training does; the older robot pages and the robots' tests step it.
