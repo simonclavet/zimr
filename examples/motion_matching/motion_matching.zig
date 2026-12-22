@@ -201,7 +201,7 @@ const PendingDrop = struct {
 };
 
 /// THE SEARCH's TREE BEING BUILT (`kernels.buildTreeJob`), and which of the database's tables it is of
-/// (`mm.Database.table_version`).
+/// (`mm.SearchTable.version`).
 const PendingTree = struct {
     job: jobs.Job,
     table_version: u32,
@@ -225,6 +225,9 @@ const State = struct {
     pending_tree: ?PendingTree = null,
     /// The table whose tree could not be built, which is not asked for again: its searches read every row.
     table_without_a_tree: ?u32 = null,
+    /// What the character's searches work in, with room for the last tree that landed; the reading of every row, which
+    /// is what a database without its tree does, needs none.
+    search_heap: mm.SearchHeap = .{ .lower_bounds = &.{}, .nodes = &.{} },
     takes: [max_takes]ViewedTake = undefined,
     take_count: usize = 0,
     /// The files to read, in the order they came - which is the order they land in (`landNextDrop`).
@@ -246,6 +249,8 @@ const State = struct {
     wanted_aim: Vec = splat(0),
     /// The legs hold the feet to the ground (`mm.FeetSettings.leg_ik`); without, the feet slide as the blend has them.
     holds_feet: bool = true,
+    /// A foot left behind steps to its place (`mm.LeftBehind`); without, it slides there.
+    foot_steps: bool = true,
     show_asked: bool = true,
 
     unit_choice: mm.UnitChoice = .auto,
@@ -462,7 +467,7 @@ fn landDrop(
 /// THE CHARACTER MADE, if there is none and a frame of the database can be searched. One already made goes on, with the
 /// takes that were added.
 fn makeCharacter(s: *State, gpa: Allocator) !void {
-    const can_be_steered: bool = s.database.search_frames.len > 0;
+    const can_be_steered: bool = s.database.tables[0].frames.len > 0;
     const is_needed: bool = can_be_steered and s.controller == null;
     if (is_needed) {
         s.controller = try mm.Controller.init(gpa, &s.database, .{});
@@ -473,7 +478,7 @@ fn makeCharacter(s: *State, gpa: Allocator) !void {
 fn readFullSpeed(s: *State, gpa: Allocator) !void {
     if (s.full_speed_is_the_takes) {
         const fast_share: f32 = 0.95;
-        s.full_speed = try s.database.movingSpeed(gpa, fast_share) orelse 1;
+        s.full_speed = try s.database.movingSpeed(gpa, 0, fast_share) orelse 1;
     }
 }
 
@@ -557,7 +562,7 @@ fn landNextDrop(s: *State, gpa: Allocator) void {
 /// The tree of the database's present table given up for good, with its reason: its searches go on reading every row.
 fn refuseTree(s: *State, reason: []const u8) void {
     refuse(s, "the search's tree: {s}", .{reason});
-    s.table_without_a_tree = s.database.table_version;
+    s.table_without_a_tree = s.database.tables[0].version;
     cancelTree(s);
 }
 
@@ -565,14 +570,15 @@ fn refuseTree(s: *State, reason: []const u8) void {
 /// many files builds one. The character is steered meanwhile: until the tree comes a search reads every row, and
 /// answers the same. With no job free it is asked for again next frame.
 fn startTree(s: *State, gpa: Allocator) void {
-    const lacks_its_tree: bool = s.database.search_frames.len > 0 and s.database.search_index == null;
-    const was_given_up: bool = s.table_without_a_tree == s.database.table_version;
+    const table: *const mm.SearchTable = s.database.searchTable(0);
+    const lacks_its_tree: bool = table.frames.len > 0 and table.tree == null;
+    const was_given_up: bool = s.table_without_a_tree == table.version;
     const is_wanted: bool = lacks_its_tree and !was_given_up and s.pending_tree == null and s.pending_count == 0;
     if (!is_wanted) {
         return;
     }
-    const header: kernels.TreeHeader = .{ .row_width = @intCast(s.database.features.rowWidth()) };
-    const row_bytes: []const u8 = sliceAsBytes(s.database.search_rows);
+    const header: kernels.TreeHeader = .{ .row_width = @intCast(table.width) };
+    const row_bytes: []const u8 = sliceAsBytes(table.rows);
     const job: jobs.Job = kernels.registry.submit(gpa, kernels.buildTreeJob, header, row_bytes) catch |err| {
         const no_job_is_free: bool = err == error.QueueFull;
         if (!no_job_is_free) {
@@ -580,14 +586,15 @@ fn startTree(s: *State, gpa: Allocator) void {
         }
         return;
     };
-    s.pending_tree = .{ .job = job, .table_version = s.database.table_version };
+    s.pending_tree = .{ .job = job, .table_version = table.version };
 }
 
-/// THE TREE COLLECTED once its job lands, and given to the database (`mm.Database.installTree`). The database has
+/// THE TREE COLLECTED once its job lands, and given to the database (`mm.SearchTable.installTree`). The database has
 /// changed since if a take was added: that tree is dropped, and `startTree` asks for the new table's.
 fn landTree(s: *State, gpa: Allocator) void {
     const pending: *PendingTree = if (s.pending_tree) |*pending_tree| pending_tree else return;
-    const is_of_this_table: bool = pending.table_version == s.database.table_version;
+    const table: *mm.SearchTable = &s.database.tables[0];
+    const is_of_this_table: bool = pending.table_version == table.version;
     if (!is_of_this_table) {
         cancelTree(s);
         return;
@@ -602,12 +609,15 @@ fn landTree(s: *State, gpa: Allocator) void {
         refuseTree(s, @errorName(err));
         return;
     };
-    const is_taken: bool = s.database.installTree(gpa, tree, pending.table_version) catch |err| {
+    const its_heap: mm.SearchHeap = tree.makeScratch(gpa) catch |err| {
         tree.deinit(gpa);
         refuseTree(s, @errorName(err));
         return;
     };
-    assertf(is_taken, @src(), "landTree: the tree of table {d} was not taken by it", .{s.database.table_version});
+    s.search_heap.deinit(gpa);
+    s.search_heap = its_heap;
+    const is_taken: bool = table.installTree(gpa, tree, pending.table_version);
+    assertf(is_taken, @src(), "landTree: the tree of table {d} was not taken by it", .{table.version});
     cancelTree(s);
 }
 
@@ -708,6 +718,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     s.pending_count = 0;
     clearTakes(s, gpa);
     s.database.deinit(gpa);
+    s.search_heap.deinit(gpa);
     gpa.free(s.positions);
     gpa.free(s.rotations);
     z.unloadFont(gpa, s.font);
@@ -924,7 +935,7 @@ fn playingNow(controller: *const mm.Controller, database: *const mm.Database) ?P
             most_weight = cursor.normalised_weight;
             playing = .{
                 .take = cursor.take,
-                .seconds = _f32(cursor.first_frame) * prepared.frame_seconds + cursor.seconds,
+                .seconds = _f32(cursor.first_frame) * prepared.frame_seconds + _f32(cursor.seconds),
             };
         }
     }
@@ -969,10 +980,11 @@ fn drawSteerControls(s: *State, u: ui.Ui) void {
             u.textWrapped("{d} searches; the last read {d} of {d} frames", .{
                 controller.search_count,
                 found.rows_read,
-                s.database.search_frames.len,
+                s.database.tables[0].frames.len,
             });
         }
         _ = u.checkbox("feet held to the ground", &s.holds_feet);
+        _ = u.checkbox("a foot left behind steps", &s.foot_steps);
         _ = u.checkbox("anchor", &s.show_anchor);
         u.sameLine(.{});
         _ = u.checkbox("asked", &s.show_asked);
@@ -1047,11 +1059,11 @@ fn drawFiles(s: *State, u: ui.Ui) void {
     u.textWrapped("database: {d} takes, {d} frames, {d} searchable, {d} numbers a feature row", .{
         database.takes.items.len,
         database.rowCount(),
-        database.search_frames.len,
+        database.tables[0].frames.len,
         database.features.rowWidth(),
     });
-    if (database.search_index) |index| {
-        u.textWrapped("searched through a tree of {d} nodes", .{index.tree.nodes.len});
+    if (database.tables[0].tree) |tree| {
+        u.textWrapped("searched through a tree of {d} nodes", .{tree.nodes.len});
     } else if (s.pending_tree != null) {
         u.textWrapped("every row read by a search, until its tree is built", .{});
     }
@@ -1299,7 +1311,8 @@ fn steer(
         const step_seconds: f32 = @min(f.time.delta_time, longest_step_seconds);
         const asked: mm.ControlInput = .{ .velocity = s.wanted_velocity, .aim_direction = s.wanted_aim };
         controller.settings.feet.leg_ik = s.holds_feet;
-        controller.step(&s.database, asked, step_seconds);
+        controller.settings.feet.left_behind = if (s.foot_steps) .steps else .slides;
+        controller.step(&s.database, &s.search_heap, asked, step_seconds);
         const wanted_target: Vec = controller.anchor_position + eye_level;
         s.cam.target = lerpOverTime(s.cam.target, wanted_target, follow_rate, step_seconds);
     }

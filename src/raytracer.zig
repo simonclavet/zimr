@@ -18,7 +18,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
 const bufPrint = std.fmt.bufPrint;
+const endsWith = std.mem.endsWith;
+const eql = std.mem.eql;
 const sliceAsBytes = std.mem.sliceAsBytes;
 
 const z = @import("zimr");
@@ -27,22 +30,37 @@ pub const bvtree = @import("bvtree");
 pub const rk = @import("rt_kernels");
 
 const Camera3D = zm.Camera3D;
+const Mat = zm.Mat;
 const RayCamera = zm.RayCamera;
 const Vec = zm.Vec;
+const assert = zm.assert;
+const clamp = zm.clamp;
+const composeN = zm.composeN;
+const cross = zm.cross;
+const dot3 = zm.dot3;
+const matFromQuat = zm.matFromQuat;
+const matIdentity = zm.identity;
+const mulMat = zm.mulMat;
+const mulMatVec = zm.mulMatVec;
+const normalize3 = zm.normalize3;
 const orderedU32ToFloat = zm.orderedU32ToFloat;
+const scaling = zm.scaling;
 const splat = zm.splat;
+const translation = zm.translation;
 const vec = zm.vec;
+const vec4 = zm.vec4;
 const _f32 = zm._f32;
+const _u32 = zm._u32;
 
 /// Compute pipe driving `src/gpu/rt_kernels.zig` on GPU (WebGPU or Vulkan) or CPU twin.
 pub const Pipe = z.Compute(rk);
 
-/// Plain material descriptor matching `rk.Material` (4 `Vec`s in GPU `materials` buffer).
+/// Plain material descriptor matching `rk.Material` (7 `Vec`s in GPU `materials` buffer).
 pub const Material = rk.Material;
 
 /// Comptime-built shader table (`@embedFile(name ++ "_wgsl")`) for every active entry of
-/// `rt_kernels`: 7 portable WGSL entries on WebGPU, plus native-only `refitBvh2LevelPushed`
-/// and `refitQbvh8LevelPushed` SPIR-V on desktop Vulkan builds.
+/// `rt_kernels`: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU,
+/// plus native-only `refitBvh2LevelPushed` and `refitQbvh8LevelPushed` SPIR-V on desktop.
 pub const kernel_specs: [rk.kernels.len]Pipe.KernelWgsl = blk: {
     var out: [rk.kernels.len]Pipe.KernelWgsl = undefined;
     for (rk.kernels, 0..) |name, idx| {
@@ -58,8 +76,8 @@ pub fn usesNativePushRefit() bool {
     return !z.host.is_browser;
 }
 
-/// Three target rendering workflows sharing the exact same compute megakernel:
-///   - `.realtime`: interactive 60 fps progressive path tracing (full-frame dispatch)
+/// Three target rendering workflows sharing the exact same Wavefront compute pipeline:
+///   - `.realtime`: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch)
 ///   - `.offline_video`: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces)
 ///   - `.hero_still`: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)
 pub const RenderEnvelope = enum(u32) {
@@ -364,6 +382,248 @@ pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
     };
 }
 
+/// Lazily prepare the Wavefront pipeline stages required by the active render mode,
+/// compiling at most ONE WebGPU compute pipeline per frame so browser UIs stay responsive.
+/// Returns `null` once every required stage is ready, or a short status message while compiling.
+pub fn prepareWavefrontKernels(
+    pipe: *Pipe,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    enable_shadows: bool,
+    enable_denoise: bool,
+) ?[:0]const u8 {
+    if (!pipe.prepareKernel("tonemapDisplay")) {
+        return "Compiling display (1/8)...";
+    }
+    if (!pipe.prepareKernel("wfInitRays")) {
+        return "Compiling ray gen (2/8)...";
+    }
+    const trace_ready: bool = switch (node_format) {
+        .qbvh8 => pipe.prepareKernel("wfTraceQbvh8"),
+        .bvh2 => pipe.prepareKernel("wfTraceBvh2"),
+    };
+    if (!trace_ready) {
+        return "Compiling BVH trace (3/8)...";
+    }
+    const shade_ready: bool = if (is_path_mode)
+        pipe.prepareKernel("wfShadeBounce")
+    else
+        pipe.prepareKernel("wfShadeDebug");
+    if (!shade_ready) {
+        return "Compiling BSDF shade (4/8)...";
+    }
+    if (enable_shadows) {
+        const shadow_ready: bool = switch (node_format) {
+            .qbvh8 => pipe.prepareKernel("wfShadowQbvh8"),
+            .bvh2 => pipe.prepareKernel("wfShadowBvh2"),
+        };
+        if (!shadow_ready) {
+            return "Compiling shadow trace (5/8)...";
+        }
+    }
+    if (!pipe.prepareKernel("wfAccumulate")) {
+        return "Compiling accumulate (6/8)...";
+    }
+    if (enable_denoise) {
+        if (!pipe.prepareKernel("wfDenoisePrefilter")) {
+            return "Compiling firefly filter (7/8)...";
+        }
+        if (!pipe.prepareKernel("wfDenoiseAtrous")) {
+            return "Compiling SVGF denoiser (8/8)...";
+        }
+    }
+    return null;
+}
+
+/// Dispatch the active closest-hit Wavefront trace kernel (`wfTraceQbvh8` or `wfTraceBvh2`).
+inline fn runWavefrontTrace(
+    pipe: *Pipe,
+    node_format: bvtree.NodeFormat,
+    tile_pixels: u32,
+) void {
+    switch (node_format) {
+        .qbvh8 => pipe.run("wfTraceQbvh8", tile_pixels),
+        .bvh2 => pipe.run("wfTraceBvh2", tile_pixels),
+    }
+}
+
+/// Dispatch the active any-hit Wavefront shadow kernel (`wfShadowQbvh8` or `wfShadowBvh2`).
+inline fn runWavefrontShadow(
+    pipe: *Pipe,
+    node_format: bvtree.NodeFormat,
+    tile_pixels: u32,
+) void {
+    switch (node_format) {
+        .qbvh8 => pipe.run("wfShadowQbvh8", tile_pixels),
+        .bvh2 => pipe.run("wfShadowBvh2", tile_pixels),
+    }
+}
+
+/// Run the full-frame G-buffer-guided SVGF denoiser (`wfDenoisePrefilter` ->
+/// 3x `wfDenoiseAtrous` at strides `1, 2, 4` -> albedo re-modulating `tonemapDisplay`)
+/// when `enable_denoise != 0` in shaded mode, or a direct `tonemapDisplay` pass otherwise.
+pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
+    var p: rk.Params = base_params;
+    p.wf_vec_base = rk.max_pixels;
+    p.wf_u32_base = rk.max_pixels;
+    p.gbuf_base = rk.default_gbuf_base;
+    p.denoise_pong_base = rk.default_denoise_pong_base;
+
+    if (p.enable_denoise != 0 and p.debug_view == rk.debug_shaded) {
+        const frame_w: u32 = p.width;
+        const frame_h: u32 = p.height;
+        const full_pixels: u32 = frame_w * frame_h;
+        if (full_pixels == 0) {
+            return;
+        }
+        p.tile_x = 0;
+        p.tile_y = 0;
+        p.tile_width = frame_w;
+        p.tile_height = frame_h;
+
+        pipe.params = p;
+        pipe.run("wfDenoisePrefilter", full_pixels);
+
+        const steps = [_]u32{ 1, 2, 4 };
+        for (steps, 0..) |st, idx| {
+            p.denoise_step = st;
+            p.denoise_src_is_pong = @intCast(idx & 1);
+            pipe.params = p;
+            pipe.run("wfDenoiseAtrous", full_pixels);
+        }
+
+        p.denoise_src_is_pong = 1;
+        pipe.params = p;
+        pipe.run("tonemapDisplay", full_pixels);
+    } else {
+        const tile_pixels: u32 = p.tile_width * p.tile_height;
+        if (tile_pixels == 0) {
+            return;
+        }
+        pipe.params = p;
+        pipe.run("tonemapDisplay", tile_pixels);
+    }
+}
+
+/// Execute ONE complete Wavefront Path Tracing (or Direct/Debug) sample over a single
+/// tile (`tile_width * tile_height <= rk.wf_max_tile_pixels`) inside ONE command batch
+/// (`Pipe.beginBatch` .. `Pipe.endBatch`). Because bounce depth lives inside per-pixel
+/// Wavefront flags (`wf_u32_flags`), all bounces share one uniform upload and one GPU submit.
+pub fn dispatchWavefrontSample(
+    pipe: *Pipe,
+    base_params: rk.Params,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    include_tonemap: bool,
+) void {
+    const tile_pixels: u32 = base_params.tile_width * base_params.tile_height;
+    if (tile_pixels == 0) {
+        return;
+    }
+    assert(tile_pixels <= rk.wf_max_tile_pixels, @src());
+
+    var params: rk.Params = base_params;
+    params.wf_vec_base = rk.max_pixels;
+    params.wf_u32_base = rk.max_pixels;
+    params.gbuf_base = rk.default_gbuf_base;
+    params.denoise_pong_base = rk.default_denoise_pong_base;
+    const use_svgf: bool = params.enable_denoise != 0 and params.debug_view == rk.debug_shaded;
+
+    pipe.beginBatch(params);
+    pipe.run("wfInitRays", tile_pixels);
+    if (is_path_mode) {
+        const bounces: u32 = @max(params.max_bounces, 1);
+        const run_shadows: bool = params.enable_shadows != 0 and params.light_kind != rk.light_furnace;
+        var b: u32 = 0;
+        while (b < bounces) : (b += 1) {
+            runWavefrontTrace(pipe, node_format, tile_pixels);
+            pipe.run("wfShadeBounce", tile_pixels);
+            if (run_shadows) {
+                runWavefrontShadow(pipe, node_format, tile_pixels);
+            }
+        }
+    } else {
+        runWavefrontTrace(pipe, node_format, tile_pixels);
+        pipe.run("wfShadeDebug", tile_pixels);
+        if (params.debug_view == rk.debug_shaded and params.enable_shadows != 0) {
+            runWavefrontShadow(pipe, node_format, tile_pixels);
+        }
+    }
+    pipe.run("wfAccumulate", tile_pixels);
+    if (include_tonemap and !use_svgf) {
+        pipe.run("tonemapDisplay", tile_pixels);
+    }
+    pipe.endBatch();
+
+    if (include_tonemap and use_svgf) {
+        dispatchDenoiseAndTonemap(pipe, params);
+    }
+}
+
+/// Dispatch `samples_per_frame` Wavefront samples over one bounded tile
+/// (`tile_width * tile_height <= rk.wf_max_tile_pixels`), clearing `b_accum` only on the
+/// first sample and running SVGF denoise + `tonemapDisplay` once on the final sample when requested.
+pub fn dispatchWavefrontTile(
+    pipe: *Pipe,
+    base_params: rk.Params,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    include_tonemap: bool,
+) void {
+    const spp: u32 = if (is_path_mode) @max(base_params.samples_per_frame, 1) else 1;
+    const base_sample: u32 = @max(base_params.sample_count, 1);
+    var s_idx: u32 = 0;
+    while (s_idx < spp) : (s_idx += 1) {
+        var step_params: rk.Params = base_params;
+        step_params.sample_count = base_sample + s_idx;
+        step_params.clear_accum = if (s_idx == 0) base_params.clear_accum else 0;
+        const do_tonemap: bool = include_tonemap and (s_idx + 1 == spp);
+        dispatchWavefrontSample(pipe, step_params, node_format, is_path_mode, do_tonemap);
+    }
+}
+
+/// Dispatch a full-frame Wavefront render by automatically tiling any frame larger than
+/// `rk.wf_tile_max_w x rk.wf_tile_max_h` into bounded scratch tiles, then running ONE
+/// full-frame SVGF denoise + `tonemapDisplay` pass at the end so multi-scale wavelet
+/// filtering sees clean neighboring pixels and G-buffer features across every tile seam.
+pub fn dispatchWavefrontFrame(
+    pipe: *Pipe,
+    base_params: rk.Params,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    include_tonemap: bool,
+) void {
+    const frame_w: u32 = base_params.width;
+    const frame_h: u32 = base_params.height;
+    if (frame_w == 0 or frame_h == 0) {
+        return;
+    }
+
+    var ty: u32 = 0;
+    while (ty < frame_h) : (ty += rk.wf_tile_max_h) {
+        const th: u32 = @min(rk.wf_tile_max_h, frame_h - ty);
+        var tx: u32 = 0;
+        while (tx < frame_w) : (tx += rk.wf_tile_max_w) {
+            const tw: u32 = @min(rk.wf_tile_max_w, frame_w - tx);
+            var tile_params: rk.Params = base_params;
+            tile_params.tile_x = tx;
+            tile_params.tile_y = ty;
+            tile_params.tile_width = tw;
+            tile_params.tile_height = th;
+            dispatchWavefrontTile(pipe, tile_params, node_format, is_path_mode, false);
+        }
+    }
+
+    if (include_tonemap) {
+        var tone_params: rk.Params = base_params;
+        tone_params.tile_x = 0;
+        tone_params.tile_y = 0;
+        tone_params.tile_width = frame_w;
+        tone_params.tile_height = frame_h;
+        dispatchDenoiseAndTonemap(pipe, tone_params);
+    }
+}
+
 /// Measure maximum per-channel RGBA8 difference (`0..255`) between two display slices.
 pub fn evaluatePixelDiff(gpu_pixels: []const u32, cpu_pixels: []const u32) u32 {
     const count: usize = @min(gpu_pixels.len, cpu_pixels.len);
@@ -472,3 +732,820 @@ pub const PngExporter = struct {
         return png_bytes.len;
     }
 };
+
+// ============================================================================
+// Multi-Material Textured glTF / OBJ / STL Scene Loader & 2D Texture Atlas
+// ============================================================================
+
+/// Complete CPU-side imported 3D scene ready for `BVTree` building and GPU upload:
+/// world-space triangles (with smooth normals, Q4.11 UVs, and per-primitive material IDs),
+/// physically based `Material` descriptors, and shelf-packed RGBA8 2D texture atlas rows.
+pub const LoadedScene = struct {
+    tris: []bvtree.Triangle = &.{},
+    materials: []Material = &.{},
+    atlas_pixels: []u32 = &.{},
+    atlas_used_rows: u32 = 0,
+    bounds: bvtree.Bounds3 = .empty,
+    has_gltf_materials: bool = false,
+
+    pub fn deinit(self: *LoadedScene, gpa: Allocator) void {
+        if (self.tris.len > 0) {
+            gpa.free(self.tris);
+        }
+        if (self.materials.len > 0) {
+            gpa.free(self.materials);
+        }
+        if (self.atlas_pixels.len > 0) {
+            gpa.free(self.atlas_pixels);
+        }
+        self.* = .{};
+    }
+
+    /// Uniformly scale and translate `self` so its largest axis spans `target_extent`,
+    /// X/Z are centered at `0`, and `min_y` rests on `floor_y`. Automatically rescales
+    /// Beer-Lambert absorption coefficients (`sigma_a /= scale`) so volumetric glass color
+    /// matches the physical geometry scale identically. Returns the applied uniform scale.
+    pub fn normalizeToStage(self: *LoadedScene, target_extent: f32, floor_y: f32) f32 {
+        if (self.tris.len == 0 or self.bounds.isEmpty()) {
+            return 1.0;
+        }
+        const ext: Vec = self.bounds.upper - self.bounds.lower;
+        const max_axis: f32 = @max(ext[0], @max(ext[1], ext[2]));
+        const scale: f32 = if (max_axis > 1.0e-5) target_extent / max_axis else 1.0;
+        const cx: f32 = (self.bounds.lower[0] + self.bounds.upper[0]) * 0.5;
+        const cz: f32 = (self.bounds.lower[2] + self.bounds.upper[2]) * 0.5;
+        const min_y: f32 = self.bounds.lower[1];
+        const offset: Vec = vec(cx, min_y, cz);
+        const shift: Vec = vec(0.0, floor_y, 0.0);
+        const scale_v: Vec = splat(scale);
+
+        var new_bounds: bvtree.Bounds3 = .empty;
+        for (self.tris) |*tri| {
+            tri.v0 = (tri.v0 - offset) * scale_v + shift;
+            tri.v1 = (tri.v1 - offset) * scale_v + shift;
+            tri.v2 = (tri.v2 - offset) * scale_v + shift;
+            new_bounds.extend(tri.bounds());
+        }
+        self.bounds = new_bounds;
+
+        const inv_scale: f32 = 1.0 / @max(scale, 1.0e-5);
+        for (self.materials) |*mat| {
+            if (mat.has_volume) {
+                mat.sigma_a = mat.sigma_a * splat(inv_scale);
+            }
+        }
+        return scale;
+    }
+};
+
+/// Simple shelf packer placing decoded RGBA8 images into `rk.tex_atlas_width x rk.tex_atlas_height`,
+/// automatically box-halving oversized images so multi-map PBR assets fit cleanly inside the
+/// GPU `b_prim_meta` atlas tail on both WebGPU (`1024x1024`) and native desktop (`2048x2048`).
+const AtlasPacker = struct {
+    pixels: []u32 = &.{},
+    cursor_x: u32 = 0,
+    cursor_y: u32 = 0,
+    row_h: u32 = 0,
+    used_rows: u32 = 0,
+    max_tile_edge: u32 = if (rk.is_web_tier) 512 else 1024,
+
+    fn deinit(self: *AtlasPacker, gpa: Allocator) void {
+        if (self.pixels.len > 0) {
+            gpa.free(self.pixels);
+        }
+        self.* = .{};
+    }
+
+    const DownsampledRgba = struct {
+        pixels: []u8,
+        w: u32,
+        h: u32,
+    };
+
+    fn downsampleHalfRgba8(
+        gpa: Allocator,
+        src: []const u8,
+        w: u32,
+        h: u32,
+    ) Allocator.Error!DownsampledRgba {
+        const nw: u32 = @max(w / 2, 1);
+        const nh: u32 = @max(h / 2, 1);
+        const dst: []u8 = try gpa.alloc(u8, @as(usize, nw) * @as(usize, nh) * 4);
+        var y: u32 = 0;
+        while (y < nh) : (y += 1) {
+            const sy0: usize = @min(@as(usize, y) * 2, h - 1);
+            const sy1: usize = @min(sy0 + 1, h - 1);
+            var x: u32 = 0;
+            while (x < nw) : (x += 1) {
+                const sx0: usize = @min(@as(usize, x) * 2, w - 1);
+                const sx1: usize = @min(sx0 + 1, w - 1);
+                const idx00: usize = (sy0 * w + sx0) * 4;
+                const idx10: usize = (sy0 * w + sx1) * 4;
+                const idx01: usize = (sy1 * w + sx0) * 4;
+                const idx11: usize = (sy1 * w + sx1) * 4;
+                const di: usize = (@as(usize, y) * nw + x) * 4;
+                inline for (0..4) |ch| {
+                    const sum: u32 = @as(u32, src[idx00 + ch]) +
+                        @as(u32, src[idx10 + ch]) +
+                        @as(u32, src[idx01 + ch]) +
+                        @as(u32, src[idx11 + ch]);
+                    dst[di + ch] = @intCast((sum + 2) >> 2);
+                }
+            }
+        }
+        return .{ .pixels = dst, .w = nw, .h = nh };
+    }
+
+    fn canPlace(self: *const AtlasPacker, w: u32, h: u32) bool {
+        if (w > rk.tex_atlas_width or h > rk.tex_atlas_height) {
+            return false;
+        }
+        if (self.cursor_x + w <= rk.tex_atlas_width and self.cursor_y + h <= rk.tex_atlas_height) {
+            return true;
+        }
+        const next_y: u32 = self.cursor_y + self.row_h;
+        return next_y + h <= rk.tex_atlas_height;
+    }
+
+    fn packRgba8(
+        self: *AtlasPacker,
+        gpa: Allocator,
+        rgba: []const u8,
+        src_w: u32,
+        src_h: u32,
+    ) Allocator.Error!Vec {
+        if (src_w == 0 or src_h == 0 or rgba.len < @as(usize, src_w) * @as(usize, src_h) * 4) {
+            return vec4(0.0, 0.0, 0.0, 0.0);
+        }
+        var owned_buf: ?[]u8 = null;
+        defer if (owned_buf) |b| gpa.free(b);
+        var cur_bytes: []const u8 = rgba;
+        var w: u32 = src_w;
+        var h: u32 = src_h;
+
+        while ((w > self.max_tile_edge or h > self.max_tile_edge or !self.canPlace(w, h)) and (w > 64 or h > 64)) {
+            const half: DownsampledRgba = try downsampleHalfRgba8(gpa, cur_bytes, w, h);
+            if (owned_buf) |old| {
+                gpa.free(old);
+            }
+            owned_buf = half.pixels;
+            cur_bytes = half.pixels;
+            w = half.w;
+            h = half.h;
+        }
+        if (!self.canPlace(w, h)) {
+            return vec4(0.0, 0.0, 0.0, 0.0);
+        }
+
+        if (self.pixels.len == 0) {
+            self.pixels = try gpa.alloc(u32, rk.tex_atlas_pixels);
+            @memset(self.pixels, 0xFFFF_FFFF);
+        }
+        if (self.cursor_x + w > rk.tex_atlas_width) {
+            self.cursor_x = 0;
+            self.cursor_y += self.row_h;
+            self.row_h = 0;
+        }
+        const dst_x: u32 = self.cursor_x;
+        const dst_y: u32 = self.cursor_y;
+
+        var y: u32 = 0;
+        while (y < h) : (y += 1) {
+            const dst_row: usize = @as(usize, dst_y + y) * rk.tex_atlas_width + dst_x;
+            const src_row: usize = @as(usize, y) * w * 4;
+            var x: u32 = 0;
+            while (x < w) : (x += 1) {
+                const si: usize = src_row + @as(usize, x) * 4;
+                const r: u32 = cur_bytes[si + 0];
+                const g_ch: u32 = cur_bytes[si + 1];
+                const b: u32 = cur_bytes[si + 2];
+                const a: u32 = cur_bytes[si + 3];
+                self.pixels[dst_row + x] = r | (g_ch << 8) | (b << 16) | (a << 24);
+            }
+        }
+
+        self.cursor_x += w;
+        self.row_h = @max(self.row_h, h);
+        self.used_rows = @max(self.used_rows, dst_y + h);
+        return vec4(_f32(dst_x), _f32(dst_y), _f32(w), _f32(h));
+    }
+
+    fn takeUsedSlice(self: *AtlasPacker, gpa: Allocator) Allocator.Error![]u32 {
+        if (self.pixels.len == 0 or self.used_rows == 0) {
+            return &.{};
+        }
+        const used_words: usize = @as(usize, self.used_rows) * rk.tex_atlas_width;
+        const compact: []u32 = try gpa.alloc(u32, used_words);
+        @memcpy(compact, self.pixels[0..used_words]);
+        return compact;
+    }
+};
+
+fn decodeAndPackGltfTexture(
+    gpa: Allocator,
+    doc: z.codecs.gltf.Data,
+    tex_index_opt: ?u32,
+    image_rects: []?Vec,
+    packer: *AtlasPacker,
+) Allocator.Error!Vec {
+    const tex_idx: u32 = tex_index_opt orelse return vec4(0.0, 0.0, 0.0, 0.0);
+    if (tex_idx >= doc.textures.len) {
+        return vec4(0.0, 0.0, 0.0, 0.0);
+    }
+    const img_idx: u32 = doc.textures[tex_idx].source orelse return vec4(0.0, 0.0, 0.0, 0.0);
+    if (img_idx >= doc.images.len or img_idx >= image_rects.len) {
+        return vec4(0.0, 0.0, 0.0, 0.0);
+    }
+    if (image_rects[img_idx]) |cached| {
+        return cached;
+    }
+
+    const img: z.codecs.gltf.Image = doc.images[img_idx];
+    const bv_idx: u32 = img.buffer_view orelse {
+        image_rects[img_idx] = vec4(0.0, 0.0, 0.0, 0.0);
+        return vec4(0.0, 0.0, 0.0, 0.0);
+    };
+    if (bv_idx >= doc.buffer_views.len) {
+        image_rects[img_idx] = vec4(0.0, 0.0, 0.0, 0.0);
+        return vec4(0.0, 0.0, 0.0, 0.0);
+    }
+    const bv: z.codecs.gltf.BufferView = doc.buffer_views[bv_idx];
+    if (bv.buffer >= doc.buffers.len) {
+        image_rects[img_idx] = vec4(0.0, 0.0, 0.0, 0.0);
+        return vec4(0.0, 0.0, 0.0, 0.0);
+    }
+    const buf_bytes: []const u8 = doc.buffers[bv.buffer].data orelse {
+        image_rects[img_idx] = vec4(0.0, 0.0, 0.0, 0.0);
+        return vec4(0.0, 0.0, 0.0, 0.0);
+    };
+    if (bv.byte_offset + bv.byte_length > buf_bytes.len) {
+        image_rects[img_idx] = vec4(0.0, 0.0, 0.0, 0.0);
+        return vec4(0.0, 0.0, 0.0, 0.0);
+    }
+    const img_bytes: []const u8 = buf_bytes[bv.byte_offset .. bv.byte_offset + bv.byte_length];
+    const mime: []const u8 = img.mime_type orelse "";
+    const is_png: bool = eql(u8, mime, "image/png") or
+        (img_bytes.len >= 4 and img_bytes[0] == 0x89 and img_bytes[1] == 'P');
+    const is_jpeg: bool = eql(u8, mime, "image/jpeg") or z.codecs.jpeg.isJpeg(img_bytes);
+
+    var rect: Vec = vec4(0.0, 0.0, 0.0, 0.0);
+    if (is_png) {
+        if (z.codecs.png.decode(gpa, img_bytes)) |decoded| {
+            defer decoded.deinit(gpa);
+            rect = try packer.packRgba8(gpa, decoded.pixels, decoded.width, decoded.height);
+        } else |_| {}
+    } else if (is_jpeg) {
+        if (z.codecs.jpeg.decode(gpa, img_bytes)) |decoded| {
+            defer decoded.deinit(gpa);
+            rect = try packer.packRgba8(gpa, decoded.pixels, decoded.width, decoded.height);
+        } else |_| {}
+    }
+    image_rects[img_idx] = rect;
+    return rect;
+}
+
+fn readGltfIndices(
+    gpa: Allocator,
+    doc: z.codecs.gltf.Data,
+    acc_idx: u32,
+) ![]u32 {
+    if (acc_idx >= doc.accessors.len) {
+        return error.MalformedJson;
+    }
+    const acc: z.codecs.gltf.Accessor = doc.accessors[acc_idx];
+    switch (acc.component_type) {
+        .u32 => return z.codecs.gltf.readAccessor(u32, gpa, doc, acc),
+        .u16 => {
+            const raw: []u16 = try z.codecs.gltf.readAccessor(u16, gpa, doc, acc);
+            defer gpa.free(raw);
+            const out: []u32 = try gpa.alloc(u32, raw.len);
+            for (raw, out) |v, *dst| {
+                dst.* = v;
+            }
+            return out;
+        },
+        .u8 => {
+            const raw: []u8 = try z.codecs.gltf.readAccessor(u8, gpa, doc, acc);
+            defer gpa.free(raw);
+            const out: []u32 = try gpa.alloc(u32, raw.len);
+            for (raw, out) |v, *dst| {
+                dst.* = v;
+            }
+            return out;
+        },
+        else => return error.MalformedJson,
+    }
+}
+
+fn readGltfTexcoords(
+    gpa: Allocator,
+    doc: z.codecs.gltf.Data,
+    acc_idx: u32,
+) ![]f32 {
+    if (acc_idx >= doc.accessors.len) {
+        return error.MalformedJson;
+    }
+    const acc: z.codecs.gltf.Accessor = doc.accessors[acc_idx];
+    switch (acc.component_type) {
+        .f32 => return z.codecs.gltf.readAccessor(f32, gpa, doc, acc),
+        .u16 => {
+            const raw: []u16 = try z.codecs.gltf.readAccessor(u16, gpa, doc, acc);
+            defer gpa.free(raw);
+            const out: []f32 = try gpa.alloc(f32, raw.len);
+            for (raw, out) |v, *dst| {
+                dst.* = _f32(v) * (1.0 / 65535.0);
+            }
+            return out;
+        },
+        .u8 => {
+            const raw: []u8 = try z.codecs.gltf.readAccessor(u8, gpa, doc, acc);
+            defer gpa.free(raw);
+            const out: []f32 = try gpa.alloc(f32, raw.len);
+            for (raw, out) |v, *dst| {
+                dst.* = _f32(v) * (1.0 / 255.0);
+            }
+            return out;
+        },
+        else => return error.MalformedJson,
+    }
+}
+
+fn gltfNodeLocalMatrix(node: z.codecs.gltf.Node) Mat {
+    if (node.matrix) |m| {
+        return .{
+            vec4(m[0], m[1], m[2], m[3]),
+            vec4(m[4], m[5], m[6], m[7]),
+            vec4(m[8], m[9], m[10], m[11]),
+            vec4(m[12], m[13], m[14], m[15]),
+        };
+    }
+    const s: Mat = scaling(node.scale[0], node.scale[1], node.scale[2]);
+    const r: Mat = matFromQuat(node.rotation);
+    const t: Mat = translation(node.translation[0], node.translation[1], node.translation[2]);
+    return composeN(s, r, t);
+}
+
+fn appendGltfNodeTriangles(
+    gpa: Allocator,
+    doc: z.codecs.gltf.Data,
+    node_idx: u32,
+    parent_world: Mat,
+    material_offset: u32,
+    material_count: u32,
+    max_tris: usize,
+    depth: u32,
+    out_tris: *ArrayList(bvtree.Triangle),
+) !void {
+    if (depth >= 32 or node_idx >= doc.nodes.len or out_tris.items.len >= max_tris) {
+        return;
+    }
+    const node: z.codecs.gltf.Node = doc.nodes[node_idx];
+    const world: Mat = mulMat(parent_world, gltfNodeLocalMatrix(node));
+
+    if (node.mesh) |mesh_idx| {
+        if (mesh_idx < doc.meshes.len) {
+            const c0: Vec = vec(world[0][0], world[0][1], world[0][2]);
+            const c1: Vec = vec(world[1][0], world[1][1], world[1][2]);
+            const c2: Vec = vec(world[2][0], world[2][1], world[2][2]);
+            const det3: f32 = dot3(c0, cross(c1, c2));
+            const flip_winding: bool = det3 < 0.0;
+            const det_sign: f32 = if (flip_winding) -1.0 else 1.0;
+            const cof0: Vec = cross(c1, c2) * splat(det_sign);
+            const cof1: Vec = cross(c2, c0) * splat(det_sign);
+            const cof2: Vec = cross(c0, c1) * splat(det_sign);
+
+            const mesh: z.codecs.gltf.Mesh = doc.meshes[mesh_idx];
+            for (mesh.primitives) |prim| {
+                if (prim.mode != 4 or out_tris.items.len >= max_tris) {
+                    continue;
+                }
+                const pos_acc_idx: u32 = prim.attributes.get("POSITION") orelse continue;
+                if (pos_acc_idx >= doc.accessors.len) {
+                    continue;
+                }
+                const positions: []f32 = try z.codecs.gltf.readAccessor(f32, gpa, doc, doc.accessors[pos_acc_idx]);
+                defer gpa.free(positions);
+                const vert_count: usize = positions.len / 3;
+                if (vert_count < 3) {
+                    continue;
+                }
+
+                var normals_opt: ?[]f32 = null;
+                defer if (normals_opt) |n| gpa.free(n);
+                if (prim.attributes.get("NORMAL")) |n_acc_idx| {
+                    if (n_acc_idx < doc.accessors.len) {
+                        normals_opt = z.codecs.gltf.readAccessor(f32, gpa, doc, doc.accessors[n_acc_idx]) catch null;
+                    }
+                }
+
+                var uvs_opt: ?[]f32 = null;
+                defer if (uvs_opt) |u| gpa.free(u);
+                if (prim.attributes.get("TEXCOORD_0")) |uv_acc_idx| {
+                    uvs_opt = readGltfTexcoords(gpa, doc, uv_acc_idx) catch null;
+                }
+
+                var indices_opt: ?[]u32 = null;
+                defer if (indices_opt) |ix| gpa.free(ix);
+                if (prim.indices) |idx_acc| {
+                    indices_opt = try readGltfIndices(gpa, doc, idx_acc);
+                }
+
+                const raw_tri_count: usize = if (indices_opt) |ix| ix.len / 3 else vert_count / 3;
+                const room: usize = max_tris - out_tris.items.len;
+                const take_tris: usize = @min(raw_tri_count, room);
+                try out_tris.ensureUnusedCapacity(gpa, take_tris);
+
+                const local_mat: u32 = if (prim.material) |m| @min(m, material_count - 1) else 0;
+                const mat_id: u32 = material_offset + local_mat;
+                const has_normals: bool = if (normals_opt) |n| n.len >= vert_count * 3 else false;
+                const has_uvs: bool = if (uvs_opt) |u| u.len >= vert_count * 2 else false;
+
+                var t: usize = 0;
+                while (t < take_tris) : (t += 1) {
+                    const vi0: usize = if (indices_opt) |ix| ix[t * 3 + 0] else t * 3 + 0;
+                    var vi1: usize = if (indices_opt) |ix| ix[t * 3 + 1] else t * 3 + 1;
+                    var vi2: usize = if (indices_opt) |ix| ix[t * 3 + 2] else t * 3 + 2;
+                    if (flip_winding) {
+                        const tmp: usize = vi1;
+                        vi1 = vi2;
+                        vi2 = tmp;
+                    }
+                    if (vi0 >= vert_count or vi1 >= vert_count or vi2 >= vert_count) {
+                        continue;
+                    }
+                    const lp0: Vec = vec4(positions[vi0 * 3], positions[vi0 * 3 + 1], positions[vi0 * 3 + 2], 1.0);
+                    const lp1: Vec = vec4(positions[vi1 * 3], positions[vi1 * 3 + 1], positions[vi1 * 3 + 2], 1.0);
+                    const lp2: Vec = vec4(positions[vi2 * 3], positions[vi2 * 3 + 1], positions[vi2 * 3 + 2], 1.0);
+                    const p0_h: Vec = mulMatVec(world, lp0);
+                    const p1_h: Vec = mulMatVec(world, lp1);
+                    const p2_h: Vec = mulMatVec(world, lp2);
+
+                    var n0: Vec = vec(0.0, 0.0, 0.0);
+                    var n1: Vec = vec(0.0, 0.0, 0.0);
+                    var n2: Vec = vec(0.0, 0.0, 0.0);
+                    if (has_normals) {
+                        const ns: []f32 = normals_opt.?;
+                        const rn0: Vec = cof0 * splat(ns[vi0 * 3]) +
+                            cof1 * splat(ns[vi0 * 3 + 1]) +
+                            cof2 * splat(ns[vi0 * 3 + 2]);
+                        const rn1: Vec = cof0 * splat(ns[vi1 * 3]) +
+                            cof1 * splat(ns[vi1 * 3 + 1]) +
+                            cof2 * splat(ns[vi1 * 3 + 2]);
+                        const rn2: Vec = cof0 * splat(ns[vi2 * 3]) +
+                            cof1 * splat(ns[vi2 * 3 + 1]) +
+                            cof2 * splat(ns[vi2 * 3 + 2]);
+                        if (dot3(rn0, rn0) > 1.0e-12) {
+                            n0 = normalize3(rn0);
+                        }
+                        if (dot3(rn1, rn1) > 1.0e-12) {
+                            n1 = normalize3(rn1);
+                        }
+                        if (dot3(rn2, rn2) > 1.0e-12) {
+                            n2 = normalize3(rn2);
+                        }
+                    }
+
+                    var uv0: [2]f32 = .{ 0.0, 0.0 };
+                    var uv1: [2]f32 = .{ 0.0, 0.0 };
+                    var uv2: [2]f32 = .{ 0.0, 0.0 };
+                    if (has_uvs) {
+                        const us: []f32 = uvs_opt.?;
+                        uv0 = .{ us[vi0 * 2], us[vi0 * 2 + 1] };
+                        uv1 = .{ us[vi1 * 2], us[vi1 * 2 + 1] };
+                        uv2 = .{ us[vi2 * 2], us[vi2 * 2 + 1] };
+                    }
+
+                    out_tris.appendAssumeCapacity(.{
+                        .v0 = vec(p0_h[0], p0_h[1], p0_h[2]),
+                        .v1 = vec(p1_h[0], p1_h[1], p1_h[2]),
+                        .v2 = vec(p2_h[0], p2_h[1], p2_h[2]),
+                        .n0 = n0,
+                        .n1 = n1,
+                        .n2 = n2,
+                        .uv0 = uv0,
+                        .uv1 = uv1,
+                        .uv2 = uv2,
+                        .has_uvs = has_uvs,
+                        .prim_id = _u32(out_tris.items.len),
+                        .material_id = mat_id,
+                    });
+                }
+            }
+        }
+    }
+
+    for (node.children) |child_idx| {
+        try appendGltfNodeTriangles(
+            gpa,
+            doc,
+            child_idx,
+            world,
+            material_offset,
+            material_count,
+            max_tris,
+            depth + 1,
+            out_tris,
+        );
+    }
+}
+
+/// Load a complete multi-material textured `.glb` / `.gltf`, `.obj`, or `.stl` scene into
+/// world-space `bvtree.Triangle`s, physically based `rk.Material`s (mapped starting at
+/// `material_offset`), and a shelf-packed RGBA8 2D texture atlas.
+///
+/// For glTF 2.0 files: walks the full `scenes` -> `nodes` transform hierarchy (`matrix` or TRS),
+/// preserves per-primitive materials and `TEXCOORD_0` UVs, decodes embedded PNG/JPEG textures
+/// (`baseColor`, `metallicRoughness`, `emissive`), and translates `KHR_materials_transmission`,
+/// `KHR_materials_ior`, `KHR_materials_volume` (Beer-Lambert absorption), and
+/// `KHR_materials_emissive_strength`. For `.obj` files lacking normals, synthesizes smooth
+/// area-weighted vertex normals automatically via `bvtree.synthesizeSmoothNormals`.
+pub fn loadSceneFromBytes(
+    gpa: Allocator,
+    bytes: []const u8,
+    filename: []const u8,
+    max_tris: usize,
+    material_offset: u32,
+) !LoadedScene {
+    const is_glb: bool = (bytes.len >= 4 and eql(u8, bytes[0..4], "glTF")) or
+        endsWith(u8, filename, ".glb") or endsWith(u8, filename, ".GLB") or
+        endsWith(u8, filename, ".gltf") or endsWith(u8, filename, ".GLTF");
+    const is_stl: bool = endsWith(u8, filename, ".stl") or endsWith(u8, filename, ".STL") or
+        z.codecs.stl.isBinary(bytes);
+
+    var tris: ArrayList(bvtree.Triangle) = .empty;
+    errdefer tris.deinit(gpa);
+
+    if (is_glb) {
+        var doc: z.codecs.gltf.Data = try z.codecs.gltf.parse(gpa, bytes);
+        defer doc.deinit();
+
+        var packer: AtlasPacker = .{};
+        defer packer.deinit(gpa);
+
+        const image_rects: []?Vec = try gpa.alloc(?Vec, doc.images.len);
+        defer gpa.free(image_rects);
+        @memset(image_rects, null);
+
+        const max_avail_mats: usize = if (material_offset < rk.max_materials)
+            rk.max_materials - material_offset
+        else
+            1;
+        const mat_count: usize = clamp(doc.materials.len, 1, max_avail_mats);
+        const materials: []Material = try gpa.alloc(Material, mat_count);
+        errdefer gpa.free(materials);
+
+        if (doc.materials.len == 0) {
+            materials[0] = .{
+                .albedo = vec(0.76, 0.74, 0.70),
+                .kind = rk.material_principled,
+                .roughness = 0.45,
+                .metallic = 0.0,
+            };
+        } else {
+            for (0..mat_count) |mi| {
+                const gm: z.codecs.gltf.Material = doc.materials[mi];
+                const base_albedo: Vec = vec(
+                    clamp(gm.base_color_factor[0], 0.0, 1.0),
+                    clamp(gm.base_color_factor[1], 0.0, 1.0),
+                    clamp(gm.base_color_factor[2], 0.0, 1.0),
+                );
+                const emit_raw: Vec = vec(
+                    @max(gm.emissive_factor[0], 0.0),
+                    @max(gm.emissive_factor[1], 0.0),
+                    @max(gm.emissive_factor[2], 0.0),
+                ) * splat(@max(gm.emissive_strength, 0.0));
+                const emit_max: f32 = @max(emit_raw[0], @max(emit_raw[1], emit_raw[2]));
+
+                if (gm.transmission_factor >= 0.5) {
+                    if (gm.attenuation_distance > 1.0e-5) {
+                        materials[mi] = Material.volumetricGlass(
+                            vec(gm.attenuation_color[0], gm.attenuation_color[1], gm.attenuation_color[2]),
+                            gm.attenuation_distance,
+                            @max(gm.ior, 1.01),
+                            clamp(gm.roughness_factor, 0.0, 1.0),
+                        );
+                    } else {
+                        materials[mi] = .{
+                            .albedo = base_albedo,
+                            .kind = rk.material_dielectric,
+                            .roughness = clamp(gm.roughness_factor, 0.0, 1.0),
+                            .ior = @max(gm.ior, 1.01),
+                            .transmission = gm.transmission_factor,
+                        };
+                    }
+                } else if (emit_max > 0.5 and gm.emissive_texture == null) {
+                    materials[mi] = .{
+                        .albedo = base_albedo,
+                        .emission = emit_raw,
+                        .kind = rk.material_emissive,
+                        .roughness = clamp(gm.roughness_factor, 0.0, 1.0),
+                    };
+                } else {
+                    const bc_rect: Vec = try decodeAndPackGltfTexture(
+                        gpa,
+                        doc,
+                        gm.base_color_texture,
+                        image_rects,
+                        &packer,
+                    );
+                    const mr_rect: Vec = try decodeAndPackGltfTexture(
+                        gpa,
+                        doc,
+                        gm.metallic_roughness_texture,
+                        image_rects,
+                        &packer,
+                    );
+                    const em_rect: Vec = try decodeAndPackGltfTexture(
+                        gpa,
+                        doc,
+                        gm.emissive_texture,
+                        image_rects,
+                        &packer,
+                    );
+                    materials[mi] = .{
+                        .albedo = base_albedo,
+                        .emission = emit_raw,
+                        .kind = rk.material_principled,
+                        .roughness = clamp(gm.roughness_factor, 0.0, 1.0),
+                        .ior = @max(gm.ior, 1.01),
+                        .metallic = clamp(gm.metallic_factor, 0.0, 1.0),
+                        .base_color_rect = bc_rect,
+                        .mr_rect = mr_rect,
+                        .emissive_rect = em_rect,
+                    };
+                }
+            }
+        }
+
+        const root_nodes: []const u32 = blk: {
+            if (doc.scenes.len > 0) {
+                const sc_idx: usize = @min(doc.scene orelse 0, doc.scenes.len - 1);
+                if (doc.scenes[sc_idx].nodes.len > 0) {
+                    break :blk doc.scenes[sc_idx].nodes;
+                }
+            }
+            break :blk &.{};
+        };
+
+        if (root_nodes.len > 0) {
+            for (root_nodes) |rn| {
+                try appendGltfNodeTriangles(
+                    gpa,
+                    doc,
+                    rn,
+                    matIdentity(),
+                    material_offset,
+                    _u32(mat_count),
+                    max_tris,
+                    0,
+                    &tris,
+                );
+            }
+        } else if (doc.nodes.len > 0) {
+            const is_child: []bool = try gpa.alloc(bool, doc.nodes.len);
+            defer gpa.free(is_child);
+            @memset(is_child, false);
+            for (doc.nodes) |nd| {
+                for (nd.children) |ch| {
+                    if (ch < is_child.len) {
+                        is_child[ch] = true;
+                    }
+                }
+            }
+            for (0..doc.nodes.len) |ni| {
+                if (!is_child[ni]) {
+                    try appendGltfNodeTriangles(
+                        gpa,
+                        doc,
+                        _u32(ni),
+                        matIdentity(),
+                        material_offset,
+                        _u32(mat_count),
+                        max_tris,
+                        0,
+                        &tris,
+                    );
+                }
+            }
+        }
+
+        if (tris.items.len == 0) {
+            return error.EmptyMesh;
+        }
+        var any_normals: bool = false;
+        var bounds: bvtree.Bounds3 = .empty;
+        for (tris.items) |tri| {
+            if (tri.hasVertexNormals()) {
+                any_normals = true;
+            }
+            bounds.extend(tri.bounds());
+        }
+        if (!any_normals) {
+            try bvtree.synthesizeSmoothNormals(gpa, tris.items);
+        }
+
+        const atlas_slice: []u32 = try packer.takeUsedSlice(gpa);
+        errdefer if (atlas_slice.len > 0) gpa.free(atlas_slice);
+
+        return .{
+            .tris = try tris.toOwnedSlice(gpa),
+            .materials = materials,
+            .atlas_pixels = atlas_slice,
+            .atlas_used_rows = packer.used_rows,
+            .bounds = bounds,
+            .has_gltf_materials = doc.materials.len > 0,
+        };
+    }
+
+    // OBJ or STL geometry path: preserve explicit normals/UVs and synthesize smooth normals when absent.
+    const raw_tris: []bvtree.Triangle = if (is_stl)
+        try z.loadTrianglesFromBytes(gpa, bytes, filename, max_tris)
+    else blk: {
+        var obj_data: z.codecs.obj.Data = try z.codecs.obj.parse(gpa, bytes);
+        defer obj_data.deinit(gpa);
+        var obj_mesh: z.codecs.obj.Mesh = try obj_data.toMesh(gpa);
+        defer obj_mesh.deinit(gpa);
+
+        const vc: usize = obj_mesh.vertexCount();
+        const tc: usize = @min(obj_mesh.indices.len / 3, max_tris);
+        try tris.ensureTotalCapacity(gpa, tc);
+        const has_norms: bool = obj_mesh.normals.len >= vc * 3;
+        const has_uvs: bool = obj_mesh.has_tex_coords and obj_mesh.tex_coords.len >= vc * 2;
+        var t: usize = 0;
+        while (t < tc) : (t += 1) {
+            const vi0: usize = obj_mesh.indices[t * 3 + 0];
+            const vi1: usize = obj_mesh.indices[t * 3 + 1];
+            const vi2: usize = obj_mesh.indices[t * 3 + 2];
+            if (vi0 >= vc or vi1 >= vc or vi2 >= vc) {
+                continue;
+            }
+            const p: []const f32 = obj_mesh.positions;
+            var n0: Vec = vec(0.0, 0.0, 0.0);
+            var n1: Vec = vec(0.0, 0.0, 0.0);
+            var n2: Vec = vec(0.0, 0.0, 0.0);
+            if (has_norms) {
+                const ns: []const f32 = obj_mesh.normals;
+                const vn0: Vec = vec(ns[vi0 * 3], ns[vi0 * 3 + 1], ns[vi0 * 3 + 2]);
+                const vn1: Vec = vec(ns[vi1 * 3], ns[vi1 * 3 + 1], ns[vi1 * 3 + 2]);
+                const vn2: Vec = vec(ns[vi2 * 3], ns[vi2 * 3 + 1], ns[vi2 * 3 + 2]);
+                if (dot3(vn0, vn0) > 1.0e-8) {
+                    n0 = normalize3(vn0);
+                }
+                if (dot3(vn1, vn1) > 1.0e-8) {
+                    n1 = normalize3(vn1);
+                }
+                if (dot3(vn2, vn2) > 1.0e-8) {
+                    n2 = normalize3(vn2);
+                }
+            }
+            const tc_buf: []const f32 = obj_mesh.tex_coords;
+            tris.appendAssumeCapacity(.{
+                .v0 = vec(p[vi0 * 3], p[vi0 * 3 + 1], p[vi0 * 3 + 2]),
+                .v1 = vec(p[vi1 * 3], p[vi1 * 3 + 1], p[vi1 * 3 + 2]),
+                .v2 = vec(p[vi2 * 3], p[vi2 * 3 + 1], p[vi2 * 3 + 2]),
+                .n0 = n0,
+                .n1 = n1,
+                .n2 = n2,
+                .uv0 = if (has_uvs) .{ tc_buf[vi0 * 2], tc_buf[vi0 * 2 + 1] } else .{ 0.0, 0.0 },
+                .uv1 = if (has_uvs) .{ tc_buf[vi1 * 2], tc_buf[vi1 * 2 + 1] } else .{ 0.0, 0.0 },
+                .uv2 = if (has_uvs) .{ tc_buf[vi2 * 2], tc_buf[vi2 * 2 + 1] } else .{ 0.0, 0.0 },
+                .has_uvs = has_uvs,
+                .prim_id = _u32(tris.items.len),
+                .material_id = material_offset,
+            });
+        }
+        if (tris.items.len == 0) {
+            return error.EmptyMesh;
+        }
+        break :blk try tris.toOwnedSlice(gpa);
+    };
+    errdefer gpa.free(raw_tris);
+
+    var any_normals: bool = false;
+    var bounds: bvtree.Bounds3 = .empty;
+    for (raw_tris) |*tri| {
+        tri.material_id = material_offset;
+        if (tri.hasVertexNormals()) {
+            any_normals = true;
+        }
+        bounds.extend(tri.bounds());
+    }
+    if (!any_normals) {
+        try bvtree.synthesizeSmoothNormals(gpa, raw_tris);
+    }
+
+    const materials: []Material = try gpa.alloc(Material, 1);
+    materials[0] = .{
+        .albedo = vec(0.76, 0.72, 0.66),
+        .kind = rk.material_principled,
+        .roughness = 0.35,
+        .metallic = 0.0,
+    };
+
+    return .{
+        .tris = raw_tris,
+        .materials = materials,
+        .bounds = bounds,
+        .has_gltf_materials = false,
+    };
+}

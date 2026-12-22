@@ -5718,13 +5718,21 @@ const VehicleShapeHit = struct { body: BodyIndex, fraction: f32, normal: Vec, po
 
 const ShapeCastContact = struct { fraction: f32, normal: Vec, point: Vec };
 
+/// How finely the contact search settles distances between two cores, in metres: cores nearer than this count as
+/// touching, a Minkowski difference thinner than this counts as flat, and the way out that is found is at most this
+/// much longer than the shortest one.
+const core_precision: f32 = 1.0e-4;
+
 /// A Minkowski-difference vertex: w = support_A(dir) - support_B(-dir), with the two
 /// witnesses kept so a contact point can be reconstructed by barycentric blend.
 const Sup = struct { w: Vec, sa: Vec, sb: Vec };
 
+/// Two cores that touch or overlap: a simplex of their difference that holds the origin, with the origin's weights.
+const CoreOverlap = struct { simplex: [4]Sup, count: usize, bary: [4]f64 };
+
 const GjkResult = union(enum) {
     separated: struct { normal: Vec, pa: Vec, pb: Vec, dist: f32 },
-    overlap: struct { simplex: [4]Sup, count: usize },
+    overlap: CoreOverlap,
 };
 
 /// Core support point (convex radius EXCLUDED) of one shape, in world space.
@@ -5739,32 +5747,68 @@ fn supportCoreWorld(
     return pos + rotate(rot, local_p);
 }
 
-fn minkSupport(
+/// The Minkowski difference of two cores: every point of A minus every point of B. Its distance from the origin is the
+/// distance between the cores, and the origin is inside it when they overlap.
+///
+/// Everything is measured from A's position. In world coordinates a corner 30 m from the world's origin is rounded to
+/// 2 micrometres, which is enough to turn the direction between two touching cores.
+const CoreDifference = struct {
     shape_a: *const Shape,
-    pos_a: Vec,
     rot_a: Quat,
     shape_b: *const Shape,
-    pos_b: Vec,
     rot_b: Quat,
-    dir: Vec,
-) Sup {
-    const sa: Vec = supportCoreWorld(shape_a, pos_a, rot_a, dir);
-    const sb: Vec = supportCoreWorld(shape_b, pos_b, rot_b, -dir);
-    return .{ .w = sa - sb, .sa = sa, .sb = sb };
+    b_from_a: Vec,
+
+    /// The corner of the difference that is farthest along `dir` (any length).
+    fn support(self: *const CoreDifference, dir: Vec) Sup {
+        const sa: Vec = supportCoreWorld(self.shape_a, vec_zero, self.rot_a, dir);
+        const sb: Vec = supportCoreWorld(self.shape_b, self.b_from_a, self.rot_b, -dir);
+        return .{ .w = sa - sb, .sa = sa, .sb = sb };
+    }
+};
+
+/// A point in double precision. Close to contact the nearest point of the difference is a small remainder of large
+/// numbers: worked out in f32 its direction is mostly rounding, and a thin triangle gives no usable weights at all.
+const Wide = [3]f64;
+
+fn wide(v: Vec) Wide {
+    return .{ v[0], v[1], v[2] };
 }
 
+fn narrow(v: Wide) Vec {
+    return vec(@floatCast(v[0]), @floatCast(v[1]), @floatCast(v[2]));
+}
+
+fn wideDot(a: Wide, b: Wide) f64 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/// The area vector of triangle ABC, twice its area long, pointing to the side that sees A, B, C counter-clockwise.
+fn wideNormal(a: Wide, b: Wide, c: Wide) Wide {
+    const ab: Wide = .{ b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    const ac: Wide = .{ c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+    return .{
+        ab[1] * ac[2] - ab[2] * ac[1],
+        ab[2] * ac[0] - ab[0] * ac[2],
+        ab[0] * ac[1] - ab[1] * ac[0],
+    };
+}
+
+/// Where a simplex comes closest to the origin.
 const SimplexResult = struct {
-    closest: Vec, // closest point of the simplex to the origin
-    enclosed: bool, // origin is inside the tetrahedron
-    count: usize, // surviving vertex count (simplex compacted to [0..count))
-    bary: [4]f32, // weights of the surviving vertices
+    closest: Wide,
+    distance_sq: f64, // of `closest` from the origin
+    enclosed: bool, // the origin is inside the tetrahedron
+    count: usize, // how many corners the closest point lies between
+    kept: [4]u8, // which ones: their places in the simplex, in order
+    bary: [4]f64, // their weights
 };
 
 /// Barycentric weights of the closest point on segment AB to the ORIGIN.
-fn baryClosestSegment(a: Vec, b: Vec) [2]f32 {
-    const ab: Vec = b - a;
-    const denom: f32 = dot3(ab, ab);
-    const t: f32 = if (denom > 1.0e-12) clamp(-dot3(a, ab) / denom, 0.0, 1.0) else 0.0;
+fn baryClosestSegment(a: Wide, b: Wide) [2]f64 {
+    const ab: Wide = .{ b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    const denom: f64 = wideDot(ab, ab);
+    const t: f64 = if (denom > 0.0) clamp(-wideDot(a, ab) / denom, 0.0, 1.0) else 0.0;
     return .{ 1.0 - t, t };
 }
 
@@ -5773,222 +5817,176 @@ fn baryClosestSegment(a: Vec, b: Vec) [2]f32 {
 /// query point P = origin, so every "P - vertex" term becomes "-vertex". The routine
 /// walks the Voronoi regions of the triangle: first the three vertex regions, then
 /// the three edge regions, and finally the face interior.
-fn baryClosestTriangle(a: Vec, b: Vec, c: Vec) [3]f32 {
-    const edge_ab: Vec = b - a;
-    const edge_ac: Vec = c - a;
+fn baryClosestTriangle(a: Wide, b: Wide, c: Wide) [3]f64 {
+    const edge_ab: Wide = .{ b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    const edge_ac: Wide = .{ c[0] - a[0], c[1] - a[1], c[2] - a[2] };
 
-    const a_to_origin: Vec = -a;
-    const ab_dot_ao: f32 = dot3(edge_ab, a_to_origin);
-    const ac_dot_ao: f32 = dot3(edge_ac, a_to_origin);
+    const ab_dot_ao: f64 = -wideDot(edge_ab, a);
+    const ac_dot_ao: f64 = -wideDot(edge_ac, a);
     // Origin is in the Voronoi region behind vertex A.
     if (ab_dot_ao <= 0.0 and ac_dot_ao <= 0.0) {
         return .{ 1.0, 0.0, 0.0 };
     }
 
-    const b_to_origin: Vec = -b;
-    const ab_dot_bo: f32 = dot3(edge_ab, b_to_origin);
-    const ac_dot_bo: f32 = dot3(edge_ac, b_to_origin);
+    const ab_dot_bo: f64 = -wideDot(edge_ab, b);
+    const ac_dot_bo: f64 = -wideDot(edge_ac, b);
     // Origin is in the Voronoi region behind vertex B.
     if (ab_dot_bo >= 0.0 and ac_dot_bo <= ab_dot_bo) {
         return .{ 0.0, 1.0, 0.0 };
     }
 
     // Region of edge AB: the determinant is <= 0 and the origin projects onto the edge.
-    const edge_ab_region: f32 = ab_dot_ao * ac_dot_bo - ab_dot_bo * ac_dot_ao;
+    const edge_ab_region: f64 = ab_dot_ao * ac_dot_bo - ab_dot_bo * ac_dot_ao;
     if (edge_ab_region <= 0.0 and ab_dot_ao >= 0.0 and ab_dot_bo <= 0.0) {
-        const t_ab: f32 = ab_dot_ao / (ab_dot_ao - ab_dot_bo);
+        const t_ab: f64 = ab_dot_ao / (ab_dot_ao - ab_dot_bo);
         return .{ 1.0 - t_ab, t_ab, 0.0 };
     }
 
-    const c_to_origin: Vec = -c;
-    const ab_dot_co: f32 = dot3(edge_ab, c_to_origin);
-    const ac_dot_co: f32 = dot3(edge_ac, c_to_origin);
+    const ab_dot_co: f64 = -wideDot(edge_ab, c);
+    const ac_dot_co: f64 = -wideDot(edge_ac, c);
     // Origin is in the Voronoi region behind vertex C.
     if (ac_dot_co >= 0.0 and ab_dot_co <= ac_dot_co) {
         return .{ 0.0, 0.0, 1.0 };
     }
 
     // Region of edge AC.
-    const edge_ac_region: f32 = ab_dot_co * ac_dot_ao - ab_dot_ao * ac_dot_co;
+    const edge_ac_region: f64 = ab_dot_co * ac_dot_ao - ab_dot_ao * ac_dot_co;
     if (edge_ac_region <= 0.0 and ac_dot_ao >= 0.0 and ac_dot_co <= 0.0) {
-        const t_ac: f32 = ac_dot_ao / (ac_dot_ao - ac_dot_co);
+        const t_ac: f64 = ac_dot_ao / (ac_dot_ao - ac_dot_co);
         return .{ 1.0 - t_ac, 0.0, t_ac };
     }
 
     // Region of edge BC.
-    const edge_bc_region: f32 = ab_dot_bo * ac_dot_co - ab_dot_co * ac_dot_bo;
-    const bc_start: f32 = ac_dot_bo - ab_dot_bo;
-    const bc_end: f32 = ab_dot_co - ac_dot_co;
+    const edge_bc_region: f64 = ab_dot_bo * ac_dot_co - ab_dot_co * ac_dot_bo;
+    const bc_start: f64 = ac_dot_bo - ab_dot_bo;
+    const bc_end: f64 = ab_dot_co - ac_dot_co;
     if (edge_bc_region <= 0.0 and bc_start >= 0.0 and bc_end >= 0.0) {
-        const t_bc: f32 = bc_start / (bc_start + bc_end);
+        const t_bc: f64 = bc_start / (bc_start + bc_end);
         return .{ 0.0, 1.0 - t_bc, t_bc };
     }
 
     // Interior: the three edge determinants are the unnormalised barycentric weights.
-    const region_total: f32 = edge_ab_region + edge_ac_region + edge_bc_region;
-    const inv_total: f32 = 1.0 / region_total;
-    const bary_b: f32 = edge_ac_region * inv_total;
-    const bary_c: f32 = edge_ab_region * inv_total;
+    const region_total: f64 = edge_ab_region + edge_ac_region + edge_bc_region;
+    if (region_total <= 0.0) {
+        // Three corners in one line, and rounding sent the origin past every region above. There is no interior to
+        // divide by; one of the corners is close enough for a triangle that has no width.
+        return .{ 1.0, 0.0, 0.0 };
+    }
+    const bary_b: f64 = edge_ac_region / region_total;
+    const bary_c: f64 = edge_ab_region / region_total;
     return .{ 1.0 - bary_b - bary_c, bary_b, bary_c };
 }
 
-/// Drop zero-weight vertices from a simplex, compacting the survivors to the front.
-fn compactSimplex(
-    simplex: *[4]Sup,
-    weights: [4]f32,
-    input_count: usize,
-    closest: Vec,
-    enclosed: bool,
-) SimplexResult {
-    var kept_count: usize = 0;
-    var kept_weights: [4]f32 = .{ 0, 0, 0, 0 };
-    var kept: [4]Sup = undefined;
-    var source_index: usize = 0;
-    while (source_index < input_count) : (source_index += 1) {
-        if (weights[source_index] != 0.0) {
-            kept[kept_count] = simplex[source_index];
-            kept_weights[kept_count] = weights[source_index];
-            kept_count += 1;
+/// Blend the corners at `places` into the closest point, and keep those that have a share in it.
+fn blendCorners(corners: *const [4]Wide, places: [3]u8, weights: [3]f64) SimplexResult {
+    var result: SimplexResult = .{
+        .closest = .{ 0, 0, 0 },
+        .distance_sq = 0.0,
+        .enclosed = false,
+        .count = 0,
+        .kept = .{ 0, 0, 0, 0 },
+        .bary = .{ 0, 0, 0, 0 },
+    };
+    for (places, weights) |place, weight| {
+        if (weight == 0.0) {
+            continue;
         }
+        for (&result.closest, corners[place]) |*sum, coordinate| {
+            sum.* += weight * coordinate;
+        }
+        result.kept[result.count] = place;
+        result.bary[result.count] = weight;
+        result.count += 1;
     }
-    var write_index: usize = 0;
-    while (write_index < kept_count) : (write_index += 1) simplex[write_index] = kept[write_index];
-    return .{ .closest = closest, .enclosed = enclosed, .count = kept_count, .bary = kept_weights };
+    result.distance_sq = wideDot(result.closest, result.closest);
+    return result;
 }
 
-/// Reduce a 1..4-vertex simplex to the sub-simplex closest to the origin, compacting
-/// the surviving vertices to the front of `simplex` and returning their weights and
-/// the closest point. The classic GJK "do-simplex" with witness barycentrics.
-fn doSimplex(simplex: *[4]Sup, vertex_count: usize) SimplexResult {
-    switch (vertex_count) {
-        1 => {
-            return .{ .closest = simplex[0].w, .enclosed = false, .count = 1, .bary = .{ 1, 0, 0, 0 } };
-        },
+/// The point of a 1..4-corner simplex that is closest to the origin, and the corners it lies between. The classic GJK
+/// "do-simplex". Only the corners' coordinates come in: what else belongs to a corner stays with the caller, who moves
+/// it once, by `kept`.
+///
+/// The last corner is the newest, and it was chosen on the origin's side of the others. So of a tetrahedron's four
+/// faces the origin can only be past the three that have the last corner.
+fn doSimplex(corners: *const [4]Wide, corner_count: usize) SimplexResult {
+    switch (corner_count) {
+        1 => return blendCorners(corners, .{ 0, 0, 0 }, .{ 1, 0, 0 }),
         2 => {
-            const weights: [2]f32 = baryClosestSegment(simplex[0].w, simplex[1].w);
-            const closest_point: Vec = simplex[0].w * splat(weights[0]) +
-                simplex[1].w * splat(weights[1]);
-            if (weights[1] == 0.0) {
-                return .{
-                    .closest = closest_point,
-                    .enclosed = false,
-                    .count = 1,
-                    .bary = .{ 1, 0, 0, 0 },
-                };
-            }
-            if (weights[0] == 0.0) {
-                simplex[0] = simplex[1];
-                return .{ .closest = closest_point, .enclosed = false, .count = 1, .bary = .{ 1, 0, 0, 0 } };
-            }
-            return .{
-                .closest = closest_point,
-                .enclosed = false,
-                .count = 2,
-                .bary = .{ weights[0], weights[1], 0, 0 },
-            };
+            const weights: [2]f64 = baryClosestSegment(corners[0], corners[1]);
+            return blendCorners(corners, .{ 0, 1, 0 }, .{ weights[0], weights[1], 0 });
         },
-        3 => {
-            const weights: [3]f32 = baryClosestTriangle(simplex[0].w, simplex[1].w, simplex[2].w);
-            const closest_point: Vec =
-                simplex[0].w * splat(weights[0]) +
-                simplex[1].w * splat(weights[1]) +
-                simplex[2].w * splat(weights[2]);
-            return compactSimplex(
-                simplex,
-                .{ weights[0], weights[1], weights[2], 0 },
-                3,
-                closest_point,
-                false,
-            );
-        },
+        3 => return blendCorners(corners, .{ 0, 1, 2 }, baryClosestTriangle(corners[0], corners[1], corners[2])),
         4 => {
-            // The origin's closest feature lies on whichever tetra face it sits
-            // outside of; pick the nearest such face. If the origin is inside all
-            // four faces it is enclosed by the simplex, which means the shapes overlap.
-            const tetra_faces = [_][3]usize{ .{ 0, 1, 2 }, .{ 0, 1, 3 }, .{ 0, 2, 3 }, .{ 1, 2, 3 } };
-            const opposite_vertex = [_]usize{ 3, 2, 1, 0 };
+            // The origin's closest feature lies on whichever face it sits outside of; pick the nearest such face. If
+            // the origin is inside all of them it is enclosed by the simplex, which means the shapes overlap.
+            const new_faces = [_][3]u8{ .{ 0, 1, 3 }, .{ 0, 2, 3 }, .{ 1, 2, 3 } };
+            const opposite_corner = [_]u8{ 2, 1, 0 };
 
-            var any_face_outside: bool = false;
-            var best_distance_sq: f32 = floatMax(f32);
-            var best_weights: [4]f32 = .{ 0, 0, 0, 0 };
-            var best_indices: [3]usize = .{ 0, 1, 2 };
-
-            var face_index: usize = 0;
-            while (face_index < 4) : (face_index += 1) {
-                const index_a: usize = tetra_faces[face_index][0];
-                const index_b: usize = tetra_faces[face_index][1];
-                const index_c: usize = tetra_faces[face_index][2];
-                const vertex_a: Vec = simplex[index_a].w;
-                const vertex_b: Vec = simplex[index_b].w;
-                const vertex_c: Vec = simplex[index_c].w;
-                const opposite_point: Vec = simplex[opposite_vertex[face_index]].w;
-
-                const face_normal_raw: Vec = cross(vertex_b - vertex_a, vertex_c - vertex_a);
-                const points_toward_opposite: f32 = dot3(face_normal_raw, opposite_point - vertex_a);
-                const outward_normal: Vec = if (points_toward_opposite > 0.0)
-                    -face_normal_raw
-                else
-                    face_normal_raw;
-                // distance of the origin past the face plane; sign follows (origin - a) . outward
-                const origin_outside_distance: f32 = dot3(outward_normal, -vertex_a);
-                if (origin_outside_distance > 0.0) {
-                    any_face_outside = true;
-                    const face_weights: [3]f32 = baryClosestTriangle(vertex_a, vertex_b, vertex_c);
-                    const candidate_point: Vec =
-                        vertex_a * splat(face_weights[0]) +
-                        vertex_b * splat(face_weights[1]) +
-                        vertex_c * splat(face_weights[2]);
-                    const candidate_distance_sq: f32 = lengthSq3(candidate_point);
-                    if (candidate_distance_sq < best_distance_sq) {
-                        best_distance_sq = candidate_distance_sq;
-                        best_weights = .{ face_weights[0], face_weights[1], face_weights[2], 0 };
-                        best_indices = .{ index_a, index_b, index_c };
+            var best: ?SimplexResult = null;
+            var enclosing: [4]f64 = .{ 0, 0, 0, 1 }; // the origin's weights, if it turns out to be enclosed
+            for (new_faces, opposite_corner) |face, opposite| {
+                const corner_a: Wide = corners[face[0]];
+                const corner_b: Wide = corners[face[1]];
+                const corner_c: Wide = corners[face[2]];
+                const face_normal: Wide = wideNormal(corner_a, corner_b, corner_c);
+                const normal_sq: f64 = wideDot(face_normal, face_normal);
+                const plane: f64 = wideDot(face_normal, corner_a);
+                const origin_side: f64 = -plane;
+                const opposite_side: f64 = wideDot(face_normal, corners[opposite]) - plane;
+                // Four corners in one plane enclose nothing, and rounding alone would decide on which side of its
+                // faces the origin is: a tetrahedron that is flat to within the precision counts as passed on
+                // every side.
+                const is_flat: bool = opposite_side * opposite_side <= core_precision * core_precision * normal_sq;
+                if (!is_flat and origin_side * opposite_side >= 0.0) {
+                    enclosing[opposite] = origin_side / opposite_side;
+                    enclosing[3] -= enclosing[opposite];
+                    continue;
+                }
+                if (best) |nearest| {
+                    if (plane * plane >= nearest.distance_sq * normal_sq) {
+                        continue; // its whole plane is farther
                     }
                 }
+                const weights: [3]f64 = baryClosestTriangle(corner_a, corner_b, corner_c);
+                const candidate: SimplexResult = blendCorners(corners, face, weights);
+                if (best == null or candidate.distance_sq < best.?.distance_sq) {
+                    best = candidate;
+                }
             }
-
-            if (!any_face_outside) {
-                return .{ .closest = vec_zero, .enclosed = true, .count = 4, .bary = .{ 0, 0, 0, 0 } };
-            }
-
-            // Compact the simplex down to the winning face's three vertices.
-            const kept_vertices: [3]Sup = .{
-                simplex[best_indices[0]],
-                simplex[best_indices[1]],
-                simplex[best_indices[2]],
+            return best orelse .{
+                .closest = .{ 0, 0, 0 },
+                .distance_sq = 0.0,
+                .enclosed = true,
+                .count = 4,
+                .kept = .{ 0, 1, 2, 3 },
+                .bary = enclosing,
             };
-            simplex[0] = kept_vertices[0];
-            simplex[1] = kept_vertices[1];
-            simplex[2] = kept_vertices[2];
-            const closest_point: Vec =
-                kept_vertices[0].w * splat(best_weights[0]) +
-                kept_vertices[1].w * splat(best_weights[1]) +
-                kept_vertices[2].w * splat(best_weights[2]);
-            return compactSimplex(simplex, best_weights, 3, closest_point, false);
         },
         else => unreachable,
     }
 }
 
-/// Reconstruct the separated result (witness points on each core + A->B normal) from
-/// a reduced simplex. closest = witness_a - witness_b, so normal A->B = normalize(-closest).
-fn separatedFromSimplex(simplex: *[4]Sup, result: SimplexResult) GjkResult {
-    var witness_a: Vec = vec_zero;
-    var witness_b: Vec = vec_zero;
-    var vertex_index: usize = 0;
-    while (vertex_index < result.count) : (vertex_index += 1) {
-        witness_a += simplex[vertex_index].sa * splat(result.bary[vertex_index]);
-        witness_b += simplex[vertex_index].sb * splat(result.bary[vertex_index]);
+/// The points of A and of B that a point of their difference stands for, measured from A's position.
+const CoreWitnesses = struct { on_a: Vec, on_b: Vec };
+
+fn blendWitnesses(vertices: []const Sup, weights: []const f64) CoreWitnesses {
+    var witnesses: CoreWitnesses = .{ .on_a = vec_zero, .on_b = vec_zero };
+    for (vertices, weights) |vertex, weight| {
+        const share: Vec = splat(@floatCast(weight));
+        witnesses.on_a += vertex.sa * share;
+        witnesses.on_b += vertex.sb * share;
     }
-    const difference: Vec = witness_a - witness_b;
-    const dist: f32 = length3(difference);
-    const normal: Vec = if (dist > 1.0e-9) -difference / splat(dist) else vec(0, 1, 0);
-    return .{ .separated = .{ .normal = normal, .pa = witness_a, .pb = witness_b, .dist = dist } };
+    return witnesses;
 }
 
 /// GJK distance between the two cores. Returns the closest points (and the A->B
 /// normal + core distance) when separated, or the enclosing simplex when the cores
-/// overlap (hand off to EPA).
+/// overlap or touch (hand off to EPA).
+///
+/// * THE FIRST SEPARATING DIRECTION IS NOT THE ANSWER. It proves that the cores are apart, but the simplex of that
+/// moment is only on its way to the closest points: its distance is too large, and contacts were dismissed by it. The
+/// search goes on until the distance has settled. A caller that only cares about cores nearer than `far` says so, and
+/// cores proven farther apart than that end the search at once, with a distance that is over `far` and no better.
 fn gjkCores(
     shape_a: *const Shape,
     pos_a: Vec,
@@ -5996,177 +5994,377 @@ fn gjkCores(
     shape_b: *const Shape,
     pos_b: Vec,
     rot_b: Quat,
+    far: f32,
 ) GjkResult {
-    var simplex: [4]Sup = undefined;
-    var vertex_count: usize = 0;
-
-    var search_dir: Vec = pos_b - pos_a; // A -> B
-    if (lengthSq3(search_dir) < 1.0e-12) {
-        search_dir = vec(1, 0, 0);
-    }
-
-    simplex[0] = minkSupport(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, search_dir);
-    vertex_count = 1;
-    search_dir = -simplex[0].w;
+    const difference: CoreDifference = .{
+        .shape_a = shape_a,
+        .rot_a = rot_a,
+        .shape_b = shape_b,
+        .rot_b = rot_b,
+        .b_from_a = pos_b - pos_a,
+    };
+    const first_dir: Vec = if (lengthSq3(difference.b_from_a) < 1.0e-12) vec(1, 0, 0) else difference.b_from_a;
+    var simplex: [4]Sup = .{ difference.support(first_dir), undefined, undefined, undefined };
+    var corners: [4]Wide = .{ wide(simplex[0].w), undefined, undefined, undefined }; // the same, coordinates only
+    var nearest: SimplexResult = doSimplex(&corners, 1);
 
     var iter: u32 = 0;
-    while (iter < 32) : (iter += 1) {
-        if (lengthSq3(search_dir) < 1.0e-14) {
-            // Origin lies on the simplex: cores just touch -> treat as overlap so EPA
-            // (or its degenerate single-point result) supplies a normal.
-            return .{ .overlap = .{ .simplex = simplex, .count = vertex_count } };
+    while (iter < 64) : (iter += 1) {
+        if (nearest.distance_sq < core_precision * core_precision) {
+            // So close, the line between the two is rounding and not a direction. EPA finds one from the faces.
+            return .{ .overlap = .{ .simplex = simplex, .count = nearest.count, .bary = nearest.bary } };
         }
 
-        const support: Sup = minkSupport(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, search_dir);
-
-        // Distance-GJK termination: `search_dir = -closest`, so `dot(support.w - closest, search_dir)
-        // = closest_dist_sq + dot(support.w, search_dir)`. Stop only when the extreme vertex along
-        // `search_dir` does not improve on the simplex's current closest point; exiting on
-        // `dot(support.w, search_dir) < 0` only proves non-intersection and stops before converging
-        // to the true closest edge/face (breaking rounded-core casts and speculative contacts).
-        const closest_dist_sq: f32 = lengthSq3(search_dir);
-        const progress: f32 = closest_dist_sq + dot3(support.w, search_dir);
-        if (progress <= 1.0e-5 * @max(closest_dist_sq, 1.0)) {
-            const simplex_result: SimplexResult = doSimplex(&simplex, vertex_count);
-            return separatedFromSimplex(&simplex, simplex_result);
+        const support: Sup = difference.support(-narrow(nearest.closest));
+        // The whole difference is at least `reach / distance` away from the origin.
+        const reach: f64 = wideDot(wide(support.w), nearest.closest);
+        if (reach > 0.0 and reach * reach > @as(f64, far) * far * nearest.distance_sq) {
+            break;
+        }
+        if (nearest.distance_sq - reach <= 1.0e-6 * nearest.distance_sq) {
+            break; // and the closest point is no farther than that, to within half a millionth
         }
 
-        simplex[vertex_count] = support;
-        vertex_count += 1;
-
-        const simplex_result: SimplexResult = doSimplex(&simplex, vertex_count);
-        if (simplex_result.enclosed) {
-            return .{ .overlap = .{ .simplex = simplex, .count = 4 } };
+        simplex[nearest.count] = support;
+        corners[nearest.count] = wide(support.w);
+        const result: SimplexResult = doSimplex(&corners, nearest.count + 1);
+        if (result.enclosed) {
+            return .{ .overlap = .{ .simplex = simplex, .count = 4, .bary = result.bary } };
         }
-        const next_dist_sq: f32 = lengthSq3(simplex_result.closest);
-        if (next_dist_sq >= closest_dist_sq) {
-            return separatedFromSimplex(&simplex, simplex_result);
+        if (result.distance_sq >= nearest.distance_sq) {
+            break; // no nearer: what is left is rounding
         }
-        vertex_count = simplex_result.count;
-        search_dir = -simplex_result.closest;
+        for (result.kept[0..result.count], 0..) |place, index| {
+            simplex[index] = simplex[place]; // never past `place`, so nothing unread is overwritten
+            corners[index] = corners[place];
+        }
+        nearest = result;
     }
 
-    // Iteration cap: report the best separation we have.
-    const simplex_result: SimplexResult = doSimplex(&simplex, vertex_count);
-    return separatedFromSimplex(&simplex, simplex_result);
+    const witnesses: CoreWitnesses = blendWitnesses(simplex[0..nearest.count], nearest.bary[0..nearest.count]);
+    const distance: f32 = @floatCast(@sqrt(nearest.distance_sq));
+    return .{
+        .separated = .{
+            .normal = -narrow(nearest.closest) / splat(distance), // the closest point is (point of A) - (point of B)
+            .pa = pos_a + witnesses.on_a,
+            .pb = pos_a + witnesses.on_b,
+            .dist = distance,
+        },
+    };
 }
 
+/// The way out of an overlap: move B by `depth` along `normal` (A -> B) and the cores no longer overlap.
 const EpaResult = struct { normal: Vec, depth: f32, pa: Vec, pb: Vec };
 
-/// Ensure the polytope has 4 non-degenerate vertices enclosing the origin, by
-/// sampling supports along axes orthogonal to whatever the GJK seed gave us.
-fn buildInitialTetra(
-    shape_a: *const Shape,
-    pos_a: Vec,
-    rot_a: Quat,
-    shape_b: *const Shape,
-    pos_b: Vec,
-    rot_b: Quat,
-    verts: *[64]Sup,
-    vertex_count: *usize,
-) bool {
-    const search_dirs = [_]Vec{
+/// Put the witnesses as far apart along the normal as the way out is long. The two were read off a face of the
+/// polytope, which may be a little inside the difference that it stands for.
+fn epaResult(pos_a: Vec, witnesses: CoreWitnesses, normal: Vec, depth: f32) EpaResult {
+    const short: f32 = depth - dot3(witnesses.on_a - witnesses.on_b, normal);
+    const shift: Vec = normal * splat(0.5 * short);
+    return .{
+        .normal = normal,
+        .depth = depth,
+        .pa = pos_a + witnesses.on_a + shift,
+        .pb = pos_a + witnesses.on_b - shift,
+    };
+}
+
+/// What the penetration search starts from: four corners of the difference that span a solid, or, when the difference
+/// has no thickness (a ball's centre or a capsule's axis in the plane of a triangle), the way out across it.
+const EpaStart = union(enum) {
+    solid: [4]Sup,
+    flat: struct { normal: Vec, depth: f32 },
+};
+
+/// The direction that a triangle's front looks in (its corners counter-clockwise), any length.
+fn triangleFacing(shape: *const Shape, rot: Quat) Vec {
+    const from: Vec = shape.triangle.v0;
+    return rotate(rot, cross(shape.triangle.v1 - from, shape.triangle.v2 - from));
+}
+
+fn epaStart(difference: *const CoreDifference, overlap: CoreOverlap) EpaStart {
+    if (overlap.count == 4) {
+        return .{ .solid = overlap.simplex }; // GJK only calls the origin enclosed by a solid that is not flat
+    }
+
+    // Each corner after the first is the farthest from the point, the line and the plane of those before it.
+    const first: Sup = overlap.simplex[0];
+    var second: Sup = first;
+    var least_depth: f32 = floatMax(f32);
+    var least_dir: Vec = vec(0, 1, 0);
+    const axes = [_]Vec{
         vec(1, 0, 0), vec(-1, 0, 0),
         vec(0, 1, 0), vec(0, -1, 0),
         vec(0, 0, 1), vec(0, 0, -1),
     };
-    var dir_index: usize = 0;
-    while (vertex_count.* < 4 and dir_index < search_dirs.len) : (dir_index += 1) {
-        const candidate: Sup = minkSupport(
-            shape_a,
-            pos_a,
-            rot_a,
-            shape_b,
-            pos_b,
-            rot_b,
-            search_dirs[dir_index],
-        );
-        var is_duplicate: bool = false;
-        var existing_index: usize = 0;
-        while (existing_index < vertex_count.*) : (existing_index += 1) {
-            if (lengthSq3(candidate.w - verts[existing_index].w) < 1.0e-10) {
-                is_duplicate = true;
-                break;
+    for (axes) |dir| {
+        const candidate: Sup = difference.support(dir);
+        if (lengthSq3(candidate.w - first.w) > lengthSq3(second.w - first.w)) {
+            second = candidate;
+        }
+        const depth: f32 = dot3(candidate.w, dir);
+        if (depth < least_depth) {
+            least_depth = depth;
+            least_dir = dir;
+        }
+    }
+    const apart: f32 = length3(second.w - first.w);
+    if (apart < core_precision) {
+        return .{ .flat = .{ .normal = least_dir, .depth = least_depth } }; // two points, one on the other
+    }
+
+    const along: Vec = (second.w - first.w) / splat(apart);
+    const across: Vec = normalizedPerpendicular(along);
+    const beside: Vec = cross(along, across);
+    var third: Sup = first;
+    var width: f32 = 0.0;
+    least_depth = floatMax(f32);
+    const around = [_]Vec{ across, -across, beside, -beside };
+    for (around) |dir| {
+        const candidate: Sup = difference.support(dir);
+        const from_first: Vec = candidate.w - first.w;
+        const from_line: f32 = length3(from_first - along * splat(dot3(from_first, along)));
+        if (from_line > width) {
+            third = candidate;
+            width = from_line;
+        }
+        const depth: f32 = dot3(candidate.w, dir);
+        if (depth < least_depth) {
+            least_depth = depth;
+            least_dir = dir;
+        }
+    }
+    if (width < core_precision) {
+        return .{ .flat = .{ .normal = least_dir, .depth = least_depth } }; // a point on an axis, or two axes in line
+    }
+
+    const up: Vec = normalize3(cross(second.w - first.w, third.w - first.w));
+    const top: Sup = difference.support(up);
+    const bottom: Sup = difference.support(-up);
+    const height_above: f32 = dot3(top.w - first.w, up);
+    const height_below: f32 = dot3(first.w - bottom.w, up);
+    if (@max(height_above, height_below) >= core_precision) {
+        return .{ .solid = .{ first, second, third, if (height_above > height_below) top else bottom } };
+    }
+
+    // Both ways across are as short, to within the precision. Out of a triangle, take the side that it faces: what has
+    // sunk into the ground to its middle comes back up.
+    const facing: Vec = if (difference.shape_a.* == .triangle)
+        triangleFacing(difference.shape_a, difference.rot_a)
+    else if (difference.shape_b.* == .triangle)
+        -triangleFacing(difference.shape_b, difference.rot_b)
+    else
+        up;
+    if (dot3(facing, up) < 0.0) {
+        return .{ .flat = .{ .normal = -up, .depth = -dot3(bottom.w, up) } };
+    }
+    return .{ .flat = .{ .normal = up, .depth = dot3(top.w, up) } };
+}
+
+/// One side of the polytope: a triangle, its corners counter-clockwise seen from outside.
+const EpaFace = struct {
+    corners: [3]u8,
+    normal: Vec, // outward, length 1; zero when the triangle has no area
+    dist: f32, // from the origin to its plane, negative with the origin outside; `floatMax`: not to be tried
+};
+
+/// The closed surface that the penetration search grows inside the difference.
+///
+/// * EVERY FACE IS WOUND THE SAME WAY, so each edge belongs to two faces that run along it in opposite directions, and
+/// `edge_face` leads from a face to its neighbours. That is what keeps the surface closed: the faces a new corner sees
+/// are found from neighbour to neighbour, they leave as one patch, and the outline of the patch is one loop.
+const EpaPolytope = struct {
+    const max_corners: usize = 64;
+    const max_faces: usize = 2 * max_corners; // a closed surface of triangles has twice its corners, less four
+    const no_corner: u8 = 255;
+
+    corners: [max_corners]Sup,
+    corner_count: usize,
+    faces: [max_faces]EpaFace,
+    face_count: usize,
+    free_faces: [max_faces]u8, // places in `faces` left by a patch
+    free_count: usize,
+    edge_face: [max_corners][max_corners]u8, // [a][b]: the face whose outline runs from corner a to corner b
+    rounding: f32, // how far a corner may be from a plane that it is on
+
+    fn init(self: *EpaPolytope, solid: [4]Sup) void {
+        var size: f32 = 0.0;
+        for (solid) |corner| {
+            size = @max(size, length3(corner.w));
+        }
+        self.* = .{
+            .corners = undefined,
+            .corner_count = 4,
+            .faces = undefined,
+            .face_count = 0,
+            .free_faces = undefined,
+            .free_count = 0,
+            .edge_face = undefined,
+            .rounding = 1.0e-6 * size,
+        };
+        self.corners[0..4].* = solid;
+
+        // Corner 3 has to be behind the face 0, 1, 2.
+        const base: Wide = wide(solid[0].w);
+        const normal: Wide = wideNormal(base, wide(solid[1].w), wide(solid[2].w));
+        if (wideDot(normal, wide(solid[3].w)) > wideDot(normal, base)) {
+            self.corners[1] = solid[2];
+            self.corners[2] = solid[1];
+        }
+        self.addFace(0, 1, 2);
+        self.addFace(0, 3, 1);
+        self.addFace(1, 3, 2);
+        self.addFace(2, 3, 0);
+    }
+
+    fn addFace(self: *EpaPolytope, a: u8, b: u8, c: u8) void {
+        var index: u8 = @intCast(self.face_count);
+        if (self.free_count > 0) {
+            self.free_count -= 1;
+            index = self.free_faces[self.free_count];
+        } else {
+            self.face_count += 1;
+        }
+        const corner: Wide = wide(self.corners[a].w);
+        const normal: Wide = wideNormal(corner, wide(self.corners[b].w), wide(self.corners[c].w));
+        const twice_area: f64 = @sqrt(wideDot(normal, normal));
+        var face: EpaFace = .{ .corners = .{ a, b, c }, .normal = vec_zero, .dist = floatMax(f32) };
+        if (twice_area > 1.0e-12) {
+            face.normal = vec(
+                @floatCast(normal[0] / twice_area),
+                @floatCast(normal[1] / twice_area),
+                @floatCast(normal[2] / twice_area),
+            );
+            face.dist = @floatCast(wideDot(normal, corner) / twice_area);
+        }
+        self.faces[index] = face;
+        self.edge_face[a][b] = index;
+        self.edge_face[b][c] = index;
+        self.edge_face[c][a] = index;
+    }
+
+    fn nearestFace(self: *const EpaPolytope) usize {
+        var nearest: usize = 0;
+        for (self.faces[0..self.face_count], 0..) |face, index| {
+            if (face.dist < self.faces[nearest].dist) {
+                nearest = index;
             }
         }
-        if (!is_duplicate) {
-            verts[vertex_count.*] = candidate;
-            vertex_count.* += 1;
+        return nearest;
+    }
+
+    /// The points of A and of B behind the place on the surface that is nearest to `target`, a point that no corner is
+    /// beyond. Faces that have left are looked at too: they are inside the surface, so never nearer.
+    fn witnessesNear(self: *const EpaPolytope, target: Vec) CoreWitnesses {
+        var witnesses: CoreWitnesses = .{ .on_a = vec_zero, .on_b = vec_zero };
+        var nearest_sq: f32 = floatMax(f32);
+        for (self.faces[0..self.face_count]) |face| {
+            const corners: [3]Sup = .{
+                self.corners[face.corners[0]],
+                self.corners[face.corners[1]],
+                self.corners[face.corners[2]],
+            };
+            const from_plane: f32 = dot3(face.normal, corners[0].w - target);
+            if (from_plane * from_plane >= nearest_sq) {
+                continue; // its whole plane is farther
+            }
+            const weights: [3]f64 = baryClosestTriangle(
+                wide(corners[0].w - target),
+                wide(corners[1].w - target),
+                wide(corners[2].w - target),
+            );
+            const candidate: CoreWitnesses = blendWitnesses(&corners, &weights);
+            const distance_sq: f32 = lengthSq3(candidate.on_a - candidate.on_b - target);
+            if (distance_sq < nearest_sq) {
+                nearest_sq = distance_sq;
+                witnesses = candidate;
+            }
         }
+        return witnesses;
     }
-    return vertex_count.* >= 4;
-}
 
-const EpaFace = struct { a: usize, b: usize, c: usize, normal: Vec, dist: f32 };
-
-fn makeFace(
-    verts: []const Sup,
-    index_a: usize,
-    index_b: usize,
-    index_c: usize,
-    centroid: Vec,
-) EpaFace {
-    const vertex_a: Vec = verts[index_a].w;
-    const vertex_b: Vec = verts[index_b].w;
-    const vertex_c: Vec = verts[index_c].w;
-    var face_normal: Vec = cross(vertex_b - vertex_a, vertex_c - vertex_a);
-    const normal_len: f32 = length3(face_normal);
-    face_normal = if (normal_len > 1.0e-12) face_normal / splat(normal_len) else vec(0, 1, 0);
-    if (dot3(face_normal, vertex_a - centroid) < 0.0) {
-        face_normal = -face_normal;
-    } // make it point outward
-    const plane_distance: f32 = @max(0.0, dot3(face_normal, vertex_a));
-    return .{ .a = index_a, .b = index_b, .c = index_c, .normal = face_normal, .dist = plane_distance };
-}
-
-fn reconstructEpa(
-    verts: []const Sup,
-    index_a: usize,
-    index_b: usize,
-    index_c: usize,
-    normal: Vec,
-) EpaResult {
-    const weights: [3]f32 = baryClosestTriangle(verts[index_a].w, verts[index_b].w, verts[index_c].w);
-    const weight_a: Vec = splat(weights[0]);
-    const weight_b: Vec = splat(weights[1]);
-    const weight_c: Vec = splat(weights[2]);
-    // Map the barycentric closest point on the polytope face back to each core's surface.
-    const witness_a: Vec = verts[index_a].sa * weight_a +
-        verts[index_b].sa * weight_b +
-        verts[index_c].sa * weight_c;
-    const witness_b: Vec = verts[index_a].sb * weight_a +
-        verts[index_b].sb * weight_b +
-        verts[index_c].sb * weight_c;
-    const penetration_depth: f32 = dot3(witness_a - witness_b, normal); // cores overlap by this along A->B
-    return .{ .normal = normal, .depth = penetration_depth, .pa = witness_a, .pb = witness_b };
-}
-
-/// Maintain a horizon as a set of edges; an edge seen twice (in opposite directions)
-/// is interior and cancels out.
-fn addHorizonEdge(
-    horizon: *[256][2]usize,
-    edge_count: *usize,
-    edge_start: usize,
-    edge_end: usize,
-) void {
-    var existing_index: usize = 0;
-    while (existing_index < edge_count.*) : (existing_index += 1) {
-        if (horizon[existing_index][0] == edge_end and horizon[existing_index][1] == edge_start) {
-            horizon[existing_index] = horizon[edge_count.* - 1];
-            edge_count.* -= 1;
-            return;
+    /// Take in a new corner, outside of the face `from`: every face that it sees leaves, and the hole is closed
+    /// by a fan of faces around it. False, and nothing changed, when rounding leaves no clean hole.
+    fn grow(self: *EpaPolytope, from: usize, corner: Sup) bool {
+        for (self.corners[0..self.corner_count]) |known| {
+            if (lengthSq3(known.w - corner.w) == 0.0) {
+                return false;
+            }
         }
-    }
-    if (edge_count.* < 256) {
-        horizon[edge_count.*] = .{ edge_start, edge_end };
-        edge_count.* += 1;
-    }
-}
 
-/// EPA penetration depth on the cores. Expands the GJK simplex into a polytope and
-/// grows it toward the closest face until the support stops making progress; that
-/// face's normal is the minimum translation direction and its barycentric closest
-/// point reconstructs the witnesses. Bounded polytope, bounded iterations.
+        var is_seen: [max_faces]bool = @splat(false);
+        var seen: [max_faces]u8 = undefined;
+        var seen_count: usize = 1;
+        seen[0] = @intCast(from);
+        is_seen[from] = true;
+        // The outline of the hole: after corner a comes corner outline[a].
+        var outline: [max_corners]u8 = @splat(no_corner);
+        var outline_count: usize = 0;
+        var outline_start: u8 = no_corner;
+        var visited: usize = 0;
+        while (visited < seen_count) : (visited += 1) {
+            const face: [3]u8 = self.faces[seen[visited]].corners;
+            for (0..3) |side| {
+                const a: u8 = face[side];
+                const b: u8 = face[(side + 1) % 3];
+                const neighbour: u8 = self.edge_face[b][a];
+                if (is_seen[neighbour]) {
+                    continue;
+                }
+                // A face in the same plane as the new corner leaves too, or the fan gets faces without width.
+                const across: EpaFace = self.faces[neighbour];
+                if (dot3(across.normal, corner.w - self.corners[across.corners[0]].w) > -self.rounding) {
+                    is_seen[neighbour] = true;
+                    seen[seen_count] = neighbour;
+                    seen_count += 1;
+                    continue;
+                }
+                if (outline[a] != no_corner) {
+                    return false; // the outline touches itself
+                }
+                outline[a] = b;
+                outline_count += 1;
+                outline_start = a;
+            }
+        }
+        if (outline_count < 3) {
+            return false;
+        }
+        var loop_count: usize = 1;
+        var at: u8 = outline[outline_start];
+        while (at != outline_start) : (loop_count += 1) {
+            at = outline[at];
+        }
+        if (loop_count != outline_count) {
+            return false; // more than one hole
+        }
+
+        for (seen[0..seen_count]) |index| {
+            self.faces[index].dist = floatMax(f32);
+            self.free_faces[self.free_count] = index;
+            self.free_count += 1;
+        }
+        const tip: u8 = @intCast(self.corner_count);
+        self.corners[tip] = corner;
+        self.corner_count += 1;
+        for (0..outline_count) |_| {
+            const next: u8 = outline[at];
+            self.addFace(at, next, tip);
+            at = next;
+        }
+        return true;
+    }
+};
+
+/// EPA penetration depth on the cores: the shortest way out of the overlap, to within `core_precision`.
+///
+/// The polytope is inside the difference, so its nearest face is never farther out than the shortest way; and the
+/// reach of the difference along any direction is a way out, though perhaps a longer one. The search tries the nearest
+/// face's direction, grows the polytope by the corner that it finds there, and ends when the two meet.
+///
+/// * WHAT IT RETURNS IS THE BEST DIRECTION IT HAS TRIED, with that direction's own reach as the depth - never a face
+/// that was not tried. So when it runs out of corners on a round shape, or rounding stops it, the answer is a little
+/// longer than the best but it still parts the cores.
 fn epaCores(
     shape_a: *const Shape,
     pos_a: Vec,
@@ -6174,123 +6372,50 @@ fn epaCores(
     shape_b: *const Shape,
     pos_b: Vec,
     rot_b: Quat,
-    seed: [4]Sup,
-    seed_count: usize,
-) ?EpaResult {
-    const max_verts: usize = 64;
-    const max_faces: usize = 128;
-
-    var verts: [max_verts]Sup = undefined;
-    var vertex_count: usize = 0;
-
-    // Seed the polytope with the GJK simplex, then blow it up to a tetrahedron if it
-    // came in degenerate (touching cases give 1-3 vertices).
-    var seed_index: usize = 0;
-    while (seed_index < seed_count) : (seed_index += 1) {
-        verts[vertex_count] = seed[seed_index];
-        vertex_count += 1;
-    }
-    if (!buildInitialTetra(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, &verts, &vertex_count)) {
-        return null;
-    }
-
-    const Face = EpaFace;
-    var faces: [max_faces]Face = undefined;
-    var face_count: usize = 0;
-
-    // Seed faces = the 4 tetra faces, each oriented so its normal points away from the
-    // centroid (outward), with dist = distance from the origin to the face plane.
-    const centroid: Vec = (verts[0].w + verts[1].w + verts[2].w + verts[3].w) * splat(0.25);
-    const tetra_faces = [_][3]usize{ .{ 0, 1, 2 }, .{ 0, 1, 3 }, .{ 0, 2, 3 }, .{ 1, 2, 3 } };
-    {
-        var seed_face: usize = 0;
-        while (seed_face < 4) : (seed_face += 1) {
-            const live_verts: []const Sup = verts[0..vertex_count];
-            const idx0: usize = tetra_faces[seed_face][0];
-            const idx1: usize = tetra_faces[seed_face][1];
-            const idx2: usize = tetra_faces[seed_face][2];
-            faces[face_count] = makeFace(live_verts, idx0, idx1, idx2, centroid);
-            face_count += 1;
-        }
+    overlap: CoreOverlap,
+) EpaResult {
+    const difference: CoreDifference = .{
+        .shape_a = shape_a,
+        .rot_a = rot_a,
+        .shape_b = shape_b,
+        .rot_b = rot_b,
+        .b_from_a = pos_b - pos_a,
+    };
+    var polytope: EpaPolytope = undefined;
+    switch (epaStart(&difference, overlap)) {
+        .solid => |solid| polytope.init(solid),
+        .flat => |flat| {
+            const count: usize = overlap.count;
+            const touching: CoreWitnesses = blendWitnesses(overlap.simplex[0..count], overlap.bary[0..count]);
+            return epaResult(pos_a, touching, flat.normal, flat.depth);
+        },
     }
 
-    var iter: u32 = 0;
-    while (iter < 48) : (iter += 1) {
-        // Find the face closest to the origin.
-        var best_face_index: usize = 0;
-        var best_face_dist: f32 = floatMax(f32);
-        {
-            var face_index: usize = 0;
-            while (face_index < face_count) : (face_index += 1) {
-                if (faces[face_index].dist < best_face_dist) {
-                    best_face_dist = faces[face_index].dist;
-                    best_face_index = face_index;
-                }
-            }
+    var normal: Vec = vec(0, 1, 0);
+    var depth: f32 = floatMax(f32);
+    while (true) {
+        const nearest: usize = polytope.nearestFace();
+        const face: EpaFace = polytope.faces[nearest];
+        if (depth - face.dist <= core_precision) {
+            break;
         }
-
-        const best_normal: Vec = faces[best_face_index].normal;
-        const support: Sup = minkSupport(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, best_normal);
-        const support_dist: f32 = dot3(support.w, best_normal);
-
-        const converged: bool = support_dist - best_face_dist < 1.0e-4;
-        const out_of_room: bool = vertex_count >= max_verts or face_count + 8 >= max_faces;
-        if (converged or out_of_room) {
-            // Converged: this face is the minimum translation plane.
-            const best_face: Face = faces[best_face_index];
-            return reconstructEpa(verts[0..vertex_count], best_face.a, best_face.b, best_face.c, best_normal);
+        const support: Sup = difference.support(face.normal);
+        const reach: f32 = dot3(support.w, face.normal);
+        if (reach < depth) {
+            depth = reach;
+            normal = face.normal;
         }
-
-        // Remove every face the new point can "see"; collect the horizon edges.
-        const new_vertex_index: usize = vertex_count;
-        verts[vertex_count] = support;
-        vertex_count += 1;
-
-        var horizon_edges: [256][2]usize = undefined;
-        var horizon_count: usize = 0;
-
-        var face_index: usize = 0;
-        while (face_index < face_count) {
-            const face: Face = faces[face_index];
-            const is_visible: bool = dot3(face.normal, support.w - verts[face.a].w) > 0.0;
-            if (is_visible) {
-                addHorizonEdge(&horizon_edges, &horizon_count, face.a, face.b);
-                addHorizonEdge(&horizon_edges, &horizon_count, face.b, face.c);
-                addHorizonEdge(&horizon_edges, &horizon_count, face.c, face.a);
-                faces[face_index] = faces[face_count - 1]; // swap-remove
-                face_count -= 1;
-            } else {
-                face_index += 1;
-            }
+        if (depth - face.dist <= core_precision or polytope.corner_count == EpaPolytope.max_corners) {
+            break;
         }
-
-        // Stitch new faces from each horizon edge to the new vertex.
-        var horizon_index: usize = 0;
-        while (horizon_index < horizon_count) : (horizon_index += 1) {
-            if (face_count >= max_faces) {
-                break;
-            }
-            const live_verts: []const Sup = verts[0..vertex_count];
-            const edge_start: usize = horizon_edges[horizon_index][0];
-            const edge_end: usize = horizon_edges[horizon_index][1];
-            faces[face_count] = makeFace(live_verts, edge_start, edge_end, new_vertex_index, centroid);
-            face_count += 1;
+        if (!polytope.grow(nearest, support)) {
+            polytope.faces[nearest].dist = floatMax(f32); // tried, and it leads nowhere
         }
     }
 
-    // Iteration cap: return the current closest face.
-    var best_face_index: usize = 0;
-    var best_face_dist: f32 = floatMax(f32);
-    var face_index: usize = 0;
-    while (face_index < face_count) : (face_index += 1) {
-        if (faces[face_index].dist < best_face_dist) {
-            best_face_dist = faces[face_index].dist;
-            best_face_index = face_index;
-        }
-    }
-    const closest_face: Face = faces[best_face_index];
-    const live_verts: []const Sup = verts[0..vertex_count];
-    return reconstructEpa(live_verts, closest_face.a, closest_face.b, closest_face.c, closest_face.normal);
+    // Not the face that gave the direction: a flat side of the difference is several faces in one plane, and the way
+    // out may end in another of them.
+    return epaResult(pos_a, polytope.witnessesNear(normal * splat(depth)), normal, depth);
 }
 
 /// Like shapeCastCores but also returns the contact normal and point. Conservative advancement on
@@ -6315,7 +6440,7 @@ fn shapeCastCoresContact(
     var iter: u32 = 0;
     while (iter < 32) : (iter += 1) {
         const pos_t: Vec = start_pos + displacement * splat(t);
-        switch (gjkCores(shape_a, pos_t, rot_a, shape_b, pos_b, rot_b)) {
+        switch (gjkCores(shape_a, pos_t, rot_a, shape_b, pos_b, rot_b, floatMax(f32))) {
             .overlap => |ov| {
                 // Cores already touch/penetrate: EPA gives the A->B normal and witnesses.
                 const epa: EpaResult = epaCores(
@@ -6325,9 +6450,8 @@ fn shapeCastCoresContact(
                     shape_b,
                     pos_b,
                     rot_b,
-                    ov.simplex,
-                    ov.count,
-                ) orelse return null;
+                    ov,
+                );
                 return .{ .fraction = t, .normal = -epa.normal, .point = epa.pb - epa.normal * splat(r2) };
             },
             .separated => |sep| {
@@ -11235,7 +11359,7 @@ fn clipSegmentToHalfspaces(
     if (t0 > t1) {
         return null;
     }
-    return .{ p0 + dir * splat(t0), p1 + dir * splat(t1) };
+    return .{ p0 + dir * splat(t0), p0 + dir * splat(t1) };
 }
 
 /// Reduce a set of candidate contact points to the <=4 that best preserve the contact
@@ -11317,6 +11441,33 @@ fn pruneManifoldPoints(
     }
 }
 
+/// Put the witnesses, where the two solids overlap most, into a manifold that has no point as deep.
+///
+/// A face or a line only stands in for a round side: the lowest place of a leaning capsule is not on the line along
+/// its side, nor that of a drum on one of the four rim points of its end. With those points alone the solids would
+/// sink into each other by the difference.
+fn addDeepest(m: *Manifold, point_on_a: Vec, point_on_b: Vec) void {
+    const depth: f32 = dot3(point_on_a - point_on_b, m.normal);
+    var shallowest: usize = 0;
+    var shallowest_depth: f32 = floatMax(f32);
+    for (m.points[0..m.count], 0..) |point, index| {
+        const point_depth: f32 = dot3(point.point_on_a - point.point_on_b, m.normal);
+        if (point_depth > depth - 0.001) {
+            return;
+        }
+        if (point_depth < shallowest_depth) {
+            shallowest_depth = point_depth;
+            shallowest = index;
+        }
+    }
+    const place: usize = if (m.count < m.points.len) m.count else shallowest;
+    // Its own id: the points of a face count from 0.
+    m.points[place] = .{ .point_on_a = point_on_a, .point_on_b = point_on_b, .feature_id = 0xFF };
+    if (place == m.count) {
+        m.count += 1;
+    }
+}
+
 /// Build a manifold from two supporting faces. `fallback_*` are the GJK/EPA witness
 /// points used when the faces don't form a polygon/edge contact (e.g. a sphere).
 fn faceManifold(
@@ -11359,13 +11510,18 @@ fn faceManifold(
         return m;
     }
 
-    // Both segments (capsule vs capsule): contact along the overlap of the two lines.
+    // Both segments (a drum or a capsule lying against a drum): contact along the overlap of the
+    // two lines when they run side by side, to within 3 degrees. Lines that cross touch in one
+    // place only, the witnesses: their ends are nowhere near each other.
     if (fa.n == 2 and fb.n == 2) {
         const seg_a_start: Vec = fa.pts[0];
         const seg_a_end: Vec = fa.pts[1];
         const seg_a_dir: Vec = seg_a_end - seg_a_start;
         const seg_a_len_sq: f32 = dot3(seg_a_dir, seg_a_dir);
-        if (seg_a_len_sq > 1.0e-12) {
+        const seg_b_dir: Vec = fb.pts[1] - fb.pts[0];
+        const crossing: f32 = lengthSq3(cross(seg_a_dir, seg_b_dir));
+        const side_by_side: bool = crossing < 0.0025 * seg_a_len_sq * lengthSq3(seg_b_dir);
+        if (seg_a_len_sq > 1.0e-12 and side_by_side) {
             // Project B's two endpoints onto segment A's parameter line, clamped to it.
             const b_start_raw: f32 = dot3(fb.pts[0] - seg_a_start, seg_a_dir) / seg_a_len_sq;
             const b_end_raw: f32 = dot3(fb.pts[1] - seg_a_start, seg_a_dir) / seg_a_len_sq;
@@ -11382,10 +11538,7 @@ fn faceManifold(
                 append(&m, point_hi_on_a, point_hi_on_b, normal, speculative_distance, 2);
             }
         }
-        if (m.count == 0) {
-            m.points[0] = .{ .point_on_a = fallback_a, .point_on_b = fallback_b, .feature_id = 0 };
-            m.count = 1;
-        }
+        addDeepest(&m, fallback_a, fallback_b);
         return m;
     }
 
@@ -11404,7 +11557,9 @@ fn faceManifold(
 
     // Build the reference polygon's edge side-planes as half-spaces, each oriented to
     // point outward (away from the polygon centroid). Clipping the incident feature
-    // against these keeps only the part overlapping the reference face.
+    // against these keeps only the part overlapping the reference face. The planes run along
+    // the contact normal, as the projection below does: what they keep then lands inside the
+    // reference face, also where two edges meet and the normal is far from that of the face.
     var side_plane_normals: [4]Vec = undefined;
     var side_plane_offsets: [4]f32 = undefined;
     var side_plane_count: usize = 0;
@@ -11413,7 +11568,7 @@ fn faceManifold(
         while (edge_index < ref.n) : (edge_index += 1) {
             const edge_start: Vec = ref.pts[edge_index];
             const edge_end: Vec = ref.pts[(edge_index + 1) % ref.n];
-            var outward: Vec = cross(edge_end - edge_start, ref_normal);
+            var outward: Vec = cross(edge_end - edge_start, normal);
             const edge_mid: Vec = (edge_start + edge_end) * splat(0.5);
             // orient away from the reference-face centroid
             if (dot3(outward, edge_mid - ref_centroid) < 0.0) {
@@ -11524,11 +11679,7 @@ fn faceManifold(
 
     // Reduce the (possibly >4) clipped contacts to the 4 that best preserve the area.
     pruneManifoldPoints(candidates[0..candidate_count], normal, &m);
-
-    if (m.count == 0) {
-        m.points[0] = .{ .point_on_a = fallback_a, .point_on_b = fallback_b, .feature_id = 0 };
-        m.count = 1;
-    }
+    addDeepest(&m, fallback_a, fallback_b);
     return m;
 }
 
@@ -11614,13 +11765,14 @@ fn segmentBoxClosest(
 /// - including **capsule against box, which is every foot, shin and forearm contact a humanoid
 /// makes with the ground**.
 ///
-/// * AND EPA IS WRONG AT DEPTH. Measured, lowering a foot-sized capsule through a 12 m floor:
+/// * AND EPA WAS WRONG AT DEPTH. Measured, lowering a foot-sized capsule through a 12 m floor:
 ///
 ///     lowest point -0.2670   EPA depth -0.2670    exact
 ///     lowest point -0.2870   EPA depth -8.5449    *** out through the SIDE of the floor
 ///
-/// Past about 27 cm of overlap the nearest face is no longer the one EPA's polytope grew
-/// toward. A humanoid landing on its side reaches those depths and gets a sideways shove.
+/// A humanoid landing on its side reaches those depths and got a sideways shove. That was a fault
+/// of the search, repaired in December 2026 (see `epaCores`): it now answers this pair exactly at
+/// any depth. The routine stays: the humanoid of `robot_gym.zig` is trained on its contacts.
 ///
 /// -- ** THE TWO CASES, EACH EXACT --
 ///
@@ -11764,9 +11916,9 @@ fn collideCapsuleBox(
 /// When the axes are PARALLEL that system is singular - its determinant is zero - and there is
 /// no unique answer: every point of the overlapping span is equally close.
 ///
-/// * THAT IS EXACTLY HOW TWO LEGS REST AGAINST EACH OTHER, and it is where GJK gives up. Two
+/// * THAT IS EXACTLY HOW TWO LEGS REST AGAINST EACH OTHER, and it is where GJK gave up. Two
 /// coincident capsule axes make a degenerate simplex, and `collideConvexGeneric` measured
-/// **9.8 cm of overlap and returned no contact at all** - the legs pass through one another.
+/// **9.8 cm of overlap and returned no contact at all** - the legs passed through one another.
 ///
 /// Handled by picking the MIDDLE of the overlapping span, which is stable frame to frame and
 /// is what a pair of parallel capsules physically touches along.
@@ -11836,14 +11988,14 @@ fn perpendicularTo(v: Vec) Vec {
 /// -- * WHY THIS PAIR NEEDS ITS OWN ROUTINE --
 ///
 /// After capsulexground, capsulexcapsule is what a walking robot collides most: thigh against
-/// thigh, forearm against torso. It was reaching `collideConvexGeneric`, which **fails exactly
-/// where two legs press together**:
+/// thigh, forearm against torso. It was reaching `collideConvexGeneric`, which until December 2026
+/// **failed exactly where two legs press together**:
 ///
 ///     gap  0.010   depth -0.0880   2 points   correct
 ///     gap  0.000   depth -0.0980   NONE       *** 9.8 cm of overlap, no contact
 ///     gap -0.010   depth -0.1080   2 points   correct
 ///
-/// At zero gap the axes are coincident, the GJK simplex is degenerate, and nothing comes back.
+/// At zero gap the axes are coincident, the GJK simplex is degenerate, and nothing came back.
 /// MuJoCo has `mjc_CapsuleCapsule` in its table for the same reason it has every other
 /// primitive pair: an iterative solver has no answer for a configuration with no unique one.
 ///
@@ -11921,7 +12073,8 @@ fn collideConvexGeneric(
     const r1: f32 = convexRadius(shape_a);
     const r2: f32 = convexRadius(shape_b);
 
-    switch (gjkCores(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b)) {
+    const far: f32 = r1 + r2 + speculative_distance; // cores farther apart than this make no contact
+    switch (gjkCores(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, far)) {
         .separated => |sep| {
             const real_separation: f32 = sep.dist - r1 - r2;
             if (real_separation > speculative_distance) {
@@ -11942,9 +12095,8 @@ fn collideConvexGeneric(
                 shape_b,
                 pos_b,
                 rot_b,
-                ov.simplex,
-                ov.count,
-            ) orelse return null;
+                ov,
+            );
             const normal: Vec = epa.normal; // A -> B
             const wa: Vec = epa.pa + normal * splat(r1);
             const wb: Vec = epa.pb - normal * splat(r2);
@@ -12020,13 +12172,9 @@ fn collide(
         return collideBoxBox(half_extent_a, pos_a, rot_a, half_extent_b, pos_b, rot_b, speculative_distance);
     }
 
-    // --- everything else: generic convex (GJK/EPA) ---
-    // ** CAPSULE AGAINST BOX, BOTH ORDERS - the pair a walking robot makes constantly, and the
-    // one where EPA returns a depth of 8.5 m once the overlap passes 27 cm. See
-    // `collideCapsuleBox`.
     // ** CAPSULE AGAINST CAPSULE. Thigh against thigh, forearm against torso - the pair a
-    // humanoid makes most after capsulexground, and the generic path returns NOTHING when the
-    // two axes are coincident, which is exactly how legs rest together. See
+    // humanoid makes most after capsulexground, and the generic path returned NOTHING when the
+    // two axes were coincident, which is exactly how legs rest together. See
     // `collideCapsuleCapsule`.
     if (shape_a.* == .capsule and shape_b.* == .capsule) {
         return collideCapsuleCapsule(
@@ -12042,6 +12190,9 @@ fn collide(
         );
     }
 
+    // ** CAPSULE AGAINST BOX, BOTH ORDERS - the pair a walking robot makes constantly, and the
+    // one where the generic path returned a depth of 8.5 m once the overlap passed 27 cm. See
+    // `collideCapsuleBox`.
     if (shape_a.* == .capsule and shape_b.* == .box) {
         return collideCapsuleBox(
             shape_a.capsule.half_height,
@@ -12069,11 +12220,7 @@ fn collide(
         );
     }
 
-    // ** CAPSULE AGAINST BOX, BOTH ORDERS - the pair a walking robot makes constantly, and the
-    // one where GJK/EPA reports a depth of 8.5 m once the overlap passes about 27 cm. See
-    // `collideCapsuleBox`, and the randomised test at the bottom of this file that checks it
-    // against brute-force ground truth rather than against the path it replaces.
-
+    // --- everything else: generic convex (GJK/EPA) ---
     return collideConvexGeneric(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, speculative_distance);
 }
 
@@ -12166,6 +12313,13 @@ fn collidePlaneLeaf(
             }
             m.count += 1;
         }
+    }
+    const core: Vec = supportCoreWorld(convex, convex_pos, convex_rot, -n);
+    const lowest: Vec = core - n * splat(convexRadius(convex));
+    const lowest_distance: f32 = dot3(n, lowest - world_point);
+    if (lowest_distance <= speculative_distance) {
+        const under: Vec = lowest - n * splat(lowest_distance);
+        addDeepest(&m, if (plane_is_a) under else lowest, if (plane_is_a) lowest else under);
     }
     if (m.count == 0) {
         return;
@@ -13020,7 +13174,7 @@ fn shapeCastCores(
     var iter: u32 = 0;
     while (iter < 32) : (iter += 1) {
         const pos_t: Vec = start_pos + displacement * splat(t);
-        switch (gjkCores(shape_a, pos_t, rot_a, shape_b, pos_b, rot_b)) {
+        switch (gjkCores(shape_a, pos_t, rot_a, shape_b, pos_b, rot_b, floatMax(f32))) {
             .overlap => return t, // cores already touch at this t
             .separated => |sep| {
                 const real_dist: f32 = sep.dist - r1 - r2;

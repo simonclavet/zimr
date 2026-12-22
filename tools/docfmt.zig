@@ -528,7 +528,7 @@ fn htmlDecode(gpa: Allocator, s: []const u8) ![]u8 {
 
 // Re-escape for HTML text content.  Only &, <, > matter; quotes stay literal,
 // matching the existing convention (e.g. `"zimr"` unescaped in code).
-fn escapeInto(w: *Writer, s: []const u8) !void {
+pub fn escapeInto(w: *Writer, s: []const u8) !void {
     var start: usize = 0;
     var j: usize = 0;
     while (j < s.len) : (j += 1) {

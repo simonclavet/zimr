@@ -31,8 +31,7 @@
 //!
 //! v1 SCOPE (N4 in wgpu_new_beginnings.md)
 //!  * Primitive modes: points/lines/triangles/quads accumulate + emit as
-//!    triangles (points/lines degenerate to thin tris is future; for now
-//!    `.triangles` + `.quads` are the load-bearing modes the 2D shape API uses).
+//!    triangles. `emitLine` says which pixels a line covers.
 //!  * `enable/disable/clearColor/clear` are recorded but the heavy lifting
 //!    (real scissor, depth toggles) lands with the 2D-parity work in N5; the
 //!    trait requires the methods, so they exist and are sound no-ops/recorders.
@@ -50,6 +49,8 @@ const turnsFromRad = zm.turnsFromRad;
 const Mat = zm.Mat;
 const std_for_tests = @import("std");
 const expectApproxEqAbs = std_for_tests.testing.expectApproxEqAbs;
+const Random = std_for_tests.Random;
+const DefaultPrng = Random.DefaultPrng;
 const Vec = zm.Vec;
 const identity = zm.identity;
 const mulMat = zm.mulMat;
@@ -61,6 +62,7 @@ const rotationY = zm.rotationY;
 const rotationZ = zm.rotationZ;
 const radFromTurns = zm.radFromTurns;
 const scaling = zm.scaling;
+const splat2 = zm.splat2;
 const _f32 = zm._f32;
 
 const Renderer2D = renderer_2d.Renderer2D;
@@ -93,6 +95,12 @@ comptime {
         @compileError("max_group_vertices must be a multiple of 3 and of 4: a full group is emitted as it stands");
     }
 }
+
+// The ends of lines and points are put on a grid with this many steps to a device pixel. Every GPU tells that many
+// places in a pixel apart (Vulkan's subPixelPrecisionBits is at least 4), so it holds the corners exactly. Without the
+// grid, the last digit of a 32-bit number decided whether the two sides of a line, one pixel apart, were rounded alike.
+// Where they were not, a pixel could fall between them: a real GPU lost 2 of an ellipse's 664.
+const thin_grid: f32 = 16.0;
 
 /// A buffered immediate-mode vertex: position is already in MODELVIEW space
 /// (the stack transform applied at vertex-call time); the shader applies the
@@ -270,28 +278,104 @@ pub const WgpuGl = struct {
     // ---- Immediate-mode primitives -------------------------------------
 
     pub fn begin(self: *WgpuGl, mode: raster.DrawMode) void {
+        switch (mode) {
+            // Lines and points have no texture. Without this they would sample the one that was drawn last: after a
+            // text, a page of glyphs, most of it empty.
+            .points, .lines => self.setTexture(0),
+            .triangles, .quads => {},
+        }
         self.mode = mode;
         self.group_len = 0;
     }
 
     fn emitTriangle(
         self: *WgpuGl,
-        a: usize,
-        b: usize,
-        c: usize,
+        a: GroupVertex,
+        b: GroupVertex,
+        c: GroupVertex,
     ) void {
-        const va: GroupVertex = self.group[a];
-        const vb: GroupVertex = self.group[b];
-        const vc: GroupVertex = self.group[c];
         Backend.drawTriangleBatched(self.pass, .{
-            .p0 = va.pos,
-            .p1 = vb.pos,
-            .p2 = vc.pos,
-            .uv0 = va.uv,
-            .uv1 = vb.uv,
-            .uv2 = vc.uv,
-            .colors = .{ va.color, vb.color, vc.color },
+            .p0 = a.pos,
+            .p1 = b.pos,
+            .p2 = c.pos,
+            .uv0 = a.uv,
+            .uv1 = b.uv,
+            .uv2 = c.uv,
+            .colors = .{ a.color, b.color, c.color },
         });
+    }
+
+    /// Half the width of a line or a point, in device pixels. The width is one unit, so that a line looks alike on
+    /// every screen; a whole number of pixels, so that the lines of a page look alike; and at least one, so that a page
+    /// drawn smaller than it was made loses none. The camera's zoom does not change it: the vertices have it already.
+    fn thinHalfWidth(self: *const WgpuGl) f32 {
+        const pixels_per_unit: Vec2 = @abs(@as(Vec2, self.device_scale));
+        return 0.5 * @max(@round(@min(pixels_per_unit[0], pixels_per_unit[1])), 1.0);
+    }
+
+    /// Where the end of a line, or a point, is drawn, in device pixels: on the grid (`thin_grid`), one step right of
+    /// and below its own place there. A line at a whole number runs between two rows of pixels; the step makes sure
+    /// that it lights the row that the number names.
+    fn thinPlace(self: *const WgpuGl, vertex: GroupVertex) Vec2 {
+        const place: Vec2 = @as(Vec2, vertex.pos) * @as(Vec2, self.device_scale) + @as(Vec2, self.device_offset);
+        return (@round(place * splat2(thin_grid)) + splat2(1)) / splat2(thin_grid);
+    }
+
+    /// The same vertex, at a place that is given in device pixels.
+    fn atDevicePlace(self: *const WgpuGl, vertex: GroupVertex, place: Vec2) GroupVertex {
+        const pos: Vec2 = (place - @as(Vec2, self.device_offset)) / @as(Vec2, self.device_scale);
+        return .{ .pos = pos, .uv = vertex.uv, .color = vertex.color };
+    }
+
+    /// One point: the pixel that it lies in, or a square as wide as a line where a unit is several pixels.
+    fn emitPoint(self: *WgpuGl, point: GroupVertex) void {
+        const center: Vec2 = self.thinPlace(point);
+        const half: f32 = self.thinHalfWidth();
+        const top_left: GroupVertex = self.atDevicePlace(point, center + Vec2{ -half, -half });
+        const bottom_left: GroupVertex = self.atDevicePlace(point, center + Vec2{ -half, half });
+        const bottom_right: GroupVertex = self.atDevicePlace(point, center + Vec2{ half, half });
+        const top_right: GroupVertex = self.atDevicePlace(point, center + Vec2{ half, -half });
+        self.emitTriangle(top_left, bottom_left, bottom_right);
+        self.emitTriangle(top_left, bottom_right, top_right);
+    }
+
+    /// One line, over the pixels that OpenGL gives it: those whose inner diamond it leaves. The lines of an outline,
+    /// each starting where the last one ended, then cover its pixels once: none is missing where two meet, and none is
+    /// blended twice when the colour is see-through. (A sharp corner may cut through one pixel twice, as in OpenGL.)
+    /// Thin rectangles would do neither: on a model of a GPU, 127 of 400 circles and ellipses drawn with them had a
+    /// hole.
+    ///
+    /// They are the pixels that the back half of a diamond passes over as it goes from `a` to `b`: a tip behind, and a
+    /// corner on either side. That is two parallelograms:
+    ///
+    ///        a.corner ------- b.corner
+    ///       /                /
+    ///  a.tip ---------- b.tip
+    ///       \                \
+    ///        a.corner ------- b.corner
+    fn emitLine(self: *WgpuGl, a: GroupVertex, b: GroupVertex) void {
+        const start: Vec2 = self.thinPlace(a);
+        const stop: Vec2 = self.thinPlace(b);
+        const along: Vec2 = stop - start;
+        if (along[0] == 0 and along[1] == 0) {
+            return; // it leaves no pixel
+        }
+        const half: f32 = self.thinHalfWidth();
+        const mostly_x: bool = @abs(along[0]) >= @abs(along[1]);
+        const behind: Vec2 = if (mostly_x)
+            .{ if (along[0] > 0) -half else half, 0 }
+        else
+            .{ 0, if (along[1] > 0) -half else half };
+        const beside: Vec2 = if (mostly_x) .{ 0, half } else .{ half, 0 };
+
+        const a_tip: GroupVertex = self.atDevicePlace(a, start + behind);
+        const b_tip: GroupVertex = self.atDevicePlace(b, stop + behind);
+        for ([_]Vec2{ beside, -beside }) |side| {
+            const a_corner: GroupVertex = self.atDevicePlace(a, start + side);
+            const b_corner: GroupVertex = self.atDevicePlace(b, stop + side);
+            self.emitTriangle(a_tip, a_corner, b_corner);
+            self.emitTriangle(a_tip, b_corner, b_tip);
+        }
     }
 
     fn resolveSprite(self: *WgpuGl, sprite: Sprite) u32 {
@@ -313,23 +397,30 @@ pub const WgpuGl = struct {
     }
 
     fn flushGroup(self: *WgpuGl) void {
+        const group: []const GroupVertex = self.group[0..self.group_len];
+        var i: usize = 0;
         switch (self.mode) {
+            .points => {
+                while (i < group.len) : (i += 1) {
+                    self.emitPoint(group[i]);
+                }
+            },
+            .lines => {
+                while (i + 1 < group.len) : (i += 2) {
+                    self.emitLine(group[i], group[i + 1]);
+                }
+            },
             .triangles => {
-                var i: usize = 0;
-                while (i + 2 < self.group_len) : (i += 3) {
-                    self.emitTriangle(i, i + 1, i + 2);
+                while (i + 2 < group.len) : (i += 3) {
+                    self.emitTriangle(group[i], group[i + 1], group[i + 2]);
                 }
             },
             .quads => {
-                var i: usize = 0;
-                while (i + 3 < self.group_len) : (i += 4) {
-                    self.emitTriangle(i, i + 1, i + 2);
-                    self.emitTriangle(i, i + 2, i + 3);
+                while (i + 3 < group.len) : (i += 4) {
+                    self.emitTriangle(group[i], group[i + 1], group[i + 2]);
+                    self.emitTriangle(group[i], group[i + 2], group[i + 3]);
                 }
             },
-            // points / lines: expansion to thin quads is N5; emitting nothing is
-            // sound (no spurious geometry) until then.
-            else => {},
         }
     }
 
@@ -354,7 +445,7 @@ pub const WgpuGl = struct {
     ) void {
         if (self.group_len >= max_group_vertices) {
             // Group overflow: assemble what we have, then keep going. A full group
-            // ends on a whole triangle or quad (see max_group_vertices), so none is
+            // ends on a whole line, triangle or quad (see max_group_vertices), so none is
             // split.
             self.flushGroup();
             self.group_len = 0;
@@ -1266,6 +1357,239 @@ test "a shape of more vertices than one group holds reaches the batch whole" {
         try t.expectEqual([2]f32{ x, 0.0 }, batch.vertices[6 * i + 3].pos);
         try t.expectEqual([2]f32{ x, 1.0 }, batch.vertices[6 * i + 5].pos);
     }
+}
+
+/// The adapter over a renderer that has its batch and nothing else: enough to draw plain shapes and read them back.
+const TestCanvas = struct {
+    const white: BindGroupHandle = @fromBackingInt(1);
+
+    renderer: ?Renderer2D,
+    pass: PassState,
+    gl: WgpuGl,
+
+    fn init(self: *TestCanvas) void {
+        self.* = .{
+            .renderer = @as(Renderer2D, undefined),
+            .pass = undefined,
+            .gl = WgpuGl.init(&self.renderer, &self.pass),
+        };
+        self.renderer.?.shapes_batch = .{ .current_texture_bind_group = white };
+        self.renderer.?.registered_count = 0;
+        self.renderer.?.resources.bind_groups[1] = white;
+        self.pass.batch = self.batch();
+    }
+
+    fn batch(self: *TestCanvas) *gpu_iface.ShapesBatch {
+        return &self.renderer.?.shapes_batch;
+    }
+
+    /// Start over, on a target with this many device pixels to a unit.
+    fn clear(self: *TestCanvas, pixels_per_unit: f32) void {
+        self.batch().vertex_count = 0;
+        self.batch().index_count = 0;
+        self.gl.device_scale = @splat(pixels_per_unit);
+    }
+};
+
+/// How many times a GPU draws each pixel of a small target, given the batch's triangles. It works out their corners in
+/// 32-bit numbers, so each is a little off; it rounds them to 1/256 of a pixel; and a pixel whose center is on the edge
+/// between two triangles belongs to one of them only (the top-left rule).
+const PixelCounts = struct {
+    const size: usize = 64;
+    /// How far a corner may be off, in device pixels: four last digits, 4,000 pixels from the target's edge.
+    const last_digits: f32 = 0.001;
+
+    times: [size][size]u32 = @splat(@splat(0)),
+
+    fn init(canvas: *TestCanvas) PixelCounts {
+        var counts: PixelCounts = .{};
+        const vertices: []const gpu_iface.Vertex2D = canvas.batch().vertices[0..canvas.batch().vertex_count];
+        var prng: DefaultPrng = .init(1);
+        const random: Random = prng.random();
+        var first: usize = 0;
+        while (first < vertices.len) : (first += 3) {
+            var corners: [3][2]i64 = undefined;
+            for (&corners, vertices[first..][0..3]) |*corner, vertex| {
+                const noise: Vec2 = .{ random.float(f32) - 0.5, random.float(f32) - 0.5 };
+                const exact: Vec2 = @as(Vec2, vertex.pos) * @as(Vec2, canvas.gl.device_scale);
+                const place: Vec2 = @round((exact + noise * splat2(2 * last_digits)) * splat2(256));
+                corner.* = .{ @trunc(place[0]), @trunc(place[1]) };
+            }
+            counts.add(corners);
+        }
+        return counts;
+    }
+
+    /// Which side of the line from `a` to `b` the point `p` is on: positive to the right of it, as y goes down.
+    fn side(a: [2]i64, b: [2]i64, p: [2]i64) i64 {
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    }
+
+    fn add(self: *PixelCounts, corners: [3][2]i64) void {
+        const turn: i64 = side(corners[0], corners[1], corners[2]);
+        if (turn == 0) {
+            return;
+        }
+        const around: [3][2]i64 = if (turn > 0) corners else .{ corners[0], corners[2], corners[1] };
+        for (&self.times, 0..) |*row, y| {
+            for (row, 0..) |*times, x| {
+                const center: [2]i64 = .{ @intCast(x * 256 + 128), @intCast(y * 256 + 128) };
+                var inside: bool = true;
+                for (around, [_][2]i64{ around[1], around[2], around[0] }) |a, b| {
+                    const top_or_left: bool = b[1] < a[1] or (b[1] == a[1] and b[0] > a[0]);
+                    const from_edge: i64 = side(a, b, center);
+                    inside = inside and (from_edge > 0 or (from_edge == 0 and top_or_left));
+                }
+                times.* += @intFromBool(inside);
+            }
+        }
+    }
+
+    /// How many pixels are drawn at least `least` times.
+    fn drawn(self: *const PixelCounts, least: u32) u32 {
+        var pixels: u32 = 0;
+        for (self.times) |row| {
+            for (row) |times| {
+                pixels += @intFromBool(times >= least);
+            }
+        }
+        return pixels;
+    }
+
+    /// Whether what is drawn keeps a pixel apart from the corner of the target. An outline with a hole does not.
+    fn encloses(self: *const PixelCounts, x: usize, y: usize) bool {
+        var reached: [size][size]bool = @splat(@splat(false));
+        reached[0][0] = true;
+        var spreading: bool = true;
+        while (spreading) {
+            spreading = false;
+            for (0..size) |j| {
+                for (0..size) |i| {
+                    const beside: bool = (i > 0 and reached[j][i - 1]) or (i + 1 < size and reached[j][i + 1]) or
+                        (j > 0 and reached[j - 1][i]) or (j + 1 < size and reached[j + 1][i]);
+                    if (beside and !reached[j][i] and self.times[j][i] == 0) {
+                        reached[j][i] = true;
+                        spreading = true;
+                    }
+                }
+            }
+        }
+        return !reached[y][x];
+    }
+};
+
+test "a rectangle of lines covers its border, each pixel once, corners included" {
+    const t: type = std_for_tests.testing;
+    const canvas: *TestCanvas = try t.allocator.create(TestCanvas);
+    defer t.allocator.destroy(canvas);
+    canvas.init();
+    canvas.clear(1.0);
+    shapes2d.drawRectangleLines(&canvas.gl, 5, 7, 12, 9, .{ .r = 255, .g = 0, .b = 0, .a = 255 });
+    const counts: PixelCounts = .init(canvas);
+    for (counts.times, 0..) |row, y| {
+        for (row, 0..) |times, x| {
+            const within: bool = x >= 5 and x < 17 and y >= 7 and y < 16;
+            const on_border: bool = within and (x == 5 or x == 16 or y == 7 or y == 15);
+            try t.expectEqual(@as(u32, @intFromBool(on_border)), times);
+        }
+    }
+}
+
+test "round outlines of lines have no hole, at any density of the screen, and draw a pixel twice only at a turn" {
+    const t: type = std_for_tests.testing;
+    // An outline turns four times from mostly sideways to mostly up or down, or back. There the path may leave a pixel
+    // and cut through it again. OpenGL counts that one twice too.
+    const turns: u32 = 4;
+    const canvas: *TestCanvas = try t.allocator.create(TestCanvas);
+    defer t.allocator.destroy(canvas);
+    canvas.init();
+    const color: Color = .{ .r = 255, .g = 255, .b = 255, .a = 128 };
+    for ([_]f32{ 1.0, 2.0, 3.0 }) |pixels_per_unit| {
+        const middle: f32 = 32.0 / pixels_per_unit;
+        for (0..6) |k| {
+            // The middle moves by a fraction of a pixel and the radius grows, so the joints fall everywhere on pixels.
+            const radius: f32 = (6.0 + 4.6 * _f32(k)) / pixels_per_unit;
+            const center: Vec2 = .{ middle + 0.13 * _f32(k), middle - 0.17 * _f32(k) };
+            canvas.clear(pixels_per_unit);
+            shapes2d.drawCircleLinesV(&canvas.gl, center, radius, color);
+            const circle: PixelCounts = .init(canvas);
+            try t.expect(circle.drawn(2) <= turns);
+            try t.expect(circle.encloses(32, 32));
+
+            canvas.clear(pixels_per_unit);
+            shapes2d.drawEllipseLinesV(&canvas.gl, center, radius, radius * 0.6, color);
+            const ellipse: PixelCounts = .init(canvas);
+            try t.expect(ellipse.drawn(2) <= turns);
+            try t.expect(ellipse.encloses(32, 32));
+        }
+    }
+}
+
+test "a line at whole numbers lights the row and the column that they name, drawn either way" {
+    const t: type = std_for_tests.testing;
+    const canvas: *TestCanvas = try t.allocator.create(TestCanvas);
+    defer t.allocator.destroy(canvas);
+    canvas.init();
+    const color: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+    for ([_][2]i32{ .{ 10, 30 }, .{ 30, 10 } }) |ends| {
+        canvas.clear(1.0);
+        shapes2d.drawLine(&canvas.gl, ends[0], 20, ends[1], 20, color);
+        shapes2d.drawLine(&canvas.gl, 40, ends[0], 40, ends[1], color);
+        const counts: PixelCounts = .init(canvas);
+        try t.expectEqual(@as(u32, 40), counts.drawn(1));
+        for (10..30) |i| {
+            try t.expectEqual(@as(u32, 1), counts.times[20][i]);
+            try t.expectEqual(@as(u32, 1), counts.times[i][40]);
+        }
+    }
+
+    // On a page drawn at 0.4 of its size a line has no hole. On a screen of three pixels to a unit it is three wide.
+    canvas.clear(0.4);
+    shapes2d.drawLine(&canvas.gl, 10, 30, 110, 30, color);
+    try t.expectEqual(@as(u32, 40), PixelCounts.init(canvas).drawn(1));
+    canvas.clear(3.0);
+    shapes2d.drawLine(&canvas.gl, 2, 5, 12, 5, color);
+    try t.expectEqual(@as(u32, 3 * 30), PixelCounts.init(canvas).drawn(1));
+
+    // A line of no length lights nothing.
+    canvas.clear(1.0);
+    shapes2d.drawLine(&canvas.gl, 10, 20, 10, 20, color);
+    try t.expectEqual(@as(u32, 0), canvas.batch().vertex_count);
+}
+
+test "a point lights the pixel that it lies in" {
+    const t: type = std_for_tests.testing;
+    const canvas: *TestCanvas = try t.allocator.create(TestCanvas);
+    defer t.allocator.destroy(canvas);
+    canvas.init();
+    canvas.clear(1.0);
+    canvas.gl.begin(.points);
+    canvas.gl.vertex2f(10.0, 20.0);
+    canvas.gl.vertex2f(12.5, 20.5);
+    canvas.gl.vertex2f(14.9, 20.9);
+    canvas.gl.end();
+    const counts: PixelCounts = .init(canvas);
+    try t.expectEqual(@as(u32, 3), counts.drawn(1));
+    for ([_]usize{ 10, 12, 14 }) |x| {
+        try t.expectEqual(@as(u32, 1), counts.times[20][x]);
+    }
+}
+
+test "lines and points are drawn with the white texture, whatever was drawn before them" {
+    const t: type = std_for_tests.testing;
+    const canvas: *TestCanvas = try t.allocator.create(TestCanvas);
+    defer t.allocator.destroy(canvas);
+    canvas.init();
+    const glyphs: BindGroupHandle = @fromBackingInt(2);
+    for ([_]raster.DrawMode{ .points, .lines }) |mode| {
+        canvas.batch().current_texture_bind_group = glyphs;
+        canvas.gl.begin(mode);
+        try t.expectEqual(TestCanvas.white, canvas.batch().current_texture_bind_group);
+    }
+    // A shape that may be textured keeps the texture that it was given.
+    canvas.batch().current_texture_bind_group = glyphs;
+    canvas.gl.begin(.quads);
+    try t.expectEqual(glyphs, canvas.batch().current_texture_bind_group);
 }
 
 // ----------------------------------------------------------------------------

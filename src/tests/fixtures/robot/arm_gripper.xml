@@ -37,6 +37,12 @@
       </body>
     </body>
   </worldbody>
+  <contact>
+    <!-- The upper arm's round end sits 28 mm deep in the base, as the two sides of a hinge do. Neighbours at a joint
+         are not tested against each other, but MuJoCo's rule leaves out a side that is welded to the world, as this
+         base is: without this line the two press on each other for good, and the shoulder is braked. -->
+    <exclude body1="base" body2="shoulder"/>
+  </contact>
   <keyframe>
     <!-- ★ A READY POSE, and it does two jobs.
          

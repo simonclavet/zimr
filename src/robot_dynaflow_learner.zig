@@ -51,6 +51,7 @@ const compute_host = @import("compute_host.zig");
 const track = @import("robot_track.zig");
 const gradient = @import("robot_track_gradient.zig");
 const dynaflow = @import("robot_dynaflow.zig");
+const character_input = @import("character_input.zig");
 const dance = @import("robot_dance.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_critic = @import("robot_critic.zig");
@@ -60,10 +61,12 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Random = std.Random;
 const Io = std.Io;
 const NetworkFile = kit_mlp.NetworkFile;
+const CharacterInput = character_input.CharacterInput;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
+const clamp01 = zm.clamp01;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const sqrt = zm.sqrt;
@@ -178,14 +181,15 @@ pub const HostForward = struct {
     }
 };
 
-/// THE HEADING FRAME CHARACTER `character` STANDS IN (`dynaflow.headingFrame`): what its order is seen from.
+/// THE HEADING FRAME CHARACTER `character` STANDS IN (`dynaflow.headingFrame`): what its order or its input is seen
+/// from.
 fn characterFrame(fleet: *const track.Fleet, character: usize) rbt.Pose {
     const data: *const rbt.Data = &fleet.data[character];
     const root: rbt.Pose = .{
         .pos = data.body_positions[fleet.root],
         .rot = data.body_orientations[fleet.root],
     };
-    return dynaflow.headingFrame(root, fleet.root_facing);
+    return dynaflow.headingFrame(fleet, root);
 }
 
 /// HOW THE CHUNK POLICY IS MADE AND TRAINED (`ChunkPolicy`): its hidden layers' width - two of them, as SuperTrack's
@@ -1010,8 +1014,9 @@ pub const SelfTeaching = struct {
 /// copy of him (`ChunkSampler`) - a loop no ordinary window closes (Dec 21, the day test's policy: 3.6 s on its feet
 /// in five steps, 8.7 s in one, the row a window at t = 0 trains). A rehearsing character's chunks are made by that
 /// sampler, with the policy as it is, no site given and the order a player would give (`dynaflow.Order.asPlayed`); its
-/// last look is the chunk's row, played, scored against the reference and walked back as every other's. A character
-/// that jumps (`Shortcut`) or self-teaches (`SelfTeaching`) does not rehearse.
+/// last look is the chunk's row, played, scored against the reference and walked back as every other's. Where the
+/// policy reads the input, it is told what its reference answers, as every other. A character that jumps (`Shortcut`)
+/// or self-teaches (`SelfTeaching`) does not rehearse.
 pub const Rehearsal = struct {
     /// The share of a window's characters that rehearse, each drawn a window (`stepsOf`). 0: none.
     share: f32 = 0,
@@ -1032,6 +1037,58 @@ pub const Rehearsal = struct {
         const in_one_step: bool = window_rng.split(1).unitFloat(f32, character) < rehearsal.one_step_share;
         const steps: u32 = if (in_one_step) 1 else rehearsal.steps;
         return if (rehearses) steps else 0;
+    }
+};
+
+/// GOING ON (robotgpu_plan.md v10's 4.10): a share of each window's characters are NOT PUT BACK on their reference when
+/// they stray from it (`track.Task.drift_end`, `track.Fleet.goes_on`). Their episode ends there as another's does, and
+/// the next begins where they are, with a motion that begins on their body (`Answerer`): until they fall they go on
+/// from where their own choices took them, as a player's character must. The others are put back on a perfect pose, and
+/// A POLICY THAT CANNOT FOLLOW YET LEARNS IT FROM THAT FIRST: nobody goes on before `from_hours`.
+/// Measured Dec 22. Every one put back, alone he fell after 2 to 3 s. None put back from the first round on, T a
+/// decision stood at 2.3 over 300 rounds, where it rises to 2.8. The share opened along a line over the first 45
+/// minutes, he was worse after 1,440 rounds than the one put back all along: through the judge's course a fall every
+/// 5.1 s against 12.3. All of them at once, on that one: after 720 rounds more a fall every 24 s alone, against 2.9.
+pub const GoingOn = struct {
+    /// The share of them, once it is open. 0: every one is put back.
+    share: f32 = 0,
+    /// The hours of training before which nobody goes on.
+    from_hours: f32 = 0,
+    /// From then the share opens along a straight line, to all of it this many hours into the training. Not past
+    /// `from_hours`: all of it at once.
+    full_hours: f32 = 0,
+
+    /// How much of the share is open `hours` into the training, from 0 to 1.
+    pub fn openAt(going_on: GoingOn, hours: f32) f32 {
+        const hours_to_open: f32 = going_on.full_hours - going_on.from_hours;
+        const opens_along_a_line: bool = hours_to_open > 0;
+        if (opens_along_a_line) {
+            return clamp01((hours - going_on.from_hours) / hours_to_open);
+        }
+        return if (hours >= going_on.from_hours) 1 else 0;
+    }
+
+    /// Whether character `character` goes on in window `window`, `hours` into the training, on the stream `rng`.
+    pub fn isGoingOn(
+        going_on: GoingOn,
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+        hours: f32,
+    ) bool {
+        return rng.split(window).unitFloat(f32, character) < going_on.share * going_on.openAt(hours);
+    }
+};
+
+/// WHOEVER WRITES THE CHARACTERS' REFERENCES (`robot_stream.Stream`), asked in the middle of a window: a motion that
+/// begins on his own body, at this moment, for every character of `fleet` that has just strayed and goes on
+/// (`track.Fleet.went_on`).
+pub const Answerer = struct {
+    context: *anyopaque,
+    answerFn: *const fn (context: *anyopaque, fleet: *track.Fleet) void,
+
+    pub fn answer(answerer: Answerer, fleet: *track.Fleet) void {
+        answerer.answerFn(answerer.context, fleet);
     }
 };
 
@@ -1058,6 +1115,9 @@ pub const Options = struct {
     self_teaching: SelfTeaching = .{},
     /// REHEARSAL (`Rehearsal`, 4.11): the characters that act as a player's do. Off by default.
     rehearsal: Rehearsal = .{},
+    /// GOING ON (`GoingOn`): the characters who are not put back on their reference when they stray. Off by default;
+    /// where it is on, somebody writes them another (`Learner.answerer`).
+    going_on: GoingOn = .{},
     /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): an episode the fleet ended at its deviation end
     /// (`track.Task.drift_end`: lost, not fallen) is valued 0 past its end, in the walk and the critic's targets
     /// (`gradient.Window.keepDeviationEnds`). Off: valued as an episode cut short, the window's constant of being
@@ -1071,6 +1131,9 @@ pub const Options = struct {
     push_absorb_seconds: f32 = 0,
     /// The clips' styles, a frame each (`dynaflow.OrderBook`), which the orders name (`draws.order_draw`). Borrowed.
     order_book: dynaflow.OrderBook = .{},
+    /// The input that played each frame of every clip the fleet trains on (`dynaflow.InputBook`), for a policy that
+    /// reads the input (`draws.input_draw`). Borrowed: a slot's may be written again between two rounds.
+    input_book: dynaflow.InputBook = .{},
     /// The exploration's spread on each choice, in the choice's own units (N4a's sigma), and how a chunk's choices
     /// are explored (`ChunkExploration`).
     exploration: f32 = 0.1,
@@ -1223,7 +1286,7 @@ pub fn Learner(comptime M: type) type {
         /// The learner's own streams of draws, one a kind: the window's (`dynaflow.WindowDraw`), the exploration's,
         /// the regression's rows', the shortcut's (`Shortcut`), self-teaching's (`SelfTeaching`) - each added last,
         /// so the others draw as they did.
-        const Stream = enum(u32) { window, exploration, regression, shortcut, self_teaching, rehearsal };
+        const Stream = enum(u32) { window, exploration, regression, shortcut, self_teaching, rehearsal, going_on };
 
         gpa: Allocator,
         arena_state: ArenaAllocator,
@@ -1249,6 +1312,8 @@ pub fn Learner(comptime M: type) type {
         rng: zn.Rng,
         /// The windows acted so far: the counter of each window's draws.
         window_number: u32 = 0,
+        /// Who answers the characters who stray and go on (`Options.going_on`): the caller's, given after `init`.
+        answerer: ?Answerer = null,
         /// EACH CHARACTER: the action given at its decision before (the filter's state at the decision's rate, which
         /// its next choice is blended into), whether it begins a chunk at its next decision, the chunk it plays, how
         /// many chunks it has begun in this window (its noise's counter), and this window's flow time and mask.
@@ -1260,8 +1325,10 @@ pub fn Learner(comptime M: type) type {
         chunks_begun: []u32,
         flow_times: []f32,
         masks: []dynaflow.SiteMask,
-        /// Which parts of its reference's order each character is given in this window (`dynaflow.OrderDraw`).
+        /// Which parts of its reference's order each character is given in this window (`dynaflow.OrderDraw`), and
+        /// whether it is told the path behind it (`dynaflow.InputDraw`).
         orders_given: []dynaflow.OrderGiven,
+        paths_given: []bool,
         /// EACH CHUNK BEGUN IN THE WINDOW, in the order begun: its character, the window's decision it began at, how
         /// many of its decisions were played, its flow time, the row the policy read, the policy's H choices, and its
         /// H labels.
@@ -1368,11 +1435,22 @@ pub fn Learner(comptime M: type) type {
             var arena_state: ArenaAllocator = .init(gpa);
             errdefer arena_state.deinit();
             const arena: Allocator = arena_state.allocator();
-            const reads_orders: bool = options.draws.order_draw.enabled;
+            // What the policy is told after its sites, the fleet it is told it on, and the inputs of its clips.
+            const told: dynaflow.AfterSites = options.draws.afterSites();
+            assertf(told.fitsFleet(fleet.options), @src(), "a policy told {s} on a fleet whose heading is {s}, its " ++
+                "path kept: {} (dynaflow.AfterSites.fleetOptions)", .{
+                @tagName(told),
+                @tagName(fleet.options.heading),
+                fleet.options.keeps_path,
+            });
+            const has_inputs: bool = told != .input or options.input_book.holdsClipsOf(fleet);
+            assertf(has_inputs, @src(), "a policy told the input, and a clip of its fleet's {d} without one a frame", .{
+                fleet.clips.len,
+            });
             const layout: dynaflow.ChunkLayout = .{
                 .decisions = chunk_decisions,
                 .feature_count = feature_count,
-                .condition_width = dynaflow.orderedConditionWidth(options.times_ahead, reads_orders),
+                .condition_width = dynaflow.toldConditionWidth(options.times_ahead, told),
                 .action_width = fleet.action_width,
             };
             const width: usize = layout.action_width;
@@ -1564,6 +1642,7 @@ pub fn Learner(comptime M: type) type {
                 .flow_times = try arena.alloc(f32, characters),
                 .masks = try arena.alloc(dynaflow.SiteMask, characters),
                 .orders_given = try arena.alloc(dynaflow.OrderGiven, characters),
+                .paths_given = try arena.alloc(bool, characters),
                 .chunk_characters = try arena.alloc(u32, most_chunks),
                 .chunk_firsts = try arena.alloc(u32, most_chunks),
                 .chunk_played = try arena.alloc(u32, most_chunks),
@@ -2033,6 +2112,57 @@ pub fn Learner(comptime M: type) type {
             };
         }
 
+        /// WHAT A WINDOW DRAWS FOR ONE CHARACTER (`drawsOf`).
+        const CharacterDraws = struct {
+            flow_time: f32,
+            mask: dynaflow.SiteMask,
+            orders_given: dynaflow.OrderGiven,
+            path_given: bool,
+            /// Whether its chunks are taught to jump, whether they teach themselves - never both.
+            jumps: bool,
+            teaches: bool,
+            /// In how many Euler steps it rehearses; 0 where it does not.
+            rehearsed_steps: u32,
+        };
+
+        /// CHARACTER `character`'s DRAWS FOR THE WINDOW ABOUT TO BE ACTED (`window_number`): its flow time, what it is
+        /// told, and which teacher it has. One that rehearses is told what a player tells: no site, and the order whole
+        /// (`beginChunk` then leaves its path to travel alone).
+        fn drawsOf(self: *const Self, character: usize) CharacterDraws {
+            const drawn: u32 = @intCast(character);
+            const window_number: u32 = self.window_number;
+            const options: *const Options = &self.options;
+            const window_rng: zn.Rng = self.rng.split(@backingInt(Stream.window));
+            const shortcut_rng: zn.Rng = self.rng.split(@backingInt(Stream.shortcut));
+            const teaching_rng: zn.Rng = self.rng.split(@backingInt(Stream.self_teaching));
+            const rehearsal_rng: zn.Rng = self.rng.split(@backingInt(Stream.rehearsal));
+            const jumps: bool = options.shortcut.isJumping(shortcut_rng, window_number, drawn);
+            const teaches: bool = options.self_teaching.isTeaching(teaching_rng, window_number, drawn);
+            const has_own_target: bool = jumps or teaches;
+            const played_steps: u32 = options.rehearsal.stepsOf(rehearsal_rng, window_number, drawn);
+            var draws: CharacterDraws = .{
+                .flow_time = options.draws.flowTime(window_rng, window_number, drawn),
+                .mask = options.draws.siteMask(window_rng, window_number, drawn),
+                .orders_given = options.draws.orderGiven(window_rng, window_number, drawn),
+                .path_given = options.draws.pathBehindGiven(window_rng, window_number, drawn),
+                .jumps = jumps,
+                .teaches = teaches and !jumps,
+                .rehearsed_steps = if (has_own_target) 0 else played_steps,
+            };
+            if (draws.rehearsed_steps > 0) {
+                draws.mask = dynaflow.no_site;
+                draws.orders_given = .whole;
+            }
+            return draws;
+        }
+
+        /// WHETHER CHARACTER `character` WILL BE TOLD NO SITE AT ALL in the next round's window, by its mask's draw or
+        /// because it rehearses: the window's own draws, asked before the round (`learnRound`) by whoever writes the
+        /// motion it is to be scored against.
+        pub fn toldNoSite(self: *const Self, character: usize) bool {
+            return !dynaflow.givesASite(self.drawsOf(character).mask);
+        }
+
         /// THE WINDOW ACTED IN CHUNKS (this file's head), kept as N4a's window keeps a round. Returns how many
         /// episodes ended in it, how many of them lost the reference and how many fell.
         fn actWindow(self: *Self) WindowEnds {
@@ -2046,30 +2176,23 @@ pub fn Learner(comptime M: type) type {
             };
             const window_rng: zn.Rng = self.rng.split(@backingInt(Stream.window));
             const exploration_rng: zn.Rng = self.rng.split(@backingInt(Stream.exploration)).split(self.window_number);
-            const shortcut_rng: zn.Rng = self.rng.split(@backingInt(Stream.shortcut));
-            const teaching_rng: zn.Rng = self.rng.split(@backingInt(Stream.self_teaching));
-            const rehearsal_rng: zn.Rng = self.rng.split(@backingInt(Stream.rehearsal));
+            const some_go_on: bool = self.options.going_on.share > 0;
+            assertf(!some_go_on or self.answerer != null, @src(), "characters go on, and nobody answers them", .{});
+            const going_on_rng: zn.Rng = self.rng.split(@backingInt(Stream.going_on));
+            const hours: f32 = fleet.training_hours;
             for (0..characters) |character| {
-                const drawn: u32 = @intCast(character);
+                fleet.goes_on[character] =
+                    self.options.going_on.isGoingOn(going_on_rng, self.window_number, @intCast(character), hours);
+                const draws: CharacterDraws = self.drawsOf(character);
                 self.needs_chunk[character] = true;
                 self.chunks_begun[character] = 0;
-                self.flow_times[character] = self.options.draws.flowTime(window_rng, self.window_number, drawn);
-                self.masks[character] = self.options.draws.siteMask(window_rng, self.window_number, drawn);
-                const orders_given: dynaflow.OrderGiven =
-                    self.options.draws.orderGiven(window_rng, self.window_number, drawn);
-                self.orders_given[character] = orders_given;
-                self.jumping[character] = self.options.shortcut.isJumping(shortcut_rng, self.window_number, drawn);
-                const teaches: bool = self.options.self_teaching.isTeaching(teaching_rng, self.window_number, drawn);
-                self.teaching[character] = teaches and !self.jumping[character];
-                // One that rehearses is told what a player tells: no site, and the order whole (`beginChunk` then
-                // leaves its path to travel alone).
-                const played_steps: u32 = self.options.rehearsal.stepsOf(rehearsal_rng, self.window_number, drawn);
-                const has_own_target: bool = self.jumping[character] or self.teaching[character];
-                self.rehearsing[character] = if (has_own_target) 0 else played_steps;
-                if (self.rehearsing[character] > 0) {
-                    self.masks[character] = dynaflow.no_site;
-                    self.orders_given[character] = .whole;
-                }
+                self.flow_times[character] = draws.flow_time;
+                self.masks[character] = draws.mask;
+                self.orders_given[character] = draws.orders_given;
+                self.paths_given[character] = draws.path_given;
+                self.jumping[character] = draws.jumps;
+                self.teaching[character] = draws.teaches;
+                self.rehearsing[character] = draws.rehearsed_steps;
             }
             for (self.row_scratches) |*row_scratch| {
                 row_scratch.failed_rehearsals = 0;
@@ -2201,6 +2324,10 @@ pub fn Learner(comptime M: type) type {
                     }
                     const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
                     self.needs_chunk[character] = done or chunk_over;
+                }
+                // Who strayed and goes on (`GoingOn`) has his motion begun again on his body, before his next chunk.
+                if (self.answerer) |answerer| {
+                    answerer.answer(fleet);
                 }
             }
             return ends;
@@ -2349,15 +2476,28 @@ pub fn Learner(comptime M: type) type {
                 row_scratch.time_masks,
                 condition[0..sites_width],
             );
-            // THE ORDER after the sites, where the policy reads one: what of its reference's own this window gives.
-            const has_order: bool = condition.len > sites_width;
-            if (has_order) {
-                const orders_given: dynaflow.OrderGiven = self.orders_given[character];
-                const book: dynaflow.OrderBook = self.options.order_book;
-                const carried_out: dynaflow.Order =
-                    dynaflow.referenceOrder(fleet, character, self.rule, book, orders_given);
-                const order: dynaflow.Order = if (rehearses) carried_out.asPlayed() else carried_out;
-                dynaflow.orderInto(order, characterFrame(fleet, character), condition[sites_width..]);
+            const after_sites: []f32 = condition[sites_width..];
+            switch (self.options.draws.afterSites()) {
+                .nothing => {},
+                // THE ORDER: what of its reference's own this window gives.
+                .order => {
+                    const orders_given: dynaflow.OrderGiven = self.orders_given[character];
+                    const book: dynaflow.OrderBook = self.options.order_book;
+                    const carried_out: dynaflow.Order =
+                        dynaflow.referenceOrder(fleet, character, self.rule, book, orders_given);
+                    const order: dynaflow.Order = if (rehearses) carried_out.asPlayed() else carried_out;
+                    dynaflow.orderInto(order, characterFrame(fleet, character), after_sites);
+                },
+                // THE INPUT: what its reference answers, and the path behind its own body where this window gives it.
+                .input => {
+                    const book: dynaflow.InputBook = self.options.input_book;
+                    const gives_sites: bool = dynaflow.givesASite(self.masks[character]);
+                    const input: CharacterInput =
+                        dynaflow.referenceInput(fleet, character, self.rule, times_ahead, book, gives_sites);
+                    const behind: ?dynaflow.Path =
+                        if (self.paths_given[character]) dynaflow.pathBehind(fleet, character) else null;
+                    dynaflow.inputInto(input, behind, characterFrame(fleet, character), after_sites);
+                },
             }
             const input_width: usize = self.layout.inputWidth();
             const row: []f32 = self.rows[chunk * input_width ..][0..input_width];
@@ -2644,6 +2784,15 @@ pub const Orders = union(enum) {
     given: []const dynaflow.Order,
 };
 
+/// WHERE AN ACTOR's INPUTS COME FROM (`character_input.CharacterInput`), read as each chunk is drawn: none, which asks
+/// a character to stand still; the ones its reference answers, by the book of its clips, as in training; or one a
+/// character, the caller's - a game's, kept up to date by whoever owns them.
+pub const Inputs = union(enum) {
+    none,
+    reference: dynaflow.InputBook,
+    given: []const CharacterInput,
+};
+
 /// HOW AN ACTOR PLAYS (`ChunkActor`): its sampler - tracking's t0 = 0.99 in one step by default, and the decision's
 /// filter its choices are blended through, the learner's - the condition's times ahead and the sites it gives, the
 /// seed its chunks' noise is drawn from, and whether it replans every decision.
@@ -2656,6 +2805,10 @@ pub const ActorSettings = struct {
     /// WHAT EACH CHARACTER IS ORDERED (`Orders`), read by a policy whose condition holds an order; any other ignores
     /// it.
     orders: Orders = .none,
+    /// WHAT EACH CHARACTER IS ASKED (`Inputs`), and whether it is told the path behind it, once its episode has one -
+    /// read by a policy whose condition holds an input; any other ignores them.
+    inputs: Inputs = .none,
+    path_behind: bool = true,
     /// HOW MUCH OF THE NOISE EACH CHUNK BEGINS FROM: 1, as it was trained; less, nearer the middle of what the policy
     /// would do - steadier and less varied. A choice at play, which no training sees.
     noise_share: f32 = 1,
@@ -2693,6 +2846,8 @@ pub const ChunkActor = struct {
     };
 
     played: Played,
+    /// What the policy is told after its sites, by its condition's width (`dynaflow.afterSitesOf`).
+    told: dynaflow.AfterSites,
     settings: ActorSettings,
     sampler: Sampler,
     rng: zn.Rng,
@@ -2727,6 +2882,27 @@ pub const ChunkActor = struct {
             layout.action_width,
             fleet.action_width,
         });
+        const told: ?dynaflow.AfterSites = dynaflow.afterSitesOf(layout.condition_width, settings.times_ahead);
+        const is_known: bool = told != null;
+        assertf(is_known, @src(), "an actor's condition of {d} numbers, its sites' {d}: neither an order nor an " ++
+            "input after them", .{ layout.condition_width, dynaflow.conditionWidth(settings.times_ahead) });
+        assertf(told.?.fitsFleet(fleet.options), @src(), "an actor told {s} on a fleet whose heading is {s}, its " ++
+            "path kept: {} (dynaflow.AfterSites.fleetOptions)", .{
+            @tagName(told.?),
+            @tagName(fleet.options.heading),
+            fleet.options.keeps_path,
+        });
+        if (told.? == .input) {
+            const has_inputs: bool = switch (settings.inputs) {
+                .none => true,
+                .reference => |book| book.holdsClipsOf(fleet),
+                .given => |inputs| inputs.len == characters,
+            };
+            assertf(has_inputs, @src(), "an actor of {d} characters told its inputs by {s}: not one for each", .{
+                characters,
+                @tagName(settings.inputs),
+            });
+        }
         const sampler: Sampler = try .init(arena, fleet, played.rule, layout, settings.sampler);
         const places: []u32 = try arena.alloc(u32, characters);
         @memset(places, @intCast(layout.decisions));
@@ -2739,6 +2915,7 @@ pub const ChunkActor = struct {
         assertf(settings.candidates >= 1, @src(), "an actor of {d} candidates a chunk", .{settings.candidates});
         const chunk_actor: Self = .{
             .played = played,
+            .told = told.?,
             .settings = settings,
             .sampler = sampler,
             .rng = zn.Rng.init(settings.seed),
@@ -2869,14 +3046,36 @@ pub const ChunkActor = struct {
             self.time_masks,
             self.condition[0..sites_width],
         );
-        const has_order: bool = self.condition.len > sites_width;
-        if (has_order) {
-            const order: dynaflow.Order = switch (self.settings.orders) {
-                .none => .{},
-                .reference => |book| dynaflow.referenceOrder(fleet, character, played.rule, book, .whole),
-                .given => |orders| orders[character],
-            };
-            dynaflow.orderInto(order, characterFrame(fleet, character), self.condition[sites_width..]);
+        const times_ahead: []const u32 = self.settings.times_ahead;
+        const after_sites: []f32 = self.condition[sites_width..];
+        switch (self.told) {
+            .nothing => {},
+            .order => {
+                const order: dynaflow.Order = switch (self.settings.orders) {
+                    .none => .{},
+                    .reference => |book| dynaflow.referenceOrder(fleet, character, played.rule, book, .whole),
+                    .given => |orders| orders[character],
+                };
+                dynaflow.orderInto(order, characterFrame(fleet, character), after_sites);
+            },
+            .input => {
+                const gives_sites: bool = dynaflow.givesASite(self.settings.site_mask);
+                const input: CharacterInput = switch (self.settings.inputs) {
+                    .none => .{},
+                    .reference => |book| dynaflow.referenceInput(
+                        fleet,
+                        character,
+                        played.rule,
+                        times_ahead,
+                        book,
+                        gives_sites,
+                    ),
+                    .given => |inputs| inputs[character],
+                };
+                const behind: ?dynaflow.Path =
+                    if (self.settings.path_behind) dynaflow.pathBehind(fleet, character) else null;
+                dynaflow.inputInto(input, behind, characterFrame(fleet, character), after_sites);
+            },
         }
         const chunk: []f32 = rowOf(self.chunks, character, played.layout.outputWidth());
         const given: []const f32 = rowOf(self.given, character, width);

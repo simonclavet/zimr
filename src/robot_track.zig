@@ -110,6 +110,7 @@ const length3 = zm.length3;
 const normalize3 = zm.normalize3;
 const normalize4 = zm.normalize4;
 const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
+const wrapAngleRad = zm.wrapAngleRad;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const _i64 = zm._i64;
@@ -2249,7 +2250,8 @@ pub const Task = struct {
     /// THE DEVIATION END (dynaflow_plan.md 5.4's 4a; robotgpu_plan.md v9's B3): under SuperMimic's fall rule, an
     /// episode also ends when the root is this far from its reference's root, in metres (`Termination.root_position`)
     /// - so a chunk learner's window at a low flow time, playing the motions' mean, ends where its reference is lost
-    /// and the next window starts on it. The task's own limits keep theirs. Off by default.
+    /// and the next window starts on it - or where the character is (`Fleet.goes_on`). The task's own limits keep
+    /// theirs. Off by default.
     drift_end: f32 = 1.0e30,
     /// Bodies whose floor contact is never UNEXPECTED (`TrackingError.unexpected_contact`): the ones the robot
     /// stands on. A foot is down through every stance while the reference lifts it into each swing, and a
@@ -2655,6 +2657,38 @@ pub fn rootHeadingRad(rotation: Quat, root_facing: Vec) f32 {
     const facing: Vec = rotate(rotation, root_facing);
     return atan2Rad(facing[1], facing[0]);
 }
+
+/// A root's HEADING WHATEVER ITS TILT: the yaw left in its `rotation` once the shortest turn that stands it upright is
+/// taken away, as an angle about the vertical from the world's x, counterclockwise - `root_facing` and `root_up` its
+/// facing and its up in its own frame (`Fleet.root_facing`, `Fleet.root_up`). With f and u the two of them in the
+/// world, the turn that stands u upright lays f level: f - f_z / (1 + u_z) (u + z), whose angle is the heading.
+///
+/// Upright, it is `rootHeadingRad`. Tilted, that one flattens f onto the floor, and a body that lies on its back looks
+/// at the sky: almost nothing of f is left, and past a quarter turn what is left points BEHIND it - half a turn's jump
+/// as it lies down. This one is continuous, and a body tipped over from standing, whichever way, keeps the heading it
+/// stood with. Only a body exactly upside down has none, and there it reads f's own.
+pub fn untiltedHeadingRad(rotation: Quat, root_facing: Vec, root_up: Vec) f32 {
+    const facing: Vec = rotate(rotation, root_facing);
+    const up: Vec = rotate(rotation, root_up);
+    const least_denominator: f32 = 1.0e-6; // under a tenth of a degree from upside down
+    const up_share: f32 = facing[2] / @max(1 + up[2], least_denominator);
+    return atan2Rad(facing[1] - up_share * up[1], facing[0] - up_share * up[0]);
+}
+
+/// HOW A CHARACTER's HEADING IS READ off its root (`Fleet.Options.heading`, `Fleet.headingRad`): its facing flattened
+/// onto the floor (`rootHeadingRad`), which every policy before Dec 22 was trained with, or the yaw left once it is
+/// stood upright (`untiltedHeadingRad`), which means something on the floor too.
+pub const Heading = enum { flattened, untilted };
+
+/// WHERE A CHARACTER WAS (`Fleet.placeBehind`): its root's place in the world, and its heading there
+/// (`Fleet.headingRad`).
+pub const PlaceBehind = struct {
+    place: Vec,
+    heading_rad: f32,
+};
+
+/// How many decisions back a character's path is kept (`Fleet.placeBehind`): a second at 30 decisions a second.
+pub const decisions_kept_behind: u32 = 30;
 
 /// THE RETURN LANE's COUNTS OF ONE GROUP OF ITS RETURNS (`rbt.ReturnGroup`; `Fleet.ruled_lane`, `Fleet.student_lane`,
 /// `Fleet.plannedLane`): the episodes begun drifted and fallen, and the returns made in them.
@@ -3135,6 +3169,15 @@ pub const CarryOn = struct {
     }
 };
 
+/// A REFERENCE LOST ON A SLOT (`Fleet.Options.slots`): whose, and at which of the slot's frames.
+pub const SlotLoss = struct { character: u32, frame: u32 };
+
+/// A BODY AS THE SIMULATOR HOLDS IT: its coordinates and its velocities.
+pub const BodyState = struct {
+    positions: []const f32,
+    velocities: []const f32,
+};
+
 /// A BODY AN EPISODE LEFT (`CarryOn`): its coordinates and its velocities, what its filters held, and how it looks
 /// (`MatchingTable.lookInto`).
 const LeftBody = struct {
@@ -3295,6 +3338,12 @@ pub const Fleet = struct {
         metres_from: MetresFrom = .every_frame,
         /// What the characters are asked to do and when they have failed - see `Task`.
         task: Task = .{},
+        /// How a character's heading is read off its root, wherever one is (`Fleet.headingRad`). A policy is played
+        /// with the one it was trained with.
+        heading: Heading = .flattened,
+        /// Whether the fleet keeps where each character was at its last `decisions_kept_behind` decisions
+        /// (`placeBehind`), for a policy that reads the path behind it.
+        keeps_path: bool = false,
         /// Whether each decision's TRACKING QUALITY is measured (`quality`, `measureQuality`): the judge's fleets
         /// (`judgeOptions`) - a training fleet has no use for it.
         measures_quality: bool = false,
@@ -3343,6 +3392,14 @@ pub const Fleet = struct {
         /// moment placed on it (`placeReferenceOnCharacter`), once the pushes have begun; it is neither drifted nor
         /// pushed at its start.
         fallen_starts: rbt.FallenStarts = .{},
+        /// EACH CHARACTER ON A SLOT OF ITS OWN (robotgpu_plan.md v10, 4.4): a clip a second or two long, its frame 1
+        /// the present, which its owner writes again between decisions while the character lives on
+        /// (`robot_stream.Stream`, `turnSlotsOver`). An episode then begins where the slot's time is, never at a drawn
+        /// frame; the trained clips are the slots, as many as characters, each character's its own
+        /// (`ClipAssignment.by_character`); and what a slot cannot hold is off - starts fallen, drifted or carried on,
+        /// blends, skips and the curriculum: its owner asks for the motions. Every reference lost is kept for it
+        /// (`slotLosses`). The CPU fleet's alone. Off by default.
+        slots: bool = false,
         /// THE EPISODES CARRIED ON (`CarryOn`): the share of the ordinary starts begun on a body another episode left,
         /// the nearest moment of the character's own clip placed on it. None by default. The CPU fleet's alone.
         carry_on: CarryOn = .{},
@@ -3530,10 +3587,22 @@ pub const Fleet = struct {
     decisions_since_push: []u32,
     push_velocities: [][2]f32,
     push_slid: []f32,
+    /// WHO IS NOT PUT BACK when he strays from his reference (`Task.drift_end`): his episode ends there as another's
+    /// does, and the next begins where he is, as he is (`goOnFromHere`). Set between two decisions by who trains
+    /// (`robot_dynaflow_learner.GoingOn`); none as the fleet is made.
+    goes_on: []bool,
+    /// Who did so at the last decision: whoever writes his reference now begins another on his body
+    /// (`robot_stream.Stream.answerStrayed`).
+    went_on: []bool,
     /// THE FALLEN STARTS FROM PHYSICS (`FallenPose`), the caller's, given after `init`: where there are any, a fallen
     /// episode begins on one of them with its own get-up for a reference, in place of a lying frame under the episode's
     /// drawn moment. None: as before.
     fallen_poses: []const FallenPose = &.{},
+    /// THE SLOTS (`Options.slots`): the references lost since they were last turned over, `slot_loss_count` of them
+    /// (`slotLosses`), and a scratch a thread to read their roots with (`turnSlotsOver`). Empty without slots.
+    slot_losses: []SlotLoss = &.{},
+    slot_loss_count: usize = 0,
+    slot_references: []ReferenceScratch = &.{},
     /// THE BODIES EPISODES LEFT (`CarryOn`): the last `Options.carry_on.kept_bodies` of them, `bodies_left` counting
     /// every one kept so far (the next goes where the count, turned round their number, says); the moments they may go
     /// on by; and the episodes begun on one, with their distances' sum. Empty where no start is carried on.
@@ -3677,6 +3746,10 @@ pub const Fleet = struct {
     /// The decisions left of each character's watched push (`rbt.PushBrake`), 0 for none: while it lasts the
     /// character takes no other push.
     watched_push_left: []u32,
+    /// THE PATH BEHIND EACH CHARACTER (`Options.keeps_path`; empty without it): `decisions_kept_behind` places a
+    /// character, a ring. The place its episode's decision k began from is at k modulo the ring's length (`step`), so
+    /// `steps` says which are the episode's own, and a new episode begins with none (`placeBehind`).
+    places_behind: []PlaceBehind = &.{},
     /// Every return since the fleet was made, and their lengths' sum in steps.
     returns: u64 = 0,
     return_steps_sum: u64 = 0,
@@ -3725,6 +3798,22 @@ pub const Fleet = struct {
             options.judged_clip_end,
             options.first_trained_clip,
         });
+        if (options.slots) {
+            const trained_end: usize = @min(options.trained_clip_end orelse clips.len, clips.len);
+            const slot_count: usize = trained_end - options.first_trained_clip;
+            const has_one_each: bool = slot_count == options.envs and options.clip_assignment == .by_character;
+            assertf(has_one_each, @src(), "{d} slots, one a character, for {d} characters", .{
+                slot_count,
+                options.envs,
+            });
+            const starts_are_its_owners: bool = options.curriculum.bin_seconds <= 0 and !options.carry_on.isOn() and
+                options.fallen_starts.share == 0 and options.drift_starts.share == 0 and
+                options.judged_start_share == 0;
+            const plays_as_written: bool = options.blends.rate_per_second == 0 and
+                options.skips.rate_per_second == 0 and options.reference_speed_range == 0 and !options.reference_held;
+            assertf(starts_are_its_owners and plays_as_written, @src(), "a fleet on slots draws no start frame, " ++
+                "fallen, drifted, carried-on or judged start, skip, blend or speed: its slots' owner does", .{});
+        }
         const action_width: usize = actionWidth(m, options.limb_stiffness);
         const fleet: *Fleet = try gpa.create(Fleet);
         errdefer gpa.destroy(fleet);
@@ -3821,6 +3910,8 @@ pub const Fleet = struct {
             .decisions_since_push = undefined,
             .push_velocities = undefined,
             .push_slid = undefined,
+            .goes_on = undefined,
+            .went_on = undefined,
         };
         fleet.arena = ArenaAllocator.init(gpa);
         errdefer fleet.arena.deinit();
@@ -3900,6 +3991,8 @@ pub const Fleet = struct {
             .decisions_since_push = try owned.alloc(u32, options.envs),
             .push_velocities = try owned.alloc([2]f32, options.envs),
             .push_slid = try owned.alloc(f32, options.envs),
+            .goes_on = try owned.alloc(bool, options.envs),
+            .went_on = try owned.alloc(bool, options.envs),
             .next_segment = 0,
             .push_top = .startingWith(options.pushes.full_hours, options.pushes.take_off_seconds),
             .pushes_given = 0,
@@ -3952,6 +4045,8 @@ pub const Fleet = struct {
         @memset(fleet.failures, false);
         @memset(fleet.outside_own_limits, false);
         @memset(fleet.fallen, false);
+        @memset(fleet.goes_on, false);
+        @memset(fleet.went_on, false);
         // Each ball's rotation box over every frame of every clip (`rbt.rotationBoxes`).
         var frame_total: usize = 0;
         for (clips) |box_clip| {
@@ -4058,6 +4153,9 @@ pub const Fleet = struct {
         @memset(fleet.steps_since_loss, 0);
         @memset(fleet.returned, false);
         @memset(fleet.watched_push_left, 0);
+        if (options.keeps_path) {
+            fleet.places_behind = try owned.alloc(PlaceBehind, options.envs * decisions_kept_behind);
+        }
         // The curriculum's first round, before the first starts read it (`refreshStartBins`) - its long-run averages
         // first set uniform within each clip, so a mixture never divides by an empty history.
         if (fleet.bins_start.len > 0) {
@@ -4087,6 +4185,15 @@ pub const Fleet = struct {
         if (options.carry_on.isOn()) {
             try fleet.prepareCarryOn(gpa, owned);
         }
+        if (options.slots) {
+            fleet.slot_losses = try owned.alloc(SlotLoss, options.envs * most_slot_losses);
+            const slot_references: []ReferenceScratch = try owned.alloc(ReferenceScratch, fleet.drive_scratches.len);
+            for (slot_references) |*slot_reference| {
+                slot_reference.* = try ReferenceScratch.init(owned, m);
+            }
+            fleet.slot_references = slot_references;
+            try fleet.makeRoomForLeftBodies(owned);
+        }
         for (0..options.envs) |env| {
             fleet.restart(env);
         }
@@ -4109,6 +4216,11 @@ pub const Fleet = struct {
     /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
     /// before anything plays it.
     pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
+        self.readClipRoots(clip_index, &self.reference);
+    }
+
+    /// `refreshClipRoots`, in `reference`: a thread's own.
+    fn readClipRoots(self: *Fleet, clip_index: usize, reference: *ReferenceScratch) void {
         const clip: *const dance.Clip = self.clips[clip_index];
         const made_frames: usize = self.madeFrameCount(clip_index);
         assertf(clip.frame_count == made_frames, @src(), "clip {d} rewritten with {d} frames, made with {d}", .{
@@ -4117,7 +4229,6 @@ pub const Fleet = struct {
             made_frames,
         });
         const roots: []rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
-        const reference: *ReferenceScratch = &self.reference;
         for (roots, 0..) |*root_pose, frame| {
             self.referenceStateInto(clip, @intCast(frame), &reference.data, &reference.state);
             root_pose.* = .{
@@ -4125,6 +4236,88 @@ pub const Fleet = struct {
                 .rot = reference.state.rotations[self.root],
             };
         }
+    }
+
+    /// The present's frame on a slot: the frame before it is what its speeds are read from.
+    pub const slot_present: u32 = 1;
+
+    /// The most losses kept a character, on average, between two turns of the slots; more are not told.
+    const most_slot_losses: usize = 16;
+
+    /// THE REFERENCES LOST ON THE SLOTS since they were last turned over (`turnSlotsOver`), in the order of the losses.
+    pub fn slotLosses(self: *const Fleet) []const SlotLoss {
+        return self.slot_losses[0..self.slot_loss_count];
+    }
+
+    fn keepSlotLoss(self: *Fleet, env: usize) void {
+        const has_room: bool = self.slot_loss_count < self.slot_losses.len;
+        if (has_room) {
+            self.slot_losses[self.slot_loss_count] = .{ .character = @intCast(env), .frame = self.frame[env] };
+            self.slot_loss_count += 1;
+        }
+    }
+
+    /// THE SLOTS TURNED OVER (`Options.slots`), once their owner has written them again: each character's clock put
+    /// back on the present, its reference where its slot says, and its slot's roots read again, on the fleet's threads.
+    /// Between two decisions; what each character is and does goes on. The losses kept are forgotten.
+    pub fn turnSlotsOver(self: *Fleet) void {
+        assertf(self.options.slots, @src(), "turnSlotsOver: a fleet without slots", .{});
+        self.slot_loss_count = 0;
+        for (0..self.options.envs) |env| {
+            self.placements[env] = .{};
+            self.placePlayhead(env, .{ .origin = slot_present, .speed = 1 });
+        }
+        var queue: CharacterQueue = .{ .count = self.options.envs };
+        const io: Io = self.physics_io orelse {
+            self.readSlotRootsFrom(&queue, &self.slot_references[0]);
+            return;
+        };
+        var group: Io.Group = .init;
+        for (self.slot_references) |*slot_reference| {
+            group.async(io, readSlotRootsFrom, .{ self, &queue, slot_reference });
+        }
+        group.await(io) catch |err| {
+            assertUnreachable(@src(), "the slots' tasks were canceled: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// One of `turnSlotsOver`'s tasks: the queue's characters' slots read until none is left.
+    fn readSlotRootsFrom(
+        self: *Fleet,
+        queue: *CharacterQueue,
+        reference: *ReferenceScratch,
+    ) void {
+        while (queue.take()) |taken| {
+            for (taken.first..taken.end) |env| {
+                self.readClipRoots(self.clip_of[env], reference);
+            }
+        }
+    }
+
+    /// A NEW EPISODE FOR CHARACTER `env` ON A BODY OF ITS OWNER's (`Options.slots`): put at `positions`, moving at
+    /// `velocities`, at the present of its slot, whose motion its owner is about to begin on that very body. Counted a
+    /// fallen start.
+    pub fn startOnSlotBody(
+        self: *Fleet,
+        env: usize,
+        positions: []const f32,
+        velocities: []const f32,
+    ) void {
+        self.beginEpisode(env);
+        self.startEpisodeAt(env, self.clip_of[env], slot_present);
+        self.putOnBody(env, positions, velocities);
+        self.start_kinds[env] = .fallen;
+        self.countStart(env, .fallen);
+    }
+
+    /// THE LAST BODIES THAT EPISODES LEFT (`keepLeftBody`), in no order: the `index`th of them, `leftBodyCount` in all.
+    pub fn leftBody(self: *const Fleet, index: usize) BodyState {
+        const left: LeftBody = self.left_bodies[index];
+        return .{ .positions = left.positions, .velocities = left.velocities };
+    }
+
+    pub fn leftBodyCount(self: *const Fleet) usize {
+        return @min(self.bodies_left, self.left_bodies.len);
     }
 
     /// Where the TRAINED clips end (`Options.trained_clip_end`): the clips from it on are a way's alone.
@@ -4226,6 +4419,9 @@ pub const Fleet = struct {
         // The reference's scratch holds an `rbt.Data` too; its slices go back to the arena with it.
         self.reference.deinit(self.arena.allocator());
         self.home_reference.deinit(self.arena.allocator());
+        for (self.slot_references) |*slot_reference| {
+            slot_reference.deinit(self.arena.allocator());
+        }
         const gpa: Allocator = self.gpa;
         self.arena.deinit();
         gpa.destroy(self);
@@ -4509,6 +4705,11 @@ pub const Fleet = struct {
     /// frame before it (its velocity) and one after (its first target).
     pub fn drawStartFrame(self: *Fleet, env: usize, clip_index: usize) usize {
         const clip: *const dance.Clip = self.clips[clip_index];
+        if (self.options.slots) {
+            // It joins its slot's motion where that has got to: never back in it, nor on in it.
+            const now: usize = self.frame[env];
+            return clamp(now, slot_present, self.lastStartFrame(clip));
+        }
         const curriculum: ResetCurriculum = self.options.curriculum;
         const uniform_frame: bool = curriculum.bin_seconds <= 0;
         if (uniform_frame) {
@@ -4642,7 +4843,7 @@ pub const Fleet = struct {
     ) void {
         self.startAt(env, clip_index, frame);
         const root_rotation: Quat = self.data[env].body_orientations[self.root];
-        const heading_rad: f32 = rootHeadingRad(root_rotation, self.root_facing);
+        const heading_rad: f32 = self.headingRad(root_rotation);
         const toward_rad: f32 = heading_rad + direction.turnRad();
         const offset_x: f32 = distance * @cos(toward_rad);
         const offset_y: f32 = distance * @sin(toward_rad);
@@ -4673,21 +4874,34 @@ pub const Fleet = struct {
             self.foldStartBinFailures();
             self.refreshStartBins();
         }
-        // The bodies they leave, every one before any start draws among them.
+        // The bodies they leave, every one before any start draws among them. Who goes on leaves none.
         if (self.left_bodies.len > 0) {
-            for (self.ended_this_decision, 0..) |ended, env| {
-                if (ended) {
+            for (self.ended_this_decision, self.went_on, 0..) |ended, went_on, env| {
+                const is_left: bool = ended and !went_on;
+                if (is_left) {
                     self.keepLeftBody(env);
                 }
             }
         }
-        for (self.ended_this_decision, 0..) |*ended, env| {
+        for (self.ended_this_decision, self.went_on, 0..) |*ended, went_on, env| {
             if (!ended.*) {
                 continue;
             }
             ended.* = false;
-            self.restart(env);
+            if (went_on) {
+                self.goOnFromHere(env);
+            } else {
+                self.restart(env);
+            }
         }
+    }
+
+    /// A NEW EPISODE FOR CHARACTER `env` WHERE HE IS, AS HE IS (`went_on`): his body, his filters and his action before
+    /// stay. So does his reference, at its moment, until whoever writes it begins another on his body.
+    fn goOnFromHere(self: *Fleet, env: usize) void {
+        self.beginEpisode(env);
+        self.beginCounts(env, self.clip_of[env], self.frame[env]);
+        self.start_kinds[env] = .ordinary;
     }
 
     /// THE MOMENTS TO GO ON BY AND THE ROOM FOR THE BODIES LEFT (`CarryOn`), made once, with the fleet: every clip's
@@ -4724,6 +4938,12 @@ pub const Fleet = struct {
             .clip_starts = clip_starts,
             .vectors_a_look = vectors_a_look,
         };
+        try self.makeRoomForLeftBodies(owned);
+    }
+
+    /// Room for the last `CarryOn.kept_bodies` bodies that episodes leave. Memory: `owned`, the fleet's.
+    fn makeRoomForLeftBodies(self: *Fleet, owned: Allocator) !void {
+        const vectors_a_look: usize = MatchingTable.vectorsALook(self.m.body_count);
         self.left_bodies = try owned.alloc(LeftBody, self.options.carry_on.kept_bodies);
         for (self.left_bodies) |*left| {
             left.* = .{
@@ -4849,14 +5069,6 @@ pub const Fleet = struct {
     /// `restart` calls it with a random clip and frame - the random draws in the same order as always, so a fleet's
     /// runs are bit-for-bit what they were; a JUDGE calls it with chosen ones (`judge`).
     fn startEpisodeAt(self: *Fleet, env: usize, clip_index: usize, frame: usize) void {
-        // The curriculum's view of the new episode: the bin it starts in, nothing earned yet.
-        if (self.bins_start.len > 0) {
-            self.start_bins[env] = self.startBinOf(clip_index, frame);
-            self.episode_discounted_returns[env] = 0;
-            self.episode_discount_powers[env] = 1;
-            self.episode_reward_sums[env] = 0;
-            self.episode_decisions[env] = 0;
-        }
         const clip: *const dance.Clip = self.clips[clip_index];
         const decision_frames: usize = self.options.decide_every;
         const leaves_a_decision: bool = frame + decision_frames < clip.frame_count;
@@ -4880,19 +5092,8 @@ pub const Fleet = struct {
         const speed_range: f32 = self.options.reference_speed_range;
         const drawn_speed: f32 = rbt.drawReferenceSpeed(self.draw_seed, world, episode, speed_range);
         const speed: f32 = if (self.options.reference_held) 0 else drawn_speed;
-        self.placements[env] = .{};
-        self.blends[env] = .{};
-        // A fresh episode follows no way: its reference is its home.
-        self.follows_way[env] = false;
+        self.beginCounts(env, clip_index, frame);
         self.placePlayhead(env, .{ .origin = @intCast(frame), .speed = speed });
-        self.steps[env] = 0;
-        // No aftermath in a fresh episode. `in_aftermath` is left alone: it describes the step just taken, and the step
-        // that ends an aftermath is one of its steps, even though the episode it ended is replaced here.
-        self.aftermath_steps_left[env] = 0;
-        self.return_streaks[env] = 0;
-        // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
-        self.watched_push_left[env] = 0;
-        self.decisions_since_push[env] = maxInt(u32);
         // The filter starts at rest: a tracker's servo aims at the reference until the policy has spoken. A fleet
         // commanded by pose begins where its character stands: the joints' numbers applied become the pose command of
         // the start pose (`rbt.poseCommandsOf`), its servo holding the body where the start placed it - a pose command
@@ -4901,6 +5102,31 @@ pub const Fleet = struct {
         // body's own pose, the action before is a move of nothing: zero. The device's `start_pose_commands` begins a
         // world so. The limbs' stiffnesses start at zero in every form.
         self.commandStartPose(env);
+    }
+
+    /// WHAT AN EPISODE of character `env` COUNTS FROM ITS START, begun again for one that starts at `frame` of clip
+    /// `clip_index`: no step taken, no push borne, its reference where its clip has it.
+    fn beginCounts(self: *Fleet, env: usize, clip_index: usize, frame: usize) void {
+        // The curriculum's view of the new episode: the bin it starts in, nothing earned yet.
+        if (self.bins_start.len > 0) {
+            self.start_bins[env] = self.startBinOf(clip_index, frame);
+            self.episode_discounted_returns[env] = 0;
+            self.episode_discount_powers[env] = 1;
+            self.episode_reward_sums[env] = 0;
+            self.episode_decisions[env] = 0;
+        }
+        self.placements[env] = .{};
+        self.blends[env] = .{};
+        // A fresh episode follows no way: its reference is its home.
+        self.follows_way[env] = false;
+        self.steps[env] = 0;
+        // No aftermath in a fresh episode. `in_aftermath` is left alone: it describes the step just taken, and the step
+        // that ends an aftermath is one of its steps, even though the episode it ended is replaced here.
+        self.aftermath_steps_left[env] = 0;
+        self.return_streaks[env] = 0;
+        // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
+        self.watched_push_left[env] = 0;
+        self.decisions_since_push[env] = maxInt(u32);
         self.effort_sums[env] = .{};
         self.segment[env] = self.next_segment;
         self.next_segment += 1;
@@ -4938,13 +5164,23 @@ pub const Fleet = struct {
         velocities: []const f32,
     ) void {
         self.startEpisodeAt(env, clip_index, frame);
+        self.putOnBody(env, positions, velocities);
+        self.placeReferenceOnCharacter(env, clip_index, frame);
+    }
+
+    /// CHARACTER `env` put at `positions`, moving at `velocities`, its filters holding that pose.
+    fn putOnBody(
+        self: *Fleet,
+        env: usize,
+        positions: []const f32,
+        velocities: []const f32,
+    ) void {
         const data: *rbt.Data = &self.data[env];
         @memcpy(data.joint_positions, positions);
         @memcpy(data.joint_velocities, velocities);
         data.stage = .stale;
         rbt.forward(self.m, data);
         self.commandStartPose(env);
-        self.placeReferenceOnCharacter(env, clip_index, frame);
     }
 
     /// AN EPISODE BEGUN ON A BODY FALLEN IN PHYSICS (`FallenPose`): on the body where the fall left it, moving as it
@@ -6749,6 +6985,50 @@ pub const Fleet = struct {
         return rbt.trajectoryOf(character_root);
     }
 
+    /// THE HEADING OF A ROOT TURNED BY `rotation`, a character's or its reference's, as this fleet reads one
+    /// (`Options.heading`): an angle about the vertical from the world's x, counterclockwise.
+    pub fn headingRad(self: *const Fleet, rotation: Quat) f32 {
+        return switch (self.options.heading) {
+            .flattened => rootHeadingRad(rotation, self.root_facing),
+            .untilted => untiltedHeadingRad(rotation, self.root_facing, self.root_up),
+        };
+    }
+
+    /// WHERE CHARACTER `character` STANDS NOW: its root's place in the world and its heading.
+    fn placeNow(self: *const Fleet, character: usize) PlaceBehind {
+        const data: *const rbt.Data = &self.data[character];
+        data.requireStage(.position, "a character's place");
+        const now: PlaceBehind = .{
+            .place = data.body_positions[self.root],
+            .heading_rad = self.headingRad(data.body_orientations[self.root]),
+        };
+        return now;
+    }
+
+    /// WHERE CHARACTER `character` WAS `decisions_ago` DECISIONS AGO, `decisions_kept_behind` at most, and which way it
+    /// headed; 0 is now. Null where its episode is younger than that: a body put down somewhere has no path that led
+    /// there. For a fleet that keeps the path (`Options.keeps_path`).
+    pub fn placeBehind(
+        self: *const Fleet,
+        character: usize,
+        decisions_ago: u32,
+    ) ?PlaceBehind {
+        const is_kept: bool = self.options.keeps_path and decisions_ago <= decisions_kept_behind;
+        assertf(is_kept, @src(), "a place {d} decisions ago, of a fleet that keeps {d}", .{
+            decisions_ago,
+            if (self.options.keeps_path) decisions_kept_behind else 0,
+        });
+        if (decisions_ago == 0) {
+            return self.placeNow(character);
+        }
+        const decisions_taken: u32 = self.steps[character];
+        if (decisions_ago > decisions_taken) {
+            return null;
+        }
+        const slot: usize = (decisions_taken - decisions_ago) % decisions_kept_behind;
+        return self.places_behind[character * decisions_kept_behind + slot];
+    }
+
     /// WHETHER CHARACTER `env` CAN BE GIVEN A WAY NOW (`beginWay`): only outside a blend. A blend lasts a fraction of a
     /// second, and a home that never blends is a clock and a placement alone - on the fleet and on a device alike.
     pub fn canBeginWay(self: *const Fleet, env: usize) bool {
@@ -7112,6 +7392,12 @@ pub const Fleet = struct {
             const d: *rbt.Data = &self.data[env];
             const action: []const f32 = actions[env * size ..][0..size];
             const at: u32 = self.frame[env];
+            // Where the decision begins, kept as it begins and not as the one before ended: whatever put the character
+            // here - a step, a start, a body it was given - this is where it is.
+            if (self.options.keeps_path) {
+                const slot: usize = self.steps[env] % decisions_kept_behind;
+                self.places_behind[env * decisions_kept_behind + slot] = self.placeNow(env);
+            }
 
             // Record the state the action was taken FROM, so a window reads as
             // (state, action) -> the next record's state.
@@ -7189,6 +7475,7 @@ pub const Fleet = struct {
             self.rewards[env] = earned;
             self.super_mimic_rewards[env] = self.superMimicReward(env, actions, sim);
             self.dones[env] = false;
+            self.went_on[env] = false;
             reward_total += earned;
             // HOME. The rewards above are the reference's - on a way, how well the way is followed. The episode's
             // rule below - is the reference lost, is it held again, has the character fallen - and the gap the
@@ -7276,10 +7563,14 @@ pub const Fleet = struct {
             }
             if (lost) {
                 self.failed += 1;
+                if (self.options.slots) {
+                    self.keepSlotLoss(env);
+                }
             }
             if (finished) {
                 self.episodes += 1;
                 self.dones[env] = true;
+                self.went_on[env] = self.goes_on[env] and ends_at_loss and !past_fall;
                 // Why it ended, and where - before `restart` replaces the state just measured. An episode that ends
                 // during its aftermath - by its end, the cap or the clip - ended because its reference was lost.
                 const ended_in_aftermath: bool = was_in_aftermath or aftermath_begins;
@@ -8669,7 +8960,7 @@ fn probeSpeed(
                 const direction_index: usize = character / start_count;
                 const direction: PushDirection = @fromBackingInt(@intCast(direction_index));
                 const root_rotation: Quat = probe_fleet.data[character].body_orientations[probe_fleet.root];
-                const heading_rad: f32 = rootHeadingRad(root_rotation, probe_fleet.root_facing);
+                const heading_rad: f32 = probe_fleet.headingRad(root_rotation);
                 const push_direction_rad: f32 = heading_rad + direction.turnRad();
                 probe_fleet.push(character, push_speed, push_direction_rad);
                 speed_bands[direction_index].pushes += 1;
@@ -14155,4 +14446,51 @@ test "robot_track: a body's lie - its front to the sky, level, or to the floor -
     try expectEqual(Lie.face_up, lieOf(quatFromNormAxisAngle(about_x, -55.0 * degrees), facing));
     try expectEqual(Lie.on_a_side, lieOf(quatFromNormAxisAngle(about_x, -25.0 * degrees), facing));
     try expectEqualStrings("on a side", Lie.on_a_side.text());
+}
+
+test "robot_track: a body tipped over, any way it falls, keeps the heading it stood with (v10's 4.5)" {
+    // THE HEADING BY CONSTRUCTION, the tilt last: a body stands, turned about the vertical, then is tipped about a
+    // level axis by up to 175 degrees - its heading is the one it stood with, and nothing of the code's says so. Two
+    // roots: one whose frame is the world's at rest and faces x; and Geno's hips, their own y up, facing -y at rest.
+    // Upright, the flattened heading (`rootHeadingRad`) is the same one. On its back, tipped backward past a quarter
+    // turn, the flattened one points half a turn away. Upside down there is no heading, and still a number.
+    const quarter: f32 = 0.5 * pi;
+    const degrees: f32 = pi / 180.0;
+    const skyward: Vec = vec(0, 0, 1);
+    const RootAtRest = struct { rotation: Quat, faces: Vec, faces_rad: f32 };
+    const roots = [_]RootAtRest{
+        .{ .rotation = .{ 0, 0, 0, 1 }, .faces = vec(1, 0, 0), .faces_rad = 0 },
+        .{
+            .rotation = quatFromNormAxisAngle(vec(1, 0, 0), quarter),
+            .faces = vec(0, -1, 0),
+            .faces_rad = -quarter,
+        },
+    };
+    for (roots) |root| {
+        const facing: Vec = rbt.rootAxisAtRest(root.rotation, root.faces);
+        const up: Vec = rbt.rootUpAxis(root.rotation);
+        for ([_]f32{ -2.9, -1.2, 0, 0.7, 2.4 }) |yaw_rad| {
+            const standing: Quat = qmul(quatFromNormAxisAngle(skyward, yaw_rad), root.rotation);
+            const stood_rad: f32 = root.faces_rad + yaw_rad;
+            const standing_apart: f32 = wrapAngleRad(rootHeadingRad(standing, facing) - stood_rad);
+            try expectApproxEqAbs(@as(f32, 0), standing_apart, 1.0e-5);
+            for ([_]f32{ 0, 45, 90, 135, 175 }) |tilt_degrees| {
+                for (0..8) |way| {
+                    const axis_rad: f32 = quarter * 0.5 * _f32(way);
+                    const level_axis: Vec = vec(@cos(axis_rad), @sin(axis_rad), 0);
+                    const tipped: Quat = qmul(quatFromNormAxisAngle(level_axis, tilt_degrees * degrees), standing);
+                    const apart_rad: f32 = wrapAngleRad(untiltedHeadingRad(tipped, facing, up) - stood_rad);
+                    try expectApproxEqAbs(@as(f32, 0), apart_rad, 1.0e-3);
+                }
+            }
+            // Tipped backward: about the axis that lifts its front, a quarter turn to its right.
+            const right: Vec = vec(@sin(stood_rad), -@cos(stood_rad), 0);
+            const on_its_back: Quat = qmul(quatFromNormAxisAngle(right, 135 * degrees), standing);
+            try expect(rotate(on_its_back, facing)[2] > 0.5);
+            const flattened_apart: f32 = @abs(wrapAngleRad(rootHeadingRad(on_its_back, facing) - stood_rad));
+            try expectApproxEqAbs(pi, flattened_apart, 1.0e-4);
+            const upside_down: Quat = qmul(quatFromNormAxisAngle(right, pi), standing);
+            try expect(isFinite(untiltedHeadingRad(upside_down, facing, up)));
+        }
+    }
 }

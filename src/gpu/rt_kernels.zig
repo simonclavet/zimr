@@ -6,16 +6,22 @@
 //! Imports layout constants and pure-f32 intersection math directly from
 //! `src/bvtree.zig` (`@import("bvtree")`) so CPU builders/picking/oracles and
 //! GPU compute shaders share one single source of truth:
-//!   - `bvtree.Bvh2Node`, `bvtree.Qbvh8Node`, `bvtree.TravRay`, `intersectSlab`, `intersectTriangle`
-//!   - Comptime-specialized across `NodeFormat` (`.bvh2` vs `.qbvh8`) with warp-uniform
-//!     runtime dispatch for `QueryKind` (`.closest` vs `.occluded`), `RobustMode`, and
-//!     `BackfaceCull` (emitting a single compact traversal function per shader module).
+//!   - `bvtree.Bvh2Node`, `bvtree.Qbvh8Node`, `bvtree.TraceRay`, `intersectSlab`, `intersectTriangle`
+//!   - Comptime-specialized across `NodeFormat` (`.bvh2` vs `.qbvh8`) and `QueryKind`
+//!     (`.closest` vs `.occluded`), with warp-uniform runtime dispatch for `RobustMode`
+//!     and `BackfaceCull` (zero nested bounce loops around BVH traversal).
 //!
-//! Kernels exported (all using lean `installKernelLean` uniform access):
+//! Kernels exported (Wavefront Path Tracer, Laine et al. HPG 2013, all `installKernelLean`):
 //!   - `renderTestPattern`: analytic sky + ground checkerboard diagnostic
-//!   - `renderBvh2`: 32-byte binary `BVH2` path tracer + direct/diagnostic modes + `atomicMax` peak stats
-//!   - `renderQbvh8`: 96-byte 8-wide quantized `QBVH8` path tracer + diagnostic modes + `atomicMax` peak stats
-//!   - `tonemapDisplay`: per-pixel HDR average + optional edge-aware 5x5 denoiser + ACES + IEC sRGB RGBA8
+//!   - `wfInitRays`: primary camera ray + thin-lens DoF + RNG/path-state initialization
+//!   - `wfTraceBvh2` / `wfTraceQbvh8`: pure `.closest` traversal (one ray per thread, zero shading)
+//!   - `wfShadowBvh2` / `wfShadowQbvh8`: pure `.occluded` any-hit NEE/direct shadow traversal
+//!   - `wfShadeBounce`: 4 physical BSDFs (Emissive, Metal, Dielectric Glass, Diffuse + NEE) & RR
+//!   - `wfShadeDebug`: single-bounce direct lighting & 6 diagnostic views (Nodes/Tris/Norm/Bary/Depth/PrimID)
+//!   - `wfAccumulate`: NaN/Inf sanitizer + firefly clamp + per-pixel HDR accumulation
+//!   - `wfDenoisePrefilter`: G-buffer-aware 3x3 top-3 firefly rejection + albedo demodulation
+//!   - `wfDenoiseAtrous`: multi-scale SVGF A-Trous wavelet denoiser (normal/depth/variance stopping)
+//!   - `tonemapDisplay`: per-pixel HDR average + albedo re-modulation + ACES + IEC sRGB RGBA8
 //!   - `computeBoundsAtomic`: race-free parallel scene AABB via `atomicMin`/`atomicMax` on sortable floats
 //!   - `refitBvh2Level` / `refitQbvh8Level`: portable uniform-driven level-parallel GPU bottom-up refit
 //!   - `refitBvh2LevelPushed` / `refitQbvh8LevelPushed` (native Vulkan only): single-batch push-constant refit
@@ -30,14 +36,17 @@ pub const bvh = bvtree;
 const Vec = zm.Vec;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
+const cross = zm.cross;
 const decodeOctahedralNormal = zm.decodeOctahedralNormal;
 const dot3 = zm.dot3;
+const encodeOctahedralNormal = zm.encodeOctahedralNormal;
 const exp = zm.exp;
 const floatToOrderedU32 = zm.floatToOrderedU32;
 const hash32 = zm.hash32;
 const inf = zm.inf;
 const lerp = zm.lerp;
 const max = zm.max;
+const min = zm.min;
 const normalize3 = zm.normalize3;
 const orderedU32ToFloat = zm.orderedU32ToFloat;
 const pow = zm.pow;
@@ -61,15 +70,87 @@ const testing_allocator = std.testing.allocator;
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 
-/// Web builds (wasm32) use a lean GPU memory envelope (~18 MB) for fast
-/// browser/phone startup; native desktop builds scale capacities up with the
-/// same algorithms and visual quality.
+/// Web builds (wasm32) use a lean GPU memory envelope for fast browser/phone
+/// startup; native desktop builds scale capacities up with the same algorithms
+/// and visual quality.
 // lint:off arch-check: shader-compiled compute module cannot import host.zig; wasm32 selects the lean WebGPU tier
 pub const is_web_tier: bool = builtin.target.cpu.arch.isWasm();
 
 pub const max_width: u32 = if (is_web_tier) 960 else 1280;
 pub const max_height: u32 = if (is_web_tier) 540 else 720;
 pub const max_pixels: u32 = max_width * max_height;
+
+/// Maximum pixels per Wavefront tile dispatch (`256x256` on web, `512x256` on desktop).
+/// Stored in the tails of `Buffers.accum` (pure `Vec` floats, zero bitcasts) and
+/// `Buffers.display` (pure `u32` integers, 100% FTZ/NaN-safe) so the entire Wavefront
+/// Path Tracer + SVGF Wavelet Denoiser stays strictly <= 8 GPU storage buffers on every
+/// WebGPU and Vulkan device.
+pub const wf_max_tile_pixels: u32 = if (is_web_tier) 65_536 else 131_072;
+pub const wf_tile_max_w: u32 = if (is_web_tier) 256 else 512;
+pub const wf_tile_max_h: u32 = 256;
+
+/// `Vec` slots per Wavefront tile pixel in `Buffers.accum[P.wf_vec_base + tid * 8]`:
+///   - `0`: active ray origin `(x, y, z, t_near)`
+///   - `1`: active ray dir `(x, y, z, t_far)`
+///   - `2`: hit geometric normal `(nx, ny, nz, t)` before shade; `shadow_contrib` `(r, g, b, 0)` after shade
+///   - `3`: hit barycentrics `(u, v, 0, 0)`
+///   - `4`: path throughput `(r, g, b, prev_bsdf_pdf)` (`.w` carries MIS BSDF PDF across bounces)
+///   - `5`: accumulated sample radiance `(r, g, b, 0)`
+///   - `6`: NEE / direct shadow ray origin `(x, y, z, t_near)`
+///   - `7`: NEE / direct shadow ray dir `(x, y, z, t_far)`
+pub const wf_vec_stride: u32 = 8;
+pub const wf_vec_ray_origin: u32 = 0;
+pub const wf_vec_ray_dir: u32 = 1;
+pub const wf_vec_hit_or_shadow_contrib: u32 = 2;
+pub const wf_vec_hit_uv: u32 = 3;
+pub const wf_vec_throughput: u32 = 4;
+pub const wf_vec_radiance: u32 = 5;
+pub const wf_vec_shadow_origin: u32 = 6;
+pub const wf_vec_shadow_dir: u32 = 7;
+
+/// `u32` slots per Wavefront tile pixel in `Buffers.display[P.wf_u32_base + tid * 8]`:
+///   - `0`: winning `tri_index`
+///   - `1`: winning `instance_idx` (`bvh.invalid_id` for single-level hits)
+///   - `2`: per-pixel RNG state (`u32`, zero float FTZ / NaN-quieting hazard)
+///   - `3`: packed path flags (`alive | prev_specular<<1 | has_shadow<<2 | bounce<<8`)
+///   - `4`: primary-ray `node_steps` (for `Nodes` debug heatmap)
+///   - `5`: primary-ray `tri_tests` (for `Tris` debug heatmap)
+///   - `6`: hit flag (`1` = hit, `0` = miss)
+///   - `7`: reserved padding (32-byte aligned)
+pub const wf_u32_stride: u32 = 8;
+pub const wf_u32_tri_index: u32 = 0;
+pub const wf_u32_instance_idx: u32 = 1;
+pub const wf_u32_rng: u32 = 2;
+pub const wf_u32_flags: u32 = 3;
+pub const wf_u32_node_steps: u32 = 4;
+pub const wf_u32_tri_tests: u32 = 5;
+pub const wf_u32_hit_flag: u32 = 6;
+
+pub const wf_flag_alive: u32 = 1 << 0;
+pub const wf_flag_prev_specular: u32 = 1 << 1;
+pub const wf_flag_has_shadow: u32 = 1 << 2;
+pub const wf_bounce_shift: u5 = 8;
+pub const wf_bounce_mask: u32 = 0xFF;
+
+/// Per-pixel persistent G-buffer stride (`3 u32` words/pixel in `Buffers.display[P.gbuf_base + px * 3]`):
+///   - `0`: packed octahedral world shading normal (`zm.encodeOctahedralNormal`, `0` on sky miss)
+///   - `1`: primary hit distance (`zm.floatToOrderedU32(t)`, `0xFFFF_FFFF` on sky miss)
+///   - `2`: packed linear albedo RGB8 (`bits 0..23`) + material class tag (`bits 24..31`: `0..3` or `255 = sky`)
+pub const gbuf_u32_stride: u32 = 3;
+pub const gbuf_sky_tag: u32 = 255;
+
+/// Shared Wavefront float scratch (`wf_vec_pool >= max_pixels` so it cleanly aliases `denoise_ping`
+/// once `wfAccumulate` completes) and persistent `denoise_pong` / G-buffer tail offsets.
+pub const wf_vec_pool: u32 = wf_max_tile_pixels * wf_vec_stride;
+pub const wf_u32_pool: u32 = wf_max_tile_pixels * wf_u32_stride;
+pub const default_denoise_pong_base: u32 = max_pixels + wf_vec_pool;
+pub const default_gbuf_base: u32 = max_pixels + wf_u32_pool;
+
+comptime {
+    if (wf_vec_pool < max_pixels) {
+        @compileError("wf_vec_pool must be >= max_pixels so denoise_ping safely aliases Wavefront scratch");
+    }
+}
 
 /// Per-thread GPU traversal stack capacity: 48 entries (384 B/thread vs 512 B for 64)
 /// cuts mobile private-memory/register pressure by 25% while covering multi-million
@@ -79,16 +160,22 @@ pub const gpu_stack_capacity: usize = 48;
 /// Primary geometry capacity per target tier (stays well under the 128 MB
 /// WebGPU / lavapipe per-buffer ceiling). All word counts derive directly from
 /// `src/bvtree.zig` stride constants so CPU packing and GPU loading cannot drift.
-pub const max_tris: u32 = if (is_web_tier) 65_536 else 262_144;
+pub const max_tris: u32 = if (is_web_tier) 140_000 else 600_000;
 /// Worst-case BVH2 holds `2 * max_tris` nodes (8 words/node); the same budget
 /// holds `max_tris * 2 / 3` QBVH8 nodes (24 words/node) - generous for both.
 pub const max_node_words: u32 = max_tris * 2 * bvh.bvh2_node_words;
 pub const max_tri_words: u32 = max_tris * bvh.tri_vertex_words;
 pub const max_meta_words: u32 = max_tris * bvh.tri_meta_words;
+/// Packed RGBA8 2D texture atlas appended right after `b_prim_meta[0..max_meta_words)`
+/// so textured PBR scenes keep the strict <= 8 GPU storage buffer budget on every device.
+pub const tex_atlas_width: u32 = if (is_web_tier) 1024 else 2048;
+pub const tex_atlas_height: u32 = if (is_web_tier) 1024 else 2048;
+pub const tex_atlas_pixels: u32 = tex_atlas_width * tex_atlas_height;
+pub const tex_atlas_base: u32 = max_meta_words;
 pub const max_instances: u32 = if (is_web_tier) 2048 else 8192;
 pub const max_instance_vec4s: u32 = max_instances * bvh.instance_vec4s;
 pub const max_materials: u32 = 256;
-pub const material_vec4s: u32 = 4;
+pub const material_vec4s: u32 = 7;
 pub const max_material_vec4s: u32 = max_materials * material_vec4s;
 pub const stats_word_count: u32 = 16;
 
@@ -103,9 +190,9 @@ pub const stat_shadow_rays: u32 = 3;
 pub const stat_stack_overflows: u32 = 4;
 pub const stat_nan_guards: u32 = 5;
 pub const stat_hits: u32 = 6;
-/// Worst-case node steps taken by any single pixel in the frame (`k.atomicMax`).
+/// Worst-case node steps taken by any single ray in the frame (`k.atomicMax`).
 pub const stat_max_node_steps: u32 = 7;
-/// Worst-case triangle tests taken by any single pixel in the frame (`k.atomicMax`).
+/// Worst-case triangle tests taken by any single ray in the frame (`k.atomicMax`).
 pub const stat_max_tri_tests: u32 = 8;
 /// Order-preserving sortable-float scene AABB written by `computeBoundsAtomic` (`k.atomicMin`/`Max`).
 pub const stat_bounds_min_x: u32 = 9;
@@ -114,14 +201,16 @@ pub const stat_bounds_min_z: u32 = 11;
 pub const stat_bounds_max_x: u32 = 12;
 pub const stat_bounds_max_y: u32 = 13;
 pub const stat_bounds_max_z: u32 = 14;
-/// Total `BVH2` nodes updated by `refitBvh2Level` / `refitBvh2LevelPushed` (`k.atomicAdd`).
+/// Total `BVH2` / `QBVH8` nodes updated by GPU bottom-up refit (`k.atomicAdd`).
 pub const stat_refit_nodes: u32 = 15;
 
-/// Material type codes stored in `materials[id * 4 + 0].w`.
+/// Material type codes stored in `materials[id * material_vec4s + 0].w`.
 pub const material_diffuse: u32 = 0;
 pub const material_metal: u32 = 1;
 pub const material_dielectric: u32 = 2;
 pub const material_emissive: u32 = 3;
+/// Coated glTF 2.0 Metallic-Roughness Principled PBR material with optional 2D atlas textures.
+pub const material_principled: u32 = 4;
 
 /// Diagnostic visualization modes selected by `Params.debug_view`.
 pub const debug_shaded: u32 = 0;
@@ -137,31 +226,73 @@ pub const light_directional_sky: u32 = 0;
 pub const light_indoor_point: u32 = 1;
 /// Uniform unit `(1, 1, 1)` sky dome with zero direct lights (white-furnace test).
 pub const light_furnace: u32 = 2;
+/// Dark studio cyclorama with warm key softbox, cool rim softbox, and directional key NEE.
+pub const light_studio: u32 = 3;
 
 /// Integrator modes selected by `Params.integrator_mode`.
 pub const integrator_path_trace: u32 = 0;
 pub const integrator_direct: u32 = 1;
 
-/// Plain material description packed into 4 `Vec` slots in `Buffers.materials`.
+/// Plain material description packed into 7 `Vec` slots in `Buffers.materials`:
+///   - `w0`: `(albedo.rgb, kind)`
+///   - `w1`: `(emission.rgb, roughness)`
+///   - `w2`: `(ior, metallic, transmission, 0)`
+///   - `w3`: `(sigma_a.rgb, has_volume)` - Beer-Lambert absorption `(1/m)` for volumetric glass
+///   - `w4`: `base_color_rect` `(x_px, y_px, w_px, h_px)` in `b_prim_meta[tex_atlas_base..]`
+///   - `w5`: `mr_rect` `(x_px, y_px, w_px, h_px)` (glTF `G = roughness`, `B = metallic`)
+///   - `w6`: `emissive_rect` `(x_px, y_px, w_px, h_px)` (sRGB emissive RGB)
 pub const Material = struct {
     albedo: Vec = vec(0.75, 0.75, 0.75),
     emission: Vec = vec(0.0, 0.0, 0.0),
     kind: u32 = material_diffuse,
     roughness: f32 = 0.0,
     ior: f32 = 1.5,
+    metallic: f32 = 0.0,
+    transmission: f32 = 0.0,
+    sigma_a: Vec = vec(0.0, 0.0, 0.0),
+    has_volume: bool = false,
+    base_color_rect: Vec = vec4(0.0, 0.0, 0.0, 0.0),
+    mr_rect: Vec = vec4(0.0, 0.0, 0.0, 0.0),
+    emissive_rect: Vec = vec4(0.0, 0.0, 0.0, 0.0),
+
+    /// Build a Beer-Lambert volumetric dielectric (`KHR_materials_volume`) from linear
+    /// `attenuation_color` reached at `attenuation_distance` meters.
+    pub fn volumetricGlass(
+        attenuation_color: Vec,
+        attenuation_distance: f32,
+        ior: f32,
+        roughness: f32,
+    ) Material {
+        const dist: f32 = @max(attenuation_distance, 1.0e-4);
+        const cr: f32 = clamp(attenuation_color[0], 1.0e-4, 1.0);
+        const cg: f32 = clamp(attenuation_color[1], 1.0e-4, 1.0);
+        const cb: f32 = clamp(attenuation_color[2], 1.0e-4, 1.0);
+        return .{
+            .albedo = vec(cr, cg, cb),
+            .kind = material_dielectric,
+            .roughness = roughness,
+            .ior = ior,
+            .transmission = 1.0,
+            .sigma_a = vec(-@log(cr) / dist, -@log(cg) / dist, -@log(cb) / dist),
+            .has_volume = true,
+        };
+    }
 
     pub fn pack(self: Material) [material_vec4s]Vec {
         return .{
             vec4(self.albedo[0], self.albedo[1], self.albedo[2], _f32(self.kind)),
             vec4(self.emission[0], self.emission[1], self.emission[2], self.roughness),
-            vec4(self.ior, 0.0, 0.0, 0.0),
-            vec4(0.0, 0.0, 0.0, 0.0),
+            vec4(self.ior, self.metallic, self.transmission, 0.0),
+            vec4(self.sigma_a[0], self.sigma_a[1], self.sigma_a[2], if (self.has_volume) 1.0 else 0.0),
+            self.base_color_rect,
+            self.mr_rect,
+            self.emissive_rect,
         };
     }
 };
 
 /// Range-based readback (`requestRange`) avoids allocating a full `Buffers` CPU mirror
-/// (saving 18.4 MB of WASM heap on mobile browsers and 67 MB on native desktop).
+/// (saving WASM heap on mobile browsers and RAM on native desktop).
 pub const config = k.Config{
     .max = max_pixels,
     .workgroup = 64,
@@ -180,16 +311,19 @@ pub const Buffers = struct {
     nodes: [max_node_words]u32,
     /// Raw triangle vertices `(v0, v1, v2)` as 9 `f32` words per triangle.
     prims: [max_tri_words]u32,
-    /// Per-triangle metadata (`word 0`: `prim_id`, `word 1`: `material_id | geom_id << 16`).
-    prim_meta: [max_meta_words]u32,
+    /// Per-triangle metadata (`[0..max_meta_words)`, 8 words/tri: IDs, smooth normals, Q4.11 UVs)
+    /// plus packed RGBA8 2D texture atlas (`[tex_atlas_base .. +tex_atlas_pixels)`).
+    prim_meta: [max_meta_words + tex_atlas_pixels]u32,
     /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
     instances: [max_instance_vec4s]Vec,
-    /// Material table (4 `Vec` per material: albedo/kind, emission/roughness, IOR, pad).
+    /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
     materials: [max_material_vec4s]Vec,
-    /// Linear HDR pixel accumulator (`rgb` radiance sum, `w` = per-pixel sample count).
-    accum: [max_pixels]Vec,
-    /// Tonemapped packed RGBA8 `u32` framebuffer read zero-copy by `DrawComputeImage`.
-    display: [max_pixels]u32,
+    /// Linear HDR pixel accumulator (`[0..max_pixels)`), shared Wavefront float state /
+    /// `denoise_ping` (`[P.wf_vec_base .. +wf_vec_pool)`), and `denoise_pong` (`[P.denoise_pong_base .. +max_pixels)`).
+    accum: [max_pixels + wf_vec_pool + max_pixels]Vec,
+    /// Tonemapped packed RGBA8 framebuffer (`[0..max_pixels)`), Wavefront integer state
+    /// (`[P.wf_u32_base .. +wf_u32_pool)`), and persistent 3-word G-buffer (`[P.gbuf_base .. +max_pixels*3)`).
+    display: [max_pixels + wf_u32_pool + max_pixels * gbuf_u32_stride]u32,
     /// Atomic diagnostic counters (indexed by `stat_*` constants above).
     stats: [stats_word_count]u32,
 };
@@ -274,12 +408,40 @@ pub const Params = extern struct {
 
     /// When `!= 0`, interpolate packed octahedral smooth vertex normals on curved meshes.
     use_smooth_normals: u32 = 1,
-    /// When `!= 0`, apply an edge-preserving 5x5 bilateral denoiser in `tonemapDisplay`.
+    /// When `!= 0`, apply the G-buffer-guided multi-scale SVGF A-Trous wavelet denoiser.
     enable_denoise: u32 = 0,
     /// Thin-lens Depth-of-Field aperture radius in world meters (`0.0` = crisp pinhole).
     dof_aperture: f32 = 0.0,
     /// Thin-lens focal plane distance from camera origin in world meters.
     dof_focus_dist: f32 = 3.5,
+
+    /// Power-of-two minus one telemetry sampling mask (`0` = every pixel exact for tests/parity,
+    /// `63` = 1-in-64 pixels on interactive GPU frames for 64x less L2 atomic contention while
+    /// keeping avg node/tri ratios accurate and still reporting overflow/NaN guards on every pixel).
+    stats_stride_mask: u32 = 0,
+    /// Base `Vec` offset in `Buffers.accum` for Wavefront float scratch & `denoise_ping` (`= max_pixels`).
+    wf_vec_base: u32 = max_pixels,
+    /// Base `u32` offset in `Buffers.display` for Wavefront integer scratch (`= max_pixels`).
+    wf_u32_base: u32 = max_pixels,
+    /// Base `u32` offset in `Buffers.display` for persistent 3-word per-pixel G-buffer.
+    gbuf_base: u32 = default_gbuf_base,
+
+    /// Base `Vec` offset in `Buffers.accum` for `denoise_pong` (`= max_pixels + wf_vec_pool`).
+    denoise_pong_base: u32 = default_denoise_pong_base,
+    /// Current A-Trous wavelet filter stride (`1`, `2`, or `4`).
+    denoise_step: u32 = 1,
+    /// `0` = read `denoise_ping` / write `denoise_pong`; `1` = read `denoise_pong` / write `denoise_ping`.
+    denoise_src_is_pong: u32 = 0,
+    _pad_denoise_0: u32 = 0,
+
+    /// Base `u32` offset in `Buffers.prim_meta` for the packed RGBA8 2D texture atlas.
+    /// Passed via `Params` (like `wf_vec_base`/`gbuf_base`) because SPIR-V shaders compile
+    /// independently of wasm32 vs native host buffer capacities.
+    tex_atlas_base: u32 = tex_atlas_base,
+    /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
+    tex_atlas_width: u32 = tex_atlas_width,
+    _pad_atlas_0: u32 = 0,
+    _pad_atlas_1: u32 = 0,
 };
 
 /// Native Vulkan per-dispatch push constants (`Pipe.runPushed`), used by
@@ -470,14 +632,89 @@ fn loadMaterial(material_id: u32) Material {
     const w0: Vec = b_materials[base + 0];
     const w1: Vec = b_materials[base + 1];
     const w2: Vec = b_materials[base + 2];
-    const kind_u32: u32 = @trunc(clamp(w0[3] + 0.5, 0.0, 3.0));
+    const w3: Vec = b_materials[base + 3];
+    const kind_u32: u32 = @trunc(clamp(w0[3] + 0.5, 0.0, 4.0));
     return .{
         .albedo = vec(w0[0], w0[1], w0[2]),
         .emission = vec(w1[0], w1[1], w1[2]),
         .kind = kind_u32,
         .roughness = w1[3],
         .ior = w2[0],
+        .metallic = w2[1],
+        .transmission = w2[2],
+        .sigma_a = vec(w3[0], w3[1], w3[2]),
+        .has_volume = w3[3] > 0.5,
+        .base_color_rect = b_materials[base + 4],
+        .mr_rect = b_materials[base + 5],
+        .emissive_rect = b_materials[base + 6],
     };
+}
+
+/// Fast, zero-`pow` sRGB `[0..255]` byte -> linear `[0, 1]` float (cubic fit, max error < 5e-4,
+/// bit-identical across CPU, Vulkan SPIR-V, and WebGPU WGSL).
+inline fn srgbByteToLinear(byte_val: u32) f32 {
+    const c: f32 = _f32(byte_val) * (1.0 / 255.0);
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+/// Unpack one RGBA8 `u32` texel from the 2D atlas in `b_prim_meta[tex_atlas_base..]` as RGB `Vec`.
+inline fn unpackAtlasTexel(packed_rgba: u32, is_srgb: bool) Vec {
+    const r_u: u32 = packed_rgba & 0xFF;
+    const g_u: u32 = (packed_rgba >> 8) & 0xFF;
+    const b_u: u32 = (packed_rgba >> 16) & 0xFF;
+    if (is_srgb) {
+        return vec(srgbByteToLinear(r_u), srgbByteToLinear(g_u), srgbByteToLinear(b_u));
+    }
+    return vec(_f32(r_u) * (1.0 / 255.0), _f32(g_u) * (1.0 / 255.0), _f32(b_u) * (1.0 / 255.0));
+}
+
+/// Bilinearly sample a packed RGBA8 tile `rect = (x0, y0, w, h)` from `b_prim_meta[tex_atlas_base..]`
+/// at wrapped texture coordinate `uv`. Clamps bilinear taps strictly inside `[0, w-1] x [0, h-1]`
+/// so adjacent atlas tiles never bleed across borders.
+fn sampleAtlasBilinear(rect: Vec, uv: Vec, is_srgb: bool) Vec {
+    const x0_u: u32 = @trunc(@max(rect[0], 0.0));
+    const y0_u: u32 = @trunc(@max(rect[1], 0.0));
+    const w_f: f32 = @max(rect[2], 1.0);
+    const h_f: f32 = @max(rect[3], 1.0);
+    const w_u: u32 = @trunc(w_f);
+    const h_u: u32 = @trunc(h_f);
+    const max_x: u32 = if (w_u > 1) w_u - 1 else 0;
+    const max_y: u32 = if (h_u > 1) h_u - 1 else 0;
+
+    const u_wrap: f32 = uv[0] - @floor(uv[0]);
+    const v_wrap: f32 = uv[1] - @floor(uv[1]);
+    const fx: f32 = clamp(u_wrap * w_f - 0.5, 0.0, _f32(max_x));
+    const fy: f32 = clamp(v_wrap * h_f - 0.5, 0.0, _f32(max_y));
+    const ix0: u32 = @trunc(fx);
+    const iy0: u32 = @trunc(fy);
+    const ix1: u32 = @min(ix0 + 1, max_x);
+    const iy1: u32 = @min(iy0 + 1, max_y);
+    const tx: f32 = fx - _f32(ix0);
+    const ty: f32 = fy - _f32(iy0);
+
+    const row0: u32 = P.tex_atlas_base + (y0_u + iy0) * P.tex_atlas_width;
+    const row1: u32 = P.tex_atlas_base + (y0_u + iy1) * P.tex_atlas_width;
+    const c00: Vec = unpackAtlasTexel(b_prim_meta[row0 + x0_u + ix0], is_srgb);
+    const c10: Vec = unpackAtlasTexel(b_prim_meta[row0 + x0_u + ix1], is_srgb);
+    const c01: Vec = unpackAtlasTexel(b_prim_meta[row1 + x0_u + ix0], is_srgb);
+    const c11: Vec = unpackAtlasTexel(b_prim_meta[row1 + x0_u + ix1], is_srgb);
+    const top: Vec = c00 + (c10 - c00) * splat(tx);
+    const bot: Vec = c01 + (c11 - c01) * splat(tx);
+    return top + (bot - top) * splat(ty);
+}
+
+/// Interpolate packed Q4.11 vertex UVs at `hit` using barycentrics `(1 - u - v, u, v)`.
+inline fn resolveHitUv(hit: GpuHit) Vec {
+    const meta_base: u32 = hit.tri_index * bvh.tri_meta_words;
+    const packed_ids: u32 = b_prim_meta[meta_base + 1];
+    if ((packed_ids & bvh.tri_meta_uv_bit) == 0) {
+        return vec(0.0, 0.0, 0.0);
+    }
+    const uv0: Vec = bvh.unpackUvQ16(b_prim_meta[meta_base + 5]);
+    const uv1: Vec = bvh.unpackUvQ16(b_prim_meta[meta_base + 6]);
+    const uv2: Vec = bvh.unpackUvQ16(b_prim_meta[meta_base + 7]);
+    const bary_w: f32 = clamp01(1.0 - hit.u - hit.v);
+    return uv0 * splat(bary_w) + uv1 * splat(hit.u) + uv2 * splat(hit.v);
 }
 
 /// Narkowicz (2015) ACES filmic tonemapping curve via `zm.acesFilmic`, clamping
@@ -667,38 +904,125 @@ fn outdoorSkyColor(dir: Vec, sun_dir: Vec) Vec {
     return sky_color + vec(1.0, 0.94, 0.80) * splat(sun_glow);
 }
 
-/// Warp-uniform dynamic slab dispatcher: keeps both fast and Embree robust slab
-/// tests compiled once per shader module instead of multiplying traversal loops by 3.
-/// Because `mode` comes from uniform `P.robust_mode`, every lane in a GPU warp takes
-/// the exact same branch with zero divergence.
+/// Studio photography softbox cyclorama environment (`light_studio`): dark charcoal
+/// gradient with a warm key softbox, cool rim softbox, and overhead fill strip so curved
+/// armor, copper, and Beer-Lambert glass show crisp studio reflections and deep contrast.
+fn studioSkyColor(dir: Vec, key_dir: Vec, include_key_box: bool) Vec {
+    const elev: f32 = clamp01(dir[1] * 0.5 + 0.5);
+    const lower_bg: Vec = vec(0.045, 0.048, 0.058);
+    const upper_bg: Vec = vec(0.11, 0.135, 0.185);
+    var col: Vec = lerp(lower_bg, upper_bg, elev);
+
+    // Subtle cool rim softbox on the opposite upper-left-back hemisphere.
+    const rim_dir: Vec = normalize3(vec(-0.72, 0.54, -0.44));
+    const rim_dot: f32 = clamp01(dot3(dir, rim_dir));
+    const rim_box: f32 = pow(rim_dot, 14.0) * 1.85;
+    col = col + vec(0.68, 0.82, 1.0) * splat(rim_box);
+
+    // Overhead soft fill strip for clean metallic/glass top-edge separation.
+    const top_dot: f32 = clamp01(dir[1]);
+    col = col + vec(0.42, 0.44, 0.48) * splat(pow(top_dot, 8.0) * 0.75);
+
+    if (include_key_box) {
+        const key_dot: f32 = clamp01(dot3(dir, normalize3(key_dir)));
+        const key_box: f32 = pow(key_dot, 22.0) * 3.8 + pow(key_dot, 128.0) * 4.5;
+        col = col + vec(1.0, 0.92, 0.80) * splat(key_box);
+    }
+    return col;
+}
+
+/// Sentinel returned by `intersectSlabDynamic` on a box miss (strictly less than
+/// any finite `ray.t_near > -1e30`), avoiding `?f32` optional-struct `undef`s in WGSL.
+const slab_miss_t: f32 = -1.0e30;
+
+/// Lean 6-`Vec` GPU slab traversal state without `WoopPrecalc`, freeing 6 live
+/// scalar registers across every BVH loop branch and skipping all Woop shear setup
+/// for Pluecker and Moeller rays while keeping initialization 100% branchless.
+const GpuSlabRay = struct {
+    origin: Vec,
+    dir: Vec,
+    inv_dir: Vec,
+    neg_origin_times_inv_dir: Vec,
+    robust_inv_dir_near: Vec,
+    robust_inv_dir_far: Vec,
+
+    fn init(ray: bvh.TraceRay) GpuSlabRay {
+        const inv_dir: Vec = bvh.rcpSafe(ray.dir);
+        const near_scale: f32 = 1.0 - 3.0 * bvh.f32_ulp;
+        const far_scale: f32 = 1.0 + 3.0 * bvh.f32_ulp;
+        return .{
+            .origin = ray.origin,
+            .dir = ray.dir,
+            .inv_dir = inv_dir,
+            .neg_origin_times_inv_dir = -(ray.origin * inv_dir),
+            .robust_inv_dir_near = inv_dir * splat(near_scale),
+            .robust_inv_dir_far = inv_dir * splat(far_scale),
+        };
+    }
+};
+
+/// Single-hop GPU slab intersection matching `bvh.intersectSlabFast` and
+/// `bvh.intersectSlabRobust` bit-for-bit. Returns `t_enter >= t_near` on hit or
+/// `slab_miss_t` on miss using branchless `vec4<f32>` SIMD arithmetic (zero scalar
+/// per-axis branches, zero `phi`s, zero `?f32` optional-struct `undef`s).
 fn intersectSlabDynamic(
     mode: bvh.RobustMode,
-    trav: bvh.TravRay,
+    trav: GpuSlabRay,
     box: bvh.Bounds3,
     t_near: f32,
     t_far: f32,
-) ?f32 {
+) f32 {
     if (mode == .fast_moeller) {
-        return bvh.intersectSlabFast(trav, box.lower, box.upper, t_near, t_far);
+        const slab_t_lower: Vec = box.lower * trav.inv_dir + trav.neg_origin_times_inv_dir;
+        const slab_t_upper: Vec = box.upper * trav.inv_dir + trav.neg_origin_times_inv_dir;
+        const axis_t_enter: Vec = min(slab_t_lower, slab_t_upper);
+        const axis_t_exit: Vec = max(slab_t_lower, slab_t_upper);
+        const t_enter: f32 = @max(t_near, @max(axis_t_enter[0], @max(axis_t_enter[1], axis_t_enter[2])));
+        const t_exit: f32 = @min(t_far, @min(axis_t_exit[0], @min(axis_t_exit[1], axis_t_exit[2])));
+        return if (t_enter <= t_exit) t_enter else slab_miss_t;
     }
-    return bvh.intersectSlabRobust(trav, box.lower, box.upper, t_near, t_far);
+
+    const d_lo: Vec = box.lower - trav.origin;
+    const d_hi: Vec = box.upper - trav.origin;
+    const axis_enter: Vec = min(d_lo * trav.robust_inv_dir_near, d_hi * trav.robust_inv_dir_near);
+    const axis_exit: Vec = max(d_lo * trav.robust_inv_dir_far, d_hi * trav.robust_inv_dir_far);
+
+    // Exact analytic handling when `dir[axis] == 0.0` (parallel to a slab face or flat box):
+    // inside `[lower, upper]` contributes `[t_near, t_far]`; outside forces `t_enter > t_exit`.
+    var t_enter: f32 = t_near;
+    var t_exit: f32 = t_far;
+    const miss_enter: f32 = t_far + 1.0;
+    const miss_exit: f32 = t_near - 1.0;
+    inline for (bvh.Axis.all) |axis| {
+        const zero_dir: bool = axis.get(trav.dir) == 0.0;
+        const en: f32 = if (zero_dir)
+            (if (axis.get(d_lo) > 0.0) miss_enter else t_near)
+        else
+            axis.get(axis_enter);
+        const ex: f32 = if (zero_dir)
+            (if (axis.get(d_hi) < 0.0) miss_exit else t_far)
+        else
+            axis.get(axis_exit);
+        t_enter = @max(t_enter, en);
+        t_exit = @min(t_exit, ex);
+    }
+    return if (t_enter <= t_exit) t_enter else slab_miss_t;
 }
 
 /// Warp-uniform dynamic triangle intersector: compiles each of the three intersectors
 /// (Moeller-Trumbore, Embree Modified Pluecker, and Woop watertight) exactly ONCE per
-/// shader module and applies optional backface culling via a single uniform check on
-/// `dot3(hit.geom_normal, ray.dir)`. Eliminates 12-way `(query x mode x cull)` shader bloat.
+/// shader module, computing `WoopPrecalc` strictly inside `.robust_woop` so Pluecker
+/// and Moeller rays pay zero Woop shear setup, and applying backface culling uniformly.
 fn intersectTriangleDynamic(
     mode: bvh.RobustMode,
     cull: bvh.BackfaceCull,
     ray: bvh.TraceRay,
-    woop_pre: bvh.WoopPrecalc,
     verts: bvh.TriVerts,
 ) ?bvh.TriHit {
     const maybe_hit: ?bvh.TriHit = switch (mode) {
         .fast_moeller => bvh.intersectTriangleMoeller(.none, ray, verts),
         .robust_pluecker => bvh.intersectTrianglePluecker(.none, ray, verts),
-        .robust_woop => bvh.intersectTriangleWoop(.none, ray, woop_pre, verts),
+        .robust_woop => bvh.intersectTriangleWoop(.none, ray, bvh.WoopPrecalc.init(ray.dir), verts),
     };
     if (maybe_hit) |tri_hit| {
         if (cull == .cull_back and dot3(tri_hit.geom_normal, ray.dir) >= 0.0) {
@@ -711,9 +1035,9 @@ fn intersectTriangleDynamic(
 
 /// Iterative, zero-recursion, zero-`break`/zero-`continue` GPU `BVH2` traversal
 /// supporting both single-level meshes (`tlas_enabled == false`) and two-level
-/// TLAS + shared BLAS instancing (`tlas_enabled == true`), taking warp-uniform
-/// `query_kind` (`.closest` vs `.occluded`), `mode`, and `cull` at runtime so each
-/// shader module emits a single compact traversal body.
+/// TLAS + shared BLAS instancing (`tlas_enabled == true`), comptime-specialized
+/// on `query_kind` (`.closest` vs `.occluded`) with warp-uniform runtime `mode`
+/// and `cull` so `wfTraceBvh2` and `wfShadowBvh2` each stay lean and optimal.
 ///
 /// Uses the exact same pure-`f32` slab, triangle, and affine ray/normal math
 /// from `bvtree.zig` as the CPU oracle:
@@ -726,7 +1050,7 @@ fn intersectTriangleDynamic(
 ///     next (LIFO) and prunes deferred entries whenever `entry_dist > ray.t_far`.
 ///   - For `.occluded` (shadow rays), skips sorting and terminates on first hit.
 pub fn traceBvh2Gpu(
-    query_kind: bvh.QueryKind,
+    comptime query_kind: bvh.QueryKind,
     mode: bvh.RobustMode,
     cull: bvh.BackfaceCull,
     root_idx: u32,
@@ -736,43 +1060,32 @@ pub fn traceBvh2Gpu(
     ray_in: bvh.TraceRay,
 ) GpuHit {
     var result: GpuHit = .{};
-    if (node_count == 0) {
-        return result;
-    }
-
-    const is_occluded: bool = query_kind == .occluded;
+    const is_occluded: bool = comptime (query_kind == .occluded);
     var world_ray: bvh.TraceRay = ray_in;
-    const world_trav: bvh.TravRay = .init(world_ray);
+    var ray: bvh.TraceRay = world_ray;
+    var trav: GpuSlabRay = .init(world_ray);
 
     var stack_node: [gpu_stack_capacity]u32 = undefined;
     var stack_dist: [gpu_stack_capacity]f32 = undefined;
     var stack_top: u32 = 0;
 
-    // Quick root slab test before entering the traversal loop.
-    const root_node: bvh.Bvh2Node = loadBvh2Node(root_idx);
-    if (intersectSlabDynamic(mode, world_trav, root_node.bounds(), world_ray.t_near, world_ray.t_far)) |root_enter| {
-        stack_node[0] = root_idx;
-        stack_dist[0] = root_enter;
-        stack_top = 1;
-    } else {
-        result.node_steps = 1;
-        return result;
+    // Quick root slab test before entering the traversal loop (single-exit, no early returns).
+    if (node_count > 0) {
+        const root_node: bvh.Bvh2Node = loadBvh2Node(root_idx);
+        const root_enter: f32 = intersectSlabDynamic(mode, trav, root_node.bounds(), world_ray.t_near, world_ray.t_far);
+        if (root_enter >= world_ray.t_near) {
+            stack_node[0] = root_idx;
+            stack_dist[0] = root_enter;
+            stack_top = 1;
+        } else {
+            result.node_steps = 1;
+        }
     }
 
-    var ray: bvh.TraceRay = world_ray;
-    var trav: bvh.TravRay = world_trav;
     var in_blas: bool = !tlas_enabled;
     var active_has_inst: bool = false;
     var active_inst_idx: u32 = bvh.invalid_id;
     var tlas_stack_mark: u32 = 0;
-    var active_inst: bvh.GpuInstance = .{
-        .world_to_obj = bvh.Affine3.identity,
-        .blas_root_node = bvh.invalid_id,
-        .material_override = 0,
-        .instance_id = bvh.invalid_id,
-        .mask = bvh.default_instance_mask,
-        .det_sign = 1.0,
-    };
     var pending_inst_next: u32 = 0;
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
@@ -782,7 +1095,10 @@ pub fn traceBvh2Gpu(
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
-            const inst_still_closer: bool = is_occluded or (pending_inst_dist <= world_ray.t_far);
+            const inst_still_closer: bool = if (comptime is_occluded)
+                true
+            else
+                (pending_inst_dist <= world_ray.t_far);
 
             if (!inst_still_closer) {
                 pending_inst_next = pending_inst_end;
@@ -790,15 +1106,21 @@ pub fn traceBvh2Gpu(
                 const inst: bvh.GpuInstance = loadGpuInstance(inst_idx);
                 if ((inst.mask & ray_mask) != 0 and inst.blas_root_node != bvh.invalid_id) {
                     const obj_ray: bvh.TraceRay = inst.world_to_obj.transformRay(world_ray);
-                    const obj_trav: bvh.TravRay = .init(obj_ray);
+                    const obj_trav: GpuSlabRay = .init(obj_ray);
                     const blas_root_box: bvh.Bounds3 = loadBvh2Node(inst.blas_root_node).bounds();
-                    if (intersectSlabDynamic(mode, obj_trav, blas_root_box, obj_ray.t_near, obj_ray.t_far)) |blas_t| {
+                    const blas_t: f32 = intersectSlabDynamic(
+                        mode,
+                        obj_trav,
+                        blas_root_box,
+                        obj_ray.t_near,
+                        obj_ray.t_far,
+                    );
+                    if (blas_t >= obj_ray.t_near) {
                         if (stack_top < gpu_stack_capacity) {
                             tlas_stack_mark = stack_top;
                             in_blas = true;
                             active_has_inst = true;
                             active_inst_idx = inst_idx;
-                            active_inst = inst;
                             ray = obj_ray;
                             trav = obj_trav;
                             stack_node[stack_top] = inst.blas_root_node;
@@ -814,7 +1136,7 @@ pub fn traceBvh2Gpu(
             stack_top -= 1;
             const entry_node_idx: u32 = stack_node[stack_top];
             const entry_dist: f32 = stack_dist[stack_top];
-            const still_closer: bool = is_occluded or (entry_dist <= ray.t_far);
+            const still_closer: bool = if (comptime is_occluded) true else (entry_dist <= ray.t_far);
 
             if (still_closer) {
                 result.node_steps += 1;
@@ -834,28 +1156,33 @@ pub fn traceBvh2Gpu(
                             result.tri_tests += 1;
                             const tri_idx: u32 = first_prim + leaf_offset;
                             const verts: bvh.TriVerts = loadTriVerts(tri_idx);
-                            if (intersectTriangleDynamic(mode, cull, ray, trav.woop, verts)) |tri_hit| {
+                            if (intersectTriangleDynamic(mode, cull, ray, verts)) |tri_hit| {
                                 result.hit = true;
-                                result.t = tri_hit.t;
-                                result.u = tri_hit.u;
-                                result.v = tri_hit.v;
-                                result.geom_normal = if (active_has_inst)
-                                    bvh.Affine3.transformNormalFromInverse(
-                                        active_inst.world_to_obj,
-                                        tri_hit.geom_normal,
-                                        active_inst.det_sign,
-                                    )
-                                else
-                                    tri_hit.geom_normal;
-                                result.tri_index = tri_idx;
-                                result.instance_idx = if (active_has_inst) active_inst_idx else bvh.invalid_id;
-                                result.instance_id = if (active_has_inst) active_inst.instance_id else bvh.invalid_id;
-                                result.material_override = if (active_has_inst) active_inst.material_override else 0;
-                                if (is_occluded) {
+                                if (comptime is_occluded) {
                                     stack_top = 0;
                                     pending_inst_next = pending_inst_end;
                                     stop_leaf = true;
                                 } else {
+                                    result.t = tri_hit.t;
+                                    result.u = tri_hit.u;
+                                    result.v = tri_hit.v;
+                                    result.tri_index = tri_idx;
+                                    if (active_has_inst) {
+                                        const hit_inst: bvh.GpuInstance = loadGpuInstance(active_inst_idx);
+                                        result.geom_normal = bvh.Affine3.transformNormalFromInverse(
+                                            hit_inst.world_to_obj,
+                                            tri_hit.geom_normal,
+                                            hit_inst.det_sign,
+                                        );
+                                        result.instance_idx = active_inst_idx;
+                                        result.instance_id = hit_inst.instance_id;
+                                        result.material_override = hit_inst.material_override;
+                                    } else {
+                                        result.geom_normal = tri_hit.geom_normal;
+                                        result.instance_idx = bvh.invalid_id;
+                                        result.instance_id = bvh.invalid_id;
+                                        result.material_override = 0;
+                                    }
                                     ray.t_far = tri_hit.t;
                                 }
                             }
@@ -867,15 +1194,13 @@ pub fn traceBvh2Gpu(
                     const right_idx: u32 = left_idx + 1;
                     const left_box: bvh.Bounds3 = loadBvh2Node(left_idx).bounds();
                     const right_box: bvh.Bounds3 = loadBvh2Node(right_idx).bounds();
-                    const hit_left: ?f32 = intersectSlabDynamic(mode, trav, left_box, ray.t_near, ray.t_far);
-                    const hit_right: ?f32 = intersectSlabDynamic(mode, trav, right_box, ray.t_near, ray.t_far);
+                    const left_t: f32 = intersectSlabDynamic(mode, trav, left_box, ray.t_near, ray.t_far);
+                    const right_t: f32 = intersectSlabDynamic(mode, trav, right_box, ray.t_near, ray.t_far);
 
-                    const left_ok: bool = hit_left != null;
-                    const right_ok: bool = hit_right != null;
+                    const left_ok: bool = left_t >= ray.t_near;
+                    const right_ok: bool = right_t >= ray.t_near;
                     if (left_ok and right_ok) {
-                        const left_t: f32 = hit_left.?;
-                        const right_t: f32 = hit_right.?;
-                        const right_is_nearer: bool = !is_occluded and (right_t < left_t);
+                        const right_is_nearer: bool = if (comptime is_occluded) false else (right_t < left_t);
                         const near_child: u32 = if (right_is_nearer) right_idx else left_idx;
                         const near_t: f32 = if (right_is_nearer) right_t else left_t;
                         const far_child: u32 = if (right_is_nearer) left_idx else right_idx;
@@ -893,7 +1218,7 @@ pub fn traceBvh2Gpu(
                     } else if (left_ok) {
                         if (stack_top < gpu_stack_capacity) {
                             stack_node[stack_top] = left_idx;
-                            stack_dist[stack_top] = hit_left.?;
+                            stack_dist[stack_top] = left_t;
                             stack_top += 1;
                         } else {
                             result.stack_overflows += 1;
@@ -901,7 +1226,7 @@ pub fn traceBvh2Gpu(
                     } else if (right_ok) {
                         if (stack_top < gpu_stack_capacity) {
                             stack_node[stack_top] = right_idx;
-                            stack_dist[stack_top] = hit_right.?;
+                            stack_dist[stack_top] = right_t;
                             stack_top += 1;
                         } else {
                             result.stack_overflows += 1;
@@ -916,7 +1241,7 @@ pub fn traceBvh2Gpu(
                 active_inst_idx = bvh.invalid_id;
                 world_ray.t_far = ray.t_far;
                 ray = world_ray;
-                trav = world_trav;
+                trav = GpuSlabRay.init(world_ray);
             }
         }
 
@@ -928,9 +1253,9 @@ pub fn traceBvh2Gpu(
 
 /// Iterative, zero-recursion, zero-`break`/zero-`continue` GPU `QBVH8` traversal
 /// supporting both single-level meshes (`tlas_enabled == false`) and two-level
-/// TLAS + shared BLAS instancing (`tlas_enabled == true`), taking warp-uniform
-/// `query_kind` (`.closest` vs `.occluded`), `mode`, and `cull` at runtime so
-/// `renderQbvh8` emits a single compact traversal function.
+/// TLAS + shared BLAS instancing (`tlas_enabled == true`), comptime-specialized
+/// on `query_kind` (`.closest` vs `.occluded`) with warp-uniform runtime `mode`
+/// and `cull` so `wfTraceQbvh8` and `wfShadowQbvh8` each stay compact and optimal.
 ///
 /// Uses one unified stack (`gpu_stack_capacity` entries) holding both internal
 /// `QBVH8` node indices and encoded leaf ranges (`bit 31 = 1 | item_count << 28 | first_item`):
@@ -945,7 +1270,7 @@ pub fn traceBvh2Gpu(
 ///   - For `.occluded` (shadow rays), pushes hit slots in reverse order so slot 0
 ///     (densest subtree) pops first, and short-circuits on the first triangle hit.
 pub fn traceQbvh8Gpu(
-    query_kind: bvh.QueryKind,
+    comptime query_kind: bvh.QueryKind,
     mode: bvh.RobustMode,
     cull: bvh.BackfaceCull,
     root_idx: u32,
@@ -955,44 +1280,37 @@ pub fn traceQbvh8Gpu(
     ray_in: bvh.TraceRay,
 ) GpuHit {
     var result: GpuHit = .{};
-    if (node_count == 0) {
-        return result;
-    }
-
-    const is_occluded: bool = query_kind == .occluded;
+    const is_occluded: bool = comptime (query_kind == .occluded);
     var world_ray: bvh.TraceRay = ray_in;
-    const world_trav: bvh.TravRay = .init(world_ray);
     var ray: bvh.TraceRay = world_ray;
-    var trav: bvh.TravRay = world_trav;
+    var trav: GpuSlabRay = .init(world_ray);
 
     var stack_entry: [gpu_stack_capacity]u32 = undefined;
     var stack_dist: [gpu_stack_capacity]f32 = undefined;
-    var stack_top: u32 = 1;
-    stack_entry[0] = root_idx;
-    stack_dist[0] = world_ray.t_near;
+    var stack_top: u32 = 0;
+    if (node_count > 0) {
+        stack_entry[0] = root_idx;
+        stack_dist[0] = world_ray.t_near;
+        stack_top = 1;
+    }
 
     var in_blas: bool = !tlas_enabled;
     var active_has_inst: bool = false;
     var active_inst_idx: u32 = bvh.invalid_id;
     var tlas_stack_mark: u32 = 0;
-    var active_inst: bvh.GpuInstance = .{
-        .world_to_obj = bvh.Affine3.identity,
-        .blas_root_node = bvh.invalid_id,
-        .material_override = 0,
-        .instance_id = bvh.invalid_id,
-        .mask = bvh.default_instance_mask,
-        .det_sign = 1.0,
-    };
     var pending_inst_next: u32 = 0;
     var pending_inst_end: u32 = 0;
     var pending_inst_dist: f32 = 0.0;
 
-    var keep_traversing: bool = true;
+    var keep_traversing: bool = stack_top > 0;
     while (keep_traversing) {
         if (!in_blas and pending_inst_next < pending_inst_end) {
             const inst_idx: u32 = pending_inst_next;
             pending_inst_next += 1;
-            const inst_still_closer: bool = is_occluded or (pending_inst_dist <= world_ray.t_far);
+            const inst_still_closer: bool = if (comptime is_occluded)
+                true
+            else
+                (pending_inst_dist <= world_ray.t_far);
 
             if (!inst_still_closer) {
                 pending_inst_next = pending_inst_end;
@@ -1000,13 +1318,12 @@ pub fn traceQbvh8Gpu(
                 const inst: bvh.GpuInstance = loadGpuInstance(inst_idx);
                 if ((inst.mask & ray_mask) != 0 and inst.blas_root_node != bvh.invalid_id) {
                     const obj_ray: bvh.TraceRay = inst.world_to_obj.transformRay(world_ray);
-                    const obj_trav: bvh.TravRay = .init(obj_ray);
+                    const obj_trav: GpuSlabRay = .init(obj_ray);
                     if (stack_top < gpu_stack_capacity) {
                         tlas_stack_mark = stack_top;
                         in_blas = true;
                         active_has_inst = true;
                         active_inst_idx = inst_idx;
-                        active_inst = inst;
                         ray = obj_ray;
                         trav = obj_trav;
                         stack_entry[stack_top] = inst.blas_root_node;
@@ -1021,7 +1338,7 @@ pub fn traceQbvh8Gpu(
             stack_top -= 1;
             const entry: u32 = stack_entry[stack_top];
             const entry_dist: f32 = stack_dist[stack_top];
-            const still_closer: bool = is_occluded or (entry_dist <= ray.t_far);
+            const still_closer: bool = if (comptime is_occluded) true else (entry_dist <= ray.t_far);
 
             if (still_closer) {
                 if ((entry & bvh.qbvh8_stack_leaf_bit) != 0) {
@@ -1038,28 +1355,33 @@ pub fn traceQbvh8Gpu(
                             result.tri_tests += 1;
                             const tri_idx: u32 = first_item + leaf_offset;
                             const verts: bvh.TriVerts = loadTriVerts(tri_idx);
-                            if (intersectTriangleDynamic(mode, cull, ray, trav.woop, verts)) |tri_hit| {
+                            if (intersectTriangleDynamic(mode, cull, ray, verts)) |tri_hit| {
                                 result.hit = true;
-                                result.t = tri_hit.t;
-                                result.u = tri_hit.u;
-                                result.v = tri_hit.v;
-                                result.geom_normal = if (active_has_inst)
-                                    bvh.Affine3.transformNormalFromInverse(
-                                        active_inst.world_to_obj,
-                                        tri_hit.geom_normal,
-                                        active_inst.det_sign,
-                                    )
-                                else
-                                    tri_hit.geom_normal;
-                                result.tri_index = tri_idx;
-                                result.instance_idx = if (active_has_inst) active_inst_idx else bvh.invalid_id;
-                                result.instance_id = if (active_has_inst) active_inst.instance_id else bvh.invalid_id;
-                                result.material_override = if (active_has_inst) active_inst.material_override else 0;
-                                if (is_occluded) {
+                                if (comptime is_occluded) {
                                     stack_top = 0;
                                     pending_inst_next = pending_inst_end;
                                     stop_leaf = true;
                                 } else {
+                                    result.t = tri_hit.t;
+                                    result.u = tri_hit.u;
+                                    result.v = tri_hit.v;
+                                    result.tri_index = tri_idx;
+                                    if (active_has_inst) {
+                                        const hit_inst: bvh.GpuInstance = loadGpuInstance(active_inst_idx);
+                                        result.geom_normal = bvh.Affine3.transformNormalFromInverse(
+                                            hit_inst.world_to_obj,
+                                            tri_hit.geom_normal,
+                                            hit_inst.det_sign,
+                                        );
+                                        result.instance_idx = active_inst_idx;
+                                        result.instance_id = hit_inst.instance_id;
+                                        result.material_override = hit_inst.material_override;
+                                    } else {
+                                        result.geom_normal = tri_hit.geom_normal;
+                                        result.instance_idx = bvh.invalid_id;
+                                        result.instance_id = bvh.invalid_id;
+                                        result.material_override = 0;
+                                    }
                                     ray.t_far = tri_hit.t;
                                 }
                             }
@@ -1079,7 +1401,8 @@ pub fn traceQbvh8Gpu(
                         const meta: u32 = node.slotMeta(slot);
                         if (meta != bvh.qbvh8_meta_empty) {
                             const child_box: bvh.Bounds3 = node.slotBounds(slot);
-                            if (intersectSlabDynamic(mode, trav, child_box, ray.t_near, ray.t_far)) |t_enter| {
+                            const t_enter: f32 = intersectSlabDynamic(mode, trav, child_box, ray.t_near, ray.t_far);
+                            if (t_enter >= ray.t_near) {
                                 if (bvh.isQbvh8LeafMeta(meta)) {
                                     const first_item: u32 = node.tri_base_idx + bvh.qbvh8LeafPrimOffset(meta);
                                     const item_count: u32 = bvh.qbvh8LeafPrimCount(meta);
@@ -1096,7 +1419,7 @@ pub fn traceQbvh8Gpu(
                     }
 
                     if (hit_count > 0) {
-                        if (!is_occluded) {
+                        if (comptime !is_occluded) {
                             // Insertion-sort descending by `t_enter` (farthest pushed first, nearest popped first).
                             var sort_i: u32 = 1;
                             while (sort_i < hit_count) : (sort_i += 1) {
@@ -1151,7 +1474,7 @@ pub fn traceQbvh8Gpu(
                 active_inst_idx = bvh.invalid_id;
                 world_ray.t_far = ray.t_far;
                 ray = world_ray;
-                trav = world_trav;
+                trav = GpuSlabRay.init(world_ray);
             }
         }
 
@@ -1161,63 +1484,137 @@ pub fn traceQbvh8Gpu(
     return result;
 }
 
-inline fn traceRayFormat(
-    comptime node_format: bvh.NodeFormat,
-    query_kind: bvh.QueryKind,
+/// Loop-invariant traversal settings hoisted once from `Params` before the path
+/// or direct loop so `dispatchTrace` performs zero uniform-buffer reads per bounce.
+const TraceConfig = struct {
+    root_idx: u32,
+    node_count: u32,
+    tlas_enabled: bool,
     mode: bvh.RobustMode,
-    cull: bvh.BackfaceCull,
+    cull_primary: bvh.BackfaceCull,
+
+    inline fn load() TraceConfig {
+        return .{
+            .root_idx = P.tlas_root,
+            .node_count = P.node_count,
+            .tlas_enabled = P.tlas_enabled != 0,
+            .mode = if (P.robust_mode == 0)
+                .fast_moeller
+            else if (P.robust_mode == 2)
+                .robust_woop
+            else
+                .robust_pluecker,
+            .cull_primary = if (P.use_backface_cull != 0) .cull_back else .none,
+        };
+    }
+};
+
+/// Comptime-specialized dispatch wrapper around `traceBvh2Gpu` and `traceQbvh8Gpu`:
+/// specializes on both `node_format` (`.bvh2` vs `.qbvh8`) and `query_kind`
+/// (`.closest` vs `.occluded`), passing warp-uniform `mode` and `cull` at runtime.
+inline fn dispatchTrace(
+    comptime node_format: bvh.NodeFormat,
+    comptime query_kind: bvh.QueryKind,
+    cfg: TraceConfig,
     ray: bvh.TraceRay,
 ) GpuHit {
-    const tlas_enabled: bool = P.tlas_enabled != 0;
+    // Shadow rays always test both sides so thin single-sided walls cast shadows.
+    const cull: bvh.BackfaceCull = if (comptime query_kind == .closest) cfg.cull_primary else .none;
     return switch (node_format) {
         .bvh2 => traceBvh2Gpu(
             query_kind,
-            mode,
+            cfg.mode,
             cull,
-            P.tlas_root,
-            P.node_count,
-            tlas_enabled,
+            cfg.root_idx,
+            cfg.node_count,
+            cfg.tlas_enabled,
             bvh.default_instance_mask,
             ray,
         ),
         .qbvh8 => traceQbvh8Gpu(
             query_kind,
-            mode,
+            cfg.mode,
             cull,
-            P.tlas_root,
-            P.node_count,
-            tlas_enabled,
+            cfg.root_idx,
+            cfg.node_count,
+            cfg.tlas_enabled,
             bvh.default_instance_mask,
             ray,
         ),
     };
 }
 
-/// Uniform-driven dispatch wrapper around `traceBvh2Gpu` and `traceQbvh8Gpu`:
-/// specializes at `comptime` on `node_format` (`.bvh2` vs `.qbvh8`) while passing
-/// warp-uniform `query_kind`, `mode`, and `cull` at runtime. Emits exactly ONE
-/// traversal function per shader module with zero SIMD lane divergence.
-fn dispatchTrace(
-    comptime node_format: bvh.NodeFormat,
-    query_kind: bvh.QueryKind,
-    ray: bvh.TraceRay,
-) GpuHit {
-    // Shadow rays always test both sides so thin single-sided walls cast shadows.
-    const cull: bvh.BackfaceCull = if ((query_kind == .closest) and (P.use_backface_cull != 0))
-        .cull_back
-    else
-        .none;
-    const mode: bvh.RobustMode = if (P.robust_mode == 0)
-        .fast_moeller
-    else if (P.robust_mode == 2)
-        .robust_woop
-    else
-        .robust_pluecker;
-    return traceRayFormat(node_format, query_kind, mode, cull, ray);
+/// Per-pixel telemetry accumulated in local registers across all path bounces and
+/// shadow rays, then flushed ONCE per pixel via `flushPixelStats` (zero global
+/// atomics inside the path/shadow inner loops, zero workgroup barriers, and zero
+/// aggregate struct returns across WGSL functions for Adreno 7xx compatibility).
+const PixelStats = struct {
+    rays: u32 = 0,
+    node_steps: u32 = 0,
+    tri_tests: u32 = 0,
+    shadow_rays: u32 = 0,
+    stack_overflows: u32 = 0,
+    hits: u32 = 0,
+    max_node_steps: u32 = 0,
+    max_tri_tests: u32 = 0,
+
+    inline fn recordPrimary(self: *PixelStats, hit: GpuHit) void {
+        self.rays += 1;
+        self.node_steps += hit.node_steps;
+        self.tri_tests += hit.tri_tests;
+        self.stack_overflows += hit.stack_overflows;
+        self.max_node_steps = @max(self.max_node_steps, hit.node_steps);
+        self.max_tri_tests = @max(self.max_tri_tests, hit.tri_tests);
+    }
+
+    inline fn recordShadow(self: *PixelStats, occ: GpuHit) void {
+        self.shadow_rays += 1;
+        self.node_steps += occ.node_steps;
+        self.tri_tests += occ.tri_tests;
+        self.stack_overflows += occ.stack_overflows;
+        self.max_node_steps = @max(self.max_node_steps, occ.node_steps);
+        self.max_tri_tests = @max(self.max_tri_tests, occ.tri_tests);
+    }
+};
+
+/// Emit one batched global atomic update for a pixel's register-accumulated
+/// `PixelStats`: `stack_overflows` always flushes unconditionally across 100%
+/// of pixels, while the remaining telemetry counters sample pixels matching
+/// `((pixel_x ^ (pixel_y *% 17)) & P.stats_stride_mask) == 0` so interactive
+/// mobile GPU frames slash L2 atomic contention on `b_stats` by up to 64x
+/// while preserving exact unbiased `avgNodeSteps`/`avgTriTests` ratios.
+inline fn flushPixelStats(stats: PixelStats, pixel_x: u32, pixel_y: u32) void {
+    if (stats.stack_overflows > 0) {
+        _ = k.atomicAdd(b_stats, stat_stack_overflows, stats.stack_overflows);
+    }
+    const sample_hash: u32 = pixel_x ^ (pixel_y *% 17);
+    if ((sample_hash & P.stats_stride_mask) == 0) {
+        if (stats.rays > 0) {
+            _ = k.atomicAdd(b_stats, stat_rays, stats.rays);
+        }
+        if (stats.node_steps > 0) {
+            _ = k.atomicAdd(b_stats, stat_node_steps, stats.node_steps);
+        }
+        if (stats.tri_tests > 0) {
+            _ = k.atomicAdd(b_stats, stat_tri_tests, stats.tri_tests);
+        }
+        if (stats.shadow_rays > 0) {
+            _ = k.atomicAdd(b_stats, stat_shadow_rays, stats.shadow_rays);
+        }
+        if (stats.hits > 0) {
+            _ = k.atomicAdd(b_stats, stat_hits, stats.hits);
+        }
+        if (stats.max_node_steps > 0) {
+            _ = k.atomicMax(b_stats, stat_max_node_steps, stats.max_node_steps);
+        }
+        if (stats.max_tri_tests > 0) {
+            _ = k.atomicMax(b_stats, stat_max_tri_tests, stats.max_tri_tests);
+        }
+    }
 }
 
-/// Sanitize one radiance sample against `NaN`, `Inf`, and negative values (counting
-/// violations in `stat_nan_guards`), then apply optional firefly clamping.
+/// Sanitize one radiance sample against `NaN`, `Inf`, and negative values (recording
+/// rare violations into `b_stats[stat_nan_guards]`), then apply optional firefly clamping.
 inline fn sanitizeSampleRadiance(raw_radiance: Vec, firefly_clamp: f32) Vec {
     const r_ok: bool = isValidRadianceChannel(raw_radiance[0]);
     const g_ok: bool = isValidRadianceChannel(raw_radiance[1]);
@@ -1267,7 +1664,7 @@ inline fn accumulatePixel(pixel_index: u32, raw_radiance: Vec) void {
 /// accumulate analytic sky + floor checkerboard radiance into `b_accum`.
 pub fn renderTestPattern(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
-    if (id >= tile_pixel_count) {
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
         return;
     }
 
@@ -1275,8 +1672,7 @@ pub fn renderTestPattern(id: u32) void {
     const local_y: u32 = id / P.tile_width;
     const pixel_x: u32 = P.tile_x + local_x;
     const pixel_y: u32 = P.tile_y + local_y;
-    const in_bounds: bool = pixel_x < P.width and pixel_y < P.height;
-    if (!in_bounds) {
+    if (pixel_x >= P.width or pixel_y >= P.height) {
         return;
     }
 
@@ -1289,13 +1685,6 @@ pub fn renderTestPattern(id: u32) void {
     accumulatePixel(pixel_index, radiance);
     _ = k.atomicAdd(b_stats, stat_rays, 1);
 }
-
-/// Per-sample output of `tracePathSample`: radiance plus peak single-ray traversal load.
-const PathSampleResult = struct {
-    radiance: Vec,
-    max_node_steps: u32,
-    max_tri_tests: u32,
-};
 
 /// Geometric and shading normal pair resolved at a triangle hit.
 /// Keeping `geom_ff` (face-forward flat triangle normal) separate from `shade_n`
@@ -1354,7 +1743,8 @@ fn resolveHitNormals(hit: GpuHit, ray_dir: Vec) HitNormals {
 
 /// Zero-trig uniform 2D unit-disk sampler via bounded rejection in `[-1, 1]^2`
 /// (expected 1.27 iterations) for thin-lens Depth-of-Field aperture sampling.
-inline fn sampleUnitDisk(rng_state: *u32) [2]f32 {
+/// Kept `inline` returning `Vec` so the 2D lens offset stays in a vector register.
+inline fn sampleUnitDisk(rng_state: *u32) Vec {
     var dx: f32 = randF32(rng_state) * 2.0 - 1.0;
     var dy: f32 = randF32(rng_state) * 2.0 - 1.0;
     var tries: u32 = 1;
@@ -1363,441 +1753,963 @@ inline fn sampleUnitDisk(rng_state: *u32) [2]f32 {
         dy = randF32(rng_state) * 2.0 - 1.0;
         tries += 1;
     }
-    if (dx * dx + dy * dy >= 1.0) {
-        return .{ 0.0, 0.0 };
-    }
-    return .{ dx, dy };
+    return if (dx * dx + dy * dy >= 1.0) vec(0.0, 0.0, 0.0) else vec(dx, dy, 0.0);
 }
 
-/// Physically based iterative Monte Carlo path tracer (zero recursion, zero `break`/
-/// zero `continue` for clean SPIR-V/WGSL codegen) supporting four BSDFs:
-///   - `material_diffuse`: Lambertian cosine hemisphere bounce + explicit unbiased
-///     Next Event Estimation (NEE) toward the Cornell area light or soft sun disc.
-///   - `material_metal`: specular reflection with perceptual `roughness^2` fuzz.
-///   - `material_dielectric`: exact Snell refraction + Schlick Fresnel + total internal
-///     reflection using outward CCW winding (`front_face = dot(geom_n, dir) < 0`).
-///   - `material_emissive`: area-light termination (counted only on `prev_was_specular`
-///     rays when NEE is active, preventing energy double-counting).
-/// Supports thin-lens Depth of Field (`P.dof_aperture > 0`), smooth octahedral vertex
-/// normals (`resolveHitNormals`), and unbiased Russian Roulette after bounce 3.
-/// Kept non-`inline` so entry-point WGSL stays compact and fast to compile.
-fn tracePathSample(
-    comptime node_format: bvh.NodeFormat,
+/// Evaluate background sky radiance when a path ray escapes the scene geometry.
+/// Written as a single-return expression so SPIR-V emits zero continuation state machines.
+inline fn evalPathMissSky(ray_dir: Vec, sun_dir: Vec, prev_was_specular: bool) Vec {
+    return if (P.light_kind == light_furnace)
+        vec(1.0, 1.0, 1.0)
+    else if (P.light_kind == light_indoor_point)
+        vec(0.015, 0.018, 0.024)
+    else if (P.light_kind == light_studio)
+        studioSkyColor(ray_dir, sun_dir, prev_was_specular or P.enable_shadows == 0)
+    else if (prev_was_specular or P.enable_shadows == 0)
+        outdoorSkyColor(ray_dir, sun_dir)
+    else
+        outdoorSkyDomeOnly(ray_dir);
+}
+
+/// Cranley-Patterson rotated 2D R2 low-discrepancy quasi-random sample in `[0, 1)^2`
+/// (Martin Roberts 2018, plastic constant `phi2 = 1.324717957244746`).
+/// Distributes subpixel AA and bounce-0 area-light samples uniformly across progressive
+/// frames with zero lookup tables and zero trigonometric calls.
+inline fn r2Sample(
     pixel_x: u32,
     pixel_y: u32,
     sample_index: u32,
-) PathSampleResult {
-    const inv_pi: f32 = 0.318309886;
-    var rng: u32 = seedPixelRng(pixel_x, pixel_y, sample_index);
-
-    const jitter_x: f32 = randF32(&rng) - 0.5;
-    const jitter_y: f32 = randF32(&rng) - 0.5;
-    const cam_origin: Vec = vec(P.cam_origin_x, P.cam_origin_y, P.cam_origin_z);
-    const primary_dir: Vec = pixelRayDirectionJittered(P, pixel_x, pixel_y, jitter_x, jitter_y);
-    const sun_dir: Vec = normalize3(vec(P.sun_dir_x, P.sun_dir_y, P.sun_dir_z));
-
-    var ray_origin: Vec = cam_origin;
-    var ray_dir: Vec = primary_dir;
-    if (P.dof_aperture > 1.0e-5) {
-        const disk: [2]f32 = sampleUnitDisk(&rng);
-        const cam_right: Vec = normalize3(vec(P.pixel_step_right_x, P.pixel_step_right_y, P.pixel_step_right_z));
-        const cam_down: Vec = normalize3(vec(P.pixel_step_down_x, P.pixel_step_down_y, P.pixel_step_down_z));
-        const focus_dist: f32 = @max(P.dof_focus_dist, 0.25);
-        const focal_point: Vec = cam_origin + primary_dir * splat(focus_dist);
-        const lens_offset: Vec = cam_right * splat(disk[0] * P.dof_aperture) +
-            cam_down * splat(disk[1] * P.dof_aperture);
-        ray_origin = cam_origin + lens_offset;
-        ray_dir = normalize3(focal_point - ray_origin);
-    }
-
-    var ray: bvh.TraceRay = .{
-        .origin = ray_origin,
-        .dir = ray_dir,
-        .t_near = 1.0e-4,
-        .t_far = 1.0e5,
-    };
-    var throughput: Vec = splat(1.0);
-    var radiance: Vec = vec(0.0, 0.0, 0.0);
-    var prev_was_specular: bool = true;
-    var alive: bool = true;
-    var bounce: u32 = 0;
-    var peak_nodes: u32 = 0;
-    var peak_tris: u32 = 0;
-    const bounce_limit: u32 = @max(P.max_bounces, 1);
-
-    while (bounce < bounce_limit and alive) {
-        const hit: GpuHit = dispatchTrace(node_format, .closest, ray);
-        _ = k.atomicAdd(b_stats, stat_rays, 1);
-        _ = k.atomicAdd(b_stats, stat_node_steps, hit.node_steps);
-        _ = k.atomicAdd(b_stats, stat_tri_tests, hit.tri_tests);
-        peak_nodes = @max(peak_nodes, hit.node_steps);
-        peak_tris = @max(peak_tris, hit.tri_tests);
-        if (hit.stack_overflows > 0) {
-            _ = k.atomicAdd(b_stats, stat_stack_overflows, hit.stack_overflows);
-        }
-
-        var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
-
-        if (!hit.hit) {
-            const sky_rad: Vec = if (P.light_kind == light_furnace)
-                vec(1.0, 1.0, 1.0)
-            else if (P.light_kind == light_indoor_point)
-                vec(0.015, 0.018, 0.024)
-            else if (prev_was_specular or P.enable_shadows == 0)
-                outdoorSkyColor(ray.dir, sun_dir)
-            else
-                outdoorSkyDomeOnly(ray.dir);
-            bounce_contrib = throughput * sky_rad;
-            alive = false;
-        } else {
-            _ = k.atomicAdd(b_stats, stat_hits, 1);
-
-            const meta_base: u32 = hit.tri_index * bvh.tri_meta_words;
-            const packed_ids: u32 = b_prim_meta[meta_base + 1];
-            const tri_material_id: u32 = packed_ids & 0xFFFF;
-            const material_id: u32 = if (hit.material_override > 0)
-                hit.material_override - 1
-            else
-                tri_material_id;
-            const mat: Material = loadMaterial(material_id);
-
-            const hit_n: HitNormals = resolveHitNormals(hit, ray.dir);
-            const hit_pos: Vec = ray.origin + ray.dir * splat(hit.t);
-
-            if (mat.kind == material_emissive) {
-                const count_emission: bool = prev_was_specular or
-                    P.enable_shadows == 0 or
-                    P.light_kind != light_indoor_point;
-                if (count_emission) {
-                    bounce_contrib = throughput * mat.emission;
-                }
-                alive = false;
-            } else if (mat.kind == material_metal) {
-                var reflected: Vec = reflect3(ray.dir, hit_n.shade_n);
-                const refl_geom_dot: f32 = dot3(reflected, hit_n.geom_ff);
-                if (refl_geom_dot < 0.01) {
-                    reflected = normalize3(reflected + hit_n.geom_ff * splat(0.01 - refl_geom_dot));
-                }
-                const r_clamped: f32 = clamp01(mat.roughness);
-                const fuzz: f32 = r_clamped * r_clamped;
-                const scattered: Vec = if (fuzz > 1.0e-5)
-                    reflected + sampleUnitSphere(&rng) * splat(fuzz)
-                else
-                    reflected;
-                const len_sq: f32 = dot3(scattered, scattered);
-                if (dot3(scattered, hit_n.geom_ff) > 0.0 and len_sq > 1.0e-8) {
-                    throughput = throughput * mat.albedo;
-                    ray = .{
-                        .origin = hit_pos + hit_n.geom_ff * splat(1.0e-3),
-                        .dir = scattered * splat(1.0 / sqrt(len_sq)),
-                        .t_near = 1.0e-4,
-                        .t_far = 1.0e5,
-                    };
-                    prev_was_specular = true;
-                } else {
-                    alive = false;
-                }
-            } else if (mat.kind == material_dielectric) {
-                const ior: f32 = @max(mat.ior, 1.0001);
-                const eta_ratio: f32 = if (hit_n.front_face) (1.0 / ior) else ior;
-                const cos_theta: f32 = clamp01(dot3(-ray.dir, hit_n.shade_n));
-                const sin2_theta: f32 = @max(1.0 - cos_theta * cos_theta, 0.0);
-                const k_refract: f32 = 1.0 - eta_ratio * eta_ratio * sin2_theta;
-
-                const r0_root: f32 = (1.0 - ior) / (1.0 + ior);
-                const r0: f32 = r0_root * r0_root;
-                const one_minus_cos: f32 = 1.0 - cos_theta;
-                const omc2: f32 = one_minus_cos * one_minus_cos;
-                const fresnel: f32 = r0 + (1.0 - r0) * (omc2 * omc2 * one_minus_cos);
-
-                const do_reflect: bool = (k_refract < 0.0) or (randF32(&rng) < fresnel);
-                const fuzz: f32 = clamp01(mat.roughness) * clamp01(mat.roughness);
-                if (do_reflect) {
-                    var next_dir: Vec = reflect3(ray.dir, hit_n.shade_n);
-                    const g_dot: f32 = dot3(next_dir, hit_n.geom_ff);
-                    if (g_dot < 0.01) {
-                        next_dir = normalize3(next_dir + hit_n.geom_ff * splat(0.01 - g_dot));
-                    }
-                    if (fuzz > 1.0e-5) {
-                        const cand: Vec = next_dir + sampleUnitSphere(&rng) * splat(fuzz);
-                        if (dot3(cand, hit_n.geom_ff) > 0.0) {
-                            next_dir = cand;
-                        }
-                    }
-                    ray = .{
-                        .origin = hit_pos + hit_n.geom_ff * splat(1.0e-3),
-                        .dir = normalize3(next_dir),
-                        .t_near = 1.0e-4,
-                        .t_far = 1.0e5,
-                    };
-                } else {
-                    var next_dir: Vec = refract3(ray.dir, hit_n.shade_n, eta_ratio);
-                    const g_dot: f32 = dot3(next_dir, hit_n.geom_ff);
-                    if (g_dot > -0.01) {
-                        next_dir = normalize3(next_dir - hit_n.geom_ff * splat(g_dot + 0.01));
-                    }
-                    if (fuzz > 1.0e-5) {
-                        const cand: Vec = next_dir + sampleUnitSphere(&rng) * splat(fuzz);
-                        if (dot3(cand, hit_n.geom_ff) < 0.0) {
-                            next_dir = cand;
-                        }
-                    }
-                    throughput = throughput * mat.albedo;
-                    ray = .{
-                        .origin = hit_pos - hit_n.geom_ff * splat(1.0e-3),
-                        .dir = normalize3(next_dir),
-                        .t_near = 1.0e-4,
-                        .t_far = 1.0e5,
-                    };
-                }
-                prev_was_specular = true;
-            } else {
-                // Lambertian diffuse BSDF + explicit unbiased Next Event Estimation (NEE).
-                const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
-                if (P.enable_shadows != 0 and P.light_kind != light_furnace) {
-                    if (P.light_kind == light_indoor_point) {
-                        const half_ext: f32 = @max(P.light_half_extent, 0.02);
-                        const sample_x: f32 = P.light_pos_x + (randF32(&rng) * 2.0 - 1.0) * half_ext;
-                        const sample_z: f32 = P.light_pos_z + (randF32(&rng) * 2.0 - 1.0) * half_ext;
-                        const light_pt: Vec = vec(sample_x, P.light_pos_y, sample_z);
-                        const to_light: Vec = light_pt - shadow_origin;
-                        const dist_sq: f32 = dot3(to_light, to_light);
-                        const light_dist: f32 = sqrt(@max(dist_sq, 1.0e-8));
-                        const l_dir: Vec = to_light * splat(1.0 / light_dist);
-                        const n_dot_l: f32 = dot3(hit_n.shade_n, l_dir);
-                        // Ceiling area light emits downward (`n_L = (0, -1, 0)`), so `dot(n_L, -l_dir) = l_dir.y`.
-                        const light_cos: f32 = l_dir[1];
-                        if (n_dot_l > 0.0 and light_cos > 0.0) {
-                            const shadow_ray: bvh.TraceRay = .{
-                                .origin = shadow_origin,
-                                .dir = l_dir,
-                                .t_near = 1.0e-4,
-                                .t_far = @max(light_dist - 2.0e-3, 1.0e-4),
-                            };
-                            const occ: GpuHit = dispatchTrace(node_format, .occluded, shadow_ray);
-                            _ = k.atomicAdd(b_stats, stat_shadow_rays, 1);
-                            _ = k.atomicAdd(b_stats, stat_node_steps, occ.node_steps);
-                            _ = k.atomicAdd(b_stats, stat_tri_tests, occ.tri_tests);
-                            peak_nodes = @max(peak_nodes, occ.node_steps);
-                            peak_tris = @max(peak_tris, occ.tri_tests);
-                            if (occ.stack_overflows > 0) {
-                                _ = k.atomicAdd(b_stats, stat_stack_overflows, occ.stack_overflows);
-                            }
-                            if (!occ.hit) {
-                                const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
-                                const geom_term: f32 = (n_dot_l * light_cos) / @max(dist_sq, 0.04);
-                                const lamp_mat: Material = loadMaterial(3);
-                                bounce_contrib =
-                                    throughput * mat.albedo * lamp_mat.emission * splat(inv_pi * area * geom_term);
-                            }
-                        }
-                    } else {
-                        // Soft outdoor sun disc NEE (subtle penumbra via angular jitter).
-                        const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(0.024));
-                        const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
-                        if (n_dot_l > 0.0) {
-                            const shadow_ray: bvh.TraceRay = .{
-                                .origin = shadow_origin,
-                                .dir = jittered_sun,
-                                .t_near = 1.0e-4,
-                                .t_far = 1.0e5,
-                            };
-                            const occ: GpuHit = dispatchTrace(node_format, .occluded, shadow_ray);
-                            _ = k.atomicAdd(b_stats, stat_shadow_rays, 1);
-                            _ = k.atomicAdd(b_stats, stat_node_steps, occ.node_steps);
-                            _ = k.atomicAdd(b_stats, stat_tri_tests, occ.tri_tests);
-                            peak_nodes = @max(peak_nodes, occ.node_steps);
-                            peak_tris = @max(peak_tris, occ.tri_tests);
-                            if (occ.stack_overflows > 0) {
-                                _ = k.atomicAdd(b_stats, stat_stack_overflows, occ.stack_overflows);
-                            }
-                            if (!occ.hit) {
-                                const sun_radiance: Vec = vec(2.6, 2.35, 1.95);
-                                bounce_contrib = throughput * mat.albedo * sun_radiance * splat(n_dot_l * inv_pi);
-                            }
-                        }
-                    }
-                }
-
-                // Exact cosine-weighted hemisphere scatter (`N + sampleUnitSphere` -> `pdf = cos(theta)/pi`).
-                throughput = throughput * mat.albedo;
-                const raw_scatter: Vec = hit_n.shade_n + sampleUnitSphere(&rng);
-                const scatter_len_sq: f32 = dot3(raw_scatter, raw_scatter);
-                var next_dir: Vec = if (scatter_len_sq > 1.0e-8)
-                    raw_scatter * splat(1.0 / sqrt(scatter_len_sq))
-                else
-                    hit_n.shade_n;
-                const scatter_g_dot: f32 = dot3(next_dir, hit_n.geom_ff);
-                if (scatter_g_dot < 0.01) {
-                    next_dir = normalize3(next_dir + hit_n.geom_ff * splat(0.01 - scatter_g_dot));
-                }
-                ray = .{
-                    .origin = shadow_origin,
-                    .dir = next_dir,
-                    .t_near = 1.0e-4,
-                    .t_far = 1.0e5,
-                };
-                prev_was_specular = false;
-            }
-
-            // Unbiased Russian Roulette termination after bounce 3.
-            if (alive and bounce >= 3 and P.light_kind != light_furnace) {
-                const max_comp: f32 = @max(throughput[0], @max(throughput[1], throughput[2]));
-                const p_survive: f32 = clamp(max_comp, 0.05, 0.95);
-                if (randF32(&rng) > p_survive) {
-                    alive = false;
-                } else {
-                    throughput = throughput * splat(1.0 / p_survive);
-                }
-            }
-        }
-
-        // Suppress rare indirect caustic fireflies while leaving primary lights unclipped.
-        if (bounce > 0 and P.firefly_clamp > 0.0) {
-            bounce_contrib = vec(
-                @min(bounce_contrib[0], P.firefly_clamp),
-                @min(bounce_contrib[1], P.firefly_clamp),
-                @min(bounce_contrib[2], P.firefly_clamp),
-            );
-        }
-        radiance = radiance + bounce_contrib;
-        bounce += 1;
-    }
-
-    return .{
-        .radiance = radiance,
-        .max_node_steps = peak_nodes,
-        .max_tri_tests = peak_tris,
-    };
+    salt: u32,
+) Vec {
+    const cycle_salt: u32 = salt ^ hash32(sample_index >> 10);
+    const h0: u32 = hash32((pixel_x *% 1973) ^ (pixel_y *% 9277) ^ cycle_salt);
+    const h1: u32 = hash32(h0 ^ 0x9E37_79B9);
+    const off_x: f32 = _f32(h0 >> 8) * (1.0 / 16_777_216.0);
+    const off_y: f32 = _f32(h1 >> 8) * (1.0 / 16_777_216.0);
+    const n: f32 = _f32((sample_index & 1023) + 1);
+    const u_raw: f32 = off_x + n * 0.7548776662;
+    const v_raw: f32 = off_y + n * 0.5698402910;
+    return vec(u_raw - @floor(u_raw), v_raw - @floor(v_raw), 0.0);
 }
 
-/// Shared rendering & diagnostic visualization pipeline instantiated at `comptime`
-/// for `.bvh2` (`renderBvh2`) and `.qbvh8` (`renderQbvh8`).
-/// Runs either the iterative path tracer (`integrator_path_trace`, accumulating
-/// `samples_per_frame` Monte Carlo paths per dispatch) or the single-bounce direct
-/// + hard-shadow / heatmap / normal / PrimID diagnostic views, while recording exact
-/// worst-case peak traversal steps via `k.atomicMax`.
-inline fn shadeAndAccumulate(
-    comptime node_format: bvh.NodeFormat,
-    thread_id: u32,
+/// Veach (1995) power-heuristic (`beta = 2`) Multiple Importance Sampling weight:
+/// `w(pdf_a, pdf_b) = pdf_a^2 / (pdf_a^2 + pdf_b^2)`, guaranteeing `w(a,b) + w(b,a) == 1`.
+inline fn misPowerWeight(pdf_a: f32, pdf_b: f32) f32 {
+    const a2: f32 = pdf_a * pdf_a;
+    const b2: f32 = pdf_b * pdf_b;
+    const denom: f32 = a2 + b2;
+    return if (denom > 1.0e-12) (a2 / denom) else 0.0;
+}
+
+/// Duff et al. (2017) branchless, zero-trig unit tangent perpendicular to unit `n`.
+inline fn buildOnbTangent(n: Vec) Vec {
+    const sign: f32 = if (n[2] >= 0.0) 1.0 else -1.0;
+    const a: f32 = -1.0 / (sign + n[2]);
+    const b: f32 = n[0] * n[1] * a;
+    return vec(1.0 + sign * n[0] * n[0] * a, sign * b, -sign * n[0]);
+}
+
+/// Schlick conductor Fresnel reflectance `F(theta) = F0 + (1 - F0) * (1 - cos(theta))^5`.
+inline fn schlickFresnelVec(f0: Vec, cos_theta: f32) Vec {
+    const omc: f32 = clamp01(1.0 - cos_theta);
+    const omc2: f32 = omc * omc;
+    const pow5: f32 = omc2 * omc2 * omc;
+    return f0 + (splat(1.0) - f0) * splat(pow5);
+}
+
+/// Smith masking-shadowing helper `Lambda(cos_theta)` for isotropic GGX microfacets.
+inline fn ggxLambda(cos_theta: f32, alpha: f32) f32 {
+    const c: f32 = @max(cos_theta, 1.0e-4);
+    const a2: f32 = alpha * alpha;
+    const tan2: f32 = @max(1.0 - c * c, 0.0) / (c * c);
+    return 0.5 * (sqrt(1.0 + a2 * tan2) - 1.0);
+}
+
+/// Smith single-direction GGX masking function `G1(v) = 1 / (1 + Lambda(v))`.
+inline fn ggxG1(cos_theta: f32, alpha: f32) f32 {
+    return 1.0 / (1.0 + ggxLambda(cos_theta, alpha));
+}
+
+/// Trowbridge-Reitz GGX normal distribution function `D(n.h)`.
+inline fn ggxD(n_dot_h: f32, alpha: f32) f32 {
+    const a2: f32 = alpha * alpha;
+    const d: f32 = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    return a2 / @max(3.14159265 * d * d, 1.0e-8);
+}
+
+/// Zero-trig Heitz (2018) GGX Visible Normal Distribution Function (VNDF) sampler:
+/// draws a visible microfacet half-vector in world space using `sampleUnitDisk`
+/// (zero `sin`/`cos`) so grazing-angle rough-metal weights stay strictly bounded in `[0, 1]`.
+fn sampleGgxVndfWorld(
+    wo_world: Vec,
+    n_world: Vec,
+    alpha: f32,
+    rng_state: *u32,
+) Vec {
+    const t_axis: Vec = buildOnbTangent(n_world);
+    const b_axis: Vec = cross(n_world, t_axis);
+    const ve: Vec = vec(
+        dot3(wo_world, t_axis),
+        dot3(wo_world, b_axis),
+        @max(dot3(wo_world, n_world), 1.0e-4),
+    );
+    const vh: Vec = normalize3(vec(alpha * ve[0], alpha * ve[1], ve[2]));
+    const lensq: f32 = vh[0] * vh[0] + vh[1] * vh[1];
+    const t1: Vec = if (lensq > 1.0e-7)
+        vec(-vh[1], vh[0], 0.0) * splat(1.0 / sqrt(lensq))
+    else
+        vec(1.0, 0.0, 0.0);
+    const t2: Vec = cross(vh, t1);
+
+    const disk: Vec = sampleUnitDisk(rng_state);
+    const p1: f32 = disk[0];
+    const p2: f32 = disk[1];
+    const s: f32 = 0.5 * (1.0 + vh[2]);
+    const p2_proj: f32 = (1.0 - s) * sqrt(@max(1.0 - p1 * p1, 0.0)) + s * p2;
+    const nh_z: f32 = sqrt(@max(1.0 - p1 * p1 - p2_proj * p2_proj, 0.0));
+    const nh: Vec = t1 * splat(p1) + t2 * splat(p2_proj) + vh * splat(nh_z);
+    const ne: Vec = normalize3(vec(alpha * nh[0], alpha * nh[1], @max(nh[2], 0.0)));
+    return normalize3(t_axis * splat(ne[0]) + b_axis * splat(ne[1]) + n_world * splat(ne[2]));
+}
+
+/// Pack linear `[0, 1]` albedo RGB into bits `0..23` and material class tag (`0..255`) into bits `24..31`.
+inline fn packAlbedoAndTag(albedo: Vec, tag: u32) u32 {
+    const r: u32 = @trunc(clamp01(albedo[0]) * 255.0 + 0.5);
+    const g_ch: u32 = @trunc(clamp01(albedo[1]) * 255.0 + 0.5);
+    const b: u32 = @trunc(clamp01(albedo[2]) * 255.0 + 0.5);
+    return (r & 0xFF) | ((g_ch & 0xFF) << 8) | ((b & 0xFF) << 16) | ((tag & 0xFF) << 24);
+}
+
+/// Unpack linear `[0, 1]` RGB albedo stored in the low 24 bits of a G-buffer word.
+inline fn unpackGbufferAlbedo(packed_word: u32) Vec {
+    return vec(
+        _f32(packed_word & 0xFF) * (1.0 / 255.0),
+        _f32((packed_word >> 8) & 0xFF) * (1.0 / 255.0),
+        _f32((packed_word >> 16) & 0xFF) * (1.0 / 255.0),
+    );
+}
+
+/// Write persistent primary-hit G-buffer features (`oct_normal`, `ordered_depth`, `albedo|tag`)
+/// into `b_display[P.gbuf_base + pixel_index * 3]` for the G-buffer SVGF wavelet denoiser.
+fn writePrimaryGbuffer(
+    pixel_index: u32,
+    hit_flag: u32,
+    shade_n: Vec,
+    hit_t: f32,
+    albedo: Vec,
+    mat_kind: u32,
 ) void {
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    if (hit_flag == 0) {
+        b_display[g_base + 0] = 0;
+        b_display[g_base + 1] = 0xFFFF_FFFF;
+        b_display[g_base + 2] = gbuf_sky_tag << 24;
+    } else {
+        b_display[g_base + 0] = encodeOctahedralNormal(shade_n);
+        b_display[g_base + 1] = floatToOrderedU32(hit_t);
+        b_display[g_base + 2] = packAlbedoAndTag(albedo, mat_kind);
+    }
+}
+
+/// Wavefront Stage 1: generate one primary camera ray per active tile pixel (R2 QMC jittered
+/// + optional thin-lens Depth of Field in Path GI mode, unjittered in Direct/Debug modes)
+/// and initialize per-pixel Wavefront path state in the tails of `b_accum` and `b_display`.
+pub fn wfInitRays(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
-    if (thread_id >= tile_pixel_count) {
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
         return;
     }
 
-    const local_x: u32 = thread_id % P.tile_width;
-    const local_y: u32 = thread_id / P.tile_width;
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const local_x: u32 = id % P.tile_width;
+    const local_y: u32 = id / P.tile_width;
     const pixel_x: u32 = P.tile_x + local_x;
     const pixel_y: u32 = P.tile_y + local_y;
-    const in_bounds: bool = pixel_x < P.width and pixel_y < P.height;
-    if (!in_bounds) {
+    if (pixel_x >= P.width or pixel_y >= P.height) {
+        b_display[u_base + wf_u32_flags] = 0;
         return;
     }
 
-    const pixel_index: u32 = pixel_y * P.width + pixel_x;
+    const cam_origin: Vec = vec(P.cam_origin_x, P.cam_origin_y, P.cam_origin_z);
+    const is_path_mode: bool = P.debug_view == debug_shaded and P.integrator_mode == integrator_path_trace;
 
-    // Physically based multi-bounce path tracer (`debug_shaded` + `integrator_path_trace`).
-    if (P.debug_view == debug_shaded and P.integrator_mode == integrator_path_trace) {
-        const spp: u32 = @max(P.samples_per_frame, 1);
-        var sum_radiance: Vec = vec(0.0, 0.0, 0.0);
-        var peak_nodes: u32 = 0;
-        var peak_tris: u32 = 0;
-        var s_idx: u32 = 0;
-        while (s_idx < spp) : (s_idx += 1) {
-            const sample: PathSampleResult = tracePathSample(node_format, pixel_x, pixel_y, P.sample_count +% s_idx);
-            sum_radiance = sum_radiance + sanitizeSampleRadiance(sample.radiance, P.firefly_clamp);
-            peak_nodes = @max(peak_nodes, sample.max_node_steps);
-            peak_tris = @max(peak_tris, sample.max_tri_tests);
+    var rng: u32 = 0;
+    var ray_origin: Vec = cam_origin;
+    var ray_dir: Vec = vec(0.0, 0.0, -1.0);
+    if (is_path_mode) {
+        rng = seedPixelRng(pixel_x, pixel_y, P.sample_count);
+        const lock_gbuf_sample: bool = P.sample_count <= 1 or P.clear_accum != 0;
+        const aa_qmc: Vec = r2Sample(pixel_x, pixel_y, P.sample_count, 0x243F_6A88);
+        const jitter_x: f32 = if (lock_gbuf_sample) 0.00137 else (aa_qmc[0] - 0.5);
+        const jitter_y: f32 = if (lock_gbuf_sample) -0.00193 else (aa_qmc[1] - 0.5);
+        const primary_dir: Vec = pixelRayDirectionJittered(P, pixel_x, pixel_y, jitter_x, jitter_y);
+        ray_dir = primary_dir;
+        if (P.dof_aperture > 1.0e-5 and !lock_gbuf_sample) {
+            const disk: Vec = sampleUnitDisk(&rng);
+            const cam_right: Vec = normalize3(vec(P.pixel_step_right_x, P.pixel_step_right_y, P.pixel_step_right_z));
+            const cam_down: Vec = normalize3(vec(P.pixel_step_down_x, P.pixel_step_down_y, P.pixel_step_down_z));
+            const focus_dist: f32 = @max(P.dof_focus_dist, 0.25);
+            const focal_point: Vec = cam_origin + primary_dir * splat(focus_dist);
+            const lens_offset: Vec = cam_right * splat(disk[0] * P.dof_aperture) +
+                cam_down * splat(disk[1] * P.dof_aperture);
+            ray_origin = cam_origin + lens_offset;
+            ray_dir = normalize3(focal_point - ray_origin);
         }
-        _ = k.atomicMax(b_stats, stat_max_node_steps, peak_nodes);
-        _ = k.atomicMax(b_stats, stat_max_tri_tests, peak_tris);
-        storeAccumulatedSamples(pixel_index, sum_radiance, _f32(spp));
+    } else {
+        ray_dir = pixelRayDirectionJittered(P, pixel_x, pixel_y, 0.0, 0.0);
+    }
+
+    b_accum[v_base + wf_vec_ray_origin] = vec4(ray_origin[0], ray_origin[1], ray_origin[2], 1.0e-4);
+    b_accum[v_base + wf_vec_ray_dir] = vec4(ray_dir[0], ray_dir[1], ray_dir[2], 1.0e5);
+    b_accum[v_base + wf_vec_throughput] = vec4(1.0, 1.0, 1.0, 0.0);
+    b_accum[v_base + wf_vec_radiance] = vec4(0.0, 0.0, 0.0, 0.0);
+    b_display[u_base + wf_u32_rng] = rng;
+    b_display[u_base + wf_u32_flags] = wf_flag_alive | wf_flag_prev_specular;
+}
+
+/// Wavefront Stage 2 (closest-hit ray trace): trace ONE active ray per thread with
+/// zero outer bounce loop and zero BSDF/material code, maximizing GPU warp occupancy
+/// and keeping each compiled traversal shader compact and register-light.
+inline fn wfTraceTile(comptime node_format: bvh.NodeFormat, id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
         return;
     }
 
-    const origin: Vec = vec(P.cam_origin_x, P.cam_origin_y, P.cam_origin_z);
-    const dir: Vec = pixelRayDirection(P, pixel_x, pixel_y);
-    const sun_dir: Vec = vec(P.sun_dir_x, P.sun_dir_y, P.sun_dir_z);
-    const primary_ray: bvh.TraceRay = .{
-        .origin = origin,
-        .dir = dir,
-        .t_near = 1.0e-4,
-        .t_far = 1.0e5,
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const flags: u32 = b_display[u_base + wf_u32_flags];
+    if ((flags & wf_flag_alive) == 0) {
+        return;
+    }
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const ro_pack: Vec = b_accum[v_base + wf_vec_ray_origin];
+    const rd_pack: Vec = b_accum[v_base + wf_vec_ray_dir];
+    const ray: bvh.TraceRay = .{
+        .origin = vec(ro_pack[0], ro_pack[1], ro_pack[2]),
+        .dir = vec(rd_pack[0], rd_pack[1], rd_pack[2]),
+        .t_near = ro_pack[3],
+        .t_far = rd_pack[3],
     };
 
-    const hit: GpuHit = dispatchTrace(node_format, .closest, primary_ray);
+    const cfg: TraceConfig = .load();
+    const hit: GpuHit = dispatchTrace(node_format, .closest, cfg, ray);
 
-    var peak_nodes: u32 = hit.node_steps;
-    var peak_tris: u32 = hit.tri_tests;
-    _ = k.atomicAdd(b_stats, stat_rays, 1);
-    _ = k.atomicAdd(b_stats, stat_node_steps, hit.node_steps);
-    _ = k.atomicAdd(b_stats, stat_tri_tests, hit.tri_tests);
-    if (hit.stack_overflows > 0) {
-        _ = k.atomicAdd(b_stats, stat_stack_overflows, hit.stack_overflows);
+    b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(
+        hit.geom_normal[0],
+        hit.geom_normal[1],
+        hit.geom_normal[2],
+        hit.t,
+    );
+    b_accum[v_base + wf_vec_hit_uv] = vec4(hit.u, hit.v, 0.0, 0.0);
+    b_display[u_base + wf_u32_tri_index] = hit.tri_index;
+    b_display[u_base + wf_u32_instance_idx] = hit.instance_idx;
+    b_display[u_base + wf_u32_node_steps] = hit.node_steps;
+    b_display[u_base + wf_u32_tri_tests] = hit.tri_tests;
+    b_display[u_base + wf_u32_hit_flag] = if (hit.hit) 1 else 0;
+
+    const pixel_x: u32 = P.tile_x + (id % P.tile_width);
+    const pixel_y: u32 = P.tile_y + (id / P.tile_width);
+    var stats: PixelStats = .{};
+    stats.recordPrimary(hit);
+    if (hit.hit) {
+        stats.hits = 1;
+    }
+    flushPixelStats(stats, pixel_x, pixel_y);
+}
+
+/// Wavefront Stage 4 (any-hit NEE / direct shadow ray trace): trace ONE `.occluded`
+/// shadow ray per active shadow request with zero outer bounce loop and zero sorting/normal
+/// overhead, adding unoccluded `shadow_contrib` directly into per-pixel `radiance`.
+inline fn wfShadowTile(comptime node_format: bvh.NodeFormat, id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
+        return;
     }
 
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const flags: u32 = b_display[u_base + wf_u32_flags];
+    if ((flags & wf_flag_has_shadow) == 0) {
+        return;
+    }
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const so_pack: Vec = b_accum[v_base + wf_vec_shadow_origin];
+    const sd_pack: Vec = b_accum[v_base + wf_vec_shadow_dir];
+    const shadow_ray: bvh.TraceRay = .{
+        .origin = vec(so_pack[0], so_pack[1], so_pack[2]),
+        .dir = vec(sd_pack[0], sd_pack[1], sd_pack[2]),
+        .t_near = so_pack[3],
+        .t_far = sd_pack[3],
+    };
+
+    const cfg: TraceConfig = .load();
+    const occ: GpuHit = dispatchTrace(node_format, .occluded, cfg, shadow_ray);
+
+    if (!occ.hit) {
+        const contrib: Vec = b_accum[v_base + wf_vec_hit_or_shadow_contrib];
+        const prev_rad: Vec = b_accum[v_base + wf_vec_radiance];
+        b_accum[v_base + wf_vec_radiance] = vec4(
+            prev_rad[0] + contrib[0],
+            prev_rad[1] + contrib[1],
+            prev_rad[2] + contrib[2],
+            0.0,
+        );
+    }
+    b_display[u_base + wf_u32_flags] = flags & ~wf_flag_has_shadow;
+
+    const pixel_x: u32 = P.tile_x + (id % P.tile_width);
+    const pixel_y: u32 = P.tile_y + (id / P.tile_width);
+    var stats: PixelStats = .{};
+    stats.recordShadow(occ);
+    flushPixelStats(stats, pixel_x, pixel_y);
+}
+
+/// Wavefront closest-hit traversal kernel for 32-byte binary `BVH2` trees.
+pub fn wfTraceBvh2(id: u32) void {
+    wfTraceTile(.bvh2, id);
+}
+
+/// Wavefront closest-hit traversal kernel for 96-byte 8-wide quantized `QBVH8` trees.
+pub fn wfTraceQbvh8(id: u32) void {
+    wfTraceTile(.qbvh8, id);
+}
+
+/// Wavefront any-hit `.occluded` shadow traversal kernel for 32-byte `BVH2` trees.
+pub fn wfShadowBvh2(id: u32) void {
+    wfShadowTile(.bvh2, id);
+}
+
+/// Wavefront any-hit `.occluded` shadow traversal kernel for 96-byte `QBVH8` trees.
+pub fn wfShadowQbvh8(id: u32) void {
+    wfShadowTile(.qbvh8, id);
+}
+
+/// Rec. 709 linear luminance `0.2126 R + 0.7152 G + 0.0722 B` (clamped `>= 0`).
+inline fn luminance3(c: Vec) f32 {
+    return @max(c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722, 0.0);
+}
+
+/// Wavefront Stage 3 (Path GI material evaluation): evaluate all four physical BSDFs
+/// (`material_emissive`, Heitz GGX VNDF `material_metal` + MIS NEE, `material_dielectric`,
+/// and `material_diffuse` + R2 QMC / Veach Power-Heuristic MIS NEE), write the persistent
+/// primary-hit G-buffer on `bounce == 0`, and apply Russian Roulette with zero BVH traversal
+/// code in the shader.
+pub fn wfShadeBounce(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
+        return;
+    }
+
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const flags: u32 = b_display[u_base + wf_u32_flags];
+    if ((flags & wf_flag_alive) == 0) {
+        return;
+    }
+
+    const local_x: u32 = id % P.tile_width;
+    const local_y: u32 = id / P.tile_width;
+    const pixel_x: u32 = P.tile_x + local_x;
+    const pixel_y: u32 = P.tile_y + local_y;
+    const pixel_index: u32 = pixel_y * P.width + pixel_x;
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const ro_pack: Vec = b_accum[v_base + wf_vec_ray_origin];
+    const rd_pack: Vec = b_accum[v_base + wf_vec_ray_dir];
+    const ray_origin: Vec = vec(ro_pack[0], ro_pack[1], ro_pack[2]);
+    const ray_dir: Vec = vec(rd_pack[0], rd_pack[1], rd_pack[2]);
+    const throughput_pack: Vec = b_accum[v_base + wf_vec_throughput];
+    var throughput: Vec = vec(throughput_pack[0], throughput_pack[1], throughput_pack[2]);
+    const prev_bsdf_pdf: f32 = throughput_pack[3];
+    var radiance: Vec = b_accum[v_base + wf_vec_radiance];
+    var rng: u32 = b_display[u_base + wf_u32_rng];
+    const bounce: u32 = (flags >> wf_bounce_shift) & wf_bounce_mask;
+    var prev_was_specular: bool = (flags & wf_flag_prev_specular) != 0;
+    const sun_dir: Vec = normalize3(vec(P.sun_dir_x, P.sun_dir_y, P.sun_dir_z));
+
+    const hit_flag: u32 = b_display[u_base + wf_u32_hit_flag];
+    const write_gbuf: bool = bounce == 0 and (P.sample_count <= 1 or P.clear_accum != 0);
+    if (hit_flag == 0) {
+        if (write_gbuf) {
+            writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
+        }
+        var miss_contrib: Vec = throughput * evalPathMissSky(ray_dir, sun_dir, prev_was_specular);
+        if (bounce > 0 and P.firefly_clamp > 0.0) {
+            miss_contrib = vec(
+                @min(miss_contrib[0], P.firefly_clamp),
+                @min(miss_contrib[1], P.firefly_clamp),
+                @min(miss_contrib[2], P.firefly_clamp),
+            );
+        }
+        radiance = radiance + miss_contrib;
+        b_accum[v_base + wf_vec_radiance] = vec4(radiance[0], radiance[1], radiance[2], 0.0);
+        b_display[u_base + wf_u32_flags] = 0;
+        return;
+    }
+
+    const inv_pi: f32 = 0.318309886;
+    const hit_geom_pack: Vec = b_accum[v_base + wf_vec_hit_or_shadow_contrib];
+    const hit_uv_pack: Vec = b_accum[v_base + wf_vec_hit_uv];
+    const tri_index: u32 = b_display[u_base + wf_u32_tri_index];
+    const instance_idx: u32 = b_display[u_base + wf_u32_instance_idx];
+
+    var material_override: u32 = 0;
+    if (instance_idx != bvh.invalid_id) {
+        material_override = loadGpuInstance(instance_idx).material_override;
+    }
+
+    const hit: GpuHit = .{
+        .hit = true,
+        .t = hit_geom_pack[3],
+        .u = hit_uv_pack[0],
+        .v = hit_uv_pack[1],
+        .geom_normal = vec(hit_geom_pack[0], hit_geom_pack[1], hit_geom_pack[2]),
+        .tri_index = tri_index,
+        .instance_idx = instance_idx,
+        .material_override = material_override,
+    };
+
+    const meta_base: u32 = hit.tri_index * bvh.tri_meta_words;
+    const packed_ids: u32 = b_prim_meta[meta_base + 1];
+    const tri_material_id: u32 = packed_ids & 0xFFFF;
+    const material_id: u32 = if (material_override > 0) material_override - 1 else tri_material_id;
+
+    const hit_n: HitNormals = resolveHitNormals(hit, ray_dir);
+    const hit_pos: Vec = ray_origin + ray_dir * splat(hit.t);
+    const mat: Material = loadMaterial(material_id);
+    const has_any_tex: bool = mat.base_color_rect[2] > 0.0 or
+        mat.mr_rect[2] > 0.0 or
+        mat.emissive_rect[2] > 0.0;
+    const hit_uv: Vec = if (has_any_tex) resolveHitUv(hit) else vec(0.0, 0.0, 0.0);
+
+    var eff_albedo: Vec = mat.albedo;
+    if (mat.base_color_rect[2] > 0.0) {
+        eff_albedo = eff_albedo * sampleAtlasBilinear(mat.base_color_rect, hit_uv, true);
+    }
+    var eff_roughness: f32 = mat.roughness;
+    var eff_metallic: f32 = mat.metallic;
+    if (mat.mr_rect[2] > 0.0) {
+        const mr_sample: Vec = sampleAtlasBilinear(mat.mr_rect, hit_uv, false);
+        eff_roughness = clamp01(eff_roughness * mr_sample[1]);
+        eff_metallic = clamp01(eff_metallic * mr_sample[2]);
+    }
+    var eff_emissive: Vec = mat.emission;
+    if (mat.emissive_rect[2] > 0.0) {
+        eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
+    }
+
+    var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
+    var active_kind: u32 = mat.kind;
+    var spec_f0: Vec = eff_albedo;
+    var spec_weight: f32 = 1.0;
+    var diff_albedo: Vec = eff_albedo;
+    var gbuf_kind: u32 = mat.kind;
+
+    if (mat.kind == material_principled) {
+        const emit_lum: f32 = luminance3(eff_emissive);
+        if (emit_lum > 1.0e-5) {
+            bounce_contrib = throughput * eff_emissive;
+        }
+        gbuf_kind = if (emit_lum > 0.25)
+            material_emissive
+        else if (eff_metallic >= 0.5)
+            material_metal
+        else
+            material_diffuse;
+
+        const cos_v: f32 = clamp01(dot3(-ray_dir, hit_n.shade_n));
+        const omc: f32 = 1.0 - cos_v;
+        const omc2: f32 = omc * omc;
+        const fresnel_d: f32 = 0.04 + 0.96 * (omc2 * omc2 * omc);
+        const p_spec: f32 = clamp(eff_metallic + (1.0 - eff_metallic) * fresnel_d, 0.05, 1.0);
+        if (randF32(&rng) < p_spec) {
+            active_kind = material_metal;
+            spec_f0 = lerp(vec(0.04, 0.04, 0.04), eff_albedo, eff_metallic);
+            spec_weight = 1.0 / p_spec;
+        } else {
+            active_kind = material_diffuse;
+            const diff_scale: f32 = ((1.0 - eff_metallic) * (1.0 - fresnel_d)) / @max(1.0 - p_spec, 1.0e-4);
+            diff_albedo = eff_albedo * splat(diff_scale);
+        }
+    }
+
+    if (write_gbuf) {
+        writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
+    }
+    const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
+
+    var next_origin: Vec = ray_origin;
+    var next_dir: Vec = ray_dir;
+    var next_bsdf_pdf: f32 = 0.0;
+    var shadow_ray_dir: Vec = vec(0.0, 1.0, 0.0);
+    var shadow_t_far: f32 = 1.0e5;
+    var shadow_contrib: Vec = vec(0.0, 0.0, 0.0);
+    var has_shadow: bool = false;
+    var alive: bool = true;
+
+    if (active_kind == material_emissive) {
+        const direct_hit: bool = prev_was_specular or
+            P.enable_shadows == 0 or
+            P.light_kind != light_indoor_point;
+        if (direct_hit) {
+            bounce_contrib = throughput * eff_emissive;
+        } else {
+            // Veach Power-Heuristic MIS weight for a diffuse or rough-metal BSDF ray
+            // hitting the horizontal ceiling area light (matches NEE PDF identically).
+            const light_cos: f32 = ray_dir[1];
+            if (light_cos > 1.0e-4 and prev_bsdf_pdf > 1.0e-6) {
+                const half_ext: f32 = @max(P.light_half_extent, 0.02);
+                const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
+                const pdf_nee: f32 = @max(hit.t * hit.t, 0.04) / (area * light_cos);
+                const mis_w: f32 = misPowerWeight(prev_bsdf_pdf, pdf_nee);
+                bounce_contrib = throughput * eff_emissive * splat(mis_w);
+            }
+        }
+        alive = false;
+    } else if (active_kind == material_metal) {
+        const r_clamped: f32 = clamp01(eff_roughness);
+        const wo: Vec = -ray_dir;
+        if (r_clamped < 0.02) {
+            // Perfect mirror conductor or smooth dielectric coat: exact delta reflection.
+            var reflected: Vec = reflect3(ray_dir, hit_n.shade_n);
+            const refl_geom_dot: f32 = dot3(reflected, hit_n.geom_ff);
+            if (refl_geom_dot < 0.01) {
+                reflected = normalize3(reflected + hit_n.geom_ff * splat(0.01 - refl_geom_dot));
+            }
+            if (mat.kind == material_principled) {
+                const cos_v: f32 = clamp01(dot3(wo, hit_n.shade_n));
+                throughput = throughput * schlickFresnelVec(spec_f0, cos_v) * splat(spec_weight);
+            } else {
+                throughput = throughput * spec_f0;
+            }
+            next_origin = shadow_origin;
+            next_dir = normalize3(reflected);
+            prev_was_specular = true;
+            next_bsdf_pdf = 0.0;
+        } else {
+            // Heitz (2018) GGX VNDF microfacet specular + explicit MIS NEE for rough conductors/coats.
+            const alpha: f32 = clamp(r_clamped * r_clamped, 0.0004, 1.0);
+            const n_dot_v: f32 = @max(dot3(wo, hit_n.shade_n), 1.0e-4);
+            const use_metal_nee: bool = r_clamped >= 0.05 and
+                P.enable_shadows != 0 and
+                P.light_kind != light_furnace;
+            if (use_metal_nee) {
+                var nee_contrib: Vec = vec(0.0, 0.0, 0.0);
+                if (P.light_kind == light_indoor_point) {
+                    const half_ext: f32 = @max(P.light_half_extent, 0.02);
+                    const sample_u: Vec = if (bounce == 0)
+                        r2Sample(pixel_x, pixel_y, P.sample_count, 0x517C_C1B7)
+                    else
+                        vec(randF32(&rng), randF32(&rng), 0.0);
+                    const sample_x: f32 = P.light_pos_x + (sample_u[0] * 2.0 - 1.0) * half_ext;
+                    const sample_z: f32 = P.light_pos_z + (sample_u[1] * 2.0 - 1.0) * half_ext;
+                    const light_pt: Vec = vec(sample_x, P.light_pos_y, sample_z);
+                    const to_light: Vec = light_pt - shadow_origin;
+                    const dist_sq: f32 = dot3(to_light, to_light);
+                    const light_dist: f32 = sqrt(@max(dist_sq, 1.0e-8));
+                    const l_dir: Vec = to_light * splat(1.0 / light_dist);
+                    const n_dot_l: f32 = dot3(hit_n.shade_n, l_dir);
+                    const light_cos: f32 = l_dir[1];
+                    if (n_dot_l > 1.0e-4 and light_cos > 1.0e-4 and dot3(l_dir, hit_n.geom_ff) > 0.0) {
+                        const h_raw: Vec = wo + l_dir;
+                        const h_len_sq: f32 = dot3(h_raw, h_raw);
+                        if (h_len_sq > 1.0e-8) {
+                            const h_vec: Vec = h_raw * splat(1.0 / sqrt(h_len_sq));
+                            const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_vec), 1.0e-4);
+                            const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
+                            const d_val: f32 = ggxD(n_dot_h, alpha);
+                            const g2: f32 = 1.0 / (1.0 + ggxLambda(n_dot_v, alpha) + ggxLambda(n_dot_l, alpha));
+                            const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
+                            const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
+                            const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
+                            const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
+                            const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
+                            const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
+                            const lamp_mat: Material = loadMaterial(3);
+                            nee_contrib = throughput * brdf_cos * lamp_mat.emission * splat(mis_w / pdf_nee);
+                            shadow_ray_dir = l_dir;
+                            shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
+                            has_shadow = true;
+                        }
+                    }
+                } else {
+                    const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
+                    const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(key_jitter));
+                    const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
+                    if (n_dot_l > 1.0e-4 and dot3(jittered_sun, hit_n.geom_ff) > 0.0) {
+                        const h_raw: Vec = wo + jittered_sun;
+                        const h_len_sq: f32 = dot3(h_raw, h_raw);
+                        if (h_len_sq > 1.0e-8) {
+                            const h_vec: Vec = h_raw * splat(1.0 / sqrt(h_len_sq));
+                            const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_vec), 1.0e-4);
+                            const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
+                            const d_val: f32 = @min(ggxD(n_dot_h, alpha), 32.0);
+                            const g2: f32 = 1.0 / (1.0 + ggxLambda(n_dot_v, alpha) + ggxLambda(n_dot_l, alpha));
+                            const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
+                            const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
+                            const key_rad: Vec = if (P.light_kind == light_studio)
+                                vec(3.1, 2.85, 2.50)
+                            else
+                                vec(2.6, 2.35, 1.95);
+                            nee_contrib = throughput * brdf_cos * key_rad;
+                            shadow_ray_dir = jittered_sun;
+                            shadow_t_far = 1.0e5;
+                            has_shadow = true;
+                        }
+                    }
+                }
+                if (has_shadow) {
+                    if (bounce > 0 and P.firefly_clamp > 0.0) {
+                        nee_contrib = vec(
+                            @min(nee_contrib[0], P.firefly_clamp),
+                            @min(nee_contrib[1], P.firefly_clamp),
+                            @min(nee_contrib[2], P.firefly_clamp),
+                        );
+                    }
+                    shadow_contrib = nee_contrib;
+                }
+            }
+
+            const h_sample: Vec = sampleGgxVndfWorld(wo, hit_n.shade_n, alpha, &rng);
+            const wi: Vec = normalize3(reflect3(ray_dir, h_sample));
+            const n_dot_l: f32 = dot3(wi, hit_n.shade_n);
+            if (dot3(wi, hit_n.geom_ff) > 0.0 and n_dot_l > 1.0e-4) {
+                const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_sample), 1.0e-4);
+                const v_dot_h: f32 = @max(dot3(wo, h_sample), 1.0e-4);
+                const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
+                const lv: f32 = ggxLambda(n_dot_v, alpha);
+                const ll: f32 = ggxLambda(n_dot_l, alpha);
+                const g_ratio: f32 = (1.0 + lv) / (1.0 + lv + ll);
+                throughput = throughput * fresnel * splat(g_ratio * spec_weight);
+                next_origin = shadow_origin;
+                next_dir = wi;
+                next_bsdf_pdf = (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
+                prev_was_specular = !use_metal_nee;
+            } else {
+                alive = false;
+            }
+        }
+    } else if (active_kind == material_dielectric) {
+        // Beer-Lambert volumetric absorption (`KHR_materials_volume`) along interior glass segments.
+        if (!hit_n.front_face and mat.has_volume) {
+            const atten: Vec = vec(
+                exp(-mat.sigma_a[0] * hit.t),
+                exp(-mat.sigma_a[1] * hit.t),
+                exp(-mat.sigma_a[2] * hit.t),
+            );
+            throughput = throughput * atten;
+        }
+
+        const ior: f32 = @max(mat.ior, 1.0001);
+        const eta_ratio: f32 = if (hit_n.front_face) (1.0 / ior) else ior;
+        const cos_theta: f32 = clamp01(dot3(-ray_dir, hit_n.shade_n));
+        const sin2_theta: f32 = @max(1.0 - cos_theta * cos_theta, 0.0);
+        const k_refract: f32 = 1.0 - eta_ratio * eta_ratio * sin2_theta;
+
+        const r0_root: f32 = (1.0 - ior) / (1.0 + ior);
+        const r0: f32 = r0_root * r0_root;
+        const one_minus_cos: f32 = 1.0 - cos_theta;
+        const omc2: f32 = one_minus_cos * one_minus_cos;
+        const fresnel: f32 = r0 + (1.0 - r0) * (omc2 * omc2 * one_minus_cos);
+
+        const do_reflect: bool = (k_refract < 0.0) or (randF32(&rng) < fresnel);
+        const fuzz: f32 = clamp01(eff_roughness) * clamp01(eff_roughness);
+        if (do_reflect) {
+            var dir_r: Vec = reflect3(ray_dir, hit_n.shade_n);
+            const g_dot: f32 = dot3(dir_r, hit_n.geom_ff);
+            if (g_dot < 0.01) {
+                dir_r = normalize3(dir_r + hit_n.geom_ff * splat(0.01 - g_dot));
+            }
+            if (fuzz > 1.0e-5) {
+                const cand: Vec = dir_r + sampleUnitSphere(&rng) * splat(fuzz);
+                if (dot3(cand, hit_n.geom_ff) > 0.0) {
+                    dir_r = cand;
+                }
+            }
+            next_origin = shadow_origin;
+            next_dir = normalize3(dir_r);
+        } else {
+            var dir_t: Vec = refract3(ray_dir, hit_n.shade_n, eta_ratio);
+            const g_dot: f32 = dot3(dir_t, hit_n.geom_ff);
+            if (g_dot > -0.01) {
+                dir_t = normalize3(dir_t - hit_n.geom_ff * splat(g_dot + 0.01));
+            }
+            if (fuzz > 1.0e-5) {
+                const cand: Vec = dir_t + sampleUnitSphere(&rng) * splat(fuzz);
+                if (dot3(cand, hit_n.geom_ff) < 0.0) {
+                    dir_t = cand;
+                }
+            }
+            if (!mat.has_volume) {
+                throughput = throughput * eff_albedo;
+            }
+            next_origin = hit_pos - hit_n.geom_ff * splat(1.0e-3);
+            next_dir = normalize3(dir_t);
+        }
+        prev_was_specular = true;
+        next_bsdf_pdf = 0.0;
+    } else {
+        // Lambertian diffuse BSDF + R2 QMC / Veach Power-Heuristic MIS Next Event Estimation.
+        if (P.enable_shadows != 0 and P.light_kind != light_furnace) {
+            var nee_contrib: Vec = vec(0.0, 0.0, 0.0);
+            if (P.light_kind == light_indoor_point) {
+                const half_ext: f32 = @max(P.light_half_extent, 0.02);
+                const sample_u: Vec = if (bounce == 0)
+                    r2Sample(pixel_x, pixel_y, P.sample_count, 0x517C_C1B7)
+                else
+                    vec(randF32(&rng), randF32(&rng), 0.0);
+                const sample_x: f32 = P.light_pos_x + (sample_u[0] * 2.0 - 1.0) * half_ext;
+                const sample_z: f32 = P.light_pos_z + (sample_u[1] * 2.0 - 1.0) * half_ext;
+                const light_pt: Vec = vec(sample_x, P.light_pos_y, sample_z);
+                const to_light: Vec = light_pt - shadow_origin;
+                const dist_sq: f32 = dot3(to_light, to_light);
+                const light_dist: f32 = sqrt(@max(dist_sq, 1.0e-8));
+                const l_dir: Vec = to_light * splat(1.0 / light_dist);
+                const n_dot_l: f32 = dot3(hit_n.shade_n, l_dir);
+                // Ceiling light emits downward (`n_L = (0,-1,0)`), so `dot(n_L,-l_dir) = l_dir.y`.
+                const light_cos: f32 = l_dir[1];
+                if (n_dot_l > 0.0 and light_cos > 0.0) {
+                    const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
+                    const clamped_dist_sq: f32 = @max(dist_sq, 0.04);
+                    const pdf_nee: f32 = clamped_dist_sq / (area * light_cos);
+                    const pdf_bsdf: f32 = n_dot_l * inv_pi;
+                    const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
+                    const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
+                    const lamp_mat: Material = loadMaterial(3);
+                    nee_contrib = throughput * diff_albedo * lamp_mat.emission *
+                        splat(inv_pi * area * geom_term * mis_w);
+                    shadow_ray_dir = l_dir;
+                    shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
+                    has_shadow = true;
+                }
+            } else {
+                // Soft outdoor sun disc or studio softbox key NEE (penumbra via angular jitter).
+                const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
+                const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&rng) * splat(key_jitter));
+                const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
+                if (n_dot_l > 0.0) {
+                    const key_rad: Vec = if (P.light_kind == light_studio)
+                        vec(3.1, 2.85, 2.50)
+                    else
+                        vec(2.6, 2.35, 1.95);
+                    nee_contrib = throughput * diff_albedo * key_rad * splat(n_dot_l * inv_pi);
+                    shadow_ray_dir = jittered_sun;
+                    shadow_t_far = 1.0e5;
+                    has_shadow = true;
+                }
+            }
+            if (has_shadow) {
+                if (bounce > 0 and P.firefly_clamp > 0.0) {
+                    nee_contrib = vec(
+                        @min(nee_contrib[0], P.firefly_clamp),
+                        @min(nee_contrib[1], P.firefly_clamp),
+                        @min(nee_contrib[2], P.firefly_clamp),
+                    );
+                }
+                shadow_contrib = nee_contrib;
+            }
+        }
+
+        // Exact cosine-weighted hemisphere scatter (`N + sampleUnitSphere` -> `pdf = cos(theta)/pi`).
+        throughput = throughput * diff_albedo;
+        const raw_scatter: Vec = hit_n.shade_n + sampleUnitSphere(&rng);
+        const scatter_len_sq: f32 = dot3(raw_scatter, raw_scatter);
+        var scatter_dir: Vec = if (scatter_len_sq > 1.0e-8)
+            raw_scatter * splat(1.0 / sqrt(scatter_len_sq))
+        else
+            hit_n.shade_n;
+        const scatter_g_dot: f32 = dot3(scatter_dir, hit_n.geom_ff);
+        if (scatter_g_dot < 0.01) {
+            scatter_dir = normalize3(scatter_dir + hit_n.geom_ff * splat(0.01 - scatter_g_dot));
+        }
+        next_origin = shadow_origin;
+        next_dir = scatter_dir;
+        next_bsdf_pdf = @max(dot3(hit_n.shade_n, scatter_dir), 1.0e-4) * inv_pi;
+        prev_was_specular = false;
+    }
+
+    // Unbiased Russian Roulette termination after bounce 3.
+    if (alive and bounce >= 3 and P.light_kind != light_furnace) {
+        const max_comp: f32 = @max(throughput[0], @max(throughput[1], throughput[2]));
+        const p_survive: f32 = clamp(max_comp, 0.05, 0.95);
+        if (randF32(&rng) > p_survive) {
+            alive = false;
+        } else {
+            throughput = throughput * splat(1.0 / p_survive);
+        }
+    }
+
+    // Suppress rare indirect diffuse->specular caustic fireflies while leaving primary
+    // emitters and direct bounce-1 mirror/glass reflections vibrant.
+    if (bounce > 0 and P.firefly_clamp > 0.0) {
+        const indirect_cap: f32 = if (bounce >= 2 or !prev_was_specular)
+            P.firefly_clamp * 0.5
+        else
+            P.firefly_clamp;
+        bounce_contrib = vec(
+            @min(bounce_contrib[0], indirect_cap),
+            @min(bounce_contrib[1], indirect_cap),
+            @min(bounce_contrib[2], indirect_cap),
+        );
+    }
+
+    radiance = radiance + bounce_contrib;
+    b_accum[v_base + wf_vec_ray_origin] = vec4(next_origin[0], next_origin[1], next_origin[2], 1.0e-4);
+    b_accum[v_base + wf_vec_ray_dir] = vec4(next_dir[0], next_dir[1], next_dir[2], 1.0e5);
+    b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(shadow_contrib[0], shadow_contrib[1], shadow_contrib[2], 0.0);
+    b_accum[v_base + wf_vec_throughput] = vec4(throughput[0], throughput[1], throughput[2], next_bsdf_pdf);
+    b_accum[v_base + wf_vec_radiance] = vec4(radiance[0], radiance[1], radiance[2], 0.0);
+    if (has_shadow) {
+        b_accum[v_base + wf_vec_shadow_origin] = vec4(
+            shadow_origin[0],
+            shadow_origin[1],
+            shadow_origin[2],
+            1.0e-4,
+        );
+        b_accum[v_base + wf_vec_shadow_dir] = vec4(
+            shadow_ray_dir[0],
+            shadow_ray_dir[1],
+            shadow_ray_dir[2],
+            shadow_t_far,
+        );
+    }
+    b_display[u_base + wf_u32_rng] = rng;
+    const next_bounce: u32 = (bounce + 1) & wf_bounce_mask;
+    const next_flags: u32 = (if (alive) wf_flag_alive else 0) |
+        (if (prev_was_specular) wf_flag_prev_specular else 0) |
+        (if (has_shadow) wf_flag_has_shadow else 0) |
+        (next_bounce << wf_bounce_shift);
+    b_display[u_base + wf_u32_flags] = next_flags;
+}
+
+/// Wavefront Stage 3b (Direct lighting & 6 diagnostic views): shade primary hit for
+/// `Nodes`, `Tris`, `Norm`, `Bary`, `Depth`, `PrimID`, or single-bounce `Direct` lighting
+/// (queuing a shadow ray for `wfShadowBvh2` / `wfShadowQbvh8` when `enable_shadows != 0`).
+pub fn wfShadeDebug(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
+        return;
+    }
+
+    const u_base: u32 = P.wf_u32_base + id * wf_u32_stride;
+    const flags: u32 = b_display[u_base + wf_u32_flags];
+    if ((flags & wf_flag_alive) == 0) {
+        return;
+    }
+
+    const local_x: u32 = id % P.tile_width;
+    const local_y: u32 = id / P.tile_width;
+    const pixel_x: u32 = P.tile_x + local_x;
+    const pixel_y: u32 = P.tile_y + local_y;
+    const pixel_index: u32 = pixel_y * P.width + pixel_x;
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const ro_pack: Vec = b_accum[v_base + wf_vec_ray_origin];
+    const rd_pack: Vec = b_accum[v_base + wf_vec_ray_dir];
+    const primary_origin: Vec = vec(ro_pack[0], ro_pack[1], ro_pack[2]);
+    const primary_dir: Vec = vec(rd_pack[0], rd_pack[1], rd_pack[2]);
+    const sun_dir: Vec = normalize3(vec(P.sun_dir_x, P.sun_dir_y, P.sun_dir_z));
+    const hit_flag: u32 = b_display[u_base + wf_u32_hit_flag];
+    const node_steps: u32 = b_display[u_base + wf_u32_node_steps];
+    const tri_tests: u32 = b_display[u_base + wf_u32_tri_tests];
+
     var radiance: Vec = vec(0.0, 0.0, 0.0);
+    var has_shadow: bool = false;
 
     if (P.debug_view == debug_node_heatmap) {
         const denom: f32 = @max(P.heatmap_scale, 1.0);
-        radiance = heatmapColor(_f32(hit.node_steps) / denom);
+        radiance = heatmapColor(_f32(node_steps) / denom);
     } else if (P.debug_view == debug_tri_heatmap) {
         const denom: f32 = @max(P.heatmap_scale * 0.5, 1.0);
-        radiance = heatmapColor(_f32(hit.tri_tests) / denom);
-    } else if (!hit.hit) {
+        radiance = heatmapColor(_f32(tri_tests) / denom);
+    } else if (hit_flag == 0) {
         if (P.debug_view == debug_shaded) {
+            writePrimaryGbuffer(pixel_index, 0, vec(0.0, 1.0, 0.0), 1.0e5, vec(0.0, 0.0, 0.0), gbuf_sky_tag);
             radiance = if (P.light_kind == light_indoor_point)
                 vec(0.03, 0.035, 0.045)
+            else if (P.light_kind == light_studio)
+                studioSkyColor(primary_dir, sun_dir, true)
             else
-                outdoorSkyColor(dir, sun_dir);
+                outdoorSkyColor(primary_dir, sun_dir);
         } else {
             radiance = vec(0.02, 0.025, 0.035);
         }
     } else {
-        _ = k.atomicAdd(b_stats, stat_hits, 1);
+        const inv_pi: f32 = 0.318309886;
+        const hit_geom_pack: Vec = b_accum[v_base + wf_vec_hit_or_shadow_contrib];
+        const hit_uv_pack: Vec = b_accum[v_base + wf_vec_hit_uv];
+        const tri_index: u32 = b_display[u_base + wf_u32_tri_index];
+        const instance_idx: u32 = b_display[u_base + wf_u32_instance_idx];
 
-        // Defer reading `prim_meta` until AFTER the winning hit is known.
+        var instance_id: u32 = bvh.invalid_id;
+        var material_override: u32 = 0;
+        if (instance_idx != bvh.invalid_id) {
+            const inst: bvh.GpuInstance = loadGpuInstance(instance_idx);
+            instance_id = inst.instance_id;
+            material_override = inst.material_override;
+        }
+
+        const hit: GpuHit = .{
+            .hit = true,
+            .t = hit_geom_pack[3],
+            .u = hit_uv_pack[0],
+            .v = hit_uv_pack[1],
+            .geom_normal = vec(hit_geom_pack[0], hit_geom_pack[1], hit_geom_pack[2]),
+            .tri_index = tri_index,
+            .instance_idx = instance_idx,
+            .instance_id = instance_id,
+            .material_override = material_override,
+        };
+
         const meta_base: u32 = hit.tri_index * bvh.tri_meta_words;
-        const prim_id: u32 = b_prim_meta[meta_base + 0];
         const packed_ids: u32 = b_prim_meta[meta_base + 1];
         const tri_material_id: u32 = packed_ids & 0xFFFF;
-        const material_id: u32 = if (hit.material_override > 0)
-            hit.material_override - 1
-        else
-            tri_material_id;
+        const material_id: u32 = if (material_override > 0) material_override - 1 else tri_material_id;
+        const hit_n: HitNormals = resolveHitNormals(hit, primary_dir);
 
-        const hit_n: HitNormals = resolveHitNormals(hit, dir);
-        const shading_normal: Vec = hit_n.shade_n;
-
-        if (P.debug_view == debug_normal) {
-            radiance = shading_normal * splat(0.5) + splat(0.5);
-        } else if (P.debug_view == debug_barycentric) {
-            const bary_w: f32 = clamp01(1.0 - hit.u - hit.v);
-            radiance = vec(bary_w, hit.u, hit.v);
-        } else if (P.debug_view == debug_depth) {
-            const depth_shade: f32 = 1.0 / (1.0 + hit.t * 0.22);
-            radiance = vec(depth_shade, depth_shade, depth_shade);
-        } else if (P.debug_view == debug_prim_id) {
-            const color_id: u32 = if (hit.instance_id != bvh.invalid_id)
-                (hit.instance_id *% 0x9E37_79B9) ^ prim_id
-            else
-                prim_id;
-            radiance = primIdColor(color_id);
+        if (P.debug_view != debug_shaded) {
+            if (P.debug_view == debug_normal) {
+                radiance = hit_n.shade_n * splat(0.5) + splat(0.5);
+            } else if (P.debug_view == debug_barycentric) {
+                const bary_w: f32 = clamp01(1.0 - hit.u - hit.v);
+                radiance = vec(bary_w, hit.u, hit.v);
+            } else if (P.debug_view == debug_depth) {
+                const depth_shade: f32 = 1.0 / (1.0 + hit.t * 0.22);
+                radiance = vec(depth_shade, depth_shade, depth_shade);
+            } else {
+                const prim_id: u32 = b_prim_meta[meta_base + 0];
+                const color_id: u32 = if (instance_id != bvh.invalid_id)
+                    (instance_id *% 0x9E37_79B9) ^ prim_id
+                else
+                    prim_id;
+                radiance = primIdColor(color_id);
+            }
         } else {
             const mat: Material = loadMaterial(material_id);
+            const has_tex: bool = mat.base_color_rect[2] > 0.0 or mat.emissive_rect[2] > 0.0;
+            const hit_uv: Vec = if (has_tex) resolveHitUv(hit) else vec(0.0, 0.0, 0.0);
+            var eff_albedo: Vec = mat.albedo;
+            if (mat.base_color_rect[2] > 0.0) {
+                eff_albedo = eff_albedo * sampleAtlasBilinear(mat.base_color_rect, hit_uv, true);
+            }
+            var eff_emissive: Vec = mat.emission;
+            if (mat.emissive_rect[2] > 0.0) {
+                eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
+            }
+            const gbuf_kind: u32 = if (mat.kind == material_principled) material_diffuse else mat.kind;
+            writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
             if (mat.kind == material_emissive) {
-                radiance = mat.emission;
+                radiance = eff_emissive;
             } else {
-                const hit_pos: Vec = origin + dir * splat(hit.t);
+                const hit_pos: Vec = primary_origin + primary_dir * splat(hit.t);
                 const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
-
-                var light_dir: Vec = normalize3(sun_dir);
+                var light_dir: Vec = sun_dir;
                 var shadow_t_far: f32 = 1.0e5;
                 var direct_scale: f32 = 1.45;
                 var direct_tint: Vec = vec(1.0, 0.94, 0.84);
                 var ambient_light: Vec = vec(0.24, 0.32, 0.44) *
-                    splat(0.30 + 0.25 * clamp01(shading_normal[1] * 0.5 + 0.5));
+                    splat(0.30 + 0.25 * clamp01(hit_n.shade_n[1] * 0.5 + 0.5));
 
                 if (P.light_kind == light_indoor_point) {
                     const light_pos: Vec = vec(P.light_pos_x, P.light_pos_y, P.light_pos_z);
@@ -1806,57 +2718,78 @@ inline fn shadeAndAccumulate(
                     const light_dist: f32 = sqrt(@max(dist_sq, 1.0e-8));
                     light_dir = to_light * splat(1.0 / light_dist);
                     shadow_t_far = @max(light_dist - 0.025, 1.0e-4);
-                    const inv_pi: f32 = 0.31830989;
                     direct_scale = (P.light_intensity / (dist_sq + 0.35)) * inv_pi;
                     direct_tint = vec(1.0, 0.95, 0.86);
-                    ambient_light = splat(0.14 * (0.65 + 0.35 * shading_normal[1]));
+                    ambient_light = splat(0.14 * (0.65 + 0.35 * hit_n.shade_n[1]));
+                } else if (P.light_kind == light_studio) {
+                    direct_scale = 1.65;
+                    ambient_light = vec(0.22, 0.25, 0.31) *
+                        splat(0.35 + 0.35 * clamp01(hit_n.shade_n[1] * 0.5 + 0.5));
                 }
 
-                const n_dot_l: f32 = @max(dot3(shading_normal, light_dir), 0.0);
-                var lit: f32 = 1.0;
-                if (P.enable_shadows != 0 and n_dot_l > 0.0) {
-                    const shadow_ray: bvh.TraceRay = .{
-                        .origin = shadow_origin,
-                        .dir = light_dir,
-                        .t_near = 1.0e-4,
-                        .t_far = shadow_t_far,
-                    };
-                    const shadow_hit: GpuHit = dispatchTrace(node_format, .occluded, shadow_ray);
-                    _ = k.atomicAdd(b_stats, stat_shadow_rays, 1);
-                    _ = k.atomicAdd(b_stats, stat_node_steps, shadow_hit.node_steps);
-                    _ = k.atomicAdd(b_stats, stat_tri_tests, shadow_hit.tri_tests);
-                    peak_nodes = @max(peak_nodes, shadow_hit.node_steps);
-                    peak_tris = @max(peak_tris, shadow_hit.tri_tests);
-                    if (shadow_hit.stack_overflows > 0) {
-                        _ = k.atomicAdd(b_stats, stat_stack_overflows, shadow_hit.stack_overflows);
-                    }
-                    if (shadow_hit.hit) {
-                        lit = 0.0;
+                const n_dot_l: f32 = @max(dot3(hit_n.shade_n, light_dir), 0.0);
+                radiance = eff_albedo * ambient_light + eff_emissive;
+                if (n_dot_l > 0.0) {
+                    const direct_contrib: Vec = eff_albedo * direct_tint * splat(n_dot_l * direct_scale);
+                    if (P.enable_shadows != 0) {
+                        b_accum[v_base + wf_vec_hit_or_shadow_contrib] = vec4(
+                            direct_contrib[0],
+                            direct_contrib[1],
+                            direct_contrib[2],
+                            0.0,
+                        );
+                        b_accum[v_base + wf_vec_shadow_origin] = vec4(
+                            shadow_origin[0],
+                            shadow_origin[1],
+                            shadow_origin[2],
+                            1.0e-4,
+                        );
+                        b_accum[v_base + wf_vec_shadow_dir] = vec4(
+                            light_dir[0],
+                            light_dir[1],
+                            light_dir[2],
+                            shadow_t_far,
+                        );
+                        has_shadow = true;
+                    } else {
+                        radiance = radiance + direct_contrib;
                     }
                 }
-
-                radiance = mat.albedo * (direct_tint * splat(lit * n_dot_l * direct_scale) + ambient_light);
             }
         }
     }
 
-    _ = k.atomicMax(b_stats, stat_max_node_steps, peak_nodes);
-    _ = k.atomicMax(b_stats, stat_max_tri_tests, peak_tris);
-    accumulatePixel(pixel_index, radiance);
+    b_accum[v_base + wf_vec_radiance] = vec4(radiance[0], radiance[1], radiance[2], 0.0);
+    b_display[u_base + wf_u32_flags] = if (has_shadow) wf_flag_has_shadow else 0;
 }
 
-/// GPU compute ray-tracing kernel for 32-byte binary `BVH2` trees.
-pub fn renderBvh2(id: u32) void {
-    shadeAndAccumulate(.bvh2, id);
-}
+/// Wavefront Stage 5: sanitize each tile pixel's completed sample radiance (NaN/Inf guard
+/// + optional firefly clamp) and accumulate it into `b_accum[pixel_index]` with per-pixel `.w`.
+pub fn wfAccumulate(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
+        return;
+    }
 
-/// GPU compute ray-tracing kernel for 96-byte 8-wide quantized `QBVH8` trees.
-pub fn renderQbvh8(id: u32) void {
-    shadeAndAccumulate(.qbvh8, id);
+    const local_x: u32 = id % P.tile_width;
+    const local_y: u32 = id / P.tile_width;
+    const pixel_x: u32 = P.tile_x + local_x;
+    const pixel_y: u32 = P.tile_y + local_y;
+    if (pixel_x >= P.width or pixel_y >= P.height) {
+        return;
+    }
+
+    const v_base: u32 = P.wf_vec_base + id * wf_vec_stride;
+    const raw_radiance: Vec = b_accum[v_base + wf_vec_radiance];
+    const is_path_mode: bool = P.debug_view == debug_shaded and P.integrator_mode == integrator_path_trace;
+    const sample_clamp: f32 = if (is_path_mode) P.firefly_clamp else 0.0;
+    const clean_radiance: Vec = sanitizeSampleRadiance(raw_radiance, sample_clamp);
+    const pixel_index: u32 = pixel_y * P.width + pixel_x;
+    storeAccumulatedSamples(pixel_index, clean_radiance, 1.0);
 }
 
 /// Compress unbounded linear HDR radiance into `[0, 1)` via Reinhard `c / (1 + c)`
-/// so the 5x5 bilateral denoiser measures color edges uniformly across dark shadows
+/// so the SVGF wavelet denoiser measures color edges uniformly across dark shadows
 /// and bright specular highlights without blowing up on area lights.
 inline fn reinhardGuide(hdr: Vec) Vec {
     const r: f32 = @max(hdr[0], 0.0);
@@ -1865,12 +2798,289 @@ inline fn reinhardGuide(hdr: Vec) Vec {
     return vec(r / (1.0 + r), g_ch / (1.0 + g_ch), b / (1.0 + b));
 }
 
-/// Divide each pixel's accumulated HDR radiance by its own sample count
-/// (`b_accum[pixel].w`), optionally run a zero-extra-buffer 5x5 edge-preserving
-/// bilateral denoiser (`P.enable_denoise != 0`), apply exposure + ACES filmic
-/// tonemapping, and write sRGB-encoded packed RGBA8 `u32` pixels into `b_display`.
-/// Using per-pixel `.w` instead of a global `sample_count` ensures tile-chunked
-/// progressive rendering never flickers between updated and pending tiles.
+/// Denoiser Stage 1: G-buffer-guided 3x3 same-surface outlier/firefly suppressor +
+/// local spatial variance estimator + diffuse albedo demodulation.
+///
+/// Tracks the top-3 same-surface neighbor luminances `(max1 >= max2 >= max3)` over
+/// neighbors sharing the center's material class, normal (`dot >= 0.85`), and relative
+/// depth (`<= 12%`). Hue-preserving clamping against `max3` on diffuse surfaces eliminates
+/// both isolated single-pixel AND adjacent 2-pixel firefly pairs while leaving shadow
+/// edges, emissive lamps, and metallic/glass highlights intact. Writes demodulated HDR
+/// radiance + spatial variance `.w` into `denoise_ping` (`b_accum[P.wf_vec_base + pixel]`).
+pub fn wfDenoisePrefilter(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
+        return;
+    }
+
+    const local_x: u32 = id % P.tile_width;
+    const local_y: u32 = id / P.tile_width;
+    const pixel_x: u32 = P.tile_x + local_x;
+    const pixel_y: u32 = P.tile_y + local_y;
+    if (pixel_x >= P.width or pixel_y >= P.height) {
+        return;
+    }
+
+    const pixel_index: u32 = pixel_y * P.width + pixel_x;
+    const out_index: u32 = P.wf_vec_base + pixel_index;
+    const accum_sum: Vec = b_accum[pixel_index];
+    if (accum_sum[3] <= 0.0) {
+        b_accum[out_index] = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    const inv_samples: f32 = 1.0 / accum_sum[3];
+    var hdr: Vec = vec(
+        @max(accum_sum[0] * inv_samples, 0.0),
+        @max(accum_sum[1] * inv_samples, 0.0),
+        @max(accum_sum[2] * inv_samples, 0.0),
+    );
+
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const n_p: Vec = decodeOctahedralNormal(b_display[g_base + 0]);
+    const depth_p: f32 = orderedU32ToFloat(b_display[g_base + 1]);
+    const albedo_word_p: u32 = b_display[g_base + 2];
+    const kind_p: u32 = albedo_word_p >> 24;
+
+    if (kind_p == material_emissive or kind_p == gbuf_sky_tag) {
+        b_accum[out_index] = vec4(hdr[0], hdr[1], hdr[2], 0.0);
+        return;
+    }
+
+    var valid_count: u32 = 0;
+    var max1: f32 = 0.0;
+    var max2: f32 = 0.0;
+    var max3: f32 = 0.0;
+    var sum_rl: f32 = 0.0;
+    var sum_rl2: f32 = 0.0;
+    const depth_tol: f32 = 0.12 * @max(depth_p, 0.1);
+
+    var dy_u: u32 = 0;
+    while (dy_u < 3) : (dy_u += 1) {
+        if (pixel_y + dy_u < 1 or pixel_y + dy_u > P.height) {
+            continue;
+        }
+        const ny: u32 = pixel_y + dy_u - 1;
+        const row_base: u32 = ny * P.width;
+
+        var dx_u: u32 = 0;
+        while (dx_u < 3) : (dx_u += 1) {
+            if (dx_u == 1 and dy_u == 1) {
+                continue;
+            }
+            if (pixel_x + dx_u < 1 or pixel_x + dx_u > P.width) {
+                continue;
+            }
+            const nx: u32 = pixel_x + dx_u - 1;
+            const nb_idx: u32 = row_base + nx;
+            const nb_accum: Vec = b_accum[nb_idx];
+            if (nb_accum[3] <= 0.0) {
+                continue;
+            }
+
+            const nb_g: u32 = P.gbuf_base + nb_idx * gbuf_u32_stride;
+            const nb_kind: u32 = b_display[nb_g + 2] >> 24;
+            if (nb_kind != kind_p) {
+                continue;
+            }
+            const nb_n: Vec = decodeOctahedralNormal(b_display[nb_g + 0]);
+            const nb_depth: f32 = orderedU32ToFloat(b_display[nb_g + 1]);
+            if (dot3(n_p, nb_n) < 0.85 or @abs(nb_depth - depth_p) > depth_tol) {
+                continue;
+            }
+
+            const nb_inv: f32 = 1.0 / nb_accum[3];
+            const nb_hdr: Vec = vec(
+                @max(nb_accum[0] * nb_inv, 0.0),
+                @max(nb_accum[1] * nb_inv, 0.0),
+                @max(nb_accum[2] * nb_inv, 0.0),
+            );
+            const nb_lum: f32 = luminance3(nb_hdr);
+            if (nb_lum > max1) {
+                max3 = max2;
+                max2 = max1;
+                max1 = nb_lum;
+            } else if (nb_lum > max2) {
+                max3 = max2;
+                max2 = nb_lum;
+            } else if (nb_lum > max3) {
+                max3 = nb_lum;
+            }
+
+            const nb_rl: f32 = nb_lum / (1.0 + nb_lum);
+            sum_rl += nb_rl;
+            sum_rl2 += nb_rl * nb_rl;
+            valid_count += 1;
+        }
+    }
+
+    const center_lum: f32 = luminance3(hdr);
+    if (kind_p == material_diffuse and valid_count >= 3) {
+        const ref_lum: f32 = if (valid_count >= 4) max3 else max2;
+        const cap: f32 = ref_lum * 1.25 + 0.035;
+        if (center_lum > cap and center_lum > 1.0e-5) {
+            hdr = hdr * splat(cap / center_lum);
+        }
+    } else if ((kind_p == material_metal or kind_p == material_dielectric) and valid_count >= 4) {
+        const cap: f32 = max2 * 1.45 + 0.05;
+        if (center_lum > cap and center_lum > 1.0e-5) {
+            hdr = hdr * splat(cap / center_lum);
+        }
+    }
+
+    const post_lum: f32 = luminance3(hdr);
+    const post_rl: f32 = post_lum / (1.0 + post_lum);
+    const n_total: f32 = _f32(valid_count + 1);
+    const mean_rl: f32 = (sum_rl + post_rl) / n_total;
+    const mean_rl2: f32 = (sum_rl2 + post_rl * post_rl) / n_total;
+    const local_var: f32 = @max(mean_rl2 - mean_rl * mean_rl, 0.0);
+
+    if (kind_p == material_diffuse) {
+        const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word_p), splat(0.04));
+        const demod_rgb: Vec = vec(
+            hdr[0] / safe_albedo[0],
+            hdr[1] / safe_albedo[1],
+            hdr[2] / safe_albedo[2],
+        );
+        b_accum[out_index] = vec4(demod_rgb[0], demod_rgb[1], demod_rgb[2], local_var);
+    } else {
+        b_accum[out_index] = vec4(hdr[0], hdr[1], hdr[2], local_var);
+    }
+}
+
+/// Denoiser Stage 2: multi-scale SVGF A-Trous 3x3 wavelet pass (Schied et al. HPG 2017).
+/// Dispatched 3 times at strides `P.denoise_step = 1, 2, 4` (15x15 effective footprint on
+/// diffuse GI while capping metallic/dielectric passes to `step == 1` so chrome reflections
+/// and glass refractions stay razor-sharp). Ping-pongs between `P.wf_vec_base` (`ping`)
+/// and `P.denoise_pong_base` (`pong`) using G-buffer normal (`n.n^64`), relative depth,
+/// material class, and propagated Reinhard-RGB variance edge-stopping weights.
+pub fn wfDenoiseAtrous(id: u32) void {
+    const tile_pixel_count: u32 = P.tile_width * P.tile_height;
+    if (P.tile_width == 0 or id >= tile_pixel_count) {
+        return;
+    }
+
+    const local_x: u32 = id % P.tile_width;
+    const local_y: u32 = id / P.tile_width;
+    const pixel_x: u32 = P.tile_x + local_x;
+    const pixel_y: u32 = P.tile_y + local_y;
+    if (pixel_x >= P.width or pixel_y >= P.height) {
+        return;
+    }
+
+    const pixel_index: u32 = pixel_y * P.width + pixel_x;
+    const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
+    const dst_base: u32 = if (P.denoise_src_is_pong != 0) P.wf_vec_base else P.denoise_pong_base;
+    const center_pack: Vec = b_accum[src_base + pixel_index];
+    const pixel_samples: f32 = b_accum[pixel_index][3];
+
+    const g_base: u32 = P.gbuf_base + pixel_index * gbuf_u32_stride;
+    const albedo_word_p: u32 = b_display[g_base + 2];
+    const kind_p: u32 = albedo_word_p >> 24;
+    const step: u32 = @max(P.denoise_step, 1);
+
+    const is_specular: bool = kind_p == material_metal or kind_p == material_dielectric;
+    if (pixel_samples <= 0.0 or kind_p == material_emissive or kind_p == gbuf_sky_tag or (is_specular and step > 1)) {
+        b_accum[dst_base + pixel_index] = center_pack;
+        return;
+    }
+
+    const n_p: Vec = decodeOctahedralNormal(b_display[g_base + 0]);
+    const depth_p: f32 = orderedU32ToFloat(b_display[g_base + 1]);
+    const center_rgb: Vec = vec(center_pack[0], center_pack[1], center_pack[2]);
+    const center_var: f32 = @max(center_pack[3], 0.0);
+    const guide_scale: Vec = if (kind_p == material_diffuse)
+        max(unpackGbufferAlbedo(albedo_word_p), splat(0.04)) * splat(P.exposure)
+    else
+        splat(P.exposure);
+    const center_guide: Vec = reinhardGuide(center_rgb * guide_scale);
+
+    const spp_taper: f32 = 1.0 / (1.0 + 0.015 * @max(pixel_samples - 1.0, 0.0));
+    const step_taper: f32 = 1.0 / (1.0 + 0.30 * _f32(step - 1));
+    const std_dev: f32 = sqrt(center_var);
+    const var_factor: f32 = clamp(0.75 + 1.5 * std_dev, 0.75, 1.05);
+    const sigma_c: f32 = if (kind_p == material_diffuse)
+        0.22 * spp_taper * step_taper * var_factor
+    else
+        0.13 * spp_taper * var_factor;
+    const inv_two_sigma_c2: f32 = 1.0 / (2.0 * sigma_c * sigma_c + 1.0e-5);
+    const depth_scale: f32 = 0.06 * @max(depth_p, 0.1) * _f32(step) + 1.0e-4;
+    const inv_depth_scale: f32 = 1.0 / depth_scale;
+
+    var sum_rgb: Vec = center_rgb;
+    var sum_var: f32 = center_var;
+    var sum_w: f32 = 1.0;
+
+    var dy_u: u32 = 0;
+    while (dy_u < 3) : (dy_u += 1) {
+        const sy: u32 = pixel_y + dy_u * step;
+        if (sy < step or sy >= P.height + step) {
+            continue;
+        }
+        const ny: u32 = sy - step;
+        const row_base: u32 = ny * P.width;
+
+        var dx_u: u32 = 0;
+        while (dx_u < 3) : (dx_u += 1) {
+            if (dx_u == 1 and dy_u == 1) {
+                continue;
+            }
+            const sx: u32 = pixel_x + dx_u * step;
+            if (sx < step or sx >= P.width + step) {
+                continue;
+            }
+            const nx: u32 = sx - step;
+            const nb_idx: u32 = row_base + nx;
+            if (b_accum[nb_idx][3] <= 0.0) {
+                continue;
+            }
+
+            const nb_g: u32 = P.gbuf_base + nb_idx * gbuf_u32_stride;
+            if ((b_display[nb_g + 2] >> 24) != kind_p) {
+                continue;
+            }
+
+            const nb_n: Vec = decodeOctahedralNormal(b_display[nb_g + 0]);
+            const n_dot: f32 = @max(dot3(n_p, nb_n), 0.0);
+            const n2: f32 = n_dot * n_dot;
+            const n4: f32 = n2 * n2;
+            const n8: f32 = n4 * n4;
+            const n16: f32 = n8 * n8;
+            const n32: f32 = n16 * n16;
+            const w_n: f32 = n32 * n32;
+            if (w_n < 1.0e-5) {
+                continue;
+            }
+
+            const nb_depth: f32 = orderedU32ToFloat(b_display[nb_g + 1]);
+            const rel_dz: f32 = @abs(depth_p - nb_depth) * inv_depth_scale;
+            const w_z: f32 = exp(-rel_dz * rel_dz);
+
+            const nb_pack: Vec = b_accum[src_base + nb_idx];
+            const nb_rgb: Vec = vec(nb_pack[0], nb_pack[1], nb_pack[2]);
+            const diff_c: Vec = reinhardGuide(nb_rgb * guide_scale) - center_guide;
+            const color_dist2: f32 = dot3(diff_c, diff_c);
+            const w_c: f32 = exp(-color_dist2 * inv_two_sigma_c2);
+
+            const is_axial: bool = (dx_u == 1) or (dy_u == 1);
+            const k_w: f32 = if (is_axial) 0.75 else 0.45;
+            const w: f32 = k_w * w_n * w_z * w_c;
+            sum_rgb = sum_rgb + nb_rgb * splat(w);
+            sum_var += w * w * @max(nb_pack[3], 0.0);
+            sum_w += w;
+        }
+    }
+
+    const inv_w: f32 = 1.0 / @max(sum_w, 1.0e-6);
+    const out_rgb: Vec = sum_rgb * splat(inv_w);
+    const out_var: f32 = sum_var * (inv_w * inv_w);
+    b_accum[dst_base + pixel_index] = vec4(out_rgb[0], out_rgb[1], out_rgb[2], out_var);
+}
+
+/// Final display pass: either reads SVGF-filtered HDR irradiance from `denoise_ping`/`pong`
+/// and re-modulates diffuse albedo from the G-buffer (`P.enable_denoise != 0` in shaded mode),
+/// or divides raw `b_accum[pixel].xyz` by per-pixel `.w`, then applies exposure + ACES filmic
+/// tonemapping and IEC 61966-2-1 sRGB RGBA8 packing into `b_display[pixel]`.
 pub fn tonemapDisplay(id: u32) void {
     const tile_pixel_count: u32 = P.tile_width * P.tile_height;
     if (id >= tile_pixel_count) {
@@ -1887,57 +3097,25 @@ pub fn tonemapDisplay(id: u32) void {
     }
 
     const pixel_index: u32 = pixel_y * P.width + pixel_x;
-    const accum_sum: Vec = b_accum[pixel_index];
-    const pixel_samples: f32 = @max(accum_sum[3], 1.0);
-    const inv_samples: f32 = 1.0 / pixel_samples;
-    var hdr_radiance: Vec = vec(
-        accum_sum[0] * inv_samples,
-        accum_sum[1] * inv_samples,
-        accum_sum[2] * inv_samples,
-    );
-
-    if (P.enable_denoise != 0 and P.debug_view == debug_shaded and P.width > 0 and P.height > 0) {
-        const center_guide: Vec = reinhardGuide(hdr_radiance * splat(P.exposure));
-        // Taper the color edge-stopping threshold as sample count grows so low-spp
-        // real-time frames smooth cleanly while converged renders keep fine micro-detail.
-        const sample_taper: f32 = 1.0 / (1.0 + 0.03 * @max(pixel_samples - 1.0, 0.0));
-        const sigma_c: f32 = 0.22 * sample_taper;
-        const inv_two_sigma_c2: f32 = 1.0 / (2.0 * sigma_c * sigma_c + 1.0e-5);
-        const inv_two_sigma_s2: f32 = 0.2378; // 1 / (2 * 1.45^2) over 5x5 footprint
-
-        var sum_hdr: Vec = vec(0.0, 0.0, 0.0);
-        var sum_w: f32 = 0.0;
-        var dy_u: u32 = 0;
-        while (dy_u < 5) : (dy_u += 1) {
-            const ny: u32 = if (pixel_y + dy_u < 2)
-                0
-            else
-                @min(pixel_y + dy_u - 2, P.height - 1);
-            const dy_f: f32 = _f32(dy_u) - 2.0;
-            const row_base: u32 = ny * P.width;
-
-            var dx_u: u32 = 0;
-            while (dx_u < 5) : (dx_u += 1) {
-                const nx: u32 = if (pixel_x + dx_u < 2)
-                    0
-                else
-                    @min(pixel_x + dx_u - 2, P.width - 1);
-                const dx_f: f32 = _f32(dx_u) - 2.0;
-
-                const nb_accum: Vec = b_accum[row_base + nx];
-                const nb_inv: f32 = 1.0 / @max(nb_accum[3], 1.0);
-                const nb_hdr: Vec = vec(nb_accum[0] * nb_inv, nb_accum[1] * nb_inv, nb_accum[2] * nb_inv);
-                const diff: Vec = reinhardGuide(nb_hdr * splat(P.exposure)) - center_guide;
-                const color_dist2: f32 = dot3(diff, diff);
-                const spatial_dist2: f32 = dx_f * dx_f + dy_f * dy_f;
-                const weight: f32 = exp(-spatial_dist2 * inv_two_sigma_s2 - color_dist2 * inv_two_sigma_c2);
-                sum_hdr = sum_hdr + nb_hdr * splat(weight);
-                sum_w += weight;
-            }
+    var hdr_radiance: Vec = vec(0.0, 0.0, 0.0);
+    if (P.enable_denoise != 0 and P.debug_view == debug_shaded) {
+        const src_base: u32 = if (P.denoise_src_is_pong != 0) P.denoise_pong_base else P.wf_vec_base;
+        const filtered: Vec = b_accum[src_base + pixel_index];
+        hdr_radiance = vec(filtered[0], filtered[1], filtered[2]);
+        const albedo_word: u32 = b_display[P.gbuf_base + pixel_index * gbuf_u32_stride + 2];
+        if ((albedo_word >> 24) == material_diffuse) {
+            const safe_albedo: Vec = max(unpackGbufferAlbedo(albedo_word), splat(0.04));
+            hdr_radiance = hdr_radiance * safe_albedo;
         }
-        if (sum_w > 1.0e-6) {
-            hdr_radiance = sum_hdr * splat(1.0 / sum_w);
-        }
+    } else {
+        const accum_sum: Vec = b_accum[pixel_index];
+        const pixel_samples: f32 = @max(accum_sum[3], 1.0);
+        const inv_samples: f32 = 1.0 / pixel_samples;
+        hdr_radiance = vec(
+            accum_sum[0] * inv_samples,
+            accum_sum[1] * inv_samples,
+            accum_sum[2] * inv_samples,
+        );
     }
 
     const exposed_hdr: Vec = hdr_radiance * splat(P.exposure);
@@ -2254,11 +3432,19 @@ pub fn refitQbvh8LevelPushed(id: u32) void {
     );
 }
 
-/// Portable WebGPU + Vulkan kernel list (all 7 entries translated by `spv2wgsl`).
+/// Portable WebGPU + Vulkan kernel list (all 15 entries translated by `spv2wgsl`).
 pub const portable_kernels = [_][:0]const u8{
     "renderTestPattern",
-    "renderBvh2",
-    "renderQbvh8",
+    "wfInitRays",
+    "wfTraceBvh2",
+    "wfTraceQbvh8",
+    "wfShadowBvh2",
+    "wfShadowQbvh8",
+    "wfShadeBounce",
+    "wfShadeDebug",
+    "wfAccumulate",
+    "wfDenoisePrefilter",
+    "wfDenoiseAtrous",
     "tonemapDisplay",
     "computeBoundsAtomic",
     "refitBvh2Level",
@@ -2271,7 +3457,7 @@ pub const native_kernels = [_][:0]const u8{
     "refitQbvh8LevelPushed",
 };
 
-/// Active kernel list consumed by `z.Compute(@This())`: 7 portable kernels on WebGPU,
+/// Active kernel list consumed by `z.Compute(@This())`: 15 portable kernels on WebGPU,
 /// plus native-only push-constant refit kernels on desktop Vulkan builds.
 pub const kernels = if (is_web_tier)
     portable_kernels
@@ -2284,6 +3470,150 @@ comptime {
     }
     for (native_kernels) |name| {
         k.installKernelLean(@This(), name);
+    }
+}
+
+/// CPU-twin test driver matching `raytracer.dispatchDenoiseAndTonemap`: runs
+/// `wfDenoisePrefilter` -> 3x `wfDenoiseAtrous` (`step = 1, 2, 4`) -> `tonemapDisplay`
+/// when `enable_denoise != 0` in shaded view, or direct `tonemapDisplay` otherwise.
+fn runDenoiseAndTonemapCpu(base_params: Params) void {
+    var p: Params = base_params;
+    p.wf_vec_base = max_pixels;
+    p.wf_u32_base = max_pixels;
+    p.gbuf_base = default_gbuf_base;
+    p.denoise_pong_base = default_denoise_pong_base;
+
+    if (p.enable_denoise != 0 and p.debug_view == debug_shaded) {
+        p.tile_x = 0;
+        p.tile_y = 0;
+        p.tile_width = p.width;
+        p.tile_height = p.height;
+        const full_pixels: u32 = p.width * p.height;
+
+        g.P = p;
+        var pid: u32 = 0;
+        while (pid < full_pixels) : (pid += 1) {
+            wfDenoisePrefilter(pid);
+        }
+
+        const steps = [_]u32{ 1, 2, 4 };
+        for (steps, 0..) |st, idx| {
+            p.denoise_step = st;
+            p.denoise_src_is_pong = @intCast(idx & 1);
+            g.P = p;
+            pid = 0;
+            while (pid < full_pixels) : (pid += 1) {
+                wfDenoiseAtrous(pid);
+            }
+        }
+
+        p.denoise_src_is_pong = 1;
+        g.P = p;
+        pid = 0;
+        while (pid < full_pixels) : (pid += 1) {
+            tonemapDisplay(pid);
+        }
+    } else {
+        const tile_pixels: u32 = p.tile_width * p.tile_height;
+        g.P = p;
+        var pid: u32 = 0;
+        while (pid < tile_pixels) : (pid += 1) {
+            tonemapDisplay(pid);
+        }
+    }
+}
+
+/// CPU-twin test driver matching `raytracer.dispatchWavefrontTile`: executes
+/// `wfInitRays` -> (`wfTrace*` -> `wfShadeBounce`/`wfShadeDebug` -> optional `wfShadow*`)
+/// -> `wfAccumulate` -> optional SVGF denoise + `tonemapDisplay` across all tile pixels.
+fn runWavefrontTileCpu(
+    comptime node_format: bvh.NodeFormat,
+    base_params: Params,
+    include_tonemap: bool,
+) void {
+    const total_pixels: u32 = base_params.tile_width * base_params.tile_height;
+    const is_path_mode: bool = base_params.debug_view == debug_shaded and
+        base_params.integrator_mode == integrator_path_trace;
+    const spp: u32 = if (is_path_mode) @max(base_params.samples_per_frame, 1) else 1;
+    const base_sample: u32 = @max(base_params.sample_count, 1);
+
+    var s_idx: u32 = 0;
+    while (s_idx < spp) : (s_idx += 1) {
+        var step_params: Params = base_params;
+        step_params.sample_count = base_sample + s_idx;
+        step_params.clear_accum = if (s_idx == 0) base_params.clear_accum else 0;
+        step_params.wf_vec_base = max_pixels;
+        step_params.wf_u32_base = max_pixels;
+        step_params.gbuf_base = default_gbuf_base;
+        step_params.denoise_pong_base = default_denoise_pong_base;
+        g.P = step_params;
+
+        var tid: u32 = 0;
+        while (tid < total_pixels) : (tid += 1) {
+            wfInitRays(tid);
+        }
+
+        if (is_path_mode) {
+            const bounces: u32 = @max(step_params.max_bounces, 1);
+            const run_shadows: bool = step_params.enable_shadows != 0 and
+                step_params.light_kind != light_furnace;
+            var b: u32 = 0;
+            while (b < bounces) : (b += 1) {
+                tid = 0;
+                while (tid < total_pixels) : (tid += 1) {
+                    if (node_format == .qbvh8) {
+                        wfTraceQbvh8(tid);
+                    } else {
+                        wfTraceBvh2(tid);
+                    }
+                }
+                tid = 0;
+                while (tid < total_pixels) : (tid += 1) {
+                    wfShadeBounce(tid);
+                }
+                if (run_shadows) {
+                    tid = 0;
+                    while (tid < total_pixels) : (tid += 1) {
+                        if (node_format == .qbvh8) {
+                            wfShadowQbvh8(tid);
+                        } else {
+                            wfShadowBvh2(tid);
+                        }
+                    }
+                }
+            }
+        } else {
+            tid = 0;
+            while (tid < total_pixels) : (tid += 1) {
+                if (node_format == .qbvh8) {
+                    wfTraceQbvh8(tid);
+                } else {
+                    wfTraceBvh2(tid);
+                }
+            }
+            tid = 0;
+            while (tid < total_pixels) : (tid += 1) {
+                wfShadeDebug(tid);
+            }
+            if (step_params.debug_view == debug_shaded and step_params.enable_shadows != 0) {
+                tid = 0;
+                while (tid < total_pixels) : (tid += 1) {
+                    if (node_format == .qbvh8) {
+                        wfShadowQbvh8(tid);
+                    } else {
+                        wfShadowBvh2(tid);
+                    }
+                }
+            }
+        }
+
+        tid = 0;
+        while (tid < total_pixels) : (tid += 1) {
+            wfAccumulate(tid);
+        }
+        if (include_tonemap and s_idx + 1 == spp) {
+            runDenoiseAndTonemapCpu(step_params);
+        }
     }
 }
 
@@ -2432,7 +3762,7 @@ test "rt_kernels: traceBvh2Gpu matches brute-force oracle across all 3 robust mo
         try expect(hits_found > 100);
     }
 
-    // Exercise the full `renderBvh2` + `tonemapDisplay` pipeline on the CPU twin.
+    // Exercise the full Wavefront `BVH2` + `tonemapDisplay` pipeline on the CPU twin.
     @memset(&g.B.stats, 0);
     const run_params: Params = .{
         .cam_origin_x = ray_cam.origin[0],
@@ -2459,12 +3789,7 @@ test "rt_kernels: traceBvh2Gpu matches brute-force oracle across all 3 robust mo
         .integrator_mode = integrator_direct,
     };
     const total_pixels: u32 = w * h;
-    g.P = run_params;
-    var pid: u32 = 0;
-    while (pid < total_pixels) : (pid += 1) {
-        renderBvh2(pid);
-        tonemapDisplay(pid);
-    }
+    runWavefrontTileCpu(.bvh2, run_params, true);
     try expectEqual(total_pixels, g.B.stats[stat_rays]);
     try expect(g.B.stats[stat_hits] > 100);
     try expect(g.B.stats[stat_shadow_rays] > 80);
@@ -2475,7 +3800,7 @@ test "rt_kernels: traceBvh2Gpu matches brute-force oracle across all 3 robust mo
     _ = inf;
 }
 
-test "rt_kernels: traceQbvh8Gpu and renderQbvh8 match brute-force oracle and renderBvh2 pixels" {
+test "rt_kernels: traceQbvh8Gpu and Wavefront QBVH8 match brute-force oracle and BVH2 pixels" {
     const gpa: Allocator = testing_allocator;
     const tris: []bvh.Triangle = try bvh.buildCornellBoxMesh(gpa);
     defer gpa.free(tris);
@@ -2529,13 +3854,8 @@ test "rt_kernels: traceQbvh8Gpu and renderQbvh8 match brute-force oracle and ren
         .integrator_mode = integrator_direct,
     };
     var bvh2_pixels: [w * h]u32 = undefined;
-    g.P = bvh2_params;
-    var pid: u32 = 0;
-    while (pid < total_pixels) : (pid += 1) {
-        renderBvh2(pid);
-        tonemapDisplay(pid);
-        bvh2_pixels[pid] = g.B.display[pid];
-    }
+    runWavefrontTileCpu(.bvh2, bvh2_params, true);
+    @memcpy(&bvh2_pixels, g.B.display[0..total_pixels]);
 
     // Now upload `QBVH8` and verify brute-force oracle across all 3 modes + pixel parity with `BVH2`.
     qbvh_tree.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
@@ -2579,11 +3899,8 @@ test "rt_kernels: traceQbvh8Gpu and renderQbvh8 match brute-force oracle and ren
     var qbvh_params: Params = bvh2_params;
     qbvh_params.node_format = @backingInt(bvh.NodeFormat.qbvh8);
     qbvh_params.node_count = qbvh_node_count;
-    g.P = qbvh_params;
-    pid = 0;
-    while (pid < total_pixels) : (pid += 1) {
-        renderQbvh8(pid);
-        tonemapDisplay(pid);
+    runWavefrontTileCpu(.qbvh8, qbvh_params, true);
+    for (0..total_pixels) |pid| {
         try expectEqual(bvh2_pixels[pid], g.B.display[pid]);
     }
     try expectEqual(total_pixels, g.B.stats[stat_rays]);
@@ -2774,13 +4091,8 @@ test "rt_kernels: two-level TLAS/BLAS GPU traversal matches world-space oracle a
     }
 
     var bvh2_pixels: [w * h]u32 = undefined;
-    g.P = bvh2_params;
-    var pid: u32 = 0;
-    while (pid < total_pixels) : (pid += 1) {
-        renderBvh2(pid);
-        tonemapDisplay(pid);
-        bvh2_pixels[pid] = g.B.display[pid];
-    }
+    runWavefrontTileCpu(.bvh2, bvh2_params, true);
+    @memcpy(&bvh2_pixels, g.B.display[0..total_pixels]);
 
     // 2. Pack two-level QBVH8 into GPU storage buffers and verify oracle + exact pixel parity with BVH2.
     var blas8_roots: [3]u32 = undefined;
@@ -2865,11 +4177,8 @@ test "rt_kernels: two-level TLAS/BLAS GPU traversal matches world-space oracle a
     }
 
     @memset(&g.B.stats, 0);
-    g.P = qbvh_params;
-    pid = 0;
-    while (pid < total_pixels) : (pid += 1) {
-        renderQbvh8(pid);
-        tonemapDisplay(pid);
+    runWavefrontTileCpu(.qbvh8, qbvh_params, true);
+    for (0..total_pixels) |pid| {
         try expectEqual(bvh2_pixels[pid], g.B.display[pid]);
     }
     try expectEqual(total_pixels, g.B.stats[stat_rays]);
@@ -2989,11 +4298,7 @@ test "rt_kernels: white furnace energy conservation across diffuse, metal, and d
             .clear_accum = 1,
         };
 
-        g.P = params;
-        var tid: u32 = 0;
-        while (tid < total_pixels) : (tid += 1) {
-            renderQbvh8(tid);
-        }
+        runWavefrontTileCpu(.qbvh8, params, false);
 
         // Center pixel hits the sphere head-on; an energy-conserving BSDF inside a
         // uniform (1, 1, 1) furnace must neither create nor destroy energy (avg == 1.0).
@@ -3008,9 +4313,10 @@ test "rt_kernels: white furnace energy conservation across diffuse, metal, and d
         try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
         try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
     }
+    _ = total_pixels;
 }
 
-test "rt_kernels: path tracer renderBvh2 == renderQbvh8 parity on Cornell Showcase (GI, metal, glass)" {
+test "rt_kernels: wavefront path tracer BVH2 == QBVH8 parity on Cornell Showcase (GI, metal, glass)" {
     const gpa: Allocator = testing_allocator;
     const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(gpa);
     defer gpa.free(tris);
@@ -3083,17 +4389,8 @@ test "rt_kernels: path tracer renderBvh2 == renderQbvh8 parity on Cornell Showca
     p2_pass2.sample_count = 3;
     p2_pass2.clear_accum = 0;
 
-    g.P = p2_pass1;
-    var tid: u32 = 0;
-    while (tid < total_pixels) : (tid += 1) {
-        renderBvh2(tid);
-    }
-    g.P = p2_pass2;
-    tid = 0;
-    while (tid < total_pixels) : (tid += 1) {
-        renderBvh2(tid);
-        tonemapDisplay(tid);
-    }
+    runWavefrontTileCpu(.bvh2, p2_pass1, false);
+    runWavefrontTileCpu(.bvh2, p2_pass2, true);
     const bvh2_peak_nodes: u32 = g.B.stats[stat_max_node_steps];
     var bvh2_pixels: [total_pixels]u32 = undefined;
     @memcpy(&bvh2_pixels, g.B.display[0..total_pixels]);
@@ -3109,17 +4406,8 @@ test "rt_kernels: path tracer renderBvh2 == renderQbvh8 parity on Cornell Showca
     p8_pass2.sample_count = 3;
     p8_pass2.clear_accum = 0;
 
-    g.P = p8_pass1;
-    tid = 0;
-    while (tid < total_pixels) : (tid += 1) {
-        renderQbvh8(tid);
-    }
-    g.P = p8_pass2;
-    tid = 0;
-    while (tid < total_pixels) : (tid += 1) {
-        renderQbvh8(tid);
-        tonemapDisplay(tid);
-    }
+    runWavefrontTileCpu(.qbvh8, p8_pass1, false);
+    runWavefrontTileCpu(.qbvh8, p8_pass2, true);
 
     try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
     try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
@@ -3597,24 +4885,12 @@ test "rt_kernels: smooth octahedral vertex normals vary continuously across UV s
     try expect(dot3(flat_a.shade_n, flat_a.geom_ff) > 0.99999);
 }
 
-test "rt_kernels: bilateral 5x5 denoiser reduces noise while preserving sharp edges" {
+test "rt_kernels: SVGF A-Trous denoiser reduces noise while preserving sharp shadow and albedo edges" {
     const w: u32 = 16;
     const h: u32 = 16;
     const total: u32 = w * h;
 
-    // Synthesize a sharp vertical edge at x = 8 with checkerboard +/- 0.10 noise on both halves.
-    var y: u32 = 0;
-    while (y < h) : (y += 1) {
-        var x: u32 = 0;
-        while (x < w) : (x += 1) {
-            const base: f32 = if (x < 8) 0.25 else 0.95;
-            const noise: f32 = if (((x + y) & 1) == 0) 0.09 else -0.09;
-            const val: f32 = base + noise;
-            g.B.accum[y * w + x] = vec4(val, val, val, 1.0);
-        }
-    }
-
-    var raw_pixels: [total]u32 = undefined;
+    // Synthesize a sharp vertical lighting step at x = 8 with checkerboard +/- 0.09 noise on a diffuse plane.
     g.P = .{
         .width = w,
         .height = h,
@@ -3623,20 +4899,33 @@ test "rt_kernels: bilateral 5x5 denoiser reduces noise while preserving sharp ed
         .exposure = 1.0,
         .debug_view = debug_shaded,
         .enable_denoise = 0,
+        .wf_vec_base = max_pixels,
+        .wf_u32_base = max_pixels,
+        .gbuf_base = default_gbuf_base,
+        .denoise_pong_base = default_denoise_pong_base,
     };
-    var pid: u32 = 0;
-    while (pid < total) : (pid += 1) {
-        tonemapDisplay(pid);
-        raw_pixels[pid] = g.B.display[pid];
+    var y: u32 = 0;
+    while (y < h) : (y += 1) {
+        var x: u32 = 0;
+        while (x < w) : (x += 1) {
+            const base: f32 = if (x < 8) 0.25 else 0.95;
+            const noise: f32 = if (((x + y) & 1) == 0) 0.09 else -0.09;
+            const val: f32 = base + noise;
+            const px_idx: u32 = y * w + x;
+            g.B.accum[px_idx] = vec4(val, val, val, 1.0);
+            writePrimaryGbuffer(px_idx, 1, vec(0.0, 0.0, 1.0), 3.0, vec(0.8, 0.8, 0.8), material_diffuse);
+        }
     }
 
-    g.P.enable_denoise = 1;
-    pid = 0;
-    while (pid < total) : (pid += 1) {
-        tonemapDisplay(pid);
-    }
+    var raw_pixels: [total]u32 = undefined;
+    runDenoiseAndTonemapCpu(g.P);
+    @memcpy(&raw_pixels, g.B.display[0..total]);
 
-    // Measure interior left-half ripple (x in 2..6, y in 2..14): denoised variance must drop sharply.
+    var den_params: Params = g.P;
+    den_params.enable_denoise = 1;
+    runDenoiseAndTonemapCpu(den_params);
+
+    // Interior left-half ripple (x in 2..6, y in 2..14): SVGF denoised ripple must drop >4x.
     var raw_diff_sum: f32 = 0.0;
     var den_diff_sum: f32 = 0.0;
     var iy: u32 = 2;
@@ -3654,9 +4943,285 @@ test "rt_kernels: bilateral 5x5 denoiser reduces noise while preserving sharp ed
     try expect(raw_diff_sum > 100.0);
     try expect(den_diff_sum < raw_diff_sum * 0.25);
 
-    // Measure edge contrast right across x = 7 vs x = 8 at y = 8 (noiseless ACES+sRGB step is 81/255):
+    // Contrast right across x = 7 vs x = 8 at y = 8 (noiseless ACES+sRGB step is 81/255):
     // must retain >80% contrast (> 65/255) while slashing flat-region noise >4x.
     const left_edge_r: f32 = _f32(g.B.display[8 * w + 7] & 0xFF);
     const right_edge_r: f32 = _f32(g.B.display[8 * w + 8] & 0xFF);
     try expect((right_edge_r - left_edge_r) > 65.0);
+}
+
+test "rt_kernels: SVGF prefilter rejects isolated and paired fireflies while preserving emitter and mirror" {
+    const w: u32 = 16;
+    const h: u32 = 16;
+    g.P = .{
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .exposure = 1.0,
+        .debug_view = debug_shaded,
+        .enable_denoise = 1,
+        .wf_vec_base = max_pixels,
+        .wf_u32_base = max_pixels,
+        .gbuf_base = default_gbuf_base,
+        .denoise_pong_base = default_denoise_pong_base,
+    };
+
+    // Uniform 0.35 avg HDR diffuse wall across the frame (sum = 5.6 over 16 spp).
+    var y: u32 = 0;
+    while (y < h) : (y += 1) {
+        var x: u32 = 0;
+        while (x < w) : (x += 1) {
+            const idx: u32 = y * w + x;
+            g.B.accum[idx] = vec4(5.6, 5.6, 5.6, 16.0);
+            writePrimaryGbuffer(idx, 1, vec(0.0, 0.0, 1.0), 3.0, vec(0.78, 0.77, 0.74), material_diffuse);
+        }
+    }
+
+    // 1. Inject an isolated white firefly at (4, 4) (16x brighter than surrounding diffuse wall).
+    g.B.accum[4 * w + 4] = vec4(120.0, 120.0, 120.0, 16.0);
+    // 2. Inject an adjacent 2-pixel firefly pair at (10, 4) and (11, 4).
+    g.B.accum[4 * w + 10] = vec4(120.0, 120.0, 120.0, 16.0);
+    g.B.accum[4 * w + 11] = vec4(120.0, 120.0, 120.0, 16.0);
+    // 3. Place an actual emissive lamp patch at (4..6, 11..13): must NOT be clamped!
+    var ly: u32 = 11;
+    while (ly < 13) : (ly += 1) {
+        var lx: u32 = 4;
+        while (lx < 6) : (lx += 1) {
+            const idx: u32 = ly * w + lx;
+            g.B.accum[idx] = vec4(224.0, 200.0, 166.0, 16.0);
+            writePrimaryGbuffer(idx, 1, vec(0.0, -1.0, 0.0), 2.5, vec(1.0, 1.0, 1.0), material_emissive);
+        }
+    }
+    // 4. Place a 3x3 metallic patch at (10..13, 10..13) with a 2x2 specular reflection highlight.
+    var my: u32 = 10;
+    while (my < 13) : (my += 1) {
+        var mx: u32 = 10;
+        while (mx < 13) : (mx += 1) {
+            const idx: u32 = my * w + mx;
+            const is_hi: bool = mx >= 11 and my >= 11;
+            const v: f32 = if (is_hi) 32.0 else 4.0;
+            g.B.accum[idx] = vec4(v, v, v, 16.0);
+            writePrimaryGbuffer(idx, 1, vec(0.0, 0.0, 1.0), 2.0, vec(0.92, 0.94, 0.96), material_metal);
+        }
+    }
+
+    runDenoiseAndTonemapCpu(g.P);
+
+    const clean_r: i32 = @intCast(g.B.display[4 * w + 2] & 0xFF);
+    const iso_r: i32 = @intCast(g.B.display[4 * w + 4] & 0xFF);
+    const pair_a_r: i32 = @intCast(g.B.display[4 * w + 10] & 0xFF);
+    const pair_b_r: i32 = @intCast(g.B.display[4 * w + 11] & 0xFF);
+    const lamp_r: u32 = g.B.display[11 * w + 4] & 0xFF;
+    const metal_hi_r: u32 = g.B.display[11 * w + 11] & 0xFF;
+    const metal_lo_r: u32 = g.B.display[10 * w + 10] & 0xFF;
+
+    // Both the isolated firefly and the adjacent pair must vanish into the diffuse wall (< 18/255 diff).
+    try expect(@abs(iso_r - clean_r) < 18);
+    try expect(@abs(pair_a_r - clean_r) < 18);
+    try expect(@abs(pair_b_r - clean_r) < 18);
+    // Emissive lamp stays bright (>= 250/255) and metal highlight retains crisp contrast over its base.
+    try expect(lamp_r >= 250);
+    try expect(metal_hi_r > metal_lo_r + 60);
+}
+
+test "rt_kernels: Veach MIS, R2 QMC, and Heitz GGX VNDF rough metal conserve energy" {
+    // 1. Veach power-heuristic partition of unity: w(a, b) + w(b, a) == 1.0 across PDF ratios.
+    const pdf_pairs = [_][2]f32{
+        .{ 0.1, 0.9 },
+        .{ 1.0, 1.0 },
+        .{ 0.02, 5.4 },
+        .{ 12.0, 0.3 },
+    };
+    for (pdf_pairs) |pair| {
+        const sum_w: f32 = misPowerWeight(pair[0], pair[1]) + misPowerWeight(pair[1], pair[0]);
+        try expectApproxEqAbs(@as(f32, 1.0), sum_w, 1.0e-6);
+    }
+
+    // 2. Cranley-Patterson R2 QMC samples stay strictly in [0, 1)^2 with good 2D spread.
+    var sum_u: f32 = 0.0;
+    var sum_v: f32 = 0.0;
+    var si: u32 = 1;
+    while (si <= 64) : (si += 1) {
+        const uv: Vec = r2Sample(13, 29, si, 0x243F_6A88);
+        try expect(uv[0] >= 0.0 and uv[0] < 1.0);
+        try expect(uv[1] >= 0.0 and uv[1] < 1.0);
+        sum_u += uv[0];
+        sum_v += uv[1];
+    }
+    try expectApproxEqAbs(@as(f32, 0.5), sum_u / 64.0, 0.08);
+    try expectApproxEqAbs(@as(f32, 0.5), sum_v / 64.0, 0.08);
+
+    // 3. Heitz GGX VNDF rough metal inside a unit white furnace never creates energy (<= 1.02)
+    //    and stays physically bright (>= 0.72) with zero NaN guards across roughness 0.15 and 0.45.
+    const gpa: Allocator = testing_allocator;
+    var sphere_tris: ArrayList(bvh.Triangle) = .empty;
+    defer sphere_tris.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &sphere_tris, vec(0.0, 0.0, 0.0), 0.75, 24, 14, 0);
+
+    var qbvh: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, sphere_tris.items, .{});
+    defer qbvh.deinit(gpa);
+    qbvh.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    const w: u32 = 8;
+    const h: u32 = 8;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 0.0, 2.2),
+        .target = vec(0.0, 0.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    const rough_levels = [_]f32{ 0.15, 0.45 };
+    for (rough_levels) |r_val| {
+        const mat: Material = .{
+            .albedo = vec(1.0, 1.0, 1.0),
+            .kind = material_metal,
+            .roughness = r_val,
+        };
+        const packed_mat: [material_vec4s]Vec = mat.pack();
+        @memcpy(g.B.materials[0..material_vec4s], &packed_mat);
+        @memset(&g.B.stats, 0);
+
+        const params: Params = .{
+            .cam_origin_x = ray_cam.origin[0],
+            .cam_origin_y = ray_cam.origin[1],
+            .cam_origin_z = ray_cam.origin[2],
+            .viewport_top_left_x = viewport_top_left[0],
+            .viewport_top_left_y = viewport_top_left[1],
+            .viewport_top_left_z = viewport_top_left[2],
+            .pixel_step_right_x = ray_cam.pdu[0],
+            .pixel_step_right_y = ray_cam.pdu[1],
+            .pixel_step_right_z = ray_cam.pdu[2],
+            .pixel_step_down_x = step_down[0],
+            .pixel_step_down_y = step_down[1],
+            .pixel_step_down_z = step_down[2],
+            .width = w,
+            .height = h,
+            .tile_width = w,
+            .tile_height = h,
+            .sample_count = 1,
+            .samples_per_frame = 16,
+            .max_bounces = 8,
+            .node_count = _u32(qbvh.nodes.len),
+            .light_kind = light_furnace,
+            .enable_shadows = 0,
+            .integrator_mode = integrator_path_trace,
+            .firefly_clamp = 0.0,
+            .clear_accum = 1,
+        };
+        runWavefrontTileCpu(.qbvh8, params, false);
+
+        const center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+        const avg_r: f32 = center[0] / center[3];
+        try expect(avg_r >= 0.72 and avg_r <= 1.02);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+        try expectEqual(@as(u32, 0), g.B.stats[stat_stack_overflows]);
+    }
+}
+
+test "rt_kernels: bilinear 2D texture atlas, Principled PBR white-furnace, and Beer-Lambert glass" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. Write a 2x2 red/green/blue/white tile at (10, 12) surrounded by sentinel cyan (zero bleed check).
+    g.P = .{
+        .tex_atlas_base = tex_atlas_base,
+        .tex_atlas_width = tex_atlas_width,
+    };
+    const x0: u32 = 10;
+    const y0: u32 = 12;
+    const rect: Vec = vec4(_f32(x0), _f32(y0), 2.0, 2.0);
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 0)] = 0xFF00_00FF; // red
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 1)] = 0xFF00_FF00; // green
+    g.B.prim_meta[tex_atlas_base + (y0 + 1) * tex_atlas_width + (x0 + 0)] = 0xFFFF_0000; // blue
+    g.B.prim_meta[tex_atlas_base + (y0 + 1) * tex_atlas_width + (x0 + 1)] = 0xFFFF_FFFF; // white
+    g.B.prim_meta[tex_atlas_base + (y0 + 0) * tex_atlas_width + (x0 + 2)] = 0xFFFF_FF00; // neighbor guard
+
+    const mid: Vec = sampleAtlasBilinear(rect, vec(0.5, 0.5, 0.0), false);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[0], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[1], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.5), mid[2], 1.0e-2);
+    // Corner at u = 0.01 clamps strictly inside pixel (0, 0) = pure red (zero neighbor bleed).
+    const corner: Vec = sampleAtlasBilinear(rect, vec(0.01, 0.01, 0.0), false);
+    try expectApproxEqAbs(@as(f32, 1.0), corner[0], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.0), corner[1], 1.0e-2);
+    try expectApproxEqAbs(@as(f32, 0.0), corner[2], 1.0e-2);
+
+    // 2. Material.volumetricGlass Beer-Lambert absorption: thicker optical path absorbs more blue/green.
+    var sphere_tris: ArrayList(bvh.Triangle) = .empty;
+    defer sphere_tris.deinit(gpa);
+    try bvh.appendUvSphere(gpa, &sphere_tris, vec(0.0, 0.0, 0.0), 0.75, 16, 12, 0);
+    var qbvh: bvh.Qbvh8 = try bvh.buildQbvh8(gpa, sphere_tris.items, .{ .quality = .medium });
+    defer qbvh.deinit(gpa);
+    qbvh.packGpuBuffers(&g.B.nodes, &g.B.prims, &g.B.prim_meta);
+
+    const w: u32 = 8;
+    const h: u32 = 8;
+    const cam3d: Camera3D = .{
+        .position = vec(0.0, 0.0, 2.2),
+        .target = vec(0.0, 0.0, 0.0),
+        .fovy_deg = 45.0,
+    };
+    const ray_cam: RayCamera = cam3d.rayBasis(_f32(w), _f32(h));
+    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(h - 1));
+    const step_down: Vec = -ray_cam.pdv;
+
+    // 2a. Principled coated dielectric white-furnace conservation (`albedo = 1, metallic = 0.25, roughness = 0.35`).
+    const principled_mat: Material = .{
+        .albedo = vec(1.0, 1.0, 1.0),
+        .kind = material_principled,
+        .roughness = 0.35,
+        .metallic = 0.25,
+    };
+    const packed_p: [material_vec4s]Vec = principled_mat.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_p);
+    @memset(&g.B.stats, 0);
+
+    const params: Params = .{
+        .cam_origin_x = ray_cam.origin[0],
+        .cam_origin_y = ray_cam.origin[1],
+        .cam_origin_z = ray_cam.origin[2],
+        .viewport_top_left_x = viewport_top_left[0],
+        .viewport_top_left_y = viewport_top_left[1],
+        .viewport_top_left_z = viewport_top_left[2],
+        .pixel_step_right_x = ray_cam.pdu[0],
+        .pixel_step_right_y = ray_cam.pdu[1],
+        .pixel_step_right_z = ray_cam.pdu[2],
+        .pixel_step_down_x = step_down[0],
+        .pixel_step_down_y = step_down[1],
+        .pixel_step_down_z = step_down[2],
+        .width = w,
+        .height = h,
+        .tile_width = w,
+        .tile_height = h,
+        .sample_count = 1,
+        .samples_per_frame = 24,
+        .max_bounces = 8,
+        .node_count = _u32(qbvh.nodes.len),
+        .light_kind = light_furnace,
+        .enable_shadows = 0,
+        .integrator_mode = integrator_path_trace,
+        .firefly_clamp = 0.0,
+        .clear_accum = 1,
+    };
+    runWavefrontTileCpu(.qbvh8, params, false);
+    const p_center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+    const p_avg: f32 = p_center[0] / p_center[3];
+    try expect(p_avg >= 0.72 and p_avg <= 1.04);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
+
+    // 2b. Amber Beer-Lambert glass sphere in unit furnace: red transmits far stronger than blue.
+    const amber_glass: Material = .volumetricGlass(vec(0.92, 0.64, 0.06), 0.5, 1.5, 0.0);
+    const packed_g: [material_vec4s]Vec = amber_glass.pack();
+    @memcpy(g.B.materials[0..material_vec4s], &packed_g);
+    @memset(&g.B.stats, 0);
+    runWavefrontTileCpu(.qbvh8, params, false);
+    const g_center: Vec = g.B.accum[(h / 2) * w + (w / 2)];
+    const g_r: f32 = g_center[0] / g_center[3];
+    const g_b: f32 = g_center[2] / g_center[3];
+    try expect(g_r > 0.55);
+    try expect(g_r > g_b * 3.0);
+    try expectEqual(@as(u32, 0), g.B.stats[stat_nan_guards]);
 }

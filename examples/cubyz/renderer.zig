@@ -1520,7 +1520,9 @@ pub const WorldRenderer = struct {
         });
         errdefer z.wgpu.destroyBuffer(entity_world_buf);
 
-        const held_box_bytes: u64 = @as(u64, entities_fx.max_held_boxes) * @sizeOf(entities_fx.OrientedBoxInstance);
+        // As large as the world's boxes, though only `max_held_boxes` are used: one pipeline draws both, and WebGPU
+        // refuses a bind group whose layout gives a buffer another least size than the pipeline's. Vulkan does not.
+        const held_box_bytes: u64 = world_box_bytes;
         const entity_held_buf: z.wgpu.BufferHandle = z.wgpu.createBuffer(frame.gpu.device, .{
             .size = held_box_bytes,
             .usage = .{ .storage = true, .copy_dst = true },

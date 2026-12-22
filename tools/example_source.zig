@@ -11,6 +11,7 @@
 //! `html` is the file highlighted by docfmt's `highlightZig` - the same code that
 //! highlights every doc page. So there is one highlighter, it runs at build time,
 //! the gallery ships no highlighter of its own and the site ships no raw source.
+//! A file that is not Zig - an example's LICENSE - is escaped and nothing more.
 //!
 //! build.zig runs this once per example, on the example's folder plus the shader
 //! files its `App` row wires (see `installExampleSource`), and installs the result
@@ -33,6 +34,7 @@ const Allocator = std.mem.Allocator;
 const Writer = Io.Writer;
 const File = Io.File;
 const startsWith = std.mem.startsWith;
+const endsWith = std.mem.endsWith;
 const expect = std.testing.expect;
 
 /// Far above the largest example file (scenes.zig, 218 KB): a file this big is a
@@ -111,6 +113,18 @@ fn highlight(gpa: Allocator, text: []const u8) ![]const u8 {
     return html.written();
 }
 
+/// The file shown as `display_path`, whose text (LF only) is `text`, as HTML: highlighted where it is Zig, else as it
+/// reads.
+fn shown(gpa: Allocator, display_path: []const u8, text: []const u8) ![]const u8 {
+    const is_zig: bool = endsWith(u8, display_path, ".zig");
+    if (is_zig) {
+        return highlight(gpa, text);
+    }
+    var html: Writer.Allocating = .init(gpa);
+    try docfmt.escapeInto(&html.writer, text);
+    return html.written();
+}
+
 /// The command line (std's cli, `src/command_line.zig`).
 const SourceArgs = struct {
     name: []const u8,
@@ -164,7 +178,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (text.len == 0) {
             continue;
         }
-        const html: []const u8 = try highlight(gpa, text);
+        const html: []const u8 = try shown(gpa, display_path, text);
         if (!spansCloseOnEveryLine(html)) {
             try stderr.print(
                 "example_source: {s}: a highlighted span in {s} crosses a newline; the pane needs one row per line\n",
@@ -206,6 +220,17 @@ test "highlighted Zig closes every span on the line that opened it" {
     try expect(spansCloseOnEveryLine(html));
     try expect(std.mem.count(u8, html, "\n") == std.mem.count(u8, source, "\n"));
     try expect(indexOf(u8, html, "&lt;angle brackets&gt;") != null);
+}
+
+test "a licence is shown as it reads, its markup escaped" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const gpa: Allocator = arena.allocator();
+    const licence: []const u8 = "Copyright (C) 2007 <https://fsf.org/>\nif, for & while\n";
+    const as_it_reads: []const u8 = "Copyright (C) 2007 &lt;https://fsf.org/&gt;\nif, for &amp; while\n";
+    try expect(eql(u8, try shown(gpa, "examples/cubyz/LICENSE", licence), as_it_reads));
+    // The same words in a Zig file are keywords.
+    try expect(indexOf(u8, try shown(gpa, "examples/cubyz/cubyz.zig", "for"), "<span") != null);
 }
 
 test "a span left open across a newline is caught" {

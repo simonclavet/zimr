@@ -2093,7 +2093,9 @@ fn projectHas(b: *std.Build, sub_path: []const u8) bool {
 ///   4. for each of `app_deps` (`App.app_deps`), examples/<d>/<d>.zig, the other
 ///      example's file this one imports as the module `<d>`;
 ///   5. for each of `kernel_deps` (`App.kernel_deps`), examples/<d>/kernels.zig,
-///      which this one's kernels.zig imports as `k_<d>`.
+///      which this one's kernels.zig imports as `k_<d>`;
+///   6. examples/<name>/LICENSE, where there is one: ported code is shown with the
+///      licence it is used under (cubyz's GPL).
 ///
 /// Measured over all 304 gallery examples, that is exactly what each one imports
 /// from examples/, except gltf_textured's quad_glb_data.zig, a generated 1 KB byte
@@ -2137,6 +2139,10 @@ fn installExampleSource(
     }
     for (kernel_deps) |dep| {
         addExampleSourceFile(b, run, b.fmt("examples/{s}/kernels.zig", .{dep}));
+    }
+    const licence: []const u8 = b.fmt("{s}/LICENSE", .{folder});
+    if (projectHas(b, licence)) {
+        addExampleSourceFile(b, run, licence);
     }
     const web_dir: std.Build.InstallDir = .{ .custom = b.fmt("web/{s}", .{name}) };
     return b.addInstallFileWithDir(source_json, web_dir, "source.json");
@@ -5557,7 +5563,8 @@ const HostTestWiring = struct {
 /// * the sixth night's (`recipes/sixth_night/`) - its three runs - each as `sixth_night_<its name>`;
 /// * the seventh night's (`recipes/seventh_night/`) - its three runs - each as `seventh_night_<its name>`;
 /// * the eighth night's (`recipes/eighth_night/`) - its four runs - each as `eighth_night_<its name>`;
-/// * the projection's bench (`recipes/projection_bench/`) - its three runs - each as `projection_bench_<its name>`.
+/// * the projection's bench (`recipes/projection_bench/`) - its three runs - each as `projection_bench_<its name>`;
+/// * the seventeenth night's (`recipes/seventeenth_night/`) - its one run - as `seventeenth_night_01_steered`.
 fn addGenoRecipeEmbeds(b: *std.Build, mod: *Module) void {
     mod.addAnonymousImport("first_run_recipe", .{
         .root_source_file = b.path("examples/geno_lab/recipes/first_run.zon"),
@@ -5683,6 +5690,10 @@ fn addGenoRecipeEmbeds(b: *std.Build, mod: *Module) void {
             .root_source_file = b.path(recipe_path),
         });
     }
+    // The seventeenth night: one character told the input, trained on a motion matching stream.
+    mod.addAnonymousImport("seventeenth_night_01_steered", .{
+        .root_source_file = b.path("examples/geno_lab/recipes/seventeenth_night/01_steered.zon"),
+    });
 }
 
 /// Every import `src/tests.zig`'s module needs, for `target`. ONE definition, used by the host
@@ -7751,6 +7762,7 @@ pub fn build(b: *std.Build) void {
         .{ "src/web/readmev2.html", "readmev2.html" },
         // Runtime assets fetched by examples via `f.loader.loadFileData`.
         .{ "assets/textures/smiley.png", "assets/smiley.png" },
+        .{ "assets/models/dragon_attenuation/dragon_attenuation.glb", "assets/dragon_attenuation.glb" },
     }) |pair| {
         const inst: *InstallFile = b.addInstallFileWithDir(b.path(pair[0]), web_install, pair[1]);
         b.getInstallStep().dependOn(&inst.step);
@@ -9383,6 +9395,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "zimr_raytracer_v2",
             .title = "zimr - Raytracer v2 (BVTree + Path Tracer)",
+            .assets = &.{ "damaged_helmet_rt", "barn_lamp_rt", "bunny" },
             .compute_kernels = &.{.{
                 .basename = "rt_kernels",
                 .source_path = "src/gpu/rt_kernels.zig",
@@ -9390,8 +9403,16 @@ pub fn build(b: *std.Build) void {
                 .host = .{ .import_name = "raytracer", .source = "src/raytracer.zig" },
                 .entries = &.{
                     "renderTestPattern",
-                    "renderBvh2",
-                    "renderQbvh8",
+                    "wfInitRays",
+                    "wfTraceBvh2",
+                    "wfTraceQbvh8",
+                    "wfShadowBvh2",
+                    "wfShadowQbvh8",
+                    "wfShadeBounce",
+                    "wfShadeDebug",
+                    "wfAccumulate",
+                    "wfDenoisePrefilter",
+                    "wfDenoiseAtrous",
                     "tonemapDisplay",
                     "computeBoundsAtomic",
                     "refitBvh2Level",
@@ -11890,6 +11911,11 @@ pub fn build(b: *std.Build) void {
             // flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`): its closure is `zm` and
             // `zn`, the codecs and character_flow - shader-free, so its tests run in seconds here.
             "src/motion_matching.zig",
+            // What gameplay asks of a character, and the numbers a policy reads of it (`src/notes/robotgpu_plan.md`,
+            // 4.5): its closure is `zm` alone.
+            "src/character_input.zig",
+            // The character those numbers steer: its closure is motion matching's.
+            "src/matched_character.zig",
             // The GPU sweep's CPU reference and the table that judges it. Its closure is
             // `zm` + `zn`, so it belongs in this tier: the row invariants - no duplicated
             // (kernel, input) pair, no negative tolerance, no out_len past the buffer - are
@@ -11922,6 +11948,12 @@ pub fn build(b: *std.Build) void {
             "src/robot_dynaflow.zig",
             "src/robot_dynaflow_learner.zig",
             "src/robot_dynaflow_tests.zig",
+            // What a motion asks of Geno that no body can do: sliding toes, the floor, his ranges, jolts.
+            "src/stream_measures.zig",
+            // The motion matching character on Geno, and the stream a training fleet follows.
+            "src/robot_stream.zig",
+            // The minutes a policy is judged by: a course of inputs, a gentle stick and a wild one.
+            "src/robot_course.zig",
             "src/robot_world.zig",
             "src/robot_supertrack.zig",
             "src/robot_latent.zig",

@@ -1,7 +1,8 @@
 # robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-STATUS (Dec 22 2026, 11:20): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
-is built. THE RUN STARTS TONIGHT AT 23:00, on Simon's go, from scratch, to about 07:00.
+STATUS (Dec 22 2026, 12:10): FINAL, AND BEING BUILT since 12:04 on Simon's go ("Yes build"); D32 to D35 are decided
+(section 9), the hours are section 5's. THE RUN STARTS TONIGHT AT 23:00, on a second go of his, from scratch, to about
+07:00.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -45,8 +46,9 @@ does while somebody plays with it.
 ## 2. What we know this morning
 
 2.1 LAST NIGHT (v9's journal, Dec 22 08:40; 14,514 rounds):
-  * GIVEN THE SITES, he is the best tracker we have had: walk and run 0 falls in 22 starts of up to a minute, 3.0 and
-    3.7 cm off. A get-up falls every 23 s, a dance every 6.8 s.
+  * GIVEN THE SITES, he follows his judge's walk and run without a fall (22 starts, each to the end of a clip of 11 s),
+    3.0 and 3.7 cm off; on its get-up he falls every 23 s, on its dance every 6.8 s. I had called him the best tracker
+    so far on those four short clips. ON ANYTHING LONGER HE FALLS: 2.8.
   * GIVEN THE ORDER ALONE, he stands. He obeys the first way he is sent (1.57 m/s, 10 degrees off), then stops and never
     turns. Told to dance, his arms move at 19 degrees a second where the clips' move at 150. He got up 0 and 1 of 32.
   * THE STICK ASKED FOR WHAT NO CLIP SHOWS (Dec 21): from standing, 0.18 m after a third of a second, where the clips'
@@ -115,6 +117,35 @@ means little.
     the hips' forward and up axes). It fails only upside down, 29 frames of 15,243.
   Every policy so far was trained with the wrong one. It may be part of why he got up so badly: not tested.
 
+2.8 HE FOLLOWS WORSE THAN I HAD SAID, AND TOO LITTLE PRACTICE IS THE LIKELY REASON (measured 10:45 to 11:45 with a probe
+kept outside the repository; `n20_plan/follow/`). Last night's final policy, judged as its run judged it, a start every
+5 s. PRACTISED: how many times the night went through each second of that motion.
+
+    what he follows                                               a fall every     practised
+    the judge's walk and run, 11 s each                           none in 131 s    9,289 times
+    the first minute of walk1_subject1                            40 s             1,703
+    the same of run1_subject5, and of run2_subject1               5 s, 5 s         1,135
+    the same of dance2_subject3, and of dance2_subject5           14 s, 13 s       915
+    the same of fallAndGetUp1_subject5, and of 3_subject1         6 s, 6 s         1,135, 1,055
+    six takes he never saw                                        17 s             never
+    motion matching over those six, a gentle stick, a wild one    15 s, 5 s        never
+
+  * THE NIGHT GAVE EACH OF ITS 40 CLIPS THE SAME TIME, whatever its length: 11 s of walk as much as 112 s of dance. The
+    judge's two clips fell every 23 s when practised 922 times (round 1,440), and no more at 2,765 (round 4,320).
+    Nothing else reached that. A PATTERN, NOT A PROOF: running is also harder than walking.
+  * HE WAS STILL GETTING BETTER at the end. Behind the gentle stick, at rounds 1,440, 4,320, 7,200, 10,080, 12,960 and
+    14,514: a fall every 6, 11, 7, 11, 12 and 15 s.
+  * THE STREAM IS NO HARDER THAN THE CAPTURES. The sharpest acceleration of any body in a frame: 99 frames in 100 under
+    118 m/s2 behind the gentle stick, 146 behind the wild one, up to 154 in the takes.
+  * MOTION MATCHING PLAYS LITTLE OF WHAT IT IS GIVEN. In 40 minutes of stick over the 73 minutes of running, half of
+    what it played came from 78 s of them, 80 % from 326 s, 95 % from 767 s.
+  * AND IT NEEDS LITTLE. Given only the 47 pieces it plays most, 274 s in all, it answers the same stick as well as over
+    all 73 minutes: speed within a quarter and way within 20 degrees 88 % of the time against 80 (gentle), 55 against 46
+    (wild). Two whole takes, 8 minutes, are not as good a choice: the way is right, the speed is not (48 % and 43 %).
+  * ALL 73 MINUTES TONIGHT WOULD HAVE BEEN MY MISTAKE: each second would get 460 of the practice above, on average.
+  SO: FEW MOTIONS, EACH PRACTISED THOUSANDS OF TIMES. Eight hours are 4.46 million simulated seconds. Ten minutes of
+  motion get about 7,400 passes each; last night's 36 (18, and their mirrors) got 1,900 on average.
+
 ## 3. The brainstorm
 
 HOW THE STREAM REACHES THE TRAINER
@@ -162,7 +193,7 @@ HARD MOTIONS
   20 A stick that gets nastier as he gets better: reversals, short holds, stops. KEPT, as rows of the table.
 
 MORE VARIETY
-  21 Half the characters mirrored. KEPT: it doubles everything for nothing.
+  21 Half the characters mirrored. NOT TONIGHT (2.8): it doubles what he has to learn as well.
   22 REAL STUMBLES: LAFAN1's pushAndStumble takes as the answer to a shove, found by the body's own speed. It is what
      "stumble realistically" asked for on Dec 21. KEPT as the last rung (D35).
   23 Falling on purpose, protected, under a shove too big to hold (pushAndFall). LATER.
@@ -198,8 +229,8 @@ THE WHOLE
   1.8.
 
 4.2 THE MOTION MATCHING CHARACTER takes a `CharacterInput` (4.5) and plays it. It is the lab's technique 1 as it stands.
-    TRAVEL       `move`, on his feet: Bob's controller, the velocity and the facing asked, over the 73 minutes of
-                 running and nothing else.
+    TRAVEL       `move`, on his feet: Bob's controller, the velocity and the facing asked, over the 47 pieces of
+                 LAFAN1's running that it plays most, 274 s (2.8), and nothing else.
     GOING DOWN   a lie asked, on his feet: he slows to the segment's entry speed, enters at the frame that fits best,
                  and it is played through as one stretch.
     LYING        as long as the lie is asked: the take's own, then held.
@@ -207,14 +238,23 @@ THE WHOLE
                  speed is asked, a calm one if not; blended in over 0.3 to 0.5 s while he lies, played through. The run
                  it ends in is handed to the stick.
     DANCING      `dance`, on his feet: the dance frame that fits his body best, and the take goes on from there.
-  WHICH SEGMENT: for who is told the sites, any of the kind asked, drawn from the table (4.6), so that all 56 are met;
-  for who is told the input alone, the one that fits his body best (idea 13).
+  THE FLOOR IS SHORT, measured on Geno at 11:54 (`n20_plan/follow/visits.txt`, `ways.txt`): all 56 ways down are 109 s,
+  all 56 ways up 107 s. TWENTY-FOUR WAYS UP, 41 s, are chosen, eight from his back, eight from his front, eight from his
+  side, seven of them running on; as many ways down, about 45 s; and 30 s of lying. ONE DANCE, a minute and a half that
+  never touches the floor (dance2, subject 3 or 5). With the travel's 274 s that is eight minutes in all.
+  LIFTED OUT OF THE FLOOR: Geno's capsules are thicker than the capture's joints, so 93 to 100 frames in 100 of a visit
+  are raised, by 5 to 20 cm at the most. Raised frame by frame, he would jump when a hand dips: the lift is smoothed
+  over a quarter of a second, never under what the frame needs.
+  WHICH SEGMENT: for who is told the sites, any of the kind asked, drawn from the table (4.6), so that all twenty are
+  met; for who is told the input alone, the one that fits his body best (idea 13).
   THE PLAYER, in training only: somebody must hold the stick. He asks for a speed from standing to a sprint, a way, held
   0.5 to 3 s, then changed: turned, reversed, let go; a lie, for 1 to 5 s; up again, half the time with a speed asked at
-  once; a dance, 5 to 15 s. Shares of the time to begin with: travel 45 %, the floor 35 %, dance 20 %.
+  once; a dance, 5 to 15 s. Shares of the time to begin with: travel 60 %, the floor 28 %, dance 12 %, which practises
+  each second of all three 6,000 to 10,000 times in a night.
 
 4.3 A BODY THAT IS DOWN - fallen, limp, or halfway to the floor - is answered by its own search, over the frames of the
-  56 visits: the nearest by the joints' places and speeds, turned about the vertical to fit best. That one distance
+  56 visits, all of them: the nearest by the joints' places and speeds, turned about the vertical to fit best, that
+  leads to one of the twenty ways up. That one distance
   tells face up from face down, and the height, which Bob's search does not. THE GAP between the body and the frame
   found is then closed by a critically damped spring that starts with the body's own speeds and takes as long as the
   gap needs: 0.1 s for a small one, about a second for a limp heap. It acts INSIDE Bob's start, before the leg IK: laid
@@ -227,7 +267,8 @@ THE WHOLE
   TOLD THE SITES he follows, and an episode ends as last night's: a fall, or half a metre off. He is put back on his
   motion matching character, where it is at that moment. The stream never waits.
   TOLD THE INPUT ALONE he leads: 4.1's right branch. A round is long enough (1.1 s) for a drift to cost him, and short
-  enough that he is never scored against somebody far away. The same two ends hold inside the round.
+  enough that he is never scored against somebody far away. The same two ends hold inside the round - until he goes on
+  (4.10), which the day test showed to be the missing half of this.
   A FIFTH OF THE EPISODES BEGIN ON A BODY THAT FELL: the 256 limp falls of last night, and the bodies his own failures
   left, both answered by 4.3. Never more than a quarter of the characters fallen at once: early on everybody falls.
 
@@ -261,14 +302,21 @@ THE WHOLE
   Last night's order (a style, a path) stays in the code for the policies that read it.
 
 4.6 THE TABLE OF HARD MOTIONS, which the player draws from. Its rows: running by speed (4) and by what the stick does
-  (straight, turn, turn back, start, stop); each of the 56 lie-downs; each of the 56 get-ups; the dances in pieces of 10
-  s. Each row keeps its failures for the time spent in it, over the last minutes. THE DRAW: half evenly over the rows,
+  (straight, turn, turn back, start, stop); each of the twenty ways down; each of the twenty ways up; the dance in
+  pieces of 10 s. Each row keeps its failures for the time spent in it, over the last minutes. A row is A LENGTH OF
+  TIME, never a clip: last night's equal share for unequal clips is 2.8's mistake. THE DRAW: half evenly over the rows,
   half by their failures, no row over 4 times its even share. After a fall, half the time the same row again at once,
   begun a second before it. Written into the log at every judgement: it says what he cannot do, by name.
 
 4.7 THE FEET. The leg IK is on in the stream. A foot that is left behind steps (idea 25). MEASURED ON GENO, after the
   copy, before any training: toe slip while standing, how much a frame is lifted out of the floor, joints out of range,
-  the fastest joint against the takes' own.
+  the fastest joint and the sharpest acceleration against the takes' own. TODAY, before the foot that steps: a standing
+  foot slides 0.28 to 0.35 m/s behind the gentle stick, 0.35 to 0.41 behind the wild one, 0.26 to 0.29 in the takes,
+  0.14 on the judge's clips; a toe slides to catch up 18 and 46 times a minute.
+  THE FOOT THAT STEPS is in the stream since 16:25 (2f052996, Bob): a toe left 0.18 m behind is lifted, a fifth of the
+  distance and 4 cm at the least, and comes down on its place within the same 0.35 s; it waits for the other foot to
+  be down as long as its own leg reaches. Bob's count, five random courses: a low toe goes faster than 0.4 m/s for
+  6.6 s a minute (10.6 when it slid, 7.7 in the takes); no foot is down for 3.9 % of the time (2.5, and 0.9).
 
 4.8 WHAT IS WRITTEN, AND WHERE
 
@@ -281,7 +329,7 @@ THE WHOLE
                                             virtual control riding on the motion meanwhile; the foot that steps, never
                                             during a stretch; A START FROM A BODY in two calls: the nearest frame and
                                             the size of the gap, then the start, the gap closed in the time I give
-    src/character_input.zig  NEW  Alex      the struct, and its 9 numbers for a policy: imports the math, nothing else
+    src/character_input.zig  NEW  Charlie2  the struct, and its 9 numbers for a policy: imports the math, nothing else
     src/matched_character.zig NEW Alex      the motion matching character of 4.2 on Bob's controller: its states, the 56
                                             segments, the search for a body that is down. No physics, no GPU: testable
                                             alone
@@ -320,12 +368,85 @@ THE WHOLE
   plays last night's policy until tonight's exists. ON THE WEB, 1 and 2 walk and run only at first: the page's takes
   hold no floor and no dance; a few segments of both come later.
 
+4.10 GOING ON (found by the day test, Dec 22, afternoon). An episode that ended half a metre off was begun again on a
+  perfect pose. That happened to two characters in three every round, from round 100 on and all of last night: he was
+  put back every 1.6 to 1.9 s, and never trained on what comes after two seconds of his own choices. Alone, he fell
+  after two to three.
+  NOW he is not put back. Half a metre off, his episode ends as before, and the next one begins WHERE HE IS: his body,
+  his filters and his last action stay, and motion matching begins again from his body at that very moment, in the
+  middle of the round, asked what had been asked already (`robot_stream.Stream.answerStrayed`). Only a fall, or ten
+  seconds, puts him back.
+  NOT BEFORE HE CAN FOLLOW: one who can hardly walk learns little from the second before he falls. Nobody goes on for
+  the first 48 minutes, about 1,490 rounds; then everybody does, at once (`robot_dynaflow_learner.GoingOn`).
+  MEASURED, from the day test's policy of round 1,440, 360 rounds more (twelve minutes), then 720; 32 characters:
+
+    told the input alone                 put back (1,440)   going on, + 360   + 720
+    the course, a fall every             2.9 s              22 s              24 s
+      the speed asked, the way asked     146 %, 6 degrees   88 %, 14          82 %, 21
+    a gentle stick, a fall every         2.2 s              34 s              86 s, 16 of 32 never down
+    shoved at 3 m/s as he runs, up       0 of 32            25                28
+    told to dance 20 s, up               0 of 32            22                29
+    following, a leader who does not wait
+    behind a gentle stick                5.4 s              12.7 s            13.7 s
+    behind a wild one                    4.1 s              6.1 s             9.2 s
+
+  Following, most of those counted as fallen stay bent over on their feet (27 of 32 behind the gentle stick): they
+  reach after a leader half a metre or more ahead. TWO MORE LEADERS ARE JUDGED SINCE: `led`, who waits for him, pulled
+  as the lab's is; and `answered` (215e455b), who begins again from his body whenever he is half a metre off - the only
+  one he is trained behind. Whichever he falls least behind is the one technique 2 should use in the lab.
+  In that test nobody was answered in the middle of a round: one who strayed was held against his old motion, metres
+  off, to the round's end. FROM THE FIRST ROUND ON it was worse than being put back, at everything, after 360 rounds.
+  ONE CAUTION: its pushes had begun again at their lightest, 1 m/s at the most where the day test had come to 2.2.
+
+  FROM NOTHING, TONIGHT'S RECIPE at round 720, about half of them going on by then, beside the day test's at 720:
+
+    told the input alone                     put back     going on     and the foot steps (4.7)
+    the course, a fall every                 2.2 s        3.9 s        3.1 s
+    a gentle stick, a fall every             2.1 s        2.9 s        2.5 s
+    shoved at 3 m/s as he runs, every        2.2 s        3.1 s        2.9 s
+    told to dance 20 s, a fall every         2.3 s        7.1 s        3.4 s
+    following
+    behind a gentle stick                    4.7 s        3.8 s        3.7 s
+    through the course                       8.7 s        5.2 s        4.6 s
+    up again from a limp fall                23 of 32     6            13
+
+  Ahead where he is alone, behind where he follows and gets up: he trains on harder moments, and is less far for it at
+  the same round.
+  AND IT IS NOT MADE UP FOR (17:41). At round 1,440, a fall every, 32 characters:
+
+                                             put back     going on over the first 45 minutes, the foot steps
+    following, a gentle stick                5.4 s        3.4 s
+    following, a wild one                    4.1 s        2.7 s
+    following, through the course            12.3 s       5.1 s
+    the course on the input alone            2.9 s        3.1 s, at 12 % of the speed asked
+    a gentle stick on the input alone        2.2 s        3.1 s, at 15 % of it
+    up again from a limp fall                26 of 32     17
+    T a decision, the last 120 rounds        3.2          2.8, and falling since round 600
+
+  He was no better at round 1,440 than at 720, and on the input alone he now stood where he was asked to walk. SO THE
+  ORDER IS THE ONE THAT WORKED: put back until he can follow, then nobody. Those were two runs, one begun on the other's
+  policy, with older feet and pushes begun again at 1 m/s; whether one run from nothing does as well is the test from
+  17:55, and by then the pushes are as light (1.2 m/s at 48 minutes: section 6).
+  THE FOOT THAT STEPS STAYS: trained as far, T is within 0.03 of the sliding one's and he falls as often in training;
+  the judged rows differ by what one judgement scatters, and his feet do not slide.
+
+  THE THREE LEADERS, one policy (the stepping foot's at round 720), 32 characters each, a fall every:
+
+    behind motion matching               a gentle stick     a wild one     the course
+    that goes on without him             3.7 s              2.8 s          4.6 s
+    that waits, pulled                   3.8 s              3.1 s          -
+    that begins again from him           8.3 s              7.4 s          10.2 s     (every 1.0 to 1.2 s)
+
+  Half as many falls behind the leader he is trained behind; the pull gains nothing. Read again on a policy that has
+  learned more, before the lab is told to change.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
 PASSED ITS CHECKS, and the night runs the trial's own files. Nothing new enters after that.
 
-    rung 1   the stream played beforehand, an hour of it, as clips                             the fallback
+    rung 1   the stream played beforehand: the 256 slots 15 s long, an hour in all, filled     the fallback
+             before the start and never written again
     rung 2   256 live motion matching characters, followed; the table of hard motions;         DReCon, and more
              the foot that steps; the heading untilted
     rung 3   starting again from the body where told the input alone; the condition of 4.5     the design
@@ -365,18 +486,56 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     15:00       the day test itself: the trial is the first look at the design
     later       rung 3: tonight he follows motion matching, and nothing starts again from his body
 
+  THE GO CAME AT 12:04. The hours, then:
+
+    12:05   Bob: the heap, the tables, the facing, the stretches; then the foot that steps, the start from a body
+            Charlie2: the input's file; 4.7's measures; the course; then the lab's menu
+            Alex: the motion matching character, its copy on Geno, the player
+    12:30   the site's cut, published beside the rest (Simon, 11:24)
+    13:45   LOOKED AT AND MEASURED: ten minutes of stream, 4.7's numbers, last night's policy following it. Rung 1
+    14:00   rung 2: the slots, the restarts, the condition of 4.5, the table of hard motions
+    15:30   rung 3: the answers, the body that is down
+    16:45   the judge's course, the recipe, ten minutes from nothing
+    17:15   THE DAY TEST, an hour from nothing: read at round 1,440
+    18:15   what it shows, repaired
+    20:00   THE TRIAL, and the evening as above
+
+  AS IT WENT: rung 3 whole by 14:30, the day test from 14:36.
+
+    14:36   THE DAY TEST, from nothing: stopped at 15:30, round 1,449
+    15:31   nobody put back, from nothing: stopped at 15:47, worse at everything at round 360
+    15:47   nobody put back, from the day test's policy: 4.10's table; stopped at 16:19
+    16:22   TONIGHT'S RECIPE from nothing, going on over the first 45 minutes, its feet sliding: stopped at 16:49,
+            judged at round 720
+    16:49   the same with feet that step, from nothing: stopped at 17:44, round 1,491, worse than the day test at 1,440
+    17:46   nobody goes on before 48 minutes, the pushes lighter, Bob's knee repair in: the trainer built
+    17:55   THE TRIAL, brought forward: the night's own trainer and recipe from nothing, to about 20:15, judged at round
+            720, 1,440 (both to be read beside the day test's), 2,160, 2,880 and 3,600 (beside 4.10's first table)
+    20:15   what is ready merged, tested, pushed, THE SITE PUBLISHED (Simon, 17:47: "Take the time to merge and push and
+            publish when stabilised"); by 21:30 nothing else runs here
+    22:00   the night's folder, and the evening as above
+
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
   training for the same state; a fallen body's get-up starts the right way up. Each with a mutation that turns it red.
 
 ## 6. Tonight's recipe
 
-Last night's (`recipes/sixteenth_night/one_policy/01_one_policy.zon`), which gave the best tracker so far, with only
-this changed: the 16 takes become the stream; `carry_on` off; limp falls answered by 4.3; the condition 4.5; the judge's
-course beside the old judgements, which stay so that the two nights can be read at equal rounds. Kept as they were: the
-policy's width (1,024), the flow times (35 % tracking), the rehearsal (45 %), the pushes to 5 m/s over two hours, the
-judgement every 1,440 rounds. The network and its learning are last night's: if tonight is better, it is the stream, or
-on the floor the untilted heading.
+`recipes/seventeenth_night/01_steered.zon`. Last night's (`recipes/sixteenth_night/one_policy/01_one_policy.zon`),
+with only this changed:
+
+    the motion       the stream (4.2, 4.6), 256 characters steered live, in place of 16 takes and their mirrors
+    begun fallen     on the bodies he is left on and on 256 limp falls, a fifth of the episodes, answered by 4.3
+    what he reads    the input and the path behind the body (4.5) in place of last night's orders
+    once he strays   he goes on from where he is (4.10): nobody for the first 48 minutes, then everybody at once
+    the pushes       one every five seconds, to 4 m/s over four hours; it was one every three, to 5 over two. He must
+                     now live with what each push does to him, and is judged at 3
+    dropped          `carry_on` and the clips' curriculum, which slots have no use for
+    judged           by the course and the other players' minutes too, on seeds never trained on (7)
+
+Kept as they were: the policy's width (1,024), the flow times (35 % tracking), the rehearsal (45 %), the end of an
+episode half a metre off, the judgement every 1,440 rounds. The network and its learning are last night's: if tonight is
+better, it is the stream, the going on, the lighter pushes, or on the floor the untilted heading.
 
 ## 7. The bars, set before the run
 
@@ -384,7 +543,9 @@ THE COURSE, a minute of inputs, 32 characters, seeds never trained on: stand, wa
 down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
     what                                                       last night            the bar
-    following motion matching through the course, no fall      not measured          28 of 32, 5 cm off (median)
+    following motion matching behind a gentle stick            a fall every 15 s     every 120 s or more
+    following it behind a wild stick                           a fall every 5 s      every 30 s or more
+    following it through the course, no fall                   not measured          28 of 32, 5 cm off (median)
     the course on the input alone, no fall                     he stands             16 of 32
       and he moves: limbs' speed against the stream's          about an eighth       60 % or more
       and he goes: speed asked, way asked                      the first way only    70 %, within 30 degrees
@@ -395,25 +556,33 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
   A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. One judgement scatters by
   about 4 of 32, so the last three are read together.
+  THE BARS STAND ON `following`, the leader who goes on without him, whatever the two others (4.10) say.
   THE FIRST DAY TEST passes if, at round 1,440, he moves (30 % of the stream's limb speed on the input alone) and turns
   after the first change of way. If he stands there too, 2.2 is wrong, and the night takes rung 2 while I look for why.
+  IT ALSO TESTS 2.8: at round 1,440 each second of his motion has been practised about 700 times. He should follow the
+  gentle stick better than last night's policy of round 1,440 did (a fall every 6 s); if not, practice is not the
+  reason.
 
 ## 8. The risks
 
   * THE ANSWERS DO NOT CURE THE STANDING. Then 2.2 is wrong or not the whole of it. The first day test says so by 16:00,
-    and the night still trains the best tracker yet, on far more motion: technique 2 gains whatever happens.
+    and the night still trains a better tracker (2.8): technique 2 gains whatever happens.
   * THE ANSWER ITSELF IS UNPHYSICAL: a body tipping over, asked to stand. 4.3 sends it to the way down, not up.
   * EVERYBODY LIES ON THE FLOOR in the first hours. The quarter of 4.4 holds it.
-  * TOO MANY MOTIONS FOR EIGHT HOURS. The table shows which rows never improve; tomorrow's night drops or splits them.
-  * THE STREAM IS JERKY WHERE IT BLENDS. Measured at 11:00, before anything trains on it.
-  * THE MACHINE: 15 GB of memory, one large build at a time. The database is about 350 MB for the 73 minutes of running
-    and 460 with the floor and the dance (1,330 bytes a frame, by Bob's count; 347,582 frames). Windows Update is not
-    paused, and the GPU's power cap is still unexplained.
+  * TOO MANY MOTIONS FOR EIGHT HOURS. Answered by 2.8: ten minutes of it. The table shows which rows never improve.
+  * TOO FEW: he follows what he practised and nothing else. The bars are read on seeds never trained on, and the lab's
+    stick is one more; tomorrow's night can add what is missed.
+  * THE STREAM IS JERKY WHERE IT BLENDS. Measured at 11:00: no sharper than the takes (2.8).
+  * THE MACHINE: 15 GB of memory, one large build at a time. The database is small now: about 40 MB for the running
+    (1,330 bytes a frame, by Bob's count), where the 73 minutes would have been 350. Windows Update is not paused, and
+    the GPU's power cap is still unexplained.
   * THE DAY IS SHORT. The ladder is the answer: at any hour there is a rung to start from.
 
 ## 9. What Simon decides
 
-Asked one at a time, the recommendation first.
+Asked one at a time, the recommendation first. ALL FOUR ARE DECIDED since 12:04, Dec 22: asked at 11:54 "Shall I start
+building it now, with a character you control by speed, direction and an action (move, lie down or dance)?", with fewer
+motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 is (a).
 
   D32 WHO FOLLOWS WHOM, WHEN HE IS TOLD THE INPUT ALONE. DECIDED (Simon, 09:08: "A is my answer"): THE MOTION MATCHING
     CHARACTER STARTS AGAIN FROM THE SIMULATED BODY, EVERY ROUND (1.1 s). Not taken: that he always follows, as in DReCon
@@ -422,18 +591,22 @@ Asked one at a time, the recommendation first.
   D33 WHICH GET-UP. SETTLED BY THE STRUCT, unless Simon says otherwise: one that fits the way he lies; one that runs on
     when a speed is asked. Not taken: the lie-down's own, as captured (56 fixed pairs); any at random (from his back
     into a rise from his front, he would spin on the floor as no body can).
-  D34 WHAT IS IN THE INPUT STRUCT. No text: decided (Simon, 09:06). Its fields:
-    (a) RECOMMENDED - WHAT A PLAYER WANTS: velocity, facing, action (4.5). FOR: the smallest; motion matching is played
+  D34 WHAT IS IN THE INPUT STRUCT. No text: decided (Simon, 09:06). Its fields: DECIDED (Simon, 12:04), (a).
+    (a) TAKEN - WHAT A PLAYER WANTS: velocity, facing, action (4.5). FOR: the smallest; motion matching is played
         by the same one, so training hands him exactly what gameplay will; no takes needed at play. AGAINST: gameplay
         cannot say "be there in half a second".
     (b) THE PATH: where he is to be, and facing, in 0.33, 0.67 and 1 s, and the action. FOR: exact, for an AI on a path
         or a scene. AGAINST: gameplay must make paths that a body would take, and last night's stick did not (2.1).
     (c) BOTH: (a) always, the path beside it when gameplay has one, in half the training. FOR: serves both. AGAINST:
         part of the night goes to a second way of saying the same.
-  D35 WHAT IS IN TONIGHT's STREAM.
-    (a) RECOMMENDED - RUNNING, THE FLOOR, THE DANCE; and the real stumbles if the first day test is good.
-    (b) RUNNING AND THE FLOOR. FOR: less to learn in eight hours. AGAINST: no dance tomorrow morning.
-    (c) ALL OF IT FROM THE START. FOR: the most ambitious. AGAINST: if he fails, we do not know at what.
+  D35 WHAT IS IN TONIGHT's STREAM. Asked anew at 11:37, after 2.8. DECIDED (Simon, 12:04), (a).
+    (a) TAKEN - RUNNING, THE FLOOR, ONE DANCE, AND FEW MOTIONS OF EACH: the 274 s of running that motion matching
+        plays most, twenty ways down and twenty up, a minute and a half of dance: ten minutes in all, where last night
+        had 36. The real stumbles if the first day test is good. FOR: each second practised thousands of times, which is
+        what 2.8 says was missing; the stick is answered as well as over everything. AGAINST: fewer ways to do each
+        thing.
+    (b) RUNNING AND THE FLOOR. FOR: still less to learn. AGAINST: no dance tomorrow morning.
+    (c) ALL OF LAFAN1's RUNNING, ALL 56 VISITS, THE DANCES. FOR: the most various. AGAINST: 2.8.
 
   NEEDED BESIDES: Simon's word to Bob, in Bob's own session, to commit its work and merge main; claude.md's line 4902 on
   file-structs (Charlie2's text is ready in `file_struct_plan.md`, section 5).
@@ -444,11 +617,11 @@ Asked one at a time, the recommendation first.
                       night; alone runs git in main.
   BOB                 `motion_matching.zig`, 4.8's first row, in its order. Its own page's builds after
                       Firstpersonphysics.
-  CHARLIE2            free since 08:47: the lab's menu, from rung 1's code on.
-  FIRSTPERSONPHYSICS  two commits, tested and out of main's folder, in main when Simon says so in its session: the
-                      excluded pairs of a robot built into a scene (the gripper reaches its target again), then the
-                      contact fix. The night needs neither: he trains on robot.zig's own floor (`.robot_floor`), and
-                      no training step calls zimrphysics.
+  CHARLIE2            at the go: `character_input.zig`, 4.7's measures over poses, the judge's course as data, then the
+                      lab's menu against the single character of `robot_stream.zig`.
+  FIRSTPERSONPHYSICS  its two commits are in main since 11:27 (6d00bb57, 9861db08): the excluded pairs of a robot built
+                      into a scene, the contacts. The night needs neither: he trains on robot.zig's own floor
+                      (`.robot_floor`), and no training step calls zimrphysics.
   CHARLIE ASSETS      in main since 11:10 (9394035e). The robot family's fixtures move to the asset table once the night
                       has been read, not today: they are in files that this plan changes.
   THE MACHINE: the day tests (15:00, 17:30) and the trial (20:00) hold the GPU; no large build beside them.
@@ -500,7 +673,50 @@ Asked one at a time, the recommendation first.
   other source, and the device uses the same functions). I had taken the box of `Fleet.floorWorld` for his floor: each
   character has one, and it is never stepped. Found when Firstpersonphysics asked what depends on zimrphysics' box
   against box: no training does; the older robot pages and the robots' tests step it.
-- Dec 22, 11:20: WAITING FOR D34, and nothing built. The hours are redone for a later go (section 5). LANDED MEANWHILE:
+- Dec 22, 11:11: WAITING FOR D34, and nothing built. The hours are redone for a later go (section 5). LANDED MEANWHILE:
   zimr_charlie (9394035e), read whole before; lint, the trainer's check and the asset corpus green on main. READ for
   Firstpersonphysics: its change to `robot_mjcf.zig`, which builds Geno's model too - the same excluded pairs as before;
   one guard asked for (an empty name finds no body), put back and tested.
+- Dec 22, 10:45 to 11:50: "CAN HE FOLLOW A STREAM AT ALL?", asked before building anything on it, and the answer changed
+  the plan (2.8). Measured with a throwaway program that calls the engine's own judge, checked first on the judge's own
+  clips (1,969 steps and no fall on each, as judge.csv has it). CORRECTED BY IT: "the best tracker so far" (2.1), which
+  rested on four short clips; all 73 minutes of running in the stream; the mirror. Two of the nine takes measured one by
+  one were only partly in what he trained on, and are left out of 2.8's table.
+  SIMON, 11:24: "As soon as ready, sync, push, publish when all stable." IN MAIN SINCE: the cloud's cubyz (cb1fd5f7),
+  Firstpersonphysics' two commits (9861db08), Charlie2's button in the lab (f23811b2). The cut for the site is at 12:30.
+- Dec 22, 11:51 to 12:10: THE FLOOR ON GENO, measured (4.2): short enough that all of it could be practised, and raised
+  out of the floor in nearly every frame. THE GO: Simon, 12:04, "Yes build". Bob has its own go for its six pieces since
+  11:12 ("yes, build all six and push each to main"). Charlie2 has its four pieces in order. RUNG 1 CHANGED SHAPE: no
+  file of its own, but rung 2's slots, longer and filled once, so that what the fallback needs is a part of the design.
+- Dec 22, 12:10 to 15:23: BUILT, rungs 2 and 3 at once: `matched_character.zig`, `robot_stream.zig`, `robot_course.zig`,
+  the slots and the answers in the fleet, the condition of 4.5 (4933834c), the recipe and its launcher. Charlie2: the
+  input's file, the stream's measures, the lab's follower. Bob: the tables, the stretches, the start from a body. THE
+  SITE published at 13:24. All three branches in main at 15:15 (83c5bab1), 805 tests passed on that tree.
+- Dec 22, 14:36 to 15:30: THE DAY TEST, 1,449 rounds from nothing, and what it said. He moved and turned as asked, so
+  2.2 was right; and alone he fell every 2 to 3.5 s, no less at round 1,440 than at 720. He was being put back on a
+  perfect pose every 1.6 s.
+- Dec 22, 15:31 to 16:20: TWO TESTS OF THAT ALONE. Nobody put back from the first round on: worse at everything after
+  360 rounds. Nobody put back from round 1,440 on: 4.10's table. So the share opens with the hours. THEN, not yet
+  measured beside the other: one who strays is answered from where he is at once (34ee8910).
+- Dec 22, 16:20 to 16:30: THE DAY TEST'S POLICY CANNOT BE TRAINED ON by a trainer built since: the joints' boxes, which
+  a pose command is a place in, are measured on the takes AND on 14 minutes of stream, so every change of the motion
+  matching moves them, and the trainer refuses. Tonight's trainer has to be kept beside its policies: without it no
+  policy of the night can be judged again or trained on. BOB'S FLOOR FIX on Geno, 4,096 answers to bodies that fall or
+  lie: no leap left, no spin; those who lie are shown 5 mm over the floor in the median, the highest tenth 11 cm over
+  it after a tenth of a second and 1 cm after half a second.
+- Dec 22, 16:30 to 16:55: ROUND 720 OF TONIGHT'S RECIPE FROM NOTHING (4.10's second table), its feet sliding; the same
+  with feet that step since 16:49. THE JUDGED MINUTES CAN BE WATCHED (3afaa5dd): `--judge-saved --course-motions=<file>`
+  writes the first 8 characters of each of the course's trials, body by body, his own beside motion matching's, with
+  what was asked of him and where he fell. A fall every so many seconds says that he falls; this is to see how.
+- Dec 22, 17:00 to 17:25: THE FOOT THAT STEPS at round 720 trains as well as the one that slid: it stays (4.10). A
+  THIRD LEADER in the judge (215e455b), who begins again from his body as training's does: at round 720 he falls half
+  as often behind it as behind the two others. THE JUDGED MINUTES, READ FOR THE FIRST TIME, by a portable trainer
+  beside the run (4 min, 19 MB): on the input alone at round 720 he does not walk yet when told to; he stands, bows
+  until he counts as fallen, and of 24 so counted on the course, the gentle stick and the shoved run 16 were up again,
+  10 of them within a second. THE STREAM's HARDEST PIECES are three ways up from the floor, lost about 100 times a
+  minute practised early on and 32 to 48 after 2,160 rounds: they come with practice, so nothing is taken out.
+- Dec 22, 17:40 to 17:55: ROUND 1,440 OF TONIGHT'S RECIPE FROM NOTHING was worse than the day test's at everything he
+  follows (4.10): going on, opened over the first 45 minutes, kept him from learning to follow. The run stopped at
+  round 1,491. `GoingOn.from_hours` (b24f7bcb): nobody for 48 minutes, then everybody at once. The pushes lighter
+  (section 6). BOB'S KNEE REPAIR IS IN (056e7967): after a start from a body a knee could turn at 67 rad/s in one frame;
+  25 at most now on 6,000 bodies. Tests: 370 passed on that merge (7 skipped), 361 with `from_hours` (5 skipped).

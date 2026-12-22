@@ -2775,12 +2775,12 @@ test "stage 0 debug: can a PD servo hold ONE elbow, with everything else frozen"
 }
 
 test "stage 0 debug: are excluded body pairs actually colliding" {
-    // ---- `<exclude>` IS IN THE MJCF AND NOTHING READS IT ----
+    // ---- WHAT `<exclude>` IS FOR ----
     //
-    // *** `humanoid_flex.xml` EXCLUDES `waist_lower` FROM BOTH THIGHS, AND `src/mjcf.zig` HAS NO
-    // `exclude` HANDLING AT ALL. Those capsules overlap at the hip in the rest pose, so without
-    // the exclusion they sit in permanent deep penetration - and a solver asked to separate two
-    // bodies that are meant to overlap answers with a large force, every step, for ever.
+    // *** `humanoid_flex.xml` EXCLUDES `waist_lower` FROM BOTH THIGHS, and when this was written nothing read that.
+    // Two capsules that overlap at the hip would sit in permanent deep penetration - and a solver asked to separate
+    // two bodies that are meant to overlap answers with a large force, every step, for ever. `robot_mjcf.zig` hands
+    // the pairs to the physics now, for a robot built alone and for one built into a scene.
     //
     // This is checkable without physics: place the character at rest and
     // ask how far the excluded pairs interpenetrate.

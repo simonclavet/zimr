@@ -2591,6 +2591,22 @@ const ZimrWgpu = struct {
         tblRelease(handle);
     }
 
+    /// Start a non-blocking browser `fetch(url)` into an op holder `{ st, data }`
+    /// compatible with `jsStoragePoll` / `jsStorageDataLen` / `jsStorageDataCopy` / `jsStorageRelease`.
+    fn jsHttpFetchStart(url_ptr: f64, url_len: f64) f64 {
+        const op: Value = global().get("Object").new(.{});
+        op.set("st", @as(f64, 0));
+        const run_fetch: Value = global().get("Function").new(.{
+            str("u"),
+            str("op"),
+            str("try{fetch(u).then(function(r){if(!r.ok){op.st=(r.status===404)?-1:-2;return;}" ++
+                "return r.arrayBuffer().then(function(ab){op.data=new Uint8Array(ab);op.st=1;});})" ++
+                ".catch(function(){op.st=-2;});}catch(e){op.st=-2;}"),
+        });
+        _ = run_fetch.call("call", .{ global(), modString(url_ptr, url_len), op });
+        return @floatFromInt(tblInsert(op));
+    }
+
     // ---- WebSocket host (zimr P2P signaling client; see src/net.zig) ---------
     // Each socket lives in the object table as a small holder { ws, q, st }:
     //   ws = the browser WebSocket
@@ -4458,21 +4474,31 @@ const ZimrWgpu = struct {
         // What the asking needs, as one object: the bridge's `new` and `call` carry few arguments.
         const asked: Value = global().get("Object").new(.{});
         asked.set("device", g.boot.gpu_device);
+        asked.set("adapter", g.boot.gpu_adapter);
         asked.set("desc", desc);
         asked.set("objects", g.wgpu.objects);
         asked.set("id", Value{ .h = js_num(@floatFromInt(id)) });
         asked.set("pending", pending);
         const ask_in_background: Value = global().get("Function").new(.{
             str("asked"),
-            str("var pending=asked.pending,objects=asked.objects,id=asked.id,desc=asked.desc;" ++
+            str("var pending=asked.pending,objects=asked.objects,id=asked.id,desc=asked.desc,dev=asked.device;" ++
                 "pending.zimrPipelineState=0;" ++
                 "var started=performance.now();" ++
-                "asked.device.createComputePipelineAsync(desc).then(function(pipeline){" ++
+                "dev.createComputePipelineAsync(desc).then(function(pipeline){" ++
                 "pipeline.zimrPipelineMs=performance.now()-started;" ++
                 "if(objects.has(id)){objects.set(id,pipeline);}" ++
                 "},function(reason){" ++
                 "pending.zimrPipelineState=2;" ++
-                "console.error('zimr: compute pipeline '+desc.label+' was refused: '+reason);});"),
+                "var kind=(reason&&reason.reason)?(' ['+reason.reason+']'):'';" ++
+                "var detail=(reason&&reason.message)?reason.message:String(reason);" ++
+                "var ai=asked.adapter&&asked.adapter.info;" ++
+                "var gpu=ai?(' gpu='+[ai.vendor,ai.architecture,ai.device,ai.description]" ++
+                ".filter(Boolean).join('/')):'';" ++
+                "var lim=dev&&dev.limits?(' maxStorage='+dev.limits.maxStorageBuffersPerShaderStage+" ++
+                "' maxWgMem='+dev.limits.maxComputeWorkgroupStorageSize):'';" ++
+                "var msg='zimr: compute pipeline \"'+desc.label+'\" was refused'+kind+gpu+lim+':\\n'+detail;" ++
+                "console.error(msg);" ++
+                "if(window.__wzFail){window.__wzFail(msg);}});"),
         });
         _ = ask_in_background.call("call", .{ global(), asked });
         return @floatFromInt(id);
@@ -7947,6 +7973,12 @@ const ZimrBoot = struct {
                     dom.set("js_storage_data_len", funcNum(&ZimrWgpu.jsStorageDataLen));
                     dom.set("js_storage_data_copy", funcNum(&ZimrWgpu.jsStorageDataCopy));
                     dom.set("js_storage_release", funcNum(&ZimrWgpu.jsStorageRelease));
+                    // Async binary HTTP fetch (`web.http_fetch`).
+                    dom.set("js_http_fetch_start", funcNum(&ZimrWgpu.jsHttpFetchStart));
+                    dom.set("js_http_fetch_poll", funcNum(&ZimrWgpu.jsStoragePoll));
+                    dom.set("js_http_fetch_data_len", funcNum(&ZimrWgpu.jsStorageDataLen));
+                    dom.set("js_http_fetch_data_copy", funcNum(&ZimrWgpu.jsStorageDataCopy));
+                    dom.set("js_http_fetch_release", funcNum(&ZimrWgpu.jsStorageRelease));
                     // User-supplied files: drag-and-drop plus the mobile file picker.
                     dom.set("js_userfile_pending_count", funcNum(&ZimrBoot.ufPendingCount));
                     dom.set("js_userfile_next_size", funcNum(&ZimrBoot.ufNextSize));
