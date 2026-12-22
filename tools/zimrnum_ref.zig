@@ -581,6 +581,11 @@ const notes = [_]Note{
             "exists.",
     },
     .{
+        .name = "ShortcutTarget",
+        .text = "Where the toy's jumping rows are pulled: two_halves (where two jumps of D / 2 of the slow average " ++
+            "land) or mean_flow (where the mean flow's identity says one jump lands, X_t + D V).",
+    },
+    .{
         .name = "DynaFlowToy",
         .text = "DynaFlow+ whole on DiscDetour: a chunk policy trained through the physics, its critic, one sampler.",
     },
@@ -1820,6 +1825,11 @@ const notes = [_]Note{
     },
     .{ .name = "no_node", .text = "BallTree: the child node of a representative with nothing under it." },
     .{ .name = "Node", .text = "BallTree: up to K representatives, their balls' squared radii, their child nodes." },
+    .{
+        .name = "isWhole",
+        .text = "BallTree: whether every index points where it may - what a tree read back from bytes must " ++
+            "show before a search.",
+    },
     .{ .name = "makeScratch", .text = "BallTree: a heap with room for this tree's searches." },
     .{
         .name = "nearest",
