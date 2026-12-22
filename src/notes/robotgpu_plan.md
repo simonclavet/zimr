@@ -396,6 +396,21 @@ THE WHOLE
   off, to the round's end. FROM THE FIRST ROUND ON it was worse than being put back, at everything, after 360 rounds.
   ONE CAUTION: its pushes had begun again at their lightest, 1 m/s at the most where the day test had come to 2.2.
 
+  FROM NOTHING, TONIGHT'S RECIPE at round 720, about half of them going on by then, beside the day test's at 720:
+
+    told the input alone                     put back     going on
+    the course, a fall every                 2.2 s        3.9 s
+    a gentle stick, a fall every             2.1 s        2.9 s
+    shoved at 3 m/s as he runs, every        2.2 s        3.1 s
+    told to dance 20 s, a fall every         2.3 s        7.1 s
+    following
+    behind a gentle stick                    4.7 s        3.8 s
+    through the course                       8.7 s        5.2 s
+    up again from a limp fall, in 6 s        23 of 32     6
+
+  Ahead where he is alone, behind where he follows and gets up: he trains on harder moments, and is less far for it at
+  the same round. Whether that is made up for by round 1,440 and 2,160 is what the run from 16:49 is for.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
@@ -461,8 +476,9 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     14:36   THE DAY TEST, from nothing: stopped at 15:30, round 1,449
     15:31   nobody put back, from nothing: stopped at 15:47, worse at everything at round 360
     15:47   nobody put back, from the day test's policy: 4.10's table; stopped at 16:19
-    16:22   TONIGHT'S RECIPE from nothing, going on over the first 45 minutes, its feet sliding: to round 720
-    then    the same with feet that step, to about 19:10
+    16:22   TONIGHT'S RECIPE from nothing, going on over the first 45 minutes, its feet sliding: stopped at 16:49,
+            judged at round 720
+    16:49   the same with feet that step, from nothing, to about 19:10: judged every 720 rounds
     20:00   THE TRIAL, on the night's own files; the evening as above
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
@@ -651,3 +667,7 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   policy of the night can be judged again or trained on. BOB'S FLOOR FIX on Geno, 4,096 answers to bodies that fall or
   lie: no leap left, no spin; those who lie are shown 5 mm over the floor in the median, the highest tenth 11 cm over
   it after a tenth of a second and 1 cm after half a second.
+- Dec 22, 16:30 to 16:55: ROUND 720 OF TONIGHT'S RECIPE FROM NOTHING (4.10's second table), its feet sliding; the same
+  with feet that step since 16:49. THE JUDGED MINUTES CAN BE WATCHED (3afaa5dd): `--judge-saved --course-motions=<file>`
+  writes the first 8 characters of each of the course's trials, body by body, his own beside motion matching's, with
+  what was asked of him and where he fell. A fall every so many seconds says that he falls; this is to see how.
