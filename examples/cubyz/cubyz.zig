@@ -12,6 +12,8 @@
 const std = @import("std");
 const bufPrint = std.fmt.bufPrint;
 const cubyz_opts = @import("cubyz_opts");
+const zm = @import("zm");
+const _f64 = zm._f64;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
 pub const voxel = @import("voxel.zig");
@@ -46,6 +48,7 @@ pub const GameSettings = struct {
     spawn_radius_chunks: i32 = 1,
     smoke_mode: bool = true,
     listen_ws: bool = false,
+    bench_mode: bool = false,
     listen_port: u16 = 47649,
 };
 
@@ -346,7 +349,7 @@ pub fn runHeadlessSmoke(
 }
 
 /// Parse CLI flags for `cubyz-server` (`--world`, `--seed`, `--save-dir`, `--ticks`,
-/// `--spawn-radius`, `--smoke`, `--listen`, `--port`).
+/// `--spawn-radius`, `--smoke`, `--bench`, `--listen`, `--port`).
 pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
     var settings: GameSettings = .{};
     var idx: usize = 1;
@@ -354,6 +357,11 @@ pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
         const arg: []const u8 = args[idx];
         if (eql(u8, arg, "--smoke")) {
             settings.smoke_mode = true;
+            continue;
+        }
+        if (eql(u8, arg, "--bench")) {
+            settings.bench_mode = true;
+            settings.smoke_mode = false;
             continue;
         }
         if (eql(u8, arg, "--listen")) {
@@ -383,6 +391,267 @@ pub fn parseServerArgs(args: []const [:0]const u8) !GameSettings {
         }
     }
     return settings;
+}
+
+/// Reproducible Stage C7 microbenchmark suite (`cubyz-server --bench`):
+/// measures terrain generation, palette+DEFLATE compression, BFS light + AO meshing,
+/// `zimrphysics` 60 Hz sandbox & 100-body stacking, and X25519+ChaCha20+MLDSA44 networking.
+pub fn runReleaseBenchmarks(
+    gpa: Allocator,
+    io: Io,
+    out: *Io.Writer,
+) !void {
+    var assets: AssetStore = try .initDefault(gpa);
+    defer assets.deinit();
+
+    // 1. Procedural terrain generation (64 x 32^3 chunks = 2,097,152 voxels) centered on dry forested land
+    //    spanning underground caves/ores (`cz = surface_cz - 1`) through rolling surface terrain + trees.
+    const chunk_count: usize = 64;
+    var chunks: [chunk_count]voxel.Chunk = undefined;
+    var initialized: usize = 0;
+    defer {
+        var ci: usize = 0;
+        while (ci < initialized) : (ci += 1) {
+            chunks[ci].deinit(gpa);
+        }
+    }
+
+    const gen: terrain.TerrainGenerator = .init(0x5A17_C0B12, &assets.blocks);
+    var land_xy: [2]i32 = .{ 0, 0 };
+    var ring: i32 = 0;
+    find_land: while (ring <= 28) : (ring += 1) {
+        var ry: i32 = -ring;
+        while (ry <= ring) : (ry += 1) {
+            var rx: i32 = -ring;
+            while (rx <= ring) : (rx += 1) {
+                const on_ring: bool = @abs(rx) == ring or @abs(ry) == ring;
+                if (!on_ring) {
+                    continue;
+                }
+                const sample: terrain.ColumnSample = gen.sampleColumn(rx * 16, ry * 16);
+                const is_land: bool = (sample.biome.kind == .forest or sample.biome.kind == .plains) and
+                    sample.surface_height >= gen.sea_level_z + 6;
+                if (is_land) {
+                    land_xy = .{ rx * 16, ry * 16 };
+                    break :find_land;
+                }
+            }
+        }
+    }
+    const base_cx: i32 = @divFloor(land_xy[0], voxel.chunk_size) - 4;
+    const base_cy: i32 = @divFloor(land_xy[1], voxel.chunk_size) - 2;
+    const land_col_z: i32 = gen.sampleColumn(land_xy[0], land_xy[1]).surface_height;
+    const base_cz: i32 = @divFloor(land_col_z, voxel.chunk_size) - 1;
+
+    const t_gen_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    var dz: i32 = 0;
+    while (dz < 2) : (dz += 1) {
+        var dy: i32 = 0;
+        while (dy < 4) : (dy += 1) {
+            var dx: i32 = 0;
+            while (dx < 8) : (dx += 1) {
+                const pos: voxel.ChunkPosition = .{
+                    .world_x = (base_cx + dx) * voxel.chunk_size,
+                    .world_y = (base_cy + dy) * voxel.chunk_size,
+                    .world_z = (base_cz + dz) * voxel.chunk_size,
+                    .voxel_size = 1,
+                };
+                chunks[initialized] = try voxel.Chunk.init(gpa, pos);
+                try gen.generateChunkPure(gpa, &chunks[initialized]);
+                initialized += 1;
+            }
+        }
+    }
+    const gen_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_gen_start.nanoseconds, 0) / 1000);
+
+    // 2. Palette optimization + pure-Zig DEFLATE chunk serialization across all 64 chunks.
+    var total_raw_bytes: usize = 0;
+    var total_deflate_bytes: usize = 0;
+    const t_comp_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    for (&chunks) |*ch| {
+        try ch.voxels.optimizePalette(gpa);
+        total_raw_bytes += voxel.chunk_volume * @sizeOf(voxel.Block);
+        const blob: []u8 = try ch.voxels.serializeCompressed(gpa);
+        total_deflate_bytes += blob.len;
+        gpa.free(blob);
+    }
+    const comp_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_comp_start.nanoseconds, 0) / 1000);
+
+    // 3. Sky+torch RGB BFS lighting + 4-corner smooth AO face meshing across all 64 chunks.
+    var light_grid: meshing.ChunkLightGrid = try .init(gpa);
+    defer light_grid.deinit(gpa);
+    var bfs_queue: ArrayList(u15) = .empty;
+    defer bfs_queue.deinit(gpa);
+    var opq_faces: ArrayList(meshing.FaceData) = .empty;
+    defer opq_faces.deinit(gpa);
+    var trn_faces: ArrayList(meshing.FaceData) = .empty;
+    defer trn_faces.deinit(gpa);
+
+    var total_opq_faces: usize = 0;
+    var total_trn_faces: usize = 0;
+    const t_mesh_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    for (&chunks) |*ch| {
+        opq_faces.clearRetainingCapacity();
+        trn_faces.clearRetainingCapacity();
+        try light_grid.solveForChunk(gpa, ch, .{}, &assets.blocks, &bfs_queue);
+        _ = try meshing.meshChunkPure(
+            gpa,
+            ch,
+            .{},
+            &assets.blocks,
+            &light_grid,
+            &opq_faces,
+            &trn_faces,
+        );
+        total_opq_faces += opq_faces.items.len;
+        total_trn_faces += trn_faces.items.len;
+    }
+    const mesh_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_mesh_start.nanoseconds, 0) / 1000);
+
+    // 4. `zimrphysics` 60 Hz spawn sandbox (CharacterVirtual + 13 rigid bodies: boat, minecart, arch, ragdoll).
+    var session: ServerSession = try .init(gpa, null, .{
+        .world_name = "bench_world",
+        .world_seed = 0x5A17_C0B12,
+        .save_dir = null,
+        .spawn_radius_chunks = 1,
+    });
+    defer session.deinit();
+    const s_cx: i32 = @divFloor(land_xy[0], voxel.chunk_size);
+    const s_cy: i32 = @divFloor(land_xy[1], voxel.chunk_size);
+    const s_cz: i32 = @divFloor(land_col_z, voxel.chunk_size);
+    var scz: i32 = -1;
+    while (scz <= 1) : (scz += 1) {
+        var scy: i32 = -1;
+        while (scy <= 1) : (scy += 1) {
+            var scx: i32 = -1;
+            while (scx <= 1) : (scx += 1) {
+                _ = try session.world.getOrGenerateChunk(&session.vfs, .{
+                    .world_x = (s_cx + scx) * voxel.chunk_size,
+                    .world_y = (s_cy + scy) * voxel.chunk_size,
+                    .world_z = (s_cz + scz) * voxel.chunk_size,
+                    .voxel_size = 1,
+                });
+            }
+        }
+    }
+    const col_z: i32 = land_col_z;
+    const spawn_z: f64 = _f64(@max(col_z + 3, session.world.terrain_generator.sea_level_z + 3));
+    var pw: physics.VoxelPhysicsWorld = try .init(gpa, &session.world, .{
+        _f64(land_xy[0]) + 0.5,
+        _f64(land_xy[1]) + 0.5,
+        spawn_z,
+    });
+    defer pw.deinit();
+    pw.bindQueryPointers(&session.world);
+    try pw.populateSpawnSandbox(&session.world, &session.assets.items_reg, land_xy, col_z);
+
+    const sandbox_steps: u64 = 180;
+    var sb_peak_contacts: usize = 0;
+    const t_sb_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    var sb_i: u64 = 0;
+    while (sb_i < sandbox_steps) : (sb_i += 1) {
+        try pw.stepSimulation(&session.world, .{ .move_forward = 0.5 }, 1.0 / 60.0);
+        sb_peak_contacts = @max(sb_peak_contacts, pw.phys_world.cache.normal_prev.count());
+    }
+    const sb_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_sb_start.nanoseconds, 0) / 1000);
+    pw.refreshTelemetry(0.0);
+    const sb_sleeping: u32 = pw.telemetry.sleeping_bodies;
+
+    // 5. `zimrphysics` 100-body stacked rigid-body stress test on `Shape.voxel_grid` over dry land.
+    var pw100: physics.VoxelPhysicsWorld = try .init(gpa, &session.world, .{
+        _f64(land_xy[0]) - 8.0,
+        _f64(land_xy[1]) - 8.0,
+        spawn_z,
+    });
+    defer pw100.deinit();
+    pw100.bindQueryPointers(&session.world);
+    var layer: usize = 0;
+    while (layer < 4) : (layer += 1) {
+        var gy: usize = 0;
+        while (gy < 5) : (gy += 1) {
+            var gx: usize = 0;
+            while (gx < 5) : (gx += 1) {
+                const wx: f64 = _f64(land_xy[0]) + _f64(gx) * 1.15;
+                const wy: f64 = _f64(land_xy[1]) + _f64(gy) * 1.15;
+                const wz: f64 = spawn_z + 1.0 + _f64(layer) * 0.92;
+                _ = try pw100.phys_world.createBody(.{
+                    .shape = pw100.crate_box_shape,
+                    .position = pw100.worldToLocal(.{ wx, wy, wz }),
+                    .motion_type = .dynamic,
+                    .override_mass = 15.0,
+                    .friction = 0.65,
+                    .restitution = 0.05,
+                    .category = physics.collision_layer_dynamic,
+                });
+            }
+        }
+    }
+    const stack_steps: u64 = 120;
+    var stack_peak_contacts: usize = 0;
+    const t_100_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    var st_i: u64 = 0;
+    while (st_i < stack_steps) : (st_i += 1) {
+        try pw100.stepSimulation(&session.world, .{}, 1.0 / 60.0);
+        stack_peak_contacts = @max(stack_peak_contacts, pw100.phys_world.cache.normal_prev.count());
+    }
+    const stack_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_100_start.nanoseconds, 0) / 1000);
+
+    // 6. Full X25519 + ChaCha20-Poly1305 + MLDSA44 encrypted session + chunk stream + .region reload.
+    const t_net_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    const smoke: SmokeSummary = try runHeadlessSmoke(gpa, null, .{
+        .world_name = "bench_net",
+        .world_seed = 424242,
+        .save_dir = null,
+        .tick_count = 10,
+        .spawn_radius_chunks = 0,
+        .smoke_mode = true,
+    });
+    const net_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_net_start.nanoseconds, 0) / 1000);
+
+    const ratio_x10: u64 = if (total_deflate_bytes > 0)
+        @intCast((@as(u128, total_raw_bytes) * 10) / total_deflate_bytes)
+    else
+        0;
+
+    try out.print(
+        "cubyz-bench (ReleaseSafe, 0 C deps, 0 globals, land_xy=({d},{d}) z={d}):\n" ++
+            "  terrain_gen_64_chunks: {d} us total ({d} us/chunk)\n" ++
+            "  palette_deflate_64:    {d} us total ({d} us/chunk, {d} B -> {d} B, {d}.{d}x ratio)\n" ++
+            "  light_and_mesh_64:     {d} us total ({d} us/chunk, {d} opaque + {d} trans faces)\n" ++
+            "  physics_sandbox_13b:   {d} us / {d} steps ({d} us/step, peak {d} contacts, {d} settled/asleep)\n" ++
+            "  physics_stack_100b:    {d} us / {d} steps ({d} us/step, peak {d} contacts, 60 Hz budget = 16667 us)\n" ++
+            "  net_mldsa44_smoke:     {d} us ({d} encrypted bytes, stream_ok={} reload_ok={})\n",
+        .{
+            land_xy[0],
+            land_xy[1],
+            land_col_z,
+            gen_us,
+            gen_us / chunk_count,
+            comp_us,
+            comp_us / chunk_count,
+            total_raw_bytes,
+            total_deflate_bytes,
+            ratio_x10 / 10,
+            ratio_x10 % 10,
+            mesh_us,
+            mesh_us / chunk_count,
+            total_opq_faces,
+            total_trn_faces,
+            sb_us,
+            sandbox_steps,
+            sb_us / sandbox_steps,
+            sb_peak_contacts,
+            sb_sleeping,
+            stack_us,
+            stack_steps,
+            stack_us / stack_steps,
+            stack_peak_contacts,
+            net_us,
+            smoke.encrypted_bytes_sent,
+            smoke.chunk_stream_matches,
+            smoke.reload_block_matches,
+        },
+    );
 }
 
 fn runWebSocketDedicatedServer(
@@ -453,11 +722,17 @@ fn runServerCli(init: std.process.Init, out: *Io.Writer) !void {
     const settings: GameSettings = parseServerArgs(args) catch |err| {
         try out.print(
             "cubyz-server: {t}. Usage: cubyz-server [--world <name>] [--seed <u64>] " ++
-                "[--save-dir <dir>] [--ticks <u32>] [--spawn-radius <i32>] [--smoke | --listen --port <u16>]\n",
+                "[--save-dir <dir>] [--ticks <u32>] [--spawn-radius <i32>] " ++
+                "[--smoke | --bench | --listen --port <u16>]\n",
             .{err},
         );
         return err;
     };
+
+    if (settings.bench_mode) {
+        try runReleaseBenchmarks(gpa, init.io, out);
+        return;
+    }
 
     if (settings.listen_ws) {
         try runWebSocketDedicatedServer(gpa, init.io, settings, out);
@@ -504,7 +779,6 @@ pub fn main(init: std.process.Init) !void {
 /// so the headless dedicated server keeps `link_libc = false` and zero GPU/UI dependencies).
 const ClientApp = if (cubyz_opts.enable_client) struct {
     const z = @import("zimr");
-    const zm = @import("zm");
     const game_ui = @import("game_ui.zig");
     const renderer = @import("renderer.zig");
     const kernels = @import("kernels.zig");
@@ -517,7 +791,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const Vec2 = zm.Vec2;
     const Vec3 = zm.Vec3;
     const _f32 = zm._f32;
-    const _f64 = zm._f64;
     const _u32 = zm._u32;
     const clamp = zm.clamp;
     const sqrt = zm.sqrt;
@@ -2146,38 +2419,45 @@ test "cubyz submodules all compile and pass their tests" {
 
 test "cubyz_compute buildChunkIndirectDraws passes visible, culls behind/outside, and protects near-camera AABB" {
     const k = @import("kompute");
-    const zm_mod = @import("zm");
-    const look_mat: zm_mod.Mat = zm_mod.lookAtRh(
-        zm_mod.vec(0.0, 0.0, 0.0),
-        zm_mod.vec(0.0, 1.0, 0.0),
-        zm_mod.vec(0.0, 0.0, 1.0),
+    const Mat = zm.Mat;
+    const Vec = zm.Vec;
+    const length3 = zm.length3;
+    const lookAtRh = zm.lookAtRh;
+    const mulMat = zm.mulMat;
+    const perspectiveFovRh = zm.perspectiveFovRh;
+    const vec = zm.vec;
+    const vec4 = zm.vec4;
+    const look_mat: Mat = lookAtRh(
+        vec(0.0, 0.0, 0.0),
+        vec(0.0, 1.0, 0.0),
+        vec(0.0, 0.0, 1.0),
     );
-    const proj_mat: zm_mod.Mat = zm_mod.perspectiveFovRh(1.2, 16.0 / 9.0, 0.1, 200.0);
-    const vp: zm_mod.Mat = zm_mod.mulMat(proj_mat, look_mat);
+    const proj_mat: Mat = perspectiveFovRh(1.2, 16.0 / 9.0, 0.1, 200.0);
+    const vp: Mat = mulMat(proj_mat, look_mat);
 
-    const r0: zm_mod.Vec = zm_mod.vec4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
-    const r1: zm_mod.Vec = zm_mod.vec4(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
-    const r2: zm_mod.Vec = zm_mod.vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
-    const r3: zm_mod.Vec = zm_mod.vec4(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
-    const raw_planes: [6]zm_mod.Vec = .{ r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2 };
-    var p: [6]zm_mod.Vec = undefined;
+    const r0: Vec = vec4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
+    const r1: Vec = vec4(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
+    const r2: Vec = vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+    const r3: Vec = vec4(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+    const raw_planes: [6]Vec = .{ r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2 };
+    var p: [6]Vec = undefined;
     for (raw_planes, 0..) |pl, idx| {
-        const len: f32 = zm_mod.length3(pl);
-        p[idx] = zm_mod.vec4(pl[0] / len, pl[1] / len, pl[2] / len, pl[3] / len);
+        const len: f32 = length3(pl);
+        p[idx] = vec4(pl[0] / len, pl[1] / len, pl[2] / len, pl[3] / len);
     }
 
     // Slot 0: directly in front (+Y = 40..72) -> VISIBLE.
     // Slot 1: directly behind (-Y = -80..-48) -> CULLED.
     // Slot 2: far off to the right (+X = 180..212, +Y = 20..52) -> CULLED.
     // Slot 3: encloses camera at origin (-16..+16) -> VISIBLE via near-camera AABB guard.
-    cubyz_compute.g.B.chunk_aabb_min[0] = zm_mod.vec4(-16.0, 40.0, -16.0, 1.0);
-    cubyz_compute.g.B.chunk_aabb_max[0] = zm_mod.vec4(16.0, 72.0, 16.0, 1.0);
-    cubyz_compute.g.B.chunk_aabb_min[1] = zm_mod.vec4(-16.0, -80.0, -16.0, 1.0);
-    cubyz_compute.g.B.chunk_aabb_max[1] = zm_mod.vec4(16.0, -48.0, 16.0, 1.0);
-    cubyz_compute.g.B.chunk_aabb_min[2] = zm_mod.vec4(180.0, 20.0, -16.0, 1.0);
-    cubyz_compute.g.B.chunk_aabb_max[2] = zm_mod.vec4(212.0, 52.0, 16.0, 1.0);
-    cubyz_compute.g.B.chunk_aabb_min[3] = zm_mod.vec4(-16.0, -16.0, -16.0, 1.0);
-    cubyz_compute.g.B.chunk_aabb_max[3] = zm_mod.vec4(16.0, 16.0, 16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_min[0] = vec4(-16.0, 40.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[0] = vec4(16.0, 72.0, 16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_min[1] = vec4(-16.0, -80.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[1] = vec4(16.0, -48.0, 16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_min[2] = vec4(180.0, 20.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[2] = vec4(212.0, 52.0, 16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_min[3] = vec4(-16.0, -16.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[3] = vec4(16.0, 16.0, 16.0, 1.0);
 
     var slot: u32 = 0;
     while (slot < 4) : (slot += 1) {
@@ -2292,4 +2572,9 @@ test "parseServerArgs parses all supported flags" {
     try expect(listen_cfg.listen_ws);
     try expect(!listen_cfg.smoke_mode);
     try expectEqual(@as(u16, 47650), listen_cfg.listen_port);
+
+    const bench_argv = [_][:0]const u8{ "cubyz-server", "--bench" };
+    const bench_cfg: GameSettings = try parseServerArgs(&bench_argv);
+    try expect(bench_cfg.bench_mode);
+    try expect(!bench_cfg.smoke_mode);
 }

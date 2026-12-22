@@ -646,6 +646,19 @@ Every stage has exact file deliverables, living tutorial chapters, and an automa
     - Added `F9` `zimrphysics` Debug Inspector (`drawF9PhysicsInspector` in `game_ui.zig`) with live bodies/contacts/islands/joints/rails/compounds counters, `BroadPhase` ray hit badge, 64-sample `u.plotLines` step-time sparkline, and interactive sandbox controls. Visually verified 1280x720 Vulkan screenshots (`c6_f9_sandbox.png` & `c6_explosion.png`: `Bodies: 13 dyn | Contacts: 29 | Islands: 6 | Joints: 2 | Rails: 1`, tumbling 4-block compound arch, floating boat, radial impulse scattering 10 bodies).
   - **Living Tutorial Part VIII (first half) (`src/notes/tutorials/cubyz-voxel-tutorial.html`):** Added Part 8 (*Rigid-Body Voxel Sandbox, Physics Bubbles & Release Benchmarks* — §8.1–8.3) with inline SVG pipeline diagram, 5 live `src-fold` blocks, and measured Stage C6 gate table.
   - **Stage C6 Automated Gate:** Bitwise floating-origin invariance across 320-block rebase, 100-body stacking stability on `Shape.voxel_grid` (0 NaN, 0 tunneling), 60-cycle `ShapeStore.removeShape` compound churn (0 bytes leaked), minecart/boat/ragdoll/raycast/explosion/`PhysicsBubblePool` (**25/25 `test-cubyz`** + `test-cubyz-kernels` + **37/37 `test-zimrphysics`**), `doc-folds` / `doc-sync` / `doc-gate` / `doc-pages`, `cubyz-headless` (0 Vulkan validation errors), `cubyz -Dplatform=web -Dmode=release`, `cubyz -Dplatform=linux`, `cubyz-server` (`not a dynamic executable`).
-
-
-
+- **2026-12-22 (Stage C7 COMPLETE — ALL STAGES C0–C7 FINISHED):**
+  - **Side-by-side upstream (`PixelGuys/Cubyz` `6d806b3`) vs `zimr` port (`examples/cubyz/`):**
+    - Core source layout: `261` `.zig` files in `src/` (`62,662` LOC; `275` total / `64,857` LOC) -> **`13` flat core `.zig` files (`17,818` LOC)** + `30` pure-Zig shader/IO `.zig` files (`1,752` LOC; `52` GLSL/SPIR-V files replaced with build-time SPIR-V + `naga`-validated WGSL).
+    - Mutable module globals: `503` -> **`0`** (`0` `lint:off` suppressions).
+    - External C/C++ dependencies: `16` (`Cubyz-Libs`) -> **`0`** (`link_libc = false`, `link_libcpp = false`, `ldd zig-out/bin/cubyz-server` -> `not a dynamic executable`).
+    - GPU terrain face arenas: `~208 MiB` -> **`11.0 MiB`** (9 MiB opaque + 2 MiB transparent).
+    - Physics: custom AABB player only -> **full `zimrphysics` everywhere** (`Shape.voxel_grid`, Z-up `CharacterVirtual`, floating origin, 60 Hz `PhysicsBubblePool`, tumbling drops, collapsing `Shape.compound`, `PathConstraint` rail minecart, buoyant boat, ragdoll, radial explosions, `F9` inspector).
+  - **Reproducible `cubyz-server --bench` (ReleaseSafe, dry forested land + caves `land_xy=(-304,304) z=9`):**
+    - `terrain_gen_64_chunks`: `303,661 us` (`4,744 us/chunk`, 2,097,152 voxels)
+    - `palette_deflate_64`: `17,514 us` (`273 us/chunk`, `8,388,608 B -> 33,929 B`, **`247.2x`** ratio)
+    - `light_and_mesh_64`: `314,278 us` (`4,910 us/chunk`, `307,952` opaque + `36,309` transparent faces)
+    - `physics_sandbox_13b`: `8,802 us / 180 steps` (**`48 us/step`**, `0.29%` of 60 Hz budget, peak `59` contacts, `11` settled/asleep)
+    - `physics_stack_100b`: `91,369 us / 120 steps` (**`761 us/step`**, `4.57%` of 60 Hz budget, peak `639` contacts)
+    - `net_mldsa44_smoke`: `10,647 us` (`5,138` encrypted bytes, `stream_ok=true`, `reload_ok=true`)
+  - **All Release Platforms Verified:** WebGPU release (`cubyz.wasm` = **3.09 MiB**, embedded zero-import `cubyz_kernels.wasm` = **58.8 KiB / 0 imports**, `standalone/cubyz.html` = **5.76 MiB**), Linux Vulkan release (`zig-out/linux/cubyz` = **21.95 MiB**), Windows Vulkan release cross-compiled (`zig-out/windows/cubyz.exe` = **4.89 MiB**), Static Dedicated Server (`zig-out/bin/cubyz-server` = **9.84 MiB**, `not a dynamic executable`).
+  - **Living Tutorial Complete (`src/notes/tutorials/cubyz-voxel-tutorial.html`):** Completed Part VIII (§8.4 Side-by-Side Architecture, Benchmarks & Public Release with inline SVG comparison chart, measured benchmark tables, live `runReleaseBenchmarks` `src-fold`, and build/run commands) and updated `src/web/readme.html`.

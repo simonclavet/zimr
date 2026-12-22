@@ -81,6 +81,7 @@
   <li><a href="#physics-bubbles-quat">Server Physics Bubbles &amp; Full-Quaternion Rigid-Body Rendering</a></li>
   <li><a href="#compounds-vehicles-buoyancy">Collapsing Compounds, Rail Minecarts, Buoyant Boats &amp; Ragdolls</a></li>
   <li><a href="#c6-measured-gate">Measured Stage C6 Verification</a></li>
+  <li><a href="#benchmarks-release">Side-by-Side Architecture, Benchmarks &amp; Public Release</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -5238,7 +5239,7 @@ pub fn stepSimulation(
 
 <h3 id="entities-viewmodel">6.2 Zero-VBO 3D Entities, Joint-Pivoted Mobs, Drops, Particles &amp; Depth-Sliced Viewmodels</h3>
 
-<p>Rather than pulling in a C glTF loader and uploading dozens of separate vertex buffers for creatures, dropped items, particles, signposts, and held tools, our 12th and final core module <code>examples/cubyz/entities_fx.zig</code> unifies every dynamic 3D visual into a single flat array of 48-byte <code>OrientedBoxInstance</code> records (<code>3 &times; [4]f32</code>, matching WGSL <code>vec4&lt;f32&gt;</code> alignment verbatim). <code>entity_box_vs.zig</code> expands each instance into 36 vertices purely from <code>vertex_index</code> &mdash; zero vertex buffers, zero index buffers, one storage buffer bind, and one instanced draw call for every fox, deer, explorer, wooden signpost, spinning drop, and shattering block shard in the world.</p>
+<p>Rather than pulling in a C glTF loader and uploading dozens of separate vertex buffers for creatures, dropped items, particles, signposts, and held tools, our core entity module <code>examples/cubyz/entities_fx.zig</code> unifies every dynamic 3D visual into a single flat array of 64-byte <code>OrientedBoxInstance</code> records (<code>4 &times; [4]f32</code> with full 3D unit-quaternion orientation, matching WGSL <code>vec4&lt;f32&gt;</code> alignment verbatim). <code>entity_box_vs.zig</code> expands each instance into 36 vertices purely from <code>vertex_index</code> &mdash; zero vertex buffers, zero index buffers, one storage buffer bind, and one instanced draw call for every fox, deer, explorer, wooden signpost, rigid-body vehicle, tumbling crate, spinning drop, and shattering block shard in the world.</p>
 
 <p>Two lessons from visually inspecting our first headless renders directly shaped the code:</p>
 <ul>
@@ -5247,7 +5248,7 @@ pub fn stepSimulation(
 </ul>
 
 <details class="src-fold" data-src="examples/cubyz/entities_fx.zig" data-decl="pub const OrientedBoxInstance =">
-  <summary><code>OrientedBoxInstance</code> &mdash; 48-byte zero-VBO GPU box descriptor shared by mobs, drops, particles, signs &amp; held tools</summary>
+  <summary><code>OrientedBoxInstance</code> &mdash; 64-byte zero-VBO full-quaternion GPU box descriptor shared by mobs, rigid bodies, drops, particles, signs &amp; held tools</summary>
   <pre><code class="zig">/// GPU-ready 64-byte oriented box descriptor matching `entity_box_vs.zig` (`4 x vec4&lt;f32&gt;`).
 /// Supports arbitrary 3D `zimrphysics` rigid-body unit quaternions `(x, y, z, w)` with zero gimbal lock.
 pub const OrientedBoxInstance = extern struct {
@@ -6989,6 +6990,353 @@ pub fn spawnMinecartOnLoop(
 <tr><td>Minecart, buoyant boat, ragdoll, raycast, explosion &amp; bubbles</td><td><b>PASS</b> &mdash; <b>25/25</b> <code>test-cubyz</code> passed; visually verified in 64-frame headless Vulkan capture (<code>Bodies: 13 dyn | Contacts: 29 | Islands: 6 | Joints: 2 | Rails: 1</code>, <b>0 validation errors</b>)</td></tr>
 </table>
 
+<h3 id="benchmarks-release">8.4 Side-by-Side Architecture, Benchmarks &amp; Public Release</h3>
+
+<p>Porting Cubyz directly onto <code>zimr</code> with a flat zero-global layout, build-time pure-Zig shaders, native <code>zimrphysics</code>, and zero C/C++ libraries dramatically collapses architectural surface area while adding first-class WebGPU/WASM execution, zero-COOP/COEP Web Workers, OPFS browser saves, encrypted WebSocket cross-play, and a complete rigid-body voxel physics sandbox.</p>
+
+<figure>
+<svg viewBox="0 0 840 275" width="100%" role="img" aria-label="Upstream Cubyz versus zimr Cubyz port architecture comparison">
+  <rect x="0" y="0" width="840" height="275" rx="12" fill="#0f172a"/>
+  <text x="24" y="30" fill="#e2e8f0" font-family="ui-sans-serif,system-ui,sans-serif" font-size="14" font-weight="700">Upstream Cubyz (6d806b3) vs. zimr Cubyz Port (examples/cubyz/)</text>
+  <rect x="570" y="16" width="12" height="12" rx="2" fill="#f87171"/>
+  <text x="588" y="26" fill="#cbd5e1" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11.5">Upstream Cubyz</text>
+  <rect x="702" y="16" width="12" height="12" rx="2" fill="#34d399"/>
+  <text x="720" y="26" fill="#cbd5e1" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11.5">zimr Port</text>
+
+  <!-- Row 1: Core Zig source files -->
+  <text x="24" y="68" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5">Core .zig files</text>
+  <rect x="200" y="53" width="440" height="16" rx="4" fill="#f87171" fill-opacity="0.85"/>
+  <text x="648" y="65" fill="#fca5a5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">261 files (62.7k LOC)</text>
+  <rect x="200" y="73" width="22" height="16" rx="4" fill="#34d399"/>
+  <text x="230" y="85" fill="#6ee7b7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">13 core files (17.8k LOC, 20&times; fewer files)</text>
+
+  <!-- Row 2: Mutable module globals -->
+  <text x="24" y="122" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5">Module globals</text>
+  <rect x="200" y="107" width="440" height="16" rx="4" fill="#f87171" fill-opacity="0.85"/>
+  <text x="648" y="119" fill="#fca5a5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">503 mutable globals</text>
+  <rect x="200" y="127" width="6" height="16" rx="3" fill="#34d399"/>
+  <text x="214" y="139" fill="#6ee7b7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">0 globals (enforced by zimrlint, 0 lint:off)</text>
+
+  <!-- Row 3: External C/C++ libraries -->
+  <text x="24" y="176" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5">C/C++ libraries</text>
+  <rect x="200" y="161" width="440" height="16" rx="4" fill="#f87171" fill-opacity="0.85"/>
+  <text x="648" y="173" fill="#fca5a5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">16 Cubyz-Libs deps</text>
+  <rect x="200" y="181" width="6" height="16" rx="3" fill="#34d399"/>
+  <text x="214" y="193" fill="#6ee7b7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">0 external deps (static server: not a dynamic executable)</text>
+
+  <!-- Row 4: GPU terrain face arena -->
+  <text x="24" y="230" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5">GPU terrain arena</text>
+  <rect x="200" y="215" width="440" height="16" rx="4" fill="#f87171" fill-opacity="0.85"/>
+  <text x="648" y="227" fill="#fca5a5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">~208 MiB fixed</text>
+  <rect x="200" y="235" width="24" height="16" rx="4" fill="#34d399"/>
+  <text x="232" y="247" fill="#6ee7b7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11">11.0 MiB (9 MiB opaque + 2 MiB trans, 18.9&times; smaller)</text>
+</svg>
+<figcaption>Measured structural comparison between upstream <code>PixelGuys/Cubyz</code> (commit <code>6d806b3</code>) and our pure-Zig port inside <code>examples/cubyz/</code>.</figcaption>
+</figure>
+
+<table>
+<tr><th>Dimension</th><th>Upstream Cubyz (<code>6d806b3</code>)</th><th><code>zimr</code> Cubyz Port (<code>examples/cubyz/</code>)</th></tr>
+<tr><td>Core Zig layout</td><td>261 files in <code>src/</code> (62,662 LOC; 275 total / 64,857 LOC)</td><td><b>13 flat core files (17,818 LOC)</b></td></tr>
+<tr><td>Shaders</td><td>52 GLSL / SPIR-V files (2,561 LOC), OpenGL 4.6</td><td><b>30 pure-Zig shader &amp; IO files (1,752 LOC)</b> compiled at build time to Vulkan SPIR-V &amp; <code>naga</code>-validated WGSL</td></tr>
+<tr><td>Mutable module globals</td><td>503</td><td><b>0</b> (plus <b>0</b> <code>lint:off</code> suppressions)</td></tr>
+<tr><td>External C/C++ libraries</td><td>16 (<code>Cubyz-Libs</code>: GLFW, FreeType, HarfBuzz, libdeflate, Miniaudio, stb, ...)</td><td><b>0</b> (<code>link_libc = false</code>, <code>link_libcpp = false</code>; <code>ldd cubyz-server</code> &rarr; <code>not a dynamic executable</code>)</td></tr>
+<tr><td>GPU terrain arenas</td><td>~208 MiB fixed chunk/node buffers</td><td><b>11.0 MiB</b> (9 MiB opaque + 2 MiB transparent 8-byte face arenas)</td></tr>
+<tr><td>Physics engine</td><td>Custom AABB player sweeps only</td><td><b>Full <code>zimrphysics</code></b> (<code>Shape.voxel_grid</code>, <code>CharacterVirtual</code>, floating origin, 60 Hz <code>PhysicsBubblePool</code>, tumbling drops, collapsing <code>Shape.compound</code>, <code>PathConstraint</code> rail minecart, buoyant boat, ragdoll, explosions, <code>F9</code> inspector)</td></tr>
+<tr><td>WebGPU / WASM release</td><td>None (desktop OpenGL only)</td><td><b>3.09 MiB</b> <code>cubyz.wasm</code> + <b>58.8 KiB</b> zero-import <code>cubyz_kernels.wasm</code> Web Worker (zero COOP/COEP) + <b>5.76 MiB</b> single-file <code>standalone/cubyz.html</code></td></tr>
+<tr><td>Desktop &amp; server releases</td><td>Desktop OpenGL binaries + external shared libs</td><td>Linux Vulkan <b>21.95 MiB</b>, Windows Vulkan cross-compiled <b>4.89 MiB</b> (<code>cubyz.exe</code>), static headless server <b>9.84 MiB</b> (<code>cubyz-server</code>)</td></tr>
+</table>
+
+<p>Every CPU benchmark below is reproducible in a single command via <code>cubyz-server --bench</code> (compiled in <code>ReleaseSafe</code> with zero C dependencies), centered deterministically on dry forested land + underground caves (<code>land_xy=(-304, 304)</code>, surface <code>z=9</code>) rather than empty ocean:</p>
+
+<table>
+<tr><th>Benchmark (<code>cubyz-server --bench</code>, ReleaseSafe)</th><th>Measured Result</th><th>Notes</th></tr>
+<tr><td><code>terrain_gen_64_chunks</code></td><td><b>303.7 ms</b> (<b>4.74 ms / chunk</b>)</td><td>64 &times; 32&sup3; chunks (<b>2,097,152 voxels</b>) spanning caves, biomes, heightmap &amp; oak trees</td></tr>
+<tr><td><code>palette_deflate_64</code></td><td><b>17.5 ms</b> (<b>0.27 ms / chunk</b>)</td><td><b>8,388,608 B &rarr; 33,929 B</b> (<b>247.2&times;</b> pure-Zig palette + DEFLATE compression; 530 B/chunk average)</td></tr>
+<tr><td><code>light_and_mesh_64</code></td><td><b>314.3 ms</b> (<b>4.91 ms / chunk</b>)</td><td>Sky + torch RGB BFS lighting + 4-corner smooth AO emitting <b>307,952 opaque + 36,309 transparent</b> 8-byte quads</td></tr>
+<tr><td><code>physics_sandbox_13b</code></td><td><b>48 &mu;s / step</b> (8.80 ms / 180 ticks)</td><td><b>0.29%</b> of 16.67 ms 60 Hz budget; peak <b>59 contacts</b>, <b>11</b> rigid bodies cleanly asleep while minecart &amp; boat stay active</td></tr>
+<tr><td><code>physics_stack_100b</code></td><td><b>761 &mu;s / step</b> (91.4 ms / 120 ticks)</td><td><b>4.57%</b> of 16.67 ms 60 Hz budget; 100 dynamic boxes stacked 4 high on <code>Shape.voxel_grid</code> with peak <b>639 contacts</b></td></tr>
+<tr><td><code>net_mldsa44_smoke</code></td><td><b>10.65 ms</b> end-to-end</td><td>Full <code>X25519</code> + <code>ChaCha20-Poly1305</code> + post-quantum <code>MLDSA44</code> handshake, chunk stream, edits, <code>.region</code> save &amp; cold reload (<b>5,138 encrypted bytes</b>)</td></tr>
+</table>
+
+<details class="src-fold" data-src="examples/cubyz/cubyz.zig" data-decl="pub fn runReleaseBenchmarks(">
+  <summary><code>runReleaseBenchmarks</code> &mdash; reproducible ReleaseSafe microbenchmark suite invoked by <code>cubyz-server --bench</code></summary>
+  <pre><code class="zig">/// Reproducible Stage C7 microbenchmark suite (`cubyz-server --bench`):
+/// measures terrain generation, palette+DEFLATE compression, BFS light + AO meshing,
+/// `zimrphysics` 60 Hz sandbox &amp; 100-body stacking, and X25519+ChaCha20+MLDSA44 networking.
+pub fn runReleaseBenchmarks(
+    gpa: Allocator,
+    io: Io,
+    out: *Io.Writer,
+) !void {
+    var assets: AssetStore = try .initDefault(gpa);
+    defer assets.deinit();
+
+    // 1. Procedural terrain generation (64 x 32^3 chunks = 2,097,152 voxels) centered on dry forested land
+    //    spanning underground caves/ores (`cz = surface_cz - 1`) through rolling surface terrain + trees.
+    const chunk_count: usize = 64;
+    var chunks: [chunk_count]voxel.Chunk = undefined;
+    var initialized: usize = 0;
+    defer {
+        var ci: usize = 0;
+        while (ci &lt; initialized) : (ci += 1) {
+            chunks[ci].deinit(gpa);
+        }
+    }
+
+    const gen: terrain.TerrainGenerator = .init(0x5A17_C0B12, &amp;assets.blocks);
+    var land_xy: [2]i32 = .{ 0, 0 };
+    var ring: i32 = 0;
+    find_land: while (ring &lt;= 28) : (ring += 1) {
+        var ry: i32 = -ring;
+        while (ry &lt;= ring) : (ry += 1) {
+            var rx: i32 = -ring;
+            while (rx &lt;= ring) : (rx += 1) {
+                const on_ring: bool = @abs(rx) == ring or @abs(ry) == ring;
+                if (!on_ring) {
+                    continue;
+                }
+                const sample: terrain.ColumnSample = gen.sampleColumn(rx * 16, ry * 16);
+                const is_land: bool = (sample.biome.kind == .forest or sample.biome.kind == .plains) and
+                    sample.surface_height &gt;= gen.sea_level_z + 6;
+                if (is_land) {
+                    land_xy = .{ rx * 16, ry * 16 };
+                    break :find_land;
+                }
+            }
+        }
+    }
+    const base_cx: i32 = @divFloor(land_xy[0], voxel.chunk_size) - 4;
+    const base_cy: i32 = @divFloor(land_xy[1], voxel.chunk_size) - 2;
+    const land_col_z: i32 = gen.sampleColumn(land_xy[0], land_xy[1]).surface_height;
+    const base_cz: i32 = @divFloor(land_col_z, voxel.chunk_size) - 1;
+
+    const t_gen_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    var dz: i32 = 0;
+    while (dz &lt; 2) : (dz += 1) {
+        var dy: i32 = 0;
+        while (dy &lt; 4) : (dy += 1) {
+            var dx: i32 = 0;
+            while (dx &lt; 8) : (dx += 1) {
+                const pos: voxel.ChunkPosition = .{
+                    .world_x = (base_cx + dx) * voxel.chunk_size,
+                    .world_y = (base_cy + dy) * voxel.chunk_size,
+                    .world_z = (base_cz + dz) * voxel.chunk_size,
+                    .voxel_size = 1,
+                };
+                chunks[initialized] = try voxel.Chunk.init(gpa, pos);
+                try gen.generateChunkPure(gpa, &amp;chunks[initialized]);
+                initialized += 1;
+            }
+        }
+    }
+    const gen_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_gen_start.nanoseconds, 0) / 1000);
+
+    // 2. Palette optimization + pure-Zig DEFLATE chunk serialization across all 64 chunks.
+    var total_raw_bytes: usize = 0;
+    var total_deflate_bytes: usize = 0;
+    const t_comp_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    for (&amp;chunks) |*ch| {
+        try ch.voxels.optimizePalette(gpa);
+        total_raw_bytes += voxel.chunk_volume * @sizeOf(voxel.Block);
+        const blob: []u8 = try ch.voxels.serializeCompressed(gpa);
+        total_deflate_bytes += blob.len;
+        gpa.free(blob);
+    }
+    const comp_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_comp_start.nanoseconds, 0) / 1000);
+
+    // 3. Sky+torch RGB BFS lighting + 4-corner smooth AO face meshing across all 64 chunks.
+    var light_grid: meshing.ChunkLightGrid = try .init(gpa);
+    defer light_grid.deinit(gpa);
+    var bfs_queue: ArrayList(u15) = .empty;
+    defer bfs_queue.deinit(gpa);
+    var opq_faces: ArrayList(meshing.FaceData) = .empty;
+    defer opq_faces.deinit(gpa);
+    var trn_faces: ArrayList(meshing.FaceData) = .empty;
+    defer trn_faces.deinit(gpa);
+
+    var total_opq_faces: usize = 0;
+    var total_trn_faces: usize = 0;
+    const t_mesh_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    for (&amp;chunks) |*ch| {
+        opq_faces.clearRetainingCapacity();
+        trn_faces.clearRetainingCapacity();
+        try light_grid.solveForChunk(gpa, ch, .{}, &amp;assets.blocks, &amp;bfs_queue);
+        _ = try meshing.meshChunkPure(
+            gpa,
+            ch,
+            .{},
+            &amp;assets.blocks,
+            &amp;light_grid,
+            &amp;opq_faces,
+            &amp;trn_faces,
+        );
+        total_opq_faces += opq_faces.items.len;
+        total_trn_faces += trn_faces.items.len;
+    }
+    const mesh_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_mesh_start.nanoseconds, 0) / 1000);
+
+    // 4. `zimrphysics` 60 Hz spawn sandbox (CharacterVirtual + 13 rigid bodies: boat, minecart, arch, ragdoll).
+    var session: ServerSession = try .init(gpa, null, .{
+        .world_name = "bench_world",
+        .world_seed = 0x5A17_C0B12,
+        .save_dir = null,
+        .spawn_radius_chunks = 1,
+    });
+    defer session.deinit();
+    const s_cx: i32 = @divFloor(land_xy[0], voxel.chunk_size);
+    const s_cy: i32 = @divFloor(land_xy[1], voxel.chunk_size);
+    const s_cz: i32 = @divFloor(land_col_z, voxel.chunk_size);
+    var scz: i32 = -1;
+    while (scz &lt;= 1) : (scz += 1) {
+        var scy: i32 = -1;
+        while (scy &lt;= 1) : (scy += 1) {
+            var scx: i32 = -1;
+            while (scx &lt;= 1) : (scx += 1) {
+                _ = try session.world.getOrGenerateChunk(&amp;session.vfs, .{
+                    .world_x = (s_cx + scx) * voxel.chunk_size,
+                    .world_y = (s_cy + scy) * voxel.chunk_size,
+                    .world_z = (s_cz + scz) * voxel.chunk_size,
+                    .voxel_size = 1,
+                });
+            }
+        }
+    }
+    const col_z: i32 = land_col_z;
+    const spawn_z: f64 = _f64(@max(col_z + 3, session.world.terrain_generator.sea_level_z + 3));
+    var pw: physics.VoxelPhysicsWorld = try .init(gpa, &amp;session.world, .{
+        _f64(land_xy[0]) + 0.5,
+        _f64(land_xy[1]) + 0.5,
+        spawn_z,
+    });
+    defer pw.deinit();
+    pw.bindQueryPointers(&amp;session.world);
+    try pw.populateSpawnSandbox(&amp;session.world, &amp;session.assets.items_reg, land_xy, col_z);
+
+    const sandbox_steps: u64 = 180;
+    var sb_peak_contacts: usize = 0;
+    const t_sb_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    var sb_i: u64 = 0;
+    while (sb_i &lt; sandbox_steps) : (sb_i += 1) {
+        try pw.stepSimulation(&amp;session.world, .{ .move_forward = 0.5 }, 1.0 / 60.0);
+        sb_peak_contacts = @max(sb_peak_contacts, pw.phys_world.cache.normal_prev.count());
+    }
+    const sb_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_sb_start.nanoseconds, 0) / 1000);
+    pw.refreshTelemetry(0.0);
+    const sb_sleeping: u32 = pw.telemetry.sleeping_bodies;
+
+    // 5. `zimrphysics` 100-body stacked rigid-body stress test on `Shape.voxel_grid` over dry land.
+    var pw100: physics.VoxelPhysicsWorld = try .init(gpa, &amp;session.world, .{
+        _f64(land_xy[0]) - 8.0,
+        _f64(land_xy[1]) - 8.0,
+        spawn_z,
+    });
+    defer pw100.deinit();
+    pw100.bindQueryPointers(&amp;session.world);
+    var layer: usize = 0;
+    while (layer &lt; 4) : (layer += 1) {
+        var gy: usize = 0;
+        while (gy &lt; 5) : (gy += 1) {
+            var gx: usize = 0;
+            while (gx &lt; 5) : (gx += 1) {
+                const wx: f64 = _f64(land_xy[0]) + _f64(gx) * 1.15;
+                const wy: f64 = _f64(land_xy[1]) + _f64(gy) * 1.15;
+                const wz: f64 = spawn_z + 1.0 + _f64(layer) * 0.92;
+                _ = try pw100.phys_world.createBody(.{
+                    .shape = pw100.crate_box_shape,
+                    .position = pw100.worldToLocal(.{ wx, wy, wz }),
+                    .motion_type = .dynamic,
+                    .override_mass = 15.0,
+                    .friction = 0.65,
+                    .restitution = 0.05,
+                    .category = physics.collision_layer_dynamic,
+                });
+            }
+        }
+    }
+    const stack_steps: u64 = 120;
+    var stack_peak_contacts: usize = 0;
+    const t_100_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    var st_i: u64 = 0;
+    while (st_i &lt; stack_steps) : (st_i += 1) {
+        try pw100.stepSimulation(&amp;session.world, .{}, 1.0 / 60.0);
+        stack_peak_contacts = @max(stack_peak_contacts, pw100.phys_world.cache.normal_prev.count());
+    }
+    const stack_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_100_start.nanoseconds, 0) / 1000);
+
+    // 6. Full X25519 + ChaCha20-Poly1305 + MLDSA44 encrypted session + chunk stream + .region reload.
+    const t_net_start: Io.Timestamp = Io.Clock.now(.awake, io);
+    const smoke: SmokeSummary = try runHeadlessSmoke(gpa, null, .{
+        .world_name = "bench_net",
+        .world_seed = 424242,
+        .save_dir = null,
+        .tick_count = 10,
+        .spawn_radius_chunks = 0,
+        .smoke_mode = true,
+    });
+    const net_us: u64 = @intCast(@max(Io.Clock.now(.awake, io).nanoseconds - t_net_start.nanoseconds, 0) / 1000);
+
+    const ratio_x10: u64 = if (total_deflate_bytes &gt; 0)
+        @intCast((@as(u128, total_raw_bytes) * 10) / total_deflate_bytes)
+    else
+        0;
+
+    try out.print(
+        "cubyz-bench (ReleaseSafe, 0 C deps, 0 globals, land_xy=({d},{d}) z={d}):\n" ++
+            "  terrain_gen_64_chunks: {d} us total ({d} us/chunk)\n" ++
+            "  palette_deflate_64:    {d} us total ({d} us/chunk, {d} B -&gt; {d} B, {d}.{d}x ratio)\n" ++
+            "  light_and_mesh_64:     {d} us total ({d} us/chunk, {d} opaque + {d} trans faces)\n" ++
+            "  physics_sandbox_13b:   {d} us / {d} steps ({d} us/step, peak {d} contacts, {d} settled/asleep)\n" ++
+            "  physics_stack_100b:    {d} us / {d} steps ({d} us/step, peak {d} contacts, 60 Hz budget = 16667 us)\n" ++
+            "  net_mldsa44_smoke:     {d} us ({d} encrypted bytes, stream_ok={} reload_ok={})\n",
+        .{
+            land_xy[0],
+            land_xy[1],
+            land_col_z,
+            gen_us,
+            gen_us / chunk_count,
+            comp_us,
+            comp_us / chunk_count,
+            total_raw_bytes,
+            total_deflate_bytes,
+            ratio_x10 / 10,
+            ratio_x10 % 10,
+            mesh_us,
+            mesh_us / chunk_count,
+            total_opq_faces,
+            total_trn_faces,
+            sb_us,
+            sandbox_steps,
+            sb_us / sandbox_steps,
+            sb_peak_contacts,
+            sb_sleeping,
+            stack_us,
+            stack_steps,
+            stack_us / stack_steps,
+            stack_peak_contacts,
+            net_us,
+            smoke.encrypted_bytes_sent,
+            smoke.chunk_stream_matches,
+            smoke.reload_block_matches,
+        },
+    );
+}</code></pre>
+</details>
+
+<p><b>Build, play, host &amp; benchmark from a fresh checkout:</b></p>
+<pre class="sketch"><code># 1. WebGPU release (zero-import Web Worker + OPFS saves + single-file standalone HTML)
+tools/zig-out/bin/zbuild cubyz -Dplatform=web -Dmode=release --summary line
+
+# 2. Native Vulkan release clients (Linux and cross-compiled Windows)
+tools/zig-out/bin/zbuild cubyz -Dplatform=linux -Dmode=release --summary line
+tools/zig-out/bin/zbuild cubyz -Dplatform=windows -Dmode=release --summary line
+
+# 3. Zero-dependency dedicated multiplayer WebSocket server (browser &lt;-&gt; desktop cross-play)
+tools/zig-out/bin/zbuild cubyz-server --summary line
+./zig-out/bin/cubyz-server --listen --port 47649 --world my_world
+
+# 4. Reproduce all ReleaseSafe CPU &amp; physics benchmarks above
+./zig-out/bin/cubyz-server --bench</code></pre>
+
 <h2 id="reference">9. API Reference</h2>
 
 <!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/kernels.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
@@ -7271,7 +7619,8 @@ pub fn spawnMinecartOnLoop(
 <tr><td><code>ServerSession</code></td><td>Top-level owner of a running Cubyz world, its backing <code>VirtualFs</code>, and its assets.</td></tr>
 <tr><td><code>SmokeSummary</code></td><td>Measured output of <code>runHeadlessSmoke</code>, reported by <code>cubyz-server --smoke</code> and verified in tests.</td></tr>
 <tr><td><code>runHeadlessSmoke</code></td><td>End-to-end headless verification: boot a <code>ServerSession</code>, generate spawn chunks, authenticate a client over <code>LocalChannelPair</code> with X25519 + ChaCha20-Poly1305 + MLDSA44, stream a chunk, place a fence + stone block, tick the 20 Hz simulation, save <code>.region</code> files, and reload the world in a brand-new <code>ServerSession</code> to prove persistence from disk/VFS.</td></tr>
-<tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>, <code>--listen</code>, <code>--port</code>).</td></tr>
+<tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>, <code>--bench</code>, <code>--listen</code>, <code>--port</code>).</td></tr>
+<tr><td><code>runReleaseBenchmarks</code></td><td>Reproducible Stage C7 microbenchmark suite (<code>cubyz-server --bench</code>): measures terrain generation, palette+DEFLATE compression, BFS light + AO meshing, <code>zimrphysics</code> 60 Hz sandbox &amp; 100-body stacking, and X25519+ChaCha20+MLDSA44 networking.</td></tr>
 <tr><td><code>main</code></td><td>—</td></tr>
 <tr><td><code>app</code></td><td>—</td></tr>
 </table>
