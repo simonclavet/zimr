@@ -302,7 +302,7 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
   shin that swung 4 cm through the floor for three frames took all of the body up with it, 76 mm in one frame. The floor
   now takes hold of him as fast as his root comes down and lets go as fast as that rises, and moves him at 0.5 m/s at
   most beyond that; what is left of it is gone when the gap has closed. A leg whipped at 10 rad/s by one who lies had
-  thrown his hips up at 6.9 m/s, and does at 0.53. My first version of this lifted one who had fallen at 3 m/s off the
+  thrown his hips up at 6.3 m/s, and does at 0.53. My first version of this lifted one who had fallen at 3 m/s off the
   floor again, by 11 cm: a mutation that passed unseen led to it. 8 mutations, 8 red.
 - Dec 22, 13:28 to 15:20: PIECE 6 BUILT, the start from a body (4.8), before the foot that steps, as Alex's training
   needs it first. Seven bodies - walking, running, going down, lying, put on their own frame or on quite another: the
