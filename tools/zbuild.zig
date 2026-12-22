@@ -467,7 +467,11 @@ const ProcessTree = struct {
     job: if (is_posix) void else windows.HANDLE,
 
     /// Starts `argv`, which reads nothing: its standard input is the null device.
-    fn start(io: Io, argv: []const []const u8, environ_map: ?*const std.process.Environ.Map) !ProcessTree {
+    fn start(
+        io: Io,
+        argv: []const []const u8,
+        environ_map: ?*const std.process.Environ.Map,
+    ) !ProcessTree {
         var process: std.process.Child = try std.process.spawn(io, .{
             .argv = argv,
             .environ_map = environ_map,
