@@ -48,6 +48,7 @@ const Allocator = std.mem.Allocator;
 const bufPrint = std.fmt.bufPrint;
 const allocPrint = std.fmt.allocPrint;
 const Io = std.Io;
+const windows = std.os.windows;
 const indexOf = std.mem.indexOf;
 const endsWith = std.mem.endsWith;
 const splitScalar = std.mem.splitScalar;
@@ -436,20 +437,78 @@ fn report(gpa: Allocator, io: Io, log: []const u8) !void {
 const stop_wait_quiet_ms: i64 = 250;
 const stop_wait_longest_ns: i96 = 2 * std.time.ns_per_s;
 
-/// Whether zbuild runs where process groups exist: there, a build is stopped whole (`stopBuild`).
+/// Whether zbuild runs where process groups exist; Windows has job objects instead (`ProcessTree`).
 const is_posix: bool = builtin.os.tag != .windows;
 
-/// Stops the build and everything it started: on POSIX, its whole process group - the build leads it - then the build
-/// itself is reaped; elsewhere, the build alone.
-fn stopBuild(child: *std.process.Child, io: Io) void {
-    if (is_posix) {
-        if (child.id) |build_id| {
-            // lint:off catch-suppression: the group may have ended already; the build is reaped just below either way
-            std.posix.kill(-build_id, .TERM) catch {};
+/// Windows' job objects, which std does not declare: a job is a set of processes that can be ended together.
+const Kernel32 = struct {
+    extern "kernel32" fn CreateJobObjectW(
+        attributes: ?*const anyopaque,
+        name: ?[*:0]const u16,
+    ) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn AssignProcessToJobObject(
+        job: windows.HANDLE,
+        process: windows.HANDLE,
+    ) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn TerminateJobObject(
+        job: windows.HANDLE,
+        exit_code: windows.UINT,
+    ) callconv(.winapi) windows.BOOL;
+};
+
+/// A PROCESS AND EVERYTHING IT STARTS, ended together by `stop`. On POSIX the process leads a process group of its own.
+/// On Windows it enters a job object before its first instruction, and whatever a process of a job starts is in the job
+/// too. Until Dec 22 Windows ended the process alone: `zig build` was gone, "stopped the build" was printed, and the
+/// build runner and its compilers went on to the end, unseen. Nothing here looks a process up by its id: Windows gives
+/// the id of a process that has ended to a new one, which can be anybody's.
+const ProcessTree = struct {
+    /// The process itself; its standard output and error come through pipes.
+    process: std.process.Child,
+    job: if (is_posix) void else windows.HANDLE,
+
+    /// Starts `argv`, which reads nothing: its standard input is the null device.
+    fn start(io: Io, argv: []const []const u8, environ_map: ?*const std.process.Environ.Map) !ProcessTree {
+        var process: std.process.Child = try std.process.spawn(io, .{
+            .argv = argv,
+            .environ_map = environ_map,
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .pipe,
+            .pgid = if (is_posix) 0 else null,
+            // On Windows it first runs once it is in its job, so that it starts nothing outside it.
+            .start_suspended = !is_posix,
+        });
+        if (is_posix) {
+            return .{ .process = process, .job = {} };
         }
+        errdefer process.kill(io);
+        const job: windows.HANDLE = Kernel32.CreateJobObjectW(null, null) orelse
+            return windows.unexpectedError(windows.GetLastError());
+        errdefer windows.CloseHandle(job);
+        const is_in_job: bool = Kernel32.AssignProcessToJobObject(job, process.id.?).toBool();
+        if (!is_in_job) {
+            return windows.unexpectedError(windows.GetLastError());
+        }
+        const resumed: windows.NTSTATUS = windows.ntdll.NtResumeThread(process.thread_handle, null);
+        if (resumed != .SUCCESS) {
+            return windows.unexpectedStatus(resumed);
+        }
+        return .{ .process = process, .job = job };
     }
-    child.kill(io);
-}
+
+    /// Ends the process and everything it started - unless it has ended by itself and been waited for: what it left
+    /// running then, the browser that `zig build` opens on a page, was meant to stay.
+    fn stop(self: *ProcessTree, io: Io) void {
+        const process_id: std.process.Child.Id = self.process.id orelse return;
+        if (is_posix) {
+            // lint:off catch-suppression: the group may have ended already; its leader is reaped just below either way
+            std.posix.kill(-process_id, .TERM) catch {};
+        } else {
+            _ = Kernel32.TerminateJobObject(self.job, 1);
+        }
+        self.process.kill(io);
+    }
+};
 
 /// The build's whole output, its standard output then its standard error, as the report reads it.
 fn buildText(arena: Allocator, streams: *Io.File.MultiReader) ![]const u8 {
@@ -492,16 +551,7 @@ pub fn main(init: std.process.Init) !u8 {
         try command.insert(arena, words_before_arguments + place, job_count);
     }
     try init.environ_map.put("ZIMR_ZBUILD", "1");
-    var child: std.process.Child = std.process.spawn(io, .{
-        .argv = command.items,
-        .environ_map = init.environ_map,
-        .stdin = .ignore,
-        .stdout = .pipe,
-        .stderr = .pipe,
-        // On POSIX the build leads a process group of its own, so that stopping it (`--fail-fast`) stops every
-        // process it started, not the first alone.
-        .pgid = if (is_posix) 0 else null,
-    }) catch |err| {
+    var build: ProcessTree = ProcessTree.start(io, command.items, init.environ_map) catch |err| {
         // The build never started, so there is no log to distill - say so, in words. The usual reason is worth
         // naming: no `zig` on PATH (a fresh shell, or a detached job that dropped its environment - which is exactly
         // how a bare `error: FileNotFound` once sent a build nowhere and nobody the wiser).
@@ -513,15 +563,18 @@ pub fn main(init: std.process.Init) !u8 {
         try Io.File.stderr().writeStreamingAll(io, message);
         return 1;
     };
-    defer child.kill(io);
 
     // Both streams, read as they come (`MultiReader.fill` waits until either has more). Each keeps everything read,
     // for the report at the end; `written` is how much of each has been passed through - up to its last whole line,
     // so that a line of one stream is never split by the other's.
     var streams_buffer: Io.File.MultiReader.Buffer(2) = undefined;
     var streams: Io.File.MultiReader = undefined;
-    streams.init(gpa, io, streams_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    streams.init(gpa, io, streams_buffer.toStreams(), &.{ build.process.stdout.?, build.process.stderr.? });
     defer streams.deinit();
+    // However zbuild returns - at a finding, or on an error, such as its reader gone (`zbuild ... | head`) - its build
+    // is stopped first. Deferred after the streams, so it runs before them: Windows gives up a read only once its
+    // stream has said more, or has ended.
+    defer build.stop(io);
     var written: [2]usize = .{ 0, 0 };
     var finding_count: usize = 0;
     // When the first finding arrived: from then on the build is stopped once its output goes quiet, or too long has
@@ -586,7 +639,7 @@ pub fn main(init: std.process.Init) !u8 {
         else
             false;
         if (is_fail_fast and finding_count > 0 and (has_gone_quiet or has_waited_longest)) {
-            stopBuild(&child, io);
+            build.stop(io);
             const stopped_note: []const u8 = "zbuild: stopped the build at its first finding " ++
                 "(--complete runs it to the end)\n";
             try stdout.writeStreamingAll(io, stopped_note);
@@ -595,7 +648,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
     try streams.checkAnyError();
-    const term: std.process.Child.Term = try child.wait(io);
+    const term: std.process.Child.Term = try build.process.wait(io);
     const exit_code: u8 = switch (term) {
         .exited => |code| code,
         else => 1,
@@ -771,4 +824,61 @@ test "jobCountPlace: a job count at the end, before a run step's arguments, or n
     try expectEqual(@as(?usize, null), jobCountPlace(&with_count));
     const nothing = [_][:0]const u8{};
     try expectEqual(@as(?usize, 0), jobCountPlace(&nothing));
+}
+
+/// How long a stream takes to end, in seconds: until no process holds its other side any more.
+fn secondsToTheEndOf(stream: Io.File, io: Io) !f64 {
+    const started_at: Io.Clock.Timestamp = .now(io, .awake);
+    var text: [512]u8 = undefined;
+    while (stream.readStreaming(io, &.{&text})) |_| {} else |err| {
+        try expectEqual(error.EndOfStream, err);
+    }
+    const nanoseconds: f64 = @floatFromInt(started_at.untilNow(io).raw.nanoseconds);
+    return nanoseconds / std.time.ns_per_s;
+}
+
+test "a stopped build takes everything it started with it" {
+    const io: Io = testing.io;
+    // A shell that starts a second program and waits for it, as `zig build` starts its build runner. The second one
+    // speaks at once, and holds the shell's output for 20 seconds.
+    const argv: []const []const u8 = if (is_posix)
+        &.{ "/bin/sh", "-c", "(echo here; sleep 20) & wait" }
+    else
+        &.{ "cmd.exe", "/d", "/c", "ping -n 20 127.0.0.1" };
+    var tree: ProcessTree = try .start(io, argv, null);
+    defer tree.stop(io);
+    // Taken from the process, so that stopping it leaves the stream open: its end tells when the last one has gone.
+    const output: Io.File = tree.process.stdout.?;
+    tree.process.stdout = null;
+    defer output.close(io);
+    var first_words: [512]u8 = undefined;
+    const first_length: usize = try output.readStreaming(io, &.{&first_words});
+    try expect(first_length > 0);
+
+    tree.stop(io);
+
+    const longest_wait_seconds: f64 = 5;
+    try expect(try secondsToTheEndOf(output, io) < longest_wait_seconds);
+}
+
+test "a build that ended by itself leaves running what it left running" {
+    const io: Io = testing.io;
+    // A shell that starts a second program and ends without waiting for it, as `zig build` leaves a browser open. The
+    // second one lives for two seconds.
+    const argv: []const []const u8 = if (is_posix)
+        &.{ "/bin/sh", "-c", "sleep 2 &" }
+    else
+        &.{ "cmd.exe", "/d", "/c", "start /b ping -n 3 127.0.0.1" };
+    var tree: ProcessTree = try .start(io, argv, null);
+    defer tree.stop(io);
+    const output: Io.File = tree.process.stdout.?;
+    tree.process.stdout = null;
+    defer output.close(io);
+    const term: std.process.Child.Term = try tree.process.wait(io);
+    try expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+
+    tree.stop(io);
+
+    const least_wait_seconds: f64 = 0.5;
+    try expect(try secondsToTheEndOf(output, io) > least_wait_seconds);
 }
