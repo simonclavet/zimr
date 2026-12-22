@@ -1886,8 +1886,127 @@ pub const storage = struct {
     }
 };
 
+/// Non-blocking browser `fetch(url)` for lazy binary assets (models, audio, levels)
+/// using the copy-out handle protocol (`start` -> `poll` -> `takeAlloc` / `release`).
+/// On native builds, stubs return safe inert values (native code reads disk directly).
+pub const http_fetch = struct {
+    const is_wasm: bool = builtin.target.cpu.arch.isWasm();
+
+    pub const Handle = u32;
+
+    pub const Status = enum(i32) {
+        pending = 0,
+        ready = 1,
+        not_found = -1,
+        err = -2,
+    };
+
+    extern "dom" fn js_http_fetch_start(url_ptr: [*]const u8, url_len: usize) Handle;
+    extern "dom" fn js_http_fetch_poll(handle: Handle) i32;
+    extern "dom" fn js_http_fetch_data_len(handle: Handle) usize;
+    extern "dom" fn js_http_fetch_data_copy(
+        handle: Handle,
+        out_ptr: [*]u8,
+        out_cap: usize,
+    ) i32;
+    extern "dom" fn js_http_fetch_release(handle: Handle) void;
+
+    /// Begin fetching `url` asynchronously. Returns 0 on non-browser hosts.
+    pub fn start(url: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_http_fetch_start(url.ptr, url.len);
+    }
+
+    /// Poll an in-flight fetch without blocking.
+    pub fn poll(handle: Handle) Status {
+        if (comptime !is_wasm) {
+            return .err;
+        }
+        if (handle == 0) {
+            return .err;
+        }
+        return switch (js_http_fetch_poll(handle)) {
+            0 => .pending,
+            1 => .ready,
+            -1 => .not_found,
+            else => .err,
+        };
+    }
+
+    /// Byte length of a `.ready` fetch payload.
+    pub fn dataLen(handle: Handle) usize {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        if (handle == 0) {
+            return 0;
+        }
+        return js_http_fetch_data_len(handle);
+    }
+
+    /// Copy a `.ready` payload into `out`, returning the written slice or null on failure.
+    pub fn copyData(handle: Handle, out: []u8) ?[]u8 {
+        if (comptime !is_wasm) {
+            return null;
+        }
+        if (handle == 0) {
+            return null;
+        }
+        const n: i32 = js_http_fetch_data_copy(handle, out.ptr, out.len);
+        if (n < 0) {
+            return null;
+        }
+        return out[0..@intCast(n)];
+    }
+
+    /// Allocate and copy a `.ready` payload into an owned slice, releasing `handle` after.
+    pub fn takeAlloc(gpa: Allocator, handle: Handle) Allocator.Error!?[]u8 {
+        defer release(handle);
+        if (comptime !is_wasm) {
+            return null;
+        }
+        if (poll(handle) != .ready) {
+            return null;
+        }
+        const n: usize = dataLen(handle);
+        const buf: []u8 = try gpa.alloc(u8, n);
+        if (n == 0) {
+            return buf;
+        }
+        if (copyData(handle, buf) == null) {
+            gpa.free(buf);
+            return null;
+        }
+        return buf;
+    }
+
+    /// Release the JS-side fetch holder once completed or abandoned.
+    pub fn release(handle: Handle) void {
+        if (comptime !is_wasm) {
+            return;
+        }
+        if (handle == 0) {
+            return;
+        }
+        js_http_fetch_release(handle);
+    }
+
+    test "web.http_fetch host stubs return safe defaults" {
+        var scratch: [8]u8 = @splat(0x3C);
+        try expectEqual(@as(Handle, 0), start("assets/test.glb"));
+        try expectEqual(Status.err, poll(0));
+        try expectEqual(@as(usize, 0), dataLen(0));
+        try expectEqual(@as(?[]u8, null), copyData(0, &scratch));
+        try expectEqual(@as(u8, 0x3C), scratch[0]);
+        release(0);
+    }
+};
+
 comptime {
     _ = fetch;
     _ = userfile;
     _ = storage;
+    _ = http_fetch;
 }

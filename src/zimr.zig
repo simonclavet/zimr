@@ -1020,6 +1020,7 @@ pub const keepAwake = wgpu_app.keepAwake;
 pub const openUrl = wgpu_app.openUrl;
 pub const setClipboardText = wgpu_app.setClipboardText;
 pub const userfile = wgpu_app.userfile;
+pub const http_fetch = web.http_fetch;
 pub const requestPaste = wgpu_app.requestPaste;
 pub const getPastedText = input_ns.getPastedText;
 pub const wantTextInput = input_ns.wantTextInput;
