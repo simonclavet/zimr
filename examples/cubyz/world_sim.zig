@@ -30,6 +30,7 @@ const parseInt = std.fmt.parseInt;
 const readInt = std.mem.readInt;
 const tokenizeAny = std.mem.tokenizeAny;
 const writeInt = std.mem.writeInt;
+const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const testing_allocator = std.testing.allocator;
@@ -752,6 +753,40 @@ pub const ServerWorld = struct {
         return written_regions;
     }
 
+    /// Flush `chunk_pos` into its `.region` cache if modified, then remove and free it from RAM.
+    /// Called by `ClientApp.evictDistantChunks` (`cubyz.zig`) as the player hikes across 5-LOD
+    /// streaming rings so RAM stays bounded even over multi-kilometer trips while never losing edits.
+    pub fn evictChunk(
+        self: *ServerWorld,
+        virtual_fs: *VirtualFs,
+        chunk_pos: voxel.ChunkPosition,
+    ) !bool {
+        const removed: ChunkMap.KV = self.loaded_chunks.fetchRemove(chunk_pos) orelse return false;
+        const chunk: *voxel.Chunk = removed.value;
+        defer {
+            chunk.deinit(self.allocator);
+            self.allocator.destroy(chunk);
+        }
+        if (chunk.is_modified) {
+            try chunk.voxels.optimizePalette(self.allocator);
+            const compressed: []u8 = try chunk.voxels.serializeCompressed(self.allocator);
+            defer self.allocator.free(compressed);
+
+            const region_pos: voxel.ChunkPosition = regionOriginForChunk(chunk.pos);
+            const region_slot: usize = regionSlotForChunk(chunk.pos);
+            const region: *RegionFile = try self.getOrCreateRegion(virtual_fs, region_pos);
+            try region.putChunkBlob(self.allocator, region_slot, compressed);
+
+            const encoded: []u8 = try region.encode(self.allocator);
+            defer self.allocator.free(encoded);
+            var path_buf: [128]u8 = undefined;
+            const relative_path: []const u8 = RegionFile.formatRelativePath(region.pos, &path_buf);
+            try virtual_fs.writeFile(relative_path, encoded);
+            region.is_modified = false;
+        }
+        return true;
+    }
+
     /// Decompress and install a chunk produced outside the main thread -- either landed from a
     /// `zimr.jobs` chunk worker (`ClientApp.pumpChunkWorkers` in `cubyz.zig`) or received from a
     /// multiplayer server (`ClientApp.pollRemoteServerLink`). Replaces any existing chunk in place.
@@ -1132,4 +1167,31 @@ test "exportWorldArchive and importWorldArchive round-trip multi-region saves lo
     try expectEqual(@as(u64, 1), restored.total_chunks_loaded_from_disk);
     try expectEqual(block_reg.built_ins.gold_ore, restored.getLoadedBlock(3, 5, 100).?.typ);
     try expectEqual(block_reg.built_ins.torch, restored.getLoadedBlock(3, 6, 100).?.typ);
+}
+
+test "ServerWorld.evictChunk flushes dirty edits into region storage, frees RAM, and reloads identically" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    try block_reg.registerBuiltInBlocks();
+
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    try item_reg.registerBuiltInItems(&block_reg);
+
+    var vfs: VirtualFs = .initMemory(testing_allocator);
+    defer vfs.deinit();
+
+    var world: ServerWorld = .init(testing_allocator, 774411, &block_reg, &item_reg);
+    defer world.deinit();
+
+    const pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 96, .voxel_size = 1 };
+    try world.setBlock(&vfs, 5, 6, 102, .fromType(block_reg.built_ins.birch_log));
+    try expect(world.loaded_chunks.contains(pos));
+
+    const evicted: bool = try world.evictChunk(&vfs, pos);
+    try expect(evicted);
+    try expect(!world.loaded_chunks.contains(pos));
+
+    _ = try world.getOrGenerateChunk(&vfs, pos);
+    try expectEqual(block_reg.built_ins.birch_log, world.getLoadedBlock(5, 6, 102).?.typ);
 }

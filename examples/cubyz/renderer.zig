@@ -89,8 +89,8 @@ const vec4 = zm.vec4;
 const _u32 = zm._u32;
 const _usize = zm._usize;
 
-/// Default GPU face arena capacity: 1,125,000 faces * 8 bytes = 9,000,000 bytes (~8.58 MiB).
-pub const default_face_arena_capacity: u32 = 1_125_000;
+/// Default GPU face arena capacity: 2,000,000 faces * 8 bytes = 16,000,000 bytes (~15.26 MiB).
+pub const default_face_arena_capacity: u32 = 2_000_000;
 /// Default transparent face arena capacity: 262,144 faces * 8 bytes = 2 MiB for water & glass.
 pub const default_transparent_arena_capacity: u32 = 262_144;
 
@@ -553,6 +553,148 @@ pub const BlockTextureArray = struct {
                             255,
                         );
                     },
+                    .spruce_bark => {
+                        const furrow: i32 = if ((pixel_x & 3) == 1) -20 else if ((pixel_x & 3) == 3) 8 else 0;
+                        const flake: i32 = _i32(hashPixel(pixel_x, pixel_y >> 1, 89) & 15) - 8;
+                        setRgba(
+                            out_pixels,
+                            pixel_x,
+                            pixel_y,
+                            78 + furrow + flake,
+                            52 + furrow + flake,
+                            34 + furrow,
+                            255,
+                        );
+                    },
+                    .spruce_rings => {
+                        const dx: i32 = _i32(pixel_x) - 7;
+                        const dy: i32 = _i32(pixel_y) - 7;
+                        const dist_sq: i32 = dx * dx + dy * dy;
+                        const is_bark: bool = pixel_x == 0 or pixel_x == 15 or pixel_y == 0 or pixel_y == 15;
+                        if (is_bark) {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                68 + fine_noise,
+                                46 + fine_noise,
+                                30 + fine_noise,
+                                255,
+                            );
+                        } else if ((dist_sq & 6) != 0) {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                146 + fine_noise,
+                                108 + fine_noise,
+                                66 + fine_noise,
+                                255,
+                            );
+                        } else {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                174 + fine_noise,
+                                136 + fine_noise,
+                                86 + fine_noise,
+                                255,
+                            );
+                        }
+                    },
+                    .spruce_needles => {
+                        const tuft: i32 = if (((pixel_x * 3 + pixel_y) & 3) == 0) 18 else -12;
+                        setRgba(
+                            out_pixels,
+                            pixel_x,
+                            pixel_y,
+                            32 + fine_noise + (tuft >> 1),
+                            82 + noise + tuft,
+                            50 + fine_noise + (tuft >> 1),
+                            255,
+                        );
+                    },
+                    .birch_bark => {
+                        // Crisp white papery birch bark with horizontal dark lenticels and peeling seams.
+                        const is_lenticel: bool = ((pixel_y & 3) == 1 and
+                            (hashPixel(pixel_x >> 2, pixel_y, 401) & 7) == 0) or
+                            ((pixel_y & 7) == 5 and (hashPixel(pixel_x >> 1, pixel_y, 911) & 11) == 0);
+                        if (is_lenticel) {
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                46 + fine_noise,
+                                44 + fine_noise,
+                                42 + fine_noise,
+                                255,
+                            );
+                        } else {
+                            const sheen: i32 = if ((pixel_y & 3) == 0) -10 else 6;
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                228 + fine_noise + sheen,
+                                224 + fine_noise + sheen,
+                                214 + fine_noise + sheen,
+                                255,
+                            );
+                        }
+                    },
+                    .birch_leaves => {
+                        const dapple: i32 = if (((pixel_x ^ pixel_y) & 3) == 0) 24 else -14;
+                        setRgba(
+                            out_pixels,
+                            pixel_x,
+                            pixel_y,
+                            116 + fine_noise + dapple,
+                            168 + noise + dapple,
+                            64 + fine_noise,
+                            255,
+                        );
+                    },
+                    .scree_gravel => {
+                        const chip: i32 = _i32(hashPixel(pixel_x >> 1, pixel_y >> 1, 521) & 31) - 15;
+                        const edge: i32 = if (((pixel_x ^ pixel_y) & 3) == 0) -14 else 6;
+                        const luma: i32 = 122 + chip + edge + fine_noise;
+                        setRgba(out_pixels, pixel_x, pixel_y, luma - 2, luma, luma + 6, 255);
+                    },
+                    .river_pebbles => {
+                        const cell_x: u32 = pixel_x >> 2;
+                        const cell_y: u32 = pixel_y >> 2;
+                        const sub_x: i32 = _i32(pixel_x & 3) - 1;
+                        const sub_y: i32 = _i32(pixel_y & 3) - 1;
+                        const pebble_hash: u32 = hashPixel(cell_x, cell_y, 613);
+                        const rim_dark: i32 = if (sub_x * sub_x + sub_y * sub_y >= 4) -24 else 8;
+                        const warm: i32 = if ((pebble_hash & 3) == 0) 14 else if ((pebble_hash & 3) == 1) -10 else 0;
+                        const base: i32 = 104 + _i32((pebble_hash >> 4) & 31) - 15 + rim_dark;
+                        setRgba(out_pixels, pixel_x, pixel_y, base + warm, base + 4, base + 10 - (warm >> 1), 255);
+                    },
+                    .berry_bush => {
+                        const is_berry: bool = (hash & 31) < 3 and
+                            pixel_x >= 1 and pixel_x <= 14 and pixel_y >= 1 and pixel_y <= 14;
+                        if (is_berry) {
+                            const is_deep_purple: bool = (hash & 64) != 0;
+                            if (is_deep_purple) {
+                                setRgba(out_pixels, pixel_x, pixel_y, 138, 34, 96, 255);
+                            } else {
+                                setRgba(out_pixels, pixel_x, pixel_y, 206, 36, 54, 255);
+                            }
+                        } else {
+                            const leaf_v: i32 = if (((pixel_x + pixel_y * 2) & 3) == 0) 16 else -12;
+                            setRgba(
+                                out_pixels,
+                                pixel_x,
+                                pixel_y,
+                                46 + fine_noise,
+                                108 + noise + leaf_v,
+                                44 + fine_noise,
+                                255,
+                            );
+                        }
+                    },
                 }
             }
         }
@@ -991,6 +1133,27 @@ pub const BlockIconBaker = struct {
         addCrispOutline(atlas, slot);
     }
 
+    /// Paint a cluster of crimson and wild purple alpine berries with green leaves.
+    fn bakeBerriesIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        fillRect(atlas, slot, 24, 14, 16, 10, .{ 54, 128, 52, 255 });
+        fillRect(atlas, slot, 28, 12, 8, 6, .{ 84, 162, 68, 255 });
+        const berries = [_][4]u32{
+            .{ 18, 28, 12, 0 },
+            .{ 34, 28, 12, 1 },
+            .{ 26, 36, 12, 0 },
+            .{ 20, 42, 10, 1 },
+            .{ 34, 42, 10, 0 },
+        };
+        for (berries) |b| {
+            const is_purple: bool = b[3] == 1;
+            const body: [4]u8 = if (is_purple) .{ 142, 36, 102, 255 } else .{ 206, 36, 54, 255 };
+            const sheen: [4]u8 = if (is_purple) .{ 198, 96, 162, 255 } else .{ 248, 118, 124, 255 };
+            fillRect(atlas, slot, b[0], b[1], b[2], b[2], body);
+            fillRect(atlas, slot, b[0] + 2, b[1] + 2, 4, 4, sheen);
+        }
+        addCrispOutline(atlas, slot);
+    }
+
     /// Bake every built-in block and item icon into one 512x256 RGBA8 atlas and register it with
     /// `frame.gl` so `game_ui.zig` can draw textured item slots. Called once by `WorldRenderer.init`.
     pub fn initFromLayers(
@@ -1031,6 +1194,11 @@ pub const BlockIconBaker = struct {
         bakeIngotIcon(pixels, .iron_ingot, .{ 236, 242, 248 }, .{ 190, 200, 212 }, .{ 126, 136, 148 });
         bakeIngotIcon(pixels, .gold_ingot, .{ 255, 232, 118 }, .{ 242, 190, 52 }, .{ 176, 126, 24 });
         bakeStickIcon(pixels, .stick);
+        bakeIsometricCube(pixels, layers, .spruce_log, .spruce_rings, .spruce_bark, neutral_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .birch_log, .oak_rings, .birch_bark, neutral_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .scree_gravel, .scree_gravel, .scree_gravel, neutral_tint, neutral_tint);
+        bakeIsometricCube(pixels, layers, .river_pebbles, .river_pebbles, .river_pebbles, neutral_tint, neutral_tint);
+        bakeBerriesIcon(pixels, .wild_berries);
 
         const image: z.Image = .{
             .data = pixels.ptr,
@@ -1169,6 +1337,7 @@ const GpuChunkSlot = struct {
     bounds: meshing.MeshBounds = .{},
     uploaded_revision: u64 = 0,
     active: bool = false,
+    hidden_by_finer_lod: bool = false,
 };
 
 /// Per-frame draw telemetry written at the end of `WorldRenderer.renderWorld` and forwarded by
@@ -2190,6 +2359,31 @@ pub const WorldRenderer = struct {
         var any_upload: bool = false;
         var any_slot_changed: bool = false;
         var all_uploaded_ok: bool = true;
+
+        // 0. Reclaim GPU arena spans and slots for distant chunks evicted from CPU `MeshStorage`.
+        var evict_idx: u32 = 0;
+        while (evict_idx < self.active_slot_high_water) : (evict_idx += 1) {
+            const slot: *GpuChunkSlot = &self.slots[evict_idx];
+            if (!slot.active) {
+                continue;
+            }
+            if (!meshes.entries.contains(slot.pos)) {
+                const evicted_pos: voxel.ChunkPosition = slot.pos;
+                if (slot.opaque_span.count > 0) {
+                    try self.faces_arena.free(slot.opaque_span);
+                }
+                if (slot.transparent_span.count > 0) {
+                    try self.transparent_arena.free(slot.transparent_span);
+                }
+                slot.* = .{};
+                _ = self.pos_to_slot.remove(evicted_pos);
+                any_slot_changed = true;
+            }
+        }
+        while (self.active_slot_high_water > 0 and !self.slots[self.active_slot_high_water - 1].active) {
+            self.active_slot_high_water -= 1;
+        }
+
         var entry_iter: meshing.MeshStorage.EntryMap.Iterator = meshes.entries.iterator();
         while (entry_iter.next()) |entry| {
             const chunk_pos: voxel.ChunkPosition = entry.key_ptr.*;
@@ -2197,6 +2391,12 @@ pub const WorldRenderer = struct {
             const maybe_slot: ?u32 = self.pos_to_slot.get(chunk_pos);
             const has_any_faces: bool = cpu_mesh.opaque_faces.items.len > 0 or
                 cpu_mesh.transparent_faces.items.len > 0;
+            if (maybe_slot) |slot_index| {
+                if (self.slots[slot_index].hidden_by_finer_lod != cpu_mesh.hidden_by_finer_lod) {
+                    self.slots[slot_index].hidden_by_finer_lod = cpu_mesh.hidden_by_finer_lod;
+                    any_slot_changed = true;
+                }
+            }
             const needs_upload: bool = if (maybe_slot) |slot_index|
                 self.slots[slot_index].uploaded_revision != cpu_mesh.revision
             else
@@ -2253,6 +2453,7 @@ pub const WorldRenderer = struct {
                 cpu_mesh.transparent_faces.items,
             );
             slot.bounds = cpu_mesh.bounds;
+            slot.hidden_by_finer_lod = cpu_mesh.hidden_by_finer_lod;
             if (opaque_ok and transparent_ok) {
                 slot.uploaded_revision = cpu_mesh.revision;
             } else {
@@ -2290,8 +2491,9 @@ pub const WorldRenderer = struct {
         while (slot_index < slot_count) : (slot_index += 1) {
             const slot: GpuChunkSlot = self.slots[slot_index];
             const range_base: usize = @as(usize, slot_index) * 4;
-            const has_opaque: bool = slot.active and slot.opaque_face_count > 0 and slot.bounds.has_geometry;
-            const has_trans: bool = slot.active and slot.transparent_face_count > 0;
+            const visible_lod: bool = slot.active and !slot.hidden_by_finer_lod;
+            const has_opaque: bool = visible_lod and slot.opaque_face_count > 0 and slot.bounds.has_geometry;
+            const has_trans: bool = visible_lod and slot.transparent_face_count > 0;
             if (has_opaque or has_trans) {
                 resident_count += 1;
                 const local_origin_x: f32 = _f32(slot.pos.world_x - floating_origin[0]);
@@ -2396,7 +2598,8 @@ pub const WorldRenderer = struct {
         const cam_right: Vec = normalize3(cross(look_forward, world_up));
         const cam_up: Vec = normalize3(cross(cam_right, look_forward));
 
-        const far_plane: f32 = @max(render_distance_chunks * _f32(voxel.chunk_size) * 2.2, 220.0);
+        const horizon_m: f32 = @max(render_distance_chunks * _f32(voxel.chunk_size) * 4.5, 420.0);
+        const far_plane: f32 = @max(horizon_m * 1.45, 640.0);
         const view_mat: Mat = lookAtRh(eye_pos, eye_pos + look_forward, world_up);
         const proj_mat: Mat = perspectiveFovRh(fov_y_rad, aspect, 0.1, far_plane);
         const view_proj: Mat = mulMat(proj_mat, view_mat);
@@ -2426,7 +2629,7 @@ pub const WorldRenderer = struct {
         var trans_slot_index: u32 = 0;
         while (trans_slot_index < slot_count) : (trans_slot_index += 1) {
             const slot: GpuChunkSlot = self.slots[trans_slot_index];
-            if (!slot.active or slot.transparent_face_count == 0) {
+            if (!slot.active or slot.hidden_by_finer_lod or slot.transparent_face_count == 0) {
                 continue;
             }
             const origin_vec: Vec = self.staging_origins[trans_slot_index];
@@ -2534,8 +2737,8 @@ pub const WorldRenderer = struct {
         const fog_end: f32 = if (eye_in_water)
             26.0
         else
-            @max(render_distance_chunks * _f32(voxel.chunk_size) * 0.95, 72.0);
-        const fog_start: f32 = if (eye_in_water) 1.5 else fog_end * 0.42;
+            horizon_m * 0.96;
+        const fog_start: f32 = if (eye_in_water) 1.5 else fog_end * 0.28;
         const underwater_fog: Vec = vec4(
             0.04 * atmosphere.day_brightness,
             0.24 * atmosphere.day_brightness,

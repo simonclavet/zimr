@@ -27,7 +27,7 @@ const Vec = zm.Vec;
 
 /// Upper bound on resident chunk mesh slots culled in one indirect compute dispatch.
 /// Sized to match `WorldRenderer`'s slot table and indirect command buffer in `renderer.zig`.
-pub const max_chunk_slots: u32 = 2048;
+pub const max_chunk_slots: u32 = 4096;
 
 /// `kompute` dispatch settings: 64 threads per workgroup covers one chunk slot per lane cleanly.
 pub const config = k.Config{ .max = max_chunk_slots, .workgroup = 64 };

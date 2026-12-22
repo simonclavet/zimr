@@ -200,6 +200,11 @@ pub const BuiltInItems = struct {
     iron_ingot: ItemId = 0,
     gold_ingot: ItemId = 0,
     stick: ItemId = 0,
+    spruce_log: ItemId = 0,
+    birch_log: ItemId = 0,
+    scree_gravel: ItemId = 0,
+    river_pebbles: ItemId = 0,
+    wild_berries: ItemId = 0,
 };
 
 /// Explicit owner of every item definition and its heap-duplicated string names.
@@ -383,6 +388,33 @@ pub const ItemRegistry = struct {
             .id = "cubyz:stick",
             .display_name = "Wooden Stick",
             .material = .{ .mass_damage = 1.0, .hardness_damage = 1.0, .durability = 48, .swing_speed = 1.35 },
+        });
+        self.built_ins.spruce_log = try self.registerItem(.{
+            .id = "cubyz:spruce_log",
+            .display_name = "Spruce Log",
+            .placed_block_type = blocks.built_ins.spruce_log,
+            .material = .{ .mass_damage = 2.0, .hardness_damage = 1.5, .durability = 64, .swing_speed = 1.2 },
+        });
+        self.built_ins.birch_log = try self.registerItem(.{
+            .id = "cubyz:birch_log",
+            .display_name = "Birch Log",
+            .placed_block_type = blocks.built_ins.birch_log,
+            .material = .{ .mass_damage = 1.9, .hardness_damage = 1.5, .durability = 60, .swing_speed = 1.25 },
+        });
+        self.built_ins.scree_gravel = try self.registerItem(.{
+            .id = "cubyz:scree_gravel",
+            .display_name = "Alpine Scree",
+            .placed_block_type = blocks.built_ins.scree_gravel,
+        });
+        self.built_ins.river_pebbles = try self.registerItem(.{
+            .id = "cubyz:river_pebbles",
+            .display_name = "River Pebbles",
+            .placed_block_type = blocks.built_ins.river_pebbles,
+        });
+        self.built_ins.wild_berries = try self.registerItem(.{
+            .id = "cubyz:wild_berries",
+            .display_name = "Wild Berries",
+            .max_stack_size = 32,
         });
     }
 };
@@ -597,6 +629,14 @@ pub const RecipeBook = struct {
                 .{ .item_id = built_in_items.stick, .count = 2 },
             },
             .fromBaseItem(built_in_items.oak_fence, 3),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.spruce_log, .count = 1 }},
+            .fromBaseItem(built_in_items.oak_planks, 4),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.birch_log, .count = 1 }},
+            .fromBaseItem(built_in_items.oak_planks, 4),
         );
     }
 

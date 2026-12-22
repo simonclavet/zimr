@@ -81,10 +81,17 @@ pub fn shaderMain(io_in: Io) Out {
         }
     }
 
+    // Unpack texture layer (8-bit) and greedy quad dimensions (1..16 voxels along face U and V).
+    const tex_layer: f32 = _f32(word1 & 0xFF);
+    const quad_w: f32 = _f32(((word1 >> 8) & 15) + 1);
+    const quad_h: f32 = _f32(((word1 >> 12) & 15) + 1);
+
     // Corner UV coordinates matching `meshing.faceBasis`:
-    //   0 = (0, 0), 1 = (1, 0), 2 = (1, 1), 3 = (0, 1).
-    const cu: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
-    const cv: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
+    //   0 = (0, 0), 1 = (1, 0), 2 = (1, 1), 3 = (0, 1), scaled by greedy quad dimensions.
+    const raw_u: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
+    const raw_v: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
+    const cu: f32 = raw_u * quad_w;
+    const cv: f32 = raw_v * quad_h;
 
     var corner_ao: u32 = ao0;
     if (corner_id == 1) {
@@ -96,6 +103,8 @@ pub fn shaderMain(io_in: Io) Out {
     }
 
     // Compute exact face corner offset and outward normal matching `meshing.faceBasis` (`u x v = n`).
+    // Using `quad_h - cv` / `quad_w - cu` on reversed axes keeps anchor `(lx, ly, lz)` at the
+    // minimum corner of every merged `[w x h]` rectangle while preserving strictly CCW winding.
     var ox: f32 = 0.0;
     var oy: f32 = 0.0;
     var oz: f32 = 0.0;
@@ -110,9 +119,9 @@ pub fn shaderMain(io_in: Io) Out {
         oz = 1.0;
         nz = 1.0;
     } else if (dir == 1) {
-        // -Z (down): base (0,1,0), u=(+1,0,0), v=(0,-1,0)
+        // -Z (down): base (0,h,0), u=(+1,0,0), v=(0,-1,0)
         ox = cu;
-        oy = 1.0 - cv;
+        oy = quad_h - cv;
         oz = 0.0;
         nz = -1.0;
     } else if (dir == 2) {
@@ -122,14 +131,14 @@ pub fn shaderMain(io_in: Io) Out {
         oz = cv;
         nx = 1.0;
     } else if (dir == 3) {
-        // -X: base (0,1,0), u=(0,-1,0), v=(0,0,+1)
+        // -X: base (0,w,0), u=(0,-1,0), v=(0,0,+1)
         ox = 0.0;
-        oy = 1.0 - cu;
+        oy = quad_w - cu;
         oz = cv;
         nx = -1.0;
     } else if (dir == 4) {
-        // +Y: base (1,1,0), u=(-1,0,0), v=(0,0,+1)
-        ox = 1.0 - cu;
+        // +Y: base (w,1,0), u=(-1,0,0), v=(0,0,+1)
+        ox = quad_w - cu;
         oy = 1.0;
         oz = cv;
         ny = 1.0;
@@ -142,15 +151,16 @@ pub fn shaderMain(io_in: Io) Out {
     }
 
     const scale: f32 = chunk_desc[3];
+    // Extend the bottom edge of coarse-LOD side faces down by 0.25 voxel to seal 1-pixel ring seams.
+    const skirt_drop: f32 = if (scale >= 2.0 and dir >= 2 and raw_v < 0.5) 0.25 * scale else 0.0;
     const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
     const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
-    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale;
+    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale - skirt_drop;
     const world_pos: Vec3 = vec3(world_x, world_y, world_z);
 
-    // Unpack lighting, tint kind, texture array layer, and animation flags.
+    // Unpack lighting, tint kind, and animation flags.
     const sky_light: f32 = _f32((word0 >> 26) & 15) / 15.0;
     const tint_kind: f32 = _f32((word0 >> 30) & 3);
-    const tex_layer: f32 = _f32(word1 & 0xFFFF);
     const bl_r: f32 = _f32((word1 >> 16) & 15) / 15.0;
     const bl_g: f32 = _f32((word1 >> 20) & 15) / 15.0;
     const bl_b: f32 = _f32((word1 >> 24) & 15) / 15.0;
@@ -158,7 +168,8 @@ pub fn shaderMain(io_in: Io) Out {
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
     // Flip V on side faces so row 0 of the 16x16 texture (grass lip) sits at the top edge (+Z).
-    out.uv_layer_tint = vec4(cu, 1.0 - cv, tex_layer, tint_kind);
+    // Hardware `.repeat` tiles textures across greedy quads seamlessly.
+    out.uv_layer_tint = vec4(cu, quad_h - cv, tex_layer, tint_kind);
     out.world_pos_ao = vec4(world_x, world_y, world_z, aoFactor(corner_ao));
     out.normal_sky = vec4(nx, ny, nz, sky_light);
     out.block_light_anim = vec4(bl_r, bl_g, bl_b, anim_flags);

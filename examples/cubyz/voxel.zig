@@ -622,6 +622,13 @@ pub const BuiltInBlocks = struct {
     iron_ore: u16 = 0,
     gold_ore: u16 = 0,
     bedrock: u16 = 0,
+    spruce_log: u16 = 0,
+    spruce_leaves: u16 = 0,
+    birch_log: u16 = 0,
+    birch_leaves: u16 = 0,
+    scree_gravel: u16 = 0,
+    river_pebbles: u16 = 0,
+    berry_bush: u16 = 0,
 };
 
 /// Explicit owner of every registered block specification and ore vein rule.
@@ -850,6 +857,59 @@ pub const BlockRegistry = struct {
             .block_health = 999_999.0,
             .block_resistance = 999_999.0,
             .preview_color_rgba = .{ 36, 36, 40, 255 },
+        });
+        self.built_ins.spruce_log = try self.registerBlock(.{
+            .id = "cubyz:spruce_log",
+            .rotation_kind = .log,
+            .block_health = 12.0,
+            .preview_color_rgba = .{ 78, 54, 34, 255 },
+        });
+        self.built_ins.spruce_leaves = try self.registerBlock(.{
+            .id = "cubyz:spruce_leaves",
+            .rotation_kind = .decayable,
+            .block_health = 2.0,
+            .transparent = true,
+            .degradable = true,
+            .absorbed_light = 0x101010,
+            .preview_color_rgba = .{ 34, 82, 52, 240 },
+        });
+        self.built_ins.birch_log = try self.registerBlock(.{
+            .id = "cubyz:birch_log",
+            .rotation_kind = .log,
+            .block_health = 11.0,
+            .preview_color_rgba = .{ 230, 226, 218, 255 },
+        });
+        self.built_ins.birch_leaves = try self.registerBlock(.{
+            .id = "cubyz:birch_leaves",
+            .rotation_kind = .decayable,
+            .block_health = 2.0,
+            .transparent = true,
+            .degradable = true,
+            .absorbed_light = 0x0C0C0C,
+            .preview_color_rgba = .{ 118, 168, 66, 235 },
+        });
+        self.built_ins.scree_gravel = try self.registerBlock(.{
+            .id = "cubyz:scree_gravel",
+            .rotation_kind = .stairs,
+            .block_health = 7.0,
+            .friction = 5.0,
+            .preview_color_rgba = .{ 124, 126, 132, 255 },
+        });
+        self.built_ins.river_pebbles = try self.registerBlock(.{
+            .id = "cubyz:river_pebbles",
+            .rotation_kind = .stairs,
+            .block_health = 8.0,
+            .preview_color_rgba = .{ 108, 114, 118, 255 },
+        });
+        self.built_ins.berry_bush = try self.registerBlock(.{
+            .id = "cubyz:berry_bush",
+            .rotation_kind = .decayable,
+            .block_health = 1.5,
+            .transparent = true,
+            .collides = false,
+            .degradable = true,
+            .absorbed_light = 0x080808,
+            .preview_color_rgba = .{ 58, 118, 52, 240 },
         });
 
         try self.registerOre(.{

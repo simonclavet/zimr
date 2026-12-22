@@ -8746,7 +8746,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
         .{
             .name = "cubyz",
-            .title = "Cubyz - Pure-Zig Multiplayer Voxel Sandbox (zimr)",
+            .title = "Outfirst Trails - Pure-Zig Wilderness Voxel Survival (zimr)",
             .shaders = &.{"trivial_vs"},
             .job_kernels = true,
             .compute_kernels = &.{.{
