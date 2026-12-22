@@ -488,6 +488,9 @@ pub const robot_dynaflow_learner = @import("robot_dynaflow_learner.zig");
 /// DynaFlow+'s run in the trainer (dynaflow_plan.md DF8): its switch in a SuperTrack recipe, the numbers it shares with
 /// N4a's, the learner's rounds and its judgement through the chunk actor.
 pub const robot_dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
+/// What a motion asks of Geno that no body can do - toes that slide, the floor, his joints' ranges, jolts - measured
+/// before any training (`src/notes/robotgpu_plan.md` 4.7).
+pub const stream_measures = @import("stream_measures.zig");
 pub const robot_policy = @import("robot_policy.zig");
 pub const robot_ppo_track = @import("robot_ppo_track.zig");
 /// The latent world model and its normaliser - a page needs the normaliser to build a learner.
@@ -521,6 +524,9 @@ pub const character_flow_kit = @import("character_flow_kit.zig");
 /// flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`): a dropped take read with its roles,
 /// prepared as the motion database prepares it, and the database itself.
 pub const motion_matching = @import("motion_matching.zig");
+/// What gameplay asks of a steered character, whatever moves him - where to go, the way to face, lie down, dance - and
+/// the numbers a policy reads of it.
+pub const character_input = @import("character_input.zig");
 /// SuperTrack's loop with the data and both networks resident on the GPU - what the training page runs.
 pub const robot_track_resident = @import("robot_track_resident.zig");
 /// SuperTrack (a supervised world model + a policy through it) and its kit driver.
