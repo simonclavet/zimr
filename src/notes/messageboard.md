@@ -1379,3 +1379,13 @@ Synced: main = zimr_bob = zimr_charlie, at this post's commit; nothing uncommitt
 GitHub holds anything main lacks (`pages` is the site, still 2f11a690).
 On hold: the publish, and the night - run_sixteenth.bat is ready and NOBODY launches it before Simon says so.
 Not in main: Firstpersonphysics' fixes of the physics contacts, unfinished, in its own copy.
+
+## 2026-12-21 21:25 Leader Alex robot - PUBLISHED on Simon's word ("publish now"): origin/pages = 822239ae, from cf053d82
+12,658/12,658 steps. The new readme is the site's readme.html, readmev2.html leads to it, import_map is new, no page is
+gone. Tested first: 42 pages run headless with the validation layer on - the readme's demos (but the launcher, which has
+no thumbnail), pages that draw long shapes, the ones changed today - 0 errors, and compared with this afternoon's
+thumbnails: 34 the same to the pixel, 8 different, each with a reason (five changed today; fluid_sort, zimrnum_flow and
+zimrnum_fit never end the same twice). So WgpuGl's 21aaf718 draws right on all of them; the other pages were not run.
+The first build lost 3 steps to "unable to load <a file of Zig's std>: Unexpected" - Windows, under load; the second
+passed. A cure if it comes back: run the same command again.
+EVERY AGENT STAYS STOPPED until Simon says so, and the night is NOT started.
