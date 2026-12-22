@@ -2,7 +2,7 @@
 
 *Generated 2026-12-22 by `zig build files-md` (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from `//!` headers (preferred) or tools/file_descriptions.zig.*
 
-**1035 .zig files, 1,005,516 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
+**1035 .zig files, 1,005,855 lines of Zig.** Module-name dependencies (`zm`, `shader_interface`, `build_options`, `sw_runtime`, …) are build-wired; file dependencies are direct `@import` paths. *Dependents* are in-tree importers (plus `build.zig (wired)` when the build references the path).
 
 
 ## Topography
@@ -1417,7 +1417,7 @@ src/sw_runtime.zig - single-module entry point for native consumers of the softw
 
 lint:alias wgpu_gl src/wgpu_gl.zig - the WebGPU `gl: anytype` adapter (the "third renderer").
 
-*L11 · 1,319 lines · 74 fns · 9 tests*  
+*L11 · 1,643 lines · 87 fns · 14 tests*  
 **Deps:** `src/draw2d.zig`, `src/glyph_atlas.zig`, `src/gpu_iface.zig`, `src/image.zig`, `src/raster.zig`, `src/renderer_2d.zig`, `src/renderer_trait.zig`, `src/shapes2d.zig`, `src/sprite.zig`, `src/text2d.zig`, `src/types.zig`, `src/wgpu.zig`, `src/wgpu_texture.zig`, `zm` (module)  
 **Dependents:** `src/draw3d.zig`, `src/effects2d.zig`, `src/tests.zig`, `src/ui.zig`, `src/wgpu_app.zig`, `src/zimr.zig`
 
@@ -2585,7 +2585,7 @@ Note: memory_ownership_plan.md - examples own what they cause, and the gate says
 
 Note: messageboard.md - THE AGENTS' BOARD ON SIMON'S MACHINE (Simon, Dec 19: "Yes")
 
-*1,654 lines*  
+*1,677 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -2841,7 +2841,7 @@ Note: robot review — findings, evidence, and the fix list
 
 Note: robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-*507 lines*  
+*564 lines*  
 **Deps:** —  
 **Dependents:** —
 
@@ -6445,7 +6445,7 @@ examples/geno_fit - the new robot's body, riding the captures it will have to tr
 
 examples/geno_lab - the training lab: a run's policy, shown on Geno.
 
-*2,761 lines · 101 fns*  
+*2,776 lines · 102 fns*  
 **Deps:** `assets` (module), `zimr` (module), `zm` (module), `zn_mlp_lab` (module)  
 **Dependents:** —
 
@@ -57982,17 +57982,6 @@ Note: The reward pictures
 (no description yet — add a //! header or a dict entry)
 
 *181 lines*  
-**Deps:** —  
-**Dependents:** —
-
-
-## runs
-
-### `runs/02b_live_unserved/run.zon`
-
-(no description yet — add a //! header or a dict entry)
-
-*166 lines*  
 **Deps:** —  
 **Dependents:** —
 

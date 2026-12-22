@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-22 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1035 .zig files, 1,005,516 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1035 .zig files, 1,005,855 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>160 modules, 801 edges, 0 cycles</strong> (243 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -993,7 +993,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/tests.zig</code></p>
 <h3><code>src/wgpu_gl.zig</code></h3>
 <p>lint:alias wgpu_gl src/wgpu_gl.zig - the WebGPU <code>gl: anytype</code> adapter (the "third renderer").</p>
-<p><em>L11 · 1,319 lines · 74 fns · 9 tests</em></p>
+<p><em>L11 · 1,643 lines · 87 fns · 14 tests</em></p>
 <p><strong>Deps:</strong> <code>src/draw2d.zig</code>, <code>src/glyph_atlas.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/image.zig</code>, <code>src/raster.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sprite.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_texture.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/draw3d.zig</code>, <code>src/effects2d.zig</code>, <code>src/tests.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/draw3d.zig</code></h3>
@@ -1723,7 +1723,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/messageboard.md</code></h3>
 <p>Note: messageboard.md - THE AGENTS' BOARD ON SIMON'S MACHINE (Simon, Dec 19: "Yes")</p>
-<p><em>1,654 lines</em></p>
+<p><em>1,677 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/mocap_plan.md</code></h3>
@@ -1883,7 +1883,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/robotgpu_plan.md</code></h3>
 <p>Note: robotgpu plan v10 - DynaFlow+ trained on a live motion matching character</p>
-<p><em>507 lines</em></p>
+<p><em>564 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/rocket_plan.md</code></h3>
@@ -4132,7 +4132,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/geno_lab/geno_lab.zig</code></h3>
 <p>examples/geno_lab - the training lab: a run's policy, shown on Geno.</p>
-<p><em>2,761 lines · 101 fns</em></p>
+<p><em>2,776 lines · 102 fns</em></p>
 <p><strong>Deps:</strong> <code>assets</code> (module), <code>zimr</code> (module), <code>zm</code> (module), <code>zn_mlp_lab</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/geno_lab/recipes/device_teacher/01_gradient_on_the_device.zon</code></h3>
@@ -36339,12 +36339,6 @@
 <h3><code>assets/textures/scarfy_run.gif</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>181 lines</em></p>
-<p><strong>Deps:</strong> —</p>
-<p><strong>Dependents:</strong> —</p>
-<h2>runs</h2>
-<h3><code>runs/02b_live_unserved/run.zon</code></h3>
-<p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>166 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h2>template</h2>
