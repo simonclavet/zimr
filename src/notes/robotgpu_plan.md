@@ -1,7 +1,8 @@
 # robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-STATUS (Dec 22 2026, 11:50): DRAFT. D32 is decided; D34 and D35 (section 9) are asked together with the go, since 11:37.
-Nothing of it is built. THE RUN STARTS TONIGHT AT 23:00, on Simon's go, from scratch, to about 07:00.
+STATUS (Dec 22 2026, 12:10): FINAL, AND BEING BUILT since 12:04 on Simon's go ("Yes build"); D32 to D35 are decided
+(section 9), the hours are section 5's. THE RUN STARTS TONIGHT AT 23:00, on a second go of his, from scratch, to about
+07:00.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
 volontarily go lie down on the floor with randomly chosen lying down segment from lafan, and then choosing one of the
@@ -237,9 +238,13 @@ THE WHOLE
                  speed is asked, a calm one if not; blended in over 0.3 to 0.5 s while he lies, played through. The run
                  it ends in is handed to the stick.
     DANCING      `dance`, on his feet: the dance frame that fits his body best, and the take goes on from there.
-  TWENTY WAYS DOWN AND TWENTY UP, chosen among the 56 visits (2.8): from his back, his front and his side, a calm rise
-  and one that runs on for each; the ones drawn cleanest on Geno (4.7). ONE DANCE, a minute and a half that never
-  touches the floor (dance2, subject 3 or 5).
+  THE FLOOR IS SHORT, measured on Geno at 11:54 (`n20_plan/follow/visits.txt`, `ways.txt`): all 56 ways down are 109 s,
+  all 56 ways up 107 s. TWENTY-FOUR WAYS UP, 41 s, are chosen, eight from his back, eight from his front, eight from his
+  side, seven of them running on; as many ways down, about 45 s; and 30 s of lying. ONE DANCE, a minute and a half that
+  never touches the floor (dance2, subject 3 or 5). With the travel's 274 s that is eight minutes in all.
+  LIFTED OUT OF THE FLOOR: Geno's capsules are thicker than the capture's joints, so 93 to 100 frames in 100 of a visit
+  are raised, by 5 to 20 cm at the most. Raised frame by frame, he would jump when a hand dips: the lift is smoothed
+  over a quarter of a second, never under what the frame needs.
   WHICH SEGMENT: for who is told the sites, any of the kind asked, drawn from the table (4.6), so that all twenty are
   met; for who is told the input alone, the one that fits his body best (idea 13).
   THE PLAYER, in training only: somebody must hold the stick. He asks for a speed from standing to a sprint, a way, held
@@ -363,7 +368,8 @@ THE WHOLE
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
 PASSED ITS CHECKS, and the night runs the trial's own files. Nothing new enters after that.
 
-    rung 1   the stream played beforehand, an hour of it, as clips                             the fallback
+    rung 1   the stream played beforehand: the 256 slots 15 s long, an hour in all, filled     the fallback
+             before the start and never written again
     rung 2   256 live motion matching characters, followed; the table of hard motions;         DReCon, and more
              the foot that steps; the heading untilted
     rung 3   starting again from the body where told the input alone; the condition of 4.5     the design
@@ -402,6 +408,20 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     13:30       the dance too, and that time to repair: the day test ends as the trial begins
     15:00       the day test itself: the trial is the first look at the design
     later       rung 3: tonight he follows motion matching, and nothing starts again from his body
+
+  THE GO CAME AT 12:04. The hours, then:
+
+    12:05   Bob: the heap, the tables, the facing, the stretches; then the foot that steps, the start from a body
+            Charlie2: the input's file; 4.7's measures; the course; then the lab's menu
+            Alex: the motion matching character, its copy on Geno, the player
+    12:30   the site's cut, published beside the rest (Simon, 11:24)
+    13:45   LOOKED AT AND MEASURED: ten minutes of stream, 4.7's numbers, last night's policy following it. Rung 1
+    14:00   rung 2: the slots, the restarts, the condition of 4.5, the table of hard motions
+    15:30   rung 3: the answers, the body that is down
+    16:45   the judge's course, the recipe, ten minutes from nothing
+    17:15   THE DAY TEST, an hour from nothing: read at round 1,440
+    18:15   what it shows, repaired
+    20:00   THE TRIAL, and the evening as above
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
@@ -459,7 +479,9 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
 ## 9. What Simon decides
 
-Asked one at a time, the recommendation first.
+Asked one at a time, the recommendation first. ALL FOUR ARE DECIDED since 12:04, Dec 22: asked at 11:54 "Shall I start
+building it now, with a character you control by speed, direction and an action (move, lie down or dance)?", with fewer
+motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 is (a).
 
   D32 WHO FOLLOWS WHOM, WHEN HE IS TOLD THE INPUT ALONE. DECIDED (Simon, 09:08: "A is my answer"): THE MOTION MATCHING
     CHARACTER STARTS AGAIN FROM THE SIMULATED BODY, EVERY ROUND (1.1 s). Not taken: that he always follows, as in DReCon
@@ -468,16 +490,16 @@ Asked one at a time, the recommendation first.
   D33 WHICH GET-UP. SETTLED BY THE STRUCT, unless Simon says otherwise: one that fits the way he lies; one that runs on
     when a speed is asked. Not taken: the lie-down's own, as captured (56 fixed pairs); any at random (from his back
     into a rise from his front, he would spin on the floor as no body can).
-  D34 WHAT IS IN THE INPUT STRUCT. No text: decided (Simon, 09:06). Its fields:
-    (a) RECOMMENDED - WHAT A PLAYER WANTS: velocity, facing, action (4.5). FOR: the smallest; motion matching is played
+  D34 WHAT IS IN THE INPUT STRUCT. No text: decided (Simon, 09:06). Its fields: DECIDED (Simon, 12:04), (a).
+    (a) TAKEN - WHAT A PLAYER WANTS: velocity, facing, action (4.5). FOR: the smallest; motion matching is played
         by the same one, so training hands him exactly what gameplay will; no takes needed at play. AGAINST: gameplay
         cannot say "be there in half a second".
     (b) THE PATH: where he is to be, and facing, in 0.33, 0.67 and 1 s, and the action. FOR: exact, for an AI on a path
         or a scene. AGAINST: gameplay must make paths that a body would take, and last night's stick did not (2.1).
     (c) BOTH: (a) always, the path beside it when gameplay has one, in half the training. FOR: serves both. AGAINST:
         part of the night goes to a second way of saying the same.
-  D35 WHAT IS IN TONIGHT's STREAM. Asked anew at 11:37, after 2.8.
-    (a) RECOMMENDED - RUNNING, THE FLOOR, ONE DANCE, AND FEW MOTIONS OF EACH: the 274 s of running that motion matching
+  D35 WHAT IS IN TONIGHT's STREAM. Asked anew at 11:37, after 2.8. DECIDED (Simon, 12:04), (a).
+    (a) TAKEN - RUNNING, THE FLOOR, ONE DANCE, AND FEW MOTIONS OF EACH: the 274 s of running that motion matching
         plays most, twenty ways down and twenty up, a minute and a half of dance: ten minutes in all, where last night
         had 36. The real stumbles if the first day test is good. FOR: each second practised thousands of times, which is
         what 2.8 says was missing; the stick is answered as well as over everything. AGAINST: fewer ways to do each
@@ -561,3 +583,7 @@ Asked one at a time, the recommendation first.
   one were only partly in what he trained on, and are left out of 2.8's table.
   SIMON, 11:24: "As soon as ready, sync, push, publish when all stable." IN MAIN SINCE: the cloud's cubyz (cb1fd5f7),
   Firstpersonphysics' two commits (9861db08), Charlie2's button in the lab (f23811b2). The cut for the site is at 12:30.
+- Dec 22, 11:51 to 12:10: THE FLOOR ON GENO, measured (4.2): short enough that all of it could be practised, and raised
+  out of the floor in nearly every frame. THE GO: Simon, 12:04, "Yes build". Bob has its own go for its six pieces since
+  11:12 ("yes, build all six and push each to main"). Charlie2 has its four pieces in order. RUNG 1 CHANGED SHAPE: no
+  file of its own, but rung 2's slots, longer and filled once, so that what the fallback needs is a part of the design.
