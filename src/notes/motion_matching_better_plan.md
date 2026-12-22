@@ -1,6 +1,7 @@
-# A better motion matching - the plan (v2, Dec 22 2026)
+# A better motion matching - the plan (v3, Dec 22 2026)
 
-STATUS: A DRAFT. Nothing in it is in the code. Simon decides section 8, one question at a time.
+STATUS: UNDER WAY since Dec 22, 11:12, on Simon's go for pieces 1 to 6 (D21). The journal (section 10) says which are in
+main. Pieces 7 to 10 and the decisions D22 to D26 wait for him, one question at a time.
 
 Simon, Dec 22: "Brainstorm and plan ways to make our motion matching system better. Synchronise with alex so we use it
 correctly in dynaflow+." Written by the session "Bob motion matching" after `motion_matching_plan.md` (the port, whose
@@ -59,6 +60,16 @@ What the takes hold: their joints turn with an acceleration of 8.9 rad/s2 (walk1
 - **F29. TWO OF FLOMO's SETTINGS LOOK BEHIND THEIR BEST**, as good or better on every column of that table: the virtual
   control's 5.92 m/s2 (10 gains 6 %) and the search every 0.23 s (0.10 gains 1.5 %, and a search costs 12 us). Small
   gains on one seed: the five seeds decide.
+- **F30. A CURSOR THAT STOPS FADES AS A STILL POSE.** flomo's plays 0.3 s and stands at its end; the next one comes
+  after 0.23 s and takes 0.16 s and more to blend in. With the look ahead at the step, one that stands is truly still,
+  its root too (F27): on the five courses the character is then 0.95 m/s off the stick against 0.77, and its feet
+  catch up 57 times a minute against 29. So a cursor plays on, to its take's end if it is let to; `segment_seconds`
+  stays the search's rule, how much of a take must follow a frame.
+- **F31. STRAIGHT LINES BETWEEN ROWS TURN A CORNER AT EACH**, section 7's third risk, measured: every other frame of an
+  asset left out, the rest played at 60 Hz. At the frames left out a joint is 0.04 degrees off (the walk), 0.10 (the
+  run), 0.20 (the first dance); on a smooth curve through the four rows around the place 0.007, 0.015 and 0.071, and the
+  run's sharpest joints turn as sharply as the capture's own (99 in 100 under 55 rad/s2; 71 on the lines). The curve is
+  in, for flomo's rows too: at a row it is that row.
 
 ## 3. The brainstorm
 
@@ -151,8 +162,8 @@ EVERY IDEA, AND WHAT BECOMES OF IT
 
 4.4 THE HEAP, LENT. The tree's heap (46 KB at 24,000 rows) is the only thing a step writes in the database. It leaves
   it, and `step` takes a `*const Database`. Over 73 minutes it is about 0.5 MB, 128 MB for 256 controllers and cold in
-  the cache each time: so a controller does not own one either, it borrows its thread's, set before a step. The page's
-  one controller is given its own.
+  the cache each time: so a controller does not own one either, it is lent its thread's, an argument of `step`: nothing
+  to forget, nothing left pointing at another job's. The page has one.
 
 4.5 THE TABLES. A take is added to a table, 0 to 3, or to none; each table has its own scales, tree and frames. With the
   take come the ranges of its frames that no search may enter - some of the walking takes sit down or kneel - and these
@@ -182,6 +193,23 @@ EVERY IDEA, AND WHAT BECOMES OF IT
          - the virtual toes: the body's own, where they are; one that stands still on the ground is locked there;
          - the virtual control: the body's own speed and facing.
   THE CHECK, Alex's: the first frame out is the body to a millimetre, and leaves at the body's own speeds.
+
+THE SIGNATURES, as sent to Alex at 12:08, who writes `src/matched_character.zig` against them (Allocator, Vec and Quat
+as ever; `Database` and `Controller` stand for pointers to them, const where nothing is said):
+
+    SearchHeap: Database.makeSearchHeap(gpa) -> one a thread, it serves every table
+    Controller.step(*, Database, *SearchHeap, input, dt)
+    ControlInput { velocity, aim_direction, table = 0 }                    another table is searched at once
+    NewTake { prepared, table: ?usize = 0, not_searched: []const FrameRange = none }    FrameRange { first, last }
+    Database.addTakes(*, gpa, []const NewTake)                             one rebuild for them all
+    Controller.searchNow(*, Database, *SearchHeap, input) ?SearchResult    the dance: then a stretch from what it finds
+    Stretch { take, first_frame, last_frame, blend_seconds = 0.16, at_the_end: { search, hold } = search }
+    Controller.playStretch(*, Database, stretch)     endStretch(*)
+    Controller.stretchProgress(Database) ?{ stretch, frame: f64, seconds_left }         null: the search plays
+    Body { now, before: { root_position, local_rotations }, seconds_between = 1/60, past: ?{ position, rotation } }
+    Controller.nearestToBody(Database, *SearchHeap, body, input) ?{ take_frame, squared_distance, gap }
+    Database.gapToBody(body, take_frame) { worst_joint, worst_joint_rad, root_metres }
+    Controller.startFromBody(*, Database, body, { frame: TakeFrame } or { stretch: Stretch }, closing_seconds)
 
 ## 5. With DynaFlow+ (plan v10)
 
@@ -219,19 +247,15 @@ My own times. Each piece ends with its tests, a mutation seen red, the bench, th
   blend time is the lever if Simon finds it too sharp (0.25 s gives back 14.4 rad/s2, for more catch-ups).
 - A STEP TAKEN WHERE THE CAPTURE HAS NONE looks wrong if it comes too often. At 28 a minute it is one every two seconds,
   on a stick far more restless than a player's.
-- THE STARTERS PLAY AT 30 ROWS A SECOND on a 60 Hz screen: between two rows the exact drag follows a straight line, with
-  a kink at each row, where the old one rounded it. To be looked at on the page first; a curve through four rows is the
-  cure if it shows.
+- THE STARTERS PLAY AT 30 ROWS A SECOND on a 60 Hz screen: between two rows the exact drag followed a straight line,
+  with a kink at each row, where the old one rounded it. CURED before the page showed it: a curve through four rows
+  (F31).
 
 ## 8. Decisions
 
-  D21 THE GO FOR PIECES 1 TO 6, TODAY.                                                                    ASKED FIRST
-    (a) RECOMMENDED - all six, each into main when its tests are green. FOR: tonight's training is built from main, and
-        its first rung wants the exact drag, the tables and the stretches at about 11:00. AGAINST: main takes six
-        commits in a day in a file Simon has not read as a whole.
-    (b) all six, on zimr_bob only, main on his word each time. FOR: he sees each before it lands. AGAINST: Alex waits at
-        every step.
-    (c) the exact drag and the facing alone. FOR: small. AGAINST: tonight falls back to clips, last night's way.
+  D21 THE GO FOR PIECES 1 TO 6, TODAY: DECIDED (a), all six, each into main when its tests are green. Simon, Dec 22,
+      11:12: "yes, build all six and push each to main". Not taken: (b) all six on zimr_bob only, main on his word each
+      time; (c) the exact drag and the facing alone.
   D22 HOW MUCH STEERING, once the foot steps: none, 0.3 or 0.5 of the control's speed. With his hand on the page.
   D23 FLOMO's TWO SETTINGS: 10 m/s2 for 5.92, 0.10 s for 0.23. His tuning, so his choice.
   D24 THE MIRROR IMAGES on the page, for twice the memory of the takes.
@@ -248,6 +272,27 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 11:12 to 12:20: PIECE 1 BUILT, the bench, the exact drag and the facing. Played as one stretch, LAFAN1's whole
+  takes and the five assets are now met to 0.002 mm at every frame (walk1_subject1, run1_subject2, dance1_subject1,
+  fallAndGetUp1_subject1; each cursor's clock had to be f64: in f32 it was 29 ms behind after 300 s). The low frames of
+  dance1_subject1 where the untilted facing had looked worse (15.1 rad/s against 12.2): the hips' up stands at -0.69
+  there, nearly upside down, where every facing fails; fallAndGetUp1_subject1's worst goes from 102.4 rad/s to 6.3.
+  Two findings on the way, F30 and F31. Five courses of 300 s over the page's starters, means:
+
+                                                    before    piece 1
+      the velocity off the stick's, m/s              0.768     0.773
+      a new stick followed within 0.5 m/s, s         0.929     0.934
+      the facing off the aim, rad                    0.437     0.443
+      a standing toe shown, m/s                      0.040     0.032
+      the same, its catching up counted too          0.131     0.110
+      toes that had to catch up, a minute            35.6      29.7
+      the joints' acceleration, rad/s2               13.3      20.0
+      the same, 99 steps in 100 under                38.3      65.9
+      a step, us, one thread                         6.8       4.6
+
+  The motion is the captures' own and the feet slide a sixth less; the response is as it was, and waits for piece 5.
+  One seed against another differs by 0.09 m/s, 0.15 s, 0.06 rad and 5 catch-ups a minute: less than that between two
+  settings, on one seed, says nothing. 20 mutations, 20 red.
 - Dec 22, 09:50: v2. Alex has read v1: "Your plan is right for me, its order and times too", with six requests, all
   taken: the heap lent (4.4), ranges left out of a table (4.5), a stretch replaced or ended at any step and the control
   riding on it (4.6), no step in a stretch and 4 cm at least (4.7), the start in two calls with the gap's size (4.8).

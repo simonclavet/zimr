@@ -924,7 +924,7 @@ fn playingNow(controller: *const mm.Controller, database: *const mm.Database) ?P
             most_weight = cursor.normalised_weight;
             playing = .{
                 .take = cursor.take,
-                .seconds = _f32(cursor.first_frame) * prepared.frame_seconds + cursor.seconds,
+                .seconds = _f32(cursor.first_frame) * prepared.frame_seconds + _f32(cursor.seconds),
             };
         }
     }

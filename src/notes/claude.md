@@ -669,6 +669,11 @@ beside it. Every other plan here, active or paused, resumes only when Simon name
   ported, no learning, its feet included, ending in a page where a dropped BVH or FBX becomes a steerable character.
   Stages MM0 to MM10 (its section 8); its journal (section 11) says which is next.
 
+- `motion_matching_better_plan.md` - **A BETTER MOTION MATCHING (v3), UNDER WAY since Dec 22 on Simon's go for its
+  pieces 1 to 6**, by the same session: the exact drag, a facing that holds on the floor, tables of takes, stretches,
+  a foot that steps, a start from any body - what the character and DynaFlow+'s stream need next. It continues the
+  port's ids (findings from F25, decisions from D21); its journal (section 10) says which pieces are in main.
+
 - `archive/cast_helpers_plan.md` - **NUMERIC CONVERSIONS (Dec 19, on Simon's go): `_f32` `_f64` `_u8`..`_isize`,
   `convert`, `trunci`. DONE and archived:** zimrmath, the linter, the whole tree converted, `as-cast` and
   `renamed-zm` enforced, `float`/`float64`/`int` private stubs (pushed in 6c3dad60).
