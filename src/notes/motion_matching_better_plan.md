@@ -1,7 +1,7 @@
 # A better motion matching - the plan (v3, Dec 22 2026)
 
-STATUS: PIECES 1 TO 6 ARE BUILT, on Dec 22, on Simon's go of 11:12 (D21). The journal (section 10) says more. Pieces 7
-to 10 and the decisions D22 to D26 wait for him, one question at a time.
+STATUS: PIECES 1 TO 6 ARE BUILT, on Dec 22, on Simon's go of 11:12 (D21), and the knees that leapt are repaired (F33).
+The journal (section 10) says more. Pieces 7 to 10 and the decisions D22 to D26 wait for him, one question at a time.
 
 Simon, Dec 22: "Brainstorm and plan ways to make our motion matching system better. Synchronise with alex so we use it
 correctly in dynaflow+." Written by the session "Bob motion matching" after `motion_matching_plan.md` (the port, whose
@@ -71,10 +71,30 @@ What the takes hold: their joints turn with an acceleration of 8.9 rad/s2 (walk1
   run's sharpest joints turn as sharply as the capture's own (99 in 100 under 55 rad/s2; 71 on the lines). The curve is
   in, for flomo's rows too: at a row it is that row.
 
-- **F32. THE LEG IK IS NOT NOTHING WHERE A FOOT IS IN ITS PLACE ALREADY.** It keeps the pose's own knee plane only
-  where the knee is well bent (on Geno about 30 to 150 degrees) and leans to the foot's plane elsewhere: flomo's way,
-  left as it is. So a stretch that was to be the capture's own was not, in the legs; and a toe held where somebody had
-  stood pulled at the leg of a body falling away from it (Alex: a knee at 650 to 1,330 m/s2 on the way down).
+- **F32. THE LEG IK IS NOT NOTHING WHERE A FOOT IS IN ITS PLACE ALREADY.** It kept the pose's own knee plane only
+  where the knee is well bent (on Geno about 40 to 140 degrees) and leant to the foot's plane elsewhere: flomo's way.
+  So a stretch that was to be the capture's own was not, in the legs; and a toe held where somebody had stood pulled at
+  the leg of a body falling away from it (Alex: a knee at 650 to 1,330 m/s2 on the way down). Since F33 it leans to the
+  knee's own axis, and only under 20 degrees of bend.
+
+- **F33. A KNEE IS A HINGE: ITS OWN AXIS SAYS WHICH WAY IT BENDS WHERE ITS LEG DOES NOT.** Alex saw two runners' knees
+  turn at 47 and 40 rad/s in one frame, a quarter of a second after they had been put on their bodies. The takes' own
+  knees turn at 11.6 at most, steered ones at 14.8. Put on 6,000 bodies taken at random from the walk, the run and the
+  fall, a knee turned at 20.2 at most without the leg IK, and with it at 67 to 80, over 30 about twice a minute,
+  whatever a foot left behind does. Two causes, both flomo's:
+  * A leg nearly straight or folded leant to the plane of the reach and the foot's forward, and the foot of somebody
+    who lies may point back along his leg: that plane is then AGAINST the knee's, and the mix of the two passes through
+    none. Of 135 such steps 119 were that. In Geno's three takes a knee bends about ONE axis of its thigh to within 5
+    degrees on average, so the leg now leans to that axis, read from the takes (`readKneeAxes`).
+  * What is left of a body's own pose is ADDED to the pose it goes over to, and the sum can fold a knee past 180
+    degrees (F34). There the leg that bends the right way is half a turn off, and the ankle, a few centimetres from the
+    thigh joint, may lie anywhere from it. A leg bent past 145 degrees is now left to the pose, wholly from 163.
+  With both a knee turns at 25.1 rad/s at most, none over 30.
+
+- **F34. A CLOSING GAP MAY BEND A JOINT PAST ITS RANGE** (not repaired). Of 2,000 starts on bodies of the fall, 160
+  bent the left knee over 165 degrees within the second and 179 the right one, where the takes stop at 151; 27 and 3
+  bent an elbow backward by over 10. The body's pose carried on and the two poses blended, in place of a difference
+  added, would stay between the two (Holden's "dead blending").
 
 ## 3. The brainstorm
 
@@ -304,6 +324,19 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 16:20 to 17:30: THE KNEES THAT LEAPT (F33), found by Alex in his trial of the starts from a body, with F34
+  beside them. The leg IK now has three changes from flomo's: the turn square to the reach (F10), the knee's own axis,
+  and the folded leg left to the pose. Put on 6,000 bodies, the fastest knee:
+
+                                        before     now     (rad/s; without the leg IK 20.2, in the takes 11.6)
+      a toe left behind stays             79.9    20.2
+      slides                              67.1    20.2
+      steps                               67.1    25.1
+
+  In steered motion no knee leapt before either (14.8 at most, and now), and the bench is as it was. Where a toe is
+  within a millimetre of its place the knee is 4.1 mm from the pose's own on average, 5.5 before. The bytes of a drop's
+  reading have a new version, 4: each leg carries its axis. 14 mutations, 14 red, two of them after a test they asked
+  for.
 - Dec 22, 15:40 to 16:30: PIECE 5 BUILT, the foot that steps (4.7), the last of the six. The bench has a new figure for
   what an eye sees, whatever the takes do: for how long a toe within 3 cm of the floor goes faster than 0.4 m/s.
 
