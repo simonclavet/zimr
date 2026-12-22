@@ -10547,7 +10547,7 @@ pub fn main(init: std.process.Init) !u8 {
     // -- import-cycle: the one cross-file rule. It runs over EVERY input, after the per-file
     // reports, because the loop above skips stamped-clean files and a cycle is usually two clean
     // files. Not ratcheted: the baseline is per (file, rule), and a cycle belongs to no one file.
-    {
+    if (args.enabled[ruleIndex("import-cycle").?]) {
         var cycle_issues: ArrayList(Issue) = .empty;
         defer {
             for (cycle_issues.items) |is| {
