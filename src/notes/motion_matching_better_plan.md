@@ -136,7 +136,7 @@ EVERY IDEA, AND WHAT BECOMES OF IT
                                                                   them: the worst joint is 0.3 to 1.0 degrees off in
                                                                   the median frame, far more in a fast motion (Alex,
                                                                   four takes)
-  21  the raw and normalised copies let go after the build        LATER: 272 bytes a frame, beside 924 of pose
+  21  the raw and normalised copies let go after the build        DONE WITH 13: 272 bytes a frame, beside 924 of pose
   22  learned motion matching (a network for the search)          NO: DynaFlow+ is that road, and goes further
   The judge
   23  the bench: the course and the stretch, kept in the tests    FIRST, with 1
@@ -169,7 +169,8 @@ EVERY IDEA, AND WHAT BECOMES OF IT
 4.5 THE TABLES. A take is added to a table, 0 to 3, or to none; each table has its own scales, tree and frames. With the
   take come the ranges of its frames that no search may enter - some of the walking takes sit down or kneel - and these
   are in no scale either. A cursor that plays on into one leaves it at its next search, 0.23 s later at most. The
-  controller searches the table its input names. The page uses one, and sees no change.
+  controller searches the table its input names, another one than before in that very step. The page uses one, and sees
+  no change. A table keeps the rows that it searches and no copy of any other: 272 bytes a frame let go (21).
 
 4.6 THE STRETCHES. `playStretch`: these frames of this take, blended in over this long, no search until the end, where
   the last frame is held or the search takes over. How much is left can be asked; another stretch can take its place, or
@@ -204,13 +205,15 @@ as ever; `Database` and `Controller` stand for pointers to them, const where not
     NewTake { prepared, table: ?usize = 0, not_searched: []const FrameRange = none }
     FrameRange { first, end }                                              `end` is not in it; corrected at 12:21
     Database.addTakes(*, gpa, []const NewTake)                             one rebuild for them all
+    Database.searchTable(table) *const SearchTable                         its search, installTree, tree, version
+    Database.movingSpeed(gpa, table, share)                                the fast end of that table's motion
     Controller.searchNow(*, Database, *SearchHeap, input) ?SearchResult    the dance: then a stretch from what it finds
     Stretch { take, first_frame, last_frame, blend_seconds = 0.16, at_the_end: { search, hold } = search }
     Controller.playStretch(*, Database, stretch)     endStretch(*)
     Controller.stretchProgress(Database) ?{ stretch, frame: f64, seconds_left }         null: the search plays
     Body { now, before: { root_position, local_rotations }, seconds_between = 1/60, past: ?{ position, rotation } }
     Controller.nearestToBody(Database, *SearchHeap, body, input) ?{ take_frame, squared_distance, gap }
-    Database.gapToBody(body, take_frame) { worst_joint, worst_joint_rad, root_metres }
+    gapToBody(Database, body, take_frame) { worst_joint, worst_joint_rad, root_metres }          a free function
     Controller.startFromBody(*, Database, body, { frame: TakeFrame } or { stretch: Stretch }, closing_seconds)
 
 ## 5. With DynaFlow+ (plan v10)
@@ -242,7 +245,7 @@ My own times. Each piece ends with its tests, a mutation seen red, the bench, th
     then
       7  the settings, the steering, the mirrors   7, 8, 12       each with its slider on the page
       8  buttons on the page: lie down, get up, dance   14
-      9  the size: 30 rows a second, the copies let go  20, 21
+      9  the size: 30 rows a second                20
      10  what Simon picks of 2, 5, 6, 15, 17, 18
 
 ## 7. What may go wrong
@@ -276,6 +279,11 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 12:21 to 13:26: PIECE 3 BUILT, the tables (4.5). Four to a database. A table is what its takes alone would
+  have made, scales and tree, to the bit. `addTakes` takes many with one rebuild, and after an error none is added and
+  each is still the caller's. A table that holds nothing answers nothing, and the character plays on. The motion is
+  piece 2's to the last digit of the bench. 15 mutations, 15 caught: ten by a test's name, four by the program stopping
+  in the test, one only when the whole file's tests run.
 - Dec 22, 12:21 to 12:40: PIECE 2 BUILT, the heap lent (4.4). `step` and `search` take a `*const Database` and a heap;
   `searchNow` is a step's search by itself, which the dance needs; `installTree` can no longer fail, the page makes the
   heap first. Four threads stepping five controllers each over one database give one thread's own bits. The motion is

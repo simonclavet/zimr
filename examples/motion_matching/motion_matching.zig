@@ -201,7 +201,7 @@ const PendingDrop = struct {
 };
 
 /// THE SEARCH's TREE BEING BUILT (`kernels.buildTreeJob`), and which of the database's tables it is of
-/// (`mm.Database.table_version`).
+/// (`mm.SearchTable.version`).
 const PendingTree = struct {
     job: jobs.Job,
     table_version: u32,
@@ -465,7 +465,7 @@ fn landDrop(
 /// THE CHARACTER MADE, if there is none and a frame of the database can be searched. One already made goes on, with the
 /// takes that were added.
 fn makeCharacter(s: *State, gpa: Allocator) !void {
-    const can_be_steered: bool = s.database.search_frames.len > 0;
+    const can_be_steered: bool = s.database.tables[0].frames.len > 0;
     const is_needed: bool = can_be_steered and s.controller == null;
     if (is_needed) {
         s.controller = try mm.Controller.init(gpa, &s.database, .{});
@@ -476,7 +476,7 @@ fn makeCharacter(s: *State, gpa: Allocator) !void {
 fn readFullSpeed(s: *State, gpa: Allocator) !void {
     if (s.full_speed_is_the_takes) {
         const fast_share: f32 = 0.95;
-        s.full_speed = try s.database.movingSpeed(gpa, fast_share) orelse 1;
+        s.full_speed = try s.database.movingSpeed(gpa, 0, fast_share) orelse 1;
     }
 }
 
@@ -560,7 +560,7 @@ fn landNextDrop(s: *State, gpa: Allocator) void {
 /// The tree of the database's present table given up for good, with its reason: its searches go on reading every row.
 fn refuseTree(s: *State, reason: []const u8) void {
     refuse(s, "the search's tree: {s}", .{reason});
-    s.table_without_a_tree = s.database.table_version;
+    s.table_without_a_tree = s.database.tables[0].version;
     cancelTree(s);
 }
 
@@ -568,14 +568,15 @@ fn refuseTree(s: *State, reason: []const u8) void {
 /// many files builds one. The character is steered meanwhile: until the tree comes a search reads every row, and
 /// answers the same. With no job free it is asked for again next frame.
 fn startTree(s: *State, gpa: Allocator) void {
-    const lacks_its_tree: bool = s.database.search_frames.len > 0 and s.database.search_tree == null;
-    const was_given_up: bool = s.table_without_a_tree == s.database.table_version;
+    const table: *const mm.SearchTable = s.database.searchTable(0);
+    const lacks_its_tree: bool = table.frames.len > 0 and table.tree == null;
+    const was_given_up: bool = s.table_without_a_tree == table.version;
     const is_wanted: bool = lacks_its_tree and !was_given_up and s.pending_tree == null and s.pending_count == 0;
     if (!is_wanted) {
         return;
     }
-    const header: kernels.TreeHeader = .{ .row_width = @intCast(s.database.features.rowWidth()) };
-    const row_bytes: []const u8 = sliceAsBytes(s.database.search_rows);
+    const header: kernels.TreeHeader = .{ .row_width = @intCast(table.width) };
+    const row_bytes: []const u8 = sliceAsBytes(table.rows);
     const job: jobs.Job = kernels.registry.submit(gpa, kernels.buildTreeJob, header, row_bytes) catch |err| {
         const no_job_is_free: bool = err == error.QueueFull;
         if (!no_job_is_free) {
@@ -583,14 +584,15 @@ fn startTree(s: *State, gpa: Allocator) void {
         }
         return;
     };
-    s.pending_tree = .{ .job = job, .table_version = s.database.table_version };
+    s.pending_tree = .{ .job = job, .table_version = table.version };
 }
 
-/// THE TREE COLLECTED once its job lands, and given to the database (`mm.Database.installTree`). The database has
+/// THE TREE COLLECTED once its job lands, and given to the database (`mm.SearchTable.installTree`). The database has
 /// changed since if a take was added: that tree is dropped, and `startTree` asks for the new table's.
 fn landTree(s: *State, gpa: Allocator) void {
     const pending: *PendingTree = if (s.pending_tree) |*pending_tree| pending_tree else return;
-    const is_of_this_table: bool = pending.table_version == s.database.table_version;
+    const table: *mm.SearchTable = &s.database.tables[0];
+    const is_of_this_table: bool = pending.table_version == table.version;
     if (!is_of_this_table) {
         cancelTree(s);
         return;
@@ -612,8 +614,8 @@ fn landTree(s: *State, gpa: Allocator) void {
     };
     s.search_heap.deinit(gpa);
     s.search_heap = its_heap;
-    const is_taken: bool = s.database.installTree(gpa, tree, pending.table_version);
-    assertf(is_taken, @src(), "landTree: the tree of table {d} was not taken by it", .{s.database.table_version});
+    const is_taken: bool = table.installTree(gpa, tree, pending.table_version);
+    assertf(is_taken, @src(), "landTree: the tree of table {d} was not taken by it", .{table.version});
     cancelTree(s);
 }
 
@@ -976,7 +978,7 @@ fn drawSteerControls(s: *State, u: ui.Ui) void {
             u.textWrapped("{d} searches; the last read {d} of {d} frames", .{
                 controller.search_count,
                 found.rows_read,
-                s.database.search_frames.len,
+                s.database.tables[0].frames.len,
             });
         }
         _ = u.checkbox("feet held to the ground", &s.holds_feet);
@@ -1054,10 +1056,10 @@ fn drawFiles(s: *State, u: ui.Ui) void {
     u.textWrapped("database: {d} takes, {d} frames, {d} searchable, {d} numbers a feature row", .{
         database.takes.items.len,
         database.rowCount(),
-        database.search_frames.len,
+        database.tables[0].frames.len,
         database.features.rowWidth(),
     });
-    if (database.search_tree) |tree| {
+    if (database.tables[0].tree) |tree| {
         u.textWrapped("searched through a tree of {d} nodes", .{tree.nodes.len});
     } else if (s.pending_tree != null) {
         u.textWrapped("every row read by a search, until its tree is built", .{});
