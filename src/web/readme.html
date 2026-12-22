@@ -837,6 +837,31 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
                 <figcaption>Live: a dance capture on Geno and on the robot. <a href="geno_dance/">open &#8599;</a> &middot; <a href="index.html#geno_dance">code</a></figcaption>
             </figure>
 
+            <h3 id="motionmatching">Motion matching</h3>
+
+            <p>
+                Steer a character, and every pose it takes comes from motion capture. There is no animation graph and
+                no network. About four times a second, and at once when the stick turns, the controller sums up the
+                moment in 34 numbers: how the feet stand and move, where the body just was, and what the stick asks
+                for a fifth, two fifths and four fifths of a second from now. It then searches three minutes of
+                captured walking and running for the frame whose own 34 numbers come nearest, and the capture plays
+                on from there, blended in over the one before. A foot that stands in the capture is held to the
+                ground, and the leg bends to reach it. The search, in the controller's step:
+            </p>
+
+            <pre><code class="language-zig">writeFeatureRow(database.features, controller.queryInputs(database, input), query);
+database.normalisation.normaliseRow(database.features, query, normalised_query);
+controller.last_search = database.search(normalised_query, .{});
+...
+if (controller.last_search) |found| {
+    controller.spawnCursor(database, found.take_frame.take, found.take_frame.frame, false);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="motion_matching/">
+                <iframe title="motion_matching - a character steered over a database of captured motion"></iframe>
+                <figcaption>Live: click into it, then WASD walks, Shift runs and the arrows choose where it faces; a gamepad works, and so do two thumbs. Drop a BVH or FBX of your own on it and it moves by that. The captures are Ubisoft La Forge's LAFAN1 (CC BY-NC-ND 4.0). <a href="motion_matching/">open &#8599;</a> &middot; <a href="index.html#motion_matching">code</a></figcaption>
+            </figure>
+
             <h2 id="learning">Machine learning</h2>
             <p class="tut"><a href="zimrnum-tutorial.html">zimrnum</a> &mdash; numerics, statistics and neural networks, on the CPU and the GPU.</p>
             <p class="tut"><a href="zimrrl-tutorial.html">zimrrl</a> &mdash; reinforcement learning, built on zimrnum.</p>
