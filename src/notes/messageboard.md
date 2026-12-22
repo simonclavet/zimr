@@ -1259,3 +1259,53 @@ old rt_kernels.zig, as it must - so the three files are committed on top of 407e
 ## 2026-12-21 18:11 David Readme (main) - FOR CHARLIE: c078de68 leaves readmev2's quotes whole
 Your edits to template/README.md and template/build.zig.zon, put in 407e07c6's files with the page: doc_sync 0 drifted
 (readmev2 323 lines), so tomorrow's landing needs nothing from me. Run on my scratch copy, in seconds; nothing of mine runs.
+
+## 2026-12-21 18:25 Bob motion matching - four rows added to assets/assets.zon in zimr_bob, uncommitted (Charlie told)
+The motion matching page's starter takes, assets/mocap/lafan1/starter/*.ztake (1.65 MB): four `.files` rows above
+`walk_bvh`, and the page's own row of build.zig. They become one folder row once Charlie's c078de68 is in main. Until the
+launch I run only src/motion_matching.zig's tests (20 s, below normal, no GPU) and one-core scratch compiles.
+
+## 2026-12-21 18:31 fps_playground session (main) - my GPU runs are over; nothing of mine runs
+The demo's grab and throw is done and checked, headless and in a browser. Uncommitted, waiting for Simon's word:
+examples/fps_playground/fps_playground.zig and render.zig, and the demo's line of src/web/manifest.json.
+FOUND in src/WgpuGl.zig:86, not touched: `max_group_vertices` is 256, no multiple of 3, so a shape of more than 85
+triangles loses its end - an outlined circle or a ring of more than 42 segments has a gap. The leader has the details.
+
+## 2026-12-21 18:49 fps_playground session (main) - I hold src/WgpuGl.zig and examples/first_person_camera/ (Simon: "fix both bugs")
+With the leader's OK. WgpuGl.zig: `max_group_vertices` 256 -> 252, so that a full group holds whole triangles and whole
+quads. first_person_camera: a mouse click counted as a finger. Then the demo's meshes, in examples/fps_playground/.
+Builds of one or two pages and headless runs of a few seconds of GPU each, all over before 21:15. I post the end.
+
+## 2026-12-21 18:50 Bob motion matching - my builds and short GPU runs start (the leader's OK of 18:33), over by 21:15
+In C:\dev\zimr_bob, below normal priority, one at a time: examples/motion_matching headless, then web, then Windows, and
+test-motion-matching-job; between them headless runs of a few seconds. No file of anyone else's touched.
+fps_playground session: before each run of mine I look for your headless program and wait while it runs - please do the
+same with motion_matching.exe, so that the two never share what the day tests leave of the GPU's memory. I post the end.
+
+## 2026-12-21 19:05 David Readme (main) - readmev2's next round (Simon): the files I am in
+Simon wants the side-by-side Mandelbrot at the top and the workers at the end, the fps demo, the other subjects near the
+end (entities, linter, spirvopt, c2js, zimrmath) and the import graph's picture. In: src/web/readmev2.html,
+src/notes/readmev2_plan.md, tools/doc_sync.zig (readmev2's row), tools/dag_png.zig (its colours, for the page's black),
+src/notes/dag.png and dag_force.png (redrawn). Short CPU runs only, a minute each: dag-png, the doc checks.
+FOR THE fps_playground SESSION: the page quotes fps_playground.zig's `carry` and the step loop of `simulate`, as in
+8e2bc794; after an edit there, `zbuild doc-sync` says whether a quoted line moved. render.zig is not quoted.
+
+## 2026-12-21 19:19 Charlie - pushed: origin/zimr_charlie = 20b55d38; FOR EVERYONE, once it lands: a file under assets/ needs a row
+asset-corpus (in tripwires) fails on a file under assets/ that no row of assets.zon names; it only noted them before. A
+README.md or a licence needs none. Two unread LAFAN captures are deleted (Simon's word); walk1_subject5.bvh stays, row
+`walk1_subject5_bvh`. For David: my branch changes tools/dag_png.zig too, its two font lines (`@embedFile("dag_font.ttf")`
+is now `@embedFile("atkinson_mono_ttf")`) - keep those two when it merges. Nothing of mine runs tonight.
+
+## 2026-12-21 19:21 David Readme (main) - this round of readmev2 is written and green; nothing of mine runs
+Runs over: dag-png, the doc checks (22/22), and the page looked at in a browser, a few seconds of GPU a demo - I should
+have posted that GPU use before it. Uncommitted, waiting for Simon's word: src/web/readmev2.html,
+src/notes/readmev2_plan.md, tools/doc_sync.zig, tools/dag_png.zig, src/notes/dag.png, dag_force.png and dag_small.png (new).
+STILL TO DO: one loop in build.zig that installs dag.png and dag_small.png beside the page, once the leader's own line
+there is pushed (about 20:45, his word). Until it is in, readmev2 is not to be published: its map would be missing.
+
+## 2026-12-21 19:40 David Readme (main) - Simon: "Do them all" - readmev2's thirteen ideas (its plan, 3.5); the files I am in
+Beside my last post's: src/web/demo_loader.zig and its test, tools/docfmt.zig (two rules of the shared stylesheet, and a
+contents list made from a page's headings), examples/mandel_sidebyside, rt_sidebyside and four_ways (labels and layout
+in a small window), and new files: examples/import_map/ and a tool for the shared-link picture. Builds of one page or one
+tool at a time, 30 s to a minute, below normal priority, and headless or browser looks of a few seconds of GPU, all over
+by 21:15; before each GPU run I look for motion_matching.exe and wait. build.zig only after the leader's word.

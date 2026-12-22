@@ -61,6 +61,10 @@ const Quat = zm.Quat;
 const dot3 = zm.dot3;
 const inf = zm.inf;
 
+/// GENERATION's SAMPLER (12.6's 3a; 5.8, the paper's): from pure noise, t0 = 0, in five Euler steps - four
+/// look-aheads a chunk.
+pub const generation_sampler_steps: u32 = 5;
+
 /// DYNAFLOW+ IN A SUPERTRACK RECIPE (DF8): off by default. On, the trainer trains the chunk learner
 /// (`robot_dynaflow_learner.Learner`) on the recipe's fleet in the place of SuperTrack's, every number the two share
 /// read from the recipe as N4a reads it (`Shared`). Its own numbers: H; the window's chunks - 0, as many as make the
@@ -134,7 +138,7 @@ pub const Recipe = struct {
     /// asks 200. 0: none. Commanded by pose only, as `judge_generation`.
     generation_rollouts: u32 = 0,
     /// GET-UPS FROM NOISE (robotgpu_plan.md v9's 4.8, GU1; `Run.judgeGetUps`, `GetUpProbe`): at each judgement, this
-    /// many characters played FROM NOISE at once from one LYING pose of the judged clips - free, five Euler steps -
+    /// many characters played FROM NOISE at once from one LYING pose of the judged clips - free, in `rise_steps` -
     /// each watched whole, nothing ending its episode: how many stand, how soon, how far apart, and their poses
     /// against the judged clips'. 0: none.
     getup_rollouts: u32 = 0,
@@ -153,6 +157,16 @@ pub const Recipe = struct {
     /// starts (`fallen_starts`) then begin on. For a policy that reads orders: the styles say which frames rise. 0:
     /// the takes' own lying frames under the episode's drawn moment, as before.
     fallen_poses: u32 = 0,
+    /// THE EPISODES CARRIED ON (robotgpu_plan.md v9's 4.11; `track.CarryOn`): the share of the training fleet's
+    /// ordinary starts begun not on their clip but on a body another episode left, the nearest moment of the clip
+    /// placed on it - the way back from where the policy really goes, and from one motion to another. The judge's
+    /// fleets have none. Off by default.
+    carry_on: track.CarryOn = .{},
+    /// THE PUSHES' BRAKE COUNTS FALLS ALONE (`track.Fleet.Options.brake_counts_falls`): a character given no site
+    /// drifts off its reference on its feet - nearly every episode ends so - and with those ends counted as pushes it
+    /// did not come back from, the top never left its lowest in Dec 21's day test. With a deviation end. Off by
+    /// default.
+    brake_counts_falls: bool = false,
     /// THE RETURNS' PROBE GENERATING, BEST OF N (robotgpu_plan.md v9's D2): at the run's last judgement (F4: best of
     /// 1, 8 and 32 is some twelve minutes, too long for every judgement) and in `--judge-saved`, the returns' probe
     /// (`track.probeReturns`: fallen and blended starts beside their twins, no drifted ones - `returns_probe`) on each
@@ -169,6 +183,17 @@ pub const Recipe = struct {
     /// chunks' X_1 is the policy's own best generation of `candidates`, each in `steps` Euler steps - written
     /// `.self_teaching = .{ .share = 0.125 }`. Off by default.
     self_teaching: learner.SelfTeaching = .{},
+    /// REHEARSAL (robotgpu_plan.md v9's 4.11; `learner.Rehearsal`): the share of each window's characters that act
+    /// exactly as a player's do - from noise, on their own guesses, told what a player tells - some in one step, the
+    /// others in several: written `.rehearsal = .{ .share = 0.4 }`. Off by default.
+    rehearsal: learner.Rehearsal = .{},
+    /// THE EULER STEPS HE IS JUDGED IN AS HIS USER PLAYS HIM: five, the paper's - or one, the noise looked at once,
+    /// where a motion's middle is what is asked for. `play_steps` on his feet - steered (`steering_rollouts`), and
+    /// shoved while he dances (`generation_rollouts`' pushed ones); `rise_steps` getting up (`getup_rollouts`,
+    /// `getup_fall_rollouts`), whose middle is to lie there: what each rise needs is one way up, chosen. The unpushed
+    /// free rollouts are read in both anyway.
+    play_steps: u32 = generation_sampler_steps,
+    rise_steps: u32 = generation_sampler_steps,
     /// GENERATION IN JUMPS (DF13's measure): beside the five Euler steps, the generation rollouts
     /// (`generation_rollouts`) judged again in this many steps, each told its own size (`learner.SamplerSettings.
     /// tells_jump`) - 1: one jump from the noise, the shortcut's sampler. 0: not judged so.
@@ -195,6 +220,17 @@ pub const Recipe = struct {
         const absorb_usable: bool = recipe.push_absorb_seconds >= 0 and recipe.push_absorb_seconds < 1.0e3;
         if (!absorb_usable) {
             return "learner.supertrack.dynaflow.push_absorb_seconds: 0 (off) or the seconds a push is absorbed in";
+        }
+        if (recipe.brake_counts_falls and recipe.deviation_end == 0) {
+            return "learner.supertrack.dynaflow.brake_counts_falls: with a deviation end (deviation_end above 0)";
+        }
+        const carry_on: track.CarryOn = recipe.carry_on;
+        if (carry_on.share < 0 or carry_on.share > 1) {
+            return "learner.supertrack.dynaflow.carry_on.share: a share, from 0 (off) to 1";
+        }
+        const carry_on_usable: bool = carry_on.farthest > 0 and carry_on.tries > 0 and carry_on.kept_bodies > 0;
+        if (!carry_on_usable) {
+            return "learner.supertrack.dynaflow.carry_on: farthest above 0; one try and one kept body at least";
         }
         const lambda_in_range: bool = recipe.policy_lambda > 0 and recipe.policy_lambda <= 1;
         if (!lambda_in_range) {
@@ -230,6 +266,19 @@ pub const Recipe = struct {
         }
         if (teaching.candidates < 1 or teaching.steps < 1) {
             return "learner.supertrack.dynaflow.self_teaching: one candidate and one Euler step at least";
+        }
+        const rehearsal: learner.Rehearsal = recipe.rehearsal;
+        const rehearsal_share_usable: bool = rehearsal.share >= 0 and rehearsal.share <= 1;
+        const one_step_share_usable: bool = rehearsal.one_step_share >= 0 and rehearsal.one_step_share <= 1;
+        if (!rehearsal_share_usable or !one_step_share_usable) {
+            return "learner.supertrack.dynaflow.rehearsal: share and one_step_share are shares, from 0 to 1 (share " ++
+                "0: off)";
+        }
+        if (rehearsal.steps < 1 or recipe.play_steps < 1 or recipe.rise_steps < 1) {
+            return "learner.supertrack.dynaflow: rehearsal.steps, play_steps and rise_steps, 1 or more";
+        }
+        if (rehearsal.one_step_noise < 0 or rehearsal.one_step_noise > 2) {
+            return "learner.supertrack.dynaflow.rehearsal.one_step_noise: from 0 to 2 (1: the whole noise)";
         }
         // A chunk with a target of its own is measured by the chunk's terms alone: N4a's kernels would score it
         // against the reference and throw its target away.
@@ -372,6 +421,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .draws = recipe.draws,
         .shortcut = recipe.shortcut,
         .self_teaching = recipe.self_teaching,
+        .rehearsal = recipe.rehearsal,
         .deviation_terminates = recipe.deviation_terminates,
         .policy_lambda = recipe.policy_lambda,
         .times_ahead = recipe.times_ahead,
@@ -441,10 +491,6 @@ pub const ClipJudgement = struct {
     }
 };
 
-/// GENERATION's SAMPLER (12.6's 3a; 5.8, the paper's): from pure noise, t0 = 0, in five Euler steps - four
-/// look-aheads a chunk.
-pub const generation_sampler_steps: u32 = 5;
-
 /// HOW THE JUDGE's ACTOR GENERATES (G2's protocol, the paper's sampling): `tracking`'s settings (`actorSettings`)
 /// from noise - t0 = 0, `generation_sampler_steps` Euler steps, each chunk played whole - under the sites of
 /// `site_mask` (`dynaflow.every_site`, `dynaflow.no_site`). What every judgement from noise starts from, and a page's
@@ -510,6 +556,12 @@ pub const GenerationRollouts = struct {
         const rollouts: f32 = _f32(@max(judged.rollouts, 1));
         return _f32(judged.rollouts - judged.fell) / rollouts;
     }
+
+    /// How long a rollout was watched, on average: to its fall, or the watch's end - what still tells two policies
+    /// apart while neither has a rollout that never falls.
+    pub fn meanSecondsUp(judged: GenerationRollouts) f64 {
+        return _f64(judged.watched_decisions) * judged.frame_seconds / _f64(@max(judged.rollouts, 1));
+    }
 };
 
 /// G2's PROBE AS v8 WROTE IT (`archive/robotgpu_plan_v8.md` section 1; v9's B4b): from standing - frames where the
@@ -532,9 +584,9 @@ pub const g2_probe: G2Probe = .{};
 
 /// THE GET-UP PROBE (robotgpu_plan.md v9's 4.8, GU1; `Run.judgeGetUps`): from one LYING pose - the median frame of the
 /// first judged clip that has frames where the reference's head is under `lying_share` of its highest - noises played
-/// free (five Euler steps, no site given), each watched `watch_seconds` WHOLE: nothing ends an episode, neither a fall
-/// nor the deviation end, since a body that gets up leaves every reference it began from. A rollout STANDS where its
-/// head holds `stand_share` of the clip's highest head for `stand_hold_seconds`, on the floor (`floor_reach`).
+/// free (`Recipe.rise_steps`, no site given), each watched `watch_seconds` WHOLE: nothing ends an episode, neither a
+/// fall nor the deviation end, since a body that gets up leaves every reference it began from. A rollout STANDS where
+/// its head holds `stand_share` of the clip's highest head for `stand_hold_seconds`, on the floor (`floor_reach`).
 /// `rollouts`: what `--judge-saved` plays (a run plays its recipe's `getup_rollouts`); `kept_rollouts` of them kept to
 /// be watched.
 pub const GetUpProbe = struct {
@@ -834,6 +886,8 @@ pub const SteeringReading = struct {
     /// The speed asked, in m/s, but for the stop.
     speed: f32,
     fell: u32 = 0,
+    /// How long a rollout stayed up, on average: to its fall, or the last leg's end.
+    seconds_up: f32 = 0,
     legs: [SteeringProbe.legs.len]LegReading = @splat(.{}),
 
     /// A LEG's SUMS over the decisions read: the velocity along the way asked, across it, and how far from it the
@@ -968,14 +1022,17 @@ pub const RolloutPlay = struct {
     pub const five_steps: RolloutPlay = .{ .steps = generation_sampler_steps };
     /// What G2's coverage is read against: one Euler step from the noise, untold.
     pub const one_step: RolloutPlay = .{ .steps = 1 };
-    /// G2's push: the five Euler steps, each rollout pushed.
-    pub const five_steps_pushed: RolloutPlay = .{ .steps = generation_sampler_steps, .pushed = true };
+    /// G2's push: each rollout pushed, played in as many steps as a user plays him in (`Recipe.play_steps`) - G2's
+    /// five Euler steps by default.
+    pub fn pushedIn(steps: u32) RolloutPlay {
+        return .{ .steps = steps, .pushed = true };
+    }
 };
 
 /// G2's THREE NUMBERS (`archive/robotgpu_plan_v8.md` section 1; v9's B4b): of the rollouts played in five Euler steps
 /// (`RolloutPlay.five_steps`), the share that never fell (G2: 0.9 or more); their poses' coverage of the clips' over
 /// the one-step sampler's (`RolloutPlay.one_step`), each the mean over the plays read (G2: 2 or more); and of the
-/// pushed ones (`RolloutPlay.five_steps_pushed`), the share that stayed up (G2: 0.8 or more). Any other play - the
+/// pushed ones (`RolloutPlay.pushedIn`), the share that stayed up (G2: 0.8 or more). Any other play - the
 /// shortcut's sampler - counts in none.
 pub const G2Reading = struct {
     rollouts: u32 = 0,
@@ -991,7 +1048,7 @@ pub const G2Reading = struct {
     pub fn add(reading: *G2Reading, play: RolloutPlay, judged: GenerationRollouts) void {
         const is_g2_own: bool = std.meta.eql(play, RolloutPlay.five_steps);
         const is_one_step: bool = std.meta.eql(play, RolloutPlay.one_step);
-        const is_pushed: bool = std.meta.eql(play, RolloutPlay.five_steps_pushed);
+        const is_pushed: bool = std.meta.eql(play, RolloutPlay.pushedIn(play.steps));
         if (is_g2_own) {
             reading.rollouts += judged.rollouts;
             reading.never_fell += judged.rollouts - judged.fell;
@@ -2093,9 +2150,7 @@ pub fn Run(comptime M: type) type {
             const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
                 return error.PoseBodiesMissing;
             };
-            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
-            settings.sampler.steps = play.steps;
+            var settings: learner.ActorSettings = self.playedSettings(play.steps);
             settings.sampler.tells_jump = play.tells_jump;
             settings.orders = try self.ordersOf(arena, rollouts, .dance);
             const probe: G2Probe = g2_probe;
@@ -2213,6 +2268,22 @@ pub fn Run(comptime M: type) type {
             return judged;
         }
 
+        /// HOW THE POLICY IS JUDGED AS A PLAYER's (`judgeGenerationRollouts`, `playGetUps`, `judgeSteering`): from
+        /// noise in `steps` Euler steps, no site given - in one step from as much of the noise as it rehearsed one
+        /// from (`learner.Rehearsal.one_step_noise`), where it rehearsed.
+        pub fn playedSettings(self: *const Self, steps: u32) learner.ActorSettings {
+            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
+            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
+            settings.sampler.steps = steps;
+            settings.sampler.tells_jump = false;
+            const rehearsal: learner.Rehearsal = self.recipe.rehearsal;
+            const rehearsed_one: bool = rehearsal.share > 0 and rehearsal.one_step_share > 0;
+            if (steps == 1 and rehearsed_one) {
+                settings.noise_share = rehearsal.one_step_noise;
+            }
+            return settings;
+        }
+
         /// `count` CHARACTERS ORDERED `style` and no path - a button's order - where the run's policy reads orders;
         /// none where it does not. Memory: `arena`'s.
         fn ordersOf(
@@ -2229,8 +2300,9 @@ pub fn Run(comptime M: type) type {
             return .{ .given = orders };
         }
 
-        /// STEERED FROM NOISE (`Recipe.steering_rollouts`; `SteeringProbe`): the policy's slow average from noise, no
-        /// site given, ordered to travel along the path each character's own stick leads (`dynaflow.Steering`) - the
+        /// STEERED FROM NOISE (`Recipe.steering_rollouts`; `SteeringProbe`): the policy's slow average from noise in
+        /// `Recipe.play_steps`, no site given, ordered to travel along the path each character's own stick leads
+        /// (`dynaflow.Steering`) - the
         /// first straight out, the characters' ways all round the circle, at `speed` - then turned a quarter left, a
         /// quarter right and about, and stopped, a leg each. From the standing pose G2 starts at, the reference held
         /// there: a fall is judged against standing. Each leg read once the turn is taken up: the velocity along the
@@ -2247,8 +2319,7 @@ pub fn Run(comptime M: type) type {
             const probe: SteeringProbe = .{};
             const orders: []dynaflow.Order = try arena.alloc(dynaflow.Order, rollouts);
             @memset(orders, .{ .style = .travel });
-            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
+            var settings: learner.ActorSettings = self.playedSettings(self.recipe.play_steps);
             settings.orders = .{ .given = orders };
             const start_clip: *const dance.Clip = clips[0];
             var options: track.Fleet.Options = self.judge_options;
@@ -2298,6 +2369,9 @@ pub fn Run(comptime M: type) type {
                 }
                 const every_episode_over: bool = judging.advance(chunk_actor.actor(), 1);
                 for (watching, fleet.dones[0..rollouts]) |*is_watched, done| {
+                    if (is_watched.*) {
+                        reading.seconds_up += seconds_a_decision / _f32(rollouts);
+                    }
                     is_watched.* = is_watched.* and !done;
                 }
                 if (every_episode_over) {
@@ -2317,10 +2391,11 @@ pub fn Run(comptime M: type) type {
         }
 
         /// A GET-UP PROBE PLAYED (`judgeGetUps`, `judgeGetUpsFromFalls`): the policy's slow average from noise - t0 =
-        /// 0, five Euler steps, every site masked - played by `rollouts` characters at once from `starts`, each drawing
-        /// its own noise, the reference held where it began and NOTHING ENDING AN EPISODE but a body whose numbers
-        /// break (`neverEnding`, put on the judged fleet once it is made): each watched `GetUpProbe.watch_seconds`
-        /// whole. A rollout STANDS where its head holds the stand height - the probe's share of `starts.highest_head` -
+        /// 0, `Recipe.rise_steps` Euler steps, every site masked - played by `rollouts` characters at once from
+        /// `starts`, each drawing its own noise, the reference held where it began and NOTHING ENDING AN EPISODE but a
+        /// body whose numbers break (`neverEnding`, put on the judged fleet once it is made): each watched
+        /// `GetUpProbe.watch_seconds` whole. A rollout STANDS where its head holds the stand height - the probe's
+        /// share of `starts.highest_head` -
         /// for the hold, on the floor (`GetUpProbe.floor_reach`); read: how many, how soon, how far apart they stood,
         /// which ended early and why, and every watched pose against `clips`' poses pooled; `search` said with them.
         /// Null where the task names no head. Memory: the judge's fleet in `gpa`, freed; the rest in `arena`.
@@ -2336,10 +2411,7 @@ pub fn Run(comptime M: type) type {
             const pose_bodies: dynaflow.PoseBodies = dynaflow.PoseBodies.find(self.judge_options.body_names) orelse {
                 return error.PoseBodiesMissing;
             };
-            const tracking: learner.ActorSettings = actorSettings(self.recipe, self.chunk_learner.options);
-            var settings: learner.ActorSettings = generationSettingsOf(tracking, dynaflow.no_site);
-            settings.sampler.steps = RolloutPlay.five_steps.steps;
-            settings.sampler.tells_jump = false;
+            var settings: learner.ActorSettings = self.playedSettings(self.recipe.rise_steps);
             settings.orders = try self.ordersOf(arena, rollouts, .rise);
             const probe: GetUpProbe = getup_probe;
             var options: track.Fleet.Options = self.getUpOptions();

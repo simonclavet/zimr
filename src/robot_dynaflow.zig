@@ -767,6 +767,14 @@ pub const Path = [path_times.len]PathPoint;
 pub const Order = struct {
     style: ?Style = null,
     path: ?Path = null,
+
+    /// THE ORDER AS A PLAYER GIVES ONE (`robot_lab`'s steered show): a path goes with travel alone - who dances, rises
+    /// or lies is told no way.
+    pub fn asPlayed(order: Order) Order {
+        const travels: bool = if (order.style) |style| style == .travel else false;
+        const played: Order = .{ .style = order.style, .path = if (travels) order.path else null };
+        return played;
+    }
 };
 
 /// The numbers a path's point gives (`orderInto`): its place and the direction it faces, two each.

@@ -14854,8 +14854,15 @@ pub const ChunkShow = struct {
         velocity: Vec = vec_zero,
         /// Whether to dance while no velocity is asked.
         dances: bool = false,
-        /// How much of the noise his chunks begin from (`dynaflow_learner.ActorSettings.noise_share`).
+        /// HOW HE PLAYS IT: how much of the noise his chunks begin from (`dynaflow_learner.ActorSettings.noise_share`),
+        /// and in how many Euler steps each is made (`dynaflow_learner.SamplerSettings.steps`) - G2's by default. In
+        /// one, from a quarter of the noise, as he rehearsed it (`dynaflow_learner.Rehearsal`): the motion's middle.
         noise_share: f32 = 1,
+        steps: u32 = dynaflow_trainer.generation_sampler_steps,
+        /// The same two while he is DOWN: the middle of every way up is to lie there, so he chooses one - the whole
+        /// noise, looked at five times.
+        rise_noise_share: f32 = 1,
+        rise_steps: u32 = dynaflow_trainer.generation_sampler_steps,
     };
 
     /// HOW A CHARACTER THAT OBEYS IS WATCHED (`Episodes.ordered`): down with its root under `down_height`, and up
@@ -15079,7 +15086,11 @@ pub const ChunkShow = struct {
                 return;
             }
         }
-        show.chunk_actor.settings.noise_share = show.wish.noise_share;
+        const steps: u32 = if (show.is_rising) show.wish.rise_steps else show.wish.steps;
+        show.chunk_actor.settings.noise_share =
+            if (show.is_rising) show.wish.rise_noise_share else show.wish.noise_share;
+        show.chunk_actor.settings.sampler.steps = steps;
+        show.chunk_actor.sampler.settings.steps = steps;
         const asked: Vec = show.wish.velocity;
         show.steering.advance(asked, show.decision_seconds);
         const heading_rad: f32 = robot_track.rootHeadingRad(data.body_orientations[fleet.root], fleet.root_facing);
