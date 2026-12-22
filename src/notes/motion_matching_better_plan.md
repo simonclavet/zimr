@@ -71,6 +71,11 @@ What the takes hold: their joints turn with an acceleration of 8.9 rad/s2 (walk1
   run's sharpest joints turn as sharply as the capture's own (99 in 100 under 55 rad/s2; 71 on the lines). The curve is
   in, for flomo's rows too: at a row it is that row.
 
+- **F32. THE LEG IK IS NOT NOTHING WHERE A FOOT IS IN ITS PLACE ALREADY.** It keeps the pose's own knee plane only
+  where the knee is well bent (on Geno about 30 to 150 degrees) and leans to the foot's plane elsewhere: flomo's way,
+  left as it is. So a stretch that was to be the capture's own was not, in the legs; and a toe held where somebody had
+  stood pulled at the leg of a body falling away from it (Alex: a knee at 650 to 1,330 m/s2 on the way down).
+
 ## 3. The brainstorm
 
 MEASURED ON THE COURSE, each alone, on top of the exact drag:
@@ -176,7 +181,8 @@ EVERY IDEA, AND WHAT BECOMES OF IT
   the last frame is held or the search takes over. How much is left can be asked; another stretch can take its place, or
   the search, at any step. While one plays, THE VIRTUAL CONTROL RIDES ON THE MOTION, at the motion's own place, speed
   and facing: the search then takes over from the speed the character has, not from the one the stick had asked for
-  before he lay down.
+  before he lay down. THE FEET ARE THE CAPTURE's OWN: a toe that was held is let go as the stretch begins and brought
+  to its place in 0.35 s, and the leg IK is eased out over the same time, and in again after the stretch (F32).
 
 4.7 THE FOOT THAT STEPS. Today a toe left 0.18 m behind slides after its place for 0.35 s. It will lift instead: along
   an arc, as high as the distance asks and never under 4 cm - Geno's sole is a box, and has to clear the floor - landing
@@ -279,6 +285,14 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 12:21 to 13:28: PIECE 4 BUILT, the stretches (4.6). A stretch of the run, blended in over a walk, is the
+  capture: every joint within 5e-7 rad and the root within 1.2e-7 m once it has come in, no search made, and the search
+  that follows starts from the run's speed though the stick asked to stand. Held at its last frame it stands still for
+  as long as it is let. Alex's trial with 64 characters that lie down, get up, run and dance asked for one thing more,
+  the feet (F32): begun in a walk with a toe 0.23 m behind, a stretch now moves a toe at 1.75 m/s at most and turns a
+  leg's joint at 3.4 rad/s, where putting them there at once made 13.8 m/s and 20.9 rad/s. The bench is piece 2's to
+  the last digit. 23 mutations, 22 caught; the last, a standing cursor's difference of toe speeds, changes nothing
+  while no other cursor plays.
 - Dec 22, 12:21 to 13:26: PIECE 3 BUILT, the tables (4.5). Four to a database. A table is what its takes alone would
   have made, scales and tree, to the bit. `addTakes` takes many with one rebuild, and after an error none is added and
   each is still the caller's. A table that holds nothing answers nothing, and the character plays on. The motion is
