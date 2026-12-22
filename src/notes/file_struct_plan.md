@@ -291,8 +291,9 @@ and `test_font_render.zig`); the late-branch merge both ways; the revert.
     byte-identical.
   - Not done again after the merge: the 45 pages' pictures. No Linux machine has built this branch: the Linux programs
     were compiled on Windows.
-- Dec 22: **two faults of main met on the way, each fixed in a commit of its own.** 054faa42: Windows could not start the
-  linter over the tree any more, 907 file names being longer than a command line may be; it takes a list now. 612520b7:
-  the editor configs lacked cubyz, so `tripwires` was red.
+- Dec 22: **two faults of main met on the way, each fixed in a commit of its own.** 054faa42: Windows could not start
+  the linter over the tree any more, 907 file names being longer than a command line may be; it takes a list now.
+  612520b7: the editor configs lacked cubyz, so `tripwires` was red.
 - Dec 22: `z.ui`'s `Gl` reads `...` in the cheatsheet because its value was exactly the page's 72 characters and is 80
-  now: left so. `files.html` had not been regenerated since Oct 25: most of its difference is two months of others' files.
+  now: left so. `files.html` had not been regenerated since Oct 25: most of its difference is two months of others'
+  files.
