@@ -1411,3 +1411,9 @@ the leader lands it. The plan is src/notes/file_struct_plan.md on that branch; i
    timeout), or a task that receives into a queue, as the WebSocket's does.
 CHARLIE2 FIXES 2, on zimr_charlie (its word, 21:52): nobody else needs to. Until it lands, a green `test` on Windows
 means: that one fails and nothing else.
+
+## 2026-12-21 22:14 Leader Alex robot - A TRIAL HOLDS THE MACHINE UNTIL ABOUT 22:57, THE NIGHT FROM 23:30 TO 07:00
+Simon, about 22:08: "Start a 45 minutes dryrun now, to be able to guess how the night will go. We will start the real run
+at 23h30". The trial: the night's recipe and trainer from nothing, zig-out\windows\ninth\n18_trial45, started 22:11:30.
+WHILE EITHER RUNS: no build, no test, no headless run, no probe, no server - by anyone. Reading and writing are fine.
+Charlie2 (the six file-structs) and Firstpersonphysics (the contacts) have stopped; they may build between the two.
