@@ -11,6 +11,7 @@ const voxel = @import("voxel.zig");
 const items = @import("items.zig");
 const terrain = @import("terrain.zig");
 const world_sim = @import("world_sim.zig");
+const meshing = @import("meshing.zig");
 
 const Allocator = std.mem.Allocator;
 const Color = zm.Color;
@@ -74,6 +75,7 @@ pub const ClientSettings = struct {
     resolution_scale: f32 = 1.0,
     ui_preset: Preset = .game_voxel,
     use_9slice_skin: bool = true,
+    bloom_enabled: bool = true,
     crosshair_style: CrosshairStyle = .plus,
     day_cycle_speed: f32 = 1.0,
     master_volume: f32 = 0.80,
@@ -121,6 +123,7 @@ pub const LiveWorldView = struct {
     blocks: ?*const voxel.BlockRegistry = null,
     items_reg: ?*const items.ItemRegistry = null,
     recipes: ?*const items.RecipeBook = null,
+    block_icon_tex_id: u32 = 0,
     caps: z.wgpu.DeviceCapabilities = .{},
     fps: f32 = 60.0,
     frame_ms: f32 = 16.67,
@@ -137,6 +140,7 @@ pub const LiveWorldView = struct {
     entity_boxes_drawn: u32 = 0,
     using_gpu_indirect: bool = false,
     using_dual_source: bool = false,
+    bloom_active: bool = true,
     eye_in_water: bool = false,
     player_world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     floating_origin: [3]i32 = .{ 0, 0, 0 },
@@ -1073,6 +1077,7 @@ fn drawSettingsScreen(u: Ui, state: *UiState, sw: f32, sh: f32) void {
                 .fmt = "{d:.1}x",
             });
             _ = u.checkbox("Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
+            _ = u.checkbox("HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
 
             const preset_label: []const u8 = if (state.settings.ui_preset == .game_voxel)
                 "Theme: Game Voxel"
@@ -1139,6 +1144,34 @@ fn drawSettingsScreen(u: Ui, state: *UiState, sw: f32, sh: f32) void {
             state.screen = state.return_screen;
         }
     }
+}
+
+const BakedIconUv = struct {
+    tex_id: u32 = 0,
+    uv0: Vec2 = .{ 0.0, 0.0 },
+    uv1: Vec2 = .{ 1.0, 1.0 },
+};
+
+fn bakedIconForStack(
+    view: LiveWorldView,
+    stack: items.ItemStack,
+) BakedIconUv {
+    if (view.block_icon_tex_id == 0) {
+        return .{};
+    }
+    const blocks: *const voxel.BlockRegistry = view.blocks orelse return .{};
+    const item_reg: *const items.ItemRegistry = view.items_reg orelse return .{};
+    const slot: meshing.ItemIconSlot = meshing.iconSlotForStack(blocks, item_reg, stack) orelse return .{};
+    const idx: u32 = @backingInt(slot);
+    const col: f32 = _f32(idx % meshing.ItemIconSlot.atlas_cols);
+    const row: f32 = _f32(idx / meshing.ItemIconSlot.atlas_cols);
+    const inv_cols: f32 = 1.0 / _f32(meshing.ItemIconSlot.atlas_cols);
+    const inv_rows: f32 = 1.0 / _f32(meshing.ItemIconSlot.atlas_rows);
+    return .{
+        .tex_id = view.block_icon_tex_id,
+        .uv0 = .{ col * inv_cols, row * inv_rows },
+        .uv1 = .{ (col + 1.0) * inv_cols, (row + 1.0) * inv_rows },
+    };
 }
 
 fn activePlayerInventory(view: LiveWorldView) ?*items.Inventory {
@@ -1308,6 +1341,7 @@ fn drawInGameHud(
             const slot_id: []const u8 = bufPrint(&id_buf, "hb_{d}", .{slot_idx}) catch "hb";
             var tip_buf: [96]u8 = undefined;
             var vis: ItemVisual = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 }, .code = "" };
+            var icon: BakedIconUv = .{};
             var count: u32 = 0;
             var durability: f32 = -1.0;
             var tooltip: []const u8 = "";
@@ -1317,6 +1351,7 @@ fn drawInGameHud(
                     if (slot_idx < inv.slots.len) {
                         const stack: items.ItemStack = inv.slots[slot_idx];
                         vis = visualForItemStack(stack, reg);
+                        icon = bakedIconForStack(view, stack);
                         count = stack.count;
                         tooltip = formatItemTooltip(stack, reg, &tip_buf);
                         if (stack.payload == .procedural_tool) {
@@ -1329,8 +1364,11 @@ fn drawInGameHud(
 
             const ev: ItemSlotEvent = u.itemSlot(slot_id, .{
                 .size = slot_size,
+                .tex_id = icon.tex_id,
+                .uv0 = icon.uv0,
+                .uv1 = icon.uv1,
                 .fallback_color = vis.color,
-                .fallback_label = vis.code,
+                .fallback_label = if (icon.tex_id != 0) "" else vis.code,
                 .count = count,
                 .durability = durability,
                 .selected = slot_idx == state.selected_hotbar_slot,
@@ -1448,6 +1486,7 @@ fn drawPauseModal(u: Ui, state: *UiState, sw: f32, sh: f32) UiAction {
 fn drawInteractiveInventorySlot(
     u: Ui,
     state: *UiState,
+    view: LiveWorldView,
     inv: *items.Inventory,
     item_reg: *const items.ItemRegistry,
     slot_idx: usize,
@@ -1459,6 +1498,7 @@ fn drawInteractiveInventorySlot(
     }
     const stack: items.ItemStack = inv.slots[slot_idx];
     const vis: ItemVisual = visualForItemStack(stack, item_reg);
+    const icon: BakedIconUv = bakedIconForStack(view, stack);
     var id_buf: [24]u8 = undefined;
     const slot_id: []const u8 = bufPrint(&id_buf, "inv_{d}", .{slot_idx}) catch "inv";
     var tip_buf: [96]u8 = undefined;
@@ -1471,8 +1511,11 @@ fn drawInteractiveInventorySlot(
 
     const ev: ItemSlotEvent = u.itemSlot(slot_id, .{
         .size = slot_px,
+        .tex_id = icon.tex_id,
+        .uv0 = icon.uv0,
+        .uv1 = icon.uv1,
         .fallback_color = vis.color,
-        .fallback_label = vis.code,
+        .fallback_label = if (icon.tex_id != 0) "" else vis.code,
         .count = stack.count,
         .durability = durability,
         .selected = selected,
@@ -1544,7 +1587,7 @@ fn drawInventoryModal(
                         u.sameLine(.{});
                     }
                     const slot_idx: usize = 9 + row * 9 + col;
-                    drawInteractiveInventorySlot(u, state, inv, item_reg, slot_idx, slot_px, false);
+                    drawInteractiveInventorySlot(u, state, view, inv, item_reg, slot_idx, slot_px, false);
                 }
             }
             u.separator();
@@ -1556,6 +1599,7 @@ fn drawInventoryModal(
                 drawInteractiveInventorySlot(
                     u,
                     state,
+                    view,
                     inv,
                     item_reg,
                     hcol,
@@ -1627,7 +1671,7 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
     if (u.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
         .offset = .{ 16, 112 },
-        .size = .{ 520, 256 },
+        .size = .{ 540, 256 },
         .show_background = true,
     })) |h| {
         defer h.close();
@@ -1639,10 +1683,10 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
             state.settings.render_distance,
             state.settings.fov_degrees,
         }) catch "FPS");
-        var l2: [128]u8 = undefined;
-        u.richText(bufPrint(&l2, "GPU: layers={d} water={s} indirect={s}", .{
-            view.caps.max_texture_array_layers,
+        var l2: [144]u8 = undefined;
+        u.richText(bufPrint(&l2, "GPU: water={s} bloom={s} indirect={s}", .{
             if (view.using_dual_source) "dual-src" else "alpha",
+            if (view.bloom_active) "rgba16f" else "off",
             if (view.using_gpu_indirect) "gpu-compute" else "cpu-twin",
         }) catch "GPU");
         var l3: [144]u8 = undefined;

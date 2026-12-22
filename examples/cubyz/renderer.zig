@@ -36,6 +36,9 @@ const sky_vs_io = @import("cubyz_sky_dome_vs_io");
 const sky_fs_io = @import("cubyz_sky_dome_fs_io");
 const sel_vs_io = @import("cubyz_block_selection_vs_io");
 const sel_fs_io = @import("cubyz_block_selection_fs_io");
+const hdr_bright_fs_io = @import("cubyz_hdr_bloom_bright_fs_io");
+const hdr_blur_fs_io = @import("cubyz_hdr_bloom_blur_fs_io");
+const hdr_comp_fs_io = @import("cubyz_hdr_composite_fs_io");
 
 const chunk_vs_wgsl = @embedFile("chunk_opaque_vs.wgsl");
 const chunk_fs_wgsl = @embedFile("chunk_opaque_fs.wgsl");
@@ -47,6 +50,10 @@ const sky_vs_wgsl = @embedFile("sky_dome_vs.wgsl");
 const sky_fs_wgsl = @embedFile("sky_dome_fs.wgsl");
 const sel_vs_wgsl = @embedFile("block_selection_vs.wgsl");
 const sel_fs_wgsl = @embedFile("block_selection_fs.wgsl");
+const hdr_vs_wgsl = @embedFile("hdr_fullscreen_vs.wgsl");
+const hdr_bright_fs_wgsl = @embedFile("hdr_bloom_bright_fs.wgsl");
+const hdr_blur_fs_wgsl = @embedFile("hdr_bloom_blur_fs.wgsl");
+const hdr_comp_fs_wgsl = @embedFile("hdr_composite_fs.wgsl");
 const cull_wgsl = @embedFile("buildChunkIndirectDraws_wgsl");
 
 const Allocator = std.mem.Allocator;
@@ -71,8 +78,11 @@ const perspectiveFovRh = zm.perspectiveFovRh;
 const pi = zm.pi;
 const sinRad = zm.sinRad;
 const tanRad = zm.tanRad;
+const trunci = zm.trunci;
 const vec = zm.vec;
 const vec4 = zm.vec4;
+const _u32 = zm._u32;
+const _usize = zm._usize;
 
 /// Default GPU face arena capacity: 1,125,000 faces * 8 bytes = 9,000,000 bytes (~8.58 MiB).
 pub const default_face_arena_capacity: u32 = 1_125_000;
@@ -470,6 +480,389 @@ pub const BlockTextureArray = struct {
     }
 };
 
+/// 512x256 (8x4 grid of 64x64) 3D isometric pixel-art block & item icon atlas baked once from
+/// `BlockTextureArray` layers and registered with `f.gl` for `game_ui.zig`'s hotbar & inventory.
+pub const BlockIconBaker = struct {
+    pub const tile_px: u32 = 64;
+    pub const width: u32 = meshing.ItemIconSlot.atlas_cols * tile_px;
+    pub const height: u32 = meshing.ItemIconSlot.atlas_rows * tile_px;
+
+    texture: z.WgpuTexture,
+    tex_id: u32,
+
+    fn putTilePx(
+        atlas: []u8,
+        slot: meshing.ItemIconSlot,
+        x: u32,
+        y: u32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) void {
+        if (x >= tile_px or y >= tile_px) {
+            return;
+        }
+        const slot_idx: u32 = @backingInt(slot);
+        const gx: u32 = (slot_idx % meshing.ItemIconSlot.atlas_cols) * tile_px + x;
+        const gy: u32 = (slot_idx / meshing.ItemIconSlot.atlas_cols) * tile_px + y;
+        const idx: usize = (@as(usize, gy) * @as(usize, width) + @as(usize, gx)) * 4;
+        atlas[idx + 0] = r;
+        atlas[idx + 1] = g;
+        atlas[idx + 2] = b;
+        atlas[idx + 3] = a;
+    }
+
+    fn getTileAlpha(atlas: []const u8, slot: meshing.ItemIconSlot, x: i32, y: i32) u8 {
+        if (x < 0 or y < 0 or x >= @as(i32, tile_px) or y >= @as(i32, tile_px)) {
+            return 0;
+        }
+        const slot_idx: u32 = @backingInt(slot);
+        const gx: u32 = (slot_idx % meshing.ItemIconSlot.atlas_cols) * tile_px + _u32(x);
+        const gy: u32 = (slot_idx / meshing.ItemIconSlot.atlas_cols) * tile_px + _u32(y);
+        const idx: usize = (@as(usize, gy) * @as(usize, width) + @as(usize, gx)) * 4;
+        return atlas[idx + 3];
+    }
+
+    fn addCrispOutline(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        var mask: [tile_px * tile_px]bool = @splat(false);
+        var y: i32 = 0;
+        while (y < @as(i32, tile_px)) : (y += 1) {
+            var x: i32 = 0;
+            while (x < @as(i32, tile_px)) : (x += 1) {
+                if (getTileAlpha(atlas, slot, x, y) >= 40) {
+                    continue;
+                }
+                const touches: bool = getTileAlpha(atlas, slot, x - 1, y) >= 40 or
+                    getTileAlpha(atlas, slot, x + 1, y) >= 40 or
+                    getTileAlpha(atlas, slot, x, y - 1) >= 40 or
+                    getTileAlpha(atlas, slot, x, y + 1) >= 40;
+                if (touches) {
+                    mask[_usize(y) * tile_px + _usize(x)] = true;
+                }
+            }
+        }
+        var py: u32 = 0;
+        while (py < tile_px) : (py += 1) {
+            var px: u32 = 0;
+            while (px < tile_px) : (px += 1) {
+                if (mask[@as(usize, py) * tile_px + @as(usize, px)]) {
+                    putTilePx(atlas, slot, px, py, 14, 18, 24, 232);
+                }
+            }
+        }
+    }
+
+    fn scaleChannel(v: u8, mult: f32) u8 {
+        const fval: f32 = _f32(v) * mult;
+        const clamped: f32 = clamp01(fval / 255.0) * 255.0;
+        return @trunc(clamped);
+    }
+
+    fn sampleLayer(
+        layers: *const [BlockTextureArray.layer_count][1024]u8,
+        layer: meshing.BlockTextureLayer,
+        u: f32,
+        v: f32,
+    ) [4]u8 {
+        const tx: u32 = @min(trunci(u32, clamp01(u) * 15.99), 15);
+        const ty: u32 = @min(trunci(u32, clamp01(v) * 15.99), 15);
+        const idx: usize = (@as(usize, ty) * 16 + @as(usize, tx)) * 4;
+        const src: *const [1024]u8 = &layers[@backingInt(layer)];
+        return .{ src[idx + 0], src[idx + 1], src[idx + 2], src[idx + 3] };
+    }
+
+    /// Render a mathematically exact gap-free 3D isometric lit voxel cube into `slot`.
+    fn bakeIsometricCube(
+        atlas: []u8,
+        layers: *const [BlockTextureArray.layer_count][1024]u8,
+        slot: meshing.ItemIconSlot,
+        top_layer: meshing.BlockTextureLayer,
+        side_layer: meshing.BlockTextureLayer,
+        top_tint: [3]f32,
+        side_tint: [3]f32,
+    ) void {
+        const cx: f32 = 32.0;
+        const cy: f32 = 32.0;
+        const hx: f32 = 22.0;
+        const hy: f32 = 12.0;
+        const vh: f32 = 24.0;
+
+        var py: u32 = 0;
+        while (py < tile_px) : (py += 1) {
+            const fy: f32 = _f32(py) + 0.5;
+            var px: u32 = 0;
+            while (px < tile_px) : (px += 1) {
+                const fx: f32 = _f32(px) + 0.5;
+
+                // 1. Top diamond face (`z = +1`).
+                const rx: f32 = (fx - cx) / hx;
+                const ry: f32 = (fy - (cy - hy * 2.0)) / hy;
+                const tu: f32 = (ry + rx) * 0.5;
+                const tv: f32 = (ry - rx) * 0.5;
+                if (tu >= 0.0 and tu <= 1.0 and tv >= 0.0 and tv <= 1.0) {
+                    const texel: [4]u8 = sampleLayer(layers, top_layer, tu, tv);
+                    putTilePx(
+                        atlas,
+                        slot,
+                        px,
+                        py,
+                        scaleChannel(texel[0], top_tint[0] * 1.06),
+                        scaleChannel(texel[1], top_tint[1] * 1.06),
+                        scaleChannel(texel[2], top_tint[2] * 1.06),
+                        @max(texel[3], 185),
+                    );
+                    continue;
+                }
+
+                // 2. Left front face (`x` from `cx - hx` to `cx`).
+                if (fx >= cx - hx and fx < cx) {
+                    const lu: f32 = (fx - (cx - hx)) / hx;
+                    const edge_y: f32 = (cy - hy) + lu * hy;
+                    const lv: f32 = (fy - edge_y) / vh;
+                    if (lv >= 0.0 and lv <= 1.0) {
+                        const texel: [4]u8 = sampleLayer(layers, side_layer, lu, lv);
+                        putTilePx(
+                            atlas,
+                            slot,
+                            px,
+                            py,
+                            scaleChannel(texel[0], side_tint[0] * 0.84),
+                            scaleChannel(texel[1], side_tint[1] * 0.84),
+                            scaleChannel(texel[2], side_tint[2] * 0.84),
+                            @max(texel[3], 185),
+                        );
+                        continue;
+                    }
+                }
+
+                // 3. Right front face (`x` from `cx` to `cx + hx`).
+                if (fx >= cx and fx <= cx + hx) {
+                    const ru: f32 = (fx - cx) / hx;
+                    const edge_y: f32 = cy - ru * hy;
+                    const rv: f32 = (fy - edge_y) / vh;
+                    if (rv >= 0.0 and rv <= 1.0) {
+                        const texel: [4]u8 = sampleLayer(layers, side_layer, ru, rv);
+                        putTilePx(
+                            atlas,
+                            slot,
+                            px,
+                            py,
+                            scaleChannel(texel[0], side_tint[0] * 0.62),
+                            scaleChannel(texel[1], side_tint[1] * 0.62),
+                            scaleChannel(texel[2], side_tint[2] * 0.62),
+                            @max(texel[3], 185),
+                        );
+                    }
+                }
+            }
+        }
+        addCrispOutline(atlas, slot);
+    }
+
+    fn fillRect(
+        atlas: []u8,
+        slot: meshing.ItemIconSlot,
+        x0: u32,
+        y0: u32,
+        w: u32,
+        h: u32,
+        col: [4]u8,
+    ) void {
+        var dy: u32 = 0;
+        while (dy < h) : (dy += 1) {
+            var dx: u32 = 0;
+            while (dx < w) : (dx += 1) {
+                putTilePx(atlas, slot, x0 + dx, y0 + dy, col[0], col[1], col[2], col[3]);
+            }
+        }
+    }
+
+    fn bakeTorchIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        // Warm subtle radial glow behind flame tip.
+        var py: u32 = 6;
+        while (py < 34) : (py += 1) {
+            var px: u32 = 18;
+            while (px < 46) : (px += 1) {
+                const dx: f32 = _f32(px) - 32.0;
+                const dy: f32 = _f32(py) - 18.0;
+                const d: f32 = @sqrt(dx * dx + dy * dy);
+                if (d < 13.0) {
+                    const a: u8 = @trunc(clamp01(1.0 - d / 13.0) * 110.0);
+                    putTilePx(atlas, slot, px, py, 255, 190, 64, a);
+                }
+            }
+        }
+        fillRect(atlas, slot, 27, 24, 10, 32, .{ 132, 88, 46, 255 });
+        fillRect(atlas, slot, 27, 24, 4, 32, .{ 164, 114, 62, 255 });
+        fillRect(atlas, slot, 34, 24, 3, 32, .{ 96, 62, 32, 255 });
+        fillRect(atlas, slot, 25, 13, 14, 13, .{ 255, 152, 36, 255 });
+        fillRect(atlas, slot, 27, 15, 10, 10, .{ 255, 224, 82, 255 });
+        fillRect(atlas, slot, 29, 17, 6, 6, .{ 255, 252, 214, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    fn bakeFenceIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        // Twin oak posts + horizontal slats with bevel highlights.
+        fillRect(atlas, slot, 14, 14, 11, 38, .{ 154, 112, 66, 255 });
+        fillRect(atlas, slot, 14, 14, 4, 38, .{ 186, 142, 88, 255 });
+        fillRect(atlas, slot, 39, 14, 11, 38, .{ 138, 98, 56, 255 });
+        fillRect(atlas, slot, 39, 14, 4, 38, .{ 172, 128, 76, 255 });
+        fillRect(atlas, slot, 10, 22, 44, 7, .{ 176, 132, 80, 255 });
+        fillRect(atlas, slot, 10, 36, 44, 7, .{ 162, 120, 72, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    fn bakePickaxeIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        // Classic 45-degree forged pickaxe: oak shaft, gold collar, curved twin-tip steel head.
+        var step: u32 = 0;
+        while (step < 34) : (step += 1) {
+            const sx: u32 = 12 + step;
+            const sy: u32 = 48 - step;
+            fillRect(atlas, slot, sx, sy, 6, 6, .{ 138, 94, 48, 255 });
+            fillRect(atlas, slot, sx, sy, 3, 3, .{ 176, 126, 70, 255 });
+        }
+        // Forged gold guard collar at head junction.
+        fillRect(atlas, slot, 38, 16, 10, 10, .{ 238, 194, 62, 255 });
+        fillRect(atlas, slot, 38, 16, 5, 5, .{ 255, 230, 128, 255 });
+        // Curved steel pickaxe head arch from upper-left to lower-right.
+        const head_pts = [_][2]u32{
+            .{ 16, 12 },
+            .{ 21, 10 },
+            .{ 27, 9 },
+            .{ 33, 10 },
+            .{ 39, 12 },
+            .{ 44, 16 },
+            .{ 48, 21 },
+            .{ 51, 27 },
+            .{ 52, 33 },
+            .{ 51, 39 },
+            .{ 49, 45 },
+        };
+        for (head_pts, 0..) |pt, idx| {
+            const is_tip: bool = idx == 0 or idx == head_pts.len - 1;
+            const sz: u32 = if (is_tip) 6 else 8;
+            fillRect(atlas, slot, pt[0], pt[1], sz, sz, .{ 176, 190, 210, 255 });
+            fillRect(atlas, slot, pt[0], pt[1], sz - 3, sz - 3, .{ 228, 238, 250, 255 });
+        }
+        addCrispOutline(atlas, slot);
+    }
+
+    fn bakeIngotIcon(
+        atlas: []u8,
+        slot: meshing.ItemIconSlot,
+        hi: [3]u8,
+        mid: [3]u8,
+        lo: [3]u8,
+    ) void {
+        var py: u32 = 20;
+        while (py < 46) : (py += 1) {
+            var px: u32 = 10;
+            while (px < 54) : (px += 1) {
+                const skew: i32 = _i32(px) - _i32(py / 2);
+                const inside: bool = skew >= 0 and skew <= 32;
+                if (!inside) {
+                    continue;
+                }
+                const col: [3]u8 = if (py < 28) hi else if (py < 38) mid else lo;
+                putTilePx(atlas, slot, px, py, col[0], col[1], col[2], 255);
+            }
+        }
+        addCrispOutline(atlas, slot);
+    }
+
+    fn bakeCoalIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        var py: u32 = 14;
+        while (py < 50) : (py += 1) {
+            var px: u32 = 14;
+            while (px < 50) : (px += 1) {
+                const dx: f32 = (_f32(px) - 32.0) / 16.0;
+                const dy: f32 = (_f32(py) - 32.0) / 14.0;
+                if (dx * dx + dy * dy <= 0.92) {
+                    const shade: i32 = if (px + py < 56) 72 else if (px + py < 70) 48 else 30;
+                    const grain: i32 = _i32(((px * 13 + py * 29) & 7)) * 2;
+                    const v: u8 = BlockTextureArray.clampU8(shade + grain);
+                    putTilePx(atlas, slot, px, py, v, v + 2, v + 5, 255);
+                }
+            }
+        }
+        addCrispOutline(atlas, slot);
+    }
+
+    fn bakeStickIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        var step: u32 = 0;
+        while (step < 38) : (step += 1) {
+            const sx: u32 = 12 + step;
+            const sy: u32 = 48 - step;
+            fillRect(atlas, slot, sx, sy, 6, 6, .{ 144, 102, 54, 255 });
+            fillRect(atlas, slot, sx, sy, 3, 3, .{ 184, 138, 82, 255 });
+        }
+        addCrispOutline(atlas, slot);
+    }
+
+    pub fn init(gpa: Allocator, f: *z.Frame) Allocator.Error!BlockIconBaker {
+        var layers: [BlockTextureArray.layer_count][1024]u8 = undefined;
+        var li: u32 = 0;
+        while (li < BlockTextureArray.layer_count) : (li += 1) {
+            const layer_enum: meshing.BlockTextureLayer = @fromBackingInt(@as(u16, @intCast(li)));
+            BlockTextureArray.synthesizeLayer(layer_enum, &layers[li]);
+        }
+
+        const byte_count: usize = @as(usize, width) * @as(usize, height) * 4;
+        const pixels: []u8 = try gpa.alloc(u8, byte_count);
+        defer gpa.free(pixels);
+        @memset(pixels, 0);
+
+        const white: [3]f32 = .{ 1.0, 1.0, 1.0 };
+        const grass_t: [3]f32 = .{ 0.56, 0.88, 0.40 };
+        const leaf_t: [3]f32 = .{ 0.44, 0.80, 0.36 };
+        const water_t: [3]f32 = .{ 0.24, 0.62, 0.96 };
+
+        bakeIsometricCube(pixels, &layers, .stone, .stone, .stone, white, white);
+        bakeIsometricCube(pixels, &layers, .dirt, .dirt, .dirt, white, white);
+        bakeIsometricCube(pixels, &layers, .grass, .grass_top, .grass_side, grass_t, white);
+        bakeIsometricCube(pixels, &layers, .sand, .sand, .sand, white, white);
+        bakeIsometricCube(pixels, &layers, .snow, .snow, .snow, white, white);
+        bakeIsometricCube(pixels, &layers, .water, .water, .water, water_t, water_t);
+        bakeIsometricCube(pixels, &layers, .oak_log, .oak_rings, .oak_bark, white, white);
+        bakeIsometricCube(pixels, &layers, .oak_leaves, .oak_leaves, .oak_leaves, leaf_t, leaf_t);
+        bakeIsometricCube(pixels, &layers, .oak_planks, .oak_planks, .oak_planks, white, white);
+        bakeIsometricCube(pixels, &layers, .cobblestone, .cobblestone, .cobblestone, white, white);
+        bakeIsometricCube(pixels, &layers, .glass, .glass, .glass, white, white);
+        bakeFenceIcon(pixels, .oak_fence);
+        bakeTorchIcon(pixels, .torch);
+        bakeIsometricCube(pixels, &layers, .coal_ore, .coal_ore, .coal_ore, white, white);
+        bakeIsometricCube(pixels, &layers, .iron_ore, .iron_ore, .iron_ore, white, white);
+        bakeIsometricCube(pixels, &layers, .gold_ore, .gold_ore, .gold_ore, white, white);
+        bakeIsometricCube(pixels, &layers, .bedrock, .bedrock, .bedrock, white, white);
+        bakeIsometricCube(pixels, &layers, .ice, .ice, .ice, white, white);
+        bakePickaxeIcon(pixels, .forged_pickaxe);
+        bakeCoalIcon(pixels, .coal);
+        bakeIngotIcon(pixels, .iron_ingot, .{ 236, 242, 248 }, .{ 190, 200, 212 }, .{ 126, 136, 148 });
+        bakeIngotIcon(pixels, .gold_ingot, .{ 255, 232, 118 }, .{ 242, 190, 52 }, .{ 176, 126, 24 });
+        bakeStickIcon(pixels, .stick);
+
+        const img: z.Image = .{
+            .data = pixels.ptr,
+            .width = @intCast(width),
+            .height = @intCast(height),
+            .mipmaps = 1,
+            .format = 7, // RGBA8
+        };
+        const texture: z.WgpuTexture = z.loadTextureFromImage(f.gl, img);
+        const tex_id: u32 = z.registerTexture(f.gl, texture);
+
+        return .{
+            .texture = texture,
+            .tex_id = tex_id,
+        };
+    }
+
+    pub fn deinit(self: *BlockIconBaker) void {
+        self.texture.deinit();
+    }
+};
+
 /// Smooth day/sunset/night atmosphere palette shared by `sky_dome` and `chunk_opaque` fog.
 pub const AtmospherePalette = struct {
     sun_dir: Vec,
@@ -581,6 +974,7 @@ pub const RenderStats = struct {
     held_boxes_drawn: u32 = 0,
     using_gpu_indirect: bool = false,
     using_dual_source: bool = false,
+    bloom_active: bool = true,
     eye_in_water: bool = false,
 };
 
@@ -600,6 +994,8 @@ const CustomPipeline = struct {
         blend: z.wgpu.BlendMode,
         depth: z.wgpu.DepthMode,
         cull: z.wgpu.CullMode,
+        color_format: z.wgpu.TextureFormat,
+        depth_format: z.wgpu.TextureFormat,
         label: []const u8,
     ) Allocator.Error!CustomPipeline {
         const vs_mod: z.wgpu.ShaderModuleHandle = z.wgpu.createShaderModuleWgsl(f.device, vs_wgsl, label);
@@ -638,8 +1034,8 @@ const CustomPipeline = struct {
             blend,
             depth,
             cull,
-            f.backbuffer_format,
-            f.depth_format orelse .undefined_,
+            color_format,
+            depth_format,
             1,
         );
         const pdesc: z.gpu.RenderPipelineDescriptor = .{
@@ -689,6 +1085,14 @@ pub const WorldRenderer = struct {
     faces_arena: GpuFaceArena,
     transparent_arena: GpuFaceArena,
     block_atlas: BlockTextureArray,
+    icon_baker: BlockIconBaker,
+
+    hdr_scene_rt: z.RenderTexture,
+    bloom_a_rt: z.RenderTexture,
+    bloom_b_rt: z.RenderTexture,
+    hdr_width: u32,
+    hdr_height: u32,
+    bloom_primed: bool = false,
 
     chunk_desc_buf: z.wgpu.BufferHandle,
     indirect_cmds_buf: z.wgpu.BufferHandle,
@@ -721,6 +1125,14 @@ pub const WorldRenderer = struct {
     sel_fs_res: z.shader.Resources(sel_fs_io),
     sel_pipeline: CustomPipeline,
 
+    bloom_bright_fs_res: z.shader.Resources(hdr_bright_fs_io),
+    bloom_blur_h_fs_res: z.shader.Resources(hdr_blur_fs_io),
+    bloom_blur_v_fs_res: z.shader.Resources(hdr_blur_fs_io),
+    hdr_comp_fs_res: z.shader.Resources(hdr_comp_fs_io),
+    bloom_bright_pipe: CustomPipeline,
+    bloom_blur_pipe: CustomPipeline,
+    hdr_comp_pipe: CustomPipeline,
+
     slots: []GpuChunkSlot,
     pos_to_slot: HashMapUnmanaged(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
     active_slot_high_water: u32 = 0,
@@ -736,12 +1148,53 @@ pub const WorldRenderer = struct {
     staging_held_boxes: []entities_fx.OrientedBoxInstance,
     last_stats: RenderStats = .{},
 
+    const HdrTargetSet = struct {
+        scene: z.RenderTexture,
+        bloom_a: z.RenderTexture,
+        bloom_b: z.RenderTexture,
+    };
+
+    fn createHdrRenderTextures(
+        device: z.wgpu.DeviceHandle,
+        hdr_w: u32,
+        hdr_h: u32,
+    ) HdrTargetSet {
+        const half_w: u32 = @max(hdr_w / 2, 1);
+        const half_h: u32 = @max(hdr_h / 2, 1);
+        return .{
+            .scene = z.RenderTexture.create(device, .{
+                .width = hdr_w,
+                .height = hdr_h,
+                .format = .rgba16_float,
+                .with_depth = true,
+                .depth_format = .depth24_plus,
+                .label = "cubyz_hdr_scene",
+            }),
+            .bloom_a = z.RenderTexture.create(device, .{
+                .width = half_w,
+                .height = half_h,
+                .format = .rgba16_float,
+                .with_depth = false,
+                .label = "cubyz_bloom_a",
+            }),
+            .bloom_b = z.RenderTexture.create(device, .{
+                .width = half_w,
+                .height = half_h,
+                .format = .rgba16_float,
+                .with_depth = false,
+                .label = "cubyz_bloom_b",
+            }),
+        };
+    }
+
     pub fn init(
         gpa: Allocator,
         f: *z.Frame,
         caps: z.wgpu.DeviceCapabilities,
     ) !WorldRenderer {
         const max_slots: usize = cubyz_compute.max_chunk_slots;
+        const hdr_w: u32 = if (f.gpu.depth_width > 0) f.gpu.depth_width else 1280;
+        const hdr_h: u32 = if (f.gpu.depth_height > 0) f.gpu.depth_height else 720;
 
         var faces_arena: GpuFaceArena = try .init(gpa, f.gpu.device, default_face_arena_capacity);
         errdefer faces_arena.deinit();
@@ -751,6 +1204,17 @@ pub const WorldRenderer = struct {
 
         var block_atlas: BlockTextureArray = .init(f.gpu.device, f.gpu.queue);
         errdefer block_atlas.deinit();
+
+        var icon_baker: BlockIconBaker = try .init(gpa, f);
+        errdefer icon_baker.deinit();
+
+        const rts: HdrTargetSet = createHdrRenderTextures(f.gpu.device, hdr_w, hdr_h);
+        var hdr_scene_rt: z.RenderTexture = rts.scene;
+        errdefer hdr_scene_rt.deinit();
+        var bloom_a_rt: z.RenderTexture = rts.bloom_a;
+        errdefer bloom_a_rt.deinit();
+        var bloom_b_rt: z.RenderTexture = rts.bloom_b;
+        errdefer bloom_b_rt.deinit();
 
         const chunk_desc_bytes: u64 = @as(u64, max_slots) * @sizeOf(Vec);
         const chunk_desc_buf: z.wgpu.BufferHandle = z.wgpu.createBuffer(f.gpu.device, .{
@@ -847,6 +1311,8 @@ pub const WorldRenderer = struct {
             .none,
             .less,
             .back,
+            .rgba16_float,
+            .depth24_plus,
             "cubyz_chunk_opaque",
         );
         errdefer chunk_pipeline.deinit();
@@ -887,6 +1353,8 @@ pub const WorldRenderer = struct {
                 .dual_source,
                 .less_no_write,
                 .none,
+                .rgba16_float,
+                .depth24_plus,
                 "cubyz_chunk_transparent_dual",
             );
         }
@@ -907,6 +1375,8 @@ pub const WorldRenderer = struct {
             .alpha,
             .less_no_write,
             .none,
+            .rgba16_float,
+            .depth24_plus,
             "cubyz_chunk_transparent_alpha",
         );
         errdefer chunk_trans_alpha_pipe.deinit();
@@ -950,6 +1420,8 @@ pub const WorldRenderer = struct {
             .none,
             .less,
             .back,
+            .rgba16_float,
+            .depth24_plus,
             "cubyz_entity_boxes",
         );
         errdefer entity_pipeline.deinit();
@@ -969,6 +1441,8 @@ pub const WorldRenderer = struct {
             .none,
             .always,
             .none,
+            .rgba16_float,
+            .depth24_plus,
             "cubyz_sky_dome",
         );
         errdefer sky_pipeline.deinit();
@@ -988,9 +1462,86 @@ pub const WorldRenderer = struct {
             .alpha,
             .less_equal_no_write,
             .none,
+            .rgba16_float,
+            .depth24_plus,
             "cubyz_block_selection",
         );
         errdefer sel_pipeline.deinit();
+
+        const half_wf: f32 = _f32(@max(hdr_w / 2, 1));
+        const half_hf: f32 = _f32(@max(hdr_h / 2, 1));
+        var bloom_bright_fs_res: z.shader.Resources(hdr_bright_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = .{ .params = vec4(1.04, 0.28, 0.0, 0.0) },
+            .src = hdr_scene_rt.asTexture(),
+        });
+        errdefer bloom_bright_fs_res.deinit();
+
+        var bloom_blur_h_fs_res: z.shader.Resources(hdr_blur_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = .{ .dir = vec4(1.35 / half_wf, 0.0, 0.0, 0.0) },
+            .src = bloom_a_rt.asTexture(),
+        });
+        errdefer bloom_blur_h_fs_res.deinit();
+
+        var bloom_blur_v_fs_res: z.shader.Resources(hdr_blur_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = .{ .dir = vec4(0.0, 1.35 / half_hf, 0.0, 0.0) },
+            .src = bloom_b_rt.asTexture(),
+        });
+        errdefer bloom_blur_v_fs_res.deinit();
+
+        var hdr_comp_fs_res: z.shader.Resources(hdr_comp_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = .{ .params = vec4(0.42, 0.0, 0.0, 1.0) },
+            .scene = hdr_scene_rt.asTexture(),
+            .bloom = bloom_a_rt.asTexture(),
+        });
+        errdefer hdr_comp_fs_res.deinit();
+
+        var bloom_bright_pipe: CustomPipeline = try .init(
+            gpa,
+            f.gpu,
+            hdr_vs_wgsl,
+            hdr_bright_fs_wgsl,
+            .{ .invalid, bloom_bright_fs_res.bg_layouts[1], bloom_bright_fs_res.bg_layouts[2], .invalid },
+            3,
+            .none,
+            .always,
+            .none,
+            .rgba16_float,
+            .undefined_,
+            "cubyz_bloom_bright",
+        );
+        errdefer bloom_bright_pipe.deinit();
+
+        var bloom_blur_pipe: CustomPipeline = try .init(
+            gpa,
+            f.gpu,
+            hdr_vs_wgsl,
+            hdr_blur_fs_wgsl,
+            .{ .invalid, bloom_blur_h_fs_res.bg_layouts[1], bloom_blur_h_fs_res.bg_layouts[2], .invalid },
+            3,
+            .none,
+            .always,
+            .none,
+            .rgba16_float,
+            .undefined_,
+            "cubyz_bloom_blur",
+        );
+        errdefer bloom_blur_pipe.deinit();
+
+        var hdr_comp_pipe: CustomPipeline = try .init(
+            gpa,
+            f.gpu,
+            hdr_vs_wgsl,
+            hdr_comp_fs_wgsl,
+            .{ .invalid, hdr_comp_fs_res.bg_layouts[1], hdr_comp_fs_res.bg_layouts[2], .invalid },
+            3,
+            .none,
+            .always,
+            .none,
+            f.gpu.backbuffer_format,
+            f.gpu.depth_format orelse .undefined_,
+            "cubyz_hdr_composite",
+        );
+        errdefer hdr_comp_pipe.deinit();
 
         var self: WorldRenderer = .{
             .allocator = gpa,
@@ -998,6 +1549,13 @@ pub const WorldRenderer = struct {
             .faces_arena = faces_arena,
             .transparent_arena = transparent_arena,
             .block_atlas = block_atlas,
+            .icon_baker = icon_baker,
+            .hdr_scene_rt = hdr_scene_rt,
+            .bloom_a_rt = bloom_a_rt,
+            .bloom_b_rt = bloom_b_rt,
+            .hdr_width = hdr_w,
+            .hdr_height = hdr_h,
+            .bloom_primed = false,
             .chunk_desc_buf = chunk_desc_buf,
             .indirect_cmds_buf = indirect_cmds_buf,
             .indirect_loan_count = 0,
@@ -1023,6 +1581,13 @@ pub const WorldRenderer = struct {
             .sel_vs_res = sel_vs_res,
             .sel_fs_res = sel_fs_res,
             .sel_pipeline = sel_pipeline,
+            .bloom_bright_fs_res = bloom_bright_fs_res,
+            .bloom_blur_h_fs_res = bloom_blur_h_fs_res,
+            .bloom_blur_v_fs_res = bloom_blur_v_fs_res,
+            .hdr_comp_fs_res = hdr_comp_fs_res,
+            .bloom_bright_pipe = bloom_bright_pipe,
+            .bloom_blur_pipe = bloom_blur_pipe,
+            .hdr_comp_pipe = hdr_comp_pipe,
             .slots = slots,
             .staging_origins = staging_origins,
             .staging_aabb_min = staging_aabb_min,
@@ -1037,6 +1602,119 @@ pub const WorldRenderer = struct {
         // after `self` lives at its stable address via `attachGpuCullPipe`.
         self.cull_pipe = .initCpu();
         return self;
+    }
+
+    /// Recreate offscreen `.rgba16_float` HDR scene + bloom render textures if backing size changed.
+    fn ensureHdrTargets(
+        self: *WorldRenderer,
+        f: *z.Frame,
+        target_w: u32,
+        target_h: u32,
+    ) void {
+        if (target_w == self.hdr_width and target_h == self.hdr_height) {
+            return;
+        }
+        const rts: HdrTargetSet = createHdrRenderTextures(f.gpu.device, target_w, target_h);
+        const half_wf: f32 = _f32(@max(target_w / 2, 1));
+        const half_hf: f32 = _f32(@max(target_h / 2, 1));
+
+        const new_bright: z.shader.Resources(hdr_bright_fs_io) = z.shader.Resources(hdr_bright_fs_io).init(
+            self.allocator,
+            f.gpu,
+            .{
+                .initial_ubo = .{ .params = vec4(1.04, 0.28, 0.0, 0.0) },
+                .src = rts.scene.asTexture(),
+            },
+        ) catch |err| {
+            var s_rt: z.RenderTexture = rts.scene;
+            var a_rt: z.RenderTexture = rts.bloom_a;
+            var b_rt: z.RenderTexture = rts.bloom_b;
+            s_rt.deinit();
+            a_rt.deinit();
+            b_rt.deinit();
+            std.log.warn("cubyz HDR resize bright res failed: {s}", .{@errorName(err)});
+            return;
+        };
+        var new_blur_h: z.shader.Resources(hdr_blur_fs_io) = z.shader.Resources(hdr_blur_fs_io).init(
+            self.allocator,
+            f.gpu,
+            .{
+                .initial_ubo = .{ .dir = vec4(1.35 / half_wf, 0.0, 0.0, 0.0) },
+                .src = rts.bloom_a.asTexture(),
+            },
+        ) catch |err| {
+            var tmp: z.shader.Resources(hdr_bright_fs_io) = new_bright;
+            tmp.deinit();
+            var s_rt: z.RenderTexture = rts.scene;
+            var a_rt: z.RenderTexture = rts.bloom_a;
+            var b_rt: z.RenderTexture = rts.bloom_b;
+            s_rt.deinit();
+            a_rt.deinit();
+            b_rt.deinit();
+            std.log.warn("cubyz HDR resize blur_h res failed: {s}", .{@errorName(err)});
+            return;
+        };
+        var new_blur_v: z.shader.Resources(hdr_blur_fs_io) = z.shader.Resources(hdr_blur_fs_io).init(
+            self.allocator,
+            f.gpu,
+            .{
+                .initial_ubo = .{ .dir = vec4(0.0, 1.35 / half_hf, 0.0, 0.0) },
+                .src = rts.bloom_b.asTexture(),
+            },
+        ) catch |err| {
+            new_blur_h.deinit();
+            var tmp: z.shader.Resources(hdr_bright_fs_io) = new_bright;
+            tmp.deinit();
+            var s_rt: z.RenderTexture = rts.scene;
+            var a_rt: z.RenderTexture = rts.bloom_a;
+            var b_rt: z.RenderTexture = rts.bloom_b;
+            s_rt.deinit();
+            a_rt.deinit();
+            b_rt.deinit();
+            std.log.warn("cubyz HDR resize blur_v res failed: {s}", .{@errorName(err)});
+            return;
+        };
+        const new_comp: z.shader.Resources(hdr_comp_fs_io) = z.shader.Resources(hdr_comp_fs_io).init(
+            self.allocator,
+            f.gpu,
+            .{
+                .initial_ubo = .{ .params = vec4(0.42, 0.0, 0.0, 1.0) },
+                .scene = rts.scene.asTexture(),
+                .bloom = rts.bloom_a.asTexture(),
+            },
+        ) catch |err| {
+            new_blur_v.deinit();
+            new_blur_h.deinit();
+            var tmp: z.shader.Resources(hdr_bright_fs_io) = new_bright;
+            tmp.deinit();
+            var s_rt: z.RenderTexture = rts.scene;
+            var a_rt: z.RenderTexture = rts.bloom_a;
+            var b_rt: z.RenderTexture = rts.bloom_b;
+            s_rt.deinit();
+            a_rt.deinit();
+            b_rt.deinit();
+            std.log.warn("cubyz HDR resize comp res failed: {s}", .{@errorName(err)});
+            return;
+        };
+
+        self.hdr_comp_fs_res.deinit();
+        self.bloom_blur_v_fs_res.deinit();
+        self.bloom_blur_h_fs_res.deinit();
+        self.bloom_bright_fs_res.deinit();
+        self.bloom_b_rt.deinit();
+        self.bloom_a_rt.deinit();
+        self.hdr_scene_rt.deinit();
+
+        self.hdr_scene_rt = rts.scene;
+        self.bloom_a_rt = rts.bloom_a;
+        self.bloom_b_rt = rts.bloom_b;
+        self.bloom_bright_fs_res = new_bright;
+        self.bloom_blur_h_fs_res = new_blur_h;
+        self.bloom_blur_v_fs_res = new_blur_v;
+        self.hdr_comp_fs_res = new_comp;
+        self.hdr_width = target_w;
+        self.hdr_height = target_h;
+        self.bloom_primed = false;
     }
 
     /// Upgrade `cull_pipe` to GPU compute borrowing `indirect_cmds_buf` once `WorldRenderer` is at
@@ -1068,6 +1746,13 @@ pub const WorldRenderer = struct {
 
     pub fn deinit(self: *WorldRenderer) void {
         self.cull_pipe.deinit();
+        self.hdr_comp_pipe.deinit();
+        self.bloom_blur_pipe.deinit();
+        self.bloom_bright_pipe.deinit();
+        self.hdr_comp_fs_res.deinit();
+        self.bloom_blur_v_fs_res.deinit();
+        self.bloom_blur_h_fs_res.deinit();
+        self.bloom_bright_fs_res.deinit();
         self.sel_pipeline.deinit();
         self.sel_fs_res.deinit();
         self.sel_vs_res.deinit();
@@ -1115,6 +1800,10 @@ pub const WorldRenderer = struct {
             z.wgpu.destroyBuffer(self.chunk_desc_buf);
             self.chunk_desc_buf = .invalid;
         }
+        self.bloom_b_rt.deinit();
+        self.bloom_a_rt.deinit();
+        self.hdr_scene_rt.deinit();
+        self.icon_baker.deinit();
         self.block_atlas.deinit();
         self.transparent_arena.deinit();
         self.faces_arena.deinit();
@@ -1224,11 +1913,16 @@ pub const WorldRenderer = struct {
         day_phase: f32,
         fov_degrees: f32,
         render_distance_chunks: f32,
+        bloom_enabled: bool,
     ) void {
         const sw: f32 = @max(f.window.widthf(), 1.0);
         const sh: f32 = @max(f.window.heightf(), 1.0);
         const aspect: f32 = sw / sh;
         const fovy: f32 = fov_degrees * (pi / 180.0);
+
+        const target_w: u32 = if (f.gpu.depth_width > 0) f.gpu.depth_width else @max(trunci(u32, sw), 1);
+        const target_h: u32 = if (f.gpu.depth_height > 0) f.gpu.depth_height else @max(trunci(u32, sh), 1);
+        self.ensureHdrTargets(f, target_w, target_h);
 
         const eye3: Vec3 = phys_world.eyePositionLocal();
         const fwd3: Vec3 = phys_world.lookForward();
@@ -1535,23 +2229,23 @@ pub const WorldRenderer = struct {
             });
         }
 
-        // 5. Record 3D passes cleanly inside `f.gl`'s render pass.
-        const ps: *z.PassState = f.gl.pass;
-        f.gl.flushBeforeMaterialSwap();
+        // 5. Render the entire 3D scene into the full-res `.rgba16_float` + `.depth24_plus` HDR target.
+        z.beginTextureModeRaw(f.gl, self.hdr_scene_rt, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
+        const hdr_ps: *z.PassState = f.gl.pass;
 
         // 5a. Sky dome (always passes depth test, writes no depth).
-        z.WgpuBackend.setPipelineHandle(ps, self.sky_pipeline.handle);
-        z.WgpuBackend.invalidateBindGroups(ps);
-        self.sky_vs_res.bind(ps);
-        self.sky_fs_res.bind(ps);
-        z.wgpu.render_pass.draw(ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
+        z.WgpuBackend.setPipelineHandle(hdr_ps, self.sky_pipeline.handle);
+        z.WgpuBackend.invalidateBindGroups(hdr_ps);
+        self.sky_vs_res.bind(hdr_ps);
+        self.sky_fs_res.bind(hdr_ps);
+        z.wgpu.render_pass.draw(hdr_ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
         // 5b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled).
         if (count > 0) {
-            z.WgpuBackend.setPipelineHandle(ps, self.chunk_pipeline.handle);
-            z.WgpuBackend.invalidateBindGroups(ps);
-            self.chunk_vs_res.bind(ps);
-            self.chunk_fs_res.bind(ps);
+            z.WgpuBackend.setPipelineHandle(hdr_ps, self.chunk_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(hdr_ps);
+            self.chunk_vs_res.bind(hdr_ps);
+            self.chunk_fs_res.bind(hdr_ps);
 
             if (use_gpu_indirect) {
                 var si: u32 = 0;
@@ -1559,7 +2253,7 @@ pub const WorldRenderer = struct {
                     const slot: GpuChunkSlot = self.slots[si];
                     if (slot.active and slot.opaque_span.count > 0) {
                         const offset_bytes: u64 = @as(u64, si) * 16;
-                        z.wgpu.render_pass.drawIndirect(ps.pass, self.indirect_cmds_buf, offset_bytes);
+                        z.wgpu.render_pass.drawIndirect(hdr_ps.pass, self.indirect_cmds_buf, offset_bytes);
                         visible_chunks += 1;
                         drawn_faces += slot.opaque_span.count;
                     }
@@ -1573,7 +2267,7 @@ pub const WorldRenderer = struct {
                     const first_v: u32 = cmds[base + 2];
                     const first_i: u32 = cmds[base + 3];
                     if (icount > 0 and vcount > 0) {
-                        z.wgpu.render_pass.draw(ps.pass, .{
+                        z.wgpu.render_pass.draw(hdr_ps.pass, .{
                             .vertex_count = vcount,
                             .instance_count = icount,
                             .first_vertex = first_v,
@@ -1588,11 +2282,11 @@ pub const WorldRenderer = struct {
 
         // 5c. 3D world entities (articulated mobs, spinning drops, voxel break particles, 3D signs).
         if (world_box_count > 0) {
-            z.WgpuBackend.setPipelineHandle(ps, self.entity_pipeline.handle);
-            z.WgpuBackend.invalidateBindGroups(ps);
-            self.entity_world_vs_res.bind(ps);
-            self.entity_world_fs_res.bind(ps);
-            z.wgpu.render_pass.draw(ps.pass, .{
+            z.WgpuBackend.setPipelineHandle(hdr_ps, self.entity_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(hdr_ps);
+            self.entity_world_vs_res.bind(hdr_ps);
+            self.entity_world_fs_res.bind(hdr_ps);
+            z.wgpu.render_pass.draw(hdr_ps.pass, .{
                 .vertex_count = 36,
                 .instance_count = world_box_count,
             });
@@ -1601,22 +2295,22 @@ pub const WorldRenderer = struct {
         // 5d. Transparent voxel chunks (dual-source Beer-Lambert water & tinted glass, back-to-front).
         if (trans_list_len > 0) {
             if (use_dual_source) {
-                z.WgpuBackend.setPipelineHandle(ps, self.chunk_trans_dual_pipe.handle);
-                z.WgpuBackend.invalidateBindGroups(ps);
-                self.chunk_trans_vs_res.bind(ps);
-                self.chunk_trans_dual_fs_res.bind(ps);
+                z.WgpuBackend.setPipelineHandle(hdr_ps, self.chunk_trans_dual_pipe.handle);
+                z.WgpuBackend.invalidateBindGroups(hdr_ps);
+                self.chunk_trans_vs_res.bind(hdr_ps);
+                self.chunk_trans_dual_fs_res.bind(hdr_ps);
             } else {
-                z.WgpuBackend.setPipelineHandle(ps, self.chunk_trans_alpha_pipe.handle);
-                z.WgpuBackend.invalidateBindGroups(ps);
-                self.chunk_trans_vs_res.bind(ps);
-                self.chunk_trans_alpha_fs_res.bind(ps);
+                z.WgpuBackend.setPipelineHandle(hdr_ps, self.chunk_trans_alpha_pipe.handle);
+                z.WgpuBackend.invalidateBindGroups(hdr_ps);
+                self.chunk_trans_vs_res.bind(hdr_ps);
+                self.chunk_trans_alpha_fs_res.bind(hdr_ps);
             }
             var ti: usize = 0;
             while (ti < trans_list_len) : (ti += 1) {
                 const si: u32 = self.staging_trans_order[ti];
                 const slot: GpuChunkSlot = self.slots[si];
                 if (slot.active and slot.transparent_span.count > 0) {
-                    z.wgpu.render_pass.draw(ps.pass, .{
+                    z.wgpu.render_pass.draw(hdr_ps.pass, .{
                         .vertex_count = slot.transparent_span.count * 6,
                         .instance_count = 1,
                         .first_vertex = slot.transparent_span.offset * 6,
@@ -1629,30 +2323,83 @@ pub const WorldRenderer = struct {
 
         // 5e. Targeted block highlight outline (`less_equal_no_write`, alpha blended).
         if (target_block != null) {
-            z.WgpuBackend.setPipelineHandle(ps, self.sel_pipeline.handle);
-            z.WgpuBackend.invalidateBindGroups(ps);
-            self.sel_vs_res.bind(ps);
-            self.sel_fs_res.bind(ps);
-            z.wgpu.render_pass.draw(ps.pass, .{ .vertex_count = 36, .instance_count = 1 });
+            z.WgpuBackend.setPipelineHandle(hdr_ps, self.sel_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(hdr_ps);
+            self.sel_vs_res.bind(hdr_ps);
+            self.sel_fs_res.bind(hdr_ps);
+            z.wgpu.render_pass.draw(hdr_ps.pass, .{ .vertex_count = 36, .instance_count = 1 });
         }
 
         // 5f. First-person held tool/block inside `0.0..0.001` depth-sliced viewport (zero terrain clip).
         if (held_box_count > 0) {
-            const vp_w: f32 = if (f.gpu.depth_width > 0) _f32(f.gpu.depth_width) else sw;
-            const vp_h: f32 = if (f.gpu.depth_height > 0) _f32(f.gpu.depth_height) else sh;
-            z.wgpu.render_pass.setViewport(ps.pass, 0.0, 0.0, vp_w, vp_h, 0.0, 0.001);
-            z.WgpuBackend.setPipelineHandle(ps, self.entity_pipeline.handle);
-            z.WgpuBackend.invalidateBindGroups(ps);
-            self.entity_held_vs_res.bind(ps);
-            self.entity_held_fs_res.bind(ps);
-            z.wgpu.render_pass.draw(ps.pass, .{
+            const vp_w: f32 = _f32(self.hdr_width);
+            const vp_h: f32 = _f32(self.hdr_height);
+            z.wgpu.render_pass.setViewport(hdr_ps.pass, 0.0, 0.0, vp_w, vp_h, 0.0, 0.001);
+            z.WgpuBackend.setPipelineHandle(hdr_ps, self.entity_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(hdr_ps);
+            self.entity_held_vs_res.bind(hdr_ps);
+            self.entity_held_fs_res.bind(hdr_ps);
+            z.wgpu.render_pass.draw(hdr_ps.pass, .{
                 .vertex_count = 36,
                 .instance_count = held_box_count,
             });
-            z.wgpu.render_pass.setViewport(ps.pass, 0.0, 0.0, vp_w, vp_h, 0.0, 1.0);
+            z.wgpu.render_pass.setViewport(hdr_ps.pass, 0.0, 0.0, vp_w, vp_h, 0.0, 1.0);
+        }
+        z.endTextureModeRaw(f.gl);
+
+        // 6. Half-res `.rgba16_float` HDR Bloom chain (bright extraction + 2x separable Gaussian blur).
+        if (bloom_enabled) {
+            z.beginTextureModeRaw(f.gl, self.bloom_a_rt, .{ .r = 0, .g = 0, .b = 0, .a = 255 });
+            const b_ps: *z.PassState = f.gl.pass;
+            z.WgpuBackend.setPipelineHandle(b_ps, self.bloom_bright_pipe.handle);
+            z.WgpuBackend.invalidateBindGroups(b_ps);
+            self.bloom_bright_fs_res.bind(b_ps);
+            z.wgpu.render_pass.draw(b_ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
+            z.endTextureModeRaw(f.gl);
+
+            var blur_iter: u32 = 0;
+            while (blur_iter < 2) : (blur_iter += 1) {
+                z.beginTextureModeRaw(f.gl, self.bloom_b_rt, .{ .r = 0, .g = 0, .b = 0, .a = 255 });
+                const h_ps: *z.PassState = f.gl.pass;
+                z.WgpuBackend.setPipelineHandle(h_ps, self.bloom_blur_pipe.handle);
+                z.WgpuBackend.invalidateBindGroups(h_ps);
+                self.bloom_blur_h_fs_res.bind(h_ps);
+                z.wgpu.render_pass.draw(h_ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
+                z.endTextureModeRaw(f.gl);
+
+                z.beginTextureModeRaw(f.gl, self.bloom_a_rt, .{ .r = 0, .g = 0, .b = 0, .a = 255 });
+                const v_ps: *z.PassState = f.gl.pass;
+                z.WgpuBackend.setPipelineHandle(v_ps, self.bloom_blur_pipe.handle);
+                z.WgpuBackend.invalidateBindGroups(v_ps);
+                self.bloom_blur_v_fs_res.bind(v_ps);
+                z.wgpu.render_pass.draw(v_ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
+                z.endTextureModeRaw(f.gl);
+            }
+            self.bloom_primed = true;
+        } else if (!self.bloom_primed) {
+            // Prime bloom_a_rt layout once on Vulkan so sampling it with intensity=0 stays validation-clean.
+            z.beginTextureModeRaw(f.gl, self.bloom_a_rt, .{ .r = 0, .g = 0, .b = 0, .a = 255 });
+            z.endTextureModeRaw(f.gl);
+            self.bloom_primed = true;
         }
 
-        // 6. Restore 2D batch pipeline & bind groups for HUD/UI rendering on top.
+        // 7. Composite HDR scene + bloom + underwater caustic shimmer onto the reopened backbuffer pass.
+        self.hdr_comp_fs_res.writeUbo(.{
+            .params = vec4(
+                if (bloom_enabled) 0.42 else 0.0,
+                if (eye_in_water) 1.0 else 0.0,
+                f.time.time,
+                1.0,
+            ),
+        });
+        const ps: *z.PassState = f.gl.pass;
+        f.gl.flushBeforeMaterialSwap();
+        z.WgpuBackend.setPipelineHandle(ps, self.hdr_comp_pipe.handle);
+        z.WgpuBackend.invalidateBindGroups(ps);
+        self.hdr_comp_fs_res.bind(ps);
+        z.wgpu.render_pass.draw(ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
+
+        // 8. Restore 2D batch pipeline & bind groups for crisp HUD/UI rendering on top.
         z.WgpuBackend.invalidateBindGroups(ps);
         f.gl.renderer().bindForPass(ps);
 
@@ -1668,6 +2415,7 @@ pub const WorldRenderer = struct {
             .held_boxes_drawn = held_box_count,
             .using_gpu_indirect = use_gpu_indirect,
             .using_dual_source = use_dual_source,
+            .bloom_active = bloom_enabled,
             .eye_in_water = eye_in_water,
         };
     }

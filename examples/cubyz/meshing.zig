@@ -10,6 +10,7 @@
 const std = @import("std");
 const zm = @import("zm");
 const voxel = @import("voxel.zig");
+const items = @import("items.zig");
 const world_sim = @import("world_sim.zig");
 
 const Allocator = std.mem.Allocator;
@@ -45,6 +46,125 @@ pub const BlockTextureLayer = enum(u16) {
 
     pub const layer_count: u32 = 20;
 };
+
+/// Canonical 8x4 atlas indices for baked 64x64 3D isometric block & item icons shared between
+/// `renderer.BlockIconBaker` and `game_ui.zig` (zero import cycle).
+pub const ItemIconSlot = enum(u8) {
+    stone = 0,
+    dirt = 1,
+    grass = 2,
+    sand = 3,
+    snow = 4,
+    water = 5,
+    oak_log = 6,
+    oak_leaves = 7,
+    oak_planks = 8,
+    cobblestone = 9,
+    glass = 10,
+    oak_fence = 11,
+    torch = 12,
+    coal_ore = 13,
+    iron_ore = 14,
+    gold_ore = 15,
+    bedrock = 16,
+    ice = 17,
+    forged_pickaxe = 18,
+    coal = 19,
+    iron_ingot = 20,
+    gold_ingot = 21,
+    stick = 22,
+
+    pub const slot_count: u32 = 23;
+    pub const atlas_cols: u32 = 8;
+    pub const atlas_rows: u32 = 4;
+};
+
+/// Resolve the baked 3D icon atlas slot for any live `items.ItemStack`.
+pub fn iconSlotForStack(
+    blocks: *const voxel.BlockRegistry,
+    item_reg: *const items.ItemRegistry,
+    stack: items.ItemStack,
+) ?ItemIconSlot {
+    if (stack.isEmpty()) {
+        return null;
+    }
+    return switch (stack.payload) {
+        .empty => null,
+        .procedural_tool => .forged_pickaxe,
+        .base_item => |id| blk: {
+            const spec: items.BaseItemSpec = item_reg.specOf(id);
+            if (spec.placed_block_type) |bt| {
+                const bb: voxel.BuiltInBlocks = blocks.built_ins;
+                if (bt == bb.stone) {
+                    break :blk .stone;
+                }
+                if (bt == bb.dirt) {
+                    break :blk .dirt;
+                }
+                if (bt == bb.grass) {
+                    break :blk .grass;
+                }
+                if (bt == bb.sand) {
+                    break :blk .sand;
+                }
+                if (bt == bb.snow) {
+                    break :blk .snow;
+                }
+                if (bt == bb.water) {
+                    break :blk .water;
+                }
+                if (bt == bb.oak_log) {
+                    break :blk .oak_log;
+                }
+                if (bt == bb.oak_leaves) {
+                    break :blk .oak_leaves;
+                }
+                if (bt == bb.oak_planks) {
+                    break :blk .oak_planks;
+                }
+                if (bt == bb.cobblestone) {
+                    break :blk .cobblestone;
+                }
+                if (bt == bb.glass) {
+                    break :blk .glass;
+                }
+                if (bt == bb.oak_fence) {
+                    break :blk .oak_fence;
+                }
+                if (bt == bb.torch) {
+                    break :blk .torch;
+                }
+                if (bt == bb.coal_ore) {
+                    break :blk .coal_ore;
+                }
+                if (bt == bb.iron_ore) {
+                    break :blk .iron_ore;
+                }
+                if (bt == bb.gold_ore) {
+                    break :blk .gold_ore;
+                }
+                if (bt == bb.bedrock) {
+                    break :blk .bedrock;
+                }
+                break :blk .stone;
+            }
+            const bi: items.BuiltInItems = item_reg.built_ins;
+            if (id == bi.coal) {
+                break :blk .coal;
+            }
+            if (id == bi.iron_ingot) {
+                break :blk .iron_ingot;
+            }
+            if (id == bi.gold_ingot) {
+                break :blk .gold_ingot;
+            }
+            if (id == bi.stick) {
+                break :blk .stick;
+            }
+            break :blk .stone;
+        },
+    };
+}
 
 /// Tint channel flag packed into bits 30..31 of `FaceData.word0`.
 pub const FaceTintKind = enum(u2) {

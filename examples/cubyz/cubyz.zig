@@ -1119,6 +1119,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 s.ui_state.day_phase,
                 s.ui_state.settings.fov_degrees,
                 s.ui_state.settings.render_distance,
+                s.ui_state.settings.bloom_enabled,
             );
         } else {
             const sw: f32 = @max(f.window.widthf(), 1.0);
@@ -1144,6 +1145,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const u: z.ui_real.Ui = s.ui_host.begin(f);
         const rstats: renderer.RenderStats = s.world_renderer.last_stats;
         var view: game_ui.LiveWorldView = .{
+            .block_icon_tex_id = s.world_renderer.icon_baker.tex_id,
             .caps = s.caps,
             .fps = s.smoothed_fps,
             .frame_ms = s.smoothed_frame_ms,
@@ -1160,6 +1162,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .entity_boxes_drawn = rstats.entity_boxes_drawn,
             .using_gpu_indirect = rstats.using_gpu_indirect,
             .using_dual_source = rstats.using_dual_source,
+            .bloom_active = rstats.bloom_active,
             .eye_in_water = rstats.eye_in_water,
             .pointer_locked = z.isPointerLocked(f.input),
         };

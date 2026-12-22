@@ -54,10 +54,10 @@ pub fn shaderMain(io_in: Io) Out {
         col_b = lerp(io_in.u.horizon_color[2], io_in.u.ground_color[2], down_t);
     }
 
-    // Glowing solar disc + warm Rayleigh scatter halo near sun.
+    // Glowing HDR solar disc + warm Rayleigh scatter halo near sun.
     const sun_cos: f32 = clamp01(dir[0] * sun_dir[0] + dir[1] * sun_dir[1] + dir[2] * sun_dir[2]);
     const halo: f32 = pow(sun_cos, 10.0) * (0.28 + 0.45 * sunset_amt);
-    const disc: f32 = pow(sun_cos, 420.0) * 1.4;
+    const disc: f32 = pow(sun_cos, 420.0) * 2.4;
     col_r += halo * 1.00 + disc * 1.00;
     col_g += halo * 0.62 + disc * 0.94;
     col_b += halo * 0.28 + disc * 0.72;
@@ -74,9 +74,9 @@ pub fn shaderMain(io_in: Io) Out {
         if (cloud_density > 0.62) {
             const horizon_fade: f32 = clamp01((elev - 0.04) * 5.0);
             const cloud_alpha: f32 = clamp01((cloud_density - 0.62) * 3.5) * horizon_fade * 0.72;
-            const cr: f32 = 0.18 + (0.98 - 0.18) * day_bright + sunset_amt * 0.12;
-            const cg: f32 = 0.22 + (0.98 - 0.22) * day_bright - sunset_amt * 0.06;
-            const cb: f32 = 0.32 + (1.00 - 0.32) * day_bright - sunset_amt * 0.16;
+            const cr: f32 = 0.18 + (0.94 - 0.18) * day_bright + sunset_amt * 0.10;
+            const cg: f32 = 0.22 + (0.94 - 0.22) * day_bright - sunset_amt * 0.06;
+            const cb: f32 = 0.32 + (0.96 - 0.32) * day_bright - sunset_amt * 0.14;
             col_r = lerp(col_r, cr, cloud_alpha);
             col_g = lerp(col_g, cg, cloud_alpha);
             col_b = lerp(col_b, cb, cloud_alpha);
@@ -91,13 +91,13 @@ pub fn shaderMain(io_in: Io) Out {
         const star_h: f32 = hash21(vec2(star_u, star_v));
         if (star_h > 0.985) {
             const star_bright: f32 = night_amt * (0.65 + 0.35 * fract(star_h * 97.0 + time_sec * 0.25));
-            col_r += star_bright * 0.90;
-            col_g += star_bright * 0.94;
-            col_b += star_bright * 1.00;
+            col_r += star_bright * 1.15;
+            col_g += star_bright * 1.20;
+            col_b += star_bright * 1.30;
         }
     }
 
-    out.out_color = vec4(clamp01(col_r), clamp01(col_g), clamp01(col_b), 1.0);
+    out.out_color = vec4(@max(col_r, 0.0), @max(col_g, 0.0), @max(col_b, 0.0), 1.0);
     return out;
 }
 

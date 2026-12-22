@@ -37,7 +37,7 @@
 <li><a href="#part2">Procedural Worlds &amp; Encrypted Multiplayer Without C</a>
   <ol>
   <li><a href="#procedural-terrain">Deterministic 6-LOD Terrain, Biomes, Caves &amp; Trees</a></li>
-  <li><a href="#region-storage">Virtual Filesystems &amp; 4&times;4&times;4</a></li>
+  <li><a href="#region-storage">Virtual Filesystems &amp; 4&times;4&times;4 Region Persistence</a></li>
   <li><a href="#encrypted-net">Pure-Zig Encrypted &amp; Post-Quantum Multiplayer</a></li>
   <li><a href="#png-codec">Pure-Zig PNG Assets: Catching a Real Bug Across 1,137 Textures</a></li>
   </ol></li>
@@ -54,11 +54,19 @@
   <li><a href="#gpu-indirect-culling">9 MiB Face Arena &amp; Portable GPU/CPU Indirect Frustum Culling</a></li>
   <li><a href="#vertex-pulled-shaders">Vertex-Pulled Terrain, Procedural Block Atlas &amp; Sky Dome Shaders</a></li>
   </ol></li>
-<li><a href="#part5">Real 3D Physics on an Infinite Voxel Grid (</a>
+<li><a href="#part5">Real 3D Physics on an Infinite Voxel Grid (zimrphysics)</a>
   <ol>
-  <li><a href="#voxel-grid-shape">Zero-RAM</a></li>
+  <li><a href="#voxel-grid-shape">Zero-RAM Voxel Grid Shape &amp; 6-Bit Seam Clamping</a></li>
   <li><a href="#floating-origin-player">Floating-Origin Rebasing, Z-Up Player &amp; 3D DDA Picking</a></li>
   <li><a href="#c3-measured-gate">Measured Stage C3 Verification</a></li>
+  </ol></li>
+<li><a href="#part6">Volumetric Water, 3D Entities, HDR Bloom &amp; Baked 3D Block Icons</a>
+  <ol>
+  <li><a href="#dual-source-water">Single-Pass Dual-Source Beer-Lambert Water &amp; Tinted Glass</a></li>
+  <li><a href="#entities-viewmodel">Zero-VBO 3D Entities, Joint-Pivoted Mobs, Drops, Particles &amp; Depth-Sliced Viewmodels</a></li>
+  <li><a href="#hdr-bloom-caustics">Half-Resolution HDR Bloom, Soft-Shoulder Tone-Mapping &amp; Underwater Caustics</a></li>
+  <li><a href="#block-icon-baker">Baking Crisp 3D Isometric Voxel Icons</a></li>
+  <li><a href="#c4-measured-gate">Measured Stage C4 Verification</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -1499,7 +1507,7 @@ pub const TerrainGenerator = struct {
 };</code></pre>
 </details>
 
-<h3 id="region-storage">2.2 Virtual Filesystems &amp; 4&times;4&times;4 <code>.region</code> Persistence</h3>
+<h3 id="region-storage">2.2 Virtual Filesystems &amp; 4&times;4&times;4 Region Persistence</h3>
 
 <p>Saving every 32&sup3; chunk as its own file quickly produces tens of thousands of tiny files &mdash; punishing desktop filesystems and overwhelming browser storage quotas. Instead, <code>world_sim.zig</code> groups <code>4 &times; 4 &times; 4 = 64</code> chunks into a single binary <code>.region</code> file (<code>RegionFile</code>), keyed by its quantized region origin <code>(rx, ry, rz, lod)</code>.</p>
 
@@ -4342,11 +4350,11 @@ pub const GpuFaceArena = struct {
     lit_g = @max(lit_g, bl_g) * ao;
     lit_b = @max(lit_b, bl_b) * ao;
 
-    // Emissive torches stay bright and warm regardless of surface normal.
+    // Emissive torches emit true HDR radiance into rgba16_float so they bloom warmly.
     if (bl_anim[3] &gt; 1.5) {
-        lit_r = @max(lit_r, 1.05);
-        lit_g = @max(lit_g, 0.88);
-        lit_b = @max(lit_b, 0.55);
+        lit_r = @max(lit_r, 2.35);
+        lit_g = @max(lit_g, 1.72);
+        lit_b = @max(lit_b, 0.72);
     }
 
     var color_r: f32 = albedo[0] * lit_r;
@@ -4367,18 +4375,18 @@ pub const GpuFaceArena = struct {
     color_g = lerp(color_g, io_in.u.fog_color[1], fog_factor);
     color_b = lerp(color_b, io_in.u.fog_color[2], fog_factor);
 
-    out.out_color = vec4(clamp01(color_r), clamp01(color_g), clamp01(color_b), 1.0);
+    out.out_color = vec4(@max(color_r, 0.0), @max(color_g, 0.0), @max(color_b, 0.0), 1.0);
     return out;
 }</code></pre>
 </details>
 
-<h2 id="part5">5. Real 3D Physics on an Infinite Voxel Grid (<code>zimrphysics</code>)</h2>
+<h2 id="part5">5. Real 3D Physics on an Infinite Voxel Grid (zimrphysics)</h2>
 
 <p>Most voxel clones hand-roll an axis-aligned box sweeper for the player and never support real rigid bodies, slopes, tumbling loot, or collapsing blocks. On the other hand, dumping 32,768 static triangles per chunk into a traditional rigid-body engine would exhaust RAM and stall whenever a single block is mined.</p>
 
 <p>In Stage C3 we upgrade <code>zimr</code>'s clean-room ZLIB <code>src/zimrphysics.zig</code> engine with four voxel-native primitives &mdash; zero-RAM <code>Shape.voxel_grid</code> callbacks, 6-bit internal-edge seam clamping, <code>ShapeStore.removeShape</code> slot recycling, and floating-origin <code>World.rebaseOrigin</code> &mdash; and power Cubyz's Z-up player controller directly on top of <code>CharacterVirtual</code>.</p>
 
-<h3 id="voxel-grid-shape">5.1 Zero-RAM <code>Shape.voxel_grid</code> &amp; 6-Bit Seam Clamping</h3>
+<h3 id="voxel-grid-shape">5.1 Zero-RAM Voxel Grid Shape &amp; 6-Bit Seam Clamping</h3>
 
 <p>Instead of baking collision meshes per chunk, <code>examples/cubyz/physics.zig</code> registers a <b>single static body</b> carrying a <code>Shape.voxel_grid</code> whose callback <code>queryVoxelGridAabb</code> inspects <code>ServerWorld</code> on demand for only the 2&ndash;8 integer voxel cells overlapping a moving entity's broadphase AABB:</p>
 
@@ -5167,9 +5175,809 @@ pub const VoxelPhysicsWorld = struct {
 <tr><td>Code hygiene (<code>examples/cubyz/</code>)</td><td><b>0</b> <code>.module_var</code> globals, <b>0</b> <code>lint:off</code> suppressions across the entire port</td></tr>
 </table>
 
-<h2 id="reference">6. API Reference</h2>
+<h2 id="part6">6. Volumetric Water, 3D Entities, HDR Bloom &amp; Baked 3D Block Icons</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<p>Opaque voxel terrain alone feels like a static diorama. Turning it into a living world requires four interlocking visual systems that all have to coexist cleanly on both desktop Vulkan and WebGPU without allocating giant buffers or triggering driver validation errors: physically tinted transparent water and glass, animated 3D creatures/drops/particles/viewmodels, an HDR floating-point bloom pass with underwater caustics, and crisp 3D isometric inventory icons baked from the exact same block textures.</p>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 278" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Stage C4 HDR frame graph from opaque indirect terrain through dual-source water, depth-sliced held items, half-resolution bloom, and 2D UI" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c4-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="c4-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+
+  <rect x="18" y="16" width="490" height="124" rx="8" fill="#0b1220" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="32" y="35" fill="#7dd3fc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" font-weight="bold">1. Offscreen HDR Pass: hdr_scene_rt (rgba16_float + depth24_plus)</text>
+
+  <rect x="30" y="46" width="106" height="80" rx="6" fill="#1e293b" stroke="#34d399" stroke-width="1.4"/>
+  <text x="83" y="66" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle" font-weight="bold">Opaque Chunks</text>
+  <text x="83" y="83" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">9 MiB Arena</text>
+  <text x="83" y="97" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">GPU Indirect</text>
+  <text x="83" y="112" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">HDR torches</text>
+
+  <rect x="148" y="46" width="108" height="80" rx="6" fill="#1e293b" stroke="#60a5fa" stroke-width="1.4"/>
+  <text x="202" y="66" fill="#bfdbfe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle" font-weight="bold">Sky + Entities</text>
+  <text x="202" y="83" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">HDR sun disc</text>
+  <text x="202" y="97" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">48B OBB SSBO</text>
+  <text x="202" y="112" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Mobs/Drops/Sign</text>
+
+  <rect x="268" y="46" width="112" height="80" rx="6" fill="#1e293b" stroke="#22d3ee" stroke-width="1.4"/>
+  <text x="324" y="66" fill="#a5f3fc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle" font-weight="bold">Water &amp; Glass</text>
+  <text x="324" y="83" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">2 MiB Arena</text>
+  <text x="324" y="97" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">Dual-Src Blend</text>
+  <text x="324" y="112" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">(or alpha fallbk)</text>
+
+  <rect x="392" y="46" width="104" height="80" rx="6" fill="#1e293b" stroke="#c084fc" stroke-width="1.4"/>
+  <text x="444" y="66" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle" font-weight="bold">Held Item</text>
+  <text x="444" y="83" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">setViewport</text>
+  <text x="444" y="97" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">z = 0..0.001</text>
+  <text x="444" y="112" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">0 wall clipping</text>
+
+  <line x1="508" y1="62" x2="546" y2="62" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#c4-gold)"/>
+  <rect x="550" y="16" width="252" height="124" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.6"/>
+  <text x="676" y="36" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">2. Half-Res Bloom (rgba16_float)</text>
+  <text x="676" y="58" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.2" text-anchor="middle">Bright Pass: luma &gt; 1.04, knee 0.28</text>
+  <text x="676" y="77" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.2" text-anchor="middle">bloom_a_rt (W/2 &times; H/2)</text>
+  <text x="676" y="96" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.2" text-anchor="middle">2&times; Separable 9-Tap Gaussian</text>
+  <text x="676" y="115" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">H: bloom_a &rarr; bloom_b | V: bloom_b &rarr; a</text>
+
+  <line x1="264" y1="140" x2="264" y2="178" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#c4-arr)"/>
+  <line x1="676" y1="140" x2="494" y2="180" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#c4-gold)"/>
+
+  <rect x="18" y="182" width="474" height="80" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="255" y="203" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">3. Backbuffer Composite (hdr_composite_fs)</text>
+  <text x="255" y="222" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.2" text-anchor="middle">color = hdr_scene + bloom_a * 0.42 + underwater caustics</text>
+  <text x="255" y="241" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.2" text-anchor="middle">Soft-shoulder tone map (linear &lt; 0.85, smooth rolloff &ge; 0.85)</text>
+  <text x="255" y="256" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">DepthMode.always on reopened 2D pass &rarr; 0 Vulkan layout warnings</text>
+
+  <line x1="492" y1="222" x2="546" y2="222" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#c4-arr)"/>
+
+  <rect x="550" y="182" width="252" height="80" rx="8" fill="#1e293b" stroke="#a78bfa" stroke-width="1.8"/>
+  <text x="676" y="203" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">4. 2D Game UI &amp; 3D Block Icons</text>
+  <text x="676" y="222" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.2" text-anchor="middle">BlockIconBaker: 512&times;256 (8&times;4 &times; 64&sup2;)</text>
+  <text x="676" y="241" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.2" text-anchor="middle">Hotbar, Inventory, Stat Bars, F3</text>
+  <text x="676" y="256" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">100% pure-Zig, zero C deps</text>
+</svg>
+<figcaption>Complete Stage C4 rendering frame graph in <code>examples/cubyz/renderer.zig</code>. Everything renders once into an offscreen <code>.rgba16_float</code> HDR render target, extracts bright torches/sunlight into half-resolution separable bloom targets, and composites back onto the swapchain before drawing the 2D voxel HUD.</figcaption>
+</figure>
+
+<h3 id="dual-source-water">6.1 Single-Pass Dual-Source Beer-Lambert Water &amp; Tinted Glass</h3>
+
+<p>Classic alpha blending (<code>src * a + dst * (1 - a)</code>) cannot accurately render colored glass or crystal-clear water in a single pass: it tints the background with the same scalar <code>(1 - a)</code> across red, green, and blue, washing out red/cyan transmission differences and muddying specular highlights. <b>Dual-source blending</b> solves this in one fragment shader by emitting two independent RGBA outputs: <code>color</code> (additive light scattered or reflected toward the eye, including HDR solar glints) and <code>blend_src_1</code> (per-channel RGB transmittance multiplying the framebuffer behind the surface): <code>final = color + dst * blend_src_1</code>.</p>
+
+<p>In <code>examples/cubyz/renderer.zig</code>, transparent water and glass faces live in their own 2 MiB <code>transparent_arena</code>, sorted back-to-front by squared chunk distance to the camera with depth writes disabled (<code>DepthMode.less_no_write</code>). At startup, <code>WorldRenderer</code> inspects <code>caps.flags.dual_source_blend</code> and automatically selects either <code>chunk_transparent_dual_fs.zig</code> (<code>BlendMode.dual_source</code>) or <code>chunk_transparent_alpha_fs.zig</code> (<code>BlendMode.alpha</code> fallback for Safari and older GPUs). Notice one subtle portable shader constraint enforced by <code>zimrlint</code>: because implicit derivatives cannot safely execute inside divergent control flow, the water ripple UV offset is blended <b>branchlessly</b> via <code>water_mask = clamp01(uv_lt[3] - 2.0)</code> before calling <code>io_in.block_atlas(...)</code>.</p>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/chunk_transparent_dual_fs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>chunk_transparent_dual_fs.shaderMain</code> &mdash; single-pass dual-source Beer-Lambert water, Schlick Fresnel, HDR glints &amp; tinted glass</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const uv_lt: Vec = io_in.uv_layer_tint;
+    const wp_ao: Vec = io_in.world_pos_ao;
+    const n_sky: Vec = io_in.normal_sky;
+    const time_sec: f32 = io_in.u.params[3];
+
+    const is_water: bool = uv_lt[3] &gt;= 2.5;
+    const water_mask: f32 = clamp01(uv_lt[3] - 2.0);
+
+    // Branchless animated UV wave ripple for water surfaces (zero offset for glass panes).
+    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
+    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
+    const sample_uv: Vec2 = vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v);
+
+    // Sample unconditionally at uniform top-level control flow.
+    const tex_col: Vec = io_in.block_atlas(sample_uv, uv_lt[2]);
+
+    const cam_dx: f32 = io_in.u.camera_pos[0] - wp_ao[0];
+    const cam_dy: f32 = io_in.u.camera_pos[1] - wp_ao[1];
+    const cam_dz: f32 = io_in.u.camera_pos[2] - wp_ao[2];
+    const dist: f32 = sqrt(cam_dx * cam_dx + cam_dy * cam_dy + cam_dz * cam_dz);
+    const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
+    const view_dir: Vec3 = vec3(cam_dx * inv_dist, cam_dy * inv_dist, cam_dz * inv_dist);
+
+    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+    const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
+
+    const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
+    const fresnel: f32 = 0.06 + 0.78 * pow(1.0 - ndotv, 4.0);
+
+    // Half-vector specular sun glint on rippling water and glass.
+    const hx_raw: f32 = sun_dir[0] + view_dir[0];
+    const hy_raw: f32 = sun_dir[1] + view_dir[1];
+    const hz_raw: f32 = sun_dir[2] + view_dir[2];
+    const h_inv: f32 = 1.0 / @max(sqrt(hx_raw * hx_raw + hy_raw * hy_raw + hz_raw * hz_raw), 1.0e-5);
+    const ndoth: f32 = clamp01(@abs(normal[0] * hx_raw + normal[1] * hy_raw + normal[2] * hz_raw) * h_inv);
+    const spec_pow: f32 = if (is_water) 96.0 else 64.0;
+    const spec: f32 = pow(ndoth, spec_pow) * io_in.u.params[2] * 0.85;
+
+    const sky_light: f32 = clamp01(n_sky[3]);
+    const day_bright: f32 = io_in.u.params[2];
+    const fog_start: f32 = io_in.u.params[0];
+    const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
+    const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
+    const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+
+    // Additive scattered light (`src0`) and Beer-Lambert background transmittance (`src1`).
+    var add_r: f32 = 0.0;
+    var add_g: f32 = 0.0;
+    var add_b: f32 = 0.0;
+    var trans_r: f32 = 0.70;
+    var trans_g: f32 = 0.86;
+    var trans_b: f32 = 0.92;
+
+    if (is_water) {
+        const ripple_hi: f32 = 0.85 + 0.15 * tex_col[0];
+        const refl_r: f32 = io_in.u.fog_color[0] * fresnel * 0.92 + io_in.u.sun_color[0] * spec;
+        const refl_g: f32 = io_in.u.fog_color[1] * fresnel * 0.95 + io_in.u.sun_color[1] * spec;
+        const refl_b: f32 = io_in.u.fog_color[2] * fresnel * 1.00 + io_in.u.sun_color[2] * spec;
+
+        const scatter: f32 = (0.18 + 0.42 * sky_light) * day_bright * ripple_hi;
+        add_r = 0.04 * scatter + refl_r;
+        add_g = 0.24 * scatter + refl_g;
+        add_b = 0.44 * scatter + refl_b;
+
+        // Water absorbs red strongly while transmitting teal/blue (classic Beer-Lambert).
+        const one_minus_f: f32 = clamp01(1.0 - fresnel * 0.85);
+        trans_r = 0.34 * one_minus_f;
+        trans_g = 0.64 * one_minus_f;
+        trans_b = 0.78 * one_minus_f;
+    } else {
+        // Tinted glass: sharp bright frame/glint pixels are nearly opaque; pane interior filters light.
+        const is_edge: f32 = clamp01((tex_col[3] - 0.55) * 2.5);
+        const glass_lit: f32 = (0.45 + 0.55 * sky_light) * day_bright;
+        add_r = tex_col[0] * glass_lit * (0.28 + 0.65 * is_edge) + io_in.u.sun_color[0] * spec * 0.5;
+        add_g = tex_col[1] * glass_lit * (0.30 + 0.65 * is_edge) + io_in.u.sun_color[1] * spec * 0.5;
+        add_b = tex_col[2] * glass_lit * (0.34 + 0.62 * is_edge) + io_in.u.sun_color[2] * spec * 0.5;
+
+        const pane_pass: f32 = 1.0 - is_edge * 0.88;
+        trans_r = 0.68 * pane_pass;
+        trans_g = 0.84 * pane_pass;
+        trans_b = 0.90 * pane_pass;
+    }
+
+    // Distance fog pushes `src0` toward fog_color and `src1` toward 0 (opaque horizon haze).
+    add_r = lerp(add_r, io_in.u.fog_color[0], fog_factor);
+    add_g = lerp(add_g, io_in.u.fog_color[1], fog_factor);
+    add_b = lerp(add_b, io_in.u.fog_color[2], fog_factor);
+    trans_r = lerp(trans_r, 0.0, fog_factor);
+    trans_g = lerp(trans_g, 0.0, fog_factor);
+    trans_b = lerp(trans_b, 0.0, fog_factor);
+
+    out.out_color = vec4(@max(add_r, 0.0), @max(add_g, 0.0), @max(add_b, 0.0), 1.0);
+    out.blend_src_1 = vec4(clamp01(trans_r), clamp01(trans_g), clamp01(trans_b), 1.0);
+    return out;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/chunk_transparent_alpha_fs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>chunk_transparent_alpha_fs.shaderMain</code> &mdash; portable single-source alpha fallback when dual-source blend is unavailable</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const uv_lt: Vec = io_in.uv_layer_tint;
+    const wp_ao: Vec = io_in.world_pos_ao;
+    const n_sky: Vec = io_in.normal_sky;
+    const time_sec: f32 = io_in.u.params[3];
+    const is_water: bool = uv_lt[3] &gt;= 2.5;
+    const water_mask: f32 = clamp01(uv_lt[3] - 2.0);
+    const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
+    const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
+    const sample_uv: Vec2 = vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v);
+
+    const tex_col: Vec = io_in.block_atlas(sample_uv, uv_lt[2]);
+
+    const cam_dx: f32 = io_in.u.camera_pos[0] - wp_ao[0];
+    const cam_dy: f32 = io_in.u.camera_pos[1] - wp_ao[1];
+    const cam_dz: f32 = io_in.u.camera_pos[2] - wp_ao[2];
+    const dist: f32 = sqrt(cam_dx * cam_dx + cam_dy * cam_dy + cam_dz * cam_dz);
+    const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
+    const view_dir: Vec3 = vec3(cam_dx * inv_dist, cam_dy * inv_dist, cam_dz * inv_dist);
+    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+    const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
+
+    const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
+    const fresnel: f32 = 0.08 + 0.72 * pow(1.0 - ndotv, 4.0);
+    const hx_raw: f32 = sun_dir[0] + view_dir[0];
+    const hy_raw: f32 = sun_dir[1] + view_dir[1];
+    const hz_raw: f32 = sun_dir[2] + view_dir[2];
+    const h_inv: f32 = 1.0 / @max(sqrt(hx_raw * hx_raw + hy_raw * hy_raw + hz_raw * hz_raw), 1.0e-5);
+    const ndoth: f32 = clamp01(@abs(normal[0] * hx_raw + normal[1] * hy_raw + normal[2] * hz_raw) * h_inv);
+    const spec: f32 = pow(ndoth, 80.0) * io_in.u.params[2] * 0.85;
+
+    const sky_light: f32 = clamp01(n_sky[3]);
+    const day_bright: f32 = io_in.u.params[2];
+    const fog_start: f32 = io_in.u.params[0];
+    const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
+    const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
+    const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+
+    var r: f32 = 0.0;
+    var g: f32 = 0.0;
+    var b: f32 = 0.0;
+    var alpha: f32 = 0.55;
+
+    if (is_water) {
+        const lit: f32 = (0.35 + 0.65 * sky_light) * day_bright * (0.85 + 0.15 * tex_col[0]);
+        r = lerp(0.10 * lit, io_in.u.fog_color[0], fresnel) + io_in.u.sun_color[0] * spec;
+        g = lerp(0.42 * lit, io_in.u.fog_color[1], fresnel) + io_in.u.sun_color[1] * spec;
+        b = lerp(0.68 * lit, io_in.u.fog_color[2], fresnel) + io_in.u.sun_color[2] * spec;
+        alpha = clamp01(0.58 + fresnel * 0.34);
+    } else {
+        const lit: f32 = (0.45 + 0.55 * sky_light) * day_bright;
+        r = tex_col[0] * lit + io_in.u.sun_color[0] * spec * 0.4;
+        g = tex_col[1] * lit + io_in.u.sun_color[1] * spec * 0.4;
+        b = tex_col[2] * lit + io_in.u.sun_color[2] * spec * 0.4;
+        alpha = clamp01(tex_col[3]);
+    }
+
+    r = lerp(r, io_in.u.fog_color[0], fog_factor);
+    g = lerp(g, io_in.u.fog_color[1], fog_factor);
+    b = lerp(b, io_in.u.fog_color[2], fog_factor);
+    alpha = lerp(alpha, 1.0, fog_factor);
+
+    out.out_color = vec4(clamp01(r), clamp01(g), clamp01(b), clamp01(alpha));
+    return out;
+}</code></pre>
+</details>
+
+<h3 id="entities-viewmodel">6.2 Zero-VBO 3D Entities, Joint-Pivoted Mobs, Drops, Particles &amp; Depth-Sliced Viewmodels</h3>
+
+<p>Rather than pulling in a C glTF loader and uploading dozens of separate vertex buffers for creatures, dropped items, particles, signposts, and held tools, our 12th and final core module <code>examples/cubyz/entities_fx.zig</code> unifies every dynamic 3D visual into a single flat array of 48-byte <code>OrientedBoxInstance</code> records (<code>3 &times; [4]f32</code>, matching WGSL <code>vec4&lt;f32&gt;</code> alignment verbatim). <code>entity_box_vs.zig</code> expands each instance into 36 vertices purely from <code>vertex_index</code> &mdash; zero vertex buffers, zero index buffers, one storage buffer bind, and one instanced draw call for every fox, deer, explorer, wooden signpost, spinning drop, and shattering block shard in the world.</p>
+
+<p>Two lessons from visually inspecting our first headless renders directly shaped the code:</p>
+<ul>
+  <li><b>Real hip/shoulder joint pivots (<code>appendPivotedLimbBox</code>):</b> Rotating a mob leg around its center swings the thigh backwards while the hip detaches from the torso. Pivoting explicitly around the hip/shoulder joint and shifting by rotated <code>(0, 0, -half_len)</code> keeps every articulated fox, deer, and explorer limb locked onto its body throughout the walk cycle.</li>
+  <li><b><code>0.0..0.001</code> depth-sliced held viewmodel:</b> Drawing a first-person pickaxe or held voxel block in the main depth range causes it to slice through walls whenever the player walks up to a block. Calling <code>z.wgpu.setViewport(pass, 0, 0, w, h, 0.0, 0.001)</code> compresses the held tool cleanly into the frontmost 0.1% of the depth buffer &mdash; it self-occludes accurately between handle and pickaxe head, never clips into world terrain, and requires zero extra render passes.</li>
+</ul>
+
+<details class="src-fold" data-src="examples/cubyz/entities_fx.zig" data-decl="pub const OrientedBoxInstance =">
+  <summary><code>OrientedBoxInstance</code> &mdash; 48-byte zero-VBO GPU box descriptor shared by mobs, drops, particles, signs &amp; held tools</summary>
+  <pre><code class="zig">/// GPU-ready 48-byte oriented box descriptor matching `entity_box_vs.zig` (`3 x vec4&lt;f32&gt;`).
+pub const OrientedBoxInstance = extern struct {
+    /// xyz = box center (floating-origin local space for world pass; camera space for held pass),
+    /// w   = yaw angle around Z-up in radians.
+    center_yaw: [4]f32,
+    /// xyz = box half-extents in meters,
+    /// w   = pitch angle around local X axis in radians.
+    half_pitch: [4]f32,
+    /// rgb = surface albedo or texture tint in linear [0, 1],
+    /// w   = `BlockTextureLayer` index (&gt;= 0) or `-1.0` for solid untextured albedo.
+    color_layer: [4]f32,
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/entities_fx.zig" data-decl="fn appendPivotedLimbBox(">
+  <summary><code>appendPivotedLimbBox</code> &mdash; joint-pivoted articulated limb transform for walking voxel creatures</summary>
+  <pre><code class="zig">fn appendPivotedLimbBox(
+    out_boxes: []OrientedBoxInstance,
+    io_count: *usize,
+    origin: [3]f32,
+    yaw: f32,
+    pivot_local: [3]f32,
+    limb_from_pivot: [3]f32,
+    limb_pitch: f32,
+    half_extents: [3]f32,
+    rgb: [3]f32,
+    layer: f32,
+) void {
+    const pivot_rot: [3]f32 = rotateYawPitchLocal(pivot_local, yaw, 0.0);
+    const limb_rot: [3]f32 = rotateYawPitchLocal(limb_from_pivot, yaw, limb_pitch);
+    appendBox(out_boxes, io_count, .{
+        .center_yaw = .{
+            origin[0] + pivot_rot[0] + limb_rot[0],
+            origin[1] + pivot_rot[1] + limb_rot[1],
+            origin[2] + pivot_rot[2] + limb_rot[2],
+            yaw,
+        },
+        .half_pitch = .{ half_extents[0], half_extents[1], half_extents[2], limb_pitch },
+        .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
+    });
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/entities_fx.zig" data-decl="pub fn buildHeldItemInstances(">
+  <summary><code>WorldFxState.buildHeldItemInstances</code> &mdash; angled 3D Forged Iron Pickaxe &amp; held voxel block viewmodel</summary>
+  <pre><code class="zig">/// Emit camera-space 3D boxes for the player's currently held hotbar item (articulated forged
+/// pickaxe or textured 3D voxel block) to render inside the `0.0..0.001` depth slice.
+pub fn buildHeldItemInstances(
+    self: *const WorldFxState,
+    blocks: *const voxel.BlockRegistry,
+    item_reg: *const items.ItemRegistry,
+    held_stack: items.ItemStack,
+    out_boxes: []OrientedBoxInstance,
+) u32 {
+    var count: usize = 0;
+
+    // Smooth figure-8 walk bob + dynamic LMB/RMB swing arc.
+    const bob_x: f32 = cosRad(self.walk_bob_phase) * 0.022 * self.walk_bob_blend;
+    const bob_z: f32 = @abs(sinRad(self.walk_bob_phase)) * 0.020 * self.walk_bob_blend;
+    const swing_arc: f32 = if (self.swing_progress &gt; 0.0) sinRad(self.swing_progress * pi) else 0.0;
+
+    const base_x: f32 = 0.44 + bob_x - swing_arc * 0.16;
+    const base_y: f32 = 0.80 + swing_arc * 0.12;
+    const base_z: f32 = -0.34 + bob_z - swing_arc * 0.10;
+    const base_yaw: f32 = -0.52 + swing_arc * 0.42;
+    const base_pitch: f32 = -0.18 - swing_arc * 0.88;
+
+    switch (held_stack.payload) {
+        .procedural_tool =&gt; {
+            // Iconic angled 3D Forged Pickaxe: oak shaft, gold collar, curved twin-tip steel head.
+            const pick_yaw: f32 = -1.12 + swing_arc * 0.55;
+            const pick_pitch: f32 = -0.26 - swing_arc * 0.92;
+            appendRotatedLocalBox(
+                out_boxes,
+                &amp;count,
+                .{ base_x, base_y, base_z },
+                pick_yaw,
+                pick_pitch,
+                .{ 0.0, 0.0, 0.02 },
+                .{ 0.022, 0.022, 0.25 },
+                .{ 0.78, 0.56, 0.34 },
+                _f32(@backingInt(meshing.BlockTextureLayer.oak_planks)),
+            );
+            appendRotatedLocalBox(
+                out_boxes,
+                &amp;count,
+                .{ base_x, base_y, base_z },
+                pick_yaw,
+                pick_pitch,
+                .{ 0.0, 0.0, 0.22 },
+                .{ 0.042, 0.042, 0.036 },
+                .{ 0.94, 0.78, 0.28 },
+                -1.0,
+            );
+            appendRotatedLocalBox(
+                out_boxes,
+                &amp;count,
+                .{ base_x, base_y, base_z },
+                pick_yaw,
+                pick_pitch,
+                .{ 0.0, 0.0, 0.26 },
+                .{ 0.030, 0.145, 0.036 },
+                .{ 0.76, 0.81, 0.88 },
+                -1.0,
+            );
+            appendRotatedLocalBox(
+                out_boxes,
+                &amp;count,
+                .{ base_x, base_y, base_z },
+                pick_yaw,
+                pick_pitch,
+                .{ 0.0, 0.19, 0.21 },
+                .{ 0.024, 0.068, 0.026 },
+                .{ 0.88, 0.92, 0.98 },
+                -1.0,
+            );
+            appendRotatedLocalBox(
+                out_boxes,
+                &amp;count,
+                .{ base_x, base_y, base_z },
+                pick_yaw,
+                pick_pitch,
+                .{ 0.0, -0.19, 0.21 },
+                .{ 0.024, 0.068, 0.026 },
+                .{ 0.66, 0.72, 0.80 },
+                -1.0,
+            );
+        },
+        .base_item =&gt; |item_id| {
+            const spec: items.BaseItemSpec = item_reg.specOf(item_id);
+            if (spec.placed_block_type) |blk_type| {
+                const vis: BoxVisual = boxVisualForBlock(blocks, blk_type);
+                const is_torch: bool = blk_type == blocks.built_ins.torch;
+                if (is_torch) {
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &amp;count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw,
+                        base_pitch,
+                        .{ 0.0, 0.0, 0.0 },
+                        .{ 0.032, 0.032, 0.16 },
+                        .{ 0.85, 0.64, 0.38 },
+                        _f32(@backingInt(meshing.BlockTextureLayer.oak_bark)),
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &amp;count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw,
+                        base_pitch,
+                        .{ 0.0, 0.0, 0.18 },
+                        .{ 0.044, 0.044, 0.048 },
+                        .{ 1.0, 0.84, 0.32 },
+                        -1.0,
+                    );
+                } else {
+                    appendBox(out_boxes, &amp;count, .{
+                        .center_yaw = .{ base_x, base_y, base_z + 0.04, base_yaw - 0.15 },
+                        .half_pitch = .{ 0.145, 0.145, 0.145, base_pitch + 0.20 },
+                        .color_layer = .{ vis.tint[0], vis.tint[1], vis.tint[2], vis.layer },
+                    });
+                }
+            } else {
+                const col: [3]f32 = if (item_id == item_reg.built_ins.gold_ingot)
+                    .{ 0.96, 0.78, 0.26 }
+                else if (item_id == item_reg.built_ins.iron_ingot)
+                    .{ 0.80, 0.84, 0.88 }
+                else
+                    .{ 0.34, 0.34, 0.38 };
+                appendBox(out_boxes, &amp;count, .{
+                    .center_yaw = .{ base_x, base_y, base_z + 0.02, base_yaw },
+                    .half_pitch = .{ 0.11, 0.06, 0.045, base_pitch + 0.25 },
+                    .color_layer = .{ col[0], col[1], col[2], -1.0 },
+                });
+            }
+        },
+        .empty =&gt; {
+            appendBox(out_boxes, &amp;count, .{
+                .center_yaw = .{ base_x + 0.05, base_y - 0.06, base_z - 0.04, base_yaw + 0.12 },
+                .half_pitch = .{ 0.075, 0.18, 0.075, base_pitch - 0.10 },
+                .color_layer = .{ 0.86, 0.68, 0.54, -1.0 },
+            });
+        },
+    }
+
+    return @intCast(count);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/entity_box_vs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>entity_box_vs.shaderMain</code> &mdash; zero-VBO procedural 36-vertex oriented cube expansion from a storage buffer</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const vi: u32 = io_in.vertex_index();
+    const inst: u32 = io_in.instance_index();
+    const base: u32 = inst * 3;
+
+    const center_yaw: Vec = io_in.boxes(base + 0);
+    const half_pitch: Vec = io_in.boxes(base + 1);
+    const color_layer: Vec = io_in.boxes(base + 2);
+
+    const dir: u32 = vi / 6;
+    const tri_vert: u32 = vi - dir * 6;
+    var corner_id: u32 = 0;
+    if (tri_vert == 0 or tri_vert == 3) {
+        corner_id = 0;
+    } else if (tri_vert == 1) {
+        corner_id = 1;
+    } else if (tri_vert == 2 or tri_vert == 4) {
+        corner_id = 2;
+    } else {
+        corner_id = 3;
+    }
+
+    const cu: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
+    const cv: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
+
+    // Unit cube centered at origin `[-1, +1]^3` with strictly CCW outward winding.
+    var lx: f32 = 0.0;
+    var ly: f32 = 0.0;
+    var lz: f32 = 0.0;
+    var nx: f32 = 0.0;
+    var ny: f32 = 0.0;
+    var nz: f32 = 0.0;
+    if (dir == 0) {
+        lx = cu * 2.0 - 1.0;
+        ly = cv * 2.0 - 1.0;
+        lz = 1.0;
+        nz = 1.0;
+    } else if (dir == 1) {
+        lx = cu * 2.0 - 1.0;
+        ly = 1.0 - cv * 2.0;
+        lz = -1.0;
+        nz = -1.0;
+    } else if (dir == 2) {
+        lx = 1.0;
+        ly = cu * 2.0 - 1.0;
+        lz = cv * 2.0 - 1.0;
+        nx = 1.0;
+    } else if (dir == 3) {
+        lx = -1.0;
+        ly = 1.0 - cu * 2.0;
+        lz = cv * 2.0 - 1.0;
+        nx = -1.0;
+    } else if (dir == 4) {
+        lx = 1.0 - cu * 2.0;
+        ly = 1.0;
+        lz = cv * 2.0 - 1.0;
+        ny = 1.0;
+    } else {
+        lx = cu * 2.0 - 1.0;
+        ly = -1.0;
+        lz = cv * 2.0 - 1.0;
+        ny = -1.0;
+    }
+
+    const scaled: Vec3 = vec3(lx * half_pitch[0], ly * half_pitch[1], lz * half_pitch[2]);
+    const yaw: f32 = center_yaw[3];
+    const pitch: f32 = half_pitch[3];
+    const rotated_pos: Vec3 = rotateYawPitch(scaled, yaw, pitch);
+    const rotated_n: Vec3 = rotateYawPitch(vec3(nx, ny, nz), yaw, pitch);
+
+    const world_pos: Vec3 = vec3(
+        center_yaw[0] + rotated_pos[0],
+        center_yaw[1] + rotated_pos[1],
+        center_yaw[2] + rotated_pos[2],
+    );
+
+    out.position = mulMatPoint(io_in.u.view_proj, world_pos);
+    out.uv_layer = vec4(cu, 1.0 - cv, color_layer[3], 0.0);
+    out.world_pos = vec4(world_pos[0], world_pos[1], world_pos[2], 0.0);
+    out.normal = vec4(rotated_n[0], rotated_n[1], rotated_n[2], 0.0);
+    out.tint_emissive = vec4(color_layer[0], color_layer[1], color_layer[2], 0.0);
+    return out;
+}</code></pre>
+</details>
+
+<h3 id="hdr-bloom-caustics">6.3 Half-Resolution HDR Bloom, Soft-Shoulder Tone-Mapping &amp; Underwater Caustics</h3>
+
+<p>In <code>examples/cubyz/renderer.zig</code>, all 3D world passes render inside <code>z.beginTextureModeRaw</code> into a full-resolution <code>.rgba16_float</code> + <code>.depth24_plus</code> target (<code>hdr_scene_rt</code>). Emissive torches (<code>chunk_opaque_fs.zig</code>, up to <code>2.35</code> linear radiance), the solar disc (<code>sky_dome_fs.zig</code>, <code>2.4</code>), and sunlit water glints (<code>chunk_transparent_dual_fs.zig</code>) write true super-white values above <code>1.0</code> without clamping, while ordinary grass, wood, and stone stay cleanly inside <code>[0, 1]</code>.</p>
+
+<p>Next, three lightweight fullscreen passes (using zero-VBO oversized triangle <code>hdr_fullscreen_vs.zig</code>) finish the frame:</p>
+<ol>
+  <li><b>Bright extract (<code>hdr_bloom_bright_fs.zig</code>):</b> Downsamples <code>hdr_scene_rt</code> into half-resolution <code>bloom_a_rt</code> using a soft-knee threshold (<code>thresh = 1.04</code>, <code>knee = 0.28</code>) so only real HDR emitters glow.</li>
+  <li><b>Two separable 9-tap Gaussian passes (<code>hdr_bloom_blur_fs.zig</code>):</b> Ping-pongs horizontal (<code>bloom_a &rarr; bloom_b</code>) and vertical (<code>bloom_b &rarr; bloom_a</code>) twice across half-resolution float targets for a wide, smooth torch halo at minimal bandwidth.</li>
+  <li><b>Backbuffer composite (<code>hdr_composite_fs.zig</code>):</b> Reopens the backbuffer pass (matching its attached depth buffer with <code>DepthMode.always</code> so Vulkan validation stays spotless), adds <code>bloom * 0.42</code>, overlays animated dual-frequency underwater caustics and marine edge darkening whenever <code>eye_in_water &gt; 0.5</code>, and applies a vibrancy-preserving <code>softShoulderToneMap</code> that remains strictly linear below <code>0.85</code> and rolls smoothly into <code>1.0</code> above <code>0.85</code> so sunlit meadows never look washed out.</li>
+</ol>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/hdr_bloom_bright_fs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>hdr_bloom_bright_fs.shaderMain</code> &mdash; soft-knee HDR bright-pass extraction into half-res rgba16_float</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const uv: Vec2 = io_in.v_uv;
+    const col: Vec = io_in.src(uv);
+
+    const lum: f32 = col[0] * 0.2126 + col[1] * 0.7152 + col[2] * 0.0722;
+    const thresh: f32 = io_in.u.params[0];
+    const knee: f32 = @max(io_in.u.params[1], 0.001);
+
+    const soft_raw: f32 = clamp(lum - thresh + knee, 0.0, 2.0 * knee);
+    const soft: f32 = (soft_raw * soft_raw) / (4.0 * knee);
+    const contrib: f32 = @max(soft, lum - thresh) / @max(lum, 1.0e-4);
+
+    out.out_color = vec4(
+        @max(col[0] * contrib, 0.0),
+        @max(col[1] * contrib, 0.0),
+        @max(col[2] * contrib, 0.0),
+        1.0,
+    );
+    return out;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/hdr_bloom_blur_fs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>hdr_bloom_blur_fs.shaderMain</code> &mdash; 9-tap separable Gaussian blur ping-pong pass</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const uv: Vec2 = io_in.v_uv;
+    const dx: f32 = io_in.u.dir[0];
+    const dy: f32 = io_in.u.dir[1];
+
+    const c0: Vec = io_in.src(uv);
+    const p1: Vec = io_in.src(vec2(uv[0] + dx * 1.0, uv[1] + dy * 1.0));
+    const n1: Vec = io_in.src(vec2(uv[0] - dx * 1.0, uv[1] - dy * 1.0));
+    const p2: Vec = io_in.src(vec2(uv[0] + dx * 2.0, uv[1] + dy * 2.0));
+    const n2: Vec = io_in.src(vec2(uv[0] - dx * 2.0, uv[1] - dy * 2.0));
+    const p3: Vec = io_in.src(vec2(uv[0] + dx * 3.0, uv[1] + dy * 3.0));
+    const n3: Vec = io_in.src(vec2(uv[0] - dx * 3.0, uv[1] - dy * 3.0));
+    const p4: Vec = io_in.src(vec2(uv[0] + dx * 4.0, uv[1] + dy * 4.0));
+    const n4: Vec = io_in.src(vec2(uv[0] - dx * 4.0, uv[1] - dy * 4.0));
+
+    const w0: f32 = 0.2270270;
+    const w1: f32 = 0.1945946;
+    const w2: f32 = 0.1216216;
+    const w3: f32 = 0.0540541;
+    const w4: f32 = 0.0162162;
+
+    const r: f32 = c0[0] * w0 + (p1[0] + n1[0]) * w1 + (p2[0] + n2[0]) * w2 +
+        (p3[0] + n3[0]) * w3 + (p4[0] + n4[0]) * w4;
+    const g: f32 = c0[1] * w0 + (p1[1] + n1[1]) * w1 + (p2[1] + n2[1]) * w2 +
+        (p3[1] + n3[1]) * w3 + (p4[1] + n4[1]) * w4;
+    const b: f32 = c0[2] * w0 + (p1[2] + n1[2]) * w1 + (p2[2] + n2[2]) * w2 +
+        (p3[2] + n3[2]) * w3 + (p4[2] + n4[2]) * w4;
+
+    out.out_color = vec4(r, g, b, 1.0);
+    return out;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/hdr_composite_fs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>hdr_composite_fs.shaderMain</code> &mdash; HDR + bloom merge, underwater caustic shimmer &amp; soft-shoulder tone-mapping</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const uv: Vec2 = io_in.v_uv;
+    const s: Vec = io_in.scene(uv);
+    const b: Vec = io_in.bloom(uv);
+
+    const bloom_strength: f32 = io_in.u.params[0];
+    const eye_in_water: f32 = io_in.u.params[1];
+    const time_sec: f32 = io_in.u.params[2];
+    const exposure: f32 = io_in.u.params[3];
+
+    var r: f32 = (s[0] + b[0] * bloom_strength) * exposure;
+    var g: f32 = (s[1] + b[1] * bloom_strength) * exposure;
+    var bl: f32 = (s[2] + b[2] * bloom_strength) * exposure;
+
+    // Subtle animated caustic shimmer + marine depth vignette when camera is submerged in water.
+    if (eye_in_water &gt; 0.5) {
+        const dx: f32 = uv[0] - 0.5;
+        const dy: f32 = uv[1] - 0.5;
+        const vig: f32 = clamp01(1.0 - (dx * dx + dy * dy) * 1.15);
+        const caust_a: f32 = sinRad(uv[0] * 18.0 + time_sec * 2.2) * sinRad(uv[1] * 14.0 - time_sec * 1.7);
+        const caust_b: f32 = sinRad((uv[0] + uv[1]) * 12.0 + time_sec * 1.4);
+        const shimmer: f32 = (0.5 + 0.5 * (caust_a * 0.6 + caust_b * 0.4)) * 0.06;
+        r = r * 0.72 * vig + shimmer * 0.25;
+        g = g * 0.94 * vig + shimmer * 0.80;
+        bl = bl * 1.06 * vig + shimmer * 1.00;
+    }
+
+    out.out_color = vec4(
+        clamp01(softShoulderToneMap(r)),
+        clamp01(softShoulderToneMap(g)),
+        clamp01(softShoulderToneMap(bl)),
+        1.0,
+    );
+    return out;
+}</code></pre>
+</details>
+
+<h3 id="block-icon-baker">6.4 Baking Crisp 3D Isometric Voxel Icons</h3>
+
+<p>Flat colored squares in a voxel hotbar make stone, cobblestone, coal ore, and bedrock hard to tell apart at a glance. Rather than shipping dozens of hand-drawn PNG icons or maintaining a separate offscreen 3D icon renderer per frame, <code>BlockIconBaker</code> in <code>examples/cubyz/renderer.zig</code> synthesizes a single <code>512 &times; 256</code> RGBA8 atlas (an <code>8 &times; 4</code> grid of <code>64 &times; 64</code> tiles, keyed by <code>meshing.ItemIconSlot</code>) once at startup directly from <code>BlockTextureArray.synthesizeLayer</code>.</p>
+
+<p>Each voxel block icon is rasterized into an exact, gap-free isometric hexagon with directional lighting (<code>1.06&times;</code> top face, <code>0.84&times;</code> left face, <code>0.66&times;</code> right face) plus a crisp 1-pixel dark silhouette outline (<code>addCrispOutline</code>), while non-cubic items (<code>forged_pickaxe</code>, <code>torch</code>, <code>oak_fence</code>, <code>coal</code>, <code>iron_ingot</code>, <code>gold_ingot</code>, <code>stick</code>) get custom 3D pixel-art silhouettes. Registered once via <code>z.registerTexture(f.gl, texture)</code>, the entire 9-slot hotbar and 36-slot drag-and-drop inventory batch into <code>zimr.ui</code> with zero extra GPU passes.</p>
+
+<details class="src-fold" data-src="examples/cubyz/meshing.zig" data-decl="pub const ItemIconSlot =">
+  <summary><code>ItemIconSlot</code> &mdash; canonical 8&times;4 icon atlas slot enum shared cleanly between renderer and UI</summary>
+  <pre><code class="zig">/// Canonical 8x4 atlas indices for baked 64x64 3D isometric block &amp; item icons shared between
+/// `renderer.BlockIconBaker` and `game_ui.zig` (zero import cycle).
+pub const ItemIconSlot = enum(u8) {
+    stone = 0,
+    dirt = 1,
+    grass = 2,
+    sand = 3,
+    snow = 4,
+    water = 5,
+    oak_log = 6,
+    oak_leaves = 7,
+    oak_planks = 8,
+    cobblestone = 9,
+    glass = 10,
+    oak_fence = 11,
+    torch = 12,
+    coal_ore = 13,
+    iron_ore = 14,
+    gold_ore = 15,
+    bedrock = 16,
+    ice = 17,
+    forged_pickaxe = 18,
+    coal = 19,
+    iron_ingot = 20,
+    gold_ingot = 21,
+    stick = 22,
+
+    pub const slot_count: u32 = 23;
+    pub const atlas_cols: u32 = 8;
+    pub const atlas_rows: u32 = 4;
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/renderer.zig" data-decl="fn bakeIsometricCube(">
+  <summary><code>BlockIconBaker.bakeIsometricCube</code> &mdash; gap-free 3D isometric voxel cube rasterizer sampling live block textures</summary>
+  <pre><code class="zig">/// Render a mathematically exact gap-free 3D isometric lit voxel cube into `slot`.
+fn bakeIsometricCube(
+    atlas: []u8,
+    layers: *const [BlockTextureArray.layer_count][1024]u8,
+    slot: meshing.ItemIconSlot,
+    top_layer: meshing.BlockTextureLayer,
+    side_layer: meshing.BlockTextureLayer,
+    top_tint: [3]f32,
+    side_tint: [3]f32,
+) void {
+    const cx: f32 = 32.0;
+    const cy: f32 = 32.0;
+    const hx: f32 = 22.0;
+    const hy: f32 = 12.0;
+    const vh: f32 = 24.0;
+
+    var py: u32 = 0;
+    while (py &lt; tile_px) : (py += 1) {
+        const fy: f32 = _f32(py) + 0.5;
+        var px: u32 = 0;
+        while (px &lt; tile_px) : (px += 1) {
+            const fx: f32 = _f32(px) + 0.5;
+
+            // 1. Top diamond face (`z = +1`).
+            const rx: f32 = (fx - cx) / hx;
+            const ry: f32 = (fy - (cy - hy * 2.0)) / hy;
+            const tu: f32 = (ry + rx) * 0.5;
+            const tv: f32 = (ry - rx) * 0.5;
+            if (tu &gt;= 0.0 and tu &lt;= 1.0 and tv &gt;= 0.0 and tv &lt;= 1.0) {
+                const texel: [4]u8 = sampleLayer(layers, top_layer, tu, tv);
+                putTilePx(
+                    atlas,
+                    slot,
+                    px,
+                    py,
+                    scaleChannel(texel[0], top_tint[0] * 1.06),
+                    scaleChannel(texel[1], top_tint[1] * 1.06),
+                    scaleChannel(texel[2], top_tint[2] * 1.06),
+                    @max(texel[3], 185),
+                );
+                continue;
+            }
+
+            // 2. Left front face (`x` from `cx - hx` to `cx`).
+            if (fx &gt;= cx - hx and fx &lt; cx) {
+                const lu: f32 = (fx - (cx - hx)) / hx;
+                const edge_y: f32 = (cy - hy) + lu * hy;
+                const lv: f32 = (fy - edge_y) / vh;
+                if (lv &gt;= 0.0 and lv &lt;= 1.0) {
+                    const texel: [4]u8 = sampleLayer(layers, side_layer, lu, lv);
+                    putTilePx(
+                        atlas,
+                        slot,
+                        px,
+                        py,
+                        scaleChannel(texel[0], side_tint[0] * 0.84),
+                        scaleChannel(texel[1], side_tint[1] * 0.84),
+                        scaleChannel(texel[2], side_tint[2] * 0.84),
+                        @max(texel[3], 185),
+                    );
+                    continue;
+                }
+            }
+
+            // 3. Right front face (`x` from `cx` to `cx + hx`).
+            if (fx &gt;= cx and fx &lt;= cx + hx) {
+                const ru: f32 = (fx - cx) / hx;
+                const edge_y: f32 = cy - ru * hy;
+                const rv: f32 = (fy - edge_y) / vh;
+                if (rv &gt;= 0.0 and rv &lt;= 1.0) {
+                    const texel: [4]u8 = sampleLayer(layers, side_layer, ru, rv);
+                    putTilePx(
+                        atlas,
+                        slot,
+                        px,
+                        py,
+                        scaleChannel(texel[0], side_tint[0] * 0.62),
+                        scaleChannel(texel[1], side_tint[1] * 0.62),
+                        scaleChannel(texel[2], side_tint[2] * 0.62),
+                        @max(texel[3], 185),
+                    );
+                }
+            }
+        }
+    }
+    addCrispOutline(atlas, slot);
+}</code></pre>
+</details>
+
+<h3 id="c4-measured-gate">6.5 Measured Stage C4 Verification</h3>
+
+<p>With all 12 core files in place (<code>voxel</code>, <code>items</code>, <code>terrain</code>, <code>world_sim</code>, <code>net_protocol</code>, <code>meshing</code>, <code>physics</code>, <code>entities_fx</code>, <code>cubyz_compute</code>, <code>renderer</code>, <code>game_ui</code>, <code>cubyz</code>), Stage C4 passes every automated native, headless Vulkan, WebGPU/WASM, and documentation check:</p>
+
+<table>
+<tr><th>Check</th><th>Measured Result</th></tr>
+<tr><td><code>test-cubyz</code></td><td><b>19/19</b> passed (core voxel/net/terrain/meshing/compute/physics + <code>entities_fx</code> mob/drop/particle/held-item suite)</td></tr>
+<tr><td><code>cubyz-headless</code> (lavapipe + Vulkan validation)</td><td><b>60/60 frames</b>, <b>0 errors, 0 warnings</b>; <b>115,457</b> opaque + <b>9,102</b> transparent faces across <b>49/50</b> chunks, <b>60</b> 3D entity boxes, <code>water=dual-src</code>, <code>bloom=rgba16f</code></td></tr>
+<tr><td><code>cubyz -Dplatform=web -Dmode=release</code></td><td><b>444/444 steps</b>; <code>cubyz.wasm</code> = <b>2.1 MiB</b> (all 14 pure-Zig shaders + compute WGSL validated via <code>naga</code>)</td></tr>
+<tr><td><code>cubyz -Dplatform=linux</code> &amp; <code>cubyz-server</code></td><td><b>287/287 steps</b>; <code>ldd cubyz-server</code> &rarr; <code>not a dynamic executable</code> (0 C/C++ deps)</td></tr>
+<tr><td>Code hygiene (<code>examples/cubyz/</code>)</td><td><b>12</b> core files, <b>0</b> <code>.module_var</code> globals, <b>0</b> <code>lint:off</code> suppressions across the entire port</td></tr>
+</table>
+
+<h2 id="reference">7. API Reference</h2>
+
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/entities_fx.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -5290,6 +6098,8 @@ pub const VoxelPhysicsWorld = struct {
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>BlockTextureLayer</code></td><td>Canonical texture-array layer indices shared between <code>meshing.zig</code> and <code>renderer.zig</code>.</td></tr>
+<tr><td><code>ItemIconSlot</code></td><td>Canonical 8x4 atlas indices for baked 64x64 3D isometric block &amp; item icons shared between <code>renderer.BlockIconBaker</code> and <code>game_ui.zig</code> (zero import cycle).</td></tr>
+<tr><td><code>iconSlotForStack</code></td><td>Resolve the baked 3D icon atlas slot for any live <code>items.ItemStack</code>.</td></tr>
 <tr><td><code>FaceTintKind</code></td><td>Tint channel flag packed into bits 30..31 of <code>FaceData.word0</code>.</td></tr>
 <tr><td><code>FaceData</code></td><td>Compact 8-byte (2 x u32) quad descriptor pulled directly by <code>chunk_opaque_vs.zig</code> from the GPU face storage arena (18x smaller than uncompressed 4-vertex meshes).</td></tr>
 <tr><td><code>PackedLight</code></td><td>Packed 16-bit voxel lighting sample for one cell in a 32x32x32 chunk.</td></tr>
@@ -5318,9 +6128,11 @@ pub const VoxelPhysicsWorld = struct {
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>default_face_arena_capacity</code></td><td>Default GPU face arena capacity: 1,125,000 faces * 8 bytes = 9,000,000 bytes (~8.58 MiB).</td></tr>
+<tr><td><code>default_transparent_arena_capacity</code></td><td>Default transparent face arena capacity: 262,144 faces * 8 bytes = 2 MiB for water &amp; glass.</td></tr>
 <tr><td><code>ArenaSpan</code></td><td>Free interval inside <code>GpuFaceArena</code> measured in 8-byte <code>FaceData</code> elements.</td></tr>
 <tr><td><code>GpuFaceArena</code></td><td>Free-list GPU suballocator over a single <code>STORAGE | COPY_DST</code> face buffer.</td></tr>
 <tr><td><code>BlockTextureArray</code></td><td>Procedural 20-layer 16x16 RGBA8 pixel-art block texture array uploaded once to GPU.</td></tr>
+<tr><td><code>BlockIconBaker</code></td><td>512x256 (8x4 grid of 64x64) 3D isometric pixel-art block &amp; item icon atlas baked once from <code>BlockTextureArray</code> layers and registered with <code>f.gl</code> for <code>game_ui.zig</code>'s hotbar &amp; inventory.</td></tr>
 <tr><td><code>AtmospherePalette</code></td><td>Smooth day/sunset/night atmosphere palette shared by <code>sky_dome</code> and <code>chunk_opaque</code> fog.</td></tr>
 <tr><td><code>evaluateAtmosphere</code></td><td>—</td></tr>
 <tr><td><code>extractFrustumPlanes</code></td><td>Extract the 6 normalized inward-facing frustum planes from a column-major WebGPU/Vulkan <code>[0, 1]</code> <code>view_proj</code> matrix (<code>dot(n, p) + d &gt;= 0</code> means inside the frustum).</td></tr>
@@ -5342,6 +6154,22 @@ pub const VoxelPhysicsWorld = struct {
 <tr><td><code>BlockRayTarget</code></td><td>Result of a 3D DDA block raycast from the player's eye through <code>zimrphysics.castRayClosest</code>.</td></tr>
 <tr><td><code>EyeSpring</code></td><td>Critically damped vertical spring smoothing camera eye elevation over voxel stair steps.</td></tr>
 <tr><td><code>VoxelPhysicsWorld</code></td><td>Complete, zero-global 3D voxel physics + FPS player simulation rooted on <code>zimrphysics</code>.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/entities_fx.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_world_boxes</code></td><td>Maximum oriented 3D boxes emitted per frame (world pass or held-item pass).</td></tr>
+<tr><td><code>max_held_boxes</code></td><td>—</td></tr>
+<tr><td><code>OrientedBoxInstance</code></td><td>GPU-ready 48-byte oriented box descriptor matching <code>entity_box_vs.zig</code> (<code>3 x vec4&lt;f32&gt;</code>).</td></tr>
+<tr><td><code>BoxVisual</code></td><td>Resolved tint RGB and texture array layer for one voxel box instance.</td></tr>
+<tr><td><code>MobKind</code></td><td>Species archetypes for peaceful articulated voxel wildlife and explorers.</td></tr>
+<tr><td><code>WorldMob</code></td><td>One articulated 3D voxel creature strolling across the terrain.</td></tr>
+<tr><td><code>DroppedItemFx</code></td><td>One spinning, bobbing miniature textured block drop resting in the world.</td></tr>
+<tr><td><code>VoxelParticle</code></td><td>One tumbling miniature voxel shard emitted when breaking or placing a block.</td></tr>
+<tr><td><code>boxVisualForBlock</code></td><td>Resolve albedo tint RGB and texture layer for rendering a block type as a 3D drop or particle.</td></tr>
+<tr><td><code>findGroundSurfaceZ</code></td><td>Sample the top solid block surface Z near <code>(wx, wy, hint_z)</code> so mobs and drops stay grounded.</td></tr>
+<tr><td><code>WorldFxState</code></td><td>Zero-global owner of all live client-side 3D creatures, dropped items, particles, and viewmodel state.</td></tr>
 </table>
 
 <p><strong><code>examples/cubyz/game_ui.zig</code></strong></p>
@@ -5385,6 +6213,7 @@ pub const VoxelPhysicsWorld = struct {
 <tr><td><code>net_protocol</code></td><td>—</td></tr>
 <tr><td><code>meshing</code></td><td>—</td></tr>
 <tr><td><code>physics</code></td><td>—</td></tr>
+<tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>cubyz_compute</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Explicit configuration for a headless Cubyz world or server run.</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting registries.</td></tr>

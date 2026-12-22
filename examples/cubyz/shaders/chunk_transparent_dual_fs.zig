@@ -116,7 +116,7 @@ pub fn shaderMain(io_in: Io) Out {
     trans_g = lerp(trans_g, 0.0, fog_factor);
     trans_b = lerp(trans_b, 0.0, fog_factor);
 
-    out.out_color = vec4(clamp01(add_r), clamp01(add_g), clamp01(add_b), 1.0);
+    out.out_color = vec4(@max(add_r, 0.0), @max(add_g, 0.0), @max(add_b, 0.0), 1.0);
     out.blend_src_1 = vec4(clamp01(trans_r), clamp01(trans_g), clamp01(trans_b), 1.0);
     return out;
 }

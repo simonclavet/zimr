@@ -4485,6 +4485,10 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     ctx.addShaderDepFrom(mod, "sky_dome_fs", shader_dir);
     ctx.addShaderDepFrom(mod, "block_selection_vs", shader_dir);
     ctx.addShaderDepFrom(mod, "block_selection_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_fullscreen_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_bloom_bright_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_bloom_blur_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_composite_fs", shader_dir);
     mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
     mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
     mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
@@ -4497,6 +4501,10 @@ fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
     mod.addImport("cubyz_sky_dome_fs_io", ctx.shader_cache.get("sky_dome_fs").?.io_mod);
     mod.addImport("cubyz_block_selection_vs_io", ctx.shader_cache.get("block_selection_vs").?.io_mod);
     mod.addImport("cubyz_block_selection_fs_io", ctx.shader_cache.get("block_selection_fs").?.io_mod);
+    mod.addImport("cubyz_hdr_fullscreen_vs_io", ctx.shader_cache.get("hdr_fullscreen_vs").?.io_mod);
+    mod.addImport("cubyz_hdr_bloom_bright_fs_io", ctx.shader_cache.get("hdr_bloom_bright_fs").?.io_mod);
+    mod.addImport("cubyz_hdr_bloom_blur_fs_io", ctx.shader_cache.get("hdr_bloom_blur_fs").?.io_mod);
+    mod.addImport("cubyz_hdr_composite_fs_io", ctx.shader_cache.get("hdr_composite_fs").?.io_mod);
     const opts: *Options = b.addOptions();
     opts.addOption(bool, "enable_client", true);
     mod.addOptions("cubyz_opts", opts);

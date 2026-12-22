@@ -84,11 +84,11 @@ pub fn shaderMain(io_in: Io) Out {
     lit_g = @max(lit_g, bl_g) * ao;
     lit_b = @max(lit_b, bl_b) * ao;
 
-    // Emissive torches stay bright and warm regardless of surface normal.
+    // Emissive torches emit true HDR radiance into rgba16_float so they bloom warmly.
     if (bl_anim[3] > 1.5) {
-        lit_r = @max(lit_r, 1.05);
-        lit_g = @max(lit_g, 0.88);
-        lit_b = @max(lit_b, 0.55);
+        lit_r = @max(lit_r, 2.35);
+        lit_g = @max(lit_g, 1.72);
+        lit_b = @max(lit_b, 0.72);
     }
 
     var color_r: f32 = albedo[0] * lit_r;
@@ -109,7 +109,7 @@ pub fn shaderMain(io_in: Io) Out {
     color_g = lerp(color_g, io_in.u.fog_color[1], fog_factor);
     color_b = lerp(color_b, io_in.u.fog_color[2], fog_factor);
 
-    out.out_color = vec4(clamp01(color_r), clamp01(color_g), clamp01(color_b), 1.0);
+    out.out_color = vec4(@max(color_r, 0.0), @max(color_g, 0.0), @max(color_b, 0.0), 1.0);
     return out;
 }
 
