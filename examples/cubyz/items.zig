@@ -1,15 +1,19 @@
-//! Cubyz Items, Procedural Tools, Recipes, Inventories & Item Drops (examples/cubyz/items.zig)
+//! Items, procedural tools, crafting recipes, inventories, drops, and block entities (`examples/cubyz/items.zig`).
 //!
 //! Adapted from PixelGuys/Cubyz (`items.zig`, `items/recipes.zig`, `Inventory.zig`, `itemdrop.zig`,
 //! `block_entity.zig`, and `proceduralItem/**`), licensed under GNU GPLv3 (see `examples/cubyz/LICENSE`).
 //!
-//! Key zero-dependency / WebAssembly improvement:
-//!   - Upstream `Inventory.zig:165` relied on `VirtualList` (OS `VirtualAlloc`/`mmap` reserving 4+ GiB
-//!     virtual address space - impossible on wasm32). Here `InventoryStore` uses a fixed-shelf pool
-//!     (`ArrayList(*[32]Inventory)`), which is 100% pure Zig, pointer-stable, zero-VA-reserve, and
-//!     identical on Web and native.
-//!   - Zero module-level mutable globals: every registry, inventory, item drop, and block entity lives
-//!     inside explicit structs owned by `AssetStore` or `ServerWorld`.
+//! How this file fits into the game:
+//!   - `AssetStore` (in `cubyz.zig`) owns the immutable `ItemRegistry` and `RecipeBook`.
+//!   - `ServerWorld` (in `world_sim.zig`) owns the live `InventoryStore`, `ItemDropPool`, and `BlockEntityStore`.
+//!   - `game_ui.zig` reads and mutates player inventories for the hotbar, backpack, and crafting workbench.
+//!   - `entities_fx.zig` and `physics.zig` spawn/collect world item drops and inspect held items.
+//!
+//! One notable port improvement: upstream `Inventory.zig` relied on an OS `VirtualAlloc`/`mmap` list
+//! reserving gigabytes of virtual address space, which does not exist on WebAssembly. Here
+//! `InventoryStore` uses 32-slot heap shelves (`ArrayList(*[32]Inventory)`) -- pointer-stable,
+//! zero virtual-memory tricks, and identical on Web and desktop. Everything lives in explicit structs
+//! with zero mutable module globals.
 
 const std = @import("std");
 const zm = @import("zm");
@@ -19,8 +23,6 @@ const voxel = @import("voxel.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
-const StringHashMapUnmanaged = std.StringHashMapUnmanaged;
-const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
@@ -28,7 +30,8 @@ const testing_allocator = std.testing.allocator;
 pub const ItemId = u16;
 pub const InventoryId = u32;
 
-/// Material properties of a craftable tool component (stone, wood, copper, iron, gold, diamond).
+/// Tuning numbers for an item when used as a tool head, handle, or binding on the forging workbench.
+/// Attached optionally to `BaseItemSpec.material` and combined by `ProceduralTool.forgeFromMaterialStats`.
 pub const ToolMaterialStats = struct {
     mass_damage: f32 = 1.0,
     hardness_damage: f32 = 1.0,
@@ -37,18 +40,19 @@ pub const ToolMaterialStats = struct {
     texture_roughness: f32 = 1.0,
 };
 
-/// Static definition of one base item in `ItemRegistry`.
+/// Static blueprint for one registered item type inside `ItemRegistry`.
 pub const BaseItemSpec = struct {
     id: []const u8,
     display_name: []const u8,
     max_stack_size: u16 = 64,
-    /// Optional block placed when using this item in the world.
+    /// If set, right-clicking with this item places the referenced block type into the world.
     placed_block_type: ?u16 = null,
-    /// Optional material properties when used in the procedural tool workbench.
+    /// If set, this item can be fed into the procedural tool forge as a head, handle, or binding.
     material: ?ToolMaterialStats = null,
 };
 
-/// Procedural tool forged on the 5x5 crafting grid from head, binding, and handle materials.
+/// A one-of-a-kind tool forged from three component materials (head, handle, binding).
+/// Stored directly inside `ItemPayload.procedural_tool` with stack size 1 so durability travels with the slot.
 pub const ProceduralTool = struct {
     seed: u32,
     head_item_id: ItemId,
@@ -59,6 +63,10 @@ pub const ProceduralTool = struct {
     max_durability: u32,
     durability: u32,
 
+    /// Blend head, handle, and binding material stats into a freshly forged tool.
+    /// Called by `ItemRegistry.forgeTool`, which in turn is triggered by the starter loadout in
+    /// `game_ui.populateStarterInventory` and the Forging Workbench tab in `game_ui.zig`.
+    /// The head dominates damage and durability while the handle drives swing speed.
     pub fn forgeFromMaterialStats(
         seed: u32,
         head_item_id: ItemId,
@@ -92,12 +100,15 @@ pub const ProceduralTool = struct {
         };
     }
 
+    /// Compute effective mining damage against a specific block after subtracting its resistance.
+    /// Returns 0 when the tool is too weak to scratch the block (for instance wood against hard ore).
     pub fn blockDamageAgainst(self: ProceduralTool, block_spec: voxel.BlockSpec) f32 {
         const effective_damage: f32 = self.damage - block_spec.block_resistance;
         return @max(0.0, effective_damage);
     }
 
-    /// Spend durability points; returns true if the tool broke (reached zero durability).
+    /// Deduct `cost` durability points from this tool; returns true if the tool just broke.
+    /// Clamps cleanly at zero instead of underflowing `u32`.
     pub fn consumeDurability(self: *ProceduralTool, cost: u32) bool {
         if (cost >= self.durability) {
             self.durability = 0;
@@ -108,20 +119,23 @@ pub const ProceduralTool = struct {
     }
 };
 
-/// One item slot payload: empty, a stackable base item, or a unique procedural tool.
+/// What actually sits inside one inventory slot: nothing, a stackable base item ID, or a unique forged tool.
 pub const ItemPayload = union(enum) {
     empty: void,
     base_item: ItemId,
     procedural_tool: ProceduralTool,
 };
 
-/// An item slot holding a payload and stack quantity (0 when empty).
+/// One slot in a hotbar, backpack, chest, or cursor drag state.
+/// Invariant: an empty slot always has `count == 0` and `payload == .empty`.
 pub const ItemStack = struct {
     payload: ItemPayload = .empty,
     count: u16 = 0,
 
     pub const empty: ItemStack = .{ .payload = .empty, .count = 0 };
 
+    /// Build a stackable base-item stack; automatically collapses count 0 into `ItemStack.empty`.
+    /// Used across starter kits, crafting recipes, and block drop spawning.
     pub fn fromBaseItem(item_id: ItemId, count: u16) ItemStack {
         if (count == 0) {
             return ItemStack.empty;
@@ -129,14 +143,18 @@ pub const ItemStack = struct {
         return .{ .payload = .{ .base_item = item_id }, .count = count };
     }
 
+    /// Wrap a unique `ProceduralTool` into a single-item stack (tools never stack with each other).
     pub fn fromTool(tool: ProceduralTool) ItemStack {
         return .{ .payload = .{ .procedural_tool = tool }, .count = 1 };
     }
 
+    /// Quick emptiness check guarding both `count == 0` and `.empty` so partial edits cannot drift.
     pub fn isEmpty(self: ItemStack) bool {
         return self.count == 0 or self.payload == .empty;
     }
 
+    /// True when two stacks represent the exact same stackable base item and can be merged.
+    /// Called by `Inventory.insertStackImpl` and `game_ui.swapOrMergeSlots`.
     pub fn canStackWith(self: ItemStack, other: ItemStack) bool {
         if (self.isEmpty() or other.isEmpty()) {
             return false;
@@ -150,7 +168,8 @@ pub const ItemStack = struct {
         };
     }
 
-    /// Split off half (rounded up) of this stack into a returned stack.
+    /// Split half the stack off (rounding up so splitting a stack of 1 still hands back 1).
+    /// Called by right-click splitting in `game_ui.splitSlotIntoEmpty`.
     pub fn splitHalf(self: *ItemStack) ItemStack {
         if (self.isEmpty()) {
             return ItemStack.empty;
@@ -165,7 +184,8 @@ pub const ItemStack = struct {
     }
 };
 
-/// Canonical item IDs populated by `ItemRegistry.registerBuiltInItems`.
+/// Fast direct IDs for the standard built-in items so hot code never has to hash string names.
+/// Populated once during `ItemRegistry.registerBuiltInItems`.
 pub const BuiltInItems = struct {
     stone: ItemId = 0,
     dirt: ItemId = 0,
@@ -182,18 +202,23 @@ pub const BuiltInItems = struct {
     stick: ItemId = 0,
 };
 
-/// Explicit owner of all registered item specifications (zero globals).
+/// Explicit owner of every item definition and its heap-duplicated string names.
+/// Created inside `AssetStore.initDefault` (`cubyz.zig`) and passed by const pointer to UI,
+/// physics drops, crafting, and world simulation.
 pub const ItemRegistry = struct {
     allocator: Allocator,
     specs: ArrayList(BaseItemSpec) = .empty,
     owned_strings: ArrayList([]u8) = .empty,
-    name_to_id: StringHashMapUnmanaged(ItemId) = .empty,
+    name_to_id: std.hash_map.String(ItemId) = .empty,
     built_ins: BuiltInItems = .{},
 
+    /// Create an empty registry; call `registerBuiltInItems` or use `initDefault` to populate it.
     pub fn init(allocator: Allocator) ItemRegistry {
         return .{ .allocator = allocator };
     }
 
+    /// Convenience constructor used by `AssetStore.initDefault` (`cubyz.zig`) that registers all
+    /// built-in Cubyz items and links block-placing items to their matching `BlockRegistry` IDs.
     pub fn initDefault(allocator: Allocator, blocks: *const voxel.BlockRegistry) Allocator.Error!ItemRegistry {
         var registry: ItemRegistry = .init(allocator);
         errdefer registry.deinit();
@@ -201,40 +226,50 @@ pub const ItemRegistry = struct {
         return registry;
     }
 
+    /// Release all duplicated item strings and lookup tables. Called by `AssetStore.deinit`.
     pub fn deinit(self: *ItemRegistry) void {
-        for (self.owned_strings.items) |str| {
-            self.allocator.free(str);
+        for (self.owned_strings.items) |owned_string| {
+            self.allocator.free(owned_string);
         }
         self.owned_strings.deinit(self.allocator);
         self.specs.deinit(self.allocator);
         self.name_to_id.deinit(self.allocator);
     }
 
+    /// Register a new item (or return its existing ID if `spec.id` was already registered).
+    /// We reserve capacity in all three containers before duplicating strings so an OOM mid-way
+    /// cleanly frees `owned_id` via `errdefer` and can never leave dangling pointers or double-frees.
     pub fn registerItem(self: *ItemRegistry, spec: BaseItemSpec) Allocator.Error!ItemId {
-        if (self.name_to_id.get(spec.id)) |existing| {
-            return existing;
+        if (self.name_to_id.get(spec.id)) |existing_id| {
+            return existing_id;
         }
         const item_id: ItemId = @intCast(self.specs.items.len);
+        try self.owned_strings.ensureUnusedCapacity(self.allocator, 2);
+        try self.specs.ensureUnusedCapacity(self.allocator, 1);
+        try self.name_to_id.ensureUnusedCapacity(self.allocator, 1);
+
         const owned_id: []u8 = try self.allocator.dupe(u8, spec.id);
         errdefer self.allocator.free(owned_id);
-        try self.owned_strings.append(self.allocator, owned_id);
-
         const owned_name: []u8 = try self.allocator.dupe(u8, spec.display_name);
-        errdefer self.allocator.free(owned_name);
-        try self.owned_strings.append(self.allocator, owned_name);
 
-        var stored: BaseItemSpec = spec;
-        stored.id = owned_id;
-        stored.display_name = owned_name;
-        try self.specs.append(self.allocator, stored);
-        try self.name_to_id.put(self.allocator, owned_id, item_id);
+        var stored_spec: BaseItemSpec = spec;
+        stored_spec.id = owned_id;
+        stored_spec.display_name = owned_name;
+
+        self.owned_strings.appendAssumeCapacity(owned_id);
+        self.owned_strings.appendAssumeCapacity(owned_name);
+        self.specs.appendAssumeCapacity(stored_spec);
+        self.name_to_id.putAssumeCapacity(owned_id, item_id);
         return item_id;
     }
 
+    /// Look up an item ID by string key like `"cubyz:oak_planks"` (used by commands and tests).
     pub fn findByName(self: *const ItemRegistry, id_text: []const u8) ?ItemId {
         return self.name_to_id.get(id_text);
     }
 
+    /// Return the static spec for `item_id`, falling back to a harmless placeholder if out of range.
+    /// Called constantly by UI tooltips (`game_ui.zig`), block placement (`cubyz.zig`), and stacking.
     pub fn specOf(self: *const ItemRegistry, item_id: ItemId) BaseItemSpec {
         if (item_id >= self.specs.items.len) {
             return .{ .id = "cubyz:unknown", .display_name = "Unknown" };
@@ -242,18 +277,24 @@ pub const ItemRegistry = struct {
         return self.specs.items[item_id];
     }
 
+    /// Effective stack cap for a given `ItemStack` (0 for empty, 1 for forged tools, spec cap otherwise).
+    /// Called by `Inventory.insertStackImpl` and `game_ui.swapOrMergeSlots`.
     pub fn maxStackSize(self: *const ItemRegistry, stack: ItemStack) u16 {
         return switch (stack.payload) {
             .empty => 0,
-            .base_item => |id| self.specOf(id).max_stack_size,
+            .base_item => |item_id| self.specOf(item_id).max_stack_size,
             .procedural_tool => 1,
         };
     }
 
+    /// Fetch the tool-forging material stats for an item, or mild defaults if it is not a tool material.
     pub fn materialStats(self: *const ItemRegistry, item_id: ItemId) ToolMaterialStats {
         return self.specOf(item_id).material orelse .{};
     }
 
+    /// Forge a `ProceduralTool` directly from three registered item IDs.
+    /// Called by `game_ui.populateStarterInventory` (gives new players a stone pickaxe) and by the
+    /// interactive Forging Workbench tab in `game_ui.zig`.
     pub fn forgeTool(
         self: *const ItemRegistry,
         seed: u32,
@@ -272,6 +313,8 @@ pub const ItemRegistry = struct {
         );
     }
 
+    /// Register Cubyz's built-in block items, ores, ingots, and tool parts in a deterministic order.
+    /// Called by `ItemRegistry.initDefault` during session startup and in unit tests.
     pub fn registerBuiltInItems(self: *ItemRegistry, blocks: *const voxel.BlockRegistry) Allocator.Error!void {
         self.built_ins.stone = try self.registerItem(.{
             .id = "cubyz:slate/smooth",
@@ -344,97 +387,100 @@ pub const ItemRegistry = struct {
     }
 };
 
-/// A fixed-slot container (player hotbar+backpack, chest, workbench).
+/// A fixed-slot container (36 slots for a player's 9-slot hotbar + 27-slot backpack, or a chest).
+/// Owned inside `InventoryStore` shelves so pointers stay stable across new inventory allocations.
 pub const Inventory = struct {
     id: InventoryId = 0,
     slots: []ItemStack = &.{},
     is_active: bool = false,
 
+    /// Total number of `item_id` items across every slot in this inventory.
+    /// Called by `RecipeBook.canCraft` and the recipe availability badges in `game_ui.zig`.
     pub fn countBaseItem(self: *const Inventory, item_id: ItemId) u32 {
-        var total: u32 = 0;
+        var total_count: u32 = 0;
         for (self.slots) |slot| {
             switch (slot.payload) {
-                .base_item => |id| {
-                    if (id == item_id) {
-                        total += slot.count;
+                .base_item => |slot_item_id| {
+                    if (slot_item_id == item_id) {
+                        total_count += slot.count;
                     }
                 },
                 else => {},
             }
         }
-        return total;
+        return total_count;
     }
 
+    /// Single shared implementation for both `insertStack` (mutating) and `simulateInsertRemaining`
+    /// (read-only dry run). Keeping them unified guarantees our space check can never disagree
+    /// with the actual insert pass. Always tops up partial matching stacks before touching empty slots.
+    fn insertStackImpl(
+        comptime apply_mutation: bool,
+        slots: if (apply_mutation) []ItemStack else []const ItemStack,
+        registry: *const ItemRegistry,
+        incoming: ItemStack,
+    ) u16 {
+        if (incoming.isEmpty()) {
+            return 0;
+        }
+        const max_stack: u16 = registry.maxStackSize(incoming);
+        if (max_stack == 0) {
+            return incoming.count;
+        }
+        var remaining: u16 = incoming.count;
+
+        for (slots) |*slot| {
+            if (slot.canStackWith(incoming) and slot.count < max_stack) {
+                const free_space: u16 = max_stack - slot.count;
+                const insertable_count: u16 = @min(free_space, remaining);
+                if (apply_mutation) {
+                    slot.count += insertable_count;
+                }
+                remaining -= insertable_count;
+                if (remaining == 0) {
+                    return 0;
+                }
+            }
+        }
+        for (slots) |*slot| {
+            if (slot.isEmpty()) {
+                const insertable_count: u16 = @min(max_stack, remaining);
+                if (apply_mutation) {
+                    slot.* = .{ .payload = incoming.payload, .count = insertable_count };
+                }
+                remaining -= insertable_count;
+                if (remaining == 0) {
+                    return 0;
+                }
+            }
+        }
+        return remaining;
+    }
+
+    /// Dry-run version of `insertStack`: returns how many items from `incoming` would NOT fit.
+    /// Called by `RecipeBook.craftOnce` (to verify output fits after consuming inputs) and by drop
+    /// magnet logic in `entities_fx.zig` and `physics.zig` so drops don't orbit a full player forever.
     pub fn simulateInsertRemaining(
         self: *const Inventory,
         registry: *const ItemRegistry,
         incoming: ItemStack,
     ) u16 {
-        if (incoming.isEmpty()) {
-            return 0;
-        }
-        const max_stack: u16 = registry.maxStackSize(incoming);
-        var remaining: u16 = incoming.count;
-
-        for (self.slots) |slot| {
-            if (slot.canStackWith(incoming) and slot.count < max_stack) {
-                const space: u16 = max_stack - slot.count;
-                const fit: u16 = @min(space, remaining);
-                remaining -= fit;
-                if (remaining == 0) {
-                    return 0;
-                }
-            }
-        }
-        for (self.slots) |slot| {
-            if (slot.isEmpty()) {
-                const fit: u16 = @min(max_stack, remaining);
-                remaining -= fit;
-                if (remaining == 0) {
-                    return 0;
-                }
-            }
-        }
-        return remaining;
+        return insertStackImpl(false, self.slots, registry, incoming);
     }
 
-    /// Insert `incoming` into matching partial stacks first, then empty slots. Returns leftover count.
+    /// Insert `incoming` into matching partial stacks first, then empty slots; returns whatever did not fit.
+    /// Called when picking up world drops (`entities_fx.zig`, `physics.zig`), crafting (`RecipeBook`),
+    /// running `/give` (`world_sim.zig`), and populating the starter hotbar (`game_ui.zig`).
     pub fn insertStack(
         self: *Inventory,
         registry: *const ItemRegistry,
         incoming: ItemStack,
     ) u16 {
-        if (incoming.isEmpty()) {
-            return 0;
-        }
-        const max_stack: u16 = registry.maxStackSize(incoming);
-        var remaining: u16 = incoming.count;
-
-        for (self.slots) |*slot| {
-            if (slot.canStackWith(incoming) and slot.count < max_stack) {
-                const space: u16 = max_stack - slot.count;
-                const moved: u16 = @min(space, remaining);
-                slot.count += moved;
-                remaining -= moved;
-                if (remaining == 0) {
-                    return 0;
-                }
-            }
-        }
-        for (self.slots) |*slot| {
-            if (slot.isEmpty()) {
-                const moved: u16 = @min(max_stack, remaining);
-                slot.* = .{ .payload = incoming.payload, .count = moved };
-                remaining -= moved;
-                if (remaining == 0) {
-                    return 0;
-                }
-            }
-        }
-        return remaining;
+        return insertStackImpl(true, self.slots, registry, incoming);
     }
 
-    /// Remove up to `requested` items of `item_id` across slots. Returns the count actually removed.
+    /// Pull up to `requested` items of `item_id` out of this inventory across however many slots it takes.
+    /// Returns the actual count removed. Called by `RecipeBook.craftOnce` when spending ingredients.
     pub fn removeBaseItem(self: *Inventory, item_id: ItemId, requested: u16) u16 {
         var remaining: u16 = requested;
         for (self.slots) |*slot| {
@@ -442,11 +488,11 @@ pub const Inventory = struct {
                 break;
             }
             switch (slot.payload) {
-                .base_item => |id| {
-                    if (id == item_id) {
-                        const taken: u16 = @min(slot.count, remaining);
-                        slot.count -= taken;
-                        remaining -= taken;
+                .base_item => |slot_item_id| {
+                    if (slot_item_id == item_id) {
+                        const taken_count: u16 = @min(slot.count, remaining);
+                        slot.count -= taken_count;
+                        remaining -= taken_count;
                         if (slot.count == 0) {
                             slot.payload = .empty;
                         }
@@ -459,28 +505,30 @@ pub const Inventory = struct {
     }
 };
 
-/// One shapeless crafting recipe ingredient.
+/// One required item and quantity inside a shapeless `Recipe`.
 pub const RecipeIngredient = struct {
     item_id: ItemId,
     count: u16,
 };
 
-/// Shapeless crafting recipe mapping up to 4 inputs to one output stack.
+/// Shapeless crafting recipe mapping up to 4 deduplicated inputs to one output stack.
 pub const Recipe = struct {
     ingredient_count: u8,
     ingredients: [4]RecipeIngredient,
     output: ItemStack,
 };
 
-/// Explicit crafting recipe table (zero globals).
+/// Explicit crafting recipe table owned by `AssetStore` (`cubyz.zig`) and queried by `game_ui.zig`.
 pub const RecipeBook = struct {
     allocator: Allocator,
     recipes: ArrayList(Recipe) = .empty,
 
+    /// Create an empty recipe book; call `registerBuiltInRecipes` or use `initDefault` to populate it.
     pub fn init(allocator: Allocator) RecipeBook {
         return .{ .allocator = allocator };
     }
 
+    /// Convenience constructor called by `AssetStore.initDefault` (`cubyz.zig`).
     pub fn initDefault(allocator: Allocator, item_registry: *const ItemRegistry) Allocator.Error!RecipeBook {
         var book: RecipeBook = .init(allocator);
         errdefer book.deinit();
@@ -488,42 +536,72 @@ pub const RecipeBook = struct {
         return book;
     }
 
+    /// Free the recipe list. Called by `AssetStore.deinit`.
     pub fn deinit(self: *RecipeBook) void {
         self.recipes.deinit(self.allocator);
     }
 
+    /// Add one shapeless recipe. Duplicate `item_id` entries in `ingredients` are automatically
+    /// summed together so `canCraft` never checks each duplicate against the same inventory items twice.
     pub fn addRecipe(
         self: *RecipeBook,
         ingredients: []const RecipeIngredient,
         output: ItemStack,
     ) Allocator.Error!void {
         var stored_ingredients: [4]RecipeIngredient = @splat(.{ .item_id = 0, .count = 0 });
-        const kept_count: usize = @min(ingredients.len, stored_ingredients.len);
-        var idx: usize = 0;
-        while (idx < kept_count) : (idx += 1) {
-            stored_ingredients[idx] = ingredients[idx];
+        var stored_count: usize = 0;
+        for (ingredients) |incoming_ingredient| {
+            // Merge duplicate item_ids so `canCraft` never under-checks summed requirements.
+            var merged: bool = false;
+            var existing_index: usize = 0;
+            while (existing_index < stored_count) : (existing_index += 1) {
+                if (stored_ingredients[existing_index].item_id == incoming_ingredient.item_id) {
+                    stored_ingredients[existing_index].count +|= incoming_ingredient.count;
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged and stored_count < stored_ingredients.len) {
+                stored_ingredients[stored_count] = incoming_ingredient;
+                stored_count += 1;
+            }
         }
         try self.recipes.append(self.allocator, .{
-            .ingredient_count = @intCast(kept_count),
+            .ingredient_count = @intCast(stored_count),
             .ingredients = stored_ingredients,
             .output = output,
         });
     }
 
+    /// Register Cubyz's starter survival recipes (logs -> planks -> sticks -> torches & fences).
     pub fn registerBuiltInRecipes(self: *RecipeBook, item_registry: *const ItemRegistry) Allocator.Error!void {
-        const b: BuiltInItems = item_registry.built_ins;
-        try self.addRecipe(&.{.{ .item_id = b.oak_log, .count = 1 }}, .fromBaseItem(b.oak_planks, 4));
-        try self.addRecipe(&.{.{ .item_id = b.oak_planks, .count = 2 }}, .fromBaseItem(b.stick, 4));
+        const built_in_items: BuiltInItems = item_registry.built_ins;
         try self.addRecipe(
-            &.{ .{ .item_id = b.stick, .count = 1 }, .{ .item_id = b.coal, .count = 1 } },
-            .fromBaseItem(b.torch, 4),
+            &.{.{ .item_id = built_in_items.oak_log, .count = 1 }},
+            .fromBaseItem(built_in_items.oak_planks, 4),
         );
         try self.addRecipe(
-            &.{ .{ .item_id = b.oak_planks, .count = 4 }, .{ .item_id = b.stick, .count = 2 } },
-            .fromBaseItem(b.oak_fence, 3),
+            &.{.{ .item_id = built_in_items.oak_planks, .count = 2 }},
+            .fromBaseItem(built_in_items.stick, 4),
+        );
+        try self.addRecipe(
+            &.{
+                .{ .item_id = built_in_items.stick, .count = 1 },
+                .{ .item_id = built_in_items.coal, .count = 1 },
+            },
+            .fromBaseItem(built_in_items.torch, 4),
+        );
+        try self.addRecipe(
+            &.{
+                .{ .item_id = built_in_items.oak_planks, .count = 4 },
+                .{ .item_id = built_in_items.stick, .count = 2 },
+            },
+            .fromBaseItem(built_in_items.oak_fence, 3),
         );
     }
 
+    /// Check whether `inventory` holds enough of every ingredient for `recipe_index`.
+    /// Called by the Crafting Recipes UI (`game_ui.zig`) to enable/disable craft buttons and by `craftOnce`.
     pub fn canCraft(
         self: *const RecipeBook,
         recipe_index: usize,
@@ -533,17 +611,20 @@ pub const RecipeBook = struct {
             return false;
         }
         const recipe: Recipe = self.recipes.items[recipe_index];
-        var i: usize = 0;
-        while (i < recipe.ingredient_count) : (i += 1) {
-            const req: RecipeIngredient = recipe.ingredients[i];
-            if (inventory.countBaseItem(req.item_id) < req.count) {
+        var ingredient_index: usize = 0;
+        while (ingredient_index < recipe.ingredient_count) : (ingredient_index += 1) {
+            const required_ingredient: RecipeIngredient = recipe.ingredients[ingredient_index];
+            if (inventory.countBaseItem(required_ingredient.item_id) < required_ingredient.count) {
                 return false;
             }
         }
         return true;
     }
 
-    /// Consume ingredients and insert the crafted output into `inventory`. Returns true if crafted.
+    /// Spend ingredients and drop the crafted output into `inventory`; returns true if it succeeded.
+    /// Called when the player clicks Craft in `game_ui.zig`. We remove inputs before checking output
+    /// space (and roll them back if the output still cannot fit) so crafting still works when your
+    /// bag is completely full and consuming the last ingredient frees up a slot.
     pub fn craftOnce(
         self: *const RecipeBook,
         recipe_index: usize,
@@ -554,22 +635,30 @@ pub const RecipeBook = struct {
             return false;
         }
         const recipe: Recipe = self.recipes.items[recipe_index];
-        const leftover_check: u16 = inventory.simulateInsertRemaining(item_registry, recipe.output);
-        if (leftover_check != 0) {
-            return false;
+        var ingredient_index: usize = 0;
+        while (ingredient_index < recipe.ingredient_count) : (ingredient_index += 1) {
+            const required_ingredient: RecipeIngredient = recipe.ingredients[ingredient_index];
+            _ = inventory.removeBaseItem(required_ingredient.item_id, required_ingredient.count);
         }
-        var i: usize = 0;
-        while (i < recipe.ingredient_count) : (i += 1) {
-            const req: RecipeIngredient = recipe.ingredients[i];
-            _ = inventory.removeBaseItem(req.item_id, req.count);
+        const leftover_after_consume: u16 = inventory.simulateInsertRemaining(item_registry, recipe.output);
+        if (leftover_after_consume != 0) {
+            // Roll back consumed ingredients cleanly if output still cannot fit.
+            var restore_index: usize = 0;
+            while (restore_index < recipe.ingredient_count) : (restore_index += 1) {
+                const restored: RecipeIngredient = recipe.ingredients[restore_index];
+                _ = inventory.insertStack(item_registry, .fromBaseItem(restored.item_id, restored.count));
+            }
+            return false;
         }
         _ = inventory.insertStack(item_registry, recipe.output);
         return true;
     }
 };
 
-/// Pointer-stable inventory table backed by fixed 32-entry heap shelves (replaces OS `VirtualList`
-/// `mmap`, so zero virtual address space is reserved and WebAssembly works identically to native).
+/// Pointer-stable inventory pool backed by fixed 32-entry heap shelves, owned by `ServerWorld`.
+/// Because shelves never relocate when new ones are appended, `*Inventory` pointers handed to UI
+/// or gameplay code remain valid even if another player joins mid-frame. Works identically on
+/// WebAssembly and native desktop with zero virtual-address-space reservation.
 pub const InventoryStore = struct {
     pub const shelf_capacity: usize = 32;
     pub const Shelf = [shelf_capacity]Inventory;
@@ -579,21 +668,24 @@ pub const InventoryStore = struct {
     len: usize = 0,
     free_ids: ArrayList(InventoryId) = .empty,
 
+    /// Create an empty inventory pool (owned by `ServerWorld.init` in `world_sim.zig`).
     pub fn init(allocator: Allocator) InventoryStore {
         return .{ .allocator = allocator };
     }
 
-    fn slotPtr(self: *InventoryStore, index: usize) *Inventory {
-        return &self.shelves.items[index / shelf_capacity][index % shelf_capacity];
+    /// Translate a flat inventory ID into its stable shelf slot pointer.
+    fn slotPtr(self: *InventoryStore, inventory_index: usize) *Inventory {
+        return &self.shelves.items[inventory_index / shelf_capacity][inventory_index % shelf_capacity];
     }
 
+    /// Free every live inventory's slot slice, every shelf, and the reuse freelist.
     pub fn deinit(self: *InventoryStore) void {
-        var idx: usize = 0;
-        while (idx < self.len) : (idx += 1) {
-            const inv: *Inventory = self.slotPtr(idx);
-            if (inv.slots.len > 0) {
-                self.allocator.free(inv.slots);
-                inv.slots = &.{};
+        var inventory_index: usize = 0;
+        while (inventory_index < self.len) : (inventory_index += 1) {
+            const inventory: *Inventory = self.slotPtr(inventory_index);
+            if (inventory.slots.len > 0) {
+                self.allocator.free(inventory.slots);
+                inventory.slots = &.{};
             }
         }
         for (self.shelves.items) |shelf| {
@@ -603,6 +695,9 @@ pub const InventoryStore = struct {
         self.free_ids.deinit(self.allocator);
     }
 
+    /// Allocate a fresh `slot_count`-slot inventory, recycling a freed ID when one is available.
+    /// Called by `ServerWorld.addPlayer` (`world_sim.zig`) when a player joins. Notice we pre-reserve
+    /// `free_ids` capacity right here so `destroyInventory` can never fail on OOM inside an `errdefer`.
     pub fn createInventory(self: *InventoryStore, slot_count: usize) Allocator.Error!InventoryId {
         const slots: []ItemStack = try self.allocator.alloc(ItemStack, slot_count);
         @memset(slots, ItemStack.empty);
@@ -622,6 +717,7 @@ pub const InventoryStore = struct {
             @memset(new_shelf, Inventory{});
             try self.shelves.append(self.allocator, new_shelf);
         }
+        try self.free_ids.ensureTotalCapacity(self.allocator, self.len + 1);
 
         const new_id: InventoryId = @intCast(self.len);
         const slot_ptr: *Inventory = self.slotPtr(self.len);
@@ -630,27 +726,33 @@ pub const InventoryStore = struct {
         return new_id;
     }
 
-    pub fn get(self: *InventoryStore, id: InventoryId) ?*Inventory {
-        if (id >= self.len) {
+    /// Look up an active inventory by ID, returning null if out of bounds or already destroyed.
+    /// Called every frame by `cubyz.zig` and `game_ui.zig` to read/render the player's hotbar and bag.
+    pub fn get(self: *InventoryStore, inventory_id: InventoryId) ?*Inventory {
+        if (inventory_id >= self.len) {
             return null;
         }
-        const inv: *Inventory = self.slotPtr(id);
-        if (!inv.is_active) {
+        const inventory: *Inventory = self.slotPtr(inventory_id);
+        if (!inventory.is_active) {
             return null;
         }
-        return inv;
+        return inventory;
     }
 
-    pub fn destroyInventory(self: *InventoryStore, id: InventoryId) Allocator.Error!void {
-        const inv: *Inventory = self.get(id) orelse return;
-        self.allocator.free(inv.slots);
-        inv.slots = &.{};
-        inv.is_active = false;
-        try self.free_ids.append(self.allocator, id);
+    /// Free an inventory's slots and push its ID onto the freelist for reuse.
+    /// Infallible by design (capacity was reserved in `createInventory`) so `ServerWorld.addPlayer`
+    /// and `ServerWorld.removePlayer` can call it cleanly during cleanup and disconnects.
+    pub fn destroyInventory(self: *InventoryStore, inventory_id: InventoryId) void {
+        const inventory: *Inventory = self.get(inventory_id) orelse return;
+        self.allocator.free(inventory.slots);
+        inventory.slots = &.{};
+        inventory.is_active = false;
+        self.free_ids.appendAssumeCapacity(inventory_id);
     }
 };
 
-/// A dropped item entity in 3D world space (carries a quaternion ready for Stage C6 `zimrphysics` tumbling).
+/// Server-side record of a dropped item in world space, including a quaternion orientation
+/// for smooth rigid-body tumbling when synchronized with `zimrphysics`.
 pub const ItemDrop = struct {
     id: u32,
     stack: ItemStack,
@@ -661,20 +763,23 @@ pub const ItemDrop = struct {
     despawn_seconds: f32 = 300.0,
 };
 
-/// Explicit pool of active item drops in a world (zero globals).
+/// Explicit pool of active server-side item drops owned by `ServerWorld` (`world_sim.zig`).
 pub const ItemDropPool = struct {
     allocator: Allocator,
     drops: ArrayList(ItemDrop) = .empty,
     next_id: u32 = 1,
 
+    /// Create an empty drop pool inside `ServerWorld.init`.
     pub fn init(allocator: Allocator) ItemDropPool {
         return .{ .allocator = allocator };
     }
 
+    /// Release the drop list on world teardown.
     pub fn deinit(self: *ItemDropPool) void {
         self.drops.deinit(self.allocator);
     }
 
+    /// Spawn a new world drop with a monotonic ID and initial throw velocity.
     pub fn spawn(
         self: *ItemDropPool,
         stack: ItemStack,
@@ -692,25 +797,27 @@ pub const ItemDropPool = struct {
         return assigned_id;
     }
 
-    /// Advance item drop lifetime and despawn expired drops; returns count despawned.
-    pub fn tickAges(self: *ItemDropPool, dt_seconds: f32) usize {
-        var despawned: usize = 0;
-        var idx: usize = 0;
-        while (idx < self.drops.items.len) {
-            self.drops.items[idx].age_seconds += dt_seconds;
-            const is_expired: bool = self.drops.items[idx].age_seconds >= self.drops.items[idx].despawn_seconds;
+    /// Age all active drops by `delta_seconds` and swap-remove any past `despawn_seconds`.
+    /// Called on every 20 Hz simulation tick by `ServerWorld.tickSimulation` (`world_sim.zig`).
+    pub fn tickAges(self: *ItemDropPool, delta_seconds: f32) usize {
+        var despawned_count: usize = 0;
+        var drop_index: usize = 0;
+        while (drop_index < self.drops.items.len) {
+            self.drops.items[drop_index].age_seconds += delta_seconds;
+            const is_expired: bool =
+                self.drops.items[drop_index].age_seconds >= self.drops.items[drop_index].despawn_seconds;
             if (is_expired) {
-                _ = self.drops.swapRemove(idx);
-                despawned += 1;
+                _ = self.drops.swapRemove(drop_index);
+                despawned_count += 1;
             } else {
-                idx += 1;
+                drop_index += 1;
             }
         }
-        return despawned;
+        return despawned_count;
     }
 };
 
-/// Per-block persistent entity state (signs, chests, workbenches).
+/// Extra per-block data that does not fit inside a 32-bit `voxel.Block` (sign text, chest inventory links).
 pub const BlockEntityData = union(enum) {
     sign: struct {
         text: [128]u8 = @splat(0),
@@ -721,19 +828,33 @@ pub const BlockEntityData = union(enum) {
     },
 };
 
-/// Explicit map from world block coordinate to its attached block entity.
+/// Sparse map from `[3]i32` world block coordinates to attached `BlockEntityData`.
+/// Owned by `ServerWorld` (`world_sim.zig`), populated by the spawn showcase and sign editor
+/// (`cubyz.zig`), cleaned up automatically when blocks are broken in `ServerWorld.setBlock`,
+/// and read by `renderer.zig` / `entities_fx.zig` to draw 3D wooden signposts.
 pub const BlockEntityStore = struct {
     allocator: Allocator,
-    entities: AutoHashMapUnmanaged([3]i32, BlockEntityData) = .empty,
+    entities: std.hash_map.Auto([3]i32, BlockEntityData) = .empty,
 
+    /// Create an empty block-entity store inside `ServerWorld.init`.
     pub fn init(allocator: Allocator) BlockEntityStore {
         return .{ .allocator = allocator };
     }
 
+    /// Release the underlying hash map on world teardown.
     pub fn deinit(self: *BlockEntityStore) void {
         self.entities.deinit(self.allocator);
     }
 
+    /// Detach and delete any block entity at `world_pos`; returns true if one existed.
+    /// Called by `ServerWorld.setBlock` (`world_sim.zig`) whenever a block is broken or replaced
+    /// so orphaned signs never float in mid-air after mining the block beneath them.
+    pub fn remove(self: *BlockEntityStore, world_pos: [3]i32) bool {
+        return self.entities.remove(world_pos);
+    }
+
+    /// Store or overwrite sign text at `world_pos` (clamped cleanly to 128 bytes).
+    /// Called by `ClientApp.buildSpawnShowcase` and `ClientApp.saveSignFromEditor` in `cubyz.zig`.
     pub fn putSign(
         self: *BlockEntityStore,
         world_pos: [3]i32,
@@ -746,6 +867,7 @@ pub const BlockEntityStore = struct {
         try self.entities.put(self.allocator, world_pos, entry);
     }
 
+    /// Look up the block entity attached at `world_pos`, if any.
     pub fn get(self: *const BlockEntityStore, world_pos: [3]i32) ?BlockEntityData {
         return self.entities.get(world_pos);
     }

@@ -29,6 +29,7 @@ comptime {
     _ = @import("tests/ext_storage_test.zig");
     _ = @import("tests/errors_test.zig");
     _ = @import("tests/zimrphysics_stack_test.zig");
+    _ = @import("tests/zimrphysics_contact_test.zig");
     _ = @import("tests/character_walk_test.zig");
     // -- *** SIX FILES THAT WERE NEVER IMPORTED BY ANYTHING (24 tests) --
     //
