@@ -23,6 +23,7 @@ What last night lacked (its morning read, robotgpu_plan.md, section 2), and toni
 | last night | tonight |
 | --- | --- |
 | told an order alone he stood, whatever was asked: he was scored against a clip he could not see | told the input alone, the motion matching character starts again from HIS body before every round (1.1 s), and shows him the way on from wherever he is |
+| half a metre off his motion he was put back on it, on a perfect pose, every second or two: he never met what comes after two seconds of his own choices | he goes on from where he is, and motion matching begins again there, in the middle of the round; only a fall or ten seconds puts him back. Nobody at first, everybody after 45 minutes |
 | 36 minutes of motion, each second practised 900 times: he fell every 5 to 15 s behind anything longer than a clip | about 8 minutes, each second practised thousands of times; what he falls in is asked for more, up to four times |
 | obeyed the first way only, his order a path no stick makes | the input is what a stick or a game gives, and training's player gives the same |
 | the judge read four clips he trained on | a minute's course, a gentle stick and a wild one, on seeds never trained on |
@@ -55,6 +56,10 @@ A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed 
 at the hips has fallen, though his feet are under him: his head below 0.8 of a stander's height for a second while
 motion matching's is up (the column `bent`). Following, the column `strayed` counts those who had already lost their
 place, half a metre and more, a second before they fell: they fell for having strayed, not for want of balance.
+THREE LEADERS. `following`: motion matching goes on without him, and the bars are set on it. `led`: it waits for him,
+pulled to him over half a second, as the lab's does today. `answered`: it begins again from his body whenever he is half
+a metre off, asked the same, as training's does; the column `answers` counts how often. Half a metre is as far off as he
+is ever trained: behind the first leader, what happens beyond it is nothing he has met.
 
 ## Read
 
@@ -69,5 +74,7 @@ place, half a metre and more, a second before they fell: they fell for having st
 3. The pushes (`grep "push top" console.txt`): how far the top opened, how many watched ones he came back from.
 4. The old judgements, for the nights side by side at equal rounds: `generated from`, `GET-UPS FROM NOISE`, `FROM LIMP
    FALLS`, `STEERED FROM NOISE`.
-5. The page: `geno_trainer --judge-saved --policy=<chunk_policy.znet>
-   --player=assets/policies/geno_policy_steered.znet`.
+5. The page: `geno_trainer_n17 --judge-saved --policy=<chunk_policy.znet>
+   --player=assets/policies/geno_policy_steered.znet`. WITH THE NIGHT'S OWN TRAINER, which stays beside its queue: a
+   pose command is a place in the joints' boxes, those are measured on 14 minutes of stream too, and a trainer built
+   after any change of the motion matching measures others and refuses the night's policies.

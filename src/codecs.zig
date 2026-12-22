@@ -12433,6 +12433,9 @@ pub const gltf = struct {
         mesh: ?u32 = null,
         skin: ?u32 = null,
         children: []const u32 = &.{},
+        /// Optional column-major 4x4 local transform (`node.matrix`). When non-null,
+        /// takes precedence over `translation`/`rotation`/`scale` per glTF 2.0 spec.
+        matrix: ?[16]f32 = null,
         translation: Vec = vec(0, 0, 0),
         rotation: Vec = quat_identity,
         scale: Vec = vec(1, 1, 1),
@@ -12490,6 +12493,20 @@ pub const gltf = struct {
         /// emission); zimr stores this as Vec3 packed into a Vec for
         /// SIMD-friendly uploads.
         emissive_factor: Vec = f32x4(0, 0, 0, 0),
+        /// `KHR_materials_emissive_strength.emissiveStrength` multiplier (default 1.0).
+        emissive_strength: f32 = 1.0,
+        /// `KHR_materials_transmission.transmissionFactor` in `[0, 1]` (default 0.0).
+        transmission_factor: f32 = 0.0,
+        /// `KHR_materials_ior.ior` index of refraction (default 1.5 per glTF spec).
+        ior: f32 = 1.5,
+        /// `KHR_materials_volume.attenuationColor` linear RGB color reached at `attenuation_distance`.
+        attenuation_color: Vec = f32x4(1, 1, 1, 1),
+        /// `KHR_materials_volume.attenuationDistance` in world meters (`0.0` = infinite / no absorption).
+        attenuation_distance: f32 = 0.0,
+        /// `KHR_materials_volume.thicknessFactor` in local units (`0.0` = thin-walled).
+        thickness_factor: f32 = 0.0,
+        /// `doubleSided` material flag (default false).
+        double_sided: bool = false,
     };
 
     pub const Skin = struct {
@@ -12647,6 +12664,37 @@ pub const gltf = struct {
         if (root_obj.get("scene")) |s| {
             if (s == .integer) {
                 data.scene = @intCast(s.integer);
+            }
+        }
+
+        // ---- scenes[] ----------------------------------------------------
+        if (root_obj.get("scenes")) |sc_val| {
+            if (sc_val == .array) {
+                const sc_arr: std_mod.json.Array = sc_val.array;
+                const scenes: []Scene = aalloc.alloc(Scene, sc_arr.items.len) catch return Error.OutOfMemory;
+                for (sc_arr.items, 0..) |item, i| {
+                    var sc: Scene = .{};
+                    if (item == .object) {
+                        const sc_obj: std_mod.json.ObjectMap = item.object;
+                        if (sc_obj.get("name")) |nm| {
+                            if (nm == .string) {
+                                sc.name = aalloc.dupe(u8, nm.string) catch return Error.OutOfMemory;
+                            }
+                        }
+                        if (sc_obj.get("nodes")) |nv| {
+                            if (nv == .array) {
+                                const root_nodes: []u32 =
+                                    aalloc.alloc(u32, nv.array.items.len) catch return Error.OutOfMemory;
+                                for (nv.array.items, 0..) |nit, k| {
+                                    root_nodes[k] = if (nit == .integer) @intCast(nit.integer) else 0;
+                                }
+                                sc.nodes = root_nodes;
+                            }
+                        }
+                    }
+                    scenes[i] = sc;
+                }
+                data.scenes = scenes;
             }
         }
 
@@ -13027,6 +13075,59 @@ pub const gltf = struct {
                                 );
                             }
                         }
+                        if (m_obj.get("doubleSided")) |ds_val| {
+                            if (ds_val == .bool) {
+                                mat.double_sided = ds_val.bool;
+                            }
+                        }
+                        if (m_obj.get("extensions")) |ext_val| {
+                            if (ext_val == .object) {
+                                const ext_obj: std_mod.json.ObjectMap = ext_val.object;
+                                if (ext_obj.get("KHR_materials_transmission")) |tr_val| {
+                                    if (tr_val == .object) {
+                                        if (tr_val.object.get("transmissionFactor")) |tf| {
+                                            mat.transmission_factor = jsonToFloat(tf);
+                                        }
+                                    }
+                                }
+                                if (ext_obj.get("KHR_materials_ior")) |ior_val| {
+                                    if (ior_val == .object) {
+                                        if (ior_val.object.get("ior")) |iv| {
+                                            mat.ior = jsonToFloat(iv);
+                                        }
+                                    }
+                                }
+                                if (ext_obj.get("KHR_materials_volume")) |vol_val| {
+                                    if (vol_val == .object) {
+                                        const vol: std_mod.json.ObjectMap = vol_val.object;
+                                        if (vol.get("attenuationColor")) |ac_val| {
+                                            if (ac_val == .array and ac_val.array.items.len >= 3) {
+                                                const items: []std_mod.json.Value = ac_val.array.items;
+                                                mat.attenuation_color = f32x4(
+                                                    jsonToFloat(items[0]),
+                                                    jsonToFloat(items[1]),
+                                                    jsonToFloat(items[2]),
+                                                    1,
+                                                );
+                                            }
+                                        }
+                                        if (vol.get("attenuationDistance")) |ad_val| {
+                                            mat.attenuation_distance = jsonToFloat(ad_val);
+                                        }
+                                        if (vol.get("thicknessFactor")) |th_val| {
+                                            mat.thickness_factor = jsonToFloat(th_val);
+                                        }
+                                    }
+                                }
+                                if (ext_obj.get("KHR_materials_emissive_strength")) |es_val| {
+                                    if (es_val == .object) {
+                                        if (es_val.object.get("emissiveStrength")) |sv| {
+                                            mat.emissive_strength = jsonToFloat(sv);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     mats[i] = mat;
                 }
@@ -13127,6 +13228,16 @@ pub const gltf = struct {
                                     jsonNum(a[2]),
                                     jsonNum(a[3]),
                                 );
+                            }
+                        }
+                        if (n_obj.get("matrix")) |mv| {
+                            if (mv == .array and mv.array.items.len >= 16) {
+                                const a: []std_mod.json.Value = mv.array.items;
+                                var mat4: [16]f32 = undefined;
+                                for (0..16) |mi| {
+                                    mat4[mi] = jsonNum(a[mi]);
+                                }
+                                node.matrix = mat4;
                             }
                         }
                         if (n_obj.get("scale")) |sv| {
@@ -14132,6 +14243,57 @@ pub const gltf = struct {
         try std_mod.testing.expectEqual(@as(usize, 1), doc.images.len);
         try std_mod.testing.expectEqualStrings("image/png", doc.images[0].mime_type.?);
         try std_mod.testing.expectEqual(@as(?u32, 0), doc.images[0].buffer_view);
+    }
+
+    test "gltf.parse: scenes, node.matrix, and KHR_materials ray-tracing extensions" {
+        const ta: std_mod.mem.Allocator = std_mod.testing.allocator;
+        const j: []const u8 =
+            \\{
+            \\  "asset": { "version": "2.0" },
+            \\  "scene": 0,
+            \\  "scenes": [ { "name": "Hero", "nodes": [0, 1] } ],
+            \\  "nodes": [
+            \\    { "name": "MatNode", "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 2,3,4,1] },
+            \\    { "name": "TrsNode", "translation": [5, 6, 7] }
+            \\  ],
+            \\  "materials": [
+            \\    {
+            \\      "name": "AmberGlass",
+            \\      "doubleSided": true,
+            \\      "emissiveFactor": [1.0, 0.5, 0.25],
+            \\      "extensions": {
+            \\        "KHR_materials_transmission": { "transmissionFactor": 1.0 },
+            \\        "KHR_materials_ior": { "ior": 1.54 },
+            \\        "KHR_materials_volume": {
+            \\          "attenuationColor": [0.92, 0.64, 0.06],
+            \\          "attenuationDistance": 0.155,
+            \\          "thicknessFactor": 2.27
+            \\        },
+            \\        "KHR_materials_emissive_strength": { "emissiveStrength": 25.0 }
+            \\      }
+            \\    }
+            \\  ]
+            \\}
+        ;
+        var doc: Data = try parse(ta, j);
+        defer doc.deinit();
+
+        try std_mod.testing.expectEqual(@as(usize, 1), doc.scenes.len);
+        try std_mod.testing.expectEqualStrings("Hero", doc.scenes[0].name.?);
+        try std_mod.testing.expectEqualSlices(u32, &.{ 0, 1 }, doc.scenes[0].nodes);
+        try std_mod.testing.expect(doc.nodes[0].matrix != null);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 2.0), doc.nodes[0].matrix.?[12], 1.0e-5);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 4.0), doc.nodes[0].matrix.?[14], 1.0e-5);
+        try std_mod.testing.expect(doc.nodes[1].matrix == null);
+
+        const mat: Material = doc.materials[0];
+        try std_mod.testing.expect(mat.double_sided);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 1.0), mat.transmission_factor, 1.0e-5);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 1.54), mat.ior, 1.0e-5);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 0.92), mat.attenuation_color[0], 1.0e-5);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 0.155), mat.attenuation_distance, 1.0e-5);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 2.27), mat.thickness_factor, 1.0e-5);
+        try std_mod.testing.expectApproxEqAbs(@as(f32, 25.0), mat.emissive_strength, 1.0e-5);
     }
 
     // ------- Mesh extraction

@@ -3537,6 +3537,9 @@ pub const GenoRun = struct {
             if (run.streamProblem()) |why| {
                 return why;
             }
+        } else if (run.learner == .supertrack and run.learner.supertrack.dynaflow.going_on.share > 0) {
+            return "learner.supertrack.dynaflow.going_on: on a stream (task.stream), which plays a motion from " ++
+                "wherever a character has strayed to";
         }
         // A flow's rollouts are tracked by SuperTrack, the learner whose clips they become.
         if (reference.source == .kinematic_flow) {
@@ -5147,6 +5150,14 @@ test "GenoRunTask.stream: the seventeenth night's recipe, as written and as a dr
         errdefer report.print("  refusal {d}: {s}\n", .{ which, why });
         try expect(startsWith(u8, why, "task.stream"));
     }
+    // Characters who go on want a motion from where they are: on the stream, and not on a night's clips.
+    var going_on: GenoRun = night;
+    going_on.learner.supertrack.dynaflow.going_on = .{ .share = 0.7, .full_hours = 1.5 };
+    try expectEqual(no_problem, going_on.problem());
+    var on_clips: GenoRun = try embeddedNightRun("seventh_night_01_everything", arena);
+    try expectEqual(no_problem, on_clips.problem());
+    on_clips.learner.supertrack.dynaflow.going_on = .{ .share = 0.7 };
+    try expect(startsWith(u8, on_clips.problem().?, "learner.supertrack.dynaflow.going_on: on a stream"));
 }
 
 test "ChosenTakes: the eighth night's chunk code flow refit on its live run's chosen rises, and what is refused" {
@@ -14964,14 +14975,6 @@ pub const ChunkShow = struct {
 
         /// The character's own moment in the slot, between two decisions.
         pub const now_frame: u32 = 1;
-        /// How long the leader takes to come most of the way (all but 1/e) to a follower that is late or was shoved:
-        /// long enough that the pull itself is no jolt, 0.2 m/s for a gap of 10 cm.
-        pub const pull_seconds: f32 = 0.5;
-
-        /// The share of the gap closed in one frame of `frame_time` seconds.
-        fn pullShare(frame_time: f32) f32 {
-            return 1 - @exp(-frame_time / pull_seconds);
-        }
     };
 
     /// WHAT A USER ASKS OF A CHARACTER THAT OBEYS (`Episodes.ordered`; `ChunkShow.wish`), set whenever it changes.
@@ -15239,7 +15242,7 @@ pub const ChunkShow = struct {
             if (show.is_rising) {
                 following.leader.pull(following.leader.context, body_root, 0, 1);
             } else {
-                const share: f32 = Following.pullShare(slot.frame_time);
+                const share: f32 = robot_stream.pullShare(slot.frame_time);
                 following.leader.pull(following.leader.context, body_root, frames_ago, share);
             }
             following.leader.step(following.leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);

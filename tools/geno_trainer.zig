@@ -137,8 +137,11 @@ const allocPrint = std.fmt.allocPrint;
 const lastIndexOfScalar = std.mem.lastIndexOfScalar;
 const indexOfScalar = std.mem.indexOfScalar;
 const indexOf = std.mem.indexOf;
+const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const zm = @import("zm");
+const Vec = zm.Vec;
+const vec = zm.vec;
 const maxInt = zm.maxInt;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
@@ -1655,6 +1658,7 @@ const TrainerArgs = struct {
     @"--policy": []const u8 = "",
     @"--g2-captures": []const u8 = "",
     @"--player": []const u8 = "",
+    @"--course-motions": []const u8 = "",
     @"--flow-views": []const u8 = "",
     @"--keep-flow": []const u8 = "",
     @"--compare": []const u8 = "",
@@ -1732,6 +1736,11 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with --judge-saved on a DynaFlow+ run: the player's file written at this path in place " ++
                 "of any judgement - the policy a page plays (its slow average, rule and boxes, f32 as trained; " ++
                 "robotgpu_plan.md 4.9) - from the policy --judge-saved reads; nothing trained or judged",
+        },
+        .@"--course-motions" = .{
+            .description = "with --judge-saved on a DynaFlow+ run judged by the course: the first characters of " ++
+                "each of its trials written to this file to be watched - their bodies, motion matching's and what " ++
+                "was asked, as JSON (WatchedCourse); one alone is played on after his fall",
         },
         .@"--flow-views" = .{
             .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
@@ -2904,6 +2913,16 @@ const RunStream = struct {
         run_stream.stream.beginRound(chunk_learner.fleet, run_stream.told_nothing, run_stream.limp_falls);
     }
 
+    /// The stream as the learner asks it in the middle of a round, for those who stray and go on.
+    fn answerer(run_stream: *const RunStream) dynaflow_learner.Answerer {
+        return .{ .context = run_stream.stream, .answerFn = answerStrayed };
+    }
+
+    fn answerStrayed(context: *anyopaque, fleet: *track.Fleet) void {
+        const stream: *robot_stream.Stream = @ptrCast(@alignCast(context));
+        stream.answerStrayed(fleet);
+    }
+
     /// What the last turns did, and what is fallen in, by name.
     fn sayTurns(run_stream: *RunStream, io: Io) void {
         const counts: robot_stream.Stream.TurnCounts = run_stream.stream.takeCounts();
@@ -2912,13 +2931,133 @@ const RunStream = struct {
         // lint:off catch-suppression: a line cut short says what fits
         run_stream.stream.writeFalls(&falls) catch {};
         const turns: f32 = _f32(@max(counts.turns, 1));
-        say(io, "geno_trainer: the stream, a round - {d:.0} characters' motions begun again on their bodies, {d:.1} " ++
-            "episodes begun on a fallen body, {d:.0} references lost; {s}", .{
+        say(io, "geno_trainer: the stream, a round - {d:.0} characters' motions begun again on their bodies, {d:.0} " ++
+            "more where they had strayed, {d:.1} episodes begun on a fallen body, {d:.0} references lost; {s}", .{
             _f32(counts.answered) / turns,
+            _f32(counts.answered_midway) / turns,
             _f32(counts.begun_on_bodies) / turns,
             _f32(counts.lost) / turns,
             falls.buffered(),
         });
+    }
+};
+
+/// THE COURSE AS A PAGE READS IT (`--course-motions`): the first characters of every trial, a moment a decision.
+const WatchedCourse = struct {
+    seconds_a_moment: f32,
+    /// Each body's parent in the model, the world's body first: the bones to draw.
+    parents: []const u32,
+    trials: []const Trial,
+
+    const characters_a_trial: usize = 8;
+
+    const Trial = struct {
+        stick: robot_course.Stick,
+        way: robot_course.Way,
+        is_shoved: bool,
+        characters: []const Character,
+    };
+
+    const Character = struct {
+        own: Figure,
+        matched: Figure,
+        /// What was asked, each from the moment it changed.
+        asked: []const Asked,
+        /// The moment his fall was read in; null: he never fell.
+        fell_at: ?usize,
+    };
+
+    const Asked = struct {
+        from_moment: usize,
+        /// In m/s over the robot's ground, x and y.
+        velocity: [2]f32,
+        action: CharacterInput.Action,
+    };
+
+    /// ONE BODY's MINUTE: base64 of little-endian whole millimetres. A minute's run is 200 m long, more than 16 bits
+    /// hold: where he is stands apart from how he stands.
+    const Figure = struct {
+        /// His root's x and y a moment, in 32 bits each.
+        places: []const u8,
+        /// Every body's x, y and z from there, a moment after another, in 16 bits each; zero for the world's own.
+        bodies: []const u8,
+
+        /// Memory: `arena`'s.
+        fn of(
+            arena: Allocator,
+            positions: []const Vec,
+            body_count: usize,
+        ) Allocator.Error!Figure {
+            const places: [][2]i32 = try arena.alloc([2]i32, positions.len / body_count);
+            const bodies: [][3]i16 = try arena.alloc([3]i16, positions.len);
+            @memset(bodies, @splat(0));
+            for (places, 0..) |*place, moment| {
+                const all: []const Vec = positions[moment * body_count ..][0..body_count];
+                const root: Vec = all[root_body];
+                place.* = .{ @round(1000 * root[0]), @round(1000 * root[1]) };
+                const out_all: [][3]i16 = bodies[moment * body_count ..][0..body_count];
+                for (all[root_body..], out_all[root_body..]) |position, *out_body| {
+                    const from_there: Vec = position - vec(root[0], root[1], 0);
+                    out_body.* = .{
+                        shortMillimetres(from_there[0]),
+                        shortMillimetres(from_there[1]),
+                        shortMillimetres(from_there[2]),
+                    };
+                }
+            }
+            return .{
+                .places = try inBase64(arena, sliceAsBytes(places)),
+                .bodies = try inBase64(arena, sliceAsBytes(bodies)),
+            };
+        }
+    };
+
+    /// The world's own body comes first in a model, then the robot's root.
+    const root_body: usize = 1;
+
+    fn shortMillimetres(metres: f32) i16 {
+        return @round(1000 * clamp(metres, -32, 32));
+    }
+
+    fn inBase64(arena: Allocator, bytes: []const u8) Allocator.Error![]const u8 {
+        const encoder: std.base64.Base64Encoder = std.base64.standard.Encoder;
+        return encoder.encode(try arena.alloc(u8, encoder.calcSize(bytes.len)), bytes);
+    }
+
+    /// A trial's first characters, as `recording` kept them. Memory: `arena`'s.
+    fn charactersOf(
+        arena: Allocator,
+        recording: *const robot_course.Recording,
+        body_count: usize,
+    ) Allocator.Error![]const Character {
+        const count: usize = @min(characters_a_trial, recording.characters.len);
+        const characters: []Character = try arena.alloc(Character, count);
+        for (characters, recording.characters[0..count]) |*character, recorded| {
+            const position_count: usize = recorded.moment_count * body_count;
+            var asked: ArrayList(Asked) = .empty;
+            for (recorded.inputs[0..recorded.moment_count], 0..) |input, moment| {
+                const velocity: Vec = dynaflow.toRobotWorld(input.velocity);
+                const now: Asked = .{
+                    .from_moment = moment,
+                    .velocity = .{ velocity[0], velocity[1] },
+                    .action = input.action,
+                };
+                const is_new: bool = if (asked.getLastOrNull()) |last|
+                    last.action != now.action or !eql(f32, &last.velocity, &now.velocity)
+                else
+                    true;
+                if (is_new) {
+                    try asked.append(arena, now);
+                }
+            }
+            character.* = .{
+                .own = try .of(arena, recorded.own[0..position_count], body_count),
+                .matched = try .of(arena, recorded.matched[0..position_count], body_count),
+                .asked = asked.items,
+                .fell_at = recorded.fell_at,
+            };
+        }
+        return characters;
     }
 };
 
@@ -2944,6 +3083,11 @@ const RunCourse = struct {
         .{ .stick = .gentle, .way = .following },
         .{ .stick = .wild, .way = .following },
         .{ .stick = .course, .way = .following },
+        .{ .stick = .gentle, .way = .led },
+        .{ .stick = .wild, .way = .led },
+        .{ .stick = .gentle, .way = .answered },
+        .{ .stick = .wild, .way = .answered },
+        .{ .stick = .course, .way = .answered },
         .{ .stick = .course, .way = .alone },
         .{ .stick = .gentle, .way = .alone },
         .{ .stick = .running, .way = .alone, .shove = .{} },
@@ -2988,7 +3132,7 @@ const RunCourse = struct {
     }
 
     /// `dynaflow_run`'s policy, its slow average, judged by every trial at `iteration`: said, and written to `folder`'s
-    /// file where one is given.
+    /// file where one is given; its motions written to `motions_path`, where one is given (`WatchedCourse`).
     fn judge(
         course: *RunCourse,
         io: Io,
@@ -2996,9 +3140,14 @@ const RunCourse = struct {
         dynaflow_run: *const DynaFlowRun,
         iteration: u64,
         training_minutes: f32,
+        motions_path: ?[]const u8,
     ) !void {
         const gpa: Allocator = course.gpa;
         const started_ms: f64 = wgpu.nowMs();
+        var watched_arena: ArenaAllocator = .init(gpa);
+        defer watched_arena.deinit();
+        var watched: ArrayList(WatchedCourse.Trial) = .empty;
+        const body_count: usize = dynaflow_run.model.body_count;
         const recipe: dynaflow_trainer.Recipe = dynaflow_run.recipe;
         const judged: robot_course.Judged = .{
             .model = dynaflow_run.model,
@@ -3014,8 +3163,25 @@ const RunCourse = struct {
         defer course.rows = rows.toArrayList();
         for (trials) |trial| {
             const minutes: *const robot_course.Minutes = course.minutes.getPtrConst(trial.stick);
+            // Every body of every character: a trial's are let go before the next one's are kept.
+            var trial_arena: ArenaAllocator = .init(gpa);
+            defer trial_arena.deinit();
+            const recording: ?robot_course.Recording = if (motions_path != null)
+                try .init(trial_arena.allocator(), minutes, body_count, judged.options.decide_every)
+            else
+                null;
+            const kept: ?*const robot_course.Recording = if (recording) |*one| one else null;
             const reading: robot_course.Reading =
-                try robot_course.judge(gpa, judged, minutes, trial.way, trial.shove, course.threads);
+                try robot_course.judge(gpa, judged, minutes, trial.way, trial.shove, course.threads, kept);
+            if (kept) |one| {
+                const arena: Allocator = watched_arena.allocator();
+                try watched.append(arena, .{
+                    .stick = trial.stick,
+                    .way = trial.way,
+                    .is_shoved = trial.shove != null,
+                    .characters = try WatchedCourse.charactersOf(arena, one, body_count),
+                });
+            }
             var line_buffer: [600]u8 = undefined;
             var line: Io.Writer = .fixed(&line_buffer);
             // lint:off catch-suppression: a line cut short says what fits
@@ -3031,6 +3197,24 @@ const RunCourse = struct {
             defer arena_state.deinit();
             const arena: Allocator = arena_state.allocator();
             try writeWhole(arena, io, try pathIn(arena, named, course_file_name), rows.written());
+        }
+        if (motions_path) |path| {
+            const arena: Allocator = watched_arena.allocator();
+            const frame_time: f32 = course.minutes.getPtrConst(.gentle).clips[0].frame_time;
+            const watched_course: WatchedCourse = .{
+                .seconds_a_moment = track.secondsPerDecision(frame_time, judged.options.decide_every),
+                .parents = dynaflow_run.model.body_parent,
+                .trials = watched.items,
+            };
+            const json: []const u8 = try std.json.Stringify.valueAlloc(arena, watched_course, .{});
+            try writeWhole(arena, io, path, json);
+            say(io, "geno_trainer: --course-motions: {d} trials, {d} characters each at most, written to be " ++
+                "watched: {s}, {d} MB", .{
+                watched.items.len,
+                WatchedCourse.characters_a_trial,
+                path,
+                json.len / 1_000_000,
+            });
         }
     }
 };
@@ -16372,6 +16556,8 @@ const SavedDynaFlowPolicy = struct {
     policy_path: []const u8,
     /// Where G2's kept rollouts are written to be watched (`--g2-captures`); empty, nothing is written.
     g2_captures: []const u8,
+    /// The file the course's motions are written to, to be watched (`--course-motions`); null, none is.
+    course_motions: ?[]const u8 = null,
 };
 
 /// THE PATH OF THE POLICY A DYNAFLOW+ RUN's `--judge-saved` READS (`SavedDynaFlowPolicy`'s order): the file
@@ -16491,7 +16677,7 @@ fn judgeSavedDynaFlow(
         const kept_round: u64 = if (kept_progress) |progress| progress.rounds else 0;
         try sayRecipeRollouts(gpa, io, arena, dynaflow_run, run_clips, kept_round, null, saved.folder);
         if (run_course) |course| {
-            try course.judge(io, null, dynaflow_run, kept_round, 0);
+            try course.judge(io, null, dynaflow_run, kept_round, 0, saved.course_motions);
         }
         return .finished;
     }
@@ -16560,6 +16746,7 @@ fn runDynaFlow(
     imported: *const rmj.Imported,
     g2_captures_folder: []const u8,
     player_path: []const u8,
+    course_motions_path: []const u8,
 ) !Exit {
     const settings: lab.SuperTrackLearner = run.learner.supertrack;
     const controls: lab.GenoControls = run.controls;
@@ -16672,6 +16859,7 @@ fn runDynaFlow(
             .start_from = settings.dynaflow.start_from,
             .policy_path = judged_policy_path,
             .g2_captures = g2_captures_folder,
+            .course_motions = if (course_motions_path.len > 0) course_motions_path else null,
         };
         // `--player`: the saved policy written for a page to play, in place of any judgement.
         if (player_path.len > 0) {
@@ -16777,6 +16965,9 @@ fn runDynaFlow(
     var recent_rounds: RecentRounds = .{};
     var minutes_told: f32 = minutes_before;
     const characters: u64 = fleet.options.envs;
+    if (run_stream) |streamed| {
+        dynaflow_run.chunk_learner.answerer = streamed.answerer();
+    }
     while (true) {
         const pushes_waited: bool = !fleet.pushesHaveBegun();
         fleet.tellTraining(minutes_told / 60.0, recent_rounds.recentFailures(seconds_a_decision, characters));
@@ -16875,6 +17066,14 @@ fn runDynaFlow(
                     training_fleet.bodies_left,
                     100 * training_fleet.carried_distance_sum / _f64(@max(carried_starts, 1)),
                 });
+            }
+            if (dynaflow_run.recipe.going_on.share > 0) {
+                var going_on: u32 = 0;
+                for (training_fleet.goes_on) |goes_on| {
+                    going_on += @intFromBool(goes_on);
+                }
+                say(io, "geno_trainer: {d} of the {d} characters go on when they stray, this round; the others are " ++
+                    "put back", .{ going_on, training_fleet.goes_on.len });
             }
             if (dynaflow_run.recipe.rehearsal.share > 0) {
                 say(io, "geno_trainer: {d} of the {d} chunks rehearsed this round - played as at play - {d} of them " ++
@@ -16982,7 +17181,7 @@ fn runDynaFlow(
                 captures,
             );
             if (run_course) |*course| {
-                try course.judge(io, folder, &dynaflow_run, iteration, minutes);
+                try course.judge(io, folder, &dynaflow_run, iteration, minutes, null);
             }
             // Best of N's probe at the last judgement alone (F4): some twelve minutes a judgement.
             if (ends) {
@@ -17049,6 +17248,7 @@ fn runSuperTrack(
     judged_policy_path: []const u8,
     g2_captures_folder: []const u8,
     player_path: []const u8,
+    course_motions_path: []const u8,
 ) !Exit {
     const arena: Allocator = arena_state.allocator();
     // A stop file left from an earlier run, cleared before training - never by `--judge-saved`, which trains nothing
@@ -17307,6 +17507,7 @@ fn runSuperTrack(
             &body.imported,
             g2_captures_folder,
             player_path,
+            course_motions_path,
         );
     }
     // THE PIPE CLEARED for the learner. Three jobs have written its buffers before it: the kernels' check at the start,
@@ -18576,6 +18777,7 @@ pub fn main(init: std.process.Init) !u8 {
             arguments.@"--policy",
             arguments.@"--g2-captures",
             arguments.@"--player",
+            arguments.@"--course-motions",
         ),
         .efficient_tdmpc => {
             say(io, "geno_trainer: refused: run.zon: learner.efficient_tdmpc is not in the trainer yet", .{});

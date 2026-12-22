@@ -25,6 +25,7 @@ const zm = @import("zm");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const ArrayList = std.ArrayList;
+const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 const Random = std.Random;
 const DefaultPrng = Random.DefaultPrng;
 const zeroes = std.mem.zeroes;
@@ -44,6 +45,7 @@ const maxInt = zm.maxInt;
 const min = zm.min;
 const morton3D = zm.morton3D;
 const normalize3 = zm.normalize3;
+const roundi = zm.roundi;
 const splat = zm.splat;
 const sqrt = zm.sqrt;
 const vec = zm.vec;
@@ -112,17 +114,46 @@ pub const invalid_id: u32 = maxInt(u32);
 
 /// GPU storage stride constants (in 32-bit words / Vec4s), imported directly by
 /// `rt_kernels.zig` so host packers and GPU shaders can never drift apart.
-/// `prim_meta` packs 5 words per triangle: `[prim_id, mat|geom|smooth_bit, oct_n0, oct_n1, oct_n2]`.
+/// `prim_meta` packs 8 words per triangle (power-of-two stride `<< 3`):
+/// `[prim_id, mat|geom|uv_bit|smooth_bit, oct_n0, oct_n1, oct_n2, uv0_q16, uv1_q16, uv2_q16]`.
 pub const bvh2_node_words: u32 = 8;
 pub const qbvh8_node_words: u32 = 24;
 pub const qbvh8_branching: usize = 8;
 pub const tri_vertex_words: u32 = 9;
-pub const tri_meta_words: u32 = 5;
+pub const tri_meta_words: u32 = 8;
 pub const instance_vec4s: u32 = 4;
 
 /// Bit [31] of `prim_meta[1]`: marks a triangle carrying 3 octahedral smooth vertex normals
 /// in words `[2..4]` (`oct_n0`, `oct_n1`, `oct_n2`).
 pub const tri_meta_smooth_bit: u32 = 1 << 31;
+/// Bit [30] of `prim_meta[1]`: marks a triangle carrying 3 packed signed-Q4.11 vertex UVs
+/// in words `[5..7]` (`uv0_q16`, `uv1_q16`, `uv2_q16`).
+pub const tri_meta_uv_bit: u32 = 1 << 30;
+/// Signed fixed-point UV scale (`1 / 2048` resolution covering `[-16, +16)` without float bitcasts).
+pub const uv_q16_scale: f32 = 2048.0;
+pub const uv_q16_inv_scale: f32 = 1.0 / 2048.0;
+
+/// Pack a 2D texture coordinate `(u, v)` in `[-15.999, +15.999]` into one `u32`
+/// (low 16 bits = signed Q4.11 `u`, high 16 bits = signed Q4.11 `v`, zero float bitcasts).
+pub inline fn packUvQ16(u: f32, v: f32) u32 {
+    const cu: f32 = clamp(u, -15.999, 15.999);
+    const cv: f32 = clamp(v, -15.999, 15.999);
+    const ui: i32 = @round(cu * uv_q16_scale);
+    const vi: i32 = @round(cv * uv_q16_scale);
+    const u_word: u32 = @bitCast(ui);
+    const v_word: u32 = @bitCast(vi);
+    return (u_word & 0xFFFF) | ((v_word & 0xFFFF) << 16);
+}
+
+/// Unpack a Q4.11 `u32` encoded by `packUvQ16` back into `Vec(u, v, 0, 0)` using pure
+/// unsigned integer arithmetic (zero float/int bitcasts; identical on CPU, Vulkan, and WebGPU).
+pub inline fn unpackUvQ16(packed_uv: u32) Vec {
+    const u_raw: u32 = packed_uv & 0xFFFF;
+    const v_raw: u32 = packed_uv >> 16;
+    const u_signed: f32 = if (u_raw >= 32768) _f32(u_raw) - 65536.0 else _f32(u_raw);
+    const v_signed: f32 = if (v_raw >= 32768) _f32(v_raw) - 65536.0 else _f32(v_raw);
+    return vec(u_signed * uv_q16_inv_scale, v_signed * uv_q16_inv_scale, 0.0);
+}
 
 /// Bitmask for `Bvh2Node.prim_count_and_flags`: bits [0..29] hold primitive count.
 pub const bvh2_prim_count_mask: u32 = 0x3FFF_FFFF;
@@ -333,7 +364,8 @@ pub const TriVerts = struct {
 
 /// Single triangle in the CPU scene intermediate representation: raw vertices for
 /// watertight Pluecker/Woop intersection, optional smooth vertex normals (encoded
-/// into octahedral 32-bit words on GPU), and metadata for shading and oracles.
+/// into octahedral 32-bit words on GPU), optional per-vertex UVs (encoded into
+/// Q4.11 fixed-point words on GPU), and metadata for shading and oracles.
 pub const Triangle = struct {
     v0: Vec,
     v1: Vec,
@@ -341,6 +373,10 @@ pub const Triangle = struct {
     n0: Vec = vec(0.0, 0.0, 0.0),
     n1: Vec = vec(0.0, 0.0, 0.0),
     n2: Vec = vec(0.0, 0.0, 0.0),
+    uv0: [2]f32 = .{ 0.0, 0.0 },
+    uv1: [2]f32 = .{ 0.0, 0.0 },
+    uv2: [2]f32 = .{ 0.0, 0.0 },
+    has_uvs: bool = false,
     geom_id: u32 = 0,
     prim_id: u32 = 0,
     material_id: u32 = 0,
@@ -359,21 +395,34 @@ pub const Triangle = struct {
         return dot3(self.n0, self.n0) > 1.0e-8;
     }
 
-    /// Encode metadata + octahedral smooth vertex normals into 5 `u32` words
-    /// matching `rt_kernels.Buffers.prim_meta`.
+    /// Encode metadata, octahedral smooth vertex normals, and Q4.11 UVs into 8 `u32` words
+    /// matching `rt_kernels.Buffers.prim_meta`. Shifts UVs by the triangle's integer tile base
+    /// `floor(min)` so arbitrarily tiled coordinates preserve full sub-texel precision.
     pub inline fn packMetaWords(self: Triangle) [tri_meta_words]u32 {
         const smooth_flag: u32 = if (self.hasVertexNormals()) tri_meta_smooth_bit else 0;
-        const packed_ids: u32 = (self.material_id & 0xFFFF) | ((self.geom_id & 0x7FFF) << 16) | smooth_flag;
-        if (smooth_flag != 0) {
+        const uv_flag: u32 = if (self.has_uvs) tri_meta_uv_bit else 0;
+        const packed_ids: u32 = (self.material_id & 0xFFFF) |
+            ((self.geom_id & 0x3FFF) << 16) |
+            uv_flag |
+            smooth_flag;
+        const oct_n0: u32 = if (smooth_flag != 0) encodeOctahedralNormal(self.n0) else 0;
+        const oct_n1: u32 = if (smooth_flag != 0) encodeOctahedralNormal(self.n1) else 0;
+        const oct_n2: u32 = if (smooth_flag != 0) encodeOctahedralNormal(self.n2) else 0;
+        if (uv_flag != 0) {
+            const base_u: f32 = @floor(@min(self.uv0[0], @min(self.uv1[0], self.uv2[0])));
+            const base_v: f32 = @floor(@min(self.uv0[1], @min(self.uv1[1], self.uv2[1])));
             return .{
                 self.prim_id,
                 packed_ids,
-                encodeOctahedralNormal(self.n0),
-                encodeOctahedralNormal(self.n1),
-                encodeOctahedralNormal(self.n2),
+                oct_n0,
+                oct_n1,
+                oct_n2,
+                packUvQ16(self.uv0[0] - base_u, self.uv0[1] - base_v),
+                packUvQ16(self.uv1[0] - base_u, self.uv1[1] - base_v),
+                packUvQ16(self.uv2[0] - base_u, self.uv2[1] - base_v),
             };
         }
-        return .{ self.prim_id, packed_ids, 0, 0, 0 };
+        return .{ self.prim_id, packed_ids, oct_n0, oct_n1, oct_n2, 0, 0, 0 };
     }
 };
 
@@ -7091,6 +7140,68 @@ pub const BVTree = struct {
     }
 };
 
+/// Synthesize area-weighted smooth vertex normals across `tris` for meshes that omit
+/// explicit normals (such as `bunny.obj`). Vertices are welded onto a fine relative
+/// spatial grid (`1 / 16384` of the scene bounding diagonal) so shared vertices average
+/// every incident triangle's unnormalized cross-product normal `cross(v1 - v0, v2 - v0)`.
+pub fn synthesizeSmoothNormals(gpa: Allocator, tris: []Triangle) Allocator.Error!void {
+    if (tris.len == 0) {
+        return;
+    }
+    var scene_bounds: Bounds3 = .empty;
+    for (tris) |tri| {
+        scene_bounds.extend(tri.bounds());
+    }
+    const diag_vec: Vec = scene_bounds.upper - scene_bounds.lower;
+    const diag: f32 = @max(sqrt(dot3(diag_vec, diag_vec)), 1.0e-5);
+    const inv_cell: f32 = 16_384.0 / diag;
+
+    var accum: AutoHashMapUnmanaged([3]i32, Vec) = .empty;
+    defer accum.deinit(gpa);
+    try accum.ensureTotalCapacity(gpa, _u32(@min(tris.len, 262_144)));
+
+    for (tris) |tri| {
+        const area_normal: Vec = cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
+        const verts_arr: [3]Vec = .{ tri.v0, tri.v1, tri.v2 };
+        for (verts_arr) |v| {
+            const rel: Vec = v - scene_bounds.lower;
+            const key: [3]i32 = .{
+                roundi(i32, clamp(rel[0] * inv_cell, -1.0e7, 1.0e7)),
+                roundi(i32, clamp(rel[1] * inv_cell, -1.0e7, 1.0e7)),
+                roundi(i32, clamp(rel[2] * inv_cell, -1.0e7, 1.0e7)),
+            };
+            const gop: AutoHashMapUnmanaged([3]i32, Vec).GetOrPutResult = try accum.getOrPut(gpa, key);
+            if (gop.found_existing) {
+                gop.value_ptr.* = gop.value_ptr.* + area_normal;
+            } else {
+                gop.value_ptr.* = area_normal;
+            }
+        }
+    }
+
+    for (tris) |*tri| {
+        const face_n: Vec = normalize3(cross(tri.v1 - tri.v0, tri.v2 - tri.v0));
+        const verts_arr: [3]Vec = .{ tri.v0, tri.v1, tri.v2 };
+        var out_n: [3]Vec = .{ face_n, face_n, face_n };
+        for (verts_arr, 0..) |v, vi| {
+            const rel: Vec = v - scene_bounds.lower;
+            const key: [3]i32 = .{
+                roundi(i32, clamp(rel[0] * inv_cell, -1.0e7, 1.0e7)),
+                roundi(i32, clamp(rel[1] * inv_cell, -1.0e7, 1.0e7)),
+                roundi(i32, clamp(rel[2] * inv_cell, -1.0e7, 1.0e7)),
+            };
+            if (accum.get(key)) |sum_n| {
+                if (dot3(sum_n, sum_n) > 1.0e-12) {
+                    out_n[vi] = normalize3(sum_n);
+                }
+            }
+        }
+        tri.n0 = out_n[0];
+        tri.n1 = out_n[1];
+        tri.n2 = out_n[2];
+    }
+}
+
 // ============================================================================
 // 7. Unit Tests & Independent Oracle Checks
 // ============================================================================
@@ -8484,4 +8595,55 @@ test "bvtree: RefitSchedule level-parallel refit matches refitBvh2 bit-for-bit &
     try expectEqual(wide.nodes.len, qsched.order.len);
     try expectEqual(@as(u32, 1), qsched.level_counts[qsched.level_count - 1]);
     try expectEqual(@as(u32, 0), qsched.order[qsched.level_starts[qsched.level_count - 1]]);
+}
+
+test "bvh: packUvQ16 round-trip, tiled UV meta packing, and synthesizeSmoothNormals" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. Q4.11 fixed-point UV round-trip across positive, negative, and fractional coordinates.
+    const samples = [_][2]f32{
+        .{ 0.0, 0.0 },
+        .{ 0.25, 0.75 },
+        .{ -1.5, 3.125 },
+        .{ 12.345, -7.654 },
+    };
+    for (samples) |uv| {
+        const packed_uv: u32 = packUvQ16(uv[0], uv[1]);
+        const unpacked: Vec = unpackUvQ16(packed_uv);
+        try expectApproxEqAbs(uv[0], unpacked[0], uv_q16_inv_scale);
+        try expectApproxEqAbs(uv[1], unpacked[1], uv_q16_inv_scale);
+    }
+
+    // 2. Triangle.packMetaWords shifts huge tiled UVs cleanly without precision loss.
+    const tiled_tri: Triangle = .{
+        .v0 = vec(0.0, 0.0, 0.0),
+        .v1 = vec(1.0, 0.0, 0.0),
+        .v2 = vec(0.0, 1.0, 0.0),
+        .uv0 = .{ 100.25, -40.75 },
+        .uv1 = .{ 100.75, -40.75 },
+        .uv2 = .{ 100.25, -40.25 },
+        .has_uvs = true,
+        .material_id = 7,
+    };
+    const meta: [tri_meta_words]u32 = tiled_tri.packMetaWords();
+    try expect((meta[1] & tri_meta_uv_bit) != 0);
+    try expectEqual(@as(u32, 7), meta[1] & 0xFFFF);
+    const u0_dec: Vec = unpackUvQ16(meta[5]);
+    const u1_dec: Vec = unpackUvQ16(meta[6]);
+    try expectApproxEqAbs(@as(f32, 0.25), u0_dec[0], uv_q16_inv_scale);
+    try expectApproxEqAbs(@as(f32, 0.25), u0_dec[1], uv_q16_inv_scale);
+    try expectApproxEqAbs(@as(f32, 0.75), u1_dec[0], uv_q16_inv_scale);
+
+    // 3. synthesizeSmoothNormals averages normals across shared vertices on a 90-degree wedge.
+    var wedge = [_]Triangle{
+        .{ .v0 = vec(0.0, 0.0, 0.0), .v1 = vec(1.0, 0.0, 0.0), .v2 = vec(0.0, 0.0, -1.0) },
+        .{ .v0 = vec(0.0, 0.0, 0.0), .v1 = vec(0.0, 0.0, -1.0), .v2 = vec(0.0, 1.0, 0.0) },
+    };
+    try synthesizeSmoothNormals(gpa, &wedge);
+    try expect(wedge[0].hasVertexNormals());
+    // Shared edge (0,0,0)-(0,0,-1) sits between +Y and +X faces -> diagonal normal (~0.707, ~0.707, 0).
+    try expectApproxEqAbs(@as(f32, 0.7071068), wedge[0].n0[0], 1.0e-3);
+    try expectApproxEqAbs(@as(f32, 0.7071068), wedge[0].n0[1], 1.0e-3);
+    try expectApproxEqAbs(wedge[0].n0[0], wedge[1].n0[0], 1.0e-5);
+    try expectApproxEqAbs(wedge[0].n0[1], wedge[1].n0[1], 1.0e-5);
 }

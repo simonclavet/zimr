@@ -5,7 +5,8 @@
 //! stick, or a wild one. What the motion matching character does of it is played beforehand (`Minutes`). A policy
 //! (`Judged`) is then watched
 //!
-//!     FOLLOWING him, every site given: how many fall, and how far from him they are;
+//!     FOLLOWING him, every site given: how many fall, and how far from him they are - a leader who goes on without
+//!         him, or waits, or begins again from him when he has strayed (`Way`);
 //!     ALONE, asked the same and shown nothing of him: how many fall, whether they lie down and get up where they are
 //!         asked to, how fast and which way they go - and how lively they are beside him, for a character who only ever
 //!         stands never falls.
@@ -179,6 +180,9 @@ pub const Stick = enum {
 /// played it, a frame each. Played once; judged by at every judgement.
 pub const Minutes = struct {
     gpa: Allocator,
+    /// What motion matching plays: for a leader who begins again from his follower (`Way.answered`), who has none
+    /// without it.
+    stage: ?*const GenoMotions = null,
     stick: Stick,
     clips: []dance.Clip,
     pointers: []*const dance.Clip,
@@ -236,6 +240,7 @@ pub const Minutes = struct {
         }
         const minutes: Minutes = .{
             .gpa = gpa,
+            .stage = stage,
             .stick = stick,
             .clips = clips,
             .pointers = pointers,
@@ -304,8 +309,19 @@ pub const Judged = struct {
     alone: learner.ActorSettings,
 };
 
-/// Whether he follows motion matching or is asked and does it alone.
-pub const Way = enum { following, alone };
+/// WHO LEADS: motion matching, which goes on without him; the same, waiting for him as the lab's leader does; the same,
+/// beginning again from his body when he has strayed (`strayed_metres`), as training's does; or nobody - he is asked,
+/// and does it alone.
+pub const Way = enum {
+    following,
+    led,
+    answered,
+    alone,
+
+    fn hasLeader(way: Way) bool {
+        return way != .alone;
+    }
+};
 
 /// A SHOVE to every character at once, `at_seconds` into the minute: `speed` of it added to all of him, one way after
 /// another round the circle from `way_rad`. He may be down for `up_again_seconds` after it.
@@ -412,6 +428,8 @@ pub const Reading = struct {
     root_apart: Spread = .{},
     bodies_apart: Spread = .{},
     strayed: u32 = 0,
+    /// How many times his leader began again from him (`Way.answered`).
+    answers: u32 = 0,
     /// ALONE. Asked to lie down: how many were, how many lay as it was last asked, and how many were up again in time.
     asked_to_lie: u32 = 0,
     lay: u32 = 0,
@@ -452,6 +470,7 @@ pub const Reading = struct {
         inline for (.{
             "characters", "fell",  "bent",            "seconds_watched", "asked_to_lie",  "lay",
             "rose",       "going", "speed_share_sum", "turned_away_sum", "up_at_the_end", "strayed",
+            "answers",
         }) |name| {
             @field(reading, name) += @field(other, name);
         }
@@ -481,7 +500,7 @@ pub const Reading = struct {
     pub const csv_header: []const u8 = "iteration,minutes,stick,way,characters,fell,bent,strayed,seconds_watched," ++
         "seconds_a_fall," ++
         "bodies_apart_cm,root_apart_cm,asked_to_lie,lay,rose,speed_share,turned_away_deg,travelling_limbs," ++
-        "dancing_limbs,up_at_the_end\n";
+        "dancing_limbs,up_at_the_end,answers\n";
 
     /// What was read as a row of a file (`csv_header`).
     pub fn writeRow(
@@ -502,7 +521,7 @@ pub const Reading = struct {
             100 * reading.bodies_apart.median(),
             100 * reading.root_apart.median(),
         });
-        try writer.print("{d},{d},{d},{d:.3},{d:.1},{d:.3},{d:.3},{d}\n", .{
+        try writer.print("{d},{d},{d},{d:.3},{d:.1},{d:.3},{d:.3},{d},{d}\n", .{
             reading.asked_to_lie,
             reading.lay,
             reading.rose,
@@ -511,6 +530,7 @@ pub const Reading = struct {
             reading.travelling.share(),
             reading.dancing.share(),
             reading.up_at_the_end,
+            reading.answers,
         });
     }
 
@@ -524,6 +544,8 @@ pub const Reading = struct {
         const stayed_up: u32 = reading.characters - reading.fell;
         const how: []const u8 = switch (way) {
             .following => "following motion matching behind",
+            .led => "led by motion matching, which waits for him, behind",
+            .answered => "led by motion matching, which begins again from him, behind",
             .alone => "alone, asked",
         };
         try writer.print("{s} {s}: {d} of {d} never fell in {d:.0} s, a fall every {d:.1} s", .{
@@ -537,13 +559,17 @@ pub const Reading = struct {
         if (reading.bent > 0) {
             try writer.print(" ({d} of them stayed bent over, on their feet)", .{reading.bent});
         }
-        if (way == .following) {
+        if (way.hasLeader()) {
             try writer.print("; {d:.1} cm off its poses, {d:.1} cm from its place (medians)", .{
                 100 * reading.bodies_apart.median(),
                 100 * reading.root_apart.median(),
             });
             if (reading.strayed > 0) {
                 try writer.print("; {d} fell half a metre and more from it", .{reading.strayed});
+            }
+            if (reading.answers > 0) {
+                const seconds_between: f64 = reading.seconds_watched / _f64(reading.answers);
+                try writer.print("; begun again from him every {d:.1} s", .{seconds_between});
             }
             return;
         }
@@ -569,6 +595,64 @@ pub const Reading = struct {
             });
         }
         try writer.print("; {d} on their feet at the end", .{reading.up_at_the_end});
+    }
+};
+
+/// A TRIAL's MINUTES KEPT TO BE WATCHED (`judge`): where every body was, his own and motion matching's, and what was
+/// asked, a decision after another. Alone, one who has fallen is watched on to the end of his minute: whether he gets
+/// up by himself is not in the reading, it is seen here.
+pub const Recording = struct {
+    characters: []Recorded,
+
+    /// ONE CHARACTER's MINUTE, as much of it as was played.
+    pub const Recorded = struct {
+        /// Where the bodies were, all of them a moment: in metres, z up.
+        own: []Vec,
+        matched: []Vec,
+        inputs: []CharacterInput,
+        moment_count: usize = 0,
+        /// The moment his fall was read in; null: he never fell.
+        fell_at: ?usize = null,
+
+        fn see(
+            recorded: *Recorded,
+            own: []const Vec,
+            matched: []const Vec,
+            input: CharacterInput,
+        ) void {
+            const first: usize = recorded.moment_count * own.len;
+            @memcpy(recorded.own[first..][0..own.len], own);
+            @memcpy(recorded.matched[first..][0..own.len], matched);
+            recorded.inputs[recorded.moment_count] = input;
+            recorded.moment_count += 1;
+        }
+
+        fn noteFall(recorded: *Recorded) void {
+            const is_his_first: bool = recorded.fell_at == null;
+            if (is_his_first) {
+                recorded.fell_at = recorded.moment_count -| 1;
+            }
+        }
+    };
+
+    /// Room for every character of `minutes`, `body_count` bodies each, decided for every `decide_every` frames.
+    /// Memory: `arena`'s, all of it.
+    pub fn init(
+        arena: Allocator,
+        minutes: *const Minutes,
+        body_count: usize,
+        decide_every: usize,
+    ) Allocator.Error!Recording {
+        const characters: []Recorded = try arena.alloc(Recorded, minutes.clips.len);
+        for (characters, minutes.clips) |*recorded, clip| {
+            const most_moments: usize = clip.frame_count / decide_every;
+            recorded.* = .{
+                .own = try arena.alloc(Vec, most_moments * body_count),
+                .matched = try arena.alloc(Vec, most_moments * body_count),
+                .inputs = try arena.alloc(CharacterInput, most_moments),
+            };
+        }
+        return .{ .characters = characters };
     }
 };
 
@@ -696,6 +780,58 @@ const Watched = struct {
 // THE JUDGE
 // ------------------------------------------------------------------------------------------------------------------
 
+/// A LEADER WHO BEGINS AGAIN FROM HIS FOLLOWER (`Way.answered`), as training's does where one who strays goes on
+/// (`robot_stream.Stream.answerStrayed`): the follower's own copy of the minute, played on from his body.
+const Leader = struct {
+    stage: *const GenoMotions,
+    /// The minute's clip, whose frames ahead are written again; a pointer to it, as an input's book asks for clips.
+    clip: dance.Clip,
+    pointer: [1]*const dance.Clip,
+    mover: Mover,
+    room: Room,
+
+    /// Memory: `arena`'s, all of it.
+    fn init(
+        arena: Allocator,
+        stage: *const GenoMotions,
+        minute: *const dance.Clip,
+    ) !*Leader {
+        const leader: *Leader = try arena.create(Leader);
+        leader.* = .{
+            .stage = stage,
+            .clip = try robot_stream.emptyClip(arena, minute.frame_count, minute.nq),
+            .pointer = .{&leader.clip},
+            .mover = try Mover.init(arena, stage, robot_stream.default_settings),
+            .room = try Room.init(arena, stage),
+        };
+        @memcpy(leader.clip.targets, minute.targets[0..leader.clip.targets.len]);
+        return leader;
+    }
+
+    /// Begun again from the body `data` at frame `now`, asked from there on what `inputs` asked already.
+    fn beginFrom(
+        leader: *Leader,
+        data: *const rbt.Data,
+        now: usize,
+        inputs: []const CharacterInput,
+    ) void {
+        const clip: *const dance.Clip = &leader.clip;
+        leader.mover.answerBody(
+            leader.stage,
+            &leader.room,
+            data.joint_positions,
+            data.joint_velocities,
+            inputs[now + 1],
+            clip.targets[(now - 1) * clip.nq ..][0..clip.nq],
+            clip.targets[now * clip.nq ..][0..clip.nq],
+        );
+        for (inputs[now + 1 ..], now + 1..) |input, frame| {
+            const pose: []f32 = clip.targets[frame * clip.nq ..][0..clip.nq];
+            leader.mover.step(leader.stage, &leader.room, input, .{}, pose);
+        }
+    }
+};
+
 /// ONE CHARACTER's MINUTE: a fleet of his own, on the motion he follows or is measured beside, and who acts for him.
 const Seat = struct {
     judging: track.Judging,
@@ -707,16 +843,21 @@ const Seat = struct {
     matched: track.ReferenceScratch,
     /// Empty until he is played: one who never is counts nowhere.
     reading: Reading = .{},
+    /// Where he is kept to be watched, if he is.
+    recorded: ?*Recording.Recorded = null,
+    /// Who leads him, where it is one who begins again from him.
+    leader: ?*Leader = null,
 
-    /// From the minute's first decision to its end, or his fall.
+    /// From the minute's first decision to its end, or his fall. Kept to be watched and alone, he is played on after
+    /// his fall; nothing of that is read.
     fn play(
         seat: *Seat,
-        clip: *const dance.Clip,
         inputs: []const CharacterInput,
         way: Way,
         shove: ?Shove,
     ) void {
         const fleet: *track.Fleet = seat.judging.fleet;
+        const clip: *const dance.Clip = fleet.clips[0];
         const seconds: f32 = track.secondsPerDecision(clip.frame_time, fleet.options.decide_every);
         const reading: *Reading = &seat.reading;
         reading.* = .{ .characters = 1 };
@@ -731,9 +872,12 @@ const Seat = struct {
             const is_over: bool = seat.judging.advance(seat.chunk_actor.actor(), 1);
             if (is_over) {
                 // The minute's end, his fall - or, alone, a body whose numbers broke.
-                const is_lost: bool = fleet.ends[0] != .clip_end;
+                const is_lost: bool = fleet.ends[0] != .clip_end and !seat.watched.has_fallen;
                 reading.fell += @intFromBool(is_lost);
-                if (way == .following) {
+                if (is_lost) {
+                    seat.noteFall();
+                }
+                if (way.hasLeader()) {
                     reading.seconds_watched += seconds;
                     reading.up_at_the_end += @intFromBool(!is_lost);
                     reading.strayed += @intFromBool(is_lost and seat.straying.hadStrayed());
@@ -748,7 +892,12 @@ const Seat = struct {
             track.stateOf(fleet.m, &fleet.data[0], &seat.own);
             const own: BodyMoment = .of(seat.own, fleet, seat.head);
             const matched: BodyMoment = .of(seat.matched.state, fleet, seat.head);
-            if (way == .following) {
+            const last_frame: u32 = @intCast(clip.frame_count - 1);
+            const input: CharacterInput = inputs[clock.head.clipTime(last_frame).frame];
+            if (seat.recorded) |recorded| {
+                recorded.see(seat.own.positions, seat.matched.state.positions, input);
+            }
+            if (way.hasLeader()) {
                 reading.seconds_watched += seconds;
                 const quality: track.QualityStep = fleet.quality[0];
                 reading.root_apart.see(quality.root_distance);
@@ -758,24 +907,47 @@ const Seat = struct {
                     reading.fell += 1;
                     reading.bent += 1;
                     reading.strayed += @intFromBool(seat.straying.hadStrayed());
+                    seat.noteFall();
                     return;
                 }
                 const root: usize = fleet.root;
                 const from_his_place: Vec = seat.own.positions[root] - seat.matched.state.positions[root];
-                seat.straying.see(length3(vec(from_his_place[0], from_his_place[1], 0)));
+                const metres_away: f32 = length3(vec(from_his_place[0], from_his_place[1], 0));
+                seat.straying.see(metres_away);
+                const begins_again: bool = way == .answered and metres_away > strayed_metres;
+                if (begins_again) {
+                    seat.leader.?.beginFrom(&fleet.data[0], fleet.frame[0], inputs);
+                    fleet.refreshClipRoots(0);
+                    seat.straying = .{};
+                    reading.answers += 1;
+                }
+                if (way == .led) {
+                    // His place alone: a minute played beforehand could not turn back to the way asked.
+                    const share: f32 = robot_stream.pullShare(seconds);
+                    const placement: *rbt.ReferencePlacement = &fleet.placements[0];
+                    placement.offset_x += share * from_his_place[0];
+                    placement.offset_y += share * from_his_place[1];
+                }
                 continue;
             }
-            const last_frame: u32 = @intCast(clip.frame_count - 1);
-            const input: CharacterInput = inputs[clock.head.clipTime(last_frame).frame];
             seat.watched.see(reading, input, own, matched, seconds);
             if (seat.watched.has_fallen) {
-                return;
+                seat.noteFall();
+                if (seat.recorded == null) {
+                    return;
+                }
             }
         }
         assertUnreachable(@src(), "a minute of {d} frames not over in {d} decisions", .{
             clip.frame_count,
             most_decisions,
         });
+    }
+
+    fn noteFall(seat: *Seat) void {
+        if (seat.recorded) |recorded| {
+            recorded.noteFall();
+        }
     }
 };
 
@@ -804,20 +976,14 @@ const SeatQueue = struct {
             if (own_shove) |*one| {
                 one.way_rad += 2 * pi * _f32(character) / _f32(queue.seats.len);
             }
-            const minutes: *const Minutes = queue.minutes;
-            queue.seats[character].play(
-                minutes.pointers[character],
-                minutes.inputs[character],
-                queue.way,
-                own_shove,
-            );
+            queue.seats[character].play(queue.minutes.inputs[character], queue.way, own_shove);
         }
     }
 };
 
 /// HOW `judged` DOES IN `minutes`, each of their characters once: following motion matching, or alone - and, where a
-/// `shove` is given, shoved in the middle of it. The same policy reads the same on any number of threads. Memory:
-/// `gpa`'s, freed before the return.
+/// `shove` is given, shoved in the middle of it. The same policy reads the same on any number of threads, and the same
+/// where the minutes are kept to be watched (`recording`, made for them). Memory: `gpa`'s, freed before the return.
 pub fn judge(
     gpa: Allocator,
     judged: Judged,
@@ -825,6 +991,7 @@ pub fn judge(
     way: Way,
     shove: ?Shove,
     threads: Threads,
+    recording: ?*const Recording,
 ) !Reading {
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -839,18 +1006,23 @@ pub fn judge(
         seat.judging.deinit();
     };
     // Every fleet made before any thread steps one: what a fleet is made of - the model, the allocators - is shared.
-    for (seats, minutes.pointers, 0..) |*seat, clip, character| {
+    for (seats, minutes.pointers, 0..) |*seat, minute, character| {
         const first_frame = [1]usize{SlotShape.present};
+        const leader: ?*Leader = if (way == .answered)
+            try .init(arena, minutes.stage orelse return error.NoMotions, minute)
+        else
+            null;
+        const clip: *const dance.Clip = if (leader) |one| &one.clip else minute;
         var judging: track.Judging = try .init(gpa, judged.model, clip, judged.options, &first_frame);
         errdefer judging.deinit();
         const fleet: *track.Fleet = judging.fleet;
         var settings: learner.ActorSettings = switch (way) {
-            .following => judged.following,
+            .following, .led, .answered => judged.following,
             .alone => judged.alone,
         };
         // What is asked is read where the motion that answers it stands, as in training; and each draws his own noise.
         settings.inputs = .{ .reference = .{
-            .clips = minutes.pointers[character..][0..1],
+            .clips = if (leader) |one| &one.pointer else minutes.pointers[character..][0..1],
             .inputs = minutes.inputs[character..][0..1],
         } };
         settings.seed +%= _u32(character);
@@ -871,6 +1043,8 @@ pub fn judge(
             .head = head,
             .own = try track.State.init(arena, judged.model.body_count),
             .matched = try track.ReferenceScratch.init(arena, judged.model),
+            .recorded = if (recording) |kept| &kept.characters[character] else null,
+            .leader = leader,
         };
         made += 1;
     }

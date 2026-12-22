@@ -8,6 +8,8 @@ const Allocator = std.mem.Allocator;
 const bufPrint = std.fmt.bufPrint;
 const log = std.log;
 const sliceAsBytes = std.mem.sliceAsBytes;
+const ArrayList = std.ArrayList;
+const Io = std.Io;
 const z = @import("zimr");
 const zm = @import("zm");
 const rt = @import("raytracer");
@@ -26,6 +28,10 @@ const clamp01 = zm.clamp01;
 const Color = zm.Color;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
+const rt_assets = @import("assets");
+const damaged_helmet_glb: []const u8 = rt_assets.damaged_helmet_rt.bytes();
+const barn_lamp_glb: []const u8 = rt_assets.barn_lamp_rt.bytes();
+const bunny_obj: []const u8 = rt_assets.bunny.bytes();
 
 const Pipe = rt.Pipe;
 const kernel_specs = rt.kernel_specs;
@@ -44,53 +50,70 @@ const mobile_video_target_pixels: f32 = 180_000.0;
 const mobile_still_target_pixels: f32 = 380_000.0;
 const mobile_default_bounces: u32 = 3;
 const mobile_drag_bounces: u32 = 2;
+/// Material slot offset reserved for procedural studio floor / wall geometry (`0 = floor`, `1 = wall`).
+const imported_mat_offset: u32 = 2;
 
 const orbit_opts: z.OrbitOptions = .{
     .orbit_sensitivity = 0.006,
-    .min_distance = 1.0,
+    .min_distance = 0.8,
     .max_distance = 25.0,
     .min_pitch = -0.75,
     .max_pitch = 1.45,
     .fovy_deg = 45.0,
 };
 
-/// Selectable scenes built procedurally in pure Zig (zero external assets), plus
-/// `.custom_mesh` for any user-dropped `.obj`, `.glb`, or `.stl` file.
+/// Selectable showcase scenes: procedural GI/BVTree benchmarks, curated real-world
+/// textured PBR / volumetric-glass Khronos & Stanford models, and user-dropped files.
 pub const SceneId = enum(u32) {
     cornell_box = 0,
-    crack_stress_grid = 1,
-    diagonal_slats = 2,
-    instanced_garden = 3,
-    sky_diagnostic = 4,
-    custom_mesh = 5,
+    damaged_helmet = 1,
+    barn_lamp = 2,
+    stanford_bunny = 3,
+    amber_dragon = 4,
+    crack_stress_grid = 5,
+    diagonal_slats = 6,
+    instanced_garden = 7,
+    sky_diagnostic = 8,
+    custom_mesh = 9,
 };
 
-/// Material presets selectable for user-dropped `.obj` / `.glb` / `.stl` meshes.
+/// Material presets selectable for `Stanford Bunny` and user-dropped `.obj`/`.glb`/`.stl` meshes.
 const CustomMaterialPreset = enum(u32) {
-    studio_clay = 0,
-    brushed_gold = 1,
-    clear_glass = 2,
-    chrome_mirror = 3,
+    auto_pbr = 0,
+    jade_glass = 1,
+    amber_glass = 2,
+    studio_clay = 3,
+    brushed_gold = 4,
+    chrome_mirror = 5,
 
     fn material(self: CustomMaterialPreset) rk.Material {
         return switch (self) {
-            .studio_clay => .{ .albedo = vec(0.76, 0.72, 0.66), .kind = rk.material_diffuse },
-            .brushed_gold => .{ .albedo = vec(0.95, 0.76, 0.30), .kind = rk.material_metal, .roughness = 0.14 },
-            .clear_glass => .{
-                .albedo = vec(0.92, 0.98, 0.96),
-                .kind = rk.material_dielectric,
-                .ior = 1.52,
-                .roughness = 0.02,
+            .auto_pbr => .{
+                .albedo = vec(0.84, 0.81, 0.76),
+                .kind = rk.material_principled,
+                .roughness = 0.28,
+                .metallic = 0.0,
             },
-            .chrome_mirror => .{ .albedo = vec(0.92, 0.94, 0.96), .kind = rk.material_metal, .roughness = 0.04 },
+            .jade_glass => rk.Material.volumetricGlass(vec(0.24, 0.90, 0.56), 0.85, 1.54, 0.015),
+            .amber_glass => rk.Material.volumetricGlass(vec(0.94, 0.56, 0.05), 0.35, 1.52, 0.01),
+            .studio_clay => .{
+                .albedo = vec(0.86, 0.82, 0.76),
+                .kind = rk.material_principled,
+                .roughness = 0.18,
+                .metallic = 0.0,
+            },
+            .brushed_gold => .{ .albedo = vec(0.95, 0.76, 0.30), .kind = rk.material_metal, .roughness = 0.14 },
+            .chrome_mirror => .{ .albedo = vec(0.92, 0.94, 0.96), .kind = rk.material_metal, .roughness = 0.03 },
         };
     }
 
     fn label(self: CustomMaterialPreset) [:0]const u8 {
         return switch (self) {
-            .studio_clay => "Clay",
+            .auto_pbr => "Auto",
+            .jade_glass => "Jade",
+            .amber_glass => "Amber",
+            .studio_clay => "Porcelain",
             .brushed_gold => "Gold",
-            .clear_glass => "Glass",
             .chrome_mirror => "Chrome",
         };
     }
@@ -142,6 +165,7 @@ const TraceKey = struct {
     use_gpu: bool,
     heatmap_scale: f32,
     custom_mat: CustomMaterialPreset,
+    bunny_mat: CustomMaterialPreset,
 
     fn eql(a: TraceKey, b: TraceKey) bool {
         return a.scene == b.scene and
@@ -158,7 +182,8 @@ const TraceKey = struct {
             a.enable_dof == b.enable_dof and
             a.use_gpu == b.use_gpu and
             a.heatmap_scale == b.heatmap_scale and
-            a.custom_mat == b.custom_mat;
+            a.custom_mat == b.custom_mat and
+            a.bunny_mat == b.bunny_mat;
     }
 };
 
@@ -193,11 +218,17 @@ const State = struct {
     qbvh8_refit_schedule: bvh.RefitSchedule = .{ .order = &.{} },
     refit_table_offset: u32 = 0,
 
-    // User-dropped `.obj` / `.glb` / `.stl` mesh normalized onto the studio stage.
-    custom_mesh_tris: ?[]bvh.Triangle = null,
+    // User-dropped `.obj` / `.glb` / `.stl` multi-material scene + texture atlas.
+    custom_scene: ?rt.LoadedScene = null,
     custom_mesh_name: [48]u8 = @splat(0),
     custom_mesh_name_len: usize = 0,
-    custom_mat_preset: CustomMaterialPreset = .studio_clay,
+    custom_mat_preset: CustomMaterialPreset = .auto_pbr,
+    bunny_mat_preset: CustomMaterialPreset = .jade_glass,
+
+    // Lazy-loaded `DragonAttenuation.glb` (135k tris): read from disk natively, fetched on web gallery.
+    dragon_bytes_cache: ?[]u8 = null,
+    dragon_fetch_handle: u32 = 0,
+    dragon_fetch_fallback: bool = false,
 
     // Two-level TLAS + shared BLAS state for `.instanced_garden`.
     blas2_trees: ?[garden_blas_count]bvh.Bvh2 = null,
@@ -290,6 +321,32 @@ fn defaultCameraForScene(scene: SceneId) z.OrbitCamera {
             cam.pitch = 0.02;
             break :blk cam;
         },
+        .damaged_helmet => blk: {
+            var cam: z.OrbitCamera = .init(vec(-0.76, 0.90, 0.0), 3.72);
+            cam.yaw = 0.28;
+            cam.pitch = 0.14;
+            break :blk cam;
+        },
+        .barn_lamp => blk: {
+            var cam: z.OrbitCamera = .init(vec(-0.76, 1.04, 0.0), 3.92);
+            cam.yaw = 0.34;
+            cam.pitch = 0.08;
+            break :blk cam;
+        },
+        .stanford_bunny => blk: {
+            // Bunny faces -X; negative yaw frames its 3/4 front profile, and shifting
+            // target along -right = (-cos(yaw), 0, sin(yaw)) clears the left panel cleanly.
+            var cam: z.OrbitCamera = .init(vec(-0.88, 0.86, -0.46), 3.85);
+            cam.yaw = -0.48;
+            cam.pitch = 0.20;
+            break :blk cam;
+        },
+        .amber_dragon => blk: {
+            var cam: z.OrbitCamera = .init(vec(-0.74, 0.94, 0.06), 3.68);
+            cam.yaw = 0.10;
+            cam.pitch = 0.16;
+            break :blk cam;
+        },
         .crack_stress_grid => blk: {
             var cam: z.OrbitCamera = .init(vec(0.0, 0.0, 0.0), 6.2);
             cam.yaw = 0.42;
@@ -315,9 +372,9 @@ fn defaultCameraForScene(scene: SceneId) z.OrbitCamera {
             break :blk cam;
         },
         .custom_mesh => blk: {
-            var cam: z.OrbitCamera = .init(vec(0.0, 0.85, 0.0), 4.2);
-            cam.yaw = 0.45;
-            cam.pitch = 0.32;
+            var cam: z.OrbitCamera = .init(vec(-0.55, 0.90, 0.0), 3.8);
+            cam.yaw = 0.42;
+            cam.pitch = 0.26;
             break :blk cam;
         },
     };
@@ -336,6 +393,26 @@ fn cameraForViewport(scene: SceneId, narrow: bool, upright: bool) z.OrbitCamera 
             cam.yaw = 0.0;
             cam.pitch = 0.02;
             cam.distance = if (upright) 4.95 else 3.65;
+        },
+        .damaged_helmet => {
+            cam.target = vec(0.0, 0.92, 0.0);
+            cam.distance = if (upright) 4.25 else 3.15;
+        },
+        .barn_lamp => {
+            cam.target = vec(0.0, 1.05, 0.0);
+            cam.distance = if (upright) 4.45 else 3.35;
+        },
+        .stanford_bunny => {
+            cam.target = vec(0.0, 0.86, 0.0);
+            cam.distance = if (upright) 4.65 else 3.35;
+        },
+        .amber_dragon => {
+            cam.target = vec(0.0, 0.96, 0.08);
+            cam.distance = if (upright) 4.35 else 3.05;
+        },
+        .custom_mesh => {
+            cam.target = vec(0.0, 0.90, 0.0);
+            cam.distance = if (upright) 4.25 else 3.55;
         },
         .instanced_garden => {
             cam.target = vec(0.0, 0.05, 0.5);
@@ -383,11 +460,15 @@ fn resolutionForEnvelope(s: *const State, env: RenderEnvelope) [2]u32 {
 fn defaultHeatmapScaleForScene(scene: SceneId) f32 {
     return switch (scene) {
         .cornell_box => 28.0,
+        .damaged_helmet => 44.0,
+        .barn_lamp => 44.0,
+        .stanford_bunny => 56.0,
+        .amber_dragon => 64.0,
         .crack_stress_grid => 56.0,
         .diagonal_slats => 40.0,
         .instanced_garden => 48.0,
         .sky_diagnostic => 32.0,
-        .custom_mesh => 48.0,
+        .custom_mesh => 56.0,
     };
 }
 
@@ -628,6 +709,128 @@ fn freeSceneTrees(s: *State) void {
     s.stored_tri_count = 0;
 }
 
+fn appendStudioFloor(
+    out_tris: *ArrayList(bvh.Triangle),
+    y_floor: f32,
+    half_ext: f32,
+    mat_id: u32,
+) void {
+    const p0: Vec = vec(-half_ext, y_floor, -half_ext);
+    const p1: Vec = vec(-half_ext, y_floor, half_ext);
+    const p2: Vec = vec(half_ext, y_floor, half_ext);
+    const p3: Vec = vec(half_ext, y_floor, -half_ext);
+    const up: Vec = vec(0.0, 1.0, 0.0);
+    const base_id: u32 = _u32(out_tris.items.len);
+    out_tris.appendAssumeCapacity(.{
+        .v0 = p0,
+        .v1 = p1,
+        .v2 = p2,
+        .n0 = up,
+        .n1 = up,
+        .n2 = up,
+        .prim_id = base_id,
+        .material_id = mat_id,
+    });
+    out_tris.appendAssumeCapacity(.{
+        .v0 = p0,
+        .v1 = p2,
+        .v2 = p3,
+        .n0 = up,
+        .n1 = up,
+        .n2 = up,
+        .prim_id = base_id + 1,
+        .material_id = mat_id,
+    });
+}
+
+fn appendStudioBackWall(
+    out_tris: *ArrayList(bvh.Triangle),
+    z_wall: f32,
+    y_floor: f32,
+    half_w: f32,
+    height: f32,
+    mat_id: u32,
+) void {
+    const p0: Vec = vec(-half_w, y_floor, z_wall);
+    const p1: Vec = vec(half_w, y_floor, z_wall);
+    const p2: Vec = vec(half_w, y_floor + height, z_wall);
+    const p3: Vec = vec(-half_w, y_floor + height, z_wall);
+    const fwd: Vec = vec(0.0, 0.0, 1.0);
+    const base_id: u32 = _u32(out_tris.items.len);
+    out_tris.appendAssumeCapacity(.{
+        .v0 = p0,
+        .v1 = p1,
+        .v2 = p2,
+        .n0 = fwd,
+        .n1 = fwd,
+        .n2 = fwd,
+        .prim_id = base_id,
+        .material_id = mat_id,
+    });
+    out_tris.appendAssumeCapacity(.{
+        .v0 = p0,
+        .v1 = p2,
+        .v2 = p3,
+        .n0 = fwd,
+        .n1 = fwd,
+        .n2 = fwd,
+        .prim_id = base_id + 1,
+        .material_id = mat_id,
+    });
+}
+
+/// Studio floor (`0`) and backing wall (`1`) materials shared by showcase scenes.
+fn studioBackdropMaterials() [imported_mat_offset]rk.Material {
+    return .{
+        .{
+            .albedo = vec(0.14, 0.15, 0.17),
+            .kind = rk.material_principled,
+            .roughness = 0.26,
+            .metallic = 0.05,
+        }, // 0: brushed dark-slate studio floor
+        .{
+            .albedo = vec(0.18, 0.17, 0.16),
+            .kind = rk.material_principled,
+            .roughness = 0.68,
+            .metallic = 0.0,
+        }, // 1: matte charcoal architectural wall
+    };
+}
+
+/// Upload studio backdrop materials (`0..imported_mat_offset`), imported scene PBR
+/// materials (`imported_mat_offset..`), and used 2D texture atlas rows to BOTH backends.
+fn uploadImportedMaterialsAndAtlas(
+    s: *State,
+    loaded: *const rt.LoadedScene,
+    override_preset: ?CustomMaterialPreset,
+) Allocator.Error!void {
+    const total_mats: usize = @min(imported_mat_offset + loaded.materials.len, rk.max_materials);
+    const mat_vecs: []Vec = try s.gpa.alloc(Vec, total_mats * rk.material_vec4s);
+    defer s.gpa.free(mat_vecs);
+    @memset(mat_vecs, vec(0.0, 0.0, 0.0));
+
+    const backdrop: [imported_mat_offset]rk.Material = studioBackdropMaterials();
+    for (backdrop, 0..) |bm, idx| {
+        const packed_m: [rk.material_vec4s]Vec = bm.pack();
+        @memcpy(mat_vecs[idx * rk.material_vec4s .. (idx + 1) * rk.material_vec4s], &packed_m);
+    }
+
+    for (loaded.materials, 0..) |src_mat, idx| {
+        const slot: usize = imported_mat_offset + idx;
+        if (slot >= total_mats) {
+            break;
+        }
+        const effective: rk.Material = if (override_preset) |preset| preset.material() else src_mat;
+        const packed_m: [rk.material_vec4s]Vec = effective.pack();
+        @memcpy(mat_vecs[slot * rk.material_vec4s .. (slot + 1) * rk.material_vec4s], &packed_m);
+    }
+    uploadBothBackends(&s.pipe, .materials, mat_vecs);
+
+    if (loaded.atlas_pixels.len > 0 and loaded.atlas_pixels.len <= rk.tex_atlas_pixels) {
+        uploadBothBackendsAt(&s.pipe, .prim_meta, rk.tex_atlas_base, loaded.atlas_pixels);
+    }
+}
+
 /// Build the chosen procedural scene, construct both its `BVH2` and `QBVH8` trees
 /// at the active `build_quality` (`LOW`, `MEDIUM`, or `HIGH`), and upload the active tree.
 fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
@@ -644,6 +847,13 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
         s.cam = cameraForViewport(scene, is_compact, is_upright);
         s.heatmap_scale = defaultHeatmapScaleForScene(scene);
         s.anim_phase = 0.0;
+        if (s.envelope == .realtime) {
+            const is_glass_scene: bool = scene == .barn_lamp or scene == .stanford_bunny or scene == .amber_dragon;
+            s.max_bounces = if (s.mobile_rt_mode)
+                (if (is_glass_scene) 5 else mobile_default_bounces)
+            else
+                (if (is_glass_scene) 10 else s.envelope.defaultBounces());
+        }
     }
     s.uploaded_node_count = 0;
     s.bvh2_stats = .{};
@@ -816,6 +1026,97 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
             const base: usize = mat_idx * rk.material_vec4s;
             @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
         }
+    } else if (scene == .damaged_helmet or
+        scene == .barn_lamp or
+        scene == .stanford_bunny or
+        scene == .amber_dragon or
+        scene == .custom_mesh)
+    {
+        var owned_loaded: ?rt.LoadedScene = null;
+        defer if (owned_loaded) |*ld| ld.deinit(s.gpa);
+
+        const loaded: *const rt.LoadedScene = blk: {
+            if (scene == .custom_mesh) {
+                const cs: *const rt.LoadedScene = if (s.custom_scene) |*c| c else return;
+                break :blk cs;
+            }
+            const src_bytes: []const u8 = switch (scene) {
+                .damaged_helmet => damaged_helmet_glb,
+                .barn_lamp => barn_lamp_glb,
+                .stanford_bunny => bunny_obj,
+                .amber_dragon => s.dragon_bytes_cache orelse return,
+                else => return,
+            };
+            const src_name: []const u8 = switch (scene) {
+                .damaged_helmet => "damaged_helmet.glb",
+                .barn_lamp => "anisotropy_barn_lamp.glb",
+                .stanford_bunny => "bunny.obj",
+                .amber_dragon => "dragon_attenuation.glb",
+                else => "scene.glb",
+            };
+            var ld: rt.LoadedScene = try rt.loadSceneFromBytes(
+                s.gpa,
+                src_bytes,
+                src_name,
+                rk.max_tris - 4,
+                imported_mat_offset,
+            );
+            const target_extent: f32 = switch (scene) {
+                .damaged_helmet => 1.85,
+                .barn_lamp => 1.95,
+                .stanford_bunny => 1.95,
+                .amber_dragon => 3.50,
+                else => 2.20,
+            };
+            const floor_y: f32 = if (scene == .barn_lamp) 0.35 else 0.0;
+            _ = ld.normalizeToStage(target_extent, floor_y);
+            owned_loaded = ld;
+            break :blk &owned_loaded.?;
+        };
+
+        var staged: ArrayList(bvh.Triangle) = .empty;
+        defer staged.deinit(s.gpa);
+        try staged.ensureTotalCapacity(s.gpa, loaded.tris.len + 4);
+        staged.appendSliceAssumeCapacity(loaded.tris);
+
+        // Add subtle brushed-slate studio floor underneath objects that lack their own backdrop,
+        // plus a dark architectural mounting wall behind the wall-sconce Barn Lamp.
+        if (scene != .amber_dragon) {
+            appendStudioFloor(&staged, 0.0, 6.5, 0);
+        }
+        if (scene == .barn_lamp) {
+            const wall_z: f32 = loaded.bounds.lower[2] - 0.004;
+            appendStudioBackWall(&staged, wall_z, 0.0, 6.5, 4.5, 1);
+        }
+
+        bvh2_tree = try bvh.buildBvh2(s.gpa, staged.items, cfg);
+        errdefer bvh2_tree.deinit(s.gpa);
+        qbvh8_tree = try bvh.buildQbvh8(s.gpa, staged.items, cfg);
+        errdefer qbvh8_tree.deinit(s.gpa);
+
+        const override_preset: ?CustomMaterialPreset = switch (scene) {
+            .stanford_bunny => s.bunny_mat_preset,
+            .custom_mesh => if (s.custom_mat_preset == .auto_pbr and loaded.has_gltf_materials)
+                null
+            else
+                s.custom_mat_preset,
+            else => null,
+        };
+        try uploadImportedMaterialsAndAtlas(s, loaded, override_preset);
+
+        var bvh2_sched_imp: bvh.RefitSchedule = try bvh.buildRefitSchedule(s.gpa, bvh2_tree.nodes);
+        errdefer bvh2_sched_imp.deinit(s.gpa);
+        var qbvh8_sched_imp: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, qbvh8_tree.nodes);
+        errdefer qbvh8_sched_imp.deinit(s.gpa);
+
+        s.bvh2_stats = bvh2_tree.stats;
+        s.qbvh8_stats = qbvh8_tree.stats;
+        s.bvh2_tree = bvh2_tree;
+        s.qbvh8_tree = qbvh8_tree;
+        s.bvh2_refit_schedule = bvh2_sched_imp;
+        s.qbvh8_refit_schedule = qbvh8_sched_imp;
+        try uploadActiveTree(s, true);
+        return;
     } else if (scene == .crack_stress_grid) {
         var grid: bvh.DisplacedGrid = try bvh.buildDisplacedGridMesh(s.gpa, 32, 32, vec(0.0, 0.0, 0.0), 2.8);
         errdefer grid.deinit(s.gpa);
@@ -840,21 +1141,6 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
             .kind = rk.material_diffuse,
         }).pack();
         @memcpy(mat_table[0..rk.material_vec4s], &grid_mat);
-    } else if (scene == .custom_mesh) {
-        const custom_tris: []const bvh.Triangle = s.custom_mesh_tris orelse return;
-        bvh2_tree = try bvh.buildBvh2(s.gpa, custom_tris, cfg);
-        errdefer bvh2_tree.deinit(s.gpa);
-        qbvh8_tree = try bvh.buildQbvh8(s.gpa, custom_tris, cfg);
-
-        const studio_mats = [_]rk.Material{
-            .{ .albedo = vec(0.68, 0.67, 0.64), .kind = rk.material_diffuse }, // 0: matte studio floor
-            s.custom_mat_preset.material(), // 1: user-dropped mesh
-        };
-        for (studio_mats, 0..) |mat, mat_idx| {
-            const packed_mat: [rk.material_vec4s]Vec = mat.pack();
-            const base: usize = mat_idx * rk.material_vec4s;
-            @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
-        }
     } else {
         const slats: []bvh.Triangle = try bvh.buildDiagonalSlatsMesh(s.gpa);
         defer s.gpa.free(slats);
@@ -894,17 +1180,34 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     try uploadActiveTree(s, true);
 }
 
-/// Update only the dropped custom model's material slot in GPU + CPU buffers.
-fn uploadCustomMaterialOnly(s: *State) void {
-    var mat_table: [2 * rk.material_vec4s]Vec = @splat(vec(0.0, 0.0, 0.0));
-    const floor_mat: [rk.material_vec4s]Vec = (rk.Material{
-        .albedo = vec(0.68, 0.67, 0.64),
-        .kind = rk.material_diffuse,
-    }).pack();
-    const mesh_mat: [rk.material_vec4s]Vec = s.custom_mat_preset.material().pack();
-    @memcpy(mat_table[0..rk.material_vec4s], &floor_mat);
-    @memcpy(mat_table[rk.material_vec4s .. 2 * rk.material_vec4s], &mesh_mat);
-    uploadBothBackends(&s.pipe, .materials, &mat_table);
+/// Update only the material slots of `stanford_bunny` or `custom_mesh` when cycling presets.
+fn uploadActivePresetMaterialsOnly(s: *State) void {
+    if (s.scene == .stanford_bunny) {
+        var mat_table: [(imported_mat_offset + 1) * rk.material_vec4s]Vec = @splat(vec(0.0, 0.0, 0.0));
+        const backdrop: [imported_mat_offset]rk.Material = studioBackdropMaterials();
+        for (backdrop, 0..) |bm, idx| {
+            const p: [rk.material_vec4s]Vec = bm.pack();
+            @memcpy(mat_table[idx * rk.material_vec4s .. (idx + 1) * rk.material_vec4s], &p);
+        }
+        const bunny_p: [rk.material_vec4s]Vec = s.bunny_mat_preset.material().pack();
+        @memcpy(
+            mat_table[imported_mat_offset * rk.material_vec4s .. (imported_mat_offset + 1) * rk.material_vec4s],
+            &bunny_p,
+        );
+        uploadBothBackends(&s.pipe, .materials, &mat_table);
+        return;
+    }
+    if (s.scene == .custom_mesh) {
+        if (s.custom_scene) |*cs| {
+            const ov: ?CustomMaterialPreset = if (s.custom_mat_preset == .auto_pbr and cs.has_gltf_materials)
+                null
+            else
+                s.custom_mat_preset;
+            uploadImportedMaterialsAndAtlas(s, cs, ov) catch |err| {
+                log.err("zimr_raytracer_v2: failed to upload custom material preset: {s}", .{@errorName(err)});
+            };
+        }
+    }
 }
 
 /// Extract raw triangles from an arbitrary `.obj`, `.glb` (glTF binary), or `.stl`
@@ -916,6 +1219,84 @@ pub fn extractExternalMeshTriangles(
     max_tris: usize,
 ) ![]bvh.Triangle {
     return rt.loadExternalTriangles(gpa, bytes, filename, max_tris);
+}
+
+/// Load `DragonAttenuation.glb` (135k tris) on demand: reads directly from `assets/models/`
+/// on native executables, or fetches lazily via `z.http_fetch` in the served web
+/// gallery so standalone offline HTML stays compact.
+fn requestDragonScene(_: *z.Frame, s: *State) void {
+    if (s.dragon_bytes_cache != null) {
+        loadScene(s, .amber_dragon, true) catch |err| {
+            setStatus(s, "Dragon err: {s}", .{@errorName(err)});
+        };
+        return;
+    }
+    if (comptime !z.host.is_browser) {
+        const candidates = [_][]const u8{
+            "assets/models/dragon_attenuation/dragon_attenuation.glb",
+            "../assets/models/dragon_attenuation/dragon_attenuation.glb",
+            "../../assets/models/dragon_attenuation/dragon_attenuation.glb",
+        };
+        const io: Io = z.native_os.servicesIo();
+        for (candidates) |path| {
+            if (z.native_os.readWhole(s.gpa, io, path, 32 * 1024 * 1024) catch null) |file_bytes| {
+                s.dragon_bytes_cache = file_bytes;
+                loadScene(s, .amber_dragon, true) catch |err| {
+                    setStatus(s, "Dragon err: {s}", .{@errorName(err)});
+                };
+                return;
+            }
+        }
+        setStatus(s, "Put DragonAttenuation.glb via Load 3D", .{});
+        return;
+    }
+    if (s.dragon_fetch_handle != 0) {
+        return;
+    }
+    s.dragon_fetch_fallback = false;
+    s.dragon_fetch_handle = z.http_fetch.start("../assets/dragon_attenuation.glb");
+    if (s.dragon_fetch_handle == 0) {
+        setStatus(s, "Offline: drop Dragon via Load 3D", .{});
+    } else {
+        setStatus(s, "Fetching Dragon (6.2MB)...", .{});
+    }
+}
+
+/// Poll an in-flight lazy browser fetch for `dragon_attenuation.glb`.
+fn pollDragonFetch(_: *z.Frame, s: *State) void {
+    if (s.dragon_fetch_handle == 0) {
+        return;
+    }
+    switch (z.http_fetch.poll(s.dragon_fetch_handle)) {
+        .pending => {},
+        .ready => {
+            const handle: z.http_fetch.Handle = s.dragon_fetch_handle;
+            s.dragon_fetch_handle = 0;
+            const fetched: ?[]u8 = z.http_fetch.takeAlloc(s.gpa, handle) catch null;
+            if (fetched) |bytes| {
+                s.dragon_bytes_cache = bytes;
+                loadScene(s, .amber_dragon, true) catch |err| {
+                    setStatus(s, "Dragon err: {s}", .{@errorName(err)});
+                    return;
+                };
+                setStatus(s, "Dragon 135k tris", .{});
+            } else {
+                setStatus(s, "OOM caching Dragon", .{});
+            }
+        },
+        .not_found, .err => {
+            z.http_fetch.release(s.dragon_fetch_handle);
+            s.dragon_fetch_handle = 0;
+            if (!s.dragon_fetch_fallback) {
+                s.dragon_fetch_fallback = true;
+                s.dragon_fetch_handle = z.http_fetch.start("assets/dragon_attenuation.glb");
+                if (s.dragon_fetch_handle != 0) {
+                    return;
+                }
+            }
+            setStatus(s, "Offline: drop Dragon via Load 3D", .{});
+        },
+    }
 }
 
 /// Drain any `.obj`, `.glb`, or `.stl` files picked or dropped via `z.userfile`.
@@ -941,25 +1322,25 @@ fn pollUploadedMeshes(s: *State) void {
             continue;
         }
 
-        const raw_tris: []bvh.Triangle = rt.loadExternalTriangles(
+        var loaded: rt.LoadedScene = rt.loadSceneFromBytes(
             s.gpa,
             bytes,
             filename,
-            rk.max_tris - 2,
+            rk.max_tris - 4,
+            imported_mat_offset,
         ) catch |err| {
             setStatus(s, "Load err: {s}", .{@errorName(err)});
             continue;
         };
-        defer s.gpa.free(raw_tris);
+        _ = loaded.normalizeToStage(2.4, 0.0);
+        const tri_count: usize = loaded.tris.len;
+        const mat_count: usize = loaded.materials.len;
 
-        const staged: []bvh.Triangle = bvh.normalizeTrianglesToStage(s.gpa, raw_tris, 2.4, 1) catch |err| {
-            setStatus(s, "Stage err: {s}", .{@errorName(err)});
-            continue;
-        };
-        if (s.custom_mesh_tris) |old| {
-            s.gpa.free(old);
+        if (s.custom_scene) |*old| {
+            old.deinit(s.gpa);
         }
-        s.custom_mesh_tris = staged;
+        s.custom_scene = loaded;
+        s.custom_mat_preset = if (loaded.has_gltf_materials) .auto_pbr else .jade_glass;
         const copy_len: usize = @min(filename.len, s.custom_mesh_name.len);
         @memcpy(s.custom_mesh_name[0..copy_len], filename[0..copy_len]);
         s.custom_mesh_name_len = copy_len;
@@ -968,7 +1349,7 @@ fn pollUploadedMeshes(s: *State) void {
             setStatus(s, "BVH err: {s}", .{@errorName(err)});
             continue;
         };
-        setStatus(s, "Loaded {d}t", .{raw_tris.len});
+        setStatus(s, "{d}t {d}m", .{ tri_count, mat_count });
     }
 }
 
@@ -984,6 +1365,10 @@ fn requestPngExport(s: *State, width: u32, height: u32) void {
 fn sceneFileTag(scene: SceneId) []const u8 {
     return switch (scene) {
         .cornell_box => "cornell",
+        .damaged_helmet => "helmet",
+        .barn_lamp => "lamp",
+        .stanford_bunny => "bunny",
+        .amber_dragon => "dragon",
         .crack_stress_grid => "grid",
         .diagonal_slats => "slats",
         .instanced_garden => "garden",
@@ -1027,7 +1412,11 @@ pub fn buildParams(
     enable_dof: bool,
     heatmap_scale: f32,
 ) rk.Params {
-    const is_cornell: bool = scene == .cornell_box;
+    const light_kind: u32 = switch (scene) {
+        .cornell_box => rk.light_indoor_point,
+        .damaged_helmet, .barn_lamp, .stanford_bunny, .amber_dragon, .custom_mesh => rk.light_studio,
+        .crack_stress_grid, .diagonal_slats, .instanced_garden, .sky_diagnostic => rk.light_directional_sky,
+    };
     var params: rk.Params = .{
         .exposure = exposure,
         .heatmap_scale = heatmap_scale,
@@ -1051,7 +1440,7 @@ pub fn buildParams(
         .light_pos_z = 0.0,
         .light_intensity = 6.2,
         .node_count = node_count,
-        .light_kind = if (is_cornell) rk.light_indoor_point else rk.light_directional_sky,
+        .light_kind = light_kind,
         .enable_shadows = if (enable_shadows) 1 else 0,
         .tlas_enabled = if (scene == .instanced_garden) 1 else 0,
         .integrator_mode = integrator_mode,
@@ -1064,6 +1453,8 @@ pub fn buildParams(
         .dof_focus_dist = cam.distance,
         .gbuf_base = rk.default_gbuf_base,
         .denoise_pong_base = rk.default_denoise_pong_base,
+        .tex_atlas_base = rk.tex_atlas_base,
+        .tex_atlas_width = rk.tex_atlas_width,
     };
     rt.fillCameraParams(&params, cam, orbit_opts.fovy_deg, width, height);
     return params;
@@ -1171,6 +1562,10 @@ fn evaluateGpuCpuParity(pipe: *Pipe, probe: ParityProbe, gpu_accum: []const Vec)
 fn sceneLabel(scene: SceneId) [:0]const u8 {
     return switch (scene) {
         .cornell_box => "Cornell",
+        .damaged_helmet => "Helmet 15k",
+        .barn_lamp => "Lamp 10k",
+        .stanford_bunny => "Bunny 69k",
+        .amber_dragon => "Dragon 135k",
         .crack_stress_grid => "Grid 2k",
         .diagonal_slats => "Slats 1.6k",
         .instanced_garden => "Garden 48k",
@@ -1187,8 +1582,11 @@ fn deinit(gpa: Allocator, s: *State) void {
         probe.request.discard();
     }
     s.png_exporter.deinit();
-    if (s.custom_mesh_tris) |custom| {
-        gpa.free(custom);
+    if (s.custom_scene) |*custom| {
+        custom.deinit(gpa);
+    }
+    if (s.dragon_bytes_cache) |dragon_bytes| {
+        gpa.free(dragon_bytes);
     }
     freeSceneTrees(s);
     s.draw_image.deinit();
@@ -1241,8 +1639,12 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     clearDisplayBuffer(s, s.render_w, s.render_h);
 }
 
-fn switchScene(s: *State, scene: SceneId) void {
-    if (scene == .custom_mesh and s.custom_mesh_tris == null) {
+fn switchScene(f: *z.Frame, s: *State, scene: SceneId) void {
+    if (scene == .custom_mesh and s.custom_scene == null) {
+        return;
+    }
+    if (scene == .amber_dragon and s.dragon_bytes_cache == null) {
+        requestDragonScene(f, s);
         return;
     }
     loadScene(s, scene, true) catch |err| {
@@ -1342,6 +1744,10 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     const key_4: KbK = .four;
     const key_5: KbK = .five;
     const key_6: KbK = .six;
+    const key_7: KbK = .seven;
+    const key_8: KbK = .eight;
+    const key_9: KbK = .nine;
+    const key_0: KbK = .zero;
     const key_a: KbK = .a;
     const key_b: KbK = .b;
     const key_d: KbK = .d;
@@ -1356,17 +1762,25 @@ fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     const key_r: KbK = .r;
 
     if (z.isKeyPressed(f.input, key_1)) {
-        switchScene(s, .cornell_box);
+        switchScene(f, s, .cornell_box);
     } else if (z.isKeyPressed(f.input, key_2)) {
-        switchScene(s, .crack_stress_grid);
+        switchScene(f, s, .damaged_helmet);
     } else if (z.isKeyPressed(f.input, key_3)) {
-        switchScene(s, .diagonal_slats);
+        switchScene(f, s, .barn_lamp);
     } else if (z.isKeyPressed(f.input, key_4)) {
-        switchScene(s, .instanced_garden);
+        switchScene(f, s, .stanford_bunny);
     } else if (z.isKeyPressed(f.input, key_5)) {
-        switchScene(s, .sky_diagnostic);
+        switchScene(f, s, .amber_dragon);
     } else if (z.isKeyPressed(f.input, key_6)) {
-        switchScene(s, .custom_mesh);
+        switchScene(f, s, .crack_stress_grid);
+    } else if (z.isKeyPressed(f.input, key_7)) {
+        switchScene(f, s, .diagonal_slats);
+    } else if (z.isKeyPressed(f.input, key_8)) {
+        switchScene(f, s, .instanced_garden);
+    } else if (z.isKeyPressed(f.input, key_9)) {
+        switchScene(f, s, .sky_diagnostic);
+    } else if (z.isKeyPressed(f.input, key_0)) {
+        switchScene(f, s, .custom_mesh);
     } else if (z.isKeyPressed(f.input, key_a)) {
         s.animate_refit = !s.animate_refit;
     } else if (z.isKeyPressed(f.input, key_b)) {
@@ -1603,6 +2017,7 @@ fn radioBtn(u: z.ui_real.Ui, label: []const u8, selected: bool) bool {
 /// Shared controls & live telemetry interior rendered inside either the desktop
 /// floating panel (`424x534`) or the collapsible mobile/compact drawer.
 fn drawPanelContents(
+    f: *z.Frame,
     u: z.ui_real.Ui,
     s: *State,
     active_w: u32,
@@ -1638,28 +2053,44 @@ fn drawPanelContents(
         u.text("{s}", .{msg});
     }
     if (radioBtn(u, "1:Cornell", s.scene == .cornell_box)) {
-        switchScene(s, .cornell_box);
+        switchScene(f, s, .cornell_box);
     }
     u.sameLine(.{});
-    if (radioBtn(u, "2:Grid", s.scene == .crack_stress_grid)) {
-        switchScene(s, .crack_stress_grid);
+    if (radioBtn(u, "2:Helmet", s.scene == .damaged_helmet)) {
+        switchScene(f, s, .damaged_helmet);
     }
     u.sameLine(.{});
-    if (radioBtn(u, "3:Slats", s.scene == .diagonal_slats)) {
-        switchScene(s, .diagonal_slats);
+    if (radioBtn(u, "3:Lamp", s.scene == .barn_lamp)) {
+        switchScene(f, s, .barn_lamp);
     }
     u.sameLine(.{});
-    if (radioBtn(u, "4:Inst", s.scene == .instanced_garden)) {
-        switchScene(s, .instanced_garden);
+    if (radioBtn(u, "4:Bunny", s.scene == .stanford_bunny)) {
+        switchScene(f, s, .stanford_bunny);
     }
     u.sameLine(.{});
-    if (radioBtn(u, "5:Sky", s.scene == .sky_diagnostic)) {
-        switchScene(s, .sky_diagnostic);
+    if (radioBtn(u, "5:Dragon", s.scene == .amber_dragon)) {
+        switchScene(f, s, .amber_dragon);
     }
-    if (s.custom_mesh_tris != null) {
+
+    if (radioBtn(u, "6:Grid", s.scene == .crack_stress_grid)) {
+        switchScene(f, s, .crack_stress_grid);
+    }
+    u.sameLine(.{});
+    if (radioBtn(u, "7:Slats", s.scene == .diagonal_slats)) {
+        switchScene(f, s, .diagonal_slats);
+    }
+    u.sameLine(.{});
+    if (radioBtn(u, "8:Inst", s.scene == .instanced_garden)) {
+        switchScene(f, s, .instanced_garden);
+    }
+    u.sameLine(.{});
+    if (radioBtn(u, "9:Sky", s.scene == .sky_diagnostic)) {
+        switchScene(f, s, .sky_diagnostic);
+    }
+    if (s.custom_scene != null) {
         u.sameLine(.{});
-        if (radioBtn(u, "6:Mesh", s.scene == .custom_mesh)) {
-            switchScene(s, .custom_mesh);
+        if (radioBtn(u, "0:Mesh", s.scene == .custom_mesh)) {
+            switchScene(f, s, .custom_mesh);
         }
     }
 
@@ -1794,14 +2225,24 @@ fn drawPanelContents(
     if (u.button("Cam", .{})) {
         s.cam = cameraForViewport(s.scene, is_compact or s.mobile_rt_mode, is_upright);
     }
-    if (s.scene == .custom_mesh) {
+    if (s.scene == .stanford_bunny) {
+        u.sameLine(.{});
+        var mat_lbl_buf: [24]u8 = undefined;
+        const mat_lbl: []const u8 = bufPrint(&mat_lbl_buf, "Mat:{s}", .{s.bunny_mat_preset.label()}) catch "Mat";
+        if (u.button(mat_lbl, .{})) {
+            const cur: u32 = @backingInt(s.bunny_mat_preset);
+            const next_m: u32 = if (cur >= 5 or cur < 1) 1 else cur + 1;
+            s.bunny_mat_preset = @fromBackingInt(@intCast(next_m));
+            uploadActivePresetMaterialsOnly(s);
+        }
+    } else if (s.scene == .custom_mesh) {
         u.sameLine(.{});
         var mat_lbl_buf: [24]u8 = undefined;
         const mat_lbl: []const u8 = bufPrint(&mat_lbl_buf, "Mat:{s}", .{s.custom_mat_preset.label()}) catch "Mat";
         if (u.button(mat_lbl, .{})) {
-            const next_m: u32 = (@backingInt(s.custom_mat_preset) + 1) % 4;
+            const next_m: u32 = (@backingInt(s.custom_mat_preset) + 1) % 6;
             s.custom_mat_preset = @fromBackingInt(@intCast(next_m));
-            uploadCustomMaterialOnly(s);
+            uploadActivePresetMaterialsOnly(s);
         }
     }
 
@@ -1960,7 +2401,8 @@ fn update(f: *z.Frame, s: *State) void {
     }
     _ = s.cam.update(f, u.wantCaptureMouse(), orbit_opts);
 
-    // Poll user-dropped `.obj`/`.glb`/`.stl` meshes and in-flight async GPU readbacks.
+    // Poll lazy Dragon fetch, user-dropped `.obj`/`.glb`/`.stl` meshes, and async GPU readbacks.
+    pollDragonFetch(f, s);
     pollUploadedMeshes(s);
     pollPngExport(s);
 
@@ -2025,6 +2467,7 @@ fn update(f: *z.Frame, s: *State) void {
         .use_gpu = s.use_gpu,
         .heatmap_scale = s.heatmap_scale,
         .custom_mat = s.custom_mat_preset,
+        .bunny_mat = s.bunny_mat_preset,
     };
     const had_prev_pose: bool = s.last_pose != null;
     const pose_changed: bool = if (s.last_pose) |prev| !prev.eql(current_pose) else true;
@@ -2424,6 +2867,7 @@ fn update(f: *z.Frame, s: *State) void {
             })) |drawer| {
                 defer drawer.close();
                 drawPanelContents(
+                    f,
                     u,
                     s,
                     active_w,
@@ -2443,11 +2887,12 @@ fn update(f: *z.Frame, s: *State) void {
         const max_win_w: f32 = @max(vw - 12.0, 280.0);
         const max_win_h: f32 = @max(vh - 6.0, 180.0);
         u.setNextWindowPos(.{ 6, 3 }, .{ .once = true });
-        u.setNextWindowSize(.{ @min(424.0, max_win_w), @min(534.0, max_win_h) }, .{ .once = true });
+        u.setNextWindowSize(.{ @min(462.0, max_win_w), @min(564.0, max_win_h) }, .{ .once = true });
         u.setNextWindowSizeConstraints(.{ 280.0, 180.0 }, .{ max_win_w, max_win_h });
         if (u.window("zimr_raytracer_v2 (BVTree + Path Tracer)", .{})) |win| {
             defer win.close();
             drawPanelContents(
+                f,
                 u,
                 s,
                 active_w,

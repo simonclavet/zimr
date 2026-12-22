@@ -90,6 +90,13 @@
   <li><a href="#dof-and-denoiser">Thin-Lens Depth of Field &amp; G-Buffer-Guided SVGF Wavelet Denoising</a></li>
   <li><a href="#mobile-webgpu">Mobile-Safe WebGPU Execution: Lazy Async Compilation &amp; 1-In-Flight Pacing</a></li>
   </ol></li>
+<li><a href="#part10">Real-World Scenes: Textured PBR, 2D Texture Atlas &amp; Volumetric Glass</a>
+  <ol>
+  <li><a href="#uv-atlas-8buf">Packed Q4.11 Vertex UVs &amp; a 2D Texture Atlas Inside 8 Storage Buffers</a></li>
+  <li><a href="#principled-gltf">Principled glTF Metallic-Roughness BSDF &amp; Studio Lighting</a></li>
+  <li><a href="#beer-lambert-glass">Volumetric Beer-Lambert Glass Absorption</a></li>
+  <li><a href="#showcase-benchmarks">Curated Showcase Scenes &amp; Measured Results</a></li>
+  </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
 <!--doc-folds:toc-end-->
@@ -160,7 +167,7 @@
 
 <p>WebGPU&rsquo;s baseline specification guarantees <code>maxStorageBuffersPerShaderStage = 8</code> on every conforming device, including phones and mobile browsers. Because <code>zimr</code>&rsquo;s Vulkan compute backend binds each field of <code>Buffers</code> as its own storage buffer, the struct&rsquo;s field count <em>is</em> the binding count &mdash; two logical arrays cannot share one binding. Fitting the entire ray tracer into exactly 8 fields is therefore a hard portability contract that lets one pipeline run unmodified from mobile browsers to desktop Vulkan.</p>
 
-<p>At <code>comptime</code>, <code>is_web_tier</code> inspects the build target (<code>builtin.target.cpu.arch.isWasm()</code>): browsers allocate a lean <b>16.8 MiB</b> working set for instant page startup, while native desktop builds scale capacities up to <b>45.1 MiB</b> (keeping every individual buffer far below the 128 MiB storage-binding limit) with identical kernel code:</p>
+<p>At <code>comptime</code>, <code>is_web_tier</code> inspects the build target (<code>builtin.target.cpu.arch.isWasm()</code>): browsers allocate a lean <b>55.5 MiB</b> working set (140k triangles + 1024&times;1024 RGBA8 atlas + Wavefront/SVGF scratch), while native desktop builds scale up to <b>154.2 MiB</b> (600k triangles + 2048&times;2048 atlas; largest single buffer 44.1 MiB, well under the 128 MiB storage-binding ceiling) with identical kernel code:</p>
 
 <table>
   <tr>
@@ -168,32 +175,32 @@
     <th>Field</th>
     <th>Element Type</th>
     <th>Purpose</th>
-    <th>WebGPU Tier<br>(960&times;540, 64k tris)</th>
-    <th>Native Tier<br>(1280&times;720, 256k tris)</th>
+    <th>WebGPU Tier<br>(960&times;540, 140k tris)</th>
+    <th>Native Tier<br>(1280&times;720, 600k tris)</th>
   </tr>
   <tr>
     <td>1</td>
     <td><code>nodes</code></td>
     <td><code>u32</code></td>
-    <td>Packed <code>BVH2</code> (8 words) or <code>QBVH8</code> (24 words) TLAS + BLAS nodes</td>
-    <td>4.00 MiB</td>
-    <td>16.00 MiB</td>
+    <td>Packed <code>BVH2</code> (8 words) or <code>QBVH8</code> (24 words) TLAS + BLAS nodes + GPU refit schedule</td>
+    <td>8.54 MiB</td>
+    <td>36.62 MiB</td>
   </tr>
   <tr>
     <td>2</td>
     <td><code>prims</code></td>
     <td><code>u32</code> (9&times;<code>f32</code>)</td>
     <td>Raw triangle vertices <code>(v0, v1, v2)</code> for watertight intersection</td>
-    <td>2.25 MiB</td>
-    <td>9.00 MiB</td>
+    <td>4.81 MiB</td>
+    <td>20.60 MiB</td>
   </tr>
   <tr>
     <td>3</td>
     <td><code>prim_meta</code></td>
-    <td><code>u32</code> (5 words)</td>
-    <td>Deferred per-hit <code>prim_id</code>, <code>material_id</code>, <code>geom_id</code>, and 3 octahedral vertex normals</td>
-    <td>1.25 MiB</td>
-    <td>5.00 MiB</td>
+    <td><code>u32</code> (8 words + atlas)</td>
+    <td>Per-hit IDs, 3 octahedral normals, 3 Q4.11 UVs, plus tail-packed RGBA8 2D texture atlas (1024&sup2; / 2048&sup2;)</td>
+    <td>8.27 MiB</td>
+    <td>34.31 MiB</td>
   </tr>
   <tr>
     <td>4</td>
@@ -206,39 +213,39 @@
   <tr>
     <td>5</td>
     <td><code>materials</code></td>
-    <td><code>Vec</code> (4&times;<code>vec4</code>)</td>
-    <td>256 material records (albedo, emission, kind, roughness, IOR)</td>
-    <td>16 KiB</td>
-    <td>16 KiB</td>
+    <td><code>Vec</code> (7&times;<code>vec4</code>)</td>
+    <td>256 PBR records (albedo, emission, roughness, IOR, metallic, Beer-Lambert <code>sigma_a</code>, 3 atlas rects)</td>
+    <td>28 KiB</td>
+    <td>28 KiB</td>
   </tr>
   <tr>
     <td>6</td>
     <td><code>accum</code></td>
     <td><code>Vec</code> (<code>vec4</code>)</td>
-    <td>Linear HDR radiance sum in <code>.xyz</code> + per-pixel sample count in <code>.w</code></td>
-    <td>7.91 MiB</td>
-    <td>14.06 MiB</td>
+    <td>HDR pixel accumulator + Wavefront float state (aliased with <code>denoise_ping</code>) + <code>denoise_pong</code></td>
+    <td>23.82 MiB</td>
+    <td>44.12 MiB</td>
   </tr>
   <tr>
     <td>7</td>
     <td><code>display</code></td>
     <td><code>u32</code></td>
-    <td>Tonemapped sRGB RGBA8 pixels read zero-copy by <code>DrawComputeImage</code></td>
-    <td>1.98 MiB</td>
-    <td>3.52 MiB</td>
+    <td>Tonemapped RGBA8 framebuffer + Wavefront integer state + persistent 3-word SVGF G-buffer</td>
+    <td>9.91 MiB</td>
+    <td>18.06 MiB</td>
   </tr>
   <tr>
     <td>8</td>
     <td><code>stats</code></td>
     <td><code>u32</code> (16 words)</td>
-    <td>Atomic traversal counters (rays, node steps, tri tests, overflows, NaNs)</td>
+    <td>Atomic traversal counters (rays, node steps, tri tests, overflows, NaNs, peak max, atomic bounds)</td>
     <td>64 B</td>
     <td>64 B</td>
   </tr>
   <tr>
     <td colspan="4"><b>Total GPU storage across all 8 bindings</b></td>
-    <td><b>17.53 MiB</b></td>
-    <td><b>48.09 MiB</b></td>
+    <td><b>55.51 MiB</b></td>
+    <td><b>154.25 MiB</b></td>
   </tr>
 </table>
 
@@ -254,11 +261,12 @@ pub const Buffers = struct {
     nodes: [max_node_words]u32,
     /// Raw triangle vertices `(v0, v1, v2)` as 9 `f32` words per triangle.
     prims: [max_tri_words]u32,
-    /// Per-triangle metadata (`word 0`: `prim_id`, `word 1`: `material_id | geom_id &lt;&lt; 16`).
-    prim_meta: [max_meta_words]u32,
+    /// Per-triangle metadata (`[0..max_meta_words)`, 8 words/tri: IDs, smooth normals, Q4.11 UVs)
+    /// plus packed RGBA8 2D texture atlas (`[tex_atlas_base .. +tex_atlas_pixels)`).
+    prim_meta: [max_meta_words + tex_atlas_pixels]u32,
     /// Two-level TLAS instance records (4 `Vec` = 64 bytes per instance).
     instances: [max_instance_vec4s]Vec,
-    /// Material table (4 `Vec` per material: albedo/kind, emission/roughness, IOR, pad).
+    /// Material table (7 `Vec` per material: PBR factors, Beer-Lambert sigma_a, and 3 atlas rects).
     materials: [max_material_vec4s]Vec,
     /// Linear HDR pixel accumulator (`[0..max_pixels)`), shared Wavefront float state /
     /// `denoise_ping` (`[P.wf_vec_base .. +wf_vec_pool)`), and `denoise_pong` (`[P.denoise_pong_base .. +max_pixels)`).
@@ -378,6 +386,15 @@ pub const Params = extern struct {
     /// `0` = read `denoise_ping` / write `denoise_pong`; `1` = read `denoise_pong` / write `denoise_ping`.
     denoise_src_is_pong: u32 = 0,
     _pad_denoise_0: u32 = 0,
+
+    /// Base `u32` offset in `Buffers.prim_meta` for the packed RGBA8 2D texture atlas.
+    /// Passed via `Params` (like `wf_vec_base`/`gbuf_base`) because SPIR-V shaders compile
+    /// independently of wasm32 vs native host buffer capacities.
+    tex_atlas_base: u32 = tex_atlas_base,
+    /// Stride in pixels of each row in the packed RGBA8 2D texture atlas (`1024` web / `2048` native).
+    tex_atlas_width: u32 = tex_atlas_width,
+    _pad_atlas_0: u32 = 0,
+    _pad_atlas_1: u32 = 0,
 };</code></pre>
 </details>
 
@@ -5568,12 +5585,67 @@ pub fn wfShadeBounce(id: u32) void {
     const hit_n: HitNormals = resolveHitNormals(hit, ray_dir);
     const hit_pos: Vec = ray_origin + ray_dir * splat(hit.t);
     const mat: Material = loadMaterial(material_id);
+    const has_any_tex: bool = mat.base_color_rect[2] &gt; 0.0 or
+        mat.mr_rect[2] &gt; 0.0 or
+        mat.emissive_rect[2] &gt; 0.0;
+    const hit_uv: Vec = if (has_any_tex) resolveHitUv(hit) else vec(0.0, 0.0, 0.0);
+
+    var eff_albedo: Vec = mat.albedo;
+    if (mat.base_color_rect[2] &gt; 0.0) {
+        eff_albedo = eff_albedo * sampleAtlasBilinear(mat.base_color_rect, hit_uv, true);
+    }
+    var eff_roughness: f32 = mat.roughness;
+    var eff_metallic: f32 = mat.metallic;
+    if (mat.mr_rect[2] &gt; 0.0) {
+        const mr_sample: Vec = sampleAtlasBilinear(mat.mr_rect, hit_uv, false);
+        eff_roughness = clamp01(eff_roughness * mr_sample[1]);
+        eff_metallic = clamp01(eff_metallic * mr_sample[2]);
+    }
+    var eff_emissive: Vec = mat.emission;
+    if (mat.emissive_rect[2] &gt; 0.0) {
+        eff_emissive = eff_emissive * sampleAtlasBilinear(mat.emissive_rect, hit_uv, true);
+    }
+
+    var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
+    var active_kind: u32 = mat.kind;
+    var spec_f0: Vec = eff_albedo;
+    var spec_weight: f32 = 1.0;
+    var diff_albedo: Vec = eff_albedo;
+    var gbuf_kind: u32 = mat.kind;
+
+    if (mat.kind == material_principled) {
+        const emit_lum: f32 = luminance3(eff_emissive);
+        if (emit_lum &gt; 1.0e-5) {
+            bounce_contrib = throughput * eff_emissive;
+        }
+        gbuf_kind = if (emit_lum &gt; 0.25)
+            material_emissive
+        else if (eff_metallic &gt;= 0.5)
+            material_metal
+        else
+            material_diffuse;
+
+        const cos_v: f32 = clamp01(dot3(-ray_dir, hit_n.shade_n));
+        const omc: f32 = 1.0 - cos_v;
+        const omc2: f32 = omc * omc;
+        const fresnel_d: f32 = 0.04 + 0.96 * (omc2 * omc2 * omc);
+        const p_spec: f32 = clamp(eff_metallic + (1.0 - eff_metallic) * fresnel_d, 0.05, 1.0);
+        if (randF32(&amp;rng) &lt; p_spec) {
+            active_kind = material_metal;
+            spec_f0 = lerp(vec(0.04, 0.04, 0.04), eff_albedo, eff_metallic);
+            spec_weight = 1.0 / p_spec;
+        } else {
+            active_kind = material_diffuse;
+            const diff_scale: f32 = ((1.0 - eff_metallic) * (1.0 - fresnel_d)) / @max(1.0 - p_spec, 1.0e-4);
+            diff_albedo = eff_albedo * splat(diff_scale);
+        }
+    }
+
     if (write_gbuf) {
-        writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, mat.albedo, mat.kind);
+        writePrimaryGbuffer(pixel_index, 1, hit_n.shade_n, hit.t, eff_albedo, gbuf_kind);
     }
     const shadow_origin: Vec = hit_pos + hit_n.geom_ff * splat(1.0e-3);
 
-    var bounce_contrib: Vec = vec(0.0, 0.0, 0.0);
     var next_origin: Vec = ray_origin;
     var next_dir: Vec = ray_dir;
     var next_bsdf_pdf: f32 = 0.0;
@@ -5583,12 +5655,12 @@ pub fn wfShadeBounce(id: u32) void {
     var has_shadow: bool = false;
     var alive: bool = true;
 
-    if (mat.kind == material_emissive) {
+    if (active_kind == material_emissive) {
         const direct_hit: bool = prev_was_specular or
             P.enable_shadows == 0 or
             P.light_kind != light_indoor_point;
         if (direct_hit) {
-            bounce_contrib = throughput * mat.emission;
+            bounce_contrib = throughput * eff_emissive;
         } else {
             // Veach Power-Heuristic MIS weight for a diffuse or rough-metal BSDF ray
             // hitting the horizontal ceiling area light (matches NEE PDF identically).
@@ -5598,27 +5670,32 @@ pub fn wfShadeBounce(id: u32) void {
                 const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                 const pdf_nee: f32 = @max(hit.t * hit.t, 0.04) / (area * light_cos);
                 const mis_w: f32 = misPowerWeight(prev_bsdf_pdf, pdf_nee);
-                bounce_contrib = throughput * mat.emission * splat(mis_w);
+                bounce_contrib = throughput * eff_emissive * splat(mis_w);
             }
         }
         alive = false;
-    } else if (mat.kind == material_metal) {
-        const r_clamped: f32 = clamp01(mat.roughness);
+    } else if (active_kind == material_metal) {
+        const r_clamped: f32 = clamp01(eff_roughness);
         const wo: Vec = -ray_dir;
         if (r_clamped &lt; 0.02) {
-            // Perfect mirror conductor: exact delta reflection (energy-conserving `1.0` in furnace).
+            // Perfect mirror conductor or smooth dielectric coat: exact delta reflection.
             var reflected: Vec = reflect3(ray_dir, hit_n.shade_n);
             const refl_geom_dot: f32 = dot3(reflected, hit_n.geom_ff);
             if (refl_geom_dot &lt; 0.01) {
                 reflected = normalize3(reflected + hit_n.geom_ff * splat(0.01 - refl_geom_dot));
             }
-            throughput = throughput * mat.albedo;
+            if (mat.kind == material_principled) {
+                const cos_v: f32 = clamp01(dot3(wo, hit_n.shade_n));
+                throughput = throughput * schlickFresnelVec(spec_f0, cos_v) * splat(spec_weight);
+            } else {
+                throughput = throughput * spec_f0;
+            }
             next_origin = shadow_origin;
             next_dir = normalize3(reflected);
             prev_was_specular = true;
             next_bsdf_pdf = 0.0;
         } else {
-            // Heitz (2018) GGX VNDF microfacet metal + explicit MIS NEE for rough conductors.
+            // Heitz (2018) GGX VNDF microfacet specular + explicit MIS NEE for rough conductors/coats.
             const alpha: f32 = clamp(r_clamped * r_clamped, 0.0004, 1.0);
             const n_dot_v: f32 = @max(dot3(wo, hit_n.shade_n), 1.0e-4);
             const use_metal_nee: bool = r_clamped &gt;= 0.05 and
@@ -5650,8 +5727,8 @@ pub fn wfShadeBounce(id: u32) void {
                             const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
                             const d_val: f32 = ggxD(n_dot_h, alpha);
                             const g2: f32 = 1.0 / (1.0 + ggxLambda(n_dot_v, alpha) + ggxLambda(n_dot_l, alpha));
-                            const fresnel: Vec = schlickFresnelVec(mat.albedo, v_dot_h);
-                            const brdf_cos: Vec = fresnel * splat((d_val * g2) / (4.0 * n_dot_v));
+                            const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
+                            const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
                             const area: f32 = (2.0 * half_ext) * (2.0 * half_ext);
                             const pdf_nee: f32 = @max(dist_sq, 0.04) / (area * light_cos);
                             const pdf_bsdf: f32 = (ggxG1(n_dot_v, alpha) * d_val) / (4.0 * n_dot_v);
@@ -5664,7 +5741,8 @@ pub fn wfShadeBounce(id: u32) void {
                         }
                     }
                 } else {
-                    const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(0.024));
+                    const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
+                    const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(key_jitter));
                     const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
                     if (n_dot_l &gt; 1.0e-4 and dot3(jittered_sun, hit_n.geom_ff) &gt; 0.0) {
                         const h_raw: Vec = wo + jittered_sun;
@@ -5675,10 +5753,13 @@ pub fn wfShadeBounce(id: u32) void {
                             const v_dot_h: f32 = @max(dot3(wo, h_vec), 1.0e-4);
                             const d_val: f32 = @min(ggxD(n_dot_h, alpha), 32.0);
                             const g2: f32 = 1.0 / (1.0 + ggxLambda(n_dot_v, alpha) + ggxLambda(n_dot_l, alpha));
-                            const fresnel: Vec = schlickFresnelVec(mat.albedo, v_dot_h);
-                            const brdf_cos: Vec = fresnel * splat((d_val * g2) / (4.0 * n_dot_v));
-                            const sun_radiance: Vec = vec(2.6, 2.35, 1.95);
-                            nee_contrib = throughput * brdf_cos * sun_radiance;
+                            const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
+                            const brdf_cos: Vec = fresnel * splat((d_val * g2 * spec_weight) / (4.0 * n_dot_v));
+                            const key_rad: Vec = if (P.light_kind == light_studio)
+                                vec(3.1, 2.85, 2.50)
+                            else
+                                vec(2.6, 2.35, 1.95);
+                            nee_contrib = throughput * brdf_cos * key_rad;
                             shadow_ray_dir = jittered_sun;
                             shadow_t_far = 1.0e5;
                             has_shadow = true;
@@ -5703,11 +5784,11 @@ pub fn wfShadeBounce(id: u32) void {
             if (dot3(wi, hit_n.geom_ff) &gt; 0.0 and n_dot_l &gt; 1.0e-4) {
                 const n_dot_h: f32 = @max(dot3(hit_n.shade_n, h_sample), 1.0e-4);
                 const v_dot_h: f32 = @max(dot3(wo, h_sample), 1.0e-4);
-                const fresnel: Vec = schlickFresnelVec(mat.albedo, v_dot_h);
+                const fresnel: Vec = schlickFresnelVec(spec_f0, v_dot_h);
                 const lv: f32 = ggxLambda(n_dot_v, alpha);
                 const ll: f32 = ggxLambda(n_dot_l, alpha);
                 const g_ratio: f32 = (1.0 + lv) / (1.0 + lv + ll);
-                throughput = throughput * fresnel * splat(g_ratio);
+                throughput = throughput * fresnel * splat(g_ratio * spec_weight);
                 next_origin = shadow_origin;
                 next_dir = wi;
                 next_bsdf_pdf = (ggxG1(n_dot_v, alpha) * ggxD(n_dot_h, alpha)) / (4.0 * n_dot_v);
@@ -5716,7 +5797,17 @@ pub fn wfShadeBounce(id: u32) void {
                 alive = false;
             }
         }
-    } else if (mat.kind == material_dielectric) {
+    } else if (active_kind == material_dielectric) {
+        // Beer-Lambert volumetric absorption (`KHR_materials_volume`) along interior glass segments.
+        if (!hit_n.front_face and mat.has_volume) {
+            const atten: Vec = vec(
+                exp(-mat.sigma_a[0] * hit.t),
+                exp(-mat.sigma_a[1] * hit.t),
+                exp(-mat.sigma_a[2] * hit.t),
+            );
+            throughput = throughput * atten;
+        }
+
         const ior: f32 = @max(mat.ior, 1.0001);
         const eta_ratio: f32 = if (hit_n.front_face) (1.0 / ior) else ior;
         const cos_theta: f32 = clamp01(dot3(-ray_dir, hit_n.shade_n));
@@ -5730,7 +5821,7 @@ pub fn wfShadeBounce(id: u32) void {
         const fresnel: f32 = r0 + (1.0 - r0) * (omc2 * omc2 * one_minus_cos);
 
         const do_reflect: bool = (k_refract &lt; 0.0) or (randF32(&amp;rng) &lt; fresnel);
-        const fuzz: f32 = clamp01(mat.roughness) * clamp01(mat.roughness);
+        const fuzz: f32 = clamp01(eff_roughness) * clamp01(eff_roughness);
         if (do_reflect) {
             var dir_r: Vec = reflect3(ray_dir, hit_n.shade_n);
             const g_dot: f32 = dot3(dir_r, hit_n.geom_ff);
@@ -5757,7 +5848,9 @@ pub fn wfShadeBounce(id: u32) void {
                     dir_t = cand;
                 }
             }
-            throughput = throughput * mat.albedo;
+            if (!mat.has_volume) {
+                throughput = throughput * eff_albedo;
+            }
             next_origin = hit_pos - hit_n.geom_ff * splat(1.0e-3);
             next_dir = normalize3(dir_t);
         }
@@ -5791,19 +5884,23 @@ pub fn wfShadeBounce(id: u32) void {
                     const mis_w: f32 = misPowerWeight(pdf_nee, pdf_bsdf);
                     const geom_term: f32 = (n_dot_l * light_cos) / clamped_dist_sq;
                     const lamp_mat: Material = loadMaterial(3);
-                    nee_contrib = throughput * mat.albedo * lamp_mat.emission *
+                    nee_contrib = throughput * diff_albedo * lamp_mat.emission *
                         splat(inv_pi * area * geom_term * mis_w);
                     shadow_ray_dir = l_dir;
                     shadow_t_far = @max(light_dist - 2.0e-3, 1.0e-4);
                     has_shadow = true;
                 }
             } else {
-                // Soft outdoor sun disc NEE (subtle penumbra via angular jitter).
-                const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(0.024));
+                // Soft outdoor sun disc or studio softbox key NEE (penumbra via angular jitter).
+                const key_jitter: f32 = if (P.light_kind == light_studio) 0.14 else 0.024;
+                const jittered_sun: Vec = normalize3(sun_dir + sampleUnitSphere(&amp;rng) * splat(key_jitter));
                 const n_dot_l: f32 = dot3(hit_n.shade_n, jittered_sun);
                 if (n_dot_l &gt; 0.0) {
-                    const sun_radiance: Vec = vec(2.6, 2.35, 1.95);
-                    nee_contrib = throughput * mat.albedo * sun_radiance * splat(n_dot_l * inv_pi);
+                    const key_rad: Vec = if (P.light_kind == light_studio)
+                        vec(3.1, 2.85, 2.50)
+                    else
+                        vec(2.6, 2.35, 1.95);
+                    nee_contrib = throughput * diff_albedo * key_rad * splat(n_dot_l * inv_pi);
                     shadow_ray_dir = jittered_sun;
                     shadow_t_far = 1.0e5;
                     has_shadow = true;
@@ -5822,7 +5919,7 @@ pub fn wfShadeBounce(id: u32) void {
         }
 
         // Exact cosine-weighted hemisphere scatter (`N + sampleUnitSphere` -&gt; `pdf = cos(theta)/pi`).
-        throughput = throughput * mat.albedo;
+        throughput = throughput * diff_albedo;
         const raw_scatter: Vec = hit_n.shade_n + sampleUnitSphere(&amp;rng);
         const scatter_len_sq: f32 = dot3(raw_scatter, raw_scatter);
         var scatter_dir: Vec = if (scatter_len_sq &gt; 1.0e-8)
@@ -8098,9 +8195,653 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 }</code></pre>
 </details>
 
-<p>Across all host unit tests (<code>test-zimrmath</code>, <code>test-spv2wgsl</code>, <code>test-bvtree</code>, <code>test-raytracer-v2</code>), Chrome Dawn WebGPU (<b>15/15</b> WGSL pipelines validated, <b>0</b> errors), and headless Vulkan verification frames (Cornell raw vs. SVGF denoised, Garden <code>QBVH8</code>, Slats GGX metal, and seamless tiled <code>Video</code>), the engine maintains <b>0 Vulkan validation errors</b>, <b>0 stack overflows</b>, <b>0 NaN guards</b>, <b><code>GPU&lt;-&gt;CPU parity: PASS (diff 0/255)</code></b> (verified directly against raw HDR <code>.accum</code> even with SVGF denoising enabled by default), live GPU push-constant refit on <b>both <code>BVH2</code> and <code>QBVH8</code></b>, <b>7.37&times; smaller peak single shader</b> (<code>93.9 KB</code> vs. <code>692 KB</code>), <b>&minus;18.4 MB</b> WebAssembly heap via range readback, and a self-contained <b><code>4.57 MB</code></b> WebGPU HTML bundle.</p>
+<p>Across all host unit tests (<code>test-zimrmath</code>, <code>test-spv2wgsl</code>, <code>test-bvtree</code>, <code>test-raytracer-v2</code>), Chrome Dawn WebGPU (<b>15/15</b> WGSL pipelines validated, <b>0</b> errors), and headless Vulkan verification frames, the Wavefront architecture maintains <b>0 Vulkan validation errors</b>, <b>0 stack overflows</b>, <b>0 NaN guards</b>, <b><code>GPU&lt;-&gt;CPU parity: PASS (diff 0/255)</code></b> (verified directly against raw HDR <code>.accum</code> even with SVGF denoising enabled by default), and live GPU push-constant refit on <b>both <code>BVH2</code> and <code>QBVH8</code></b>.</p>
 
-<h2 id="reference">10. API Reference</h2>
+<h2 id="part10">10. Real-World Scenes: Textured PBR, 2D Texture Atlas &amp; Volumetric Glass</h2>
+
+<p>Procedural boxes and spheres prove an engine&rsquo;s math, yet real 3D scenes immediately raise three practical challenges: meshes carry per-vertex texture coordinates and multiple surface maps (albedo, metallic-roughness, emissive), artists author multi-material glTF hierarchies with node transforms and material extensions, and colored glass absorbs light exponentially with thickness rather than tinting only at the surface. All three fit cleanly inside the exact same <b>8-storage-buffer</b> compute pipeline without adding a single texture-sampler binding or external dependency.</p>
+
+<h3 id="uv-atlas-8buf">10.1 Packed Q4.11 Vertex UVs &amp; a 2D Texture Atlas Inside 8 Storage Buffers</h3>
+
+<p>Ray tracers cannot rely on hardware rasterizer mipmaps and derivatives, and adding separate 2D texture bindings per material would push past WebGPU&rsquo;s 8-storage-buffer floor. Instead, we pack both per-triangle UVs and the scene&rsquo;s decoded RGBA8 textures directly into <code>b_prim_meta</code>:</p>
+
+<ul>
+  <li><b>Power-of-two 8-word triangle metadata:</b> growing <code>tri_meta_words</code> from 5 to 8 words makes per-hit metadata addressing a single bit shift while appending three 32-bit vertex UV words (<code>uv0_q16</code>, <code>uv1_q16</code>, <code>uv2_q16</code>) flagged by bit 30 (<code>tri_meta_uv_bit</code>). Each UV pair stores signed <b>Q4.11 fixed-point</b> coordinates (<code>1 / 2048</code> texel precision over <code>[-16, +16)</code>) decoded with pure unsigned integer arithmetic &mdash; zero float/int bitcasts across CPU, Vulkan, and WebGPU. Before packing, each triangle shifts its three UVs by the integer floor of its minimum corner so large tiled coordinates preserve full 11-bit fractional precision.</li>
+  <li><b>Tail-packed RGBA8 2D texture atlas:</b> immediately after <code>max_meta_words</code>, <code>b_prim_meta</code> reserves a flat RGBA8 pixel array (<code>1024&times;1024</code> on WebGPU, <code>2048&times;2048</code> on native desktop). On the CPU, <code>AtlasPacker</code> decodes embedded glTF PNG and JPEG images using <code>zimr</code>&rsquo;s pure-Zig codecs, downsamples oversized maps by powers of two until every texture fits, shelf-packs each tile into a pixel rectangle <code>(x0, y0, w, h)</code>, and uploads only the occupied rows.</li>
+  <li><b>Dynamic atlas layout in <code>Params</code>:</b> because the SPIR-V compute shaders compile independently of the host&rsquo;s WebGPU vs. native buffer capacities, <code>P.tex_atlas_base</code> and <code>P.tex_atlas_width</code> ride in the uniform buffer alongside <code>P.wf_vec_base</code> and <code>P.gbuf_base</code>. One compiled shader binary reads the exact right atlas offset and row stride on every platform.</li>
+  <li><b>Border-clamped bilinear filtering:</b> <code>sampleAtlasBilinear</code> wraps <code>(u, v)</code> into <code>[0, 1)</code>, maps onto the tile&rsquo;s interior texel centers <code>[0, w &minus; 1] &times; [0, h &minus; 1]</code>, clamps all four taps strictly inside the tile rectangle so neighboring textures can never bleed across seams, and converts sRGB color maps to linear light via an exact piece-wise IEC transfer function (leaving linear metallic-roughness maps untouched).</li>
+</ul>
+
+<details class="src-fold" data-src="src/bvtree.zig" data-decl="pub inline fn packUvQ16(">
+  <summary><code>packUvQ16</code> &mdash; signed Q4.11 fixed-point UV packing (1/2048 precision)</summary>
+  <pre><code class="zig">/// Pack a 2D texture coordinate `(u, v)` in `[-15.999, +15.999]` into one `u32`
+/// (low 16 bits = signed Q4.11 `u`, high 16 bits = signed Q4.11 `v`, zero float bitcasts).
+pub inline fn packUvQ16(u: f32, v: f32) u32 {
+    const cu: f32 = clamp(u, -15.999, 15.999);
+    const cv: f32 = clamp(v, -15.999, 15.999);
+    const ui: i32 = @round(cu * uv_q16_scale);
+    const vi: i32 = @round(cv * uv_q16_scale);
+    const u_word: u32 = @bitCast(ui);
+    const v_word: u32 = @bitCast(vi);
+    return (u_word &amp; 0xFFFF) | ((v_word &amp; 0xFFFF) &lt;&lt; 16);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/bvtree.zig" data-decl="pub inline fn unpackUvQ16(">
+  <summary><code>unpackUvQ16</code> &mdash; pure-integer UV decoding shared identically by CPU, Vulkan, and WebGPU</summary>
+  <pre><code class="zig">/// Unpack a Q4.11 `u32` encoded by `packUvQ16` back into `Vec(u, v, 0, 0)` using pure
+/// unsigned integer arithmetic (zero float/int bitcasts; identical on CPU, Vulkan, and WebGPU).
+pub inline fn unpackUvQ16(packed_uv: u32) Vec {
+    const u_raw: u32 = packed_uv &amp; 0xFFFF;
+    const v_raw: u32 = packed_uv &gt;&gt; 16;
+    const u_signed: f32 = if (u_raw &gt;= 32768) _f32(u_raw) - 65536.0 else _f32(u_raw);
+    const v_signed: f32 = if (v_raw &gt;= 32768) _f32(v_raw) - 65536.0 else _f32(v_raw);
+    return vec(u_signed * uv_q16_inv_scale, v_signed * uv_q16_inv_scale, 0.0);
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="fn sampleAtlasBilinear(">
+  <summary><code>sampleAtlasBilinear</code> &mdash; border-clamped bilinear sampling from the tail of <code>b_prim_meta</code></summary>
+  <pre><code class="zig">/// Bilinearly sample a packed RGBA8 tile `rect = (x0, y0, w, h)` from `b_prim_meta[tex_atlas_base..]`
+/// at wrapped texture coordinate `uv`. Clamps bilinear taps strictly inside `[0, w-1] x [0, h-1]`
+/// so adjacent atlas tiles never bleed across borders.
+fn sampleAtlasBilinear(rect: Vec, uv: Vec, is_srgb: bool) Vec {
+    const x0_u: u32 = @trunc(@max(rect[0], 0.0));
+    const y0_u: u32 = @trunc(@max(rect[1], 0.0));
+    const w_f: f32 = @max(rect[2], 1.0);
+    const h_f: f32 = @max(rect[3], 1.0);
+    const w_u: u32 = @trunc(w_f);
+    const h_u: u32 = @trunc(h_f);
+    const max_x: u32 = if (w_u &gt; 1) w_u - 1 else 0;
+    const max_y: u32 = if (h_u &gt; 1) h_u - 1 else 0;
+
+    const u_wrap: f32 = uv[0] - @floor(uv[0]);
+    const v_wrap: f32 = uv[1] - @floor(uv[1]);
+    const fx: f32 = clamp(u_wrap * w_f - 0.5, 0.0, _f32(max_x));
+    const fy: f32 = clamp(v_wrap * h_f - 0.5, 0.0, _f32(max_y));
+    const ix0: u32 = @trunc(fx);
+    const iy0: u32 = @trunc(fy);
+    const ix1: u32 = @min(ix0 + 1, max_x);
+    const iy1: u32 = @min(iy0 + 1, max_y);
+    const tx: f32 = fx - _f32(ix0);
+    const ty: f32 = fy - _f32(iy0);
+
+    const row0: u32 = P.tex_atlas_base + (y0_u + iy0) * P.tex_atlas_width;
+    const row1: u32 = P.tex_atlas_base + (y0_u + iy1) * P.tex_atlas_width;
+    const c00: Vec = unpackAtlasTexel(b_prim_meta[row0 + x0_u + ix0], is_srgb);
+    const c10: Vec = unpackAtlasTexel(b_prim_meta[row0 + x0_u + ix1], is_srgb);
+    const c01: Vec = unpackAtlasTexel(b_prim_meta[row1 + x0_u + ix0], is_srgb);
+    const c11: Vec = unpackAtlasTexel(b_prim_meta[row1 + x0_u + ix1], is_srgb);
+    const top: Vec = c00 + (c10 - c00) * splat(tx);
+    const bot: Vec = c01 + (c11 - c01) * splat(tx);
+    return top + (bot - top) * splat(ty);
+}</code></pre>
+</details>
+
+<h3 id="principled-gltf">10.2 Principled glTF Metallic-Roughness BSDF &amp; Studio Lighting</h3>
+
+<p>Real glTF 2.0 assets rarely split into purely diffuse or purely metallic triangles: a single helmet or copper lamp blends painted enamel, scratched bare steel, dust, and glowing display panels across the same mesh. Expanding <code>Material</code> to 7 <code>Vec</code>s adds <code>material_principled</code> alongside three atlas rectangles (<code>base_color_rect</code>, <code>mr_rect</code>, and <code>emissive_rect</code>). At each hit, <code>wfShadeBounce</code> samples the active maps (glTF packs roughness in the green channel and metallic in blue) and evaluates the two physical lobes with zero duplicated BSDF code:</p>
+
+<ol>
+  <li><b>Conductor vs. dielectric Fresnel split:</b> compute base specular reflectance <code>F0 = lerp(0.04, base_color, metallic)</code> and Schlick Fresnel <code>F(cos &theta;)</code>. The probability of choosing the specular GGX lobe is the blend of the Fresnel curve and the metallic weight, clamped safely into <code>[0.04, 0.99]</code> (forced to <code>1.0</code> on pure metals).</li>
+  <li><b>Unified lobe dispatch:</b> when the stochastic lobe choice selects specular, <code>wfShadeBounce</code> hands <code>F0 / p_spec</code> straight into the existing Heitz (2018) GGX VNDF metal arm (with Veach MIS area/key-light NEE); otherwise it hands <code>base_color &middot; (1 &minus; metallic) / (1 &minus; p_spec)</code> straight into the Lambertian diffuse + R2 QMC NEE arm. Any non-zero emissive map adds <code>throughput &middot; emissive</code> directly to the path radiance before scattering.</li>
+  <li><b>Studio cyclorama lighting (<code>light_studio</code>):</b> imported showcase objects sit under a dark charcoal studio backdrop with a warm key softbox, a cool opposite rim softbox, and overhead fill. Specular reflections and refracted glass rays sample the softboxes directly, while diffuse bounces sample the key softbox through NEE without double-counting.</li>
+</ol>
+
+<details class="src-fold" data-src="src/raytracer.zig" data-decl="const AtlasPacker =">
+  <summary><code>AtlasPacker</code> &mdash; shelf-packing RGBA8 texture atlas with automatic power-of-two downsampling</summary>
+  <pre><code class="zig">/// Simple shelf packer placing decoded RGBA8 images into `rk.tex_atlas_width x rk.tex_atlas_height`,
+/// automatically box-halving oversized images so multi-map PBR assets fit cleanly inside the
+/// GPU `b_prim_meta` atlas tail on both WebGPU (`1024x1024`) and native desktop (`2048x2048`).
+const AtlasPacker = struct {
+    pixels: []u32 = &amp;.{},
+    cursor_x: u32 = 0,
+    cursor_y: u32 = 0,
+    row_h: u32 = 0,
+    used_rows: u32 = 0,
+    max_tile_edge: u32 = if (rk.is_web_tier) 512 else 1024,
+
+    fn deinit(self: *AtlasPacker, gpa: Allocator) void {
+        if (self.pixels.len &gt; 0) {
+            gpa.free(self.pixels);
+        }
+        self.* = .{};
+    }
+
+    const DownsampledRgba = struct {
+        pixels: []u8,
+        w: u32,
+        h: u32,
+    };
+
+    fn downsampleHalfRgba8(
+        gpa: Allocator,
+        src: []const u8,
+        w: u32,
+        h: u32,
+    ) Allocator.Error!DownsampledRgba {
+        const nw: u32 = @max(w / 2, 1);
+        const nh: u32 = @max(h / 2, 1);
+        const dst: []u8 = try gpa.alloc(u8, @as(usize, nw) * @as(usize, nh) * 4);
+        var y: u32 = 0;
+        while (y &lt; nh) : (y += 1) {
+            const sy0: usize = @min(@as(usize, y) * 2, h - 1);
+            const sy1: usize = @min(sy0 + 1, h - 1);
+            var x: u32 = 0;
+            while (x &lt; nw) : (x += 1) {
+                const sx0: usize = @min(@as(usize, x) * 2, w - 1);
+                const sx1: usize = @min(sx0 + 1, w - 1);
+                const idx00: usize = (sy0 * w + sx0) * 4;
+                const idx10: usize = (sy0 * w + sx1) * 4;
+                const idx01: usize = (sy1 * w + sx0) * 4;
+                const idx11: usize = (sy1 * w + sx1) * 4;
+                const di: usize = (@as(usize, y) * nw + x) * 4;
+                inline for (0..4) |ch| {
+                    const sum: u32 = @as(u32, src[idx00 + ch]) +
+                        @as(u32, src[idx10 + ch]) +
+                        @as(u32, src[idx01 + ch]) +
+                        @as(u32, src[idx11 + ch]);
+                    dst[di + ch] = @intCast((sum + 2) &gt;&gt; 2);
+                }
+            }
+        }
+        return .{ .pixels = dst, .w = nw, .h = nh };
+    }
+
+    fn canPlace(self: *const AtlasPacker, w: u32, h: u32) bool {
+        if (w &gt; rk.tex_atlas_width or h &gt; rk.tex_atlas_height) {
+            return false;
+        }
+        if (self.cursor_x + w &lt;= rk.tex_atlas_width and self.cursor_y + h &lt;= rk.tex_atlas_height) {
+            return true;
+        }
+        const next_y: u32 = self.cursor_y + self.row_h;
+        return next_y + h &lt;= rk.tex_atlas_height;
+    }
+
+    fn packRgba8(
+        self: *AtlasPacker,
+        gpa: Allocator,
+        rgba: []const u8,
+        src_w: u32,
+        src_h: u32,
+    ) Allocator.Error!Vec {
+        if (src_w == 0 or src_h == 0 or rgba.len &lt; @as(usize, src_w) * @as(usize, src_h) * 4) {
+            return vec4(0.0, 0.0, 0.0, 0.0);
+        }
+        var owned_buf: ?[]u8 = null;
+        defer if (owned_buf) |b| gpa.free(b);
+        var cur_bytes: []const u8 = rgba;
+        var w: u32 = src_w;
+        var h: u32 = src_h;
+
+        while ((w &gt; self.max_tile_edge or h &gt; self.max_tile_edge or !self.canPlace(w, h)) and (w &gt; 64 or h &gt; 64)) {
+            const half: DownsampledRgba = try downsampleHalfRgba8(gpa, cur_bytes, w, h);
+            if (owned_buf) |old| {
+                gpa.free(old);
+            }
+            owned_buf = half.pixels;
+            cur_bytes = half.pixels;
+            w = half.w;
+            h = half.h;
+        }
+        if (!self.canPlace(w, h)) {
+            return vec4(0.0, 0.0, 0.0, 0.0);
+        }
+
+        if (self.pixels.len == 0) {
+            self.pixels = try gpa.alloc(u32, rk.tex_atlas_pixels);
+            @memset(self.pixels, 0xFFFF_FFFF);
+        }
+        if (self.cursor_x + w &gt; rk.tex_atlas_width) {
+            self.cursor_x = 0;
+            self.cursor_y += self.row_h;
+            self.row_h = 0;
+        }
+        const dst_x: u32 = self.cursor_x;
+        const dst_y: u32 = self.cursor_y;
+
+        var y: u32 = 0;
+        while (y &lt; h) : (y += 1) {
+            const dst_row: usize = @as(usize, dst_y + y) * rk.tex_atlas_width + dst_x;
+            const src_row: usize = @as(usize, y) * w * 4;
+            var x: u32 = 0;
+            while (x &lt; w) : (x += 1) {
+                const si: usize = src_row + @as(usize, x) * 4;
+                const r: u32 = cur_bytes[si + 0];
+                const g_ch: u32 = cur_bytes[si + 1];
+                const b: u32 = cur_bytes[si + 2];
+                const a: u32 = cur_bytes[si + 3];
+                self.pixels[dst_row + x] = r | (g_ch &lt;&lt; 8) | (b &lt;&lt; 16) | (a &lt;&lt; 24);
+            }
+        }
+
+        self.cursor_x += w;
+        self.row_h = @max(self.row_h, h);
+        self.used_rows = @max(self.used_rows, dst_y + h);
+        return vec4(_f32(dst_x), _f32(dst_y), _f32(w), _f32(h));
+    }
+
+    fn takeUsedSlice(self: *AtlasPacker, gpa: Allocator) Allocator.Error![]u32 {
+        if (self.pixels.len == 0 or self.used_rows == 0) {
+            return &amp;.{};
+        }
+        const used_words: usize = @as(usize, self.used_rows) * rk.tex_atlas_width;
+        const compact: []u32 = try gpa.alloc(u32, used_words);
+        @memcpy(compact, self.pixels[0..used_words]);
+        return compact;
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/raytracer.zig" data-decl="pub fn loadSceneFromBytes(">
+  <summary><code>loadSceneFromBytes</code> &mdash; full glTF 2.0 scene-graph, PBR material extension, OBJ, and STL loader</summary>
+  <pre><code class="zig">/// Load a complete multi-material textured `.glb` / `.gltf`, `.obj`, or `.stl` scene into
+/// world-space `bvtree.Triangle`s, physically based `rk.Material`s (mapped starting at
+/// `material_offset`), and a shelf-packed RGBA8 2D texture atlas.
+///
+/// For glTF 2.0 files: walks the full `scenes` -&gt; `nodes` transform hierarchy (`matrix` or TRS),
+/// preserves per-primitive materials and `TEXCOORD_0` UVs, decodes embedded PNG/JPEG textures
+/// (`baseColor`, `metallicRoughness`, `emissive`), and translates `KHR_materials_transmission`,
+/// `KHR_materials_ior`, `KHR_materials_volume` (Beer-Lambert absorption), and
+/// `KHR_materials_emissive_strength`. For `.obj` files lacking normals, synthesizes smooth
+/// area-weighted vertex normals automatically via `bvtree.synthesizeSmoothNormals`.
+pub fn loadSceneFromBytes(
+    gpa: Allocator,
+    bytes: []const u8,
+    filename: []const u8,
+    max_tris: usize,
+    material_offset: u32,
+) !LoadedScene {
+    const is_glb: bool = (bytes.len &gt;= 4 and eql(u8, bytes[0..4], "glTF")) or
+        endsWith(u8, filename, ".glb") or endsWith(u8, filename, ".GLB") or
+        endsWith(u8, filename, ".gltf") or endsWith(u8, filename, ".GLTF");
+    const is_stl: bool = endsWith(u8, filename, ".stl") or endsWith(u8, filename, ".STL") or
+        z.codecs.stl.isBinary(bytes);
+
+    var tris: ArrayList(bvtree.Triangle) = .empty;
+    errdefer tris.deinit(gpa);
+
+    if (is_glb) {
+        var doc: z.codecs.gltf.Data = try z.codecs.gltf.parse(gpa, bytes);
+        defer doc.deinit();
+
+        var packer: AtlasPacker = .{};
+        defer packer.deinit(gpa);
+
+        const image_rects: []?Vec = try gpa.alloc(?Vec, doc.images.len);
+        defer gpa.free(image_rects);
+        @memset(image_rects, null);
+
+        const max_avail_mats: usize = if (material_offset &lt; rk.max_materials)
+            rk.max_materials - material_offset
+        else
+            1;
+        const mat_count: usize = clamp(doc.materials.len, 1, max_avail_mats);
+        const materials: []Material = try gpa.alloc(Material, mat_count);
+        errdefer gpa.free(materials);
+
+        if (doc.materials.len == 0) {
+            materials[0] = .{
+                .albedo = vec(0.76, 0.74, 0.70),
+                .kind = rk.material_principled,
+                .roughness = 0.45,
+                .metallic = 0.0,
+            };
+        } else {
+            for (0..mat_count) |mi| {
+                const gm: z.codecs.gltf.Material = doc.materials[mi];
+                const base_albedo: Vec = vec(
+                    clamp(gm.base_color_factor[0], 0.0, 1.0),
+                    clamp(gm.base_color_factor[1], 0.0, 1.0),
+                    clamp(gm.base_color_factor[2], 0.0, 1.0),
+                );
+                const emit_raw: Vec = vec(
+                    @max(gm.emissive_factor[0], 0.0),
+                    @max(gm.emissive_factor[1], 0.0),
+                    @max(gm.emissive_factor[2], 0.0),
+                ) * splat(@max(gm.emissive_strength, 0.0));
+                const emit_max: f32 = @max(emit_raw[0], @max(emit_raw[1], emit_raw[2]));
+
+                if (gm.transmission_factor &gt;= 0.5) {
+                    if (gm.attenuation_distance &gt; 1.0e-5) {
+                        materials[mi] = Material.volumetricGlass(
+                            vec(gm.attenuation_color[0], gm.attenuation_color[1], gm.attenuation_color[2]),
+                            gm.attenuation_distance,
+                            @max(gm.ior, 1.01),
+                            clamp(gm.roughness_factor, 0.0, 1.0),
+                        );
+                    } else {
+                        materials[mi] = .{
+                            .albedo = base_albedo,
+                            .kind = rk.material_dielectric,
+                            .roughness = clamp(gm.roughness_factor, 0.0, 1.0),
+                            .ior = @max(gm.ior, 1.01),
+                            .transmission = gm.transmission_factor,
+                        };
+                    }
+                } else if (emit_max &gt; 0.5 and gm.emissive_texture == null) {
+                    materials[mi] = .{
+                        .albedo = base_albedo,
+                        .emission = emit_raw,
+                        .kind = rk.material_emissive,
+                        .roughness = clamp(gm.roughness_factor, 0.0, 1.0),
+                    };
+                } else {
+                    const bc_rect: Vec = try decodeAndPackGltfTexture(
+                        gpa,
+                        doc,
+                        gm.base_color_texture,
+                        image_rects,
+                        &amp;packer,
+                    );
+                    const mr_rect: Vec = try decodeAndPackGltfTexture(
+                        gpa,
+                        doc,
+                        gm.metallic_roughness_texture,
+                        image_rects,
+                        &amp;packer,
+                    );
+                    const em_rect: Vec = try decodeAndPackGltfTexture(
+                        gpa,
+                        doc,
+                        gm.emissive_texture,
+                        image_rects,
+                        &amp;packer,
+                    );
+                    materials[mi] = .{
+                        .albedo = base_albedo,
+                        .emission = emit_raw,
+                        .kind = rk.material_principled,
+                        .roughness = clamp(gm.roughness_factor, 0.0, 1.0),
+                        .ior = @max(gm.ior, 1.01),
+                        .metallic = clamp(gm.metallic_factor, 0.0, 1.0),
+                        .base_color_rect = bc_rect,
+                        .mr_rect = mr_rect,
+                        .emissive_rect = em_rect,
+                    };
+                }
+            }
+        }
+
+        const root_nodes: []const u32 = blk: {
+            if (doc.scenes.len &gt; 0) {
+                const sc_idx: usize = @min(doc.scene orelse 0, doc.scenes.len - 1);
+                if (doc.scenes[sc_idx].nodes.len &gt; 0) {
+                    break :blk doc.scenes[sc_idx].nodes;
+                }
+            }
+            break :blk &amp;.{};
+        };
+
+        if (root_nodes.len &gt; 0) {
+            for (root_nodes) |rn| {
+                try appendGltfNodeTriangles(
+                    gpa,
+                    doc,
+                    rn,
+                    matIdentity(),
+                    material_offset,
+                    _u32(mat_count),
+                    max_tris,
+                    0,
+                    &amp;tris,
+                );
+            }
+        } else if (doc.nodes.len &gt; 0) {
+            const is_child: []bool = try gpa.alloc(bool, doc.nodes.len);
+            defer gpa.free(is_child);
+            @memset(is_child, false);
+            for (doc.nodes) |nd| {
+                for (nd.children) |ch| {
+                    if (ch &lt; is_child.len) {
+                        is_child[ch] = true;
+                    }
+                }
+            }
+            for (0..doc.nodes.len) |ni| {
+                if (!is_child[ni]) {
+                    try appendGltfNodeTriangles(
+                        gpa,
+                        doc,
+                        _u32(ni),
+                        matIdentity(),
+                        material_offset,
+                        _u32(mat_count),
+                        max_tris,
+                        0,
+                        &amp;tris,
+                    );
+                }
+            }
+        }
+
+        if (tris.items.len == 0) {
+            return error.EmptyMesh;
+        }
+        var any_normals: bool = false;
+        var bounds: bvtree.Bounds3 = .empty;
+        for (tris.items) |tri| {
+            if (tri.hasVertexNormals()) {
+                any_normals = true;
+            }
+            bounds.extend(tri.bounds());
+        }
+        if (!any_normals) {
+            try bvtree.synthesizeSmoothNormals(gpa, tris.items);
+        }
+
+        const atlas_slice: []u32 = try packer.takeUsedSlice(gpa);
+        errdefer if (atlas_slice.len &gt; 0) gpa.free(atlas_slice);
+
+        return .{
+            .tris = try tris.toOwnedSlice(gpa),
+            .materials = materials,
+            .atlas_pixels = atlas_slice,
+            .atlas_used_rows = packer.used_rows,
+            .bounds = bounds,
+            .has_gltf_materials = doc.materials.len &gt; 0,
+        };
+    }
+
+    // OBJ or STL geometry path: preserve explicit normals/UVs and synthesize smooth normals when absent.
+    const raw_tris: []bvtree.Triangle = if (is_stl)
+        try z.loadTrianglesFromBytes(gpa, bytes, filename, max_tris)
+    else blk: {
+        var obj_data: z.codecs.obj.Data = try z.codecs.obj.parse(gpa, bytes);
+        defer obj_data.deinit(gpa);
+        var obj_mesh: z.codecs.obj.Mesh = try obj_data.toMesh(gpa);
+        defer obj_mesh.deinit(gpa);
+
+        const vc: usize = obj_mesh.vertexCount();
+        const tc: usize = @min(obj_mesh.indices.len / 3, max_tris);
+        try tris.ensureTotalCapacity(gpa, tc);
+        const has_norms: bool = obj_mesh.normals.len &gt;= vc * 3;
+        const has_uvs: bool = obj_mesh.has_tex_coords and obj_mesh.tex_coords.len &gt;= vc * 2;
+        var t: usize = 0;
+        while (t &lt; tc) : (t += 1) {
+            const vi0: usize = obj_mesh.indices[t * 3 + 0];
+            const vi1: usize = obj_mesh.indices[t * 3 + 1];
+            const vi2: usize = obj_mesh.indices[t * 3 + 2];
+            if (vi0 &gt;= vc or vi1 &gt;= vc or vi2 &gt;= vc) {
+                continue;
+            }
+            const p: []const f32 = obj_mesh.positions;
+            var n0: Vec = vec(0.0, 0.0, 0.0);
+            var n1: Vec = vec(0.0, 0.0, 0.0);
+            var n2: Vec = vec(0.0, 0.0, 0.0);
+            if (has_norms) {
+                const ns: []const f32 = obj_mesh.normals;
+                const vn0: Vec = vec(ns[vi0 * 3], ns[vi0 * 3 + 1], ns[vi0 * 3 + 2]);
+                const vn1: Vec = vec(ns[vi1 * 3], ns[vi1 * 3 + 1], ns[vi1 * 3 + 2]);
+                const vn2: Vec = vec(ns[vi2 * 3], ns[vi2 * 3 + 1], ns[vi2 * 3 + 2]);
+                if (dot3(vn0, vn0) &gt; 1.0e-8) {
+                    n0 = normalize3(vn0);
+                }
+                if (dot3(vn1, vn1) &gt; 1.0e-8) {
+                    n1 = normalize3(vn1);
+                }
+                if (dot3(vn2, vn2) &gt; 1.0e-8) {
+                    n2 = normalize3(vn2);
+                }
+            }
+            const tc_buf: []const f32 = obj_mesh.tex_coords;
+            tris.appendAssumeCapacity(.{
+                .v0 = vec(p[vi0 * 3], p[vi0 * 3 + 1], p[vi0 * 3 + 2]),
+                .v1 = vec(p[vi1 * 3], p[vi1 * 3 + 1], p[vi1 * 3 + 2]),
+                .v2 = vec(p[vi2 * 3], p[vi2 * 3 + 1], p[vi2 * 3 + 2]),
+                .n0 = n0,
+                .n1 = n1,
+                .n2 = n2,
+                .uv0 = if (has_uvs) .{ tc_buf[vi0 * 2], tc_buf[vi0 * 2 + 1] } else .{ 0.0, 0.0 },
+                .uv1 = if (has_uvs) .{ tc_buf[vi1 * 2], tc_buf[vi1 * 2 + 1] } else .{ 0.0, 0.0 },
+                .uv2 = if (has_uvs) .{ tc_buf[vi2 * 2], tc_buf[vi2 * 2 + 1] } else .{ 0.0, 0.0 },
+                .has_uvs = has_uvs,
+                .prim_id = _u32(tris.items.len),
+                .material_id = material_offset,
+            });
+        }
+        if (tris.items.len == 0) {
+            return error.EmptyMesh;
+        }
+        break :blk try tris.toOwnedSlice(gpa);
+    };
+    errdefer gpa.free(raw_tris);
+
+    var any_normals: bool = false;
+    var bounds: bvtree.Bounds3 = .empty;
+    for (raw_tris) |*tri| {
+        tri.material_id = material_offset;
+        if (tri.hasVertexNormals()) {
+            any_normals = true;
+        }
+        bounds.extend(tri.bounds());
+    }
+    if (!any_normals) {
+        try bvtree.synthesizeSmoothNormals(gpa, raw_tris);
+    }
+
+    const materials: []Material = try gpa.alloc(Material, 1);
+    materials[0] = .{
+        .albedo = vec(0.76, 0.72, 0.66),
+        .kind = rk.material_principled,
+        .roughness = 0.35,
+        .metallic = 0.0,
+    };
+
+    return .{
+        .tris = raw_tris,
+        .materials = materials,
+        .bounds = bounds,
+        .has_gltf_materials = false,
+    };
+}</code></pre>
+</details>
+
+<h3 id="beer-lambert-glass">10.3 Volumetric Beer-Lambert Glass Absorption</h3>
+
+<p>A real piece of jade or amber glass does not color light uniformly at its boundary: thin edges (a dragon&rsquo;s horns or a bunny&rsquo;s ears) transmit bright golden or turquoise light, while thick interiors absorb short wavelengths and turn deep ruby or emerald. glTF&rsquo;s <code>KHR_materials_volume</code> extension expresses this physically via two intuitive artist parameters &mdash; <code>attenuationColor</code> (the RGB color surviving after traveling a reference distance) and <code>attenuationDistance</code> (in world meters) &mdash; which convert directly into a per-channel absorption coefficient:</p>
+
+<div class="note">
+<b>Beer&ndash;Lambert Law:</b><br>
+<code>&sigma;<sub>a</sub> = &minus;ln(attenuation_color) / attenuation_distance</code> &nbsp;&nbsp;(units: <code>m<sup>&minus;1</sup></code>)<br>
+When a refracted ray exits a dielectric volume after traveling optical distance <code>t</code> inside the mesh, path throughput multiplies by:<br>
+<code>T(t) = exp(&minus;&sigma;<sub>a</sub> &middot; t)</code><br>
+When <code>LoadedScene.normalizeToStage</code> scales a model by factor <code>s</code> to fit the studio stage, it rescales <code>&sigma;<sub>a</sub> &larr; &sigma;<sub>a</sub> / s</code> so the optical thickness <code>&sigma;<sub>a</sub> &middot; t</code> stays physically invariant at any stage scale.
+</div>
+
+<p>In <code>wfShadeBounce</code>, entering vs. exiting is already known from the hit normal&rsquo;s orientation (<code>entering = dot(ray_dir, geom_n) &lt; 0</code>). Whenever <code>!entering</code> and <code>mat.has_volume</code> is active, multiplying <code>throughput</code> by <code>exp(&minus;mat.sigma_a * hit.t)</code> before evaluating the exit Fresnel/Snell scatter produces rich depth-dependent glass absorption in four lines of vector math &mdash; with zero extra storage or bounces.</p>
+
+<details class="src-fold" data-src="src/gpu/rt_kernels.zig" data-decl="pub fn volumetricGlass(">
+  <summary><code>Material.volumetricGlass</code> &mdash; physical Beer-Lambert absorption helper from glTF <code>KHR_materials_volume</code></summary>
+  <pre><code class="zig">/// Build a Beer-Lambert volumetric dielectric (`KHR_materials_volume`) from linear
+/// `attenuation_color` reached at `attenuation_distance` meters.
+pub fn volumetricGlass(
+    attenuation_color: Vec,
+    attenuation_distance: f32,
+    ior: f32,
+    roughness: f32,
+) Material {
+    const dist: f32 = @max(attenuation_distance, 1.0e-4);
+    const cr: f32 = clamp(attenuation_color[0], 1.0e-4, 1.0);
+    const cg: f32 = clamp(attenuation_color[1], 1.0e-4, 1.0);
+    const cb: f32 = clamp(attenuation_color[2], 1.0e-4, 1.0);
+    return .{
+        .albedo = vec(cr, cg, cb),
+        .kind = material_dielectric,
+        .roughness = roughness,
+        .ior = ior,
+        .transmission = 1.0,
+        .sigma_a = vec(-@log(cr) / dist, -@log(cg) / dist, -@log(cb) / dist),
+        .has_volume = true,
+    };
+}</code></pre>
+</details>
+
+<h3 id="showcase-benchmarks">10.4 Curated Showcase Scenes &amp; Measured Results</h3>
+
+<p>Four curated open-license models join the procedural Cornell Box and BVTree stress benchmarks inside <code>zimr_raytracer_v2</code> (plus drag-and-drop / file picker support for any custom <code>.glb</code>, <code>.obj</code>, or <code>.stl</code>). Compact models are texture-baked at build time via <code>tools/bake_model.zig</code> (<code>512px</code>, quality 85) and embedded directly into the offline bundle, while the 135k-triangle <code>DragonAttenuation</code> loads directly from disk on native builds and streams lazily over HTTP via <code>z.http_fetch</code> in the served web gallery:</p>
+
+<table>
+  <tr>
+    <th>Scene</th>
+    <th>Triangles</th>
+    <th>Materials &amp; Features</th>
+    <th>BVH2 Nodes / KB</th>
+    <th>QBVH8 Nodes / KB</th>
+    <th>Avg Trace<br>(nodes / tris)</th>
+    <th>GPU&harr;CPU Parity</th>
+  </tr>
+  <tr>
+    <td><b>1: Cornell Box</b></td>
+    <td>3,716</td>
+    <td>Area light GI, chrome GGX, clear glass</td>
+    <td>3,747 / 117.1 KB</td>
+    <td>754 / 70.7 KB</td>
+    <td>2.8n / 1.8t</td>
+    <td>PASS (0/255)</td>
+  </tr>
+  <tr>
+    <td><b>2: DamagedHelmet</b><br><small>Khronos glTF-Sample-Assets (CC-BY-NC)</small></td>
+    <td>15,456</td>
+    <td>Principled PBR, 512&sup2; baseColor + MR + glowing cyan visor emissive</td>
+    <td>15,591 / 487.2 KB</td>
+    <td>2,280 / 213.8 KB</td>
+    <td>3.0n / 2.2t</td>
+    <td>PASS (0/255)</td>
+  </tr>
+  <tr>
+    <td><b>3: AnisotropyBarnLamp</b><br><small>Wayfair LLC / Eric Chadwick (CC-BY-4.0)</small></td>
+    <td>10,207</td>
+    <td>Weathered brushed copper, refractive glass bulb, 25&times; tungsten filament</td>
+    <td>9,575 / 299.2 KB</td>
+    <td>1,498 / 140.4 KB</td>
+    <td>1.8n / 2.7t</td>
+    <td>PASS (0/255)</td>
+  </tr>
+  <tr>
+    <td><b>4: Stanford Bunny</b><br><small>Stanford Computer Graphics Lab</small></td>
+    <td>69,453</td>
+    <td>Synthesized smooth normals, carved Jade Beer-Lambert glass (10 bounces) + live material presets</td>
+    <td>75,165 / 2,348.9 KB</td>
+    <td>13,751 / 1,289.2 KB</td>
+    <td>4.4n / 1.9t</td>
+    <td>PASS (0/255)</td>
+  </tr>
+  <tr>
+    <td><b>5: DragonAttenuation</b><br><small>Stanford / Morgan McGuire / Adobe (CC0)</small></td>
+    <td>134,995</td>
+    <td>Amber-to-ruby Beer-Lambert volumetric glass dragon (10 bounces) on draped checkered cloth</td>
+    <td>147,357 / 4,604.9 KB</td>
+    <td>21,780 / 2,041.9 KB</td>
+    <td>6.3n / 2.8t</td>
+    <td>PASS (0/255)</td>
+  </tr>
+</table>
+
+<p>Even on <b>135,000 triangles</b> with 10-bounce volumetric glass refraction and textured cloth, <code>QBVH8</code> shrinks node storage by <b>2.26&times;</b> over <code>BVH2</code> (2.04 MB vs. 4.60 MB), visits just <b>6.3 wide nodes and 2.8 triangle tests per ray</b>, compiles all <b>15/15</b> WGSL kernels cleanly in Chrome Dawn (<code>8</code> storage buffers, <code>0</code> errors), and achieves <b><code>0/255</code> bit-identical GPU&harr;CPU parity</b> on both native Vulkan and browser WebGPU.</p>
+
+<h2 id="reference">11. API Reference</h2>
 <p>Generated automatically from the shipped source files by <code>zig build doc-folds</code>.</p>
 
 <!--doc-folds:ref src/bvtree.zig src/gpu/rt_kernels.zig src/raytracer.zig examples/zimr_raytracer_v2/zimr_raytracer_v2.zig-->
@@ -8128,6 +8869,9 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>tri_meta_words</code></td><td>—</td></tr>
 <tr><td><code>instance_vec4s</code></td><td>—</td></tr>
 <tr><td><code>tri_meta_smooth_bit</code></td><td>Bit [31] of <code>prim_meta[1]</code>: marks a triangle carrying 3 octahedral smooth vertex normals in words <code>[2..4]</code> (<code>oct_n0</code>, <code>oct_n1</code>, <code>oct_n2</code>).</td></tr>
+<tr><td><code>tri_meta_uv_bit</code></td><td>Bit [30] of <code>prim_meta[1]</code>: marks a triangle carrying 3 packed signed-Q4.11 vertex UVs in words <code>[5..7]</code> (<code>uv0_q16</code>, <code>uv1_q16</code>, <code>uv2_q16</code>).</td></tr>
+<tr><td><code>uv_q16_scale</code></td><td>Signed fixed-point UV scale (<code>1 / 2048</code> resolution covering <code>[-16, +16)</code> without float bitcasts).</td></tr>
+<tr><td><code>uv_q16_inv_scale</code></td><td>—</td></tr>
 <tr><td><code>bvh2_prim_count_mask</code></td><td>Bitmask for <code>Bvh2Node.prim_count_and_flags</code>: bits [0..29] hold primitive count.</td></tr>
 <tr><td><code>bvh2_tlas_leaf_bit</code></td><td>Bit [30] of <code>Bvh2Node.prim_count_and_flags</code>: marks a TLAS instance leaf.</td></tr>
 <tr><td><code>qbvh8_flag_tlas</code></td><td>Bit [0] of <code>Qbvh8Node.flags</code>: marks a TLAS node whose leaf slots reference <code>Buffers.instances</code> instead of <code>Buffers.prims</code>.</td></tr>
@@ -8145,7 +8889,7 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>BackfaceCull</code></td><td>Backface culling policy for ray-triangle tests.</td></tr>
 <tr><td><code>Bounds3</code></td><td>Axis-aligned bounding box stored as two 4-lane <code>Vec</code> endpoints (xyz used, w = 0).</td></tr>
 <tr><td><code>TriVerts</code></td><td>Raw triangle vertices <code>(v0, v1, v2)</code> consumed by every ray-triangle intersector.</td></tr>
-<tr><td><code>Triangle</code></td><td>Single triangle in the CPU scene intermediate representation: raw vertices for watertight Pluecker/Woop intersection, optional smooth vertex normals (encoded into octahedral 32-bit words on GPU), and metadata for shading and oracles.</td></tr>
+<tr><td><code>Triangle</code></td><td>Single triangle in the CPU scene intermediate representation: raw vertices for watertight Pluecker/Woop intersection, optional smooth vertex normals (encoded into octahedral 32-bit words on GPU), optional per-vertex UVs (encoded into Q4.11 fixed-point words on GPU), and metadata for shading and oracles.</td></tr>
 <tr><td><code>TraceRay</code></td><td>Single ray <code>P(t) = origin + t * dir</code> restricted to <code>[t_near, t_far]</code>.</td></tr>
 <tr><td><code>TriHit</code></td><td>Raw triangle intersection result before attaching primitive metadata.</td></tr>
 <tr><td><code>Hit</code></td><td>Full ray-scene intersection record returned by CPU traversal and oracle.</td></tr>
@@ -8229,6 +8973,7 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>buildRefitSchedule</code></td><td>Build a bottom-up depth-grouped <code>RefitSchedule</code> for any <code>BVH2</code> node array (either a single-level mesh BVH2 or a TLAS BVH2).</td></tr>
 <tr><td><code>buildQbvh8RefitSchedule</code></td><td>Build a bottom-up depth-grouped <code>RefitSchedule</code> for any 8-wide quantized <code>QBVH8</code> node array (single-level mesh <code>Qbvh8</code> or instanced <code>TlasQbvh8</code>).</td></tr>
 <tr><td><code>BVTree</code></td><td>First-class <code>zimr</code> spatial acceleration handle (<code>z.BVTree</code>).</td></tr>
+<tr><td><code>synthesizeSmoothNormals</code></td><td>Synthesize area-weighted smooth vertex normals across <code>tris</code> for meshes that omit explicit normals (such as <code>bunny.obj</code>).</td></tr>
 </table>
 
 <p><strong><code>src/gpu/rt_kernels.zig</code></strong></p>
@@ -8276,6 +9021,10 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>max_node_words</code></td><td>Worst-case BVH2 holds <code>2 * max_tris</code> nodes (8 words/node); the same budget holds <code>max_tris * 2 / 3</code> QBVH8 nodes (24 words/node) - generous for both.</td></tr>
 <tr><td><code>max_tri_words</code></td><td>—</td></tr>
 <tr><td><code>max_meta_words</code></td><td>—</td></tr>
+<tr><td><code>tex_atlas_width</code></td><td>Packed RGBA8 2D texture atlas appended right after <code>b_prim_meta[0..max_meta_words)</code> so textured PBR scenes keep the strict &lt;= 8 GPU storage buffer budget on every device.</td></tr>
+<tr><td><code>tex_atlas_height</code></td><td>—</td></tr>
+<tr><td><code>tex_atlas_pixels</code></td><td>—</td></tr>
+<tr><td><code>tex_atlas_base</code></td><td>—</td></tr>
 <tr><td><code>max_instances</code></td><td>—</td></tr>
 <tr><td><code>max_instance_vec4s</code></td><td>—</td></tr>
 <tr><td><code>max_materials</code></td><td>—</td></tr>
@@ -8299,10 +9048,11 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>stat_bounds_max_y</code></td><td>—</td></tr>
 <tr><td><code>stat_bounds_max_z</code></td><td>—</td></tr>
 <tr><td><code>stat_refit_nodes</code></td><td>Total <code>BVH2</code> / <code>QBVH8</code> nodes updated by GPU bottom-up refit (<code>k.atomicAdd</code>).</td></tr>
-<tr><td><code>material_diffuse</code></td><td>Material type codes stored in <code>materials[id * 4 + 0].w</code>.</td></tr>
+<tr><td><code>material_diffuse</code></td><td>Material type codes stored in <code>materials[id * material_vec4s + 0].w</code>.</td></tr>
 <tr><td><code>material_metal</code></td><td>—</td></tr>
 <tr><td><code>material_dielectric</code></td><td>—</td></tr>
 <tr><td><code>material_emissive</code></td><td>—</td></tr>
+<tr><td><code>material_principled</code></td><td>Coated glTF 2.0 Metallic-Roughness Principled PBR material with optional 2D atlas textures.</td></tr>
 <tr><td><code>debug_shaded</code></td><td>Diagnostic visualization modes selected by <code>Params.debug_view</code>.</td></tr>
 <tr><td><code>debug_node_heatmap</code></td><td>—</td></tr>
 <tr><td><code>debug_tri_heatmap</code></td><td>—</td></tr>
@@ -8313,10 +9063,11 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>light_directional_sky</code></td><td>Lighting modes selected by <code>Params.light_kind</code>.</td></tr>
 <tr><td><code>light_indoor_point</code></td><td>—</td></tr>
 <tr><td><code>light_furnace</code></td><td>Uniform unit <code>(1, 1, 1)</code> sky dome with zero direct lights (white-furnace test).</td></tr>
+<tr><td><code>light_studio</code></td><td>Dark studio cyclorama with warm key softbox, cool rim softbox, and directional key NEE.</td></tr>
 <tr><td><code>integrator_path_trace</code></td><td>Integrator modes selected by <code>Params.integrator_mode</code>.</td></tr>
 <tr><td><code>integrator_direct</code></td><td>—</td></tr>
-<tr><td><code>Material</code></td><td>Plain material description packed into 4 <code>Vec</code> slots in <code>Buffers.materials</code>.</td></tr>
-<tr><td><code>config</code></td><td>Range-based readback (<code>requestRange</code>) avoids allocating a full <code>Buffers</code> CPU mirror (saving 18.4 MB of WASM heap on mobile browsers and 67 MB on native desktop).</td></tr>
+<tr><td><code>Material</code></td><td>Plain material description packed into 7 <code>Vec</code> slots in <code>Buffers.materials</code>: - <code>w0</code>: <code>(albedo.rgb, kind)</code> - <code>w1</code>: <code>(emission.rgb, roughness)</code> - <code>w2</code>: <code>(ior, metallic, transmission, 0)</code> - <code>w3</code>: <code>(sigma_a.rgb, has_volume)</code> - Beer-Lambert absorption <code>(1/m)</code> for volumetric glass - <code>w4</code>: <code>base_color_rect</code> <code>(x_px, y_px, w_px, h_px)</code> in <code>b_prim_meta[tex_atlas_base..]</code> - <code>w5</code>: <code>mr_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (glTF <code>G = roughness</code>, <code>B = metallic</code>) - <code>w6</code>: <code>emissive_rect</code> <code>(x_px, y_px, w_px, h_px)</code> (sRGB emissive RGB)</td></tr>
+<tr><td><code>config</code></td><td>Range-based readback (<code>requestRange</code>) avoids allocating a full <code>Buffers</code> CPU mirror (saving WASM heap on mobile browsers and RAM on native desktop).</td></tr>
 <tr><td><code>Buffers</code></td><td>All GPU storage buffers for <code>zimr_raytracer_v2</code> - strictly &lt;= 8 fields so native Vulkan (which binds every field per kernel) and stock WebGPU devices (<code>maxStorageBuffersPerShaderStage = 8</code>) both bind cleanly.</td></tr>
 <tr><td><code>Params</code></td><td>Scalar-only uniform block (<code>@sizeOf(Params) % 16 == 0</code>, checked at comptime).</td></tr>
 <tr><td><code>PushConstants</code></td><td>Native Vulkan per-dispatch push constants (<code>Pipe.runPushed</code>), used by <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> to stream all bottom-up tree levels inside a single command batch with zero per-level uniform uploads.</td></tr>
@@ -8359,7 +9110,7 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>bvtree</code></td><td>—</td></tr>
 <tr><td><code>rk</code></td><td>—</td></tr>
 <tr><td><code>Pipe</code></td><td>Compute pipe driving <code>src/gpu/rt_kernels.zig</code> on GPU (WebGPU or Vulkan) or CPU twin.</td></tr>
-<tr><td><code>Material</code></td><td>Plain material descriptor matching <code>rk.Material</code> (4 <code>Vec</code>s in GPU <code>materials</code> buffer).</td></tr>
+<tr><td><code>Material</code></td><td>Plain material descriptor matching <code>rk.Material</code> (7 <code>Vec</code>s in GPU <code>materials</code> buffer).</td></tr>
 <tr><td><code>kernel_specs</code></td><td>Comptime-built shader table (<code>@embedFile(name ++ "_wgsl")</code>) for every active entry of <code>rt_kernels</code>: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU, plus native-only <code>refitBvh2LevelPushed</code> and <code>refitQbvh8LevelPushed</code> SPIR-V on desktop.</td></tr>
 <tr><td><code>usesNativePushRefit</code></td><td>True on desktop Vulkan builds where <code>dispatchGpuBvh2Refit</code> / <code>dispatchGpuQbvh8Refit</code> stream all bottom-up tree levels inside ONE <code>Pipe.beginBatch()</code> ..</td></tr>
 <tr><td><code>RenderEnvelope</code></td><td>Three target rendering workflows sharing the exact same Wavefront compute pipeline: - <code>.realtime</code>: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch) - <code>.offline_video</code>: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces) - <code>.hero_still</code>: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)</td></tr>
@@ -8380,13 +9131,15 @@ fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
 <tr><td><code>dispatchWavefrontFrame</code></td><td>Dispatch a full-frame Wavefront render by automatically tiling any frame larger than <code>rk.wf_tile_max_w x rk.wf_tile_max_h</code> into bounded scratch tiles, then running ONE full-frame SVGF denoise + <code>tonemapDisplay</code> pass at the end so multi-scale wavelet filtering sees clean neighboring pixels and G-buffer features across every tile seam.</td></tr>
 <tr><td><code>evaluatePixelDiff</code></td><td>Measure maximum per-channel RGBA8 difference (<code>0..255</code>) between two display slices.</td></tr>
 <tr><td><code>PngExporter</code></td><td>Non-blocking pure-Zig PNG exporter built on <code>Pipe.requestRange(.display)</code> + <code>z.codecs.png.encode</code> + <code>z.userfile.offerDownload</code> (identical API on Web &amp; Native).</td></tr>
+<tr><td><code>LoadedScene</code></td><td>Complete CPU-side imported 3D scene ready for <code>BVTree</code> building and GPU upload: world-space triangles (with smooth normals, Q4.11 UVs, and per-primitive material IDs), physically based <code>Material</code> descriptors, and shelf-packed RGBA8 2D texture atlas rows.</td></tr>
+<tr><td><code>loadSceneFromBytes</code></td><td>Load a complete multi-material textured <code>.glb</code> / <code>.gltf</code>, <code>.obj</code>, or <code>.stl</code> scene into world-space <code>bvtree.Triangle</code>s, physically based <code>rk.Material</code>s (mapped starting at <code>material_offset</code>), and a shelf-packed RGBA8 2D texture atlas.</td></tr>
 </table>
 
 <p><strong><code>examples/zimr_raytracer_v2/zimr_raytracer_v2.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
 <tr><td><code>RenderEnvelope</code></td><td>—</td></tr>
-<tr><td><code>SceneId</code></td><td>Selectable scenes built procedurally in pure Zig (zero external assets), plus <code>.custom_mesh</code> for any user-dropped <code>.obj</code>, <code>.glb</code>, or <code>.stl</code> file.</td></tr>
+<tr><td><code>SceneId</code></td><td>Selectable showcase scenes: procedural GI/BVTree benchmarks, curated real-world textured PBR / volumetric-glass Khronos &amp; Stanford models, and user-dropped files.</td></tr>
 <tr><td><code>extractExternalMeshTriangles</code></td><td>Extract raw triangles from an arbitrary <code>.obj</code>, <code>.glb</code> (glTF binary), or <code>.stl</code> buffer via <code>raytracer.loadExternalTriangles</code> (<code>z.loadTrianglesFromBytes</code>).</td></tr>
 <tr><td><code>buildParams</code></td><td>Build the compute <code>Params</code> for the current camera pose, scene, tile, and controls.</td></tr>
 <tr><td><code>runCpuSelfCheck</code></td><td>Run <code>renderTestPattern</code> + <code>tonemapDisplay</code> on the CPU twin over an 8x8 probe to verify sky-on-top orientation, opaque alpha, zero NaN guards, and counters.</td></tr>

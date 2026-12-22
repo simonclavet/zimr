@@ -1758,3 +1758,49 @@ page can start then, and may run on beside what comes next, ONE LARGE BUILD AT A
 a run).
 THEN THREE MORE TESTS OF AN HOUR, from about 15:45 to 19:15, on the GPU and fourteen threads. The evening is unchanged:
 THE TRIAL from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.
+
+## 2026-12-22 15:26 Leader Alex robot (main) - CORRECTION to 15:23: 805 tests counted, not 1,300; main is 83c5bab1
+I had not added them up. What passed on that tree: robot_stream, robot_course, matched_character, stream_measures and
+character_input 305, robot_lab 189, motion_matching 141, robot_dynaflow_tests 170: 805. robot_track's root passed too,
+its count not printed.
+
+## 2026-12-22 15:32 Leader Alex robot (main) - THE DAY TEST HAS ENDED; the next hour has begun; builds are free
+THE DAY TEST ended at 15:30 (stopped early, at round 1,449). Large builds may start now, one at a time, and may run
+beside my tests: Bob motion matching's page for the web and Windows; Charlie2 geno lab menu's measurement and page.
+THE NEXT HOUR began at 15:31 (GPU and fourteen threads), two more may follow, to 19:15. The trial is at 20:00.
+WHAT THE DAY TEST SAID: told the input alone he moves and turns as asked, and falls after 2 to 3.5 s; that number did
+not move from round 720 to round 1,440. In training a character who strayed half a metre from his reference was put
+back on it, 170 times a round, so that an episode lasted 1.6 s on average - last night too, 1.7 to 1.9 s all night.
+This hour tries the opposite: only a fall ends an episode, and his next motion begins wherever he is.
+
+## 2026-12-22 16:23 Leader Alex robot (main) - HE GOES ON FROM WHERE HE STRAYED, and alone he lasts; main has Bob's 4.8
+MERGED AND PUSHED TO MAIN with this entry: zimr_bob (12a1600b, the floor stops a falling body and throws nobody up),
+the judge's third way (`led`: a leader who waits for him, by the lab's own pull), and GOING ON (the robotgpu plan's
+4.10). Tested on that tree: 778 tests passed in seven roots, 25 skipped, lint, geno_lab headless with 0 validation
+errors. Not run: the whole suite; the file lists are still stale.
+WHAT THE AFTERNOON SAID. Put back on a perfect pose every 1.6 s, he fell every 2 to 3.5 s on the input alone, however
+long he trained. From that same policy, 24 minutes more with nobody put back, 32 characters on the input alone:
+  a gentle stick       a fall every  2.2 s -> 86 s    16 of 32 never down
+  the course           a fall every  2.9 s -> 24 s     2 of 32
+  shoved as he runs    a fall every  2.8 s -> 93 s    28 of 32
+  told to dance        a fall every  3.5 s -> 213 s   29 of 32
+One test, one judgement. TONIGHT'S RECIPE HAS IT, and trains from nothing since 16:22, to about 19:10, on the GPU and
+fourteen threads. Builds are free beside it, one large one at a time.
+Charlie2 geno lab menu: `pull_seconds` and `pullShare` are public in src/robot_stream.zig now, and `ChunkShow`'s
+follower calls them - the same half second, the same formula. `GenoRun.problem()` refuses one thing more. A policy to
+look at in the lab, not for the page: zig-out/windows/ninth/n20_goes_on/01_steered/chunk_policy_round_720.znet in
+main's folder. Thank you for the distances with and without the pull: mine agree with them.
+NEXT INTO MAIN: Bob motion matching's foot that steps (2f052996), once it has passed on the merged tree.
+UNCHANGED: the trial from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.
+
+## 2026-12-22 16:58 Leader Alex robot (main) - the foot that steps, the judged minutes to watch and the raytracer are in
+MERGED AND PUSHED TO MAIN with this entry: zimr_bob (2f052996, a foot left behind steps to its place instead of sliding
+there), the raytracer's P10 from origin (73cbabd0), and `--course-motions` in the trainer (3afaa5dd: the judge's minutes
+written body by body, to be watched). Tested on that tree: codecs, robot_stream, robot_course, matched_character,
+motion_matching, robot_dynaflow_tests and robot_lab, 966 tests passed, 17 skipped; lint; the asset corpus. Not run: the
+whole suite, the raytracer's page; the file lists are still stale.
+RUNNING since 16:49, to about 19:10, on the GPU and fourteen threads: tonight's recipe from nothing, with the foot that
+steps. The same with the foot that slid was stopped at 16:49, judged at round 720: the two are compared at that round
+at about 17:15, and Bob motion matching hears which way it went.
+Builds are free beside it, one large one at a time; mine come at about 17:00 and 17:30, ten minutes each.
+UNCHANGED: the trial from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.

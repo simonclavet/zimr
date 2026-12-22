@@ -19,6 +19,7 @@ const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const robot_course = @import("robot_course.zig");
+const robot_stream = @import("robot_stream.zig");
 const compute_host = @import("compute_host.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
@@ -48,6 +49,7 @@ const testing_allocator = std.testing.allocator;
 const readInt = std.mem.readInt;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
+const length3 = zm.length3;
 const vec = zm.vec;
 const normalize3 = zm.normalize3;
 const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
@@ -2674,6 +2676,85 @@ test "robot_dynaflow_learner: the deviation end kept as a termination - its rows
         "none flagged", .{ kept.lost, kept.fell, kept_flags, unkept.lost });
 }
 
+test "robot_dynaflow_learner: who strays and goes on is where he was, and is answered; the share opens (4.10)" {
+    // Two characters on Geno's dance, a deviation end of a millimetre and no grace. Every one put back: nobody is
+    // answered. Every one going on: each episode that ends with him up begins again where he is, more than the
+    // millimetre off his reference still, and whoever writes his motions is told of it.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    var drifting_task: track.Task = fleet.options.task;
+    drifting_task.termination_rule = .super_mimic_fall;
+    drifting_task.drift_end = 0.001;
+    drifting_task.termination.grace_steps = 0;
+    fleet.options.task.termination = track.taskTermination(drifting_task, fleet.metres_scale);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *learner.Learner(zn_mlp) =
+        try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, DanceLearning.options);
+    defer own.deinit();
+    const Seen = struct {
+        answered: u32 = 0,
+        nearest: f32 = 1.0e30,
+        all_begun: bool = true,
+
+        fn answer(context: *anyopaque, seen_fleet: *track.Fleet) void {
+            const seen: *@This() = @ptrCast(@alignCast(context));
+            for (seen_fleet.went_on, 0..) |went_on, character| {
+                if (!went_on) {
+                    continue;
+                }
+                const clip: *const dance.Clip = seen_fleet.clips[seen_fleet.clip_of[character]];
+                const reference: [3]f32 = clip.pose(seen_fleet.frame[character])[0..3].*;
+                const body: [3]f32 = seen_fleet.data[character].joint_positions[0..3].*;
+                const between: Vec = vec(body[0] - reference[0], body[1] - reference[1], body[2] - reference[2]);
+                const has_begun: bool = seen_fleet.dones[character] and seen_fleet.steps[character] == 0;
+                seen.answered += 1;
+                seen.nearest = @min(seen.nearest, length3(between));
+                seen.all_begun = seen.all_begun and has_begun;
+            }
+        }
+    };
+    var seen: Seen = .{};
+    own.answerer = .{ .context = &seen, .answerFn = Seen.answer };
+    const put_back: learner.RoundMeasures = try own.learnRound();
+    try expect(put_back.lost > put_back.fell);
+    try expectEqual(@as(u32, 0), seen.answered);
+    own.options.going_on = .{ .share = 1 };
+    const went_on: learner.RoundMeasures = try own.learnRound();
+    try expect(seen.answered > 0);
+    try expectEqual(went_on.lost - went_on.fell, seen.answered);
+    try expect(seen.all_begun and seen.nearest > drifting_task.drift_end);
+    // Half of them once the share is open, two hours in: nobody as the training begins, a quarter after one hour, and
+    // whoever went on then goes on still.
+    const going_on: learner.GoingOn = .{ .share = 0.5, .full_hours = 2 };
+    const rng: zn.Rng = .init(7);
+    const windows: u32 = 40;
+    const characters: u32 = 50;
+    var counts: [3]u32 = @splat(0);
+    for (0..windows) |window_index| {
+        const window: u32 = @intCast(window_index);
+        for (0..characters) |character_index| {
+            const character: u32 = @intCast(character_index);
+            var went_before: bool = false;
+            for (&counts, [_]f32{ 0, 1, 5 }) |*count, hours| {
+                const goes: bool = going_on.isGoingOn(rng, window, character, hours);
+                try expect(goes or !went_before);
+                count.* += @intFromBool(goes);
+                went_before = goes;
+            }
+        }
+    }
+    // Within four standard deviations of 2,000 draws.
+    const draws: f32 = _f32(windows * characters);
+    try expectEqual(@as(u32, 0), counts[0]);
+    try expectApproxEqAbs(@as(f32, 0.25), _f32(counts[1]) / draws, 0.039);
+    try expectApproxEqAbs(@as(f32, 0.5), _f32(counts[2]) / draws, 0.045);
+}
+
 test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, told its jump, aimed at X1* (DF13)" {
     // Two characters on Geno's dance, ONE chunk a window, every character jumping (`Shortcut.share` 1, three levels,
     // weight 3). One round: every chunk jumped, none failed; each chunk's jump one of the ladder's (1, 1/2, 1/4) and
@@ -3697,6 +3778,13 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(startsWith(u8, no_drift_to_forgive, "learner.supertrack.dynaflow.brake_counts_falls:"));
     falls_counted.deviation_end = 0.5;
     try expect(falls_counted.problem() == null);
+    // Characters who go on (4.10): a share of them, where the others are put back.
+    var all_go_on: dynaflow_trainer.Recipe = .{ .enabled = true, .going_on = .{ .share = 1, .full_hours = 1 } };
+    try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: with a deviation end"));
+    all_go_on.deviation_end = 0.5;
+    try expect(all_go_on.problem() == null);
+    all_go_on.going_on.share = 1.5;
+    try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: a share"));
     terminating.deviation_end = 0.5;
     try expect(terminating.problem() == null);
     // Episodes carried on (4.11): a share of the starts, and somewhere near enough to go on.
@@ -6157,7 +6245,7 @@ test "robot_dynaflow_trainer: a policy told the input - its file says how it rea
     }
 }
 
-test "robot_course: a policy is read the same on one thread and on four, following and alone (v10's section 7)" {
+test "robot_course: a policy is read the same on one thread and on four, whoever leads (v10's section 7)" {
     // Four pieces of the dance, two seconds each, as minutes a player asked: what he asked is a wild stick's. A policy
     // nobody trained falls in them, so each way reads falls, and each character is watched to his fall or the end.
     var arena_state: ArenaAllocator = .init(testing_allocator);
@@ -6181,8 +6269,12 @@ test "robot_course: a policy is read the same on one thread and on four, followi
         asked.* = try arena.alloc(CharacterInput, frame_count);
         robot_course.Stick.wild.askInto(@intCast(character), 6, asked.*);
     }
+    // What a leader who begins again from him goes on with: motion matching on the repository's captures.
+    const leaders: *robot_stream.TestStage = try .init(testing_allocator);
+    defer leaders.deinit(testing_allocator);
     const minutes: robot_course.Minutes = .{
         .gpa = arena,
+        .stage = &leaders.stage,
         .stick = .wild,
         .clips = &clips,
         .pointers = &pointers,
@@ -6221,16 +6313,77 @@ test "robot_course: a policy is read the same on one thread and on four, followi
     defer threaded.deinit();
     const gpa: Allocator = testing_allocator;
     const four: robot_course.Threads = .{ .count = 4, .io = threaded.io() };
-    for ([_]robot_course.Way{ .following, .alone }) |way| {
-        const by_one: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, .{});
-        const by_four: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four);
+    var readings: std.EnumArray(robot_course.Way, robot_course.Reading) = .initUndefined();
+    for (std.enums.values(robot_course.Way)) |way| {
+        const by_one: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, .{}, null);
+        const by_four: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four, null);
         try expectEqualDeep(by_one, by_four);
         try expectEqual(@as(u32, count), by_one.characters);
         try expect(by_one.fell > 0);
         try expect(by_one.seconds_watched > 0.5 and by_one.seconds_watched < 8.1);
         // Shoved, he reads otherwise.
         const shove: robot_course.Shove = .{ .at_seconds = 0.1, .up_again_seconds = 0.1 };
-        const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four);
+        const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four, null);
         try expect(shoved.seconds_watched != by_one.seconds_watched);
+        readings.set(way, by_one);
+
+        // Kept to be watched, he reads the same; and what is kept is his: up as he begins, down or bent over where his
+        // fall was read in. A follower's minute ends there; one alone is seen to its end.
+        const body_count: usize = fleet.m.body_count;
+        const decide_every: usize = judged.options.decide_every;
+        const recording: robot_course.Recording = try .init(arena, &minutes, body_count, decide_every);
+        const watched: robot_course.Reading =
+            try robot_course.judge(gpa, judged, &minutes, way, null, four, &recording);
+        try expectEqualDeep(by_one, watched);
+        const head: usize = (try track.headBody(judged.options.task.head_body, judged.options.body_names)).?;
+        var fell: u32 = 0;
+        for (recording.characters, &clips, 0..) |recorded, *clip, character| {
+            const fell_at: usize = recorded.fell_at orelse continue;
+            fell += 1;
+            const standing_height: f32 = recorded.own[head][2];
+            const height_as_he_fell: f32 = recorded.own[fell_at * body_count + head][2];
+            try expect(standing_height > 1);
+            try expect(height_as_he_fell < 0.9 * standing_height);
+            // The decision that ends a minute is read by nobody, and kept by nobody.
+            const whole_minute: usize = (frame_count - 1 - robot_stream.SlotShape.present) / decide_every;
+            const kept: usize = if (way == .alone) whole_minute - 1 else fell_at + 1;
+            try expectEqual(kept, recorded.moment_count);
+            // Motion matching's bodies are its own frame's, and what was asked is asked there.
+            const is_the_minutes_own: bool = way == .following or way == .alone;
+            if (is_the_minutes_own) {
+                const frame: usize = robot_stream.SlotShape.present + decide_every * (fell_at + 1);
+                const root: Vec = recorded.matched[fell_at * body_count + fleet.root];
+                const place: []const f32 = clip.targets[frame * clip.nq ..][0..3];
+                try expectEqualDeep([3]f32{ place[0], place[1], place[2] }, [3]f32{ root[0], root[1], root[2] });
+                try expectEqualDeep(inputs[character][frame], recorded.inputs[fell_at]);
+            }
+        }
+        try expectEqual(by_one.fell, fell);
+
+        // A leader begins again from him whenever he is half a metre off, and is where he is a decision later; nobody
+        // else does. The moment he bends over in is the last, and answered by nobody. Untrained, he falls before he is
+        // half a metre off, most times.
+        if (way == .answered) {
+            var times_off: u32 = 0;
+            for (recording.characters) |recorded| {
+                var was_off: bool = false;
+                for (0..recorded.moment_count) |moment| {
+                    const root: usize = moment * body_count + fleet.root;
+                    const apart: Vec = recorded.own[root] - recorded.matched[root];
+                    const metres_apart: f32 = length3(vec(apart[0], apart[1], 0));
+                    if (was_off) {
+                        try expect(metres_apart < 0.005);
+                    }
+                    was_off = metres_apart > 0.5;
+                    times_off += @intFromBool(was_off);
+                }
+            }
+            try expect(times_off > 0);
+            try expect(by_one.answers <= times_off and by_one.answers >= times_off - by_one.bent);
+        } else {
+            try expectEqual(@as(u32, 0), by_one.answers);
+        }
     }
+    // A leader who waits for him is nearer than one who goes on.
+    try expect(readings.get(.led).root_apart.median() < 0.8 * readings.get(.following).root_apart.median());
 }

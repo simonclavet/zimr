@@ -267,7 +267,8 @@ THE WHOLE
   TOLD THE SITES he follows, and an episode ends as last night's: a fall, or half a metre off. He is put back on his
   motion matching character, where it is at that moment. The stream never waits.
   TOLD THE INPUT ALONE he leads: 4.1's right branch. A round is long enough (1.1 s) for a drift to cost him, and short
-  enough that he is never scored against somebody far away. The same two ends hold inside the round.
+  enough that he is never scored against somebody far away. The same two ends hold inside the round - until he goes on
+  (4.10), which the day test showed to be the missing half of this.
   A FIFTH OF THE EPISODES BEGIN ON A BODY THAT FELL: the 256 limp falls of last night, and the bodies his own failures
   left, both answered by 4.3. Never more than a quarter of the characters fallen at once: early on everybody falls.
 
@@ -312,6 +313,10 @@ THE WHOLE
   the fastest joint and the sharpest acceleration against the takes' own. TODAY, before the foot that steps: a standing
   foot slides 0.28 to 0.35 m/s behind the gentle stick, 0.35 to 0.41 behind the wild one, 0.26 to 0.29 in the takes,
   0.14 on the judge's clips; a toe slides to catch up 18 and 46 times a minute.
+  THE FOOT THAT STEPS is in the stream since 16:25 (2f052996, Bob): a toe left 0.18 m behind is lifted, a fifth of the
+  distance and 4 cm at the least, and comes down on its place within the same 0.35 s; it waits for the other foot to
+  be down as long as its own leg reaches. Bob's count, five random courses: a low toe goes faster than 0.4 m/s for
+  6.6 s a minute (10.6 when it slid, 7.7 in the takes); no foot is down for 3.9 % of the time (2.5, and 0.9).
 
 4.8 WHAT IS WRITTEN, AND WHERE
 
@@ -362,6 +367,63 @@ THE WHOLE
   WHERE (Charlie2, from the code): on `ChunkShow`, which is what the stick steers today, not on `LiveFlow`. Technique 3
   plays last night's policy until tonight's exists. ON THE WEB, 1 and 2 walk and run only at first: the page's takes
   hold no floor and no dance; a few segments of both come later.
+
+4.10 GOING ON (found by the day test, Dec 22, afternoon). An episode that ended half a metre off was begun again on a
+  perfect pose. That happened to two characters in three every round, from round 100 on and all of last night: he was
+  put back every 1.6 to 1.9 s, and never trained on what comes after two seconds of his own choices. Alone, he fell
+  after two to three.
+  NOW he is not put back. Half a metre off, his episode ends as before, and the next one begins WHERE HE IS: his body,
+  his filters and his last action stay, and motion matching begins again from his body at that very moment, in the
+  middle of the round, asked what had been asked already (`robot_stream.Stream.answerStrayed`). Only a fall, or ten
+  seconds, puts him back.
+  NOT FROM THE FIRST ROUND: one who can hardly walk learns little from the second before he falls. The share of those
+  who go on opens from none to all over the training's first hours (`robot_dynaflow_learner.GoingOn`).
+  MEASURED, from the day test's policy of round 1,440, 360 rounds more (twelve minutes), then 720; 32 characters:
+
+    told the input alone                 put back (1,440)   going on, + 360   + 720
+    the course, a fall every             2.9 s              22 s              24 s
+      the speed asked, the way asked     146 %, 6 degrees   88 %, 14          82 %, 21
+    a gentle stick, a fall every         2.2 s              34 s              86 s, 16 of 32 never down
+    shoved at 3 m/s as he runs, up       0 of 32            25                28
+    told to dance 20 s, up               0 of 32            22                29
+    following, a leader who does not wait
+    behind a gentle stick                5.4 s              12.7 s            13.7 s
+    behind a wild one                    4.1 s              6.1 s             9.2 s
+
+  Following, most of those counted as fallen stay bent over on their feet (27 of 32 behind the gentle stick): they
+  reach after a leader half a metre or more ahead. TWO MORE LEADERS ARE JUDGED SINCE: `led`, who waits for him, pulled
+  as the lab's is; and `answered` (215e455b), who begins again from his body whenever he is half a metre off - the only
+  one he is trained behind. Whichever he falls least behind is the one technique 2 should use in the lab.
+  In that test nobody was answered in the middle of a round: one who strayed was held against his old motion, metres
+  off, to the round's end. FROM THE FIRST ROUND ON it was worse than being put back, at everything, after 360 rounds.
+  ONE CAUTION: its pushes had begun again at their lightest, 1 m/s at the most where the day test had come to 2.2.
+
+  FROM NOTHING, TONIGHT'S RECIPE at round 720, about half of them going on by then, beside the day test's at 720:
+
+    told the input alone                     put back     going on     and the foot steps (4.7)
+    the course, a fall every                 2.2 s        3.9 s        3.1 s
+    a gentle stick, a fall every             2.1 s        2.9 s        2.5 s
+    shoved at 3 m/s as he runs, every        2.2 s        3.1 s        2.9 s
+    told to dance 20 s, a fall every         2.3 s        7.1 s        3.4 s
+    following
+    behind a gentle stick                    4.7 s        3.8 s        3.7 s
+    through the course                       8.7 s        5.2 s        4.6 s
+    up again from a limp fall                23 of 32     6            13
+
+  Ahead where he is alone, behind where he follows and gets up: he trains on harder moments, and is less far for it at
+  the same round. Whether that is made up for by round 1,440 and 2,160 is what the run from 16:49 is for.
+  THE FOOT THAT STEPS STAYS: trained as far, T is within 0.03 of the sliding one's and he falls as often in training;
+  the judged rows differ by what one judgement scatters, and his feet do not slide.
+
+  THE THREE LEADERS, one policy (the stepping foot's at round 720), 32 characters each, a fall every:
+
+    behind motion matching               a gentle stick     a wild one     the course
+    that goes on without him             3.7 s              2.8 s          4.6 s
+    that waits, pulled                   3.8 s              3.1 s          -
+    that begins again from him           8.3 s              7.4 s          10.2 s     (every 1.0 to 1.2 s)
+
+  Half as many falls behind the leader he is trained behind; the pull gains nothing. Read again on a policy that has
+  learned more, before the lab is told to change.
 
 ## 5. The day
 
@@ -423,19 +485,35 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     18:15   what it shows, repaired
     20:00   THE TRIAL, and the evening as above
 
+  AS IT WENT: rung 3 whole by 14:30, the day test from 14:36.
+
+    14:36   THE DAY TEST, from nothing: stopped at 15:30, round 1,449
+    15:31   nobody put back, from nothing: stopped at 15:47, worse at everything at round 360
+    15:47   nobody put back, from the day test's policy: 4.10's table; stopped at 16:19
+    16:22   TONIGHT'S RECIPE from nothing, going on over the first 45 minutes, its feet sliding: stopped at 16:49,
+            judged at round 720
+    16:49   the same with feet that step, from nothing, to about 19:10: judged every 720 rounds
+    20:00   THE TRIAL, on the night's own files; the evening as above
+
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
   training for the same state; a fallen body's get-up starts the right way up. Each with a mutation that turns it red.
 
 ## 6. Tonight's recipe
 
-Last night's (`recipes/sixteenth_night/one_policy/01_one_policy.zon`), with only this changed: the 16 takes become the
-stream, ten minutes of motion in all, no mirror (2.8); `carry_on` off; limp falls answered by 4.3; the condition 4.5;
-the judge's course, AND A MINUTE OF GENTLE STICK AND ONE OF WILD TO FOLLOW, on seeds never trained on, beside the old
-judgements, which stay so that the two nights can be read at equal rounds. Kept as they were: the
-policy's width (1,024), the flow times (35 % tracking), the rehearsal (45 %), the pushes to 5 m/s over two hours, the
-judgement every 1,440 rounds. The network and its learning are last night's: if tonight is better, it is the stream, or
-on the floor the untilted heading.
+`recipes/seventeenth_night/01_steered.zon`. Last night's (`recipes/sixteenth_night/one_policy/01_one_policy.zon`),
+with only this changed:
+
+    the motion       the stream (4.2, 4.6), 256 characters steered live, in place of 16 takes and their mirrors
+    begun fallen     on the bodies he is left on and on 256 limp falls, a fifth of the episodes, answered by 4.3
+    what he reads    the input and the path behind the body (4.5) in place of last night's orders
+    once he strays   he goes on from where he is (4.10): nobody at first, everybody after 45 minutes
+    dropped          `carry_on` and the clips' curriculum, which slots have no use for
+    judged           by the course and the other players' minutes too, on seeds never trained on (7)
+
+Kept as they were: the policy's width (1,024), the flow times (35 % tracking), the rehearsal (45 %), the pushes to
+5 m/s over two hours, the end of an episode half a metre off, the judgement every 1,440 rounds. The network and its
+learning are last night's: if tonight is better, it is the stream, the going on, or on the floor the untilted heading.
 
 ## 7. The bars, set before the run
 
@@ -456,6 +534,7 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
   A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. One judgement scatters by
   about 4 of 32, so the last three are read together.
+  THE BARS STAND ON `following`, the leader who goes on without him, whatever the two others (4.10) say.
   THE FIRST DAY TEST passes if, at round 1,440, he moves (30 % of the stream's limb speed on the input alone) and turns
   after the first change of way. If he stands there too, 2.2 is wrong, and the night takes rung 2 while I look for why.
   IT ALSO TESTS 2.8: at round 1,440 each second of his motion has been practised about 700 times. He should follow the
@@ -587,3 +666,30 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   out of the floor in nearly every frame. THE GO: Simon, 12:04, "Yes build". Bob has its own go for its six pieces since
   11:12 ("yes, build all six and push each to main"). Charlie2 has its four pieces in order. RUNG 1 CHANGED SHAPE: no
   file of its own, but rung 2's slots, longer and filled once, so that what the fallback needs is a part of the design.
+- Dec 22, 12:10 to 15:23: BUILT, rungs 2 and 3 at once: `matched_character.zig`, `robot_stream.zig`, `robot_course.zig`,
+  the slots and the answers in the fleet, the condition of 4.5 (4933834c), the recipe and its launcher. Charlie2: the
+  input's file, the stream's measures, the lab's follower. Bob: the tables, the stretches, the start from a body. THE
+  SITE published at 13:24. All three branches in main at 15:15 (83c5bab1), 805 tests passed on that tree.
+- Dec 22, 14:36 to 15:30: THE DAY TEST, 1,449 rounds from nothing, and what it said. He moved and turned as asked, so
+  2.2 was right; and alone he fell every 2 to 3.5 s, no less at round 1,440 than at 720. He was being put back on a
+  perfect pose every 1.6 s.
+- Dec 22, 15:31 to 16:20: TWO TESTS OF THAT ALONE. Nobody put back from the first round on: worse at everything after
+  360 rounds. Nobody put back from round 1,440 on: 4.10's table. So the share opens with the hours. THEN, not yet
+  measured beside the other: one who strays is answered from where he is at once (34ee8910).
+- Dec 22, 16:20 to 16:30: THE DAY TEST'S POLICY CANNOT BE TRAINED ON by a trainer built since: the joints' boxes, which
+  a pose command is a place in, are measured on the takes AND on 14 minutes of stream, so every change of the motion
+  matching moves them, and the trainer refuses. Tonight's trainer has to be kept beside its policies: without it no
+  policy of the night can be judged again or trained on. BOB'S FLOOR FIX on Geno, 4,096 answers to bodies that fall or
+  lie: no leap left, no spin; those who lie are shown 5 mm over the floor in the median, the highest tenth 11 cm over
+  it after a tenth of a second and 1 cm after half a second.
+- Dec 22, 16:30 to 16:55: ROUND 720 OF TONIGHT'S RECIPE FROM NOTHING (4.10's second table), its feet sliding; the same
+  with feet that step since 16:49. THE JUDGED MINUTES CAN BE WATCHED (3afaa5dd): `--judge-saved --course-motions=<file>`
+  writes the first 8 characters of each of the course's trials, body by body, his own beside motion matching's, with
+  what was asked of him and where he fell. A fall every so many seconds says that he falls; this is to see how.
+- Dec 22, 17:00 to 17:25: THE FOOT THAT STEPS at round 720 trains as well as the one that slid: it stays (4.10). A
+  THIRD LEADER in the judge (215e455b), who begins again from his body as training's does: at round 720 he falls half
+  as often behind it as behind the two others. THE JUDGED MINUTES, READ FOR THE FIRST TIME, by a portable trainer
+  beside the run (4 min, 19 MB): on the input alone at round 720 he does not walk yet when told to; he stands, bows
+  until he counts as fallen, and of 24 so counted on the course, the gentle stick and the shoved run 16 were up again,
+  10 of them within a second. THE STREAM's HARDEST PIECES are three ways up from the floor, lost about 100 times a minute
+  practised early on and 32 to 48 after 2,160 rounds: they come with practice, so nothing is taken out.

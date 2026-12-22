@@ -1039,6 +1039,46 @@ pub const Rehearsal = struct {
     }
 };
 
+/// GOING ON (robotgpu_plan.md v10's 4.10): a share of each window's characters are NOT PUT BACK on their reference when
+/// they stray from it (`track.Task.drift_end`, `track.Fleet.goes_on`). Their episode ends there as another's does, and
+/// the next begins where they are, with a motion that begins on their body (`Answerer`): until they fall they go on
+/// from where their own choices took them, as a player's character must. The others are put back on a perfect pose, and
+/// a policy that can hardly walk learns from that first - so the share opens as it learns.
+/// Measured Dec 22: with every one put back he lost his reference every 1.6 to 1.9 s through a whole night, and alone
+/// he fell after 2 to 3 s; with none put back from the first round on, T a decision stood at 2.3 over 300 rounds, where
+/// it rises to 2.8.
+pub const GoingOn = struct {
+    /// The share of them, once it is open. 0: every one is put back.
+    share: f32 = 0,
+    /// It opens along a straight line, from none as the training begins to all of it this many hours later. 0: open
+    /// from the first round.
+    full_hours: f32 = 0,
+
+    /// Whether character `character` goes on in window `window`, `hours` into the training, on the stream `rng`.
+    pub fn isGoingOn(
+        going_on: GoingOn,
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+        hours: f32,
+    ) bool {
+        const open_share: f32 = if (going_on.full_hours > 0) @min(hours / going_on.full_hours, 1) else 1;
+        return rng.split(window).unitFloat(f32, character) < going_on.share * open_share;
+    }
+};
+
+/// WHOEVER WRITES THE CHARACTERS' REFERENCES (`robot_stream.Stream`), asked in the middle of a window: a motion that
+/// begins on his own body, at this moment, for every character of `fleet` that has just strayed and goes on
+/// (`track.Fleet.went_on`).
+pub const Answerer = struct {
+    context: *anyopaque,
+    answerFn: *const fn (context: *anyopaque, fleet: *track.Fleet) void,
+
+    pub fn answer(answerer: Answerer, fleet: *track.Fleet) void {
+        answerer.answerFn(answerer.context, fleet);
+    }
+};
+
 /// THE LEARNER's SETTINGS (dynaflow_plan.md 5.1 to 5.6, with D4's and N4a's numbers).
 pub const Options = struct {
     /// H, the decisions a chunk chooses, and n, the chunks of a window (D4: 3 and 4).
@@ -1062,6 +1102,9 @@ pub const Options = struct {
     self_teaching: SelfTeaching = .{},
     /// REHEARSAL (`Rehearsal`, 4.11): the characters that act as a player's do. Off by default.
     rehearsal: Rehearsal = .{},
+    /// GOING ON (`GoingOn`): the characters who are not put back on their reference when they stray. Off by default;
+    /// where it is on, somebody writes them another (`Learner.answerer`).
+    going_on: GoingOn = .{},
     /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): an episode the fleet ended at its deviation end
     /// (`track.Task.drift_end`: lost, not fallen) is valued 0 past its end, in the walk and the critic's targets
     /// (`gradient.Window.keepDeviationEnds`). Off: valued as an episode cut short, the window's constant of being
@@ -1230,7 +1273,7 @@ pub fn Learner(comptime M: type) type {
         /// The learner's own streams of draws, one a kind: the window's (`dynaflow.WindowDraw`), the exploration's,
         /// the regression's rows', the shortcut's (`Shortcut`), self-teaching's (`SelfTeaching`) - each added last,
         /// so the others draw as they did.
-        const Stream = enum(u32) { window, exploration, regression, shortcut, self_teaching, rehearsal };
+        const Stream = enum(u32) { window, exploration, regression, shortcut, self_teaching, rehearsal, going_on };
 
         gpa: Allocator,
         arena_state: ArenaAllocator,
@@ -1256,6 +1299,8 @@ pub fn Learner(comptime M: type) type {
         rng: zn.Rng,
         /// The windows acted so far: the counter of each window's draws.
         window_number: u32 = 0,
+        /// Who answers the characters who stray and go on (`Options.going_on`): the caller's, given after `init`.
+        answerer: ?Answerer = null,
         /// EACH CHARACTER: the action given at its decision before (the filter's state at the decision's rate, which
         /// its next choice is blended into), whether it begins a chunk at its next decision, the chunk it plays, how
         /// many chunks it has begun in this window (its noise's counter), and this window's flow time and mask.
@@ -2118,7 +2163,13 @@ pub fn Learner(comptime M: type) type {
             };
             const window_rng: zn.Rng = self.rng.split(@backingInt(Stream.window));
             const exploration_rng: zn.Rng = self.rng.split(@backingInt(Stream.exploration)).split(self.window_number);
+            const some_go_on: bool = self.options.going_on.share > 0;
+            assertf(!some_go_on or self.answerer != null, @src(), "characters go on, and nobody answers them", .{});
+            const going_on_rng: zn.Rng = self.rng.split(@backingInt(Stream.going_on));
+            const hours: f32 = fleet.training_hours;
             for (0..characters) |character| {
+                fleet.goes_on[character] =
+                    self.options.going_on.isGoingOn(going_on_rng, self.window_number, @intCast(character), hours);
                 const draws: CharacterDraws = self.drawsOf(character);
                 self.needs_chunk[character] = true;
                 self.chunks_begun[character] = 0;
@@ -2260,6 +2311,10 @@ pub fn Learner(comptime M: type) type {
                     }
                     const chunk_over: bool = self.terms.places[character] == self.layout.decisions;
                     self.needs_chunk[character] = done or chunk_over;
+                }
+                // Who strayed and goes on (`GoingOn`) has his motion begun again on his body, before his next chunk.
+                if (self.answerer) |answerer| {
+                    answerer.answer(fleet);
                 }
             }
             return ends;

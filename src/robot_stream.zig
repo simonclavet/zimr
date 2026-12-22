@@ -601,6 +601,15 @@ pub const Mover = struct {
     }
 };
 
+/// HOW LONG A LEADER TAKES to come most of the way (all but 1/e) to a follower who is late or was shoved: long enough
+/// that the pull itself is no jolt, 0.2 m/s for a gap of 10 cm.
+pub const pull_seconds: f32 = 0.5;
+
+/// The share of the gap closed in `seconds`.
+pub fn pullShare(seconds: f32) f32 {
+    return 1 - @exp(-seconds / pull_seconds);
+}
+
 /// THE LAB's CHARACTER: a mover with a room of his own, his newest frame, and where his root was in the frames before.
 pub const Character = struct {
     gpa: Allocator,
@@ -1222,8 +1231,10 @@ pub const Stream = struct {
     /// What the turns did, counted since the counts were last taken (`takeCounts`).
     pub const TurnCounts = struct {
         turns: u32 = 0,
-        /// Characters whose motion was begun again on their body, and episodes begun on bodies that no take holds.
+        /// Characters whose motion was begun again on their body as a round began, and those who strayed in the middle
+        /// of one (`answerStrayed`); and episodes begun on bodies that no take holds.
         answered: u32 = 0,
+        answered_midway: u32 = 0,
         begun_on_bodies: u32 = 0,
         lost: u32 = 0,
     };
@@ -1327,8 +1338,9 @@ pub const Stream = struct {
             .share = 1,
             .toes = .go_along,
         });
+        const asked_frames: usize = 0;
         for (0..stream.options.shape.frameCount()) |frame| {
-            stream.playFrame(&stream.rooms[0], character, frame);
+            stream.playFrame(&stream.rooms[0], character, frame, asked_frames);
         }
     }
 
@@ -1345,21 +1357,30 @@ pub const Stream = struct {
     /// - on from there, or, where `bodies` holds one for the character, from it. `bodies` holds one for every
     /// character, or is empty: none.
     pub fn playRound(stream: *Stream, bodies: []const ?BodyState) void {
-        const count: usize = stream.clips.len;
-        var queue: track.CharacterQueue = .{ .count = count };
-        if (stream.options.io) |io| {
-            var group: Io.Group = .init;
-            for (stream.rooms) |*room| {
-                group.async(io, playFromQueue, .{ stream, &queue, room, bodies });
-            }
-            group.await(io) catch |err| {
-                assertUnreachable(@src(), "the stream's tasks were canceled: {s}", .{@errorName(err)});
-            };
-        } else {
-            stream.playFromQueue(&queue, &stream.rooms[0], bodies);
-        }
+        stream.playSlots(bodies, &.{});
         stream.countMet();
         stream.round_number += 1;
+    }
+
+    /// EVERY CHARACTER's SLOT PLAYED, on the stream's threads: the next round (`playSlot`), without `moments`; with
+    /// them, the rest of this one for those who have a body, each from his own moment, a frame of his slot.
+    fn playSlots(
+        stream: *Stream,
+        bodies: []const ?BodyState,
+        moments: []const u32,
+    ) void {
+        var queue: track.CharacterQueue = .{ .count = stream.clips.len };
+        const io: Io = stream.options.io orelse {
+            stream.playFromQueue(&queue, &stream.rooms[0], bodies, moments);
+            return;
+        };
+        var group: Io.Group = .init;
+        for (stream.rooms) |*room| {
+            group.async(io, playFromQueue, .{ stream, &queue, room, bodies, moments });
+        }
+        group.await(io) catch |err| {
+            assertUnreachable(@src(), "the stream's tasks were canceled: {s}", .{@errorName(err)});
+        };
     }
 
     fn playFromQueue(
@@ -1367,10 +1388,17 @@ pub const Stream = struct {
         queue: *track.CharacterQueue,
         room: *Room,
         bodies: []const ?BodyState,
+        moments: []const u32,
     ) void {
         while (queue.take()) |taken| {
             for (taken.first..taken.end) |character| {
-                stream.playSlot(room, character, if (bodies.len > 0) bodies[character] else null);
+                const body: ?BodyState = if (bodies.len > 0) bodies[character] else null;
+                if (moments.len == 0) {
+                    stream.playSlot(room, character, body);
+                } else if (body) |strayed| {
+                    const asked_frames: usize = stream.options.shape.frameCount();
+                    stream.playFromBody(room, character, moments[character], strayed, asked_frames);
+                }
             }
         }
     }
@@ -1386,35 +1414,58 @@ pub const Stream = struct {
         @memmove(inputs[0..kept], inputs[round_frames..][0..kept]);
         const rows: []u16 = stream.rows[character];
         @memmove(rows[0..kept], rows[round_frames..][0..kept]);
-        var frame: usize = kept;
         if (body) |state| {
-            const now: usize = SlotShape.present;
-            const pose_before: []f32 = clip.targets[(now - 1) * width ..][0..width];
-            const pose_now: []f32 = clip.targets[now * width ..][0..width];
-            const input: CharacterInput = inputs[now + 1];
-            stream.movers[character].answerBody(
-                stream.stage,
-                room,
-                state.positions,
-                state.velocities,
-                input,
-                pose_before,
-                pose_now,
-            );
-            frame = now + 1;
+            stream.playFromBody(room, character, SlotShape.present, state, kept);
+            return;
         }
-        while (frame < shape.frameCount()) : (frame += 1) {
-            stream.playFrame(room, character, frame);
+        for (kept..shape.frameCount()) |frame| {
+            stream.playFrame(room, character, frame, kept);
         }
     }
 
-    /// FRAME `frame` OF A SLOT PLAYED: asked what the player asks - kept, where he had asked already - and written.
-    fn playFrame(stream: *Stream, room: *Room, character: usize, frame: usize) void {
+    /// A SLOT PLAYED ON FROM A BODY, to its end: at frame `now` of the slot he is where `body` is, at the frame before
+    /// where it was, and he goes on from there. Its first `asked_frames` frames keep what was asked.
+    fn playFromBody(
+        stream: *Stream,
+        room: *Room,
+        character: usize,
+        now: usize,
+        body: BodyState,
+        asked_frames: usize,
+    ) void {
+        const clip: *dance.Clip = &stream.clips[character];
+        const width: usize = clip.nq;
+        const pose_before: []f32 = clip.targets[(now - 1) * width ..][0..width];
+        const pose_now: []f32 = clip.targets[now * width ..][0..width];
+        const input: CharacterInput = stream.inputs[character][now + 1];
+        stream.movers[character].answerBody(
+            stream.stage,
+            room,
+            body.positions,
+            body.velocities,
+            input,
+            pose_before,
+            pose_now,
+        );
+        for (now + 1..stream.options.shape.frameCount()) |frame| {
+            stream.playFrame(room, character, frame, asked_frames);
+        }
+    }
+
+    /// FRAME `frame` OF A SLOT PLAYED: asked what the player asks - or, among the slot's first `asked_frames`, what he
+    /// had asked already - and written.
+    fn playFrame(
+        stream: *Stream,
+        room: *Room,
+        character: usize,
+        frame: usize,
+        asked_frames: usize,
+    ) void {
         const settings: PlayerSettings = stream.options.player;
         const stage: *const GenoMotions = stream.stage;
         const mover: *Mover = &stream.movers[character];
         const player: *Player = &stream.players[character];
-        const is_new: bool = frame >= stream.options.shape.keptFrames() or stream.round_number == 0;
+        const is_new: bool = frame >= asked_frames;
         const is_first_asked: usize = SlotShape.present + 1;
         const may_change: bool = frame % settings.chunk_frames == is_first_asked % settings.chunk_frames;
         if (is_new and may_change) {
@@ -1430,7 +1481,12 @@ pub const Stream = struct {
         if (is_new) {
             player.count(mover.matched.doing);
         }
-        stream.rows[character][frame] = @intCast(player.rowOf(stream.book.rows, mover));
+        // A travel asked before keeps the row it was asked as: the player may be on another errand by now.
+        const row: *u16 = &stream.rows[character][frame];
+        const keeps_its_row: bool = !is_new and mover.matched.doing == .travelling and row.* < Rows.travels;
+        if (!keeps_its_row) {
+            row.* = @intCast(player.rowOf(stream.book.rows, mover));
+        }
     }
 
     /// The round's frames counted as met, each in its row; and the book folded.
@@ -1501,6 +1557,31 @@ pub const Stream = struct {
         stream.playRound(stream.bodies);
         @memset(stream.bodies, null);
         fleet.turnSlotsOver();
+    }
+
+    /// WHOEVER STRAYED AT THE DECISION JUST TAKEN AND GOES ON (`track.Fleet.went_on`) IS ANSWERED, in the middle of a
+    /// round: the rest of his slot is played again from his body, from the moment his clock stands at. What was asked
+    /// stays asked, and the frames before that moment stay as they were.
+    pub fn answerStrayed(stream: *Stream, fleet: *track.Fleet) void {
+        var answered: u32 = 0;
+        for (stream.bodies, fleet.went_on, fleet.data) |*body, went_on, *data| {
+            body.* = if (went_on)
+                .{ .positions = data.joint_positions, .velocities = data.joint_velocities }
+            else
+                null;
+            answered += @intFromBool(went_on);
+        }
+        if (answered == 0) {
+            return;
+        }
+        stream.playSlots(stream.bodies, fleet.frame);
+        @memset(stream.bodies, null);
+        for (fleet.went_on, fleet.clip_of) |went_on, clip_index| {
+            if (went_on) {
+                fleet.refreshClipRoots(clip_index);
+            }
+        }
+        stream.turned.answered_midway += answered;
     }
 
     /// WHETHER A BODY IS STILL BESIDE THE MOTION IT IS HELD AGAINST, whose pose now is `reference`: its root no more
@@ -1765,11 +1846,11 @@ test "robot_stream: a take's lifts are never under what a frame needs, change sl
 
 /// Geno, and the repository's own captures as his motions: a walk and a run, one visit to the floor - down on his back
 /// and up again - and five seconds of a dance.
-const TestStage = struct {
+pub const TestStage = struct {
     imported: robot_mjcf.Imported,
     stage: GenoMotions,
 
-    fn init(gpa: Allocator) !*TestStage {
+    pub fn init(gpa: Allocator) !*TestStage {
         const made: *TestStage = try gpa.create(TestStage);
         errdefer gpa.destroy(made);
         made.* = .{ .imported = undefined, .stage = undefined };
@@ -1793,7 +1874,7 @@ const TestStage = struct {
         return made;
     }
 
-    fn deinit(made: *TestStage, gpa: Allocator) void {
+    pub fn deinit(made: *TestStage, gpa: Allocator) void {
         made.stage.deinit();
         made.imported.deinit();
         gpa.destroy(made);
@@ -2271,6 +2352,106 @@ fn readTakeFrame(
     defer probe.deinit();
     @memcpy(probe.joint_positions, out_coordinates);
     out_coordinates[2] += liftNeeded(stage.model, &probe);
+}
+
+test "robot_stream: who strays in the middle of a round goes on from his body there and then, asked as before" {
+    // Four characters, a deviation end of half a metre, the first two to go on when they stray. After four decisions
+    // the first and the third are shifted 60 cm aside, and the second is tipped over. At the next decision all three
+    // have lost their reference. The third is put back on his, and so is the second, who fell. The first is where he
+    // was, and the rest of his slot is played again from there: the frames he has left behind stay, and so does all
+    // that was asked. Nothing changes in the other three slots. A decision later he is beside his reference.
+    const gpa: Allocator = testing_allocator;
+    var made: *TestStage = try .init(gpa);
+    defer made.deinit(gpa);
+    const model: *rbt.Model = &made.imported.model;
+    const characters: usize = 4;
+    var stream: *Stream = try .init(gpa, &made.stage, .{
+        .characters = characters,
+        .body_starts = .{ .share = 0 },
+    });
+    defer stream.deinit();
+    const width: usize = made.stage.coordinateCount();
+    const slot_length: usize = stream.options.shape.frameCount() * width;
+    const clips: []*const dance.Clip = try stream.clipPointers(gpa);
+    defer gpa.free(clips);
+    var task: track.Task = geno.tracking_task;
+    task.termination_rule = .super_mimic_fall;
+    task.termination.grace_steps = 0;
+    task.drift_end = 0.5;
+    const fleet: *track.Fleet = try .init(gpa, model, clips, .{
+        .envs = characters,
+        .capacity = 4,
+        .decide_every = 2,
+        .limb_stiffness = true,
+        .command = .pose,
+        .task = task,
+        .body_names = made.imported.names,
+        .clip_assignment = .by_character,
+        .slots = true,
+    });
+    defer fleet.deinit();
+    // Each holds the pose he began in.
+    const actions: []f32 = try gpa.dupe(f32, fleet.previous_actions);
+    defer gpa.free(actions);
+    @memcpy(fleet.goes_on, &[characters]bool{ true, true, false, false });
+    for (0..4) |_| {
+        _ = fleet.step(actions);
+        stream.answerStrayed(fleet);
+    }
+    try expectEqual(@as(usize, 0), fleet.slotLosses().len);
+    const tip: []f32 = try gpa.alloc(f32, model.dof_count);
+    defer gpa.free(tip);
+    @memset(tip, 0);
+    tip[3] = 0.5 * pi;
+    rbt.integratePos(model, fleet.data[1].joint_positions, tip, 1);
+    fleet.data[0].joint_positions[0] += 0.6;
+    fleet.data[2].joint_positions[0] += 0.6;
+    for (fleet.data[0..3]) |*moved| {
+        rbt.forward(model, moved);
+    }
+    const slots_before: []f32 = try gpa.alloc(f32, characters * slot_length);
+    defer gpa.free(slots_before);
+    for (stream.clips, 0..) |clip, character| {
+        @memcpy(slots_before[character * slot_length ..][0..slot_length], clip.targets);
+    }
+    const asked: []CharacterInput = try gpa.dupe(CharacterInput, stream.inputs[0]);
+    defer gpa.free(asked);
+
+    _ = fleet.step(actions);
+    try expectEqualSlices(bool, &.{ true, true, true, false }, fleet.dones);
+    try expect(fleet.fallen[1]);
+    try expectEqualSlices(bool, &.{ true, false, false, false }, fleet.went_on);
+    for ([_]usize{ 1, 2 }) |put_back| {
+        const his_reference: []const f32 = stream.clips[put_back].pose(fleet.frame[put_back]);
+        try expect(@abs(fleet.data[put_back].joint_positions[0] - his_reference[0]) < 0.01);
+    }
+    const now: usize = fleet.frame[0];
+    try expectEqual(SlotShape.present + 10, now);
+    stream.answerStrayed(fleet);
+
+    const slot: dance.Clip = stream.clips[0];
+    const body: []const f32 = fleet.data[0].joint_positions;
+    try expectEqualSlices(f32, body, slot.pose(now));
+    try expectEqualSlices(f32, slots_before[0 .. (now - 1) * width], slot.targets[0 .. (now - 1) * width]);
+    const shifted_by: f32 = body[0] - slots_before[now * width];
+    try expect(shifted_by > 0.5);
+    for (asked, stream.inputs[0]) |was, is| {
+        try expect(std.meta.eql(was, is));
+    }
+    for (stream.clips[1..], 1..) |clip, character| {
+        try expectEqualSlices(f32, slots_before[character * slot_length ..][0..slot_length], clip.targets);
+    }
+    // The fleet has read the slot's roots again.
+    const root_now: Vec = fleet.clip_roots[fleet.clip_root_starts[0] + now].pos;
+    try expectApproxEqAbs(body[0], root_now[0], 1.0e-4);
+    _ = fleet.step(actions);
+    try expect(!fleet.dones[0] and !fleet.went_on[0]);
+    const reference_now: []const f32 = slot.pose(fleet.frame[0]);
+    const apart: f32 = body[0] - reference_now[0];
+    report.print("\n  shifted by {d:.2} m, and {d:.3} m from his reference a decision later\n", .{ shifted_by, apart });
+    try expect(@abs(apart) < 0.1);
+    const counts: Stream.TurnCounts = stream.takeCounts();
+    try expect(std.meta.eql(Stream.TurnCounts{ .answered_midway = 1 }, counts));
 }
 
 test "robot_stream: turned over under a fleet - each goes on, from his body where he is told nothing" {
