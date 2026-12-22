@@ -3831,6 +3831,9 @@ const Gap = struct {
     rate: Vec = splat(0),
 };
 
+/// How fast the floor pushes a character up out of it, in m/s (`ClosingGap.heldUpBy`).
+const floor_push_speed: f32 = 0.5;
+
 /// How long the speeds of a body that a character is put on last, at most (`ClosingGap`).
 const most_speed_seconds: f32 = 0.2;
 
@@ -3860,9 +3863,10 @@ fn lowestJoint(positions: []const Vec) f32 {
 /// starts with the body's own speeds and no jump of acceleration, and at T it is nothing. A critically damped spring
 /// would be at its hardest at once: one that closes in 0.1 s takes a fifth of the gap in the first sixtieth.
 ///
-/// THE FLOOR STOPS A BODY THAT FALLS: while the gap closes no joint is shown under it, or under the lowest one of the
-/// body or of the played motion where that is lower still - all of the character is held up by as much. Fallen at 3 m/s
-/// it would else go on for a moment, 18 cm into the floor.
+/// THE FLOOR STOPS A BODY THAT FALLS (`heldUpBy`): while the gap closes no joint is shown under it, or under the lowest
+/// one of the body or of the played motion where that is lower still - all of the character is held up by as much.
+/// Fallen at 3 m/s it would else go on for a moment, 18 cm into the floor. But the floor does not throw him up: a limb
+/// that only swings through it is let through.
 const ClosingGap = struct {
     /// Each joint's rotation, in its parent's frame, the root's in the anchor's. The caller's memory, as the pose's is.
     joints: []Gap,
@@ -3873,6 +3877,9 @@ const ClosingGap = struct {
     legs: [2][3]Vec = @splat(@splat(splat(0))),
     /// How high the body's lowest joint was.
     lowest_at_first: f32 = 0,
+    /// How far all of him is held up now, and how high his root would be if he were not.
+    held_up_by: f32 = 0,
+    root_height: f32 = 0,
     /// What the body had of speed over the floor, and of turning, that the take has not: the anchor takes it over. A
     /// body that was shoved goes on and slows, where a gap that closes would pull it back; in the world, so that one
     /// that spins goes on the way it was shoved.
@@ -3907,6 +3914,27 @@ const ClosingGap = struct {
     /// What is left of `gap`.
     fn left(closing: ClosingGap, gap: Gap) Vec {
         return gap.width * splat(closing.widthShare()) + gap.rate * splat(closing.seconds * closing.speedShare());
+    }
+
+    /// How far the floor holds him up after a step of `dt` seconds that has brought his root to `root_height` and his
+    /// lowest joint `under_the_floor`. It takes hold as fast as the root comes down and lets go as fast as that comes
+    /// up by itself: he stays where he fell. Beyond that it moves him at `floor_push_speed` at most, both ways - but
+    /// for what must be gone when the gap has closed.
+    fn heldUpBy(
+        closing: *ClosingGap,
+        under_the_floor: f32,
+        root_height: f32,
+        dt: f32,
+    ) f32 {
+        const root_rises_by: f32 = root_height - closing.root_height;
+        const most_push: f32 = floor_push_speed * dt;
+        const seconds_left: f32 = closing.closing_seconds - closing.seconds;
+        const let_go_by: f32 = @max(most_push, closing.held_up_by * dt / seconds_left);
+        const least: f32 = closing.held_up_by - @max(root_rises_by, 0) - let_go_by;
+        const most: f32 = closing.held_up_by + @max(-root_rises_by, 0) + most_push;
+        closing.held_up_by = clamp(under_the_floor, least, most);
+        closing.root_height = root_height;
+        return closing.held_up_by;
     }
 };
 
@@ -4246,9 +4274,8 @@ pub const Controller = struct {
         const height_rate: f32 = (height_next - height) * per_second;
         controller.closing.root = .{ .width = vec(0, height, 0), .rate = vec(0, height_rate, 0) };
         controller.dragged_root_position = row.vector(root_column);
-        // the body's own pose is held up by nothing: how low it is is read off it
-        controller.closing.lowest_at_first = -floatMax(f32);
-        const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs);
+        controller.closing.root_height = body.now.root_position[1];
+        const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs, 0);
         controller.closing.lowest_at_first = lowestJoint(controller.global_positions);
 
         // 4. THE TOES, put down where the body has them, and their speeds.
@@ -4325,11 +4352,12 @@ pub const Controller = struct {
 
     /// THE POSE BEFORE THE LEG IK, in the anchor's frame: the dragged one, whose axes are only here made rotations;
     /// then, over it, what is left of the gap to a body, held up by the floor (`ClosingGap`). Every joint's place with
-    /// it, and the toes' (`toes_before_ik`). Returns how far the gap moves each toe.
+    /// it, and the toes' (`toes_before_ik`), after a step of `dt` seconds. Returns how far the gap moves each toe.
     fn poseFromAnchor(
         controller: *Controller,
         skeleton: character_flow.Skeleton,
         legs: [2]LegJoints,
+        dt: f32,
     ) [2]Vec {
         for (controller.local_rotations, controller.dragged_rotations) |*rotation, dragged| {
             rotation.* = fromTwoAxis(dragged);
@@ -4341,7 +4369,7 @@ pub const Controller = struct {
             toe_before_ik.* = controller.global_positions[leg.toe];
         }
         var toe_moves: [2]Vec = @splat(splat(0));
-        const closing: ClosingGap = controller.closing;
+        const closing: *ClosingGap = &controller.closing;
         if (closing.isOpen()) {
             const the_floor: f32 = @min(0, closing.lowest_at_first, lowestJoint(controller.global_positions));
             for (controller.local_rotations, closing.joints) |*rotation, gap| {
@@ -4349,7 +4377,8 @@ pub const Controller = struct {
             }
             controller.local_positions[0] += closing.left(closing.root);
             controller.placeJoints(skeleton);
-            const held_up_by: f32 = @max(0, the_floor - lowestJoint(controller.global_positions));
+            const under_the_floor: f32 = @max(0, the_floor - lowestJoint(controller.global_positions));
+            const held_up_by: f32 = closing.heldUpBy(under_the_floor, controller.local_positions[0][1], dt);
             controller.local_positions[0][1] += held_up_by;
             for (controller.global_positions) |*position| {
                 position.*[1] += held_up_by;
@@ -4858,7 +4887,7 @@ pub const Controller = struct {
         controller.anchor_yaw = wrapAngleRad(controller.anchor_yaw + yaw_rate * dt);
         controller.closing.seconds += dt;
         const legs: [2]LegJoints = takes[0].roles.legs;
-        const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs);
+        const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs, dt);
 
         // 9 to 11. THE VIRTUAL TOES, in the world: put down at first where the blend has the toes, then moved after
         // them (`moveVirtualToes`) - or, in a stretch, on their way to their free places (`playStretch`).
@@ -8779,7 +8808,7 @@ test "a body upside down to the frame it is put on rolls over as it closes, and 
     try expect(@abs(spun) < 0.05);
 }
 
-test "a body that falls, however fast, is stopped by the floor, and one that lies there is not lifted off it (4.8)" {
+test "a body that falls, however fast, is stopped by the floor and stays there: it is not lifted off it (4.8)" {
     const gpa: Allocator = testing_allocator;
     var bodies: TestBodyTakes = try .init(gpa);
     defer bodies.deinit(gpa);
@@ -8787,6 +8816,9 @@ test "a body that falls, however fast, is stopped by the floor, and one that lie
     var controller: Controller = try .init(gpa, database, .{});
     defer controller.deinit(gpa);
     const dt: f32 = 1.0 / 60.0;
+    const fall: character_flow.Take = bodies.takes[TestBodyTakes.fall];
+    var deepest: f32 = 0;
+    var highest_lying: f32 = 0;
     // going down, and lying; at the take's own speed and up to 3 m/s faster; and on down, or up and walking
     for ([_]usize{ 80, 110, 140, 400 }) |frame| {
         const on_down: BodyStart = .{ .stretch = .{
@@ -8796,27 +8828,98 @@ test "a body that falls, however fast, is stopped by the floor, and one that lie
             .at_the_end = .hold,
         } };
         const up: BodyStart = .{ .frame = .{ .take = TestBodyTakes.walk, .frame = 900 } };
-        for ([_]BodyStart{ on_down, up }) |start| {
+        for ([_]BodyStart{ on_down, up }, [_]f32{ 0.5, 1 }) |start, closing_seconds| {
             for ([_]f32{ 0, 1, 3 }) |faster_by| {
-                var test_body: TestBody = .ofTake(bodies.takes[TestBodyTakes.fall], frame, 0, splat(0));
+                var test_body: TestBody = .ofTake(fall, frame, 0, splat(0));
                 test_body.root_before[1] += faster_by * dt;
-                controller.startFromBody(database, test_body.body(), start, 0.5);
+                controller.startFromBody(database, test_body.body(), start, closing_seconds);
                 controller.search_timer_seconds = floatMax(f32);
                 const lowest_at_first: f32 = lowestJoint(controller.global_positions);
-                for (0..40) |_| {
-                    const hips_before: f32 = controller.global_positions[0][1];
+                for (1..70) |step_index| {
                     controller.step(database, &bodies.heap, .{}, dt);
-                    // the take's own lowest joint goes a millimetre under the floor, the end of a foot that the leg IK
-                    // turns three
-                    try expect(lowestJoint(controller.global_positions) > @min(lowest_at_first, 0) - 0.005);
-                    const lies_still: bool = frame == 400 and faster_by == 0 and start == .stretch;
-                    if (lies_still) {
-                        try expect(@abs(controller.global_positions[0][1] - hips_before) < 0.003);
+                    const lowest_now: f32 = lowestJoint(controller.global_positions);
+                    deepest = @max(deepest, @min(lowest_at_first, 0) - lowest_now);
+                    const lies_there: bool = frame == 400 and start == .stretch;
+                    if (lies_there) {
+                        const hips_in_take: Vec = fall.local_positions[fall.at(frame + 10 + step_index, 0)];
+                        highest_lying = @max(highest_lying, controller.global_positions[0][1] - hips_in_take[1]);
                     }
                 }
             }
         }
     }
+    report.print("a fall, up to 3 m/s too fast: {d:.4} m into the floor at most, one who lies lifted {d:.4} m\n", .{
+        deepest,
+        highest_lying,
+    });
+    // the end of a foot that swings through it as he gets up
+    try expect(deepest < 0.015);
+    try expect(highest_lying < 0.01);
+    // one who is a metre under it, hips and all, is at first where he is
+    const sunk: TestBody = .ofTake(fall, 400, 0, vec(0, -1, 0));
+    const lying_on: BodyStart = .{ .frame = .{ .take = TestBodyTakes.fall, .frame = 400 } };
+    controller.startFromBody(database, sunk.body(), lying_on, 0.5);
+    try expectApproxEqAbs(sunk.root_now[1], controller.global_positions[0][1], 1e-5);
+}
+
+test "a limb that swings into the floor is let through it: all of him is not thrown up for it (4.8)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    // somebody who lies, one leg after the other turning at the hip at 10 rad/s, every way
+    const own: TakeFrame = .{ .take = TestBodyTakes.fall, .frame = 400 };
+    const start: BodyStart = .{ .stretch = .{
+        .take = own.take,
+        .first_frame = own.frame,
+        .last_frame = own.frame + 100,
+        .at_the_end = .hold,
+    } };
+    const lying: TestBody = .ofTake(bodies.takes[own.take], own.frame, 0, splat(0));
+    controller.startFromBody(database, lying.body(), start, 0.4);
+    const lowest_lying: f32 = lowestJoint(controller.global_positions);
+    var deepest: f32 = 0;
+    // his hips' largest move in a step while a gap of 0.4 s closes, and in the step that ends one of 0.2 s
+    var fastest: f32 = 0;
+    var fastest_at_the_end: f32 = 0;
+    for (legs) |leg| {
+        for ([_]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) }) |axis| {
+            for ([_]f32{ 10, -10 }) |rate| {
+                for ([_]f32{ 0.4, 0.2 }) |closing_seconds| {
+                    var test_body: TestBody = lying;
+                    test_body.before[leg.thigh] = turnedBy(axis * splat(-rate * dt), lying.now[leg.thigh]);
+                    controller.startFromBody(database, test_body.body(), start, closing_seconds);
+                    for (0..30) |_| {
+                        const hips_before: f32 = controller.global_positions[0][1];
+                        const was_open: bool = controller.closing.isOpen();
+                        controller.step(database, &bodies.heap, .{}, dt);
+                        const hips_speed: f32 = @abs(controller.global_positions[0][1] - hips_before) / dt;
+                        deepest = @max(deepest, lowest_lying - lowestJoint(controller.global_positions));
+                        const has_closed: bool = was_open and !controller.closing.isOpen();
+                        if (has_closed) {
+                            fastest_at_the_end = @max(fastest_at_the_end, hips_speed);
+                        }
+                        if (closing_seconds == 0.4) {
+                            fastest = @max(fastest, hips_speed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report.print("a leg whipped, lying: {d:.3} m into the floor, the hips at {d:.2} m/s, {d:.2} at the end\n", .{
+        deepest,
+        fastest,
+        fastest_at_the_end,
+    });
+    try expect(deepest > 0.05);
+    // the push, and how the one who lies breathes; and nothing of it is left to be let go at once
+    try expect(fastest < floor_push_speed + 0.1);
+    try expect(fastest_at_the_end < 0.1);
 }
 
 test "the feet of a body taken over: one that stands stays where it stands, one in a step goes on and lands (4.8)" {
