@@ -4458,21 +4458,31 @@ const ZimrWgpu = struct {
         // What the asking needs, as one object: the bridge's `new` and `call` carry few arguments.
         const asked: Value = global().get("Object").new(.{});
         asked.set("device", g.boot.gpu_device);
+        asked.set("adapter", g.boot.gpu_adapter);
         asked.set("desc", desc);
         asked.set("objects", g.wgpu.objects);
         asked.set("id", Value{ .h = js_num(@floatFromInt(id)) });
         asked.set("pending", pending);
         const ask_in_background: Value = global().get("Function").new(.{
             str("asked"),
-            str("var pending=asked.pending,objects=asked.objects,id=asked.id,desc=asked.desc;" ++
+            str("var pending=asked.pending,objects=asked.objects,id=asked.id,desc=asked.desc,dev=asked.device;" ++
                 "pending.zimrPipelineState=0;" ++
                 "var started=performance.now();" ++
-                "asked.device.createComputePipelineAsync(desc).then(function(pipeline){" ++
+                "dev.createComputePipelineAsync(desc).then(function(pipeline){" ++
                 "pipeline.zimrPipelineMs=performance.now()-started;" ++
                 "if(objects.has(id)){objects.set(id,pipeline);}" ++
                 "},function(reason){" ++
                 "pending.zimrPipelineState=2;" ++
-                "console.error('zimr: compute pipeline '+desc.label+' was refused: '+reason);});"),
+                "var kind=(reason&&reason.reason)?(' ['+reason.reason+']'):'';" ++
+                "var detail=(reason&&reason.message)?reason.message:String(reason);" ++
+                "var ai=asked.adapter&&asked.adapter.info;" ++
+                "var gpu=ai?(' gpu='+[ai.vendor,ai.architecture,ai.device,ai.description]" ++
+                ".filter(Boolean).join('/')):'';" ++
+                "var lim=dev&&dev.limits?(' maxStorage='+dev.limits.maxStorageBuffersPerShaderStage+" ++
+                "' maxWgMem='+dev.limits.maxComputeWorkgroupStorageSize):'';" ++
+                "var msg='zimr: compute pipeline \"'+desc.label+'\" was refused'+kind+gpu+lim+':\\n'+detail;" ++
+                "console.error(msg);" ++
+                "if(window.__wzFail){window.__wzFail(msg);}});"),
         });
         _ = ask_in_background.call("call", .{ global(), asked });
         return @floatFromInt(id);
