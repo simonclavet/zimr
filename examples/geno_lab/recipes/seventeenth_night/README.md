@@ -72,5 +72,7 @@ on `following`, whose leader does not wait.
 3. The pushes (`grep "push top" console.txt`): how far the top opened, how many watched ones he came back from.
 4. The old judgements, for the nights side by side at equal rounds: `generated from`, `GET-UPS FROM NOISE`, `FROM LIMP
    FALLS`, `STEERED FROM NOISE`.
-5. The page: `geno_trainer --judge-saved --policy=<chunk_policy.znet>
-   --player=assets/policies/geno_policy_steered.znet`.
+5. The page: `geno_trainer_n17 --judge-saved --policy=<chunk_policy.znet>
+   --player=assets/policies/geno_policy_steered.znet`. WITH THE NIGHT'S OWN TRAINER, which stays beside its queue: a
+   pose command is a place in the joints' boxes, those are measured on 14 minutes of stream too, and a trainer built
+   after any change of the motion matching measures others and refuses the night's policies.
