@@ -21,6 +21,7 @@ pub const world_sim = @import("world_sim.zig");
 pub const net_protocol = @import("net_protocol.zig");
 pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
+pub const cubyz_compute = @import("cubyz_compute.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -427,11 +428,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const z = @import("zimr");
     const zm = @import("zm");
     const game_ui = @import("game_ui.zig");
+    const renderer = @import("renderer.zig");
     const menu_bg_io = @import("cubyz_menu_bg_io");
     const trivial_vs_io = @import("cubyz_trivial_vs_io");
     const menu_bg_wgsl = @embedFile("menu_background_fs.wgsl");
     const trivial_vs_wgsl = @embedFile("trivial_vs.wgsl");
     const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
+
+    const Vec2 = zm.Vec2;
+    const _f64 = zm._f64;
+    const clamp = zm.clamp;
 
     pub const AppState = struct {
         gpa: Allocator,
@@ -439,42 +445,164 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         ui_host: z.UiHost,
         skin_atlas: game_ui.UiSkinAtlas,
         menu_bg_shader: z.shader.LoadedShader(menu_bg_io),
+        world_renderer: renderer.WorldRenderer,
         ui_state: game_ui.UiState,
         caps: z.wgpu.DeviceCapabilities,
         session: ?ServerSession = null,
+        mesh_storage: ?meshing.MeshStorage = null,
+        phys_world: ?physics.VoxelPhysicsWorld = null,
+        target_block: ?physics.BlockRayTarget = null,
         sim_accum_sec: f32 = 0.0,
+        phys_accum_sec: f32 = 0.0,
+        stream_cursor: usize = 0,
         regions_saved_total: usize = 0,
         last_net_handshake_ok: bool = false,
         last_net_encrypted_bytes: u64 = 0,
         smoothed_fps: f32 = 60.0,
         smoothed_frame_ms: f32 = 16.67,
+        frame_counter: u32 = 0,
     };
 
-    fn deinitState(gpa: Allocator, s: *AppState) void {
+    fn tearDownActiveWorld(s: *AppState) void {
+        if (s.phys_world) |*pw| {
+            pw.deinit();
+            s.phys_world = null;
+        }
+        if (s.mesh_storage) |*ms| {
+            ms.deinit();
+            s.mesh_storage = null;
+        }
+        s.world_renderer.clearChunks();
         if (s.session) |*active| {
             active.deinit();
             s.session = null;
         }
+        s.target_block = null;
+        s.sim_accum_sec = 0.0;
+        s.phys_accum_sec = 0.0;
+    }
+
+    fn deinitState(gpa: Allocator, s: *AppState) void {
+        tearDownActiveWorld(s);
+        s.world_renderer.deinit();
         s.menu_bg_shader.deinit();
         s.skin_atlas.deinit();
         s.ui_host.deinit();
         z.unloadFont(gpa, s.font);
     }
 
-    fn launchSelectedWorld(s: *AppState, world_index: usize) void {
+    fn findDrySpawnLocation(gen: *const terrain.TerrainGenerator) [2]i32 {
+        var fallback_dry: ?[2]i32 = null;
+        var ring: i32 = 0;
+        while (ring <= 28) : (ring += 1) {
+            const step: i32 = 16;
+            var dy: i32 = -ring;
+            while (dy <= ring) : (dy += 1) {
+                var dx: i32 = -ring;
+                while (dx <= ring) : (dx += 1) {
+                    const on_ring: bool = @abs(dx) == ring or @abs(dy) == ring;
+                    if (!on_ring) {
+                        continue;
+                    }
+                    const wx: i32 = dx * step;
+                    const wy: i32 = dy * step;
+                    const sample: terrain.ColumnSample = gen.sampleColumn(wx, wy);
+                    const is_scenic_land: bool = (sample.biome.kind == .forest or sample.biome.kind == .plains) and
+                        sample.surface_height >= gen.sea_level_z + 6;
+                    if (is_scenic_land) {
+                        return .{ wx, wy };
+                    }
+                    const is_dry_land: bool = sample.biome.kind != .ocean and
+                        sample.surface_height >= gen.sea_level_z + 4;
+                    if (fallback_dry == null and is_dry_land) {
+                        fallback_dry = .{ wx, wy };
+                    }
+                }
+            }
+        }
+        return fallback_dry orelse .{ 0, 0 };
+    }
+
+    fn generateSpawnRing(
+        active: *ServerSession,
+        center_cx: i32,
+        center_cy: i32,
+        center_cz: i32,
+        radius_xy: i32,
+    ) void {
+        var dz: i32 = -1;
+        while (dz <= 1) : (dz += 1) {
+            var dy: i32 = -radius_xy;
+            while (dy <= radius_xy) : (dy += 1) {
+                var dx: i32 = -radius_xy;
+                while (dx <= radius_xy) : (dx += 1) {
+                    _ = active.world.getOrGenerateChunk(&active.vfs, .{
+                        .world_x = (center_cx + dx) * voxel.chunk_size,
+                        .world_y = (center_cy + dy) * voxel.chunk_size,
+                        .world_z = (center_cz + dz) * voxel.chunk_size,
+                        .voxel_size = 1,
+                    }) catch |err| {
+                        std.log.warn("cubyz spawn chunk gen failed: {s}", .{@errorName(err)});
+                    };
+                }
+            }
+        }
+    }
+
+    /// Lazily stream up to `max_new_chunks` missing chunks around the player's current chunk so
+    /// walking across infinite terrain keeps framerate smooth without generation hitches.
+    fn streamChunksAroundPlayer(
+        active: *ServerSession,
+        meshes: *meshing.MeshStorage,
+        pw: *const physics.VoxelPhysicsWorld,
+        radius_xy: i32,
+        max_new_chunks: usize,
+    ) void {
+        const wpos: [3]f64 = pw.worldPositionF64();
+        const px: i32 = @floor(wpos[0]);
+        const py: i32 = @floor(wpos[1]);
+        const pz: i32 = @floor(wpos[2]);
+        const pcx: i32 = @divFloor(px, voxel.chunk_size);
+        const pcy: i32 = @divFloor(py, voxel.chunk_size);
+        const pcz: i32 = @divFloor(pz, voxel.chunk_size);
+
+        var generated: usize = 0;
+        var dz: i32 = -1;
+        while (dz <= 1 and generated < max_new_chunks) : (dz += 1) {
+            var dy: i32 = -radius_xy;
+            while (dy <= radius_xy and generated < max_new_chunks) : (dy += 1) {
+                var dx: i32 = -radius_xy;
+                while (dx <= radius_xy and generated < max_new_chunks) : (dx += 1) {
+                    const pos: voxel.ChunkPosition = .{
+                        .world_x = (pcx + dx) * voxel.chunk_size,
+                        .world_y = (pcy + dy) * voxel.chunk_size,
+                        .world_z = (pcz + dz) * voxel.chunk_size,
+                        .voxel_size = 1,
+                    };
+                    if (active.world.loaded_chunks.get(pos) == null) {
+                        _ = active.world.getOrGenerateChunk(&active.vfs, pos) catch continue;
+                        _ = meshes.rebuildChunk(&active.world, pos) catch |err| blk: {
+                            std.log.warn("cubyz stream mesh rebuild failed: {s}", .{@errorName(err)});
+                            break :blk null;
+                        };
+                        generated += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn launchSelectedWorld(f: *z.Frame, s: *AppState, world_index: usize) void {
         if (world_index >= s.ui_state.world_count) {
             return;
         }
-        if (s.session) |*existing| {
-            existing.deinit();
-            s.session = null;
-        }
+        tearDownActiveWorld(s);
         const summary: *game_ui.WorldSummary = &s.ui_state.worlds[world_index];
         var new_session: ServerSession = ServerSession.init(s.gpa, null, .{
             .world_name = summary.nameSlice(),
             .world_seed = summary.seed,
             .save_dir = null,
-            .spawn_radius_chunks = 1,
+            .spawn_radius_chunks = 2,
         }) catch {
             s.ui_state.pushToast("#ff8474Failed to initialize world session##", .{
                 .r = 228,
@@ -496,32 +624,49 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             game_ui.populateStarterInventory(inv, &new_session.assets.items_reg);
         }
 
-        // Generate the immediate spawn column so biome/chunk telemetry is live on frame 1.
-        _ = new_session.world.getOrGenerateChunk(&new_session.vfs, .{
-            .world_x = 0,
-            .world_y = 0,
-            .world_z = 0,
-            .voxel_size = 1,
-        }) catch {
-            s.ui_state.pushToast("#ff8474Spawn chunk generation failed##", .{
-                .r = 228,
-                .g = 76,
-                .b = 72,
-                .a = 255,
-            });
-        };
+        // Locate scenic dry land near the origin and generate a spawn ring around it.
+        const dry_xy: [2]i32 = findDrySpawnLocation(&new_session.world.terrain_generator);
+        const col_z: i32 = new_session.world.terrain_generator.sampleColumn(dry_xy[0], dry_xy[1]).surface_height;
+        const spawn_cx: i32 = @divFloor(dry_xy[0], voxel.chunk_size);
+        const spawn_cy: i32 = @divFloor(dry_xy[1], voxel.chunk_size);
+        const spawn_cz: i32 = @divFloor(col_z, voxel.chunk_size);
+        const initial_radius: i32 = if (comptime z.host.kind == .headless) 2 else 2;
+        generateSpawnRing(&new_session, spawn_cx, spawn_cy, spawn_cz, initial_radius);
         summary.chunks_generated = new_session.world.total_chunks_generated;
 
+        var meshes: meshing.MeshStorage = meshing.MeshStorage.init(s.gpa) catch {
+            new_session.deinit();
+            return;
+        };
+        _ = meshes.syncMissingChunks(&new_session.world) catch 0;
+
+        const spawn_z: f64 = _f64(@max(col_z + 3, new_session.world.terrain_generator.sea_level_z + 3));
+        const spawn_pos: [3]f64 = .{ _f64(dry_xy[0]) + 0.5, _f64(dry_xy[1]) + 0.5, spawn_z };
+        player.position = .{ @floatCast(spawn_pos[0]), @floatCast(spawn_pos[1]), @floatCast(spawn_pos[2]) };
+
         s.session = new_session;
+        s.mesh_storage = meshes;
+        const active_world: *const world_sim.ServerWorld = &s.session.?.world;
+        s.phys_world = physics.VoxelPhysicsWorld.init(s.gpa, active_world, spawn_pos) catch null;
+        if (s.phys_world) |*pw| {
+            pw.bindQueryPointers(active_world);
+            // Pitch slightly downward so the spawn panorama frames terrain, trees, and horizon immediately.
+            pw.pitch_rad = -0.18;
+        }
+        s.world_renderer.syncMeshes(f.gpu.queue, &s.mesh_storage.?) catch |err| {
+            std.log.warn("cubyz initial mesh sync failed: {s}", .{@errorName(err)});
+        };
+
         s.sim_accum_sec = 0.0;
+        s.phys_accum_sec = 0.0;
         s.ui_state.active_world_index = world_index;
         s.ui_state.screen = .in_game;
 
         var msg_buf: [120]u8 = undefined;
         const msg: []const u8 = bufPrint(
             &msg_buf,
-            "#78e09aEntered {s}## (seed {d})",
-            .{ summary.nameSlice(), summary.seed },
+            "#78e09aEntered {s}## ({d} chunks meshed)",
+            .{ summary.nameSlice(), s.mesh_storage.?.entries.count() },
         ) catch "World loaded";
         s.ui_state.pushToast(msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
     }
@@ -574,6 +719,161 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         s.ui_state.pushToast(msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
     }
 
+    fn selectedHotbarBlock(s: *const AppState, active: *ServerSession) ?voxel.Block {
+        if (active.world.players.items.len == 0) {
+            return .{ .typ = active.assets.blocks.built_ins.cobblestone, .data = 0 };
+        }
+        const player: world_sim.PlayerRecord = active.world.players.items[0];
+        if (active.world.inventories.get(player.inventory_id)) |inv| {
+            const slot_idx: usize = @min(s.ui_state.selected_hotbar_slot, 8);
+            const stack: items.ItemStack = inv.slots[slot_idx];
+            if (!stack.isEmpty()) {
+                switch (stack.payload) {
+                    .base_item => |item_id| {
+                        const spec: items.BaseItemSpec = active.assets.items_reg.specOf(item_id);
+                        if (spec.placed_block_type) |block_type| {
+                            return .{ .typ = block_type, .data = 0 };
+                        }
+                    },
+                    else => {},
+                }
+            }
+        }
+        return .{ .typ = active.assets.blocks.built_ins.cobblestone, .data = 0 };
+    }
+
+    fn stepPlayerAndWorldInteractions(
+        f: *z.Frame,
+        s: *AppState,
+        active: *ServerSession,
+        meshes: *meshing.MeshStorage,
+        pw: *physics.VoxelPhysicsWorld,
+        dt: f32,
+    ) void {
+        const playing: bool = s.ui_state.screen == .in_game and !s.ui_state.chat_open;
+        const pointer_locked: bool = z.isPointerLocked(f.input);
+
+        if (!playing and pointer_locked) {
+            z.enableCursor(f.input);
+        }
+
+        // Click on the 3D viewport to capture mouse for FPS camera look; RMB drag also looks
+        // smoothly when unlocked.
+        if (playing) {
+            const ui_probe: z.ui_real.Ui = .{ .ctx = &s.ui_host.ctx };
+            const ui_wants_mouse: bool = ui_probe.wantCaptureMouse();
+            if (!pointer_locked and !ui_wants_mouse and z.isMouseButtonPressed(f.input, .left)) {
+                z.disableCursor(f.input);
+            }
+            const mouse_looking: bool = pointer_locked or (!ui_wants_mouse and z.isMouseButtonDown(f.input, .right));
+            if (mouse_looking) {
+                const delta: Vec2 = z.getMouseDelta(f.input);
+                const sens: f32 = 0.0026 * s.ui_state.settings.mouse_sensitivity;
+                const pitch_sign: f32 = if (s.ui_state.settings.invert_y) 1.0 else -1.0;
+                pw.applyLookDelta(-delta[0] * sens, delta[1] * sens * pitch_sign);
+            }
+        }
+
+        var move_fwd: f32 = 0.0;
+        var move_right: f32 = 0.0;
+        var input: physics.PlayerInput = .{};
+        if (playing) {
+            if (z.isKeyDown(f.input, .w)) {
+                move_fwd += 1.0;
+            }
+            if (z.isKeyDown(f.input, .s)) {
+                move_fwd -= 1.0;
+            }
+            if (z.isKeyDown(f.input, .d)) {
+                move_right += 1.0;
+            }
+            if (z.isKeyDown(f.input, .a)) {
+                move_right -= 1.0;
+            }
+            input = .{
+                .move_forward = move_fwd,
+                .move_right = move_right,
+                .jump_held = z.isKeyDown(f.input, .space),
+                .jump_pressed = z.isKeyPressed(f.input, .space),
+                .sprint_held = z.isKeyDown(f.input, .left_control),
+                .crouch_held = z.isKeyDown(f.input, .left_shift),
+                .fly_up_held = z.isKeyDown(f.input, .space),
+                .fly_down_held = z.isKeyDown(f.input, .left_shift),
+                .toggle_fly_pressed = z.isKeyPressed(f.input, .f),
+            };
+        }
+
+        // Fixed 60 Hz `zimrphysics` simulation ticks.
+        s.phys_accum_sec = @min(s.phys_accum_sec + dt, 0.12);
+        const phys_step: f32 = 1.0 / 60.0;
+        var substeps: u32 = 0;
+        while (s.phys_accum_sec >= phys_step and substeps < 4) : (substeps += 1) {
+            pw.stepSimulation(&active.world, input, phys_step) catch {
+                s.phys_accum_sec = 0.0;
+                break;
+            };
+            input.jump_pressed = false;
+            input.toggle_fly_pressed = false;
+            s.phys_accum_sec -= phys_step;
+        }
+
+        // Keep authoritative ServerWorld player position synchronized with physics body.
+        const wpos: [3]f64 = pw.worldPositionF64();
+        if (active.world.players.items.len > 0) {
+            active.world.players.items[0].position = .{
+                @floatCast(wpos[0]),
+                @floatCast(wpos[1]),
+                @floatCast(wpos[2]),
+            };
+        }
+
+        // 3D DDA block raycast along camera view ray.
+        s.target_block = pw.pickTargetBlock(&active.world, 6.5);
+
+        // Left-click break block / Right-click place selected block when mouse is captured.
+        if (playing and pointer_locked) {
+            if (s.target_block) |tb| {
+                if (z.isMouseButtonPressed(f.input, .left)) {
+                    const hx: i32 = tb.hit_block[0];
+                    const hy: i32 = tb.hit_block[1];
+                    const hz: i32 = tb.hit_block[2];
+                    const hit_blk: voxel.Block = active.world.getLoadedBlock(hx, hy, hz) orelse voxel.Block.air;
+                    const is_bedrock: bool = hit_blk.typ == active.assets.blocks.built_ins.bedrock;
+                    if (!hit_blk.isAir() and !is_bedrock) {
+                        active.world.setBlock(&active.vfs, hx, hy, hz, voxel.Block.air) catch |err| {
+                            std.log.warn("cubyz break block failed: {s}", .{@errorName(err)});
+                        };
+                        meshes.rebuildAroundWorldBlock(&active.world, hx, hy, hz) catch |err| {
+                            std.log.warn("cubyz remesh after break failed: {s}", .{@errorName(err)});
+                        };
+                    }
+                } else if (z.isMouseButtonPressed(f.input, .right)) {
+                    const px_b: i32 = tb.place_block[0];
+                    const py_b: i32 = tb.place_block[1];
+                    const pz_b: i32 = tb.place_block[2];
+                    const overlaps: bool = pw.blockOverlapsPlayer(px_b, py_b, pz_b);
+                    if (!overlaps) {
+                        if (selectedHotbarBlock(s, active)) |place_blk| {
+                            active.world.setBlock(&active.vfs, px_b, py_b, pz_b, place_blk) catch |err| {
+                                std.log.warn("cubyz place block failed: {s}", .{@errorName(err)});
+                            };
+                            meshes.rebuildAroundWorldBlock(&active.world, px_b, py_b, pz_b) catch |err| {
+                                std.log.warn("cubyz remesh after place failed: {s}", .{@errorName(err)});
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lazily stream up to 2 chunks per frame as the player explores beyond spawn.
+        const stream_radius: i32 = if (comptime z.host.kind == .headless) 1 else 2;
+        streamChunksAroundPlayer(active, meshes, pw, stream_radius, 2);
+        s.world_renderer.syncMeshes(f.gpu.queue, meshes) catch |err| {
+            std.log.warn("cubyz mesh sync failed: {s}", .{@errorName(err)});
+        };
+    }
+
     fn initState(gpa: Allocator, f: *z.Frame, s: *AppState) !void {
         const font: z.Font = try z.loadFontPixel(f, gpa, atkinson_mono_ttf, 16);
         errdefer z.unloadFont(gpa, font);
@@ -595,6 +895,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .label = "cubyz_menu_bg",
             },
         );
+        errdefer {
+            var tmp_bg: z.shader.LoadedShader(menu_bg_io) = bg_shader;
+            tmp_bg.deinit();
+        }
+
+        const caps: z.wgpu.DeviceCapabilities = z.wgpu.deviceCapabilities(f.gpu.device);
+        var world_renderer: renderer.WorldRenderer = try .init(gpa, f, caps);
+        errdefer world_renderer.deinit();
 
         s.* = .{
             .gpa = gpa,
@@ -602,21 +910,36 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .ui_host = ui_host,
             .skin_atlas = skin_atlas,
             .menu_bg_shader = bg_shader,
+            .world_renderer = world_renderer,
             .ui_state = game_ui.UiState.initDefault(),
-            .caps = z.wgpu.deviceCapabilities(f.gpu.device),
+            .caps = caps,
+        };
+        // Bind GPU indirect compute pipe now that `s.world_renderer` lives at its final address.
+        s.world_renderer.attachGpuCullPipe(f) catch |err| {
+            std.log.warn("cubyz gpu cull pipe falling back to CPU twin: {s}", .{@errorName(err)});
         };
         s.ui_host.ctx.style.font = &s.font;
         s.ui_host.ctx.style.font_size = 16.0;
     }
 
     fn updateFrame(f: *z.Frame, s: *AppState) void {
-        const dt: f32 = zm.clamp(f.time.delta_time, 0.0001, 0.25);
+        s.frame_counter += 1;
+        const dt: f32 = clamp(f.time.delta_time, 0.0001, 0.25);
         const inst_fps: f32 = 1.0 / dt;
         s.smoothed_fps = s.smoothed_fps * 0.90 + inst_fps * 0.10;
         s.smoothed_frame_ms = s.smoothed_frame_ms * 0.90 + (dt * 1000.0) * 0.10;
         s.ui_state.tick(dt);
 
-        // Advance active world at fixed 20 Hz simulation steps.
+        // In headless Vulkan verification (`zbuild cubyz-headless`), exercise 10 frames of title UI
+        // and then auto-launch world 0 so all 3D shaders, texture arrays, indirect compute culling,
+        // and `zimrphysics` player steps run under lavapipe + Vulkan validation layers.
+        if (comptime z.host.kind == .headless) {
+            if (s.frame_counter == 10 and s.session == null) {
+                launchSelectedWorld(f, s, 0);
+            }
+        }
+
+        // Advance active world at fixed 20 Hz simulation steps + 60 Hz physics.
         if (s.session) |*active| {
             const world_is_running: bool = s.ui_state.screen == .in_game or
                 s.ui_state.screen == .inventory or
@@ -631,35 +954,50 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     };
                     s.sim_accum_sec -= tick_step;
                 }
+                if (s.mesh_storage) |*meshes| {
+                    if (s.phys_world) |*pw| {
+                        stepPlayerAndWorldInteractions(f, s, active, meshes, pw, dt);
+                    }
+                }
             }
         }
 
-        // 1. Render animated stepped-voxel panorama backdrop via pure-Zig shader.
+        // 1. Render either the live 3D voxel world or the animated menu panorama backdrop.
         z.clearViewport(f, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
-        const sw: f32 = @max(f.window.widthf(), 1.0);
-        const sh: f32 = @max(f.window.heightf(), 1.0);
-        const mouse: zm.Vec2 = z.getMousePosition(f.input);
-        const px: f32 = zm.clamp((mouse[0] / sw) - 0.5, -0.5, 0.5);
-        const py: f32 = zm.clamp((mouse[1] / sh) - 0.5, -0.5, 0.5);
-        const dim_amount: f32 = switch (s.ui_state.screen) {
-            .title => 0.12,
-            .in_game => 0.0,
-            else => 0.42,
-        };
+        const has_3d_world: bool = s.session != null and s.phys_world != null;
+        if (has_3d_world) {
+            const pw: *const physics.VoxelPhysicsWorld = &s.phys_world.?;
+            s.world_renderer.renderWorld(
+                f,
+                pw,
+                s.target_block,
+                s.ui_state.day_phase,
+                s.ui_state.settings.fov_degrees,
+                s.ui_state.settings.render_distance,
+            );
+        } else {
+            const sw: f32 = @max(f.window.widthf(), 1.0);
+            const sh: f32 = @max(f.window.heightf(), 1.0);
+            const mouse: Vec2 = z.getMousePosition(f.input);
+            const px: f32 = clamp((mouse[0] / sw) - 0.5, -0.5, 0.5);
+            const py: f32 = clamp((mouse[1] / sh) - 0.5, -0.5, 0.5);
+            const dim_amount: f32 = if (s.ui_state.screen == .title) 0.12 else 0.42;
 
-        s.menu_bg_shader.pushUbo(f.gpu.queue, .{
-            .resolution = .{ sw, sh },
-            .time_sec = f.time.time,
-            .day_phase = s.ui_state.day_phase,
-            .dim_amount = dim_amount,
-            .parallax_x = px,
-            .parallax_y = py,
-        });
-        z.bindFullscreenShader(f.gl, menu_bg_io, &s.menu_bg_shader);
-        z.drawFullscreenTriangle(f.gl);
+            s.menu_bg_shader.pushUbo(f.gpu.queue, .{
+                .resolution = .{ sw, sh },
+                .time_sec = f.time.time,
+                .day_phase = s.ui_state.day_phase,
+                .dim_amount = dim_amount,
+                .parallax_x = px,
+                .parallax_y = py,
+            });
+            z.bindFullscreenShader(f.gl, menu_bg_io, &s.menu_bg_shader);
+            z.drawFullscreenTriangle(f.gl);
+        }
 
         // 2. Build and render Cubyz's game-styled UI and HUD on top.
         const u: z.ui_real.Ui = s.ui_host.begin(f);
+        const rstats: renderer.RenderStats = s.world_renderer.last_stats;
         var view: game_ui.LiveWorldView = .{
             .caps = s.caps,
             .fps = s.smoothed_fps,
@@ -667,6 +1005,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .regions_saved_total = s.regions_saved_total,
             .last_net_handshake_ok = s.last_net_handshake_ok,
             .last_net_encrypted_bytes = s.last_net_encrypted_bytes,
+            .resident_gpu_chunks = rstats.resident_gpu_chunks,
+            .visible_chunks = rstats.visible_chunks,
+            .drawn_faces = rstats.drawn_faces,
+            .arena_used_faces = rstats.arena_used_faces,
+            .arena_capacity_faces = rstats.arena_capacity_faces,
+            .using_gpu_indirect = rstats.using_gpu_indirect,
+            .pointer_locked = z.isPointerLocked(f.input),
         };
         if (s.session) |*active| {
             view.world = &active.world;
@@ -674,19 +1019,27 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             view.items_reg = &active.assets.items_reg;
             view.recipes = &active.assets.recipes;
         }
+        if (s.phys_world) |*pw| {
+            view.player_world_pos = pw.worldPositionF64();
+            view.floating_origin = pw.floating_origin;
+            view.player_grounded = pw.player.ground_state == .on_ground;
+            view.player_flying = pw.flying;
+            view.player_in_water = pw.in_water;
+        }
+        if (s.target_block) |tb| {
+            view.target_block = tb.hit_block;
+        }
 
         const action: game_ui.UiAction = game_ui.renderUiFrame(f, u, &s.ui_state, &s.skin_atlas, view);
         s.ui_host.render(f);
 
         switch (action) {
             .none => {},
-            .launch_world => |req| launchSelectedWorld(s, req.world_index),
+            .launch_world => |req| launchSelectedWorld(f, s, req.world_index),
             .save_world => saveActiveWorld(s),
             .return_to_title => {
-                if (s.session) |*active| {
-                    active.deinit();
-                    s.session = null;
-                }
+                z.enableCursor(f.input);
+                tearDownActiveWorld(s);
                 s.ui_state.active_world_index = null;
                 s.ui_state.screen = .title;
             },
@@ -705,7 +1058,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 .title = "Cubyz - Pure-Zig Voxel Sandbox (zimr)",
                 .width = 1280,
                 .height = 720,
-                .depth_format = null,
+                .depth_format = .depth24_plus,
             },
         },
         .init = initState,
@@ -725,6 +1078,96 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(net_protocol);
     refAllDecls(meshing);
     refAllDecls(physics);
+    refAllDecls(cubyz_compute);
+}
+
+test "cubyz_compute buildChunkIndirectDraws passes visible, culls behind/outside, and protects near-camera AABB" {
+    const k = @import("kompute");
+    const zm_mod = @import("zm");
+    const look_mat: zm_mod.Mat = zm_mod.lookAtRh(
+        zm_mod.vec(0.0, 0.0, 0.0),
+        zm_mod.vec(0.0, 1.0, 0.0),
+        zm_mod.vec(0.0, 0.0, 1.0),
+    );
+    const proj_mat: zm_mod.Mat = zm_mod.perspectiveFovRh(1.2, 16.0 / 9.0, 0.1, 200.0);
+    const vp: zm_mod.Mat = zm_mod.mulMat(proj_mat, look_mat);
+
+    const r0: zm_mod.Vec = zm_mod.vec4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
+    const r1: zm_mod.Vec = zm_mod.vec4(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
+    const r2: zm_mod.Vec = zm_mod.vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+    const r3: zm_mod.Vec = zm_mod.vec4(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+    const raw_planes: [6]zm_mod.Vec = .{ r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2 };
+    var p: [6]zm_mod.Vec = undefined;
+    for (raw_planes, 0..) |pl, idx| {
+        const len: f32 = zm_mod.length3(pl);
+        p[idx] = zm_mod.vec4(pl[0] / len, pl[1] / len, pl[2] / len, pl[3] / len);
+    }
+
+    // Slot 0: directly in front (+Y = 40..72) -> VISIBLE.
+    // Slot 1: directly behind (-Y = -80..-48) -> CULLED.
+    // Slot 2: far off to the right (+X = 180..212, +Y = 20..52) -> CULLED.
+    // Slot 3: encloses camera at origin (-16..+16) -> VISIBLE via near-camera AABB guard.
+    cubyz_compute.g.B.chunk_aabb_min[0] = zm_mod.vec4(-16.0, 40.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[0] = zm_mod.vec4(16.0, 72.0, 16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_min[1] = zm_mod.vec4(-16.0, -80.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[1] = zm_mod.vec4(16.0, -48.0, 16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_min[2] = zm_mod.vec4(180.0, 20.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[2] = zm_mod.vec4(212.0, 52.0, 16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_min[3] = zm_mod.vec4(-16.0, -16.0, -16.0, 1.0);
+    cubyz_compute.g.B.chunk_aabb_max[3] = zm_mod.vec4(16.0, 16.0, 16.0, 1.0);
+
+    var slot: u32 = 0;
+    while (slot < 4) : (slot += 1) {
+        cubyz_compute.g.B.chunk_ranges[slot * 4 + 0] = 600;
+        cubyz_compute.g.B.chunk_ranges[slot * 4 + 1] = slot * 600;
+        cubyz_compute.g.B.chunk_ranges[slot * 4 + 2] = slot;
+        cubyz_compute.g.B.chunk_ranges[slot * 4 + 3] = 0;
+    }
+
+    const params: cubyz_compute.Params = .{
+        .p0_x = p[0][0],
+        .p0_y = p[0][1],
+        .p0_z = p[0][2],
+        .p0_w = p[0][3],
+        .p1_x = p[1][0],
+        .p1_y = p[1][1],
+        .p1_z = p[1][2],
+        .p1_w = p[1][3],
+        .p2_x = p[2][0],
+        .p2_y = p[2][1],
+        .p2_z = p[2][2],
+        .p2_w = p[2][3],
+        .p3_x = p[3][0],
+        .p3_y = p[3][1],
+        .p3_z = p[3][2],
+        .p3_w = p[3][3],
+        .p4_x = p[4][0],
+        .p4_y = p[4][1],
+        .p4_z = p[4][2],
+        .p4_w = p[4][3],
+        .p5_x = p[5][0],
+        .p5_y = p[5][1],
+        .p5_z = p[5][2],
+        .p5_w = p[5][3],
+        .cam_x = 0.0,
+        .cam_y = 0.0,
+        .cam_z = 0.0,
+        .chunk_count = 4,
+    };
+
+    var id: u32 = 0;
+    while (id < 4) : (id += 1) {
+        const ctx: k.Ctx(cubyz_compute) = .{ .id = id, .params = params };
+        cubyz_compute.buildChunkIndirectDraws(ctx);
+    }
+
+    // Slot 0 visible, slot 1 behind (culled), slot 2 off-side (culled), slot 3 enclosing camera (visible).
+    try expectEqual(@as(u32, 600), cubyz_compute.g.B.indirect_cmds[0 * 4 + 0]);
+    try expectEqual(@as(u32, 1), cubyz_compute.g.B.indirect_cmds[0 * 4 + 1]);
+    try expectEqual(@as(u32, 0), cubyz_compute.g.B.indirect_cmds[1 * 4 + 1]);
+    try expectEqual(@as(u32, 0), cubyz_compute.g.B.indirect_cmds[2 * 4 + 1]);
+    try expectEqual(@as(u32, 600), cubyz_compute.g.B.indirect_cmds[3 * 4 + 0]);
+    try expectEqual(@as(u32, 1), cubyz_compute.g.B.indirect_cmds[3 * 4 + 1]);
 }
 
 test "runHeadlessSmoke verifies spawn gen, MLDSA44 streaming, simulation ticks, and .region reload" {

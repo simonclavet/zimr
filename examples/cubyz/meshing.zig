@@ -249,10 +249,8 @@ pub const ChunkLightGrid = struct {
 
                     var cell: PackedLight = PackedLight.dark;
                     if (spec.transparent) {
-                        if (spec.is_fluid and sky_level >= 2) {
-                            sky_level -= 2;
-                        } else if (spec.is_fluid) {
-                            sky_level = 0;
+                        if (spec.is_fluid and sky_level >= 1) {
+                            sky_level -= 1;
                         }
                         cell.sky = sky_level;
                     } else {
@@ -661,7 +659,8 @@ pub fn meshChunkPure(
                         app.anim_flags,
                     );
 
-                    if (spec.transparent) {
+                    const is_translucent_pass: bool = spec.is_fluid or blk.typ == blocks.built_ins.glass;
+                    if (is_translucent_pass) {
                         try out_transparent.append(allocator, face);
                     } else {
                         try out_opaque.append(allocator, face);

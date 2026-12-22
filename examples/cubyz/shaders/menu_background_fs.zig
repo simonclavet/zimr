@@ -62,8 +62,8 @@ pub fn shaderMain(io_in: Io) Out {
     const aspect: f32 = io_in.u.resolution[0] / @max(io_in.u.resolution[1], 1.0);
     const time: f32 = io_in.u.time_sec;
 
-    // Flip Y so y=0 is bottom horizon and y=1 is zenith.
-    const sy: f32 = clamp01(1.0 - uv[1] + io_in.u.parallax_y * 0.03);
+    // `trivial_vs` emits uv.y = 0 at the bottom horizon and uv.y = 1 at the top zenith.
+    const sy: f32 = clamp01(uv[1] - io_in.u.parallax_y * 0.03);
     const sx: f32 = (uv[0] - 0.5) * aspect + io_in.u.parallax_x * 0.04;
 
     // Day/dusk sky palette driven by `day_phase`.

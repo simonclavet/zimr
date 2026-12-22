@@ -115,7 +115,7 @@ pub const UiAction = union(enum) {
     quit: void,
 };
 
-/// Read-only world & GPU telemetry passed into `renderUiFrame` each frame.
+/// Read-only world, 3D renderer, physics, and GPU telemetry passed into `renderUiFrame` each frame.
 pub const LiveWorldView = struct {
     world: ?*world_sim.ServerWorld = null,
     blocks: ?*const voxel.BlockRegistry = null,
@@ -127,6 +127,19 @@ pub const LiveWorldView = struct {
     regions_saved_total: usize = 0,
     last_net_handshake_ok: bool = false,
     last_net_encrypted_bytes: u64 = 0,
+    resident_gpu_chunks: u32 = 0,
+    visible_chunks: u32 = 0,
+    drawn_faces: u64 = 0,
+    arena_used_faces: u32 = 0,
+    arena_capacity_faces: u32 = 1_125_000,
+    using_gpu_indirect: bool = false,
+    player_world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    floating_origin: [3]i32 = .{ 0, 0, 0 },
+    player_grounded: bool = false,
+    player_flying: bool = false,
+    player_in_water: bool = false,
+    pointer_locked: bool = false,
+    target_block: ?[3]i32 = null,
 };
 
 /// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once to GPU (`1` texture slot).
@@ -414,7 +427,7 @@ pub const UiState = struct {
     player_max_energy: f32 = 100.0,
     player_oxygen: f32 = 100.0,
     player_max_oxygen: f32 = 100.0,
-    day_phase: f32 = 0.28,
+    day_phase: f32 = 0.42,
     show_f3_debug: bool = false,
     show_f8_skin_inspector: bool = false,
 
@@ -1177,7 +1190,7 @@ fn drawInGameHud(
     if (u.beginHudLayer("##hud_banner", .{
         .anchor = .top_left,
         .offset = .{ 16, 14 },
-        .size = .{ 360, 74 },
+        .size = .{ 440, 88 },
         .show_background = true,
     })) |h| {
         defer h.close();
@@ -1185,27 +1198,41 @@ fn drawInGameHud(
             (if (idx < state.world_count) state.worlds[idx].nameSlice() else "World")
         else
             "Sandbox";
-        var title_buf: [96]u8 = undefined;
-        const title_line: []const u8 = bufPrint(&title_buf, "#ffd264**{s}**##  [E] Inv  [T] Chat  [Esc] Menu", .{
+        var title_buf: [128]u8 = undefined;
+        const mode_tag: []const u8 = if (view.player_flying)
+            "#7cd6ffFLY##"
+        else if (view.player_in_water)
+            "#64b8ffSWIM##"
+        else if (view.player_grounded)
+            "#78e09aWALK##"
+        else
+            "#ffd264AIR##";
+        const title_line: []const u8 = bufPrint(&title_buf, "#ffd264**{s}**## [{s}] [F] Fly [E] Inv [F3] Info", .{
             world_name,
+            mode_tag,
         }) catch world_name;
         u.richText(title_line);
 
         if (view.world) |world| {
-            var pos_buf: [128]u8 = undefined;
-            if (world.players.items.len > 0) {
-                const p: world_sim.PlayerRecord = world.players.items[0];
-                const col: terrain.ColumnSample = world.terrain_generator.sampleColumn(
-                    zm.floori(i32, p.position[0]),
-                    zm.floori(i32, p.position[1]),
-                );
-                const pos_line: []const u8 = bufPrint(
-                    &pos_buf,
-                    "#9fb2c8XYZ ({d:.0}, {d:.0}, {d:.0}) | Biome: #78e09a{s}##",
-                    .{ p.position[0], p.position[1], p.position[2], @tagName(col.biome.kind) },
-                ) catch "Ready";
-                u.richText(pos_line);
-            }
+            var pos_buf: [144]u8 = undefined;
+            const col: terrain.ColumnSample = world.terrain_generator.sampleColumn(
+                @floor(view.player_world_pos[0]),
+                @floor(view.player_world_pos[1]),
+            );
+            const pos_line: []const u8 = bufPrint(
+                &pos_buf,
+                "#9fb2c8XYZ ({d:.1}, {d:.1}, {d:.1}) | Biome: #78e09a{s}##",
+                .{
+                    view.player_world_pos[0],
+                    view.player_world_pos[1],
+                    view.player_world_pos[2],
+                    @tagName(col.biome.kind),
+                },
+            ) catch "Ready";
+            u.richText(pos_line);
+        }
+        if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
+            u.richText("#b8cbe0Click viewport to lock mouse | WASD + Space + LMB/RMB##");
         }
     }
 
@@ -1594,27 +1621,54 @@ fn drawSignEditorModal(u: Ui, state: *UiState, sw: f32, sh: f32) void {
 fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
     if (u.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
-        .offset = .{ 16, 98 },
-        .size = .{ 360, 180 },
+        .offset = .{ 16, 112 },
+        .size = .{ 480, 232 },
         .show_background = true,
     })) |h| {
         defer h.close();
-        u.richText("#7cd6ff**F3 Telemetry**## (pure-Zig zimr)");
-        var l1: [112]u8 = undefined;
-        u.richText(bufPrint(&l1, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0}", .{
+        u.richText("#7cd6ff**F3 Telemetry**## (pure-Zig zimr + zimrphysics)");
+        var l1: [128]u8 = undefined;
+        u.richText(bufPrint(&l1, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0} | FOV: {d:.0}", .{
             view.fps,
             view.frame_ms,
             state.settings.render_distance,
+            state.settings.fov_degrees,
         }) catch "FPS");
         var l2: [128]u8 = undefined;
-        u.richText(bufPrint(&l2, "GPU: layers={d} dual_src={s} indirect_fi={s}", .{
+        u.richText(bufPrint(&l2, "GPU: layers={d} dual_src={s} indirect={s}", .{
             view.caps.max_texture_array_layers,
             if (view.caps.flags.dual_source_blend) "on" else "off",
-            if (view.caps.flags.indirect_first_instance) "on" else "off",
+            if (view.using_gpu_indirect) "gpu-compute" else "cpu-twin",
         }) catch "GPU");
+        var l3: [128]u8 = undefined;
+        u.richText(bufPrint(&l3, "3D: visible={d}/{d} chunks | faces={d} | arena={d}/{d}", .{
+            view.visible_chunks,
+            view.resident_gpu_chunks,
+            view.drawn_faces,
+            view.arena_used_faces,
+            view.arena_capacity_faces,
+        }) catch "3D");
+        var l4: [128]u8 = undefined;
+        u.richText(bufPrint(&l4, "Origin: ({d}, {d}, {d}) | ground={s} fly={s} water={s}", .{
+            view.floating_origin[0],
+            view.floating_origin[1],
+            view.floating_origin[2],
+            if (view.player_grounded) "yes" else "no",
+            if (view.player_flying) "yes" else "no",
+            if (view.player_in_water) "yes" else "no",
+        }) catch "Physics");
+        if (view.target_block) |tb| {
+            var l5: [96]u8 = undefined;
+            const target_line: []const u8 = bufPrint(
+                &l5,
+                "Target block: #ffd264({d}, {d}, {d})##",
+                .{ tb[0], tb[1], tb[2] },
+            ) catch "Target";
+            u.richText(target_line);
+        }
         if (view.world) |world| {
-            var l3: [128]u8 = undefined;
-            u.richText(bufPrint(&l3, "World seed={d} tick={d} chunks={d} saved_reg={d}", .{
+            var l6: [128]u8 = undefined;
+            u.richText(bufPrint(&l6, "World seed={d} tick={d} chunks={d} saved_reg={d}", .{
                 world.world_seed,
                 world.tick_count,
                 world.loaded_chunks.count(),

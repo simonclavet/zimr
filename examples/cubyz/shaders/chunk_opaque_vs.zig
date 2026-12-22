@@ -1,0 +1,170 @@
+//! examples/cubyz/shaders/chunk_opaque_vs.zig - vertex-pulled voxel face unpacker (pure Zig).
+//!
+//! Expands one 8-byte `FaceData` (`2 x u32`) into 6 vertices (2 strictly CCW triangles) using
+//! `vertex_index` and `instance_index`, with anisotropy-free AO diagonal flipping so interior
+//! voxel corners shade symmetrically without diagonal creases.
+
+const zm = @import("zm");
+const Vec = zm.Vec;
+const Vec3 = zm.Vec3;
+const _f32 = zm._f32;
+const mulMatPoint = zm.mulMatPoint;
+const vec3 = zm.vec3;
+const vec4 = zm.vec4;
+const shader_io = @import("chunk_opaque_vs_io.zig");
+const shader_externs = @import("chunk_opaque_vs_externs");
+
+pub const Io = shader_externs.IoT(shader_io.Ubo);
+pub const Out = shader_externs.Out;
+
+fn aoFactor(level: u32) f32 {
+    if (level == 0) {
+        return 1.00;
+    }
+    if (level == 1) {
+        return 0.80;
+    }
+    if (level == 2) {
+        return 0.61;
+    }
+    return 0.42;
+}
+
+pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const vi: u32 = io_in.vertex_index();
+    const chunk_slot: u32 = io_in.instance_index();
+
+    const face_idx: u32 = vi / 6;
+    const tri_vert: u32 = vi - face_idx * 6;
+
+    const word0: u32 = io_in.faces(face_idx * 2);
+    const word1: u32 = io_in.faces(face_idx * 2 + 1);
+    const chunk_desc: Vec = io_in.chunks(chunk_slot);
+
+    // Unpack local voxel position (0..31) and face direction (0..5: +Z,-Z,+X,-X,+Y,-Y).
+    const lx: f32 = _f32(word0 & 31);
+    const ly: f32 = _f32((word0 >> 5) & 31);
+    const lz: f32 = _f32((word0 >> 10) & 31);
+    const dir: u32 = (word0 >> 15) & 7;
+
+    // Unpack 4 x 2-bit corner AO levels (0 = open, 3 = fully occluded corner).
+    const ao0: u32 = (word0 >> 18) & 3;
+    const ao1: u32 = (word0 >> 20) & 3;
+    const ao2: u32 = (word0 >> 22) & 3;
+    const ao3: u32 = (word0 >> 24) & 3;
+
+    // Anisotropy-free quad diagonal flip: split along the brighter diagonal while preserving CCW.
+    // Default triangles: (0, 1, 2) and (0, 2, 3). Flipped triangles: (1, 2, 3) and (1, 3, 0).
+    const flip_diag: bool = (ao0 + ao2) > (ao1 + ao3);
+    var corner_id: u32 = 0;
+    if (flip_diag) {
+        if (tri_vert == 0 or tri_vert == 3) {
+            corner_id = 1;
+        } else if (tri_vert == 1) {
+            corner_id = 2;
+        } else if (tri_vert == 2 or tri_vert == 4) {
+            corner_id = 3;
+        } else {
+            corner_id = 0;
+        }
+    } else {
+        if (tri_vert == 0 or tri_vert == 3) {
+            corner_id = 0;
+        } else if (tri_vert == 1) {
+            corner_id = 1;
+        } else if (tri_vert == 2 or tri_vert == 4) {
+            corner_id = 2;
+        } else {
+            corner_id = 3;
+        }
+    }
+
+    // Corner UV coordinates matching `meshing.faceBasis`:
+    //   0 = (0, 0), 1 = (1, 0), 2 = (1, 1), 3 = (0, 1).
+    const cu: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
+    const cv: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
+
+    var corner_ao: u32 = ao0;
+    if (corner_id == 1) {
+        corner_ao = ao1;
+    } else if (corner_id == 2) {
+        corner_ao = ao2;
+    } else if (corner_id == 3) {
+        corner_ao = ao3;
+    }
+
+    // Compute exact face corner offset and outward normal matching `meshing.faceBasis` (`u x v = n`).
+    var ox: f32 = 0.0;
+    var oy: f32 = 0.0;
+    var oz: f32 = 0.0;
+    var nx: f32 = 0.0;
+    var ny: f32 = 0.0;
+    var nz: f32 = 0.0;
+
+    if (dir == 0) {
+        // +Z (up): base (0,0,1), u=(+1,0,0), v=(0,+1,0)
+        ox = cu;
+        oy = cv;
+        oz = 1.0;
+        nz = 1.0;
+    } else if (dir == 1) {
+        // -Z (down): base (0,1,0), u=(+1,0,0), v=(0,-1,0)
+        ox = cu;
+        oy = 1.0 - cv;
+        oz = 0.0;
+        nz = -1.0;
+    } else if (dir == 2) {
+        // +X: base (1,0,0), u=(0,+1,0), v=(0,0,+1)
+        ox = 1.0;
+        oy = cu;
+        oz = cv;
+        nx = 1.0;
+    } else if (dir == 3) {
+        // -X: base (0,1,0), u=(0,-1,0), v=(0,0,+1)
+        ox = 0.0;
+        oy = 1.0 - cu;
+        oz = cv;
+        nx = -1.0;
+    } else if (dir == 4) {
+        // +Y: base (1,1,0), u=(-1,0,0), v=(0,0,+1)
+        ox = 1.0 - cu;
+        oy = 1.0;
+        oz = cv;
+        ny = 1.0;
+    } else {
+        // -Y: base (0,0,0), u=(+1,0,0), v=(0,0,+1)
+        ox = cu;
+        oy = 0.0;
+        oz = cv;
+        ny = -1.0;
+    }
+
+    const scale: f32 = chunk_desc[3];
+    const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
+    const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
+    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale;
+    const world_pos: Vec3 = vec3(world_x, world_y, world_z);
+
+    // Unpack lighting, tint kind, texture array layer, and animation flags.
+    const sky_light: f32 = _f32((word0 >> 26) & 15) / 15.0;
+    const tint_kind: f32 = _f32((word0 >> 30) & 3);
+    const tex_layer: f32 = _f32(word1 & 0xFFFF);
+    const bl_r: f32 = _f32((word1 >> 16) & 15) / 15.0;
+    const bl_g: f32 = _f32((word1 >> 20) & 15) / 15.0;
+    const bl_b: f32 = _f32((word1 >> 24) & 15) / 15.0;
+    const anim_flags: f32 = _f32((word1 >> 28) & 15);
+
+    out.position = mulMatPoint(io_in.u.view_proj, world_pos);
+    // Flip V on side faces so row 0 of the 16x16 texture (grass lip) sits at the top edge (+Z).
+    out.uv_layer_tint = vec4(cu, 1.0 - cv, tex_layer, tint_kind);
+    out.world_pos_ao = vec4(world_x, world_y, world_z, aoFactor(corner_ao));
+    out.normal_sky = vec4(nx, ny, nz, sky_light);
+    out.block_light_anim = vec4(bl_r, bl_g, bl_b, anim_flags);
+    return out;
+}
+
+comptime {
+    _ = shader_externs.installSpirvEntry(shaderMain);
+}
