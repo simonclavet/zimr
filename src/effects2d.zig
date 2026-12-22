@@ -39,7 +39,7 @@ const shader_introspect = @import("shader_introspect.zig");
 const shader_runtime = @import("shader_runtime_wgpu.zig");
 const wgpu = @import("wgpu.zig");
 const wgpu_app = @import("wgpu_app.zig");
-const WgpuGl = @import("wgpu_gl.zig");
+const WgpuGl = @import("wgpu_gl.zig").WgpuGl;
 
 const Backend = gpu_iface.WgpuBackend;
 

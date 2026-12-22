@@ -111,7 +111,7 @@ const robot_family = struct {
 };
 
 test {
-    refAllDecls(@import("bind_group_cache.zig"));
+    refAllDecls(@import("bind_group_cache.zig").BindGroupCache);
     refAllDecls(@import("codecs.zig"));
     refAllDecls(@import("compute_host.zig"));
     refAllDecls(@import("wgpu.zig").compute_pass);
@@ -127,18 +127,18 @@ test {
     refAllDecls(@import("gpu.zig"));
     refAllDecls(@import("gpu_iface.zig"));
     refAllDecls(@import("image.zig"));
-    refAllDecls(@import("canvas.zig"));
+    refAllDecls(@import("canvas.zig").Canvas);
     refAllDecls(@import("kompute.zig"));
     refAllDecls(@import("draw3d.zig").pbr3d);
     refAllDecls(@import("zimrphysics.zig"));
     refAllDecls(@import("wgpu.zig").render_pass);
     refAllDecls(@import("renderer_2d.zig"));
     refAllDecls(@import("raster.zig"));
-    refAllDecls(@import("sw_adapter.zig"));
+    refAllDecls(@import("sw_adapter.zig").SwAdapter);
     refAllDecls(@import("raster_pixel.zig"));
     refAllDecls(@import("raster_shader.zig"));
     refAllDecls(@import("runtime.zig"));
-    refAllDecls(@import("frame_pacer.zig"));
+    refAllDecls(@import("frame_pacer.zig").FramePacer);
     refAllDecls(@import("shader_runtime_wgpu.zig").shader_compile);
     refAllDecls(@import("shader_connect.zig"));
     // shader_interface + zimrmath are NAMED MODULES on the test target
@@ -162,7 +162,7 @@ test {
     refAllDecls(@import("web.zig"));
     refAllDecls(@import("wgpu.zig"));
     refAllDecls(@import("wgpu_app.zig"));
-    refAllDecls(@import("wgpu_gl.zig"));
+    refAllDecls(@import("wgpu_gl.zig").WgpuGl);
     refAllDecls(@import("wgpu_texture.zig"));
     refAllDecls(@import("shader_codegen.zig"));
     // `refAllDecls(zimr.zig)`, minus the robot family (see `robot_family`).

@@ -19,7 +19,7 @@ const readInt = std.mem.readInt;
 const writeInt = std.mem.writeInt;
 const wgpu = @import("wgpu.zig");
 const shader_introspect = @import("shader_introspect.zig");
-const BindGroupCache = @import("bind_group_cache.zig");
+const BindGroupCache = @import("bind_group_cache.zig").BindGroupCache;
 const gpu_abi = @import("gpu_abi.zig");
 
 // ============================ pipeline state cache ============================

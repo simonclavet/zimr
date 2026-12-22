@@ -108,7 +108,7 @@ const text2d = @import("text2d.zig");
 const shapes2d = @import("shapes2d.zig");
 const easings = @import("easings.zig");
 const draw2d = @import("draw2d.zig");
-const Sprite = @import("sprite.zig");
+const Sprite = @import("sprite.zig").Sprite;
 
 const build_options = @import("build_options");
 /// Inert renderer handle for host-test builds (GL-retirement P4: the GL
@@ -126,7 +126,7 @@ pub const TestGlStub = shapes2d.TestGl;
 /// host-test module - where rendering goes through raster (`renderToBytes`),
 /// never through this handle.
 pub const Gl = if (build_options.ui_backend_wgpu)
-    @import("wgpu_gl.zig")
+    @import("wgpu_gl.zig").WgpuGl
 else
     TestGlStub;
 

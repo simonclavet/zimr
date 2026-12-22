@@ -23,7 +23,7 @@ const Allocator = std.mem.Allocator;
 const indexOf = std.mem.indexOf;
 const wgpu = @import("wgpu.zig");
 const render_pass = wgpu.render_pass;
-const BindGroupCache = @import("bind_group_cache.zig");
+const BindGroupCache = @import("bind_group_cache.zig").BindGroupCache;
 
 // ============================================================================
 // SECTION 1 - the hand-written WGSL triangle shader
