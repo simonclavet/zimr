@@ -2141,3 +2141,21 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   TO READ in the morning, before the README's list: how much he moves, beside the clips (how_much.py: a stander passes
   "never fell"); and each of 32 steered, under the three sticks (steer_policy.sh) - both in zig-out/windows/ninth/
   n18_steer, with the diagnostic trainer's patch.
+- Dec 22, 08:40: THE SIXTEENTH NIGHT, READ (14,514 rounds in 7.79 h, ended 07:02, one start; bars in the recipe's head):
+      judged at round             1440  2880  4320  5760  7200  8640  10080 11520 12960 14400 14514   the bar
+      dancing 20 s, 1 look        31    31    26    31    31    30    24    30    12    32    32      28
+      dancing 20 s, 5 looks       11    24    4     21    25    15    1     18    18    19    25      16, cov. 0.05
+      shoved at 3 m/s, up 8 s     15    21    19    24    17    18    15    20    9     19    24      16
+      got up from lying           0     0     0     0     0     7     0     0     0     0     0       28
+      got up from limp falls      1     4     2     1     2     4     0     2     2     3     1       28
+      at a walk, up 15 s, of 16   10    4     7     11    10    3     8     3     6     9     7       12
+        straight, m/s; deg off    .79 44      1.19 39     1.51 17     1.40 16     1.57 12     1.55 11 0.8, within 30
+  HE DOES NOT DANCE: in one look his arms move at 19 degrees a second and his legs at 15 (the clips' 150 and 92; the
+  trial's 40 and 28), four samples alike: a stander passes "never fell". Coverage 0.018 at the last judgement.
+  STEERED (32 apart, today's stick, at a walk): THE FIRST WAY IS OBEYED FROM ANY HEADING now - 1.57 m/s, 10 degrees off,
+  behind him too (the trial: 60 to 116 off) - which the three stretches of starts, or the hours, may have brought. After
+  the first change of way: -0.18 to 0.03 m/s, 43 to 107 off. He does not turn. The gentler stick is no better.
+  AS A TRACKER HE IS THE BEST SO FAR: walk and run 0 falls in 22 starts of up to a minute, 3.0 and 3.7 cm off, the
+  reference seen 4 decisions (0.13 s) ahead; get-up a fall every 23 s, dance 6.8 s.
+  READ TOGETHER: told by an order alone he plays the mean; given sites he does what they say. So the choosing goes to a
+  controller that can choose, and he does the physics: motion matching ahead, this tracker behind (MM10).
