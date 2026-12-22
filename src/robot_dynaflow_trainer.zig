@@ -42,15 +42,18 @@ const latent = @import("robot_latent.zig");
 const track = @import("robot_track.zig");
 const dance = @import("robot_dance.zig");
 const dynaflow = @import("robot_dynaflow.zig");
+const character_input = @import("character_input.zig");
 const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
 const geno = @import("robot_geno.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
+const eql = std.mem.eql;
 const bufPrint = std.fmt.bufPrint;
 const Random = std.Random;
 const NetworkFile = kit_mlp.NetworkFile;
+const CharacterInput = character_input.CharacterInput;
 const _f32 = zm._f32;
 const vec = zm.vec;
 const assertf = zm.assertf;
@@ -91,6 +94,9 @@ pub const Recipe = struct {
     chunk_exploration: learner.ChunkExploration = (learner.Options{}).chunk_exploration,
     weights: dynaflow.SpaceWeights = (learner.Options{}).weights,
     aux: dynaflow.AuxWeights = (learner.Options{}).aux,
+    /// What a window draws for each character, and with it WHAT THE POLICY IS TOLD AFTER ITS SITES
+    /// (`dynaflow.AfterSites`): nothing; orders (`order_draw.enabled`), v9's; or the input (`input_draw.enabled`),
+    /// v10's. The run's fleet is made for it (`draws.afterSites().fleetOptions`).
     draws: dynaflow.WindowDraw = (learner.Options{}).draws,
     times_ahead: []const u32 = (learner.Options{}).times_ahead,
     judge_start_time: f32 = (learner.SamplerSettings{}).start_time,
@@ -150,7 +156,7 @@ pub const Recipe = struct {
     /// STEERED FROM NOISE (robotgpu_plan.md v9's 4.11; `Run.judgeSteering`, `SteeringProbe`): at each judgement, this
     /// many characters played from noise, no site given, each led by a stick of its own round four turns and a stop -
     /// once at a walk, once at a run: how many fell, how fast and how straight they went where they were sent. For a
-    /// policy that reads orders (`draws.order_draw`). 0: none.
+    /// policy that reads orders or the input (`draws`). 0: none.
     steering_rollouts: u32 = 0,
     /// THE FALLEN STARTS FROM PHYSICS (robotgpu_plan.md v9's 4.11; `fallenPoses`): this many limp falls made as the run
     /// starts, each paired with the get-up of the clips' whose pose is nearest where it lies - what the fleet's fallen
@@ -315,9 +321,20 @@ pub const Recipe = struct {
                 ".own_pose) - a tracker's choices are offsets on its reference";
         }
         const reads_orders: bool = recipe.draws.order_draw.enabled;
-        if (recipe.steering_rollouts > 0 and !(reads_orders and recipe.command.byPose())) {
-            return "learner.supertrack.dynaflow.steering_rollouts: a policy that reads orders " ++
-                "(draws.order_draw.enabled), commanded by pose";
+        const reads_input: bool = recipe.draws.input_draw.enabled;
+        if (reads_orders and reads_input) {
+            return "learner.supertrack.dynaflow.draws: order_draw or input_draw, not both - a condition tells one " ++
+                "thing after its sites";
+        }
+        const path_behind: f32 = recipe.draws.input_draw.path_behind;
+        const path_share_usable: bool = path_behind >= 0 and path_behind <= 1;
+        if (!path_share_usable) {
+            return "learner.supertrack.dynaflow.draws.input_draw.path_behind: a share, from 0 to 1";
+        }
+        const can_be_steered: bool = (reads_orders or reads_input) and recipe.command.byPose();
+        if (recipe.steering_rollouts > 0 and !can_be_steered) {
+            return "learner.supertrack.dynaflow.steering_rollouts: a policy that reads orders or the input " ++
+                "(draws.order_draw.enabled, draws.input_draw.enabled), commanded by pose";
         }
         if (recipe.fallen_poses > 0 and !reads_orders) {
             return "learner.supertrack.dynaflow.fallen_poses: with orders (draws.order_draw.enabled), whose styles " ++
@@ -395,6 +412,9 @@ pub const Shared = struct {
     /// The clips' styles (`dynaflow.OrderBook`), where the run's policy reads orders: made from the clips by whoever
     /// loaded them.
     order_book: dynaflow.OrderBook = .{},
+    /// The inputs that played the clips (`dynaflow.InputBook`), where the run's policy reads the input: every clip of
+    /// the fleet's, and every clip it is judged on by its reference (`dynaflow.inputsOfClip` makes a plain take's).
+    input_book: dynaflow.InputBook = .{},
 };
 
 /// THE CHUNK LEARNER's OPTIONS for `recipe` beside N4a's numbers `shared` (this file's head). The window: the recipe's
@@ -426,6 +446,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
         .policy_lambda = recipe.policy_lambda,
         .times_ahead = recipe.times_ahead,
         .order_book = shared.order_book,
+        .input_book = shared.input_book,
         .push_absorb_seconds = recipe.push_absorb_seconds,
         .exploration = shared.sigma,
         .chunk_exploration = recipe.chunk_exploration,
@@ -463,6 +484,7 @@ pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
 /// HOW THE JUDGE's ACTOR PLAYS (`learner.ChunkActor`) for `recipe` and the learner's `options`: the recipe's t0 and
 /// Euler steps, the learner's decision filter, its condition's times ahead, its seed.
 pub fn actorSettings(recipe: Recipe, options: learner.Options) learner.ActorSettings {
+    const told: dynaflow.AfterSites = options.draws.afterSites();
     const settings: learner.ActorSettings = .{
         .sampler = .{
             .start_time = recipe.judge_start_time,
@@ -470,8 +492,10 @@ pub fn actorSettings(recipe: Recipe, options: learner.Options) learner.ActorSett
             .shares = .{ .offsets = options.filter, .stiffnesses = options.stiffness_filter },
         },
         .times_ahead = options.times_ahead,
-        // A policy that reads orders is judged under its reference's own, as it trains.
-        .orders = if (options.draws.order_draw.enabled) .{ .reference = options.order_book } else .none,
+        // A policy that reads orders is judged under its reference's own, as it trains, and one that reads the input
+        // under what its reference answers.
+        .orders = if (told == .order) .{ .reference = options.order_book } else .none,
+        .inputs = if (told == .input) .{ .reference = options.input_book } else .none,
         .noise_share = recipe.judge_noise_share,
         .seed = options.seed,
         .replan = recipe.judge_replan,
@@ -1172,7 +1196,8 @@ pub const GenerationJudgement = struct {
 pub const policy_file_name: []const u8 = "chunk_policy.znet";
 
 /// WHAT A POLICY's ROWS MEAN, kept in its file beside the weights: weights read by a run that makes its rows otherwise
-/// would act wrong without a word - their widths are the same. Four blocks:
+/// would act wrong without a word - their widths are the same. Four blocks, and a fifth where the policy reads the
+/// input:
 ///
 ///     `mean_block`, `spread_block`   the features' normaliser the rows were made with - ADOPTED by a reader
 ///                                    (`Run.readPolicy`): a policy read under other clips reads its rows as it was
@@ -1183,6 +1208,8 @@ pub const policy_file_name: []const u8 = "chunk_policy.znet";
 ///     `boxes_block`                  every joint's rotation box (`track.Fleet.rotation_boxes`) - COMPARED where the
 ///                                    fleet is commanded by pose, a command being a place in them; a tracker's only
 ///                                    clamp its targets
+///     `input_block`                  how the input is read (`input_numbers`) - COMPARED. A policy told an order, or
+///                                    nothing, has no such block: its file means what it meant before there was one
 ///
 /// A file without `rule_block` was written before a file said this: it is read as the reader's own rows.
 pub const Meaning = struct {
@@ -1190,6 +1217,7 @@ pub const Meaning = struct {
     pub const spread_block: []const u8 = "dynaflow_normalizer_spread";
     pub const rule_block: []const u8 = "dynaflow_rule";
     pub const boxes_block: []const u8 = "dynaflow_boxes";
+    pub const input_block: []const u8 = "dynaflow_input";
     /// The rule's layout: the first number of its block's shape (the second, how many times ahead it holds).
     const rule_version: u32 = 1;
     /// The rule's first numbers, in the block's order; the times ahead follow them.
@@ -1203,10 +1231,33 @@ pub const Meaning = struct {
     /// A box's numbers: whether the joint has one (1 or 0), then its center, its low corner and its high one - zeros
     /// for a joint without.
     const box_numbers: usize = 1 + 4 + 3 + 3;
+    /// HOW THIS BUILD READS THE INPUT (`dynaflow.inputInto`): how many numbers say what is asked, how long ago the path
+    /// behind is told, in decisions, and 1 for a heading read untilted.
+    const input_numbers: [1 + dynaflow.path_times.len + 1]f32 = numbers: {
+        var numbers: [1 + dynaflow.path_times.len + 1]f32 = undefined;
+        numbers[0] = _f32(character_input.number_count);
+        for (numbers[1..][0..dynaflow.path_times.len], dynaflow.path_times) |*number, decisions_ago| {
+            number.* = _f32(decisions_ago);
+        }
+        numbers[numbers.len - 1] = 1;
+        break :numbers numbers;
+    };
+    /// The input block's shape: its layout's version, and how many numbers it holds.
+    const input_shape: [2]u32 = .{ 1, input_numbers.len };
 
     /// Whether a file's bytes say what its rows mean.
     pub fn isSaidBy(bytes: []const u8) !bool {
         return NetworkFile.hasBlock(bytes, rule_block);
+    }
+
+    /// WHETHER A FILE's POLICY READS THE INPUT AS THIS BUILD WRITES IT. False for one that was told something else.
+    fn readsThisInput(bytes: []const u8) !bool {
+        var stored: [input_numbers.len]f32 = undefined;
+        NetworkFile.readBlock(bytes, input_block, &input_shape, &stored) catch |err| switch (err) {
+            error.BlockMissing, error.BlockShapeDiffers => return false,
+            else => return err,
+        };
+        return eql(f32, &stored, &input_numbers);
     }
 };
 
@@ -1286,8 +1337,9 @@ pub const Progress = struct {
 /// and no run - written by the trainer from a run's policy (`Run.encodePlayer`; `geno_trainer --judge-saved
 /// --player=<file>`), read by `Player.read`. Its blocks are the policy's file's own, under their names and shapes:
 /// the slow average alone - the judge's weights, f32 as trained (P3) - laid out for `ChunkPolicy.fileShape` (the
-/// network's widths, the layout, the command form); the features' normaliser, the rule and the boxes (`Meaning`); and
-/// how the judge plays it (`play_block`). Half the policy's file: no trained weights, no progress, no critic.
+/// network's widths, the layout, the command form); the features' normaliser, the rule, the boxes and how the input is
+/// read, where it is (`Meaning`); and how the judge plays it (`play_block`). Half the policy's file: no trained
+/// weights, no progress, no critic.
 pub const player_file_name: []const u8 = "chunk_player.znet";
 
 /// A POLICY TO PLAY (`player_file_name`): the slow average and its forward, with everything the judge's actor and its
@@ -1295,19 +1347,25 @@ pub const player_file_name: []const u8 = "chunk_player.znet";
 /// `generationSettings`), and the fleet's options (`fleetOptions`) - so that a page plays the policy as its run's
 /// judge did, to the bit (robotgpu_plan.md 4.9's check). Memory: `gpa`'s, freed by `deinit`.
 pub const Player = struct {
-    /// HOW THE JUDGE PLAYS THE POLICY, a block of its own (its shape: `play_version`, then how many numbers it
-    /// holds): tracking's t0 and its sampler's Euler steps (`Recipe.judge_start_time`, `judge_steps`), whether every
-    /// decision replans its chunk (`Recipe.judge_replan`), and whether the action commands the limbs' stiffness
+    /// HOW THE JUDGE PLAYS THE POLICY, a block of its own (its shape: `playShape`): tracking's t0 and its sampler's
+    /// Euler steps (`Recipe.judge_start_time`, `judge_steps`), whether every decision replans its chunk
+    /// (`Recipe.judge_replan`), and whether the action commands the limbs' stiffness
     /// (`track.Fleet.Options.limb_stiffness`) - 1 or 0 for a yes or a no.
     pub const play_block: []const u8 = "dynaflow_play";
-    const play_version: u32 = 1;
     const play_names: [4][]const u8 = .{
         "tracking's t0",
         "tracking's sampler steps",
         "whether every decision replans its chunk",
         "whether the action commands the limbs' stiffness",
     };
-    const play_shape: [2]u32 = .{ play_version, play_names.len };
+
+    /// The play block's shape, its version then how many numbers it holds, for a policy told `told` after its sites:
+    /// VERSION 2 WHERE THAT IS THE INPUT, which a page built before there was one refuses - it takes any condition
+    /// wider than the sites' for an order's. Every other file is version 1's, as it always was.
+    fn playShape(told: dynaflow.AfterSites) [2]u32 {
+        const version: u32 = if (told == .input) 2 else 1;
+        return .{ version, play_names.len };
+    }
 
     /// The forward the weights run through (`learner.HostForward`), and the weights: the slow average, laid out as
     /// the kit lays them.
@@ -1323,6 +1381,8 @@ pub const Player = struct {
     shares: track.DecisionShares,
     action_scale: f32,
     times_ahead: []u32,
+    /// What it is told after its sites, by its condition's width: nothing, an order, or the input.
+    told: dynaflow.AfterSites,
     /// Every joint's rotation box, the training fleet's; null for a joint without.
     boxes: []?rbt.RotationBox,
     /// How the judge plays it (`play_block`).
@@ -1398,6 +1458,8 @@ pub const Player = struct {
         defer gpa.free(box_numbers);
         try NetworkFile.readBlock(bytes, Meaning.boxes_block, &boxes_shape, box_numbers);
         // How the judge plays it.
+        var play_shape: [2]u32 = undefined;
+        try NetworkFile.readShape(bytes, play_block, &play_shape);
         var play_numbers: [play_names.len]f32 = undefined;
         try NetworkFile.readBlock(bytes, play_block, &play_shape, &play_numbers);
         const usable: bool = robot_critic.allFinite(weights) and robot_critic.allFinite(normalizer_numbers) and
@@ -1417,6 +1479,16 @@ pub const Player = struct {
         errdefer gpa.free(times_ahead);
         for (times_ahead, times_ahead_numbers) |*ahead, number| {
             ahead.* = @trunc(number);
+        }
+        // What it is told after its sites: a width no condition has is refused, and so is an input read otherwise, or
+        // a play block of another version.
+        const told: dynaflow.AfterSites = dynaflow.afterSitesOf(layout.condition_width, times_ahead) orelse {
+            return error.PlayerRefused;
+        };
+        const input_usable: bool = told != .input or try Meaning.readsThisInput(bytes);
+        const version_usable: bool = eql(u32, &play_shape, &playShape(told));
+        if (!input_usable or !version_usable) {
+            return error.PlayerRefused;
         }
         const boxes: []?rbt.RotationBox = try gpa.alloc(?rbt.RotationBox, joint_count);
         for (boxes, 0..) |*box, joint| {
@@ -1441,6 +1513,7 @@ pub const Player = struct {
             .shares = .{ .offsets = rule_numbers[2], .stiffnesses = rule_numbers[3] },
             .action_scale = rule_numbers[4],
             .times_ahead = times_ahead,
+            .told = told,
             .boxes = boxes,
             .tracking_start_time = play_numbers[0],
             .tracking_steps = @trunc(play_numbers[1]),
@@ -1481,9 +1554,14 @@ pub const Player = struct {
         return true;
     }
 
-    /// Whether the policy reads orders (`dynaflow.Order`): its condition is wider than its sites'.
+    /// Whether the policy reads orders (`dynaflow.Order`; `learner.ActorSettings.orders`).
     pub fn readsOrders(player: *const Player) bool {
-        return player.layout.condition_width > dynaflow.conditionWidth(player.times_ahead);
+        return player.told == .order;
+    }
+
+    /// Whether the policy reads the input (`character_input.CharacterInput`; `learner.ActorSettings.inputs`).
+    pub fn readsInput(player: *const Player) bool {
+        return player.told == .input;
     }
 
     /// WHAT THE ACTOR PLAYS (`learner.ChunkActor.Played`): the slow average through the player's forward, its rows
@@ -1520,9 +1598,10 @@ pub const Player = struct {
     }
 
     /// THE FLEET's OPTIONS AS THE JUDGE's (`Run.judge_options`): `base`'s - its characters, its task, its bodies -
-    /// with the player's action scale, decision length, command form, limbs' stiffness and rotation boxes.
+    /// with the player's action scale, decision length, command form, limbs' stiffness and rotation boxes, and the
+    /// heading and the path behind of what it is told (`dynaflow.AfterSites.fleetOptions`).
     pub fn fleetOptions(player: *const Player, base: track.Fleet.Options) track.Fleet.Options {
-        var options: track.Fleet.Options = base;
+        var options: track.Fleet.Options = player.told.fleetOptions(base);
         options.action_scale = player.action_scale;
         options.decide_every = player.rule.decision_steps;
         options.command = player.command;
@@ -1633,10 +1712,11 @@ pub fn Run(comptime M: type) type {
         rounds: u64 = 0,
         decisions: u64 = 0,
 
-        /// A run on the trainer's `fleet` - its characters, clips, task and threads as the recipe made them - its
-        /// policy on `pipe`; `normalizer` the features' (the clips', as N4a's); `model` the fleet's, which the judge's
-        /// fleets share; `judge_task` the task N4a's judge reads (`robot_geno.tracking_task`). Null where the model
-        /// lacks a site the condition reads. Memory: `gpa`'s, freed by `deinit`.
+        /// A run on the trainer's `fleet` - its characters, clips, task and threads as the recipe made them, its
+        /// heading and its path kept as the policy reads them (`dynaflow.AfterSites.fleetOptions`) - its policy on
+        /// `pipe`; `normalizer` the features' (the clips', as N4a's); `model` the fleet's, which the judge's fleets
+        /// share; `judge_task` the task N4a's judge reads (`robot_geno.tracking_task`). Null where the model lacks a
+        /// site the condition reads. Memory: `gpa`'s, freed by `deinit`.
         pub fn init(
             gpa: Allocator,
             pipe: *compute_host.Compute(M),
@@ -1661,7 +1741,7 @@ pub fn Run(comptime M: type) type {
             // pose, a command is a place in them (dynaflow_plan.md 12.6, 2a); a tracker's targets are clamped into
             // them as its training clamped them (robotgpu_plan.md v9's D22, Dec 19 - before it, a tracker's judge
             // measured each clip's own).
-            const judge_options: track.Fleet.Options = .{
+            const judge_options: track.Fleet.Options = options.draws.afterSites().fleetOptions(.{
                 .action_scale = fleet.options.action_scale,
                 .task = judge_task,
                 .body_names = fleet.options.body_names,
@@ -1669,7 +1749,7 @@ pub fn Run(comptime M: type) type {
                 .decide_every = fleet.options.decide_every,
                 .command = fleet.options.command,
                 .rotation_boxes = fleet.rotation_boxes,
-            };
+            });
             const run: Self = .{
                 .chunk_learner = chunk_learner,
                 .model = model,
@@ -1719,18 +1799,16 @@ pub fn Run(comptime M: type) type {
             const box_numbers: []f32 = try self.boxNumbers(gpa);
             defer gpa.free(box_numbers);
             const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
-            // The critic's block last, where the run has one (`KeptCritic`, B2).
+            // How the input is read, where the policy reads one; the critic's block last, where the run has one
+            // (`KeptCritic`, B2).
             const kept_critic: ?KeptCritic = if (chunk_learner.critic) |window_critic|
                 try KeptCritic.of(gpa, window_critic.critic)
             else
                 null;
             defer if (kept_critic) |kept| gpa.free(kept.numbers);
-            const critic_block: NetworkFile.Block = if (kept_critic) |*kept| kept.block() else .{
-                .name = KeptCritic.block_name,
-                .shape = &.{},
-                .numbers = &.{},
-            };
-            const blocks: [8]NetworkFile.Block = .{
+            var blocks: [9]NetworkFile.Block = undefined;
+            var written: ArrayList(NetworkFile.Block) = .initBuffer(&blocks);
+            written.appendSliceAssumeCapacity(&.{
                 policy_blocks[0],
                 policy_blocks[1],
                 .{ .name = Progress.block_name, .shape = &Progress.shape, .numbers = &progress_numbers },
@@ -1738,11 +1816,26 @@ pub fn Run(comptime M: type) type {
                 .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
                 .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
                 .{ .name = Meaning.boxes_block, .shape = &boxes_shape, .numbers = box_numbers },
-                critic_block,
-            };
-            const has_critic: bool = kept_critic != null;
-            const written: []const NetworkFile.Block = if (has_critic) &blocks else blocks[0 .. blocks.len - 1];
-            return NetworkFile.encode(gpa, written);
+            });
+            if (self.readsInput()) {
+                written.appendAssumeCapacity(input_meaning);
+            }
+            if (kept_critic) |*kept| {
+                written.appendAssumeCapacity(kept.block());
+            }
+            return NetworkFile.encode(gpa, written.items);
+        }
+
+        /// How the input is read, as a file keeps it (`Meaning.input_block`).
+        const input_meaning: NetworkFile.Block = .{
+            .name = Meaning.input_block,
+            .shape = &Meaning.input_shape,
+            .numbers = &Meaning.input_numbers,
+        };
+
+        /// Whether the run's policy reads the input.
+        fn readsInput(self: *const Self) bool {
+            return self.chunk_learner.options.draws.afterSites() == .input;
         }
 
         /// THE POLICY AS A PLAYER's FILE's BYTES (`Player`; `player_file_name`): its slow average in its own block and
@@ -1764,15 +1857,19 @@ pub fn Run(comptime M: type) type {
             const boxes_shape: [1]u32 = .{@intCast(chunk_learner.fleet.rotation_boxes.len)};
             const limb_stiffness: bool = fleet_options.limb_stiffness;
             const play_numbers: [Player.play_names.len]f32 = Player.playNumbers(self.recipe, limb_stiffness);
-            const blocks: [6]NetworkFile.Block = .{
+            const play_shape: [2]u32 = Player.playShape(chunk_learner.options.draws.afterSites());
+            const blocks: [7]NetworkFile.Block = .{
                 policy_blocks[average_place],
                 .{ .name = Meaning.mean_block, .shape = &normalizer_shape, .numbers = normalizer.mean },
                 .{ .name = Meaning.spread_block, .shape = &normalizer_shape, .numbers = normalizer.spread },
                 .{ .name = Meaning.rule_block, .shape = &rule_shape, .numbers = rule_numbers },
                 .{ .name = Meaning.boxes_block, .shape = &boxes_shape, .numbers = box_numbers },
-                .{ .name = Player.play_block, .shape = &Player.play_shape, .numbers = &play_numbers },
+                .{ .name = Player.play_block, .shape = &play_shape, .numbers = &play_numbers },
+                input_meaning,
             };
-            return NetworkFile.encode(gpa, &blocks);
+            // How the input is read last, where the policy reads one.
+            const written: []const NetworkFile.Block = if (self.readsInput()) &blocks else blocks[0 .. blocks.len - 1];
+            return NetworkFile.encode(gpa, written);
         }
 
         /// THE RULE's NUMBERS, as the file keeps them (`Meaning.rule_names`, then the condition's times ahead): what
@@ -1824,10 +1921,10 @@ pub fn Run(comptime M: type) type {
         }
 
         /// WHY A FILE's POLICY IS NOT THIS RUN's TO READ, where its rows were made otherwise (`Meaning`): the first
-        /// of the rule's numbers that differs, by its name; a normaliser of another count of features; commanded by
-        /// pose, rotation boxes that are not the fleet's. Null where nothing differs - and for a file that does not
-        /// say what its rows mean (`Meaning.isSaidBy`), which is read as this run's own. Memory: `gpa` holds the
-        /// numbers compared, freed before the return.
+        /// of the rule's numbers that differs, by its name; where this run's reads the input, one that does not read it
+        /// so; a normaliser of another count of features; commanded by pose, rotation boxes that are not the fleet's.
+        /// Null where nothing differs - and for a file that does not say what its rows mean (`Meaning.isSaidBy`), which
+        /// is read as this run's own. Memory: `gpa` holds the numbers compared, freed before the return.
         pub fn meaningProblem(
             self: *const Self,
             gpa: Allocator,
@@ -1852,6 +1949,10 @@ pub fn Run(comptime M: type) type {
                 }
                 const is_named: bool = index < Meaning.rule_names.len;
                 return if (is_named) Meaning.rule_names[index] else "the condition's times ahead";
+            }
+            const input_agrees: bool = !self.readsInput() or try Meaning.readsThisInput(bytes);
+            if (!input_agrees) {
+                return "what it is told after its sites: the input, as this build reads it";
             }
             const feature_count: usize = chunk_learner.rule.normalizer.mean.len;
             const normalizer_shape: [1]u32 = .{@intCast(feature_count)};
@@ -2041,7 +2142,7 @@ pub fn Run(comptime M: type) type {
                 relative_sum += errors.relative_mm;
                 world_sum += errors.world_mm;
                 const point: []f32 = generated[lived * width ..][0..width];
-                dynaflow.posePointInto(simulated.*, fleet.root, fleet.root_facing, pose_bodies, point);
+                dynaflow.posePointInto(fleet, simulated.*, pose_bodies, point);
                 lived += 1;
             }
             // The clip's own poses, a decision's frames apart from its first frame: where the data is.
@@ -2053,7 +2154,7 @@ pub fn Run(comptime M: type) type {
                 const clock: rbt.ReferenceClock = .{ .head = .{ .origin = frame } };
                 fleet.referenceOfClock(clip, clock, reference);
                 const point: []f32 = real[index * width ..][0..width];
-                dynaflow.posePointInto(reference.state, fleet.root, fleet.root_facing, pose_bodies, point);
+                dynaflow.posePointInto(fleet, reference.state, pose_bodies, point);
             }
             const radii: []f32 = try arena.alloc(f32, real_count);
             const flags: []f32 = try arena.alloc(f32, real_count);
@@ -2153,6 +2254,7 @@ pub fn Run(comptime M: type) type {
             var settings: learner.ActorSettings = self.playedSettings(play.steps);
             settings.sampler.tells_jump = play.tells_jump;
             settings.orders = try self.ordersOf(arena, rollouts, .dance);
+            settings.inputs = try self.inputsOf(arena, rollouts, .{ .action = .dance });
             const probe: G2Probe = g2_probe;
             const start_clip: *const dance.Clip = clips[0];
             var options: track.Fleet.Options = self.judge_options;
@@ -2217,7 +2319,7 @@ pub fn Run(comptime M: type) type {
                     }
                     track.stateOf(m, &fleet.data[character], simulated);
                     const point: []f32 = generated[points * width ..][0..width];
-                    dynaflow.posePointInto(simulated.*, fleet.root, fleet.root_facing, pose_bodies, point);
+                    dynaflow.posePointInto(fleet, simulated.*, pose_bodies, point);
                     points += 1;
                     const is_kept: bool = character < kept_count;
                     if (is_kept) {
@@ -2243,7 +2345,7 @@ pub fn Run(comptime M: type) type {
                     const clock: rbt.ReferenceClock = .{ .head = .{ .origin = frame } };
                     fleet.referenceOfClock(clip, clock, reference);
                     const point: []f32 = real[real_points * width ..][0..width];
-                    dynaflow.posePointInto(reference.state, fleet.root, fleet.root_facing, pose_bodies, point);
+                    dynaflow.posePointInto(fleet, reference.state, pose_bodies, point);
                     real_points += 1;
                 }
             }
@@ -2300,9 +2402,25 @@ pub fn Run(comptime M: type) type {
             return .{ .given = orders };
         }
 
+        /// `count` CHARACTERS ASKED `input` throughout, where the run's policy reads the input; none where it does not.
+        /// Memory: `arena`'s.
+        fn inputsOf(
+            self: *const Self,
+            arena: Allocator,
+            count: usize,
+            input: CharacterInput,
+        ) !learner.Inputs {
+            if (!self.readsInput()) {
+                return .none;
+            }
+            const inputs: []CharacterInput = try arena.alloc(CharacterInput, count);
+            @memset(inputs, input);
+            return .{ .given = inputs };
+        }
+
         /// STEERED FROM NOISE (`Recipe.steering_rollouts`; `SteeringProbe`): the policy's slow average from noise in
-        /// `Recipe.play_steps`, no site given, ordered to travel along the path each character's own stick leads
-        /// (`dynaflow.Steering`) - the
+        /// `Recipe.play_steps`, no site given, steered by a stick of each character's own - told so as its policy reads
+        /// it: an order to travel along the path the stick leads (`dynaflow.Steering`), or the input's velocity - the
         /// first straight out, the characters' ways all round the circle, at `speed` - then turned a quarter left, a
         /// quarter right and about, and stopped, a leg each. From the standing pose G2 starts at, the reference held
         /// there: a fall is judged against standing. Each leg read once the turn is taken up: the velocity along the
@@ -2319,8 +2437,12 @@ pub fn Run(comptime M: type) type {
             const probe: SteeringProbe = .{};
             const orders: []dynaflow.Order = try arena.alloc(dynaflow.Order, rollouts);
             @memset(orders, .{ .style = .travel });
+            const inputs: []CharacterInput = try arena.alloc(CharacterInput, rollouts);
+            @memset(inputs, .{});
+            // The policy reads the one it was trained with.
             var settings: learner.ActorSettings = self.playedSettings(self.recipe.play_steps);
             settings.orders = .{ .given = orders };
+            settings.inputs = .{ .given = inputs };
             const start_clip: *const dance.Clip = clips[0];
             var options: track.Fleet.Options = self.judge_options;
             options.reference_held = true;
@@ -2348,14 +2470,14 @@ pub fn Run(comptime M: type) type {
                 const leg_index: usize = decision / leg_decisions;
                 const leg: SteeringProbe.Leg = SteeringProbe.legs[leg_index];
                 const is_read: bool = decision % leg_decisions >= settle_decisions;
-                for (sticks, orders, 0..) |*stick, *order, character| {
+                for (sticks, orders, inputs, 0..) |*stick, *order, *input, character| {
                     const way_rad: f32 = 2 * pi * _f32(character) / _f32(rollouts) + leg.way_rad;
                     const asked_speed: f32 = if (leg.stops) 0 else speed;
                     const asked: Vec = vec(asked_speed * @cos(way_rad), asked_speed * @sin(way_rad), 0);
                     const data: *const rbt.Data = &fleet.data[character];
                     const place: Vec = data.body_positions[fleet.root];
                     const root_rotation: Quat = data.body_orientations[fleet.root];
-                    const heading_rad: f32 = track.rootHeadingRad(root_rotation, fleet.root_facing);
+                    const heading_rad: f32 = fleet.headingRad(root_rotation);
                     if (is_read and watching[character]) {
                         const velocity: Vec = vec(data.joint_velocities[0], data.joint_velocities[1], 0);
                         const ahead: Vec = vec(@cos(way_rad), @sin(way_rad), 0);
@@ -2366,6 +2488,7 @@ pub fn Run(comptime M: type) type {
                     }
                     stick.advance(asked, seconds_a_decision);
                     order.path = stick.path(place, heading_rad, asked, seconds_a_decision);
+                    input.velocity = dynaflow.toGameWorld(asked);
                 }
                 const every_episode_over: bool = judging.advance(chunk_actor.actor(), 1);
                 for (watching, fleet.dones[0..rollouts]) |*is_watched, done| {
@@ -2413,6 +2536,8 @@ pub fn Run(comptime M: type) type {
             };
             var settings: learner.ActorSettings = self.playedSettings(self.recipe.rise_steps);
             settings.orders = try self.ordersOf(arena, rollouts, .rise);
+            // Asked to move and to go nowhere: a character that lies down gets up.
+            settings.inputs = try self.inputsOf(arena, rollouts, .{});
             const probe: GetUpProbe = getup_probe;
             var options: track.Fleet.Options = self.getUpOptions();
             const start_clip: *const dance.Clip = starts.clip;
@@ -2488,7 +2613,7 @@ pub fn Run(comptime M: type) type {
                     }
                     track.stateOf(m, &fleet.data[character], simulated);
                     const point: []f32 = generated[points * width ..][0..width];
-                    dynaflow.posePointInto(simulated.*, fleet.root, fleet.root_facing, pose_bodies, point);
+                    dynaflow.posePointInto(fleet, simulated.*, pose_bodies, point);
                     points += 1;
                     const is_kept: bool = character < kept_count;
                     if (is_kept) {
@@ -2573,7 +2698,7 @@ pub fn Run(comptime M: type) type {
                     const clock: rbt.ReferenceClock = .{ .head = .{ .origin = frame } };
                     fleet.referenceOfClock(clip, clock, reference);
                     const point: []f32 = real[real_points * width ..][0..width];
-                    dynaflow.posePointInto(reference.state, fleet.root, fleet.root_facing, pose_bodies, point);
+                    dynaflow.posePointInto(fleet, reference.state, pose_bodies, point);
                     real_points += 1;
                 }
             }

@@ -13,6 +13,7 @@ const dance = @import("robot_dance.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_geno = @import("robot_geno.zig");
 const dynaflow = @import("robot_dynaflow.zig");
+const character_input = @import("character_input.zig");
 const gradient = @import("robot_track_gradient.zig");
 const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
@@ -32,6 +33,7 @@ const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Random = std.Random;
 const Io = std.Io;
+const CharacterInput = character_input.CharacterInput;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
@@ -41,6 +43,7 @@ const startsWith = std.mem.startsWith;
 const eql = std.mem.eql;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const testing_allocator = std.testing.allocator;
+const readInt = std.mem.readInt;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
 const vec = zm.vec;
@@ -1636,11 +1639,22 @@ const DanceLearning = struct {
         max_steps: u32,
         threads: u32,
     ) !?DanceLearning {
+        return initTold(arena, command, max_steps, threads, .nothing);
+    }
+
+    /// `initThreaded`, its fleet made for a policy told `told` after its sites (`dynaflow.AfterSites.fleetOptions`).
+    fn initTold(
+        arena: Allocator,
+        command: track.CommandForm,
+        max_steps: u32,
+        threads: u32,
+        told: dynaflow.AfterSites,
+    ) !?DanceLearning {
         const task: *robot_geno.GenoTask = try robot_geno.GenoTask.init(arena, .dance_5_15);
         const m: *rbt.Model = &task.imported.model;
         m.opt.constraint_inertia = .reference_pose;
         const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(task.imported.names) orelse return null;
-        const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, .{
+        const fleet_options: track.Fleet.Options = told.fleetOptions(.{
             .envs = 2,
             .capacity = 16,
             .decide_every = 2,
@@ -1650,6 +1664,7 @@ const DanceLearning = struct {
             .body_names = task.imported.names,
             .physics_threads = threads,
         });
+        const fleet: *track.Fleet = try .init(arena, m, &.{&task.clip}, fleet_options);
         fleet.startAt(0, 0, 120);
         fleet.startAt(1, 0, 300);
         var prng: Random.DefaultPrng = .init(109);
@@ -4394,7 +4409,9 @@ test "robot_dynaflow_learner: the order in training - the reference's own future
             .pos = data.body_positions[fleet.root],
             .rot = data.body_orientations[fleet.root],
         };
-        const frame: rbt.Pose = dynaflow.headingFrame(root, fleet.root_facing);
+        // An order's fleet reads a heading as it always did: the facing flattened, to the bit.
+        try expectEqual(track.rootHeadingRad(root.rot, fleet.root_facing), fleet.headingRad(root.rot));
+        const frame: rbt.Pose = dynaflow.headingFrame(fleet, root);
         var path: dynaflow.Path = undefined;
         for (&path, dynaflow.path_times) |*point, decisions_ahead| {
             const clock: rbt.ReferenceClock = fleet.clockAhead(character, 2 * decisions_ahead);
@@ -4541,7 +4558,7 @@ test "robot_dynaflow_learner: a rehearsed chunk is a player's - his sampler's ro
                 .rot = data.body_orientations[fleet.root],
             };
             @memset(condition, 0);
-            dynaflow.orderInto(order, dynaflow.headingFrame(root, fleet.root_facing), condition[sites_width..]);
+            dynaflow.orderInto(order, dynaflow.headingFrame(fleet, root), condition[sites_width..]);
             const given: []const f32 = own.given[character * layout.action_width ..][0..layout.action_width];
             const choices: []f32 = wanted_choices[character * layout.outputWidth() ..][0..layout.outputWidth()];
             const weights: []const f32 = own.policy.mirror;
@@ -4813,7 +4830,13 @@ test "robot_lab: a character that obeys - sent, dancing, down - is ordered so, w
     defer testing_allocator.free(bytes);
     var player: dynaflow_trainer.Player = try .read(testing_allocator, bytes);
     defer player.deinit(testing_allocator);
-    try expect(player.readsOrders());
+    try expect(player.readsOrders() and !player.readsInput());
+    // An order's file says nothing of an input, and its play block is the first version's: the file it was before
+    // there was one.
+    try expect(!try kit_mlp.NetworkFile.hasBlock(bytes, "dynaflow_input"));
+    var play_shape: [2]u32 = undefined;
+    try kit_mlp.NetworkFile.readShape(bytes, "dynaflow_play", &play_shape);
+    try expectEqual([2]u32{ 1, 4 }, play_shape);
     const base: track.Fleet.Options = .{
         .envs = 1,
         .task = robot_geno.tracking_task,
@@ -5508,5 +5531,525 @@ test "robot_dynaflow_learner: the chunk actor's speed on the host, at the traine
             second_milliseconds,
             weights.len,
         });
+    }
+}
+
+/// EVERY CHARACTER OF `fleet` CARRIED BY HAND for `decisions` decisions: before each, its root moved four centimetres
+/// and turned four degrees, its own way, and where it then stands kept - `decisions` places a character, in order: what
+/// the path behind it must be. Nothing a servo does moves it so far. Memory: `arena`'s.
+fn carriedByHand(
+    arena: Allocator,
+    fleet: *track.Fleet,
+    decisions: usize,
+) ![]track.PlaceBehind {
+    const characters: usize = fleet.options.envs;
+    const places: []track.PlaceBehind = try arena.alloc(track.PlaceBehind, characters * decisions);
+    const actions: []f32 = try arena.alloc(f32, characters * fleet.action_width);
+    @memset(actions, 0);
+    for (0..decisions) |decision| {
+        for (0..characters) |character| {
+            const data: *rbt.Data = &fleet.data[character];
+            const root_numbers: []f32 = data.joint_positions[0..7];
+            const way_rad: f32 = 0.2 * _f32(decision) + _f32(character);
+            root_numbers[0] += 0.04 * @cos(way_rad);
+            root_numbers[1] += 0.04 * @sin(way_rad);
+            const stood: Quat = .{ root_numbers[3], root_numbers[4], root_numbers[5], root_numbers[6] };
+            const turned: [4]f32 = qmul(quatFromNormAxisAngle(vec(0, 0, 1), 0.07), stood);
+            @memcpy(root_numbers[3..7], &turned);
+            data.stage = .stale;
+            rbt.forward(fleet.m, data);
+            const rotation: Quat = data.body_orientations[fleet.root];
+            places[character * decisions + decision] = .{
+                .place = data.body_positions[fleet.root],
+                .heading_rad = track.untiltedHeadingRad(rotation, fleet.root_facing, fleet.root_up),
+            };
+        }
+        _ = fleet.step(actions);
+    }
+    return places;
+}
+
+test "robot_track: the path behind a character is its own body's, and none as its episode begins (v10's 4.5)" {
+    // Two characters carried by hand for 35 decisions, whatever their reference does, the test writing down where each
+    // stood at every one (`carriedByHand`): the fleet's last thirty are those, one by one - the ring has gone round -
+    // and 0 is where the body is. A second is behind each only at its thirtieth decision (`dynaflow.pathBehind`). One
+    // of them set down elsewhere: nothing behind it, then the three decisions it has taken; the other's path its own
+    // all along.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.initTold(arena, .tracker, 600, 1, .input)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    fleet.options.restarts_episodes = false;
+    for (0..2) |character| {
+        try expect(fleet.placeBehind(character, 1) == null);
+        try expectEqual(fleet.data[character].body_positions[fleet.root], fleet.placeBehind(character, 0).?.place);
+    }
+    const young: usize = 29;
+    const first_places: []const track.PlaceBehind = try carriedByHand(arena, fleet, young);
+    try expect(fleet.placeBehind(0, 29) != null and fleet.placeBehind(0, 30) == null);
+    try expect(dynaflow.pathBehind(fleet, 0) == null);
+    const later: usize = 6;
+    const later_places: []const track.PlaceBehind = try carriedByHand(arena, fleet, later);
+    for (0..2) |character| {
+        try expectEqual(@as(u32, young + later), fleet.steps[character]);
+        for (1..track.decisions_kept_behind + 1) |decisions_ago| {
+            const decision: usize = young + later - decisions_ago;
+            const stood: track.PlaceBehind = if (decision < young)
+                first_places[character * young + decision]
+            else
+                later_places[character * later + decision - young];
+            const behind: track.PlaceBehind = fleet.placeBehind(character, @intCast(decisions_ago)).?;
+            try expectEqual(stood.place, behind.place);
+            try expectEqual(stood.heading_rad, behind.heading_rad);
+        }
+        const path: dynaflow.Path = dynaflow.pathBehind(fleet, character).?;
+        for (path, [_]usize{ 10, 20, 30 }) |point, decisions_ago| {
+            const behind: track.PlaceBehind = fleet.placeBehind(character, @intCast(decisions_ago)).?;
+            try expectEqual(behind.place, point.place);
+            try expectEqual(behind.heading_rad, point.heading_rad);
+        }
+    }
+    const kept_behind: track.PlaceBehind = fleet.placeBehind(1, 12).?;
+    fleet.startAt(0, 0, 200);
+    for (1..track.decisions_kept_behind + 1) |decisions_ago| {
+        try expect(fleet.placeBehind(0, @intCast(decisions_ago)) == null);
+    }
+    try expect(dynaflow.pathBehind(fleet, 0) == null);
+    try expectEqual(kept_behind.place, fleet.placeBehind(1, 12).?.place);
+    const new_places: []const track.PlaceBehind = try carriedByHand(arena, fleet, 3);
+    try expectEqual(new_places[0].place, fleet.placeBehind(0, 3).?.place);
+    try expect(fleet.placeBehind(0, 4) == null);
+    try expectEqual(kept_behind.place, fleet.placeBehind(1, 15).?.place);
+}
+
+test "robot_dynaflow: the input - its numbers by hand, left as the path's left, a plain clip's inputs (v10's 4.5)" {
+    // THE TWO WORLDS: a direction of the game's, y up, stood up as Geno's captures are (`robot_geno.y_up_to_z_up`), is
+    // the robot's; and back.
+    const directions = [_]Vec{ vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1), vec(0.3, -0.8, 0.5) };
+    for (directions) |direction| {
+        const stood_up: Vec = zm.rotate(robot_geno.y_up_to_z_up, direction);
+        const there: Vec = dynaflow.toRobotWorld(direction);
+        const back: Vec = dynaflow.toGameWorld(there);
+        inline for (0..3) |axis| {
+            try expectApproxEqAbs(stood_up[axis], there[axis], 1.0e-6);
+            try expectEqual(direction[axis], back[axis]);
+        }
+    }
+    // WHAT IS ASKED, by hand: a character at (1, 2) facing +y, asked for 2 m/s straight ahead and half a metre a
+    // second to its left, which is -x, facing its left, to dance: 2, 0.5; a quarter turn left; the dance's bit. No
+    // path: zeros, and no bit.
+    const quarter_turn: f32 = 0.5 * pi;
+    const frame: rbt.Pose = .{ .pos = vec(1, 2, 0.9), .rot = zm.quatFromAxisAngle(vec(0, 0, 1), quarter_turn) };
+    const asked: CharacterInput = .{
+        .velocity = dynaflow.toGameWorld(vec(-0.5, 2, 0)),
+        .aim_direction = dynaflow.toGameWorld(vec(-1, 0, 0)),
+        .action = .dance,
+    };
+    var numbers: [dynaflow.input_width]f32 = undefined;
+    dynaflow.inputInto(asked, null, frame, &numbers);
+    const wanted_asked = [character_input.number_count]f32{ 2, 0.5, 0, 1, 0, 0, 0, 0, 1 };
+    for (wanted_asked, numbers[0..character_input.number_count]) |want, number| {
+        try expectApproxEqAbs(want, number, 1.0e-6);
+    }
+    try expectEqualSlices(f32, &@as([13]f32, @splat(0)), numbers[character_input.number_count..]);
+    // LEFT IS LEFT: a second at the velocity asked leads to a place, and the path that place is on - seen through the
+    // sites' frame - reads the two numbers what is asked reads through the game's; its facing the same two too.
+    const reached: dynaflow.PathPoint = .{ .place = frame.pos + vec(-0.5, 2, 0), .heading_rad = pi };
+    dynaflow.inputInto(asked, @splat(reached), frame, &numbers);
+    for (0..dynaflow.path_times.len) |point| {
+        const point_numbers: []const f32 = numbers[character_input.number_count + 4 * point ..][0..4];
+        for (numbers[0..4], point_numbers) |asked_number, point_number| {
+            try expectApproxEqAbs(asked_number, point_number, 1.0e-6);
+        }
+    }
+    try expectEqual(@as(f32, 1), numbers[dynaflow.input_width - 1]);
+    // WHAT A CONDITION TELLS, by its width alone: 42 numbers a time ahead, then nothing, an order's 17, an input's 22.
+    const one_time = [_]u32{4};
+    try expectEqual(@as(usize, 64), dynaflow.toldConditionWidth(&one_time, .input));
+    try expectEqual(dynaflow.AfterSites.nothing, dynaflow.afterSitesOf(42, &one_time).?);
+    try expectEqual(dynaflow.AfterSites.order, dynaflow.afterSitesOf(59, &one_time).?);
+    try expectEqual(dynaflow.AfterSites.input, dynaflow.afterSitesOf(64, &one_time).?);
+    try expect(dynaflow.afterSitesOf(63, &one_time) == null);
+    // THE FLEET IT IS TOLD ON: the input's reads the heading untilted and keeps the path; every other policy's is the
+    // default one, and neither fits the other's.
+    const default_options: track.Fleet.Options = .{};
+    const input_options: track.Fleet.Options = dynaflow.AfterSites.input.fleetOptions(default_options);
+    try expect(input_options.heading == .untilted and input_options.keeps_path);
+    try expect(dynaflow.AfterSites.input.fitsFleet(input_options));
+    try expect(!dynaflow.AfterSites.input.fitsFleet(default_options));
+    for ([_]dynaflow.AfterSites{ .nothing, .order }) |told| {
+        const options: track.Fleet.Options = told.fleetOptions(default_options);
+        try expect(options.heading == .flattened and !options.keeps_path);
+        try expect(told.fitsFleet(default_options) and !told.fitsFleet(input_options));
+    }
+    // A PLAIN CLIP's INPUTS: one pose of the dance carried along a line at 1.5 m/s, 0.4 rad from x, turned by 0.3 rad
+    // from the way the pose stands: that velocity and that facing at every frame, its ends included, and the action.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.initTold(arena, .tracker, 600, 1, .input)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *const track.Fleet = learning.fleet;
+    const pose: []const f32 = fleet.clips[0].pose(120);
+    const frame_count: usize = 40;
+    const targets: []f32 = try arena.alloc(f32, frame_count * pose.len);
+    const line: Vec = vec(@cos(0.4), @sin(0.4), 0);
+    const turn: Quat = quatFromNormAxisAngle(vec(0, 0, 1), 0.3);
+    const stood: Quat = .{ pose[3], pose[4], pose[5], pose[6] };
+    const turned: [4]f32 = qmul(turn, stood);
+    const frame_time: f32 = 1.0 / 60.0;
+    for (0..frame_count) |index| {
+        const moved: []f32 = targets[index * pose.len ..][0..pose.len];
+        @memcpy(moved, pose);
+        moved[0] += 1.5 * _f32(index) * frame_time * line[0];
+        moved[1] += 1.5 * _f32(index) * frame_time * line[1];
+        @memcpy(moved[3..7], &turned);
+    }
+    const carried: dance.Clip = .{
+        .gpa = arena,
+        .frame_count = frame_count,
+        .frame_time = frame_time,
+        .nq = pose.len,
+        .targets = targets,
+        .residual = &.{},
+        .residual_body = &.{},
+    };
+    const inputs: []const CharacterInput = try dynaflow.inputsOfClip(arena, fleet, &carried, .lie_on_side);
+    try expectEqual(frame_count, inputs.len);
+    const stood_rotation: Quat = fleet.referenceRootAt(0, .{ .head = .{ .origin = 120 } }).rot;
+    const stood_rad: f32 = track.untiltedHeadingRad(stood_rotation, fleet.root_facing, fleet.root_up);
+    const facing: Vec = dynaflow.toGameWorld(vec(@cos(stood_rad + 0.3), @sin(stood_rad + 0.3), 0));
+    const velocity: Vec = dynaflow.toGameWorld(splat(1.5) * line);
+    for (inputs) |input| {
+        inline for (0..3) |axis| {
+            try expectApproxEqAbs(velocity[axis], input.velocity[axis], 2.0e-3);
+            try expectApproxEqAbs(facing[axis], input.aim_direction.?[axis], 1.0e-4);
+        }
+        try expectEqual(CharacterInput.Action.lie_on_side, input.action);
+    }
+}
+
+/// `direction`, along the game's ground, turned by `turn_rad` counterclockwise seen from above: y up, x goes to -z.
+fn turnedInTheGame(direction: Vec, turn_rad: f32) Vec {
+    const cosine: f32 = @cos(turn_rad);
+    const sine: f32 = @sin(turn_rad);
+    return vec(cosine * direction[0] + sine * direction[2], 0, cosine * direction[2] - sine * direction[0]);
+}
+
+test "robot_dynaflow_learner: the input in training is the input at play, to the bit (v10's 4.5)" {
+    // Two characters carried by hand for 33 decisions, so that each has a path behind it, the second's reference turned
+    // 0.7 rad and moved; a book of inputs, every frame's its own. A window whose characters are given every site, or
+    // none, and the path behind, or not. Before it is acted, what a player's actor reads for each character where it
+    // stands: its inputs its reference's - what the judge plays - and then given by hand, the one that plays the frame
+    // the policy is to answer, the next where no site shows one and the sites' eighth where they do, turned with its
+    // reference. The window's rows hold the first to the bit, and the second: to the bit for the character whose
+    // reference is where its clip has it, and within a rounding for the one that turns.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.initTold(arena, .pose, 600, 1, .input)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    fleet.options.restarts_episodes = false;
+    const clip: *const dance.Clip = fleet.clips[0];
+    const inputs: []CharacterInput = try arena.alloc(CharacterInput, clip.frame_count);
+    for (inputs, 0..) |*input, frame| {
+        const way_rad: f32 = 0.37 * _f32(frame);
+        const faces_its_way: bool = frame % 3 == 0;
+        const action_index: u8 = @intCast(frame % 5);
+        input.* = .{
+            .velocity = vec(2 * @cos(way_rad), 0, 2 * @sin(way_rad)),
+            .aim_direction = if (faces_its_way) null else vec(@sin(way_rad), 0, @cos(way_rad)),
+            .action = @fromBackingInt(@intCast(action_index)),
+        };
+    }
+    const book: dynaflow.InputBook = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+    _ = try carriedByHand(arena, fleet, 33);
+    const turn_rad: f32 = 0.7;
+    fleet.placements[1] = .{
+        .turn_z = @sin(0.5 * turn_rad),
+        .turn_w = @cos(0.5 * turn_rad),
+        .offset_x = 0.4,
+        .offset_y = -0.2,
+    };
+    const Learner: type = learner.Learner(zn_mlp);
+    const actions: []f32 = try arena.alloc(f32, 2 * fleet.action_width);
+    for ([_]bool{ false, true }) |gives_sites| {
+        for ([_]bool{ false, true }) |gives_path| {
+            var options: learner.Options = DanceLearning.options;
+            options.input_book = book;
+            options.draws = .{
+                .mask_draw = if (gives_sites) .{ .none_given = 0, .every_given = 1 } else .{ .none_given = 1 },
+                .input_draw = .{ .enabled = true, .path_behind = if (gives_path) 1 else 0 },
+            };
+            var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+            const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+            defer own.deinit();
+            const width: usize = own.layout.condition_width;
+            const sites_width: usize = dynaflow.conditionWidth(options.times_ahead);
+            try expectEqual(sites_width + 22, width);
+            const played: learner.ChunkActor.Played = .{
+                .forward = &own.policy.host,
+                .weights = own.policy.average,
+                .rule = own.rule,
+                .layout = own.layout,
+                .sites = own.sites,
+            };
+            const frames_on: usize = if (gives_sites) 8 else 1;
+            var asked: [2]CharacterInput = undefined;
+            for (&asked, 0..) |*input, character| {
+                input.* = inputs[fleet.frame[character] + frames_on];
+            }
+            asked[1].velocity = turnedInTheGame(asked[1].velocity, turn_rad);
+            if (asked[1].aim_direction) |aim| {
+                asked[1].aim_direction = turnedInTheGame(aim, turn_rad);
+            }
+            const sources = [_]learner.Inputs{ .{ .reference = book }, .{ .given = &asked } };
+            const conditions: []f32 = try arena.alloc(f32, sources.len * 2 * width);
+            for (sources, 0..) |source, source_index| {
+                var player: learner.ChunkActor = try .init(arena, fleet, played, .{
+                    .times_ahead = options.times_ahead,
+                    .site_mask = if (gives_sites) dynaflow.every_site else dynaflow.no_site,
+                    .inputs = source,
+                    .path_behind = gives_path,
+                });
+                @memset(player.chunks, 0);
+                for (0..2) |character| {
+                    // This character alone draws a chunk: its condition is the actor's last.
+                    @memset(player.places, 0);
+                    player.places[character] = @intCast(own.layout.decisions);
+                    const play: track.Actor = player.actor();
+                    play.act(play.context, fleet, actions);
+                    @memcpy(conditions[(2 * source_index + character) * width ..][0..width], player.condition);
+                }
+            }
+            _ = try own.learnRound();
+            const input_width: usize = own.layout.inputWidth();
+            const condition_at: usize = own.layout.conditionAt();
+            for (0..2) |chunk| {
+                const character: usize = own.chunk_characters[chunk];
+                const condition: []const f32 = own.rows[chunk * input_width + condition_at ..][0..width];
+                try expectEqualSlices(f32, conditions[character * width ..][0..width], condition);
+                const by_hand: []const f32 = conditions[(2 + character) * width ..][0..width];
+                if (character == 0) {
+                    try expectEqualSlices(f32, by_hand, condition);
+                }
+                for (by_hand, condition) |want, number| {
+                    try expectApproxEqAbs(want, number, 1.0e-5);
+                }
+                // What was given, and nothing else.
+                var any_site: bool = false;
+                for (condition[0..sites_width]) |number| {
+                    any_site = any_site or number != 0;
+                }
+                try expectEqual(gives_sites, any_site);
+                const behind_numbers: []const f32 = condition[sites_width + character_input.number_count ..];
+                const path_bit: f32 = if (gives_path) 1 else 0;
+                try expectEqual(path_bit, behind_numbers[behind_numbers.len - 1]);
+                try expectEqual(gives_path, @abs(behind_numbers[8]) + @abs(behind_numbers[9]) > 0.05);
+            }
+        }
+    }
+}
+
+test "robot_dynaflow_learner: who will be told no site is known before the round, whoever rehearses too (v10's 4.5)" {
+    // A learner that masks every site of two windows in five and rehearses one in three: before each of seven rounds
+    // it says which of its characters the window will tell no site; after it, the masks it acted under and the rows it
+    // made say the same. Both answers come, and the second from a rehearsal alone at least once.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.initTold(arena, .pose, 600, 1, .input)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const clip: *const dance.Clip = fleet.clips[0];
+    var options: learner.Options = DanceLearning.options;
+    options.regression_steps = 1;
+    const inputs: []CharacterInput = try dynaflow.inputsOfClip(arena, fleet, clip, .dance);
+    options.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+    options.draws = .{
+        .mask_draw = .{ .none_given = 0.4, .every_given = 0.6 },
+        .input_draw = .{ .enabled = true },
+    };
+    options.rehearsal = .{ .share = 0.33, .one_step_share = 1 };
+    const Learner: type = learner.Learner(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *Learner = try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const sites_width: usize = dynaflow.conditionWidth(options.times_ahead);
+    var counts: [2]u32 = @splat(0);
+    var by_rehearsal: u32 = 0;
+    for (0..7) |_| {
+        const window_rng: zn.Rng = own.rng.split(0);
+        var told_none: [2]bool = undefined;
+        for (&told_none, 0..) |*is_told_none, character| {
+            is_told_none.* = own.toldNoSite(character);
+            const drawn: dynaflow.SiteMask =
+                options.draws.siteMask(window_rng, own.window_number, @intCast(character));
+            counts[@intFromBool(is_told_none.*)] += 1;
+            by_rehearsal += @intFromBool(is_told_none.* and dynaflow.givesASite(drawn));
+        }
+        _ = try own.learnRound();
+        for (0..2) |chunk| {
+            const character: usize = own.chunk_characters[chunk];
+            const mask: dynaflow.SiteMask = own.masks[character];
+            try expectEqual(told_none[character], eql(bool, &mask, &dynaflow.no_site));
+            const row: []const f32 = own.rows[chunk * own.layout.inputWidth() ..][0..own.layout.inputWidth()];
+            var any_site: bool = false;
+            for (row[own.layout.conditionAt()..][0..sites_width]) |number| {
+                any_site = any_site or number != 0;
+            }
+            try expectEqual(!told_none[character], any_site);
+        }
+    }
+    try expect(counts[0] > 0 and counts[1] > 0 and by_rehearsal > 0);
+}
+
+test "robot_dynaflow_trainer: a policy told the input - its file says how it reads it, its player does (v10's 4.5)" {
+    // A run whose recipe tells the input, one round of it, its judge playing a clip under its book's inputs. ITS
+    // PLAYER's FILE, read with no kit: it reads the input and no order, on a fleet as the judge's - the heading
+    // untilted, the path kept. The judge's actor and the player's, each on a judge's fleet of its own options, one
+    // character asked to go and one to lie down: a second and a third of decisions, every action the same, to the bit -
+    // and a player asked nothing acts otherwise from the first. A FILE THAT READS THE INPUT OTHERWISE - its heading
+    // flattened, or silent about it - is no player's and no policy to start from. THE RECIPE: an order and an input at
+    // once, or a share past 1, refused; steering judged.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.initTold(arena, .pose, 600, 1, .input)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const model: *rbt.Model = &learning.task.imported.model;
+    const clip: *const dance.Clip = learning.fleet.clips[0];
+    const inputs: []CharacterInput = try dynaflow.inputsOfClip(arena, learning.fleet, clip, .dance);
+    var shared: dynaflow_trainer.Shared = small_shared;
+    shared.input_book = .{ .clips = &.{clip}, .inputs = &.{inputs} };
+    const recipe: dynaflow_trainer.Recipe = .{
+        .enabled = true,
+        .command = .pose,
+        .draws = .{ .input_draw = .{ .enabled = true } },
+        .steering_rollouts = 2,
+    };
+    try expect(recipe.problem() == null);
+    var told_twice: dynaflow_trainer.Recipe = recipe;
+    told_twice.draws.order_draw.enabled = true;
+    const not_both: []const u8 = told_twice.problem() orelse return error.TestUnexpectedResult;
+    try expect(startsWith(u8, not_both, "learner.supertrack.dynaflow.draws: order_draw or input_draw"));
+    var over_share: dynaflow_trainer.Recipe = recipe;
+    over_share.draws.input_draw.path_behind = 1.5;
+    const refused_share: []const u8 = over_share.problem() orelse return error.TestUnexpectedResult;
+    try expect(startsWith(u8, refused_share, "learner.supertrack.dynaflow.draws.input_draw.path_behind:"));
+    const Run: type = dynaflow_trainer.Run(zn_mlp);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    var run: Run = (try Run.init(
+        testing_allocator,
+        &pipe,
+        model,
+        learning.fleet,
+        learning.rule.normalizer,
+        robot_geno.tracking_task,
+        recipe,
+        shared,
+    )) orelse return error.TestUnexpectedResult;
+    defer run.deinit();
+    _ = try run.learnRound();
+    const judged: dynaflow_trainer.ClipJudgement = try run.judgeClip(testing_allocator, arena, clip, 300);
+    try expect(judged.whole.starts == 1 and judged.starts.starts > 1);
+    const bytes: []u8 = try run.encodePlayer(testing_allocator);
+    defer testing_allocator.free(bytes);
+    var player: dynaflow_trainer.Player = try .read(testing_allocator, bytes);
+    defer player.deinit(testing_allocator);
+    try expect(player.readsInput() and !player.readsOrders());
+    // Its play block is the second version's: a page built before there was an input refuses the file by it, rather
+    // than play it as an order's.
+    var play_shape: [2]u32 = undefined;
+    try kit_mlp.NetworkFile.readShape(bytes, "dynaflow_play", &play_shape);
+    try expectEqual([2]u32{ 2, 4 }, play_shape);
+    const judge_options: track.Fleet.Options = run.judge_options;
+    const player_options: track.Fleet.Options =
+        player.fleetOptions(.{ .task = robot_geno.tracking_task, .body_names = judge_options.body_names });
+    for ([_]track.Fleet.Options{ judge_options, player_options }) |options| {
+        try expect(options.heading == .untilted and options.keeps_path);
+    }
+    // THE TWO ACTORS, and one asked nothing.
+    const asked = [_]CharacterInput{ .{ .velocity = vec(1.2, 0, -0.5) }, .{ .action = .lie_on_back } };
+    var judge_settings: learner.ActorSettings = dynaflow_trainer.actorSettings(recipe, run.chunk_learner.options);
+    judge_settings.inputs = .{ .given = &asked };
+    var player_settings: learner.ActorSettings = player.trackingSettings();
+    player_settings.inputs = .{ .given = &asked };
+    judge_settings.seed = 77;
+    player_settings.seed = 77;
+    var idle_settings: learner.ActorSettings = player_settings;
+    idle_settings.inputs = .none;
+    const starts = [_]usize{ 120, 240 };
+    var judge_play: track.Judging = try .init(testing_allocator, model, clip, judge_options, &starts);
+    defer judge_play.deinit();
+    var player_play: track.Judging = try .init(testing_allocator, model, clip, player_options, &starts);
+    defer player_play.deinit();
+    var idle_play: track.Judging = try .init(testing_allocator, model, clip, player_options, &starts);
+    defer idle_play.deinit();
+    const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(player_options.body_names).?;
+    var judge_actor: learner.ChunkActor = try .init(arena, judge_play.fleet, run.playedPolicy(), judge_settings);
+    var player_actor: learner.ChunkActor = try .init(arena, player_play.fleet, player.played(sites), player_settings);
+    var idle_actor: learner.ChunkActor = try .init(arena, idle_play.fleet, player.played(sites), idle_settings);
+    _ = idle_play.advance(idle_actor.actor(), 1);
+    for (0..40) |decision| {
+        _ = judge_play.advance(judge_actor.actor(), 1);
+        _ = player_play.advance(player_actor.actor(), 1);
+        try expect(eql(u8, sliceAsBytes(judge_play.actions), sliceAsBytes(player_play.actions)));
+        if (decision == 0) {
+            const width: usize = player.layout.action_width;
+            for (0..2) |character| {
+                const acted: []const f32 = player_play.actions[character * width ..][0..width];
+                try expect(!eql(f32, acted, idle_play.actions[character * width ..][0..width]));
+            }
+        }
+    }
+    // THE STEERING reaches it as its input: from the same pose and the same noises, a character sent at five speeds,
+    // forward and back, none of them one a round's policy stays up at - and not every one of them falls alike.
+    var fell_alike: bool = true;
+    var first_seconds_up: ?f32 = null;
+    for ([_]f32{ 1.2, -1.2, 10, -10, 40 }) |speed| {
+        const steered: dynaflow_trainer.SteeringReading =
+            (try run.judgeSteering(testing_allocator, arena, &.{clip}, 1, speed)).?;
+        try expect(steered.seconds_up > 0);
+        const seconds_up: f32 = first_seconds_up orelse steered.seconds_up;
+        fell_alike = fell_alike and steered.seconds_up == seconds_up;
+        first_seconds_up = seconds_up;
+    }
+    try expect(!fell_alike);
+    // THE FILE's MEANING: the block's last number says the heading is read untilted.
+    const policy_bytes: []u8 = try run.encodePolicy(testing_allocator, 1.5);
+    defer testing_allocator.free(policy_bytes);
+    try expect(try run.meaningProblem(testing_allocator, policy_bytes) == null);
+    try run.readPolicy(testing_allocator, policy_bytes);
+    const block_name: []const u8 = "dynaflow_input";
+    for ([_]bool{ false, true }) |says_nothing| {
+        for ([_][]const u8{ bytes, policy_bytes }, 0..) |written, file| {
+            const altered: []u8 = try arena.dupe(u8, written);
+            const name_at: usize = std.mem.find(u8, altered, block_name).?;
+            const heading_at: usize = name_at + block_name.len + 4 * (1 + 2 + 1 + 4);
+            const heading_bits: u32 = readInt(u32, altered[heading_at..][0..4], .little);
+            try expectEqual(@as(f32, 1), @as(f32, @bitCast(heading_bits)));
+            if (says_nothing) {
+                altered[name_at] = 'x';
+            } else {
+                @memset(altered[heading_at..][0..4], 0);
+            }
+            const is_a_player: bool = file == 0;
+            if (is_a_player) {
+                try expectError(error.PlayerRefused, dynaflow_trainer.Player.read(testing_allocator, altered));
+            } else {
+                const difference: []const u8 = (try run.meaningProblem(testing_allocator, altered)).?;
+                try expect(startsWith(u8, difference, "what it is told after its sites"));
+                try expectError(error.PolicyMeaningDiffers, run.readPolicy(testing_allocator, altered));
+            }
+        }
     }
 }

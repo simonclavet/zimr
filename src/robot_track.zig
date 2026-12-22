@@ -110,6 +110,7 @@ const length3 = zm.length3;
 const normalize3 = zm.normalize3;
 const normalize4 = zm.normalize4;
 const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
+const wrapAngleRad = zm.wrapAngleRad;
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const _i64 = zm._i64;
@@ -2656,6 +2657,38 @@ pub fn rootHeadingRad(rotation: Quat, root_facing: Vec) f32 {
     return atan2Rad(facing[1], facing[0]);
 }
 
+/// A root's HEADING WHATEVER ITS TILT: the yaw left in its `rotation` once the shortest turn that stands it upright is
+/// taken away, as an angle about the vertical from the world's x, counterclockwise - `root_facing` and `root_up` its
+/// facing and its up in its own frame (`Fleet.root_facing`, `Fleet.root_up`). With f and u the two of them in the
+/// world, the turn that stands u upright lays f level: f - f_z / (1 + u_z) (u + z), whose angle is the heading.
+///
+/// Upright, it is `rootHeadingRad`. Tilted, that one flattens f onto the floor, and a body that lies on its back looks
+/// at the sky: almost nothing of f is left, and past a quarter turn what is left points BEHIND it - half a turn's jump
+/// as it lies down. This one is continuous, and a body tipped over from standing, whichever way, keeps the heading it
+/// stood with. Only a body exactly upside down has none, and there it reads f's own.
+pub fn untiltedHeadingRad(rotation: Quat, root_facing: Vec, root_up: Vec) f32 {
+    const facing: Vec = rotate(rotation, root_facing);
+    const up: Vec = rotate(rotation, root_up);
+    const least_denominator: f32 = 1.0e-6; // under a tenth of a degree from upside down
+    const up_share: f32 = facing[2] / @max(1 + up[2], least_denominator);
+    return atan2Rad(facing[1] - up_share * up[1], facing[0] - up_share * up[0]);
+}
+
+/// HOW A CHARACTER's HEADING IS READ off its root (`Fleet.Options.heading`, `Fleet.headingRad`): its facing flattened
+/// onto the floor (`rootHeadingRad`), which every policy before Dec 22 was trained with, or the yaw left once it is
+/// stood upright (`untiltedHeadingRad`), which means something on the floor too.
+pub const Heading = enum { flattened, untilted };
+
+/// WHERE A CHARACTER WAS (`Fleet.placeBehind`): its root's place in the world, and its heading there
+/// (`Fleet.headingRad`).
+pub const PlaceBehind = struct {
+    place: Vec,
+    heading_rad: f32,
+};
+
+/// How many decisions back a character's path is kept (`Fleet.placeBehind`): a second at 30 decisions a second.
+pub const decisions_kept_behind: u32 = 30;
+
 /// THE RETURN LANE's COUNTS OF ONE GROUP OF ITS RETURNS (`rbt.ReturnGroup`; `Fleet.ruled_lane`, `Fleet.student_lane`,
 /// `Fleet.plannedLane`): the episodes begun drifted and fallen, and the returns made in them.
 pub const LaneCounts = struct {
@@ -3295,6 +3328,12 @@ pub const Fleet = struct {
         metres_from: MetresFrom = .every_frame,
         /// What the characters are asked to do and when they have failed - see `Task`.
         task: Task = .{},
+        /// How a character's heading is read off its root, wherever one is (`Fleet.headingRad`). A policy is played
+        /// with the one it was trained with.
+        heading: Heading = .flattened,
+        /// Whether the fleet keeps where each character was at its last `decisions_kept_behind` decisions
+        /// (`placeBehind`), for a policy that reads the path behind it.
+        keeps_path: bool = false,
         /// Whether each decision's TRACKING QUALITY is measured (`quality`, `measureQuality`): the judge's fleets
         /// (`judgeOptions`) - a training fleet has no use for it.
         measures_quality: bool = false,
@@ -3677,6 +3716,10 @@ pub const Fleet = struct {
     /// The decisions left of each character's watched push (`rbt.PushBrake`), 0 for none: while it lasts the
     /// character takes no other push.
     watched_push_left: []u32,
+    /// THE PATH BEHIND EACH CHARACTER (`Options.keeps_path`; empty without it): `decisions_kept_behind` places a
+    /// character, a ring. The place its episode's decision k began from is at k modulo the ring's length (`step`), so
+    /// `steps` says which are the episode's own, and a new episode begins with none (`placeBehind`).
+    places_behind: []PlaceBehind = &.{},
     /// Every return since the fleet was made, and their lengths' sum in steps.
     returns: u64 = 0,
     return_steps_sum: u64 = 0,
@@ -4058,6 +4101,9 @@ pub const Fleet = struct {
         @memset(fleet.steps_since_loss, 0);
         @memset(fleet.returned, false);
         @memset(fleet.watched_push_left, 0);
+        if (options.keeps_path) {
+            fleet.places_behind = try owned.alloc(PlaceBehind, options.envs * decisions_kept_behind);
+        }
         // The curriculum's first round, before the first starts read it (`refreshStartBins`) - its long-run averages
         // first set uniform within each clip, so a mixture never divides by an empty history.
         if (fleet.bins_start.len > 0) {
@@ -4642,7 +4688,7 @@ pub const Fleet = struct {
     ) void {
         self.startAt(env, clip_index, frame);
         const root_rotation: Quat = self.data[env].body_orientations[self.root];
-        const heading_rad: f32 = rootHeadingRad(root_rotation, self.root_facing);
+        const heading_rad: f32 = self.headingRad(root_rotation);
         const toward_rad: f32 = heading_rad + direction.turnRad();
         const offset_x: f32 = distance * @cos(toward_rad);
         const offset_y: f32 = distance * @sin(toward_rad);
@@ -6749,6 +6795,50 @@ pub const Fleet = struct {
         return rbt.trajectoryOf(character_root);
     }
 
+    /// THE HEADING OF A ROOT TURNED BY `rotation`, a character's or its reference's, as this fleet reads one
+    /// (`Options.heading`): an angle about the vertical from the world's x, counterclockwise.
+    pub fn headingRad(self: *const Fleet, rotation: Quat) f32 {
+        return switch (self.options.heading) {
+            .flattened => rootHeadingRad(rotation, self.root_facing),
+            .untilted => untiltedHeadingRad(rotation, self.root_facing, self.root_up),
+        };
+    }
+
+    /// WHERE CHARACTER `character` STANDS NOW: its root's place in the world and its heading.
+    fn placeNow(self: *const Fleet, character: usize) PlaceBehind {
+        const data: *const rbt.Data = &self.data[character];
+        data.requireStage(.position, "a character's place");
+        const now: PlaceBehind = .{
+            .place = data.body_positions[self.root],
+            .heading_rad = self.headingRad(data.body_orientations[self.root]),
+        };
+        return now;
+    }
+
+    /// WHERE CHARACTER `character` WAS `decisions_ago` DECISIONS AGO, `decisions_kept_behind` at most, and which way it
+    /// headed; 0 is now. Null where its episode is younger than that: a body put down somewhere has no path that led
+    /// there. For a fleet that keeps the path (`Options.keeps_path`).
+    pub fn placeBehind(
+        self: *const Fleet,
+        character: usize,
+        decisions_ago: u32,
+    ) ?PlaceBehind {
+        const is_kept: bool = self.options.keeps_path and decisions_ago <= decisions_kept_behind;
+        assertf(is_kept, @src(), "a place {d} decisions ago, of a fleet that keeps {d}", .{
+            decisions_ago,
+            if (self.options.keeps_path) decisions_kept_behind else 0,
+        });
+        if (decisions_ago == 0) {
+            return self.placeNow(character);
+        }
+        const decisions_taken: u32 = self.steps[character];
+        if (decisions_ago > decisions_taken) {
+            return null;
+        }
+        const slot: usize = (decisions_taken - decisions_ago) % decisions_kept_behind;
+        return self.places_behind[character * decisions_kept_behind + slot];
+    }
+
     /// WHETHER CHARACTER `env` CAN BE GIVEN A WAY NOW (`beginWay`): only outside a blend. A blend lasts a fraction of a
     /// second, and a home that never blends is a clock and a placement alone - on the fleet and on a device alike.
     pub fn canBeginWay(self: *const Fleet, env: usize) bool {
@@ -7112,6 +7202,12 @@ pub const Fleet = struct {
             const d: *rbt.Data = &self.data[env];
             const action: []const f32 = actions[env * size ..][0..size];
             const at: u32 = self.frame[env];
+            // Where the decision begins, kept as it begins and not as the one before ended: whatever put the character
+            // here - a step, a start, a body it was given - this is where it is.
+            if (self.options.keeps_path) {
+                const slot: usize = self.steps[env] % decisions_kept_behind;
+                self.places_behind[env * decisions_kept_behind + slot] = self.placeNow(env);
+            }
 
             // Record the state the action was taken FROM, so a window reads as
             // (state, action) -> the next record's state.
@@ -8669,7 +8765,7 @@ fn probeSpeed(
                 const direction_index: usize = character / start_count;
                 const direction: PushDirection = @fromBackingInt(@intCast(direction_index));
                 const root_rotation: Quat = probe_fleet.data[character].body_orientations[probe_fleet.root];
-                const heading_rad: f32 = rootHeadingRad(root_rotation, probe_fleet.root_facing);
+                const heading_rad: f32 = probe_fleet.headingRad(root_rotation);
                 const push_direction_rad: f32 = heading_rad + direction.turnRad();
                 probe_fleet.push(character, push_speed, push_direction_rad);
                 speed_bands[direction_index].pushes += 1;
@@ -14155,4 +14251,51 @@ test "robot_track: a body's lie - its front to the sky, level, or to the floor -
     try expectEqual(Lie.face_up, lieOf(quatFromNormAxisAngle(about_x, -55.0 * degrees), facing));
     try expectEqual(Lie.on_a_side, lieOf(quatFromNormAxisAngle(about_x, -25.0 * degrees), facing));
     try expectEqualStrings("on a side", Lie.on_a_side.text());
+}
+
+test "robot_track: a body tipped over, any way it falls, keeps the heading it stood with (v10's 4.5)" {
+    // THE HEADING BY CONSTRUCTION, the tilt last: a body stands, turned about the vertical, then is tipped about a
+    // level axis by up to 175 degrees - its heading is the one it stood with, and nothing of the code's says so. Two
+    // roots: one whose frame is the world's at rest and faces x; and Geno's hips, their own y up, facing -y at rest.
+    // Upright, the flattened heading (`rootHeadingRad`) is the same one. On its back, tipped backward past a quarter
+    // turn, the flattened one points half a turn away. Upside down there is no heading, and still a number.
+    const quarter: f32 = 0.5 * pi;
+    const degrees: f32 = pi / 180.0;
+    const skyward: Vec = vec(0, 0, 1);
+    const RootAtRest = struct { rotation: Quat, faces: Vec, faces_rad: f32 };
+    const roots = [_]RootAtRest{
+        .{ .rotation = .{ 0, 0, 0, 1 }, .faces = vec(1, 0, 0), .faces_rad = 0 },
+        .{
+            .rotation = quatFromNormAxisAngle(vec(1, 0, 0), quarter),
+            .faces = vec(0, -1, 0),
+            .faces_rad = -quarter,
+        },
+    };
+    for (roots) |root| {
+        const facing: Vec = rbt.rootAxisAtRest(root.rotation, root.faces);
+        const up: Vec = rbt.rootUpAxis(root.rotation);
+        for ([_]f32{ -2.9, -1.2, 0, 0.7, 2.4 }) |yaw_rad| {
+            const standing: Quat = qmul(quatFromNormAxisAngle(skyward, yaw_rad), root.rotation);
+            const stood_rad: f32 = root.faces_rad + yaw_rad;
+            const standing_apart: f32 = wrapAngleRad(rootHeadingRad(standing, facing) - stood_rad);
+            try expectApproxEqAbs(@as(f32, 0), standing_apart, 1.0e-5);
+            for ([_]f32{ 0, 45, 90, 135, 175 }) |tilt_degrees| {
+                for (0..8) |way| {
+                    const axis_rad: f32 = quarter * 0.5 * _f32(way);
+                    const level_axis: Vec = vec(@cos(axis_rad), @sin(axis_rad), 0);
+                    const tipped: Quat = qmul(quatFromNormAxisAngle(level_axis, tilt_degrees * degrees), standing);
+                    const apart_rad: f32 = wrapAngleRad(untiltedHeadingRad(tipped, facing, up) - stood_rad);
+                    try expectApproxEqAbs(@as(f32, 0), apart_rad, 1.0e-3);
+                }
+            }
+            // Tipped backward: about the axis that lifts its front, a quarter turn to its right.
+            const right: Vec = vec(@sin(stood_rad), -@cos(stood_rad), 0);
+            const on_its_back: Quat = qmul(quatFromNormAxisAngle(right, 135 * degrees), standing);
+            try expect(rotate(on_its_back, facing)[2] > 0.5);
+            const flattened_apart: f32 = @abs(wrapAngleRad(rootHeadingRad(on_its_back, facing) - stood_rad));
+            try expectApproxEqAbs(pi, flattened_apart, 1.0e-4);
+            const upside_down: Quat = qmul(quatFromNormAxisAngle(right, pi), standing);
+            try expect(isFinite(untiltedHeadingRad(upside_down, facing, up)));
+        }
+    }
 }

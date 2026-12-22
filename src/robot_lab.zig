@@ -15093,7 +15093,7 @@ pub const ChunkShow = struct {
         show.chunk_actor.sampler.settings.steps = steps;
         const asked: Vec = show.wish.velocity;
         show.steering.advance(asked, show.decision_seconds);
-        const heading_rad: f32 = robot_track.rootHeadingRad(data.body_orientations[fleet.root], fleet.root_facing);
+        const heading_rad: f32 = fleet.headingRad(data.body_orientations[fleet.root]);
         const goes_somewhere: bool = asked[0] != 0 or asked[1] != 0;
         const dances: bool = show.wish.dances and !goes_somewhere;
         show.orders[character] = if (show.is_rising)

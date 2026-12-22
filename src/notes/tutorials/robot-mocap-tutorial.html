@@ -16549,6 +16549,12 @@ pub const Fleet = struct {
         metres_from: MetresFrom = .every_frame,
         /// What the characters are asked to do and when they have failed - see `Task`.
         task: Task = .{},
+        /// How a character's heading is read off its root, wherever one is (`Fleet.headingRad`). A policy is played
+        /// with the one it was trained with.
+        heading: Heading = .flattened,
+        /// Whether the fleet keeps where each character was at its last `decisions_kept_behind` decisions
+        /// (`placeBehind`), for a policy that reads the path behind it.
+        keeps_path: bool = false,
         /// Whether each decision's TRACKING QUALITY is measured (`quality`, `measureQuality`): the judge's fleets
         /// (`judgeOptions`) - a training fleet has no use for it.
         measures_quality: bool = false,
@@ -16931,6 +16937,10 @@ pub const Fleet = struct {
     /// The decisions left of each character's watched push (`rbt.PushBrake`), 0 for none: while it lasts the
     /// character takes no other push.
     watched_push_left: []u32,
+    /// THE PATH BEHIND EACH CHARACTER (`Options.keeps_path`; empty without it): `decisions_kept_behind` places a
+    /// character, a ring. The place its episode's decision k began from is at k modulo the ring's length (`step`), so
+    /// `steps` says which are the episode's own, and a new episode begins with none (`placeBehind`).
+    places_behind: []PlaceBehind = &amp;.{},
     /// Every return since the fleet was made, and their lengths' sum in steps.
     returns: u64 = 0,
     return_steps_sum: u64 = 0,
@@ -17312,6 +17322,9 @@ pub const Fleet = struct {
         @memset(fleet.steps_since_loss, 0);
         @memset(fleet.returned, false);
         @memset(fleet.watched_push_left, 0);
+        if (options.keeps_path) {
+            fleet.places_behind = try owned.alloc(PlaceBehind, options.envs * decisions_kept_behind);
+        }
         // The curriculum's first round, before the first starts read it (`refreshStartBins`) - its long-run averages
         // first set uniform within each clip, so a mixture never divides by an empty history.
         if (fleet.bins_start.len &gt; 0) {
@@ -17896,7 +17909,7 @@ pub const Fleet = struct {
     ) void {
         self.startAt(env, clip_index, frame);
         const root_rotation: Quat = self.data[env].body_orientations[self.root];
-        const heading_rad: f32 = rootHeadingRad(root_rotation, self.root_facing);
+        const heading_rad: f32 = self.headingRad(root_rotation);
         const toward_rad: f32 = heading_rad + direction.turnRad();
         const offset_x: f32 = distance * @cos(toward_rad);
         const offset_y: f32 = distance * @sin(toward_rad);
@@ -20003,6 +20016,50 @@ pub const Fleet = struct {
         return rbt.trajectoryOf(character_root);
     }
 
+    /// THE HEADING OF A ROOT TURNED BY `rotation`, a character's or its reference's, as this fleet reads one
+    /// (`Options.heading`): an angle about the vertical from the world's x, counterclockwise.
+    pub fn headingRad(self: *const Fleet, rotation: Quat) f32 {
+        return switch (self.options.heading) {
+            .flattened =&gt; rootHeadingRad(rotation, self.root_facing),
+            .untilted =&gt; untiltedHeadingRad(rotation, self.root_facing, self.root_up),
+        };
+    }
+
+    /// WHERE CHARACTER `character` STANDS NOW: its root's place in the world and its heading.
+    fn placeNow(self: *const Fleet, character: usize) PlaceBehind {
+        const data: *const rbt.Data = &amp;self.data[character];
+        data.requireStage(.position, "a character's place");
+        const now: PlaceBehind = .{
+            .place = data.body_positions[self.root],
+            .heading_rad = self.headingRad(data.body_orientations[self.root]),
+        };
+        return now;
+    }
+
+    /// WHERE CHARACTER `character` WAS `decisions_ago` DECISIONS AGO, `decisions_kept_behind` at most, and which way it
+    /// headed; 0 is now. Null where its episode is younger than that: a body put down somewhere has no path that led
+    /// there. For a fleet that keeps the path (`Options.keeps_path`).
+    pub fn placeBehind(
+        self: *const Fleet,
+        character: usize,
+        decisions_ago: u32,
+    ) ?PlaceBehind {
+        const is_kept: bool = self.options.keeps_path and decisions_ago &lt;= decisions_kept_behind;
+        assertf(is_kept, @src(), "a place {d} decisions ago, of a fleet that keeps {d}", .{
+            decisions_ago,
+            if (self.options.keeps_path) decisions_kept_behind else 0,
+        });
+        if (decisions_ago == 0) {
+            return self.placeNow(character);
+        }
+        const decisions_taken: u32 = self.steps[character];
+        if (decisions_ago &gt; decisions_taken) {
+            return null;
+        }
+        const slot: usize = (decisions_taken - decisions_ago) % decisions_kept_behind;
+        return self.places_behind[character * decisions_kept_behind + slot];
+    }
+
     /// WHETHER CHARACTER `env` CAN BE GIVEN A WAY NOW (`beginWay`): only outside a blend. A blend lasts a fraction of a
     /// second, and a home that never blends is a clock and a placement alone - on the fleet and on a device alike.
     pub fn canBeginWay(self: *const Fleet, env: usize) bool {
@@ -20366,6 +20423,12 @@ pub const Fleet = struct {
             const d: *rbt.Data = &amp;self.data[env];
             const action: []const f32 = actions[env * size ..][0..size];
             const at: u32 = self.frame[env];
+            // Where the decision begins, kept as it begins and not as the one before ended: whatever put the character
+            // here - a step, a start, a body it was given - this is where it is.
+            if (self.options.keeps_path) {
+                const slot: usize = self.steps[env] % decisions_kept_behind;
+                self.places_behind[env * decisions_kept_behind + slot] = self.placeNow(env);
+            }
 
             // Record the state the action was taken FROM, so a window reads as
             // (state, action) -&gt; the next record's state.
@@ -41364,6 +41427,10 @@ so it always lists what exists — a new public function appears here the moment
 <tr><td><code>secondsPerDecision</code></td><td>How long one decision lasts: <code>decide_every</code> physics steps of <code>timestep</code> seconds - the one definition every count of a fleet's steps becomes time through (<code>Fleet.decisionSeconds</code>, the judge, the recovery probe).</td></tr>
 <tr><td><code>PushDirection</code></td><td>WHICH WAY A PROBE's PUSH OR DRIFT GOES, against the character's heading (<code>rootHeadingRad</code>): four directions a quarter turn apart, counterclockwise seen from above - so the probes' starts are read apart by the side a character was pushed from, or its reference moved to, and every start gives four, not one.</td></tr>
 <tr><td><code>rootHeadingRad</code></td><td>A root's HEADING: the way it faces seen from above - <code>root_facing</code>, its facing in its own frame (<code>Fleet.root_facing</code>), turned into the world by its <code>rotation</code> - as an angle about the vertical from the world's x, counterclockwise.</td></tr>
+<tr><td><code>untiltedHeadingRad</code></td><td>A root's HEADING WHATEVER ITS TILT: the yaw left in its <code>rotation</code> once the shortest turn that stands it upright is taken away, as an angle about the vertical from the world's x, counterclockwise - <code>root_facing</code> and <code>root_up</code> its facing and its up in its own frame (<code>Fleet.root_facing</code>, <code>Fleet.root_up</code>).</td></tr>
+<tr><td><code>Heading</code></td><td>HOW A CHARACTER's HEADING IS READ off its root (<code>Fleet.Options.heading</code>, <code>Fleet.headingRad</code>): its facing flattened onto the floor (<code>rootHeadingRad</code>), which every policy before Dec 22 was trained with, or the yaw left once it is stood upright (<code>untiltedHeadingRad</code>), which means something on the floor too.</td></tr>
+<tr><td><code>PlaceBehind</code></td><td>WHERE A CHARACTER WAS (<code>Fleet.placeBehind</code>): its root's place in the world, and its heading there (<code>Fleet.headingRad</code>).</td></tr>
+<tr><td><code>decisions_kept_behind</code></td><td>How many decisions back a character's path is kept (<code>Fleet.placeBehind</code>): a second at 30 decisions a second.</td></tr>
 <tr><td><code>LaneCounts</code></td><td>THE RETURN LANE's COUNTS OF ONE GROUP OF ITS RETURNS (<code>rbt.ReturnGroup</code>; <code>Fleet.ruled_lane</code>, <code>Fleet.student_lane</code>, <code>Fleet.plannedLane</code>): the episodes begun drifted and fallen, and the returns made in them.</td></tr>
 <tr><td><code>RiseOrigin</code></td><td>WHERE A RISE's CLIP CAME FROM, as a rise begun is counted (<code>Fleet.noteRiseOf</code>): motion capture - the motion's get-up or the get-up database's takes; one of a kinematic flow's get-ups baked as ways before the tracker (<code>WayMenu.flow_rises</code>); a live get-up, sampled from where the character itself lay and written into a slot; or a body's own rise an earlier run kept, made a way (<code>WayMenu.kept_rises</code>).</td></tr>
 <tr><td><code>RiseCounts</code></td><td>THE RISES BY THEIR ORIGIN (<code>RiseOrigin</code>), counted over a run (<code>Fleet.rises</code>): each rise begun; replaced by another before its character came back (a planner's choice, the rule's, or a live get-up given over the rule's rise); RETURNED - its character came back to the reference after it, in the same episode; and ended with its episode, never returned.</td></tr>
