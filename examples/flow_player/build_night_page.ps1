@@ -4,7 +4,7 @@
 # flow_player.html, written into the run's folder, to be sent in the chat and opened on the phone. NOTHING IS
 # PUBLISHED (Simon, Dec 6: the tests stay private - no GitHub Pages).
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File build_night_page.ps1 -Run <run folder> [-Most 12] [-Jobs 4]
+#   powershell -NoProfile -File build_night_page.ps1 -Run <run folder> [-Most 12] [-Jobs 4]
 #
 # BUILT IN THE TREE THIS SCRIPT IS IN, or in `-Worktree`'s: run it from an agent's own folder, never from the main
 # checkout, which may hold other sessions' work in progress - an example builds only from a tree that passes the lint
