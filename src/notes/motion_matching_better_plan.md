@@ -161,9 +161,10 @@ EVERY IDEA, AND WHAT BECOMES OF IT
   them together.
 
 4.4 THE HEAP, LENT. The tree's heap (46 KB at 24,000 rows) is the only thing a step writes in the database. It leaves
-  it, and `step` takes a `*const Database`. Over 73 minutes it is about 0.5 MB, 128 MB for 256 controllers and cold in
-  the cache each time: so a controller does not own one either, it is lent its thread's, an argument of `step`: nothing
-  to forget, nothing left pointing at another job's. The page has one.
+  it, and `step` takes a `*const Database`. Over 73 minutes it is 489 KB, 122 MB for 256 controllers and cold in the
+  cache each time: so a controller does not own one either, it is lent its thread's, an argument of `step`: nothing to
+  forget, nothing left pointing at another job's. The page has one. A heap too small for the tree stops the program: a
+  search that quietly read every row instead would be right, and six times slower, with nobody told.
 
 4.5 THE TABLES. A take is added to a table, 0 to 3, or to none; each table has its own scales, tree and frames. With the
   take come the ranges of its frames that no search may enter - some of the walking takes sit down or kneel - and these
@@ -200,7 +201,8 @@ as ever; `Database` and `Controller` stand for pointers to them, const where not
     SearchHeap: Database.makeSearchHeap(gpa) -> one a thread, it serves every table
     Controller.step(*, Database, *SearchHeap, input, dt)
     ControlInput { velocity, aim_direction, table = 0 }                    another table is searched at once
-    NewTake { prepared, table: ?usize = 0, not_searched: []const FrameRange = none }    FrameRange { first, last }
+    NewTake { prepared, table: ?usize = 0, not_searched: []const FrameRange = none }
+    FrameRange { first, end }                                              `end` is not in it; corrected at 12:21
     Database.addTakes(*, gpa, []const NewTake)                             one rebuild for them all
     Controller.searchNow(*, Database, *SearchHeap, input) ?SearchResult    the dance: then a stretch from what it finds
     Stretch { take, first_frame, last_frame, blend_seconds = 0.16, at_the_end: { search, hold } = search }
@@ -217,9 +219,11 @@ as ever; `Database` and `Controller` stand for pointers to them, const where not
 - MINE: `src/motion_matching.zig`, 4.1 to 4.8. ALEX's: the states (travel, lie, get up, dance), the choice among the 56
   segments, the search for a body that is down, the copy onto Geno.
 - What he can count on: a step reads the database and writes the controller and the heap it was lent, nothing else; the
-  same inputs give the same bits; 17 us a step with a search over 5,292 rows and 30 over 24,000. Over all 73 minutes
-  (18 takes, 263,000 rows, about 450 MB, which he has room for) it is NOT MEASURED YET: done with 4.4, before anything
-  trains on it.
+  same inputs give the same bits; 17 us a step with a search over 5,292 rows and 30 over 24,000. OVER ALL 73 MINUTES
+  (18 takes, 264,410 rows, 259,410 of them searched, about 450 MB, which he has room for), measured with 4.4: 256
+  characters on a course like his take 4.9 ms a step on one thread, 0.58 ms over 14: 19 us a character, its 4.6 searches
+  a second in it, about 190 us each. A query far from every row costs ten times that, 2.4 ms: the tree then reads one
+  row in nine, no faster than reading them all. The 18 files take 13 s to read and prepare, on one thread.
 - The stream stays at 60 rows a second tonight.
 - Corrected on the way: I had told him that a lying body has no facing (it has one, F26) and that a foot catches up 18
   times a minute (28 to 43 on a course like his).
@@ -272,6 +276,11 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 12:21 to 12:40: PIECE 2 BUILT, the heap lent (4.4). `step` and `search` take a `*const Database` and a heap;
+  `searchNow` is a step's search by itself, which the dance needs; `installTree` can no longer fail, the page makes the
+  heap first. Four threads stepping five controllers each over one database give one thread's own bits. The motion is
+  piece 1's to the last digit of the bench. 73 minutes timed (section 5): the search is no obstacle to tonight's stream.
+  3 mutations, 3 caught, two of them by the program stopping: a heap a node short, one heap lent to every thread.
 - Dec 22, 11:12 to 12:20: PIECE 1 BUILT, the bench, the exact drag and the facing. Played as one stretch, LAFAN1's whole
   takes and the five assets are now met to 0.002 mm at every frame (walk1_subject1, run1_subject2, dance1_subject1,
   fallAndGetUp1_subject1; each cursor's clock had to be f64: in f32 it was 29 ms behind after 300 s). The low frames of

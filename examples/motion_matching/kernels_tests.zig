@@ -122,7 +122,7 @@ test "motion_matching job: the search tree built in a job is the database's own,
     };
     var allocating: Writer.Allocating = .init(gpa);
     defer allocating.deinit();
-    try mm.writeSearchTree(database.search_index.?.tree, &allocating.writer);
+    try mm.writeSearchTree(database.search_tree.?, &allocating.writer);
     const header: kernels.TreeHeader = .{ .row_width = @intCast(database.features.rowWidth()) };
     const row_bytes: []const u8 = sliceAsBytes(database.search_rows);
     var job: jobs.Job = try kernels.registry.submit(gpa, kernels.buildTreeJob, header, row_bytes);
@@ -137,7 +137,7 @@ test "motion_matching job: the search tree built in a job is the database's own,
             tree.deinit(gpa);
         }
     }
-    is_the_databases = try database.installTree(gpa, tree, database.table_version);
+    is_the_databases = database.installTree(gpa, tree, database.table_version);
     try expect(is_the_databases);
     // rows that are not whole numbers, and numbers that are not whole rows
     for ([_]usize{ 7, 4 }) |cut| {

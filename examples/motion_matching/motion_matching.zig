@@ -225,6 +225,9 @@ const State = struct {
     pending_tree: ?PendingTree = null,
     /// The table whose tree could not be built, which is not asked for again: its searches read every row.
     table_without_a_tree: ?u32 = null,
+    /// What the character's searches work in, with room for the last tree that landed; the reading of every row, which
+    /// is what a database without its tree does, needs none.
+    search_heap: mm.SearchHeap = .{ .lower_bounds = &.{}, .nodes = &.{} },
     takes: [max_takes]ViewedTake = undefined,
     take_count: usize = 0,
     /// The files to read, in the order they came - which is the order they land in (`landNextDrop`).
@@ -565,7 +568,7 @@ fn refuseTree(s: *State, reason: []const u8) void {
 /// many files builds one. The character is steered meanwhile: until the tree comes a search reads every row, and
 /// answers the same. With no job free it is asked for again next frame.
 fn startTree(s: *State, gpa: Allocator) void {
-    const lacks_its_tree: bool = s.database.search_frames.len > 0 and s.database.search_index == null;
+    const lacks_its_tree: bool = s.database.search_frames.len > 0 and s.database.search_tree == null;
     const was_given_up: bool = s.table_without_a_tree == s.database.table_version;
     const is_wanted: bool = lacks_its_tree and !was_given_up and s.pending_tree == null and s.pending_count == 0;
     if (!is_wanted) {
@@ -602,11 +605,14 @@ fn landTree(s: *State, gpa: Allocator) void {
         refuseTree(s, @errorName(err));
         return;
     };
-    const is_taken: bool = s.database.installTree(gpa, tree, pending.table_version) catch |err| {
+    const its_heap: mm.SearchHeap = tree.makeScratch(gpa) catch |err| {
         tree.deinit(gpa);
         refuseTree(s, @errorName(err));
         return;
     };
+    s.search_heap.deinit(gpa);
+    s.search_heap = its_heap;
+    const is_taken: bool = s.database.installTree(gpa, tree, pending.table_version);
     assertf(is_taken, @src(), "landTree: the tree of table {d} was not taken by it", .{s.database.table_version});
     cancelTree(s);
 }
@@ -708,6 +714,7 @@ fn deinit(gpa: Allocator, s: *State) void {
     s.pending_count = 0;
     clearTakes(s, gpa);
     s.database.deinit(gpa);
+    s.search_heap.deinit(gpa);
     gpa.free(s.positions);
     gpa.free(s.rotations);
     z.unloadFont(gpa, s.font);
@@ -1050,8 +1057,8 @@ fn drawFiles(s: *State, u: ui.Ui) void {
         database.search_frames.len,
         database.features.rowWidth(),
     });
-    if (database.search_index) |index| {
-        u.textWrapped("searched through a tree of {d} nodes", .{index.tree.nodes.len});
+    if (database.search_tree) |tree| {
+        u.textWrapped("searched through a tree of {d} nodes", .{tree.nodes.len});
     } else if (s.pending_tree != null) {
         u.textWrapped("every row read by a search, until its tree is built", .{});
     }
@@ -1299,7 +1306,7 @@ fn steer(
         const step_seconds: f32 = @min(f.time.delta_time, longest_step_seconds);
         const asked: mm.ControlInput = .{ .velocity = s.wanted_velocity, .aim_direction = s.wanted_aim };
         controller.settings.feet.leg_ik = s.holds_feet;
-        controller.step(&s.database, asked, step_seconds);
+        controller.step(&s.database, &s.search_heap, asked, step_seconds);
         const wanted_target: Vec = controller.anchor_position + eye_level;
         s.cam.target = lerpOverTime(s.cam.target, wanted_target, follow_rate, step_seconds);
     }
