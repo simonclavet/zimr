@@ -34,11 +34,15 @@ const matFromQuat = zm.matFromQuat;
 const WgpuGl = z.WgpuGl;
 
 /// How the world is coloured and tessellated. `palette` is indexed by
-/// `Body.material` (wrapping), so materials 0,1,2,... select palette[0],[1],[2],...;
-/// static bodies use `static_color` so the ground reads as fixed.
+/// `Body.material` (wrapping), so materials 0,1,2,... select palette[0],[1],[2],...
+///
+/// The first parts of a compound have the body's colour, as many as its `user_data`
+/// says and never less than one; the others are drawn darker.
 pub const Style = struct {
     palette: []const Color,
-    static_color: Color,
+    /// One colour for every static body, so the ground reads as fixed. Null: they take
+    /// theirs from the palette, like the others.
+    static_color: ?Color = null,
     /// A body drawn lighter, to point it out: the one a press would take.
     marked_body: ?phys.BodyIndex = null,
     sphere_rings: i32 = 12,
@@ -50,10 +54,9 @@ pub const Style = struct {
 
 fn colorFor(style: Style, body: *const phys.Body) Color {
     if (body.motion_type == .static) {
-        return style.static_color;
-    }
-    if (style.palette.len == 0) {
-        return style.static_color;
+        if (style.static_color) |static_color| {
+            return static_color;
+        }
     }
     return style.palette[body.material % style.palette.len];
 }
@@ -96,6 +99,7 @@ fn drawShape(
     pos: Vec,
     rot: Quat,
     color: Color,
+    bright_part_count: u64,
 ) void {
     switch (shape.*) {
         .sphere => |s| {
@@ -131,25 +135,26 @@ fn drawShape(
                 const cs: *const phys.Shape = world.shapes.get(child.shape);
                 const cpos: Vec = pos + rotate(rot, child.local_pos);
                 const crot: Quat = qmul(rot, child.local_rot);
-                // Child 0 is the main shape (its body colour); later children (spokes,
-                // markers, knobs) are drawn a shade darker so they read as distinct
+                // The first children are the main shape (its body colour); later ones
+                // (legs, spokes, knobs) are drawn a shade darker so they read as distinct
                 // attached parts rather than blending into the same-coloured parent.
-                const ccolor: Color = if (ci == 0) color else darkenColor(color, 0.58);
-                drawShape(gl, world, style, cs, cpos, crot, ccolor);
+                const is_bright: bool = ci < bright_part_count;
+                const ccolor: Color = if (is_bright) color else darkenColor(color, 0.58);
+                drawShape(gl, world, style, cs, cpos, crot, ccolor, 1);
             }
         },
         .rotated_translated => |rt| {
             const cs: *const phys.Shape = world.shapes.get(rt.child);
             const cpos: Vec = pos + rotate(rot, rt.position);
             const crot: Quat = qmul(rot, rt.rotation);
-            drawShape(gl, world, style, cs, cpos, crot, color);
+            drawShape(gl, world, style, cs, cpos, crot, color, bright_part_count);
         },
         .offset_com => |oc| {
             // The body's com_pos IS the COM; the child origin sits at -offset from
             // it (engine: `p = p - rotate(r, oc.offset)`), so draw the child there.
             const cs: *const phys.Shape = world.shapes.get(oc.child);
             const cpos: Vec = pos - rotate(rot, oc.offset);
-            drawShape(gl, world, style, cs, cpos, rot, color);
+            drawShape(gl, world, style, cs, cpos, rot, color, bright_part_count);
         },
         .convex_hull => |h| {
             // Triangle-fan each hull face. Hull points are COM-centred and com_pos
@@ -239,7 +244,8 @@ pub fn drawWorld(gl: *WgpuGl, world: *phys.World, style: Style) void {
             const own_color: Color = colorFor(cx.style, body);
             const color: Color = if (cx.marked_body == body) lightenColor(own_color) else own_color;
             const shape: *const phys.Shape = cx.world.shapes.get(body.shape);
-            drawShape(cx.gl, cx.world, &cx.style, shape, body.com_pos, body.rot, color);
+            const bright_part_count: u64 = @max(1, body.user_data);
+            drawShape(cx.gl, cx.world, &cx.style, shape, body.com_pos, body.rot, color, bright_part_count);
         }
     }.cb, &ctx);
 }

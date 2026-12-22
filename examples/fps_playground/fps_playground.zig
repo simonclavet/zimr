@@ -1,10 +1,13 @@
-//! fps_playground - a first-person character walking a world of physics cubes.
+//! fps_playground - a first-person character in a small world of physics objects.
 //! The player is a `CharacterVirtual` (the engine's ported Jolt capsule character
 //! controller): a capsule that sweeps through the world, slides along walls, walks
 //! up small steps, sticks to the floor on slopes, and reports whether it is on the
-//! ground. Scattered around are random-sized dynamic cubes that fall into a pile
-//! you can walk into, jump on top of, pick up, stack and throw. Everything the
-//! character touches is real physics.
+//! ground. Solids of many shapes fall into a pile you can walk into, jump on top of,
+//! pick up, stack and throw; so can the furniture and the crates. A flight of steps,
+//! a ramp and an arch stand still.
+//!
+//! What collides is what is drawn: `Builder` makes one shape for each body, the engine
+//! collides it, and `render.drawWorld` draws that same shape.
 //!
 //! The same wishes (`Wishes`) come from a keyboard and a mouse, or from two thumbs:
 //!
@@ -17,11 +20,12 @@
 //! A click on the view goes fullscreen and hands the mouse over: it aims with no button down, and Escape gives both
 //! back. Where a page may not hold the mouse, dragging with the left button looks.
 //!
-//! Grabbing and throwing are one action (`Hand`). A press takes the cube under the crosshair. With a cube in hand, a
-//! tap puts it down, and holding winds up a throw that letting go makes.
+//! Grabbing and throwing are one action (`Hand`). A press takes the thing under the crosshair. With one in hand, a tap
+//! puts it down, and holding winds up a throw that letting go makes.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Random = std.Random;
+const ArrayList = std.ArrayList;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const EnumArray = std.EnumArray;
 const z = @import("zimr");
@@ -29,11 +33,13 @@ const zm = @import("zm");
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
 const conjugate = zm.conjugate;
+const dot3 = zm.dot3;
 const length = zm.length;
 const length3 = zm.length3;
 const lerp = zm.lerp;
 const normalize3 = zm.normalize3;
 const qmul = zm.qmul;
+const rotate = zm.rotate;
 const common = @import("example_common");
 
 /// A wasm safety trap is a bare `RuntimeError: unreachable` without this - no message, no line.
@@ -57,8 +63,7 @@ const c = z.colors;
 const zp = z.zimrphysics;
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
-const num_cubes: usize = 18;
-const eye_height: f32 = 1.5; // camera height above the capsule origin
+const eye_height: f32 = 0.75; // camera height above the capsule's middle: 1.7 m above the ground, inside the capsule
 const cap_half_height: f32 = 0.6; // capsule cylinder half-height
 const cap_radius: f32 = 0.35;
 const move_speed: f32 = 5.0; // m/s on the ground
@@ -70,10 +75,18 @@ const player_home: Vec = vec(0.0, 1.2, 9.0);
 const lost_height: f32 = -15.0;
 
 /// The longest physics step, and the most time one frame simulates, in seconds. A frame is cut into equal steps no
-/// longer than the first, so every frame moves the world. With steps of a fixed sixtieth, most frames of a 144 Hz
-/// screen would turn the view alone, and a cube in hand would stutter in front of it.
-const longest_step: f32 = 1.0 / 60.0;
-const longest_frame: f32 = 4.0 * longest_step;
+/// longer than the first, so every frame moves the world. With steps of a fixed length, most frames of a 144 Hz screen
+/// would turn the view alone, and a cube in hand would stutter in front of it. With steps of a sixtieth, solids at the
+/// bottom of the pile were pressed up to 7 cm into the ground, and stayed there.
+const longest_step: f32 = 1.0 / 120.0;
+const longest_frame: f32 = 8.0 * longest_step;
+
+/// How far onto a stair the player is set to climb it, at the least, in metres. With the engine's own 2 cm they stop at
+/// the first one at most frame rates.
+const stair_advance: f32 = 0.08;
+/// Stairs are climbed in jumps of a few centimetres. The view follows the player's height on the ground within about
+/// this long, in seconds, which evens them out.
+const view_lag_time: f32 = 0.06;
 
 const sky_col: Color = .{ .r = 30, .g = 38, .b = 52, .a = 255 };
 const cross_col: Color = .{ .r = 220, .g = 228, .b = 240, .a = 220 };
@@ -86,14 +99,40 @@ const label_col: Color = .{ .r = 248, .g = 250, .b = 252, .a = 255 };
 const stick_col: Color = .{ .r = 148, .g = 163, .b = 184, .a = 70 };
 const stick_knob_col: Color = .{ .r = 226, .g = 232, .b = 240, .a = 190 };
 
-const cube_palette = [_]Color{
-    c.amber_400,
-    c.emerald_400,
-    c.sky_400,
-    c.rose_400,
-    c.violet_400,
-    c.green_400,
+/// What a body is painted with: its `material` holds one of these.
+const Paint = enum(u16) {
+    amber,
+    emerald,
+    sky,
+    rose,
+    violet,
+    green,
+    table_wood,
+    chair_wood,
+    crate_wood,
+    floor,
+    wall,
+    step,
+    light_stone,
+    dark_stone,
 };
+const solid_paints = [_]Paint{ .amber, .emerald, .sky, .rose, .violet, .green };
+const paint_colors: EnumArray(Paint, Color) = .init(.{
+    .amber = c.amber_400,
+    .emerald = c.emerald_400,
+    .sky = c.sky_400,
+    .rose = c.rose_400,
+    .violet = c.violet_400,
+    .green = c.green_400,
+    .table_wood = .{ .r = 146, .g = 94, .b = 54, .a = 255 },
+    .chair_wood = .{ .r = 184, .g = 130, .b = 80, .a = 255 },
+    .crate_wood = .{ .r = 206, .g = 166, .b = 110, .a = 255 },
+    .floor = c.slate_600,
+    .wall = c.slate_500,
+    .step = c.slate_400,
+    .light_stone = c.slate_300,
+    .dark_stone = c.slate_400,
+});
 
 /// Where the player looks from, and where to.
 const View = struct {
@@ -107,10 +146,154 @@ const View = struct {
     }
 };
 
-// ---- The hand: taking hold of a body, carrying it, throwing it ----
-
 /// How far from the eye a body can be taken, in metres.
 const reach: f32 = 6.0;
+
+// ---- Measuring a shape: how far it reaches, and where a ray meets it ----
+//
+// A body here is a ball, a box, a drum (a cylinder), a solid with flat faces and no hollow (a hull), or a compound:
+// several boxes joined. The ground is a plane.
+
+/// The radius of a sphere around a shape, centred on the middle of its weight. For a hull or a compound it is taken
+/// from the box around it, and is never too small.
+fn radiusAround(shape: *const zp.Shape) f32 {
+    return switch (shape.*) {
+        .sphere => |sphere| sphere.radius,
+        .box => |box| length3(box.half_extent),
+        .cylinder => |drum| @sqrt(drum.half_height * drum.half_height + drum.radius * drum.radius),
+        .convex_hull => |hull| length3(@max(-hull.bounds.min, hull.bounds.max)),
+        .compound => |compound| length3(@max(-compound.bounds.min, compound.bounds.max)),
+        else => unreachable, // no thing here has another shape
+    };
+}
+
+/// How far a shape turned by `rotation` reaches from the middle of its weight along `direction`, whose length is 1.
+fn reachAlong(
+    shapes: *const zp.ShapeStore,
+    shape: *const zp.Shape,
+    rotation: Quat,
+    direction: Vec,
+) f32 {
+    const along: Vec = rotate(conjugate(rotation), direction); // as the shape sees it
+    var farthest: f32 = 0.0;
+    switch (shape.*) {
+        .sphere => |sphere| farthest = sphere.radius,
+        .box => |box| farthest = dot3(box.half_extent, @abs(along)),
+        .cylinder => |drum| {
+            const across: f32 = length3(vec(along[0], 0.0, along[2]));
+            farthest = drum.half_height * @abs(along[1]) + drum.radius * across;
+        },
+        .convex_hull => |hull| for (hull.points) |corner| {
+            farthest = @max(farthest, dot3(corner, along));
+        },
+        .compound => |compound| for (compound.children) |part| {
+            const part_reach: f32 = reachAlong(shapes, shapes.get(part.shape), part.local_rot, along);
+            farthest = @max(farthest, dot3(part.local_pos, along) + part_reach);
+        },
+        else => unreachable, // no thing here has another shape
+    }
+    return farthest;
+}
+
+/// The stretch of a ray inside a shape without hollows, in metres from the eye. It starts as the whole ray, each side
+/// of the shape cuts off what is outside it, and what is left is inside them all.
+const Stretch = struct {
+    enter: f32 = 0.0,
+    exit: f32 = reach,
+
+    fn cutAll(stretch: *Stretch) void {
+        stretch.exit = -1.0;
+    }
+
+    /// Cuts off what is in front of a flat face. The ray starts `height` in front of it, and each metre along the ray
+    /// leads `climb` farther out.
+    fn cutByFace(stretch: *Stretch, height: f32, climb: f32) void {
+        const crossing: f32 = -height / climb;
+        if (climb < 0.0) {
+            stretch.enter = @max(stretch.enter, crossing);
+        } else if (climb > 0.0) {
+            stretch.exit = @min(stretch.exit, crossing);
+        } else if (height > 0.0) {
+            stretch.cutAll(); // the ray runs along the face, in front of it
+        }
+    }
+
+    /// Cuts off what is farther than `radius` from the origin: outside a ball, or outside a drum's wall when the
+    /// vectors are flattened onto its base.
+    fn cutByRound(
+        stretch: *Stretch,
+        radius: f32,
+        origin: Vec,
+        direction: Vec,
+    ) void {
+        // At t metres along the ray, the distance squared is a t^2 + 2 b t + (the distance squared at the start).
+        const a: f32 = dot3(direction, direction);
+        const b: f32 = dot3(origin, direction);
+        const outside_at_start: f32 = dot3(origin, origin) - radius * radius;
+        const is_going_nowhere: bool = a < 1.0e-12; // straight along the drum
+        if (is_going_nowhere) {
+            if (outside_at_start > 0.0) {
+                stretch.cutAll();
+            }
+            return;
+        }
+        const discriminant: f32 = b * b - a * outside_at_start;
+        if (discriminant < 0.0) {
+            stretch.cutAll(); // it passes by
+            return;
+        }
+        const half_chord: f32 = @sqrt(discriminant);
+        stretch.enter = @max(stretch.enter, (-b - half_chord) / a);
+        stretch.exit = @min(stretch.exit, (-b + half_chord) / a);
+    }
+};
+
+/// How far along a ray a shape is met, in metres, or null where the ray misses it or meets it out of reach. `origin`
+/// and `direction`, whose length is 1, are as the shape sees them. (The engine's own ray, `zp.castRayClosest`, meets
+/// only boxes, balls and capsules so far: a table would be thin air to it.)
+fn metAt(
+    shapes: *const zp.ShapeStore,
+    shape: *const zp.Shape,
+    origin: Vec,
+    direction: Vec,
+) ?f32 {
+    var stretch: Stretch = .{};
+    switch (shape.*) {
+        .sphere => |sphere| stretch.cutByRound(sphere.radius, origin, direction),
+        .box => |box| inline for (0..3) |axis| {
+            stretch.cutByFace(origin[axis] - box.half_extent[axis], direction[axis]);
+            stretch.cutByFace(-origin[axis] - box.half_extent[axis], -direction[axis]);
+        },
+        .cylinder => |drum| {
+            stretch.cutByFace(origin[1] - drum.half_height, direction[1]);
+            stretch.cutByFace(-origin[1] - drum.half_height, -direction[1]);
+            const flat: Vec = vec(1.0, 0.0, 1.0);
+            stretch.cutByRound(drum.radius, origin * flat, direction * flat);
+        },
+        .convex_hull => |hull| for (hull.faces) |face| {
+            stretch.cutByFace(dot3(face.normal, origin) - face.plane_offset, dot3(face.normal, direction));
+        },
+        .plane => |plane| {
+            stretch.cutByFace(dot3(plane.normal, origin) + plane.distance, dot3(plane.normal, direction));
+        },
+        .compound => |compound| {
+            var nearest: ?f32 = null;
+            for (compound.children) |part| {
+                const to_part: Quat = conjugate(part.local_rot);
+                const part_origin: Vec = rotate(to_part, origin - part.local_pos);
+                const part_direction: Vec = rotate(to_part, direction);
+                const met: f32 = metAt(shapes, shapes.get(part.shape), part_origin, part_direction) orelse continue;
+                nearest = @min(nearest orelse met, met);
+            }
+            return nearest;
+        },
+        else => unreachable, // no body here has another shape
+    }
+    return if (stretch.enter <= stretch.exit) stretch.enter else null;
+}
+
+// ---- The hand: taking hold of a body, carrying it, throwing it ----
+
 /// How stiffly a body is carried: this many metres from its place, it heads there at `carry_stiffness` times that, in
 /// m/s, up to `carry_speed`. It turns to its bearing by the same factor.
 const carry_stiffness: f32 = 10.0;
@@ -144,40 +327,76 @@ fn atMost(v: Vec, longest: f32) Vec {
     return if (v_length > longest) v * splat(longest / v_length) else v;
 }
 
-/// The radius of a sphere around a body, centred on it: exact for a box or a ball, and for any other shape taken from
-/// the body's bounds, which is never too small.
-fn radiusAround(world: *const zp.World, body: *const zp.Body) f32 {
-    return switch (world.shapes.get(body.shape).*) {
-        .box => |box| length3(box.half_extent),
-        .sphere => |sphere| sphere.radius,
-        else => length3(body.bounds.max - body.bounds.min) / 2.0,
-    };
-}
-
-/// `rotation`, turned the short way until the body axis nearest to the vertical is vertical. A leaning cube sits flat
-/// in the hand: it stacks, and the crosshair sees over it.
-fn straightened(rotation: Quat) Quat {
-    const up: Vec = vec(0.0, 1.0, 0.0);
-    var nearest: Vec = up;
-    var nearest_rise: f32 = 0.0;
-    for ([_]Vec{ vec(1.0, 0.0, 0.0), vec(0.0, 1.0, 0.0), vec(0.0, 0.0, 1.0) }) |body_axis| {
-        const axis: Vec = zm.rotate(rotation, body_axis);
-        // An axis pointing down is as vertical as one pointing up.
-        const upwards: Vec = if (axis[1] < 0.0) -axis else axis;
-        if (upwards[1] > nearest_rise) {
-            nearest_rise = upwards[1];
-            nearest = upwards;
-        }
+/// The side a shape stands on in the hand, as the direction it faces, seen from the shape: the one that is lowest
+/// already, except for furniture, which stands on its foot: a fallen chair is stood up.
+fn footOf(shape: *const zp.Shape, rotation: Quat) Vec {
+    const down: Vec = rotate(conjugate(rotation), vec(0.0, -1.0, 0.0)); // as the shape sees it
+    var foot: Vec = down;
+    var steepest: f32 = 0.0;
+    switch (shape.*) {
+        .sphere => {}, // any side is as good
+        .box => inline for (.{ vec(1.0, 0.0, 0.0), vec(0.0, 1.0, 0.0), vec(0.0, 0.0, 1.0) }, 0..) |side, axis| {
+            const steepness: f32 = @abs(down[axis]);
+            if (steepness > steepest) {
+                steepest = steepness;
+                foot = if (down[axis] < 0.0) -side else side;
+            }
+        },
+        .cylinder => {
+            const towards_wall: Vec = vec(down[0], 0.0, down[2]);
+            const is_lying: bool = length3(towards_wall) > @abs(down[1]);
+            foot = if (is_lying) normalize3(towards_wall) else vec(0.0, zm.sign(down[1]), 0.0);
+        },
+        .convex_hull => |hull| for (hull.faces) |face| {
+            const steepness: f32 = dot3(face.normal, down);
+            if (steepness > steepest) {
+                steepest = steepness;
+                foot = face.normal;
+            }
+        },
+        .compound => foot = vec(0.0, -1.0, 0.0),
+        else => unreachable, // no thing here has another shape
     }
-    return qmul(zm.quatFromTo(nearest, up), rotation);
+    return foot;
 }
 
-/// The body under the crosshair, near enough to take: what a press would take now, and what is marked on screen.
-fn bodyInReach(world: *const zp.World, view: View) ?zp.BodyIndex {
-    const filter: zp.QueryFilter = .{ .include_sensors = false };
-    const hit: zp.RayHit = zp.castRayClosest(world, view.eye, view.direction(), reach, filter) orelse return null;
-    const can_be_taken: bool = world.bodies.data[hit.body].motion_type == .dynamic;
-    return if (can_be_taken) hit.body else null;
+/// `rotation`, turned the short way until the shape stands on its foot. A leaning cube sits flat in the hand: it
+/// stacks, and the crosshair sees over it.
+fn straightened(shape: *const zp.Shape, rotation: Quat) Quat {
+    const foot: Vec = rotate(rotation, footOf(shape, rotation));
+    // From straight up to straight down no way is the shortest: half a turn about any level axis does.
+    const is_upside_down: bool = foot[1] > 0.9999;
+    const turn: Quat = if (is_upside_down)
+        zm.quatFromAxisAngle(vec(1.0, 0.0, 0.0), pi)
+    else
+        zm.quatFromTo(foot, vec(0.0, -1.0, 0.0));
+    return qmul(turn, rotation);
+}
+
+/// The body under the crosshair, near enough to take: what a press would take now, and what is marked on screen. The
+/// level cannot be taken, and hides what is behind it.
+fn bodyInReach(world: *zp.World, view: View) ?zp.BodyIndex {
+    const Search = struct {
+        shapes: *const zp.ShapeStore,
+        eye: Vec,
+        direction: Vec,
+        nearest: f32 = reach,
+        found: ?zp.BodyIndex = null,
+
+        fn consider(search: *@This(), handle: zp.BodyHandle, body: *const zp.Body) void {
+            const to_body: Quat = conjugate(body.rot);
+            const origin: Vec = rotate(to_body, search.eye - body.com_pos);
+            const direction: Vec = rotate(to_body, search.direction);
+            const met: f32 = metAt(search.shapes, search.shapes.get(body.shape), origin, direction) orelse return;
+            if (met <= search.nearest) {
+                search.nearest = met;
+                search.found = if (body.motion_type == .dynamic) handle.index() else null;
+            }
+        }
+    };
+    var search: Search = .{ .shapes = &world.shapes, .eye = view.eye, .direction = view.direction() };
+    world.bodies.forEach(Search.consider, &search);
+    return search.found;
 }
 
 /// Lets the player collide again with a body they held, once nothing of it touches them: a body let go against the
@@ -188,7 +407,7 @@ fn meetAgainOnceClear(world: *const zp.World, carrier: *zp.CharacterVirtual) voi
         return;
     }
     const body: *const zp.Body = &world.bodies.data[index];
-    const clear_distance: f32 = radiusAround(world, body) + cap_half_height + cap_radius;
+    const clear_distance: f32 = radiusAround(world.shapes.get(body.shape)) + cap_half_height + cap_radius;
     if (length3(body.com_pos - carrier.position) > clear_distance) {
         carrier.filter.exclude = zp.none_body;
     }
@@ -224,16 +443,20 @@ const Held = struct {
     /// held into the ground the player stands on, whose friction would keep it from following.
     fn carryPlace(
         held: *const Held,
+        shapes: *const zp.ShapeStore,
         body: *const zp.Body,
         carrier: *const zp.CharacterVirtual,
         view: View,
     ) Vec {
         const level_view: View = .{ .eye = view.eye, .yaw = view.yaw, .pitch = @max(view.pitch, lowest_carry_pitch) };
-        const half_height: f32 = (body.bounds.max[1] - body.bounds.min[1]) / 2.0;
-        const below_the_aim: Vec = vec(0.0, -half_height - 0.2 * held.radius, 0.0);
+        const shape: *const zp.Shape = shapes.get(body.shape);
+        const up: Vec = vec(0.0, 1.0, 0.0);
+        const height_above: f32 = reachAlong(shapes, shape, body.rot, up);
+        const height_below: f32 = reachAlong(shapes, shape, body.rot, -up);
+        const below_the_aim: Vec = up * splat(-height_above - 0.2 * held.radius);
         var place: Vec = view.eye + level_view.direction() * splat(held.carryDistance()) + below_the_aim;
         const feet: f32 = carrier.position[1] - cap_half_height - cap_radius;
-        place[1] = @max(place[1], feet + half_height + carry_clearance);
+        place[1] = @max(place[1], feet + height_below + carry_clearance);
         return place;
     }
 
@@ -259,7 +482,7 @@ const Press = union(enum) {
 
 /// The hand carries a body without freezing it. The body stays dynamic: each physics step the hand sets how fast it
 /// should move to reach the place it is carried at, and the solver does the rest, so it bumps into the floor and the
-/// other cubes instead of passing through them. How much a step may change that speed is limited: a body wedged
+/// other things instead of passing through them. How much a step may change that speed is limited: a body wedged
 /// somewhere is pressed, never fired.
 const Hand = struct {
     held: ?Held = null,
@@ -284,8 +507,8 @@ const Hand = struct {
         }
     }
 
-    /// Takes the body under the crosshair, if there is one. The player stops colliding with it: a cube in hand must
-    /// neither block its carrier nor lift them.
+    /// Takes the body under the crosshair, if there is one. The player stops colliding with it: what is in the hand
+    /// must neither block its carrier nor lift them.
     fn take(
         hand: *Hand,
         world: *zp.World,
@@ -294,11 +517,12 @@ const Hand = struct {
     ) void {
         const index: zp.BodyIndex = bodyInReach(world, view) orelse return;
         const body: *const zp.Body = &world.bodies.data[index];
+        const shape: *const zp.Shape = world.shapes.get(body.shape);
         const motion: *const zp.Motion = &world.motion[index];
         const held: Held = .{
             .body = .pack(@intCast(index), world.bodies.cycle[index]),
-            .radius = radiusAround(world, body),
-            .rotation = straightened(body.rot),
+            .radius = radiusAround(shape),
+            .rotation = straightened(shape, body.rot),
             .yaw_when_taken = view.yaw,
             .inverse_mass = motion.inv_mass,
             .inverse_inertia = motion.inv_inertia_diagonal,
@@ -362,7 +586,7 @@ const Hand = struct {
         const held: *Held = if (hand.held) |*body_held| body_held else return;
         const index: zp.BodyIndex = held.body.index();
         const body: *const zp.Body = &world.bodies.data[index];
-        const to_place: Vec = held.carryPlace(body, carrier, view) - body.com_pos;
+        const to_place: Vec = held.carryPlace(&world.shapes, body, carrier, view) - body.com_pos;
 
         const is_strained: bool = length3(to_place) > carry_slack;
         held.strain = if (is_strained) held.strain + step_time else 0;
@@ -657,21 +881,413 @@ const Controls = struct {
     }
 };
 
-// ---- The demo ----
+// ---- The world: solids, furniture and a small level ----
 
-/// One of the scattered cubes, and the place it fell from.
-const Cube = struct { body: zp.BodyHandle, home: Vec };
+/// One of the things that can be taken, and where it goes back to when it is lost.
+const Thing = struct { body: zp.BodyHandle, home: Vec, home_rotation: Quat };
+
+/// The shape of a thing, which its copies share.
+const Model = struct {
+    shape: zp.ShapeId,
+    /// The middle of its weight, seen from the middle of its foot.
+    middle: Vec,
+    /// How many of its parts, from the first, are painted as the thing is. The others are drawn darker.
+    bright_part_count: u64 = 1,
+};
+
+/// A box of a thing or of the level, by its middle and its size.
+const BoxPart = struct { middle: Vec, size: Vec };
+
+/// Where a copy of a model goes: the middle of its foot, and how far it is turned about the vertical, in radians.
+const Spot = struct { foot: Vec, yaw: f32 = 0.0 };
+
+/// The kinds of solid, each of any size.
+const Solid = enum { cube, wedge, drum, pyramid, plank, gem, pedestal, ball };
+
+/// What things weigh, in kg per cubic metre. The solids are as light as foam: in wood, the largest cube would weigh
+/// 700 kg.
+const solid_density: f32 = 150.0;
+const wood_density: f32 = 500.0;
+
+/// The kinds of body the ground tells apart (`Builder.addGround`): in one piece, or joined from boxes.
+const one_piece_kind: u32 = 1;
+const joined_kind: u32 = 2;
+
+/// Drops a contact that is not a number. For two solids that only just touch, the engine's search now and then divides
+/// by zero. One contact in ten thousand is not missed; left in, it would spread to everything that touches.
+fn dropBrokenContact(
+    _: ?*anyopaque,
+    _: *const zp.World,
+    _: zp.BodyIndex,
+    _: zp.BodyIndex,
+    _: u32,
+    manifold: *const zp.Manifold,
+    settings: *zp.ContactSettings,
+) void {
+    var total: Vec = manifold.normal;
+    for (manifold.points[0..manifold.count]) |point| {
+        total += point.point_on_a + point.point_on_b;
+    }
+    settings.is_sensor = !zm.isFinite(total[0] + total[1] + total[2]);
+}
+
+/// Makes the world. A thing is drawn straight from the shape it collides as (`render.drawWorld`): the two are built
+/// once, here, and cannot differ.
+const Builder = struct {
+    gpa: Allocator,
+    world: *zp.World,
+    things: *ArrayList(Thing),
+    random: Random,
+
+    fn boxShape(builder: *Builder, size: Vec) !zp.ShapeId {
+        const half_extent: Vec = size / splat(2.0);
+        const thinnest: f32 = @min(half_extent[0], half_extent[1], half_extent[2]);
+        return builder.world.shapes.add(builder.gpa, .{
+            .box = .{ .half_extent = half_extent, .convex_radius = @min(0.03, 0.3 * thinnest) },
+        });
+    }
+
+    fn drumModel(builder: *Builder, radius: f32, height: f32) !Model {
+        const shape: zp.ShapeId = try builder.world.shapes.add(builder.gpa, .{
+            .cylinder = .{ .half_height = height / 2.0, .radius = radius, .convex_radius = 0.02 },
+        });
+        return .{ .shape = shape, .middle = vec(0.0, height / 2.0, 0.0) };
+    }
+
+    /// A solid with flat faces and no hollow, by its corners. A face that it may lie on has four corners at the most:
+    /// on a larger one the engine finds a single point of contact, and the solid would rock on it.
+    fn hullModel(builder: *Builder, corners: []const Vec) !Model {
+        const shape: zp.ShapeId = try builder.world.shapes.addConvexHull(builder.gpa, corners);
+        var lowest: Vec = corners[0];
+        for (corners[1..]) |corner| {
+            lowest = @min(lowest, corner);
+        }
+        // The engine moves the corners around the middle of their weight. How far it moved them says where that is.
+        const middle: Vec = lowest - builder.world.shapes.get(shape).convex_hull.bounds.min;
+        return .{ .shape = shape, .middle = middle };
+    }
+
+    /// Boxes joined into one body.
+    fn joinedModel(
+        builder: *Builder,
+        boxes: []const BoxPart,
+        bright_part_count: u64,
+    ) !Model {
+        var parts: [8]zp.CompoundChild = undefined;
+        for (boxes, parts[0..boxes.len]) |box, *part| {
+            const shape: zp.ShapeId = try builder.boxShape(box.size);
+            part.* = .{ .shape = shape, .local_pos = box.middle, .local_rot = zm.quat_identity };
+        }
+        const shape: zp.ShapeId = try builder.world.shapes.addCompound(builder.gpa, parts[0..boxes.len]);
+        // The engine moves the parts around the middle of their weight, as it does a hull's corners.
+        const moved_parts: []const zp.CompoundChild = builder.world.shapes.get(shape).compound.children;
+        const middle: Vec = boxes[0].middle - moved_parts[0].local_pos;
+        return .{ .shape = shape, .middle = middle, .bright_part_count = bright_part_count };
+    }
+
+    /// A solid about `size` in radius.
+    fn solidModel(builder: *Builder, solid: Solid, size: f32) !Model {
+        switch (solid) {
+            .cube => {
+                const width: f32 = 1.6 * size;
+                return .{ .shape = try builder.boxShape(splat(width)), .middle = vec(0.0, width / 2.0, 0.0) };
+            },
+            .plank => {
+                const plank_size: Vec = vec(2.2, 0.3, 0.8) * splat(size);
+                return .{ .shape = try builder.boxShape(plank_size), .middle = vec(0.0, plank_size[1] / 2.0, 0.0) };
+            },
+            .drum => return builder.drumModel(0.6 * size, 1.5 * size),
+            .ball => {
+                const radius: f32 = 0.8 * size;
+                const ball: zp.Shape = .{ .sphere = .{ .radius = radius } };
+                const shape: zp.ShapeId = try builder.world.shapes.add(builder.gpa, ball);
+                return .{ .shape = shape, .middle = vec(0.0, radius, 0.0) };
+            },
+            .wedge => return builder.hullModel(&.{
+                vec(-0.7 * size, 0.0, size),
+                vec(-0.7 * size, 0.0, -size),
+                vec(-0.7 * size, 1.1 * size, -size),
+                vec(0.7 * size, 0.0, size),
+                vec(0.7 * size, 0.0, -size),
+                vec(0.7 * size, 1.1 * size, -size),
+            }),
+            .pyramid => return builder.hullModel(&.{
+                vec(-0.9 * size, 0.0, -0.9 * size),
+                vec(0.9 * size, 0.0, -0.9 * size),
+                vec(0.9 * size, 0.0, 0.9 * size),
+                vec(-0.9 * size, 0.0, 0.9 * size),
+                vec(0.0, 1.5 * size, 0.0),
+            }),
+            .pedestal => {
+                // A pyramid without its top: the corners it stands on, then those where it is cut.
+                var corners: [8]Vec = undefined;
+                for ([_][2]f32{ .{ 0.0, 0.9 }, .{ 0.8, 0.5 } }, 0..) |level, i| {
+                    const height: f32 = level[0] * size;
+                    const half_width: f32 = level[1] * size;
+                    corners[4 * i] = vec(-half_width, height, -half_width);
+                    corners[4 * i + 1] = vec(half_width, height, -half_width);
+                    corners[4 * i + 2] = vec(half_width, height, half_width);
+                    corners[4 * i + 3] = vec(-half_width, height, half_width);
+                }
+                return builder.hullModel(&corners);
+            },
+            .gem => {
+                // Twenty triangles. The corners are those of three golden rectangles, each across the other two.
+                const short: f32 = 0.5 * size;
+                const long: f32 = short * (1.0 + @sqrt(5.0)) / 2.0;
+                var corners: [12]Vec = undefined;
+                for ([_][2]f32{ .{ 1.0, 1.0 }, .{ 1.0, -1.0 }, .{ -1.0, 1.0 }, .{ -1.0, -1.0 } }, 0..) |sign, i| {
+                    corners[3 * i] = vec(0.0, long + sign[0] * short, sign[1] * long);
+                    corners[3 * i + 1] = vec(sign[0] * short, long + sign[1] * long, 0.0);
+                    corners[3 * i + 2] = vec(sign[1] * long, long, sign[0] * short);
+                }
+                return builder.hullModel(&corners);
+            },
+        }
+    }
+
+    fn tableModel(builder: *Builder) !Model {
+        const leg: Vec = vec(0.08, 0.72, 0.08);
+        return builder.joinedModel(&.{
+            .{ .middle = vec(0.0, 0.75, 0.0), .size = vec(1.8, 0.06, 0.9) },
+            .{ .middle = vec(-0.82, 0.36, -0.37), .size = leg },
+            .{ .middle = vec(0.82, 0.36, -0.37), .size = leg },
+            .{ .middle = vec(0.82, 0.36, 0.37), .size = leg },
+            .{ .middle = vec(-0.82, 0.36, 0.37), .size = leg },
+        }, 1);
+    }
+
+    /// Its back is on the side of positive Z.
+    fn chairModel(builder: *Builder) !Model {
+        const leg: Vec = vec(0.05, 0.425, 0.05);
+        return builder.joinedModel(&.{
+            .{ .middle = vec(0.0, 0.45, 0.0), .size = vec(0.46, 0.05, 0.46) },
+            .{ .middle = vec(0.0, 0.725, 0.205), .size = vec(0.46, 0.5, 0.05) },
+            .{ .middle = vec(-0.2, 0.2125, -0.2), .size = leg },
+            .{ .middle = vec(0.2, 0.2125, -0.2), .size = leg },
+            .{ .middle = vec(0.2, 0.2125, 0.2), .size = leg },
+            .{ .middle = vec(-0.2, 0.2125, 0.2), .size = leg },
+        }, 2);
+    }
+
+    /// It has no lid: things can be put into it.
+    fn crateModel(builder: *Builder) !Model {
+        return builder.joinedModel(&.{
+            .{ .middle = vec(0.0, 0.3, -0.42), .size = vec(0.9, 0.6, 0.06) },
+            .{ .middle = vec(0.0, 0.3, 0.42), .size = vec(0.9, 0.6, 0.06) },
+            .{ .middle = vec(-0.42, 0.3, 0.0), .size = vec(0.06, 0.6, 0.78) },
+            .{ .middle = vec(0.42, 0.3, 0.0), .size = vec(0.06, 0.6, 0.78) },
+            .{ .middle = vec(0.0, 0.03, 0.0), .size = vec(0.78, 0.06, 0.78) },
+        }, 4);
+    }
+
+    /// Adds a thing that can be taken.
+    fn addThing(
+        builder: *Builder,
+        model: Model,
+        spot: Spot,
+        density: f32,
+        paint: Paint,
+    ) !void {
+        const rotation: Quat = zm.quatFromAxisAngle(vec(0.0, 1.0, 0.0), spot.yaw);
+        const home: Vec = spot.foot + rotate(rotation, model.middle);
+        const shape: *const zp.Shape = builder.world.shapes.get(model.shape);
+        const body: zp.BodyHandle = try builder.world.createBody(.{
+            .shape = model.shape,
+            .position = home,
+            .rotation = rotation,
+            .density = density,
+            // Nothing else slows what rolls: friction only makes it roll.
+            .angular_damping = if (shape.* == .sphere or shape.* == .cylinder) 3.0 else 0.2,
+            .category = if (shape.* == .compound) joined_kind else one_piece_kind,
+            .material = @backingInt(paint),
+            .user_data = model.bright_part_count,
+        });
+        try builder.things.append(builder.gpa, .{ .body = body, .home = home, .home_rotation = rotation });
+    }
+
+    /// Adds a part of the level, which nothing moves.
+    fn addFixed(
+        builder: *Builder,
+        model: Model,
+        foot: Vec,
+        paint: Paint,
+    ) !void {
+        _ = try builder.world.createBody(.{
+            .shape = model.shape,
+            .position = foot + model.middle,
+            .motion_type = .static,
+            .material = @backingInt(paint),
+        });
+    }
+
+    fn addFixedBox(builder: *Builder, box: BoxPart, paint: Paint) !void {
+        try builder.addFixed(.{ .shape = try builder.boxShape(box.size), .middle = box.middle }, splat(0.0), paint);
+    }
+
+    /// The ground, its top at height 0, with a kerb around it that stops what rolls.
+    ///
+    /// It is two bodies in the same place, because the engine does well by each kind of thing on only one of them. A
+    /// solid in one piece lands on a plane: a box now and then pushes what has sunk into it the wrong way, and a drum
+    /// thrown at one stayed 5 cm deep in it for seconds. What is joined from boxes lands on a box: the engine lets it
+    /// fall through a plane.
+    fn addGround(builder: *Builder) !void {
+        const width: f32 = 60.0;
+        const kerb_height: f32 = 0.4;
+        // Wider than any solid reaches: past the kerb, none is near enough to the plane to stand on it in mid-air.
+        const kerb_width: f32 = 1.2;
+        _ = try builder.world.createBody(.{
+            .shape = try builder.boxShape(vec(width, 1.0, width)),
+            .position = vec(0.0, -0.5, 0.0),
+            .motion_type = .static,
+            .mask = joined_kind,
+            .material = @backingInt(Paint.floor),
+        });
+        const inner_half_width: f32 = width / 2.0 - kerb_width;
+        _ = try builder.world.createBody(.{
+            .shape = try builder.world.shapes.addPlane(builder.gpa, vec(0.0, 1.0, 0.0), 0.0, inner_half_width),
+            .position = splat(0.0),
+            .motion_type = .static,
+            .mask = one_piece_kind,
+            .material = render.invisible_material, // the box is drawn, and its top is this plane
+        });
+        for ([_]f32{ -1.0, 1.0 }) |side| {
+            const edge: f32 = side * (width - kerb_width) / 2.0;
+            const along_x: Vec = vec(width, kerb_height, kerb_width);
+            const along_z: Vec = vec(kerb_width, kerb_height, 2.0 * inner_half_width);
+            try builder.addFixedBox(.{ .middle = vec(0.0, kerb_height / 2.0, edge), .size = along_x }, .wall);
+            try builder.addFixedBox(.{ .middle = vec(edge, kerb_height / 2.0, 0.0), .size = along_z }, .wall);
+        }
+    }
+
+    /// A terrace too high to jump onto, with steps up to its front and a ramp on its right. `corner` is where its
+    /// front meets the ramp.
+    fn addTerrace(builder: *Builder, corner: Vec) !void {
+        const height: f32 = 2.4;
+        const width: f32 = 6.0;
+        const depth: f32 = 4.0;
+        const block_middle: Vec = corner + vec(-width / 2.0, height / 2.0, -depth / 2.0);
+        try builder.addFixedBox(.{ .middle = block_middle, .size = vec(width, height, depth) }, .wall);
+
+        // Each step is a block down to the ground, one step lower than the one behind it.
+        const step_count: usize = 11;
+        const step_depth: f32 = 0.32;
+        for (1..step_count + 1) |steps_down| {
+            const step_height: f32 = height * (1.0 - _f32(steps_down) / _f32(step_count + 1));
+            const in_front: f32 = (_f32(steps_down) - 0.5) * step_depth;
+            const step_middle: Vec = corner + vec(1.5 - width, step_height / 2.0, in_front);
+            try builder.addFixedBox(.{ .middle = step_middle, .size = vec(2.4, step_height, step_depth) }, .step);
+        }
+
+        const ramp_length: f32 = 5.5;
+        const ramp: Model = try builder.hullModel(&.{
+            vec(0.0, 0.0, -0.8),
+            vec(0.0, 0.0, 0.8 - depth),
+            vec(0.0, height, -0.8),
+            vec(0.0, height, 0.8 - depth),
+            vec(ramp_length, 0.0, -0.8),
+            vec(ramp_length, 0.0, 0.8 - depth),
+        });
+        try builder.addFixed(ramp, corner, .step);
+    }
+
+    /// An arch of nine stones on two pillars, wide and high enough to walk through.
+    fn addArch(builder: *Builder, foot: Vec) !void {
+        const inner_radius: f32 = 1.15;
+        const outer_radius: f32 = 1.7;
+        const pillar_height: f32 = 1.2;
+        const half_depth: f32 = 0.4;
+        const pillar_size: Vec = vec(outer_radius - inner_radius, pillar_height, 2.0 * half_depth);
+        for ([_]f32{ -1.0, 1.0 }) |side| {
+            const across: f32 = side * (inner_radius + outer_radius) / 2.0;
+            const middle: Vec = foot + vec(across, pillar_height / 2.0, 0.0);
+            try builder.addFixedBox(.{ .middle = middle, .size = pillar_size }, .wall);
+        }
+        const stone_count: usize = 9;
+        for (0..stone_count) |stone_index| {
+            var corners: [8]Vec = undefined;
+            for ([_]usize{ stone_index, stone_index + 1 }, 0..) |joint_index, end| {
+                const angle: f32 = pi * _f32(joint_index) / _f32(stone_count);
+                for ([_]f32{ inner_radius, outer_radius }, 0..) |radius, layer| {
+                    const across: f32 = radius * @cos(angle);
+                    const height: f32 = pillar_height + radius * @sin(angle);
+                    corners[4 * end + 2 * layer] = vec(across, height, -half_depth);
+                    corners[4 * end + 2 * layer + 1] = vec(across, height, half_depth);
+                }
+            }
+            const paint: Paint = if (stone_index % 2 == 0) .light_stone else .dark_stone;
+            try builder.addFixed(try builder.hullModel(&corners), foot, paint);
+        }
+    }
+
+    /// A table with four chairs, their backs to the outside.
+    fn addDiningSet(builder: *Builder, foot: Vec) !void {
+        try builder.addThing(try builder.tableModel(), .{ .foot = foot }, wood_density, .table_wood);
+        const chair: Model = try builder.chairModel();
+        for ([_]f32{ -0.45, 0.45 }) |across| {
+            for ([_]f32{ -1.0, 1.0 }) |side| {
+                const spot: Spot = .{
+                    .foot = foot + vec(across, 0.0, 0.75 * side),
+                    .yaw = if (side > 0.0) 0.0 else pi,
+                };
+                try builder.addThing(chair, spot, wood_density, .chair_wood);
+            }
+        }
+    }
+
+    /// Two crates with a third across them, which holds four small solids.
+    fn addCrates(builder: *Builder, foot: Vec) !void {
+        const crate: Model = try builder.crateModel();
+        for ([_]Vec{ vec(-0.48, 0.0, 0.0), vec(0.48, 0.0, 0.0), vec(0.0, 0.6, 0.0) }) |place| {
+            try builder.addThing(crate, .{ .foot = foot + place }, wood_density, .crate_wood);
+        }
+        for ([_]Solid{ .gem, .ball, .cube, .drum }, 0..) |solid, i| {
+            const model: Model = try builder.solidModel(solid, 0.16);
+            const place: Vec = vec(0.4 * _f32(i % 2) - 0.2, 0.7, 0.4 * _f32(i / 2) - 0.2);
+            try builder.addThing(model, .{ .foot = foot + place }, solid_density, solid_paints[i]);
+        }
+    }
+
+    /// Solids of every kind and many sizes, which fall into a pile. They start apart, however large and however
+    /// turned.
+    fn addPile(builder: *Builder, foot: Vec) !void {
+        const solids: []const Solid = std.enums.values(Solid);
+        for (0..27) |i| {
+            const size: f32 = 0.3 + 0.4 * builder.random.float(f32);
+            const model: Model = try builder.solidModel(solids[i % solids.len], size);
+            const cell: Vec = vec(_f32(i % 3) - 1.0, _f32(i / 9), _f32((i / 3) % 3) - 1.0);
+            const shift: Vec = vec(builder.random.float(f32) - 0.5, 0.0, builder.random.float(f32) - 0.5);
+            const spot: Spot = .{
+                .foot = foot + vec(0.0, 1.0, 0.0) + cell * vec(2.0, 1.7, 2.0) + shift * splat(0.2),
+                .yaw = tau * builder.random.float(f32),
+            };
+            try builder.addThing(model, spot, solid_density, solid_paints[i % solid_paints.len]);
+        }
+    }
+
+    fn addAll(builder: *Builder) !void {
+        try builder.addGround();
+        try builder.addTerrace(vec(-4.0, 0.0, -11.0));
+        try builder.addArch(vec(3.5, 0.0, -6.0));
+        try builder.addDiningSet(vec(6.0, 0.0, 1.0));
+        try builder.addCrates(vec(-6.0, 0.0, 1.0));
+        try builder.addPile(vec(0.0, 0.0, 0.0));
+    }
+};
+
+// ---- The demo ----
 
 const State = struct {
     font: z.Font,
     scratch: ArenaAllocator,
-    rng: Random.DefaultPrng,
 
     world: zp.World,
-    cubes: [num_cubes]Cube,
+    things: ArrayList(Thing),
     player: zp.CharacterVirtual,
-    /// How the player really moved over the last physics step, walls and steps included, in m/s.
+    /// How the player's eyes really moved over the last physics step, walls and stairs included, in m/s.
     player_velocity: Vec = splat(0.0),
+    /// How far the view is still behind the player's height, in metres: above 0 on the way up (`view_lag_time`).
+    view_lag: f32 = 0,
     vel_y: f32 = 0, // vertical velocity we own (character owns horizontal slide)
     yaw: f32 = 0, // radians, 0 looks down -Z
     pitch: f32 = 0, // radians, clamped
@@ -684,46 +1300,21 @@ const State = struct {
     controls: Controls = .{},
 
     fn view(s: *const State) View {
-        const eye: Vec = s.player.position + vec(0.0, eye_height, 0.0);
+        const eye: Vec = s.player.position + vec(0.0, eye_height - s.view_lag, 0.0);
         return .{ .eye = eye, .yaw = s.yaw, .pitch = s.pitch };
     }
 };
 
 fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     var world: zp.World = try .init(gpa, 256);
-
-    // Floor: a big flat static box centred at the origin, top at y = 0.
-    const floor_shape: zp.ShapeId = try world.shapes.add(gpa, .{
-        .box = .{ .half_extent = vec(30.0, 0.5, 30.0), .convex_radius = 0.05 },
-    });
-    _ = try world.createBody(.{
-        .shape = floor_shape,
-        .position = vec(0.0, -0.5, 0.0),
-        .motion_type = .static,
-        .material = 0,
-    });
-
+    world.contact_listener = .{
+        .on_contact_added = dropBrokenContact,
+        .on_contact_persisted = dropBrokenContact,
+    };
+    var things: ArrayList(Thing) = .empty;
     var rng: Random.DefaultPrng = .init(0xF00D_CA75);
-    const rand: Random = rng.random();
-
-    // A scatter of random-sized dynamic cubes that fall into a loose pile.
-    var cubes: [num_cubes]Cube = undefined;
-    for (&cubes, 0..) |*cube, i| {
-        const he: f32 = 0.3 + rand.float(f32) * 0.7; // half-extent 0.3 .. 1.0
-        const shape: zp.ShapeId = try world.shapes.add(gpa, .{
-            .box = .{ .half_extent = vec(he, he, he), .convex_radius = 0.03 },
-        });
-        const px: f32 = (rand.float(f32) - 0.5) * 12.0;
-        const pz: f32 = (rand.float(f32) - 0.5) * 12.0;
-        const py: f32 = 2.0 + rand.float(f32) * 6.0;
-        const home: Vec = vec(px, py, pz);
-        const body: zp.BodyHandle = try world.createBody(.{
-            .shape = shape,
-            .position = home,
-            .material = @intCast(1 + (i % cube_palette.len)),
-        });
-        cube.* = .{ .body = body, .home = home };
-    }
+    var builder: Builder = .{ .gpa = gpa, .world = &world, .things = &things, .random = rng.random() };
+    try builder.addAll();
 
     // The player: a capsule character controller, dropped in a clear spot.
     const cap_shape: zp.ShapeId = try world.shapes.add(gpa, .{
@@ -733,9 +1324,8 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     s.* = .{
         .font = try z.loadFont(f, gpa, atkinson_mono_ttf, 20),
         .scratch = ArenaAllocator.init(gpa),
-        .rng = rng,
         .world = world,
-        .cubes = cubes,
+        .things = things,
         .player = .{
             .shape = cap_shape,
             .position = player_home,
@@ -747,26 +1337,31 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 fn deinit(gpa: Allocator, s: *State) void {
     z.unloadFont(gpa, s.font);
     s.player.deinit(gpa);
+    s.things.deinit(gpa);
     s.world.deinit(gpa);
     s.scratch.deinit();
 }
 
-/// Puts back what went over the floor's edge: a thrown cube falls from where it first fell, and the player starts
-/// again. Nothing here may fall forever, gathering speed without end.
+/// Puts back what went over the ground's edge: a thing goes where it started, and the player starts again. Nothing here
+/// may fall forever, gathering speed without end. A height that is not a number is lost too: no comparison with it is
+/// true.
 fn returnTheLost(s: *State) !void {
     const gpa: Allocator = s.world.allocator;
-    for (s.cubes) |cube| {
-        const index: zp.BodyIndex = cube.body.index();
-        if (s.world.bodies.data[index].com_pos[1] > lost_height) {
+    for (s.things.items) |thing| {
+        const index: zp.BodyIndex = thing.body.index();
+        const is_in_the_world: bool = s.world.bodies.data[index].com_pos[1] > lost_height;
+        if (is_in_the_world) {
             continue;
         }
-        try s.world.setTransform(gpa, index, cube.home, zm.quat_identity);
-        try s.world.setLinearVelocity(gpa, cube.body, splat(0.0));
-        try s.world.setAngularVelocity(gpa, cube.body, splat(0.0));
+        try s.world.setTransform(gpa, index, thing.home, thing.home_rotation);
+        try s.world.setLinearVelocity(gpa, thing.body, splat(0.0));
+        try s.world.setAngularVelocity(gpa, thing.body, splat(0.0));
     }
-    if (s.player.position[1] < lost_height) {
+    const is_player_in_the_world: bool = s.player.position[1] > lost_height;
+    if (!is_player_in_the_world) {
         s.player.position = player_home;
         s.vel_y = 0;
+        s.view_lag = 0;
         s.hand.letGo(&s.world);
     }
 }
@@ -804,15 +1399,29 @@ fn simulate(s: *State, wishes: Wishes, delta_time: f32) !void {
     const right: Vec = vec(@cos(s.yaw), 0.0, @sin(s.yaw));
     const walk: Vec = (right * splat(wishes.move[0]) + forward * splat(wishes.move[1])) * splat(move_speed);
 
-    // The twentieth taken off keeps a frame measured a hair over a sixtieth of a second in one step.
+    // The twentieth taken off keeps a frame measured a hair over a sixtieth of a second in two steps.
     const step_count: u32 = @max(1, zm.ceili(u32, frame_time / longest_step - 0.05));
     const step_time: f32 = frame_time / _f32(step_count);
     for (0..step_count) |_| {
-        const position_before: Vec = s.player.position;
+        const eye_before: Vec = s.view().eye;
+        const height_before: f32 = s.player.position[1];
+        const was_on_ground: bool = s.player.isSupported();
         s.player.linear_velocity = vec(walk[0], s.vel_y, walk[2]);
         const scratch: Allocator = s.scratch.allocator();
-        try zp.characterExtendedUpdate(&s.world, &s.player, step_time, s.world.gravity, .{}, scratch);
-        s.player_velocity = (s.player.position - position_before) / splat(step_time);
+        const climbing: zp.ExtendedUpdateSettings = .{ .walk_stairs_min_step_forward = stair_advance };
+        try zp.characterExtendedUpdate(&s.world, &s.player, step_time, s.world.gravity, climbing, scratch);
+        const rise: f32 = s.player.position[1] - height_before;
+        // A head that meets a ceiling ends the jump, which would press it there until gravity wins.
+        const is_head_stopped: bool = s.vel_y > 0.0 and rise < 0.5 * s.vel_y * step_time;
+        if (is_head_stopped) {
+            s.vel_y = 0;
+        }
+        // A jump and a landing move the view at once; only what the ground does to a walker is evened out.
+        if (was_on_ground and s.player.isSupported()) {
+            s.view_lag += rise;
+        }
+        s.view_lag *= @exp(-step_time / view_lag_time);
+        s.player_velocity = (s.view().eye - eye_before) / splat(step_time);
 
         if (s.hand.held == null) {
             meetAgainOnceClear(&s.world, &s.player);
@@ -944,7 +1553,7 @@ fn drawCross(
     f.gl.line(center - Vec2{ 0, arm }, center + Vec2{ 0, arm }, .{ .color = color, .thickness = thickness });
 }
 
-/// The crosshair lights up over a cube near enough to take. Its dark edge keeps it in sight on a cube of its colour.
+/// The crosshair lights up over a thing near enough to take. Its dark edge keeps it in sight on one of its colour.
 fn drawHud(f: *z.Frame, s: *const State, can_take: bool) void {
     const center: Vec2 = .{ f.window.widthf() / 2.0, f.window.heightf() / 2.0 };
     drawCross(f, center, 11.5, 5.0, cross_edge_col);
@@ -997,9 +1606,12 @@ fn update(f: *z.Frame, s: *State) void {
 
     z.beginMode3D(f.gl, cam);
     const style: render.Style = .{
-        .palette = &cube_palette,
-        .static_color = c.slate_600,
+        .palette = &paint_colors.values,
         .marked_body = in_reach,
+        // A round thing is drawn as a many-sided one just inside the true shape: with these, less than 3 mm inside.
+        .sphere_rings = 24,
+        .sphere_slices = 48,
+        .cylinder_sides = 32,
     };
     render.drawWorld(f.gl, &s.world, style);
     z.endMode3D(f.gl);
