@@ -391,25 +391,39 @@ THE WHOLE
     behind a wild one                    4.1 s              6.1 s             9.2 s
 
   Following, most of those counted as fallen stay bent over on their feet (27 of 32 behind the gentle stick): they
-  reach after a leader half a metre or more ahead. A leader who waits, as the lab's does, is judged since (`led`).
+  reach after a leader half a metre or more ahead. TWO MORE LEADERS ARE JUDGED SINCE: `led`, who waits for him, pulled
+  as the lab's is; and `answered` (215e455b), who begins again from his body whenever he is half a metre off - the only
+  one he is trained behind. Whichever he falls least behind is the one technique 2 should use in the lab.
   In that test nobody was answered in the middle of a round: one who strayed was held against his old motion, metres
   off, to the round's end. FROM THE FIRST ROUND ON it was worse than being put back, at everything, after 360 rounds.
   ONE CAUTION: its pushes had begun again at their lightest, 1 m/s at the most where the day test had come to 2.2.
 
   FROM NOTHING, TONIGHT'S RECIPE at round 720, about half of them going on by then, beside the day test's at 720:
 
-    told the input alone                     put back     going on
-    the course, a fall every                 2.2 s        3.9 s
-    a gentle stick, a fall every             2.1 s        2.9 s
-    shoved at 3 m/s as he runs, every        2.2 s        3.1 s
-    told to dance 20 s, a fall every         2.3 s        7.1 s
+    told the input alone                     put back     going on     and the foot steps (4.7)
+    the course, a fall every                 2.2 s        3.9 s        3.1 s
+    a gentle stick, a fall every             2.1 s        2.9 s        2.5 s
+    shoved at 3 m/s as he runs, every        2.2 s        3.1 s        2.9 s
+    told to dance 20 s, a fall every         2.3 s        7.1 s        3.4 s
     following
-    behind a gentle stick                    4.7 s        3.8 s
-    through the course                       8.7 s        5.2 s
-    up again from a limp fall, in 6 s        23 of 32     6
+    behind a gentle stick                    4.7 s        3.8 s        3.7 s
+    through the course                       8.7 s        5.2 s        4.6 s
+    up again from a limp fall                23 of 32     6            13
 
   Ahead where he is alone, behind where he follows and gets up: he trains on harder moments, and is less far for it at
   the same round. Whether that is made up for by round 1,440 and 2,160 is what the run from 16:49 is for.
+  THE FOOT THAT STEPS STAYS: trained as far, T is within 0.03 of the sliding one's and he falls as often in training;
+  the judged rows differ by what one judgement scatters, and his feet do not slide.
+
+  THE THREE LEADERS, one policy (the stepping foot's at round 720), 32 characters each, a fall every:
+
+    behind motion matching               a gentle stick     a wild one     the course
+    that goes on without him             3.7 s              2.8 s          4.6 s
+    that waits, pulled                   3.8 s              3.1 s          -
+    that begins again from him           8.3 s              7.4 s          10.2 s     (every 1.0 to 1.2 s)
+
+  Half as many falls behind the leader he is trained behind; the pull gains nothing. Read again on a policy that has
+  learned more, before the lab is told to change.
 
 ## 5. The day
 
@@ -520,6 +534,7 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
   A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. One judgement scatters by
   about 4 of 32, so the last three are read together.
+  THE BARS STAND ON `following`, the leader who goes on without him, whatever the two others (4.10) say.
   THE FIRST DAY TEST passes if, at round 1,440, he moves (30 % of the stream's limb speed on the input alone) and turns
   after the first change of way. If he stands there too, 2.2 is wrong, and the night takes rung 2 while I look for why.
   IT ALSO TESTS 2.8: at round 1,440 each second of his motion has been practised about 700 times. He should follow the
@@ -671,3 +686,10 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   with feet that step since 16:49. THE JUDGED MINUTES CAN BE WATCHED (3afaa5dd): `--judge-saved --course-motions=<file>`
   writes the first 8 characters of each of the course's trials, body by body, his own beside motion matching's, with
   what was asked of him and where he fell. A fall every so many seconds says that he falls; this is to see how.
+- Dec 22, 17:00 to 17:25: THE FOOT THAT STEPS at round 720 trains as well as the one that slid: it stays (4.10). A
+  THIRD LEADER in the judge (215e455b), who begins again from his body as training's does: at round 720 he falls half
+  as often behind it as behind the two others. THE JUDGED MINUTES, READ FOR THE FIRST TIME, by a portable trainer
+  beside the run (4 min, 19 MB): on the input alone at round 720 he does not walk yet when told to; he stands, bows
+  until he counts as fallen, and of 24 so counted on the course, the gentle stick and the shoved run 16 were up again,
+  10 of them within a second. THE STREAM's HARDEST PIECES are three ways up from the floor, lost about 100 times a minute
+  practised early on and 32 to 48 after 2,160 rounds: they come with practice, so nothing is taken out.
