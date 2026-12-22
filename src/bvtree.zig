@@ -180,20 +180,14 @@ pub const Axis = enum(u2) {
 
     /// Next axis in right-handed cyclic order: `x -> y -> z -> x`.
     pub inline fn next(self: Axis) Axis {
-        return switch (self) {
-            .x => .y,
-            .y => .z,
-            .z => .x,
-        };
+        return if (self == .x) .y else if (self == .y) .z else .x;
     }
 
-    /// Read this axis coordinate from a 3D `Vec`.
+    /// Read this axis coordinate from a 3D `Vec` using direct lane indexing
+    /// (zero branches, zero phi nodes in SPIR-V/WGSL).
     pub inline fn get(self: Axis, v: Vec) f32 {
-        return switch (self) {
-            .x => v[0],
-            .y => v[1],
-            .z => v[2],
-        };
+        const lanes: [4]f32 = v;
+        return lanes[@backingInt(self)];
     }
 
     /// Return a copy of `v` with this axis coordinate replaced by `value`.
@@ -515,13 +509,26 @@ pub const TravRay = struct {
     robust_inv_dir_far: Vec,
     woop: WoopPrecalc,
 
-    pub fn init(ray: TraceRay) TravRay {
+    /// Initialize traversal state, computing `WoopPrecalc` only when `mode == .robust_woop`
+    /// so Pluecker and Moeller rays skip 144 lines of shear-matrix setup per ray/BLAS step.
+    pub fn initForMode(ray: TraceRay, mode: RobustMode) TravRay {
         const inv_dir: Vec = rcpSafe(ray.dir);
         // Three ULPs cover the worst-case rounding error of subtracting `origin`,
         // computing the reciprocal `1 / dir`, and multiplying the two together
         // (Ize 2013, "Robust BVH Ray Traversal").
         const near_scale: f32 = 1.0 - 3.0 * f32_ulp;
         const far_scale: f32 = 1.0 + 3.0 * f32_ulp;
+        const woop: WoopPrecalc = if (mode == .robust_woop)
+            WoopPrecalc.init(ray.dir)
+        else
+            .{
+                .u_axis = .x,
+                .v_axis = .y,
+                .major_axis = .z,
+                .shear_u = 0.0,
+                .shear_v = 0.0,
+                .inv_major_dir = 1.0,
+            };
         return .{
             .origin = ray.origin,
             .dir = ray.dir,
@@ -529,8 +536,12 @@ pub const TravRay = struct {
             .neg_origin_times_inv_dir = -(ray.origin * inv_dir),
             .robust_inv_dir_near = inv_dir * splat(near_scale),
             .robust_inv_dir_far = inv_dir * splat(far_scale),
-            .woop = WoopPrecalc.init(ray.dir),
+            .woop = woop,
         };
+    }
+
+    pub fn init(ray: TraceRay) TravRay {
+        return initForMode(ray, .robust_woop);
     }
 };
 

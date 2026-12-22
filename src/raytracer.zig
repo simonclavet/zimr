@@ -29,6 +29,7 @@ pub const rk = @import("rt_kernels");
 const Camera3D = zm.Camera3D;
 const RayCamera = zm.RayCamera;
 const Vec = zm.Vec;
+const assert = zm.assert;
 const orderedU32ToFloat = zm.orderedU32ToFloat;
 const splat = zm.splat;
 const vec = zm.vec;
@@ -41,8 +42,8 @@ pub const Pipe = z.Compute(rk);
 pub const Material = rk.Material;
 
 /// Comptime-built shader table (`@embedFile(name ++ "_wgsl")`) for every active entry of
-/// `rt_kernels`: 7 portable WGSL entries on WebGPU, plus native-only `refitBvh2LevelPushed`
-/// and `refitQbvh8LevelPushed` SPIR-V on desktop Vulkan builds.
+/// `rt_kernels`: 15 portable Wavefront + SVGF denoiser + utility WGSL entries on WebGPU,
+/// plus native-only `refitBvh2LevelPushed` and `refitQbvh8LevelPushed` SPIR-V on desktop.
 pub const kernel_specs: [rk.kernels.len]Pipe.KernelWgsl = blk: {
     var out: [rk.kernels.len]Pipe.KernelWgsl = undefined;
     for (rk.kernels, 0..) |name, idx| {
@@ -58,8 +59,8 @@ pub fn usesNativePushRefit() bool {
     return !z.host.is_browser;
 }
 
-/// Three target rendering workflows sharing the exact same compute megakernel:
-///   - `.realtime`: interactive 60 fps progressive path tracing (full-frame dispatch)
+/// Three target rendering workflows sharing the exact same Wavefront compute pipeline:
+///   - `.realtime`: interactive 60 fps progressive path tracing (auto-tiled Wavefront dispatch)
 ///   - `.offline_video`: ~1 s/frame TDR-safe tile-chunked render (32 spp, 6 bounces)
 ///   - `.hero_still`: high-spp TDR-safe tile-chunked still (256 spp, 8 bounces + auto PNG)
 pub const RenderEnvelope = enum(u32) {
@@ -362,6 +363,248 @@ pub fn prepareGpuRefit(pipe: *Pipe, format: bvtree.NodeFormat) bool {
         .bvh2 => pipe.prepareKernel("refitBvh2Level"),
         .qbvh8 => pipe.prepareKernel("refitQbvh8Level"),
     };
+}
+
+/// Lazily prepare the Wavefront pipeline stages required by the active render mode,
+/// compiling at most ONE WebGPU compute pipeline per frame so browser UIs stay responsive.
+/// Returns `null` once every required stage is ready, or a short status message while compiling.
+pub fn prepareWavefrontKernels(
+    pipe: *Pipe,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    enable_shadows: bool,
+    enable_denoise: bool,
+) ?[:0]const u8 {
+    if (!pipe.prepareKernel("tonemapDisplay")) {
+        return "Compiling display (1/8)...";
+    }
+    if (!pipe.prepareKernel("wfInitRays")) {
+        return "Compiling ray gen (2/8)...";
+    }
+    const trace_ready: bool = switch (node_format) {
+        .qbvh8 => pipe.prepareKernel("wfTraceQbvh8"),
+        .bvh2 => pipe.prepareKernel("wfTraceBvh2"),
+    };
+    if (!trace_ready) {
+        return "Compiling BVH trace (3/8)...";
+    }
+    const shade_ready: bool = if (is_path_mode)
+        pipe.prepareKernel("wfShadeBounce")
+    else
+        pipe.prepareKernel("wfShadeDebug");
+    if (!shade_ready) {
+        return "Compiling BSDF shade (4/8)...";
+    }
+    if (enable_shadows) {
+        const shadow_ready: bool = switch (node_format) {
+            .qbvh8 => pipe.prepareKernel("wfShadowQbvh8"),
+            .bvh2 => pipe.prepareKernel("wfShadowBvh2"),
+        };
+        if (!shadow_ready) {
+            return "Compiling shadow trace (5/8)...";
+        }
+    }
+    if (!pipe.prepareKernel("wfAccumulate")) {
+        return "Compiling accumulate (6/8)...";
+    }
+    if (enable_denoise) {
+        if (!pipe.prepareKernel("wfDenoisePrefilter")) {
+            return "Compiling firefly filter (7/8)...";
+        }
+        if (!pipe.prepareKernel("wfDenoiseAtrous")) {
+            return "Compiling SVGF denoiser (8/8)...";
+        }
+    }
+    return null;
+}
+
+/// Dispatch the active closest-hit Wavefront trace kernel (`wfTraceQbvh8` or `wfTraceBvh2`).
+inline fn runWavefrontTrace(
+    pipe: *Pipe,
+    node_format: bvtree.NodeFormat,
+    tile_pixels: u32,
+) void {
+    switch (node_format) {
+        .qbvh8 => pipe.run("wfTraceQbvh8", tile_pixels),
+        .bvh2 => pipe.run("wfTraceBvh2", tile_pixels),
+    }
+}
+
+/// Dispatch the active any-hit Wavefront shadow kernel (`wfShadowQbvh8` or `wfShadowBvh2`).
+inline fn runWavefrontShadow(
+    pipe: *Pipe,
+    node_format: bvtree.NodeFormat,
+    tile_pixels: u32,
+) void {
+    switch (node_format) {
+        .qbvh8 => pipe.run("wfShadowQbvh8", tile_pixels),
+        .bvh2 => pipe.run("wfShadowBvh2", tile_pixels),
+    }
+}
+
+/// Run the full-frame G-buffer-guided SVGF denoiser (`wfDenoisePrefilter` ->
+/// 3x `wfDenoiseAtrous` at strides `1, 2, 4` -> albedo re-modulating `tonemapDisplay`)
+/// when `enable_denoise != 0` in shaded mode, or a direct `tonemapDisplay` pass otherwise.
+pub fn dispatchDenoiseAndTonemap(pipe: *Pipe, base_params: rk.Params) void {
+    var p: rk.Params = base_params;
+    p.wf_vec_base = rk.max_pixels;
+    p.wf_u32_base = rk.max_pixels;
+    p.gbuf_base = rk.default_gbuf_base;
+    p.denoise_pong_base = rk.default_denoise_pong_base;
+
+    if (p.enable_denoise != 0 and p.debug_view == rk.debug_shaded) {
+        const frame_w: u32 = p.width;
+        const frame_h: u32 = p.height;
+        const full_pixels: u32 = frame_w * frame_h;
+        if (full_pixels == 0) {
+            return;
+        }
+        p.tile_x = 0;
+        p.tile_y = 0;
+        p.tile_width = frame_w;
+        p.tile_height = frame_h;
+
+        pipe.params = p;
+        pipe.run("wfDenoisePrefilter", full_pixels);
+
+        const steps = [_]u32{ 1, 2, 4 };
+        for (steps, 0..) |st, idx| {
+            p.denoise_step = st;
+            p.denoise_src_is_pong = @intCast(idx & 1);
+            pipe.params = p;
+            pipe.run("wfDenoiseAtrous", full_pixels);
+        }
+
+        p.denoise_src_is_pong = 1;
+        pipe.params = p;
+        pipe.run("tonemapDisplay", full_pixels);
+    } else {
+        const tile_pixels: u32 = p.tile_width * p.tile_height;
+        if (tile_pixels == 0) {
+            return;
+        }
+        pipe.params = p;
+        pipe.run("tonemapDisplay", tile_pixels);
+    }
+}
+
+/// Execute ONE complete Wavefront Path Tracing (or Direct/Debug) sample over a single
+/// tile (`tile_width * tile_height <= rk.wf_max_tile_pixels`) inside ONE command batch
+/// (`Pipe.beginBatch` .. `Pipe.endBatch`). Because bounce depth lives inside per-pixel
+/// Wavefront flags (`wf_u32_flags`), all bounces share one uniform upload and one GPU submit.
+pub fn dispatchWavefrontSample(
+    pipe: *Pipe,
+    base_params: rk.Params,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    include_tonemap: bool,
+) void {
+    const tile_pixels: u32 = base_params.tile_width * base_params.tile_height;
+    if (tile_pixels == 0) {
+        return;
+    }
+    assert(tile_pixels <= rk.wf_max_tile_pixels, @src());
+
+    var params: rk.Params = base_params;
+    params.wf_vec_base = rk.max_pixels;
+    params.wf_u32_base = rk.max_pixels;
+    params.gbuf_base = rk.default_gbuf_base;
+    params.denoise_pong_base = rk.default_denoise_pong_base;
+    const use_svgf: bool = params.enable_denoise != 0 and params.debug_view == rk.debug_shaded;
+
+    pipe.beginBatch(params);
+    pipe.run("wfInitRays", tile_pixels);
+    if (is_path_mode) {
+        const bounces: u32 = @max(params.max_bounces, 1);
+        const run_shadows: bool = params.enable_shadows != 0 and params.light_kind != rk.light_furnace;
+        var b: u32 = 0;
+        while (b < bounces) : (b += 1) {
+            runWavefrontTrace(pipe, node_format, tile_pixels);
+            pipe.run("wfShadeBounce", tile_pixels);
+            if (run_shadows) {
+                runWavefrontShadow(pipe, node_format, tile_pixels);
+            }
+        }
+    } else {
+        runWavefrontTrace(pipe, node_format, tile_pixels);
+        pipe.run("wfShadeDebug", tile_pixels);
+        if (params.debug_view == rk.debug_shaded and params.enable_shadows != 0) {
+            runWavefrontShadow(pipe, node_format, tile_pixels);
+        }
+    }
+    pipe.run("wfAccumulate", tile_pixels);
+    if (include_tonemap and !use_svgf) {
+        pipe.run("tonemapDisplay", tile_pixels);
+    }
+    pipe.endBatch();
+
+    if (include_tonemap and use_svgf) {
+        dispatchDenoiseAndTonemap(pipe, params);
+    }
+}
+
+/// Dispatch `samples_per_frame` Wavefront samples over one bounded tile
+/// (`tile_width * tile_height <= rk.wf_max_tile_pixels`), clearing `b_accum` only on the
+/// first sample and running SVGF denoise + `tonemapDisplay` once on the final sample when requested.
+pub fn dispatchWavefrontTile(
+    pipe: *Pipe,
+    base_params: rk.Params,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    include_tonemap: bool,
+) void {
+    const spp: u32 = if (is_path_mode) @max(base_params.samples_per_frame, 1) else 1;
+    const base_sample: u32 = @max(base_params.sample_count, 1);
+    var s_idx: u32 = 0;
+    while (s_idx < spp) : (s_idx += 1) {
+        var step_params: rk.Params = base_params;
+        step_params.sample_count = base_sample + s_idx;
+        step_params.clear_accum = if (s_idx == 0) base_params.clear_accum else 0;
+        const do_tonemap: bool = include_tonemap and (s_idx + 1 == spp);
+        dispatchWavefrontSample(pipe, step_params, node_format, is_path_mode, do_tonemap);
+    }
+}
+
+/// Dispatch a full-frame Wavefront render by automatically tiling any frame larger than
+/// `rk.wf_tile_max_w x rk.wf_tile_max_h` into bounded scratch tiles, then running ONE
+/// full-frame SVGF denoise + `tonemapDisplay` pass at the end so multi-scale wavelet
+/// filtering sees clean neighboring pixels and G-buffer features across every tile seam.
+pub fn dispatchWavefrontFrame(
+    pipe: *Pipe,
+    base_params: rk.Params,
+    node_format: bvtree.NodeFormat,
+    is_path_mode: bool,
+    include_tonemap: bool,
+) void {
+    const frame_w: u32 = base_params.width;
+    const frame_h: u32 = base_params.height;
+    if (frame_w == 0 or frame_h == 0) {
+        return;
+    }
+
+    var ty: u32 = 0;
+    while (ty < frame_h) : (ty += rk.wf_tile_max_h) {
+        const th: u32 = @min(rk.wf_tile_max_h, frame_h - ty);
+        var tx: u32 = 0;
+        while (tx < frame_w) : (tx += rk.wf_tile_max_w) {
+            const tw: u32 = @min(rk.wf_tile_max_w, frame_w - tx);
+            var tile_params: rk.Params = base_params;
+            tile_params.tile_x = tx;
+            tile_params.tile_y = ty;
+            tile_params.tile_width = tw;
+            tile_params.tile_height = th;
+            dispatchWavefrontTile(pipe, tile_params, node_format, is_path_mode, false);
+        }
+    }
+
+    if (include_tonemap) {
+        var tone_params: rk.Params = base_params;
+        tone_params.tile_x = 0;
+        tone_params.tile_y = 0;
+        tone_params.tile_width = frame_w;
+        tone_params.tile_height = frame_h;
+        dispatchDenoiseAndTonemap(pipe, tone_params);
+    }
 }
 
 /// Measure maximum per-channel RGBA8 difference (`0..255`) between two display slices.

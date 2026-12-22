@@ -17,11 +17,13 @@ const rk = rt.rk;
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
 const vec = zm.vec;
+const splat = zm.splat;
 const sqrt = zm.sqrt;
 const _f32 = zm._f32;
 const _u32 = zm._u32;
 const clamp = zm.clamp;
 const clamp01 = zm.clamp01;
+const Color = zm.Color;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
@@ -33,13 +35,15 @@ const cpu_preview_max_w: u32 = 240;
 const cpu_preview_max_h: u32 = 135;
 const parity_probe_width: u32 = 64;
 const tile_edge_px: u32 = 128;
+const mobile_rt_tile_edge_px: u32 = 208;
 const tiles_per_ui_frame: u32 = 2;
-/// Aspect-matched pixel budgets for mobile/narrow WebGPU viewports (paired with
-/// 128x128 TDR-safe tile chunking and 1-submission-in-flight pacing).
-const mobile_rt_target_pixels: f32 = 90_000.0;
-const mobile_video_target_pixels: f32 = 200_000.0;
-const mobile_still_target_pixels: f32 = 420_000.0;
-const mobile_default_bounces: u32 = 4;
+/// Aspect-matched pixel budgets for mobile/compact WebGPU viewports (paired with
+/// 208x208 2-tile TDR-safe sweeps and 1-submission-in-flight pacing).
+const mobile_rt_target_pixels: f32 = 65_536.0;
+const mobile_video_target_pixels: f32 = 180_000.0;
+const mobile_still_target_pixels: f32 = 380_000.0;
+const mobile_default_bounces: u32 = 3;
+const mobile_drag_bounces: u32 = 2;
 
 const orbit_opts: z.OrbitOptions = .{
     .orbit_sensitivity = 0.006,
@@ -158,9 +162,9 @@ const TraceKey = struct {
     }
 };
 
-/// Pending async GPU <-> CPU pixel parity check across a center-row probe strip.
+/// Pending async GPU <-> CPU HDR parity check across a center-row probe strip in `b_accum`.
 const ParityProbe = struct {
-    request: Pipe.RangeRequest(.display),
+    request: Pipe.RangeRequest(.accum),
     params: rk.Params,
     probe_x: u32,
     probe_y: u32,
@@ -225,8 +229,8 @@ const State = struct {
     enable_shadows: bool = true,
     backface_cull: bool = false,
     use_smooth_normals: bool = true,
-    enable_denoise: bool = false,
-    last_denoise: bool = false,
+    enable_denoise: bool = true,
+    last_denoise: bool = true,
     enable_dof: bool = false,
     exposure: f32 = 1.0,
     last_exposure: f32 = 1.0,
@@ -242,15 +246,20 @@ const State = struct {
     still_finished: bool = false,
     cpu_self_check_ok: bool = false,
 
-    // Mobile / narrow-viewport safe execution state.
+    // Mobile / compact-viewport safe execution state.
     mobile_rt_mode: bool = false,
     mobile_layout_applied: bool = false,
     mobile_last_upright: bool = false,
+    mobile_last_vp_w: f32 = 0.0,
+    mobile_last_vp_h: f32 = 0.0,
+    mobile_drag_frames: u8 = 0,
     mobile_panel_open: bool = false,
     viewport_w: f32 = 960.0,
     viewport_h: f32 = 540.0,
 
     stats_request: ?Pipe.RangeRequest(.stats) = null,
+    gpu_wait_ms: f32 = 0.0,
+    last_gpu_ms: f32 = 0.0,
     last_stats: [rk.stats_word_count]u32 = @splat(0),
 
     parity_probe: ?ParityProbe = null,
@@ -630,9 +639,9 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
 
     s.scene = scene;
     if (reset_camera) {
-        const is_narrow: bool = z.ui_real.Ui.isNarrow(s.viewport_w);
+        const is_compact: bool = s.mobile_rt_mode or z.ui_real.Ui.isNarrow(s.viewport_w) or s.viewport_h < 480.0;
         const is_upright: bool = s.viewport_h > s.viewport_w;
-        s.cam = cameraForViewport(scene, is_narrow, is_upright);
+        s.cam = cameraForViewport(scene, is_compact, is_upright);
         s.heatmap_scale = defaultHeatmapScaleForScene(scene);
         s.anim_phase = 0.0;
     }
@@ -1050,9 +1059,11 @@ pub fn buildParams(
         .firefly_clamp = 6.0,
         .clear_accum = if (clear_accum) 1 else 0,
         .use_smooth_normals = if (use_smooth_normals) 1 else 0,
-        .enable_denoise = if (enable_denoise) 1 else 0,
+        .enable_denoise = if (enable_denoise and scene != .sky_diagnostic) 1 else 0,
         .dof_aperture = if (enable_dof) 0.065 else 0.0,
         .dof_focus_dist = cam.distance,
+        .gbuf_base = rk.default_gbuf_base,
+        .denoise_pong_base = rk.default_denoise_pong_base,
     };
     rt.fillCameraParams(&params, cam, orbit_opts.fovy_deg, width, height);
     return params;
@@ -1112,9 +1123,9 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
     return rays_match and no_nan_guards and alpha_opaque and sky_is_on_top and image_varies;
 }
 
-/// Compare a collected GPU center-row strip against running the exact same tiled
-/// `Params` on the CPU twin, returning the maximum per-channel byte difference.
-fn evaluateGpuCpuParity(probe: ParityProbe, gpu_pixels: []const u32) u32 {
+/// Compare a collected GPU center-row HDR `.accum` strip against running the exact same
+/// tiled `Params` on the CPU twin, returning the maximum per-channel RGBA8 byte difference.
+fn evaluateGpuCpuParity(pipe: *Pipe, probe: ParityProbe, gpu_accum: []const Vec) u32 {
     var cpu_params: rk.Params = probe.params;
     cpu_params.tile_x = probe.probe_x;
     cpu_params.tile_y = probe.probe_y;
@@ -1122,51 +1133,49 @@ fn evaluateGpuCpuParity(probe: ParityProbe, gpu_pixels: []const u32) u32 {
     cpu_params.tile_height = 1;
     cpu_params.sample_count = 1;
     cpu_params.clear_accum = 1;
+    cpu_params.enable_denoise = 0;
 
-    const use_qbvh8: bool = cpu_params.node_format == @backingInt(bvh.NodeFormat.qbvh8);
-    rk.g.P = cpu_params;
-    var cpu_id: u32 = 0;
-    while (cpu_id < parity_probe_width) : (cpu_id += 1) {
-        if (cpu_params.node_count > 0) {
-            if (use_qbvh8) {
-                rk.renderQbvh8(cpu_id);
-            } else {
-                rk.renderBvh2(cpu_id);
-            }
-        } else {
-            rk.renderTestPattern(cpu_id);
-        }
-        rk.tonemapDisplay(cpu_id);
+    const saved_backend: @TypeOf(pipe.backend) = pipe.backend;
+    defer pipe.backend = saved_backend;
+    pipe.backend = .cpu;
+
+    if (cpu_params.node_count > 0) {
+        const node_format: bvh.NodeFormat = @fromBackingInt(@intCast(cpu_params.node_format));
+        const is_path_mode: bool = cpu_params.debug_view == rk.debug_shaded and
+            cpu_params.integrator_mode == rk.integrator_path_trace;
+        rt.dispatchWavefrontTile(pipe, cpu_params, node_format, is_path_mode, false);
+    } else {
+        pipe.beginBatch(cpu_params);
+        pipe.run("renderTestPattern", parity_probe_width);
+        pipe.endBatch();
     }
 
     const row_base: usize = @as(usize, probe.probe_y) * @as(usize, probe.params.width) + @as(usize, probe.probe_x);
-    return rt.evaluatePixelDiff(gpu_pixels, rk.g.B.display[row_base .. row_base + parity_probe_width]);
+    var gpu_rgba: [parity_probe_width]u32 = undefined;
+    var cpu_rgba: [parity_probe_width]u32 = undefined;
+    const exp_splat: Vec = splat(probe.params.exposure);
+    for (0..parity_probe_width) |i| {
+        const g_acc: Vec = gpu_accum[i];
+        const g_inv: f32 = 1.0 / @max(g_acc[3], 1.0);
+        const g_hdr: Vec = vec(g_acc[0] * g_inv, g_acc[1] * g_inv, g_acc[2] * g_inv);
+        gpu_rgba[i] = rk.packRgba8(rk.acesFilmic(g_hdr * exp_splat));
+
+        const c_acc: Vec = rk.g.B.accum[row_base + i];
+        const c_inv: f32 = 1.0 / @max(c_acc[3], 1.0);
+        const c_hdr: Vec = vec(c_acc[0] * c_inv, c_acc[1] * c_inv, c_acc[2] * c_inv);
+        cpu_rgba[i] = rk.packRgba8(rk.acesFilmic(c_hdr * exp_splat));
+    }
+    return rt.evaluatePixelDiff(&gpu_rgba, &cpu_rgba);
 }
 
 fn sceneLabel(scene: SceneId) [:0]const u8 {
     return switch (scene) {
-        .cornell_box => "Cornell Showcase",
-        .crack_stress_grid => "Grid (2,048t)",
-        .diagonal_slats => "Slats (1,584t)",
-        .instanced_garden => "Garden (48k/688t)",
+        .cornell_box => "Cornell",
+        .crack_stress_grid => "Grid 2k",
+        .diagonal_slats => "Slats 1.6k",
+        .instanced_garden => "Garden 48k",
         .sky_diagnostic => "Sky / Floor",
         .custom_mesh => "Custom Mesh",
-    };
-}
-
-fn buildQualityTag(quality: bvh.BuildQuality) [:0]const u8 {
-    return switch (quality) {
-        .low => "LOW",
-        .medium => "MED",
-        .high => "HIGH",
-    };
-}
-
-fn robustModeTag(mode: bvh.RobustMode) [:0]const u8 {
-    return switch (mode) {
-        .fast_moeller => "Moller",
-        .robust_pluecker => "Pluecker",
-        .robust_woop => "Woop",
     };
 }
 
@@ -1513,37 +1522,86 @@ fn stepLiveRefit(s: *State) void {
     resetAccumulation(s);
 }
 
-fn prepareActiveRenderKernel(
+fn prepareActiveWavefront(
     pipe: *Pipe,
     scene: SceneId,
     node_format: bvh.NodeFormat,
-) bool {
+    is_path_mode: bool,
+    need_shadows: bool,
+    need_denoise: bool,
+) ?[:0]const u8 {
     if (scene == .sky_diagnostic) {
-        return pipe.prepareKernel("renderTestPattern");
+        if (!pipe.prepareKernel("tonemapDisplay")) {
+            return "Compiling display (1/2)...";
+        }
+        if (!pipe.prepareKernel("renderTestPattern")) {
+            return "Compiling sky diagnostic (2/2)...";
+        }
+        return null;
     }
-    return switch (node_format) {
-        .qbvh8 => pipe.prepareKernel("renderQbvh8"),
-        .bvh2 => pipe.prepareKernel("renderBvh2"),
-    };
+    return rt.prepareWavefrontKernels(pipe, node_format, is_path_mode, need_shadows, need_denoise);
 }
 
-fn dispatchActiveKernel(
+fn dispatchActiveFrame(
     pipe: *Pipe,
     scene: SceneId,
+    params: rk.Params,
     node_format: bvh.NodeFormat,
-    pixel_count: u32,
+    is_path_mode: bool,
 ) void {
     if (scene == .sky_diagnostic) {
+        const pixel_count: u32 = params.width * params.height;
+        pipe.beginBatch(params);
         pipe.run("renderTestPattern", pixel_count);
-    } else if (node_format == .qbvh8) {
-        pipe.run("renderQbvh8", pixel_count);
+        pipe.run("tonemapDisplay", pixel_count);
+        pipe.endBatch();
     } else {
-        pipe.run("renderBvh2", pixel_count);
+        rt.dispatchWavefrontFrame(pipe, params, node_format, is_path_mode, true);
     }
+}
+
+fn dispatchActiveTile(
+    pipe: *Pipe,
+    scene: SceneId,
+    params: rk.Params,
+    node_format: bvh.NodeFormat,
+    is_path_mode: bool,
+    include_tonemap: bool,
+) void {
+    if (scene == .sky_diagnostic) {
+        const tile_pixels: u32 = params.tile_width * params.tile_height;
+        pipe.beginBatch(params);
+        pipe.run("renderTestPattern", tile_pixels);
+        if (include_tonemap) {
+            pipe.run("tonemapDisplay", tile_pixels);
+        }
+        pipe.endBatch();
+    } else {
+        rt.dispatchWavefrontTile(pipe, params, node_format, is_path_mode, include_tonemap);
+    }
+}
+
+const radio_active_bg: Color = .{ .r = 46, .g = 142, .b = 248, .a = 248 };
+const radio_active_hover: Color = .{ .r = 78, .g = 166, .b = 255, .a = 255 };
+const radio_active_down: Color = .{ .r = 32, .g = 118, .b = 224, .a = 255 };
+const radio_idle_bg: Color = .{ .r = 44, .g = 52, .b = 64, .a = 205 };
+const radio_idle_hover: Color = .{ .r = 68, .g = 84, .b = 108, .a = 232 };
+const radio_idle_down: Color = .{ .r = 52, .g = 116, .b = 196, .a = 245 };
+
+/// Stateful radio-style button that keeps a bright accent fill when selected
+/// and a muted dark-slate fill when inactive, even after clicking/tapping away.
+fn radioBtn(u: z.ui_real.Ui, label: []const u8, selected: bool) bool {
+    u.pushStyle("button", if (selected) radio_active_bg else radio_idle_bg);
+    defer u.popStyle();
+    u.pushStyle("button_hovered", if (selected) radio_active_hover else radio_idle_hover);
+    defer u.popStyle();
+    u.pushStyle("button_active", if (selected) radio_active_down else radio_idle_down);
+    defer u.popStyle();
+    return u.button(label, .{});
 }
 
 /// Shared controls & live telemetry interior rendered inside either the desktop
-/// floating panel (`424x534`) or the collapsible mobile bottom drawer.
+/// floating panel (`424x534`) or the collapsible mobile/compact drawer.
 fn drawPanelContents(
     u: z.ui_real.Ui,
     s: *State,
@@ -1552,69 +1610,79 @@ fn drawPanelContents(
     is_tiled: bool,
     target_spp: u32,
     total_tiles: u32,
-    is_narrow: bool,
+    is_compact: bool,
     is_upright: bool,
     compile_status: ?[]const u8,
     drew_picker: *bool,
     drew_save: *bool,
 ) void {
-    u.text("{s} {d}x{d} | Spp {d} | {s}", .{
-        if (rk.is_web_tier) "WebGPU" else "Native",
-        active_w,
-        active_h,
-        s.sample_count,
-        sceneLabel(s.scene),
-    });
+    if (s.last_gpu_ms > 0.5 and s.use_gpu) {
+        u.text("{s} {d}x{d} | Spp {d} | {d:.0}ms | {s}", .{
+            if (rk.is_web_tier) "WebGPU" else "Native",
+            active_w,
+            active_h,
+            s.sample_count,
+            s.last_gpu_ms,
+            sceneLabel(s.scene),
+        });
+    } else {
+        u.text("{s} {d}x{d} | Spp {d} | {s}", .{
+            if (rk.is_web_tier) "WebGPU" else "Native",
+            active_w,
+            active_h,
+            s.sample_count,
+            sceneLabel(s.scene),
+        });
+    }
     if (compile_status) |msg| {
         u.text("{s}", .{msg});
     }
-    if (u.button("1:Cornell", .{})) {
+    if (radioBtn(u, "1:Cornell", s.scene == .cornell_box)) {
         switchScene(s, .cornell_box);
     }
     u.sameLine(.{});
-    if (u.button("2:Grid", .{})) {
+    if (radioBtn(u, "2:Grid", s.scene == .crack_stress_grid)) {
         switchScene(s, .crack_stress_grid);
     }
     u.sameLine(.{});
-    if (u.button("3:Slats", .{})) {
+    if (radioBtn(u, "3:Slats", s.scene == .diagonal_slats)) {
         switchScene(s, .diagonal_slats);
     }
     u.sameLine(.{});
-    if (u.button("4:Inst", .{})) {
+    if (radioBtn(u, "4:Inst", s.scene == .instanced_garden)) {
         switchScene(s, .instanced_garden);
     }
     u.sameLine(.{});
-    if (u.button("5:Sky", .{})) {
+    if (radioBtn(u, "5:Sky", s.scene == .sky_diagnostic)) {
         switchScene(s, .sky_diagnostic);
     }
     if (s.custom_mesh_tris != null) {
         u.sameLine(.{});
-        if (u.button("6:Mesh", .{})) {
+        if (radioBtn(u, "6:Mesh", s.scene == .custom_mesh)) {
             switchScene(s, .custom_mesh);
         }
     }
 
     u.text("Env[E]:", .{});
     u.sameLine(.{});
-    if (u.button("RT", .{})) {
+    if (radioBtn(u, "RT", s.envelope == .realtime)) {
         switchEnvelope(s, .realtime);
     }
     u.sameLine(.{});
-    if (u.button("Video", .{})) {
+    if (radioBtn(u, "Video", s.envelope == .offline_video)) {
         switchEnvelope(s, .offline_video);
     }
     u.sameLine(.{});
-    if (u.button("Still", .{})) {
+    if (radioBtn(u, "Still", s.envelope == .hero_still)) {
         switchEnvelope(s, .hero_still);
     }
     u.sameLine(.{});
-    u.text("[{s}]", .{s.envelope.label()});
+    if (radioBtn(u, "Path GI", s.integrator_mode == rk.integrator_path_trace)) {
+        s.integrator_mode = rk.integrator_path_trace;
+    }
     u.sameLine(.{});
-    if (u.button(if (s.integrator_mode == rk.integrator_path_trace) "Path GI" else "Direct", .{})) {
-        s.integrator_mode = if (s.integrator_mode == rk.integrator_path_trace)
-            rk.integrator_direct
-        else
-            rk.integrator_path_trace;
+    if (radioBtn(u, "Direct", s.integrator_mode == rk.integrator_direct)) {
+        s.integrator_mode = rk.integrator_direct;
     }
 
     if (is_tiled) {
@@ -1634,7 +1702,7 @@ fn drawPanelContents(
                 .{ frac * 100.0, s.sample_count, target_spp, s.render_elapsed_s, eta_s },
             ) catch "...";
         };
-        const bar_w: f32 = if (is_narrow) 180.0 else 250.0;
+        const bar_w: f32 = if (is_compact) 180.0 else 250.0;
         u.progressBar(frac, .{ bar_w, 0 }, prog_text);
         u.sameLine(.{});
         if (u.button(if (s.still_paused) "Resume" else "Pause", .{})) {
@@ -1648,75 +1716,68 @@ fn drawPanelContents(
 
     u.text("Tree[F]:", .{});
     u.sameLine(.{});
-    if (u.button("BVH2", .{})) {
+    if (radioBtn(u, "BVH2", s.node_format == .bvh2)) {
         switchNodeFormat(s, .bvh2);
     }
     u.sameLine(.{});
-    if (u.button("QBVH8", .{})) {
+    if (radioBtn(u, "QBVH8", s.node_format == .qbvh8)) {
         switchNodeFormat(s, .qbvh8);
     }
     u.sameLine(.{});
     u.text("Q[Q]:", .{});
     u.sameLine(.{});
-    if (u.button("L", .{})) {
+    if (radioBtn(u, "L", s.build_quality == .low)) {
         switchBuildQuality(s, .low);
     }
     u.sameLine(.{});
-    if (u.button("M", .{})) {
+    if (radioBtn(u, "M", s.build_quality == .medium)) {
         switchBuildQuality(s, .medium);
     }
     u.sameLine(.{});
-    if (u.button("H", .{})) {
+    if (radioBtn(u, "H", s.build_quality == .high)) {
         switchBuildQuality(s, .high);
     }
-    u.sameLine(.{});
-    u.text("[{s}/{s}]", .{
-        if (s.node_format == .qbvh8) "8" else "2",
-        buildQualityTag(s.build_quality),
-    });
 
     u.text("Math[R]:", .{});
     u.sameLine(.{});
-    if (u.button("Moller", .{})) {
+    if (radioBtn(u, "Moller", s.robust_mode == .fast_moeller)) {
         s.robust_mode = .fast_moeller;
     }
     u.sameLine(.{});
-    if (u.button("Pluecker", .{})) {
+    if (radioBtn(u, "Pluecker", s.robust_mode == .robust_pluecker)) {
         s.robust_mode = .robust_pluecker;
     }
     u.sameLine(.{});
-    if (u.button("Woop", .{})) {
+    if (radioBtn(u, "Woop", s.robust_mode == .robust_woop)) {
         s.robust_mode = .robust_woop;
     }
-    u.sameLine(.{});
-    u.text("[{s}]", .{robustModeTag(s.robust_mode)});
 
     u.text("View[V]:", .{});
     u.sameLine(.{});
-    if (u.button("Shaded", .{})) {
+    if (radioBtn(u, "Shaded", s.debug_view == rk.debug_shaded)) {
         s.debug_view = rk.debug_shaded;
     }
     u.sameLine(.{});
-    if (u.button("Nodes", .{})) {
+    if (radioBtn(u, "Nodes", s.debug_view == rk.debug_node_heatmap)) {
         s.debug_view = rk.debug_node_heatmap;
     }
     u.sameLine(.{});
-    if (u.button("Tris", .{})) {
+    if (radioBtn(u, "Tris", s.debug_view == rk.debug_tri_heatmap)) {
         s.debug_view = rk.debug_tri_heatmap;
     }
     u.sameLine(.{});
-    if (u.button("Norm", .{})) {
+    if (radioBtn(u, "Norm", s.debug_view == rk.debug_normal)) {
         s.debug_view = rk.debug_normal;
     }
-    if (u.button("Bary", .{})) {
+    if (radioBtn(u, "Bary", s.debug_view == rk.debug_barycentric)) {
         s.debug_view = rk.debug_barycentric;
     }
     u.sameLine(.{});
-    if (u.button("Depth", .{})) {
+    if (radioBtn(u, "Depth", s.debug_view == rk.debug_depth)) {
         s.debug_view = rk.debug_depth;
     }
     u.sameLine(.{});
-    if (u.button("PrimID", .{})) {
+    if (radioBtn(u, "PrimID", s.debug_view == rk.debug_prim_id)) {
         s.debug_view = rk.debug_prim_id;
     }
     u.sameLine(.{});
@@ -1731,7 +1792,7 @@ fn drawPanelContents(
     _ = u.checkbox("GPU", &s.use_gpu);
     u.sameLine(.{});
     if (u.button("Cam", .{})) {
-        s.cam = cameraForViewport(s.scene, is_narrow, is_upright);
+        s.cam = cameraForViewport(s.scene, is_compact or s.mobile_rt_mode, is_upright);
     }
     if (s.scene == .custom_mesh) {
         u.sameLine(.{});
@@ -1857,22 +1918,36 @@ fn update(f: *z.Frame, s: *State) void {
     s.viewport_h = vh;
     const is_narrow: bool = z.ui_real.Ui.isNarrow(vw);
     const is_upright: bool = vh > vw;
-    const is_phone: bool = z.host.is_browser and (is_narrow or is_upright);
+    const is_short_screen: bool = vh < 480.0;
+    const is_compact_ui: bool = is_narrow or is_upright or is_short_screen;
 
-    // On mobile/narrow browsers, adapt resolution to the screen aspect ratio (targeting
-    // ~90k pixels with 128x128 TDR-safe tile sweeps and 4 bounces) and center the camera.
-    if (is_phone and (!s.mobile_layout_applied or s.mobile_last_upright != is_upright)) {
+    // Latch mobile/compact RT mode on phone browsers across BOTH portrait and
+    // landscape orientations, and recompute aspect-matched render resolution
+    // whenever the phone rotates or the viewport changes size.
+    if (z.host.is_browser and is_compact_ui) {
+        s.mobile_rt_mode = true;
+    }
+    const vp_changed: bool = @abs(vw - s.mobile_last_vp_w) > 24.0 or @abs(vh - s.mobile_last_vp_h) > 24.0;
+    if (s.mobile_rt_mode and (!s.mobile_layout_applied or s.mobile_last_upright != is_upright or vp_changed)) {
         const first_apply: bool = !s.mobile_layout_applied;
+        const orientation_changed: bool = s.mobile_layout_applied and (s.mobile_last_upright != is_upright);
         s.mobile_layout_applied = true;
         s.mobile_last_upright = is_upright;
-        s.mobile_rt_mode = true;
+        s.mobile_last_vp_w = vw;
+        s.mobile_last_vp_h = vh;
         const res: [2]u32 = resolutionForEnvelope(s, s.envelope);
         s.render_w = res[0];
         s.render_h = res[1];
         if (first_apply) {
             s.max_bounces = mobile_default_bounces;
         }
-        s.cam = cameraForViewport(s.scene, true, is_upright);
+        if (first_apply or orientation_changed) {
+            s.cam = cameraForViewport(s.scene, true, is_upright);
+        }
+        if (s.parity_probe) |*probe| {
+            probe.request.discard();
+            s.parity_probe = null;
+        }
         clearDisplayBuffer(s, s.render_w, s.render_h);
         resetAccumulation(s);
     }
@@ -1893,14 +1968,17 @@ fn update(f: *z.Frame, s: *State) void {
     const active_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
     const active_pixels: u32 = active_w * active_h;
     if (s.stats_request) |*req| {
+        s.gpu_wait_ms += f.time.raw_delta_time * 1000.0;
         if (req.collect(&s.last_stats)) {
+            s.last_gpu_ms = s.gpu_wait_ms;
+            s.gpu_wait_ms = 0.0;
             s.stats_request = null;
         }
     }
     if (s.parity_probe) |*probe| {
-        var gpu_strip: [parity_probe_width]u32 = undefined;
+        var gpu_strip: [parity_probe_width]Vec = undefined;
         if (probe.request.collect(&gpu_strip)) {
-            const max_diff: u32 = evaluateGpuCpuParity(probe.*, &gpu_strip);
+            const max_diff: u32 = evaluateGpuCpuParity(&s.pipe, probe.*, &gpu_strip);
             s.parity_max_diff = max_diff;
             s.parity_ok = max_diff <= 2;
             s.parity_checked = true;
@@ -1923,8 +2001,9 @@ fn update(f: *z.Frame, s: *State) void {
 
     const target_spp: u32 = s.envelope.targetSpp();
     const is_tiled: bool = target_spp > 0;
-    const tiles_x: u32 = (active_w + tile_edge_px - 1) / tile_edge_px;
-    const tiles_y: u32 = (active_h + tile_edge_px - 1) / tile_edge_px;
+    const active_tile_edge: u32 = if (!is_tiled and s.mobile_rt_mode) mobile_rt_tile_edge_px else tile_edge_px;
+    const tiles_x: u32 = (active_w + active_tile_edge - 1) / active_tile_edge;
+    const tiles_y: u32 = (active_h + active_tile_edge - 1) / active_tile_edge;
     const total_tiles: u32 = @max(tiles_x * tiles_y, 1);
 
     // Reset progressive accumulation on camera motion or trace-setting change.
@@ -1947,24 +2026,39 @@ fn update(f: *z.Frame, s: *State) void {
         .heatmap_scale = s.heatmap_scale,
         .custom_mat = s.custom_mat_preset,
     };
+    const had_prev_pose: bool = s.last_pose != null;
     const pose_changed: bool = if (s.last_pose) |prev| !prev.eql(current_pose) else true;
     const key_changed: bool = if (s.last_trace_key) |prev| !prev.eql(current_key) else true;
+    if (pose_changed and had_prev_pose and s.mobile_rt_mode and !is_tiled) {
+        s.mobile_drag_frames = 3;
+    } else if (s.mobile_drag_frames > 0) {
+        s.mobile_drag_frames -= 1;
+        if (s.mobile_drag_frames == 0) {
+            resetAccumulation(s);
+        }
+    }
     if (pose_changed or key_changed) {
         resetAccumulation(s);
         s.last_pose = current_pose;
         s.last_trace_key = current_key;
     }
 
-    // Sequential asynchronous shader preparation: compile ONE shader at a time off the
-    // main thread (`tonemapDisplay` first, then only the active ray-tracing kernel).
-    var compile_status: ?[]const u8 = null;
-    if (s.use_gpu) {
-        if (!s.pipe.prepareKernel("tonemapDisplay")) {
-            compile_status = "Compiling display shader (1/2)...";
-        } else if (!prepareActiveRenderKernel(&s.pipe, s.scene, s.node_format)) {
-            compile_status = "Compiling GPU ray tracer (2/2)...";
-        }
-    }
+    // Sequential asynchronous shader preparation: compile ONE compact Wavefront stage at
+    // a time off the main thread so phones stay responsive with fast first-frame startup.
+    const is_path_mode: bool = s.debug_view == rk.debug_shaded and s.integrator_mode == rk.integrator_path_trace;
+    const need_shadows: bool = s.enable_shadows and s.debug_view == rk.debug_shaded;
+    const need_denoise: bool = s.enable_denoise and s.debug_view == rk.debug_shaded and s.scene != .sky_diagnostic;
+    const compile_status: ?[]const u8 = if (s.use_gpu)
+        prepareActiveWavefront(&s.pipe, s.scene, s.node_format, is_path_mode, need_shadows, need_denoise)
+    else
+        null;
+
+    const gpu_stats_stride: u32 = if (!s.use_gpu)
+        0
+    else if (s.mobile_rt_mode)
+        63
+    else
+        15;
 
     // Strict 1-submission-in-flight pacing on browsers: while the previous dispatch's
     // stats readback is pending, keep redrawing the last image + 60 fps UI without
@@ -1981,7 +2075,7 @@ fn update(f: *z.Frame, s: *State) void {
             const is_first_pass: bool = s.sample_count == 0;
             const dispatch_sample: u32 = s.sample_count + 1;
 
-            const params: rk.Params = buildParams(
+            var params: rk.Params = buildParams(
                 s.cam,
                 active_w,
                 active_h,
@@ -2008,26 +2102,25 @@ fn update(f: *z.Frame, s: *State) void {
                 s.enable_dof,
                 s.heatmap_scale,
             );
-            s.pipe.params = params;
-            dispatchActiveKernel(&s.pipe, s.scene, s.node_format, active_pixels);
-            s.pipe.run("tonemapDisplay", active_pixels);
+            params.stats_stride_mask = gpu_stats_stride;
+            dispatchActiveFrame(&s.pipe, s.scene, params, s.node_format, is_path_mode);
             s.sample_count = dispatch_sample;
 
             if (s.use_gpu) {
                 if (s.stats_request == null) {
+                    s.gpu_wait_ms = 0.0;
                     s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
                 }
                 const should_probe_parity: bool = !s.parity_checked and
                     s.parity_probe == null and
                     !s.animate_refit and
-                    !s.enable_denoise and
                     is_first_pass and
                     active_w >= parity_probe_width;
                 if (should_probe_parity) {
                     const probe_x: u32 = (active_w - parity_probe_width) / 2;
                     const probe_y: u32 = active_h / 2;
                     const probe_offset: u32 = probe_y * active_w + probe_x;
-                    if (s.pipe.requestRange(s.gpa, .display, probe_offset, parity_probe_width)) |req| {
+                    if (s.pipe.requestRange(s.gpa, .accum, probe_offset, parity_probe_width)) |req| {
                         s.parity_probe = .{
                             .request = req,
                             .params = params,
@@ -2038,9 +2131,10 @@ fn update(f: *z.Frame, s: *State) void {
                 }
             }
         } else if (!is_tiled and s.mobile_rt_mode) {
-            // Mobile TDR-safe interactive RT sweep: dispatch ONE 128x128 tile per GPU
-            // submission (<= 16,384 pixels), relying on per-pixel `.w` sample counts so
-            // partially swept frames display with zero brightness seams.
+            // Mobile TDR-safe interactive RT sweep: dispatch ONE 208x208 Wavefront tile
+            // per GPU submission. When SVGF denoising is enabled, sweep 0 paints each tile
+            // raw for immediate drag responsiveness, then each completed full SPP runs ONE
+            // seam-free full-frame SVGF wavelet denoise + tonemap pass.
             if (s.rt_tile_cursor == 0) {
                 stepLiveRefit(s);
             }
@@ -2049,14 +2143,17 @@ fn update(f: *z.Frame, s: *State) void {
 
             const tx_idx: u32 = s.rt_tile_cursor % tiles_x;
             const ty_idx: u32 = s.rt_tile_cursor / tiles_x;
-            const tx: u32 = tx_idx * tile_edge_px;
-            const ty: u32 = ty_idx * tile_edge_px;
-            const tw: u32 = @min(tile_edge_px, active_w - tx);
-            const th: u32 = @min(tile_edge_px, active_h - ty);
-            const tile_pixels: u32 = tw * th;
+            const tx: u32 = tx_idx * active_tile_edge;
+            const ty: u32 = ty_idx * active_tile_edge;
+            const tw: u32 = @min(active_tile_edge, active_w - tx);
+            const th: u32 = @min(active_tile_edge, active_h - ty);
             const is_first_pass: bool = s.sample_count == 0;
+            const rt_bounces: u32 = if (s.mobile_drag_frames > 0)
+                @min(s.max_bounces, mobile_drag_bounces)
+            else
+                s.max_bounces;
 
-            const tile_params: rk.Params = buildParams(
+            var tile_params: rk.Params = buildParams(
                 s.cam,
                 active_w,
                 active_h,
@@ -2067,7 +2164,7 @@ fn update(f: *z.Frame, s: *State) void {
                 s.frame_index,
                 s.sample_count + 1,
                 1,
-                s.max_bounces,
+                rt_bounces,
                 is_first_pass,
                 s.integrator_mode,
                 s.exposure,
@@ -2079,20 +2176,33 @@ fn update(f: *z.Frame, s: *State) void {
                 s.enable_shadows,
                 s.backface_cull,
                 s.use_smooth_normals,
-                s.enable_denoise,
+                false,
                 s.enable_dof,
                 s.heatmap_scale,
             );
-            s.pipe.params = tile_params;
-            dispatchActiveKernel(&s.pipe, s.scene, s.node_format, tile_pixels);
-            s.pipe.run("tonemapDisplay", tile_pixels);
+            tile_params.stats_stride_mask = gpu_stats_stride;
+            const paint_raw_tile: bool = !need_denoise or is_first_pass;
+            dispatchActiveTile(&s.pipe, s.scene, tile_params, s.node_format, is_path_mode, paint_raw_tile);
 
             s.rt_tile_cursor += 1;
-            if (s.rt_tile_cursor >= total_tiles) {
+            const finished_pass: bool = s.rt_tile_cursor >= total_tiles;
+            if (finished_pass) {
                 s.rt_tile_cursor = 0;
                 s.sample_count += 1;
             }
+            const display_toggled: bool = s.sample_count > 0 and
+                (s.enable_denoise != s.last_denoise or s.exposure != s.last_exposure);
+            if ((need_denoise and finished_pass) or display_toggled) {
+                var display_params: rk.Params = tile_params;
+                display_params.tile_x = 0;
+                display_params.tile_y = 0;
+                display_params.tile_width = active_w;
+                display_params.tile_height = active_h;
+                display_params.enable_denoise = if (need_denoise) 1 else 0;
+                rt.dispatchDenoiseAndTonemap(&s.pipe, display_params);
+            }
             if (s.use_gpu and s.stats_request == null) {
+                s.gpu_wait_ms = 0.0;
                 s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
             }
         } else if (!s.still_paused and !s.still_finished) {
@@ -2107,17 +2217,16 @@ fn update(f: *z.Frame, s: *State) void {
             while (step < frame_tiles and !s.still_finished) : (step += 1) {
                 const tx_idx: u32 = s.tile_cursor % tiles_x;
                 const ty_idx: u32 = s.tile_cursor / tiles_x;
-                const tx: u32 = tx_idx * tile_edge_px;
-                const ty: u32 = ty_idx * tile_edge_px;
-                const tw: u32 = @min(tile_edge_px, active_w - tx);
-                const th: u32 = @min(tile_edge_px, active_h - ty);
-                const tile_pixels: u32 = tw * th;
+                const tx: u32 = tx_idx * active_tile_edge;
+                const ty: u32 = ty_idx * active_tile_edge;
+                const tw: u32 = @min(active_tile_edge, active_w - tx);
+                const th: u32 = @min(active_tile_edge, active_h - ty);
 
                 const remaining_spp: u32 = target_spp - s.sample_count;
                 const batch_spp: u32 = @min(spp_per_tile, remaining_spp);
                 const is_first_pass: bool = s.sample_count == 0;
 
-                const tile_params: rk.Params = buildParams(
+                var tile_params: rk.Params = buildParams(
                     s.cam,
                     active_w,
                     active_h,
@@ -2140,29 +2249,69 @@ fn update(f: *z.Frame, s: *State) void {
                     s.enable_shadows,
                     s.backface_cull,
                     s.use_smooth_normals,
-                    s.enable_denoise,
+                    false,
                     s.enable_dof,
                     s.heatmap_scale,
                 );
-                s.pipe.params = tile_params;
-                dispatchActiveKernel(&s.pipe, s.scene, s.node_format, tile_pixels);
-                s.pipe.run("tonemapDisplay", tile_pixels);
+                tile_params.stats_stride_mask = gpu_stats_stride;
+                const paint_raw_tile: bool = !need_denoise or is_first_pass;
+                dispatchActiveTile(&s.pipe, s.scene, tile_params, s.node_format, is_path_mode, paint_raw_tile);
 
                 s.tile_cursor += 1;
                 if (s.tile_cursor >= total_tiles) {
                     s.tile_cursor = 0;
                     s.sample_count += batch_spp;
+                    if (need_denoise) {
+                        var display_params: rk.Params = tile_params;
+                        display_params.tile_x = 0;
+                        display_params.tile_y = 0;
+                        display_params.tile_width = active_w;
+                        display_params.tile_height = active_h;
+                        display_params.enable_denoise = 1;
+                        rt.dispatchDenoiseAndTonemap(&s.pipe, display_params);
+                    }
                     if (s.sample_count >= target_spp) {
                         s.still_finished = true;
                         requestPngExport(s, active_w, active_h);
                     }
                 }
             }
+            if (s.sample_count > 0 and (s.enable_denoise != s.last_denoise or s.exposure != s.last_exposure)) {
+                const refresh_params: rk.Params = buildParams(
+                    s.cam,
+                    active_w,
+                    active_h,
+                    0,
+                    0,
+                    active_w,
+                    active_h,
+                    s.frame_index,
+                    @max(s.sample_count, 1),
+                    1,
+                    s.max_bounces,
+                    false,
+                    s.integrator_mode,
+                    s.exposure,
+                    s.scene,
+                    s.node_format,
+                    s.uploaded_node_count,
+                    s.robust_mode,
+                    s.debug_view,
+                    s.enable_shadows,
+                    s.backface_cull,
+                    s.use_smooth_normals,
+                    s.enable_denoise,
+                    s.enable_dof,
+                    s.heatmap_scale,
+                );
+                rt.dispatchDenoiseAndTonemap(&s.pipe, refresh_params);
+            }
             if (s.use_gpu and s.stats_request == null) {
+                s.gpu_wait_ms = 0.0;
                 s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
             }
         } else if (s.exposure != s.last_exposure or s.enable_denoise != s.last_denoise) {
-            // Re-tonemap existing HDR accumulation live when exposure or denoiser toggles on a paused/finished still.
+            // Re-run SVGF denoise + tonemap live when exposure or denoiser toggles on a paused/finished still.
             const tone_params: rk.Params = buildParams(
                 s.cam,
                 active_w,
@@ -2190,8 +2339,7 @@ fn update(f: *z.Frame, s: *State) void {
                 s.enable_dof,
                 s.heatmap_scale,
             );
-            s.pipe.params = tone_params;
-            s.pipe.run("tonemapDisplay", active_pixels);
+            rt.dispatchDenoiseAndTonemap(&s.pipe, tone_params);
         }
         s.last_exposure = s.exposure;
         s.last_denoise = s.enable_denoise;
@@ -2212,9 +2360,11 @@ fn update(f: *z.Frame, s: *State) void {
     var drew_picker: bool = false;
     var drew_save: bool = false;
 
-    if (is_narrow) {
-        // Mobile / narrow layout: compact top status pill + collapsible bottom drawer so
-        // the ray-traced viewport remains unobstructed and touch-orbitable on phones.
+    if (is_compact_ui) {
+        // Mobile / compact layout (both portrait AND landscape phones): compact top
+        // status pill + viewport-clamped scrollable drawer so the ray-traced viewport
+        // stays unobstructed and touch-orbitable, and every control is reachable via
+        // the vertical scrollbar in any orientation.
         u.setNextWindowPos(.{ 6, 6 }, .{});
         u.setNextWindowSize(.{ @max(vw - 12.0, 180.0), 40 }, .{});
         if (u.window("##rt_mobile_bar", .{
@@ -2226,7 +2376,7 @@ fn update(f: *z.Frame, s: *State) void {
             },
         })) |bar| {
             defer bar.close();
-            if (u.button(if (s.mobile_panel_open) "Hide" else "Menu", .{})) {
+            if (radioBtn(u, if (s.mobile_panel_open) "Hide" else "Menu", s.mobile_panel_open)) {
                 s.mobile_panel_open = !s.mobile_panel_open;
             }
             u.sameLine(.{});
@@ -2236,6 +2386,14 @@ fn update(f: *z.Frame, s: *State) void {
             u.sameLine(.{});
             if (compile_status) |msg| {
                 u.text("{s}", .{msg});
+            } else if (s.last_gpu_ms > 0.5 and s.use_gpu) {
+                u.text("Spp {d} | {s} | {d}x{d} | {d:.0}ms", .{
+                    s.sample_count,
+                    if (s.node_format == .qbvh8) "QBVH8" else "BVH2",
+                    active_w,
+                    active_h,
+                    s.last_gpu_ms,
+                });
             } else {
                 u.text("Spp {d} | {s} | {d}x{d}", .{
                     s.sample_count,
@@ -2246,10 +2404,24 @@ fn update(f: *z.Frame, s: *State) void {
             }
         }
         if (s.mobile_panel_open) {
-            const drawer_h: f32 = @min(vh * 0.56, 360.0);
-            u.setNextWindowPos(.{ 6, @max(52.0, vh - drawer_h - 6.0) }, .{});
-            u.setNextWindowSize(.{ @max(vw - 12.0, 180.0), drawer_h }, .{});
-            if (u.window("Controls (BVTree + Path Tracer)", .{ .flags = .{ .no_move = true } })) |drawer| {
+            const max_drawer_w: f32 = @max(vw - 12.0, 180.0);
+            const max_drawer_h: f32 = @max(vh - 58.0, 120.0);
+            const drawer_w: f32 = if (is_upright) max_drawer_w else @min(436.0, max_drawer_w);
+            const min_portrait_h: f32 = @min(240.0, max_drawer_h);
+            const drawer_h: f32 = if (is_upright)
+                clamp(vh * 0.56, min_portrait_h, max_drawer_h)
+            else
+                max_drawer_h;
+            const drawer_pos: Vec2 = if (is_upright)
+                .{ 6.0, @max(52.0, vh - drawer_h - 6.0) }
+            else
+                .{ 6.0, 52.0 };
+            u.setNextWindowPos(drawer_pos, .{});
+            u.setNextWindowSize(.{ drawer_w, drawer_h }, .{});
+            u.setNextWindowSizeConstraints(.{ 180.0, 120.0 }, .{ drawer_w, drawer_h });
+            if (u.window("Controls (BVTree + Path Tracer)", .{
+                .flags = .{ .no_move = true, .no_resize = true },
+            })) |drawer| {
                 defer drawer.close();
                 drawPanelContents(
                     u,
@@ -2259,7 +2431,7 @@ fn update(f: *z.Frame, s: *State) void {
                     is_tiled,
                     target_spp,
                     total_tiles,
-                    is_narrow,
+                    is_compact_ui,
                     is_upright,
                     compile_status,
                     &drew_picker,
@@ -2268,8 +2440,11 @@ fn update(f: *z.Frame, s: *State) void {
             }
         }
     } else {
+        const max_win_w: f32 = @max(vw - 12.0, 280.0);
+        const max_win_h: f32 = @max(vh - 6.0, 180.0);
         u.setNextWindowPos(.{ 6, 3 }, .{ .once = true });
-        u.setNextWindowSize(.{ 424, 534 }, .{ .once = true });
+        u.setNextWindowSize(.{ @min(424.0, max_win_w), @min(534.0, max_win_h) }, .{ .once = true });
+        u.setNextWindowSizeConstraints(.{ 280.0, 180.0 }, .{ max_win_w, max_win_h });
         if (u.window("zimr_raytracer_v2 (BVTree + Path Tracer)", .{})) |win| {
             defer win.close();
             drawPanelContents(
@@ -2280,7 +2455,7 @@ fn update(f: *z.Frame, s: *State) void {
                 is_tiled,
                 target_spp,
                 total_tiles,
-                is_narrow,
+                is_compact_ui,
                 is_upright,
                 compile_status,
                 &drew_picker,
