@@ -1138,3 +1138,6 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   Seen: a stray file fails the check with its name, and the tree without it holds 23 with 0 notes. Checks: lint,
   asset-corpus with its own tests (9), template-check, tripwires - 598/600, the one failure main's WGSL corpus. Left of
   S6: flow_player's recording, tomorrow, with the leader's OK; the robot family's fixtures, at the leader's time.
+* Dec 21 (20:02) - The last of the three captures, walk1_subject5.bvh, and its row deleted (Simon: "Yes, delete
+  walk1_subject5.bvh and its row"): Bob is done with it, his tests reading a cut of their own. tools/lafan_db.zig makes
+  all three again from its database, into a folder outside assets/.

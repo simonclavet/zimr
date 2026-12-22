@@ -166,8 +166,6 @@
         // the same captures baked are the takes `walk` and `fall_and_get_up`.
         .{ .name = "walk_bvh", .path = "assets/mocap/lafan1/walk1_subject2.bvh" },
         .{ .name = "fall_and_get_up_bvh", .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
-        // A walk on LAFAN1's own skeleton, not Geno's: what the motion matching page's second skeleton is tried with.
-        .{ .name = "walk1_subject5_bvh", .path = "assets/mocap/lafan1/walk1_subject5.bvh" },
         // The running and the first dance as their text, for Geno's joint ranges (`robot_geno.measureRanges`).
         .{ .name = "run_bvh", .path = "assets/mocap/lafan1/run1_subject2.bvh" },
         .{ .name = "dance1_bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
