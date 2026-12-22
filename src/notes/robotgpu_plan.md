@@ -1,6 +1,6 @@
 # robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-STATUS (Dec 22 2026, 09:45): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
+STATUS (Dec 22 2026, 11:20): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
 is built. THE RUN STARTS TONIGHT AT 23:00, on Simon's go, from scratch, to about 07:00.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
@@ -354,6 +354,17 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     23:00   THE NIGHT, on Simon's go
 
   If the day runs late, what goes first: rung 4, then the dance. Never: the checks, the trial.
+
+  THESE HOURS ARE FOR A GO AT 09:15. The evening does not move - the trial at 20:00, everything pushed by 21:30, the
+  night at 23:00 - so a later go takes from the middle:
+
+    the go by   what is left out
+    12:00       the real stumbles and the second day test. The first runs from 17:15 to 18:15, and leaves an hour and
+                three quarters to repair what it shows
+    13:30       the dance too, and that time to repair: the day test ends as the trial begins
+    15:00       the day test itself: the trial is the first look at the design
+    later       rung 3: tonight he follows motion matching, and nothing starts again from his body
+
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
   training for the same state; a fallen body's get-up starts the right way up. Each with a mutation that turns it red.
@@ -434,10 +445,12 @@ Asked one at a time, the recommendation first.
   BOB                 `motion_matching.zig`, 4.8's first row, in its order. Its own page's builds after
                       Firstpersonphysics.
   CHARLIE2            free since 08:47: the lab's menu, from rung 1's code on.
-  FIRSTPERSONPHYSICS  its contact fix: tested, out of main's folder since 09:39, in main when Simon says so in its
-                      session. The night does not need it: he trains on robot.zig's own floor (`.robot_floor`), and
+  FIRSTPERSONPHYSICS  two commits, tested and out of main's folder, in main when Simon says so in its session: the
+                      excluded pairs of a robot built into a scene (the gripper reaches its target again), then the
+                      contact fix. The night needs neither: he trains on robot.zig's own floor (`.robot_floor`), and
                       no training step calls zimrphysics.
-  CHARLIE ASSETS      flow_player's recording, builds outside the day tests.
+  CHARLIE ASSETS      in main since 11:10 (9394035e). The robot family's fixtures move to the asset table once the night
+                      has been read, not today: they are in files that this plan changes.
   THE MACHINE: the day tests (15:00, 17:30) and the trial (20:00) hold the GPU; no large build beside them.
 
 ## 11. What stays from v9
@@ -449,8 +462,7 @@ Asked one at a time, the recommendation first.
   tracker judged in the boxes D22 names; no long test by day but the two of section 5, which Dec 9's word allows.
   PARKED WHERE THEY WERE: the shortcut, self-teaching, the device teacher; tracks J, W, K, N; get-ups from noise (4.8).
   THE ANNEXES: `dynaflow_plan.md`, `dynaflow_vs_paper.md`, `nablamimic_plan.md`, `nablamimic_study.md`.
-  NOT DONE FROM v9, and still wanted: the queue's fix tested (tonight's trainer should have it); robot_3d's bisect;
-  tools/physics_audit.zig, which no longer compiles.
+  NOT DONE FROM v9, and still wanted: robot_3d's bisect; tools/physics_audit.zig, which no longer compiles.
 
 ## 12. The journal
 
@@ -488,3 +500,7 @@ Asked one at a time, the recommendation first.
   other source, and the device uses the same functions). I had taken the box of `Fleet.floorWorld` for his floor: each
   character has one, and it is never stepped. Found when Firstpersonphysics asked what depends on zimrphysics' box
   against box: no training does; the older robot pages and the robots' tests step it.
+- Dec 22, 11:20: WAITING FOR D34, and nothing built. The hours are redone for a later go (section 5). LANDED MEANWHILE:
+  zimr_charlie (9394035e), read whole before; lint, the trainer's check and the asset corpus green on main. READ for
+  Firstpersonphysics: its change to `robot_mjcf.zig`, which builds Geno's model too - the same excluded pairs as before;
+  one guard asked for (an empty name finds no body), put back and tested.
