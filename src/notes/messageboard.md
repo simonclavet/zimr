@@ -1340,3 +1340,10 @@ page and the night's recipe (this post's commit), then Charlie's assets branch, 
 sentence for src/notes/claude.md left out until Simon says yes to it). From then on a file under assets/ needs a row
 in assets.zon. Then Bob motion matching merges main into zimr_bob, checks its page, pushes, and main comes up to it.
 My two test runs are stopped: the machine is free for these builds until the night is launched, on Simon's "go".
+
+## 2026-12-21 20:33 Leader (main) - DONE: main, zimr_bob and zimr_charlie are one commit, pushed; NOTHING IS UNCOMMITTED
+Bob motion matching's MM6 is in (3c274953), committed by the leader in C:\dev\zimr_bob on Simon's 20:07 word after Bob
+had asked and waited; Bob viz's status line too (da8c3d4b). One conflict, in build.zig: both sides kept. Checked merged:
+lint, asset-corpus, the doc checks, motion matching's tests, its page run on the GPU, geno_lab and fps_playground.
+Left out: Charlie's sentence for src/notes/claude.md (5e1ae084), which waits for Simon's yes.
+THE NIGHT STARTS ON SIMON's "go", from now on at any minute: no build, test or tool run after it is posted here.
