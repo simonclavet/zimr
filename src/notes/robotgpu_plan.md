@@ -1,6 +1,6 @@
 # robotgpu plan v10 - DynaFlow+ trained on a live motion matching character
 
-STATUS (Dec 22 2026, 09:20): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
+STATUS (Dec 22 2026, 09:30): DRAFT. D32 is decided; D34 is being asked, then D35 (section 9), then the go. Nothing of it
 is built. THE RUN STARTS TONIGHT AT 23:00, on Simon's go, from scratch, to about 07:00.
 
 ASKED (Simon, Dec 22, 08:30): "Ok we will train dynaflow+ on a motion matching character that can run around and
@@ -65,11 +65,13 @@ does while somebody plays with it.
     was 145 us (Dec 21). One search every 14 steps: about 15 us a step over all of LAFAN1's running. Not measured: how
     it scales over threads.
   * a toe that stands slides 0.026 m/s with the leg IK, 0.177 without, 0.018 in the takes themselves.
-  * a toe left 18 cm behind catches up by SLIDING at about 0.9 m/s for 0.35 s, 18 times a minute on hard courses.
-  * a take played through as one forced stretch: joints 0.7 to 1.0 cm from the take's.
+  * a toe left 18 cm behind catches up by SLIDING at about 0.9 m/s for 0.35 s. On a random stick to 3 m/s that is 28
+    times a minute on the starter takes, 43 on four whole ones: 10 to 15 s of every minute.
+  * a take simply played through comes out 6 to 12 mm a joint from itself on average, 15 to 19 cm at worst: the drag
+    smooths fast motion. Two small changes of Bob's make it 1.0 to 1.5 mm, 2.4 cm at worst.
   * floor takes simply added to the database spoil the steering: 260 of 520 plain searches landed in them.
-  * three limits: a start from a body far from any frame closes the gap at about 12 rad/s a radian, faster than a body
-    can; a lying body has no reliable facing; and the search cannot tell face up from face down.
+  * two limits: a start from a body far from any frame closes the gap at about 12 rad/s a radian, faster than a body
+    can; and the search cannot tell face up from face down.
 
 2.4 THE FLOOR IN LAFAN1, measured today and DRAWN (`zig-out/windows/ninth/n20_plan/`: 99 visits to the floor in the six
 fall takes, the body looked at every 0.1 s):
@@ -101,6 +103,17 @@ goals; the language models only help to write the programs. What it tells us:
     add that the comparison does not say which choice makes the difference. It speaks for technique 3 over 2 (4.9).
   * THE SCALE: 20 GPUs for that last policy alone. We have a laptop, the gradient through the physics, and fewer
     motions.
+
+2.7 ON THE FLOOR, THE DIRECTION HE SEES EVERYTHING FROM WAS WRONG (found by Bob; measured again by me with other code,
+`n20_plan/heading.py`). Sites, paths and orders are all seen from his heading: the hips' forward axis flattened on the
+ground (`track.rootHeadingRad`). When he lies, that axis points at the sky or at the floor, and its flattened rest
+means little.
+  * LAFAN1's six fall takes, head under 0.6 m: over a quarter turn wrong in 24 % of the frames (18 % by Bob's axes),
+    and turning at up to 104 rad/s while the body hardly moves.
+  * last night's policy, the four falls on file: over a quarter turn wrong for 27 % of the time he lay.
+  * UNTILTED, it holds: the hips' lean undone first, by the shortest turn (h = f_xy - f_z / (1 + u_z) * u_xy, f and u
+    the hips' forward and up axes). It fails only upside down, 29 frames of 15,243.
+  Every policy so far was trained with the wrong one. It may be part of why he got up so badly: not tested.
 
 ## 3. The brainstorm
 
@@ -156,8 +169,8 @@ MORE VARIETY
 
 THE FEET
   24 Leg IK on. KEPT (Simon's).
-  25 A foot left behind STEPS instead of sliding: a small arc on the way. KEPT: 18 slides a minute is 6 s of a minute
-     that no foot in physics can copy.
+  25 A foot left behind STEPS instead of sliding: a small arc on the way. KEPT, and early (rung 2): the slides are 10 to
+     15 s of every minute that no foot in physics can copy.
 
 THE WHOLE
   26 PURE DReCon TONIGHT: a tracker alone, motion matching the brain. NOT KEPT as the whole night - Simon asked for the
@@ -202,9 +215,11 @@ THE WHOLE
 
 4.3 A BODY THAT IS DOWN - fallen, limp, or halfway to the floor - is answered by its own search, over the frames of the
   56 visits: the nearest by the joints' places and speeds, turned about the vertical to fit best. That one distance
-  gives what Bob's three limits lack: the facing, face up from face down, the height. THE GAP between the body and the
-  frame found is then closed by a critically damped spring that starts with the body's own speeds and takes as long as
-  the gap needs: 0.1 s for a small one, about a second for a limp heap. It is mine, laid over the controller's pose.
+  tells face up from face down, and the height, which Bob's search does not. THE GAP between the body and the frame
+  found is then closed by a critically damped spring that starts with the body's own speeds and takes as long as the
+  gap needs: 0.1 s for a small one, about a second for a limp heap. It acts INSIDE Bob's start, before the leg IK: laid
+  over the finished pose it would drag the planted feet along. The anchor is the found frame's, laid over the body: a
+  take's is smoothed over a quarter of a second each way, and a live body has only its raw one.
   HE IS DOWN with his chest, above his lowest point, under 65 % of its standing height, and UP AGAIN over 90 %
   (METATRON's two thresholds); in between he stays what he was. Down and not asked to lie, he gets up.
 
@@ -229,8 +244,10 @@ THE WHOLE
     };
 
   Y UP, as Bob's controller and the games are; the robot's world is z up, and `robot_stream.zig` turns it in one place.
-  Bob's `ControlInput` is its first two fields. In the network it is 9 numbers, seen from his own heading: the velocity
-  2, the facing 2, the action 5. It is always given: no window goes without it.
+  Bob's `ControlInput` is its first two fields. In the network it is 9 numbers: the velocity 2, the facing 2, the
+  action 5. It is always given: no window goes without it.
+  ALL OF THE CONDITION IS SEEN FROM HIS HEADING, UNTILTED (2.7): a new `track.untiltedHeadingRad`, read by a policy
+  whose file says so. The older ones keep the heading they were trained with, and stay playable.
 
     what                 numbers   in training                                       at play
     the input            9         the player's, as motion matching was given it     gameplay's
@@ -238,9 +255,10 @@ THE WHOLE
     the path behind      12 + 1    his own body's, 0.33, 0.67 and 1 s ago            the same
     the six sites        42        motion matching's pose, 0.13 s ahead              tracking: the same; else none
 
-  One function fills it for training, for the judge and for the lab. A stick that changes in the middle of a round is
-  read when it changes, never before. Last night's order (a style, a path) stays in the code for the policies that read
-  it.
+  One function fills it for training, for the judge and for the lab. THE PLAYER CHANGES HIS MIND ONLY WHERE A CHUNK
+  BEGINS, every 0.1 s: so he always reads the input that motion matching is answering, never a later one. Beside the
+  sites he reads the input that played the frame they show, as at play, where motion matching runs 8 frames ahead.
+  Last night's order (a style, a path) stays in the code for the policies that read it.
 
 4.6 THE TABLE OF HARD MOTIONS, which the player draws from. Its rows: running by speed (4) and by what the stick does
   (straight, turn, turn back, start, stop); each of the 56 lie-downs; each of the 56 get-ups; the dances in pieces of 10
@@ -255,13 +273,15 @@ THE WHOLE
 4.8 WHAT IS WRITTEN, AND WHERE
 
     file                          whose     what
-    src/motion_matching.zig       Bob       a heap per controller, so that threads can share one database; a search
-                                            table per kind (running, dance); forced stretches; a start searched from a
-                                            body's toes, head and speeds; the foot that steps
+    src/motion_matching.zig       Bob       an exact drag, and a facing that holds when he lies; a heap per controller,
+                                            so that threads can share one database; a search table per kind (running,
+                                            dance); forced stretches; the foot that steps; A START FROM A BODY: two
+                                            poses a frame apart, at the frame I name or the one its search finds, the
+                                            gap closed in the time I give
     src/character_input.zig  NEW  Alex      the struct, and its 9 numbers for a policy: imports the math, nothing else
     src/matched_character.zig NEW Alex      the motion matching character of 4.2 on Bob's controller: its states, the 56
-                                            segments, the search for a body that is down, the spring that closes the
-                                            gap. No physics, no GPU: testable alone
+                                            segments, the search for a body that is down. No physics, no GPU: testable
+                                            alone
     src/robot_stream.zig     NEW  Alex      its copy onto Geno, the lift out of the floor; the random player and the
                                             table of hard motions; then 256 of them and their slots, on the physics'
                                             threads
@@ -303,14 +323,15 @@ THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 TH
 PASSED ITS CHECKS, and the night runs the trial's own files. Nothing new enters after that.
 
     rung 1   the stream played beforehand, an hour of it, as clips                             the fallback
-    rung 2   256 live motion matching characters, followed; the table of hard motions          DReCon, and more
+    rung 2   256 live motion matching characters, followed; the table of hard motions;         DReCon, and more
+             the foot that steps; the heading untilted
     rung 3   starting again from the body where told the input alone; the condition of 4.5     the design
-    rung 4   the foot that steps; real stumbles as the answer to a shove                       if there is time
+    rung 4   real stumbles as the answer to a shove                                            if there is time
 
-THE HOURS - my own estimates, builds of 6 minutes counted; Bob gives 45 to 55 minutes for his four pieces.
+THE HOURS - my own estimates, builds of 6 minutes counted; Bob gave 45 to 55 minutes for four of his six pieces.
 
     09:15   the decisions, one at a time; the go
-    09:45   Bob: the heap, the tables, the stretches; then the start from a body, the foot that steps
+    09:45   Bob: the drag, the heap, the tables, the stretches; then the foot that steps, the start from a body
             Alex: the input, the motion matching character, its copy on Geno, the player: rung 1
     11:00   LOOKED AT AND MEASURED: ten minutes of stream drawn for Simon; 4.7's numbers; last night's policy following
             a stream it has never seen (two minutes): how often he falls says whether it can be followed at all
@@ -339,7 +360,8 @@ Last night's (`recipes/sixteenth_night/one_policy/01_one_policy.zon`), which gav
 this changed: the 16 takes become the stream; `carry_on` off; limp falls answered by 4.3; the condition 4.5; the judge's
 course beside the old judgements, which stay so that the two nights can be read at equal rounds. Kept as they were: the
 policy's width (1,024), the flow times (35 % tracking), the rehearsal (45 %), the pushes to 5 m/s over two hours, the
-judgement every 1,440 rounds. The network and its learning are last night's: if tonight is better, it is the stream.
+judgement every 1,440 rounds. The network and its learning are last night's: if tonight is better, it is the stream, or
+on the floor the untilted heading.
 
 ## 7. The bars, set before the run
 
@@ -404,8 +426,8 @@ Asked one at a time, the recommendation first.
 
   ALEX (leader)       this plan, the input, the motion matching character, the stream, the trainer, the judge, the
                       night; alone runs git in main.
-  BOB                 `motion_matching.zig`, 4.8's first row, in this order: the heap, the tables, the stretches, the
-                      start from a body, the foot that steps. Its own page's builds after Firstpersonphysics.
+  BOB                 `motion_matching.zig`, 4.8's first row, in its order. Its own page's builds after
+                      Firstpersonphysics.
   CHARLIE2            free since 08:47: the lab's menu, from rung 1's code on.
   FIRSTPERSONPHYSICS  its contact fix: in main this morning if Simon says so in its session, or out of the folder by
                       09:45. Geno meets the floor alone (self_collision is off), and those contacts are the same to the
@@ -440,6 +462,10 @@ Asked one at a time, the recommendation first.
   contacts of a sphere against a capsule, a pair Geno never has, so its readings stand.
   CHARLIE2 READ 4.9 AGAINST THE CODE: which way is up, the frame before a slot's first, the judge's cap, the pull's
   moment. The first three checked in the code by me, the last by its arithmetic; all are in 4.1, 4.5, 4.8 and 4.9.
+  BOB READ v10 for how it uses its file: seven corrections, two of them to its own numbers of the morning. The heading
+  on the floor (2.7), the drag (2.3), the spring and the anchor inside its start (4.3), the foot that steps moved from
+  rung 4 to rung 2, the stick held between two chunks (4.5). Its point on not starting again at every decision at play
+  no longer applies: at play the policy reads the input itself.
   LANDED MEANWHILE: zbuild's fix (9085d2f5): on Windows a stopped build is stopped whole.
   BEFORE THAT: zimr_charlie be28fe90 in main (the six file-structs; lint starts again on Windows, green on main;
   the robot tests 1,463 passed on zimrphysics as of 1fd51fea).
