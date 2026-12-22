@@ -1039,6 +1039,32 @@ pub const Rehearsal = struct {
     }
 };
 
+/// GOING ON (robotgpu_plan.md v10's 4.9): a share of each window's characters are NOT PUT BACK on their reference when
+/// they stray from it (`track.Task.drift_end`, `track.Fleet.goes_on`). Only a fall ends their episode: they go on from
+/// where their own choices took them, as a player's character must. The others are put back, on a perfect pose every
+/// second or two, which is what a policy that can hardly walk learns from first - so the share opens as it learns.
+/// Measured Dec 22: with every one put back an episode lasted 1.7 to 1.9 s through a whole night; and with none put
+/// back from the first round on, T a decision stood at 2.3 over 200 rounds, where it rises to 2.8.
+pub const GoingOn = struct {
+    /// The share of them, once it is open. 0: every one is put back.
+    share: f32 = 0,
+    /// It opens along a straight line, from none as the training begins to all of it this many hours later. 0: open
+    /// from the first round.
+    full_hours: f32 = 0,
+
+    /// Whether character `character` goes on in window `window`, `hours` into the training, on the stream `rng`.
+    pub fn isGoingOn(
+        going_on: GoingOn,
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+        hours: f32,
+    ) bool {
+        const open_share: f32 = if (going_on.full_hours > 0) @min(hours / going_on.full_hours, 1) else 1;
+        return rng.split(window).unitFloat(f32, character) < going_on.share * open_share;
+    }
+};
+
 /// THE LEARNER's SETTINGS (dynaflow_plan.md 5.1 to 5.6, with D4's and N4a's numbers).
 pub const Options = struct {
     /// H, the decisions a chunk chooses, and n, the chunks of a window (D4: 3 and 4).
@@ -1062,6 +1088,8 @@ pub const Options = struct {
     self_teaching: SelfTeaching = .{},
     /// REHEARSAL (`Rehearsal`, 4.11): the characters that act as a player's do. Off by default.
     rehearsal: Rehearsal = .{},
+    /// GOING ON (`GoingOn`): the characters who are not put back on their reference when they stray. Off by default.
+    going_on: GoingOn = .{},
     /// THE DEVIATION END AS A TERMINATION (robotgpu_plan.md v9's F1): an episode the fleet ended at its deviation end
     /// (`track.Task.drift_end`: lost, not fallen) is valued 0 past its end, in the walk and the critic's targets
     /// (`gradient.Window.keepDeviationEnds`). Off: valued as an episode cut short, the window's constant of being
@@ -1230,7 +1258,7 @@ pub fn Learner(comptime M: type) type {
         /// The learner's own streams of draws, one a kind: the window's (`dynaflow.WindowDraw`), the exploration's,
         /// the regression's rows', the shortcut's (`Shortcut`), self-teaching's (`SelfTeaching`) - each added last,
         /// so the others draw as they did.
-        const Stream = enum(u32) { window, exploration, regression, shortcut, self_teaching, rehearsal };
+        const Stream = enum(u32) { window, exploration, regression, shortcut, self_teaching, rehearsal, going_on };
 
         gpa: Allocator,
         arena_state: ArenaAllocator,
@@ -2118,7 +2146,11 @@ pub fn Learner(comptime M: type) type {
             };
             const window_rng: zn.Rng = self.rng.split(@backingInt(Stream.window));
             const exploration_rng: zn.Rng = self.rng.split(@backingInt(Stream.exploration)).split(self.window_number);
+            const going_on_rng: zn.Rng = self.rng.split(@backingInt(Stream.going_on));
+            const hours: f32 = fleet.training_hours;
             for (0..characters) |character| {
+                fleet.goes_on[character] =
+                    self.options.going_on.isGoingOn(going_on_rng, self.window_number, @intCast(character), hours);
                 const draws: CharacterDraws = self.drawsOf(character);
                 self.needs_chunk[character] = true;
                 self.chunks_begun[character] = 0;

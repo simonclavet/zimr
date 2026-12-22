@@ -2674,6 +2674,57 @@ test "robot_dynaflow_learner: the deviation end kept as a termination - its rows
         "none flagged", .{ kept.lost, kept.fell, kept_flags, unkept.lost });
 }
 
+test "robot_dynaflow_learner: who goes on is not put back when he strays; their share opens with the hours (4.9)" {
+    // Two characters on Geno's dance, a deviation end of a millimetre and no grace. Every one put back: episodes end
+    // with the character up. Every one going on: none ends but by a fall.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .tracker, 600)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    var drifting_task: track.Task = fleet.options.task;
+    drifting_task.termination_rule = .super_mimic_fall;
+    drifting_task.drift_end = 0.001;
+    drifting_task.termination.grace_steps = 0;
+    fleet.options.task.termination = track.taskTermination(drifting_task, fleet.metres_scale);
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *learner.Learner(zn_mlp) =
+        try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, DanceLearning.options);
+    defer own.deinit();
+    const put_back: learner.RoundMeasures = try own.learnRound();
+    try expect(put_back.lost > put_back.fell);
+    own.options.going_on = .{ .share = 1 };
+    const went_on: learner.RoundMeasures = try own.learnRound();
+    try expectEqual(went_on.fell, went_on.lost);
+    // Half of them once the share is open, two hours in: nobody as the training begins, a quarter after one hour, and
+    // whoever went on then goes on still.
+    const going_on: learner.GoingOn = .{ .share = 0.5, .full_hours = 2 };
+    const rng: zn.Rng = .init(7);
+    const windows: u32 = 40;
+    const characters: u32 = 50;
+    var counts: [3]u32 = @splat(0);
+    for (0..windows) |window_index| {
+        const window: u32 = @intCast(window_index);
+        for (0..characters) |character_index| {
+            const character: u32 = @intCast(character_index);
+            var went_before: bool = false;
+            for (&counts, [_]f32{ 0, 1, 5 }) |*count, hours| {
+                const goes: bool = going_on.isGoingOn(rng, window, character, hours);
+                try expect(goes or !went_before);
+                count.* += @intFromBool(goes);
+                went_before = goes;
+            }
+        }
+    }
+    // Within four standard deviations of 2,000 draws.
+    const draws: f32 = _f32(windows * characters);
+    try expectEqual(@as(u32, 0), counts[0]);
+    try expectApproxEqAbs(@as(f32, 0.25), _f32(counts[1]) / draws, 0.039);
+    try expectApproxEqAbs(@as(f32, 0.5), _f32(counts[2]) / draws, 0.045);
+}
+
 test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, told its jump, aimed at X1* (DF13)" {
     // Two characters on Geno's dance, ONE chunk a window, every character jumping (`Shortcut.share` 1, three levels,
     // weight 3). One round: every chunk jumped, none failed; each chunk's jump one of the ladder's (1, 1/2, 1/4) and
@@ -3697,6 +3748,13 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(startsWith(u8, no_drift_to_forgive, "learner.supertrack.dynaflow.brake_counts_falls:"));
     falls_counted.deviation_end = 0.5;
     try expect(falls_counted.problem() == null);
+    // Characters who go on (4.9): a share of them, where the others are put back.
+    var all_go_on: dynaflow_trainer.Recipe = .{ .enabled = true, .going_on = .{ .share = 1, .full_hours = 1 } };
+    try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: with a deviation end"));
+    all_go_on.deviation_end = 0.5;
+    try expect(all_go_on.problem() == null);
+    all_go_on.going_on.share = 1.5;
+    try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: a share"));
     terminating.deviation_end = 0.5;
     try expect(terminating.problem() == null);
     // Episodes carried on (4.11): a share of the starts, and somewhere near enough to go on.

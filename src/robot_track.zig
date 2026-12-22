@@ -2250,7 +2250,8 @@ pub const Task = struct {
     /// THE DEVIATION END (dynaflow_plan.md 5.4's 4a; robotgpu_plan.md v9's B3): under SuperMimic's fall rule, an
     /// episode also ends when the root is this far from its reference's root, in metres (`Termination.root_position`)
     /// - so a chunk learner's window at a low flow time, playing the motions' mean, ends where its reference is lost
-    /// and the next window starts on it. The task's own limits keep theirs. Off by default.
+    /// and the next window starts on it. The task's own limits keep theirs. Off by default; and off for a character who
+    /// goes on (`Fleet.goes_on`).
     drift_end: f32 = 1.0e30,
     /// Bodies whose floor contact is never UNEXPECTED (`TrackingError.unexpected_contact`): the ones the robot
     /// stands on. A foot is down through every stance while the reference lifts it into each swing, and a
@@ -3586,6 +3587,9 @@ pub const Fleet = struct {
     decisions_since_push: []u32,
     push_velocities: [][2]f32,
     push_slid: []f32,
+    /// WHO GOES ON when he strays from his reference: `Task.drift_end` does not end his episode, a fall does. Set
+    /// between two decisions by who trains (`robot_dynaflow_learner.GoingOn`); none as the fleet is made.
+    goes_on: []bool,
     /// THE FALLEN STARTS FROM PHYSICS (`FallenPose`), the caller's, given after `init`: where there are any, a fallen
     /// episode begins on one of them with its own get-up for a reference, in place of a lying frame under the episode's
     /// drawn moment. None: as before.
@@ -3902,6 +3906,7 @@ pub const Fleet = struct {
             .decisions_since_push = undefined,
             .push_velocities = undefined,
             .push_slid = undefined,
+            .goes_on = undefined,
         };
         fleet.arena = ArenaAllocator.init(gpa);
         errdefer fleet.arena.deinit();
@@ -3981,6 +3986,7 @@ pub const Fleet = struct {
             .decisions_since_push = try owned.alloc(u32, options.envs),
             .push_velocities = try owned.alloc([2]f32, options.envs),
             .push_slid = try owned.alloc(f32, options.envs),
+            .goes_on = try owned.alloc(bool, options.envs),
             .next_segment = 0,
             .push_top = .startingWith(options.pushes.full_hours, options.pushes.take_off_seconds),
             .pushes_given = 0,
@@ -4033,6 +4039,7 @@ pub const Fleet = struct {
         @memset(fleet.failures, false);
         @memset(fleet.outside_own_limits, false);
         @memset(fleet.fallen, false);
+        @memset(fleet.goes_on, false);
         // Each ball's rotation box over every frame of every clip (`rbt.rotationBoxes`).
         var frame_total: usize = 0;
         for (clips) |box_clip| {
@@ -7477,7 +7484,10 @@ pub const Fleet = struct {
             const home_last_frame: u32 = @intCast(home_clip.frame_count - 1);
             const home_playhead: rbt.ReferencePlayhead = self.homeClockOf(env).head;
             const clip_over: bool = home_playhead.reachesPast(physics_steps, home_last_frame);
-            const limits: Termination = self.options.task.termination;
+            var limits: Termination = self.options.task.termination;
+            if (self.goes_on[env]) {
+                limits.root_position = (Task{}).drift_end;
+            }
             const verdict: rbt.EpisodeVerdict = rbt.judgeEpisode(&counters, rules, err_from_home, limits, clip_over);
             // THE TASK's OWN LIMITS, WATCHED BESIDE THE RULE (`own_limits`): whether this decision is outside them,
             // asked as the rule is asked - past the grace, a broken character always (`rbt.outsideLimits`). Where the

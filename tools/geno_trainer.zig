@@ -16878,6 +16878,14 @@ fn runDynaFlow(
                     100 * training_fleet.carried_distance_sum / _f64(@max(carried_starts, 1)),
                 });
             }
+            if (dynaflow_run.recipe.going_on.share > 0) {
+                var going_on: u32 = 0;
+                for (training_fleet.goes_on) |goes_on| {
+                    going_on += @intFromBool(goes_on);
+                }
+                say(io, "geno_trainer: {d} of the {d} characters went on this round if they strayed; the others were " ++
+                    "put back", .{ going_on, training_fleet.goes_on.len });
+            }
             if (dynaflow_run.recipe.rehearsal.share > 0) {
                 say(io, "geno_trainer: {d} of the {d} chunks rehearsed this round - played as at play - {d} of them " ++
                     "cut short by a broken roll", .{
