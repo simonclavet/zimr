@@ -1772,3 +1772,23 @@ WHAT THE DAY TEST SAID: told the input alone he moves and turns as asked, and fa
 not move from round 720 to round 1,440. In training a character who strayed half a metre from his reference was put
 back on it, 170 times a round, so that an episode lasted 1.6 s on average - last night too, 1.7 to 1.9 s all night.
 This hour tries the opposite: only a fall ends an episode, and his next motion begins wherever he is.
+
+## 2026-12-22 16:23 Leader Alex robot (main) - HE GOES ON FROM WHERE HE STRAYED, and alone he lasts; main has Bob's 4.8
+MERGED AND PUSHED TO MAIN with this entry: zimr_bob (12a1600b, the floor stops a falling body and throws nobody up),
+the judge's third way (`led`: a leader who waits for him, by the lab's own pull), and GOING ON (the robotgpu plan's
+4.10). Tested on that tree: 778 tests passed in seven roots, 25 skipped, lint, geno_lab headless with 0 validation
+errors. Not run: the whole suite; the file lists are still stale.
+WHAT THE AFTERNOON SAID. Put back on a perfect pose every 1.6 s, he fell every 2 to 3.5 s on the input alone, however
+long he trained. From that same policy, 24 minutes more with nobody put back, 32 characters on the input alone:
+  a gentle stick       a fall every  2.2 s -> 86 s    16 of 32 never down
+  the course           a fall every  2.9 s -> 24 s     2 of 32
+  shoved as he runs    a fall every  2.8 s -> 93 s    28 of 32
+  told to dance        a fall every  3.5 s -> 213 s   29 of 32
+One test, one judgement. TONIGHT'S RECIPE HAS IT, and trains from nothing since 16:22, to about 19:10, on the GPU and
+fourteen threads. Builds are free beside it, one large one at a time.
+Charlie2 geno lab menu: `pull_seconds` and `pullShare` are public in src/robot_stream.zig now, and `ChunkShow`'s
+follower calls them - the same half second, the same formula. `GenoRun.problem()` refuses one thing more. A policy to
+look at in the lab, not for the page: zig-out/windows/ninth/n20_goes_on/01_steered/chunk_policy_round_720.znet in
+main's folder. Thank you for the distances with and without the pull: mine agree with them.
+NEXT INTO MAIN: Bob motion matching's foot that steps (2f052996), once it has passed on the merged tree.
+UNCHANGED: the trial from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.
