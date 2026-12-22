@@ -172,10 +172,10 @@ const AliasDecl = struct {
 };
 
 /// The basename of `path` with any directories and a trailing `.zig` removed, so
-/// `src/tests/../image.zig`, `../image.zig` and `image` all reduce to `image`.
+/// `src/tests/../image.zig`, `../image.zig`, `.\src\image.zig` and `image` all reduce to `image`.
 fn moduleStem(path: []const u8) []const u8 {
     var s: []const u8 = path;
-    if (std.mem.lastIndexOfScalar(u8, s, '/')) |i| {
+    if (std.mem.lastIndexOfAny(u8, s, "/\\")) |i| {
         s = s[i + 1 ..];
     }
     if (endsWith(u8, s, ".zig")) {
@@ -8130,11 +8130,13 @@ fn isSkipped(path: []const u8) bool {
     //   * quad_glb_data.zig  - an embedded GLB byte array (wgpu example asset)
     //   * tests/fixtures/    - generated reference data, e.g. the robot.zig
     //                          oracle emitted by scripts/robot_oracle.py
-    const sep = std.fs.path.sep_str;
-    if (endsWith(u8, path, "examples" ++ sep ++ "quad_glb_data.zig")) {
-        return true;
-    }
-    return indexOf(u8, path, "tests" ++ sep ++ "fixtures" ++ sep) != null;
+    // Either separator, on every system: a list of files (`--files-from`) spells its paths with `/`, a path given on
+    // Windows' command line comes with `\`.
+    const is_embedded_model: bool = endsWith(u8, path, "examples/quad_glb_data.zig") or
+        endsWith(u8, path, "examples\\quad_glb_data.zig");
+    const is_fixture: bool = indexOf(u8, path, "tests/fixtures/") != null or
+        indexOf(u8, path, "tests\\fixtures\\") != null;
+    return is_embedded_model or is_fixture;
 }
 
 /// Text-based scan for shader-DSL-specific footguns.  Fires only on
@@ -8574,6 +8576,8 @@ const default_stamp_dir: []const u8 = "tools/.zig-cache/lint-stamps";
 
 const Args = struct {
     files: ArrayList([]const u8),
+    /// `--files-from <path>`: a list naming more files to lint, one path a line (`appendListedFiles`).
+    files_from: ?[]const u8 = null,
     /// `--baseline <path>` grandfathers the violations a tree already has.
     ///
     /// WHY THIS EXISTS. `childNodes` returned no children for `.assign` and `.while_cont`, so
@@ -8757,6 +8761,7 @@ fn configHash(args: *const Args) u64 {
 /// uses. `--enable` may be given more than once; its tags go through `enableRules`, which can say WHY one is refused
 /// (not a rule) - more than a parser could.
 const LintCli = struct {
+    @"--files-from": ?[]const u8 = null,
     @"--enable": []const []const u8 = &.{},
     @"--decl-order-only": bool = false,
     @"--cache-dir": []const u8 = default_stamp_dir,
@@ -8777,6 +8782,7 @@ const lint_cli: cli.Config(LintCli) = .{
     .description = "zimr's linter: the house rules over the files given (`zig build lint` runs it on the tree). " ++
         "Exit 1: findings. Exit 2: a bad command line.",
     .args = .{
+        .@"--files-from" = .{ .description = "a list of more files to lint, one path a line (what a build passes)" },
         .@"--enable" = .{ .description = "the rules to check, comma-separated; repeatable (see --list-rules)" },
         .@"--decl-order-only" = .{ .description = "run only the decl-order rule" },
         .@"--cache-dir" = .{ .description = "where the per-file clean stamps live" },
@@ -8820,6 +8826,7 @@ fn parseArgs(gpa: Allocator, arena: Allocator, argv: []const [:0]const u8) !Args
     };
     var a: Args = .{ .files = .empty };
     errdefer a.files.deinit(gpa);
+    a.files_from = parsed.@"--files-from";
     for (parsed.@"--enable") |list| {
         try enableRules(&a.enabled, list);
     }
@@ -8839,6 +8846,16 @@ fn parseArgs(gpa: Allocator, arena: Allocator, argv: []const [:0]const u8) !Args
     a.fix_command = parsed.@"--fix-command";
     try a.files.appendSlice(gpa, parsed.files);
     return a;
+}
+
+/// Appends the paths of a `--files-from` list to `out_files`: one a line, the line ends of any system. A build passes
+/// its files this way because Windows starts no program whose command line is over 32,767 characters, and one argument
+/// a file passed that at 907 files. The paths point into `list`, which has to outlive them.
+fn appendListedFiles(gpa: Allocator, list: []const u8, out_files: *ArrayList([]const u8)) !void {
+    var paths = std.mem.tokenizeAny(u8, list, "\r\n");
+    while (paths.next()) |path| {
+        try out_files.append(gpa, path);
+    }
 }
 
 /// `zig-fmt`: the file as `zig fmt` writes it (`Ast.render`) against the file as it is, reported at the first line
@@ -10120,6 +10137,13 @@ pub fn main(init: std.process.Init) !u8 {
         }
         try list_writer.interface.flush();
         return 0;
+    }
+    if (args.files_from) |list_path| {
+        const list: []const u8 = Io.Dir.cwd().readFileAlloc(io, list_path, arena, .unlimited) catch |err| {
+            std.debug.print("zimrlint: cannot read the list of files '{s}': {s}\n", .{ list_path, @errorName(err) });
+            return 2;
+        };
+        try appendListedFiles(gpa, list, &args.files);
     }
     if (args.files.items.len == 0) {
         printCliUsage(arena);
@@ -12263,5 +12287,30 @@ test "renamed-zm leaves a field named like an old function alone: `enum { int, f
     try expect(issues.len == 5);
     for (issues) |issue| {
         try expect(issue.line == 2 or issue.line == 3 or issue.line == 7);
+    }
+}
+
+test "a path reads the same with either separator: its module's name, and whether the linter skips it" {
+    for ([_][]const u8{ "src/tests/../image.zig", ".\\src\\image.zig", "../image.zig", "image" }) |path| {
+        try expect(eql(u8, moduleStem(path), "image"));
+    }
+    for ([_][]const u8{ "src/tests/fixtures/robot_oracle.zig", ".\\src\\tests\\fixtures\\robot_oracle.zig" }) |path| {
+        try expect(isSkipped(path));
+    }
+    for ([_][]const u8{ "examples/quad_glb_data.zig", ".\\examples\\quad_glb_data.zig" }) |path| {
+        try expect(isSkipped(path));
+    }
+    try expect(!isSkipped("src/tests/features_test.zig"));
+}
+
+test "--files-from: a list names one file a line, with the line ends of any system" {
+    var files: ArrayList([]const u8) = .empty;
+    defer files.deinit(testing_allocator);
+    try files.append(testing_allocator, "given_as_an_argument.zig");
+    try appendListedFiles(testing_allocator, "src/ui.zig\nsrc/sprite.zig\r\n\r\nbuild.zig", &files);
+    const wanted = [_][]const u8{ "given_as_an_argument.zig", "src/ui.zig", "src/sprite.zig", "build.zig" };
+    try expect(files.items.len == wanted.len);
+    for (files.items, wanted) |file, name| {
+        try expect(eql(u8, file, name));
     }
 }

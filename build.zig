@@ -12627,13 +12627,14 @@ pub fn build(b: *std.Build) void {
     // it and an exact-text edit of it; another deleted a declaration whose first use had not been written yet), and
     // `-Dgate`, which put the lint ahead of every wasm compile, so a line-length finding hid the type error behind it.
     const has_file_arg: bool = lint_files_opt != null;
-    // Dependency-safe: this scan walks zimr's own tree via cwd-relative paths,
-    // which only resolve when zimr is the ROOT project. When zimr is consumed as
-    // a package (`b.package.isRoot()` false), cwd is the consumer's root, so skip it -
-    // a consumer never lints zimr's sources, and the lint steps just stay empty.
+    // The files the four runs above take, from the project's root and spelled with `/` on every system.
+    var lint_files: ArrayList([]const u8) = .empty;
+    // Only when zimr is the ROOT project: a project that depends on zimr never lints zimr's sources, and the lint
+    // steps just stay empty there. The walk starts at the project's root wherever the build was started from: from a
+    // subfolder, a walk of the current folder found none of the scan roots and called the tree clean (until Dec 22).
     if (!has_file_arg and b.package.isRoot()) {
         const io: Io = b.graph.io;
-        const cwd: Io.Dir = .cwd();
+        const project_root: Io.Dir = b.package.root.root_dir.handle;
         // Scan RECURSIVELY: every *.zig under src/, examples/,
         // tools/, and webtests/, plus build.zig.  The walk descends into
         // subdirectories - this is deliberate.  An earlier
@@ -12697,7 +12698,7 @@ pub fn build(b: *std.Build) void {
         // unroll.
         const scan_roots = [_][]const u8{ "src", "examples", "tools", "webtests", "scripts" };
         for (scan_roots) |root| {
-            var dir: Io.Dir = cwd.openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
+            var dir: Io.Dir = project_root.openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
                 // A scan root that isn't present in this checkout (e.g.
                 // `scripts/`, whose Python helpers were ported to `tools/`)
                 // simply has nothing to lint - skip it rather than aborting
@@ -12754,7 +12755,8 @@ pub fn build(b: *std.Build) void {
                         continue;
                     }
                 }
-                const path: []const u8 = b.fmt("{s}/{s}", .{ root, entry.path });
+                const path: []u8 = b.fmt("{s}/{s}", .{ root, entry.path });
+                std.mem.replaceScalar(u8, path, '\\', '/');
                 // Skip files scheduled for deletion (full-path match).
                 var doomed: bool = false;
                 for (deletion_skip) |d| {
@@ -12766,30 +12768,36 @@ pub fn build(b: *std.Build) void {
                 if (doomed) {
                     continue;
                 }
-                lint_run.addFileArg(b.path(path));
-                lint_fix.addFileArg(b.path(path));
-                fmt_fix.addFileArg(b.path(path));
-                lint_coverage.addFileArg(b.path(path));
+                lint_files.append(b.allocator, path) catch @panic("OOM");
             }
         }
         // Top-level build.zig is included.  It uses build-helper
         // aliases (Step, Module, etc.) at the top of the file to
         // keep the type annotations short - see the alias block
         // near the top of build.zig and src/shader_codegen.zig.
-        lint_run.addFileArg(b.path("build.zig"));
-        lint_fix.addFileArg(b.path("build.zig"));
-        fmt_fix.addFileArg(b.path("build.zig"));
-        lint_coverage.addFileArg(b.path("build.zig"));
+        lint_files.append(b.allocator, "build.zig") catch @panic("OOM");
     }
     // Explicit file subset (from -Dlint-files) when the default scan
     // was skipped above.
     if (lint_files_opt) |csv| {
         var it = std.mem.tokenizeScalar(u8, csv, ',');
         while (it.next()) |f| {
-            lint_run.addFileArg(b.path(f));
-            lint_fix.addFileArg(b.path(f));
-            fmt_fix.addFileArg(b.path(f));
-            lint_coverage.addFileArg(b.path(f));
+            lint_files.append(b.allocator, f) catch @panic("OOM");
+        }
+    }
+    // The files go in a list, not one argument each: Windows starts no program whose command line is over 32,767
+    // characters, and the tree passed that at 907 files (Dec 22). The list names them from the project's root, so the
+    // linter runs there. Each one is still an input of the run, as an argument makes it, so `--watch` sees it change.
+    if (lint_files.items.len > 0) {
+        const lint_list_text: []const u8 = std.mem.join(b.allocator, "\n", lint_files.items) catch @panic("OOM");
+        const lint_list: LazyPath = b.addWriteFiles().add("lint_files.txt", lint_list_text);
+        for ([_]*Run{ lint_run, lint_fix, fmt_fix, lint_coverage }) |run| {
+            run.setCwd(b.path("."));
+            run.addArg("--files-from");
+            run.addFileArg(lint_list);
+            for (lint_files.items) |file| {
+                run.addFileInput(b.path(file));
+            }
         }
     }
     // Forward any remaining flags (e.g. `-- --enable=decl-order`) to the
