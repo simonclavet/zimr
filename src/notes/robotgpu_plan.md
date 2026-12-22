@@ -2083,9 +2083,11 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
       dancing 20 s, 5 steps from all          1 of 32, 8.0 s up
       get-ups in 5 steps, lying / limp        13 of 32 in 8.6 s / 11 of 32 in 7.8 s (12b's last policy: 0 / 5)
       steered at a walk, 15 s                 5 of 16 never fell, 7.0 s up; straight 0.71 m/s of 1.2, 38 degrees off;
-                                              the later legs near 0 m/s: HE DOES NOT TURN YET
+                                              the later legs near 0 m/s, read on those still up
       steered at a run                        2 of 16, 4.0 s up; straight 0.65 m/s of 2.5
       tracked, a fall every                   dance 6.5 s, get-up 5.9, walk 11.8, run 65.6
-  Up, shoved and getting up come within half an hour of these settings; obeying is what the night has to bring. TO
-  WATCH in the morning: the steered legs after the first, and the dance's coverage - a stander passes "never fell".
+  Up, shoved and getting up come within half an hour of these settings; obeying is what the night has to bring. The
+  later legs do not say that he will not turn: they are read on the characters still up, and those who walked may be
+  the ones who fell. TO WATCH in the morning: how many are up in the later legs, before their speed is read; and the
+  dance's coverage - a stander passes "never fell".
   The page plays this policy until the night's takes its place.
