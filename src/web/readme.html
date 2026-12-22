@@ -530,33 +530,45 @@ while (bounce &lt; max_bounces) : (bounce += 1) {
             <p>
                 By default the demo traces paths of light that bounce several times ("Path GI" on its panel).
                 The kernels are written once and compiled three ways: WGSL for the browser, SPIR-V for Vulkan, and a
-                CPU twin that the panel can switch to and that checks the GPU's pixels. Only the tree's layout is a
-                compile-time parameter of the trace, so each shader holds a single traversal loop. Whether a ray seeks
-                the nearest hit or only asks if anything blocks it is fixed at each call, and the triangle test and
-                back-face culling for the whole frame, so threads running side by side never branch apart over them:
+                CPU twin that the panel can switch to and that checks the GPU's pixels. Both the tree's layout and
+                whether a ray seeks the nearest hit or only asks if anything blocks it are compile-time parameters,
+                so each Wavefront stage holds one tight traversal loop, while the triangle test and back-face culling
+                stay uniform for the whole frame so threads running side by side never branch apart over them:
             </p>
 
-            <pre><code class="language-zig">/// Uniform-driven dispatch wrapper around `traceBvh2Gpu` and `traceQbvh8Gpu`:
-/// specializes at `comptime` on `node_format` (`.bvh2` vs `.qbvh8`) while passing
-/// warp-uniform `query_kind`, `mode`, and `cull` at runtime. Emits exactly ONE
-/// traversal function per shader module with zero SIMD lane divergence.
-fn dispatchTrace(
+            <pre><code class="language-zig">/// Comptime-specialized dispatch wrapper around `traceBvh2Gpu` and `traceQbvh8Gpu`:
+/// specializes on both `node_format` (`.bvh2` vs `.qbvh8`) and `query_kind`
+/// (`.closest` vs `.occluded`), passing warp-uniform `mode` and `cull` at runtime.
+inline fn dispatchTrace(
     comptime node_format: bvh.NodeFormat,
-    query_kind: bvh.QueryKind,
+    comptime query_kind: bvh.QueryKind,
+    cfg: TraceConfig,
     ray: bvh.TraceRay,
 ) GpuHit {
     // Shadow rays always test both sides so thin single-sided walls cast shadows.
-    const cull: bvh.BackfaceCull = if ((query_kind == .closest) and (P.use_backface_cull != 0))
-        .cull_back
-    else
-        .none;
-    const mode: bvh.RobustMode = if (P.robust_mode == 0)
-        .fast_moeller
-    else if (P.robust_mode == 2)
-        .robust_woop
-    else
-        .robust_pluecker;
-    return traceRayFormat(node_format, query_kind, mode, cull, ray);
+    const cull: bvh.BackfaceCull = if (comptime query_kind == .closest) cfg.cull_primary else .none;
+    return switch (node_format) {
+        .bvh2 =&gt; traceBvh2Gpu(
+            query_kind,
+            cfg.mode,
+            cull,
+            cfg.root_idx,
+            cfg.node_count,
+            cfg.tlas_enabled,
+            bvh.default_instance_mask,
+            ray,
+        ),
+        .qbvh8 =&gt; traceQbvh8Gpu(
+            query_kind,
+            cfg.mode,
+            cull,
+            cfg.root_idx,
+            cfg.node_count,
+            cfg.tlas_enabled,
+            bvh.default_instance_mask,
+            ray,
+        ),
+    };
 }</code></pre>
 
             <figure class="demo-embed" data-demo="zimr_raytracer_v2/">
@@ -850,10 +862,10 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
             </p>
 
             <pre><code class="language-zig">writeFeatureRow(database.features, controller.queryInputs(database, input), query);
-database.normalisation.normaliseRow(database.features, query, normalised_query);
-controller.last_search = database.search(normalised_query, .{});
+table.normalisation.normaliseRow(database.features, query, normalised_query);
+controller.last_search = table.search(heap, normalised_query, .{});
 ...
-if (controller.last_search) |found| {
+if (controller.searchNow(database, heap, input)) |found| {
     controller.spawnCursor(database, found.take_frame.take, found.take_frame.frame, false);
 }</code></pre>
 
