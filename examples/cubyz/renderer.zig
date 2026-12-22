@@ -19,12 +19,19 @@ const std = @import("std");
 const z = @import("zimr");
 const zm = @import("zm");
 const voxel = @import("voxel.zig");
+const items = @import("items.zig");
+const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
+const entities_fx = @import("entities_fx.zig");
 const cubyz_compute = @import("cubyz_compute.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
 const chunk_fs_io = @import("cubyz_chunk_opaque_fs_io");
+const chunk_trans_dual_fs_io = @import("cubyz_chunk_trans_dual_fs_io");
+const chunk_trans_alpha_fs_io = @import("cubyz_chunk_trans_alpha_fs_io");
+const entity_vs_io = @import("cubyz_entity_box_vs_io");
+const entity_fs_io = @import("cubyz_entity_box_fs_io");
 const sky_vs_io = @import("cubyz_sky_dome_vs_io");
 const sky_fs_io = @import("cubyz_sky_dome_fs_io");
 const sel_vs_io = @import("cubyz_block_selection_vs_io");
@@ -32,6 +39,10 @@ const sel_fs_io = @import("cubyz_block_selection_fs_io");
 
 const chunk_vs_wgsl = @embedFile("chunk_opaque_vs.wgsl");
 const chunk_fs_wgsl = @embedFile("chunk_opaque_fs.wgsl");
+const chunk_trans_dual_fs_wgsl = @embedFile("chunk_transparent_dual_fs.wgsl");
+const chunk_trans_alpha_fs_wgsl = @embedFile("chunk_transparent_alpha_fs.wgsl");
+const entity_vs_wgsl = @embedFile("entity_box_vs.wgsl");
+const entity_fs_wgsl = @embedFile("entity_box_fs.wgsl");
 const sky_vs_wgsl = @embedFile("sky_dome_vs.wgsl");
 const sky_fs_wgsl = @embedFile("sky_dome_fs.wgsl");
 const sel_vs_wgsl = @embedFile("block_selection_vs.wgsl");
@@ -46,6 +57,8 @@ const Mat = zm.Mat;
 const Vec = zm.Vec;
 const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
+const _f64 = zm._f64;
+const _i32 = zm._i32;
 const clamp01 = zm.clamp01;
 const cosRad = zm.cosRad;
 const cross = zm.cross;
@@ -60,10 +73,11 @@ const sinRad = zm.sinRad;
 const tanRad = zm.tanRad;
 const vec = zm.vec;
 const vec4 = zm.vec4;
-const _i32 = zm._i32;
 
 /// Default GPU face arena capacity: 1,125,000 faces * 8 bytes = 9,000,000 bytes (~8.58 MiB).
 pub const default_face_arena_capacity: u32 = 1_125_000;
+/// Default transparent face arena capacity: 262,144 faces * 8 bytes = 2 MiB for water & glass.
+pub const default_transparent_arena_capacity: u32 = 262_144;
 
 /// Free interval inside `GpuFaceArena` measured in 8-byte `FaceData` elements.
 pub const ArenaSpan = struct {
@@ -548,6 +562,7 @@ pub fn extractFrustumPlanes(view_proj: Mat) [6]Vec {
 const GpuChunkSlot = struct {
     pos: voxel.ChunkPosition = .{ .world_x = 0, .world_y = 0, .world_z = 0, .voxel_size = 1 },
     opaque_span: ArenaSpan = .{ .offset = 0, .count = 0 },
+    transparent_span: ArenaSpan = .{ .offset = 0, .count = 0 },
     bounds: meshing.MeshBounds = .{},
     uploaded_revision: u64 = 0,
     active: bool = false,
@@ -558,9 +573,15 @@ pub const RenderStats = struct {
     resident_gpu_chunks: u32 = 0,
     visible_chunks: u32 = 0,
     drawn_faces: u64 = 0,
+    transparent_faces: u64 = 0,
     arena_used_faces: u32 = 0,
     arena_capacity_faces: u32 = default_face_arena_capacity,
+    transparent_arena_used_faces: u32 = 0,
+    entity_boxes_drawn: u32 = 0,
+    held_boxes_drawn: u32 = 0,
     using_gpu_indirect: bool = false,
+    using_dual_source: bool = false,
+    eye_in_water: bool = false,
 };
 
 /// Self-contained pipeline + shader-module bundle cleaned up explicitly in `deinit`.
@@ -666,6 +687,7 @@ pub const WorldRenderer = struct {
     allocator: Allocator,
     caps: z.wgpu.DeviceCapabilities,
     faces_arena: GpuFaceArena,
+    transparent_arena: GpuFaceArena,
     block_atlas: BlockTextureArray,
 
     chunk_desc_buf: z.wgpu.BufferHandle,
@@ -676,6 +698,20 @@ pub const WorldRenderer = struct {
     chunk_vs_res: z.shader.Resources(chunk_vs_io),
     chunk_fs_res: z.shader.Resources(chunk_fs_io),
     chunk_pipeline: CustomPipeline,
+
+    chunk_trans_vs_res: z.shader.Resources(chunk_vs_io),
+    chunk_trans_dual_fs_res: z.shader.Resources(chunk_trans_dual_fs_io),
+    chunk_trans_alpha_fs_res: z.shader.Resources(chunk_trans_alpha_fs_io),
+    chunk_trans_dual_pipe: CustomPipeline = .{},
+    chunk_trans_alpha_pipe: CustomPipeline,
+
+    entity_world_buf: z.wgpu.BufferHandle,
+    entity_held_buf: z.wgpu.BufferHandle,
+    entity_world_vs_res: z.shader.Resources(entity_vs_io),
+    entity_world_fs_res: z.shader.Resources(entity_fs_io),
+    entity_held_vs_res: z.shader.Resources(entity_vs_io),
+    entity_held_fs_res: z.shader.Resources(entity_fs_io),
+    entity_pipeline: CustomPipeline,
 
     sky_vs_res: z.shader.Resources(sky_vs_io),
     sky_fs_res: z.shader.Resources(sky_fs_io),
@@ -689,11 +725,15 @@ pub const WorldRenderer = struct {
     pos_to_slot: HashMapUnmanaged(voxel.ChunkPosition, u32, voxel.ChunkPosition.HashContext, 80) = .empty,
     active_slot_high_water: u32 = 0,
 
-    // Reusable host-side staging slices for chunk tables (zero per-frame heap allocations).
+    // Reusable host-side staging slices (zero per-frame heap allocations).
     staging_origins: []Vec,
     staging_aabb_min: []Vec,
     staging_aabb_max: []Vec,
     staging_ranges: []u32,
+    staging_trans_order: []u32,
+    staging_trans_dist_sq: []f32,
+    staging_world_boxes: []entities_fx.OrientedBoxInstance,
+    staging_held_boxes: []entities_fx.OrientedBoxInstance,
     last_stats: RenderStats = .{},
 
     pub fn init(
@@ -705,6 +745,9 @@ pub const WorldRenderer = struct {
 
         var faces_arena: GpuFaceArena = try .init(gpa, f.gpu.device, default_face_arena_capacity);
         errdefer faces_arena.deinit();
+
+        var transparent_arena: GpuFaceArena = try .init(gpa, f.gpu.device, default_transparent_arena_capacity);
+        errdefer transparent_arena.deinit();
 
         var block_atlas: BlockTextureArray = .init(f.gpu.device, f.gpu.queue);
         errdefer block_atlas.deinit();
@@ -725,6 +768,22 @@ pub const WorldRenderer = struct {
         });
         errdefer z.wgpu.destroyBuffer(indirect_cmds_buf);
 
+        const world_box_bytes: u64 = @as(u64, entities_fx.max_world_boxes) * @sizeOf(entities_fx.OrientedBoxInstance);
+        const entity_world_buf: z.wgpu.BufferHandle = z.wgpu.createBuffer(f.gpu.device, .{
+            .size = world_box_bytes,
+            .usage = .{ .storage = true, .copy_dst = true },
+            .label = "cubyz_entity_world_boxes",
+        });
+        errdefer z.wgpu.destroyBuffer(entity_world_buf);
+
+        const held_box_bytes: u64 = @as(u64, entities_fx.max_held_boxes) * @sizeOf(entities_fx.OrientedBoxInstance);
+        const entity_held_buf: z.wgpu.BufferHandle = z.wgpu.createBuffer(f.gpu.device, .{
+            .size = held_box_bytes,
+            .usage = .{ .storage = true, .copy_dst = true },
+            .label = "cubyz_entity_held_boxes",
+        });
+        errdefer z.wgpu.destroyBuffer(entity_held_buf);
+
         const slots: []GpuChunkSlot = try gpa.alloc(GpuChunkSlot, max_slots);
         errdefer gpa.free(slots);
         @memset(slots, .{});
@@ -744,6 +803,26 @@ pub const WorldRenderer = struct {
         const staging_ranges: []u32 = try gpa.alloc(u32, max_slots * 4);
         errdefer gpa.free(staging_ranges);
         @memset(staging_ranges, 0);
+
+        const staging_trans_order: []u32 = try gpa.alloc(u32, max_slots);
+        errdefer gpa.free(staging_trans_order);
+        @memset(staging_trans_order, 0);
+
+        const staging_trans_dist_sq: []f32 = try gpa.alloc(f32, max_slots);
+        errdefer gpa.free(staging_trans_dist_sq);
+        @memset(staging_trans_dist_sq, 0.0);
+
+        const staging_world_boxes: []entities_fx.OrientedBoxInstance = try gpa.alloc(
+            entities_fx.OrientedBoxInstance,
+            entities_fx.max_world_boxes,
+        );
+        errdefer gpa.free(staging_world_boxes);
+
+        const staging_held_boxes: []entities_fx.OrientedBoxInstance = try gpa.alloc(
+            entities_fx.OrientedBoxInstance,
+            entities_fx.max_held_boxes,
+        );
+        errdefer gpa.free(staging_held_boxes);
 
         var chunk_vs_res: z.shader.Resources(chunk_vs_io) = try .init(gpa, f.gpu, .{
             .initial_ubo = null,
@@ -771,6 +850,109 @@ pub const WorldRenderer = struct {
             "cubyz_chunk_opaque",
         );
         errdefer chunk_pipeline.deinit();
+
+        var chunk_trans_vs_res: z.shader.Resources(chunk_vs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = null,
+            .faces = .{ .handle = transparent_arena.buffer, .offset = 0, .size = transparent_arena.byteSize() },
+            .chunks = .{ .handle = chunk_desc_buf, .offset = 0, .size = chunk_desc_bytes },
+        });
+        errdefer chunk_trans_vs_res.deinit();
+
+        var chunk_trans_dual_fs_res: z.shader.Resources(chunk_trans_dual_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = null,
+            .block_atlas = block_atlas.wgpu_tex,
+        });
+        errdefer chunk_trans_dual_fs_res.deinit();
+
+        var chunk_trans_alpha_fs_res: z.shader.Resources(chunk_trans_alpha_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = null,
+            .block_atlas = block_atlas.wgpu_tex,
+        });
+        errdefer chunk_trans_alpha_fs_res.deinit();
+
+        var chunk_trans_dual_pipe: CustomPipeline = .{};
+        if (caps.flags.dual_source_blend) {
+            chunk_trans_dual_pipe = try CustomPipeline.init(
+                gpa,
+                f.gpu,
+                chunk_vs_wgsl,
+                chunk_trans_dual_fs_wgsl,
+                .{
+                    chunk_trans_vs_res.bg_layouts[0],
+                    chunk_trans_dual_fs_res.bg_layouts[1],
+                    chunk_trans_dual_fs_res.bg_layouts[2],
+                    .invalid,
+                },
+                3,
+                .dual_source,
+                .less_no_write,
+                .none,
+                "cubyz_chunk_transparent_dual",
+            );
+        }
+        errdefer chunk_trans_dual_pipe.deinit();
+
+        var chunk_trans_alpha_pipe: CustomPipeline = try .init(
+            gpa,
+            f.gpu,
+            chunk_vs_wgsl,
+            chunk_trans_alpha_fs_wgsl,
+            .{
+                chunk_trans_vs_res.bg_layouts[0],
+                chunk_trans_alpha_fs_res.bg_layouts[1],
+                chunk_trans_alpha_fs_res.bg_layouts[2],
+                .invalid,
+            },
+            3,
+            .alpha,
+            .less_no_write,
+            .none,
+            "cubyz_chunk_transparent_alpha",
+        );
+        errdefer chunk_trans_alpha_pipe.deinit();
+
+        var entity_world_vs_res: z.shader.Resources(entity_vs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = null,
+            .boxes = .{ .handle = entity_world_buf, .offset = 0, .size = world_box_bytes },
+        });
+        errdefer entity_world_vs_res.deinit();
+
+        var entity_world_fs_res: z.shader.Resources(entity_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = null,
+            .block_atlas = block_atlas.wgpu_tex,
+        });
+        errdefer entity_world_fs_res.deinit();
+
+        var entity_held_vs_res: z.shader.Resources(entity_vs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = null,
+            .boxes = .{ .handle = entity_held_buf, .offset = 0, .size = held_box_bytes },
+        });
+        errdefer entity_held_vs_res.deinit();
+
+        var entity_held_fs_res: z.shader.Resources(entity_fs_io) = try .init(gpa, f.gpu, .{
+            .initial_ubo = null,
+            .block_atlas = block_atlas.wgpu_tex,
+        });
+        errdefer entity_held_fs_res.deinit();
+
+        var entity_pipeline: CustomPipeline = try .init(
+            gpa,
+            f.gpu,
+            entity_vs_wgsl,
+            entity_fs_wgsl,
+            .{
+                entity_world_vs_res.bg_layouts[0],
+                entity_world_fs_res.bg_layouts[1],
+                entity_world_fs_res.bg_layouts[2],
+                .invalid,
+            },
+            3,
+            .none,
+            .less,
+            .back,
+            "cubyz_entity_boxes",
+        );
+        errdefer entity_pipeline.deinit();
 
         var sky_vs_res: z.shader.Resources(sky_vs_io) = try .init(gpa, f.gpu, .{ .initial_ubo = null });
         errdefer sky_vs_res.deinit();
@@ -814,6 +996,7 @@ pub const WorldRenderer = struct {
             .allocator = gpa,
             .caps = caps,
             .faces_arena = faces_arena,
+            .transparent_arena = transparent_arena,
             .block_atlas = block_atlas,
             .chunk_desc_buf = chunk_desc_buf,
             .indirect_cmds_buf = indirect_cmds_buf,
@@ -822,6 +1005,18 @@ pub const WorldRenderer = struct {
             .chunk_vs_res = chunk_vs_res,
             .chunk_fs_res = chunk_fs_res,
             .chunk_pipeline = chunk_pipeline,
+            .chunk_trans_vs_res = chunk_trans_vs_res,
+            .chunk_trans_dual_fs_res = chunk_trans_dual_fs_res,
+            .chunk_trans_alpha_fs_res = chunk_trans_alpha_fs_res,
+            .chunk_trans_dual_pipe = chunk_trans_dual_pipe,
+            .chunk_trans_alpha_pipe = chunk_trans_alpha_pipe,
+            .entity_world_buf = entity_world_buf,
+            .entity_held_buf = entity_held_buf,
+            .entity_world_vs_res = entity_world_vs_res,
+            .entity_world_fs_res = entity_world_fs_res,
+            .entity_held_vs_res = entity_held_vs_res,
+            .entity_held_fs_res = entity_held_fs_res,
+            .entity_pipeline = entity_pipeline,
             .sky_vs_res = sky_vs_res,
             .sky_fs_res = sky_fs_res,
             .sky_pipeline = sky_pipeline,
@@ -833,9 +1028,13 @@ pub const WorldRenderer = struct {
             .staging_aabb_min = staging_aabb_min,
             .staging_aabb_max = staging_aabb_max,
             .staging_ranges = staging_ranges,
+            .staging_trans_order = staging_trans_order,
+            .staging_trans_dist_sq = staging_trans_dist_sq,
+            .staging_world_boxes = staging_world_boxes,
+            .staging_held_boxes = staging_held_boxes,
         };
         // Initialize compute pipe on CPU by default; if GPU indirect is enabled, bind `indirect_cmds_buf`
-        // after `self` lives at its stable address via `initComputePipe`.
+        // after `self` lives at its stable address via `attachGpuCullPipe`.
         self.cull_pipe = .initCpu();
         return self;
     }
@@ -875,17 +1074,39 @@ pub const WorldRenderer = struct {
         self.sky_pipeline.deinit();
         self.sky_fs_res.deinit();
         self.sky_vs_res.deinit();
+        self.entity_pipeline.deinit();
+        self.entity_held_fs_res.deinit();
+        self.entity_held_vs_res.deinit();
+        self.entity_world_fs_res.deinit();
+        self.entity_world_vs_res.deinit();
+        self.chunk_trans_alpha_pipe.deinit();
+        self.chunk_trans_dual_pipe.deinit();
+        self.chunk_trans_alpha_fs_res.deinit();
+        self.chunk_trans_dual_fs_res.deinit();
+        self.chunk_trans_vs_res.deinit();
         self.chunk_pipeline.deinit();
         self.chunk_fs_res.deinit();
         self.chunk_vs_res.deinit();
 
         self.pos_to_slot.deinit(self.allocator);
+        self.allocator.free(self.staging_held_boxes);
+        self.allocator.free(self.staging_world_boxes);
+        self.allocator.free(self.staging_trans_dist_sq);
+        self.allocator.free(self.staging_trans_order);
         self.allocator.free(self.staging_ranges);
         self.allocator.free(self.staging_aabb_max);
         self.allocator.free(self.staging_aabb_min);
         self.allocator.free(self.staging_origins);
         self.allocator.free(self.slots);
 
+        if (self.entity_held_buf != .invalid) {
+            z.wgpu.destroyBuffer(self.entity_held_buf);
+            self.entity_held_buf = .invalid;
+        }
+        if (self.entity_world_buf != .invalid) {
+            z.wgpu.destroyBuffer(self.entity_world_buf);
+            self.entity_world_buf = .invalid;
+        }
         if (self.indirect_cmds_buf != .invalid) {
             z.wgpu.destroyBuffer(self.indirect_cmds_buf);
             self.indirect_cmds_buf = .invalid;
@@ -895,6 +1116,7 @@ pub const WorldRenderer = struct {
             self.chunk_desc_buf = .invalid;
         }
         self.block_atlas.deinit();
+        self.transparent_arena.deinit();
         self.faces_arena.deinit();
     }
 
@@ -902,6 +1124,7 @@ pub const WorldRenderer = struct {
     pub fn clearChunks(self: *WorldRenderer) void {
         @memset(self.slots, .{});
         self.faces_arena.reset();
+        self.transparent_arena.reset();
         self.pos_to_slot.clearRetainingCapacity();
         self.active_slot_high_water = 0;
         self.last_stats = .{};
@@ -927,7 +1150,7 @@ pub const WorldRenderer = struct {
         return null;
     }
 
-    /// Synchronize dirty CPU meshes from `MeshStorage` into the 9 MiB GPU face arena in one batch.
+    /// Synchronize dirty CPU meshes (both opaque and transparent water/glass passes) into the GPU arenas.
     pub fn syncMeshes(
         self: *WorldRenderer,
         queue: z.wgpu.QueueHandle,
@@ -939,10 +1162,12 @@ pub const WorldRenderer = struct {
             const pos: voxel.ChunkPosition = entry.key_ptr.*;
             const cpu_mesh: *const meshing.ChunkMeshEntry = entry.value_ptr.*;
             const maybe_slot: ?u32 = self.pos_to_slot.get(pos);
+            const has_any_faces: bool = cpu_mesh.opaque_faces.items.len > 0 or
+                cpu_mesh.transparent_faces.items.len > 0;
             const needs_upload: bool = if (maybe_slot) |sidx|
                 self.slots[sidx].uploaded_revision != cpu_mesh.revision
             else
-                cpu_mesh.opaque_faces.items.len > 0;
+                has_any_faces;
 
             if (!needs_upload) {
                 continue;
@@ -958,12 +1183,23 @@ pub const WorldRenderer = struct {
                 try self.faces_arena.free(slot.opaque_span);
                 slot.opaque_span = .{ .offset = 0, .count = 0 };
             }
+            if (slot.transparent_span.count > 0) {
+                try self.transparent_arena.free(slot.transparent_span);
+                slot.transparent_span = .{ .offset = 0, .count = 0 };
+            }
 
-            const face_count: u32 = @intCast(cpu_mesh.opaque_faces.items.len);
-            if (face_count > 0) {
-                if (self.faces_arena.alloc(face_count)) |span| {
+            const opaque_count: u32 = @intCast(cpu_mesh.opaque_faces.items.len);
+            if (opaque_count > 0) {
+                if (self.faces_arena.alloc(opaque_count)) |span| {
                     self.faces_arena.uploadFaces(queue, span, cpu_mesh.opaque_faces.items);
                     slot.opaque_span = span;
+                }
+            }
+            const trans_count: u32 = @intCast(cpu_mesh.transparent_faces.items.len);
+            if (trans_count > 0) {
+                if (self.transparent_arena.alloc(trans_count)) |span| {
+                    self.transparent_arena.uploadFaces(queue, span, cpu_mesh.transparent_faces.items);
+                    slot.transparent_span = span;
                 }
             }
             slot.bounds = cpu_mesh.bounds;
@@ -974,13 +1210,16 @@ pub const WorldRenderer = struct {
         }
     }
 
-    /// Render the full 3D scene (sky dome -> frustum-culled opaque chunks -> block outline)
-    /// inside `f.gl`'s active render pass, bracketing pipeline/bind-group state cleanly so 2D UI
-    /// draws directly over the 3D viewport afterward.
+    /// Render the full 3D scene (sky dome -> frustum-culled opaque chunks -> 3D world entities ->
+    /// dual-source/alpha water & glass -> targeted block outline -> depth-sliced first-person held
+    /// tool/block) cleanly inside `f.gl`'s active render pass.
     pub fn renderWorld(
         self: *WorldRenderer,
         f: *z.Frame,
+        world: *const world_sim.ServerWorld,
         phys_world: *const physics.VoxelPhysicsWorld,
+        fx: *const entities_fx.WorldFxState,
+        held_stack: items.ItemStack,
         target_block: ?physics.BlockRayTarget,
         day_phase: f32,
         fov_degrees: f32,
@@ -1006,37 +1245,66 @@ pub const WorldRenderer = struct {
         const planes: [6]Vec = extractFrustumPlanes(view_proj);
         const atmo: AtmospherePalette = evaluateAtmosphere(day_phase);
 
-        // 1. Update per-chunk floating-origin-relative descriptors & cull inputs.
-        const count: u32 = self.active_slot_high_water;
+        // Detect whether the camera eye is currently submerged inside a fluid voxel.
         const fo: [3]i32 = phys_world.floating_origin;
+        const eye_wx: i32 = @floor(_f64(fo[0]) + _f64(eye3[0]));
+        const eye_wy: i32 = @floor(_f64(fo[1]) + _f64(eye3[1]));
+        const eye_wz: i32 = @floor(_f64(fo[2]) + _f64(eye3[2]));
+        const eye_blk: voxel.Block = world.getLoadedBlock(eye_wx, eye_wy, eye_wz) orelse voxel.Block.air;
+        const eye_in_water: bool = world.block_registry.blockSpec(eye_blk.typ).is_fluid;
+
+        // 1. Update per-chunk floating-origin-relative descriptors, cull inputs, and transparent sort list.
+        const count: u32 = self.active_slot_high_water;
         var resident: u32 = 0;
+        var trans_list_len: usize = 0;
         var i: u32 = 0;
         while (i < count) : (i += 1) {
             const slot: GpuChunkSlot = self.slots[i];
             const base: usize = @as(usize, i) * 4;
-            if (slot.active and slot.opaque_span.count > 0 and slot.bounds.has_geometry) {
+            const has_opaque: bool = slot.active and slot.opaque_span.count > 0 and slot.bounds.has_geometry;
+            const has_trans: bool = slot.active and slot.transparent_span.count > 0;
+            if (has_opaque or has_trans) {
                 resident += 1;
                 const ox: f32 = _f32(slot.pos.world_x - fo[0]);
                 const oy: f32 = _f32(slot.pos.world_y - fo[1]);
                 const oz: f32 = _f32(slot.pos.world_z - fo[2]);
                 const scale: f32 = _f32(slot.pos.voxel_size);
                 self.staging_origins[i] = vec4(ox, oy, oz, scale);
-                self.staging_aabb_min[i] = vec4(
-                    ox + slot.bounds.min_local[0],
-                    oy + slot.bounds.min_local[1],
-                    oz + slot.bounds.min_local[2],
-                    scale,
-                );
-                self.staging_aabb_max[i] = vec4(
-                    ox + slot.bounds.max_local[0],
-                    oy + slot.bounds.max_local[1],
-                    oz + slot.bounds.max_local[2],
-                    1.0,
-                );
-                self.staging_ranges[base + 0] = slot.opaque_span.count * 6;
-                self.staging_ranges[base + 1] = slot.opaque_span.offset * 6;
-                self.staging_ranges[base + 2] = i;
-                self.staging_ranges[base + 3] = 0;
+
+                if (has_trans) {
+                    const cx: f32 = ox + _f32(voxel.chunk_size) * 0.5 * scale - eye3[0];
+                    const cy: f32 = oy + _f32(voxel.chunk_size) * 0.5 * scale - eye3[1];
+                    const cz: f32 = oz + _f32(voxel.chunk_size) * 0.5 * scale - eye3[2];
+                    self.staging_trans_order[trans_list_len] = i;
+                    self.staging_trans_dist_sq[trans_list_len] = cx * cx + cy * cy + cz * cz;
+                    trans_list_len += 1;
+                }
+
+                if (has_opaque) {
+                    self.staging_aabb_min[i] = vec4(
+                        ox + slot.bounds.min_local[0],
+                        oy + slot.bounds.min_local[1],
+                        oz + slot.bounds.min_local[2],
+                        scale,
+                    );
+                    self.staging_aabb_max[i] = vec4(
+                        ox + slot.bounds.max_local[0],
+                        oy + slot.bounds.max_local[1],
+                        oz + slot.bounds.max_local[2],
+                        1.0,
+                    );
+                    self.staging_ranges[base + 0] = slot.opaque_span.count * 6;
+                    self.staging_ranges[base + 1] = slot.opaque_span.offset * 6;
+                    self.staging_ranges[base + 2] = i;
+                    self.staging_ranges[base + 3] = 0;
+                } else {
+                    self.staging_aabb_min[i] = vec4(0.0, 0.0, 0.0, 1.0);
+                    self.staging_aabb_max[i] = vec4(0.0, 0.0, 0.0, 0.0);
+                    self.staging_ranges[base + 0] = 0;
+                    self.staging_ranges[base + 1] = 0;
+                    self.staging_ranges[base + 2] = i;
+                    self.staging_ranges[base + 3] = 0;
+                }
             } else {
                 self.staging_origins[i] = vec4(0.0, 0.0, 0.0, 1.0);
                 self.staging_aabb_min[i] = vec4(0.0, 0.0, 0.0, 1.0);
@@ -1048,9 +1316,24 @@ pub const WorldRenderer = struct {
             }
         }
 
+        // Back-to-front insertion sort for transparent chunks (water + glass).
+        var sort_i: usize = 1;
+        while (sort_i < trans_list_len) : (sort_i += 1) {
+            const key_slot: u32 = self.staging_trans_order[sort_i];
+            const key_dist: f32 = self.staging_trans_dist_sq[sort_i];
+            var j: usize = sort_i;
+            while (j > 0 and self.staging_trans_dist_sq[j - 1] < key_dist) : (j -= 1) {
+                self.staging_trans_order[j] = self.staging_trans_order[j - 1];
+                self.staging_trans_dist_sq[j] = self.staging_trans_dist_sq[j - 1];
+            }
+            self.staging_trans_order[j] = key_slot;
+            self.staging_trans_dist_sq[j] = key_dist;
+        }
+
         // 2. Dispatch frustum culling (GPU compute -> indirect buffer OR identical CPU twin).
         var visible_chunks: u32 = 0;
         var drawn_faces: u64 = 0;
+        var transparent_faces: u64 = 0;
         const use_gpu_indirect: bool = self.cull_pipe.backend == .gpu and count > 0;
         if (count > 0) {
             z.wgpu.queueWriteBuffer(
@@ -1096,9 +1379,56 @@ pub const WorldRenderer = struct {
             self.cull_pipe.run("buildChunkIndirectDraws", count);
         }
 
-        // 3. Push uniform buffers for sky, chunks, and block highlight.
-        const fog_end: f32 = @max(render_distance_chunks * _f32(voxel.chunk_size) * 0.95, 72.0);
-        const fog_start: f32 = fog_end * 0.42;
+        // 3. Build and upload 3D world entities + first-person held-item boxes.
+        const world_box_count: u32 = fx.buildWorldBoxInstances(world, fo, self.staging_world_boxes);
+        if (world_box_count > 0) {
+            z.wgpu.queueWriteBuffer(
+                f.gpu.queue,
+                self.entity_world_buf,
+                0,
+                sliceAsBytes(self.staging_world_boxes[0..world_box_count]),
+            );
+        }
+        const held_box_count: u32 = fx.buildHeldItemInstances(
+            world.block_registry,
+            world.item_registry,
+            held_stack,
+            self.staging_held_boxes,
+        );
+        if (held_box_count > 0) {
+            z.wgpu.queueWriteBuffer(
+                f.gpu.queue,
+                self.entity_held_buf,
+                0,
+                sliceAsBytes(self.staging_held_boxes[0..held_box_count]),
+            );
+        }
+
+        // 4. Push uniform buffers (with underwater Beer-Lambert marine fog override when submerged).
+        const fog_end: f32 = if (eye_in_water)
+            26.0
+        else
+            @max(render_distance_chunks * _f32(voxel.chunk_size) * 0.95, 72.0);
+        const fog_start: f32 = if (eye_in_water) 1.5 else fog_end * 0.42;
+        const underwater_fog: Vec = vec4(
+            0.04 * atmo.day_brightness,
+            0.24 * atmo.day_brightness,
+            0.36 * atmo.day_brightness,
+            1.0,
+        );
+        const active_fog_color: Vec = if (eye_in_water) underwater_fog else atmo.horizon_color;
+        const active_sun_color: Vec = if (eye_in_water)
+            vec4(atmo.sun_color[0] * 0.55, atmo.sun_color[1] * 0.88, atmo.sun_color[2], 1.0)
+        else
+            atmo.sun_color;
+        const active_zenith: Vec = if (eye_in_water)
+            vec4(0.03 * atmo.day_brightness, 0.18 * atmo.day_brightness, 0.30 * atmo.day_brightness, 1.0)
+        else
+            atmo.zenith_color;
+        const active_ground: Vec = if (eye_in_water)
+            vec4(0.02 * atmo.day_brightness, 0.10 * atmo.day_brightness, 0.18 * atmo.day_brightness, 1.0)
+        else
+            atmo.ground_color;
 
         self.sky_vs_res.writeUbo(.{
             .cam_forward_tan = vec4(fwd[0], fwd[1], fwd[2], tanRad(fovy * 0.5)),
@@ -1107,9 +1437,9 @@ pub const WorldRenderer = struct {
         });
         self.sky_fs_res.writeUbo(.{
             .sun_dir = atmo.sun_dir,
-            .zenith_color = atmo.zenith_color,
-            .horizon_color = atmo.horizon_color,
-            .ground_color = atmo.ground_color,
+            .zenith_color = active_zenith,
+            .horizon_color = active_fog_color,
+            .ground_color = active_ground,
             .params = vec4(f.time.time, atmo.day_brightness, atmo.sunset_amount, 0.0),
         });
 
@@ -1119,12 +1449,77 @@ pub const WorldRenderer = struct {
         });
         self.chunk_fs_res.writeUbo(.{
             .sun_dir = atmo.sun_dir,
-            .sun_color = atmo.sun_color,
+            .sun_color = active_sun_color,
             .sky_ambient = atmo.sky_ambient,
-            .fog_color = atmo.horizon_color,
+            .fog_color = active_fog_color,
             .camera_pos = vec4(eye3[0], eye3[1], eye3[2], 0.0),
             .params = vec4(fog_start, fog_end, atmo.day_brightness, f.time.time),
         });
+
+        const use_dual_source: bool = self.caps.flags.dual_source_blend and
+            self.chunk_trans_dual_pipe.handle != .invalid;
+        if (trans_list_len > 0) {
+            self.chunk_trans_vs_res.writeUbo(.{
+                .view_proj = view_proj,
+                .camera_pos = vec4(eye3[0], eye3[1], eye3[2], 0.0),
+            });
+            const water_flag: f32 = if (eye_in_water) 1.0 else 0.0;
+            if (use_dual_source) {
+                self.chunk_trans_dual_fs_res.writeUbo(.{
+                    .sun_dir = atmo.sun_dir,
+                    .sun_color = active_sun_color,
+                    .sky_ambient = atmo.sky_ambient,
+                    .fog_color = active_fog_color,
+                    .camera_pos = vec4(eye3[0], eye3[1], eye3[2], 0.0),
+                    .params = vec4(fog_start, fog_end, atmo.day_brightness, f.time.time),
+                    .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
+                });
+            } else {
+                self.chunk_trans_alpha_fs_res.writeUbo(.{
+                    .sun_dir = atmo.sun_dir,
+                    .sun_color = active_sun_color,
+                    .sky_ambient = atmo.sky_ambient,
+                    .fog_color = active_fog_color,
+                    .camera_pos = vec4(eye3[0], eye3[1], eye3[2], 0.0),
+                    .params = vec4(fog_start, fog_end, atmo.day_brightness, f.time.time),
+                    .water_state = vec4(water_flag, 0.0, 0.0, 0.0),
+                });
+            }
+        }
+
+        if (world_box_count > 0) {
+            self.entity_world_vs_res.writeUbo(.{
+                .view_proj = view_proj,
+                .camera_pos = vec4(eye3[0], eye3[1], eye3[2], 0.0),
+            });
+            self.entity_world_fs_res.writeUbo(.{
+                .sun_dir = atmo.sun_dir,
+                .sun_color = active_sun_color,
+                .sky_ambient = atmo.sky_ambient,
+                .fog_color = active_fog_color,
+                .camera_pos = vec4(eye3[0], eye3[1], eye3[2], 0.0),
+                .params = vec4(fog_start, fog_end, atmo.day_brightness, 1.0),
+            });
+        }
+
+        if (held_box_count > 0) {
+            const held_view: Mat = lookAtRh(vec(0.0, 0.0, 0.0), vec(0.0, 1.0, 0.0), world_up);
+            const held_proj: Mat = perspectiveFovRh(65.0 * (pi / 180.0), aspect, 0.05, 8.0);
+            const held_vp: Mat = mulMat(held_proj, held_view);
+            const held_sun: Vec = normalize3(vec(-0.36, -0.44, 0.82));
+            self.entity_held_vs_res.writeUbo(.{
+                .view_proj = held_vp,
+                .camera_pos = vec4(0.0, 0.0, 0.0, 0.0),
+            });
+            self.entity_held_fs_res.writeUbo(.{
+                .sun_dir = vec4(held_sun[0], held_sun[1], held_sun[2], 0.0),
+                .sun_color = active_sun_color,
+                .sky_ambient = atmo.sky_ambient,
+                .fog_color = active_fog_color,
+                .camera_pos = vec4(0.0, 0.0, 0.0, 0.0),
+                .params = vec4(10.0, 20.0, @max(atmo.day_brightness, 0.55), 0.0),
+            });
+        }
 
         if (target_block) |tb| {
             const bx: f32 = _f32(tb.hit_block[0] - fo[0]);
@@ -1140,18 +1535,18 @@ pub const WorldRenderer = struct {
             });
         }
 
-        // 4. Record 3D passes cleanly inside `f.gl`'s render pass.
+        // 5. Record 3D passes cleanly inside `f.gl`'s render pass.
         const ps: *z.PassState = f.gl.pass;
         f.gl.flushBeforeMaterialSwap();
 
-        // 4a. Sky dome (always passes depth test, writes no depth).
+        // 5a. Sky dome (always passes depth test, writes no depth).
         z.WgpuBackend.setPipelineHandle(ps, self.sky_pipeline.handle);
         z.WgpuBackend.invalidateBindGroups(ps);
         self.sky_vs_res.bind(ps);
         self.sky_fs_res.bind(ps);
         z.wgpu.render_pass.draw(ps.pass, .{ .vertex_count = 3, .instance_count = 1 });
 
-        // 4b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled).
+        // 5b. Opaque voxel terrain chunks (vertex-pulled, depth-tested, back-face culled).
         if (count > 0) {
             z.WgpuBackend.setPipelineHandle(ps, self.chunk_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(ps);
@@ -1191,7 +1586,48 @@ pub const WorldRenderer = struct {
             }
         }
 
-        // 4c. Targeted block highlight outline (`less_equal_no_write`, alpha blended).
+        // 5c. 3D world entities (articulated mobs, spinning drops, voxel break particles, 3D signs).
+        if (world_box_count > 0) {
+            z.WgpuBackend.setPipelineHandle(ps, self.entity_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(ps);
+            self.entity_world_vs_res.bind(ps);
+            self.entity_world_fs_res.bind(ps);
+            z.wgpu.render_pass.draw(ps.pass, .{
+                .vertex_count = 36,
+                .instance_count = world_box_count,
+            });
+        }
+
+        // 5d. Transparent voxel chunks (dual-source Beer-Lambert water & tinted glass, back-to-front).
+        if (trans_list_len > 0) {
+            if (use_dual_source) {
+                z.WgpuBackend.setPipelineHandle(ps, self.chunk_trans_dual_pipe.handle);
+                z.WgpuBackend.invalidateBindGroups(ps);
+                self.chunk_trans_vs_res.bind(ps);
+                self.chunk_trans_dual_fs_res.bind(ps);
+            } else {
+                z.WgpuBackend.setPipelineHandle(ps, self.chunk_trans_alpha_pipe.handle);
+                z.WgpuBackend.invalidateBindGroups(ps);
+                self.chunk_trans_vs_res.bind(ps);
+                self.chunk_trans_alpha_fs_res.bind(ps);
+            }
+            var ti: usize = 0;
+            while (ti < trans_list_len) : (ti += 1) {
+                const si: u32 = self.staging_trans_order[ti];
+                const slot: GpuChunkSlot = self.slots[si];
+                if (slot.active and slot.transparent_span.count > 0) {
+                    z.wgpu.render_pass.draw(ps.pass, .{
+                        .vertex_count = slot.transparent_span.count * 6,
+                        .instance_count = 1,
+                        .first_vertex = slot.transparent_span.offset * 6,
+                        .first_instance = si,
+                    });
+                    transparent_faces += slot.transparent_span.count;
+                }
+            }
+        }
+
+        // 5e. Targeted block highlight outline (`less_equal_no_write`, alpha blended).
         if (target_block != null) {
             z.WgpuBackend.setPipelineHandle(ps, self.sel_pipeline.handle);
             z.WgpuBackend.invalidateBindGroups(ps);
@@ -1200,7 +1636,23 @@ pub const WorldRenderer = struct {
             z.wgpu.render_pass.draw(ps.pass, .{ .vertex_count = 36, .instance_count = 1 });
         }
 
-        // 5. Restore 2D batch pipeline & bind groups for HUD/UI rendering on top.
+        // 5f. First-person held tool/block inside `0.0..0.001` depth-sliced viewport (zero terrain clip).
+        if (held_box_count > 0) {
+            const vp_w: f32 = if (f.gpu.depth_width > 0) _f32(f.gpu.depth_width) else sw;
+            const vp_h: f32 = if (f.gpu.depth_height > 0) _f32(f.gpu.depth_height) else sh;
+            z.wgpu.render_pass.setViewport(ps.pass, 0.0, 0.0, vp_w, vp_h, 0.0, 0.001);
+            z.WgpuBackend.setPipelineHandle(ps, self.entity_pipeline.handle);
+            z.WgpuBackend.invalidateBindGroups(ps);
+            self.entity_held_vs_res.bind(ps);
+            self.entity_held_fs_res.bind(ps);
+            z.wgpu.render_pass.draw(ps.pass, .{
+                .vertex_count = 36,
+                .instance_count = held_box_count,
+            });
+            z.wgpu.render_pass.setViewport(ps.pass, 0.0, 0.0, vp_w, vp_h, 0.0, 1.0);
+        }
+
+        // 6. Restore 2D batch pipeline & bind groups for HUD/UI rendering on top.
         z.WgpuBackend.invalidateBindGroups(ps);
         f.gl.renderer().bindForPass(ps);
 
@@ -1208,9 +1660,15 @@ pub const WorldRenderer = struct {
             .resident_gpu_chunks = resident,
             .visible_chunks = visible_chunks,
             .drawn_faces = drawn_faces,
+            .transparent_faces = transparent_faces,
             .arena_used_faces = self.faces_arena.used_faces,
             .arena_capacity_faces = self.faces_arena.capacity_faces,
+            .transparent_arena_used_faces = self.transparent_arena.used_faces,
+            .entity_boxes_drawn = world_box_count,
+            .held_boxes_drawn = held_box_count,
             .using_gpu_indirect = use_gpu_indirect,
+            .using_dual_source = use_dual_source,
+            .eye_in_water = eye_in_water,
         };
     }
 };

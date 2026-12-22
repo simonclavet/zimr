@@ -21,6 +21,7 @@ pub const world_sim = @import("world_sim.zig");
 pub const net_protocol = @import("net_protocol.zig");
 pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
+pub const entities_fx = @import("entities_fx.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 
 const Allocator = std.mem.Allocator;
@@ -438,6 +439,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const Vec2 = zm.Vec2;
     const _f64 = zm._f64;
     const clamp = zm.clamp;
+    const sqrt = zm.sqrt;
 
     pub const AppState = struct {
         gpa: Allocator,
@@ -446,6 +448,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         skin_atlas: game_ui.UiSkinAtlas,
         menu_bg_shader: z.shader.LoadedShader(menu_bg_io),
         world_renderer: renderer.WorldRenderer,
+        fx: entities_fx.WorldFxState,
         ui_state: game_ui.UiState,
         caps: z.wgpu.DeviceCapabilities,
         session: ?ServerSession = null,
@@ -464,6 +467,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     };
 
     fn tearDownActiveWorld(s: *AppState) void {
+        s.fx.clear();
         if (s.phys_world) |*pw| {
             pw.deinit();
             s.phys_world = null;
@@ -484,6 +488,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
     fn deinitState(gpa: Allocator, s: *AppState) void {
         tearDownActiveWorld(s);
+        s.fx.deinit();
         s.world_renderer.deinit();
         s.menu_bg_shader.deinit();
         s.skin_atlas.deinit();
@@ -547,6 +552,96 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 }
             }
         }
+    }
+
+    /// Carve a small crystal-clear alpine spring pond, a tinted-glass lantern pavilion with a warm
+    /// torch, and a 3D wooden signpost just ahead of spawn so water, glass, and lighting shine at once.
+    fn buildSpawnShowcase(
+        active: *ServerSession,
+        spawn_xy: [2]i32,
+        spawn_z: i32,
+    ) void {
+        const b: voxel.BuiltInBlocks = active.assets.blocks.built_ins;
+        const setBlk = struct {
+            fn put(
+                sess: *ServerSession,
+                wx: i32,
+                wy: i32,
+                wz: i32,
+                typ: u16,
+            ) void {
+                sess.world.setBlock(&sess.vfs, wx, wy, wz, .{ .typ = typ, .data = 0 }) catch |err| {
+                    std.log.warn("cubyz showcase setBlock failed: {s}", .{@errorName(err)});
+                };
+            }
+        }.put;
+
+        // 1. Stone-rimmed alpine spring pond (5x5x2) with sand floor & shimmering dual-source water.
+        const pond_cx: i32 = spawn_xy[0] - 2;
+        const pond_cy: i32 = spawn_xy[1] + 9;
+        const pond_surf: i32 = @floor(entities_fx.findGroundSurfaceZ(&active.world, pond_cx, pond_cy, spawn_z));
+        const pond_top: i32 = pond_surf - 1;
+        var py: i32 = -3;
+        while (py <= 3) : (py += 1) {
+            var px: i32 = -3;
+            while (px <= 3) : (px += 1) {
+                const wx: i32 = pond_cx + px;
+                const wy: i32 = pond_cy + py;
+                const is_rim: bool = @abs(px) == 3 or @abs(py) == 3;
+                if (is_rim) {
+                    setBlk(active, wx, wy, pond_top, b.cobblestone);
+                    setBlk(active, wx, wy, pond_top + 1, b.air);
+                    setBlk(active, wx, wy, pond_top + 2, b.air);
+                } else {
+                    setBlk(active, wx, wy, pond_top - 2, b.sand);
+                    setBlk(active, wx, wy, pond_top - 1, b.water);
+                    setBlk(active, wx, wy, pond_top, b.water);
+                    setBlk(active, wx, wy, pond_top + 1, b.air);
+                    setBlk(active, wx, wy, pond_top + 2, b.air);
+                    setBlk(active, wx, wy, pond_top + 3, b.air);
+                }
+            }
+        }
+
+        // 2. Small tinted-glass lantern pavilion right beside the spring with a glowing warm torch.
+        const pav_cx: i32 = spawn_xy[0] + 4;
+        const pav_cy: i32 = spawn_xy[1] + 10;
+        const pav_surf: i32 = @floor(entities_fx.findGroundSurfaceZ(&active.world, pav_cx, pav_cy, spawn_z));
+        const pav_floor: i32 = pav_surf - 1;
+        var gy: i32 = -1;
+        while (gy <= 1) : (gy += 1) {
+            var gx: i32 = -1;
+            while (gx <= 1) : (gx += 1) {
+                const wx: i32 = pav_cx + gx;
+                const wy: i32 = pav_cy + gy;
+                setBlk(active, wx, wy, pav_floor, b.oak_planks);
+                setBlk(active, wx, wy, pav_floor + 4, b.oak_planks);
+                const is_corner: bool = @abs(gx) == 1 and @abs(gy) == 1;
+                const is_wall: bool = @abs(gx) == 1 or @abs(gy) == 1;
+                var gz: i32 = 1;
+                while (gz <= 3) : (gz += 1) {
+                    if (is_corner) {
+                        setBlk(active, wx, wy, pav_floor + gz, b.oak_log);
+                    } else if (is_wall and gz >= 2) {
+                        setBlk(active, wx, wy, pav_floor + gz, b.glass);
+                    } else if (is_wall and gz == 1) {
+                        setBlk(active, wx, wy, pav_floor + gz, b.cobblestone);
+                    } else {
+                        setBlk(active, wx, wy, pav_floor + gz, b.air);
+                    }
+                }
+            }
+        }
+        setBlk(active, pav_cx, pav_cy, pav_floor + 1, b.torch);
+        setBlk(active, pav_cx, pav_cy - 1, pav_floor + 1, b.air);
+
+        // 3. 3D wooden signpost greeting the player beside the spring.
+        const sign_x: i32 = spawn_xy[0] - 4;
+        const sign_y: i32 = spawn_xy[1] + 5;
+        const sign_z: i32 = @floor(entities_fx.findGroundSurfaceZ(&active.world, sign_x, sign_y, spawn_z));
+        active.world.block_entities.putSign(.{ sign_x, sign_y, sign_z }, "Cubyz Alpine Spring") catch |err| {
+            std.log.warn("cubyz showcase putSign failed: {s}", .{@errorName(err)});
+        };
     }
 
     /// Lazily stream up to `max_new_chunks` missing chunks around the player's current chunk so
@@ -632,6 +727,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const spawn_cz: i32 = @divFloor(col_z, voxel.chunk_size);
         const initial_radius: i32 = if (comptime z.host.kind == .headless) 2 else 2;
         generateSpawnRing(&new_session, spawn_cx, spawn_cy, spawn_cz, initial_radius);
+        buildSpawnShowcase(&new_session, dry_xy, col_z);
         summary.chunks_generated = new_session.world.total_chunks_generated;
 
         var meshes: meshing.MeshStorage = meshing.MeshStorage.init(s.gpa) catch {
@@ -650,9 +746,17 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         s.phys_world = physics.VoxelPhysicsWorld.init(s.gpa, active_world, spawn_pos) catch null;
         if (s.phys_world) |*pw| {
             pw.bindQueryPointers(active_world);
-            // Pitch slightly downward so the spawn panorama frames terrain, trees, and horizon immediately.
-            pw.pitch_rad = -0.18;
+            // Pitch slightly downward so the spawn panorama frames pond, pavilion, wildlife, and hills.
+            pw.pitch_rad = -0.22;
         }
+        s.fx.populateSpawnScene(
+            active_world,
+            &s.session.?.assets.items_reg,
+            dry_xy,
+            col_z,
+        ) catch |err| {
+            std.log.warn("cubyz populateSpawnScene failed: {s}", .{@errorName(err)});
+        };
         s.world_renderer.syncMeshes(f.gpu.queue, &s.mesh_storage.?) catch |err| {
             std.log.warn("cubyz initial mesh sync failed: {s}", .{@errorName(err)});
         };
@@ -719,24 +823,31 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         s.ui_state.pushToast(msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
     }
 
-    fn selectedHotbarBlock(s: *const AppState, active: *ServerSession) ?voxel.Block {
+    fn selectedHotbarStack(s: *const AppState, active: *ServerSession) items.ItemStack {
         if (active.world.players.items.len == 0) {
-            return .{ .typ = active.assets.blocks.built_ins.cobblestone, .data = 0 };
+            return items.ItemStack.empty;
         }
         const player: world_sim.PlayerRecord = active.world.players.items[0];
         if (active.world.inventories.get(player.inventory_id)) |inv| {
             const slot_idx: usize = @min(s.ui_state.selected_hotbar_slot, 8);
-            const stack: items.ItemStack = inv.slots[slot_idx];
-            if (!stack.isEmpty()) {
-                switch (stack.payload) {
-                    .base_item => |item_id| {
-                        const spec: items.BaseItemSpec = active.assets.items_reg.specOf(item_id);
-                        if (spec.placed_block_type) |block_type| {
-                            return .{ .typ = block_type, .data = 0 };
-                        }
-                    },
-                    else => {},
-                }
+            if (slot_idx < inv.slots.len) {
+                return inv.slots[slot_idx];
+            }
+        }
+        return items.ItemStack.empty;
+    }
+
+    fn selectedHotbarBlock(s: *const AppState, active: *ServerSession) ?voxel.Block {
+        const stack: items.ItemStack = selectedHotbarStack(s, active);
+        if (!stack.isEmpty()) {
+            switch (stack.payload) {
+                .base_item => |item_id| {
+                    const spec: items.BaseItemSpec = active.assets.items_reg.specOf(item_id);
+                    if (spec.placed_block_type) |block_type| {
+                        return .{ .typ = block_type, .data = 0 };
+                    }
+                },
+                else => {},
             }
         }
         return .{ .typ = active.assets.blocks.built_ins.cobblestone, .data = 0 };
@@ -819,13 +930,23 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         // Keep authoritative ServerWorld player position synchronized with physics body.
         const wpos: [3]f64 = pw.worldPositionF64();
+        var player_inv: ?*items.Inventory = null;
         if (active.world.players.items.len > 0) {
             active.world.players.items[0].position = .{
                 @floatCast(wpos[0]),
                 @floatCast(wpos[1]),
                 @floatCast(wpos[2]),
             };
+            player_inv = active.world.inventories.get(active.world.players.items[0].inventory_id);
         }
+
+        // Advance articulated mobs, spinning dropped items, break particles, and viewmodel bob/swing.
+        const horiz_speed: f32 = sqrt(
+            pw.player.linear_velocity[0] * pw.player.linear_velocity[0] +
+                pw.player.linear_velocity[1] * pw.player.linear_velocity[1],
+        );
+        const grounded: bool = pw.player.ground_state == .on_ground;
+        s.fx.step(&active.world, &active.assets.items_reg, wpos, horiz_speed, grounded, player_inv, dt);
 
         // 3D DDA block raycast along camera view ray.
         s.target_block = pw.pickTargetBlock(&active.world, 6.5);
@@ -834,6 +955,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (playing and pointer_locked) {
             if (s.target_block) |tb| {
                 if (z.isMouseButtonPressed(f.input, .left)) {
+                    s.fx.triggerSwing();
                     const hx: i32 = tb.hit_block[0];
                     const hy: i32 = tb.hit_block[1];
                     const hz: i32 = tb.hit_block[2];
@@ -846,8 +968,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         meshes.rebuildAroundWorldBlock(&active.world, hx, hy, hz) catch |err| {
                             std.log.warn("cubyz remesh after break failed: {s}", .{@errorName(err)});
                         };
+                        s.fx.spawnBlockBreakBurst(&active.assets.blocks, hx, hy, hz, hit_blk.typ, 14) catch |err| {
+                            std.log.warn("cubyz break particles failed: {s}", .{@errorName(err)});
+                        };
+                        s.fx.spawnDroppedBlock(&active.assets.items_reg, hx, hy, hz, hit_blk.typ) catch |err| {
+                            std.log.warn("cubyz drop spawn failed: {s}", .{@errorName(err)});
+                        };
                     }
                 } else if (z.isMouseButtonPressed(f.input, .right)) {
+                    s.fx.triggerSwing();
                     const px_b: i32 = tb.place_block[0];
                     const py_b: i32 = tb.place_block[1];
                     const pz_b: i32 = tb.place_block[2];
@@ -859,6 +988,16 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                             };
                             meshes.rebuildAroundWorldBlock(&active.world, px_b, py_b, pz_b) catch |err| {
                                 std.log.warn("cubyz remesh after place failed: {s}", .{@errorName(err)});
+                            };
+                            s.fx.spawnBlockBreakBurst(
+                                &active.assets.blocks,
+                                px_b,
+                                py_b,
+                                pz_b,
+                                place_blk.typ,
+                                6,
+                            ) catch |err| {
+                                std.log.warn("cubyz place puff failed: {s}", .{@errorName(err)});
                             };
                         }
                     }
@@ -911,6 +1050,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .skin_atlas = skin_atlas,
             .menu_bg_shader = bg_shader,
             .world_renderer = world_renderer,
+            .fx = entities_fx.WorldFxState.init(gpa, 0xC0B7_2026),
             .ui_state = game_ui.UiState.initDefault(),
             .caps = caps,
         };
@@ -932,7 +1072,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         // In headless Vulkan verification (`zbuild cubyz-headless`), exercise 10 frames of title UI
         // and then auto-launch world 0 so all 3D shaders, texture arrays, indirect compute culling,
-        // and `zimrphysics` player steps run under lavapipe + Vulkan validation layers.
+        // dual-source water/glass, 3D entities, and `zimrphysics` run under Vulkan validation.
         if (comptime z.host.kind == .headless) {
             if (s.frame_counter == 10 and s.session == null) {
                 launchSelectedWorld(f, s, 0);
@@ -966,10 +1106,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         z.clearViewport(f, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
         const has_3d_world: bool = s.session != null and s.phys_world != null;
         if (has_3d_world) {
+            const active: *ServerSession = &s.session.?;
             const pw: *const physics.VoxelPhysicsWorld = &s.phys_world.?;
+            const held_stack: items.ItemStack = selectedHotbarStack(s, active);
             s.world_renderer.renderWorld(
                 f,
+                &active.world,
                 pw,
+                &s.fx,
+                held_stack,
                 s.target_block,
                 s.ui_state.day_phase,
                 s.ui_state.settings.fov_degrees,
@@ -1008,9 +1153,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .resident_gpu_chunks = rstats.resident_gpu_chunks,
             .visible_chunks = rstats.visible_chunks,
             .drawn_faces = rstats.drawn_faces,
+            .transparent_faces = rstats.transparent_faces,
             .arena_used_faces = rstats.arena_used_faces,
             .arena_capacity_faces = rstats.arena_capacity_faces,
+            .transparent_arena_used_faces = rstats.transparent_arena_used_faces,
+            .entity_boxes_drawn = rstats.entity_boxes_drawn,
             .using_gpu_indirect = rstats.using_gpu_indirect,
+            .using_dual_source = rstats.using_dual_source,
+            .eye_in_water = rstats.eye_in_water,
             .pointer_locked = z.isPointerLocked(f.input),
         };
         if (s.session) |*active| {
@@ -1078,6 +1228,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(net_protocol);
     refAllDecls(meshing);
     refAllDecls(physics);
+    refAllDecls(entities_fx);
     refAllDecls(cubyz_compute);
 }
 

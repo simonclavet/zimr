@@ -130,9 +130,14 @@ pub const LiveWorldView = struct {
     resident_gpu_chunks: u32 = 0,
     visible_chunks: u32 = 0,
     drawn_faces: u64 = 0,
+    transparent_faces: u64 = 0,
     arena_used_faces: u32 = 0,
     arena_capacity_faces: u32 = 1_125_000,
+    transparent_arena_used_faces: u32 = 0,
+    entity_boxes_drawn: u32 = 0,
     using_gpu_indirect: bool = false,
+    using_dual_source: bool = false,
+    eye_in_water: bool = false,
     player_world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
     floating_origin: [3]i32 = .{ 0, 0, 0 },
     player_grounded: bool = false,
@@ -1622,7 +1627,7 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
     if (u.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
         .offset = .{ 16, 112 },
-        .size = .{ 480, 232 },
+        .size = .{ 520, 256 },
         .show_background = true,
     })) |h| {
         defer h.close();
@@ -1635,27 +1640,33 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
             state.settings.fov_degrees,
         }) catch "FPS");
         var l2: [128]u8 = undefined;
-        u.richText(bufPrint(&l2, "GPU: layers={d} dual_src={s} indirect={s}", .{
+        u.richText(bufPrint(&l2, "GPU: layers={d} water={s} indirect={s}", .{
             view.caps.max_texture_array_layers,
-            if (view.caps.flags.dual_source_blend) "on" else "off",
+            if (view.using_dual_source) "dual-src" else "alpha",
             if (view.using_gpu_indirect) "gpu-compute" else "cpu-twin",
         }) catch "GPU");
-        var l3: [128]u8 = undefined;
-        u.richText(bufPrint(&l3, "3D: visible={d}/{d} chunks | faces={d} | arena={d}/{d}", .{
+        var l3: [144]u8 = undefined;
+        u.richText(bufPrint(&l3, "3D: visible={d}/{d} | opq={d} trans={d} | boxes={d}", .{
             view.visible_chunks,
             view.resident_gpu_chunks,
             view.drawn_faces,
+            view.transparent_faces,
+            view.entity_boxes_drawn,
+        }) catch "3D");
+        var l3b: [128]u8 = undefined;
+        u.richText(bufPrint(&l3b, "Arenas: opaque={d}/{d} | trans={d}", .{
             view.arena_used_faces,
             view.arena_capacity_faces,
-        }) catch "3D");
+            view.transparent_arena_used_faces,
+        }) catch "Arenas");
         var l4: [128]u8 = undefined;
-        u.richText(bufPrint(&l4, "Origin: ({d}, {d}, {d}) | ground={s} fly={s} water={s}", .{
+        u.richText(bufPrint(&l4, "Origin: ({d}, {d}, {d}) | gnd={s} fly={s} eye_h2o={s}", .{
             view.floating_origin[0],
             view.floating_origin[1],
             view.floating_origin[2],
             if (view.player_grounded) "yes" else "no",
             if (view.player_flying) "yes" else "no",
-            if (view.player_in_water) "yes" else "no",
+            if (view.eye_in_water) "yes" else "no",
         }) catch "Physics");
         if (view.target_block) |tb| {
             var l5: [96]u8 = undefined;
