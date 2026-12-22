@@ -22,9 +22,11 @@
 // A wider policy (1,024), its forward now on every thread. Judged as he is played: dancing free on the order alone,
 // shoved, rising, steered round four turns and a stop at a walk and at a run - and as a tracker. A policy kept at every
 // judgement.
-// THE BARS (written before the run), at the last judgement, of 32 (16 steered):
-//   dance     half or more never fall in 20 s (N15-1, unordered: 11 of 32)
-//   shoved    half or more stay up under 3 m/s while dancing free (N15-1: 0)
+// THE BARS (written before the run), at the last judgement, of 32 (16 steered). In one look from a quarter of the
+// noise, but the rises, which are played in five from all of it:
+//   dance     28 or more never fall in 20 s - and in five looks, half (N15-1, unordered: 11), over 0.05 or more of the
+//             clips' poses (N15-1, unordered: 0.156)
+//   shoved    half or more stay up under 3 m/s while dancing (N15-1, in five looks: 0)
 //   rise      28 or more from lying and from limp falls (N15-1: 29 and 22)
 //   steer     at a walk, 12 of 16 or more never fall in 15 s, at 0.8 m/s or more the way they are sent, facing within
 //             30 degrees of it
@@ -114,7 +116,8 @@
                 .rate_per_second = 0.33,
                 .speed_min = 0.5,
                 .speed_max = 5,
-                .full_hours = 3,
+                // Two hours: in the day's test, over nine minutes, the brake held the top at 4.1 m/s by itself.
+                .full_hours = 2,
                 // Watched as long as a shove takes to put a body down, not the brake's own 2 s: he drifts off his
                 // reference about every 2 s, and a push then says nothing (`brake_counts_falls`).
                 .brake = .{ .come_back_bar = 0.6, .watch_seconds = 1.2 },
