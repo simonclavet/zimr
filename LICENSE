@@ -796,6 +796,18 @@ Upstream copyright and Apache 2.0 notice:
     limitations under the License.
 
 
+### Independent GPLv3 example: `examples/cubyz/`
+
+- **Cubyz** — `examples/cubyz/` is an independent showcase example ported
+  from [PixelGuys/Cubyz](https://github.com/PixelGuys/Cubyz) (pinned
+  upstream commit `6d806b3`), licensed under the **GNU General Public
+  License v3.0** (full text in `examples/cubyz/LICENSE`).
+- `zimr`'s own engine code under `src/` and all other examples remain
+  strictly under the zlib/libpng license above; no GPLv3 code is copied
+  into `src/`, and `build.zig.zon`'s `.paths` excludes `examples/cubyz/`
+  from fetched `zimr` packages.
+
+
 ## Conventions for zimr contributors
 
 When adapting code from another project, add the project to this

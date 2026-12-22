@@ -201,8 +201,8 @@ fn drawShape(
             z.drawTriangle3D(gl, c0, c1, c2, color);
             z.drawTriangle3D(gl, c0, c2, c3, color);
         },
-        // empty = constraint-only placeholder (nothing to draw).
-        .empty => {},
+        // empty / voxel_grid = constraint-only placeholder or externally rendered terrain.
+        .empty, .voxel_grid => {},
     }
 }
 

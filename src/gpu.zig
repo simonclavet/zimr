@@ -35,7 +35,9 @@ pub const StateCombo = bitpack struct(u64) {
     color_format: u8 = @backingInt(wgpu.TextureFormat.rgba8_unorm),
     depth_format: u8 = @backingInt(wgpu.TextureFormat.undefined_),
     sample_count: u4 = 1,
-    _pad: u28 = 0,
+    color_write_mask: u1 = 0,
+    depth_clamp: bool = false,
+    _pad: u26 = 0,
 
     pub fn fromParts(
         topology: wgpu.PrimitiveTopology,
@@ -317,7 +319,7 @@ pub fn encodeBindGroupLayoutEntries(
             .uniform_buffer => |ub| @intCast(ub.min_size),
             .storage_buffer => |sb| @intCast(sb.min_size),
             .sampler => |s| @as(u32, if (s.filtering) 0 else 1),
-            .texture => 0,
+            .texture => |t| @backingInt(t.sample_type),
             .storage_texture => 0,
         };
         try writeU32(gpa, &buf, extra);
@@ -543,6 +545,14 @@ pub fn encodeRenderPipelineDescriptor(
     try writeU32(gpa, &buf, @intCast(desc.extra_color_formats.len));
     for (desc.extra_color_formats) |fmt| {
         try writeU32(gpa, &buf, @backingInt(fmt));
+    }
+
+    // Extended raster/output tail (omitted when both are at their defaults so
+    // existing blobs stay byte-identical; decoders default to all / false).
+    const has_extended_raster: bool = desc.state.color_write_mask != 0 or desc.state.depth_clamp;
+    if (has_extended_raster) {
+        try writeU32(gpa, &buf, desc.state.color_write_mask);
+        try writeU32(gpa, &buf, @intFromBool(desc.state.depth_clamp));
     }
 
     return buf.toOwnedSlice(gpa);
@@ -935,4 +945,74 @@ test "gpu_abi round trip: a render pipeline's layouts, state, depth semantics an
     try expectEqual(@as(u32, 1), decoded.constant_count);
     try expectEqual(@as(usize, 2), decoded.extraColorFormats().len);
     try expectEqual(wgpu.TextureFormat.rgba32_float, decoded.extraColorFormats()[1]);
+    try expectEqual(gpu_abi.ColorWriteMask.all, decoded.color_write_mask);
+    try expect(!decoded.depth_clamp);
+}
+
+test "gpu_abi round trip: texture sample_type, dual_source blend, write_mask=none, depth_clamp, and capabilities" {
+    const gpa: Allocator = testing_allocator;
+
+    // 1. Bind group layout carries TextureSampleType in `extra` for `.texture` entries.
+    const bgl_entries = [_]shader_introspect.BindGroupLayoutEntry{
+        .{
+            .binding = 0,
+            .visibility = .{ .fragment = true },
+            .resource = .{ .texture = .{ .sample_type = .depth, .view_dimension = .d2 } },
+        },
+        .{
+            .binding = 1,
+            .visibility = .{ .fragment = true },
+            .resource = .{ .texture = .{ .sample_type = .uint, .view_dimension = .d2_array } },
+        },
+    };
+    const bgl_blob: []u8 = try encodeBindGroupLayoutEntries(gpa, &bgl_entries);
+    defer gpa.free(bgl_blob);
+    var bgl_room: [4]gpu_abi.BindGroupLayoutEntry = undefined;
+    const bgl_decoded: []gpu_abi.BindGroupLayoutEntry = try gpu_abi.decodeBindGroupLayout(bgl_blob, &bgl_room);
+    try expectEqual(@as(usize, 2), bgl_decoded.len);
+    try expectEqual(@as(u32, @backingInt(gpu_abi.TextureSampleType.depth)), bgl_decoded[0].extra);
+    try expectEqual(gpu_abi.TextureViewDimension.d2_array, bgl_decoded[1].view_dimension);
+    try expectEqual(@as(u32, @backingInt(gpu_abi.TextureSampleType.uint)), bgl_decoded[1].extra);
+
+    // 2. Render pipeline carries dual_source blend, color_write_mask=none, and depth_clamp=true.
+    const pipe_desc: RenderPipelineDescriptor = .{
+        .vs_entry_point = "vs_occ",
+        .fs_entry_point = "fs_occ",
+        .state = .{
+            .blend = @backingInt(wgpu.BlendMode.dual_source),
+            .depth = @backingInt(wgpu.DepthMode.less_no_write),
+            .color_format = @backingInt(wgpu.TextureFormat.rgba8_unorm),
+            .depth_format = @backingInt(wgpu.TextureFormat.depth32_float),
+            .color_write_mask = @backingInt(gpu_abi.ColorWriteMask.none),
+            .depth_clamp = true,
+        },
+    };
+    const pipe_blob: []u8 = try encodeRenderPipelineDescriptor(gpa, pipe_desc);
+    defer gpa.free(pipe_blob);
+    const pipe_decoded: gpu_abi.RenderPipelineDescriptor = try gpu_abi.decodeRenderPipeline(pipe_blob);
+    try expectEqual(wgpu.BlendMode.dual_source, pipe_decoded.blend);
+    try expectEqual(gpu_abi.ColorWriteMask.none, pipe_decoded.color_write_mask);
+    try expect(pipe_decoded.depth_clamp);
+
+    // 3. DeviceCapabilities wire packing preserves 64-bit limits and all feature flags.
+    const caps: gpu_abi.DeviceCapabilities = .{
+        .flags = .{
+            .dual_source_blend = true,
+            .indirect_first_instance = true,
+            .depth_clip_control = true,
+            .multi_draw_indirect = true,
+            .sampler_anisotropy = true,
+        },
+        .max_texture_array_layers = 2048,
+        .max_storage_buffer_binding_size = 512 * 1024 * 1024,
+        .max_buffer_size = 2 * 1024 * 1024 * 1024,
+        .max_sampler_anisotropy = 16,
+    };
+    const restored_caps: gpu_abi.DeviceCapabilities = .fromWords(caps.toWords());
+    try expect(restored_caps.flags.dual_source_blend);
+    try expect(restored_caps.flags.multi_draw_indirect);
+    try expectEqual(@as(u32, 2048), restored_caps.max_texture_array_layers);
+    try expectEqual(@as(u64, 512 * 1024 * 1024), restored_caps.max_storage_buffer_binding_size);
+    try expectEqual(@as(u64, 2 * 1024 * 1024 * 1024), restored_caps.max_buffer_size);
+    try expectEqual(@as(u32, 16), restored_caps.max_sampler_anisotropy);
 }

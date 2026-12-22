@@ -4471,6 +4471,47 @@ fn configureGltfTextured(ctx: AppContext, mod: *Module) void {
     });
 }
 
+/// Cubyz GUI client app: wires its custom shaders under `examples/cubyz/shaders/` and turns on
+/// `cubyz_opts.enable_client` (while `cubyz-server` and `test-cubyz` keep it false and stay zero-C).
+fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
+    const b: *std.Build = ctx.b;
+    const shader_dir: LazyPath = b.path("examples/cubyz/shaders");
+    ctx.addShaderDepFrom(mod, "menu_background_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "chunk_opaque_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "chunk_opaque_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "chunk_transparent_dual_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "chunk_transparent_alpha_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "entity_box_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "entity_box_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "sky_dome_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "sky_dome_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "block_selection_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "block_selection_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_fullscreen_vs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_bloom_bright_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_bloom_blur_fs", shader_dir);
+    ctx.addShaderDepFrom(mod, "hdr_composite_fs", shader_dir);
+    mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
+    mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
+    mod.addImport("cubyz_chunk_opaque_vs_io", ctx.shader_cache.get("chunk_opaque_vs").?.io_mod);
+    mod.addImport("cubyz_chunk_opaque_fs_io", ctx.shader_cache.get("chunk_opaque_fs").?.io_mod);
+    mod.addImport("cubyz_chunk_trans_dual_fs_io", ctx.shader_cache.get("chunk_transparent_dual_fs").?.io_mod);
+    mod.addImport("cubyz_chunk_trans_alpha_fs_io", ctx.shader_cache.get("chunk_transparent_alpha_fs").?.io_mod);
+    mod.addImport("cubyz_entity_box_vs_io", ctx.shader_cache.get("entity_box_vs").?.io_mod);
+    mod.addImport("cubyz_entity_box_fs_io", ctx.shader_cache.get("entity_box_fs").?.io_mod);
+    mod.addImport("cubyz_sky_dome_vs_io", ctx.shader_cache.get("sky_dome_vs").?.io_mod);
+    mod.addImport("cubyz_sky_dome_fs_io", ctx.shader_cache.get("sky_dome_fs").?.io_mod);
+    mod.addImport("cubyz_block_selection_vs_io", ctx.shader_cache.get("block_selection_vs").?.io_mod);
+    mod.addImport("cubyz_block_selection_fs_io", ctx.shader_cache.get("block_selection_fs").?.io_mod);
+    mod.addImport("cubyz_hdr_fullscreen_vs_io", ctx.shader_cache.get("hdr_fullscreen_vs").?.io_mod);
+    mod.addImport("cubyz_hdr_bloom_bright_fs_io", ctx.shader_cache.get("hdr_bloom_bright_fs").?.io_mod);
+    mod.addImport("cubyz_hdr_bloom_blur_fs_io", ctx.shader_cache.get("hdr_bloom_blur_fs").?.io_mod);
+    mod.addImport("cubyz_hdr_composite_fs_io", ctx.shader_cache.get("hdr_composite_fs").?.io_mod);
+    const opts: *Options = b.addOptions();
+    opts.addOption(bool, "enable_client", true);
+    mod.addOptions("cubyz_opts", opts);
+}
+
 // ============================================================================
 // Project: the build of an application that depends on zimr.
 // ============================================================================
@@ -7766,6 +7807,8 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/goban_tutorial.html"), .name = "goban_tutorial.html" },
         // zimr_raytracer_v2: pure-Zig Embree-class GPU compute ray tracer course.
         .{ .source = b.path("src/notes/tutorials/raytracer-v2-tutorial.html"), .name = "raytracer-v2-tutorial.html" },
+        // Cubyz: pure-Zig zero-dependency multiplayer voxel sandbox port.
+        .{ .source = b.path("src/notes/tutorials/cubyz-voxel-tutorial.html"), .name = "cubyz-voxel-tutorial.html" },
         // The per-file atlas, generated as HTML by `zig build files-html`.
         .{ .source = b.path("src/notes/files.html"), .name = "files.html" },
     };
@@ -8670,6 +8713,17 @@ pub fn build(b: *std.Build) void {
             .configure = configureHelmetSw,
         },
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
+        .{
+            .name = "cubyz",
+            .title = "Cubyz - Pure-Zig Multiplayer Voxel Sandbox (zimr)",
+            .shaders = &.{"trivial_vs"},
+            .job_kernels = true,
+            .compute_kernels = &.{.{
+                .basename = "cubyz_compute",
+                .entries = &.{"buildChunkIndirectDraws"},
+            }},
+            .configure = configureCubyzApp,
+        },
         // Own-frame 3D demos: the example IS the exe and drives its own GPU
         // frame; `.own_frame` routes finishWgpuApp (and natively `nativeAppExe`)
         // to root the exe at the demo instead of the shared runner. Same
@@ -10228,6 +10282,7 @@ pub fn build(b: *std.Build) void {
         "src/notes/tutorials/goban_tutorial.html",
         "src/notes/tutorials/zimrnum-tutorial.html",
         "src/notes/tutorials/raytracer-v2-tutorial.html",
+        "src/notes/tutorials/cubyz-voxel-tutorial.html",
     };
     const doc_folds_step: *Step = steps.writes(
         "doc-folds",
@@ -10651,6 +10706,168 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .quick_tests },
         );
         goban_test_step.dependOn(&goban_test_run.step);
+    }
+
+    // test-cubyz: Stage C0+ unit tests for the zero-dependency Cubyz port (`examples/cubyz/cubyz.zig`).
+    // Explicitly sets `link_libc = false` and `link_libcpp = false` so the compiler itself guards
+    // our zero-C-dependency invariant across voxel storage, terrain, inventories, `.region` saves,
+    // and X25519 + ChaCha20-Poly1305 + MLDSA44 networking.
+    {
+        const cubyz_net_core_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/net_core.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        const cubyz_prof_opts_test: *Options = b.addOptions();
+        cubyz_prof_opts_test.addOption(bool, "profile_enabled", false);
+        const cubyz_profiler_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/profiler.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_profiler_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_profiler_test_mod.addOptions("build_options", cubyz_prof_opts_test);
+        const cubyz_phys_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/zimrphysics.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_phys_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_phys_test_mod.addImport("profiler", cubyz_profiler_test_mod);
+        const cubyz_kompute_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_kompute_test_mod.addImport("zm", zimrmath_mod);
+        const cubyz_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/cubyz/cubyz.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        const cubyz_headless_opts: *Options = b.addOptions();
+        cubyz_headless_opts.addOption(bool, "enable_client", false);
+        cubyz_test_mod.addOptions("cubyz_opts", cubyz_headless_opts);
+        cubyz_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_test_mod.addImport("net_core", cubyz_net_core_test_mod);
+        cubyz_test_mod.addImport("zimrphysics", cubyz_phys_test_mod);
+        cubyz_test_mod.addImport("kompute", cubyz_kompute_test_mod);
+        const cubyz_test: *Compile = b.addTest(.{ .root_module = cubyz_test_mod });
+        if (test_filter) |f| {
+            cubyz_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const cubyz_test_run: *Run = b.addRunArtifact(cubyz_test);
+        const cubyz_test_step: *Step = steps.check(
+            "test-cubyz",
+            "The Cubyz port's voxel, terrain, inventory, meshing, physics, persistence, and encrypted net tests",
+            .{ .tier = .quick_tests },
+        );
+        cubyz_test_step.dependOn(&cubyz_test_run.step);
+
+        // test-cubyz-kernels: bit-for-bit host check of examples/cubyz/kernels.zig Web Worker kernels.
+        const cubyz_kernel_modules: JobKernelModules = .create(
+            b,
+            native_target,
+            .Debug,
+            build_opts_kernel,
+            build_opts_zm,
+        );
+        const cubyz_kernels_test_mod: *Module = cubyz_kernel_modules.kernelsModule(
+            b,
+            b.path("examples/cubyz/kernels.zig"),
+        );
+        const cubyz_kernels_test: *Compile = b.addTest(.{ .root_module = cubyz_kernels_test_mod });
+        if (test_filter) |f| {
+            cubyz_kernels_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const cubyz_kernels_test_run: *Run = b.addRunArtifact(cubyz_kernels_test);
+        const cubyz_kernels_step: *Step = steps.check(
+            "test-cubyz-kernels",
+            "Cubyz off-thread Web Worker chunk generation and meshing kernels against sync terrain+meshing",
+            .{ .tier = .quick_tests },
+        );
+        cubyz_kernels_step.dependOn(&cubyz_kernels_test_run.step);
+    }
+
+    // cubyz-server / run-cubyz-server: standalone headless dedicated server built with zero C libraries.
+    {
+        const cubyz_net_core_srv_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/net_core.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        const cubyz_prof_opts_srv: *Options = b.addOptions();
+        cubyz_prof_opts_srv.addOption(bool, "profile_enabled", false);
+        const cubyz_profiler_srv_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/profiler.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_profiler_srv_mod.addImport("zm", zimrmath_mod);
+        cubyz_profiler_srv_mod.addOptions("build_options", cubyz_prof_opts_srv);
+        const cubyz_phys_srv_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/zimrphysics.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_phys_srv_mod.addImport("zm", zimrmath_mod);
+        cubyz_phys_srv_mod.addImport("profiler", cubyz_profiler_srv_mod);
+        const cubyz_kompute_srv_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/kompute.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_kompute_srv_mod.addImport("zm", zimrmath_mod);
+        const cubyz_server_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/cubyz/cubyz.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        const cubyz_server_opts: *Options = b.addOptions();
+        cubyz_server_opts.addOption(bool, "enable_client", false);
+        cubyz_server_mod.addOptions("cubyz_opts", cubyz_server_opts);
+        cubyz_server_mod.addImport("zm", zimrmath_mod);
+        cubyz_server_mod.addImport("net_core", cubyz_net_core_srv_mod);
+        cubyz_server_mod.addImport("zimrphysics", cubyz_phys_srv_mod);
+        cubyz_server_mod.addImport("kompute", cubyz_kompute_srv_mod);
+        const cubyz_server_exe: *Compile = b.addExecutable(.{
+            .name = "cubyz-server",
+            .root_module = cubyz_server_mod,
+        });
+        const cubyz_server_install: *Step.InstallArtifact = b.addInstallArtifact(cubyz_server_exe, .{});
+        const cubyz_server_step: *Step = steps.build(
+            "cubyz-server",
+            "Build the zero-dependency headless Cubyz server binary",
+        );
+        cubyz_server_step.dependOn(&cubyz_server_install.step);
+
+        const cubyz_server_run: *Run = b.addRunArtifact(cubyz_server_exe);
+        cubyz_server_run.addPassthruArgs();
+        const run_cubyz_server_step: *Step = steps.runs(
+            "run-cubyz-server",
+            "Run the headless Cubyz server (pass flags after `--`)",
+        );
+        run_cubyz_server_step.dependOn(&cubyz_server_run.step);
     }
 
     // test-zimrnum-flow: the checks of zimrnum_flow's pure files (`examples/zimrnum_flow/tests.zig`) - the drawing, its
@@ -11608,11 +11825,16 @@ pub fn build(b: *std.Build) void {
             // values. Built here without the C library, so its two tests that need it (the environment, the Vulkan
             // loader) skip; the others need only `std.Io` and the system's own calls.
             "src/native_os.zig",
+            // `alsa.zig` & `x11.zig` - Linux dynamic sound/window layers: pure ABI, pointer lock, clipboard & XDND.
+            "src/alsa.zig",
+            "src/x11.zig",
             // `codecs.zig` - the image and audio codecs: PNG, GIF, WAV, Ogg Vorbis. Every root here imports it already;
             // `zig build test-codecs` runs its own tests alone.
             "src/codecs.zig",
             // `net_core.zig` - WebSocket framing, LocalChannelPair, pure-Zig UdpSocket, SecureChannel, WebSocketServer.
             "src/net_core.zig",
+            // `zimrphysics.zig` - 3D rigid-body & CharacterVirtual physics, including Shape.voxel_grid & rebaseOrigin.
+            "src/zimrphysics.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.

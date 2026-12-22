@@ -80,6 +80,7 @@ const spv_vulkan = @import("spv_vulkan.zig");
 const zm = @import("zm");
 const clamp = zm.clamp;
 const maxInt = zm.maxInt;
+const _u64 = zm._u64;
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -223,9 +224,48 @@ const TextureViewSlot = struct {
     samples: vk.SampleCountFlags = .{ .@"1" = true },
 };
 
+/// Linear buffers and optimal-tiling images live in separate pool blocks so they never share a page and cannot trip
+/// Vulkan's `bufferImageGranularity` validation constraint.
+const MemoryResourceKind = enum { buffer, image };
+
+/// Sentinel `MemorySlice.block_index` indicating a dedicated `vkAllocateMemory` allocation (not suballocated).
+const dedicated_pool_block: u32 = maxInt(u32);
+
+/// One suballocated (or dedicated) span of `vk.DeviceMemory`.
+const MemorySlice = struct {
+    memory: vk.DeviceMemory,
+    offset: u64 = 0,
+    size: u64 = 0,
+    block_index: u32 = dedicated_pool_block,
+};
+
+/// One free byte interval inside a `PoolBlock`.
+const FreeRange = struct {
+    offset: u64,
+    size: u64,
+};
+
+/// One 64 MiB `vk.DeviceMemory` block managed by `GpuMemoryPool` with a sorted, coalesced free-range list.
+const PoolBlock = struct {
+    memory: vk.DeviceMemory,
+    memory_type_index: u32,
+    kind: MemoryResourceKind,
+    capacity: u64,
+    free_ranges: ArrayList(FreeRange) = .empty,
+};
+
+/// Chunked free-list suballocator over Vulkan device memory blocks, keeping `vkAllocateMemory` counts far below
+/// driver limits (often 4096) even when streaming thousands of voxel chunk meshes and textures.
+const GpuMemoryPool = struct {
+    const block_bytes: u64 = 64 << 20;
+    const max_suballoc_bytes: u64 = 32 << 20;
+
+    blocks: ArrayList(PoolBlock) = .empty,
+};
+
 const TextureSlot = struct {
     image: vk.Image,
-    memory: vk.DeviceMemory,
+    memory: MemorySlice,
     format: vk.Format,
     is_depth: bool,
     extent: vk.Extent2D,
@@ -457,7 +497,7 @@ const Gpu = struct {
     vendor_id: u32,
     api_version: u32,
     queue_family: u32,
-    /// How many `vkAllocateMemory` allocations may be live at once (one per buffer or image here).
+    /// How many `vkAllocateMemory` allocations may be live at once (one per pool block or dedicated resource).
     max_memory_allocations: u32,
     /// How many descriptor sets a pipeline may bind: WebGPU's group number is the set number, up to 3 in zimr.
     max_bound_descriptor_sets: u32,
@@ -465,6 +505,16 @@ const Gpu = struct {
     /// some devices, gigabytes on most desktops. A binding past it is refused loudly (`createBindGroup`) - the device
     /// would otherwise read and write past what it bound, with no error unless validation is on.
     max_storage_buffer_range: u32,
+    /// Maximum array layers in one 2D image (`VkPhysicalDeviceLimits::maxImageArrayLayers`).
+    max_image_array_layers: u32,
+    /// Maximum sampler anisotropy (`VkPhysicalDeviceLimits::maxSamplerAnisotropy`).
+    max_sampler_anisotropy: f32,
+    /// Optional Vulkan 1.0 features enabled on the logical device when supported.
+    has_dual_src_blend: bool,
+    has_multi_draw_indirect: bool,
+    has_draw_indirect_first_instance: bool,
+    has_depth_clamp: bool,
+    has_sampler_anisotropy: bool,
     /// THE COMPUTE CAPABILITIES robotgpu's kernels are shaped by (`computeCapabilities`): the shared memory one
     /// workgroup may hold (a world's Hessian lives there), the push-constant block, the workgroups one dispatch may
     /// launch and the invocations one may hold, and the SUBGROUP - its size, whether compute shaders may use subgroup
@@ -504,7 +554,7 @@ const CommandBufferSlot = struct {
 
 const BufferSlot = struct {
     buffer: vk.Buffer,
-    memory: vk.DeviceMemory,
+    memory: MemorySlice,
     size: u64,
     /// A `map_read` buffer's memory, mapped for the buffer's whole life; null for device-local memory.
     mapped: ?[*]u8,
@@ -528,8 +578,8 @@ const ReadSlot = struct {
 
 /// A Vulkan object the engine has released but the GPU may still be using.
 const Destroy = union(enum) {
-    buffer: struct { buffer: vk.Buffer, memory: vk.DeviceMemory },
-    image: struct { image: vk.Image, memory: vk.DeviceMemory },
+    buffer: struct { buffer: vk.Buffer, memory: MemorySlice },
+    image: struct { image: vk.Image, memory: MemorySlice },
     image_view: vk.ImageView,
     sampler: vk.Sampler,
     descriptor_set: DescriptorSetSlot,
@@ -658,6 +708,8 @@ const Host = struct {
     completed: u64 = 0,
     /// The write calls' command buffer, begun lazily; it runs ahead of the next submit.
     uploads: vk.CommandBuffer = .null_handle,
+    /// Nesting depth of `queueBeginUploadBatch`/`queueEndUploadBatch`; > 0 coalesces per-write barriers.
+    upload_batch_depth: u32 = 0,
     acquire_semaphores: [frames_in_flight]vk.Semaphore = @splat(.null_handle),
     /// Per frame slot: the number of the submit that presented its last image.
     present_serials: [frames_in_flight]u64 = @splat(0),
@@ -673,6 +725,8 @@ const Host = struct {
     memory_properties: vk.PhysicalDeviceMemoryProperties = .{},
     /// Live `vkAllocateMemory` allocations.
     allocations: u32 = 0,
+    /// Chunked 64 MiB free-list suballocator for device-local buffers and optimal-tiling images.
+    memory_pool: GpuMemoryPool = .{},
     /// Encoders created and not yet submitted. While one is open, a released object may still be used by commands it
     /// recorded, so destroys wait (WebGPU lets an object be released while an unsubmitted encoder uses it).
     open_encoders: u32 = 0,
@@ -1325,6 +1379,8 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
             if (queue_family == null) " - cannot run the host" else "",
         });
         const family: u32 = queue_family orelse continue;
+        var core_features: vk.PhysicalDeviceFeatures2 = .{};
+        self.instance_dispatch.getPhysicalDeviceFeatures2(physical_device, &core_features);
         const candidate: Gpu = .{
             .physical_device = physical_device,
             .name = properties.device_name,
@@ -1335,6 +1391,13 @@ fn chooseGpu(self: *Host) BringUpError!Gpu {
             .max_memory_allocations = properties.limits.max_memory_allocation_count,
             .max_bound_descriptor_sets = properties.limits.max_bound_descriptor_sets,
             .max_storage_buffer_range = properties.limits.max_storage_buffer_range,
+            .max_image_array_layers = properties.limits.max_image_array_layers,
+            .max_sampler_anisotropy = properties.limits.max_sampler_anisotropy,
+            .has_dual_src_blend = core_features.features.dual_src_blend == vk.bool_true,
+            .has_multi_draw_indirect = core_features.features.multi_draw_indirect == vk.bool_true,
+            .has_draw_indirect_first_instance = core_features.features.draw_indirect_first_instance == vk.bool_true,
+            .has_depth_clamp = core_features.features.depth_clamp == vk.bool_true,
+            .has_sampler_anisotropy = core_features.features.sampler_anisotropy == vk.bool_true,
             .compute = try computeCapabilities(self, physical_device, properties.limits, family),
         };
         if (choice) |wanted| {
@@ -1450,10 +1513,18 @@ fn createDevice(self: *Host) BringUpError!void {
     // WebGPU bounds-checks every buffer access; robust buffer access keeps out-of-bounds behaviour alike. Vertex
     // stores are enabled when offered (every desktop GPU does): a vertex-stage storage buffer the legalizer cannot
     // prove read-only (its pointer passed into a function) stays undecorated, which is legal only with this feature.
+    // Optional voxel-rendering features (`dual_src_blend`, `multi_draw_indirect`, `draw_indirect_first_instance`,
+    // `depth_clamp`, `sampler_anisotropy`) are enabled whenever the physical device supports them and reported through
+    // `deviceGetCapabilities`.
     const features: vk.PhysicalDeviceFeatures2 = .{
         .p_next = &vulkan_12,
         .features = .{
             .robust_buffer_access = vk.bool_true,
+            .dual_src_blend = supported.features.dual_src_blend,
+            .multi_draw_indirect = supported.features.multi_draw_indirect,
+            .draw_indirect_first_instance = supported.features.draw_indirect_first_instance,
+            .depth_clamp = supported.features.depth_clamp,
+            .sampler_anisotropy = supported.features.sampler_anisotropy,
             .vertex_pipeline_stores_and_atomics = supported.features.vertex_pipeline_stores_and_atomics,
             .fragment_stores_and_atomics = supported.features.fragment_stores_and_atomics,
         },
@@ -1636,6 +1707,149 @@ fn allocateMemory(
     return memory;
 }
 
+/// Attempts to carve an aligned slice of `alloc_size` bytes out of `block`'s sorted free-range list, keeping any
+/// prefix/suffix remainders so zero bytes are lost to alignment padding.
+fn suballocateFromBlock(
+    gpa: Allocator,
+    block: *PoolBlock,
+    block_index: u32,
+    alloc_size: u64,
+    align_bytes: u64,
+) Allocator.Error!?MemorySlice {
+    for (block.free_ranges.items, 0..) |range, range_index| {
+        const aligned: u64 = alignForward(u64, range.offset, align_bytes);
+        const range_end: u64 = range.offset + range.size;
+        const fits: bool = aligned <= range_end and (range_end - aligned) >= alloc_size;
+        if (!fits) {
+            continue;
+        }
+        const prefix_size: u64 = aligned - range.offset;
+        const suffix_offset: u64 = aligned + alloc_size;
+        const suffix_size: u64 = range_end - suffix_offset;
+        if (prefix_size > 0 and suffix_size > 0) {
+            block.free_ranges.items[range_index] = .{ .offset = range.offset, .size = prefix_size };
+            try block.free_ranges.insert(gpa, range_index + 1, .{ .offset = suffix_offset, .size = suffix_size });
+        } else if (prefix_size > 0) {
+            block.free_ranges.items[range_index] = .{ .offset = range.offset, .size = prefix_size };
+        } else if (suffix_size > 0) {
+            block.free_ranges.items[range_index] = .{ .offset = suffix_offset, .size = suffix_size };
+        } else {
+            _ = block.free_ranges.orderedRemove(range_index);
+        }
+        return .{
+            .memory = block.memory,
+            .offset = aligned,
+            .size = alloc_size,
+            .block_index = block_index,
+        };
+    }
+    return null;
+}
+
+/// Allocates a device memory slice from `Host.memory_pool` (64 MiB blocks separated by resource kind so linear
+/// buffers and optimal-tiling images never share a block and never hit `bufferImageGranularity` hazards). Oversized
+/// allocations (> 32 MiB) fall back to a dedicated `vkAllocateMemory`.
+fn allocateMemorySlice(
+    self: *Host,
+    requirements: vk.MemoryRequirements,
+    required: vk.MemoryPropertyFlags,
+    preferred: vk.MemoryPropertyFlags,
+    kind: MemoryResourceKind,
+    label: []const u8,
+) BringUpError!MemorySlice {
+    const alloc_size: u64 = @max(requirements.size, 1);
+    const align_bytes: u64 = @max(requirements.alignment, 1);
+    const allowed_types: u32 = requirements.memory_type_bits;
+    const both: vk.MemoryPropertyFlags = vk.mergeFlags(vk.MemoryPropertyFlags, preferred, required);
+    const preferred_type: ?u32 = memoryTypeIndex(self, allowed_types, both);
+    const required_type: ?u32 = memoryTypeIndex(self, allowed_types, required);
+    const type_index: u32 = preferred_type orelse required_type orelse
+        panic("vulkan host: no memory type for `{s}`", .{label});
+
+    const heap_index: u32 = self.memory_properties.memory_types[type_index].heap_index;
+    const heap_size: u64 = self.memory_properties.memory_heaps[heap_index].size;
+    const capped_block_size: u64 = if (heap_size >= GpuMemoryPool.block_bytes * 4)
+        GpuMemoryPool.block_bytes
+    else
+        @max(heap_size / 4, alloc_size);
+    const is_oversized: bool = alloc_size > GpuMemoryPool.max_suballoc_bytes or
+        align_bytes > capped_block_size or
+        capped_block_size < alloc_size;
+    if (is_oversized) {
+        const memory: vk.DeviceMemory = try allocateMemory(self, requirements, required, preferred, label);
+        return .{
+            .memory = memory,
+            .offset = 0,
+            .size = alloc_size,
+            .block_index = dedicated_pool_block,
+        };
+    }
+
+    for (self.memory_pool.blocks.items, 0..) |*block, index| {
+        const matches_block: bool = block.memory_type_index == type_index and block.kind == kind;
+        if (!matches_block) {
+            continue;
+        }
+        if (try suballocateFromBlock(self.gpa, block, @intCast(index), alloc_size, align_bytes)) |slice| {
+            return slice;
+        }
+    }
+
+    const block_requirements: vk.MemoryRequirements = .{
+        .size = capped_block_size,
+        .alignment = 1,
+        .memory_type_bits = @as(u32, 1) << @intCast(type_index),
+    };
+    const block_memory: vk.DeviceMemory = try allocateMemory(self, block_requirements, required, preferred, "gpu pool");
+    var free_ranges: ArrayList(FreeRange) = .empty;
+    try free_ranges.append(self.gpa, .{ .offset = 0, .size = capped_block_size });
+    const block_index: u32 = @intCast(self.memory_pool.blocks.items.len);
+    try self.memory_pool.blocks.append(self.gpa, .{
+        .memory = block_memory,
+        .memory_type_index = type_index,
+        .kind = kind,
+        .capacity = capped_block_size,
+        .free_ranges = free_ranges,
+    });
+    const new_block: *PoolBlock = &self.memory_pool.blocks.items[block_index];
+    return (try suballocateFromBlock(self.gpa, new_block, block_index, alloc_size, align_bytes)) orelse
+        panic("vulkan host: fresh memory pool block could not fit `{s}` ({d} bytes)", .{ label, alloc_size });
+}
+
+/// Returns `slice` to its `PoolBlock` free list (coalescing adjacent free spans), or calls `vkFreeMemory` for a
+/// dedicated allocation.
+fn freeMemorySlice(self: *Host, slice: MemorySlice) void {
+    if (slice.block_index == dedicated_pool_block) {
+        self.device_dispatch.freeMemory(self.device, slice.memory, null);
+        self.allocations -= 1;
+        return;
+    }
+    const block: *PoolBlock = &self.memory_pool.blocks.items[slice.block_index];
+    var insert_index: usize = 0;
+    while (insert_index < block.free_ranges.items.len and
+        block.free_ranges.items[insert_index].offset < slice.offset) : (insert_index += 1)
+    {}
+    const merges_prev: bool = insert_index > 0 and
+        block.free_ranges.items[insert_index - 1].offset + block.free_ranges.items[insert_index - 1].size ==
+            slice.offset;
+    const merges_next: bool = insert_index < block.free_ranges.items.len and
+        slice.offset + slice.size == block.free_ranges.items[insert_index].offset;
+    if (merges_prev and merges_next) {
+        block.free_ranges.items[insert_index - 1].size += slice.size + block.free_ranges.items[insert_index].size;
+        _ = block.free_ranges.orderedRemove(insert_index);
+    } else if (merges_prev) {
+        block.free_ranges.items[insert_index - 1].size += slice.size;
+    } else if (merges_next) {
+        block.free_ranges.items[insert_index].offset = slice.offset;
+        block.free_ranges.items[insert_index].size += slice.size;
+    } else {
+        block.free_ranges.insert(self.gpa, insert_index, .{
+            .offset = slice.offset,
+            .size = slice.size,
+        }) catch outOfMemory();
+    }
+}
+
 /// Puts a zimr label on a Vulkan object, so that the validation layer's messages name it, as Dawn's messages do on
 /// the web. Names serve only those messages, so naming happens only with the messenger, and is best-effort: its
 /// result changes nothing the host does. A label is cut at 128 bytes, ample for zimr's labels.
@@ -1662,19 +1876,17 @@ fn nameObject(
 }
 
 /// Destroys one released object, now that the GPU has finished every submission that could use it. A buffer or an
-/// image also frees its memory allocation (each has its own), lowering the count `allocateMemory` checks; a bind
-/// group's descriptor set goes back to its pool page, which then has room again.
+/// image also returns its memory slice to the GPU pool (or frees a dedicated allocation); a bind group's descriptor
+/// set goes back to its pool page, which then has room again.
 fn executeDestroy(self: *Host, destroy: Destroy) void {
     switch (destroy) {
         .buffer => |buffer| {
             self.device_dispatch.destroyBuffer(self.device, buffer.buffer, null);
-            self.device_dispatch.freeMemory(self.device, buffer.memory, null);
-            self.allocations -= 1;
+            freeMemorySlice(self, buffer.memory);
         },
         .image => |image| {
             self.device_dispatch.destroyImage(self.device, image.image, null);
-            self.device_dispatch.freeMemory(self.device, image.memory, null);
-            self.allocations -= 1;
+            freeMemorySlice(self, image.memory);
         },
         .image_view => |view| self.device_dispatch.destroyImageView(self.device, view, null),
         .sampler => |sampler| self.device_dispatch.destroySampler(self.device, sampler, null),
@@ -2499,29 +2711,43 @@ fn createBuffer(
     try vk.check(self.device_dispatch.createBuffer(self.device, &buffer_info, null, &buffer));
     var requirements: vk.MemoryRequirements = .{};
     self.device_dispatch.getBufferMemoryRequirements(self.device, buffer, &requirements);
-    // Memory: device-local, for the GPU's use; for a buffer the CPU reads back, host-visible memory - cached, so the
-    // CPU's reads are fast, and coherent, so the GPU's writes reach the CPU without an invalidate call - mapped once
-    // for the buffer's life.
+    // Memory: device-local suballocated from the GPU pool; for a buffer the CPU reads back, a dedicated host-visible
+    // allocation - cached and coherent - mapped once for the buffer's life.
     const readable: bool = usage.map_read;
     const required: vk.MemoryPropertyFlags = .{ .host_visible = readable };
     const preferred: vk.MemoryPropertyFlags = if (readable)
         .{ .host_cached = true, .host_coherent = true }
     else
         .{ .device_local = true };
-    const memory: vk.DeviceMemory = try allocateMemory(self, requirements, required, preferred, label);
-    try vk.check(self.device_dispatch.bindBufferMemory(self.device, buffer, memory, 0));
+    const memory_slice: MemorySlice = if (readable)
+        .{
+            .memory = try allocateMemory(self, requirements, required, preferred, label),
+            .offset = 0,
+            .size = requirements.size,
+            .block_index = dedicated_pool_block,
+        }
+    else
+        try allocateMemorySlice(self, requirements, required, preferred, .buffer, label);
+    try vk.check(self.device_dispatch.bindBufferMemory(self.device, buffer, memory_slice.memory, memory_slice.offset));
     var mapped: ?[*]u8 = null;
     if (readable) {
         var address: ?*anyopaque = null;
-        try vk.check(self.device_dispatch.mapMemory(self.device, memory, 0, vk.whole_size, .{}, &address));
+        try vk.check(self.device_dispatch.mapMemory(self.device, memory_slice.memory, 0, vk.whole_size, .{}, &address));
         mapped = @ptrCast(address);
     }
     // Zeros, as WebGPU promises for a new buffer: a fill in `uploads`, which runs before anything submitted after.
     const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
-    fullBarrier(self, uploads);
+    if (self.upload_batch_depth == 0) {
+        fullBarrier(self, uploads);
+    }
     self.device_dispatch.cmdFillBuffer(uploads, buffer, 0, vk.whole_size, 0);
     nameObject(self, .buffer, @backingInt(buffer), label);
-    return self.buffers.add(self.gpa, .{ .buffer = buffer, .memory = memory, .size = buffer_size, .mapped = mapped });
+    return self.buffers.add(self.gpa, .{
+        .buffer = buffer,
+        .memory = memory_slice,
+        .size = buffer_size,
+        .mapped = mapped,
+    });
 }
 
 /// Stages `data` and records its copy into the buffer at `offset`, in `uploads`: it lands after everything submitted
@@ -2538,7 +2764,9 @@ fn writeBuffer(
     const slot: *BufferSlot = self.buffers.get(buffer_handle, "buffer");
     const staged: Staged = try stage(self, data);
     const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
-    fullBarrier(self, uploads);
+    if (self.upload_batch_depth == 0) {
+        fullBarrier(self, uploads);
+    }
     const region: vk.BufferCopy = .{ .src_offset = staged.offset, .dst_offset = offset, .size = data.len };
     self.device_dispatch.cmdCopyBuffer(uploads, staged.buffer, slot.buffer, 1, @ptrCast(&region));
 }
@@ -2603,6 +2831,7 @@ const TextureRequest = struct {
     sample_count: u32,
     mip_level_count: u32,
     array_layers: u32,
+    is_cubemap: bool = false,
 };
 
 /// A 2D texture in device memory, moved to GENERAL (every image stays there) and cleared to zero - WebGPU guarantees a
@@ -2630,7 +2859,11 @@ fn createTexture(self: *Host, request: TextureRequest) BringUpError!u32 {
         panic("vulkan host: texture `{s}` asks for {d} samples", .{ label, request.sample_count });
     const mip_levels: u32 = @max(request.mip_level_count, 1);
     const array_layers: u32 = @max(request.array_layers, 1);
+    if (request.is_cubemap and array_layers != 6) {
+        panic("vulkan host: cubemap `{s}` requires 6 array layers, got {d}", .{ label, array_layers });
+    }
     const image_info: vk.ImageCreateInfo = .{
+        .flags = .{ .cube_compatible = request.is_cubemap },
         .image_type = .@"2d",
         .format = info.format,
         .extent = .{ .width = request.width, .height = request.height, .depth = 1 },
@@ -2648,8 +2881,8 @@ fn createTexture(self: *Host, request: TextureRequest) BringUpError!u32 {
     var requirements: vk.MemoryRequirements = .{};
     self.device_dispatch.getImageMemoryRequirements(self.device, image, &requirements);
     const device_local: vk.MemoryPropertyFlags = .{ .device_local = true };
-    const memory: vk.DeviceMemory = try allocateMemory(self, requirements, .{}, device_local, label);
-    try vk.check(self.device_dispatch.bindImageMemory(self.device, image, memory, 0));
+    const memory_slice: MemorySlice = try allocateMemorySlice(self, requirements, .{}, device_local, .image, label);
+    try vk.check(self.device_dispatch.bindImageMemory(self.device, image, memory_slice.memory, memory_slice.offset));
 
     const range: vk.ImageSubresourceRange = .{
         .aspect_mask = aspectOf(is_depth),
@@ -2670,7 +2903,7 @@ fn createTexture(self: *Host, request: TextureRequest) BringUpError!u32 {
     nameObject(self, .image, @backingInt(image), label);
     return self.textures.add(self.gpa, .{
         .image = image,
-        .memory = memory,
+        .memory = memory_slice,
         .format = info.format,
         .is_depth = is_depth,
         .extent = .{ .width = request.width, .height = request.height },
@@ -2692,6 +2925,8 @@ const ViewRange = struct {
     /// Set: a 2D view of this one layer, whatever `layer_count` says - what a render pass draws into, or a shader
     /// samples as an ordinary 2D texture (WebGPU's `dimension: "2d"` with `baseArrayLayer`).
     base_layer: ?u32 = null,
+    /// When true, create a `cube` view over 6 faces of a cube-compatible image.
+    is_cube: bool = false,
 };
 
 /// A view of a texture over `range`. A view's extent is its base level's - halved per level, never below 1 - since a
@@ -2719,9 +2954,15 @@ fn createTextureView(
         });
     }
     const is_array: bool = range.base_layer == null and (range.layer_count != null or texture.array_layers > 1);
+    const view_type: vk.ImageViewType = if (range.is_cube)
+        .cube
+    else if (is_array)
+        .@"2d_array"
+    else
+        .@"2d";
     const view_info: vk.ImageViewCreateInfo = .{
         .image = texture.image,
-        .view_type = if (is_array) .@"2d_array" else .@"2d",
+        .view_type = view_type,
         .format = texture.format,
         .subresource_range = .{
             .aspect_mask = aspectOf(texture.is_depth),
@@ -2809,7 +3050,7 @@ fn endScreenFrame(self: *Host, screen: *Screen) BringUpError!void {
     screen.drawn_frame_count += 1;
 }
 
-/// Where a texture write lands: a rectangle of one mip level of layer 0, rows `bytes_per_row` apart in the data.
+/// Where a texture write lands: a rectangle of one mip level and array layer, rows `bytes_per_row` apart in the data.
 const TextureRegion = struct {
     x: u32,
     y: u32,
@@ -2817,6 +3058,7 @@ const TextureRegion = struct {
     height: u32,
     bytes_per_row: u32,
     mip_level: u32,
+    array_layer: u32 = 0,
 };
 
 /// Stages `data` and records its copy into the texture, in `uploads` - ordered like every other write.
@@ -2838,7 +3080,9 @@ fn writeTexture(
     }
     const staged: Staged = try stage(self, data);
     const uploads: vk.CommandBuffer = try uploadsCommandBuffer(self);
-    fullBarrier(self, uploads);
+    if (self.upload_batch_depth == 0) {
+        fullBarrier(self, uploads);
+    }
     const copy: vk.BufferImageCopy = .{
         .buffer_offset = staged.offset,
         // Vulkan measures the data's rows in texels; 0 rows of height means "the copy's own height".
@@ -2847,7 +3091,7 @@ fn writeTexture(
         .image_subresource = .{
             .aspect_mask = aspectOf(texture.is_depth),
             .mip_level = region.mip_level,
-            .base_array_layer = 0,
+            .base_array_layer = region.array_layer,
             .layer_count = 1,
         },
         .image_offset = .{ .x = @intCast(region.x), .y = @intCast(region.y), .z = 0 },
@@ -2867,6 +3111,8 @@ const SamplerRequest = struct {
     mipmap_linear: bool,
     /// What coordinates outside 0 to 1 read, on the u and v axes.
     address_mode: gpu_abi.AddressMode,
+    /// Anisotropy cap (1 disables anisotropy; values > 1 clamp to the device's `maxSamplerAnisotropy`).
+    max_anisotropy: u32 = 1,
 };
 
 /// How a sampler reads coordinates outside 0 to 1, as Vulkan's address mode: the edge texel, the texture repeated, or
@@ -2880,10 +3126,16 @@ fn samplerAddressMode(mode: gpu_abi.AddressMode) vk.SamplerAddressMode {
 }
 
 /// A sampler, made exactly as the browser's bridge makes it, so a texture reads the same on both hosts: the three
-/// filters, the address mode on u and v (w keeps WebGPU's default, clamp to edge), and WebGPU's default
-/// level-of-detail range, 0 to 32 - every mip level a texture can have.
+/// filters, the address mode on u and v (w keeps WebGPU's default, clamp to edge), optional anisotropy, and WebGPU's
+/// default level-of-detail range, 0 to 32 - every mip level a texture can have.
 fn createSampler(self: *Host, request: SamplerRequest) BringUpError!u32 {
     const address_mode: vk.SamplerAddressMode = samplerAddressMode(request.address_mode);
+    const enable_anisotropy: bool = request.max_anisotropy > 1 and self.gpu.has_sampler_anisotropy;
+    const requested_aniso: f32 = @floatFromInt(request.max_anisotropy);
+    const max_anisotropy: f32 = if (enable_anisotropy)
+        @min(requested_aniso, self.gpu.max_sampler_anisotropy)
+    else
+        1.0;
     const sampler_info: vk.SamplerCreateInfo = .{
         .mag_filter = if (request.magnify_linear) .linear else .nearest,
         .min_filter = if (request.minify_linear) .linear else .nearest,
@@ -2891,6 +3143,8 @@ fn createSampler(self: *Host, request: SamplerRequest) BringUpError!u32 {
         .address_mode_u = address_mode,
         .address_mode_v = address_mode,
         .address_mode_w = .clamp_to_edge,
+        .anisotropy_enable = vk.bool32(enable_anisotropy),
+        .max_anisotropy = max_anisotropy,
         .min_lod = 0,
         .max_lod = 32,
     };
@@ -3308,26 +3562,29 @@ fn compareOp(compare: gpu_abi.CompareFunction) vk.CompareOp {
     };
 }
 
-/// The four factors of a blend. The color channels and the alpha channel are each a sum of two products: the source
-/// (what the fragment shader outputs) times its factor, and the destination (what the target already holds) times
-/// its factor.
+/// The four factors and two operations of a blend. The color channels and the alpha channel each combine the source
+/// (what the fragment shader outputs) times its factor with the destination (what the target already holds) times its
+/// factor under the chosen blend op (`add` for standard modes, `reverse_subtract` for subtractive).
 const BlendFactors = struct {
     source_color: vk.BlendFactor,
     destination_color: vk.BlendFactor,
     source_alpha: vk.BlendFactor,
     destination_alpha: vk.BlendFactor,
+    color_op: vk.BlendOp = .add,
+    alpha_op: vk.BlendOp = .add,
 };
 
 /// Color target 0's blending for each zimr blend mode - the factors the browser bridge gives WebGPU, so the two hosts
 /// blend alike:
 ///
-///     result.rgb = source.rgb * source_color + destination.rgb * destination_color
-///     result.a   = source.a   * source_alpha + destination.a   * destination_alpha
+///     result.rgb = source.rgb * source_color OP destination.rgb * destination_color
+///     result.a   = source.a   * source_alpha OP destination.a   * destination_alpha
 ///
 /// `alpha` is transparency: the source covers the destination in proportion to its alpha. `additive` adds the
 /// source's light, weighted by its alpha. `multiply` scales the destination by the source - shadows, tints.
-/// `premultiplied` is transparency for colors already multiplied by their alpha. `none` writes the source as it
-/// is. Every mode writes all four channels.
+/// `premultiplied` is transparency for colors already multiplied by their alpha. `dual_source` blends `src0 + dst *
+/// src1` for colored absorption (water, stained glass). `subtractive` computes `dst - src` on color while keeping
+/// destination alpha intact. `none` writes the source as it is. Every mode writes all four channels by default.
 fn blendAttachment(mode: gpu_abi.BlendMode) vk.PipelineColorBlendAttachmentState {
     const all_channels: vk.ColorComponentFlags = .{ .r = true, .g = true, .b = true, .a = true };
     const factors: BlendFactors = switch (mode) {
@@ -3356,15 +3613,29 @@ fn blendAttachment(mode: gpu_abi.BlendMode) vk.PipelineColorBlendAttachmentState
             .source_alpha = .one,
             .destination_alpha = .one_minus_src_alpha,
         },
+        .dual_source => .{
+            .source_color = .one,
+            .destination_color = .src1_color,
+            .source_alpha = .one,
+            .destination_alpha = .src1_alpha,
+        },
+        .subtractive => .{
+            .source_color = .one,
+            .destination_color = .one,
+            .source_alpha = .zero,
+            .destination_alpha = .one,
+            .color_op = .reverse_subtract,
+            .alpha_op = .add,
+        },
     };
     return .{
         .blend_enable = vk.bool_true,
         .src_color_blend_factor = factors.source_color,
         .dst_color_blend_factor = factors.destination_color,
-        .color_blend_op = .add,
+        .color_blend_op = factors.color_op,
         .src_alpha_blend_factor = factors.source_alpha,
         .dst_alpha_blend_factor = factors.destination_alpha,
-        .alpha_blend_op = .add,
+        .alpha_blend_op = factors.alpha_op,
         .color_write_mask = all_channels,
     };
 }
@@ -3434,6 +3705,9 @@ fn createRenderPipeline(self: *Host, request: RenderPipelineRequest) BringUpErro
     if (descriptor.constant_count > 0) {
         panic("vulkan host: render pipeline `{s}` sets WGSL override constants, which have no native path", .{label});
     }
+    if (descriptor.blend == .dual_source and !self.gpu.has_dual_src_blend) {
+        panic("vulkan host: render pipeline `{s}` asks for dual-source blending, unsupported by this device", .{label});
+    }
     const layout: PipelineLayoutSlot = self.pipeline_layouts.get(request.layout, "pipeline layout").*;
 
     // Shader stages: each module with its entry point.
@@ -3486,7 +3760,9 @@ fn createRenderPipeline(self: *Host, request: RenderPipelineRequest) BringUpErro
 
     // Rasterization: filled polygons, the cull mode, and counter-clockwise triangles facing front - WebGPU's default,
     // and still right after the flip, because both APIs judge a triangle's winding in framebuffer coordinates.
+    const clamp_depth: bool = descriptor.depth_clamp and self.gpu.has_depth_clamp;
     const rasterization: vk.PipelineRasterizationStateCreateInfo = .{
+        .depth_clamp_enable = vk.bool32(clamp_depth),
         .polygon_mode = .fill,
         .cull_mode = cullModeFlags(descriptor.cull),
         .front_face = .counter_clockwise,
@@ -3512,13 +3788,20 @@ fn createRenderPipeline(self: *Host, request: RenderPipelineRequest) BringUpErro
     };
 
     // Color blend: target 0 blends by the pipeline's mode; any further targets - several outputs of one fragment
-    // shader, written together - are written unblended.
+    // shader, written together - are written unblended. `color_write_mask == .none` suppresses color writes for
+    // depth/occlusion passes.
     var blend_attachments: [gpu_abi.max_color_targets]vk.PipelineColorBlendAttachmentState = undefined;
     var color_formats: [gpu_abi.max_color_targets]vk.Format = undefined;
     blend_attachments[0] = blendAttachment(descriptor.blend);
+    if (descriptor.color_write_mask == .none) {
+        blend_attachments[0].color_write_mask = .{};
+    }
     color_formats[0] = formatInfo(descriptor.color_format).format;
     for (descriptor.extraColorFormats(), 1..) |format, target| {
         blend_attachments[target] = blendAttachment(.none);
+        if (descriptor.color_write_mask == .none) {
+            blend_attachments[target].color_write_mask = .{};
+        }
         color_formats[target] = formatInfo(format).format;
     }
     const target_count: u32 = 1 + descriptor.extra_color_format_count;
@@ -3622,12 +3905,18 @@ const RenderPassRequest = struct {
     depth_view: u32,
     /// 0: no multisample resolve. A resolve needs exactly one color target.
     resolve_view: u32,
+    /// Depth load op when `depth_view != 0` (defaults to `.clear` to `depth_clear_value`).
+    depth_load_op: gpu_abi.LoadOp = .clear,
+    /// Depth clear value when `depth_load_op == .clear` (1.0 standard Z, 0.0 reversed-Z).
+    depth_clear_value: f32 = 1.0,
+    /// When true, depth is loaded read-only (`store_op = .none`), permitting simultaneous depth test and sampling.
+    depth_read_only: bool = false,
 };
 
 /// A render pass, begun as the browser's bridge begins one. Every color target is treated alike: loaded, or cleared
 /// to the pass's color; stored, or discarded. With one color target and a resolve target, its samples are averaged
-/// into the resolve target at the end. A depth target, when given, is cleared to 1.0 - the far end of the depth
-/// range - and stored. A full barrier comes first, as before every pass; the render area, the viewport and the
+/// into the resolve target at the end. A depth target, when given, honors `depth_load_op`, `depth_clear_value`, and
+/// `depth_read_only`. A full barrier comes first, as before every pass; the render area, the viewport and the
 /// scissor come from the first color target (WebGPU requires every target to be the same size).
 fn beginRenderPass(self: *Host, request: RenderPassRequest) BringUpError!u32 {
     const command_buffer: vk.CommandBuffer = self.encoders.get(request.encoder, "command encoder").command_buffer;
@@ -3663,12 +3952,17 @@ fn beginRenderPass(self: *Host, request: RenderPassRequest) BringUpError!u32 {
     const has_depth: bool = request.depth_view != 0;
     if (has_depth) {
         const depth: TextureViewSlot = self.texture_views.get(request.depth_view, "texture view").*;
+        const depth_load: vk.AttachmentLoadOp = if (request.depth_read_only)
+            .load
+        else
+            attachmentLoadOp(request.depth_load_op);
+        const depth_store: vk.AttachmentStoreOp = if (request.depth_read_only) .none else .store;
         depth_attachment = .{
             .image_view = depth.view,
             .image_layout = .general,
-            .load_op = .clear,
-            .store_op = .store,
-            .clear_value = .{ .depth_stencil = .{ .depth = 1, .stencil = 0 } },
+            .load_op = depth_load,
+            .store_op = depth_store,
+            .clear_value = .{ .depth_stencil = .{ .depth = request.depth_clear_value, .stencil = 0 } },
         };
     }
     const rendering_info: vk.RenderingInfo = .{
@@ -3850,6 +4144,10 @@ pub fn shutdown() MessageCounts {
             self.device_dispatch.destroyBuffer(self.device, chunk.buffer, null);
             self.device_dispatch.freeMemory(self.device, chunk.memory, null);
         }
+        for (self.memory_pool.blocks.items) |block| {
+            self.device_dispatch.freeMemory(self.device, block.memory, null);
+            self.allocations -= 1;
+        }
         // Destroying a pool page frees every set still allocated from it.
         for (self.descriptor_pages.items) |page| {
             self.device_dispatch.destroyDescriptorPool(self.device, page.pool, null);
@@ -3937,6 +4235,10 @@ pub fn shutdown() MessageCounts {
     self.staging.in_use.deinit(self.gpa);
     self.staging.retiring.deinit(self.gpa);
     self.staging.free.deinit(self.gpa);
+    for (self.memory_pool.blocks.items) |*block| {
+        block.free_ranges.deinit(self.gpa);
+    }
+    self.memory_pool.blocks.deinit(self.gpa);
     self.pending_destroys.deinit(self.gpa);
     self.retiring_destroys.deinit(self.gpa);
     self.gpa.destroy(self);
@@ -3975,6 +4277,65 @@ pub fn deviceWorkgroupStorageLimit(device: u32) u32 {
     _ = device;
     const self: *Host = theHost();
     return self.gpu.compute.max_shared_memory_bytes;
+}
+
+/// Writes the active device's portable capabilities and key limits as `gpu_abi.DeviceCapabilities` wire words.
+pub fn deviceGetCapabilities(
+    device: u32,
+    out_words_ptr: [*]u32,
+    out_words_len: u32,
+) void {
+    _ = device;
+    const self: *Host = theHost();
+    const max_aniso: u32 = if (self.gpu.has_sampler_anisotropy and self.gpu.max_sampler_anisotropy >= 1.0)
+        @trunc(self.gpu.max_sampler_anisotropy)
+    else
+        1;
+    const storage_limit: u64 = self.gpu.max_storage_buffer_range;
+    const max_buffer: u64 = @max(self.gpu.compute.device_local_bytes, storage_limit);
+    const capabilities: gpu_abi.DeviceCapabilities = .{
+        .flags = .{
+            .dual_source_blend = self.gpu.has_dual_src_blend,
+            .indirect_first_instance = self.gpu.has_draw_indirect_first_instance,
+            .depth_clip_control = self.gpu.has_depth_clamp,
+            .multi_draw_indirect = self.gpu.has_multi_draw_indirect,
+            .sampler_anisotropy = self.gpu.has_sampler_anisotropy,
+        },
+        .max_texture_array_layers = self.gpu.max_image_array_layers,
+        .max_storage_buffer_binding_size = storage_limit,
+        .max_buffer_size = max_buffer,
+        .max_sampler_anisotropy = max_aniso,
+    };
+    const words: [gpu_abi.DeviceCapabilities.wire_word_count]u32 = capabilities.toWords();
+    const count: usize = @min(@as(usize, out_words_len), words.len);
+    @memcpy(out_words_ptr[0..count], words[0..count]);
+}
+
+/// Begins a coalesced upload batch on the queue: disjoint buffer and texture writes inside the batch share a single
+/// opening and closing pipeline barrier instead of one barrier per write. Calls may nest.
+pub fn queueBeginUploadBatch(queue: u32) void {
+    _ = queue;
+    const self: *Host = theHost();
+    if (self.upload_batch_depth == 0) {
+        const uploads: vk.CommandBuffer = uploadsCommandBuffer(self) catch |err| {
+            panic("vulkan host: beginning an upload batch failed: {s}", .{@errorName(err)});
+        };
+        fullBarrier(self, uploads);
+    }
+    self.upload_batch_depth += 1;
+}
+
+/// Closes one level of a coalesced upload batch started by `queueBeginUploadBatch`.
+pub fn queueEndUploadBatch(queue: u32) void {
+    _ = queue;
+    const self: *Host = theHost();
+    if (self.upload_batch_depth == 0) {
+        return;
+    }
+    self.upload_batch_depth -= 1;
+    if (self.upload_batch_depth == 0 and self.uploads != .null_handle) {
+        fullBarrier(self, self.uploads);
+    }
 }
 
 /// The one surface: the window's swapchain, created here on first use.
@@ -4314,6 +4675,39 @@ pub fn deviceCreateTexture(
     };
 }
 
+/// A cube-compatible 6-layer square texture (`size` x `size` x 6), cleared to zeros.
+pub fn deviceCreateTextureCube(
+    device: u32,
+    size: u32,
+    format: u32,
+    usage: u32,
+    label_ptr: [*]const u8,
+    label_len: usize,
+    mip_level_count: u32,
+) u32 {
+    _ = device;
+    const self: *Host = theHost();
+    const request: TextureRequest = .{
+        .width = size,
+        .height = size,
+        .format = format,
+        .usage = usage,
+        .label = label_ptr[0..label_len],
+        .sample_count = 1,
+        .mip_level_count = mip_level_count,
+        .array_layers = 6,
+        .is_cubemap = true,
+    };
+    return createTexture(self, request) catch |err| {
+        panic("vulkan host: creating cubemap `{s}` ({d}x{d}x6) failed: {s}", .{
+            request.label,
+            size,
+            size,
+            @errorName(err),
+        });
+    };
+}
+
 /// The texture's default view (`createTextureView`).
 pub fn textureCreateView(texture: u32) u32 {
     const self: *Host = theHost();
@@ -4398,6 +4792,36 @@ pub fn queueWriteTextureRegion(
     };
 }
 
+/// Writes a rectangle of one mip level and one array layer (or cubemap face) of a texture, ordered on the queue.
+pub fn queueWriteTextureLayer(
+    queue: u32,
+    texture: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+    data_ptr: [*]const u8,
+    data_len: usize,
+    mip_level: u32,
+    array_layer: u32,
+) void {
+    _ = queue;
+    const self: *Host = theHost();
+    const region: TextureRegion = .{
+        .x = x,
+        .y = y,
+        .width = width,
+        .height = height,
+        .bytes_per_row = bytes_per_row,
+        .mip_level = mip_level,
+        .array_layer = array_layer,
+    };
+    writeTexture(self, texture, region, data_ptr[0..data_len]) catch |err| {
+        panic("vulkan host: writing texture layer {d} failed: {s}", .{ array_layer, @errorName(err) });
+    };
+}
+
 /// A sampler, as the browser's bridge creates one (`createSampler`).
 pub fn deviceCreateSampler(
     device: u32,
@@ -4416,6 +4840,29 @@ pub fn deviceCreateSampler(
     };
     return createSampler(self, request) catch |err| {
         panic("vulkan host: creating a sampler failed: {s}", .{@errorName(err)});
+    };
+}
+
+/// A sampler with anisotropic filtering up to `max_anisotropy` (clamped to device limits).
+pub fn deviceCreateSamplerAniso(
+    device: u32,
+    mag_filter_linear: u32,
+    min_filter_linear: u32,
+    address_mode: u32,
+    mipmap_filter_linear: u32,
+    max_anisotropy: u32,
+) u32 {
+    _ = device;
+    const self: *Host = theHost();
+    const request: SamplerRequest = .{
+        .magnify_linear = mag_filter_linear != 0,
+        .minify_linear = min_filter_linear != 0,
+        .mipmap_linear = mipmap_filter_linear != 0,
+        .address_mode = enumFromValue(gpu_abi.AddressMode, address_mode, "a sampler's address mode"),
+        .max_anisotropy = max_anisotropy,
+    };
+    return createSampler(self, request) catch |err| {
+        panic("vulkan host: creating an anisotropic sampler failed: {s}", .{@errorName(err)});
     };
 }
 
@@ -4629,6 +5076,41 @@ pub fn encoderBeginRenderPass(
     };
 }
 
+/// Begins a render pass with explicit depth load op, depth clear value, and read-only depth mode.
+pub fn encoderBeginRenderPassEx(
+    encoder: u32,
+    color_view: u32,
+    clear_r: f32,
+    clear_g: f32,
+    clear_b: f32,
+    clear_a: f32,
+    load_op: u32,
+    store_op: u32,
+    depth_view: u32,
+    resolve_view: u32,
+    depth_load_op: u32,
+    depth_clear_value: f32,
+    depth_read_only: u32,
+) u32 {
+    const self: *Host = theHost();
+    const color_views = [_]u32{color_view};
+    const request: RenderPassRequest = .{
+        .encoder = encoder,
+        .color_views = &color_views,
+        .clear = .{ clear_r, clear_g, clear_b, clear_a },
+        .load_op = enumFromValue(gpu_abi.LoadOp, load_op, "a render pass's load op"),
+        .store_op = enumFromValue(gpu_abi.StoreOp, store_op, "a render pass's store op"),
+        .depth_view = depth_view,
+        .resolve_view = resolve_view,
+        .depth_load_op = enumFromValue(gpu_abi.LoadOp, depth_load_op, "a render pass's depth load op"),
+        .depth_clear_value = depth_clear_value,
+        .depth_read_only = depth_read_only != 0,
+    };
+    return beginRenderPass(self, request) catch |err| {
+        panic("vulkan host: beginning an extended render pass failed: {s}", .{@errorName(err)});
+    };
+}
+
 /// Begins a render pass with several color targets in an encoder: each loaded or cleared, stored or discarded alike,
 /// as the bridge begins one; no resolve.
 pub fn encoderBeginRenderPassMrt(
@@ -4767,6 +5249,30 @@ pub fn renderPassSetScissorRect(
     self.device_dispatch.cmdSetScissor(slot.command_buffer, 0, 1, @ptrCast(&scissor));
 }
 
+/// Sets the pass's viewport in top-left framebuffer pixels (matching WebGPU's `setViewport`), applying the same
+/// negative-height Y flip that `beginRenderPass` sets by default.
+pub fn renderPassSetViewport(
+    pass: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    min_depth: f32,
+    max_depth: f32,
+) void {
+    const self: *Host = theHost();
+    const slot: *PassSlot = self.render_passes.get(pass, "render pass");
+    const viewport: vk.Viewport = .{
+        .x = x,
+        .y = y + h,
+        .width = w,
+        .height = -h,
+        .min_depth = min_depth,
+        .max_depth = max_depth,
+    };
+    self.device_dispatch.cmdSetViewport(slot.command_buffer, 0, 1, @ptrCast(&viewport));
+}
+
 /// Draws indexed primitives, first binding the groups set since the last draw.
 pub fn renderPassDrawIndexed(
     pass: u32,
@@ -4787,6 +5293,65 @@ pub fn renderPassDrawIndexed(
         base_vertex,
         first_instance,
     );
+}
+
+/// Draws non-indexed primitives from a 4-u32 indirect command buffer at `indirect_offset`.
+pub fn renderPassDrawIndirect(
+    pass: u32,
+    indirect_buffer: u32,
+    indirect_offset: u64,
+) void {
+    const self: *Host = theHost();
+    const slot: *PassSlot = self.render_passes.get(pass, "render pass");
+    const buffer: vk.Buffer = self.buffers.get(indirect_buffer, "buffer").buffer;
+    bindDirtyGroups(self, slot);
+    self.device_dispatch.cmdDrawIndirect(slot.command_buffer, buffer, indirect_offset, 1, 16);
+}
+
+/// Draws indexed primitives from a 5-u32 indirect command buffer at `indirect_offset`.
+pub fn renderPassDrawIndexedIndirect(
+    pass: u32,
+    indirect_buffer: u32,
+    indirect_offset: u64,
+) void {
+    const self: *Host = theHost();
+    const slot: *PassSlot = self.render_passes.get(pass, "render pass");
+    const buffer: vk.Buffer = self.buffers.get(indirect_buffer, "buffer").buffer;
+    bindDirtyGroups(self, slot);
+    self.device_dispatch.cmdDrawIndexedIndirect(slot.command_buffer, buffer, indirect_offset, 1, 20);
+}
+
+/// Issues `draw_count` indexed indirect draws spaced by `stride` bytes (at least 20). Uses native multi-draw indirect
+/// when the device supports it, and falls back to per-draw calls otherwise.
+pub fn renderPassMultiDrawIndexedIndirect(
+    pass: u32,
+    indirect_buffer: u32,
+    indirect_offset: u64,
+    draw_count: u32,
+    stride: u32,
+) void {
+    if (draw_count == 0) {
+        return;
+    }
+    const self: *Host = theHost();
+    const slot: *PassSlot = self.render_passes.get(pass, "render pass");
+    const buffer: vk.Buffer = self.buffers.get(indirect_buffer, "buffer").buffer;
+    const effective_stride: u32 = @max(stride, 20);
+    bindDirtyGroups(self, slot);
+    if (self.gpu.has_multi_draw_indirect) {
+        self.device_dispatch.cmdDrawIndexedIndirect(
+            slot.command_buffer,
+            buffer,
+            indirect_offset,
+            draw_count,
+            effective_stride,
+        );
+        return;
+    }
+    for (0..draw_count) |index| {
+        const command_offset: u64 = indirect_offset + _u64(index) * effective_stride;
+        self.device_dispatch.cmdDrawIndexedIndirect(slot.command_buffer, buffer, command_offset, 1, effective_stride);
+    }
 }
 
 /// Ends the render pass.
@@ -5096,6 +5661,16 @@ pub fn textureCreateViewLayer(
     const self: *Host = theHost();
     return createTextureView(self, texture, .{ .mip_count = 1, .base_layer = layer }) catch |err| {
         panic("vulkan host: creating a layer view failed: {s}", .{@errorName(err)});
+    };
+}
+
+/// A cube view over the 6 faces of a cube-compatible texture.
+pub fn textureCreateViewCube(
+    texture: u32,
+) u32 {
+    const self: *Host = theHost();
+    return createTextureView(self, texture, .{ .layer_count = 6, .is_cube = true }) catch |err| {
+        panic("vulkan host: creating a cube texture view failed: {s}", .{@errorName(err)});
     };
 }
 

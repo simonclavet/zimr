@@ -441,22 +441,31 @@ pub fn Resources(comptime SchemaT: type) type {
                             });
                         },
                         .sampler_2d => {
-                            // A Sampler2D is TWO WebGPU bindings: the texture at
+                            // A Sampler entry is TWO WebGPU bindings: the texture at
                             // @binding(N) and its paired sampler at @binding(N+1).
                             // `fld.binding` (N) came from `solveLayout`, which
                             // delegates to `shader_interface.solveSamplerSlots` -
                             // the SAME authority the WGSL codegen uses - so this
                             // host entry can't drift from the shader's decoration.
                             const tex: wgpu_texture.WgpuTexture = self.sampler_textures[my_sampler_idx];
+                            const view_dim: shader_introspect.BindGroupLayoutEntry.ViewDimension =
+                                shader_introspect.viewDimFromShader(fld.view_dim);
+                            const sample_type: shader_introspect.BindGroupLayoutEntry.SampleType =
+                                shader_introspect.sampleTypeFromShader(fld.sample_kind);
                             try bgl_entries.append(self.gpa, .{
                                 .binding = fld.binding,
                                 .visibility = .{ .vertex = fld.stages.vertex, .fragment = fld.stages.fragment },
-                                .resource = .{ .texture = .{} },
+                                .resource = .{ .texture = .{
+                                    .sample_type = sample_type,
+                                    .view_dimension = view_dim,
+                                } },
                             });
                             try bgl_entries.append(self.gpa, .{
                                 .binding = fld.binding + 1,
                                 .visibility = .{ .vertex = fld.stages.vertex, .fragment = fld.stages.fragment },
-                                .resource = .{ .sampler = .{} },
+                                .resource = .{ .sampler = .{
+                                    .filtering = sample_type == .float,
+                                } },
                             });
                             try bg_entries.append(self.gpa, .{
                                 .binding = fld.binding,

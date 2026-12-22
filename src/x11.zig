@@ -48,6 +48,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const zm = @import("zm");
 const console = @import("platform/console.zig");
+const contract = @import("platform/contract.zig");
 const native_os = @import("native_os.zig");
 
 const clamp = zm.clamp;
@@ -64,6 +65,7 @@ const StaticBitSet = std.bit_set.StaticBitSet;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
+const eql = std.mem.eql;
 
 // ---- Types ----
 
@@ -248,6 +250,50 @@ pub const XErrorEvent = extern struct {
     minor_code: u8,
 };
 
+pub const XSelectionClearEvent = extern struct {
+    type: c_int,
+    serial: c_ulong,
+    send_event: Bool,
+    display: ?*Display,
+    window: XID,
+    selection: Atom,
+    time: Time,
+};
+
+pub const XSelectionRequestEvent = extern struct {
+    type: c_int,
+    serial: c_ulong,
+    send_event: Bool,
+    display: ?*Display,
+    owner: XID,
+    requestor: XID,
+    selection: Atom,
+    target: Atom,
+    property: Atom,
+    time: Time,
+};
+
+pub const XSelectionEvent = extern struct {
+    type: c_int,
+    serial: c_ulong,
+    send_event: Bool,
+    display: ?*Display,
+    requestor: XID,
+    selection: Atom,
+    target: Atom,
+    property: Atom,
+    time: Time,
+};
+
+pub const XColor = extern struct {
+    pixel: c_ulong = 0,
+    red: c_ushort = 0,
+    green: c_ushort = 0,
+    blue: c_ushort = 0,
+    flags: u8 = 0,
+    pad: u8 = 0,
+};
+
 /// What Xlib calls when a request fails: Xlib's own handler ends the program, so the window installs one that logs.
 pub const ErrorHandler = *const fn (display: ?*Display, event: *XErrorEvent) callconv(.c) c_int;
 
@@ -265,6 +311,9 @@ pub const XEvent = extern union {
     xunmap: XUnmapEvent,
     xclient: XClientMessageEvent,
     xproperty: XPropertyEvent,
+    xselectionclear: XSelectionClearEvent,
+    xselectionrequest: XSelectionRequestEvent,
+    xselection: XSelectionEvent,
     xerror: XErrorEvent,
     pad: [24]c_long,
 };
@@ -383,6 +432,14 @@ comptime {
         assertSize(XPropertyEvent, 64);
         assertOffset(XPropertyEvent, "atom", 40);
         assertOffset(XPropertyEvent, "state", 56);
+        assertSize(XSelectionClearEvent, 56);
+        assertOffset(XSelectionClearEvent, "selection", 40);
+        assertSize(XSelectionRequestEvent, 80);
+        assertOffset(XSelectionRequestEvent, "requestor", 40);
+        assertOffset(XSelectionRequestEvent, "property", 64);
+        assertSize(XSelectionEvent, 72);
+        assertOffset(XSelectionEvent, "property", 56);
+        assertSize(XColor, 16);
         assertSize(XErrorEvent, 40);
         assertOffset(XErrorEvent, "error_code", 32);
         assertSize(XEvent, 192);
@@ -396,7 +453,7 @@ comptime {
     }
 }
 
-// ---- Constants (X.h, Xutil.h, Xatom.h, keysymdef.h), each by its C name ----
+// ---- Constants (X.h, Xutil.h, Xatom.h, keysymdef.h, cursorfont.h), each by its C name ----
 
 pub const False: Bool = 0;
 pub const True: Bool = 1;
@@ -418,7 +475,27 @@ pub const UnmapNotify: c_int = 18;
 pub const MapNotify: c_int = 19;
 pub const ConfigureNotify: c_int = 22;
 pub const PropertyNotify: c_int = 28;
+pub const SelectionClear: c_int = 29;
+pub const SelectionRequest: c_int = 30;
+pub const SelectionNotify: c_int = 31;
 pub const ClientMessage: c_int = 33;
+
+// Pointer grab modes and return status (X.h).
+pub const GrabModeAsync: c_int = 1;
+pub const GrabSuccess: c_int = 0;
+
+// Standard cursor font shapes (X11/cursorfont.h).
+pub const XC_X_cursor: c_uint = 0;
+pub const XC_bottom_left_corner: c_uint = 12;
+pub const XC_bottom_right_corner: c_uint = 14;
+pub const XC_crosshair: c_uint = 34;
+pub const XC_fleur: c_uint = 52;
+pub const XC_hand2: c_uint = 60;
+pub const XC_left_ptr: c_uint = 68;
+pub const XC_sb_h_double_arrow: c_uint = 108;
+pub const XC_sb_v_double_arrow: c_uint = 116;
+pub const XC_watch: c_uint = 150;
+pub const XC_xterm: c_uint = 152;
 
 // Event masks: which events a window selects.
 pub const KeyPressMask: c_long = 1 << 0;
@@ -622,6 +699,105 @@ pub const Xlib = struct {
         status_in_out: ?*anyopaque,
     ) callconv(.c) c_int,
     XLookupKeysym: *const fn (event: *XKeyEvent, index: c_int) callconv(.c) KeySym,
+    // Window placement, iconify, screensaver (L4, L5).
+    XMoveWindow: *const fn (
+        display: *Display,
+        window: XID,
+        x: c_int,
+        y: c_int,
+    ) callconv(.c) c_int,
+    XIconifyWindow: *const fn (
+        display: *Display,
+        window: XID,
+        screen_number: c_int,
+    ) callconv(.c) Status,
+    XResetScreenSaver: *const fn (display: *Display) callconv(.c) c_int,
+    // Cursors and pointer lock (L4).
+    XCreateFontCursor: *const fn (display: *Display, shape: c_uint) callconv(.c) XID,
+    XCreateBitmapFromData: *const fn (
+        display: *Display,
+        drawable: XID,
+        data: [*]const u8,
+        width: c_uint,
+        height: c_uint,
+    ) callconv(.c) XID,
+    XCreatePixmapCursor: *const fn (
+        display: *Display,
+        source: XID,
+        mask: XID,
+        foreground_color: *XColor,
+        background_color: *XColor,
+        x: c_uint,
+        y: c_uint,
+    ) callconv(.c) XID,
+    XFreePixmap: *const fn (display: *Display, pixmap: XID) callconv(.c) c_int,
+    XFreeCursor: *const fn (display: *Display, cursor: XID) callconv(.c) c_int,
+    XDefineCursor: *const fn (
+        display: *Display,
+        window: XID,
+        cursor: XID,
+    ) callconv(.c) c_int,
+    XUndefineCursor: *const fn (display: *Display, window: XID) callconv(.c) c_int,
+    XGrabPointer: *const fn (
+        display: *Display,
+        grab_window: XID,
+        owner_events: Bool,
+        event_mask: c_uint,
+        pointer_mode: c_int,
+        keyboard_mode: c_int,
+        confine_to: XID,
+        cursor: XID,
+        time: Time,
+    ) callconv(.c) c_int,
+    XUngrabPointer: *const fn (display: *Display, time: Time) callconv(.c) c_int,
+    XWarpPointer: *const fn (
+        display: *Display,
+        src_w: XID,
+        dest_w: XID,
+        src_x: c_int,
+        src_y: c_int,
+        src_width: c_uint,
+        src_height: c_uint,
+        dest_x: c_int,
+        dest_y: c_int,
+    ) callconv(.c) c_int,
+    XQueryPointer: *const fn (
+        display: *Display,
+        window: XID,
+        root_return: *XID,
+        child_return: *XID,
+        root_x_return: *c_int,
+        root_y_return: *c_int,
+        win_x_return: *c_int,
+        win_y_return: *c_int,
+        mask_return: *c_uint,
+    ) callconv(.c) Bool,
+    // Clipboard & XDND selections (L5, L8).
+    XInternAtom: *const fn (
+        display: *Display,
+        atom_name: [*:0]const u8,
+        only_if_exists: Bool,
+    ) callconv(.c) Atom,
+    XSetSelectionOwner: *const fn (
+        display: *Display,
+        selection: Atom,
+        owner: XID,
+        time: Time,
+    ) callconv(.c) c_int,
+    XGetSelectionOwner: *const fn (display: *Display, selection: Atom) callconv(.c) XID,
+    XConvertSelection: *const fn (
+        display: *Display,
+        selection: Atom,
+        target: Atom,
+        property: Atom,
+        requestor: XID,
+        time: Time,
+    ) callconv(.c) c_int,
+    XDeleteProperty: *const fn (
+        display: *Display,
+        window: XID,
+        property: Atom,
+    ) callconv(.c) c_int,
 };
 
 /// Why the window could not open.
@@ -743,6 +919,167 @@ pub fn labelOfKeysym(keysym: KeySym) u21 {
     return if (is_capital) code_point - 'A' + 'a' else code_point;
 }
 
+/// Cursor font shape for each contract cursor (null for `.hidden`, which uses a 1x1 blank cursor).
+pub fn cursorFontShape(cursor: contract.Cursor) ?c_uint {
+    return switch (cursor) {
+        .default => XC_left_ptr,
+        .text => XC_xterm,
+        .pointer => XC_hand2,
+        .crosshair => XC_crosshair,
+        .move => XC_fleur,
+        .resize_horizontal => XC_sb_h_double_arrow,
+        .resize_vertical => XC_sb_v_double_arrow,
+        .resize_diagonal_down => XC_bottom_right_corner,
+        .resize_diagonal_up => XC_bottom_left_corner,
+        .not_allowed => XC_X_cursor,
+        .wait => XC_watch,
+        .hidden => null,
+    };
+}
+
+/// Relative pointer delta from the window centre while pointer lock is active; returns null when the event sits
+/// right on the centre (the synthetic warp back after a real move).
+pub const MotionDelta = struct { dx: i32, dy: i32 };
+pub fn lockedMotionDelta(
+    pointer_x: i32,
+    pointer_y: i32,
+    center_x: i32,
+    center_y: i32,
+) ?MotionDelta {
+    const dx: i32 = pointer_x - center_x;
+    const dy: i32 = pointer_y - center_y;
+    if (dx == 0 and dy == 0) {
+        return null;
+    }
+    return .{ .dx = dx, .dy = dy };
+}
+
+/// How `SelectionRequest` answers a requested clipboard target atom.
+pub const ClipboardAnswerKind = enum { targets, utf8, latin1, unsupported };
+
+pub fn clipboardAnswerOfTarget(
+    target: Atom,
+    targets_atom: Atom,
+    utf8_atom: Atom,
+    text_atom: Atom,
+) ClipboardAnswerKind {
+    if (target == targets_atom) {
+        return .targets;
+    }
+    if (target == utf8_atom or target == text_atom) {
+        return .utf8;
+    }
+    if (target == XA_STRING) {
+        return .latin1;
+    }
+    return .unsupported;
+}
+
+/// Convert UTF-8 `text` to ISO-8859-1 (X11 `STRING`), replacing code points outside Latin-1 with `'?'`.
+pub fn utf8ToLatin1(text: []const u8, out: []u8) []const u8 {
+    var written: usize = 0;
+    var index: usize = 0;
+    while (index < text.len and written < out.len) {
+        const seq_len: usize = std.unicode.utf8ByteSequenceLength(text[index]) catch {
+            out[written] = '?';
+            written += 1;
+            index += 1;
+            continue;
+        };
+        if (index + seq_len > text.len) {
+            out[written] = '?';
+            written += 1;
+            break;
+        }
+        const cp: u21 = std.unicode.utf8Decode(text[index .. index + seq_len]) catch '?';
+        out[written] = if (cp <= 0xff) @intCast(cp) else '?';
+        written += 1;
+        index += seq_len;
+    }
+    return out[0..written];
+}
+
+/// Truncate UTF-8 `bytes` to at most `max_len` bytes without splitting a multi-byte sequence.
+pub fn truncateUtf8ToFit(bytes: []const u8, max_len: usize) []const u8 {
+    var kept: usize = @min(bytes.len, max_len);
+    while (kept > 0 and kept < bytes.len and (bytes[kept] & 0xc0) == 0x80) {
+        kept -= 1;
+    }
+    return bytes[0..kept];
+}
+
+fn hexNibble(byte: u8) ?u8 {
+    if (byte >= '0' and byte <= '9') {
+        return byte - '0';
+    }
+    if (byte >= 'a' and byte <= 'f') {
+        return byte - 'a' + 10;
+    }
+    if (byte >= 'A' and byte <= 'F') {
+        return byte - 'A' + 10;
+    }
+    return null;
+}
+
+/// Decode one percent-encoded URI path into `out`.
+pub fn decodePercentPath(encoded: []const u8, out: []u8) []const u8 {
+    var written: usize = 0;
+    var i: usize = 0;
+    while (i < encoded.len and written < out.len) {
+        const is_percent_pair: bool = encoded[i] == '%' and i + 2 < encoded.len;
+        if (is_percent_pair) {
+            const hi: ?u8 = hexNibble(encoded[i + 1]);
+            const lo: ?u8 = hexNibble(encoded[i + 2]);
+            if (hi != null and lo != null) {
+                out[written] = (hi.? << 4) | lo.?;
+                written += 1;
+                i += 3;
+                continue;
+            }
+        }
+        out[written] = encoded[i];
+        written += 1;
+        i += 1;
+    }
+    return out[0..written];
+}
+
+/// Parse an XDND `text/uri-list` payload into local filesystem paths (`file://` or `file://localhost/` only),
+/// ignoring comments (`#`), empty lines, and non-file schemes. Writes null-free slices into `out_storage` and
+/// returns the count of decoded paths stored in `out_slices`.
+pub fn parseFileUriList(
+    uri_list: []const u8,
+    out_storage: []u8,
+    out_slices: [][]const u8,
+) usize {
+    var count: usize = 0;
+    var storage_used: usize = 0;
+    var lines: SplitIterator(u8, .scalar) = splitScalar(u8, uri_list, '\n');
+    while (lines.next()) |raw_line| {
+        if (count >= out_slices.len) {
+            break;
+        }
+        const line: []const u8 = trim(u8, raw_line, " \t\r");
+        if (line.len == 0 or line[0] == '#') {
+            continue;
+        }
+        const raw_path: []const u8 = if (startsWith(u8, line, "file://localhost/"))
+            line["file://localhost".len..]
+        else if (startsWith(u8, line, "file:///"))
+            line["file://".len..]
+        else
+            continue;
+        const decoded: []const u8 = decodePercentPath(raw_path, out_storage[storage_used..]);
+        if (decoded.len == 0) {
+            continue;
+        }
+        out_slices[count] = decoded;
+        storage_used += decoded.len;
+        count += 1;
+    }
+    return count;
+}
+
 // ---- The input message: what the window hands the loop ----
 
 pub const InputKind = enum {
@@ -811,6 +1148,22 @@ pub const Atoms = struct {
     _NET_WM_STATE_MAXIMIZED_HORZ: Atom,
     _NET_WM_STATE_HIDDEN: Atom,
     _NET_ACTIVE_WINDOW: Atom,
+    CLIPBOARD: Atom,
+    TARGETS: Atom,
+    TEXT: Atom,
+    INCR: Atom,
+    CLIPBOARD_MANAGER: Atom,
+    SAVE_TARGETS: Atom,
+    ZIMR_SELECTION: Atom,
+    XdndAware: Atom,
+    XdndEnter: Atom,
+    XdndPosition: Atom,
+    XdndStatus: Atom,
+    XdndDrop: Atom,
+    XdndFinished: Atom,
+    XdndSelection: Atom,
+    XdndActionCopy: Atom,
+    text_uri_list: Atom,
 };
 
 /// Which of EWMH's requests the window manager says it carries out - the atoms its `_NET_SUPPORTED` lists. A request
@@ -848,13 +1201,16 @@ fn logXError(display: ?*Display, event: *XErrorEvent) callconv(.c) c_int {
     return 0;
 }
 
-/// Interns every atom of `Atoms` in one request (`XInternAtoms`), each by its field's name.
+/// Interns every atom of `Atoms` in one request (`XInternAtoms`), mapping `text_uri_list` to `"text/uri-list"`.
 fn internAtoms(xlib: *const Xlib, display: *Display) Atoms {
     const fields: std.lang.Type.Struct = @typeInfo(Atoms).@"struct";
     const names: [fields.field_names.len][*:0]const u8 = comptime listed_names: {
         var listed: [fields.field_names.len][*:0]const u8 = undefined;
         for (fields.field_names, 0..) |field_name, index| {
-            listed[index] = field_name;
+            listed[index] = if (eql(u8, field_name, "text_uri_list"))
+                "text/uri-list"
+            else
+                field_name;
         }
         break :listed_names listed;
     };
@@ -1031,6 +1387,28 @@ pub const Window = struct {
     is_pointer_inside: bool = false,
     /// The text of the latest key press, as UTF-8 (`InputMessage.text`).
     text_utf8: [256]u8 = undefined,
+    /// Cached X cursor handles per `contract.Cursor`, lazily created on first use and freed on `close()`.
+    cursors: [@typeInfo(contract.Cursor).@"enum".field_names.len]XID = @splat(None),
+    blank_cursor: XID = None,
+    active_cursor: contract.Cursor = .default,
+    /// Pointer lock state: grabbed + warped to window centre; original position restored on release.
+    is_pointer_locked: bool = false,
+    saved_pointer_x: c_int = 0,
+    saved_pointer_y: c_int = 0,
+    /// Screen-saver suppression flag (`keepAwake`) and last `XResetScreenSaver` timestamp.
+    keep_awake_on: bool = false,
+    last_keep_awake_ms: f64 = 0,
+    /// Heap copy of UTF-8 text owned while this window holds the X11 `CLIPBOARD` selection.
+    clipboard_owned: []u8 = &.{},
+    /// Buffer for pasted UTF-8 text delivered via `InputMessage.text`.
+    paste_utf8: [64 * 1024]u8 = undefined,
+    /// Active XDND drag source window and decoded local file paths dropped onto the window.
+    xdnd_source: XID = None,
+    dropped_storage: [16 * 1024]u8 = undefined,
+    dropped_offsets: [64]u32 = @splat(0),
+    dropped_lengths: [64]u32 = @splat(0),
+    dropped_head: usize = 0,
+    dropped_count: usize = 0,
 
     /// Opens the window: connects to the X server, makes the window - its size the logical one times the scale - tells
     /// the window manager about it, maps it, and waits until it is mapped.
@@ -1158,6 +1536,355 @@ pub const Window = struct {
             _ = xlib.XSetClassHint(window.display, window.handle, class_hints);
         }
         window.setTitle(title);
+        // Advertise XDND version 5 support so desktop file managers can drop files onto the window (stage L8).
+        const xdnd_version: c_long = 5;
+        const xdnd_version_bytes: [*]const u8 = @ptrCast(&xdnd_version);
+        _ = xlib.XChangeProperty(
+            window.display,
+            window.handle,
+            window.atoms.XdndAware,
+            XA_ATOM,
+            32,
+            PropModeReplace,
+            xdnd_version_bytes,
+            1,
+        );
+    }
+
+    fn createBlankCursor(window: *Window) XID {
+        if (window.blank_cursor != None) {
+            return window.blank_cursor;
+        }
+        const xlib: *const Xlib = &window.xlib;
+        const zero_bits = [1]u8{0};
+        const pixmap: XID = xlib.XCreateBitmapFromData(window.display, window.handle, &zero_bits, 1, 1);
+        if (pixmap == None) {
+            return None;
+        }
+        var black: XColor = .{};
+        const cursor: XID = xlib.XCreatePixmapCursor(window.display, pixmap, pixmap, &black, &black, 0, 0);
+        _ = xlib.XFreePixmap(window.display, pixmap);
+        window.blank_cursor = cursor;
+        return cursor;
+    }
+
+    fn cursorHandleFor(window: *Window, cursor: contract.Cursor) XID {
+        const idx: usize = @backingInt(cursor);
+        if (window.cursors[idx] != None) {
+            return window.cursors[idx];
+        }
+        const handle: XID = if (cursorFontShape(cursor)) |shape|
+            window.xlib.XCreateFontCursor(window.display, shape)
+        else
+            window.createBlankCursor();
+        window.cursors[idx] = handle;
+        return handle;
+    }
+
+    fn applyCursorNow(window: *Window) void {
+        const handle: XID = if (window.is_pointer_locked)
+            window.createBlankCursor()
+        else
+            window.cursorHandleFor(window.active_cursor);
+        if (handle != None) {
+            _ = window.xlib.XDefineCursor(window.display, window.handle, handle);
+        } else {
+            _ = window.xlib.XUndefineCursor(window.display, window.handle);
+        }
+    }
+
+    fn freeClipboardOwned(window: *Window) void {
+        if (window.clipboard_owned.len > 0) {
+            std.heap.smp_allocator.free(window.clipboard_owned);
+            window.clipboard_owned = &.{};
+        }
+    }
+
+    fn sendXdndStatus(window: *Window, source: XID, accept: bool) void {
+        var reply: XEvent = .{ .pad = @splat(0) };
+        const action: c_long = if (accept) @bitCast(window.atoms.XdndActionCopy) else 0;
+        reply.xclient = .{
+            .type = ClientMessage,
+            .serial = 0,
+            .send_event = True,
+            .display = window.display,
+            .window = source,
+            .message_type = window.atoms.XdndStatus,
+            .format = 32,
+            .data = .{ .l = .{ @bitCast(window.handle), if (accept) 1 else 0, 0, 0, action } },
+        };
+        _ = window.xlib.XSendEvent(window.display, source, False, 0, &reply);
+    }
+
+    fn sendXdndFinished(window: *Window, source: XID, accepted: bool) void {
+        if (source == None) {
+            return;
+        }
+        var reply: XEvent = .{ .pad = @splat(0) };
+        const action: c_long = if (accepted) @bitCast(window.atoms.XdndActionCopy) else 0;
+        reply.xclient = .{
+            .type = ClientMessage,
+            .serial = 0,
+            .send_event = True,
+            .display = window.display,
+            .window = source,
+            .message_type = window.atoms.XdndFinished,
+            .format = 32,
+            .data = .{ .l = .{ @bitCast(window.handle), if (accepted) 1 else 0, action, 0, 0 } },
+        };
+        _ = window.xlib.XSendEvent(window.display, source, False, 0, &reply);
+    }
+
+    fn queueDroppedUriList(window: *Window, uri_list: []const u8) void {
+        var slices: [64][]const u8 = undefined;
+        const count: usize = parseFileUriList(uri_list, &window.dropped_storage, &slices);
+        window.dropped_head = 0;
+        window.dropped_count = 0;
+        const base_addr: usize = @intFromPtr(&window.dropped_storage[0]);
+        for (slices[0..count]) |path_slice| {
+            const offset: usize = @intFromPtr(path_slice.ptr) - base_addr;
+            window.dropped_offsets[window.dropped_count] = @intCast(offset);
+            window.dropped_lengths[window.dropped_count] = @intCast(path_slice.len);
+            window.dropped_count += 1;
+        }
+    }
+
+    fn handleMotion(window: *Window, motion: XMotionEvent) void {
+        if (!window.is_pointer_locked) {
+            window.forward(.{ .kind = .motion, .x = motion.x, .y = motion.y });
+            return;
+        }
+        const center_x: i32 = @intCast(window.client_width / 2);
+        const center_y: i32 = @intCast(window.client_height / 2);
+        const delta: MotionDelta = lockedMotionDelta(motion.x, motion.y, center_x, center_y) orelse return;
+        window.forward(.{ .kind = .locked_motion, .x = delta.dx, .y = delta.dy });
+        _ = window.xlib.XWarpPointer(
+            window.display,
+            None,
+            window.handle,
+            0,
+            0,
+            0,
+            0,
+            center_x,
+            center_y,
+        );
+    }
+
+    fn handleSelectionClear(window: *Window, clear: XSelectionClearEvent) void {
+        if (clear.selection == window.atoms.CLIPBOARD) {
+            window.freeClipboardOwned();
+        }
+    }
+
+    fn handleSelectionRequest(window: *Window, request: XSelectionRequestEvent) void {
+        var reply: XEvent = .{ .pad = @splat(0) };
+        const dest_property: Atom = if (request.property == None) request.target else request.property;
+        var granted_property: Atom = None;
+
+        if (request.selection == window.atoms.CLIPBOARD) {
+            const answer: ClipboardAnswerKind = clipboardAnswerOfTarget(
+                request.target,
+                window.atoms.TARGETS,
+                window.atoms.UTF8_STRING,
+                window.atoms.TEXT,
+            );
+            switch (answer) {
+                .targets => {
+                    const supported = [_]Atom{
+                        window.atoms.TARGETS,
+                        window.atoms.UTF8_STRING,
+                        XA_STRING,
+                        window.atoms.TEXT,
+                    };
+                    const bytes: [*]const u8 = @ptrCast(&supported[0]);
+                    _ = window.xlib.XChangeProperty(
+                        window.display,
+                        request.requestor,
+                        dest_property,
+                        XA_ATOM,
+                        32,
+                        PropModeReplace,
+                        bytes,
+                        supported.len,
+                    );
+                    granted_property = dest_property;
+                },
+                .utf8 => {
+                    const data_ptr: [*]const u8 = if (window.clipboard_owned.len > 0)
+                        window.clipboard_owned.ptr
+                    else
+                        "";
+                    _ = window.xlib.XChangeProperty(
+                        window.display,
+                        request.requestor,
+                        dest_property,
+                        window.atoms.UTF8_STRING,
+                        8,
+                        PropModeReplace,
+                        data_ptr,
+                        @intCast(window.clipboard_owned.len),
+                    );
+                    granted_property = dest_property;
+                },
+                .latin1 => {
+                    var latin1_buf: [64 * 1024]u8 = undefined;
+                    const latin1: []const u8 = utf8ToLatin1(window.clipboard_owned, &latin1_buf);
+                    const data_ptr: [*]const u8 = if (latin1.len > 0) latin1.ptr else "";
+                    _ = window.xlib.XChangeProperty(
+                        window.display,
+                        request.requestor,
+                        dest_property,
+                        XA_STRING,
+                        8,
+                        PropModeReplace,
+                        data_ptr,
+                        @intCast(latin1.len),
+                    );
+                    granted_property = dest_property;
+                },
+                .unsupported => {},
+            }
+        }
+
+        reply.xselection = .{
+            .type = SelectionNotify,
+            .serial = 0,
+            .send_event = True,
+            .display = request.display,
+            .requestor = request.requestor,
+            .selection = request.selection,
+            .target = request.target,
+            .property = granted_property,
+            .time = request.time,
+        };
+        _ = window.xlib.XSendEvent(window.display, request.requestor, False, 0, &reply);
+        _ = window.xlib.XFlush(window.display);
+    }
+
+    fn handleSelectionNotify(window: *Window, notify: XSelectionEvent) void {
+        if (notify.selection == window.atoms.XdndSelection) {
+            defer {
+                window.sendXdndFinished(window.xdnd_source, notify.property != None);
+                window.xdnd_source = None;
+            }
+            if (notify.property == None) {
+                return;
+            }
+            var actual_type: Atom = None;
+            var actual_format: c_int = 0;
+            var item_count: c_ulong = 0;
+            var bytes_after: c_ulong = 0;
+            var data: ?[*]u8 = null;
+            const status: c_int = window.xlib.XGetWindowProperty(
+                window.display,
+                window.handle,
+                notify.property,
+                0,
+                zm.maxInt(c_long),
+                True,
+                None,
+                &actual_type,
+                &actual_format,
+                &item_count,
+                &bytes_after,
+                &data,
+            );
+            const raw_ptr: [*]u8 = data orelse return;
+            defer _ = window.xlib.XFree(@ptrCast(raw_ptr));
+            if (status == Success and actual_format == 8 and item_count > 0) {
+                window.queueDroppedUriList(raw_ptr[0..@intCast(item_count)]);
+            }
+            return;
+        }
+
+        if (notify.selection != window.atoms.CLIPBOARD) {
+            return;
+        }
+        if (notify.property == None) {
+            if (notify.target == window.atoms.UTF8_STRING) {
+                _ = window.xlib.XConvertSelection(
+                    window.display,
+                    window.atoms.CLIPBOARD,
+                    XA_STRING,
+                    window.atoms.ZIMR_SELECTION,
+                    window.handle,
+                    CurrentTime,
+                );
+            }
+            return;
+        }
+        var actual_type: Atom = None;
+        var actual_format: c_int = 0;
+        var item_count: c_ulong = 0;
+        var bytes_after: c_ulong = 0;
+        var data: ?[*]u8 = null;
+        const status: c_int = window.xlib.XGetWindowProperty(
+            window.display,
+            window.handle,
+            notify.property,
+            0,
+            zm.maxInt(c_long),
+            True,
+            None,
+            &actual_type,
+            &actual_format,
+            &item_count,
+            &bytes_after,
+            &data,
+        );
+        const raw_ptr: [*]u8 = data orelse return;
+        defer _ = window.xlib.XFree(@ptrCast(raw_ptr));
+        if (status != Success or actual_format != 8) {
+            return;
+        }
+        if (actual_type == window.atoms.INCR) {
+            console.log(.warn, "x11 paste: incremental (INCR) clipboard transfers are not supported");
+            return;
+        }
+        const raw_bytes: []const u8 = raw_ptr[0..@intCast(item_count)];
+        const text: []const u8 = if (actual_type == XA_STRING)
+            latin1ToUtf8(raw_bytes, &window.paste_utf8)
+        else blk: {
+            const fitted: []const u8 = truncateUtf8ToFit(raw_bytes, window.paste_utf8.len);
+            @memcpy(window.paste_utf8[0..fitted.len], fitted);
+            break :blk window.paste_utf8[0..fitted.len];
+        };
+        window.forward(.{ .kind = .paste, .text = text });
+    }
+
+    fn pushClipboardToManager(window: *Window) void {
+        if (window.clipboard_owned.len == 0) {
+            return;
+        }
+        const manager: XID = window.xlib.XGetSelectionOwner(window.display, window.atoms.CLIPBOARD_MANAGER);
+        if (manager == None) {
+            return;
+        }
+        _ = window.xlib.XConvertSelection(
+            window.display,
+            window.atoms.CLIPBOARD_MANAGER,
+            window.atoms.SAVE_TARGETS,
+            None,
+            window.handle,
+            CurrentTime,
+        );
+        _ = window.xlib.XFlush(window.display);
+        const start_ms: f64 = native_os.monotonicMilliseconds();
+        var event: XEvent = undefined;
+        while (native_os.monotonicMilliseconds() - start_ms < 200.0) {
+            while (window.xlib.XPending(window.display) > 0) {
+                _ = window.xlib.XNextEvent(window.display, &event);
+                if (event.type == SelectionRequest) {
+                    window.handleSelectionRequest(event.xselectionrequest);
+                } else if (event.type == SelectionNotify and
+                    event.xselection.selection == window.atoms.CLIPBOARD_MANAGER)
+                {
+                    return;
+                }
+            }
+            window.waitForInput(10.0);
+        }
     }
 
     /// The size hints (ICCCM's `WM_NORMAL_HINTS`): a position given is the client area's (`StaticGravity`), and the
@@ -1212,6 +1939,13 @@ pub const Window = struct {
             _ = window.xlib.XNextEvent(window.display, &event);
             window.handleEvent(&event);
         }
+        if (window.keep_awake_on) {
+            const now_ms: f64 = native_os.monotonicMilliseconds();
+            if (now_ms - window.last_keep_awake_ms >= 30_000.0) {
+                _ = window.xlib.XResetScreenSaver(window.display);
+                window.last_keep_awake_ms = now_ms;
+            }
+        }
         _ = window.xlib.XFlush(window.display);
     }
 
@@ -1235,6 +1969,19 @@ pub const Window = struct {
 
     /// Closes the window and the connection. The library stays open (see the top of this file).
     pub fn close(window: *Window) void {
+        window.releasePointerLock();
+        window.pushClipboardToManager();
+        window.freeClipboardOwned();
+        for (&window.cursors) |*cursor_handle| {
+            if (cursor_handle.* != None and cursor_handle.* != window.blank_cursor) {
+                _ = window.xlib.XFreeCursor(window.display, cursor_handle.*);
+            }
+            cursor_handle.* = None;
+        }
+        if (window.blank_cursor != None) {
+            _ = window.xlib.XFreeCursor(window.display, window.blank_cursor);
+            window.blank_cursor = None;
+        }
         _ = window.xlib.XDestroyWindow(window.display, window.handle);
         _ = window.xlib.XFreeColormap(window.display, window.colormap);
         _ = window.xlib.XCloseDisplay(window.display);
@@ -1284,7 +2031,7 @@ pub const Window = struct {
                     .y = button.y,
                 });
             },
-            MotionNotify => window.forward(.{ .kind = .motion, .x = event.xmotion.x, .y = event.xmotion.y }),
+            MotionNotify => window.handleMotion(event.xmotion),
             EnterNotify => {
                 window.is_pointer_inside = true;
                 window.forward(.{ .kind = .enter, .x = event.xcrossing.x, .y = event.xcrossing.y });
@@ -1314,6 +2061,9 @@ pub const Window = struct {
                     window.readWindowState();
                 }
             },
+            SelectionClear => window.handleSelectionClear(event.xselectionclear),
+            SelectionRequest => window.handleSelectionRequest(event.xselectionrequest),
+            SelectionNotify => window.handleSelectionNotify(event.xselection),
             ClientMessage => window.handleClientMessage(event),
             else => {},
         }
@@ -1399,21 +2149,40 @@ pub const Window = struct {
         }
     }
 
-    /// The window manager's protocols: the close button (`WM_DELETE_WINDOW`), and the ping that asks whether the
-    /// program still answers (`_NET_WM_PING`), answered by sending it back to the root window.
+    /// The window manager's protocols (`WM_DELETE_WINDOW`, `_NET_WM_PING`) and XDND version 5 drop messages.
     fn handleClientMessage(window: *Window, event: *XEvent) void {
         const message: XClientMessageEvent = event.xclient;
-        if (message.message_type != window.atoms.WM_PROTOCOLS) {
+        if (message.message_type == window.atoms.WM_PROTOCOLS) {
+            const protocol: Atom = @bitCast(message.data.l[0]);
+            if (protocol == window.atoms.WM_DELETE_WINDOW) {
+                window.close_requested = true;
+            } else if (protocol == window.atoms._NET_WM_PING) {
+                var reply: XEvent = event.*;
+                reply.xclient.window = window.root;
+                const mask: c_long = SubstructureNotifyMask | SubstructureRedirectMask;
+                _ = window.xlib.XSendEvent(window.display, window.root, False, mask, &reply);
+            }
             return;
         }
-        const protocol: Atom = @bitCast(message.data.l[0]);
-        if (protocol == window.atoms.WM_DELETE_WINDOW) {
-            window.close_requested = true;
-        } else if (protocol == window.atoms._NET_WM_PING) {
-            var reply: XEvent = event.*;
-            reply.xclient.window = window.root;
-            const mask: c_long = SubstructureNotifyMask | SubstructureRedirectMask;
-            _ = window.xlib.XSendEvent(window.display, window.root, False, mask, &reply);
+        if (message.message_type == window.atoms.XdndEnter) {
+            window.xdnd_source = @bitCast(message.data.l[0]);
+        } else if (message.message_type == window.atoms.XdndPosition) {
+            const source: XID = @bitCast(message.data.l[0]);
+            window.xdnd_source = source;
+            window.sendXdndStatus(source, true);
+        } else if (message.message_type == window.atoms.XdndDrop) {
+            const source: XID = @bitCast(message.data.l[0]);
+            const drop_time: Time = @bitCast(message.data.l[2]);
+            window.xdnd_source = source;
+            _ = window.xlib.XConvertSelection(
+                window.display,
+                window.atoms.XdndSelection,
+                window.atoms.text_uri_list,
+                window.atoms.ZIMR_SELECTION,
+                window.handle,
+                if (drop_time == 0) CurrentTime else drop_time,
+            );
+            _ = window.xlib.XFlush(window.display);
         }
     }
 
@@ -1445,15 +2214,11 @@ pub const Window = struct {
     /// title longer than the buffer is cut at the last character boundary that fits.
     pub fn setTitle(window: *Window, title: []const u8) void {
         var title_z: [256:0]u8 = @splat(0);
-        var fitting_length: usize = @min(title.len, title_z.len);
-        // A UTF-8 continuation byte (10xxxxxx) at the cut means the cut splits a character: move the cut back.
-        while (fitting_length > 0 and fitting_length < title.len and title[fitting_length] & 0xc0 == 0x80) {
-            fitting_length -= 1;
-        }
-        @memcpy(title_z[0..fitting_length], title[0..fitting_length]);
+        const fitted: []const u8 = truncateUtf8ToFit(title, title_z.len);
+        @memcpy(title_z[0..fitted.len], fitted);
         const xlib: *const Xlib = &window.xlib;
         _ = xlib.XStoreName(window.display, window.handle, &title_z);
-        const title_length: c_int = @intCast(fitting_length);
+        const title_length: c_int = @intCast(fitted.len);
         for ([_]Atom{ window.atoms._NET_WM_NAME, window.atoms._NET_WM_ICON_NAME }) |property| {
             _ = xlib.XChangeProperty(
                 window.display,
@@ -1485,6 +2250,80 @@ pub const Window = struct {
             window.is_fullscreen = on;
         }
         window.forward(.{ .kind = .fullscreen_changed, .is_on = on });
+    }
+
+    /// Sets the pointer cursor over the window; while pointer lock is active the blank cursor stays applied.
+    pub fn setCursor(window: *Window, cursor: contract.Cursor) void {
+        window.active_cursor = cursor;
+        if (!window.is_pointer_locked) {
+            window.applyCursorNow();
+            _ = window.xlib.XFlush(window.display);
+        }
+    }
+
+    /// Shows the window as normal, minimized (`XIconifyWindow`), or maximized (`_NET_WM_STATE_MAXIMIZED_*`).
+    pub fn show(window: *Window, mode: contract.WindowShow) void {
+        const max_h: c_long = @bitCast(window.atoms._NET_WM_STATE_MAXIMIZED_HORZ);
+        const max_v: c_long = @bitCast(window.atoms._NET_WM_STATE_MAXIMIZED_VERT);
+        switch (mode) {
+            .minimized => {
+                _ = window.xlib.XIconifyWindow(window.display, window.handle, window.screen);
+            },
+            .maximized => {
+                _ = window.xlib.XMapWindow(window.display, window.handle);
+                window.sendToWindowManager(
+                    window.atoms._NET_WM_STATE,
+                    .{ _NET_WM_STATE_ADD, max_h, max_v, source_application, 0 },
+                );
+            },
+            .normal => {
+                _ = window.xlib.XMapWindow(window.display, window.handle);
+                window.sendToWindowManager(
+                    window.atoms._NET_WM_STATE,
+                    .{ _NET_WM_STATE_REMOVE, max_h, max_v, source_application, 0 },
+                );
+            },
+        }
+        _ = window.xlib.XFlush(window.display);
+    }
+
+    /// Moves the client area's top-left corner to physical desktop coordinates `(x, y)`.
+    pub fn moveClientTo(window: *Window, x: i32, y: i32) void {
+        _ = window.xlib.XMoveWindow(window.display, window.handle, x, y);
+        _ = window.xlib.XFlush(window.display);
+    }
+
+    /// Enables or disables periodic screen-saver suppression (`XResetScreenSaver`).
+    pub fn keepAwake(window: *Window, on: bool) void {
+        window.keep_awake_on = on;
+        if (on) {
+            _ = window.xlib.XResetScreenSaver(window.display);
+            window.last_keep_awake_ms = native_os.monotonicMilliseconds();
+            _ = window.xlib.XFlush(window.display);
+        }
+    }
+
+    /// Returns the character printed by X keycode `keycode` on the active keyboard layout (uppercased for ASCII),
+    /// or null when the key prints no character.
+    pub fn keyLabel(window: *const Window, keycode: u8, buffer: []u8) ?[]const u8 {
+        var syms_per_code: c_int = 0;
+        const mapping: ?[*]KeySym = window.xlib.XGetKeyboardMapping(window.display, keycode, 1, &syms_per_code);
+        const syms: [*]KeySym = mapping orelse return null;
+        defer _ = window.xlib.XFree(@ptrCast(syms));
+        if (syms_per_code <= 0) {
+            return null;
+        }
+        const cp_raw: u21 = codePointOfKeysym(syms[0]);
+        if (cp_raw == 0 or cp_raw == ' ') {
+            return null;
+        }
+        const cp: u21 = if (cp_raw >= 'a' and cp_raw <= 'z') cp_raw - 'a' + 'A' else cp_raw;
+        const encoded_len: usize = std.unicode.utf8CodepointSequenceLength(cp) catch return null;
+        if (encoded_len > buffer.len) {
+            return null;
+        }
+        const written: u3 = std.unicode.utf8Encode(cp, buffer) catch return null;
+        return buffer[0..written];
     }
 
     /// Asks to bring the window to the front: through the window manager when it supports it (`_NET_ACTIVE_WINDOW`),
@@ -1538,26 +2377,142 @@ pub const Window = struct {
         _ = window.xlib.XFlush(window.display);
     }
 
-    /// Text input on or off. The input method it switches, for dead keys, compose and the languages typed through
-    /// one, comes with stage L4; until then text arrives either way, through `XLookupString`.
+    /// Text input on or off.
     pub fn setInputMethodEnabled(window: *Window, is_enabled: bool) void {
         window.is_text_input_on = is_enabled;
     }
 
-    /// Pointer lock comes with stage L4 (linux_port_plan.md: grab, blank cursor, warp to the centre): until then it is
-    /// refused at once, as a system that cannot lock refuses it.
+    /// Locks the pointer inside the window: hides the cursor, grabs the pointer, and warps to the centre so relative
+    /// motion arrives as `.locked_motion` deltas.
     pub fn lockPointer(window: *Window) void {
+        if (window.is_pointer_locked) {
+            window.forward(.{ .kind = .pointer_lock_changed, .is_on = true });
+            return;
+        }
+        var root_ret: XID = None;
+        var child_ret: XID = None;
+        var root_x: c_int = 0;
+        var root_y: c_int = 0;
+        var win_x: c_int = 0;
+        var win_y: c_int = 0;
+        var mask: c_uint = 0;
+        _ = window.xlib.XQueryPointer(
+            window.display,
+            window.handle,
+            &root_ret,
+            &child_ret,
+            &root_x,
+            &root_y,
+            &win_x,
+            &win_y,
+            &mask,
+        );
+        window.saved_pointer_x = win_x;
+        window.saved_pointer_y = win_y;
+
+        const blank: XID = window.createBlankCursor();
+        const grab_mask: c_uint = @intCast(ButtonPressMask | ButtonReleaseMask | PointerMotionMask);
+        const result: c_int = window.xlib.XGrabPointer(
+            window.display,
+            window.handle,
+            True,
+            grab_mask,
+            GrabModeAsync,
+            GrabModeAsync,
+            window.handle,
+            blank,
+            CurrentTime,
+        );
+        if (result != GrabSuccess) {
+            window.forward(.{ .kind = .pointer_lock_changed, .is_on = false });
+            return;
+        }
+        window.is_pointer_locked = true;
+        const center_x: c_int = @intCast(window.client_width / 2);
+        const center_y: c_int = @intCast(window.client_height / 2);
+        _ = window.xlib.XWarpPointer(window.display, None, window.handle, 0, 0, 0, 0, center_x, center_y);
+        _ = window.xlib.XFlush(window.display);
+        window.forward(.{ .kind = .pointer_lock_changed, .is_on = true });
+    }
+
+    /// Ends pointer lock, restores the previous cursor position and shape, and emits `.pointer_lock_changed = false`.
+    pub fn releasePointerLock(window: *Window) void {
+        if (!window.is_pointer_locked) {
+            return;
+        }
+        window.is_pointer_locked = false;
+        _ = window.xlib.XUngrabPointer(window.display, CurrentTime);
+        _ = window.xlib.XWarpPointer(
+            window.display,
+            None,
+            window.handle,
+            0,
+            0,
+            0,
+            0,
+            window.saved_pointer_x,
+            window.saved_pointer_y,
+        );
+        window.applyCursorNow();
+        _ = window.xlib.XFlush(window.display);
         window.forward(.{ .kind = .pointer_lock_changed, .is_on = false });
     }
 
-    /// Ends a pointer lock - none is ever granted before stage L4.
-    pub fn releasePointerLock(window: *Window) void {
-        _ = window;
+    /// Takes ownership of the X11 `CLIPBOARD` selection and stores a UTF-8 copy to serve `SelectionRequest` events.
+    pub fn setClipboardText(window: *Window, text: []const u8) void {
+        const copy: []u8 = std.heap.smp_allocator.dupe(u8, text) catch return;
+        window.freeClipboardOwned();
+        window.clipboard_owned = copy;
+        _ = window.xlib.XSetSelectionOwner(window.display, window.atoms.CLIPBOARD, window.handle, CurrentTime);
+        if (window.xlib.XGetSelectionOwner(window.display, window.atoms.CLIPBOARD) != window.handle) {
+            window.freeClipboardOwned();
+            console.log(.warn, "x11 clipboard: could not claim CLIPBOARD selection ownership");
+        }
+        _ = window.xlib.XFlush(window.display);
     }
 
-    /// The clipboard comes with stage L5 (`CLIPBOARD` selections): until then nothing is pasted.
+    /// Requests the current `CLIPBOARD` selection as UTF-8 (falls back to `STRING`), delivering `.paste`.
     pub fn requestPaste(window: *Window) void {
-        _ = window;
+        const is_self_owner: bool = window.xlib.XGetSelectionOwner(
+            window.display,
+            window.atoms.CLIPBOARD,
+        ) == window.handle;
+        if (is_self_owner) {
+            const fitted: []const u8 = truncateUtf8ToFit(window.clipboard_owned, window.paste_utf8.len);
+            @memcpy(window.paste_utf8[0..fitted.len], fitted);
+            window.forward(.{ .kind = .paste, .text = window.paste_utf8[0..fitted.len] });
+            return;
+        }
+        _ = window.xlib.XConvertSelection(
+            window.display,
+            window.atoms.CLIPBOARD,
+            window.atoms.UTF8_STRING,
+            window.atoms.ZIMR_SELECTION,
+            window.handle,
+            CurrentTime,
+        );
+        _ = window.xlib.XFlush(window.display);
+    }
+
+    /// Pops the next local file path dropped via XDND, copying it into `out`; null when no dropped paths remain.
+    pub fn takeDroppedPath(window: *Window, out: []u8) ?[]const u8 {
+        if (window.dropped_head >= window.dropped_count) {
+            window.dropped_head = 0;
+            window.dropped_count = 0;
+            return null;
+        }
+        const offset: usize = window.dropped_offsets[window.dropped_head];
+        const path_len: usize = window.dropped_lengths[window.dropped_head];
+        window.dropped_head += 1;
+        if (window.dropped_head >= window.dropped_count) {
+            window.dropped_head = 0;
+            window.dropped_count = 0;
+        }
+        if (path_len > out.len) {
+            return null;
+        }
+        @memcpy(out[0..path_len], window.dropped_storage[offset .. offset + path_len]);
+        return out[0..path_len];
     }
 };
 
@@ -1598,4 +2553,38 @@ test "x11: Latin-1 becomes UTF-8, whole characters only when the room runs out" 
     // "abc" fits, and the two bytes of the e with an accent do not.
     try expectEqualStrings("abc", latin1ToUtf8("abc\xe9", &small));
     try expect(latin1ToUtf8("", &out).len == 0);
+}
+
+test "x11: L4-L8 cursor mapping, pointer lock deltas, clipboard targets, and XDND URI list" {
+    try expectEqual(@as(?c_uint, XC_left_ptr), cursorFontShape(.default));
+    try expectEqual(@as(?c_uint, XC_crosshair), cursorFontShape(.crosshair));
+    try expectEqual(@as(?c_uint, null), cursorFontShape(.hidden));
+
+    // Locked motion ignores synthetic warps back to centre, emits signed deltas otherwise.
+    try expectEqual(@as(?MotionDelta, null), lockedMotionDelta(640, 360, 640, 360));
+    try expectEqual(@as(?MotionDelta, .{ .dx = -15, .dy = 22 }), lockedMotionDelta(625, 382, 640, 360));
+
+    // Clipboard target classification & UTF-8 -> Latin-1 fallback.
+    try expectEqual(ClipboardAnswerKind.targets, clipboardAnswerOfTarget(100, 100, 101, 102));
+    try expectEqual(ClipboardAnswerKind.utf8, clipboardAnswerOfTarget(101, 100, 101, 102));
+    try expectEqual(ClipboardAnswerKind.utf8, clipboardAnswerOfTarget(102, 100, 101, 102));
+    try expectEqual(ClipboardAnswerKind.latin1, clipboardAnswerOfTarget(XA_STRING, 100, 101, 102));
+    try expectEqual(ClipboardAnswerKind.unsupported, clipboardAnswerOfTarget(999, 100, 101, 102));
+
+    var latin1_buf: [16]u8 = undefined;
+    try expectEqualStrings("caf\xe9?", utf8ToLatin1("caf\u{e9}\u{20ac}", &latin1_buf));
+    try expectEqualStrings("abc", truncateUtf8ToFit("abc\u{e9}", 4));
+
+    // XDND text/uri-list parsing: file://, file://localhost/, percent-decoding, comments, non-file ignored.
+    const uri_list: []const u8 =
+        "# comment line\r\n" ++
+        "file:///home/simon/my%20world/save.bin\r\n" ++
+        "https://example.com/ignored\r\n" ++
+        "file://localhost/tmp/chunk%231.dat\n";
+    var storage: [256]u8 = undefined;
+    var slices: [8][]const u8 = undefined;
+    const count: usize = parseFileUriList(uri_list, &storage, &slices);
+    try expectEqual(@as(usize, 2), count);
+    try expectEqualStrings("/home/simon/my world/save.bin", slices[0]);
+    try expectEqualStrings("/tmp/chunk#1.dat", slices[1]);
 }

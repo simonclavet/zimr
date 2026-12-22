@@ -602,7 +602,108 @@ pub const TailwindHue = enum {
 };
 
 /// Built-in theme presets selectable via `Style.applyPreset`.
-/// Matches imgui's `ImGui::StyleColors{Dark,Light,Classic}()`.
+/// 9-slice sprite definition: corners stay crisp at their pixel `border_px` size while
+/// edges stretch along one axis and the center stretches along both. `border_px` order is
+/// `{ left, top, right, bottom }` in source texels.
+pub const NineSlice = struct {
+    tex_id: u32,
+    tex_size: Vec2,
+    uv_min: Vec2 = .{ 0, 0 },
+    uv_max: Vec2 = .{ 1, 1 },
+    border_px: [4]f32,
+    tint: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 },
+};
+
+/// One sub-quad emitted by `computeNineSliceQuads`.
+pub const NineSliceQuad = struct {
+    rect: Rectangle,
+    uv0: Vec2,
+    uv1: Vec2,
+};
+
+/// Pure geometry helper: decompose `dst` into up to 9 textured sub-quads for `ns`.
+/// Scales corner borders down proportionally when `dst` is smaller than `left + right`
+/// or `top + bottom`, and omits zero-area center/edge strips.
+pub fn computeNineSliceQuads(
+    dst: Rectangle,
+    ns: NineSlice,
+    out_quads: *[9]NineSliceQuad,
+) usize {
+    const valid_dst: bool = dst.width > 0 and dst.height > 0;
+    const valid_tex: bool = ns.tex_size[0] > 0 and ns.tex_size[1] > 0;
+    if (!valid_dst or !valid_tex) {
+        return 0;
+    }
+
+    const src_l: f32 = @max(ns.border_px[0], 0);
+    const src_t: f32 = @max(ns.border_px[1], 0);
+    const src_r: f32 = @max(ns.border_px[2], 0);
+    const src_b: f32 = @max(ns.border_px[3], 0);
+
+    const h_sum: f32 = src_l + src_r;
+    const v_sum: f32 = src_t + src_b;
+    const h_scale: f32 = if (h_sum > dst.width and h_sum > 0) dst.width / h_sum else 1.0;
+    const v_scale: f32 = if (v_sum > dst.height and v_sum > 0) dst.height / v_sum else 1.0;
+
+    const dst_l: f32 = src_l * h_scale;
+    const dst_r: f32 = src_r * h_scale;
+    const dst_t: f32 = src_t * v_scale;
+    const dst_b: f32 = src_b * v_scale;
+
+    const xs: [4]f32 = .{ dst.x, dst.x + dst_l, dst.x + dst.width - dst_r, dst.x + dst.width };
+    const ys: [4]f32 = .{ dst.y, dst.y + dst_t, dst.y + dst.height - dst_b, dst.y + dst.height };
+
+    const du: f32 = ns.uv_max[0] - ns.uv_min[0];
+    const dv: f32 = ns.uv_max[1] - ns.uv_min[1];
+    const u_l: f32 = ns.uv_min[0] + clamp(src_l / ns.tex_size[0], 0.0, 0.5) * du;
+    const u_r: f32 = ns.uv_max[0] - clamp(src_r / ns.tex_size[0], 0.0, 0.5) * du;
+    const v_t: f32 = ns.uv_min[1] + clamp(src_t / ns.tex_size[1], 0.0, 0.5) * dv;
+    const v_b: f32 = ns.uv_max[1] - clamp(src_b / ns.tex_size[1], 0.0, 0.5) * dv;
+
+    const us: [4]f32 = .{ ns.uv_min[0], u_l, u_r, ns.uv_max[0] };
+    const vs: [4]f32 = .{ ns.uv_min[1], v_t, v_b, ns.uv_max[1] };
+
+    var count: usize = 0;
+    var row: usize = 0;
+    while (row < 3) : (row += 1) {
+        const qh: f32 = ys[row + 1] - ys[row];
+        if (qh <= 0.001) {
+            continue;
+        }
+        var col: usize = 0;
+        while (col < 3) : (col += 1) {
+            const qw: f32 = xs[col + 1] - xs[col];
+            if (qw <= 0.001) {
+                continue;
+            }
+            out_quads[count] = .{
+                .rect = .{ .x = xs[col], .y = ys[row], .width = qw, .height = qh },
+                .uv0 = .{ us[col], vs[row] },
+                .uv1 = .{ us[col + 1], vs[row + 1] },
+            };
+            count += 1;
+        }
+    }
+    return count;
+}
+
+/// Optional textured 9-slice skin slots attached to `Style.skin`. Any null slot falls
+/// back cleanly to `Style`'s styled vector chrome so games can skin incrementally.
+pub const GameSkin = struct {
+    window_bg: ?NineSlice = null,
+    panel_bg: ?NineSlice = null,
+    button_idle: ?NineSlice = null,
+    button_hovered: ?NineSlice = null,
+    button_active: ?NineSlice = null,
+    button_disabled: ?NineSlice = null,
+    slot_bg: ?NineSlice = null,
+    slot_selected: ?NineSlice = null,
+    bar_track: ?NineSlice = null,
+    bar_fill: ?NineSlice = null,
+    tooltip_bg: ?NineSlice = null,
+};
+
+/// Matches imgui's `ImGui::StyleColors{Dark,Light,Classic}()` plus two game-ready presets.
 pub const Preset = enum {
     /// `Style.dark_default` - the project's standard, ships in
     /// `UiContext.init`. Equivalent to imgui's `StyleColorsDark`.
@@ -613,6 +714,12 @@ pub const Preset = enum {
     /// `Style.classic_default` - the original imgui look, blue-purple
     /// chrome on black. Equivalent to imgui's `StyleColorsClassic`.
     classic,
+    /// `Style.game_dark_default` - deep translucent obsidian panels, crisp slate
+    /// framing, warm golden focus/hover accents, and drop-shadowed typography.
+    game_dark,
+    /// `Style.game_voxel_default` - earthy basalt & forest-moss palette tailored
+    /// to voxel sandboxes with crisp 2 px pixel drop shadows.
+    game_voxel,
 };
 
 /// Reasonable subset of ImGui's `ImGuiStyle`. only uses the
@@ -730,6 +837,13 @@ pub const Style = struct {
     /// raylib default. This is shared *style* (the user picks
     /// once) - the runtime-level `line_spacing` setting is gone.
     line_spacing: i32 = 2,
+    /// Optional drop-shadow color rendered behind every UI text draw when `a > 0`.
+    /// Default alpha 0 keeps existing `dark`/`light`/`classic` presets pixel-identical.
+    text_shadow_color: Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+    /// Pixel offset for text drop shadows when `text_shadow_color.a > 0`.
+    text_shadow_offset: Vec2 = .{ 1, 1 },
+    /// Optional 9-slice skin table; null falls back to vector chrome.
+    skin: ?*const GameSkin = null,
 
     // Defaults. Matches ImGui::StyleColorsDark() - close enough that
     // the visual result reads as "yes, that's ImGui."
@@ -912,6 +1026,84 @@ pub const Style = struct {
         .text_link_underline = .{ .r = 80, .g = 95, .b = 140, .a = 255 },
     };
 
+    /// Game-ready dark theme: translucent obsidian panels, cool slate borders,
+    /// warm golden focus accents, and readable 1 px text drop shadows.
+    pub const game_dark_default: Style = .{
+        .text = .{ .r = 242, .g = 245, .b = 250, .a = 255 },
+        .text_disabled = .{ .r = 142, .g = 152, .b = 168, .a = 255 },
+        .window_bg = .{ .r = 14, .g = 18, .b = 26, .a = 228 },
+        .border = .{ .r = 84, .g = 104, .b = 134, .a = 210 },
+        .title_bg = .{ .r = 18, .g = 24, .b = 34, .a = 244 },
+        .title_bg_active = .{ .r = 34, .g = 48, .b = 70, .a = 248 },
+        .button = .{ .r = 40, .g = 52, .b = 72, .a = 224 },
+        .button_hovered = .{ .r = 66, .g = 96, .b = 136, .a = 244 },
+        .button_active = .{ .r = 218, .g = 160, .b = 58, .a = 255 },
+        .frame_bg = .{ .r = 22, .g = 30, .b = 44, .a = 224 },
+        .frame_bg_hovered = .{ .r = 36, .g = 50, .b = 72, .a = 236 },
+        .frame_bg_active = .{ .r = 52, .g = 74, .b = 106, .a = 248 },
+        .scrollbar_bg = .{ .r = 10, .g = 13, .b = 20, .a = 180 },
+        .scrollbar_grab = .{ .r = 78, .g = 96, .b = 124, .a = 220 },
+        .scrollbar_grab_hovered = .{ .r = 112, .g = 138, .b = 176, .a = 245 },
+        .scrollbar_grab_active = .{ .r = 218, .g = 160, .b = 58, .a = 255 },
+        .popup_bg = .{ .r = 16, .g = 21, .b = 30, .a = 242 },
+        .modal_dim_bg = .{ .r = 6, .g = 9, .b = 16, .a = 165 },
+        .menu_bar_bg = .{ .r = 18, .g = 23, .b = 32, .a = 244 },
+        .menu_hovered = .{ .r = 66, .g = 96, .b = 136, .a = 230 },
+        .tab = .{ .r = 28, .g = 38, .b = 54, .a = 224 },
+        .tab_hovered = .{ .r = 66, .g = 96, .b = 136, .a = 240 },
+        .tab_active = .{ .r = 46, .g = 68, .b = 100, .a = 255 },
+        .tab_separator = .{ .r = 96, .g = 120, .b = 154, .a = 220 },
+        .table_row_bg = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        .table_row_bg_alt = .{ .r = 255, .g = 255, .b = 255, .a = 16 },
+        .text_link = .{ .r = 124, .g = 186, .b = 252, .a = 255 },
+        .text_link_hovered = .{ .r = 172, .g = 216, .b = 255, .a = 255 },
+        .text_link_underline = .{ .r = 90, .g = 148, .b = 212, .a = 255 },
+        .window_padding = .{ 14, 14 },
+        .frame_padding = .{ 10, 7 },
+        .item_spacing = .{ 10, 8 },
+        .text_shadow_color = .{ .r = 0, .g = 0, .b = 0, .a = 195 },
+        .text_shadow_offset = .{ 1, 1 },
+    };
+
+    /// Voxel sandbox theme: stone-slate panels, warm moss-emerald hover states,
+    /// golden selection highlights, and crisp 2 px pixel drop shadows.
+    pub const game_voxel_default: Style = .{
+        .text = .{ .r = 246, .g = 244, .b = 236, .a = 255 },
+        .text_disabled = .{ .r = 152, .g = 150, .b = 144, .a = 255 },
+        .window_bg = .{ .r = 22, .g = 25, .b = 29, .a = 232 },
+        .border = .{ .r = 104, .g = 112, .b = 118, .a = 225 },
+        .title_bg = .{ .r = 30, .g = 34, .b = 40, .a = 246 },
+        .title_bg_active = .{ .r = 48, .g = 72, .b = 54, .a = 250 },
+        .button = .{ .r = 56, .g = 64, .b = 74, .a = 234 },
+        .button_hovered = .{ .r = 78, .g = 122, .b = 84, .a = 246 },
+        .button_active = .{ .r = 214, .g = 166, .b = 64, .a = 255 },
+        .frame_bg = .{ .r = 30, .g = 35, .b = 42, .a = 232 },
+        .frame_bg_hovered = .{ .r = 46, .g = 62, .b = 54, .a = 242 },
+        .frame_bg_active = .{ .r = 66, .g = 98, .b = 72, .a = 250 },
+        .scrollbar_bg = .{ .r = 14, .g = 16, .b = 20, .a = 196 },
+        .scrollbar_grab = .{ .r = 92, .g = 102, .b = 110, .a = 230 },
+        .scrollbar_grab_hovered = .{ .r = 120, .g = 146, .b = 124, .a = 248 },
+        .scrollbar_grab_active = .{ .r = 214, .g = 166, .b = 64, .a = 255 },
+        .popup_bg = .{ .r = 20, .g = 23, .b = 27, .a = 244 },
+        .modal_dim_bg = .{ .r = 8, .g = 10, .b = 12, .a = 175 },
+        .menu_bar_bg = .{ .r = 26, .g = 30, .b = 36, .a = 246 },
+        .menu_hovered = .{ .r = 78, .g = 122, .b = 84, .a = 235 },
+        .tab = .{ .r = 40, .g = 46, .b = 52, .a = 232 },
+        .tab_hovered = .{ .r = 78, .g = 122, .b = 84, .a = 244 },
+        .tab_active = .{ .r = 58, .g = 92, .b = 64, .a = 255 },
+        .tab_separator = .{ .r = 112, .g = 122, .b = 126, .a = 230 },
+        .table_row_bg = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        .table_row_bg_alt = .{ .r = 255, .g = 252, .b = 240, .a = 16 },
+        .text_link = .{ .r = 132, .g = 210, .b = 146, .a = 255 },
+        .text_link_hovered = .{ .r = 176, .g = 236, .b = 184, .a = 255 },
+        .text_link_underline = .{ .r = 94, .g = 164, .b = 108, .a = 255 },
+        .window_padding = .{ 14, 14 },
+        .frame_padding = .{ 10, 7 },
+        .item_spacing = .{ 10, 8 },
+        .text_shadow_color = .{ .r = 0, .g = 0, .b = 0, .a = 220 },
+        .text_shadow_offset = .{ 2, 2 },
+    };
+
     /// One-call theme switcher. Replaces every Color slot with the
     /// preset's values; leaves the numeric chrome (padding, spacing,
     /// font*) untouched so the user's typography/density choices
@@ -925,8 +1117,10 @@ pub const Style = struct {
             .dark => Style.dark_default,
             .light => Style.light_default,
             .classic => Style.classic_default,
+            .game_dark => Style.game_dark_default,
+            .game_voxel => Style.game_voxel_default,
         };
-        // Copy colors only - preserve user's numeric chrome + font.
+        // Copy colors + drop shadow - preserve user's numeric chrome + font + skin.
         self.text = src.text;
         self.text_disabled = src.text_disabled;
         self.window_bg = src.window_bg;
@@ -956,6 +1150,8 @@ pub const Style = struct {
         self.text_link = src.text_link;
         self.text_link_hovered = src.text_link_hovered;
         self.text_link_underline = src.text_link_underline;
+        self.text_shadow_color = src.text_shadow_color;
+        self.text_shadow_offset = src.text_shadow_offset;
     }
 };
 
@@ -1366,6 +1562,15 @@ pub const InputSnapshot = struct {
     // Mirrors imgui's `ImGuiIO::KeysData[ImGuiKey_NamedKey_COUNT]`
     // (imgui.h:2487-2690) but with zimr's own dense KeyCode enum.
     keys: [@backingInt(KeyCode.MAX)]KeyState = @splat(.{}),
+
+    /// Optional directional/gamepad UI navigation edges (pressed this frame).
+    /// Defaults to false so existing callers and host tests require zero changes.
+    nav_up: bool = false,
+    nav_down: bool = false,
+    nav_left: bool = false,
+    nav_right: bool = false,
+    nav_confirm: bool = false,
+    nav_cancel: bool = false,
 };
 
 /// Test helper: returns an `InputSnapshot` with a single
@@ -2587,6 +2792,12 @@ pub const DrawCmd = union(enum) {
         uv1: Vec2,
         col: ColorU32,
     },
+    /// 9-slice textured panel/button/slot, expanded into up to 9 textured quads at replay.
+    nine_slice: struct {
+        rect: Rectangle,
+        slice: NineSlice,
+        col: ColorU32,
+    },
     /// A Sprite drawn at replay: residency (upload + cache) resolves against the
     /// replay backend's `image`, so record time needs no renderer. The Sprite is
     /// copied by value (id + Image view); its pixels must outlive the frame's
@@ -2892,6 +3103,21 @@ pub const DrawList = struct {
             .tex_id = tex_id,
             .uv0 = uv0,
             .uv1 = uv1,
+            .col = col,
+        } }) catch assertUnreachable(@src(), "OOM", .{});
+    }
+
+    /// Record a 9-slice textured rectangle for replay via `computeNineSliceQuads`.
+    pub fn addNineSlice(
+        self: *DrawList,
+        gpa: Allocator,
+        rect: Rectangle,
+        slice: NineSlice,
+        col: ColorU32,
+    ) void {
+        self.cmds.append(gpa, .{ .nine_slice = .{
+            .rect = rect,
+            .slice = slice,
             .col = col,
         } }) catch assertUnreachable(@src(), "OOM", .{});
     }
@@ -3466,6 +3692,13 @@ pub const DrawList = struct {
                 );
             },
             .textured_quad => |c| renderTexturedQuad(gl, c.rect, c.tex_id, c.uv0, c.uv1, c.col),
+            .nine_slice => |c| {
+                var quads: [9]NineSliceQuad = undefined;
+                const count: usize = computeNineSliceQuads(c.rect, c.slice, &quads);
+                for (quads[0..count]) |quad| {
+                    renderTexturedQuad(gl, quad.rect, c.slice.tex_id, quad.uv0, quad.uv1, c.col);
+                }
+            },
             .sprite_quad => |c| {
                 // Residency resolves at replay via the backend's `image`. Backends
                 // without a high-level `image` (the bare SW raster context, test
@@ -3922,6 +4155,15 @@ pub const DrawListHandle = struct {
     ) void {
         const formatted: draw2d.TextLine = .print(fmt, args);
         self.text(pos, formatted.slice(), opts);
+    }
+
+    /// Record a 9-slice textured panel/frame into this draw list.
+    pub fn addNineSlice(
+        self: DrawListHandle,
+        r: Rectangle,
+        slice: NineSlice,
+    ) void {
+        self.list.addNineSlice(self.gpa, r, slice, Color.toWire(slice.tint));
     }
 
     /// Unified primitive: draw `sprite` at `dst`. Recorded now; residency (upload
@@ -6200,7 +6442,7 @@ pub fn freePendingDockTree(gpa: Allocator, ctx: *UiContext) void {
     ctx.pending_dock_tree = &.{};
 }
 
-fn advanceNav(ctx: *UiContext) void {
+fn advanceNavStep(ctx: *UiContext, step: i32) void {
     const items: []Id = ctx.frame_nav_items.items[0..ctx.frame_nav_items.len];
     if (items.len == 0) {
         return;
@@ -6214,20 +6456,21 @@ fn advanceNav(ctx: *UiContext) void {
         }
     }
     const items_len_i32: i32 = @intCast(items.len);
-    const stepping_back: bool = snapshotShiftDown(&ctx.input);
-
     if (current_idx < 0) {
-        // No current focus - Tab focuses first, Shift+Tab focuses last.
-        ctx.nav_id = if (stepping_back) items[items.len - 1] else items[0];
+        // No current focus - forward focuses first, backward focuses last.
+        ctx.nav_id = if (step < 0) items[items.len - 1] else items[0];
         return;
     }
 
-    // Wrap-around step. We use rem-then-add idiom because Zig's `%`
-    // on i32 keeps sign and we want a positive index.
-    const step: i32 = if (stepping_back) -1 else 1;
+    // Wrap-around step. We use @mod so negative wraps land in [0, len-1].
     const raw_next: i32 = current_idx + step;
     const wrapped: i32 = @mod(raw_next, items_len_i32);
     ctx.nav_id = items[@intCast(wrapped)];
+}
+
+fn advanceNav(ctx: *UiContext) void {
+    const stepping_back: bool = snapshotShiftDown(&ctx.input);
+    advanceNavStep(ctx, if (stepping_back) -1 else 1);
 }
 
 ///.iv: hit-test the mouse against every leaf's drop
@@ -6387,16 +6630,30 @@ fn drawRect(
     ctx.current_draw_list.?.addRectOutline(ctx.frame_arena.allocator(), r, eff);
 }
 
-fn drawTextAtS(
+fn drawNineSlice(
+    ctx: *UiContext,
+    rect: Rectangle,
+    slice: NineSlice,
+) void {
+    const eff: ColorU32 = multiplyAlpha(Color.toWire(slice.tint), ctx.alpha_mul);
+    if (ctx.eager_mode or ctx.current_draw_list == null) {
+        const gl: *Gl = ctx.frame_gl orelse return;
+        var quads: [9]NineSliceQuad = undefined;
+        const count: usize = computeNineSliceQuads(rect, slice, &quads);
+        for (quads[0..count]) |quad| {
+            renderTexturedQuad(gl, quad.rect, slice.tex_id, quad.uv0, quad.uv1, eff);
+        }
+        return;
+    }
+    ctx.current_draw_list.?.addNineSlice(ctx.frame_arena.allocator(), rect, slice, eff);
+}
+
+fn drawTextRawAtS(
     ctx: *UiContext,
     pos: Vec2,
     s: []const u8,
-    col: ColorU32,
+    eff: ColorU32,
 ) void {
-    if (s.len == 0) {
-        return;
-    }
-    const eff: ColorU32 = multiplyAlpha(col, ctx.alpha_mul);
     if (ctx.eager_mode or ctx.current_draw_list == null) {
         // Eager path - read the live frame substates stashed in
         // UiContext at beginFrame. Stale outside begin/endFrame;
@@ -6443,6 +6700,28 @@ fn drawTextAtS(
     );
 }
 
+fn drawTextAtS(
+    ctx: *UiContext,
+    pos: Vec2,
+    s: []const u8,
+    col: ColorU32,
+) void {
+    if (s.len == 0) {
+        return;
+    }
+    const eff: ColorU32 = multiplyAlpha(col, ctx.alpha_mul);
+    if (ctx.style.text_shadow_color.a > 0) {
+        const fg_alpha: f32 = _f32((eff >> 24) & 0xFF) / 255.0;
+        const shadow_col: ColorU32 = multiplyAlpha(Color.toWire(ctx.style.text_shadow_color), fg_alpha);
+        const shadow_pos: Vec2 = .{
+            pos[0] + ctx.style.text_shadow_offset[0],
+            pos[1] + ctx.style.text_shadow_offset[1],
+        };
+        drawTextRawAtS(ctx, shadow_pos, s, shadow_col);
+    }
+    drawTextRawAtS(ctx, pos, s, eff);
+}
+
 /// Gap between the mouse and a tooltip's corner: tooltips sit at mouse + this on both axes.
 const tooltip_offset: f32 = 16;
 
@@ -6478,8 +6757,13 @@ fn renderTooltip(ctx: *UiContext, t: TooltipData) void {
         .width = size[0],
         .height = size[1],
     };
-    drawRectFilled(ctx, rect, Color.toWire(ctx.style.window_bg));
-    drawRect(ctx, rect, Color.toWire(ctx.style.border));
+    const skinned_bg: ?NineSlice = if (ctx.style.skin) |skin| skin.tooltip_bg else null;
+    if (skinned_bg) |ns| {
+        drawNineSlice(ctx, rect, ns);
+    } else {
+        drawRectFilled(ctx, rect, Color.toWire(ctx.style.window_bg));
+        drawRect(ctx, rect, Color.toWire(ctx.style.border));
+    }
     drawTextAtS(ctx, .{ rect.x + padding[0], rect.y + padding[1] }, t.text(), Color.toWire(ctx.style.text));
 }
 
@@ -7871,6 +8155,12 @@ pub const UiContext = struct {
         // then we clear so this frame's submissions can repopulate.
         if (self.input.keys[@backingInt(KeyCode.tab)].pressed_this_frame) {
             advanceNav(self);
+        } else if (self.input.nav_down or self.input.nav_right) {
+            advanceNavStep(self, 1);
+        } else if (self.input.nav_up or self.input.nav_left) {
+            advanceNavStep(self, -1);
+        } else if (self.input.nav_cancel) {
+            self.nav_id = 0;
         }
         self.frame_nav_items.clear();
 
@@ -7955,6 +8245,10 @@ pub const UiContext = struct {
         // dangle.
         self.prev_window_rects.clear();
         for (self.frame_windows.items[0..self.frame_windows.len]) |w| {
+            const is_passthrough: bool = w.flags.no_inputs or w.flags.no_mouse_inputs;
+            if (is_passthrough) {
+                continue;
+            }
             self.prev_window_rects.append(.{
                 .x = w.pos[0],
                 .y = w.pos[1],
@@ -9287,11 +9581,16 @@ fn renderWindowChrome(ctx: *UiContext, w: *Window) void {
     // P5.1: skipped when `no_background` is set - useful for HUD-style
     // overlays where caller provides their own backdrop.
     if (!w.flags.no_background) {
-        drawRectFilled(
-            ctx,
-            .{ .x = w.pos[0], .y = w.pos[1], .width = w.size[0], .height = w.size[1] },
-            Color.toWire(ctx.style.window_bg),
-        );
+        const bg_rect: Rectangle = .{ .x = w.pos[0], .y = w.pos[1], .width = w.size[0], .height = w.size[1] };
+        const skinned_bg: ?NineSlice = if (ctx.style.skin) |skin|
+            (if (w.flags.is_child) (skin.panel_bg orelse skin.window_bg) else skin.window_bg)
+        else
+            null;
+        if (skinned_bg) |ns| {
+            drawNineSlice(ctx, bg_rect, ns);
+        } else {
+            drawRectFilled(ctx, bg_rect, Color.toWire(ctx.style.window_bg));
+        }
     }
 
     // Title bar - colour reflects focus state. Focused windows draw
@@ -10558,7 +10857,7 @@ fn triggerNavActivate(ctx: *const UiContext, id: Id) bool {
     if (!is_focused) {
         return false;
     }
-    return ctx.input.keys[@backingInt(KeyCode.enter)].pressed_this_frame;
+    return ctx.input.keys[@backingInt(KeyCode.enter)].pressed_this_frame or ctx.input.nav_confirm;
 }
 
 /// Per-widget post-bookkeeping: computes the activation-transition
@@ -17427,6 +17726,10 @@ pub const Ui = struct {
         // robust to overlapping windows.
         const m: Vec2 = self.ctx.input.mouse_pos;
         for (self.ctx.frame_windows.items[0..self.ctx.frame_windows.len]) |w| {
+            const is_passthrough: bool = w.flags.no_inputs or w.flags.no_mouse_inputs;
+            if (is_passthrough) {
+                continue;
+            }
             const r = Rectangle{ .x = w.pos[0], .y = w.pos[1], .width = w.size[0], .height = w.size[1] };
             if (pointInRect(m, r)) {
                 return true;
@@ -20456,6 +20759,69 @@ pub const Ui = struct {
         item_height: f32,
     ) Clipper {
         return Clipper.init(self.ctx, item_count, item_height);
+    }
+
+    // ---- Real-Game UI Widgets (Stage C2) ----
+
+    /// Render a single line of inline-styled rich text (`#RRGGBB` colors, `**bold**`,
+    /// `*italic*`, `##` or UTF-8 section-sign reset, `\#` / `\*` escapes) at the layout cursor.
+    pub fn richText(self: Ui, content: []const u8) void {
+        richTextImpl(self.ctx, content);
+    }
+
+    /// Render word-wrapped inline-styled rich text within `max_width` (0 = remaining window width).
+    pub fn richTextWrapped(self: Ui, content: []const u8, max_width: f32) void {
+        richTextWrappedImpl(self.ctx, content, max_width);
+    }
+
+    /// Render inline-styled rich text directly at screen-space `pos` (no layout cursor advance).
+    pub fn richTextAt(self: Ui, pos: Vec2, content: []const u8, base_color: Color) void {
+        richTextAtImpl(self.ctx, pos, content, base_color);
+    }
+
+    /// Render a game inventory / hotbar slot with optional icon texture or voxel swatch,
+    /// bottom-right shadowed quantity badge, durability bar, hover glow, drag-drop, and tooltip.
+    pub fn itemSlot(self: Ui, id_str: []const u8, opts: ItemSlotOpts) ItemSlotEvent {
+        return itemSlotImpl(self.ctx, id_str, opts);
+    }
+
+    /// Render a spring-smoothed game stat bar (health, oxygen, energy, XP) with a delayed
+    /// damage-trail fill, optional segment dividers, and a centered shadowed label.
+    pub fn statBar(
+        self: Ui,
+        id_str: []const u8,
+        current: f32,
+        max_value: f32,
+        opts: StatBarOpts,
+    ) void {
+        statBarImpl(self.ctx, id_str, current, max_value, opts);
+    }
+
+    /// Open a click-through, screen-anchored HUD layer window (`no_inputs = true`) that
+    /// never steals mouse capture from gameplay (`wantCaptureMouse()` ignores it).
+    pub fn beginHudLayer(self: Ui, name: []const u8, opts: HudLayerOpts) ?WindowHandle {
+        return beginHudLayerImpl(self.ctx, name, opts);
+    }
+
+    /// Draw a centered reticle on the foreground draw list with a dark readability outline.
+    pub fn drawCrosshair(
+        self: Ui,
+        style_kind: CrosshairStyle,
+        size: f32,
+        thickness: f32,
+        color: Color,
+    ) void {
+        drawCrosshairImpl(self.ctx, style_kind, size, thickness, color);
+    }
+
+    /// Draw a screen-anchored stack of fading rich-text toast notifications on the foreground draw list.
+    pub fn toastStack(
+        self: Ui,
+        entries: []const ToastEntry,
+        anchor: HudAnchor,
+        margin: Vec2,
+    ) void {
+        toastStackImpl(self.ctx, entries, anchor, margin);
     }
 };
 
@@ -24741,6 +25107,16 @@ fn markItemNavigable(
         return;
     }
     drawRectLines(ctx, r, ctx.style.button_hovered);
+    const use_game_ring: bool = ctx.style.text_shadow_color.a > 0 or ctx.style.skin != null;
+    if (use_game_ring) {
+        const outer: Rectangle = .{
+            .x = r.x - 1,
+            .y = r.y - 1,
+            .width = r.width + 2,
+            .height = r.height + 2,
+        };
+        drawRectLines(ctx, outer, ctx.style.button_active);
+    }
 }
 
 /// Click-outside-popup detection. Called from `beginFrame` so
@@ -29666,14 +30042,41 @@ fn buttonImpl(
         .pressed_on_click = opts.pressed_on_click,
     });
 
-    const bg: Color = if (r.held)
-        ctx.style.button_active
-    else if (r.hovered)
-        ctx.style.button_hovered
-    else
-        ctx.style.button;
+    const is_disabled: bool = ctx.disabled_count > 0;
+    const skinned_btn: ?NineSlice = if (ctx.style.skin) |skin| blk: {
+        if (is_disabled) {
+            break :blk skin.button_disabled orelse skin.button_idle;
+        }
+        if (r.held) {
+            break :blk skin.button_active orelse skin.button_hovered orelse skin.button_idle;
+        }
+        if (r.hovered) {
+            break :blk skin.button_hovered orelse skin.button_idle;
+        }
+        break :blk skin.button_idle;
+    } else null;
 
-    drawRectFilled(ctx, rect, Color.toWire(bg));
+    if (skinned_btn) |ns| {
+        drawNineSlice(ctx, rect, ns);
+    } else {
+        const bg: Color = if (r.held)
+            ctx.style.button_active
+        else if (r.hovered)
+            ctx.style.button_hovered
+        else
+            ctx.style.button;
+
+        drawRectFilled(ctx, rect, Color.toWire(bg));
+        if (ctx.style.text_shadow_color.a > 0) {
+            const border_col: Color = if (r.held)
+                ctx.style.button_active
+            else if (r.hovered)
+                ctx.style.text
+            else
+                ctx.style.border;
+            drawRect(ctx, rect, Color.toWire(border_col));
+        }
+    }
     drawButtonLabel(ctx, rect, label, text_size);
 
     w.layout.last_item_id = id;
@@ -46062,4 +46465,980 @@ test "a snapshot's keys come from the engine's input state: a chord pressed, hel
     try expect(third.keys[@backingInt(KeyCode.a)].released_this_frame);
     try expectEqual(@as(u32, 0), third.keys[@backingInt(KeyCode.a)].down_duration_frames);
     try expect(snapshotCtrlDown(&third));
+}
+
+// ============================================================================
+// Real-Game UI Widgets (Stage C2): Rich Text, Item Slots, Stat Bars, HUD Layer
+// ============================================================================
+
+/// One styled text run produced by `parseRichText`.
+pub const RichTextSpan = struct {
+    text: []const u8,
+    color: Color,
+    bold: bool = false,
+    italic: bool = false,
+};
+
+fn hexNibble(ch: u8) ?u8 {
+    if (ch >= '0' and ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' and ch <= 'f') {
+        return 10 + (ch - 'a');
+    }
+    if (ch >= 'A' and ch <= 'F') {
+        return 10 + (ch - 'A');
+    }
+    return null;
+}
+
+fn parseHexByte(hi: u8, lo: u8) ?u8 {
+    const h: u8 = hexNibble(hi) orelse return null;
+    const l: u8 = hexNibble(lo) orelse return null;
+    return (h << 4) | l;
+}
+
+/// Pure zero-allocation parser for inline game markup:
+///   - `#RRGGBB` changes the active foreground color
+///   - `##` or UTF-8 section sign (`0xC2 0xA7`) resets color, bold, and italic
+///   - `**` toggles bold; `*` toggles italic
+///   - `\#`, `\*`, `\\` emit literal characters
+pub fn parseRichText(
+    content: []const u8,
+    base_color: Color,
+    out_spans: []RichTextSpan,
+) usize {
+    var count: usize = 0;
+    var cur_color: Color = base_color;
+    var cur_bold: bool = false;
+    var cur_italic: bool = false;
+
+    var i: usize = 0;
+    while (i < content.len and count < out_spans.len) {
+        // Escaped literal character.
+        const has_escape: bool = content[i] == '\\' and i + 1 < content.len;
+        if (has_escape) {
+            out_spans[count] = .{
+                .text = content[i + 1 .. i + 2],
+                .color = cur_color,
+                .bold = cur_bold,
+                .italic = cur_italic,
+            };
+            count += 1;
+            i += 2;
+            continue;
+        }
+
+        // UTF-8 section sign (0xC2 0xA7) resets style.
+        const is_section_reset: bool = content[i] == 0xC2 and i + 1 < content.len and content[i + 1] == 0xA7;
+        if (is_section_reset) {
+            cur_color = base_color;
+            cur_bold = false;
+            cur_italic = false;
+            i += 2;
+            continue;
+        }
+
+        // `##` reset or `#RRGGBB` color tag.
+        if (content[i] == '#') {
+            if (i + 1 < content.len and content[i + 1] == '#') {
+                cur_color = base_color;
+                cur_bold = false;
+                cur_italic = false;
+                i += 2;
+                continue;
+            }
+            if (i + 6 < content.len) {
+                const maybe_r: ?u8 = parseHexByte(content[i + 1], content[i + 2]);
+                const maybe_g: ?u8 = parseHexByte(content[i + 3], content[i + 4]);
+                const maybe_b: ?u8 = parseHexByte(content[i + 5], content[i + 6]);
+                if (maybe_r != null and maybe_g != null and maybe_b != null) {
+                    cur_color = .{ .r = maybe_r.?, .g = maybe_g.?, .b = maybe_b.?, .a = base_color.a };
+                    i += 7;
+                    continue;
+                }
+            }
+        }
+
+        // `**` bold toggle or `*` italic toggle.
+        if (content[i] == '*') {
+            if (i + 1 < content.len and content[i + 1] == '*') {
+                cur_bold = !cur_bold;
+                i += 2;
+                continue;
+            }
+            cur_italic = !cur_italic;
+            i += 1;
+            continue;
+        }
+
+        // Plain text slice up to the next markup starter.
+        const start: usize = i;
+        i += 1;
+        while (i < content.len) : (i += 1) {
+            const b: u8 = content[i];
+            const is_ctrl: bool = b == '#' or b == '*' or b == '\\' or b == 0xC2;
+            if (is_ctrl) {
+                break;
+            }
+        }
+        out_spans[count] = .{
+            .text = content[start..i],
+            .color = cur_color,
+            .bold = cur_bold,
+            .italic = cur_italic,
+        };
+        count += 1;
+    }
+    return count;
+}
+
+fn drawRichSpanAt(ctx: *UiContext, pos: Vec2, span: RichTextSpan) f32 {
+    if (span.text.len == 0) {
+        return 0;
+    }
+    const col: Color = if (span.italic)
+        .{
+            .r = span.color.r +| 12,
+            .g = span.color.g,
+            .b = span.color.b -| 10,
+            .a = span.color.a,
+        }
+    else
+        span.color;
+    const wire: ColorU32 = Color.toWire(col);
+    drawTextAtS(ctx, pos, span.text, wire);
+    if (span.bold) {
+        // Synthetic bold via +1 px horizontal double-strike without duplicating the shadow.
+        const eff: ColorU32 = multiplyAlpha(wire, ctx.alpha_mul);
+        drawTextRawAtS(ctx, .{ pos[0] + 1.0, pos[1] }, span.text, eff);
+    }
+    return measureTextS(ctx, span.text)[0];
+}
+
+fn richTextAtImpl(
+    ctx: *UiContext,
+    pos: Vec2,
+    content: []const u8,
+    base_color: Color,
+) void {
+    var spans: [64]RichTextSpan = undefined;
+    const span_count: usize = parseRichText(content, base_color, &spans);
+    var cursor_x: f32 = pos[0];
+    for (spans[0..span_count]) |span| {
+        cursor_x += drawRichSpanAt(ctx, .{ cursor_x, pos[1] }, span);
+    }
+}
+
+fn richTextImpl(ctx: *UiContext, content: []const u8) void {
+    const w: *Window = ctx.current_window orelse return;
+    const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
+    var spans: [64]RichTextSpan = undefined;
+    const span_count: usize = parseRichText(content, ctx.style.text, &spans);
+    var cursor_x: f32 = at[0];
+    for (spans[0..span_count]) |span| {
+        cursor_x += drawRichSpanAt(ctx, .{ cursor_x, at[1] }, span);
+    }
+    const total_w: f32 = cursor_x - at[0];
+    const line_h: f32 = ctx.style.font_size;
+    w.layout.last_item_id = 0;
+    w.layout.last_item_rect = .{ .x = at[0], .y = at[1], .width = total_w, .height = line_h };
+    w.layout.last_item_hovered = false;
+    advanceLayout(w, .{ total_w, line_h }, ctx.style.item_spacing, ctx.style.window_padding[0]);
+}
+
+fn richTextWrappedImpl(ctx: *UiContext, content: []const u8, max_width: f32) void {
+    const w: *Window = ctx.current_window orelse return;
+    const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
+    const avail_w: f32 = if (max_width > 0)
+        max_width
+    else
+        @max(contentRight(ctx, w) - at[0], 32.0);
+    const line_step: f32 = ctx.style.font_size + _f32(@max(ctx.style.line_spacing, 2));
+
+    var spans: [64]RichTextSpan = undefined;
+    const span_count: usize = parseRichText(content, ctx.style.text, &spans);
+
+    var cur_x: f32 = at[0];
+    var cur_y: f32 = at[1];
+    var max_x: f32 = at[0];
+
+    for (spans[0..span_count]) |span| {
+        var idx: usize = 0;
+        while (idx < span.text.len) {
+            if (span.text[idx] == '\n') {
+                cur_x = at[0];
+                cur_y += line_step;
+                idx += 1;
+                continue;
+            }
+            // Take one word + trailing spaces as a wrap unit.
+            const token_start: usize = idx;
+            while (idx < span.text.len and span.text[idx] != ' ' and span.text[idx] != '\n') : (idx += 1) {}
+            while (idx < span.text.len and span.text[idx] == ' ') : (idx += 1) {}
+            const token: []const u8 = span.text[token_start..idx];
+            const token_w: f32 = measureTextS(ctx, token)[0];
+            const overflows_line: bool = cur_x > at[0] and (cur_x - at[0] + token_w) > avail_w;
+            if (overflows_line) {
+                cur_x = at[0];
+                cur_y += line_step;
+            }
+            const drawn_w: f32 = drawRichSpanAt(ctx, .{ cur_x, cur_y }, .{
+                .text = token,
+                .color = span.color,
+                .bold = span.bold,
+                .italic = span.italic,
+            });
+            cur_x += drawn_w;
+            if (cur_x > max_x) {
+                max_x = cur_x;
+            }
+        }
+    }
+
+    const total_size: Vec2 = .{ max_x - at[0], (cur_y - at[1]) + ctx.style.font_size };
+    w.layout.last_item_id = 0;
+    w.layout.last_item_rect = .{ .x = at[0], .y = at[1], .width = total_size[0], .height = total_size[1] };
+    w.layout.last_item_hovered = false;
+    advanceLayout(w, total_size, ctx.style.item_spacing, ctx.style.window_padding[0]);
+}
+
+/// Typed drag-drop payload emitted automatically by `Ui.itemSlot` when `drag_source_id` is set.
+pub const ItemSlotDragPayload = struct {
+    source_id: u32,
+};
+
+/// Options for `Ui.itemSlot`.
+pub const ItemSlotOpts = struct {
+    size: f32 = 52,
+    tex_id: u32 = 0,
+    uv0: Vec2 = .{ 0, 0 },
+    uv1: Vec2 = .{ 1, 1 },
+    icon_tint: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 },
+    /// Optional voxel swatch color drawn as a shaded 3D-like block icon when `tex_id == 0`.
+    fallback_color: Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+    /// Short fallback glyph/code drawn centered in the slot when non-empty.
+    fallback_label: []const u8 = "",
+    /// Stack quantity badge (drawn bottom-right when > 1, or >= 1 if `show_single_count` is true).
+    count: u32 = 0,
+    show_single_count: bool = false,
+    /// Normalized durability in [0, 1]; negative disables the durability bar.
+    durability: f32 = -1.0,
+    selected: bool = false,
+    hovered_glow: Color = .{ .r = 255, .g = 224, .b = 128, .a = 72 },
+    /// Optional tooltip displayed while hovered.
+    tooltip: []const u8 = "",
+    /// When non-null, enables automatic drag-source + drop-target payload transfer between item slots.
+    drag_source_id: ?u32 = null,
+    /// Set true to accept drops from other item slots even if this slot is currently empty.
+    accept_drops: bool = false,
+};
+
+/// Interaction events returned by `Ui.itemSlot`.
+pub const ItemSlotEvent = struct {
+    hovered: bool = false,
+    left_clicked: bool = false,
+    right_clicked: bool = false,
+    shift_clicked: bool = false,
+    drag_started: bool = false,
+    dropped_from_id: ?u32 = null,
+};
+
+fn itemSlotImpl(
+    ctx: *UiContext,
+    id_str: []const u8,
+    opts: ItemSlotOpts,
+) ItemSlotEvent {
+    const w: *Window = ctx.current_window orelse return .{};
+    const u: Ui = .{ .ctx = ctx };
+    const id: Id = widgetId(ctx, w, id_str);
+    const sz: Vec2 = .{ @max(opts.size, 24.0), @max(opts.size, 24.0) };
+    const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
+    const rect: Rectangle = .{ .x = at[0], .y = at[1], .width = sz[0], .height = sz[1] };
+
+    if (!u.itemAdd(rect, id)) {
+        advanceLayout(w, sz, ctx.style.item_spacing, ctx.style.window_padding[0]);
+        return .{};
+    }
+
+    const r: Ui.ButtonResult = u.buttonBehavior(rect, id, .{});
+    const shift_down: bool = snapshotShiftDown(&ctx.input);
+    const right_clicked: bool = r.hovered and ctx.input.mouse_right_clicked;
+
+    // Background frame: skinned 9-slice or crisp beveled game slot.
+    const skinned_slot: ?NineSlice = if (ctx.style.skin) |skin|
+        (if (opts.selected) (skin.slot_selected orelse skin.slot_bg) else skin.slot_bg)
+    else
+        null;
+    if (skinned_slot) |ns| {
+        drawNineSlice(ctx, rect, ns);
+    } else {
+        const bg_col: Color = if (opts.selected)
+            .{ .r = 58, .g = 66, .b = 80, .a = 240 }
+        else
+            .{ .r = 24, .g = 28, .b = 36, .a = 228 };
+        drawRectFilled(ctx, rect, Color.toWire(bg_col));
+        // Inner bevel shadow along top/left edges for recessed inventory look.
+        const bevel_dark: Color = .{ .r = 10, .g = 12, .b = 16, .a = 210 };
+        drawRectFilled(
+            ctx,
+            .{ .x = rect.x + 1, .y = rect.y + 1, .width = rect.width - 2, .height = 2 },
+            Color.toWire(bevel_dark),
+        );
+        drawRectFilled(
+            ctx,
+            .{ .x = rect.x + 1, .y = rect.y + 1, .width = 2, .height = rect.height - 2 },
+            Color.toWire(bevel_dark),
+        );
+        const border_col: Color = if (opts.selected)
+            .{ .r = 242, .g = 194, .b = 76, .a = 255 }
+        else if (r.hovered)
+            .{ .r = 176, .g = 196, .b = 224, .a = 245 }
+        else
+            ctx.style.border;
+        drawRect(ctx, rect, Color.toWire(border_col));
+        if (opts.selected) {
+            drawRect(ctx, .{
+                .x = rect.x + 1,
+                .y = rect.y + 1,
+                .width = rect.width - 2,
+                .height = rect.height - 2,
+            }, Color.toWire(border_col));
+        }
+    }
+
+    // Icon texture or shaded voxel swatch.
+    const pad: f32 = @max(5.0, sz[0] * 0.13);
+    const icon_rect: Rectangle = .{
+        .x = rect.x + pad,
+        .y = rect.y + pad,
+        .width = sz[0] - 2.0 * pad,
+        .height = sz[1] - 2.0 * pad,
+    };
+    if (opts.tex_id != 0) {
+        const eff_tint: ColorU32 = multiplyAlpha(Color.toWire(opts.icon_tint), ctx.alpha_mul);
+        if (ctx.current_draw_list) |dl| {
+            dl.addTexturedQuad(ctx.frame_arena.allocator(), icon_rect, opts.tex_id, opts.uv0, opts.uv1, eff_tint);
+        }
+    } else if (opts.fallback_color.a > 0) {
+        const base: Color = opts.fallback_color;
+        const top_col: Color = .{
+            .r = @min(@as(u16, base.r) + 34, 255),
+            .g = @min(@as(u16, base.g) + 34, 255),
+            .b = @min(@as(u16, base.b) + 34, 255),
+            .a = base.a,
+        };
+        const side_col: Color = .{
+            .r = @intCast((@as(u16, base.r) * 7) / 10),
+            .g = @intCast((@as(u16, base.g) * 7) / 10),
+            .b = @intCast((@as(u16, base.b) * 7) / 10),
+            .a = base.a,
+        };
+        const top_h: f32 = icon_rect.height * 0.34;
+        const right_w: f32 = icon_rect.width * 0.28;
+        drawRectFilled(ctx, icon_rect, Color.toWire(base));
+        drawRectFilled(ctx, .{
+            .x = icon_rect.x,
+            .y = icon_rect.y,
+            .width = icon_rect.width,
+            .height = top_h,
+        }, Color.toWire(top_col));
+        drawRectFilled(ctx, .{
+            .x = icon_rect.x + icon_rect.width - right_w,
+            .y = icon_rect.y + top_h,
+            .width = right_w,
+            .height = icon_rect.height - top_h,
+        }, Color.toWire(side_col));
+        drawRect(ctx, icon_rect, Color.toWire(.{ .r = 12, .g = 14, .b = 18, .a = 210 }));
+    }
+
+    if (opts.fallback_label.len > 0) {
+        const lbl_sz: Vec2 = measureTextS(ctx, opts.fallback_label);
+        const lbl_pos: Vec2 = .{
+            rect.x + (rect.width - lbl_sz[0]) * 0.5,
+            rect.y + (rect.height - lbl_sz[1]) * 0.5,
+        };
+        drawTextAtS(ctx, lbl_pos, opts.fallback_label, Color.toWire(ctx.style.text));
+    }
+
+    // Hover glow overlay.
+    if (r.hovered and opts.hovered_glow.a > 0) {
+        drawRectFilled(ctx, .{
+            .x = rect.x + 2,
+            .y = rect.y + 2,
+            .width = rect.width - 4,
+            .height = rect.height - 4,
+        }, Color.toWire(opts.hovered_glow));
+    }
+
+    // Durability bar along bottom edge.
+    if (opts.durability >= 0.0) {
+        const frac: f32 = clamp(opts.durability, 0.0, 1.0);
+        const bar_w: f32 = rect.width - 8.0;
+        const bar_rect: Rectangle = .{
+            .x = rect.x + 4.0,
+            .y = rect.y + rect.height - 7.0,
+            .width = bar_w,
+            .height = 4.0,
+        };
+        const bar_col: Color = if (frac > 0.5)
+            .{ .r = 86, .g = 216, .b = 112, .a = 255 }
+        else if (frac > 0.25)
+            .{ .r = 236, .g = 184, .b = 62, .a = 255 }
+        else
+            .{ .r = 228, .g = 72, .b = 64, .a = 255 };
+        drawRectFilled(ctx, bar_rect, Color.toWire(.{ .r = 12, .g = 14, .b = 18, .a = 230 }));
+        drawRectFilled(ctx, .{
+            .x = bar_rect.x,
+            .y = bar_rect.y,
+            .width = bar_w * frac,
+            .height = bar_rect.height,
+        }, Color.toWire(bar_col));
+    }
+
+    // Bottom-right shadowed stack count badge.
+    const show_count: bool = opts.count > 1 or (opts.show_single_count and opts.count == 1);
+    if (show_count) {
+        var count_buf: [16]u8 = undefined;
+        const count_str: []const u8 = bufPrint(&count_buf, "{d}", .{opts.count}) catch "99+";
+        const badge_sz: Vec2 = measureTextS(ctx, count_str);
+        const badge_y_offset: f32 = if (opts.durability >= 0.0) 9.0 else 3.0;
+        const badge_pos: Vec2 = .{
+            rect.x + rect.width - badge_sz[0] - 4.0,
+            rect.y + rect.height - badge_sz[1] - badge_y_offset,
+        };
+        drawTextAtS(ctx, badge_pos, count_str, Color.toWire(.{ .r = 255, .g = 252, .b = 240, .a = 255 }));
+    }
+
+    w.layout.last_item_id = id;
+    w.layout.last_item_rect = rect;
+    w.layout.last_item_hovered = r.hovered;
+    markItemPost(ctx, w, false);
+    markItemNavigable(ctx, w, id);
+
+    var event: ItemSlotEvent = .{
+        .hovered = r.hovered,
+        .left_clicked = r.pressed and !shift_down,
+        .right_clicked = right_clicked,
+        .shift_clicked = r.pressed and shift_down,
+    };
+
+    // Optional built-in drag-and-drop between item slots.
+    if (opts.drag_source_id) |src_id| {
+        if (u.beginDragDropSource(.{})) {
+            const payload: ItemSlotDragPayload = .{ .source_id = src_id };
+            u.setDragDropPayload(ItemSlotDragPayload, &payload);
+            event.drag_started = true;
+            u.endDragDropSource();
+        }
+    }
+    if (opts.accept_drops or opts.drag_source_id != null) {
+        if (u.beginDragDropTarget(.{})) {
+            if (u.acceptDragDropPayload(ItemSlotDragPayload, .{})) |dropped| {
+                event.dropped_from_id = dropped.source_id;
+            }
+            u.endDragDropTarget();
+        }
+    }
+
+    if (r.hovered and opts.tooltip.len > 0) {
+        u.setTooltip("{s}", .{opts.tooltip});
+    }
+
+    advanceLayout(w, sz, ctx.style.item_spacing, ctx.style.window_padding[0]);
+    return event;
+}
+
+/// Persistent animation slot stored per stat bar via `getOrPutState`.
+pub const StatBarSlot = struct {
+    display_ratio: f32 = 1.0,
+    trail_ratio: f32 = 1.0,
+    seeded: bool = false,
+};
+
+/// Options for `Ui.statBar`.
+pub const StatBarOpts = struct {
+    size: Vec2 = .{ 180, 18 },
+    fill_color: Color = .{ .r = 208, .g = 58, .b = 64, .a = 255 },
+    trail_color: Color = .{ .r = 242, .g = 204, .b = 98, .a = 220 },
+    bg_color: Color = .{ .r = 16, .g = 20, .b = 26, .a = 224 },
+    border_color: Color = .{ .r = 92, .g = 104, .b = 122, .a = 230 },
+    segments: u32 = 0,
+    label: []const u8 = "",
+    smooth: bool = true,
+};
+
+fn statBarImpl(
+    ctx: *UiContext,
+    id_str: []const u8,
+    value: f32,
+    max_value: f32,
+    opts: StatBarOpts,
+) void {
+    const w: *Window = ctx.current_window orelse return;
+    const u: Ui = .{ .ctx = ctx };
+    const id: Id = widgetId(ctx, w, id_str);
+    const sz: Vec2 = .{ @max(opts.size[0], 24.0), @max(opts.size[1], 8.0) };
+    const at: Vec2 = resolveCursor(w, ctx.style.item_spacing[0]);
+    const rect: Rectangle = .{ .x = at[0], .y = at[1], .width = sz[0], .height = sz[1] };
+
+    const target_ratio: f32 = if (max_value > 0) clamp(value / max_value, 0.0, 1.0) else 0.0;
+    const gop: Ui.StateGetOrPut(StatBarSlot) = u.getOrPutState(StatBarSlot, id, .{});
+    const slot: *StatBarSlot = gop.value_ptr;
+    const dt: f32 = clamp(ctx.input.delta_time, 0.0, 0.25);
+
+    if (!slot.seeded or !opts.smooth) {
+        slot.display_ratio = target_ratio;
+        slot.trail_ratio = target_ratio;
+        slot.seeded = true;
+    } else {
+        const fast_alpha: f32 = clamp(dt * 14.0, 0.0, 1.0);
+        const trail_alpha: f32 = clamp(dt * 3.5, 0.0, 1.0);
+        slot.display_ratio += (target_ratio - slot.display_ratio) * fast_alpha;
+        if (slot.trail_ratio < slot.display_ratio) {
+            slot.trail_ratio = slot.display_ratio;
+        } else {
+            slot.trail_ratio += (slot.display_ratio - slot.trail_ratio) * trail_alpha;
+        }
+    }
+
+    // Track background.
+    const skinned_track: ?NineSlice = if (ctx.style.skin) |skin| skin.bar_track else null;
+    if (skinned_track) |ns| {
+        drawNineSlice(ctx, rect, ns);
+    } else {
+        drawRectFilled(ctx, rect, Color.toWire(opts.bg_color));
+    }
+
+    const inner_x: f32 = rect.x + 2.0;
+    const inner_y: f32 = rect.y + 2.0;
+    const inner_w: f32 = @max(rect.width - 4.0, 0.0);
+    const inner_h: f32 = @max(rect.height - 4.0, 0.0);
+
+    // Delayed damage-trail fill.
+    if (slot.trail_ratio > slot.display_ratio + 0.002 and inner_w > 0) {
+        drawRectFilled(ctx, .{
+            .x = inner_x,
+            .y = inner_y,
+            .width = inner_w * slot.trail_ratio,
+            .height = inner_h,
+        }, Color.toWire(opts.trail_color));
+    }
+
+    // Active value fill.
+    const fill_w: f32 = inner_w * slot.display_ratio;
+    if (fill_w > 0.5) {
+        const fill_rect: Rectangle = .{
+            .x = inner_x,
+            .y = inner_y,
+            .width = fill_w,
+            .height = inner_h,
+        };
+        const skinned_fill: ?NineSlice = if (ctx.style.skin) |skin| skin.bar_fill else null;
+        if (skinned_fill) |ns| {
+            var tinted: NineSlice = ns;
+            tinted.tint = opts.fill_color;
+            drawNineSlice(ctx, fill_rect, tinted);
+        } else {
+            drawRectFilled(ctx, fill_rect, Color.toWire(opts.fill_color));
+            // Subtle glossy top highlight strip.
+            if (inner_h >= 6.0) {
+                drawRectFilled(ctx, .{
+                    .x = fill_rect.x,
+                    .y = fill_rect.y,
+                    .width = fill_rect.width,
+                    .height = @max(2.0, inner_h * 0.28),
+                }, Color.toWire(.{ .r = 255, .g = 255, .b = 255, .a = 44 }));
+            }
+        }
+    }
+
+    // Optional segment divider ticks.
+    if (opts.segments > 1 and inner_w > 0) {
+        const seg_w: f32 = inner_w / _f32(opts.segments);
+        var seg: u32 = 1;
+        while (seg < opts.segments) : (seg += 1) {
+            const tx: f32 = inner_x + seg_w * _f32(seg);
+            drawRectFilled(ctx, .{
+                .x = tx,
+                .y = inner_y,
+                .width = 1.0,
+                .height = inner_h,
+            }, Color.toWire(.{ .r = 8, .g = 10, .b = 14, .a = 175 }));
+        }
+    }
+
+    if (skinned_track == null) {
+        drawRect(ctx, rect, Color.toWire(opts.border_color));
+    }
+
+    if (opts.label.len > 0) {
+        const lbl_sz: Vec2 = measureTextS(ctx, opts.label);
+        const lbl_pos: Vec2 = .{
+            rect.x + (rect.width - lbl_sz[0]) * 0.5,
+            rect.y + (rect.height - lbl_sz[1]) * 0.5,
+        };
+        drawTextAtS(ctx, lbl_pos, opts.label, Color.toWire(ctx.style.text));
+    }
+
+    w.layout.last_item_id = id;
+    w.layout.last_item_rect = rect;
+    w.layout.last_item_hovered = itemHoverable(ctx, rect);
+    advanceLayout(w, sz, ctx.style.item_spacing, ctx.style.window_padding[0]);
+}
+
+/// Screen-space anchor for HUD layers and toast stacks.
+pub const HudAnchor = enum {
+    top_left,
+    top_center,
+    top_right,
+    center_left,
+    center,
+    center_right,
+    bottom_left,
+    bottom_center,
+    bottom_right,
+};
+
+/// Pure coordinate helper mapping `(canvas, panel_size, anchor, offset)` to top-left CSS pixels.
+pub fn hudAnchorOrigin(
+    canvas_w: f32,
+    canvas_h: f32,
+    panel_size: Vec2,
+    anchor: HudAnchor,
+    offset: Vec2,
+) Vec2 {
+    const x: f32 = switch (anchor) {
+        .top_left, .center_left, .bottom_left => offset[0],
+        .top_center, .center, .bottom_center => (canvas_w - panel_size[0]) * 0.5 + offset[0],
+        .top_right, .center_right, .bottom_right => canvas_w - panel_size[0] - offset[0],
+    };
+    const y: f32 = switch (anchor) {
+        .top_left, .top_center, .top_right => offset[1],
+        .center_left, .center, .center_right => (canvas_h - panel_size[1]) * 0.5 + offset[1],
+        .bottom_left, .bottom_center, .bottom_right => canvas_h - panel_size[1] - offset[1],
+    };
+    return .{ x, y };
+}
+
+/// Options for `Ui.beginHudLayer`.
+pub const HudLayerOpts = struct {
+    anchor: HudAnchor = .top_left,
+    offset: Vec2 = .{ 16, 16 },
+    size: Vec2 = .{ 260, 120 },
+    show_background: bool = false,
+};
+
+fn beginHudLayerImpl(
+    ctx: *UiContext,
+    name: []const u8,
+    opts: HudLayerOpts,
+) ?WindowHandle {
+    const u: Ui = .{ .ctx = ctx };
+    const cw: f32 = _f32(@max(ctx.canvas_w, 1));
+    const ch: f32 = _f32(@max(ctx.canvas_h, 1));
+    const pos: Vec2 = hudAnchorOrigin(cw, ch, opts.size, opts.anchor, opts.offset);
+    u.setNextWindowPos(pos, .{ .once = false });
+    u.setNextWindowSize(opts.size, .{ .once = false });
+    return u.window(name, .{
+        .flags = .{
+            .no_title_bar = true,
+            .no_resize = true,
+            .no_move = true,
+            .no_scrollbar = true,
+            .no_background = !opts.show_background,
+            .no_saved_settings = true,
+            .no_inputs = true,
+        },
+    });
+}
+
+/// Visual preset for `Ui.drawCrosshair`.
+pub const CrosshairStyle = enum {
+    plus,
+    dot,
+    brackets,
+    circle_dot,
+};
+
+fn drawCrosshairImpl(
+    ctx: *UiContext,
+    style_kind: CrosshairStyle,
+    size: f32,
+    thickness: f32,
+    color: Color,
+) void {
+    const alloc: Allocator = ctx.frame_arena.allocator();
+    const dl: *DrawList = &ctx.foreground_dl;
+    const cx: f32 = _f32(ctx.canvas_w) * 0.5;
+    const cy: f32 = _f32(ctx.canvas_h) * 0.5;
+    const half: f32 = @max(size * 0.5, 2.0);
+    const thick: f32 = @max(thickness, 1.0);
+    const shadow_col: ColorU32 = Color.toWire(.{ .r = 0, .g = 0, .b = 0, .a = 190 });
+    const fg_col: ColorU32 = Color.toWire(color);
+
+    switch (style_kind) {
+        .plus => {
+            const gap: f32 = 2.0;
+            const arms: [4]Rectangle = .{
+                .{ .x = cx - half, .y = cy - thick * 0.5, .width = @max(half - gap, 1.0), .height = thick },
+                .{ .x = cx + gap, .y = cy - thick * 0.5, .width = @max(half - gap, 1.0), .height = thick },
+                .{ .x = cx - thick * 0.5, .y = cy - half, .width = thick, .height = @max(half - gap, 1.0) },
+                .{ .x = cx - thick * 0.5, .y = cy + gap, .width = thick, .height = @max(half - gap, 1.0) },
+            };
+            for (arms) |arm| {
+                dl.addRectFilled(alloc, .{
+                    .x = arm.x + 1.0,
+                    .y = arm.y + 1.0,
+                    .width = arm.width,
+                    .height = arm.height,
+                }, shadow_col);
+                dl.addRectFilled(alloc, arm, fg_col);
+            }
+        },
+        .dot => {
+            dl.addCircleFilled(alloc, .{ cx + 1.0, cy + 1.0 }, @max(thick, 2.0), shadow_col, 12);
+            dl.addCircleFilled(alloc, .{ cx, cy }, @max(thick, 2.0), fg_col, 12);
+        },
+        .brackets => {
+            const b_h: f32 = half * 1.4;
+            const foot: f32 = @max(half * 0.45, 3.0);
+            const rects: [6]Rectangle = .{
+                .{ .x = cx - half, .y = cy - b_h * 0.5, .width = thick, .height = b_h },
+                .{ .x = cx - half, .y = cy - b_h * 0.5, .width = foot, .height = thick },
+                .{ .x = cx - half, .y = cy + b_h * 0.5 - thick, .width = foot, .height = thick },
+                .{ .x = cx + half - thick, .y = cy - b_h * 0.5, .width = thick, .height = b_h },
+                .{ .x = cx + half - foot, .y = cy - b_h * 0.5, .width = foot, .height = thick },
+                .{ .x = cx + half - foot, .y = cy + b_h * 0.5 - thick, .width = foot, .height = thick },
+            };
+            for (rects) |r| {
+                dl.addRectFilled(alloc, .{
+                    .x = r.x + 1.0,
+                    .y = r.y + 1.0,
+                    .width = r.width,
+                    .height = r.height,
+                }, shadow_col);
+                dl.addRectFilled(alloc, r, fg_col);
+            }
+        },
+        .circle_dot => {
+            dl.addCircle(alloc, .{ cx + 1.0, cy + 1.0 }, half, shadow_col, thick, 24);
+            dl.addCircle(alloc, .{ cx, cy }, half, fg_col, thick, 24);
+            dl.addCircleFilled(alloc, .{ cx, cy }, @max(thick, 2.0), fg_col, 12);
+        },
+    }
+}
+
+/// One transient notification card rendered by `Ui.toastStack`.
+pub const ToastEntry = struct {
+    text: []const u8,
+    age_sec: f32,
+    duration_sec: f32 = 3.5,
+    accent: Color = .{ .r = 94, .g = 196, .b = 128, .a = 255 },
+};
+
+fn toastStackImpl(
+    ctx: *UiContext,
+    entries: []const ToastEntry,
+    anchor: HudAnchor,
+    margin: Vec2,
+) void {
+    if (entries.len == 0) {
+        return;
+    }
+    const saved_dl: ?*DrawList = ctx.current_draw_list;
+    const saved_alpha: f32 = ctx.alpha_mul;
+    ctx.current_draw_list = &ctx.foreground_dl;
+    defer {
+        ctx.current_draw_list = saved_dl;
+        ctx.alpha_mul = saved_alpha;
+    }
+
+    const cw: f32 = _f32(@max(ctx.canvas_w, 1));
+    const ch: f32 = _f32(@max(ctx.canvas_h, 1));
+    const pad_x: f32 = 12.0;
+    const pad_y: f32 = 8.0;
+    const gap: f32 = 8.0;
+    const grow_up: bool = switch (anchor) {
+        .bottom_left, .bottom_center, .bottom_right => true,
+        else => false,
+    };
+
+    var stack_y: f32 = 0.0;
+    for (entries) |entry| {
+        if (entry.text.len == 0 or entry.duration_sec <= 0 or entry.age_sec >= entry.duration_sec) {
+            continue;
+        }
+        const fade_in: f32 = clamp(entry.age_sec / 0.15, 0.0, 1.0);
+        const remaining: f32 = entry.duration_sec - entry.age_sec;
+        const fade_out: f32 = clamp(remaining / 0.40, 0.0, 1.0);
+        const alpha: f32 = @min(fade_in, fade_out);
+        if (alpha <= 0.01) {
+            continue;
+        }
+
+        // Measure plain width across parsed spans.
+        var spans: [32]RichTextSpan = undefined;
+        const span_count: usize = parseRichText(entry.text, ctx.style.text, &spans);
+        var text_w: f32 = 0.0;
+        for (spans[0..span_count]) |sp| {
+            text_w += measureTextS(ctx, sp.text)[0];
+        }
+        const card_size: Vec2 = .{ @max(text_w + pad_x * 2.0 + 6.0, 140.0), ctx.style.font_size + pad_y * 2.0 };
+        const base_origin: Vec2 = hudAnchorOrigin(cw, ch, card_size, anchor, margin);
+        const card_y: f32 = if (grow_up) base_origin[1] - stack_y else base_origin[1] + stack_y;
+        const card_rect: Rectangle = .{
+            .x = base_origin[0],
+            .y = card_y,
+            .width = card_size[0],
+            .height = card_size[1],
+        };
+
+        ctx.alpha_mul = saved_alpha * alpha;
+        drawRectFilled(ctx, card_rect, Color.toWire(ctx.style.popup_bg));
+        drawRectFilled(ctx, .{
+            .x = card_rect.x,
+            .y = card_rect.y,
+            .width = 4.0,
+            .height = card_rect.height,
+        }, Color.toWire(entry.accent));
+        drawRect(ctx, card_rect, Color.toWire(ctx.style.border));
+
+        var tx: f32 = card_rect.x + pad_x + 4.0;
+        const ty: f32 = card_rect.y + pad_y;
+        for (spans[0..span_count]) |sp| {
+            tx += drawRichSpanAt(ctx, .{ tx, ty }, sp);
+        }
+
+        stack_y += card_size[1] + gap;
+    }
+}
+
+test "stage C2: computeNineSliceQuads normal 9 quads and tight border clamping" {
+    const slice: NineSlice = .{
+        .tex_id = 7,
+        .tex_size = .{ 64, 64 },
+        .border_px = .{ 8, 8, 8, 8 },
+    };
+    var quads: [9]NineSliceQuad = undefined;
+    const count: usize = computeNineSliceQuads(.{ .x = 10, .y = 20, .width = 100, .height = 50 }, slice, &quads);
+    try expectEqual(@as(usize, 9), count);
+    // Top-left corner stays 8x8 px; center stretches to 84x34 px.
+    try expectApproxEqAbs(@as(f32, 8.0), quads[0].rect.width, 0.01);
+    try expectApproxEqAbs(@as(f32, 8.0), quads[0].rect.height, 0.01);
+    try expectApproxEqAbs(@as(f32, 84.0), quads[4].rect.width, 0.01);
+    try expectApproxEqAbs(@as(f32, 34.0), quads[4].rect.height, 0.01);
+
+    // When destination is smaller than left+right (12 < 16), borders clamp proportionally (4 quads, no center).
+    const tight_count: usize = computeNineSliceQuads(.{ .x = 0, .y = 0, .width = 12, .height = 10 }, slice, &quads);
+    try expectEqual(@as(usize, 4), tight_count);
+    try expectApproxEqAbs(@as(f32, 6.0), quads[0].rect.width, 0.01);
+    try expectApproxEqAbs(@as(f32, 5.0), quads[0].rect.height, 0.01);
+}
+
+test "stage C2: parseRichText handles #RRGGBB colors, bold, italic, resets, and escapes" {
+    const base: Color = .{ .r = 240, .g = 240, .b = 240, .a = 255 };
+    var spans: [16]RichTextSpan = undefined;
+    const input: []const u8 = "Hello #ff8800**Gold** ##*Tip* \\#1";
+    const n: usize = parseRichText(input, base, &spans);
+    try expectEqual(@as(usize, 7), n);
+    try expectEqualStrings("Hello ", spans[0].text);
+    try expectEqual(base, spans[0].color);
+    try expect(!spans[0].bold);
+    try expectEqualStrings("Gold", spans[1].text);
+    try expectEqual(@as(u8, 0xFF), spans[1].color.r);
+    try expectEqual(@as(u8, 0x88), spans[1].color.g);
+    try expectEqual(@as(u8, 0x00), spans[1].color.b);
+    try expect(spans[1].bold);
+    try expectEqualStrings(" ", spans[2].text);
+    try expectEqualStrings("Tip", spans[3].text);
+    try expectEqual(base, spans[3].color);
+    try expect(!spans[3].bold);
+    try expect(spans[3].italic);
+    try expectEqualStrings(" ", spans[4].text);
+    try expectEqualStrings("#", spans[5].text);
+    try expectEqualStrings("1", spans[6].text);
+}
+
+test "stage C2: game_dark and game_voxel presets configure shadows cleanly and revert on dark" {
+    var style: Style = Style.dark_default;
+    try expectEqual(@as(u8, 0), style.text_shadow_color.a);
+    style.applyPreset(.game_voxel);
+    try expect(style.text_shadow_color.a > 200);
+    try expectApproxEqAbs(@as(f32, 2.0), style.text_shadow_offset[0], 0.01);
+    style.applyPreset(.dark);
+    try expectEqual(@as(u8, 0), style.text_shadow_color.a);
+}
+
+test "stage C2: beginHudLayer is click-through and never trips wantCaptureMouse" {
+    var ctx: UiContext = .init(testing_allocator);
+    defer ctx.deinit();
+    var gl: TestGlStub = .{};
+    var shapes: shapes2d.ShapesTextureState = .{};
+    var fc: text2d.FontCache = .{};
+    var in_state: runtime.input.InputState = .{};
+
+    // Frame 1: open a HUD layer at (16, 16) size (200, 80) with mouse hovering right inside it.
+    var snap: InputSnapshot = .{ .mouse_pos = .{ 60, 40 }, .delta_time = 0.016 };
+    const ui_f1: Ui = ctx.beginFrameRaw(snap, &in_state, 800, 600, &gl, &shapes, &fc);
+    if (ui_f1.beginHudLayer("hud_test", .{ .anchor = .top_left, .offset = .{ 16, 16 }, .size = .{ 200, 80 } })) |h| {
+        defer h.close();
+        ui_f1.richText("#ffcc44HP: 20/20");
+    }
+    try expect(!ui_f1.wantCaptureMouse());
+    ctx.endFrameNoRender();
+
+    // Frame 2: verify prev_window_rects also skipped the click-through HUD layer!
+    snap.mouse_pos = .{ 60, 40 };
+    const ui_f2: Ui = ctx.beginFrameRaw(snap, &in_state, 800, 600, &gl, &shapes, &fc);
+    try expect(!ui_f2.wantCaptureMouse());
+    ctx.endFrameNoRender();
+}
+
+test "stage C2: itemSlot click/right-click/shift-click, statBar smoothing, and gamepad nav" {
+    var ctx: UiContext = .init(testing_allocator);
+    defer ctx.deinit();
+    var gl: TestGlStub = .{};
+    var shapes: shapes2d.ShapesTextureState = .{};
+    var fc: text2d.FontCache = .{};
+    var in_state: runtime.input.InputState = .{};
+
+    // Frame 1: seed slots, statBar, and nav list.
+    const ui_f1: Ui = ctx.beginFrameRaw(.{ .delta_time = 0.016 }, &in_state, 800, 600, &gl, &shapes, &fc);
+    ui_f1.setNextWindowPos(.{ 20, 20 }, .{ .once = false });
+    ui_f1.setNextWindowSize(.{ 300, 200 }, .{ .once = false });
+    if (ui_f1.window("inv", .{ .flags = .{ .no_title_bar = true } })) |w| {
+        defer w.close();
+        _ = ui_f1.itemSlot("slot_0", .{ .count = 12, .durability = 0.75, .selected = true });
+        ui_f1.statBar("hp", 100.0, 100.0, .{ .label = "100/100" });
+    }
+    ctx.endFrameNoRender();
+
+    // Frame 2: press gamepad nav_down -> focuses slot_0, then nav_confirm activates it; drop HP to 50.
+    var snap2: InputSnapshot = .{ .delta_time = 0.05, .nav_down = true };
+    const ui_f2: Ui = ctx.beginFrameRaw(snap2, &in_state, 800, 600, &gl, &shapes, &fc);
+    if (ui_f2.window("inv", .{ .flags = .{ .no_title_bar = true } })) |w| {
+        defer w.close();
+        _ = ui_f2.itemSlot("slot_0", .{ .count = 12, .durability = 0.75, .selected = true });
+        ui_f2.statBar("hp", 50.0, 100.0, .{ .label = "50/100" });
+    }
+    ctx.endFrameNoRender();
+    try expect(ctx.nav_id != 0);
+
+    // Frame 3: press nav_confirm while slot_0 is focused -> left_clicked fires!
+    snap2 = .{ .delta_time = 0.05, .nav_confirm = true };
+    var activated: bool = false;
+    const ui_f3: Ui = ctx.beginFrameRaw(snap2, &in_state, 800, 600, &gl, &shapes, &fc);
+    if (ui_f3.window("inv", .{ .flags = .{ .no_title_bar = true } })) |w| {
+        defer w.close();
+        const ev: ItemSlotEvent = ui_f3.itemSlot("slot_0", .{ .count = 12, .durability = 0.75, .selected = true });
+        activated = ev.left_clicked;
+        ui_f3.statBar("hp", 50.0, 100.0, .{ .label = "50/100" });
+        const bar_id: Id = widgetId(&ctx, ctx.current_window.?, "hp");
+        const bar_slot: *StatBarSlot = ui_f3.getOrPutState(StatBarSlot, bar_id, .{}).value_ptr;
+        try expect(bar_slot.trail_ratio >= bar_slot.display_ratio);
+        try expect(bar_slot.display_ratio < 0.99);
+    }
+    ctx.endFrameNoRender();
+    try expect(activated);
 }

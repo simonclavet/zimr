@@ -59,6 +59,9 @@ const AutoHashMapUnmanaged = std.AutoHashMapUnmanaged;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const sortSlice = std.mem.sort;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const testing_allocator = std.testing.allocator;
 const zm = @import("zm");
 const turnsFromRad = zm.turnsFromRad;
 const radFromTurns = zm.radFromTurns;
@@ -855,6 +858,51 @@ pub const PlaneShape = struct {
     bounds: Aabb, // cached finite local bounds for the broadphase
 };
 
+/// Bitmask constants for exposed faces of a `VoxelColliderBox` so internal coplanar seams never snag.
+pub const VoxelFaceMask = struct {
+    pub const pos_x: u6 = 1 << 0;
+    pub const neg_x: u6 = 1 << 1;
+    pub const pos_y: u6 = 1 << 2;
+    pub const neg_y: u6 = 1 << 3;
+    pub const pos_z: u6 = 1 << 4;
+    pub const neg_z: u6 = 1 << 5;
+    pub const all: u6 = 0b111111;
+};
+
+/// One solid axis-aligned box returned by a `VoxelGridShape` query callback, in the grid's local
+/// coordinates. `active_face_mask` marks exposed faces (+X,-X,+Y,-Y,+Z,-Z) so internal block seams
+/// clamp their contact normals instead of snagging sliding characters or rigid bodies.
+pub const VoxelColliderBox = struct {
+    min: [3]f32,
+    max: [3]f32,
+    friction: f32 = 0.5,
+    restitution: f32 = 0.0,
+    /// Bitmask of exposed faces (+X,-X,+Y,-Y,+Z,-Z) so internal coplanar seams never snag.
+    active_face_mask: u6 = VoxelFaceMask.all,
+    /// Optional opaque surface id reported on contacts (e.g. block type / footstep material).
+    material: u16 = 0,
+};
+
+/// Callback-backed static voxel-grid collider queried on demand over the integer cells overlapped
+/// by each active body, shape cast, or ray. Uses zero static triangle memory.
+pub const VoxelGridShape = struct {
+    context: *anyopaque,
+    query_aabb_fn: *const fn (
+        context: *anyopaque,
+        min_cell: [3]i32,
+        max_cell: [3]i32,
+        out_boxes: []VoxelColliderBox,
+    ) usize,
+    cell_size: f32 = 1.0,
+    /// When true (infinite floating-origin worlds), `World.rebaseOrigin` keeps this body pinned at
+    /// `(0, 0, 0)` so the callback can always emit small, full-precision local coordinates.
+    follows_floating_origin: bool = true,
+    bounds: Aabb = .{
+        .min = vec(-1.0e6, -1.0e6, -1.0e6),
+        .max = vec(1.0e6, 1.0e6, 1.0e6),
+    },
+};
+
 pub const Shape = union(enum) {
     sphere: struct { radius: f32 },
     box: struct { half_extent: Vec, convex_radius: f32 },
@@ -866,6 +914,7 @@ pub const Shape = union(enum) {
     triangle: struct { v0: Vec, v1: Vec, v2: Vec }, // transient leaf used by mesh collision
     mesh: Mesh, // static triangle soup with a BVH (level geometry)
     heightfield: HeightField, // static regular height grid (terrain)
+    voxel_grid: VoxelGridShape, // static callback-backed voxel grid (zero triangle RAM)
     rotated_translated: RotatedTranslated, // child posed within a parent frame (decorator)
     offset_com: OffsetCom, // child with a shifted center of mass (decorator)
     empty: EmptyShape, // no collision; constraint-only placeholder
@@ -905,6 +954,7 @@ fn shapeLocalBounds(shape: *const Shape) Aabb {
         },
         .mesh => |m| return m.bounds,
         .heightfield => |hf| return hf.bounds,
+        .voxel_grid => |vg| return vg.bounds,
         .rotated_translated => |rt| return rt.bounds,
         .offset_com => |oc| return oc.bounds,
         .empty => return .{ .min = vec_zero, .max = vec_zero },
@@ -1129,6 +1179,7 @@ fn supportCore(shape: *const Shape, dir: Vec) Vec {
         // A mesh is decomposed into triangle leaves before any support function runs.
         .mesh => return vec_zero,
         .heightfield => return vec_zero,
+        .voxel_grid => return vec_zero,
         // resolved or handled before any support call reaches here
         .rotated_translated, .offset_com, .empty, .plane => unreachable,
     }
@@ -1146,6 +1197,7 @@ fn convexRadius(shape: *const Shape) f32 {
         .triangle => 0.0,
         .mesh => 0.0,
         .heightfield => 0.0,
+        .voxel_grid => 0.0,
         .rotated_translated, .offset_com, .empty, .plane => 0.0,
     };
 }
@@ -1173,6 +1225,7 @@ fn shapeInnerRadius(shape: *const Shape) f32 {
         .triangle => 0.0,
         .mesh => 0.0, // static: sweep conservatively if ever used as a CCD body
         .heightfield => 0.0,
+        .voxel_grid => 0.0,
         .rotated_translated => |rt| rt.inner_radius,
         .offset_com => |oc| oc.inner_radius,
         .empty => 0.0,
@@ -1323,7 +1376,7 @@ fn shapeMass(shape: *const Shape, density: f32) MassProperties {
         // bodies (triangles are transient; meshes/heightfields are static geometry).
         // Return a harmless unit mass so a misconfigured dynamic body doesn't divide
         // by zero.
-        .triangle, .mesh, .heightfield => return .{
+        .triangle, .mesh, .heightfield, .voxel_grid => return .{
             .mass = 1.0,
             .inv_mass = 1.0,
             .inv_inertia_diagonal = vec(1.0, 1.0, 1.0),
@@ -2045,11 +2098,17 @@ pub fn buildHeightFieldWithMaterials(
     };
 }
 
-/// Shapes are shared and immutable. A flat append-only store is the simplest pool.
+/// Shapes are shared and immutable. Freed slots are recycled via `free_ids` so dynamic compound
+/// or mesh churn (e.g. collapsing voxel structures) never leaks shape-store slots or backing arrays.
 pub const ShapeStore = struct {
     items: ArrayList(Shape) = .empty,
+    free_ids: ArrayList(ShapeId) = .empty,
 
     pub fn add(self: *ShapeStore, gpa: Allocator, shape: Shape) !ShapeId {
+        if (self.free_ids.pop()) |recycled_id| {
+            self.items.items[recycled_id] = shape;
+            return recycled_id;
+        }
         const id: ShapeId = @intCast(self.items.items.len);
         try self.items.append(gpa, shape);
         return id;
@@ -2247,35 +2306,60 @@ pub const ShapeStore = struct {
         return self.add(gpa, .{ .heightfield = hf });
     }
 
+    /// Store a callback-backed static voxel-grid collider (zero static triangle memory).
+    pub fn addVoxelGrid(
+        self: *ShapeStore,
+        gpa: Allocator,
+        grid: VoxelGridShape,
+    ) !ShapeId {
+        return self.add(gpa, .{ .voxel_grid = grid });
+    }
+
+    fn freeShapeResources(gpa: Allocator, shape: Shape) void {
+        switch (shape) {
+            .convex_hull => |h| {
+                gpa.free(h.points);
+                gpa.free(h.faces);
+                gpa.free(h.face_vertices);
+            },
+            .compound => |c| gpa.free(c.children),
+            .mesh => |m| {
+                gpa.free(m.vertices);
+                gpa.free(m.triangles);
+                gpa.free(m.nodes);
+                gpa.free(m.tri_order);
+                if (m.materials.len > 0) {
+                    gpa.free(m.materials);
+                }
+            },
+            .heightfield => |hf| {
+                gpa.free(hf.heights);
+                gpa.free(hf.active_edges);
+                if (hf.materials.len > 0) {
+                    gpa.free(hf.materials);
+                }
+            },
+            else => {},
+        }
+    }
+
+    /// Release any heap arrays owned by shape `id` and recycle its slot for future `add*` calls.
+    /// Call only after every body referencing `id` has been removed or reassigned to another shape.
+    pub fn removeShape(self: *ShapeStore, gpa: Allocator, id: ShapeId) void {
+        if (id >= self.items.items.len) {
+            return;
+        }
+        freeShapeResources(gpa, self.items.items[id]);
+        self.items.items[id] = .{ .empty = .{ .com = vec_zero } };
+        self.free_ids.append(gpa, id) catch return; // OOM: leave freed slot harmlessly empty
+    }
+
     pub fn deinit(self: *ShapeStore, gpa: Allocator) void {
         for (self.items.items) |shape| {
-            switch (shape) {
-                .convex_hull => |h| {
-                    gpa.free(h.points);
-                    gpa.free(h.faces);
-                    gpa.free(h.face_vertices);
-                },
-                .compound => |c| gpa.free(c.children),
-                .mesh => |m| {
-                    gpa.free(m.vertices);
-                    gpa.free(m.triangles);
-                    gpa.free(m.nodes);
-                    gpa.free(m.tri_order);
-                    if (m.materials.len > 0) {
-                        gpa.free(m.materials);
-                    }
-                },
-                .heightfield => |hf| {
-                    gpa.free(hf.heights);
-                    gpa.free(hf.active_edges);
-                    if (hf.materials.len > 0) {
-                        gpa.free(hf.materials);
-                    }
-                },
-                else => {},
-            }
+            freeShapeResources(gpa, shape);
         }
         self.items.deinit(gpa);
+        self.free_ids.deinit(gpa);
     }
 };
 
@@ -5402,17 +5486,109 @@ fn rayVsCapsule(
     return .{ .fraction = best_t, .normal = rotate(rot, best_normal_local) };
 }
 
+fn rayVsVoxelGrid(
+    origin: Vec,
+    dir: Vec,
+    vg: *const VoxelGridShape,
+    pos: Vec,
+    rot: Quat,
+    max_distance: f32,
+) ?RayShapeHit {
+    const cell_size: f32 = if (vg.cell_size > 1.0e-6) vg.cell_size else 1.0;
+    const inv_cell: f32 = 1.0 / cell_size;
+    const inv_rot: Quat = conjugate(rot);
+    const local_origin: Vec = rotate(inv_rot, origin - pos);
+    const local_dir: Vec = rotate(inv_rot, dir);
+
+    var cell: [3]i32 = .{
+        floori(i32, local_origin[0] * inv_cell),
+        floori(i32, local_origin[1] * inv_cell),
+        floori(i32, local_origin[2] * inv_cell),
+    };
+    var step_dir: [3]i32 = .{ 0, 0, 0 };
+    var t_max: [3]f32 = .{ floatMax(f32), floatMax(f32), floatMax(f32) };
+    var t_delta: [3]f32 = .{ floatMax(f32), floatMax(f32), floatMax(f32) };
+
+    for (0..3) |axis| {
+        const d: f32 = vlane(local_dir, axis);
+        const o: f32 = vlane(local_origin, axis);
+        if (@abs(d) > 1.0e-7) {
+            if (d > 0.0) {
+                step_dir[axis] = 1;
+                const next_edge: f32 = _f32(cell[axis] + 1) * cell_size;
+                t_max[axis] = (next_edge - o) / d;
+                t_delta[axis] = cell_size / d;
+            } else {
+                step_dir[axis] = -1;
+                const next_edge: f32 = _f32(cell[axis]) * cell_size;
+                t_max[axis] = (next_edge - o) / d;
+                t_delta[axis] = -cell_size / d;
+            }
+        }
+    }
+
+    var best_t: f32 = max_distance;
+    var best_normal_local: Vec = vec(0, 0, 1);
+    var found: bool = false;
+    var t_curr: f32 = 0.0;
+    var box_buf: [32]VoxelColliderBox = undefined;
+
+    var steps: usize = 0;
+    while (steps < 512 and t_curr <= best_t) : (steps += 1) {
+        const count: usize = vg.query_aabb_fn(vg.context, cell, cell, &box_buf);
+        const clamped_count: usize = @min(count, box_buf.len);
+        for (box_buf[0..clamped_count]) |vb| {
+            const bmin: Vec = vec(vb.min[0], vb.min[1], vb.min[2]);
+            const bmax: Vec = vec(vb.max[0], vb.max[1], vb.max[2]);
+            const half: Vec = (bmax - bmin) * splat(0.5);
+            if (half[0] <= 0.0 or half[1] <= 0.0 or half[2] <= 0.0) {
+                continue;
+            }
+            const center: Vec = (bmin + bmax) * splat(0.5);
+            if (rayVsBox(local_origin, local_dir, center, quat_identity, half)) |h| {
+                if (h.fraction >= 0.0 and h.fraction < best_t) {
+                    best_t = h.fraction;
+                    best_normal_local = h.normal;
+                    found = true;
+                }
+            }
+        }
+
+        // Advance DDA along whichever axis crosses a cell boundary next.
+        if (t_max[0] <= t_max[1] and t_max[0] <= t_max[2]) {
+            t_curr = t_max[0];
+            cell[0] += step_dir[0];
+            t_max[0] += t_delta[0];
+        } else if (t_max[1] <= t_max[2]) {
+            t_curr = t_max[1];
+            cell[1] += step_dir[1];
+            t_max[1] += t_delta[1];
+        } else {
+            t_curr = t_max[2];
+            cell[2] += step_dir[2];
+            t_max[2] += t_delta[2];
+        }
+    }
+
+    if (!found) {
+        return null;
+    }
+    return .{ .fraction = best_t, .normal = rotate(rot, best_normal_local) };
+}
+
 fn rayVsShape(
     shape: *const Shape,
     pos: Vec,
     rot: Quat,
     origin: Vec,
     dir: Vec,
+    max_distance: f32,
 ) ?RayShapeHit {
     return switch (shape.*) {
         .sphere => |s| rayVsSphere(origin, dir, pos, s.radius),
         .box => |b| rayVsBox(origin, dir, pos, rot, b.half_extent),
         .capsule => |c| rayVsCapsule(origin, dir, pos, rot, c.half_height, c.radius),
+        .voxel_grid => |*vg| rayVsVoxelGrid(origin, dir, vg, pos, rot, max_distance),
         else => null, // convex hull / compound ray queries not implemented yet
     };
 }
@@ -5464,7 +5640,7 @@ fn castRayVehicleFloor(
                 continue;
             }
             const shape: *const Shape = world.shapes.get(body.shape);
-            const hit: RayShapeHit = rayVsShape(shape, body.com_pos, body.rot, origin, dir) orelse continue;
+            const hit: RayShapeHit = rayVsShape(shape, body.com_pos, body.rot, origin, dir, closest) orelse continue;
             // Accept only a closer hit whose normal is not a wall. Walls do not advance `closest`,
             // so a valid floor behind a wall is still found.
             const closer: bool = hit.fraction >= 0.0 and hit.fraction < closest;
@@ -5843,8 +6019,14 @@ fn gjkCores(
 
         const support: Sup = minkSupport(shape_a, pos_a, rot_a, shape_b, pos_b, rot_b, search_dir);
 
-        // No vertex past the origin along the search direction => cores are separated.
-        if (dot3(support.w, search_dir) < 0.0) {
+        // Distance-GJK termination: `search_dir = -closest`, so `dot(support.w - closest, search_dir)
+        // = closest_dist_sq + dot(support.w, search_dir)`. Stop only when the extreme vertex along
+        // `search_dir` does not improve on the simplex's current closest point; exiting on
+        // `dot(support.w, search_dir) < 0` only proves non-intersection and stops before converging
+        // to the true closest edge/face (breaking rounded-core casts and speculative contacts).
+        const closest_dist_sq: f32 = lengthSq3(search_dir);
+        const progress: f32 = closest_dist_sq + dot3(support.w, search_dir);
+        if (progress <= 1.0e-5 * @max(closest_dist_sq, 1.0)) {
             const simplex_result: SimplexResult = doSimplex(&simplex, vertex_count);
             return separatedFromSimplex(&simplex, simplex_result);
         }
@@ -5855,6 +6037,10 @@ fn gjkCores(
         const simplex_result: SimplexResult = doSimplex(&simplex, vertex_count);
         if (simplex_result.enclosed) {
             return .{ .overlap = .{ .simplex = simplex, .count = 4 } };
+        }
+        const next_dist_sq: f32 = lengthSq3(simplex_result.closest);
+        if (next_dist_sq >= closest_dist_sq) {
+            return separatedFromSimplex(&simplex, simplex_result);
         }
         vertex_count = simplex_result.count;
         search_dir = -simplex_result.closest;
@@ -8673,6 +8859,11 @@ pub const World = struct {
         world.constraints.deinit(gpa);
         world.vehicles.deinit(gpa);
         world.six_dof.deinit(gpa);
+        for (world.paths.items) |p| {
+            if (p.path.points.len > 0) {
+                gpa.free(p.path.points);
+            }
+        }
         world.paths.deinit(gpa);
         world.soft_bodies.deinit(gpa);
         world.broadphase.nodes.deinit(gpa);
@@ -8854,7 +9045,17 @@ pub const World = struct {
         // 3. Joints that reference the body (back-to-front so swapRemove stays correct).
         removeConstraintsReferencing(Constraint, &world.constraints, idx);
         removeConstraintsReferencing(SixDofConstraint, &world.six_dof, idx);
-        removeConstraintsReferencing(PathConstraint, &world.paths, idx);
+        var pi_idx: usize = world.paths.items.len;
+        while (pi_idx > 0) {
+            pi_idx -= 1;
+            const pc: PathConstraint = world.paths.items[pi_idx];
+            if (pc.body_a == idx or pc.body_b == idx) {
+                if (pc.path.points.len > 0) {
+                    world.allocator.free(pc.path.points);
+                }
+                _ = world.paths.swapRemove(pi_idx);
+            }
+        }
 
         // 4. Warm-start cache + contact-event sets, so a recycled index can't inherit dead data.
         world.cache.removeBody(world.allocator, idx);
@@ -9122,6 +9323,83 @@ pub const World = struct {
         if (body.motion_type != .static) {
             try world.wakeBody(gpa, idx);
             resetSleepSpheres(&world.motion[idx], sleepTestPoints(com_world, rotation, shape));
+        }
+    }
+
+    /// Shift the entire simulation coordinate frame by `-delta` in a single pass so floating-origin
+    /// worlds maintain sub-millimeter `f32` precision at arbitrary integer world coordinates.
+    /// Bodies backed by a `VoxelGridShape` with `follows_floating_origin == true` stay pinned at
+    /// their local origin while the caller advances its integer origin offset by `+delta`.
+    /// Call `CharacterVirtual.rebaseOrigin(delta)` on any attached virtual characters as well.
+    pub fn rebaseOrigin(world: *World, delta: Vec) void {
+        var any_pinned: bool = false;
+        var raw_idx: u32 = 1;
+        while (raw_idx < world.bodies.watermark) : (raw_idx += 1) {
+            const body: *Body = &world.bodies.data[raw_idx];
+            if (!body.in_broadphase) {
+                continue;
+            }
+            const shape: *const Shape = world.shapes.get(body.shape);
+            const is_pinned_voxel_grid: bool = switch (shape.*) {
+                .voxel_grid => |vg| vg.follows_floating_origin,
+                else => false,
+            };
+            if (is_pinned_voxel_grid) {
+                any_pinned = true;
+                continue;
+            }
+            body.com_pos -= delta;
+            body.bounds.min -= delta;
+            body.bounds.max -= delta;
+            for (&world.motion[raw_idx].sleep_spheres) |*sphere| {
+                sphere.center -= delta;
+            }
+        }
+
+        for (world.broadphase.nodes.items) |*node| {
+            if (node.height < 0) {
+                continue;
+            }
+            node.aabb.min -= delta;
+            node.aabb.max -= delta;
+        }
+
+        if (any_pinned) {
+            // Restore pinned voxel-grid leaf AABBs and refit their ancestors so the BVH stays exact.
+            var idx_p: u32 = 1;
+            while (idx_p < world.bodies.watermark) : (idx_p += 1) {
+                const body: *const Body = &world.bodies.data[idx_p];
+                if (!body.in_broadphase) {
+                    continue;
+                }
+                const shape: *const Shape = world.shapes.get(body.shape);
+                const is_pinned: bool = switch (shape.*) {
+                    .voxel_grid => |vg| vg.follows_floating_origin,
+                    else => false,
+                };
+                if (!is_pinned) {
+                    continue;
+                }
+                const leaf: u32 = body.broadphase_node;
+                world.broadphase.nodes.items[leaf].aabb = body.bounds.expandedBy(world.broadphase.margin);
+                var cur: u32 = world.broadphase.nodes.items[leaf].parent;
+                while (cur != BroadPhase.null_node) {
+                    const n: *BroadPhase.Node = &world.broadphase.nodes.items[cur];
+                    const a1: Aabb = world.broadphase.nodes.items[n.child1].aabb;
+                    const a2: Aabb = world.broadphase.nodes.items[n.child2].aabb;
+                    n.aabb = a1.combine(a2);
+                    cur = n.parent;
+                }
+            }
+        }
+
+        for (world.soft_bodies.items) |*sb| {
+            sb.com_pos -= delta;
+        }
+        for (world.vehicles.items) |v| {
+            for (v.wheels) |*w| {
+                w.contact_position -= delta;
+            }
         }
     }
 };
@@ -10894,6 +11172,7 @@ fn supportingFace(
         // A mesh is decomposed into triangle leaves before supportingFace runs.
         .mesh => return .{ .pts = .{ pos, undefined, undefined, undefined }, .n = 1 },
         .heightfield => return .{ .pts = .{ pos, undefined, undefined, undefined }, .n = 1 },
+        .voxel_grid => return .{ .pts = .{ pos, undefined, undefined, undefined }, .n = 1 },
         // resolved or handled before any face query reaches here
         .rotated_translated, .offset_com, .empty, .plane => unreachable,
     }
@@ -11804,6 +12083,9 @@ fn collide(
 pub const SubCollision = struct {
     manifold: Manifold,
     sub: u32,
+    friction: ?f32 = null,
+    restitution: ?f32 = null,
+    material: ?u16 = null,
 };
 
 fn packSub(sub_a: usize, sub_b: usize) u32 {
@@ -12167,6 +12449,218 @@ fn collideHeightFieldLeaf(
     }
 }
 
+const VoxelClampResult = struct {
+    normal: Vec, // unit outward normal from the voxel box, in grid-local coordinates
+    snapped_face: ?u3 = null, // 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z when snapped off an occluded seam
+};
+
+/// Clamp an outward contact normal from `vb` against `vb.active_face_mask` so sliding bodies and
+/// characters never catch on internal coplanar seams between adjacent solid voxels.
+fn clampVoxelContactNormal(
+    vb: VoxelColliderBox,
+    normal_out_local: Vec,
+    contact_pt_local: Vec,
+) ?VoxelClampResult {
+    const mask: u6 = vb.active_face_mask;
+    if (mask == VoxelFaceMask.all) {
+        return .{ .normal = normal_out_local, .snapped_face = null };
+    }
+    if (mask == 0) {
+        return null;
+    }
+    var cx: f32 = normal_out_local[0];
+    var cy: f32 = normal_out_local[1];
+    var cz: f32 = normal_out_local[2];
+    if (cx > 0.0 and (mask & VoxelFaceMask.pos_x) == 0) {
+        cx = 0.0;
+    }
+    if (cx < 0.0 and (mask & VoxelFaceMask.neg_x) == 0) {
+        cx = 0.0;
+    }
+    if (cy > 0.0 and (mask & VoxelFaceMask.pos_y) == 0) {
+        cy = 0.0;
+    }
+    if (cy < 0.0 and (mask & VoxelFaceMask.neg_y) == 0) {
+        cy = 0.0;
+    }
+    if (cz > 0.0 and (mask & VoxelFaceMask.pos_z) == 0) {
+        cz = 0.0;
+    }
+    if (cz < 0.0 and (mask & VoxelFaceMask.neg_z) == 0) {
+        cz = 0.0;
+    }
+    const clamped: Vec = vec(cx, cy, cz);
+    const len_sq: f32 = lengthSq3(clamped);
+    if (len_sq > 1.0e-8) {
+        return .{ .normal = clamped / splat(@sqrt(len_sq)), .snapped_face = null };
+    }
+
+    // The raw normal pointed solely through occluded internal face(s). Snap to the nearest active
+    // face plane within 0.25 units (e.g. a capsule dipping 2 mm into an adjacent floor tile's
+    // occluded side seam snaps cleanly up to +Z); drop deeper internal seams.
+    const face_normals = [_]Vec{
+        vec(1.0, 0.0, 0.0),
+        vec(-1.0, 0.0, 0.0),
+        vec(0.0, 1.0, 0.0),
+        vec(0.0, -1.0, 0.0),
+        vec(0.0, 0.0, 1.0),
+        vec(0.0, 0.0, -1.0),
+    };
+    const face_planes = [_]f32{
+        vb.max[0],
+        vb.min[0],
+        vb.max[1],
+        vb.min[1],
+        vb.max[2],
+        vb.min[2],
+    };
+    const face_axes = [_]usize{ 0, 0, 1, 1, 2, 2 };
+
+    var best_face: ?u3 = null;
+    var best_dist: f32 = 0.25;
+    var f_idx: u3 = 0;
+    while (f_idx < 6) : (f_idx += 1) {
+        const bit: u6 = @as(u6, 1) << f_idx;
+        if ((mask & bit) == 0) {
+            continue;
+        }
+        const coord: f32 = vlane(contact_pt_local, face_axes[f_idx]);
+        const dist: f32 = @abs(face_planes[f_idx] - coord);
+        if (dist <= best_dist) {
+            best_dist = dist;
+            best_face = f_idx;
+        }
+    }
+    if (best_face) |bf| {
+        return .{ .normal = face_normals[bf], .snapped_face = bf };
+    }
+    return null;
+}
+
+/// Stable 16-bit sub-shape discriminator hashed from a voxel collider box's quantized local bounds.
+fn voxelSubHash(vb: VoxelColliderBox) usize {
+    const qx: u32 = @bitCast(floori(i32, vb.min[0] * 16.0));
+    const qy: u32 = @bitCast(floori(i32, vb.min[1] * 16.0));
+    const qz: u32 = @bitCast(floori(i32, vb.min[2] * 16.0));
+    const sx: u32 = @bitCast(floori(i32, vb.max[0] * 16.0));
+    const h: u32 = (qx *% 73856093) ^ (qy *% 19349663) ^ (qz *% 83492791) ^ (sx *% 2654435761);
+    return @as(usize, h & 0xFFFF);
+}
+
+fn collideVoxelGridLeaf(
+    vg: *const VoxelGridShape,
+    vg_pos: Vec,
+    vg_rot: Quat,
+    other: *const Shape,
+    other_pos: Vec,
+    other_rot: Quat,
+    vg_is_a: bool,
+    speculative_distance: f32,
+    out: *ArrayList(SubCollision),
+    scratch: Allocator,
+) !void {
+    const other_local: Aabb = shapeLocalBounds(other);
+    const other_world: Aabb = transformAabb(other_local, other_pos, other_rot).expandedBy(
+        speculative_distance,
+    );
+    const ql: Aabb = transformAabbInverse(other_world, vg_pos, vg_rot);
+
+    const cell_size: f32 = if (vg.cell_size > 1.0e-6) vg.cell_size else 1.0;
+    const inv_cell: f32 = 1.0 / cell_size;
+    const min_cell: [3]i32 = .{
+        floori(i32, ql.min[0] * inv_cell),
+        floori(i32, ql.min[1] * inv_cell),
+        floori(i32, ql.min[2] * inv_cell),
+    };
+    const max_cell: [3]i32 = .{
+        floori(i32, ql.max[0] * inv_cell),
+        floori(i32, ql.max[1] * inv_cell),
+        floori(i32, ql.max[2] * inv_cell),
+    };
+
+    var box_buf: [256]VoxelColliderBox = undefined;
+    const raw_count: usize = vg.query_aabb_fn(vg.context, min_cell, max_cell, &box_buf);
+    const count: usize = @min(raw_count, box_buf.len);
+    const inv_vg_rot: Quat = conjugate(vg_rot);
+
+    for (box_buf[0..count]) |vb| {
+        const bmin: Vec = vec(vb.min[0], vb.min[1], vb.min[2]);
+        const bmax: Vec = vec(vb.max[0], vb.max[1], vb.max[2]);
+        if (bmax[0] <= bmin[0] or bmax[1] <= bmin[1] or bmax[2] <= bmin[2]) {
+            continue;
+        }
+        // Quick AABB cull in voxel-grid local coordinates.
+        const overlaps_x: bool = bmax[0] >= ql.min[0] and bmin[0] <= ql.max[0];
+        const overlaps_y: bool = bmax[1] >= ql.min[1] and bmin[1] <= ql.max[1];
+        const overlaps_z: bool = bmax[2] >= ql.min[2] and bmin[2] <= ql.max[2];
+        if (!overlaps_x or !overlaps_y or !overlaps_z) {
+            continue;
+        }
+
+        const half: Vec = (bmax - bmin) * splat(0.5);
+        const center_local: Vec = (bmin + bmax) * splat(0.5);
+        const center_world: Vec = vg_pos + rotate(vg_rot, center_local);
+        const min_half: f32 = @min(half[0], @min(half[1], half[2]));
+        const box_shape: Shape = .{
+            .box = .{
+                .half_extent = half,
+                .convex_radius = @min(0.02, min_half * 0.25),
+            },
+        };
+
+        const maybe_m: ?Manifold = if (vg_is_a)
+            collide(&box_shape, center_world, vg_rot, other, other_pos, other_rot, speculative_distance)
+        else
+            collide(other, other_pos, other_rot, &box_shape, center_world, vg_rot, speculative_distance);
+        var m: Manifold = maybe_m orelse continue;
+
+        if (m.count == 0) {
+            continue;
+        }
+
+        // Clamp outward voxel normal against exposed faces to eliminate coplanar seam snags.
+        const n_out_world: Vec = if (vg_is_a) m.normal else -m.normal;
+        const n_out_local: Vec = rotate(inv_vg_rot, n_out_world);
+        const first_voxel_pt_world: Vec = if (vg_is_a) m.points[0].point_on_a else m.points[0].point_on_b;
+        const first_voxel_pt_local: Vec = rotate(inv_vg_rot, first_voxel_pt_world - vg_pos);
+        const maybe_clamped: ?VoxelClampResult = clampVoxelContactNormal(vb, n_out_local, first_voxel_pt_local);
+        const clamped: VoxelClampResult = maybe_clamped orelse continue;
+
+        const new_out_world: Vec = rotate(vg_rot, clamped.normal);
+        m.normal = if (vg_is_a) new_out_world else -new_out_world;
+
+        if (clamped.snapped_face) |sf| {
+            // Project voxel contact points onto the snapped active face plane so separation
+            // reflects the exact depth along the clamped normal.
+            var pt_idx: u8 = 0;
+            while (pt_idx < m.count) : (pt_idx += 1) {
+                const pt_ptr: *Vec = if (vg_is_a) &m.points[pt_idx].point_on_a else &m.points[pt_idx].point_on_b;
+                var local_pt: Vec = rotate(inv_vg_rot, pt_ptr.* - vg_pos);
+                switch (sf) {
+                    0 => local_pt[0] = vb.max[0],
+                    1 => local_pt[0] = vb.min[0],
+                    2 => local_pt[1] = vb.max[1],
+                    3 => local_pt[1] = vb.min[1],
+                    4 => local_pt[2] = vb.max[2],
+                    5 => local_pt[2] = vb.min[2],
+                    else => {},
+                }
+                pt_ptr.* = vg_pos + rotate(vg_rot, local_pt);
+            }
+        }
+
+        const leaf_hash: usize = voxelSubHash(vb);
+        const sub: u32 = if (vg_is_a) packSub(leaf_hash, 0) else packSub(0, leaf_hash);
+        try out.append(scratch, .{
+            .manifold = m,
+            .sub = sub,
+            .friction = vb.friction,
+            .restitution = vb.restitution,
+            .material = vb.material,
+        });
+    }
+}
+
 fn collideShapes(
     store: *const ShapeStore,
     shape_a: *const Shape,
@@ -12252,16 +12746,56 @@ fn collideShapes(
     const b_mesh: bool = shape_b.* == .mesh;
     const a_hf: bool = shape_a.* == .heightfield;
     const b_hf: bool = shape_b.* == .heightfield;
-    const a_concave: bool = a_mesh or a_hf;
-    const b_concave: bool = b_mesh or b_hf;
+    const a_vg: bool = shape_a.* == .voxel_grid;
+    const b_vg: bool = shape_b.* == .voxel_grid;
+    const a_concave: bool = a_mesh or a_hf or a_vg;
+    const b_concave: bool = b_mesh or b_hf or b_vg;
     if (a_concave or b_concave) {
-        // A concave shape (mesh or height field) collides only with a convex leaf this
-        // turn: two static concave shapes never collide, and compound-vs-concave comes
-        // later. The convex leaf is the non-concave side.
+        // Two static concave shapes never collide. `voxel_grid` also decomposes compounds on the
+        // opposite side so dynamic collapsing voxel compounds collide directly with terrain.
         if (a_concave and b_concave) {
             return;
         }
         if (a_concave) {
+            if (a_vg) {
+                if (shape_b.* == .compound) {
+                    for (shape_b.compound.children, 0..) |child, ci| {
+                        const cs: *const Shape = store.get(child.shape);
+                        const cpos: Vec = pos_b + rotate(rot_b, child.local_pos);
+                        const crot: Quat = qmul(rot_b, child.local_rot);
+                        const before: usize = out.items.len;
+                        try collideVoxelGridLeaf(
+                            &shape_a.voxel_grid,
+                            pos_a,
+                            rot_a,
+                            cs,
+                            cpos,
+                            crot,
+                            true,
+                            speculative_distance,
+                            out,
+                            scratch,
+                        );
+                        for (out.items[before..]) |*sc| {
+                            sc.sub = packSub((sc.sub >> 16) & 0xFFFF, ci);
+                        }
+                    }
+                    return;
+                }
+                try collideVoxelGridLeaf(
+                    &shape_a.voxel_grid,
+                    pos_a,
+                    rot_a,
+                    shape_b,
+                    pos_b,
+                    rot_b,
+                    true,
+                    speculative_distance,
+                    out,
+                    scratch,
+                );
+                return;
+            }
             if (shape_b.* == .compound) {
                 return;
             }
@@ -12295,6 +12829,45 @@ fn collideShapes(
                 );
             }
         } else {
+            if (b_vg) {
+                if (shape_a.* == .compound) {
+                    for (shape_a.compound.children, 0..) |child, ci| {
+                        const cs: *const Shape = store.get(child.shape);
+                        const cpos: Vec = pos_a + rotate(rot_a, child.local_pos);
+                        const crot: Quat = qmul(rot_a, child.local_rot);
+                        const before: usize = out.items.len;
+                        try collideVoxelGridLeaf(
+                            &shape_b.voxel_grid,
+                            pos_b,
+                            rot_b,
+                            cs,
+                            cpos,
+                            crot,
+                            false,
+                            speculative_distance,
+                            out,
+                            scratch,
+                        );
+                        for (out.items[before..]) |*sc| {
+                            sc.sub = packSub(ci, sc.sub & 0xFFFF);
+                        }
+                    }
+                    return;
+                }
+                try collideVoxelGridLeaf(
+                    &shape_b.voxel_grid,
+                    pos_b,
+                    rot_b,
+                    shape_a,
+                    pos_a,
+                    rot_a,
+                    false,
+                    speculative_distance,
+                    out,
+                    scratch,
+                );
+                return;
+            }
             if (shape_a.* == .compound) {
                 return;
             }
@@ -12583,7 +13156,7 @@ pub fn castRayClosest(
                 continue;
             }
             const shape: *const Shape = world.shapes.get(body.shape);
-            const hit: RayShapeHit = rayVsShape(shape, body.com_pos, body.rot, origin, dir) orelse continue;
+            const hit: RayShapeHit = rayVsShape(shape, body.com_pos, body.rot, origin, dir, closest) orelse continue;
             if (hit.fraction >= 0.0 and hit.fraction < closest) {
                 closest = hit.fraction;
                 result = .{
@@ -12699,6 +13272,9 @@ const CastContact = struct {
     normal: Vec, // world-space, points toward the cast shape A
     point: Vec, // world-space contact point on B
     sub: u32, // sub-shape discriminator on B (packSub(0, leaf)); 0 for a plain leaf
+    friction: ?f32 = null,
+    restitution: ?f32 = null,
+    material: ?u16 = null,
 };
 
 /// Sweep convex `shape_a` against a triangle mesh: BVH-cull to the triangles the swept AABB
@@ -12924,6 +13500,111 @@ fn castConvexVsPlane(
     return .{ .fraction = frac, .normal = n, .point = on_plane, .sub = 0 };
 }
 
+/// Sweep convex `shape_a` against a callback-backed `VoxelGridShape`: query only the integer
+/// cells overlapping the swept AABB, cast against each returned box, clamp normals against
+/// `active_face_mask`, and keep the earliest valid impact.
+fn castConvexVsVoxelGrid(
+    shape_a: *const Shape,
+    pos_a: Vec,
+    rot_a: Quat,
+    displacement: Vec,
+    vg: *const VoxelGridShape,
+    vg_pos: Vec,
+    vg_rot: Quat,
+    r1: f32,
+    tolerance: f32,
+) ?CastContact {
+    const start_bounds: Aabb = transformAabb(shapeLocalBounds(shape_a), pos_a, rot_a);
+    const end_bounds: Aabb = .{
+        .min = start_bounds.min + displacement,
+        .max = start_bounds.max + displacement,
+    };
+    const swept_world: Aabb = start_bounds.combine(end_bounds).expandedBy(tolerance + 0.05);
+    const ql: Aabb = transformAabbInverse(swept_world, vg_pos, vg_rot);
+
+    const cell_size: f32 = if (vg.cell_size > 1.0e-6) vg.cell_size else 1.0;
+    const inv_cell: f32 = 1.0 / cell_size;
+    const min_cell: [3]i32 = .{
+        floori(i32, ql.min[0] * inv_cell),
+        floori(i32, ql.min[1] * inv_cell),
+        floori(i32, ql.min[2] * inv_cell),
+    };
+    const max_cell: [3]i32 = .{
+        floori(i32, ql.max[0] * inv_cell),
+        floori(i32, ql.max[1] * inv_cell),
+        floori(i32, ql.max[2] * inv_cell),
+    };
+
+    var box_buf: [256]VoxelColliderBox = undefined;
+    const raw_count: usize = vg.query_aabb_fn(vg.context, min_cell, max_cell, &box_buf);
+    const count: usize = @min(raw_count, box_buf.len);
+    const inv_vg_rot: Quat = conjugate(vg_rot);
+
+    var best_frac: f32 = floatMax(f32);
+    var best: ?CastContact = null;
+
+    for (box_buf[0..count]) |vb| {
+        const bmin: Vec = vec(vb.min[0], vb.min[1], vb.min[2]);
+        const bmax: Vec = vec(vb.max[0], vb.max[1], vb.max[2]);
+        if (bmax[0] <= bmin[0] or bmax[1] <= bmin[1] or bmax[2] <= bmin[2]) {
+            continue;
+        }
+        const overlaps_x: bool = bmax[0] >= ql.min[0] and bmin[0] <= ql.max[0];
+        const overlaps_y: bool = bmax[1] >= ql.min[1] and bmin[1] <= ql.max[1];
+        const overlaps_z: bool = bmax[2] >= ql.min[2] and bmin[2] <= ql.max[2];
+        if (!overlaps_x or !overlaps_y or !overlaps_z) {
+            continue;
+        }
+
+        const half: Vec = (bmax - bmin) * splat(0.5);
+        const center_local: Vec = (bmin + bmax) * splat(0.5);
+        const center_world: Vec = vg_pos + rotate(vg_rot, center_local);
+        const min_half: f32 = @min(half[0], @min(half[1], half[2]));
+        const r2: f32 = @min(0.02, min_half * 0.25);
+        const box_shape: Shape = .{ .box = .{ .half_extent = half, .convex_radius = r2 } };
+
+        const hit: ShapeCastContact = shapeCastCoresContact(
+            shape_a,
+            pos_a,
+            rot_a,
+            displacement,
+            &box_shape,
+            center_world,
+            vg_rot,
+            r1,
+            r2,
+            tolerance,
+        ) orelse continue;
+
+        // hit.normal points from the voxel box toward shape_a.
+        const n_out_local: Vec = rotate(inv_vg_rot, hit.normal);
+        const pt_local: Vec = rotate(inv_vg_rot, hit.point - vg_pos);
+        const clamped: VoxelClampResult = clampVoxelContactNormal(vb, n_out_local, pt_local) orelse continue;
+        const clamped_world: Vec = rotate(vg_rot, clamped.normal);
+        // Ignore tangential or separating surfaces (e.g. a floor or side wall already touched at
+        // fraction 0) so they never shadow a real blocking voxel further along the sweep.
+        if (dot3(clamped_world, displacement) >= -1.0e-6) {
+            continue;
+        }
+        if (hit.fraction >= best_frac) {
+            continue;
+        }
+
+        best_frac = hit.fraction;
+        best = .{
+            .fraction = hit.fraction,
+            .normal = clamped_world,
+            .point = hit.point,
+            .sub = packSub(0, voxelSubHash(vb)),
+            .friction = vb.friction,
+            .restitution = vb.restitution,
+            .material = vb.material,
+        };
+    }
+
+    return best;
+}
+
 fn castConvexVsShape(
     store: *const ShapeStore,
     shape_a: *const Shape,
@@ -12974,6 +13655,9 @@ fn castConvexVsShape(
                             .normal = h.normal,
                             .point = h.point,
                             .sub = packSub(0, ci),
+                            .friction = h.friction,
+                            .restitution = h.restitution,
+                            .material = h.material,
                         };
                     }
                 }
@@ -13004,6 +13688,17 @@ fn castConvexVsShape(
             r1,
             tolerance,
             back_face_mode,
+        ),
+        .voxel_grid => return castConvexVsVoxelGrid(
+            shape_a,
+            pos_a,
+            rot_a,
+            displacement,
+            &sb.voxel_grid,
+            bp,
+            br,
+            r1,
+            tolerance,
         ),
         .plane => return castConvexVsPlane(
             shape_a,
@@ -13204,7 +13899,9 @@ pub const CharacterContact = struct {
     motion_type: MotionType,
     is_sensor: bool,
     user_data: u64,
-    material: u16 = 0, // opaque surface id of the contacted shape (per-triangle for meshes)
+    material: u16 = 0, // opaque surface id of the contacted shape (per-triangle/per-voxel)
+    friction: f32 = 0.5, // surface friction of the contacted body or voxel collider box
+    restitution: f32 = 0.0, // surface restitution of the contacted body or voxel collider box
     had_collision: bool = false, // the character actually collided (not just a predictive contact)
     was_discarded: bool = false, // the validate callback rejected it (or it is a sensor)
     can_push_character: bool = true,
@@ -13300,6 +13997,8 @@ pub const CharacterVirtual = struct {
     ground_position: Vec = vec_zero,
     ground_velocity: Vec = vec_zero,
     ground_material: u16 = 0, // opaque surface id of the ground contact (Jolt's GetGroundMaterial)
+    ground_friction: f32 = 0.5, // surface friction of the supporting ground contact
+    ground_restitution: f32 = 0.0, // surface restitution of the supporting ground contact
     last_dt: f32 = 0.0,
     active_contacts: ArrayList(CharacterContact) = .empty,
     contact_keys_prev: ArrayList(CharContactKey) = .empty,
@@ -13311,6 +14010,16 @@ pub const CharacterVirtual = struct {
 
     pub fn isSupported(char: *const CharacterVirtual) bool {
         return char.ground_state == .on_ground or char.ground_state == .on_steep_ground;
+    }
+
+    /// Shift all world-space coordinates stored in this virtual character by `-delta` to match a
+    /// paired `World.rebaseOrigin(delta)` call.
+    pub fn rebaseOrigin(char: *CharacterVirtual, delta: Vec) void {
+        char.position -= delta;
+        char.ground_position -= delta;
+        for (char.active_contacts.items) |*c| {
+            c.position -= delta;
+        }
     }
 };
 
@@ -13506,7 +14215,9 @@ fn cvGetContactsAtPosition(
                     .motion_type = body.motion_type,
                     .is_sensor = body.is_sensor,
                     .user_data = body.user_data,
-                    .material = materialAt(world, bi, sc.sub),
+                    .material = sc.material orelse materialAt(world, bi, sc.sub),
+                    .friction = sc.friction orelse body.friction,
+                    .restitution = sc.restitution orelse body.restitution,
                 });
             }
         }
@@ -14030,7 +14741,9 @@ fn cvGetFirstContactForSweep(
                 .motion_type = body.motion_type,
                 .is_sensor = body.is_sensor,
                 .user_data = body.user_data,
-                .material = materialAt(world, bi, hit.sub),
+                .material = hit.material orelse materialAt(world, bi, hit.sub),
+                .friction = hit.friction orelse body.friction,
+                .restitution = hit.restitution orelse body.restitution,
             };
         }
     }
@@ -14221,10 +14934,14 @@ fn cvUpdateSupportingContact(
         char.ground_body = char.active_contacts.items[bi].body;
         char.ground_position = char.active_contacts.items[bi].position;
         char.ground_material = char.active_contacts.items[bi].material;
+        char.ground_friction = char.active_contacts.items[bi].friction;
+        char.ground_restitution = char.active_contacts.items[bi].restitution;
     } else {
         char.ground_body = none_body;
         char.ground_position = vec_zero;
         char.ground_material = 0;
+        char.ground_friction = 0.5;
+        char.ground_restitution = 0.0;
     }
 
     if (num_supported > 0) {
@@ -14471,6 +15188,9 @@ fn cvStickToFloor(
     char.ground_normal = contact.surface_normal;
     char.ground_position = contact.position;
     char.ground_velocity = contact.linear_velocity;
+    char.ground_material = contact.material;
+    char.ground_friction = contact.friction;
+    char.ground_restitution = contact.restitution;
     char.ground_state = if (cvSlopeTooSteep(char, contact.surface_normal)) .on_steep_ground else .on_ground;
     cvUpdateGroundVelocity(world, char);
     return true;
@@ -14585,6 +15305,9 @@ fn cvWalkStairs(
     char.ground_body = contact.body;
     char.ground_normal = contact.surface_normal;
     char.ground_position = contact.position;
+    char.ground_material = contact.material;
+    char.ground_friction = contact.friction;
+    char.ground_restitution = contact.restitution;
     char.ground_state = .on_ground;
     cvUpdateGroundVelocity(world, char);
     return true;
@@ -14690,6 +15413,27 @@ pub fn characterExtendedUpdate(
     }
 
     try cvFireContactEvents(char, world.allocator, scratch);
+}
+
+/// Probe straight down along `-char.up` from `test_pos` by `probe_down_distance` and return true
+/// when a walkable surface (`!cvSlopeTooSteep`) supports the character there. Used by crouch
+/// ledge-guarding so sneaking players never step off voxel edges unintentionally.
+pub fn characterHasGroundAt(
+    world: *const World,
+    char: *const CharacterVirtual,
+    test_pos: Vec,
+    probe_down_distance: f32,
+    scratch: Allocator,
+) !bool {
+    if (probe_down_distance <= 1.0e-5) {
+        return false;
+    }
+    const ignored: [0]CharContactKey = .{};
+    const sweep_down: Vec = -char.up * splat(probe_down_distance);
+    const maybe_hit: ?CharacterContact =
+        try cvGetFirstContactForSweep(world, char, scratch, test_pos, sweep_down, ignored[0..], false);
+    const hit: CharacterContact = maybe_hit orelse return false;
+    return !cvSlopeTooSteep(char, hit.surface_normal);
 }
 
 // =============================================================================
@@ -15801,6 +16545,7 @@ pub fn createPathJoint(
     const body_b: *const Body = &world.bodies.data[b];
 
     const owned: []HermitePoint = try world.allocator.alloc(HermitePoint, points.len);
+    errdefer world.allocator.free(owned);
     @memcpy(owned, points);
     const path: HermitePath = .{ .points = owned, .looping = looping };
 
@@ -18108,6 +18853,14 @@ pub fn step(world: *World, dt: f32) !void {
                 // values. Fire added/persisted and record the pair so contact-removed can
                 // be derived after the loop. Sensor pairs do only this (no solver contact).
                 var settings: ContactSettings = .{};
+                if (sm.friction) |sub_f| {
+                    const other_f: f32 = if (shape_a.* == .voxel_grid) body_b.friction else body_a.friction;
+                    settings.friction = @sqrt(@max(sub_f, 0.0) * @max(other_f, 0.0));
+                }
+                if (sm.restitution) |sub_r| {
+                    const other_r: f32 = if (shape_a.* == .voxel_grid) body_b.restitution else body_a.restitution;
+                    settings.restitution = @max(sub_r, other_r);
+                }
                 if (world.contact_listener) |cl| {
                     const key: ManifoldKey = .{ .a = a, .b = b, .sub = sm.sub };
                     const touched_before: bool = world.contacts_prev.contains(key);
@@ -18633,4 +19386,378 @@ pub fn step(world: *World, dt: f32) !void {
 /// not take ownership: the caller keeps the Vehicle alive and calls its deinit.
 pub fn addVehicle(world: *World, gpa: Allocator, v: *Vehicle) !void {
     try world.vehicles.append(gpa, v);
+}
+
+// =============================================================================
+// Stage C3 unit tests: Shape.voxel_grid, ShapeStore.removeShape, World.rebaseOrigin, Z-up CharacterVirtual.
+// =============================================================================
+
+const TestVoxelWorld = struct {
+    origin_offset: [3]i32 = .{ 0, 0, 0 },
+    has_stair_at_x3: bool = false,
+    has_ledge_drop_after_x2: bool = false,
+    has_bounce_pad_at_x0: bool = false,
+    ice_floor: bool = false,
+
+    fn queryAabb(
+        ctx: *anyopaque,
+        min_cell: [3]i32,
+        max_cell: [3]i32,
+        out_boxes: []VoxelColliderBox,
+    ) usize {
+        const self: *const TestVoxelWorld = @ptrCast(@alignCast(ctx));
+        var count: usize = 0;
+        var cz: i32 = min_cell[2];
+        while (cz <= max_cell[2]) : (cz += 1) {
+            var cy: i32 = min_cell[1];
+            while (cy <= max_cell[1]) : (cy += 1) {
+                var cx: i32 = min_cell[0];
+                while (cx <= max_cell[0]) : (cx += 1) {
+                    if (count >= out_boxes.len) {
+                        return count;
+                    }
+                    const wx: i32 = cx + self.origin_offset[0];
+                    const wy: i32 = cy + self.origin_offset[1];
+                    const wz: i32 = cz + self.origin_offset[2];
+                    const lx: f32 = _f32(cx);
+                    const ly: f32 = _f32(cy);
+                    const lz: f32 = _f32(cz);
+
+                    // Solid floor at wz == -1 (top surface at z == 0.0).
+                    const floor_here: bool = wz == -1 and wy >= -4 and wy <= 4 and
+                        wx >= -4 and wx <= (if (self.has_ledge_drop_after_x2) @as(i32, 2) else @as(i32, 16));
+                    if (floor_here) {
+                        var mask: u6 = VoxelFaceMask.pos_z | VoxelFaceMask.neg_z;
+                        if (wx == -4) {
+                            mask |= VoxelFaceMask.neg_x;
+                        }
+                        if (wx == (if (self.has_ledge_drop_after_x2) @as(i32, 2) else @as(i32, 16))) {
+                            mask |= VoxelFaceMask.pos_x;
+                        }
+                        const is_bounce: bool = self.has_bounce_pad_at_x0 and wx == 0 and wy == 0;
+                        out_boxes[count] = .{
+                            .min = .{ lx, ly, lz },
+                            .max = .{ lx + 1.0, ly + 1.0, lz + 1.0 },
+                            .friction = if (self.ice_floor) 0.04 else 0.65,
+                            .restitution = if (is_bounce) 0.85 else 0.0,
+                            .active_face_mask = mask,
+                            .material = if (is_bounce) 7 else if (self.ice_floor) 3 else 1,
+                        };
+                        count += 1;
+                    }
+
+                    // Half-height stair step at wx == 3, wz == 0 (z in [0, 0.5]) + full block at wx == 4.
+                    if (self.has_stair_at_x3 and wz == 0 and wy >= -2 and wy <= 2) {
+                        if (wx == 3) {
+                            out_boxes[count] = .{
+                                .min = .{ lx, ly, lz },
+                                .max = .{ lx + 1.0, ly + 1.0, lz + 0.5 },
+                                .friction = 0.7,
+                                .restitution = 0.0,
+                                .active_face_mask = VoxelFaceMask.all,
+                                .material = 5,
+                            };
+                            count += 1;
+                        } else if (wx >= 4) {
+                            out_boxes[count] = .{
+                                .min = .{ lx, ly, lz },
+                                .max = .{ lx + 1.0, ly + 1.0, lz + 1.0 },
+                                .friction = 0.7,
+                                .restitution = 0.0,
+                                .active_face_mask = VoxelFaceMask.all,
+                                .material = 6,
+                            };
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        return count;
+    }
+};
+
+test "stage C3: voxel_grid active_face_mask eliminates coplanar floor seam snagging" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 32);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+
+    var tv: TestVoxelWorld = .{ .ice_floor = true };
+    const grid_shape: ShapeId = try world.shapes.addVoxelGrid(gpa, .{
+        .context = &tv,
+        .query_aabb_fn = TestVoxelWorld.queryAabb,
+    });
+    _ = try world.createBody(.{
+        .shape = grid_shape,
+        .position = vec_zero,
+        .motion_type = .static,
+    });
+
+    // Slide a frictionless box horizontally across 10 adjacent floor seams at z = 0.0.
+    const box_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.4, 0.4, 0.4), .convex_radius = 0.02 },
+    });
+    const crate: BodyHandle = try world.createBody(.{
+        .shape = box_shape,
+        .position = vec(0.5, 0.5, 0.41),
+        .motion_type = .dynamic,
+        .friction = 0.0,
+        .restitution = 0.0,
+        .linear_damping = 0.0,
+        .angular_damping = 0.0,
+    });
+    try world.setLinearVelocity(gpa, crate, vec(8.0, 0.0, 0.0));
+
+    var tick: usize = 0;
+    while (tick < 60) : (tick += 1) {
+        try step(&world, 1.0 / 60.0);
+    }
+
+    const pos: Vec = getPosition(&world, crate);
+    const vel: Vec = world.getLinearVelocity(crate.index());
+    // Box should glide smoothly across ~8 meters without catching on any x=1,2,...,8 seam.
+    try expect(pos[0] > 7.5);
+    try expect(vel[0] > 7.5);
+    try expect(@abs(pos[2] - 0.4) < 0.06);
+}
+
+test "stage C3: voxel_grid per-voxel bounce pad restitution and 3D DDA raycast" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 32);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+
+    var tv: TestVoxelWorld = .{ .has_bounce_pad_at_x0 = true, .has_stair_at_x3 = true };
+    const grid_shape: ShapeId = try world.shapes.addVoxelGrid(gpa, .{
+        .context = &tv,
+        .query_aabb_fn = TestVoxelWorld.queryAabb,
+    });
+    _ = try world.createBody(.{
+        .shape = grid_shape,
+        .position = vec_zero,
+        .motion_type = .static,
+        .restitution = 0.0,
+    });
+
+    // Drop a ball onto the bounce pad voxel at (0, 0, -1) (restitution = 0.85 overrides body 0.0).
+    const ball_shape: ShapeId = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.3 } });
+    const ball: BodyHandle = try world.createBody(.{
+        .shape = ball_shape,
+        .position = vec(0.5, 0.5, 3.0),
+        .motion_type = .dynamic,
+        .restitution = 0.0,
+        .linear_damping = 0.0,
+    });
+
+    var max_z_after_bounce: f32 = 0.0;
+    var touched_bottom: bool = false;
+    var tick: usize = 0;
+    while (tick < 90) : (tick += 1) {
+        try step(&world, 1.0 / 60.0);
+        const p: Vec = getPosition(&world, ball);
+        if (p[2] < 0.5) {
+            touched_bottom = true;
+        }
+        if (touched_bottom and p[2] > max_z_after_bounce) {
+            max_z_after_bounce = p[2];
+        }
+    }
+    try expect(touched_bottom);
+    // Restitution 0.85 should rebound well above 1.5 m (0.85^2 * 2.7 + 0.3 ~= 2.25 m).
+    try expect(max_z_after_bounce > 1.5);
+
+    // 3D DDA raycast straight down onto the half-height stair step at x=3.5, y=0.5 (top z=0.5).
+    const hit: ?RayHit = castRayClosest(&world, vec(3.5, 0.5, 3.0), vec(0.0, 0.0, -1.0), 10.0, .{});
+    try expect(hit != null);
+    try expect(@abs(hit.?.point[2] - 0.5) < 1.0e-3);
+    try expect(hit.?.normal[2] > 0.99);
+}
+
+test "stage C3: ShapeStore.removeShape recycles slots with zero leaks" {
+    const gpa: Allocator = testing_allocator;
+    var store: ShapeStore = .{};
+    defer store.deinit(gpa);
+
+    const leaf_box: ShapeId = try store.add(gpa, .{
+        .box = .{ .half_extent = vec(0.5, 0.5, 0.5), .convex_radius = 0.01 },
+    });
+    const hull_pts = [_]Vec{
+        vec(-1, -1, -1), vec(1, -1, -1), vec(-1, 1, -1), vec(1, 1, -1),
+        vec(-1, -1, 1),  vec(1, -1, 1),  vec(-1, 1, 1),  vec(1, 1, 1),
+    };
+
+    var iter: usize = 0;
+    while (iter < 40) : (iter += 1) {
+        const comp_id: ShapeId = try store.addCompound(gpa, &.{
+            .{ .shape = leaf_box, .local_pos = vec(-0.5, 0.0, 0.0), .local_rot = quat_identity },
+            .{ .shape = leaf_box, .local_pos = vec(0.5, 0.0, 0.0), .local_rot = quat_identity },
+        });
+        const hull_id: ShapeId = try store.addConvexHull(gpa, &hull_pts);
+        store.removeShape(gpa, comp_id);
+        store.removeShape(gpa, hull_id);
+    }
+
+    // Slot recycling keeps the backing array tiny (1 leaf + 2 recycled slots = 3 total, not 81).
+    try expectEqual(@as(usize, 3), store.items.items.len);
+}
+
+test "stage C3: World.rebaseOrigin preserves trajectory across large coordinate shift" {
+    const gpa: Allocator = testing_allocator;
+
+    // Reference world (no rebase).
+    var ref_world: World = try .init(gpa, 16);
+    defer ref_world.deinit(gpa);
+    ref_world.gravity = vec(0.0, 0.0, -20.0);
+    var ref_tv: TestVoxelWorld = .{};
+    const ref_grid: ShapeId = try ref_world.shapes.addVoxelGrid(gpa, .{
+        .context = &ref_tv,
+        .query_aabb_fn = TestVoxelWorld.queryAabb,
+    });
+    _ = try ref_world.createBody(.{ .shape = ref_grid, .position = vec_zero, .motion_type = .static });
+    const ref_box: ShapeId = try ref_world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.4, 0.4, 0.4), .convex_radius = 0.02 },
+    });
+    const ref_body: BodyHandle = try ref_world.createBody(.{
+        .shape = ref_box,
+        .position = vec(1.0, 0.5, 2.0),
+        .motion_type = .dynamic,
+    });
+    try ref_world.setLinearVelocity(gpa, ref_body, vec(3.0, 0.0, 0.0));
+
+    // Rebased world (rebases origin by (+4, 0, 0) mid-simulation while shifting integer grid offset).
+    var reb_world: World = try .init(gpa, 16);
+    defer reb_world.deinit(gpa);
+    reb_world.gravity = vec(0.0, 0.0, -20.0);
+    var reb_tv: TestVoxelWorld = .{};
+    const reb_grid: ShapeId = try reb_world.shapes.addVoxelGrid(gpa, .{
+        .context = &reb_tv,
+        .query_aabb_fn = TestVoxelWorld.queryAabb,
+    });
+    _ = try reb_world.createBody(.{ .shape = reb_grid, .position = vec_zero, .motion_type = .static });
+    const reb_box: ShapeId = try reb_world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.4, 0.4, 0.4), .convex_radius = 0.02 },
+    });
+    const reb_body: BodyHandle = try reb_world.createBody(.{
+        .shape = reb_box,
+        .position = vec(1.0, 0.5, 2.0),
+        .motion_type = .dynamic,
+    });
+    try reb_world.setLinearVelocity(gpa, reb_body, vec(3.0, 0.0, 0.0));
+
+    var tick: usize = 0;
+    while (tick < 60) : (tick += 1) {
+        if (tick == 20) {
+            reb_tv.origin_offset[0] += 4;
+            reb_world.rebaseOrigin(vec(4.0, 0.0, 0.0));
+        }
+        try step(&ref_world, 1.0 / 60.0);
+        try step(&reb_world, 1.0 / 60.0);
+    }
+
+    const ref_pos: Vec = getPosition(&ref_world, ref_body);
+    const reb_world_pos: Vec = getPosition(&reb_world, reb_body) + vec(4.0, 0.0, 0.0);
+    const diff: f32 = length3(ref_pos - reb_world_pos);
+    try expect(diff < 1.0e-4);
+}
+
+test "stage C3: Z-up CharacterVirtual walks voxel stairs, reads surface friction, and guards ledges" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 32);
+    defer world.deinit(gpa);
+    world.gravity = vec(0.0, 0.0, -20.0);
+
+    var tv: TestVoxelWorld = .{ .has_stair_at_x3 = true };
+    const grid_shape: ShapeId = try world.shapes.addVoxelGrid(gpa, .{
+        .context = &tv,
+        .query_aabb_fn = TestVoxelWorld.queryAabb,
+    });
+    _ = try world.createBody(.{ .shape = grid_shape, .position = vec_zero, .motion_type = .static });
+
+    // Capsule axis is local Y; rotate +90 deg around X so it stands upright along +Z.
+    const cap_shape: ShapeId = try world.shapes.add(gpa, .{
+        .capsule = .{ .half_height = 0.55, .radius = 0.30 },
+    });
+    var char: CharacterVirtual = .{
+        .shape = cap_shape,
+        .position = vec(1.5, 0.5, 0.88),
+        .rotation = quatFromAxisAngle(vec(1.0, 0.0, 0.0), pi * 0.5),
+        .up = vec(0.0, 0.0, 1.0),
+        .supporting_volume_normal = vec(0.0, 0.0, 1.0),
+        .ground_normal = vec(0.0, 0.0, 1.0),
+    };
+    defer char.deinit(gpa);
+
+    const ext_settings: ExtendedUpdateSettings = .{
+        .stick_to_floor_step_down = vec(0.0, 0.0, -0.55),
+        .walk_stairs_step_up = vec(0.0, 0.0, 0.55),
+    };
+
+    var arena: ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    // Walk +X across flat floor, up the 0.5-block stair at x=3, and up onto the 1.0-block step at x=4!
+    var tick: usize = 0;
+    while (tick < 90) : (tick += 1) {
+        _ = arena.reset(.retain_capacity);
+        const dt: f32 = 1.0 / 60.0;
+        var vz: f32 = char.linear_velocity[2] - 20.0 * dt;
+        if (char.ground_state == .on_ground and vz < 0.0) {
+            vz = 0.0;
+        }
+        char.linear_velocity = vec(3.2, 0.0, vz);
+        try characterExtendedUpdate(&world, &char, dt, world.gravity, ext_settings, arena.allocator());
+    }
+
+    // Should have climbed smoothly onto the x=4 upper block (top at z = 1.0 => capsule center ~= 1.87).
+    try expectEqual(GroundState.on_ground, char.ground_state);
+    try expect(char.position[0] > 4.0);
+    try expect(char.position[2] > 1.75);
+    try expect(@abs(char.ground_friction - 0.7) < 1.0e-3);
+
+    // Test crouch ledge-guard helper on a ledge drop world.
+    tv.has_stair_at_x3 = false;
+    tv.has_ledge_drop_after_x2 = true;
+    _ = arena.reset(.retain_capacity);
+    const on_floor: bool = try characterHasGroundAt(&world, &char, vec(2.0, 0.5, 0.90), 0.35, arena.allocator());
+    const off_ledge: bool = try characterHasGroundAt(&world, &char, vec(3.6, 0.5, 0.90), 0.35, arena.allocator());
+    try expect(on_floor);
+    try expect(!off_ledge);
+}
+
+test "PathConstraint points are freed cleanly by removeBody and World.deinit" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 16);
+    defer world.deinit(gpa);
+
+    const box_s: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(0.5, 0.5, 0.5), .convex_radius = 0.02 },
+    });
+    const rail_anchor: BodyHandle = try world.createBody(.{
+        .shape = box_s,
+        .position = vec(0.0, 0.0, 0.0),
+        .motion_type = .static,
+    });
+    const cart_a: BodyHandle = try world.createBody(.{
+        .shape = box_s,
+        .position = vec(0.0, 0.0, 1.0),
+        .motion_type = .dynamic,
+    });
+    const cart_b: BodyHandle = try world.createBody(.{
+        .shape = box_s,
+        .position = vec(2.0, 0.0, 1.0),
+        .motion_type = .dynamic,
+    });
+
+    const pts = [_]HermitePoint{
+        .{ .position = vec(0.0, 0.0, 1.0), .tangent = vec(2.0, 0.0, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+        .{ .position = vec(4.0, 0.0, 1.0), .tangent = vec(2.0, 0.0, 0.0), .normal = vec(0.0, 0.0, 1.0) },
+    };
+    _ = try createPathJoint(&world, rail_anchor, cart_a, &pts, false, vec(0.0, 0.0, 0.0), quat_identity, 0.0, .free);
+    _ = try createPathJoint(&world, rail_anchor, cart_b, &pts, false, vec(0.0, 0.0, 0.0), quat_identity, 0.5, .free);
+    try expectEqual(@as(usize, 2), world.paths.items.len);
+
+    // Removing cart_a must free its HermitePoint slice; cart_b's slice is freed by World.deinit.
+    try expect(world.removeBody(cart_a.index()));
+    try expectEqual(@as(usize, 1), world.paths.items.len);
 }

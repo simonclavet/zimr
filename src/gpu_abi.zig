@@ -126,6 +126,73 @@ pub const BlendMode = enum(u32) {
     multiply = 3,
     /// Premultiplied alpha: src + dst * (1 - src.a).
     premultiplied = 4,
+    /// Dual-source blend: src0 * 1 + dst * src1 (water/tinted glass absorption).
+    dual_source = 5,
+    /// Subtractive blend: dst - src (reverse_subtract, src=one, dst=one).
+    subtractive = 6,
+};
+
+/// Color attachment write mask for a render pipeline (e.g. `none` for depth/occlusion-only passes).
+pub const ColorWriteMask = enum(u32) {
+    all = 0,
+    none = 1,
+};
+
+/// Texture binding sample type carried in the bind-group layout blob's `extra` word for `.texture` entries.
+/// Numbered identically to `shader_introspect.BindGroupLayoutEntry.SampleType`.
+pub const TextureSampleType = enum(u32) {
+    float = 0,
+    unfilterable_float = 1,
+    depth = 2,
+    sint = 3,
+    uint = 4,
+};
+
+/// Capability bits and key adapter limits queried from the active GPU host (`wgpu.deviceCapabilities`).
+pub const CapabilityFlags = bitpack struct(u32) {
+    dual_source_blend: bool = false,
+    indirect_first_instance: bool = false,
+    depth_clip_control: bool = false,
+    multi_draw_indirect: bool = false,
+    sampler_anisotropy: bool = false,
+    _pad: u27 = 0,
+};
+
+/// Host-neutral GPU capabilities & limits (serialized as 7 u32 words across the wasm/native ABI boundary).
+pub const DeviceCapabilities = struct {
+    pub const wire_word_count: usize = 7;
+
+    flags: CapabilityFlags = .{},
+    max_texture_array_layers: u32 = 256,
+    max_storage_buffer_binding_size: u64 = 128 * 1024 * 1024,
+    max_buffer_size: u64 = 256 * 1024 * 1024,
+    max_sampler_anisotropy: u32 = 1,
+
+    pub fn toWords(self: DeviceCapabilities) [wire_word_count]u32 {
+        return .{
+            @bitCast(self.flags),
+            self.max_texture_array_layers,
+            @truncate(self.max_storage_buffer_binding_size),
+            @truncate(self.max_storage_buffer_binding_size >> 32),
+            @truncate(self.max_buffer_size),
+            @truncate(self.max_buffer_size >> 32),
+            self.max_sampler_anisotropy,
+        };
+    }
+
+    pub fn fromWords(words: [wire_word_count]u32) DeviceCapabilities {
+        const storage_lo: u64 = words[2];
+        const storage_hi: u64 = words[3];
+        const buf_lo: u64 = words[4];
+        const buf_hi: u64 = words[5];
+        return .{
+            .flags = @bitCast(words[0]),
+            .max_texture_array_layers = words[1],
+            .max_storage_buffer_binding_size = storage_lo | (storage_hi << 32),
+            .max_buffer_size = buf_lo | (buf_hi << 32),
+            .max_sampler_anisotropy = @max(words[6], 1),
+        };
+    }
 };
 
 /// A depth comparison: WebGPU's `GPUCompareFunction`. A fragment passes the depth test when `its depth OP the stored
@@ -429,6 +496,9 @@ pub const RenderPipelineDescriptor = struct {
     /// MRT: the formats of color targets 1..N; target 0 is `color_format`.
     extra_color_formats: [max_color_targets - 1]TextureFormat,
     extra_color_format_count: u32,
+    /// Optional tail: color write mask (`none` for depth/occlusion-only passes) and depth clamping.
+    color_write_mask: ColorWriteMask = .all,
+    depth_clamp: bool = false,
 
     pub fn vertexBuffers(descriptor: *const RenderPipelineDescriptor) []const VertexBufferLayout {
         return descriptor.vertex_buffers[0..descriptor.vertex_buffer_count];
@@ -449,6 +519,8 @@ pub const RenderPipelineDescriptor = struct {
 pub fn decodeRenderPipeline(blob: []const u8) DecodeError!RenderPipelineDescriptor {
     var reader: BlobReader = .{ .bytes = blob };
     var descriptor: RenderPipelineDescriptor = undefined;
+    descriptor.color_write_mask = .all;
+    descriptor.depth_clamp = false;
     descriptor.vertex_buffer_count = try reader.readU32();
     if (descriptor.vertex_buffer_count > max_vertex_buffers) {
         return DecodeError.BlobTooManyEntries;
@@ -501,6 +573,12 @@ pub fn decodeRenderPipeline(blob: []const u8) DecodeError!RenderPipelineDescript
     }
     for (descriptor.extra_color_formats[0..descriptor.extra_color_format_count]) |*format| {
         format.* = try reader.readEnum(TextureFormat);
+    }
+    if (reader.position < reader.bytes.len) {
+        descriptor.color_write_mask = try reader.readEnum(ColorWriteMask);
+    }
+    if (reader.position < reader.bytes.len) {
+        descriptor.depth_clamp = try reader.readU32() != 0;
     }
     return descriptor;
 }

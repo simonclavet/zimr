@@ -4272,6 +4272,12 @@ pub const UiHost = struct {
             .touch_count = getTouchPointCount(f.input),
             .touch_pos = .{ getTouchPosition(f.input, 0), getTouchPosition(f.input, 1) },
             .delta_time = f.time.delta_time,
+            .nav_up = input.isGamepadButtonPressed(f.input, 0, .left_face_up),
+            .nav_down = input.isGamepadButtonPressed(f.input, 0, .left_face_down),
+            .nav_left = input.isGamepadButtonPressed(f.input, 0, .left_face_left),
+            .nav_right = input.isGamepadButtonPressed(f.input, 0, .left_face_right),
+            .nav_confirm = input.isGamepadButtonPressed(f.input, 0, .right_face_down),
+            .nav_cancel = input.isGamepadButtonPressed(f.input, 0, .right_face_right),
         };
         // The keys, from the engine's input state; their held durations count on from last frame's snapshot, which
         // the context still holds.
@@ -4470,6 +4476,67 @@ pub fn loadFontBaked(
         cp.* = @intCast(32 + k);
     }
     return bakeAtlasFont(f, gpa, ttf_bytes, size, &codepoints, .point);
+}
+
+/// Pixel-crisp game font loader (ideal for pixel/bitmap TTFs such as `unscii-16`):
+/// bakes ASCII (32..126) + Latin-1 upper (160..255) at exact `pixel_height` without
+/// DPR multiplication, thresholds coverage to razor-sharp 1-bit pixel edges, and
+/// uploads with nearest-neighbor (`.point`) filtering so integer 1x/2x/3x scales
+/// stay crisp on every display. Free with `z.unloadFont` / `z.releaseFont`.
+pub fn loadFontPixel(
+    f: *Frame,
+    gpa: Allocator,
+    ttf_bytes: []const u8,
+    pixel_height: i32,
+) !Font {
+    const app: *App = appOf(f.gl);
+    _ = try app.ensureRenderer2D();
+    const r: *Renderer2D = &app.renderer_2d.?;
+
+    const ascii_count: usize = 126 - 32 + 1;
+    const latin1_count: usize = 255 - 160 + 1;
+    var codepoints: [ascii_count + latin1_count]u21 = undefined;
+    for (codepoints[0..ascii_count], 0..) |*cp, offset| {
+        cp.* = @intCast(32 + offset);
+    }
+    for (codepoints[ascii_count..], 0..) |*cp, offset| {
+        cp.* = @intCast(160 + offset);
+    }
+
+    const tt: codecs.truetype.Font = try codecs.truetype.loadFontFromTtf(gpa, ttf_bytes);
+    const clamped_height: i32 = @max(pixel_height, 6);
+    const atlas: text2d.FontAtlas = try text2d.bakeFontAtlas(gpa, &tt, clamped_height, &codepoints, 1);
+    defer image_mod.unloadImage(gpa, atlas.image);
+
+    const aw: u32 = @intCast(atlas.image.width);
+    const ah: u32 = @intCast(atlas.image.height);
+    const pixels: []u8 = @as([*]u8, @ptrCast(atlas.image.data.?))[0 .. aw * ah * 4];
+    var byte_index: usize = 0;
+    while (byte_index < pixels.len) : (byte_index += 4) {
+        const alpha: u8 = pixels[byte_index + 3];
+        const sharp_alpha: u8 = if (alpha >= 128) 255 else 0;
+        pixels[byte_index + 0] = 255;
+        pixels[byte_index + 1] = 255;
+        pixels[byte_index + 2] = 255;
+        pixels[byte_index + 3] = sharp_alpha;
+    }
+
+    const tex: WgpuTexture = .createFromPixels(app.gpu_frame.device, app.gpu_frame.queue, .{
+        .pixels = pixels,
+        .width = aw,
+        .height = ah,
+        .label = "pixel_font_atlas",
+    });
+    const tex_id: u32 = r.registerOwnedTexture(tex);
+
+    return .{
+        .baseSize = atlas.base_size,
+        .glyphCount = @intCast(atlas.glyphs.len),
+        .glyphPadding = atlas.glyph_padding,
+        .texture = .{ .id = tex_id, .width = @intCast(aw), .height = @intCast(ah) },
+        .recs = atlas.recs.ptr,
+        .glyphs = atlas.glyphs.ptr,
+    };
 }
 
 /// raylib's `LoadFontData(..., FONT_SDF, ...)` - bake a font as a SIGNED

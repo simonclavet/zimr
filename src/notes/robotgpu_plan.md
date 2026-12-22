@@ -628,6 +628,8 @@ and by a button (the trainer's push: a speed in a direction).
     G5 (DynaFlow+ on the device) stays the plan's, after A5's workgroup a world.
   THE RECIPE: `recipes/sixteenth_night/one_policy/01_one_policy.zon`, its bars in its head; launcher
     `run_sixteenth.bat`, queue `night16_one`, about 9.5 hours to 07:00.
+    STARTED Dec 21, 23:15, for 7.75 hours, after a 45-minute trial, with three more stretches of walks and runs (the
+    journal, 23:05 to 23:15).
   THE PAGE (geno_lab, `ChunkMode.steer`): W A S D or a left stick or a thumb, a "dance" box, a push, and how he plays on
     his feet - how much of the noise (`ActorSettings.noise_share`: less is steadier) and how many looks; down, five
     looks from all of it (`lab.ChunkShow.Wish`) - the morning's, with the night's policy.
@@ -2091,3 +2093,51 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   the ones who fell. TO WATCH in the morning: how many are up in the later legs, before their speed is read; and the
   dance's coverage - a stander passes "never fell".
   The page plays this policy until the night's takes its place.
+- Dec 21, 23:05: THE 45-MINUTE TRIAL OF THE NIGHT (Simon: "Start a 45 minutes dryrun now, to be able to guess how the
+  night will go"; n18_trial45: 4.11's recipe and trainer, from nothing, 1,201 rounds in 36.6 minutes of training):
+      judged at round                          400      800      1200     1201     the bar
+      dancing 20 s, 1 look from a quarter      18       7        28       24       28 of 32
+      dancing 20 s, 5 looks from all           3        10       13       13       16, coverage 0.05 (it reads 0.014)
+      shoved at 3 m/s, up 8 s                  10       16       13       12       16
+      got up, from lying / limp falls          0 / 0    0 / 0    0 / 2    0 / 3    28
+      steered at a walk, up 15 s, of 16        6        6        7        4        12
+        straight, of 1.2 m/s; degrees off      0.51 69  0.72 64  0.86 56  0.77 59  0.8, within 30
+      steered at a run, up 15 s, of 16         2        4        3        5
+  Rounds 1200 and 1201 are one policy but for a round: 28 and 24, 7 and 4 are HOW FAR ONE JUDGEMENT SCATTERS - no two
+  nights are told apart by less. In training a fall every 0.8 s at first, 31 to 40 s at the end. 33 rounds a minute:
+  the night makes eleven times the trial's rounds. Memory flat (9.9 GB); the GPU at 9 W, 15% busy, 60 degrees.
+- Dec 21, 23:05: THE DANCE IS TIMID (the trial's captures, speeds in degrees a second beside the clips'):
+                    arms         legs       hips, m/s
+      the clips     145 to 154   89 to 96   0.35 to 0.55
+      in 1 look     37 to 41     27 to 29   0.19, the four samples nearly the same motion
+      in 5 looks    44 to 65
+  "Never fell in 20 s" is mostly swaying: a quarter of the clips' speed. N15-1, never rehearsed, danced at 96 to 175 in
+  five looks and fell after 2 to 20 s. WHY, by inference, nothing tried yet: one look gives the mean of every dance
+  that could follow; and a rehearsed chunk is scored against a reference its character never saw, which pulls the five
+  looks to the mean too. If so, more hours do not bring it back. TWO WAYS, neither tried: a dance never rehearses; or
+  the box has him follow stretches of the dance clips at random, their sites given - what he tracks already.
+- Dec 21, 23:08: STEERED, HE SETS OFF ONCE. The trial's last policy, 32 characters read one by one: the judge's means
+  are taken over those still up, and hid it. While the first way lasts, those sent ahead (within 45 degrees) go at
+  1.11 m/s, 15 degrees off; to a side 0.82, 60 off; behind 0.66, 116 off, most of them down in 2 to 4 s. From the
+  first change of way on, EVERY ONE STILL UP STANDS, at 0 m/s, whatever the stick - those too who had walked at 1.0 to
+  1.6.
+  THE STICK ASKS FOR WHAT NO CLIP SHOWS: from standing 0.18, 0.52 and 0.91 m after 1/3, 2/3 and 1 s, where the clips'
+  median start is 0.04, 0.16, 0.44 and their quickest tenth 0.09, 0.35, 0.77; a quarter turn 60, 80, 87 degrees (the
+  quickest tenth of the walking turns 53, 101, 140). A gentler one, tried on the same policy - from the body's own
+  velocity, a second to get going, the way faced turning at a bounded rate:
+      still up after 15 s, of 32      at a walk   at a run   sent to a side, at a walk
+      the stick as it is              10          7          0.82 m/s
+      turning at most 120 deg/s       17          9          0.16
+      turning at most 75 deg/s        20          13         0.27
+  IT KEEPS HIM UP AND DOES NOT MAKE HIM GO: not taken. A likely cause of the standing, by inference: the six walks and
+  runs hold 8 starts from standing in 339 s. ADDED to the night, its gain NOT TRIED (from nothing, 40 minutes):
+  run2_subject1 from 8130 and 9740, sprint1_subject4 from 15340 - 11 starts in 59 s, every way round. 16 takes, the most
+  the recipe allows; 37 minutes with their mirrors.
+- Dec 21, 23:15: THE SIXTEENTH NIGHT STARTED, on Simon's word ("You can start the run"): night16_one, from nothing, 7.75
+  hours, geno_trainer_n16_one.exe - the trial's own trainer; the recipe with the three stretches dry-run on it (8
+  rounds, judged, exit 0), never trained for longer. Rounds 1 to 4 read, no refusal. Windows Update is not paused; no
+  restart was waiting. NOT IN IT: the queue's fix (a trainer gone silent holds the queue for good on Windows:
+  `MultiReader.deinit` waits for its streams with no deadline) - written, not tested.
+  TO READ in the morning, before the README's list: how much he moves, beside the clips (how_much.py: a stander passes
+  "never fell"); and each of 32 steered, under the three sticks (steer_policy.sh) - both in zig-out/windows/ninth/
+  n18_steer, with the diagnostic trainer's patch.

@@ -35,7 +35,7 @@
         .motion = .one_minute,
         .variants = .{ .mirrored = true },
         // Each clip has as many characters as another, whatever its length: a skill's share of the night is how many
-        // entries it has here - travel 6, dance 4, the floor 3, beside the minute's walk, run, dance and get-up.
+        // entries it has here - travel 9, dance 4, the floor 3, beside the minute's walk, run, dance and get-up.
         .getup_database = .{
             .folder = "../../lafan",
             // Eighteen minutes, the most useful of each: the day's test on sixteen entries visited each too seldom.
@@ -46,6 +46,11 @@
                 .{ .name = "sprint1_subject4", .first = 3240, .count = 680 },
                 .{ .name = "run1_subject5", .first = 120, .count = 5400 },
                 .{ .name = "run2_subject1", .first = 120, .count = 5400 },
+                // STARTS FROM STANDING, every way round: eleven in a minute, where the six above hold eight in five. In
+                // the trial (Dec 21, 37 minutes) he set off once, and once stopped never again, whatever he was asked.
+                .{ .name = "run2_subject1", .first = 8130, .count = 1270 },
+                .{ .name = "run2_subject1", .first = 9740, .count = 1250 },
+                .{ .name = "sprint1_subject4", .first = 15340, .count = 1040 },
                 .{ .name = "dance2_subject3", .first = 120, .count = 6700 },
                 .{ .name = "dance2_subject3", .first = 6820, .count = 6660 },
                 .{ .name = "dance2_subject5", .first = 120, .count = 6700 },
