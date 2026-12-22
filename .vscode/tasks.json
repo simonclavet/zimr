@@ -3816,6 +3816,42 @@
             "problemMatcher": []
         },
         {
+            "label": "zig: build import-map",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "import-map",
+                "-Dplatform=web"
+            ],
+            "dependsOn": [
+                "zig: serve-only (background)"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: release import-map",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "import-map",
+                "-Dplatform=web",
+                "-Dmode=release"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "zig: build input-actions",
             "type": "shell",
             "command": "zig",
@@ -13874,6 +13910,22 @@
             "args": [
                 "build",
                 "imgui-phone-demo",
+                "-Dplatform=windows"
+            ],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "clear": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "zig: build import-map (windows)",
+            "type": "shell",
+            "command": "zig",
+            "args": [
+                "build",
+                "import-map",
                 "-Dplatform=windows"
             ],
             "presentation": {

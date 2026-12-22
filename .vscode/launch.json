@@ -1157,6 +1157,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: import-map",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/import_map/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build import-map",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: input-actions",
             "type": "chrome",
             "request": "launch",
@@ -4873,6 +4884,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build imgui-phone-demo (windows)"
+        },
+        {
+            "name": "Debug: import-map (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/import_map.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build import-map (windows)"
         },
         {
             "name": "Debug: input-actions (windows)",

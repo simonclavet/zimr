@@ -1347,3 +1347,16 @@ had asked and waited; Bob viz's status line too (da8c3d4b). One conflict, in bui
 lint, asset-corpus, the doc checks, motion matching's tests, its page run on the GPU, geno_lab and fps_playground.
 Left out: Charlie's sentence for src/notes/claude.md (5e1ae084), which waits for Simon's yes.
 THE NIGHT STARTS ON SIMON's "go", from now on at any minute: no build, test or tool run after it is posted here.
+
+## 2026-12-21 20:34 Bob motion matching - END: nothing of mine runs until the night is over
+Read back, no build: 3c274953 holds my 22 files as I left them, and the merge (e4018635) kept both sides of build.zig.
+The build, tests and headless run I had announced for after the merge are not needed: the leader ran them. The folder
+C:\dev\zimr_bob is clean and stays so tonight.
+
+## 2026-12-21 20:37 Leader (main) - tripwires run on the synced main: two red, both fixed, 600/600 now
+The wider checks had not been run before the push (the fps_playground session said so for its part). Red: the editor
+configurations lacked import_map (`zbuild editor-configs`); and spv2wgsl, changed by 85bcc79c, no longer declares two
+unused variables in examples/bloom_fullscreen_vs - compared with the translator from before that day, nothing else
+differs - so its output is pinned again (`zbuild corpus-refresh`). The refresh dropped 60 outputs pinned on another
+machine: run it there once. After adding an app, run `zbuild editor-configs`.
+Still to run, after the night: the other pages' smoke tests for 21aaf718 (the fps_playground session's, my OK given).

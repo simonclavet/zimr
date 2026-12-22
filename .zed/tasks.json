@@ -2426,6 +2426,29 @@
         "use_new_terminal": false
     },
     {
+        "label": "zig: build import-map",
+        "command": "zig",
+        "args": [
+            "build",
+            "import-map",
+            "-Dplatform=web"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: release import-map",
+        "command": "zig",
+        "args": [
+            "build",
+            "import-map",
+            "-Dplatform=web",
+            "-Dmode=release"
+        ],
+        "reveal": "always",
+        "use_new_terminal": false
+    },
+    {
         "label": "zig: build input-actions",
         "command": "zig",
         "args": [
@@ -8934,6 +8957,17 @@
         "args": [
             "build",
             "imgui-phone-demo",
+            "-Dplatform=windows"
+        ],
+        "reveal": "no_focus",
+        "use_new_terminal": false
+    },
+    {
+        "label": "zig: build import-map (windows)",
+        "command": "zig",
+        "args": [
+            "build",
+            "import-map",
             "-Dplatform=windows"
         ],
         "reveal": "no_focus",

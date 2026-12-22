@@ -1156,6 +1156,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: import-map",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/import_map/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build import-map"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: input-actions",
         "type": "chrome",
         "request": "launch",
@@ -4976,6 +4987,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build imgui-phone-demo (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: import-map (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/import_map.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build import-map (windows)"
     },
     {
         "adapter": "CodeLLDB",
