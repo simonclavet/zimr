@@ -474,6 +474,17 @@
     },
     {
         "adapter": "JavaScript",
+        "label": "Debug: cubyz",
+        "type": "chrome",
+        "request": "launch",
+        "url": "http://localhost:8080/cubyz/",
+        "webRoot": "$ZED_WORKTREE_ROOT/zig-out/web",
+        "sourceMaps": true,
+        "smartStep": true,
+        "build": "zig: build cubyz"
+    },
+    {
+        "adapter": "JavaScript",
         "label": "Debug: damaged-helmet",
         "type": "chrome",
         "request": "launch",
@@ -4243,6 +4254,18 @@
             "settings set target.use-fast-stepping false"
         ],
         "build": "zig: build cubicmap (windows)"
+    },
+    {
+        "adapter": "CodeLLDB",
+        "label": "Debug: cubyz (windows)",
+        "request": "launch",
+        "program": "$ZED_WORKTREE_ROOT/zig-out/windows/cubyz.exe",
+        "cwd": "$ZED_WORKTREE_ROOT",
+        "initCommands": [
+            "settings set plugin.symbol-file.pdb.reader native",
+            "settings set target.use-fast-stepping false"
+        ],
+        "build": "zig: build cubyz (windows)"
     },
     {
         "adapter": "CodeLLDB",

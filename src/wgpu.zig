@@ -260,7 +260,7 @@ extern "wgpu" fn js_device_create_shader_module_wgsl(
 
 // --- Bind group layout / bind group ---
 // Bind group layout entries are passed as a packed binary blob.  See
-// `BindGroupCache.zig` for the serialization format.
+// `bind_group_cache.zig` for the serialization format.
 extern "wgpu" fn js_device_create_bind_group_layout(
     device: u32,
     entries_ptr: [*]const u8,
@@ -2347,7 +2347,7 @@ pub const storage_buffer = struct {
             }
 
             /// Bind metadata used when assembling a BindGroup.  See
-            /// `BindGroupCache.zig` for the consuming side.
+            /// `bind_group_cache.zig` for the consuming side.
             pub fn binding(self: Self) StorageBufferBinding {
                 return .{
                     .buffer = self.buffer,

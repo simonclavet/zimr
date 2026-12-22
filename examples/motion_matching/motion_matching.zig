@@ -4,7 +4,8 @@
 //! TWO VIEWS OF ONE DATABASE.
 //! * STEER (MM6): the character (`motion_matching.Controller`). One stick asks it to go somewhere and another to face
 //!   somewhere: a gamepad's, the keys', or the two drawn on the glass, for thumbs or a mouse (`steering.zig` has their
-//!   rules). It moves by a small starter set of LAFAN1 (D3) until a file is dropped.
+//!   rules). Its feet are held to the ground (MM5). It moves by a small starter set of LAFAN1 (D3) until a file is
+//!   dropped.
 //! * TAKES (MM2v): the takes themselves, one at a time, as capsules on the ground, with the anchor under the figure,
 //!   the anchor's future path, the aim, and the joints its roles were given to. Its check is by eye: the figure the
 //!   right size, standing up, the anchor under the body, the path ahead where it walks.
@@ -75,6 +76,13 @@ const screen_h: i32 = 760;
 fn isPhone(viewport_w: f32, viewport_h: f32) bool {
     const shortest_desktop_height: f32 = 480;
     return ui.Ui.isNarrow(viewport_w) or viewport_h < shortest_desktop_height;
+}
+
+/// Whether the glass is tall enough for the panel and the character both. A page's box on a phone is under 200 pixels
+/// tall: there the panel would cover the character and the two sticks.
+fn hasRoomForPanel(viewport_h: f32) bool {
+    const shortest_height: f32 = 300;
+    return viewport_h >= shortest_height;
 }
 
 /// The most of the user's own files on the page at once, read or being read.
@@ -236,6 +244,8 @@ const State = struct {
     sticks: Sticks = .{},
     wanted_velocity: Vec = splat(0),
     wanted_aim: Vec = splat(0),
+    /// The legs hold the feet to the ground (`mm.FeetSettings.leg_ik`); without, the feet slide as the blend has them.
+    holds_feet: bool = true,
     show_asked: bool = true,
 
     unit_choice: mm.UnitChoice = .auto,
@@ -254,6 +264,8 @@ const State = struct {
     /// The panel's corners as last drawn, which say whether a finger lands on it; and its sections, open or not.
     panel_min: Vec2 = .{ 0, 0 },
     panel_max: Vec2 = .{ 0, 0 },
+    /// The user has asked for the panel on a glass with no room for it (`hasRoomForPanel`).
+    panel_is_asked_for: bool = false,
     shows_how_to: bool = true,
     shows_search: bool = false,
     shows_files: bool = false,
@@ -960,6 +972,7 @@ fn drawSteerControls(s: *State, u: ui.Ui) void {
                 s.database.search_frames.len,
             });
         }
+        _ = u.checkbox("feet held to the ground", &s.holds_feet);
         _ = u.checkbox("anchor", &s.show_anchor);
         u.sameLine(.{});
         _ = u.checkbox("asked", &s.show_asked);
@@ -1081,15 +1094,46 @@ fn drawTakeControls(s: *State, u: ui.Ui) void {
     u.textWrapped("hands {s}, {s}", .{ jointName(take, roles.hands[0]), jointName(take, roles.hands[1]) });
 }
 
+/// THE PANEL's BUTTON, which stands for it on a glass with no room for it (`hasRoomForPanel`): the character and the
+/// sticks have the glass, and the panel comes when asked for. Beside it, the files still being read.
+fn drawPanelButton(s: *State, u: ui.Ui, viewport_w: f32) void {
+    // The file picker lies over the panel's Load button, which is not drawn: left there, it would take the taps meant
+    // for the stick under it.
+    z.userfile.hidePicker();
+    _ = u.scaleToViewport(viewport_w - 16, 30.0);
+    u.setNextWindowPos(.{ 8, 8 }, .{});
+    u.setNextWindowSize(.{ 0, 0 }, .{});
+    if (u.window("the panel's button", .{ .flags = .{ .always_auto_resize = true, .no_title_bar = true } })) |w| {
+        defer w.close();
+        s.panel_min = u.getWindowPos();
+        s.panel_max = s.panel_min + u.getWindowSize();
+        if (u.button("Panel", .{})) {
+            s.panel_is_asked_for = true;
+        }
+        const is_reading: bool = s.pending_count > 0;
+        if (is_reading) {
+            u.sameLine(.{});
+            u.alignTextToFramePadding();
+            u.text("reading {d} file(s)...", .{s.pending_count});
+        }
+    }
+}
+
 /// THE PANEL, sized to the viewport (`ui.Ui.scaleToViewport`, the house rule) and to what it holds: a fraction of a
 /// wide screen, the whole width of a phone - where it keeps to the top half, clear of the sticks - its long lines
-/// wrapped rather than cut at its edge.
+/// wrapped rather than cut at its edge. On a glass with no room for it, its button (`drawPanelButton`).
 fn drawPanel(
     s: *State,
     u: ui.Ui,
     viewport_w: f32,
     viewport_h: f32,
 ) void {
+    const has_room: bool = hasRoomForPanel(viewport_h);
+    const stays_behind_its_button: bool = !has_room and !s.panel_is_asked_for;
+    if (stays_behind_its_button) {
+        drawPanelButton(s, u, viewport_w);
+        return;
+    }
     const narrow: bool = ui.Ui.isNarrow(viewport_w);
     const panel_w: f32 = if (narrow) viewport_w - 16 else @min(400.0, viewport_w * 0.34);
     const tallest: f32 = if (narrow) 0.5 * viewport_h else viewport_h - 16;
@@ -1109,6 +1153,12 @@ fn drawPanel(
         s.view = @fromBackingInt(@intCast(view_index));
         u.sameLine(.{});
         drawLoadButton(u);
+        if (!has_room) {
+            u.sameLine(.{});
+            if (u.button("Hide", .{})) {
+                s.panel_is_asked_for = false;
+            }
+        }
         if (!isPhone(viewport_w, viewport_h)) {
             u.textWrapped("Or drop .bvh and .fbx files anywhere.", .{});
         }
@@ -1248,6 +1298,7 @@ fn steer(
         const longest_step_seconds: f32 = 0.05;
         const step_seconds: f32 = @min(f.time.delta_time, longest_step_seconds);
         const asked: mm.ControlInput = .{ .velocity = s.wanted_velocity, .aim_direction = s.wanted_aim };
+        controller.settings.feet.leg_ik = s.holds_feet;
         controller.step(&s.database, asked, step_seconds);
         const wanted_target: Vec = controller.anchor_position + eye_level;
         s.cam.target = lerpOverTime(s.cam.target, wanted_target, follow_rate, step_seconds);

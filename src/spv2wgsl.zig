@@ -12038,6 +12038,10 @@ test "isStrictViolation: an // ERROR: marker or an __unresolved_ name is refused
 // Tests
 // =============================================================================
 
+/// The compiled shaders the gates below are tested on (`test_assets` in build.zig) - the tests' alone: the transpiler
+/// imports nothing but std and builtin, so this file can be taken out of zimr as it is.
+const assets = @import("assets");
+
 // Pull the submodules' unit tests into this test root.
 test {
     _ = ir;
@@ -12056,11 +12060,11 @@ test "sampler-uniformity gate: fires on a sample under a non-uniform branch" {
     // phi merges is a CONSTANT. It is non-uniform only because the control flow
     // SELECTING between those constants is non-uniform, so a gate tracking data taint
     // alone would pass it.
-    const bytes: []const u8 = @embedFile("tests/fixtures/uniformity/sampler_nonuniform.spv");
+    const bytes: []const u8 = assets.decal_fs_nonuniform_spv.bytes();
 
     var arena: ArenaAllocator = .init(testing_allocator);
     defer arena.deinit();
-    // @embedFile is byte-aligned; SPIR-V is a u32 stream. Copy into an aligned buffer
+    // The fixture comes as bytes; SPIR-V is a u32 stream. Copy into an aligned buffer
     // rather than @alignCast-ing (which trips the alignment safety check).
     const words: []u32 = try arena.allocator().alloc(u32, bytes.len / 4);
     @memcpy(sliceAsBytes(words), bytes[0 .. words.len * 4]);
@@ -12076,7 +12080,7 @@ test "sampler-uniformity gate: a sample at uniform scope is accepted" {
     // build-breaker. Constant-condition guards (`if (73u == 73u)`, which spv2wgsl's
     // phi-dispatch emits) are UNIFORM, so a sample inside one is legal and must not
     // be flagged; effect_ascii_fs samples three `if`s deep and is perfectly valid.
-    const bytes: []const u8 = @embedFile("tests/fixtures/uniformity/sampler_uniform.spv");
+    const bytes: []const u8 = assets.decal_fs_uniform_spv.bytes();
 
     var arena: ArenaAllocator = .init(testing_allocator);
     defer arena.deinit();
@@ -12093,7 +12097,7 @@ test "graphics-interface gate: fires on the ssao_blur module 2307 shipped undeco
     // them. (The old sampler-rewrite pass had stamped fallback bindings on the textures,
     // so what is left undecorated is the UBO and both varyings.) spv2wgsl numbered the
     // leftovers from @group(0) and Dawn rejected the pipeline. This must be a build error.
-    const bytes: []const u8 = @embedFile("tests/fixtures/decorations/ssao_blur_2307_undecorated.spv");
+    const bytes: []const u8 = assets.ssao_blur_undecorated_spv.bytes();
 
     var arena: ArenaAllocator = .init(testing_allocator);
     defer arena.deinit();
@@ -12112,7 +12116,7 @@ test "graphics-interface gate: the same shader with @extern decorations is accep
     // ssao_blur_fs as the current generator emits it: every interface variable a
     // file-scope `@extern` carrying its decoration. It must pass - and land where the
     // host layout expects it - or the gate is just a build-breaker.
-    const bytes: []const u8 = @embedFile("tests/fixtures/decorations/ssao_blur_decorated.spv");
+    const bytes: []const u8 = assets.ssao_blur_decorated_spv.bytes();
 
     var arena: ArenaAllocator = .init(testing_allocator);
     defer arena.deinit();

@@ -237,6 +237,7 @@ pub const LintRule = enum {
     redundant_import, // the module already has a file-scope alias
     canonical_alias, // import a module under the name it declares
     import_at_root, // bind imports at container scope, not mid-expression
+    file_as_struct, // a file holds its type (`pub const X = struct`), it is not the type: no top-level field
     state_uninit, // an app's State must be born from a `.{...}` literal
     no_qualified_zm, // bind zm math keywords once at file scope, use them bare
     no_qualified_std, // bind the hot std names once at file scope, use them bare
@@ -303,6 +304,7 @@ const zimr_lint_rules = [_]LintRule{
     .redundant_import,
     .canonical_alias,
     .import_at_root,
+    .file_as_struct,
     .state_uninit,
     .no_qualified_zm,
     .no_qualified_std,
@@ -2453,6 +2455,9 @@ fn finishWgpuApp(
     /// The example's web/<name>/source.json install (`installExampleSource`), so
     /// building the example alone also refreshes what the gallery's code pane shows.
     source_install: *Step,
+    /// The shared runtime's install, web/zimr.js, which the served page loads: a page must never meet an older runtime
+    /// than the one its wasm was built with.
+    runtime_install: *Step,
     /// Where the app's web build is recorded, under its name: the app's own step depends on it when the build is
     /// for the web (`-Dplatform=web`), and `serve`, `dist` and `test-all-examples` always do.
     web_builds: *StringHashMap(*Step),
@@ -2500,6 +2505,7 @@ fn finishWgpuApp(
     web_build.dependOn(&install_art.step);
     web_build.dependOn(&index_install.step);
     web_build.dependOn(source_install);
+    web_build.dependOn(runtime_install);
     const standalone_basename: []const u8 = b.fmt("{s}.html", .{under});
     web_build.dependOn(addWgpuStandalone(b, c2js_exe, exe, standalone_basename, title, kernel_wasm, fullscreen_button));
     web_build.dependOn(&addBridgeImportCheck(b, bridge_import_check_exe, b.path("src/bridge.zig"), exe).step);
@@ -4691,7 +4697,7 @@ pub const Project = struct {
     /// Set when `Config.lint` is: every app's step and `check` depend on it.
     lint_step: ?*Step,
     /// What every served page needs beside its own files: zimr.js, and the public directory's gallery. A web app's
-    /// `run-<name>` installs these and that app only; the default install, every app.
+    /// own step installs these and that app only; the default install, every app.
     site_step: *Step,
     /// The dev server, and the port it serves on (`Config.port`): `serve`, and each web app's `run-<name>`.
     serve_exe: *Compile,
@@ -4998,8 +5004,6 @@ pub const Project = struct {
             .page => {
                 const page_run: *Run = addServeRun(b, p.serve_exe, p.port, b.fmt("/{s}/", .{name}));
                 page_run.step.dependOn(app_step);
-                // The page loads ../zimr.js, one of the site's shared files.
-                page_run.step.dependOn(p.site_step);
                 return &page_run.step;
             },
         }
@@ -5164,6 +5168,8 @@ pub const Project = struct {
         app_step.dependOn(&wasm_install.step);
         app_step.dependOn(&page_install.step);
         app_step.dependOn(&standalone_install.step);
+        // The page loads ../zimr.js, one of the site's shared files: never an older one than the app beside it.
+        app_step.dependOn(p.site_step);
         if (ctx.bridge_import_check) |check_exe| {
             app_step.dependOn(&addBridgeImportCheck(b, check_exe, ctx.b.path("src/bridge.zig"), exe).step);
         }
@@ -5763,13 +5769,15 @@ fn wireHostTestImports(
 /// `zig build vorbis-reference`: the engine's Vorbis decoder against stb_vorbis, decoding the same file, compared frame
 /// by frame (`tools/vorbis_reference/vorbis_reference.zig`). stb_vorbis.c - public domain, Sean Barrett's - is built
 /// with zig's C compiler into this test alone: a reference for the decoder's tests, never part of the engine. The
-/// engine's codecs come in as a module of their own, with the math and zimrnum they import.
+/// engine's codecs come in as a module of their own, with the math and zimrnum they import, and the streams compared
+/// from the asset table (`test_assets` in `build`).
 fn addVorbisReferenceStep(
     b: *std.Build,
     steps: *StepRegistry,
     native_target: std.Build.ResolvedTarget,
     zimrmath_mod: *std.Build.Module,
     zimrnum_mod: *std.Build.Module,
+    test_assets: *std.Build.Module,
 ) void {
     const codecs_mod: *std.Build.Module = b.createModule(.{
         .root_source_file = b.path("src/codecs.zig"),
@@ -5785,6 +5793,7 @@ fn addVorbisReferenceStep(
         .link_libc = true,
     });
     reference_mod.addImport("codecs", codecs_mod);
+    reference_mod.addImport("assets", test_assets);
     reference_mod.addCSourceFile(.{
         .file = b.path("tools/vorbis_reference/stb_vorbis.c"),
         .flags = &.{ "-O2", "-DSTB_VORBIS_NO_STDIO", "-DSTB_VORBIS_NO_PUSHDATA_API" },
@@ -7462,6 +7471,19 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .gate },
         );
         layout_step.dependOn(&layout_run.step);
+        // `test-geno_trainer`: the tests in the trainer's own file - the night's queue, watching programs that are no
+        // trainers - in the layout trainer's Debug module, which Zig's own backend compiles in seconds.
+        const trainer_tests: *Compile = b.addTest(.{
+            .name = "geno_trainer",
+            .root_module = layout_trainer_exe.root_module,
+            .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+        });
+        const trainer_tests_step: *Step = steps.check(
+            "test-geno_trainer",
+            "Tests for tools/geno_trainer.zig ALONE: the night's queue, and how it ends a trainer gone silent",
+            .{ .tier = .gate },
+        );
+        trainer_tests_step.dependOn(&b.addRunArtifact(trainer_tests).step);
         // `geno-trainer-check`: the trainer analysed and nothing made. Its compile has no output asked of it - no
         // install, no run - so Zig passes `-fno-emit-bin` and stops after semantic analysis: every compile error the
         // night's binary would meet, without the code generation that is most of its build. In Debug, as the layout's
@@ -7865,13 +7887,12 @@ pub fn build(b: *std.Build) void {
     // in bridgePage), so the ~500KB runtime is fetched + cached ONCE instead of
     // inlined into every page. c2js WITHOUT --html - bare JS to stdout. The
     // standalone twin inlines this same file (--main-js-embed; file://-portable).
-    {
-        const zimr_js: LazyPath = runtimeJs(b, c2js_exe);
-        const zimr_js_install: *InstallFile = b.addInstallFileWithDir(zimr_js, web_install, "zimr.js");
-        b.getInstallStep().dependOn(&zimr_js_install.step);
-        const zimr_js_smoke: *InstallFile = b.addInstallFileWithDir(zimr_js, smoke_install, "zimr.js");
-        smoke_install_step.dependOn(&zimr_js_smoke.step);
-    }
+    // Every web app's own step installs it too (`finishWgpuApp`).
+    const zimr_js: LazyPath = runtimeJs(b, c2js_exe);
+    const zimr_js_install: *InstallFile = b.addInstallFileWithDir(zimr_js, web_install, "zimr.js");
+    b.getInstallStep().dependOn(&zimr_js_install.step);
+    const zimr_js_smoke: *InstallFile = b.addInstallFileWithDir(zimr_js, smoke_install, "zimr.js");
+    smoke_install_step.dependOn(&zimr_js_smoke.step);
 
     // ---- WebGPU demo (Phase 1 of the wgpu migration; see notes/MIGRATION_PROGRESS.md).
     // Standalone target - does NOT touch the existing GL example flow
@@ -8911,7 +8932,7 @@ pub fn build(b: *std.Build) void {
             // geno trainer learned on LAFAN1, packed by tools/flow_pack.zig (`zig build flow-pack`).
             .name = "flow_player",
             .title = "zimr - a flow's dreams, on Geno",
-            .assets = &.{ "geno_bind", "geno_fbx" },
+            .assets = &.{ "geno_bind", "geno_fbx", "flow_rollouts" },
         },
         .{
             // Geno as a physical robot: its model from the fixture, on a floor, pulled through a copied
@@ -9444,6 +9465,7 @@ pub fn build(b: *std.Build) void {
             kernel_wasm,
             wgpu_app.fullscreen_button,
             &source_install.step,
+            &zimr_js_install.step,
             &web_builds,
             bridge_import_check_exe,
         );
@@ -9945,6 +9967,7 @@ pub fn build(b: *std.Build) void {
             launcher_kernels,
             true,
             &launcher_source.step,
+            &zimr_js_install.step,
             &web_builds,
             bridge_import_check_exe,
         );
@@ -12136,7 +12159,7 @@ pub fn build(b: *std.Build) void {
             }
         }
 
-        addVorbisReferenceStep(b, &steps, native_target, zimrmath_mod, zimrnum_mod);
+        addVorbisReferenceStep(b, &steps, native_target, zimrmath_mod, zimrnum_mod, test_assets);
 
         // -- THE ENGINE's TESTS ON ZIMR's RUNNER, ACROSS THE CORES --
         //
@@ -12424,7 +12447,7 @@ pub fn build(b: *std.Build) void {
     // through the build, as
     // `measure` is: this Zig's `Build` has no `b.args` to forward its `--run=` and `--out=`. Then:
     //
-    //     zig-out\bin\flow_pack --run=<run folder> --out=examples/flow_player/rollouts.bin
+    //     zig-out\bin\flow_pack --run=<run folder> --out=assets/mocap/flow/rollouts.bin
     const flow_pack_exe: *Compile = b.addExecutable(.{
         .name = "flow_pack",
         .root_module = b.createModule(.{
@@ -12625,13 +12648,14 @@ pub fn build(b: *std.Build) void {
     // it and an exact-text edit of it; another deleted a declaration whose first use had not been written yet), and
     // `-Dgate`, which put the lint ahead of every wasm compile, so a line-length finding hid the type error behind it.
     const has_file_arg: bool = lint_files_opt != null;
-    // Dependency-safe: this scan walks zimr's own tree via cwd-relative paths,
-    // which only resolve when zimr is the ROOT project. When zimr is consumed as
-    // a package (`b.package.isRoot()` false), cwd is the consumer's root, so skip it -
-    // a consumer never lints zimr's sources, and the lint steps just stay empty.
+    // The files the four runs above take, from the project's root and spelled with `/` on every system.
+    var lint_files: ArrayList([]const u8) = .empty;
+    // Only when zimr is the ROOT project: a project that depends on zimr never lints zimr's sources, and the lint
+    // steps just stay empty there. The walk starts at the project's root wherever the build was started from: from a
+    // subfolder, a walk of the current folder found none of the scan roots and called the tree clean (until Dec 22).
     if (!has_file_arg and b.package.isRoot()) {
         const io: Io = b.graph.io;
-        const cwd: Io.Dir = .cwd();
+        const project_root: Io.Dir = b.package.root.root_dir.handle;
         // Scan RECURSIVELY: every *.zig under src/, examples/,
         // tools/, and webtests/, plus build.zig.  The walk descends into
         // subdirectories - this is deliberate.  An earlier
@@ -12695,7 +12719,7 @@ pub fn build(b: *std.Build) void {
         // unroll.
         const scan_roots = [_][]const u8{ "src", "examples", "tools", "webtests", "scripts" };
         for (scan_roots) |root| {
-            var dir: Io.Dir = cwd.openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
+            var dir: Io.Dir = project_root.openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
                 // A scan root that isn't present in this checkout (e.g.
                 // `scripts/`, whose Python helpers were ported to `tools/`)
                 // simply has nothing to lint - skip it rather than aborting
@@ -12752,7 +12776,8 @@ pub fn build(b: *std.Build) void {
                         continue;
                     }
                 }
-                const path: []const u8 = b.fmt("{s}/{s}", .{ root, entry.path });
+                const path: []u8 = b.fmt("{s}/{s}", .{ root, entry.path });
+                std.mem.replaceScalar(u8, path, '\\', '/');
                 // Skip files scheduled for deletion (full-path match).
                 var doomed: bool = false;
                 for (deletion_skip) |d| {
@@ -12764,30 +12789,36 @@ pub fn build(b: *std.Build) void {
                 if (doomed) {
                     continue;
                 }
-                lint_run.addFileArg(b.path(path));
-                lint_fix.addFileArg(b.path(path));
-                fmt_fix.addFileArg(b.path(path));
-                lint_coverage.addFileArg(b.path(path));
+                lint_files.append(b.allocator, path) catch @panic("OOM");
             }
         }
         // Top-level build.zig is included.  It uses build-helper
         // aliases (Step, Module, etc.) at the top of the file to
         // keep the type annotations short - see the alias block
         // near the top of build.zig and src/shader_codegen.zig.
-        lint_run.addFileArg(b.path("build.zig"));
-        lint_fix.addFileArg(b.path("build.zig"));
-        fmt_fix.addFileArg(b.path("build.zig"));
-        lint_coverage.addFileArg(b.path("build.zig"));
+        lint_files.append(b.allocator, "build.zig") catch @panic("OOM");
     }
     // Explicit file subset (from -Dlint-files) when the default scan
     // was skipped above.
     if (lint_files_opt) |csv| {
         var it = std.mem.tokenizeScalar(u8, csv, ',');
         while (it.next()) |f| {
-            lint_run.addFileArg(b.path(f));
-            lint_fix.addFileArg(b.path(f));
-            fmt_fix.addFileArg(b.path(f));
-            lint_coverage.addFileArg(b.path(f));
+            lint_files.append(b.allocator, f) catch @panic("OOM");
+        }
+    }
+    // The files go in a list, not one argument each: Windows starts no program whose command line is over 32,767
+    // characters, and the tree passed that at 907 files (Dec 22). The list names them from the project's root, so the
+    // linter runs there. Each one is still an input of the run, as an argument makes it, so `--watch` sees it change.
+    if (lint_files.items.len > 0) {
+        const lint_list_text: []const u8 = std.mem.join(b.allocator, "\n", lint_files.items) catch @panic("OOM");
+        const lint_list: LazyPath = b.addWriteFiles().add("lint_files.txt", lint_list_text);
+        for ([_]*Run{ lint_run, lint_fix, fmt_fix, lint_coverage }) |run| {
+            run.setCwd(b.path("."));
+            run.addArg("--files-from");
+            run.addFileArg(lint_list);
+            for (lint_files.items) |file| {
+                run.addFileInput(b.path(file));
+            }
         }
     }
     // Forward any remaining flags (e.g. `-- --enable=decl-order`) to the

@@ -14,33 +14,34 @@ const std = @import("std");
 const expectEqual = std.testing.expectEqual;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 
-const FramePacer = @This();
+/// The beat an app's frames are drawn on: when the next one is due.
+pub const FramePacer = struct {
+    /// When the next frame is due, in milliseconds on the frame driver's clock; 0 before the first frame.
+    next_due_ms: f64 = 0,
 
-/// When the next frame is due, in milliseconds on the frame driver's clock; 0 before the first frame.
-next_due_ms: f64 = 0,
+    /// How early a display frame may come and still be taken for the beat: 2 ms. Display frames come with some
+    /// jitter, and one a hair before the beat would otherwise wait a whole display frame more.
+    pub const early_allowance_ms: f64 = 2;
 
-/// How early a display frame may come and still be taken for the beat: 2 ms. Display frames come with some jitter, and
-/// one a hair before the beat would otherwise wait a whole display frame more.
-pub const early_allowance_ms: f64 = 2;
-
-/// How long from `now_ms` until a frame would be taken for the beat, in milliseconds: zero or less when one would be
-/// taken now.
-pub fn millisecondsUntilDue(pacer: *const FramePacer, now_ms: f64) f64 {
-    return pacer.next_due_ms - early_allowance_ms - now_ms;
-}
-
-/// Whether the display's frame at `now_ms` is drawn, at `frames_per_second` at most; when it is, the beat moves on.
-pub fn shouldRun(pacer: *FramePacer, now_ms: f64, frames_per_second: f32) bool {
-    const is_too_early: bool = pacer.millisecondsUntilDue(now_ms) > 0;
-    if (is_too_early) {
-        return false;
+    /// How long from `now_ms` until a frame would be taken for the beat, in milliseconds: zero or less when one
+    /// would be taken now.
+    pub fn millisecondsUntilDue(pacer: *const FramePacer, now_ms: f64) f64 {
+        return pacer.next_due_ms - early_allowance_ms - now_ms;
     }
-    const period_ms: f64 = 1000.0 / @as(f64, frames_per_second);
-    const next_on_beat_ms: f64 = pacer.next_due_ms + period_ms;
-    const has_fallen_behind: bool = next_on_beat_ms < now_ms;
-    pacer.next_due_ms = if (has_fallen_behind) now_ms + period_ms else next_on_beat_ms;
-    return true;
-}
+
+    /// Whether the display's frame at `now_ms` is drawn, at `frames_per_second` at most; when it is, the beat moves on.
+    pub fn shouldRun(pacer: *FramePacer, now_ms: f64, frames_per_second: f32) bool {
+        const is_too_early: bool = pacer.millisecondsUntilDue(now_ms) > 0;
+        if (is_too_early) {
+            return false;
+        }
+        const period_ms: f64 = 1000.0 / @as(f64, frames_per_second);
+        const next_on_beat_ms: f64 = pacer.next_due_ms + period_ms;
+        const has_fallen_behind: bool = next_on_beat_ms < now_ms;
+        pacer.next_due_ms = if (has_fallen_behind) now_ms + period_ms else next_on_beat_ms;
+        return true;
+    }
+};
 
 test "FramePacer: 60 frames a second from a display at 60, 120 or 144 Hz" {
     const display_rates = [_]f64{ 60, 120, 144 };
@@ -68,7 +69,7 @@ test "FramePacer: a frame a period late starts the beat again from itself, and i
     try expectEqual(true, pacer.shouldRun(2000, 60));
     try expectEqual(false, pacer.shouldRun(2001, 60));
     // What a native window sleeps for until the next: the rest of the period, less the early allowance.
-    const expected_wait_ms: f64 = 2000 + period_ms - early_allowance_ms - 2001;
+    const expected_wait_ms: f64 = 2000 + period_ms - FramePacer.early_allowance_ms - 2001;
     try expectApproxEqAbs(expected_wait_ms, pacer.millisecondsUntilDue(2001), 1e-9);
     try expectEqual(true, pacer.shouldRun(2000 + period_ms, 60));
 }

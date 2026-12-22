@@ -1,0 +1,256 @@
+# A better motion matching - the plan (v2, Dec 22 2026)
+
+STATUS: A DRAFT. Nothing in it is in the code. Simon decides section 8, one question at a time.
+
+Simon, Dec 22: "Brainstorm and plan ways to make our motion matching system better. Synchronise with alex so we use it
+correctly in dynaflow+." Written by the session "Bob motion matching" after `motion_matching_plan.md` (the port, whose
+journal and ids this file continues: decisions from D21, findings from F25), and agreed with plan v10 of
+`robotgpu_plan.md` (its 4.2, 4.3 and 4.8); Alex, who leads that plan, has read this one, and his six requests are in
+4.4 to 4.8. Every number below was measured on Dec 22 on LAFAN1, on a temporary copy of `src/motion_matching.zig`,
+unless it says otherwise.
+
+## 0. In one paragraph
+
+The character of today smooths the captures it plays: a joint of a runner is 11.5 mm off on average and 19 cm at worst.
+Its feet slide to catch up about 30 times a minute on a restless stick. And it takes a second to do what the stick asks.
+The first has an exact cure. The third has several, and EVERY ONE THAT GAINS MUCH MAKES THE FEET CATCH UP MORE OFTEN.
+So the order is: exact motion, then a foot that steps instead of sliding, and only then a faster response. DynaFlow+
+needs the first two tonight, and four smaller things beside them.
+
+## 1. Where it stands
+
+THE COURSE: 300 s of a stick drawn at random, up to 3 m/s, any way, held 1 to 3 s, let go a seventh of the time, over
+the page's three minutes of starters. ONE SEED: how much of a small difference is chance is not known before the five
+seeds of 4.1, so nothing below rests on a few hundredths of a m/s or two or three catch-ups.
+
+    speed off the asked                              0.80 m/s
+    until within 0.5 m/s of the asked                0.97 s
+    facing off the asked                             0.47 rad (27 degrees)
+    a foot left behind, sliding for 0.35 s           35 a minute
+    a standing toe: in the takes / shown             0.021 / 0.039 m/s, the catch-ups left out
+    a step without a search / with one               5 / 17 us, one thread (5,292 rows)
+
+What the takes hold: their joints turn with an acceleration of 8.9 rad/s2 (walk1_subject1) to 33 (run1_subject2).
+
+## 2. What was found
+
+- **F25. THE DRAG SMOOTHS THE MOTION.** Each step pulls the pose a share `dt / (T + dt)` of the way to a row that looks
+  T = 0.07 s ahead. The row looks ahead along the step IN FRONT of its frame; for the pull to land on the take it must
+  look along the step BEHIND it. And the two axes of each rotation are made orthonormal too early: before the pull, not
+  after it. With both put right the pull lands on the take, by algebra, at the take's own frame rate. Measured there:
+
+      a take played as one stretch, no leg IK      today: mean / worst     exact drag: mean / worst
+      walk1_subject1                                3.4 mm /  7 cm            1.1 mm / 7 cm, its first half alone
+      run1_subject2                                11.5 mm / 19 cm            1.5 mm / 1.9 cm
+      dance1_subject1                               9.2 mm / 15 cm            1.4 mm / 2.4 cm
+      fallAndGetUp1_subject1, facing untilted       6.0 mm / 18 cm            1.1 mm / 2.0 cm
+
+  On the course the joints' acceleration goes from 13.2 to 18.3 rad/s2: the drag had been hiding what the captures do.
+- **F26. THE FACING FAILS ON THE FLOOR.** The hips' forward, dropped on the floor, swings round when the hips tip over.
+  Undo the tilt first - the shortest turn that stands the hips up - and what is left is a facing that holds. In
+  fallAndGetUp1_subject1, head low: 47 rad/s at most today, 5 untilted. Over six fall takes, 14,902 low frames: faster
+  than 10 rad/s in 278 against 37, and the two are more than a quarter turn apart in 2,625. Upright they agree to 0.007
+  rad on average. It still fails upside down, as any facing must somewhere. The robot's own heading had the same flaw.
+- **F27. A STRETCH HELD AT ITS END WOULD DRIFT**: its last row looks 0.07 s ahead of a motion that has stopped. A lie
+  held for some seconds needs the look ahead worked out at the step, where a cursor that stands still gives zero.
+- **F28. THE FEET PAY FOR A FASTER RESPONSE** (section 3's table). What takes a tenth or more off the speed's error
+  adds catch-ups: a quarter more (the path's weights times 1.5) to twice as many (half the control's speed mixed in).
+  Not worth taking while a foot slides.
+- **F29. TWO OF FLOMO's SETTINGS LOOK BEHIND THEIR BEST**, as good or better on every column of that table: the virtual
+  control's 5.92 m/s2 (10 gains 6 %) and the search every 0.23 s (0.10 gains 1.5 %, and a search costs 12 us). Small
+  gains on one seed: the five seeds decide.
+
+## 3. The brainstorm
+
+MEASURED ON THE COURSE, each alone, on top of the exact drag:
+
+    change                                        off asked  until    facing   catch-ups  joints'
+                                                  m/s        there s  off rad  a minute   accel.
+    (today, the old drag)                         0.80       0.97     0.47     35         13.2
+    THE EXACT DRAG, the base of the rest          0.80       0.96     0.48     28         18.3
+    virtual control 10 m/s2, not 5.92             0.75       0.95     0.47     25         17.3
+      "  20 m/s2                                  0.77       0.98     0.46     21         16.2
+    a search every 0.10 s, not 0.23               0.79       0.96     0.47     26         17.9
+      "  0.40 s                                   0.85       0.99     0.47     79         15.5
+    blend over 0.10 s, not 0.16                   0.79       0.97     0.48     31         20.8
+      "  0.25 s                                   0.80       0.97     0.47     40         14.4
+    speed steered, 0.3 of the control's mixed in  0.63       0.73     0.48     48         18.2
+      "  0.5                                      0.52       0.53     0.48     60         18.3
+    facing steered, at most 1 rad/s               0.79       0.93     0.32     32         18.7
+    the takes' mirror images too                  0.76       0.90     0.44     34         20.1
+    the path's weights times 1.5                  0.71       0.84     0.44     35         19.7
+      "  2                                        0.70       0.81     0.43     43         20.4
+      "  0.5                                      1.11       1.24     0.58     23         19.4
+    going on, unless the find is 10 % nearer      0.81       0.95     0.47     34         19.8
+      "  30 % nearer                              1.07       1.16     0.66     25         22.5
+    four whole takes, 11 times the rows           0.76       0.86     0.41     43         22.5
+
+EVERY IDEA, AND WHAT BECOMES OF IT
+
+  The motion itself
+   1  the exact drag (F25)                                        FIRST: everything is judged through it
+   2  dragging replaced by inertialisation or dead blending       LATER, on the bench. Dead blending (Holden, 2023)
+                                                                  needs only the pose and its speed, but its author
+                                                                  calls the gain in motion matching unclear. The start
+                                                                  from a body (9) builds the same offset springs
+   3  a filter on the shown pose (Half Pound Filter, Feb 2026)    NO: it smooths, and on its paper's own table plain
+                                                                  inertialisation with the same trigger does as well
+  The feet
+   4  the foot that steps                                         TONIGHT: it is what makes the response affordable
+   5  heel and toe held apart, the foot's roll                    LATER
+   6  uneven ground: the toe's height read from the world         LATER, with 17
+  The response
+   7  flomo's settings moved (F29)                                NEXT, Simon's own tuning: he decides (D23)
+   8  steering: speed and facing nudged toward the asked          NEXT, once the foot steps (D22)
+   9  a start from a body, blended over a named time              TONIGHT: for a simulated body; at play, for a shove
+  10  the path's weights raised                                   LAST of the four: 8 gives more for the same feet
+  11  a bias for going on where it plays                          NO: measured, response lost, no fewer catch-ups
+  The data
+  12  mirror images, made when a take is read                     NEXT: worth four whole takes, for no byte sent
+  13  tables by kind: running, dance; the floor in none           TONIGHT: floor takes added to one table took 260 of
+                                                                  520 searches of somebody standing
+  14  actions as stretches: lie down, get up, dance               TONIGHT the call; then buttons on the page
+  15  what the data lacks, shown: where a search's cost is high   LATER, a panel
+  The search
+  16  two stages: the tree's best 16, then the whole body         WITH 9 if its starts need it. Alex searches the lying
+      compared, places and speeds                                 bodies himself, over 56 segments
+  17  obstacles in the cost (Ponton and others, 2025: ellipses    LATER, when the character walks in a world with
+      20, 40 and 60 frames ahead, 0.80 ms against 0.22)           something in it
+  18  one number a joint instead of a place and a speed           A TEST on the bench: fewer weights to tune; its
+      (Holden's transition cost, 2022)                            author: "not hugely significant"
+  19  the search's heap out of the database, lent by the thread   TONIGHT: threads can then share one database
+  The size
+  20  takes at 30 rows a second                                   LATER: half the memory, for a curve through four rows.
+                                                                  The plain middle of two is not the frame between
+                                                                  them: the worst joint is 0.3 to 1.0 degrees off in
+                                                                  the median frame, far more in a fast motion (Alex,
+                                                                  four takes)
+  21  the raw and normalised copies let go after the build        LATER: 272 bytes a frame, beside 924 of pose
+  22  learned motion matching (a network for the search)          NO: DynaFlow+ is that road, and goes further
+  The judge
+  23  the bench: the course and the stretch, kept in the tests    FIRST, with 1
+
+## 4. The design of what goes first
+
+4.1 THE BENCH. Two measurements under `-Dtest-report`: a take played as one stretch, and the course on five seeds, each
+  number of section 1 with its spread. One line in the slide's measure changes: the catch-ups count, since a foot that
+  slides while it catches up is a foot that slides.
+
+4.2 THE EXACT DRAG. The rows hold the POSE, no longer a pose ahead. At a step each cursor is read twice, where it stood
+  and where it now stands, and looks ahead along that very move: `now + (now - before) * T / dt`. Exact at any frame
+  rate, not only at the takes'; still when the cursor is still (F27). The sums stay raw to the end; only the pose shown
+  is made orthonormal. flomo's way stays behind one setting, `look_ahead: enum { at_the_step, in_the_rows }`, so that
+  the tests against flomo's own numbers go on.
+
+4.3 THE FACING. A new `FacingSource.hips_untilted`, the steady anchor's own, and the same in `aimOfPose`:
+
+      share = forward.y / (1 + up.y)        facing = (forward.x - share up.x, forward.z - share up.z)
+
+  Its twin on the robot, z up, is Alex's `track.untiltedHeadingRad`. The two must stay one definition: a test holds
+  them together.
+
+4.4 THE HEAP, LENT. The tree's heap (46 KB at 24,000 rows) is the only thing a step writes in the database. It leaves
+  it, and `step` takes a `*const Database`. Over 73 minutes it is about 0.5 MB, 128 MB for 256 controllers and cold in
+  the cache each time: so a controller does not own one either, it borrows its thread's, set before a step. The page's
+  one controller is given its own.
+
+4.5 THE TABLES. A take is added to a table, 0 to 3, or to none; each table has its own scales, tree and frames. With the
+  take come the ranges of its frames that no search may enter - some of the walking takes sit down or kneel - and these
+  are in no scale either. A cursor that plays on into one leaves it at its next search, 0.23 s later at most. The
+  controller searches the table its input names. The page uses one, and sees no change.
+
+4.6 THE STRETCHES. `playStretch`: these frames of this take, blended in over this long, no search until the end, where
+  the last frame is held or the search takes over. How much is left can be asked; another stretch can take its place, or
+  the search, at any step. While one plays, THE VIRTUAL CONTROL RIDES ON THE MOTION, at the motion's own place, speed
+  and facing: the search then takes over from the speed the character has, not from the one the stick had asked for
+  before he lay down.
+
+4.7 THE FOOT THAT STEPS. Today a toe left 0.18 m behind slides after its place for 0.35 s. It will lift instead: along
+  an arc, as high as the distance asks and never under 4 cm - Geno's sole is a box, and has to clear the floor - landing
+  where the toe is expected at that moment, and never while the other foot is in the air. Same trigger, same time. Never
+  in a stretch: there the feet are the capture's own.
+
+4.8 THE START FROM A BODY, in two calls. The body is two poses a frame apart: the root's place and the joints' own
+  turns, y up, Geno's joints in their file's order.
+    1. THE NEAREST FRAME to a body and an input: the take, the frame, and THE SIZE OF THE GAP - its worst joint in
+       radians, the root in metres. The features' past is 0.1 s back: the root's place then is given, or taken from the
+       two poses. A body that is down needs no such call: Alex picks its stretch himself.
+    2. THE START: the body, a frame, a time.
+         - the anchor: that frame's own, laid over the body - a live body has only a raw one, a take's is smoothed;
+         - the gap, joint by joint, closed by a critically damped spring that starts with the body's own speeds and
+           takes the time given, all of it before the leg IK;
+         - the virtual toes: the body's own, where they are; one that stands still on the ground is locked there;
+         - the virtual control: the body's own speed and facing.
+  THE CHECK, Alex's: the first frame out is the body to a millimetre, and leaves at the body's own speeds.
+
+## 5. With DynaFlow+ (plan v10)
+
+- The stream is 256 controllers over one database, one `CharacterInput` each; mine is its first two fields.
+- MINE: `src/motion_matching.zig`, 4.1 to 4.8. ALEX's: the states (travel, lie, get up, dance), the choice among the 56
+  segments, the search for a body that is down, the copy onto Geno.
+- What he can count on: a step reads the database and writes the controller and the heap it was lent, nothing else; the
+  same inputs give the same bits; 17 us a step with a search over 5,292 rows and 30 over 24,000. Over all 73 minutes
+  (18 takes, 263,000 rows, about 450 MB, which he has room for) it is NOT MEASURED YET: done with 4.4, before anything
+  trains on it.
+- The stream stays at 60 rows a second tonight.
+- Corrected on the way: I had told him that a lying body has no facing (it has one, F26) and that a foot catches up 18
+  times a minute (28 to 43 on a course like his).
+
+## 6. The order
+
+My own times. Each piece ends with its tests, a mutation seen red, the bench, the lint, and lands by itself.
+
+    today, for tonight's training
+      1  the bench, the exact drag, the facing     4.1 to 4.3     45 min
+      2  the heap lent; 73 minutes timed           4.4            10 min
+      3  the tables                                4.5            15 min
+      4  the stretches                             4.6            10 min
+      5  the foot that steps                       4.7            40 min
+      6  the start from a body                     4.8            45 min
+    then
+      7  the settings, the steering, the mirrors   7, 8, 12       each with its slider on the page
+      8  buttons on the page: lie down, get up, dance   14
+      9  the size: 30 rows a second, the copies let go  20, 21
+     10  what Simon picks of 2, 5, 6, 15, 17, 18
+
+## 7. What may go wrong
+
+- THE EXACT DRAG SHOWS WHAT THE OLD ONE HID: a jerk in a blend, a capture's own noise. The bench has both numbers; the
+  blend time is the lever if Simon finds it too sharp (0.25 s gives back 14.4 rad/s2, for more catch-ups).
+- A STEP TAKEN WHERE THE CAPTURE HAS NONE looks wrong if it comes too often. At 28 a minute it is one every two seconds,
+  on a stick far more restless than a player's.
+- THE STARTERS PLAY AT 30 ROWS A SECOND on a 60 Hz screen: between two rows the exact drag follows a straight line, with
+  a kink at each row, where the old one rounded it. To be looked at on the page first; a curve through four rows is the
+  cure if it shows.
+
+## 8. Decisions
+
+  D21 THE GO FOR PIECES 1 TO 6, TODAY.                                                                    ASKED FIRST
+    (a) RECOMMENDED - all six, each into main when its tests are green. FOR: tonight's training is built from main, and
+        its first rung wants the exact drag, the tables and the stretches at about 11:00. AGAINST: main takes six
+        commits in a day in a file Simon has not read as a whole.
+    (b) all six, on zimr_bob only, main on his word each time. FOR: he sees each before it lands. AGAINST: Alex waits at
+        every step.
+    (c) the exact drag and the facing alone. FOR: small. AGAINST: tonight falls back to clips, last night's way.
+  D22 HOW MUCH STEERING, once the foot steps: none, 0.3 or 0.5 of the control's speed. With his hand on the page.
+  D23 FLOMO's TWO SETTINGS: 10 m/s2 for 5.92, 0.10 s for 0.23. His tuning, so his choice.
+  D24 THE MIRROR IMAGES on the page, for twice the memory of the takes.
+  D25 WHICH ACTIONS the page gets: lie down and get up, a dance, a jump.
+  D26 WHAT OF PIECE 10, and in which order.
+
+## 9. Read for this plan
+
+Epic's motion matching pages (docs of UE 5.9): a cost bias for going on, no reselecting a pose of the last moments, a
+tree whose best few are compared again in full, databases chosen by the state of play, mirrored takes, ranges that a
+search may not enter. Holden: dead blending (2023), the transition's cost (2022). Lasagno: the Half Pound Filter (Feb
+2026). Ponton and others: environment-aware motion matching (2025), whose times reached me through a summary: to be
+checked in the paper before 17 rests on them. Not read: the Control Operators paper, a file too large for the reader.
+
+## 10. Journal
+
+- Dec 22, 09:50: v2. Alex has read v1: "Your plan is right for me, its order and times too", with six requests, all
+  taken: the heap lent (4.4), ranges left out of a table (4.5), a stretch replaced or ended at any step and the control
+  riding on it (4.6), no step in a stretch and 4 cm at least (4.7), the start in two calls with the gap's size (4.8).
+  He measured what 20 had only supposed, and it was wrong: a frame of LAFAN1 is not the middle of its neighbours.
+- Dec 22, 09:19 to 09:40: written. Five runs of measurements on a temporary copy, the source put back each time and
+  compared. The course and the stretch are in the session's scratch folder until 4.1 brings them into the tests.

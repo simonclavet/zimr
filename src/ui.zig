@@ -97,7 +97,7 @@ const builtin = @import("builtin");
 // All cross-file deps go via direct `@import` of the sibling
 // file. ui.zig is a regular file in the zimr module - within
 // the module, file imports may cycle (wgpu_app.zig imports ui.zig
-// for the UiHost bridge, ui.zig imports WgpuGl.zig
+// for the UiHost bridge, ui.zig imports wgpu_gl.zig
 // for the `Frame` type). This is how the "high-level zimr can
 // use ui, ui can use Frame" property is achieved without
 // architectural surgery.
@@ -108,7 +108,7 @@ const text2d = @import("text2d.zig");
 const shapes2d = @import("shapes2d.zig");
 const easings = @import("easings.zig");
 const draw2d = @import("draw2d.zig");
-const Sprite = @import("Sprite.zig");
+const Sprite = @import("sprite.zig").Sprite;
 
 const build_options = @import("build_options");
 /// Inert renderer handle for host-test builds (GL-retirement P4: the GL
@@ -126,7 +126,7 @@ pub const TestGlStub = shapes2d.TestGl;
 /// host-test module - where rendering goes through raster (`renderToBytes`),
 /// never through this handle.
 pub const Gl = if (build_options.ui_backend_wgpu)
-    @import("WgpuGl.zig")
+    @import("wgpu_gl.zig").WgpuGl
 else
     TestGlStub;
 
@@ -19759,7 +19759,7 @@ pub const Ui = struct {
         const w: *Window = self.ctx.current_window orelse return;
         // Push cursor down by the frame's vertical padding so the
         // next text() call's baseline matches a framed widget's.
-        w.layout.cursor_pos.y += self.ctx.style.frame_padding.y;
+        w.layout.cursor_pos[1] += self.ctx.style.frame_padding[1];
     }
 
     // ---- disabled scope
@@ -20700,7 +20700,7 @@ pub const Ui = struct {
     ) void {
         const w: *Window = self.ctx.current_window orelse return;
         const ctx: *UiContext = self.ctx;
-        const viewport_h: f32 = @max(0, w.size.y - ctx.style.title_bar_height - ctx.style.window_padding.y);
+        const viewport_h: f32 = @max(0, w.size[1] - ctx.style.title_bar_height - ctx.style.window_padding[1]);
         const desired: f32 = local_y - ratio * viewport_h;
         w.scroll_y = clamp(desired, 0, w.scroll_max_y);
     }
@@ -38662,6 +38662,59 @@ test " dummy advances cursor + records last_item_rect" {
     // Cursor should have advanced down by 30 + item_spacing.y.
     const after: Vec2 = w.layout.cursor_pos;
     try expect(after[1] > before[1]);
+    handle.close();
+}
+
+test " alignTextToFramePadding lowers what comes next on the row, and moves it no other way" {
+    var ctx: UiContext = .{
+        .gpa = testing_allocator,
+        .frame_arena = FrameArena.init(testing_allocator, ui_frame_arena_ceiling, "ui"),
+        .canvas_w = 800,
+        .canvas_h = 600,
+    };
+    defer ctx.deinit();
+    ctx.style.frame_padding = .{ 6, 5 };
+    var gl_dummy: Gl = .{};
+    const shapes_dummy: shapes2d.ShapesTextureState = .{};
+    const font_dummy: text2d.FontCache = .{};
+    const ui: Ui = ctx.beginFrameRaw(.{}, null, 800, 600, &gl_dummy, &shapes_dummy, &font_dummy);
+    const handle: WindowHandle = ui.window("align_test", .{}) orelse unreachable;
+    const w: *Window = handle.win;
+    ui.dummy(.{ 50, 30 });
+    ui.sameLine(.{});
+    const beside_the_item: Vec2 = w.layout.cursor_pos;
+    ui.alignTextToFramePadding();
+    try expectEqual(beside_the_item + Vec2{ 0, 5 }, w.layout.cursor_pos);
+    handle.close();
+}
+
+test " setScrollFromPosY puts a height of the content at the asked share of the view, within the scroll's range" {
+    var ctx: UiContext = .{
+        .gpa = testing_allocator,
+        .frame_arena = FrameArena.init(testing_allocator, ui_frame_arena_ceiling, "ui"),
+        .canvas_w = 800,
+        .canvas_h = 600,
+    };
+    defer ctx.deinit();
+    ctx.style.title_bar_height = 20;
+    ctx.style.window_padding = .{ 8, 10 };
+    var gl_dummy: Gl = .{};
+    const shapes_dummy: shapes2d.ShapesTextureState = .{};
+    const font_dummy: text2d.FontCache = .{};
+    const ui: Ui = ctx.beginFrameRaw(.{}, null, 800, 600, &gl_dummy, &shapes_dummy, &font_dummy);
+    const handle: WindowHandle = ui.window("scroll_test", .{}) orelse unreachable;
+    const w: *Window = handle.win;
+    // 200 pixels of window, less the title's 20 and the padding's 10: a view of 170.
+    w.size = .{ 300, 200 };
+    w.scroll_max_y = 1000;
+    ui.setScrollFromPosY(400, 0);
+    try expectEqual(@as(f32, 400), w.scroll_y); // at the view's top
+    ui.setScrollFromPosY(400, 1);
+    try expectEqual(@as(f32, 230), w.scroll_y); // at its bottom
+    ui.setScrollFromPosY(5000, 0);
+    try expectEqual(@as(f32, 1000), w.scroll_y); // no further than the content goes
+    ui.setScrollFromPosY(10, 1);
+    try expectEqual(@as(f32, 0), w.scroll_y); // nor above its beginning
     handle.close();
 }
 

@@ -172,7 +172,7 @@ pub const raster_shader = @import("raster_shader.zig");
 // demos with the SAME `gl: anytype` code the GPU half uses. From its own
 // rlgl-free file, so importing it here keeps the WGPU build clean of the GL
 // backend. `SwGl` is the conventional name for "the raster `gl`".
-pub const SwGl = @import("SwAdapter.zig");
+pub const SwGl = @import("sw_adapter.zig").SwAdapter;
 
 // ---- Backend-agnostic core --------------------------------------------------
 // These modules contain zero rendering - they're pure logic/data the whole
@@ -598,7 +598,7 @@ pub const gpu = @import("gpu.zig");
 // Core lifecycle types
 pub const GpuFrame = gpu.GpuFrame;
 pub const PipelineCache = gpu.PipelineCache;
-pub const BindGroupCache = @import("BindGroupCache.zig");
+pub const BindGroupCache = @import("bind_group_cache.zig").BindGroupCache;
 
 // Drawing layer
 pub const Renderer2D = @import("renderer_2d.zig").Renderer2D;
@@ -609,7 +609,7 @@ pub const PerFrameUbo = @import("renderer_2d.zig").PerFrameUbo;
 // Textures
 pub const WgpuTexture = @import("wgpu_texture.zig").WgpuTexture;
 pub const Texture = @import("types.zig").Texture;
-pub const Sprite = @import("Sprite.zig");
+pub const Sprite = @import("sprite.zig").Sprite;
 // PORT IN PROGRESS: the real ImGui (ui.zig) compiled for the wgpu backend.
 pub const ui_real = @import("ui.zig");
 /// Plotting (ImPlot-style). `plot` is the zm-only rendering core (axis
@@ -627,7 +627,7 @@ pub const plot_core = @import("plot_core.zig");
 
 /// Pure-Zig, native, anti-aliased 2D canvas -> PNG (no GPU, no third party).
 /// Also a drop-in `plot` sink. See `examples/native_plot_png`.
-pub const Canvas = @import("Canvas.zig");
+pub const Canvas = @import("canvas.zig").Canvas;
 /// Host that drives the REAL ImGui (ui.zig) on wgpu: z.UiHost.init(gpa, font)
 /// on State, then host.begin(f) -> Ui (widgets) -> host.render(f) before
 /// endDrawing.
@@ -1066,7 +1066,7 @@ pub const isMouseButtonReleased = wgpu_app.isMouseButtonReleased;
 // The WebGPU `gl: anytype` adapter (the "third renderer" alongside rlgl's
 // GlAdapter + raster's SwAdapter): immediate-mode scene code drives Renderer2D's
 // batch through it, so one `fn drawX(gl: anytype)` runs on all three backends.
-pub const WgpuGl = @import("WgpuGl.zig");
+pub const WgpuGl = @import("wgpu_gl.zig").WgpuGl;
 /// The scene contract (`requireGlScene`: what a renderer-polymorphic `drawScene(gl: anytype)` needs)
 /// and the software rasteriser's adapter, `SwAdapter`.
 pub const renderer_trait = @import("renderer_trait.zig");

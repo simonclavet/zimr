@@ -7741,7 +7741,7 @@ pub const draw_points = struct {
     //     // each frame, between beginDrawing/endDrawing:
     //     dp.draw(f.gl, count, sw, sh, .{ .size_px = 3 });
     const gpu_iface = @import("gpu_iface.zig");
-    const WgpuGl = @import("WgpuGl.zig");
+    const WgpuGl = @import("wgpu_gl.zig").WgpuGl;
 
     // WGSL emitted from `src/shaders/points_vs.zig` + `points_fs.zig` (pure-Zig
     // @SpirvType -> SPIR-V -> spv2wgsl), embedded by build.zig's shader_runtime

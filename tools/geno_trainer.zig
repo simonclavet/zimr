@@ -116,6 +116,7 @@
 //!
 //!     geno_trainer --queue=../geno_runs/night --hours=12
 
+const builtin = @import("builtin");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -184,6 +185,11 @@ const latent_kit = z.robot_latent_kit;
 const SuperTrackLearner = resident.Resident(zn_mlp);
 const eql = std.mem.eql;
 const startsWith = std.mem.startsWith;
+const trimEnd = std.mem.trimEnd;
+const testing = std.testing;
+const expect = testing.expect;
+const expectEqual = testing.expectEqual;
+const expectEqualStrings = testing.expectEqualStrings;
 const clamp = zm.clamp;
 const isFinite = zm.isFinite;
 const quantileOfSorted = zm.quantileOfSorted;
@@ -4104,7 +4110,7 @@ const FlowBatches = struct {
 
 /// A NETWORK's PROGRESS SAID ON THE CONSOLE (`lab.FlowReference.progress_minutes`): a line at most every `every_ms`,
 /// the first that long after the training's start. A night's queue holds a trainer that says nothing for twenty
-/// minutes hung and ends it (`QueueSettings.most_silent_minutes`) - the sixth night's flows, silent for an hour and a
+/// minutes hung and ends it (`QueueSettings.most_silent_seconds`) - the sixth night's flows, silent for an hour and a
 /// half while they trained, were ended every time, and every start trained again from nothing.
 const ProgressLines = struct {
     every_ms: f64,
@@ -17172,14 +17178,16 @@ const QueueSettings = struct {
     /// A trainer silent this long is held hung: ended, and counted as failed for the machine's sake. A trainer says
     /// something every few seconds (`--report-seconds`); its longest silences - its start's pipelines, a judgement -
     /// last minutes.
-    most_silent_minutes: u32 = 20,
+    most_silent_seconds: u32 = 20 * 60,
     /// How long a trainer asked to stop at the deadline has to save and end before the queue ends it.
-    stop_grace_minutes: u32 = 15,
+    stop_grace_seconds: u32 = 15 * 60,
     /// How often the queue looks at the deadline and at the trainer's silence while the trainer says nothing.
     look_milliseconds: u32 = 1000,
     /// The room made for a trainer's output between two looks: a stream's buffer grows past it only for a longer
     /// line.
     stream_room_bytes: usize = 64 * 1024,
+    /// Whether what a trainer says is shown on the queue's own console too, beside the run's console file.
+    shows_trainer: bool = true,
 };
 
 /// What the queue gives every trainer it starts, as the queue itself was given them.
@@ -17195,9 +17203,9 @@ const TrainerOptions = struct {
 const EndedByQueue = enum {
     /// It did not: the trainer ended on its own.
     no,
-    /// It said nothing for `QueueSettings.most_silent_minutes`.
+    /// It said nothing for `QueueSettings.most_silent_seconds`.
     silence,
-    /// Asked to stop at the deadline, it had not ended after `QueueSettings.stop_grace_minutes`.
+    /// Asked to stop at the deadline, it had not ended after `QueueSettings.stop_grace_seconds`.
     stop_unheeded,
 };
 
@@ -17311,13 +17319,14 @@ fn queuedRunNames(
 }
 
 /// PASSES ON WHAT A TRAINER SAID since the last call: each stream's whole lines - everything, at the end - written to
-/// the queue's console and appended to the run's console file, then let go of. A line written in part waits for its
-/// end, so that a line of one stream is never cut by the other's. The bytes passed on.
+/// the queue's console (`shows_trainer`) and appended to the run's console file, then let go of. A line written in part
+/// waits for its end, so that a line of one stream is never cut by the other's. The bytes passed on.
 fn passWholeLines(
     io: Io,
     streams: *Io.File.MultiReader,
     console: *native_os.AppendingFile,
     is_end: bool,
+    shows_trainer: bool,
 ) !usize {
     var passed_bytes: usize = 0;
     const stream_count: usize = 2;
@@ -17331,8 +17340,10 @@ fn passWholeLines(
             continue;
         }
         const whole_lines: []const u8 = text[0..whole_length];
-        // lint:off catch-suppression: a console gone ends nothing but the showing; the console file keeps every line
-        Io.File.stdout().writeStreamingAll(io, whole_lines) catch {};
+        if (shows_trainer) {
+            // lint:off catch-suppression: a console gone ends only the showing; the console file keeps every line
+            Io.File.stdout().writeStreamingAll(io, whole_lines) catch {};
+        }
         try console.append(io, whole_lines);
         // A trainer's last line without its end: ended here, so that the next start's line begins a line of its own.
         const is_line_unended: bool = whole_lines[whole_lines.len - 1] != '\n';
@@ -17370,18 +17381,23 @@ fn trainOnce(
     });
     // A trainer the queue ends itself, or one left by an error: ended here. Nothing for one already waited for.
     defer child.kill(io);
-    const seconds_per_minute: i64 = 60;
-    const most_silent_seconds: i64 = seconds_per_minute * settings.most_silent_minutes;
-    const stop_grace_seconds: i64 = seconds_per_minute * settings.stop_grace_minutes;
     var was_asked_to_stop: bool = false;
     var ended_by_queue: EndedByQueue = .no;
-    // The streams read inside their own block: their reads are given up before the trainer is ended, never on
-    // handles its end has closed.
+    // The streams are read inside their own block. A TRAINER STILL RUNNING AT ITS END IS ENDED FIRST, THEN ITS STREAMS
+    // ARE LET GO: on Windows, this std's `MultiReader.deinit` waits, with no deadline, for a stream to say something or
+    // to end before it gives up a read (`batchCancel`, lib/std/Io/Threaded.zig), so a trainer gone silent would hold
+    // the queue for good. The trainer's end ends its streams, and the reads with them.
     {
         var streams_buffer: Io.File.MultiReader.Buffer(2) = undefined;
         var streams: Io.File.MultiReader = undefined;
         streams.init(gpa, io, streams_buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
-        defer streams.deinit();
+        var streams_have_ended: bool = false;
+        defer {
+            if (!streams_have_ended) {
+                child.kill(io);
+            }
+            streams.deinit();
+        }
         const look: Io.Timeout = .{
             .duration = .{ .raw = .fromMilliseconds(settings.look_milliseconds), .clock = .awake },
         };
@@ -17400,11 +17416,12 @@ fn trainOnce(
                 },
                 else => |other| return other,
             };
-            const passed_bytes: usize = try passWholeLines(io, &streams, console, is_end);
+            const passed_bytes: usize = try passWholeLines(io, &streams, console, is_end, settings.shows_trainer);
             if (has_heard or passed_bytes > 0) {
                 last_said = Io.Clock.Timestamp.now(io, .awake);
             }
             if (is_end) {
+                streams_have_ended = true;
                 break;
             }
             const is_past_deadline: bool = native_os.wallClockSeconds(io) >= deadline_unix_seconds;
@@ -17414,23 +17431,21 @@ fn trainOnce(
                 asked_to_stop_at = Io.Clock.Timestamp.now(io, .awake);
             }
             if (asked_to_stop_at) |asked_at| {
-                const is_unheeded: bool = asked_at.untilNow(io).raw.toSeconds() > stop_grace_seconds;
+                const is_unheeded: bool = asked_at.untilNow(io).raw.toSeconds() > settings.stop_grace_seconds;
                 if (is_unheeded) {
                     ended_by_queue = .stop_unheeded;
                     break;
                 }
             }
-            const is_silent: bool = last_said.untilNow(io).raw.toSeconds() > most_silent_seconds;
+            const is_silent: bool = last_said.untilNow(io).raw.toSeconds() > settings.most_silent_seconds;
             if (is_silent) {
                 ended_by_queue = .silence;
                 break;
             }
         }
     }
-    const exit_code: ?u8 = if (ended_by_queue != .no) by_queue: {
-        child.kill(io);
-        break :by_queue null;
-    } else waited: {
+    const was_ended_by_queue: bool = ended_by_queue != .no;
+    const exit_code: ?u8 = if (was_ended_by_queue) null else waited: {
         const termination: std.process.Child.Term = try child.wait(io);
         break :waited switch (termination) {
             .exited => |code| code,
@@ -17444,6 +17459,70 @@ fn trainOnce(
         .wall_seconds = native_os.wallClockSeconds(io) - started_unix_seconds,
     };
     return trainer_end;
+}
+
+/// THE QUEUE's WATCH TESTED ON A PROGRAM THAT IS NO TRAINER: the system's own shell says `begun`, then nothing for
+/// `quiet_seconds`, then ends. It starts no program of its own, which would hold the streams past its end. Watched
+/// under `settings`, `trainOnce`'s answer; what the console file then holds in `out_console`, its length in
+/// `out_console_length`.
+fn watchQuietShell(
+    quiet_seconds: u32,
+    settings: QueueSettings,
+    out_console: *[256]u8,
+    out_console_length: *usize,
+) !TrainerEnd {
+    const gpa: Allocator = testing.allocator;
+    const io: Io = testing.io;
+    var arena_state: ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var scratch: testing.TmpDir = testing.tmpDir(.{});
+    defer scratch.cleanup();
+    const folder: []const u8 = try allocPrint(arena, ".zig-cache/tmp/{s}", .{&scratch.sub_path});
+    const console_path: []const u8 = try allocPrint(arena, "{s}/console.txt", .{folder});
+    const stop_path: []const u8 = try allocPrint(arena, "{s}/stop", .{folder});
+    const argv: []const []const u8 = if (comptime builtin.os.tag == .windows) &.{
+        "powershell.exe",
+        "-NoProfile",
+        "-Command",
+        try allocPrint(arena, "'begun'; Start-Sleep -Seconds {d}", .{quiet_seconds}),
+    } else &.{ "/bin/sh", "-c", try allocPrint(arena, "echo begun; exec sleep {d}", .{quiet_seconds}) };
+    var environ_map: std.process.Environ.Map = try testing.environ.createMap(gpa);
+    defer environ_map.deinit();
+    var console: native_os.AppendingFile = try .open(io, console_path);
+    defer console.close(io);
+    const an_hour_on: i64 = native_os.wallClockSeconds(io) + 3600;
+    const trainer_end: TrainerEnd =
+        try trainOnce(gpa, io, &environ_map, argv, stop_path, &console, an_hour_on, settings);
+    const console_text: []const u8 = (try readWhole(arena, io, console_path, out_console.len)).?;
+    @memcpy(out_console[0..console_text.len], console_text);
+    out_console_length.* = console_text.len;
+    return trainer_end;
+}
+
+test "geno_trainer: the night's queue ends a trainer gone silent, and goes on at once" {
+    // Silent for longer than the test may take: a queue held by the trainer's streams until the trainer ends of its own
+    // - as on Windows until Dec 22 - comes back that late, and is seen by its time.
+    const quiet_seconds: u32 = 40;
+    const at_most_seconds: i64 = 25;
+    var console: [256]u8 = undefined;
+    var console_length: usize = 0;
+    const settings: QueueSettings = .{ .most_silent_seconds = 5, .shows_trainer = false };
+    const trainer_end: TrainerEnd = try watchQuietShell(quiet_seconds, settings, &console, &console_length);
+    try expectEqual(EndedByQueue.silence, trainer_end.ended_by_queue);
+    try expectEqual(@as(?u8, null), trainer_end.exit_code);
+    try expect(!trainer_end.was_asked_to_stop);
+    try expect(trainer_end.wall_seconds < at_most_seconds);
+}
+
+test "geno_trainer: a trainer that ends of its own is waited for, and what it said is in its console file" {
+    var console: [256]u8 = undefined;
+    var console_length: usize = 0;
+    const settings: QueueSettings = .{ .shows_trainer = false };
+    const trainer_end: TrainerEnd = try watchQuietShell(1, settings, &console, &console_length);
+    try expectEqual(EndedByQueue.no, trainer_end.ended_by_queue);
+    try expectEqual(@as(?u8, 0), trainer_end.exit_code);
+    try expectEqualStrings("begun", trimEnd(u8, console[0..console_length], "\r\n"));
 }
 
 /// Waits `seconds`, a second at a time, unless the deadline comes first: whether it came.

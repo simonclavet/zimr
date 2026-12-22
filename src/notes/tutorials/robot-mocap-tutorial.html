@@ -12447,14 +12447,16 @@ const QueueSettings = struct {
     /// A trainer silent this long is held hung: ended, and counted as failed for the machine's sake. A trainer says
     /// something every few seconds (`--report-seconds`); its longest silences - its start's pipelines, a judgement -
     /// last minutes.
-    most_silent_minutes: u32 = 20,
+    most_silent_seconds: u32 = 20 * 60,
     /// How long a trainer asked to stop at the deadline has to save and end before the queue ends it.
-    stop_grace_minutes: u32 = 15,
+    stop_grace_seconds: u32 = 15 * 60,
     /// How often the queue looks at the deadline and at the trainer's silence while the trainer says nothing.
     look_milliseconds: u32 = 1000,
     /// The room made for a trainer's output between two looks: a stream's buffer grows past it only for a longer
     /// line.
     stream_room_bytes: usize = 64 * 1024,
+    /// Whether what a trainer says is shown on the queue's own console too, beside the run's console file.
+    shows_trainer: bool = true,
 };</code></pre></details>
 
 <p><strong>The report</strong> reads a folder of runs - a night's, or its results unzipped - and puts them side by

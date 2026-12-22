@@ -201,7 +201,7 @@ pub const descriptions = [_]Entry{
             "parsing + atlas baking.",
     },
     .{
-        .path = "src/BindGroupCache.zig",
+        .path = "src/bind_group_cache.zig",
         .text = "Cache of bind groups keyed by (layout, resources) so per-frame draws don't " ++
             "re-create identical groups across the bridge.",
     },
@@ -388,15 +388,14 @@ pub const descriptions = [_]Entry{
             "wgsl-primary collapse.",
     },
     .{
-        .path = "src/assets/sample.ogg",
-        .text = "The one Ogg sample: EMBEDDED BY src/codecs.zig via a relative `@embedFile`, which " ++
-            "cannot leave src/, and by build.zig's `sample_ogg` module for the pages. " ++
-            "Deleting this breaks `zig build test` while `zig build tripwires` stays green.",
+        .path = "assets/audio/sample.ogg",
+        .text = "96 seconds of stereo Ogg Vorbis: the asset table's `sample_ogg`, which every page " ++
+            "can embed, and which the tests of codecs and sound decode.",
     },
     .{
-        .path = "src/assets/test_sine.wav",
-        .text = "The one WAV sample: embedded by src/codecs.zig and src/tests/features_test.zig, and " ++
-            "by build.zig's `test_sine_wav` module for the pages (see src/assets/sample.ogg).",
+        .path = "assets/audio/test_sine.wav",
+        .text = "Half a second of a computed 440 Hz sine, 16-bit mono at 22,050 Hz: the asset table's " ++
+            "`test_sine_wav`, which every page can embed, and which the tests of codecs and sound decode.",
     },
     .{
         .path = "src/notes/math_audit.csv",
@@ -561,8 +560,8 @@ pub const key_symbols = [_]KeySyms{
     .{ .name = "text2d", .syms = "Font|loadFont|drawText|measure|truetype" },
     .{ .name = "shapes2d", .syms = "drawCircle|drawRectangle|drawLine|drawTriangle|splines" },
     .{ .name = "renderer_2d", .syms = "Renderer2D|ShapesBatch|MatrixStack" },
-    .{ .name = "WgpuGl", .syms = "vertex2f|matrixMode|setBlendMode|GL-style" },
-    .{ .name = "SwAdapter", .syms = "SwGl|vertex2f|matrixMode|BlendMode" },
+    .{ .name = "wgpu_gl", .syms = "vertex2f|matrixMode|setBlendMode|GL-style" },
+    .{ .name = "sw_adapter", .syms = "SwGl|vertex2f|matrixMode|BlendMode" },
     .{ .name = "plot", .syms = "Plot Axis|Marker|Colormap|Legend (ImPlot)" },
     .{ .name = "plot3d", .syms = "Plot3D|plotScatter|plotSurface|plotMesh (ImPlot3D)" },
     .{ .name = "plot_ui", .syms = "Subplots|Series|Overlay|DragHandle" },
@@ -578,7 +577,7 @@ pub const key_symbols = [_]KeySyms{
     .{ .name = "wgpu_texture", .syms = "WgpuTexture|WgpuRenderTexture" },
     .{ .name = "gpu_iface", .syms = "ShapesBatch|WgpuBackend|SwBackend|FrameContext" },
     .{ .name = "renderer_trait", .syms = "BlendMode|requireGlScene" },
-    .{ .name = "BindGroupCache", .syms = "getOrBuild|invalidate|Key" },
+    .{ .name = "bind_group_cache", .syms = "getOrBuild|invalidate|Key" },
     .{ .name = "compute_host", .syms = "Compute|Backend" },
     .{ .name = "kompute", .syms = "Config Ctx|installKernel" },
     .{ .name = "sound", .syms = "audio_device|music sounds|waves" },
@@ -590,7 +589,7 @@ pub const key_symbols = [_]KeySyms{
     .{ .name = "web", .syms = "dom|audio|fetch" },
     .{ .name = "utils", .syms = "features|BoundedArray" },
     .{ .name = "errors", .syms = "LoadError|PngError|FetchError" },
-    .{ .name = "Canvas", .syms = "fillRect line|text|circleFilled|savePng" },
+    .{ .name = "canvas", .syms = "fillRect line|text|circleFilled|savePng" },
     .{ .name = "zimr", .syms = "public API facade|re-exports all" },
     .{ .name = "profiler", .syms = "zone @src()|frameMark|freeze|worstFrame|2s ring (Tracy-style)" },
     .{ .name = "profiler_ui", .syms = "flamegraph|panel|app-callable views" },

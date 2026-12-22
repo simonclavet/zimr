@@ -39,6 +39,9 @@ const platform = @import("platform.zig");
 const zm = @import("zm");
 /// zimrnum, for the inverse MDCT Vorbis decodes its blocks with (`audio.vorbis.Decoder`).
 const zn = @import("zn");
+/// The captures, characters and sounds the tests here read (`test_assets` in build.zig) - the tests' alone: a program
+/// that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const panicf = zm.panicf;
@@ -8231,11 +8234,9 @@ pub const audio = struct {
         }
 
         // ---- Tests
-        pub const test_sine_wav: []const u8 = @embedFile("./assets/test_sine.wav");
-
-        test "decode: embedded test_sine.wav succeeds" {
+        test "decode: test_sine.wav succeeds" {
             const ta: std_mod.mem.Allocator = std_mod.testing.allocator;
-            var reader: std_mod.Io.Reader = .fixed(test_sine_wav);
+            var reader: std_mod.Io.Reader = .fixed(assets.test_sine_wav.bytes());
             const cw: CanonicalWave = try decode(ta, &reader);
             defer cw.deinit();
             try std_mod.testing.expectEqual(@as(u32, 22050), cw.sample_rate);
@@ -8570,9 +8571,8 @@ pub const audio = struct {
         // ---- Tests for encode + helpers
         test "encode: round-trip 16-bit mono PCM" {
             const ta: std_mod.mem.Allocator = std_mod.testing.allocator;
-            // Decode the embedded fixture, encode it back, decode again,
-            // verify identity.
-            var r1: std_mod.Io.Reader = .fixed(test_sine_wav);
+            // Decode the sine, encode it back, decode again, verify identity.
+            var r1: std_mod.Io.Reader = .fixed(assets.test_sine_wav.bytes());
             const cw1: CanonicalWave = try decode(ta, &r1);
             defer cw1.deinit();
 
@@ -9182,10 +9182,8 @@ pub const audio = struct {
         }
 
         // ---- Tests
-        pub const sample_ogg: []const u8 = @embedFile("./assets/sample.ogg");
-
         test "sniff: real Ogg Vorbis file (sample.ogg) -> metadata" {
-            const meta: Metadata = sniff(sample_ogg) orelse {
+            const meta: Metadata = sniff(assets.sample_ogg.bytes()) orelse {
                 try std_mod.testing.expect(false); // Should sniff successfully.
                 return;
             };
@@ -9216,6 +9214,7 @@ pub const audio = struct {
         }
 
         test "pages: every page of the sample reads, its checksum right, and they cover the file" {
+            const sample_ogg: []const u8 = assets.sample_ogg.bytes();
             var page_offset: usize = 0;
             var page_count: usize = 0;
             var last_page: ?Page = null;
@@ -9233,7 +9232,7 @@ pub const audio = struct {
         }
 
         test "packets: the sample's three headers, then its sound, to its last sample" {
-            var reader: PacketReader = .init(testing_allocator, sample_ogg);
+            var reader: PacketReader = .init(testing_allocator, assets.sample_ogg.bytes());
             defer reader.deinit();
             // The identification, comment and setup headers: types 1, 3 and 5, each followed by "vorbis".
             const header_types = [3]u8{ 1, 3, 5 };
@@ -9390,6 +9389,7 @@ pub const audio = struct {
         }
 
         test "packets: a damaged page is skipped and counted, its packets lost, the stream read on" {
+            const sample_ogg: []const u8 = assets.sample_ogg.bytes();
             // The sample's first three pages, a byte of the second's body changed.
             var page_offsets: [4]usize = undefined;
             page_offsets[0] = 0;
@@ -11453,7 +11453,7 @@ pub const audio = struct {
         }
 
         test "vorbis: every codebook of the sample decodes each of its codewords back to its entry" {
-            var reader: ogg.PacketReader = .init(testing_allocator, ogg.sample_ogg);
+            var reader: ogg.PacketReader = .init(testing_allocator, assets.sample_ogg.bytes());
             defer reader.deinit();
             var headers: Headers = try readHeaders(testing_allocator, &reader);
             defer headers.deinit();
@@ -11551,7 +11551,7 @@ pub const audio = struct {
         }
 
         test "vorbis: the sample decoded whole - its frames, every sample finite and within range" {
-            var decoder: Decoder = try .init(testing_allocator, ogg.sample_ogg);
+            var decoder: Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
             defer decoder.deinit();
             try std_mod.testing.expectEqual(@as(usize, 2), decoder.channelCount());
             var frames: [4096 * 2]f32 = undefined;
@@ -11577,7 +11577,7 @@ pub const audio = struct {
             try std_mod.testing.expectApproxEqRel(@as(f32, 1.0649863e-07), floor1_inverse_db[0], 1e-6);
             try std_mod.testing.expectApproxEqRel(@as(f32, 0.9389798), floor1_inverse_db[254], 1e-6);
             try std_mod.testing.expectEqual(@as(f32, 1), floor1_inverse_db[255]);
-            var reader: ogg.PacketReader = .init(testing_allocator, ogg.sample_ogg);
+            var reader: ogg.PacketReader = .init(testing_allocator, assets.sample_ogg.bytes());
             defer reader.deinit();
             var headers: Headers = try readHeaders(testing_allocator, &reader);
             defer headers.deinit();
@@ -11632,10 +11632,10 @@ pub const audio = struct {
 
         test "vorbis: rewound mid-stream, the sample decodes again to the very same frames" {
             var whole: FramesDigest = .{};
-            var fresh: Decoder = try .init(testing_allocator, ogg.sample_ogg);
+            var fresh: Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
             defer fresh.deinit();
             try whole.readToEnd(&fresh);
-            var decoder: Decoder = try .init(testing_allocator, ogg.sample_ogg);
+            var decoder: Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
             defer decoder.deinit();
             var frames: [1024 * 2]f32 = undefined;
             for (0..100) |_| {
@@ -11657,9 +11657,9 @@ pub const audio = struct {
         test "vorbis: the first packet gives no frames, an empty one none and changes nothing, a short one decodes" {
             // Two decoders over the sample, one fed each packet as it is, the other the same packets with the edges
             // put in: an empty packet between two, and one packet cut in half.
-            var plain: Decoder = try .init(testing_allocator, ogg.sample_ogg);
+            var plain: Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
             defer plain.deinit();
-            var edged: Decoder = try .init(testing_allocator, ogg.sample_ogg);
+            var edged: Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
             defer edged.deinit();
             var packet_index: usize = 0;
             var cut_packet_frames: usize = 0;
@@ -11706,14 +11706,15 @@ pub const audio = struct {
         }
 
         test "vorbis: a damaged page in the middle is skipped and counted, the decoding going on to the end" {
+            const sample_ogg: []const u8 = assets.sample_ogg.bytes();
             // The sample, a byte near the end of its 40th page changed: its checksum fails.
             var page_offsets: [42]usize = undefined;
             page_offsets[0] = 0;
             for (1..page_offsets.len) |page_index| {
-                const page: ogg.Page = try ogg.readPage(ogg.sample_ogg[page_offsets[page_index - 1]..]);
+                const page: ogg.Page = try ogg.readPage(sample_ogg[page_offsets[page_index - 1]..]);
                 page_offsets[page_index] = page_offsets[page_index - 1] + page.byte_count;
             }
-            const damaged: []u8 = try testing_allocator.dupe(u8, ogg.sample_ogg);
+            const damaged: []u8 = try testing_allocator.dupe(u8, sample_ogg);
             defer testing_allocator.free(damaged);
             damaged[page_offsets[41] - 10] ^= 0xff;
             var decoder: Decoder = try .init(testing_allocator, damaged);
@@ -11738,7 +11739,7 @@ pub const audio = struct {
 
         test "vorbis: a seek by pages lands on the very frame, as reading from the start and dropping does" {
             // The whole stream read straight through: what every seek must give, bit for bit.
-            var straight: Decoder = try .init(testing_allocator, ogg.sample_ogg);
+            var straight: Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
             defer straight.deinit();
             const stream_frames: usize = 4_236_528;
             const all_samples: []f32 = try testing_allocator.alloc(f32, stream_frames * 2);
@@ -11752,7 +11753,7 @@ pub const audio = struct {
                 frame_count += frames_read;
             }
             try std_mod.testing.expectEqual(stream_frames, frame_count);
-            var decoder: Decoder = try .init(testing_allocator, ogg.sample_ogg);
+            var decoder: Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
             defer decoder.deinit();
             try std_mod.testing.expect(decoder.page_marks.len > 10);
             const targets = [_]u64{
@@ -11800,7 +11801,7 @@ pub const audio = struct {
         }
 
         test "vorbis: the sample's headers - its format, tags, codebooks, floors, residues, mappings and modes" {
-            var reader: ogg.PacketReader = .init(testing_allocator, ogg.sample_ogg);
+            var reader: ogg.PacketReader = .init(testing_allocator, assets.sample_ogg.bytes());
             defer reader.deinit();
             var headers: Headers = try readHeaders(testing_allocator, &reader);
             defer headers.deinit();
@@ -11861,7 +11862,7 @@ pub const audio = struct {
         }
 
         test "vorbis: a floor's points ordered, each with its neighbours among those before it" {
-            var reader: ogg.PacketReader = .init(testing_allocator, ogg.sample_ogg);
+            var reader: ogg.PacketReader = .init(testing_allocator, assets.sample_ogg.bytes());
             defer reader.deinit();
             var headers: Headers = try readHeaders(testing_allocator, &reader);
             defer headers.deinit();
@@ -12019,7 +12020,7 @@ pub const audio = struct {
     // ---- Step 7 tests
     test "toCanonical: WAV bytes -> f32 stereo at requested rate" {
         const ta: std_mod.mem.Allocator = std_mod.testing.allocator;
-        var reader: std_mod.Io.Reader = .fixed(wav.test_sine_wav);
+        var reader: std_mod.Io.Reader = .fixed(assets.test_sine_wav.bytes());
         // Source: 11025 frames at 22050 Hz mono.  Request 44100 Hz
         // stereo -> 2x upsample -> 22050 frames x 2 channels = 44100.
         const out: []f32 = try toCanonical(ta, &reader, 44100);
@@ -12032,7 +12033,7 @@ pub const audio = struct {
 
     test "toCanonical: same-rate skips resample (cheap path)" {
         const ta: std_mod.mem.Allocator = std_mod.testing.allocator;
-        var reader: std_mod.Io.Reader = .fixed(wav.test_sine_wav);
+        var reader: std_mod.Io.Reader = .fixed(assets.test_sine_wav.bytes());
         // Source rate matches requested rate -> no resample.
         const out: []f32 = try toCanonical(ta, &reader, 22050);
         defer ta.free(out);
@@ -12057,7 +12058,7 @@ pub const audio = struct {
 
     test "waveFromCanonical / canonicalFromWave round-trip" {
         const ta: std_mod.mem.Allocator = std_mod.testing.allocator;
-        var r1: std_mod.Io.Reader = .fixed(wav.test_sine_wav);
+        var r1: std_mod.Io.Reader = .fixed(assets.test_sine_wav.bytes());
         const cw1: CanonicalWave = try wav.decode(ta, &r1);
         defer cw1.deinit();
 
@@ -20130,9 +20131,6 @@ pub const bvh = struct {
 };
 
 const bvh_synth = @import("bvh_synth.zig");
-/// The captures and characters the BVH and FBX tests read (`test_assets` in build.zig) - the tests' alone: a program
-/// that reaches this file has no `assets` module, and needs none, since it compiles no `test` block.
-const assets = @import("assets");
 const bvh_expect = std.testing.expect;
 const bvh_expectError = expectError;
 const bvh_expectApproxEqAbs = expectApproxEqAbs;

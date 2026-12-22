@@ -4,8 +4,8 @@ STATUS (Dec 20, v1.1 FINAL, BEING IMPLEMENTED): every v1 decision agreed ("Agree
 v1.1's - the reference compared again (section 3), what is left reordered by the phone's numbers (section 6), D8 and
 what it brought (section 7) - listed back and agreed on Dec 20 ("Start", to "Do you agree with all nine, making v1.1
 final, and may I start S3b?"). S0 to S3b done but R3 (the cloud sandbox's check); S5, the helmet's maps, done
-(helmet_maps_plan.md) but the phone's last reading; next S6 (D10, to confirm), S4 once Geno's pages are felt; the
-journal (section 10) says where.
+(helmet_maps_plan.md) but the phone's last reading; S6 all but done (Dec 22: its step 3 lists what is
+left); S4 once Geno's pages are felt; the journal (section 10) says where.
   * D1 DECIDED (section 7): measure first, then the mechanism and mocap - version 1 is S0 to S4. PBR models and
     textures are version 2.
   * D2 DECIDED: split by baker - the codec bakers' files in the cache, the clips checked in, one corpus over both.
@@ -592,12 +592,18 @@ maps come next, Geno's character once his pages feel slow.
      row. DONE Dec 21 (tests/snapshots' three equal PNGs are a test's inputs, and stay).
   3. The single files pages embed by path or through a module: rows, under `assets/`. raylib's pictures, greenman, the
      normal map's tiles, asset_costs' own embeds, and the sets by folder rows (S6-b: goban's sounds, the go page's
-     photos, robot_3d's meshes) DONE Dec 21. Left: flow_player's rollouts.bin, which a night's packer writes in place
-     (the leader's word first), and the robot family's 72 `@embedFile`s of its fixtures (D10: the leader's files, at
-     its time).
+     photos, robot_3d's meshes) DONE Dec 21. flow_player's recording, which a night's packer writes in place, to
+     assets/mocap/flow/ DONE Dec 22. That day every `@embedFile` of every tracked Zig file was resolved: Dec 21's
+     inventory, made by searches, had missed four sets. The two sounds, in the tests of codecs, sound and the features
+     (the files now in assets/audio/), tools/vorbis_reference's nine streams and the four compiled shaders of
+     src/spv2wgsl.zig's tests are read through rows, DONE Dec 22. Left: motion matching's four test fixtures (Bob's
+     file), and the robot family's 72 `@embedFile`s of 16 fixtures (D10: the leader's files, at its time). goban's
+     1,817 problems, embedded 3,761 times in the index their converter generates, stay as they are for now (S6-c).
   4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
   5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme. DONE Dec 21.
-  EXIT: no asset twice in the tree, none read around the table; every page builds.
+  EXIT: no asset twice in the tree, none read around the table; every page builds. PROPOSED, for Simon (Dec 22): the
+  second held by a check, not by a search - an `@embedFile` of a data file by its path fails, but for exceptions named
+  where they are.
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
   matching plan's starter set (its D3) as ordinary `take` rows.
@@ -606,7 +612,7 @@ maps come next, Geno's character once his pages feel slow.
 
 ## 7. Decisions
 
-**Open:** none - S6-b decided (Dec 21).
+**Open:** none - S6-c decided (Dec 22).
 
 **Proposed with D8, and agreed at its read-back (Dec 20):** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
@@ -683,6 +689,14 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   naming their folder and their extension; `@import("assets").cats.files()` gives them in the order of their names, and
   a file put in the folder is in the next build. Four rows: the go page's 85 photos, goban's two sets of five sounds,
   the KUKA's eight meshes. Rejected: a row a file (b), about 100 rows, each listed again in build.zig.
+* **S6-c (Dec 22): (a), goban's problems stay as they are, for now** - "Yes, leave goban's problems where they are for
+  now." 1,817 SGF files that `goban_problems_tool.zig` writes into examples/goban/problems/ with their index,
+  `index.zig`, which embeds each by path beside its level, its kind and its later starts: the generated index is their
+  table, and a row would give the bytes without the rest. An exception to D10, written down. "For now": 872 of the 1,328
+  problems goban plays are Cho Chikun's, with no permission recorded (LICENSE; examples/goban/problems/SOURCE.md), and
+  which of them stay comes first. Not taken: a folder row, `Folder` gaining a look-up by name for the index to use (b);
+  one SGF collection a book, as the books came, each a `files` row - 5,495 files become about ten, and the converter
+  changes (c), the one to look at if they are ever touched.
 
 ## 8. Risks
 
@@ -1141,3 +1155,21 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
 * Dec 21 (20:02) - The last of the three captures, walk1_subject5.bvh, and its row deleted (Simon: "Yes, delete
   walk1_subject5.bvh and its row"): Bob is done with it, his tests reading a cut of their own. tools/lafan_db.zig makes
   all three again from its database, into a folder outside assets/.
+* Dec 22 (11:03) - S6 step 3, the rest of what is mine, DONE. S6-c decided (Simon: "Yes, leave goban's problems where
+  they are for now"). flow_player's recording is assets/mocap/flow/rollouts.bin, row `flow_rollouts`; a night's packer
+  still writes over it in place, and flow_player's two scripts build the tree they are in, where they named a worktree
+  of their own (C:\dev\zimr_flow). Then what tests still embedded by its path, through 13 new rows and the two sounds':
+  sample.ogg and test_sine.wav, now in assets/audio/ (src/assets/ is no more), for the tests of codecs, sound and the
+  features; the Vorbis check's nine files; the four compiled shaders spv2wgsl's gates are tested on.
+  COUNTED THIS TIME: a script resolved every `@embedFile` of every tracked Zig file against the tree. Dec 21's list,
+  made by searches, had missed the sounds, the Vorbis files, the shaders and motion matching's fixtures.
+  In the LICENSE: goban's problems by their four sources, not all Go Game Guru's; and test_sine.wav off the files of
+  unknown origin - it is a formula's, each of its 11,025 samples the integer part of 16383.5 sin(2 pi 440 n / 22050).
+  flow_player's scripts no longer ask PowerShell to bypass its execution policy (claude.md, "SIMON'S COMPUTER"): his is
+  RemoteSigned, which runs a local script, and under it both ran.
+  Checks: lint, asset-corpus (23 held, 0 notes), test-codecs, test-sound, test-spv2wgsl and vorbis-reference (476 of
+  482; the six skipped read none of these files), the features' sound test, flow_player, music_streaming,
+  audio_sound_lab and asset_costs for the web, template-check, external-check, check, tripwires - 691/691; flow_player
+  seen headless, validation on, 0 errors; the page's script run on a copy of three rollouts, the sample restored after.
+  Left of S6: the robot family's 72 embeds of 16 fixtures, at the leader's time; motion matching's four, Bob's; and the
+  check its EXIT proposes, for Simon.

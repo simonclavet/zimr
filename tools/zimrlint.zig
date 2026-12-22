@@ -37,7 +37,7 @@
 //!     idiom/style : untyped-local, branch-braces, fn-args-multiline, decl-order,
 //!                   anon-return, module-var, ascii-comments,
 //!                   no-qualified-std,
-//!                   import-at-top, import-at-root, line-length, ascii-test-names,
+//!                   import-at-top, import-at-root, file-as-struct, line-length, ascii-test-names,
 //!                   named-struct-init, screaming-const, canonical-alias,
 //!                   redundant-import, duplicate-case, unused-global
 //!     math -> zm  : no-qualified-zm, reserved-math-names, std-math, clamp-pattern,
@@ -172,10 +172,10 @@ const AliasDecl = struct {
 };
 
 /// The basename of `path` with any directories and a trailing `.zig` removed, so
-/// `src/tests/../image.zig`, `../image.zig` and `image` all reduce to `image`.
+/// `src/tests/../image.zig`, `../image.zig`, `.\src\image.zig` and `image` all reduce to `image`.
 fn moduleStem(path: []const u8) []const u8 {
     var s: []const u8 = path;
-    if (std.mem.lastIndexOfScalar(u8, s, '/')) |i| {
+    if (std.mem.lastIndexOfAny(u8, s, "/\\")) |i| {
         s = s[i + 1 ..];
     }
     if (endsWith(u8, s, ".zig")) {
@@ -1564,6 +1564,26 @@ const rule_notes = [_]RuleNote{
         \\
         \\Fix: add the binding (use the module's `//! lint:alias` name) and refer to
         \\it, or `// lint:off import-at-root: <why>` for a file that is all imports.
+        ,
+    },
+    .{
+        .tag = "file-as-struct",
+        .title = "file-as-struct - a file holds its type, it is not the type",
+        .body =
+        \\A field at a file's top level makes the file itself a struct: `const Thing =
+        \\@This();` at its top, `@import("Thing.zig")` the type. The reader meets fields
+        \\and methods with no `struct` around them, private helpers and tests become
+        \\members of the type, and the file is the one kind whose import is not a module.
+        \\
+        \\zimr declares its types. The file is named in lowercase after the type it
+        \\holds, its helper types nested in it, its private helpers and its tests beside
+        \\it: `canvas.zig` holds `pub const Canvas = struct { ... };`.
+        \\
+        \\`@This()` still names a file that is a namespace (`const zimrnum = @This();`, a
+        \\kernel's `k.Ctx(@This())`): it has no field, and the rule says nothing of it.
+        \\
+        \\Fix: put the fields and the methods in `pub const X = struct { ... };` and
+        \\import it as `@import("x.zig").X`.
         ,
     },
     .{
@@ -6525,6 +6545,24 @@ fn runImportAtRoot(ctx: Ctx) !void {
     }
 }
 
+/// file-as-struct: a field at a file's top level, which makes the file itself the type. The first one is the finding:
+/// it says it of the whole file. A file that names itself with `@This()` and has no field is a namespace, and passes.
+fn runFileAsStruct(ctx: Ctx) !void {
+    const ast: *const Ast = ctx.ast;
+    for (ast.rootDecls()) |member| {
+        const field: Ast.full.ContainerField = ast.fullContainerField(member) orelse continue;
+        try ctx.emitAt(
+            field.ast.main_token,
+            "file-as-struct",
+            0,
+            "field '{s}' at the file's top level makes the file itself the type - declare the type " ++
+                "(`pub const X = struct {{ ... }};`) and import it as `@import(\"x.zig\").X`",
+            .{ast.tokenSlice(field.ast.main_token)},
+        );
+        return;
+    }
+}
+
 /// canonical-alias: a module declares how it wants to be named via a top-of-file
 /// `//! lint:alias <name>`; every importer must use that name. One spelling per
 /// module tree-wide is what makes `grep "zm\."` find every use.
@@ -6692,7 +6730,7 @@ fn runUnusedPrivateGlobals(ctx: Ctx) !void {
             // For a fn it means the OPPOSITE: a private method is reached as
             // `self.flushGroup()`, so skipping `.`-preceded names made every such
             // method look dead -- and `--fix` deleted three of them from
-            // WgpuGl.zig before this was caught. Counting them can only overcount
+            // wgpu_gl.zig before this was caught. Counting them can only overcount
             // (a missed dead fn), which is the safe direction.
             if (!is_fn and i > 0 and tags[i - 1] == .period) {
                 continue;
@@ -8065,6 +8103,7 @@ fn runChecks(ctx: Ctx) !void {
     try runSamplerDiscipline(ctx);
     try runCanonicalAlias(ctx);
     try runImportAtRoot(ctx);
+    try runFileAsStruct(ctx);
     try runWholeInitFirst(ctx);
     try runRedundantImports(ctx);
     try runUnusedPrivateGlobals(ctx);
@@ -8091,11 +8130,13 @@ fn isSkipped(path: []const u8) bool {
     //   * quad_glb_data.zig  - an embedded GLB byte array (wgpu example asset)
     //   * tests/fixtures/    - generated reference data, e.g. the robot.zig
     //                          oracle emitted by scripts/robot_oracle.py
-    const sep = std.fs.path.sep_str;
-    if (endsWith(u8, path, "examples" ++ sep ++ "quad_glb_data.zig")) {
-        return true;
-    }
-    return indexOf(u8, path, "tests" ++ sep ++ "fixtures" ++ sep) != null;
+    // Either separator, on every system: a list of files (`--files-from`) spells its paths with `/`, a path given on
+    // Windows' command line comes with `\`.
+    const is_embedded_model: bool = endsWith(u8, path, "examples/quad_glb_data.zig") or
+        endsWith(u8, path, "examples\\quad_glb_data.zig");
+    const is_fixture: bool = indexOf(u8, path, "tests/fixtures/") != null or
+        indexOf(u8, path, "tests\\fixtures\\") != null;
+    return is_embedded_model or is_fixture;
 }
 
 /// Text-based scan for shader-DSL-specific footguns.  Fires only on
@@ -8535,6 +8576,8 @@ const default_stamp_dir: []const u8 = "tools/.zig-cache/lint-stamps";
 
 const Args = struct {
     files: ArrayList([]const u8),
+    /// `--files-from <path>`: a list naming more files to lint, one path a line (`appendListedFiles`).
+    files_from: ?[]const u8 = null,
     /// `--baseline <path>` grandfathers the violations a tree already has.
     ///
     /// WHY THIS EXISTS. `childNodes` returned no children for `.assign` and `.while_cont`, so
@@ -8718,6 +8761,7 @@ fn configHash(args: *const Args) u64 {
 /// uses. `--enable` may be given more than once; its tags go through `enableRules`, which can say WHY one is refused
 /// (not a rule) - more than a parser could.
 const LintCli = struct {
+    @"--files-from": ?[]const u8 = null,
     @"--enable": []const []const u8 = &.{},
     @"--decl-order-only": bool = false,
     @"--cache-dir": []const u8 = default_stamp_dir,
@@ -8738,6 +8782,7 @@ const lint_cli: cli.Config(LintCli) = .{
     .description = "zimr's linter: the house rules over the files given (`zig build lint` runs it on the tree). " ++
         "Exit 1: findings. Exit 2: a bad command line.",
     .args = .{
+        .@"--files-from" = .{ .description = "a list of more files to lint, one path a line (what a build passes)" },
         .@"--enable" = .{ .description = "the rules to check, comma-separated; repeatable (see --list-rules)" },
         .@"--decl-order-only" = .{ .description = "run only the decl-order rule" },
         .@"--cache-dir" = .{ .description = "where the per-file clean stamps live" },
@@ -8781,6 +8826,7 @@ fn parseArgs(gpa: Allocator, arena: Allocator, argv: []const [:0]const u8) !Args
     };
     var a: Args = .{ .files = .empty };
     errdefer a.files.deinit(gpa);
+    a.files_from = parsed.@"--files-from";
     for (parsed.@"--enable") |list| {
         try enableRules(&a.enabled, list);
     }
@@ -8800,6 +8846,16 @@ fn parseArgs(gpa: Allocator, arena: Allocator, argv: []const [:0]const u8) !Args
     a.fix_command = parsed.@"--fix-command";
     try a.files.appendSlice(gpa, parsed.files);
     return a;
+}
+
+/// Appends the paths of a `--files-from` list to `out_files`: one a line, the line ends of any system. A build passes
+/// its files this way because Windows starts no program whose command line is over 32,767 characters, and one argument
+/// a file passed that at 907 files. The paths point into `list`, which has to outlive them.
+fn appendListedFiles(gpa: Allocator, list: []const u8, out_files: *ArrayList([]const u8)) !void {
+    var paths = std.mem.tokenizeAny(u8, list, "\r\n");
+    while (paths.next()) |path| {
+        try out_files.append(gpa, path);
+    }
 }
 
 /// `zig-fmt`: the file as `zig fmt` writes it (`Ast.render`) against the file as it is, reported at the first line
@@ -10082,6 +10138,13 @@ pub fn main(init: std.process.Init) !u8 {
         try list_writer.interface.flush();
         return 0;
     }
+    if (args.files_from) |list_path| {
+        const list: []const u8 = Io.Dir.cwd().readFileAlloc(io, list_path, arena, .unlimited) catch |err| {
+            std.debug.print("zimrlint: cannot read the list of files '{s}': {s}\n", .{ list_path, @errorName(err) });
+            return 2;
+        };
+        try appendListedFiles(gpa, list, &args.files);
+    }
     if (args.files.items.len == 0) {
         printCliUsage(arena);
         return 0;
@@ -10920,6 +10983,22 @@ test "import-at-root stays quiet on test aggregation" {
     try expectClean("test {\n    _ = @import(\"x_test.zig\");\n}\n", "import-at-root");
 }
 
+test "file-as-struct fires on a field at the file's top level" {
+    const a_file_that_is_its_type: []const u8 =
+        "const X = @This();\n\nid: u64,\n\npub fn idOf(x: X) u64 {\n    return x.id;\n}\n";
+    try expectFires(a_file_that_is_its_type, "file-as-struct");
+    // With a default, with an alignment, and after the declarations.
+    try expectFires("id: u64 = 0,\n", "file-as-struct");
+    try expectFires("const a: u8 = 1;\nbytes: [4]u8 align(16) = @splat(a),\n", "file-as-struct");
+}
+
+test "file-as-struct stays quiet on a type the file declares, and on a namespace that names itself" {
+    try expectClean("pub const X = struct {\n    id: u64,\n};\n", "file-as-struct");
+    const a_namespace: []const u8 =
+        "const names = @This();\n\npub const one: u8 = 1;\npub const two: u8 = names.one + 1;\n";
+    try expectClean(a_namespace, "file-as-struct");
+}
+
 test "rule_notes has no duplicate tags" {
     for (rule_notes, 0..) |a, i| {
         for (rule_notes[i + 1 ..]) |b| {
@@ -10945,6 +11024,7 @@ test "tags asserted by the harness are documented in rule_notes" {
         "redundant-import",
         "canonical-alias",
         "import-at-root",
+        "file-as-struct",
         "state-uninit",
         "float-from-int",
         "prefer-splat",
@@ -12207,5 +12287,30 @@ test "renamed-zm leaves a field named like an old function alone: `enum { int, f
     try expect(issues.len == 5);
     for (issues) |issue| {
         try expect(issue.line == 2 or issue.line == 3 or issue.line == 7);
+    }
+}
+
+test "a path reads the same with either separator: its module's name, and whether the linter skips it" {
+    for ([_][]const u8{ "src/tests/../image.zig", ".\\src\\image.zig", "../image.zig", "image" }) |path| {
+        try expect(eql(u8, moduleStem(path), "image"));
+    }
+    for ([_][]const u8{ "src/tests/fixtures/robot_oracle.zig", ".\\src\\tests\\fixtures\\robot_oracle.zig" }) |path| {
+        try expect(isSkipped(path));
+    }
+    for ([_][]const u8{ "examples/quad_glb_data.zig", ".\\examples\\quad_glb_data.zig" }) |path| {
+        try expect(isSkipped(path));
+    }
+    try expect(!isSkipped("src/tests/features_test.zig"));
+}
+
+test "--files-from: a list names one file a line, with the line ends of any system" {
+    var files: ArrayList([]const u8) = .empty;
+    defer files.deinit(testing_allocator);
+    try files.append(testing_allocator, "given_as_an_argument.zig");
+    try appendListedFiles(testing_allocator, "src/ui.zig\nsrc/sprite.zig\r\n\r\nbuild.zig", &files);
+    const wanted = [_][]const u8{ "given_as_an_argument.zig", "src/ui.zig", "src/sprite.zig", "build.zig" };
+    try expect(files.items.len == wanted.len);
+    for (files.items, wanted) |file, name| {
+        try expect(eql(u8, file, name));
     }
 }

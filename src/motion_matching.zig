@@ -12,6 +12,7 @@
 //!     (`prepareTake`), and the `Database` of prepared takes; `readDrop`, which does it all for a dropped file.
 //!   * MM3: the search, by brute force and by the ball tree (`Database.search`).
 //!   * MM4: the `Controller`: the stick's input in, a pose out, step by step.
+//!   * MM5: its feet: virtual toes that move no faster than the takes' own, and the legs that reach for them.
 //!
 //! COORDINATES are a capture's own: y up, metres. Rotations are zimrmath's quaternions. flomo's `Rot6d` - the first
 //! two columns of a rotation's matrix, the turned x axis and then the turned y axis - is `zm.twoAxis`, number for
@@ -45,6 +46,7 @@ const Writer = Io.Writer;
 const asBytes = std.mem.asBytes;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const enumFromInt = std.enums.fromInt;
+const isError = std.meta.isError;
 const native_endian = @import("builtin").cpu.arch.endian();
 
 const Vec = zm.Vec;
@@ -85,6 +87,8 @@ const twoAxis = zm.twoAxis;
 const fromTwoAxis = zm.fromTwoAxis;
 const DoubleSpring = zm.DoubleSpring;
 const lerp = zm.lerp;
+const smoothStep = zm.smoothStep;
+const smootherStep01 = zm.smootherStep01;
 const pi = zm.pi;
 const quatFromYawYUp = zm.quatFromYawYUp;
 const rotateAboutYUp = zm.rotateAboutYUp;
@@ -2903,18 +2907,21 @@ pub fn readSearchTree(gpa: Allocator, bytes: []const u8) ReadBackError!SearchTre
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// THE CONTROLLER (MM4; the plan's 2.4, 7.3 and 7.7 - flomo's ControlledCharacterUpdate, its steps 1 to 8 and 12)
+// THE CONTROLLER (MM4 and MM5; the plan's 2.4, 7.3 and 7.7 - flomo's ControlledCharacterUpdate, its 13 steps)
 // ------------------------------------------------------------------------------------------------------------------
 
 /// The most cursors a controller plays at once (flomo's `MAX_BLEND_CURSORS`).
 pub const max_cursors: usize = 10;
 
 /// Where each part of a segment row begins, after its 6 j numbers of rotations (`segmentRowsOfTake`): the root's
-/// position, its velocity on the floor (x then z), the yaw rate, and the toes' velocities.
+/// position, its velocity on the floor (x then z), the yaw rate, the toes' places, their velocities, and the difference
+/// of their speeds.
 const segment_root_position_column: usize = 0;
 const segment_root_velocity_column: usize = 3;
 const segment_yaw_rate_column: usize = 5;
+const segment_toe_positions_column: usize = 6;
 const segment_toe_velocities_column: usize = 12;
+const segment_toe_speed_difference_column: usize = 20;
 
 /// Two axes of no rotation (flomo's `Rot6dIdentity`).
 const identity_two_axis = [6]f32{ 1, 0, 0, 0, 1, 0 };
@@ -2945,6 +2952,19 @@ pub const BlendSettings = struct {
     cursor_count: usize = max_cursors,
 };
 
+/// HOW A CONTROLLER KEEPS ITS FEET ON THE GROUND (MM5, the plan's H): flomo's choices, made settings; the defaults its
+/// config's (`flomo_config.json`).
+pub const FeetSettings = struct {
+    /// The legs reach for the virtual toes (flomo's `enableFootIK`). Without it the pose is the blend's own, and its
+    /// feet slide; the virtual toes go on being moved, so that the legs may take them up again at any step.
+    leg_ik: bool = true,
+    /// A virtual toe left more than `unlock_distance` behind, in metres over the floor, catches up within
+    /// `unlock_seconds` - one foot at a time.
+    timed_unlocking: bool = true,
+    unlock_distance: f32 = 0.18,
+    unlock_seconds: f32 = 0.35,
+};
+
 /// WHAT A CONTROLLER PLAYS (flomo's `AnimationMode`, without the networks').
 pub const ControlMode = enum {
     /// The query searched every `search_period_seconds` - sooner after a big change of the stick - and blended to.
@@ -2960,6 +2980,7 @@ pub const ControlMode = enum {
 pub const ControllerSettings = struct {
     mode: ControlMode = .motion_matching,
     blend: BlendSettings = .{},
+    feet: FeetSettings = .{},
     /// Seconds between searches (flomo's `mmSearchPeriod`).
     search_period_seconds: f32 = 0.23,
     /// A change of the wanted velocity of more than this (m/s), or of the wanted aim of more than this (the length of
@@ -3140,6 +3161,149 @@ const AnchorHistory = struct {
     }
 };
 
+/// A VIRTUAL TOE (flomo's `virtualToePos`): where a foot's toe is held in the world. It follows the place the blend has
+/// for the toe, but over the floor no faster than the takes move theirs: a foot that stands in the takes stands in the
+/// world, whatever the blend and the anchor do. The leg IK reaches for it.
+pub const VirtualToe = struct {
+    position: Vec = splat(0),
+    /// Where the toe would be if nothing held it: the blend's place for it, dragged as the pose is - in the anchor's
+    /// frame, and in the world.
+    free_from_anchor: Vec = splat(0),
+    free_position: Vec = splat(0),
+    /// Catching up: how many seconds of it are left - none when the toe is not - and how far behind it began.
+    unlock_seconds_left: f32 = 0,
+    unlock_start_distance: f32 = 0,
+};
+
+/// WHAT THE TOES DO IN THE TAKES the cursors play, blended and put in the world: what a step of the virtual toes
+/// follows.
+const ToesOfTakes = struct {
+    velocities: [2]Vec,
+    /// Each toe's place in the segment rows, the lookahead ahead of the pose.
+    places_ahead: [2]Vec,
+    /// How much faster one toe moves over the floor than the other.
+    speed_difference: f32,
+};
+
+/// `vector` without its height.
+fn overTheFloor(vector: Vec) Vec {
+    return vec(vector[0], 0, vector[2]);
+}
+
+/// THE VIRTUAL TOES MOVED FOR A STEP of `dt` seconds (flomo's steps 9 to 11; the plan's 2.4). Only their places over
+/// the floor are held: each toe's height is its free place's.
+fn moveVirtualToes(
+    toes: *[2]VirtualToe,
+    takes: ToesOfTakes,
+    settings: FeetSettings,
+    dt: f32,
+) void {
+    const places_before: [2]Vec = .{ toes[0].position, toes[1].position };
+    const speeds_in_takes: [2]f32 = .{
+        length3(overTheFloor(takes.velocities[0])),
+        length3(overTheFloor(takes.velocities[1])),
+    };
+
+    // 9. EACH TOWARD ITS FREE PLACE, at most a tenth faster than the takes move it when it is slow (0.5 m/s), three
+    // tenths when it is fast (2 m/s): a planted foot stays, and a foot in the air can make up for being late.
+    const slow_allowance: f32 = 1.1;
+    const fast_allowance: f32 = 1.3;
+    for (toes, speeds_in_takes) |*toe, speed_in_takes| {
+        const way: Vec = overTheFloor(toe.free_position - toe.position);
+        const way_length: f32 = length3(way);
+        const allowance: f32 = lerp(slow_allowance, fast_allowance, smoothStep(0.5, 2, speed_in_takes));
+        const longest_step: f32 = speed_in_takes * allowance * dt;
+        const share: f32 = if (way_length > longest_step) longest_step / way_length else 1;
+        toe.position += way * splat(share);
+        toe.position[1] = toe.free_position[1];
+    }
+
+    // 10. THE DIFFERENCE OF THEIR SPEEDS brought to the takes' own, so that one foot swings while the other stands: the
+    // toe that should be faster hurried toward its place ahead, or slowed down along its own step - each toe's part of
+    // the correction its share of the speed in the takes, and a small error corrected softly.
+    var steps: [2]Vec = undefined;
+    var speeds: [2]f32 = undefined;
+    for (&steps, &speeds, toes, places_before) |*step, *speed, toe, place_before| {
+        step.* = overTheFloor(toe.position - place_before);
+        speed.* = length3(step.*) / dt;
+    }
+    const either_moves: bool = speeds[0] + speeds[1] > 1.0e-4;
+    if (either_moves) {
+        const left_is_faster: bool = speeds_in_takes[0] >= speeds_in_takes[1];
+        const wanted_difference: f32 = if (left_is_faster) takes.speed_difference else -takes.speed_difference;
+        const error_now: f32 = wanted_difference - (speeds[0] - speeds[1]);
+        const corrected_in_full_from: f32 = @max(0.2, 0.5 * takes.speed_difference);
+        const correction: f32 = error_now * smoothStep(0, corrected_in_full_from, @abs(error_now));
+        const speed_in_takes: f32 = speeds_in_takes[0] + speeds_in_takes[1];
+        const left_share: f32 = if (speed_in_takes > 1.0e-4) speeds_in_takes[0] / speed_in_takes else 0.5;
+        const speed_changes: [2]f32 = .{ correction * left_share, -correction * (1 - left_share) };
+        for (toes, 0..) |*toe, side| {
+            const speed_change: f32 = speed_changes[side];
+            const is_hurried: bool = speed_change > 0;
+            if (is_hurried) {
+                const way: Vec = overTheFloor(takes.places_ahead[side] - toe.position);
+                const way_length: f32 = length3(way);
+                const has_a_way: bool = way_length > 1.0e-6;
+                if (has_a_way) {
+                    toe.position += way * splat(@min(speed_change * dt / way_length, 1));
+                }
+            } else if (speeds[side] > 1.0e-6) {
+                const kept_share: f32 = @max(speeds[side] + speed_change, 0) / speeds[side];
+                toe.position += steps[side] * splat(kept_share - 1);
+            }
+        }
+    }
+
+    // 11. CATCHING UP: a toe held too far behind its free place is let go, unless the other one is; from there it may
+    // be no further behind than a distance that shrinks to nothing, slowly at both ends.
+    if (!settings.timed_unlocking) {
+        toes[0].unlock_seconds_left = 0;
+        toes[1].unlock_seconds_left = 0;
+        return;
+    }
+    for (toes, 0..) |*toe, side| {
+        const other: VirtualToe = toes[1 - side];
+        const way: Vec = overTheFloor(toe.free_position - toe.position);
+        const distance_behind: f32 = length3(way);
+        const is_let_go: bool = toe.unlock_seconds_left == 0 and other.unlock_seconds_left == 0 and
+            distance_behind > settings.unlock_distance;
+        if (is_let_go) {
+            toe.unlock_seconds_left = settings.unlock_seconds;
+            toe.unlock_start_distance = distance_behind;
+        }
+        const is_catching_up: bool = toe.unlock_seconds_left > 0;
+        if (!is_catching_up) {
+            continue;
+        }
+        toe.unlock_seconds_left = @max(toe.unlock_seconds_left - dt, 0);
+        const share_left: f32 = smootherStep01(toe.unlock_seconds_left / settings.unlock_seconds);
+        const furthest_behind: f32 = toe.unlock_start_distance * share_left;
+        if (distance_behind > furthest_behind) {
+            toe.position += way * splat(1 - furthest_behind / distance_behind);
+        }
+    }
+}
+
+/// WHAT THE VIRTUAL TOES DO when the anchor is pulled.
+pub const PulledToes = enum {
+    /// They stay where they are in the world: a planted foot does not slide, its leg takes the pull up. For small
+    /// pulls, step after step.
+    stay,
+    /// They go along with the body. For a large pull at once - half a metre, after a shove - where a toe left behind
+    /// would have its leg reach back for it.
+    go_along,
+};
+
+/// A PULL ON THE ANCHOR (`Controller.pullAnchor`).
+pub const AnchorPull = struct {
+    /// Where to: a place on the floor, its height not read, and a yaw, gone to the shorter way round.
+    position: Vec,
+    yaw: f32,
+    /// How much of the way, from 0 to 1.
+    share: f32,
+    toes: PulledToes = .stay,
+};
+
 /// THE CONTROLLER (the plan's 7.3; flomo's `ControlledCharacter`): a character driven over a database - its cursors,
 /// its pose and where it stands, the virtual control the stick steers, and the anchor's recent history. `step` does
 /// flomo's update, in its order, in one function. Its database must keep the skeleton it was made with.
@@ -3148,8 +3312,8 @@ pub const Controller = struct {
     /// The anchor: where the character stands on the floor, and its yaw (radians about +y).
     anchor_position: Vec = splat(0),
     anchor_yaw: f32 = 0,
-    /// The pose of the last step, before any IK: each joint's local position and rotation - the root's in the anchor's
-    /// frame - and its place and rotation in the world.
+    /// The pose of the last step, its legs reaching for the virtual toes (`FeetSettings.leg_ik`): each joint's local
+    /// position and rotation - the root's in the anchor's frame - and its place and rotation in the world.
     local_positions: []Vec,
     local_rotations: []Quat,
     global_positions: []Vec,
@@ -3169,6 +3333,12 @@ pub const Controller = struct {
     /// The toes' velocities this step, blended from the cursors' rows, in the anchor's frame (F3: one central
     /// difference) - what the query reads.
     toe_velocities: [2]Vec = .{ splat(0), splat(0) },
+    /// Where the toes are in the last step's pose before the leg IK, in the anchor's frame - what the query reads,
+    /// since the takes' rows know nothing of the IK.
+    toes_before_ik: [2]Vec,
+    /// The virtual toes, and whether a step has put them down.
+    virtual_toes: [2]VirtualToe = @splat(.{}),
+    virtual_toes_are_down: bool = false,
     cursors: [max_cursors]Cursor = @splat(.{}),
     /// The virtual control: a velocity chasing the wanted one at `max_acceleration` (flomo's smoothed velocity).
     control_velocity: Vec = splat(0),
@@ -3204,6 +3374,7 @@ pub const Controller = struct {
             max_cursors,
         });
         const skeleton: character_flow.Skeleton = database.takes.items[0].skeleton;
+        const legs: [2]LegJoints = database.takes.items[0].roles.legs;
         const joint_count: usize = skeleton.jointCount();
         const local_positions: []Vec = try gpa.alloc(Vec, joint_count);
         errdefer gpa.free(local_positions);
@@ -3239,6 +3410,7 @@ pub const Controller = struct {
             .summed_rotations = summed_rotations,
             .blended_rotations = blended_rotations,
             .dragged_rotations = dragged_rotations,
+            .toes_before_ik = .{ global_positions[legs[0].toe], global_positions[legs[1].toe] },
         };
         controller.history.sample(controller.anchor_position, controller.clock_seconds);
         return controller;
@@ -3267,7 +3439,7 @@ pub const Controller = struct {
     }
 
     /// THE CONTROLLER PUT AT FRAME `frame` OF TAKE `take`: standing where the take's anchor stands there, with its yaw,
-    /// playing it with one cursor at full weight and no other; the drag and the history start over.
+    /// playing it with one cursor at full weight and no other. The drag, the history and the virtual toes start over.
     pub fn startAt(
         controller: *Controller,
         database: *const Database,
@@ -3279,9 +3451,42 @@ pub const Controller = struct {
         controller.anchor_yaw = prepared.anchor.yaws[frame];
         controller.cursors = @splat(.{});
         controller.drag_started = false;
+        controller.virtual_toes_are_down = false;
         controller.history = .{};
         controller.history.sample(controller.anchor_position, controller.clock_seconds);
         controller.spawnCursor(database, take, frame, true);
+    }
+
+    /// THE ANCHOR PULLED A SHARE OF THE WAY TO A PLACE AND A YAW (the plan's MM10, "no drift": the character kept
+    /// beside a simulated body). To be called before a step, which has the legs reach for the virtual toes again.
+    ///   * THE BODY GOES ALONG, as one rigid move about the anchor: its pose, and the anchor's history. The next query
+    ///     finds the toes, the head and the past where they were, from the anchor.
+    ///   * THE PLAYER's INPUT STAYS, in the world, and the virtual control chasing it: a turned anchor sees the wanted
+    ///     trajectory turned the other way, and that is what brings the heading back.
+    ///   * THE VIRTUAL TOES stay or go along, as the pull says (`PulledToes`).
+    pub fn pullAnchor(controller: *Controller, pull: AnchorPull) void {
+        const is_a_share: bool = pull.share >= 0 and pull.share <= 1;
+        assertf(is_a_share, @src(), "pullAnchor: a share of {d}, from 0 to 1", .{pull.share});
+        const old_position: Vec = controller.anchor_position;
+        const new_position: Vec = old_position + overTheFloor(pull.position - old_position) * splat(pull.share);
+        const turned: f32 = wrapAngleRad(pull.yaw - controller.anchor_yaw) * pull.share;
+        const turn: Quat = quatFromYawYUp(turned);
+        controller.anchor_position = new_position;
+        controller.anchor_yaw = wrapAngleRad(controller.anchor_yaw + turned);
+        for (controller.global_positions, controller.global_rotations) |*position, *rotation| {
+            position.* = new_position + rotateAboutYUp(position.* - old_position, turned);
+            rotation.* = qmul(turn, rotation.*);
+        }
+        for (0..controller.history.count) |index| {
+            const past_position: *Vec = &controller.history.positions[controller.history.slotOf(index)];
+            past_position.* = new_position + rotateAboutYUp(past_position.* - old_position, turned);
+        }
+        if (pull.toes == .go_along) {
+            for (&controller.virtual_toes) |*toe| {
+                toe.position = new_position + rotateAboutYUp(toe.position - old_position, turned);
+                toe.free_position = new_position + rotateAboutYUp(toe.free_position - old_position, turned);
+            }
+        }
     }
 
     /// A CURSOR SPAWNED AT FRAME `frame` OF TAKE `take` (flomo's `SpawnBlendCursor`): every other cursor's target
@@ -3377,7 +3582,7 @@ pub const Controller = struct {
 
     /// THE QUERY's INPUTS, GATHERED FROM THE CONTROLLER (flomo's `ComputeMotionFeatures`; the plan's 7.1 - the
     /// database gathers the same from a take, `featureInputsOfFrame`), all in the anchor's frame:
-    ///   * the toes and the head from the last step's pose, before any IK;
+    ///   * the toes and the head from the last step's pose, before the leg IK, which does not move the head;
     ///   * the toes' velocities from the cursors' rows (F3);
     ///   * where the anchor stood `past_seconds` ago, from its history on the controller's own clock (F1);
     ///   * the trajectory planned toward `input`: at each future time, the velocity the virtual control would have,
@@ -3395,9 +3600,7 @@ pub const Controller = struct {
         const anchor_position: Vec = controller.anchor_position;
         const yaw: f32 = controller.anchor_yaw;
         var inputs: FeatureInputs = undefined;
-        for (&inputs.toe_positions, roles.legs) |*toe_position, leg| {
-            toe_position.* = rotateAboutYUp(controller.global_positions[leg.toe] - anchor_position, -yaw);
-        }
+        inputs.toe_positions = controller.toes_before_ik;
         inputs.toe_velocities = controller.toe_velocities;
         inputs.head_position = rotateAboutYUp(controller.global_positions[roles.head] - anchor_position, -yaw);
         const past_seconds: f64 = controller.clock_seconds - features.past_seconds;
@@ -3441,8 +3644,8 @@ pub const Controller = struct {
         return inputs;
     }
 
-    /// ONE STEP OF `dt` SECONDS (flomo's `ControlledCharacterUpdate`, its steps 1 to 8 and 12; the feet's, 9 to 11 and
-    /// 13, are MM5's), the player asking `input`. A step of no time does nothing.
+    /// ONE STEP OF `dt` SECONDS (flomo's `ControlledCharacterUpdate`, its 13 steps), the player asking `input`. A step
+    /// of no time does nothing. It allocates nothing, and the only clock it reads is the controller's own.
     pub fn step(
         controller: *Controller,
         database: *Database,
@@ -3588,14 +3791,16 @@ pub const Controller = struct {
         controller.shareWeights();
 
         // 5. SAMPLING, and 6. THE BLEND: each cursor's pose where it now stands, between two rows of its segment - each
-        // joint's rotation as two axes, the root's place, the toes' velocities - summed by its share; the root's motion
-        // it sampled summed the same way, but the yaw rate by the quicker shares. The summed rotations are made
-        // orthonormal for the blend's pose; none at all is no rotation.
+        // joint's rotation as two axes, the root's place, the toes' places, velocities and difference of speeds -
+        // summed by its share; the root's motion it sampled summed the same way, but the yaw rate by the quicker
+        // shares. The summed rotations are made orthonormal for the blend's pose; none at all is no rotation.
         @memset(controller.summed_rotations, @splat(0));
         var blended_root_position: Vec = splat(0);
         var blended_root_velocity: Vec = splat(0);
         var blended_yaw_rate: f32 = 0;
+        var blended_toe_positions: [2]Vec = .{ splat(0), splat(0) };
         var blended_toe_velocities: [2]Vec = .{ splat(0), splat(0) };
+        var blended_toe_speed_difference: f32 = 0;
         for (controller.cursors) |cursor| {
             if (!cursor.active) {
                 continue;
@@ -3615,11 +3820,16 @@ pub const Controller = struct {
             const root_column: usize = motion_column + segment_root_position_column;
             const root_position: Vec = lerp(rowVector(first, root_column), rowVector(second, root_column), share);
             blended_root_position += root_position * splat(weight);
-            for (&blended_toe_velocities, 0..) |*blended_toe_velocity, side| {
+            for (&blended_toe_positions, &blended_toe_velocities, 0..) |*summed_position, *summed_velocity, side| {
+                const place_column: usize = motion_column + segment_toe_positions_column + 3 * side;
+                const toe_position: Vec = lerp(rowVector(first, place_column), rowVector(second, place_column), share);
+                summed_position.* += toe_position * splat(weight);
                 const toe_column: usize = motion_column + segment_toe_velocities_column + 3 * side;
                 const toe_velocity: Vec = lerp(rowVector(first, toe_column), rowVector(second, toe_column), share);
-                blended_toe_velocity.* += toe_velocity * splat(weight);
+                summed_velocity.* += toe_velocity * splat(weight);
             }
+            const difference_column: usize = motion_column + segment_toe_speed_difference_column;
+            blended_toe_speed_difference += lerp(first[difference_column], second[difference_column], share) * weight;
             blended_root_velocity += cursor.root_velocity * splat(weight);
             blended_yaw_rate += cursor.yaw_rate * cursor.fast_normalised_weight;
         }
@@ -3631,9 +3841,14 @@ pub const Controller = struct {
         controller.toe_velocities = blended_toe_velocities;
 
         // 7. THE BLEND MODE: the blend as it is, or a pose dragged toward it - the rotations toward the summed ones,
-        // the root's place and velocity the same way, the yaw rate as blended unless dragged too.
+        // the root's place and velocity and the toes' free places the same way, the yaw rate as blended unless dragged
+        // too. A drag begins at the blend's own pose, and begins there again after a while of the basic mode.
         switch (blend.mode) {
             .basic => {
+                controller.drag_started = false;
+                for (&controller.virtual_toes, blended_toe_positions) |*toe, blended_toe_position| {
+                    toe.free_from_anchor = blended_toe_position;
+                }
                 for (controller.local_rotations, controller.blended_rotations) |*rotation, axes| {
                     rotation.* = fromTwoAxis(axes);
                 }
@@ -3647,11 +3862,17 @@ pub const Controller = struct {
                     controller.dragged_root_position = blended_root_position;
                     controller.dragged_root_velocity = blended_root_velocity;
                     controller.dragged_yaw_rate = blended_yaw_rate;
+                    for (&controller.virtual_toes, blended_toe_positions) |*toe, blended_toe_position| {
+                        toe.free_from_anchor = blended_toe_position;
+                    }
                     controller.drag_started = true;
                 }
                 const share: f32 = dragShare(dt, takes[0].preparation.lookahead_seconds);
                 for (controller.dragged_rotations, controller.summed_rotations) |*dragged, summed| {
                     dragged.* = lerpTwoAxis(dragged.*, summed, share);
+                }
+                for (&controller.virtual_toes, blended_toe_positions) |*toe, blended_toe_position| {
+                    toe.free_from_anchor = lerp(toe.free_from_anchor, blended_toe_position, share);
                 }
                 controller.dragged_root_position = lerp(controller.dragged_root_position, blended_root_position, share);
                 controller.dragged_root_velocity = if (blend.drag_root_velocity)
@@ -3673,8 +3894,7 @@ pub const Controller = struct {
         @memcpy(controller.local_positions[1..], skeleton.offsets[1..]);
 
         // 8. THE ROOT's MOTION: the anchor moved by the root's velocity, turned into the world by its yaw before it
-        // turns, then turned by the yaw rate; the pose's forward kinematics in the anchor's frame, put in the world
-        // where the anchor now stands.
+        // turns, then turned by the yaw rate; the pose's forward kinematics in the anchor's frame, and the toes there.
         const world_velocity: Vec = rotateAboutYUp(controller.root_velocity, controller.anchor_yaw);
         controller.anchor_position += world_velocity * splat(dt);
         controller.anchor_yaw = wrapAngleRad(controller.anchor_yaw + controller.yaw_rate * dt);
@@ -3685,9 +3905,52 @@ pub const Controller = struct {
             controller.global_positions,
             controller.global_rotations,
         );
-        const anchor_rotation: Quat = quatFromYawYUp(controller.anchor_yaw);
+        const legs: [2]LegJoints = takes[0].roles.legs;
+        for (&controller.toes_before_ik, legs) |*toe_before_ik, leg| {
+            toe_before_ik.* = controller.global_positions[leg.toe];
+        }
+
+        // 9 to 11. THE VIRTUAL TOES, in the world: put down at first where the blend has the toes, then moved after
+        // them (`moveVirtualToes`).
+        const anchor_position: Vec = controller.anchor_position;
+        const anchor_yaw: f32 = controller.anchor_yaw;
+        var toes_of_takes: ToesOfTakes = undefined;
+        toes_of_takes.speed_difference = blended_toe_speed_difference;
+        for (&controller.virtual_toes, 0..) |*toe, side| {
+            toe.free_position = anchor_position + rotateAboutYUp(toe.free_from_anchor, anchor_yaw);
+            toes_of_takes.velocities[side] = rotateAboutYUp(blended_toe_velocities[side], anchor_yaw);
+            const place_ahead: Vec = rotateAboutYUp(blended_toe_positions[side], anchor_yaw);
+            toes_of_takes.places_ahead[side] = anchor_position + place_ahead;
+        }
+        if (controller.virtual_toes_are_down) {
+            moveVirtualToes(&controller.virtual_toes, toes_of_takes, settings.feet, dt);
+        } else {
+            for (&controller.virtual_toes) |*toe| {
+                toe.position = toe.free_position;
+                toe.unlock_seconds_left = 0;
+            }
+            controller.virtual_toes_are_down = true;
+        }
+
+        // 13. THE LEG IK (before 12, which reads nothing of it): each leg reaches for its virtual toe, still in the
+        // anchor's frame, where `solveLegIk` poses the skeleton from its root. Then the pose is put in the world, where
+        // the anchor now stands.
+        if (settings.feet.leg_ik) {
+            const pose: SkeletonPose = .{
+                .parents = skeleton.parents,
+                .local_positions = controller.local_positions,
+                .local_rotations = controller.local_rotations,
+                .global_positions = controller.global_positions,
+                .global_rotations = controller.global_rotations,
+            };
+            for (legs, controller.virtual_toes) |leg, toe| {
+                const toe_from_anchor: Vec = rotateAboutYUp(toe.position - anchor_position, -anchor_yaw);
+                _ = solveLegIk(pose, leg, toe_from_anchor);
+            }
+        }
+        const anchor_rotation: Quat = quatFromYawYUp(anchor_yaw);
         for (controller.global_positions, controller.global_rotations) |*position, *rotation| {
-            position.* = controller.anchor_position + rotateAboutYUp(position.*, controller.anchor_yaw);
+            position.* = anchor_position + rotateAboutYUp(position.*, anchor_yaw);
             rotation.* = qmul(anchor_rotation, rotation.*);
         }
 
@@ -3705,6 +3968,9 @@ pub const Controller = struct {
 const walk_dump_bytes: []const u8 = @embedFile("tests/fixtures/motion_matching/flomo_walk1_subject2.mmdump");
 /// flomo's numbers for the aiming cut beside it (6 s of LAFAN1's aiming1_subject1: walking while aiming aside).
 const aiming_dump_bytes: []const u8 = @embedFile("tests/fixtures/motion_matching/flomo_aiming1_subject1_cut.mmdump");
+/// LAFAN1's walk1 by subject 5, its first 8 frames, on LAFAN1's own skeleton: each bone along x, stood up by the
+/// rotations (the fixtures' README). In centimetres and y up.
+const own_skeleton_bvh: []const u8 = @embedFile("tests/fixtures/motion_matching/walk1_subject5_cut.bvh");
 
 /// The name of the joint whose index is the 1 x 1 integer section `role`, from the dump's joint names.
 fn roleName(dump: FlomoDump, role: []const u8) ![]const u8 {
@@ -4894,17 +5160,22 @@ test "arms held out by a body that moves are motion, and stay searched: the run,
     try expectEqual(FrameRange{ .first = 0, .end = from_there.frame_count }, prepared.motion_frames);
 }
 
-test "a take of another skeleton is refused, and stays the caller's to free" {
+test "a take of another skeleton is refused, and stays the caller's to free: LAFAN1's own, beside Geno's walk" {
     const gpa: Allocator = testing_allocator;
     var database: Database = .{ .features = .{} };
     defer database.deinit(gpa);
     try testAddTake(gpa, &database, assets.walk_bvh.bytes());
     const rows_before: usize = database.rowCount();
-    var roled: RoledTake = try testRoledTakeOf(gpa, assets.two_feet_jump_bvh.bytes(), 1.0 / 0.0254);
+    var roled: RoledTake = try testRoledTakeOf(gpa, own_skeleton_bvh, 100);
     defer roled.deinit(gpa);
     var prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, .{});
-    defer prepared.deinit(gpa);
-    try expectError(error.OtherSkeleton, database.addTake(gpa, prepared));
+    const answer: Database.Error!void = database.addTake(gpa, prepared);
+    // a take let in would be the database's to free: this test must then fail, not free it twice
+    const is_the_callers: bool = isError(answer);
+    defer if (is_the_callers) {
+        prepared.deinit(gpa);
+    };
+    try expectError(error.OtherSkeleton, answer);
     try expectEqual(rows_before, database.rowCount());
     try expectEqual(@as(usize, 1), database.takes.items.len);
 }
@@ -5065,10 +5336,6 @@ test "takes of one skeleton read in one unit, whatever pose each begins in: the 
     // the cuts do begin in lower poses than the whole take: a unit read from the first pose would differ
     try expect(whole.character.prepared.head_positions[0][1] > lowest_head + 0.02);
 }
-
-/// LAFAN1's walk1 by subject 5, its first 8 frames, on LAFAN1's own skeleton: each bone along x, stood up by the
-/// rotations (the fixtures' README). In centimetres and y up.
-const own_skeleton_bvh: []const u8 = @embedFile("tests/fixtures/motion_matching/walk1_subject5_cut.bvh");
 
 /// A y-up BVH's text as the z-up BVH of the same motion, the caller's to free: every vector (x, y, z) become
 /// (x, -z, y), and every turn about y become one about z, about z one about -y. Channels are renamed and numbers
@@ -5737,7 +6004,12 @@ test "the controller plays the walk back exactly - one cursor, no lookahead: its
     const gpa: Allocator = testing_allocator;
     var database: Database = try testExactWalkDatabase(gpa);
     defer database.deinit(gpa);
-    var controller: Controller = try .init(gpa, &database, .{ .mode = .playback, .blend = .{ .mode = .basic } });
+    // the legs left as the take has them: the feet have their own tests, below
+    var controller: Controller = try .init(gpa, &database, .{
+        .mode = .playback,
+        .blend = .{ .mode = .basic },
+        .feet = .{ .leg_ik = false },
+    });
     defer controller.deinit(gpa);
     const prepared: PreparedTake = database.takes.items[0];
     var walk: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
@@ -5887,4 +6159,295 @@ test "dragging holds steady motion exactly toward a target the lookahead ahead (
     }
     try expect(offset < 0.07);
     try expect(offset > 0.02);
+}
+
+test "a blend dragged again after a while of the basic mode begins at the pose shown, not at the one it was left at" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkAndAimingDatabase(gpa);
+    defer database.deinit(gpa);
+    var controller: Controller = try .init(gpa, &database, .{ .feet = .{ .leg_ik = false } });
+    defer controller.deinit(gpa);
+    const rotations_before: []Quat = try gpa.alloc(Quat, controller.local_rotations.len);
+    defer gpa.free(rotations_before);
+    const walking: ControlInput = .{ .velocity = vec(0, 0, 1.2) };
+    for (0..180) |step_index| {
+        const is_basic: bool = step_index >= 60 and step_index < 120;
+        controller.settings.blend.mode = if (is_basic) .basic else .lookahead_dragging;
+        @memcpy(rotations_before, controller.local_rotations);
+        controller.step(&database, walking, 1.0 / 60.0);
+        const drags_again: bool = step_index == 120;
+        if (drags_again) {
+            var largest_turn: f32 = 0;
+            for (rotations_before, controller.local_rotations) |before, now| {
+                largest_turn = @max(largest_turn, angleBetween(before, now));
+            }
+            report.print("dragging begun again: a joint turns by {d:.3} rad at most in that step\n", .{largest_turn});
+            try expect(largest_turn < 0.2);
+        }
+    }
+}
+
+/// `position` as the anchor sees it.
+fn testFromAnchor(controller: *const Controller, position: Vec) Vec {
+    return rotateAboutYUp(position - controller.anchor_position, -controller.anchor_yaw);
+}
+
+test "the anchor pulled: the body goes along rigidly, the player's trajectory stays, the toes as the pull says" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkAndAimingDatabase(gpa);
+    defer database.deinit(gpa);
+    const input: ControlInput = .{ .velocity = vec(0.9, 0, 0.8), .aim_direction = vec(1, 0, 0) };
+    // a move over the floor alone, then with a turn, across the half turn where a yaw wraps
+    const PullCase = struct { turn_asked: f32, toes: PulledToes };
+    const cases = [_]PullCase{
+        .{ .turn_asked = 0, .toes = .stay },
+        .{ .turn_asked = 0.8, .toes = .stay },
+        .{ .turn_asked = 0.8, .toes = .go_along },
+    };
+    for (cases) |case| {
+        var controller: Controller = try .init(gpa, &database, .{});
+        defer controller.deinit(gpa);
+        for (0..150) |_| {
+            controller.step(&database, input, 1.0 / 60.0);
+        }
+        controller.pullAnchor(.{ .position = controller.anchor_position, .yaw = pi - 0.1, .share = 1 });
+        const before: FeatureInputs = controller.queryInputs(&database, input);
+        const position_before: Vec = controller.anchor_position;
+        const yaw_before: f32 = controller.anchor_yaw;
+        const toes_before: [2]VirtualToe = controller.virtual_toes;
+        var toes_from_anchor_before: [2]Vec = undefined;
+        for (&toes_from_anchor_before, toes_before) |*from_anchor, toe| {
+            from_anchor.* = testFromAnchor(&controller, toe.position);
+        }
+        const share: f32 = 0.25;
+        controller.pullAnchor(.{
+            .position = position_before + vec(2, 5, -1),
+            .yaw = yaw_before + case.turn_asked,
+            .share = share,
+            .toes = case.toes,
+        });
+        const after: FeatureInputs = controller.queryInputs(&database, input);
+
+        const moved: Vec = controller.anchor_position - position_before;
+        try expect(length3(moved - vec(0.5, 0, -0.25)) < 1.0e-5);
+        const turned: f32 = wrapAngleRad(controller.anchor_yaw - yaw_before);
+        try expect(@abs(turned - share * case.turn_asked) < 1.0e-5);
+        for (0..2) |side| {
+            try expect(length3(after.toe_positions[side] - before.toe_positions[side]) < 1.0e-5);
+            try expect(length3(after.toe_velocities[side] - before.toe_velocities[side]) < 1.0e-5);
+            const toe: VirtualToe = controller.virtual_toes[side];
+            switch (case.toes) {
+                .stay => try expectEqual(toes_before[side].position, toe.position),
+                .go_along => {
+                    const from_anchor: Vec = testFromAnchor(&controller, toe.position);
+                    try expect(length3(from_anchor - toes_from_anchor_before[side]) < 1.0e-5);
+                },
+            }
+        }
+        try expect(length3(after.head_position - before.head_position) < 1.0e-5);
+        try expect(length3(before.past_anchor_position) > 0.02);
+        try expect(length3(after.past_anchor_position - before.past_anchor_position) < 1.0e-5);
+        // what the player asks is the same in the world: from the anchor, turned the other way
+        const point_count: usize = database.features.future_count;
+        for (after.future_velocities[0..point_count], before.future_velocities[0..point_count]) |now, then| {
+            try expect(length3(now - rotateAboutYUp(then, -turned)) < 1.0e-5);
+        }
+    }
+}
+
+test "the virtual toes keep the difference of the takes' speeds: a toe too slow is hurried, a toe too fast slowed" {
+    const dt: f32 = 1.0 / 60.0;
+    // the left toe at 2 m/s in the takes and the right one still, but the left's free place goes at 1 m/s only: the
+    // left is hurried toward its place ahead, by the whole metre a second it lacks
+    var toes: [2]VirtualToe = @splat(.{});
+    toes[0].free_position = vec(0, 0.1, dt);
+    moveVirtualToes(&toes, .{
+        .velocities = .{ vec(0, 0, 2), splat(0) },
+        .places_ahead = .{ vec(0, 0.2, 0.2), splat(0) },
+        .speed_difference = 2,
+    }, .{}, dt);
+    try expect(length3(toes[0].position - vec(0, 0.1, 2 * dt)) < 1.0e-6);
+    try expect(length3(toes[1].position) < 1.0e-6);
+    // the left at 1 m/s in the takes, the right at 0.5, and the right's free place still: 0.5 m/s apart is asked. The
+    // left has two thirds of the speed and takes two thirds of the correction, slowed; the right one third, hurried
+    toes = @splat(.{});
+    toes[0].free_position = vec(0, 0, 1);
+    moveVirtualToes(&toes, .{
+        .velocities = .{ vec(0, 0, 1), vec(0, 0, 0.5) },
+        .places_ahead = .{ vec(0, 0, 2), vec(0, 0, 1) },
+        .speed_difference = 0.5,
+    }, .{ .timed_unlocking = false }, dt);
+    // an allowance of 1.1 at 0.5 m/s and 1.3 at 2: at 1 m/s a third of the way, eased - (1/3)^2 (3 - 2/3) = 7/27
+    const left_speed_alone: f32 = 1.1 + 0.2 * 7.0 / 27.0;
+    const too_much: f32 = left_speed_alone - 0.5;
+    try expect(@abs(toes[0].position[2] / dt - (left_speed_alone - too_much * 2.0 / 3.0)) < 1.0e-3);
+    try expect(@abs(toes[1].position[2] / dt - too_much / 3.0) < 1.0e-3);
+}
+
+test "virtual toes left behind catch up one at a time, each within its time, and only when they may" {
+    const dt: f32 = 1.0 / 60.0;
+    const standing: ToesOfTakes = .{
+        .velocities = @splat(splat(0)),
+        .places_ahead = @splat(splat(0)),
+        .speed_difference = 0,
+    };
+    const wanted: [2]Vec = .{ vec(0.1, 0, 0.5), vec(-0.1, 0, 0.6) };
+    var toes: [2]VirtualToe = @splat(.{});
+    toes[0].free_position = wanted[0];
+    toes[1].free_position = wanted[1];
+    var held: [2]VirtualToe = toes;
+    var arrived_at_step: [2]?usize = .{ null, null };
+    for (1..61) |step_number| {
+        moveVirtualToes(&toes, standing, .{}, dt);
+        moveVirtualToes(&held, standing, .{ .timed_unlocking = false }, dt);
+        const both_let_go: bool = toes[0].unlock_seconds_left > 0 and toes[1].unlock_seconds_left > 0;
+        try expect(!both_let_go);
+        for (toes, wanted, &arrived_at_step) |toe, place, *arrived| {
+            const is_there: bool = length3(toe.position - place) < 1.0e-6;
+            if (is_there and arrived.* == null) {
+                arrived.* = step_number;
+            }
+        }
+    }
+    // 0.35 s are 21 steps of a sixtieth, or 22 where the sum rounds
+    const left_step: usize = arrived_at_step[0] orelse return error.TestUnexpectedResult;
+    const right_step: usize = arrived_at_step[1] orelse return error.TestUnexpectedResult;
+    try expect(left_step >= 20 and left_step <= 22);
+    try expect(right_step >= left_step + 20 and right_step <= left_step + 22);
+    // they stand in the takes, and may not be let go: they stay
+    try expect(length3(held[0].position) < 1.0e-6 and length3(held[1].position) < 1.0e-6);
+}
+
+/// The page's own database: its starter takes (LAFAN1, on Geno), prepared as its job prepares them - the steady anchor,
+/// the aim the hips'.
+fn testStarterDatabase(gpa: Allocator) !Database {
+    var database: Database = .{ .features = .{} };
+    errdefer database.deinit(gpa);
+    const starters = [_][]const u8{
+        assets.starter_walk_from_3s.bytes(),
+        assets.starter_walk_from_45s.bytes(),
+        assets.starter_run_from_15s.bytes(),
+        assets.starter_run_from_120s.bytes(),
+    };
+    const preparation: TakePreparation = .{ .anchor = .steady(.hips), .aim_from = .hips };
+    for (starters) |bytes| {
+        var reading: DropReading = try readDrop(gpa, bytes, .{ .units = .auto, .preparation = preparation });
+        const is_a_character: bool = reading == .character;
+        if (!is_a_character) {
+            reading.deinit(gpa);
+            return error.NotACharacter;
+        }
+        const character: *DroppedCharacter = &reading.character;
+        character.roled.deinit(gpa);
+        database.addTake(gpa, character.prepared) catch |err| {
+            character.prepared.deinit(gpa);
+            return err;
+        };
+    }
+    return database;
+}
+
+/// The stick at `seconds` into half a minute of steering, three seconds each way: a stroll, a walk, a turn aside, a
+/// stop, back, a run aside, a run ahead, a stop, slantwise, a slow one aside - facing the way it goes, as the page
+/// asks.
+fn testSteeringInput(seconds: f32) ControlInput {
+    const velocities = [_]Vec{
+        vec(0, 0, 0.7),
+        vec(0, 0, 1.3),
+        vec(1.3, 0, 0),
+        splat(0),
+        vec(0, 0, -1.3),
+        vec(-2, 0, 0),
+        vec(0, 0, 2.7),
+        splat(0),
+        vec(-0.9, 0, 0.9),
+        vec(0.5, 0, 0),
+    };
+    const index: usize = @trunc(seconds / 3);
+    const velocity: Vec = velocities[index % velocities.len];
+    return .{ .velocity = velocity, .aim_direction = velocity };
+}
+
+test "a foot that stands in the takes stands in the world: half a minute of steering, with the leg IK and without" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testStarterDatabase(gpa);
+    defer database.deinit(gpa);
+    var controller: Controller = try .init(gpa, &database, .{});
+    defer controller.deinit(gpa);
+    const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+    const dt: f32 = 1.0 / 60.0;
+    // the speeds over the floor of a toe that stands in the takes (under 0.15 m/s there), added up over the steps in
+    // which it is not catching up: in the takes, in the pose before the leg IK, and in the pose shown
+    var speed_in_takes_sum: f32 = 0;
+    var speed_before_sum: f32 = 0;
+    var speed_shown_sum: f32 = 0;
+    var standing_steps: usize = 0;
+    var catch_ups: usize = 0;
+    var last_before: [2]Vec = undefined;
+    var last_shown: [2]Vec = undefined;
+    var was_catching_up: [2]bool = .{ false, false };
+    for (0..1800) |step_index| {
+        controller.step(&database, testSteeringInput(_f32(step_index) * dt), dt);
+        for (legs, controller.virtual_toes, 0..) |leg, toe, side| {
+            const from_anchor: Vec = rotateAboutYUp(controller.toes_before_ik[side], controller.anchor_yaw);
+            const before: Vec = controller.anchor_position + from_anchor;
+            const shown: Vec = controller.global_positions[leg.toe];
+            const is_catching_up: bool = toe.unlock_seconds_left > 0;
+            if (is_catching_up and !was_catching_up[side]) {
+                catch_ups += 1;
+            }
+            const speed_in_takes: f32 = length3(overTheFloor(controller.toe_velocities[side]));
+            const is_standing: bool = step_index > 0 and speed_in_takes < 0.15 and !is_catching_up;
+            if (is_standing) {
+                speed_in_takes_sum += speed_in_takes;
+                speed_before_sum += length3(overTheFloor(before - last_before[side])) / dt;
+                speed_shown_sum += length3(overTheFloor(shown - last_shown[side])) / dt;
+                standing_steps += 1;
+            }
+            was_catching_up[side] = is_catching_up;
+            last_before[side] = before;
+            last_shown[side] = shown;
+        }
+    }
+    const steps: f32 = @max(_f32(standing_steps), 1);
+    report.print("a standing toe: {d:.4} m/s in the takes, {d:.4} without the leg IK, {d:.4} with it ({d} steps)\n", .{
+        speed_in_takes_sum / steps,
+        speed_before_sum / steps,
+        speed_shown_sum / steps,
+        standing_steps,
+    });
+    report.print("toes left behind that had to catch up: {d} in half a minute\n", .{catch_ups});
+    try expect(standing_steps > 1000);
+    try expect(speed_before_sum / steps > 0.1);
+    try expect(speed_shown_sum / steps < 0.05);
+    try expect(catch_ups > 0 and catch_ups < 20);
+}
+
+test "the feet leave a take played back nearly as it is: a toe within 2 cm of the take's, and none let go" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testExactWalkDatabase(gpa);
+    defer database.deinit(gpa);
+    var controller: Controller = try .init(gpa, &database, .{ .mode = .playback, .blend = .{ .mode = .basic } });
+    defer controller.deinit(gpa);
+    const prepared: PreparedTake = database.takes.items[0];
+    const legs: [2]LegJoints = prepared.roles.legs;
+    controller.startAt(&database, 0, 100);
+    var gap_sum: f32 = 0;
+    var largest_gap: f32 = 0;
+    const step_count: usize = 900;
+    for (0..step_count) |_| {
+        controller.step(&database, .{}, prepared.frame_seconds);
+        for (legs, controller.virtual_toes, controller.toes_before_ik) |leg, toe, toe_before_ik| {
+            const as_the_take: Vec = controller.anchor_position + rotateAboutYUp(toe_before_ik, controller.anchor_yaw);
+            const gap: f32 = length3(controller.global_positions[leg.toe] - as_the_take);
+            gap_sum += gap;
+            largest_gap = @max(largest_gap, gap);
+            try expectEqual(@as(f32, 0), toe.unlock_seconds_left);
+        }
+    }
+    report.print("a take played back with the feet on: a toe {d:.4} m from the take's, {d:.4} at most\n", .{
+        gap_sum / _f32(2 * step_count),
+        largest_gap,
+    });
+    try expect(largest_gap < 0.02);
 }

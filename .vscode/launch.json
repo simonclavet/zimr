@@ -475,6 +475,17 @@
             "smartStep": true
         },
         {
+            "name": "Debug: cubyz",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:8080/cubyz/",
+            "webRoot": "${workspaceFolder}/zig-out/web",
+            "preLaunchTask": "zig: build cubyz",
+            "sourceMaps": true,
+            "userDataDir": true,
+            "smartStep": true
+        },
+        {
             "name": "Debug: damaged-helmet",
             "type": "chrome",
             "request": "launch",
@@ -4202,6 +4213,17 @@
                 "settings set target.use-fast-stepping false"
             ],
             "preLaunchTask": "zig: build cubicmap (windows)"
+        },
+        {
+            "name": "Debug: cubyz (windows)",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/zig-out/windows/cubyz.exe",
+            "cwd": "${workspaceFolder}",
+            "initCommands": [
+                "settings set target.use-fast-stepping false"
+            ],
+            "preLaunchTask": "zig: build cubyz (windows)"
         },
         {
             "name": "Debug: damaged-helmet (windows)",

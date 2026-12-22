@@ -5,7 +5,8 @@
 //! of that. This reads the rollouts in order until one is missing, keeps one frame in `step` (`--fps`, 30 by default),
 //! and stores every channel as a 16-bit step between that rollout's lowest and highest value of the channel - under a
 //! centimetre for a root that travels 300 m, a hundredth of a degree for an angle. The player
-//! (examples/flow_player/flow_player.zig) embeds the file and rebuilds each rollout's BVH data from it.
+//! (examples/flow_player/flow_player.zig) embeds the file, `flow_rollouts` in the asset table, and rebuilds each
+//! rollout's BVH data from it.
 //!
 //!     flow_pack --run=<run folder> --out=<file> [--fps=<frames a second>] [--most=<rollouts>]
 //!

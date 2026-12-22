@@ -5,7 +5,7 @@
 //!     (`pub const drawCircle = shapes2d.drawCircle;`) is FOLLOWED to the declaration it names - through files,
 //!     containers and aliases - and shown as that declaration, under the name `z.` gives it.
 //!   * `z.<namespace>`: for each module zimr.zig exports whole (`pub const ui = @import("ui.zig");`), every public
-//!     declaration in it.
+//!     declaration in it - and the same for a type its file is named after (`@import("canvas.zig").Canvas`).
 //! An entry is the first sentence of its doc comment and its declaration as one line of Zig: a function's
 //! signature, a type's kind (`struct`, `enum(u8)`), a constant's type. Each section is one `<code class="zig">`
 //! block, so docfmt highlights it with Zig's tokenizer like every other page. One of the doc pages: built on every
@@ -311,9 +311,28 @@ fn scopeEntries(files: *Files, scope: Scope) ![]const Entry {
     return entries.items;
 }
 
-/// What a `z.` export opens onto when it is a NAMESPACE: a whole module (`= @import("ui.zig")`), or a lowercase
-/// name for a container of declarations (`z.rng`, `z.waves`). Zig's own convention tells the two apart from a type:
-/// a namespace is named in lowercase, a type in TitleCase - and a type stays one line.
+/// Whether an export is the type its file is named after: `@import("bind_group_cache.zig").BindGroupCache`.
+fn isNamesakeOfItsFile(files: *Files, root: *Source, value: Index) bool {
+    if (root.ast.nodeTag(value) != .field_access) {
+        return false;
+    }
+    const module: Index, const name_token: Ast.TokenIndex = root.ast.nodeData(value).node_and_token;
+    const file: *Source = files.imported(root, module) orelse return false;
+    var rest_of_name: []const u8 = root.ast.tokenSlice(name_token);
+    var file_words = splitScalar(u8, std.fs.path.stem(file.path), '_');
+    while (file_words.next()) |word| {
+        if (!std.ascii.startsWithIgnoreCase(rest_of_name, word)) {
+            return false;
+        }
+        rest_of_name = rest_of_name[word.len..];
+    }
+    return rest_of_name.len == 0;
+}
+
+/// What a `z.` export opens onto when it has a SECTION of its own: a whole module (`= @import("ui.zig")`), a lowercase
+/// name for a container of declarations (`z.rng`, `z.waves`), or the type its file is named after (`z.Canvas`) - that
+/// file holds one thing, so it is listed as a module is. Zig's own convention tells a namespace from any other type:
+/// a namespace is named in lowercase, a type in TitleCase - and any other type stays one line.
 fn namespaceOf(files: *Files, root: *Source, node: Index, name: []const u8) ?Scope {
     const var_decl: Ast.full.VarDecl = root.ast.fullVarDecl(node) orelse return null;
     const value: Index = var_decl.ast.init_node.unwrap() orelse return null;
@@ -321,7 +340,7 @@ fn namespaceOf(files: *Files, root: *Source, node: Index, name: []const u8) ?Sco
         return .{ .source = file, .members = file.ast.rootDecls() };
     }
     const lowercase: bool = name[0] >= 'a' and name[0] <= 'z';
-    if (!lowercase) {
+    if (!lowercase and !isNamesakeOfItsFile(files, root, value)) {
         return null;
     }
     const scope: Scope = scopeOfExpr(files, root, value, 0) orelse return null;

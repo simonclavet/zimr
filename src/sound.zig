@@ -83,6 +83,9 @@ const codecs = @import("codecs.zig");
 const platform = @import("platform.zig");
 const contract = platform.contract;
 const types = @import("types.zig");
+/// The two sounds the tests here play (`test_assets` in build.zig) - the tests' alone: a program that reaches this
+/// file has no `assets` module, and needs none, since it compiles no `test` block.
+const assets = @import("assets");
 
 const Wave = types.Wave;
 const Sound = types.Sound;
@@ -7426,7 +7429,7 @@ pub const waves = struct {
     test "loadFromMemory + isValid + unload: WAV round trip" {
         const ta: Allocator = testing_allocator;
         var ws: AllocTable = .{};
-        const w: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        const w: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, w);
         try expect(isValid(w));
         try expectEqual(@as(u32, 11025), w.frameCount);
@@ -7469,7 +7472,7 @@ pub const waves = struct {
     test "copy: deep copy with independent ownership" {
         const ta: Allocator = testing_allocator;
         var ws: AllocTable = .{};
-        const orig: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        const orig: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, orig);
         const dup: Wave = try copy(&ws, ta, orig);
         defer unload(&ws, dup);
@@ -7485,7 +7488,7 @@ pub const waves = struct {
     test "crop: shrinks frame range" {
         const ta: Allocator = testing_allocator;
         var ws: AllocTable = .{};
-        var w: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        var w: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, w);
         try crop(&ws, ta, &w, 1000, 5000);
         try expectEqual(@as(u32, 4000), w.frameCount);
@@ -7495,7 +7498,7 @@ pub const waves = struct {
     test "crop: out-of-range bounds clamp to empty" {
         const ta: Allocator = testing_allocator;
         var ws: AllocTable = .{};
-        var w: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        var w: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, w);
         try crop(&ws, ta, &w, 100000, 200000);
         try expectEqual(@as(u32, 0), w.frameCount);
@@ -7507,7 +7510,7 @@ pub const waves = struct {
     test "format: 22050 mono 16-bit -> 44100 stereo 16-bit" {
         const ta: Allocator = testing_allocator;
         var ws: AllocTable = .{};
-        var w: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        var w: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, w);
         try format(&ws, ta, &w, 44100, 16, 2);
         try expectEqual(@as(u32, 44100), w.sampleRate);
@@ -7520,7 +7523,7 @@ pub const waves = struct {
     test "loadSamples / unloadSamples: f32 roundtrip" {
         const ta: Allocator = testing_allocator;
         var ws: AllocTable = .{};
-        const w: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        const w: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, w);
         const samples: []f32 = try loadSamples(ta, w);
         defer unloadSamples(ta, samples);
@@ -7534,7 +7537,7 @@ pub const waves = struct {
     test "filter chain: scale + normalize" {
         const ta: Allocator = testing_allocator;
         var ws: waves.AllocTable = .{};
-        var w: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        var w: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, w);
 
         // A simple in-place "halve" filter: build a new wave with
@@ -7580,7 +7583,7 @@ pub const waves = struct {
     test "exportToMemory: round-trip via decode" {
         const ta: Allocator = testing_allocator;
         var ws: AllocTable = .{};
-        const orig: Wave = try loadFromMemory(&ws, ta, ".wav", codecs.audio.wav.test_sine_wav);
+        const orig: Wave = try loadFromMemory(&ws, ta, ".wav", assets.test_sine_wav.bytes());
         defer unload(&ws, orig);
 
         const wav_bytes: []u8 = try exportToMemory(ta, orig);
@@ -9152,7 +9155,7 @@ pub const music = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
-        const track: Music = try loadTestMusic(&table, &output, &wave_table, codecs.audio.wav.test_sine_wav);
+        const track: Music = try loadTestMusic(&table, &output, &wave_table, assets.test_sine_wav.bytes());
         defer finishMusic(&table, track, &output);
         try expect(isValid(&table, track));
         try expect(isReady(&table, track));
@@ -9179,7 +9182,7 @@ pub const music = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
-        const track: Music = try loadTestMusic(&table, &output, &wave_table, codecs.audio.wav.test_sine_wav);
+        const track: Music = try loadTestMusic(&table, &output, &wave_table, assets.test_sine_wav.bytes());
         defer finishMusic(&table, track, &output);
         setLooping(&table, track, false);
         try expect(!isPlaying(&table, track));
@@ -9200,7 +9203,7 @@ pub const music = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
-        const track: Music = try loadTestMusic(&table, &output, &wave_table, codecs.audio.wav.test_sine_wav);
+        const track: Music = try loadTestMusic(&table, &output, &wave_table, assets.test_sine_wav.bytes());
         defer finishMusic(&table, track, &output);
         setLooping(&table, track, true);
         play(&table, track);
@@ -9219,7 +9222,7 @@ pub const music = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
-        const track: Music = try loadTestMusic(&table, &output, &wave_table, codecs.audio.wav.test_sine_wav);
+        const track: Music = try loadTestMusic(&table, &output, &wave_table, assets.test_sine_wav.bytes());
         defer finishMusic(&table, track, &output);
         setLooping(&table, track, false);
         play(&table, track);
@@ -9239,7 +9242,7 @@ pub const music = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
-        const track: Music = try loadTestMusic(&table, &output, &wave_table, codecs.audio.wav.test_sine_wav);
+        const track: Music = try loadTestMusic(&table, &output, &wave_table, assets.test_sine_wav.bytes());
         defer finishMusic(&table, track, &output);
         play(&table, track);
         seek(&table, track, 0.25);
@@ -9265,7 +9268,7 @@ pub const music = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
-        const track: Music = try loadTestMusic(&table, &output, &wave_table, codecs.audio.ogg.sample_ogg);
+        const track: Music = try loadTestMusic(&table, &output, &wave_table, assets.sample_ogg.bytes());
         defer finishMusic(&table, track, &output);
         try expect(isReady(&table, track));
         try expectEqual(@as(u32, 44100), track.stream.sampleRate);
@@ -9285,10 +9288,10 @@ pub const music = struct {
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
         // The sample cut at its first page of sound: three good headers, and no sound.
-        var probe: codecs.audio.vorbis.Decoder = try .init(testing_allocator, codecs.audio.ogg.sample_ogg);
+        var probe: codecs.audio.vorbis.Decoder = try .init(testing_allocator, assets.sample_ogg.bytes());
         const first_sound_page: usize = probe.first_sound_page_offset;
         probe.deinit();
-        const headers_only: []const u8 = codecs.audio.ogg.sample_ogg[0..first_sound_page];
+        const headers_only: []const u8 = assets.sample_ogg.bytes()[0..first_sound_page];
         const track: Music = try loadTestMusic(&table, &output, &wave_table, headers_only);
         defer finishMusic(&table, track, &output);
         // A length claimed, as a damaged file's last page may claim one: looping, its source would start over for
@@ -9306,7 +9309,7 @@ pub const music = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: MusicTable = .{};
-        const track: Music = try loadTestMusic(&table, &output, &wave_table, codecs.audio.wav.test_sine_wav);
+        const track: Music = try loadTestMusic(&table, &output, &wave_table, assets.test_sine_wav.bytes());
         defer finishMusic(&table, track, &output);
         setVolume(&table, track, 3);
         setPitch(&table, track, -1);
@@ -9475,7 +9478,7 @@ pub const analyser = struct {
         defer output.finish();
         var wave_table: waves.AllocTable = .{};
         var table: music.MusicTable = .{};
-        const sine_wav: []const u8 = codecs.audio.wav.test_sine_wav;
+        const sine_wav: []const u8 = assets.test_sine_wav.bytes();
         const track: Music = try music.loadTestMusic(&table, &output, &wave_table, sine_wav);
         defer music.finishMusic(&table, track, &output);
         music.play(&table, track);
@@ -9912,9 +9915,6 @@ pub const sounds = struct {
 
     // ---- Tests
 
-    /// The engine's test WAV: a short sine.
-    const test_wav: []const u8 = codecs.audio.wav.test_sine_wav;
-
     test "loadFromWave: an empty wave gives an empty sound" {
         var device: audio_device.AudioDeviceState = .{};
         var table: SoundTable = .{};
@@ -9931,6 +9931,7 @@ pub const sounds = struct {
         var device: audio_device.AudioDeviceState = .{};
         var wave_table: waves.AllocTable = .{};
         var table: SoundTable = .{};
+        const test_wav: []const u8 = assets.test_sine_wav.bytes();
         const wave: Wave = try waves.loadFromMemory(&wave_table, testing_allocator, ".wav", test_wav);
         defer waves.unload(&wave_table, wave);
         const sound: Sound = try loadFromWave(&table, &device, testing_allocator, wave);
@@ -9951,7 +9952,7 @@ pub const sounds = struct {
             &wave_table,
             testing_allocator,
             ".wav",
-            test_wav,
+            assets.test_sine_wav.bytes(),
         );
         defer unload(&table, sound);
         try expect(isReady(&table, sound));
@@ -9970,7 +9971,7 @@ pub const sounds = struct {
         var device: audio_device.AudioDeviceState = .{};
         var wave_table: waves.AllocTable = .{};
         var table: SoundTable = .{};
-        const ogg_bytes: []const u8 = codecs.audio.ogg.sample_ogg;
+        const ogg_bytes: []const u8 = assets.sample_ogg.bytes();
         const sound: Sound = try loadFromMemory(&table, &device, &wave_table, testing_allocator, ".ogg", ogg_bytes);
         defer unload(&table, sound);
         try expect(isReady(&table, sound));
@@ -10005,6 +10006,7 @@ pub const sounds = struct {
         var device: audio_device.AudioDeviceState = .{ .engine_mixer = &engine_mixer };
         var wave_table: waves.AllocTable = .{};
         var table: SoundTable = .{};
+        const test_wav: []const u8 = assets.test_sine_wav.bytes();
         const wave: Wave = try waves.loadFromMemory(&wave_table, testing_allocator, ".wav", test_wav);
         defer waves.unload(&wave_table, wave);
         const sound: Sound = try loadFromWave(&table, &device, testing_allocator, wave);
@@ -10032,6 +10034,7 @@ pub const sounds = struct {
         var device: audio_device.AudioDeviceState = .{ .engine_mixer = &engine_mixer };
         var wave_table: waves.AllocTable = .{};
         var table: SoundTable = .{};
+        const test_wav: []const u8 = assets.test_sine_wav.bytes();
         const wave: Wave = try waves.loadFromMemory(&wave_table, testing_allocator, ".wav", test_wav);
         defer waves.unload(&wave_table, wave);
         const sound: Sound = try loadFromWave(&table, &device, testing_allocator, wave);

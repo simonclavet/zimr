@@ -1,7 +1,7 @@
 # readmev2 - the landing page rebuilt around fifteen live demos - the plan (v1, Dec 20 2026)
 
 STATUS: DONE AND SWITCHED (Dec 21): the page this plan built is `src/web/readme.html`, and the one it replaced is
-`src/notes/archive/readme_v1.html`. Three ideas are left, each waiting for something (3.5). The journal (section 8) says
+`src/notes/archive/readme_v1.html`. Two ideas are left, each waiting for something (3.5). The journal (section 8) says
 how it went. Written under claude.md's "MAKE A PLAN" procedure
 (claude.md:146). Worked by the session "Delta Readme (main)", renamed "David Readme (main)", in `C:\dev\zimr` on
 main, under the leader (Leader Alex robot): git, `build.zig`, `tools/c2js.zig`, `tools/doc_gate.zig`,
@@ -320,6 +320,7 @@ Simon's word:
 | 10 | A fluid on the GPU | the fluid sim | `fluid_sort` | `examples/fluid_sort/sort_kernels.zig:320-377` (`density`, a kernel) | 190 |
 | 11 | A robot from MuJoCo's files | the robot | `quadruped` | `examples/quadruped/quadruped.zig:416-418` and its step | 190 |
 | 12 | Motion capture on a robot | mocap | `geno_dance` | `src/robot.zig`: `captureScale`, `buildPointSamples`, `solvePointCloud` | 190 |
+| 12b | Motion matching (Dec 22) | motion matching | `motion_matching` | `src/motion_matching.zig` (`Controller.step`) | 180 |
 | 13 | A network learns what you draw | neural network training | `zimrnum_fit` | `examples/zimrnum_fit/kernels.zig:126` (`trainSteps`) | 190 |
 | 14 | Noise flowing into a drawing | flow matching | `zimrnum_flow` | `examples/zimrnum_flow/exact.zig:79` (`answerAt`, the exact velocity) | 190 |
 | 15 | Sound | sound | `magic_isomorphic_keyboard` | its `:588` (the instrument) and a note struck | 170 |
@@ -438,7 +439,7 @@ on Dec 21, in place of `raytracer`: 3.1.)
 
 ### 3.5 Ideas for the best possible page (Dec 21) - "Do them all" (Simon, Dec 21)
 
-Thirteen ideas, asked for with 3.1's last amendment and agreed whole. Ten are in the page; three wait for something.
+Thirteen ideas, asked for with 3.1's last amendment and agreed whole. Eleven are in the page; two wait for something.
 
 | # | the idea | what it became |
 |---|---|---|
@@ -454,7 +455,7 @@ Thirteen ideas, asked for with 3.1's last amendment and agreed whole. Ten are in
 | 10 | What does not work yet | Six lines under Status. |
 | 11 | The contents beside the text | From 1,300 px up; `docfmt` makes the list from the page's own headings (`<!--docfmt:contents-->`), so no section can be forgotten in it. |
 | 12 | Speed, measured | What a page weighs is in, read off the live site: hello world 200,612 bytes of wasm and 153,549 of JavaScript, gzipped. WAITS for a quiet machine: the fluid's step, a physics step, a robot's step beside MuJoCo's (`zig build robot-bench`, `scripts/robot_bench_mujoco.py`), each number with its command. |
-| 13 | Motion matching | WAITS for its page (`motion_matching_plan.md`). |
+| 13 | Motion matching | IN THE PAGE since Dec 22, after "Motion capture on a robot" (the journal). |
 
 Looked at and left out: the workers' box running `rt_workers` instead (a path tracer whose tiles land as the workers
 finish - prettier, but Simon said to keep `four_ways`); `net_cursors` in a box (nothing moves until a friend joins and a
@@ -791,3 +792,13 @@ posted on the board first); the browser check posted on the board, since it runs
   and 24 pictures all there. FOUND: the plain install, and so `dist`, failed on main since the assets branch landed -
   build.zig still copied `assets/smiley.png`, moved to `assets/textures/`; the row follows it. The leader publishes, on
   Simon's word in his own chat.
+- **Dec 22, 09:25 - MOTION MATCHING, idea 13** (Simon, to the session "Bob motion matching": "Put motion matching demo
+  in the readme with a paragraph explaining it"): one section after "Motion capture on a robot", the paragraph, the
+  search in the controller's step as its code, `examples/motion_matching` as its demo. `tools/doc_sync.zig` reads
+  `src/motion_matching.zig` for this page too. doc-sync 406 lines, 0 drifted; doc-gate green. Written on zimr_bob.
+  Looked at in the preview pane, 1,009 and 375 px wide: the box starts, and steers by its keys and by a finger on its
+  stick. In a phone's box, 347 x 195 px, the demo's panel hid the character: it waits behind a button there now. Two of
+  David Readme's remarks are in the caption: a box hears no key before a click, and the captures' licence by its name.
+  OPEN, for every box: a key pressed in one is not kept from the page (`onKeyDown`, src/bridge.zig, never calls
+  preventDefault), so the down arrow may scroll the README while it turns the character. The pane's own keys scroll no
+  page at all, so this is read from the code, not seen.

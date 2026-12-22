@@ -150,6 +150,8 @@ const pairs = [_]Pair{
             "examples/fluid_sort/sort_kernels.zig",
             "examples/quadruped/quadruped.zig",
             "examples/geno_dance/geno_dance.zig",
+            // The controller motion_matching steers: the search in its step (`Controller.step`).
+            "src/motion_matching.zig",
             "examples/zimrnum_fit/kernels.zig",
             "examples/zimrnum_flow/exact.zig",
             "examples/magic_isomorphic_keyboard/magic_isomorphic_keyboard.zig",

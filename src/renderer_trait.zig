@@ -18,10 +18,10 @@ const raster = @import("raster.zig");
 const types = @import("types.zig");
 const requireGl = types.requireGl;
 
-/// The software rasteriser's adapter. Defined in `SwAdapter.zig` (which has no GL dependency) and
+/// The software rasteriser's adapter. Defined in `sw_adapter.zig` (which has no GL dependency) and
 /// re-exported here so scene code can name it beside this file's contract; the WebGPU side imports
 /// SwAdapter directly, keeping the WGPU build free of anything else here.
-pub const SwAdapter = @import("SwAdapter.zig");
+pub const SwAdapter = @import("sw_adapter.zig").SwAdapter;
 
 /// The blend recipes scene code asks for by name (alpha, additive, ...); each backend translates them
 /// to its own mechanism. Extend as needed - a backend errors or falls back on a mode it cannot do.
