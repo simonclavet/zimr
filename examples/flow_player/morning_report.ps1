@@ -7,14 +7,20 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File morning_report.ps1 -Runs <run folder>,<run folder> [-Most 24]
 #
-# Built and run from this branch's worktree (C:\dev\zimr_flow), as build_night_page.ps1 is. Run it with no trainer
+# Built and run in the tree this script is in, or in `-Worktree`'s, as build_night_page.ps1 is. Run it with no trainer
 # running: the page's build is a compile of the tool chain (-Jobs at once).
 param(
     [Parameter(Mandatory = $true)][string[]]$Runs,
-    [string]$Worktree = 'C:\dev\zimr_flow',
+    [string]$Worktree = '',
     [int]$Most = 24,
     [int]$Jobs = 4
 )
+
+# The tree this script is in, unless told of another. Not as the parameter's default: Windows PowerShell 5.1 leaves
+# $PSScriptRoot empty in a `param` block under -File.
+if ($Worktree -eq '') {
+    $Worktree = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+}
 
 $judge = Join-Path $Worktree 'zig-out\bin\flow_judge.exe'
 Push-Location $Worktree

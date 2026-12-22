@@ -6,8 +6,8 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build_night_page.ps1 -Run <run folder> [-Most 12] [-Jobs 4]
 #
-# BUILT IN THIS BRANCH's WORKTREE (C:\dev\zimr_flow, branch flow-player), never in the main checkout: the main
-# checkout may hold other sessions' work in progress, and an example builds only from a tree that passes the lint
+# BUILT IN THE TREE THIS SCRIPT IS IN, or in `-Worktree`'s: run it from an agent's own folder, never from the main
+# checkout, which may hold other sessions' work in progress - an example builds only from a tree that passes the lint
 # gate. RUN IT WITH NO TRAINER RUNNING: a cold build of the tool chain ran out of memory with 3.7 GB free (Dec 6), and
 # `-Jobs` bounds the compiles at once. Every step is said in <run folder>\page_log.txt. Native commands go through
 # cmd /c, so that PowerShell 5.1 does not take zig's progress on stderr for errors.
@@ -16,10 +16,16 @@
 # table's `flow_rollouts`): `git restore` it afterwards, before anything is committed or published.
 param(
     [Parameter(Mandatory = $true)][string]$Run,
-    [string]$Worktree = 'C:\dev\zimr_flow',
+    [string]$Worktree = '',
     [int]$Most = 24,
     [int]$Jobs = 4
 )
+
+# The tree this script is in, unless told of another. Not as the parameter's default: Windows PowerShell 5.1 leaves
+# $PSScriptRoot empty in a `param` block under -File.
+if ($Worktree -eq '') {
+    $Worktree = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+}
 
 $Run = (Resolve-Path $Run).Path
 $log = Join-Path $Run 'page_log.txt'
