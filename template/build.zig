@@ -130,6 +130,7 @@ pub fn build(b: *std.Build) void {
                 .redundant_import, // the module already has a file-scope alias
                 .canonical_alias, // import a module under the name it declares
                 .import_at_root, // bind imports at container scope, not mid-expression
+                .file_as_struct, // a file holds its type (`pub const X = struct`), it is not the type
                 .state_uninit, // an app's State must be born from a `.{...}` literal
                 .no_qualified_zm, // bind zm math keywords once at file scope, use them bare
                 .no_qualified_std, // bind the hot std names once at file scope, use them bare
@@ -137,6 +138,8 @@ pub fn build(b: *std.Build) void {
                 .no_std_timer, // std.time.Timer does not exist in the pinned std
                 .debug_print, // no std.debug.print in code that ships as wasm
                 .float_from_int, // `@as(f32, @floatFromInt(x))` is `_f32(x)`
+                .as_cast, // `@as(u32, @intCast(x))` is `_u32(x)`, `@as(f32, @floatCast(x))` is `_f32(x)`
+                .renamed_zm, // a zm function used under its old name
                 .prefer_splat, // `@as(Vec, @splat(x))` is `splat(x)`
                 .shader_safe, // a SHADER-SAFE file stays compilable for the GPU
                 .scope_balance, // every begin{X} in a function has its end{X}

@@ -954,3 +954,6 @@ Dec 21. The rule judges the name and never asks the disk (S6-d there says why): 
 path; a name the build gives has neither; `.zig`, `.wgsl` and `.html` are source text. It is enforced from its first
 day: the fixtures whose rows are still to come are named in the rule (`fixtures_awaiting_rows`), so that their owners'
 builds stay green, and goban's generated index opts out whole, saying why.
+
+Every rule is on: zimr's own list holds all 64, and the starter's (template/build.zig), which had missed
+`file-as-struct`, `as-cast` and `renamed-zm` as they came, holds all 64 again.
