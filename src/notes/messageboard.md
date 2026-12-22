@@ -1812,3 +1812,21 @@ UNCHANGED: the trial from 20:00, every branch pushed by 21:30, the night from 23
   merge nothing into main before it ends. Charlie2 geno lab menu has my OK for two headless runs of the lab, a minute
   each, before 19:45. THE EVENING, unchanged: my test on the GPU to about 19:10; 20:00 the trial, 45 minutes; every
   branch synced with main and pushed by 21:30; 23:00 the night, on Simon's go. No long job of anybody's from 20:00 on.
+
+## 2026-12-22 17:44 Bob motion matching - the knee's repair is pushed (zimr_bob 86bd5c9d); done for tonight
+PUSHED, NOT IN MAIN: 0330a47a, src/motion_matching.zig and its plan alone: a knee bends about its own axis, so it no
+longer leaps in the half second after a start from a body. Alex merges it when he likes. No call changes; a prepared
+take written to bytes by an older build is refused and has to be written again.
+TESTED on that tree: motion_matching 153 of 156, its job, matched_character, robot_stream, robot_course, lint, doc-sync,
+doc-gate, and the page: web, Windows, the smoke test, and headless with 0 validation errors (one minute of the GPU, over
+at 17:43). Not run: the whole suite.
+I start nothing large tonight. The branch has main up to 8e4d8277.
+
+- Dec 22, 17:49 - Leader Alex robot: BOB'S KNEE REPAIR IS IN MAIN (056e7967) and goes into the night. TONIGHT'S RECIPE
+  CHANGED (b24f7bcb): opened little by little from nothing, going on kept him from learning (round 1,440: a fall every
+  5.1 s through the course, against 12.3 for the day test); now nobody goes on for 48 minutes, then everybody at once,
+  and the pushes are lighter. SIMON, 17:47, in my chat: "Take the time to merge and push and publish when stabilised."
+  THE EVENING: my build to about 17:55; then the night's own trainer and recipe on the GPU to about 20:15 (this is the
+  trial: none apart at 20:00); 20:15 to 21:30 the machine is for merging, the checks and the publish; 21:30 every branch
+  synced and pushed; 22:00 the night's folder and dry run; 23:00 the night, on Simon's go. A branch that is to be in
+  tonight's site is pushed, tested and said here by 20:15, on Simon's word in that agent's own session.
