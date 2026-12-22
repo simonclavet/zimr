@@ -358,11 +358,12 @@ pub const SkeletonPose = struct {
     global_rotations: []Quat,
 };
 
-/// WHAT THE LEG IK DID with the line from the thigh joint to the ankle: the reach its clamp allowed it at most, and
-/// the reach it gave.
+/// WHAT THE LEG IK DID with the line from the thigh joint to the ankle: the reach its clamp allowed it at most, the
+/// reach it gave, and by how much that is short of the one wanted - how far the toe is from its target.
 pub const LegIkReach = struct {
     allowed: f32,
     given: f32,
+    short_by: f32,
 };
 
 /// THE SHORTEST TURN CARRYING DIRECTION `from` ONTO DIRECTION `to` (`zm.quatFromTo`), with the one case it has no
@@ -580,7 +581,7 @@ pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReac
         pose.global_positions,
         pose.global_rotations,
     );
-    return .{ .allowed = allowed, .given = reach_given };
+    return .{ .allowed = allowed, .given = reach_given, .short_by = reach_wanted - reach_given };
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -3253,17 +3254,30 @@ pub const BlendSettings = struct {
     cursor_count: usize = max_cursors,
 };
 
+/// WHAT A TOE DOES THAT IS LEFT TOO FAR BEHIND its place (`FeetSettings.unlock_distance`).
+pub const LeftBehind = enum {
+    /// It stays where it is held, as near as its leg reaches.
+    stays,
+    /// It slides there over the floor (flomo's `enableTimedUnlocking`).
+    slides,
+    /// It steps there (4.7): lifted as high as the distance asks, over its place before it comes down. It waits for the
+    /// other foot to be down - unless its own is in the air as it is, or its leg reaches it no more.
+    steps,
+};
+
 /// HOW A CONTROLLER KEEPS ITS FEET ON THE GROUND (MM5, the plan's H): flomo's choices, made settings; the defaults its
-/// config's (`flomo_config.json`).
+/// config's (`flomo_config.json`), but for the step.
 pub const FeetSettings = struct {
     /// The legs reach for the virtual toes (flomo's `enableFootIK`). Without it the pose is the blend's own, and its
     /// feet slide; the virtual toes go on being moved, so that the legs may take them up again at any step.
     leg_ik: bool = true,
     /// A virtual toe left more than `unlock_distance` behind, in metres over the floor, catches up within
     /// `unlock_seconds` - one foot at a time.
-    timed_unlocking: bool = true,
+    left_behind: LeftBehind = .steps,
     unlock_distance: f32 = 0.18,
     unlock_seconds: f32 = 0.35,
+    /// How high a step lifts the toe at the least, in metres: the sole has to clear the floor.
+    least_step_height: f32 = 0.04,
 };
 
 /// WHAT A CONTROLLER PLAYS (flomo's `AnimationMode`, without the networks').
@@ -3574,6 +3588,18 @@ const AnchorHistory = struct {
     }
 };
 
+/// A toe that goes faster than this over the floor, in m/s, is in the middle of a step: its foot is in the air.
+const stepping_toe_speed: f32 = 0.4;
+
+/// How high a step lifts a toe for each metre that it is left behind (`VirtualToe.stepOff`).
+const step_height_a_metre: f32 = 0.2;
+
+/// The last part of a step's time, in which the toe only comes down: it is over its place by then.
+const coming_down_share: f32 = 0.2;
+
+/// A leg that falls this much short of its toe, in metres, does not reach it any more.
+const out_of_reach_from: f32 = 0.02;
+
 /// A VIRTUAL TOE (flomo's `virtualToePos`): where a foot's toe is held in the world. It follows the place the blend has
 /// for the toe, but over the floor no faster than the takes move theirs: a foot that stands in the takes stands in the
 /// world, whatever the blend and the anchor do. The leg IK reaches for it.
@@ -3586,26 +3612,47 @@ pub const VirtualToe = struct {
     /// Catching up: how many seconds of it are left - none when the toe is not - and how far behind it began.
     unlock_seconds_left: f32 = 0,
     unlock_start_distance: f32 = 0,
+    /// It does so in a step, and how high that lifts it halfway; or it slides, and how high it was when it began to.
+    is_a_step: bool = false,
+    lift: f32 = 0,
+    /// By how much its leg fell short of it at the last step, in metres.
+    leg_short_by: f32 = 0,
 
-    /// THE TOE LET GO, wherever it is: from here on it may be no further behind its free place than a distance that
-    /// shrinks to nothing within `unlock_seconds`, slowly at both ends (`catchUp`).
+    /// THE TOE LET GO, wherever it is, to slide: from here on it may be no further behind its free place than a
+    /// distance that shrinks to nothing within `unlock_seconds`, slowly at both ends (`catchUp`). One that was in the
+    /// middle of a step comes down on the way.
     fn letGo(toe: *VirtualToe, unlock_seconds: f32) void {
         toe.unlock_seconds_left = unlock_seconds;
         toe.unlock_start_distance = length3(overTheFloor(toe.free_position - toe.position));
+        toe.is_a_step = false;
+        toe.lift = toe.position[1] - toe.free_position[1];
     }
 
-    /// A step of `dt` seconds of a toe that was let go. Once its time is up it is on its free place.
+    /// THE TOE LIFTED, to step to its free place instead.
+    fn stepOff(toe: *VirtualToe, settings: FeetSettings) void {
+        toe.letGo(settings.unlock_seconds);
+        toe.is_a_step = true;
+        toe.lift = @max(step_height_a_metre * toe.unlock_start_distance, settings.least_step_height);
+    }
+
+    /// A step of `dt` seconds of a toe that was let go. Once its time is up it is on its free place - or, if it
+    /// stepped there, where its foot came down: from when it is over its place, nothing pulls it there any more.
     fn catchUp(toe: *VirtualToe, unlock_seconds: f32, dt: f32) void {
+        const way_ends_at: f32 = if (toe.is_a_step) coming_down_share else 0;
+        const is_over_its_place: bool = toe.is_a_step and toe.unlock_seconds_left <= way_ends_at * unlock_seconds;
         toe.unlock_seconds_left = @max(toe.unlock_seconds_left - dt, 0);
         const has_time_left: bool = toe.unlock_seconds_left > 0;
-        const share_left: f32 = if (has_time_left) smootherStep01(toe.unlock_seconds_left / unlock_seconds) else 0;
+        const time_left: f32 = if (has_time_left) toe.unlock_seconds_left / unlock_seconds else 0;
+        const share_left: f32 = smootherStep01((time_left - way_ends_at) / (1 - way_ends_at));
         const furthest_behind: f32 = toe.unlock_start_distance * share_left;
         const way: Vec = overTheFloor(toe.free_position - toe.position);
         const distance_behind: f32 = length3(way);
-        if (distance_behind > furthest_behind) {
+        const is_pulled: bool = distance_behind > furthest_behind and !is_over_its_place;
+        if (is_pulled) {
             toe.position += way * splat(1 - furthest_behind / distance_behind);
         }
-        toe.position[1] = toe.free_position[1];
+        const lift_share: f32 = if (toe.is_a_step) smootherStep01(2 * @min(time_left, 1 - time_left)) else share_left;
+        toe.position[1] = toe.free_position[1] + toe.lift * lift_share;
     }
 };
 
@@ -3621,7 +3668,7 @@ const ToesOfTakes = struct {
 };
 
 /// THE VIRTUAL TOES MOVED FOR A STEP of `dt` seconds (flomo's steps 9 to 11; the plan's 2.4). Only their places over
-/// the floor are held: each toe's height is its free place's.
+/// the floor are held: each toe's height is its free place's, and what a step lifts it.
 fn moveVirtualToes(
     toes: *[2]VirtualToe,
     takes: ToesOfTakes,
@@ -3679,18 +3726,25 @@ fn moveVirtualToes(
     }
 
     // 11. CATCHING UP: a toe held too far behind its free place is let go, unless the other one is.
-    if (!settings.timed_unlocking) {
-        toes[0].unlock_seconds_left = 0;
-        toes[1].unlock_seconds_left = 0;
-        return;
-    }
     for (toes, 0..) |*toe, side| {
         const other: VirtualToe = toes[1 - side];
         const distance_behind: f32 = length3(overTheFloor(toe.free_position - toe.position));
-        const is_let_go: bool = toe.unlock_seconds_left == 0 and other.unlock_seconds_left == 0 and
+        const is_left_behind: bool = toe.unlock_seconds_left == 0 and other.unlock_seconds_left == 0 and
             distance_behind > settings.unlock_distance;
-        if (is_let_go) {
-            toe.letGo(settings.unlock_seconds);
+        if (is_left_behind) {
+            switch (settings.left_behind) {
+                .stays => {},
+                .slides => toe.letGo(settings.unlock_seconds),
+                .steps => {
+                    const is_in_the_air: bool = takes.speeds[side] > stepping_toe_speed;
+                    const other_is_down: bool = takes.speeds[1 - side] <= stepping_toe_speed;
+                    const is_out_of_reach: bool = toe.leg_short_by > out_of_reach_from;
+                    const may_step: bool = is_in_the_air or other_is_down or is_out_of_reach;
+                    if (may_step) {
+                        toe.stepOff(settings);
+                    }
+                },
+            }
         }
         const is_catching_up: bool = toe.unlock_seconds_left > 0;
         if (is_catching_up) {
@@ -3937,9 +3991,6 @@ const ClosingGap = struct {
         return closing.held_up_by;
     }
 };
-
-/// A body's toe that goes faster than this, in m/s, is in the middle of a step (`Controller.startFromBody`).
-const stepping_toe_speed: f32 = 0.4;
 
 /// THE CONTROLLER (the plan's 7.3; flomo's `ControlledCharacter`): a character driven over a database - its cursors,
 /// its pose and where it stands, the virtual control the stick steers, and the anchor's recent history. `step` does
@@ -4936,14 +4987,14 @@ pub const Controller = struct {
         if (ik_share > 0) {
             const pose: SkeletonPose = controller.poseToReachWith(skeleton);
             const is_the_reaching_leg: bool = ik_share == 1 and leg_gap_share == 0;
-            for (legs, controller.virtual_toes, controller.closing.legs) |leg, toe, leg_gaps| {
+            for (legs, &controller.virtual_toes, controller.closing.legs) |leg, *toe, leg_gaps| {
                 const leg_joints: [3]usize = .{ leg.thigh, leg.shin, leg.foot };
                 var own_rotations: [3]Quat = undefined;
                 for (&own_rotations, leg_joints) |*own_rotation, joint| {
                     own_rotation.* = controller.local_rotations[joint];
                 }
                 const toe_from_anchor: Vec = rotateAboutYUp(toe.position - anchor_position, -anchor_yaw);
-                _ = solveLegIk(pose, leg, toe_from_anchor);
+                toe.leg_short_by = solveLegIk(pose, leg, toe_from_anchor).short_by;
                 if (is_the_reaching_leg) {
                     continue;
                 }
@@ -5188,6 +5239,8 @@ test "the leg IK: a toe out of reach - the leg stops at its clamp, the pose's ex
     const thigh_to_ankle: f32 = length3(leg.global_positions[TestLeg.joints.foot] -
         leg.global_positions[TestLeg.joints.thigh]);
     try expect(@abs(thigh_to_ankle - reach.given) < 1.0e-4);
+    // the toe is as far from its target as the leg is short
+    try expect(@abs(length3(leg.global_positions[TestLeg.joints.toe] - toe_target) - reach.short_by) < 1.0e-4);
 }
 
 test "the leg IK: a straight leg, and a target at the hip itself, stay finite" {
@@ -9377,7 +9430,7 @@ test "the virtual toes keep the difference of the takes' speeds: a toe too slow 
         .speeds = .{ 1, 0.5 },
         .places_ahead = .{ vec(0, 0, 2), vec(0, 0, 1) },
         .speed_difference = 0.5,
-    }, .{ .timed_unlocking = false }, dt);
+    }, .{ .left_behind = .stays }, dt);
     // an allowance of 1.1 at 0.5 m/s and 1.3 at 2: at 1 m/s a third of the way, eased - (1/3)^2 (3 - 2/3) = 7/27
     const left_speed_alone: f32 = 1.1 + 0.2 * 7.0 / 27.0;
     const too_much: f32 = left_speed_alone - 0.5;
@@ -9434,7 +9487,7 @@ test "virtual toes left behind catch up one at a time, each within its time, and
     var arrived_at_step: [2]?usize = .{ null, null };
     for (1..61) |step_number| {
         moveVirtualToes(&toes, standing, .{}, dt);
-        moveVirtualToes(&held, standing, .{ .timed_unlocking = false }, dt);
+        moveVirtualToes(&held, standing, .{ .left_behind = .stays }, dt);
         const both_let_go: bool = toes[0].unlock_seconds_left > 0 and toes[1].unlock_seconds_left > 0;
         try expect(!both_let_go);
         for (toes, wanted, &arrived_at_step) |toe, place, *arrived| {
@@ -9451,6 +9504,94 @@ test "virtual toes left behind catch up one at a time, each within its time, and
     try expect(right_step >= left_step + 20 and right_step <= left_step + 22);
     // they stand in the takes, and may not be let go: they stay
     try expect(length3(held[0].position) < 1.0e-6 and length3(held[1].position) < 1.0e-6);
+}
+
+test "a toe left behind steps: up before it goes, over its place before it comes down, higher for a longer way (4.7)" {
+    const dt: f32 = 1.0 / 60.0;
+    const standing: ToesOfTakes = .{
+        .speeds = @splat(0),
+        .places_ahead = @splat(splat(0)),
+        .speed_difference = 0,
+    };
+    // 0.19 m behind asks for the least height, 0.5 m for a fifth of the way
+    for ([_]f32{ 0.19, 0.5 }, [_]f32{ 0.04, 0.1 }) |distance, height| {
+        const place: Vec = vec(distance, 0.02, 0);
+        var toes: [2]VirtualToe = @splat(.{});
+        toes[0].position[1] = place[1];
+        toes[0].free_position = place;
+        var highest: f32 = 0;
+        for (1..23) |step_number| {
+            // its place goes on as it comes down: the foot does not go after it, nor is it far enough for another step
+            const comes_down: bool = step_number > 17;
+            if (comes_down) {
+                toes[0].free_position = place + vec(0, 0, 0.05);
+            }
+            moveVirtualToes(&toes, standing, .{}, dt);
+            const lifted_by: f32 = toes[0].position[1] - place[1];
+            highest = @max(highest, lifted_by);
+            const way_gone: f32 = toes[0].position[0] / distance;
+            const is_on_its_way: bool = way_gone > 0.1 and way_gone < 1;
+            if (is_on_its_way) {
+                try expect(lifted_by > 0.25 * height);
+            }
+            const should_be_there: bool = step_number >= 17;
+            if (should_be_there) {
+                try expect(length3(overTheFloor(toes[0].position - place)) < 1.0e-6);
+            }
+            if (step_number == 17) {
+                try expect(lifted_by > 0.2 * height);
+            }
+        }
+        try expect(@abs(highest - height) < 0.02 * height);
+        try expectEqual(place[1], toes[0].position[1]);
+        try expectEqual(@as(f32, 0), toes[0].unlock_seconds_left);
+        try expect(length3(toes[1].position) == 0);
+    }
+}
+
+test "a toe that would step waits until the other foot is down, unless it is in the air or out of reach itself (4.7)" {
+    const dt: f32 = 1.0 / 60.0;
+    const Case = struct {
+        speed: f32,
+        others_speed: f32,
+        leg_short_by: f32 = 0,
+        steps_off: bool,
+    };
+    const cases = [_]Case{
+        .{ .speed = 0, .others_speed = 0, .steps_off = true },
+        .{ .speed = 0, .others_speed = 2, .steps_off = false },
+        .{ .speed = 2, .others_speed = 2, .steps_off = true },
+        .{ .speed = 0, .others_speed = 2, .leg_short_by = 0.01, .steps_off = false },
+        .{ .speed = 0, .others_speed = 2, .leg_short_by = 0.03, .steps_off = true },
+    };
+    for (cases) |case| {
+        // either foot
+        for (0..2) |side| {
+            const other: usize = 1 - side;
+            var takes: ToesOfTakes = .{
+                .speeds = undefined,
+                .places_ahead = @splat(splat(0)),
+                .speed_difference = 0,
+            };
+            takes.speeds[side] = case.speed;
+            takes.speeds[other] = case.others_speed;
+            var toes: [2]VirtualToe = @splat(.{});
+            toes[side].free_position = vec(0, 0, 0.4);
+            toes[side].leg_short_by = case.leg_short_by;
+            var sliding: [2]VirtualToe = toes;
+            moveVirtualToes(&toes, takes, .{}, dt);
+            const has_stepped_off: bool = toes[side].unlock_seconds_left > 0;
+            try expectEqual(case.steps_off, has_stepped_off);
+            // one that slides waits for nothing, and is not lifted
+            moveVirtualToes(&sliding, takes, .{ .left_behind = .slides }, dt);
+            try expect(sliding[side].unlock_seconds_left > 0);
+            try expectEqual(sliding[side].free_position[1], sliding[side].position[1]);
+            // the other one down, it goes
+            takes.speeds = @splat(0);
+            moveVirtualToes(&toes, takes, .{}, dt);
+            try expect(toes[side].unlock_seconds_left > 0 and toes[side].is_a_step);
+        }
+    }
 }
 
 /// The page's own database: its starter takes (LAFAN1, on Geno), prepared as `preparation` says - as its job does, with
@@ -9511,11 +9652,17 @@ const TestFeet = struct {
     before_ik_sum: f64 = 0,
     shown_sum: f64 = 0,
     standing_steps: usize = 0,
-    /// Its speed shown, summed over the steps in which it catches up too: a foot that slides then slides all the same.
+    /// Its speed shown, summed over the steps in which it catches up too - a foot that slides then slides all the
+    /// same - but not over those in which it is lifted.
     shown_or_catching_up_sum: f64 = 0,
     standing_or_catching_up_steps: usize = 0,
     /// How many times a toe left behind had to catch up.
     catch_ups: usize = 0,
+    /// SLIDING, WHATEVER THE TAKES DO: for how many seconds a toe within 3 cm of the floor went faster than 0.4 m/s,
+    /// as it is shown and in the takes, both toes' summed; and of how many.
+    seconds_sliding: f64 = 0,
+    seconds_sliding_in_takes: f64 = 0,
+    seconds: f64 = 0,
     has_a_last_step: bool = false,
     last_before_ik: [2]Vec = undefined,
     last_shown: [2]Vec = undefined,
@@ -9532,11 +9679,20 @@ const TestFeet = struct {
                 feet.catch_ups += 1;
             }
             const speed_in_takes: f32 = length3(overTheFloor(controller.toe_velocities[side]));
+            const speed_shown: f32 = length3(overTheFloor(shown - feet.last_shown[side])) / dt;
+            if (feet.has_a_last_step) {
+                const slides: bool = shown[1] < 0.03 and speed_shown > 0.4;
+                const slides_in_takes: bool = toe.free_position[1] < 0.03 and speed_in_takes > 0.4;
+                feet.seconds_sliding += if (slides) dt else 0;
+                feet.seconds_sliding_in_takes += if (slides_in_takes) dt else 0;
+            }
             const stands_in_the_takes: bool = feet.has_a_last_step and speed_in_takes < 0.15;
             if (stands_in_the_takes) {
-                const speed_shown: f32 = length3(overTheFloor(shown - feet.last_shown[side])) / dt;
-                feet.shown_or_catching_up_sum += speed_shown;
-                feet.standing_or_catching_up_steps += 1;
+                const is_lifted: bool = toe.position[1] - toe.free_position[1] > 0.01;
+                if (!is_lifted) {
+                    feet.shown_or_catching_up_sum += speed_shown;
+                    feet.standing_or_catching_up_steps += 1;
+                }
                 if (!is_catching_up) {
                     feet.in_takes_sum += speed_in_takes;
                     feet.before_ik_sum += length3(overTheFloor(before_ik - feet.last_before_ik[side])) / dt;
@@ -9549,6 +9705,7 @@ const TestFeet = struct {
             feet.last_shown[side] = shown;
         }
         feet.has_a_last_step = true;
+        feet.seconds += dt;
     }
 
     fn meanInTakes(feet: TestFeet) f32 {
@@ -9670,6 +9827,110 @@ const TestStick = struct {
     }
 };
 
+test "steered for 90 s, a foot that steps slides no more than the takes' own, and lifts only while one is down (4.7)" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testStarterDatabase(gpa, test_page_preparation);
+    defer database.deinit(gpa);
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+    const dt: f32 = 1.0 / 60.0;
+    var seconds_sliding: EnumArray(LeftBehind, f64) = .initFill(0);
+    var seconds_in_takes: f64 = 0;
+    var steps_begun: usize = 0;
+    var steps_out_of_reach: usize = 0;
+    for ([_]LeftBehind{ .slides, .steps }) |left_behind| {
+        var controller: Controller = try .init(gpa, &database, .{ .feet = .{ .left_behind = left_behind } });
+        defer controller.deinit(gpa);
+        var stick: TestStick = .{ .random_state = 12345 };
+        var feet: TestFeet = .{};
+        for (0..5400) |_| {
+            _ = stick.step(dt);
+            const toes_before: [2]VirtualToe = controller.virtual_toes;
+            controller.step(&database, &heap, stick.input, dt);
+            feet.note(controller, legs, dt);
+            for (controller.virtual_toes, toes_before, 0..) |toe, toe_before, side| {
+                const has_begun: bool = toe.unlock_seconds_left > 0 and toe_before.unlock_seconds_left == 0;
+                if (!has_begun) {
+                    continue;
+                }
+                try expectEqual(left_behind == .steps, toe.is_a_step);
+                steps_begun += if (toe.is_a_step) 1 else 0;
+                const own_speed: f32 = length3(overTheFloor(controller.toe_velocities[side]));
+                const others_speed: f32 = length3(overTheFloor(controller.toe_velocities[1 - side]));
+                const leaves_none_down: bool = own_speed < 0.4 and others_speed > 0.4;
+                if (toe.is_a_step and leaves_none_down) {
+                    try expect(toe_before.leg_short_by > out_of_reach_from);
+                    steps_out_of_reach += 1;
+                }
+            }
+        }
+        seconds_sliding.set(left_behind, 60 * feet.seconds_sliding / feet.seconds);
+        seconds_in_takes = 60 * feet.seconds_sliding_in_takes / feet.seconds;
+    }
+    report.print("a low toe over 0.4 m/s: {d:.2} s a minute sliding, {d:.2} stepping, {d:.2} in the takes\n", .{
+        seconds_sliding.get(.slides),
+        seconds_sliding.get(.steps),
+        seconds_in_takes,
+    });
+    report.print("{d} steps, {d} of them because the leg reached no further\n", .{ steps_begun, steps_out_of_reach });
+    try expect(steps_begun > 20);
+    try expect(steps_out_of_reach > 0 and steps_out_of_reach < steps_begun / 2);
+    try expect(seconds_sliding.get(.steps) < seconds_in_takes);
+    try expect(seconds_sliding.get(.steps) < 0.75 * seconds_sliding.get(.slides));
+}
+
+test "a stretch that begins in the middle of a step: the foot comes down on its way, and is not dropped (4.7)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    // steered until a foot is halfway through a step
+    var stick: TestStick = .{ .random_state = 12345 };
+    var halfway: ?usize = null;
+    for (0..3600) |_| {
+        _ = stick.step(dt);
+        controller.step(database, &bodies.heap, stick.input, dt);
+        for (controller.virtual_toes, 0..) |toe, side| {
+            const is_halfway: bool = toe.is_a_step and @abs(toe.unlock_seconds_left - 0.175) < 0.01;
+            if (is_halfway) {
+                halfway = side;
+            }
+        }
+        if (halfway != null) {
+            break;
+        }
+    }
+    const stepping: usize = halfway orelse return error.TestUnexpectedResult;
+    const toe_at_first: VirtualToe = controller.virtual_toes[stepping];
+    const lifted_at_first: f32 = toe_at_first.position[1] - toe_at_first.free_position[1];
+    try expect(lifted_at_first > 0.035);
+    controller.playStretch(database, .{
+        .take = TestBodyTakes.fall,
+        .first_frame = 30,
+        .last_frame = 200,
+        .at_the_end = .hold,
+    });
+    var lifted_before: f32 = lifted_at_first;
+    for (0..22) |_| {
+        controller.step(database, &bodies.heap, .{}, dt);
+        for (controller.virtual_toes, 0..) |toe, side| {
+            const lifted_now: f32 = toe.position[1] - toe.free_position[1];
+            if (side != stepping) {
+                try expect(@abs(lifted_now) < 1.0e-6);
+                continue;
+            }
+            const comes_down_by: f32 = lifted_before - lifted_now;
+            try expect(comes_down_by > -1.0e-6 and comes_down_by < 0.1 * lifted_at_first);
+            lifted_before = lifted_now;
+        }
+    }
+    try expect(@abs(lifted_before) < 1.0e-6);
+}
+
 /// HOW SHARPLY THE JOINTS TURN: each step's mean, over the joints, of how fast the speed they turn at changes (`note`),
 /// in rad/s2.
 const TestJointAccelerations = struct {
@@ -9750,6 +10011,8 @@ const CourseNumber = enum {
     toe_before_ik,
     toe_shown,
     toe_catching_up_too,
+    toe_sliding,
+    toe_sliding_in_takes,
     catch_ups,
     searches,
     found_where_it_stood,
@@ -9769,7 +10032,9 @@ const course_labels: EnumArray(CourseNumber, []const u8) = .init(.{
     .toe_in_takes = "a standing toe in the takes, m/s",
     .toe_before_ik = "a standing toe before the leg IK, m/s",
     .toe_shown = "a standing toe shown, m/s",
-    .toe_catching_up_too = "the same, its catching up counted too, m/s",
+    .toe_catching_up_too = "the same, its sliding to catch up counted, m/s",
+    .toe_sliding = "a low toe over 0.4 m/s, seconds a minute",
+    .toe_sliding_in_takes = "the same in the takes, seconds a minute",
     .catch_ups = "toes that had to catch up, a minute",
     .searches = "searches a minute",
     .found_where_it_stood = "searches that found where it stood, %",
@@ -9878,6 +10143,8 @@ fn testSteeredCourse(
         .toe_before_ik = feet.meanBeforeIk(),
         .toe_shown = feet.meanShown(),
         .toe_catching_up_too = feet.meanShownOrCatchingUp(),
+        .toe_sliding = _f32(60 * feet.seconds_sliding / feet.seconds),
+        .toe_sliding_in_takes = _f32(60 * feet.seconds_sliding_in_takes / feet.seconds),
         .catch_ups = _f32(_f64(feet.catch_ups) / minutes),
         .searches = _f32(_f64(searches) / minutes),
         .found_where_it_stood = _f32(100 * _f64(found_where_it_stood) / _f64(searches)),
@@ -10011,5 +10278,9 @@ test "bench: the page's takes steered at random, five minutes five times over, e
         var database: Database = try testStarterDatabase(gpa, preparation);
         defer database.deinit(gpa);
         try testReportCourses(gpa, @tagName(look_ahead), &database, .{});
+        if (look_ahead == test_page_preparation.look_ahead) {
+            const sliding: ControllerSettings = .{ .feet = .{ .left_behind = .slides } };
+            try testReportCourses(gpa, "a foot left behind slides", &database, sliding);
+        }
     }
 }

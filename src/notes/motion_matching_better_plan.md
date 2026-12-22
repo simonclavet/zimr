@@ -1,8 +1,7 @@
 # A better motion matching - the plan (v3, Dec 22 2026)
 
-STATUS: UNDER WAY since Dec 22, 11:12, on Simon's go for pieces 1 to 6 (D21). Built: 1 to 4 and 6; 5, the foot that
-steps, is next. The journal (section 10) says more. Pieces 7 to 10 and the decisions D22 to D26 wait for him, one
-question at a time.
+STATUS: PIECES 1 TO 6 ARE BUILT, on Dec 22, on Simon's go of 11:12 (D21). The journal (section 10) says more. Pieces 7
+to 10 and the decisions D22 to D26 wait for him, one question at a time.
 
 Simon, Dec 22: "Brainstorm and plan ways to make our motion matching system better. Synchronise with alex so we use it
 correctly in dynaflow+." Written by the session "Bob motion matching" after `motion_matching_plan.md` (the port, whose
@@ -185,10 +184,17 @@ EVERY IDEA, AND WHAT BECOMES OF IT
   before he lay down. THE FEET ARE THE CAPTURE's OWN: a toe that was held is let go as the stretch begins and brought
   to its place in 0.35 s, and the leg IK is eased out over the same time, and in again after the stretch (F32).
 
-4.7 THE FOOT THAT STEPS. Today a toe left 0.18 m behind slides after its place for 0.35 s. It will lift instead: along
-  an arc, as high as the distance asks and never under 4 cm - Geno's sole is a box, and has to clear the floor - landing
-  where the toe is expected at that moment, and never while the other foot is in the air. Same trigger, same time. Never
-  in a stretch: there the feet are the capture's own.
+4.7 THE FOOT THAT STEPS. A toe left 0.18 m behind slid after its place for 0.35 s. It lifts instead, in the same time:
+  along an arc, a fifth of the distance high and never under 4 cm - Geno's sole is a box, and has to clear the floor.
+  `FeetSettings.left_behind` has the slide too, and the page a switch. BUILT; a star marks what came out otherwise than
+  planned.
+    * It is over its place after four fifths of the time, and from there it only comes down. No landing is foretold.
+      Of the toes that stand in the takes and went after their place to the end, half came down at 0.3 m/s or more;
+    * it waits while the other foot is in the air, but only as long as its own leg reaches it: with the leg 2 cm short
+      the foot hangs in the air already, and waiting on would only have it hang longer. One that is in the air by its
+      own take's doing does not wait;
+    - never in a stretch: there the feet are the capture's own. One that begins in the middle of a step brings the foot
+      down on its way.
 
 4.8 THE START FROM A BODY, in two calls. The body is two poses a frame apart: the root's place and the joints' own
   turns, y up, Geno's joints in their file's order. BUILT; a star marks what came out otherwise than planned.
@@ -298,6 +304,20 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 15:40 to 16:30: PIECE 5 BUILT, the foot that steps (4.7), the last of the six. The bench has a new figure for
+  what an eye sees, whatever the takes do: for how long a toe within 3 cm of the floor goes faster than 0.4 m/s.
+
+                                                       slides    steps    in the takes
+      a low toe over 0.4 m/s, seconds a minute          10.6      6.6         7.7
+      a standing toe, its sliding counted, m/s         0.110     0.039       0.019
+      toes that had to catch up, a minute               29.7      28.0
+      the joints' acceleration, rad/s2                  20.0      20.1
+
+  What it costs: both toes are over 4.5 cm for 3.9 % of the time, where it was 2.5. The takes' own are 0.9 of it, a leg
+  too short for its toe 1.8 (1.6 before), and a step while the other foot is up 1.2. Waiting for the other foot whatever
+  the leg does was measured, and left a foot hanging more often (8.6 % of the time for 7.0). With the switch on
+  "slides" the bench is piece 6's to the last digit. 17 mutations, 16 red; the last showed a rule that did nothing, and
+  that is gone.
 - Dec 22, 15:20 to 15:40: THE FLOOR THROWS NOBODY UP (4.8). Alex found it on his limp bodies, one answer in 5,120: a
   shin that swung 4 cm through the floor for three frames took all of the body up with it, 76 mm in one frame. The floor
   now takes hold of him as fast as his root comes down and lets go as fast as that rises, and moves him at 0.5 m/s at
