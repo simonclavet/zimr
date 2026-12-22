@@ -125,9 +125,9 @@ const pairs = [_]Pair{
         },
     },
     .{
-        // The landing page's second version (src/notes/readmev2_plan.md, D5): each section's snippet is real code,
-        // from the example running beside it or the engine function it shows. One file per demo quoted.
-        .doc = "src/web/readmev2.html",
+        // The landing page (src/notes/readmev2_plan.md, D5): each section's snippet is real code, from the example
+        // running beside it or the engine function it shows. One file per demo quoted.
+        .doc = "src/web/readme.html",
         .srcs = &.{
             "examples/helmet_sw/helmet_sw.zig",
             // One Mandelbrot shader on the CPU, on the GPU and at comptime: its loop, and its three callers.

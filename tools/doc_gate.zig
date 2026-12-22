@@ -9,9 +9,8 @@
 //!      application code, not presentation.
 //!   4. No webfont fetched: a documentation page needs nothing from the network.
 //!   5. No id used twice in a page: an anchor two headings share sends every link to the first.
-//!   6. The landing pages reach every page: readme.html - and its second version, readmev2.html, while it is built
-//!      beside it - links every other published page but the other landing page, and no `.html` page that is not
-//!      published - so a new page cannot go unlisted, and a moved one cannot leave a dead link behind.
+//!   6. The landing page reaches every page: readme.html links every other published page, and no `.html` page that
+//!      is not published - so a new page cannot go unlisted, and a moved one cannot leave a dead link behind.
 //!   7. Every `<pre>` closes before the next one opens: a block left open makes the rest of the page one
 //!      preformatted block - its prose unwrapped, its headings and figures inside it.
 //!
@@ -44,10 +43,10 @@ const marker: []const u8 = "<!--docfmt:style-->";
 
 /// index.html's <script> is the gallery's manifest-driven filter and search -
 /// application code that happens to live in a page this gate covers.  Named
-/// here so the exception is visible rather than implied.  readmev2.html's is
+/// here so the exception is visible rather than implied.  readme.html's is
 /// its demo loader, Zig made JavaScript by c2js (src/web/demo_loader.zig),
 /// loaded from beside the page.
-const script_ok = [_][]const u8{ "index.html", "readmev2.html" };
+const script_ok = [_][]const u8{ "index.html", "readme.html" };
 
 fn scriptAllowed(path: []const u8) bool {
     for (script_ok) |name| {
@@ -84,9 +83,9 @@ fn pageOf(arg: []const u8) Page {
     return .{ .name = basename(arg), .path = arg };
 }
 
-/// The pages every other is reached from: the landing page, and its second version while it is built beside it
-/// (src/notes/readmev2_plan.md, D8) - which goes from this list when it becomes readme.html.
-const landing_pages = [_][]const u8{ "readme.html", "readmev2.html" };
+/// The pages every other is reached from: the landing page. A second one, while it is built beside the first, goes in
+/// this list too, as readme.html's second version did (src/notes/readmev2_plan.md, D8): neither has to link the other.
+const landing_pages = [_][]const u8{"readme.html"};
 
 /// Whether the page published as `name` is a landing page.
 fn isLandingPage(name: []const u8) bool {
@@ -354,13 +353,12 @@ test "doc_gate: the landing page's links - every page reached, none dangling" {
     try expectEqualStrings("notes/c.html", dangling[0]);
 }
 
-test "doc_gate: a landing page need not link the other landing page, but must link every other page" {
+test "doc_gate: a landing page need not link itself, but must link every other page" {
     const gpa: Allocator = testing_allocator;
     var arena: ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const published = [_]Page{
         pageOf("readme.html=src/web/readme.html"),
-        pageOf("readmev2.html=src/web/readmev2.html"),
         pageOf("a.html=src/a.html"),
         pageOf("b.html=src/b.html"),
     };

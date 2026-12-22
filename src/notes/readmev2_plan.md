@@ -1,8 +1,8 @@
 # readmev2 - the landing page rebuilt around fifteen live demos - the plan (v1, Dec 20 2026)
 
-STATUS: FINAL (Dec 20) - every decision in section 6 agreed one at a time, listed back, and agreed whole: "agree,
-final, and start working". P1 TO P4 DONE, in main (82d5bd1e: all fifteen demos); P5 under way - the switch written
-down under 2.9; the journal (section 8) says where it stands. Written under claude.md's "MAKE A PLAN" procedure
+STATUS: DONE AND SWITCHED (Dec 21): the page this plan built is `src/web/readme.html`, and the one it replaced is
+`src/notes/archive/readme_v1.html`. Three ideas are left, each waiting for something (3.5). The journal (section 8) says
+how it went. Written under claude.md's "MAKE A PLAN" procedure
 (claude.md:146). Worked by the session "Delta Readme (main)", renamed "David Readme (main)", in `C:\dev\zimr` on
 main, under the leader (Leader Alex robot): git, `build.zig`, `tools/c2js.zig`, `tools/doc_gate.zig`,
 `tools/doc_sync.zig` and any existing example only through it. `src/web/readme.html` stays untouched until Simon
@@ -270,6 +270,10 @@ The other way, considered: keep the old page published as `readme_v1.html`, link
 site, but two long descriptions to keep current, and the old one would drift.
 
 **AGREED (Simon, Dec 20): "Agree with D9".** The switch itself waits for his word that v2 is complete.
+
+**DONE (Simon, Dec 21, 20:48): "Make the new readme public now. Archive the old one".** Steps 1 to 5 below, and the old
+page to `src/notes/archive/readme_v1.html`, whole and unpublished. Step 6 is not needed: claude.md's rule for the readme
+is as true of the short page. Step 7's detail stays where it lists it, and in the archived page.
 
 **THE SWITCH, WRITTEN DOWN (P5, Dec 20)** - nothing of it done; each shared file on the leader's OK, the whole on
 Simon's word:
@@ -779,3 +783,6 @@ posted on the board first); the browser check posted on the board, since it runs
 - **Dec 21, 20:46 - "How it is made" taken out** (Simon: "No need to discuss how it is made. My hand written paragraph
   is enough"): his introduction says it. In main since 6ac790d1: everything before this line. The page is ready to be
   published, on his word in the leader's chat; 3.5's three waiting ideas come after.
+- **Dec 21, 20:51 - THE SWITCH** (Simon: "Make the new readme public now. Archive the old one"): `readme.html` is the new
+  page, the old one is in the archive, both byte for byte, and build.zig, doc_gate, doc_sync and the loader name one
+  landing page again. No page linked an anchor of the old one. The leader publishes, on Simon's word in his own chat.

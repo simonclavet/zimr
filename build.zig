@@ -2227,7 +2227,7 @@ fn buildWorkerJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
 ///
 ///     src/web/demo_loader.zig --(build-obj -ofmt=c)--> .c --(c2js --start-on-load)--> demo_loader.js
 ///
-/// readmev2.html loads it from beside itself (`<script src="demo_loader.js" defer>`); `--start-on-load` ends it with
+/// readme.html loads it from beside itself (`<script src="demo_loader.js" defer>`); `--start-on-load` ends it with
 /// a call of its `start()` once the page's document has been read. What it does is the file's own doc.
 fn demoLoaderJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     const to_c: *Run = b.addSystemCommand(&.{
@@ -7680,12 +7680,14 @@ pub fn build(b: *std.Build) void {
     );
     doc_gate_step.dependOn(&doc_gate_run.step);
 
-    // Non-HTML static content: copied verbatim.
+    // Static content that is no doc page: copied verbatim.
     inline for (.{
         // manifest.json drives the gallery's filter/star/description UI.
         .{ "src/web/manifest.json", "manifest.json" },
+        // The readme's address for the two days it was built beside the old one: it leads to readme.html.
+        .{ "src/web/readmev2.html", "readmev2.html" },
         // Runtime assets fetched by examples via `f.loader.loadFileData`.
-        .{ "assets/smiley.png", "assets/smiley.png" },
+        .{ "assets/textures/smiley.png", "assets/smiley.png" },
     }) |pair| {
         const inst: *InstallFile = b.addInstallFileWithDir(b.path(pair[0]), web_install, pair[1]);
         b.getInstallStep().dependOn(&inst.step);
@@ -7730,11 +7732,9 @@ pub fn build(b: *std.Build) void {
         // on the left, the selected web/<name>/ running in a frame beside it;
         // index.html#<name> links straight to one).
         .{ .source = b.path("src/web/index.html"), .name = "index.html" },
-        // The project landing page, with the launcher running live in an iframe.
+        // The project landing page: live demos between the sections, started and stopped as the reader scrolls by
+        // `demo_loader.js` (`demoLoaderJs`). Its plan: src/notes/readmev2_plan.md.
         .{ .source = b.path("src/web/readme.html"), .name = "readme.html" },
-        // Its second version, built beside it until Simon switches (src/notes/readmev2_plan.md): live demos between
-        // the sections, started and stopped as the reader scrolls by `demo_loader.js` (`demoLoaderJs`).
-        .{ .source = b.path("src/web/readmev2.html"), .name = "readmev2.html" },
         .{ .source = cheatsheet_html, .name = "cheatsheet.html" },
         // The from-scratch graphics tutorial readme.html links to.
         .{ .source = b.path("src/web/tutorial.html"), .name = "tutorial.html" },
@@ -7771,7 +7771,8 @@ pub fn build(b: *std.Build) void {
         doc_gate_run.addPrefixedFileArg(b.fmt("{s}=", .{page.name}), page.source);
         const fmt_run: *Run = b.addRunArtifact(docfmt_exe);
         fmt_run.setStdIn(.{ .lazy_path = page.source });
-        if (eql(u8, page.name, "readmev2.html")) {
+        const is_landing_page: bool = eql(u8, page.name, "readme.html");
+        if (is_landing_page) {
             // What the build makes of one function, `escape`, for the page to show beside it: the WGSL of the kernel
             // that calls it, and the JavaScript c2js writes.
             const escape_kernel: LazyPath = b.path("examples/four_ways/escape_kernel.zig");
@@ -7786,7 +7787,6 @@ pub fn build(b: *std.Build) void {
         const inst_smoke: *InstallFile = b.addInstallFileWithDir(page_out, smoke_install, page.name);
         smoke_install_step.dependOn(&inst_smoke.step);
         doc_pages_step.dependOn(&inst.step);
-        const is_landing_page: bool = eql(u8, page.name, "readme.html") or eql(u8, page.name, "readmev2.html");
         if (is_landing_page) {
             // Standalone step so you can regenerate just the landing page
             // without triggering the full install graph (shader pipeline, lint,
@@ -7798,13 +7798,13 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // readmev2.html's demo loader, installed beside it: Zig made JavaScript by c2js (`demoLoaderJs`).
+    // readme.html's demo loader, installed beside it: Zig made JavaScript by c2js (`demoLoaderJs`).
     const demo_loader_js: LazyPath = demoLoaderJs(b, c2js_exe);
     const demo_loader_install: *InstallFile = b.addInstallFileWithDir(demo_loader_js, web_install, "demo_loader.js");
     b.getInstallStep().dependOn(&demo_loader_install.step);
     readme_step.dependOn(&demo_loader_install.step);
     doc_pages_step.dependOn(&demo_loader_install.step);
-    // Two pictures zimr draws of itself: the import graph in layers (`zig build dag-png`), which readmev2.html's map
+    // Two pictures zimr draws of itself: the import graph in layers (`zig build dag-png`), which readme.html's map
     // links, and the one a link to the page shows in a chat (`zig build share-card`).
     for ([_][]const u8{ "dag.png", "share_card.png" }) |picture| {
         const picture_source: LazyPath = b.path(b.fmt("src/notes/{s}", .{picture}));
@@ -10332,7 +10332,7 @@ pub fn build(b: *std.Build) void {
     audio_page_test_run.addArtifactArg(audio_test_exe);
     audio_page_test_step.dependOn(&audio_page_test_run.step);
 
-    // THE LANDING PAGE'S DEMO LOADER, run in Node as readmev2.html loads it (`demoLoaderJs`) against stand-ins for the
+    // THE LANDING PAGE'S DEMO LOADER, run in Node as readme.html loads it (`demoLoaderJs`) against stand-ins for the
     // document, its observers and its timers: a demo starts once the page holds still, never more than the most run
     // at once, and the room goes by the loader's rule. See `tools/c2js_cases/demo_loader_test.cjs`.
     const demo_loader_test_step: *Step = steps.check(
