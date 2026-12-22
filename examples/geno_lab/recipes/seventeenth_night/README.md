@@ -56,8 +56,10 @@ A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed 
 at the hips has fallen, though his feet are under him: his head below 0.8 of a stander's height for a second while
 motion matching's is up (the column `bent`). Following, the column `strayed` counts those who had already lost their
 place, half a metre and more, a second before they fell: they fell for having strayed, not for want of balance.
-LED (the way `led`) is following a leader who waits for him, as the lab's does: how he will be used. The bars are set
-on `following`, whose leader does not wait.
+THREE LEADERS. `following`: motion matching goes on without him, and the bars are set on it. `led`: it waits for him,
+pulled to him over half a second, as the lab's does today. `answered`: it begins again from his body whenever he is half
+a metre off, asked the same, as training's does; the column `answers` counts how often. Half a metre is as far off as he
+is ever trained: behind the first leader, what happens beyond it is nothing he has met.
 
 ## Read
 

@@ -6269,8 +6269,12 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
         asked.* = try arena.alloc(CharacterInput, frame_count);
         robot_course.Stick.wild.askInto(@intCast(character), 6, asked.*);
     }
+    // What a leader who begins again from him goes on with: motion matching on the repository's captures.
+    const leaders: *robot_stream.TestStage = try .init(testing_allocator);
+    defer leaders.deinit(testing_allocator);
     const minutes: robot_course.Minutes = .{
         .gpa = arena,
+        .stage = &leaders.stage,
         .stick = .wild,
         .clips = &clips,
         .pointers = &pointers,
@@ -6345,7 +6349,8 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
             const kept: usize = if (way == .alone) whole_minute - 1 else fell_at + 1;
             try expectEqual(kept, recorded.moment_count);
             // Motion matching's bodies are its own frame's, and what was asked is asked there.
-            if (way != .led) {
+            const is_the_minutes_own: bool = way == .following or way == .alone;
+            if (is_the_minutes_own) {
                 const frame: usize = robot_stream.SlotShape.present + decide_every * (fell_at + 1);
                 const root: Vec = recorded.matched[fell_at * body_count + fleet.root];
                 const place: []const f32 = clip.targets[frame * clip.nq ..][0..3];
@@ -6354,6 +6359,30 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
             }
         }
         try expectEqual(by_one.fell, fell);
+
+        // A leader begins again from him whenever he is half a metre off, and is where he is a decision later; nobody
+        // else does. The moment he bends over in is the last, and answered by nobody. Untrained, he falls before he is
+        // half a metre off, most times.
+        if (way == .answered) {
+            var times_off: u32 = 0;
+            for (recording.characters) |recorded| {
+                var was_off: bool = false;
+                for (0..recorded.moment_count) |moment| {
+                    const root: usize = moment * body_count + fleet.root;
+                    const apart: Vec = recorded.own[root] - recorded.matched[root];
+                    const metres_apart: f32 = length3(vec(apart[0], apart[1], 0));
+                    if (was_off) {
+                        try expect(metres_apart < 0.005);
+                    }
+                    was_off = metres_apart > 0.5;
+                    times_off += @intFromBool(was_off);
+                }
+            }
+            try expect(times_off > 0);
+            try expect(by_one.answers <= times_off and by_one.answers >= times_off - by_one.bent);
+        } else {
+            try expectEqual(@as(u32, 0), by_one.answers);
+        }
     }
     // A leader who waits for him is nearer than one who goes on.
     try expect(readings.get(.led).root_apart.median() < 0.8 * readings.get(.following).root_apart.median());

@@ -1846,11 +1846,11 @@ test "robot_stream: a take's lifts are never under what a frame needs, change sl
 
 /// Geno, and the repository's own captures as his motions: a walk and a run, one visit to the floor - down on his back
 /// and up again - and five seconds of a dance.
-const TestStage = struct {
+pub const TestStage = struct {
     imported: robot_mjcf.Imported,
     stage: GenoMotions,
 
-    fn init(gpa: Allocator) !*TestStage {
+    pub fn init(gpa: Allocator) !*TestStage {
         const made: *TestStage = try gpa.create(TestStage);
         errdefer gpa.destroy(made);
         made.* = .{ .imported = undefined, .stage = undefined };
@@ -1874,7 +1874,7 @@ const TestStage = struct {
         return made;
     }
 
-    fn deinit(made: *TestStage, gpa: Allocator) void {
+    pub fn deinit(made: *TestStage, gpa: Allocator) void {
         made.stage.deinit();
         made.imported.deinit();
         gpa.destroy(made);
