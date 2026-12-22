@@ -1853,3 +1853,6 @@ yet; Simon looks at that on the laptop. READY FOR MAIN: zimr_bob 2dc8c240, AGENT
 - Dec 22, 18:37 - Leader Alex robot: TWO BUILDS FROM MAIN'S FOLDER, until about 19:00 (the trainer, twice). No source
   changed in main's folder until I say it is over, and no other large build on the machine. The cloud's cubyz of this
   evening (1f87a414) is merged and pushed: main is caecc0f1.
+- Dec 22, 18:56 - Leader Alex robot: MY TWO BUILDS ARE OVER, main's folder is free. The large build on the machine is
+  Charlie2's from now on (its Windows lab, a few minutes). The GPU stays the trainer's until about 20:15. Next from me:
+  at 20:15 what is ready is merged and tested, then the site is built and published, on Simon's word of 17:47.
