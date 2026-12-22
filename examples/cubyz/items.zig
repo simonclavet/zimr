@@ -205,6 +205,20 @@ pub const BuiltInItems = struct {
     scree_gravel: ItemId = 0,
     river_pebbles: ItemId = 0,
     wild_berries: ItemId = 0,
+    firewood_twig: ItemId = 0,
+    firewood_branch: ItemId = 0,
+    firewood_log: ItemId = 0,
+    river_stone: ItemId = 0,
+    matches: ItemId = 0,
+    bow_drill: ItemId = 0,
+    trail_flag: ItemId = 0,
+    brass_compass: ItemId = 0,
+    plant_fiber: ItemId = 0,
+    raw_rabbit: ItemId = 0,
+    cooked_rabbit: ItemId = 0,
+    raw_trout: ItemId = 0,
+    cooked_trout: ItemId = 0,
+    charred_meat: ItemId = 0,
 };
 
 /// Explicit owner of every item definition and its heap-duplicated string names.
@@ -416,6 +430,76 @@ pub const ItemRegistry = struct {
             .display_name = "Wild Berries",
             .max_stack_size = 32,
         });
+        self.built_ins.firewood_twig = try self.registerItem(.{
+            .id = "cubyz:firewood_twig",
+            .display_name = "Dry Twig",
+            .max_stack_size = 32,
+        });
+        self.built_ins.firewood_branch = try self.registerItem(.{
+            .id = "cubyz:firewood_branch",
+            .display_name = "Medium Branch",
+            .max_stack_size = 16,
+        });
+        self.built_ins.firewood_log = try self.registerItem(.{
+            .id = "cubyz:firewood_log",
+            .display_name = "Thick Log",
+            .max_stack_size = 8,
+        });
+        self.built_ins.river_stone = try self.registerItem(.{
+            .id = "cubyz:river_stone",
+            .display_name = "River Stone",
+            .max_stack_size = 24,
+        });
+        self.built_ins.matches = try self.registerItem(.{
+            .id = "cubyz:matches",
+            .display_name = "Matches",
+            .max_stack_size = 64,
+        });
+        self.built_ins.bow_drill = try self.registerItem(.{
+            .id = "cubyz:bow_drill",
+            .display_name = "Bow Drill",
+            .max_stack_size = 1,
+        });
+        self.built_ins.trail_flag = try self.registerItem(.{
+            .id = "cubyz:trail_flag",
+            .display_name = "Trail Flag",
+            .max_stack_size = 32,
+        });
+        self.built_ins.brass_compass = try self.registerItem(.{
+            .id = "cubyz:brass_compass",
+            .display_name = "Brass Compass",
+            .max_stack_size = 1,
+        });
+        self.built_ins.plant_fiber = try self.registerItem(.{
+            .id = "cubyz:plant_fiber",
+            .display_name = "Plant Fiber",
+            .max_stack_size = 64,
+        });
+        self.built_ins.raw_rabbit = try self.registerItem(.{
+            .id = "cubyz:raw_rabbit",
+            .display_name = "Raw Rabbit",
+            .max_stack_size = 16,
+        });
+        self.built_ins.cooked_rabbit = try self.registerItem(.{
+            .id = "cubyz:cooked_rabbit",
+            .display_name = "Cooked Rabbit",
+            .max_stack_size = 16,
+        });
+        self.built_ins.raw_trout = try self.registerItem(.{
+            .id = "cubyz:raw_trout",
+            .display_name = "Raw Brook Trout",
+            .max_stack_size = 16,
+        });
+        self.built_ins.cooked_trout = try self.registerItem(.{
+            .id = "cubyz:cooked_trout",
+            .display_name = "Cooked Brook Trout",
+            .max_stack_size = 16,
+        });
+        self.built_ins.charred_meat = try self.registerItem(.{
+            .id = "cubyz:charred_meat",
+            .display_name = "Charred Meat",
+            .max_stack_size = 16,
+        });
     }
 };
 
@@ -605,7 +689,7 @@ pub const RecipeBook = struct {
         });
     }
 
-    /// Register Cubyz's starter survival recipes (logs -> planks -> sticks -> torches & fences).
+    /// Register Cubyz's starter survival and backcountry firecraft recipes.
     pub fn registerBuiltInRecipes(self: *RecipeBook, item_registry: *const ItemRegistry) Allocator.Error!void {
         const built_in_items: BuiltInItems = item_registry.built_ins;
         try self.addRecipe(
@@ -637,6 +721,39 @@ pub const RecipeBook = struct {
         try self.addRecipe(
             &.{.{ .item_id = built_in_items.birch_log, .count = 1 }},
             .fromBaseItem(built_in_items.oak_planks, 4),
+        );
+        // Backcountry firecraft & wayfinding recipes.
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.birch_log, .count = 1 }},
+            .fromBaseItem(built_in_items.plant_fiber, 4),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.spruce_log, .count = 1 }},
+            .fromBaseItem(built_in_items.firewood_branch, 3),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.oak_log, .count = 1 }},
+            .fromBaseItem(built_in_items.firewood_branch, 3),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.firewood_branch, .count = 1 }},
+            .fromBaseItem(built_in_items.firewood_twig, 3),
+        );
+        try self.addRecipe(
+            &.{
+                .{ .item_id = built_in_items.firewood_twig, .count = 2 },
+                .{ .item_id = built_in_items.plant_fiber, .count = 1 },
+                .{ .item_id = built_in_items.firewood_branch, .count = 1 },
+            },
+            .fromBaseItem(built_in_items.bow_drill, 1),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.plant_fiber, .count = 1 }},
+            .fromBaseItem(built_in_items.trail_flag, 8),
+        );
+        try self.addRecipe(
+            &.{.{ .item_id = built_in_items.river_pebbles, .count = 1 }},
+            .fromBaseItem(built_in_items.river_stone, 3),
         );
     }
 

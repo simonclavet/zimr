@@ -43,19 +43,29 @@ const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
 /// Per-frame instance caps matching the storage buffers allocated by `WorldRenderer` in `renderer.zig`.
-pub const max_world_boxes: usize = 2048;
+pub const max_world_boxes: usize = 4096;
 pub const max_held_boxes: usize = 64;
+
+/// Dynamic viewmodel feedback passed from `BackcountryState` into `buildHeldItemInstances`
+/// (live spring-damped compass needle yaw, active trail-flag color, and match/bow-drill flare state).
+pub const HeldItemVisualState = struct {
+    compass_needle_rel_yaw: f32 = 0.0,
+    active_flag_color: u8 = 0,
+    match_flare_t: f32 = 0.0,
+    bow_drill_t: f32 = 0.0,
+};
 
 /// GPU-ready 64-byte oriented box descriptor matching `entity_box_vs.zig` (`4 x vec4<f32>`).
 ///
-/// Built both here (for mobs, drops, particles, signs, and held tools) and in `physics.zig` (for
-/// rigid-body crates, arches, boats, and minecarts), then uploaded to the GPU each frame by
+/// Built both here (for mobs, drops, particles, signs, and held tools), in `physics.zig` (for
+/// rigid-body crates, arches, boats, and minecarts), and in `backcountry.zig` (for firewood,
+/// flames, cooking food, trail flags, cairns, and smoke), then uploaded to the GPU each frame by
 /// `WorldRenderer.renderWorld` (`renderer.zig`). Using a full unit quaternion `(x, y, z, w)`
 /// means arbitrary tumbling physics bodies render cleanly with zero gimbal lock.
 pub const OrientedBoxInstance = extern struct {
     /// xyz = box center (floating-origin local space for world pass; camera space for held pass).
     center_pad: [4]f32,
-    /// xyz = box half-extents in meters.
+    /// xyz = box half-extents in meters, w = optional HDR emissive boost (0 = standard lit surface).
     half_pad: [4]f32,
     /// xyzw = unit quaternion orientation `(x, y, z, w)`.
     quat: [4]f32,
@@ -81,6 +91,24 @@ pub const OrientedBoxInstance = extern struct {
         };
     }
 
+    /// Build a full-quaternion instance carrying an HDR emissive boost in `half_pad[3]`
+    /// (used by `backcountry.zig` for blooming flame tongues, glowing char crusts, and sparks).
+    pub fn fromQuatEmissive(
+        center: [3]f32,
+        half_extents: [3]f32,
+        q: [4]f32,
+        rgb: [3]f32,
+        layer: f32,
+        emissive_boost: f32,
+    ) OrientedBoxInstance {
+        return .{
+            .center_pad = .{ center[0], center[1], center[2], 0.0 },
+            .half_pad = .{ half_extents[0], half_extents[1], half_extents[2], emissive_boost },
+            .quat = q,
+            .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
+        };
+    }
+
     /// Build an instance from a Z-up yaw followed by a local-X pitch (`q = q_yaw * q_pitch`).
     /// Handy for spinning item drops, tumbling particles, wooden signs, and held-item pieces that
     /// are naturally animated with Euler angles rather than full rigid-body quaternions.
@@ -92,6 +120,19 @@ pub const OrientedBoxInstance = extern struct {
         rgb: [3]f32,
         layer: f32,
     ) OrientedBoxInstance {
+        return fromYawPitchEmissive(center, half_extents, yaw, pitch, rgb, layer, 0.0);
+    }
+
+    /// Build a yaw+pitch instance carrying an HDR emissive boost in `half_pad[3]`.
+    pub fn fromYawPitchEmissive(
+        center: [3]f32,
+        half_extents: [3]f32,
+        yaw: f32,
+        pitch: f32,
+        rgb: [3]f32,
+        layer: f32,
+        emissive_boost: f32,
+    ) OrientedBoxInstance {
         const hy: f32 = yaw * 0.5;
         const hp: f32 = pitch * 0.5;
         const cz: f32 = cosRad(hy);
@@ -100,7 +141,7 @@ pub const OrientedBoxInstance = extern struct {
         const sx: f32 = sinRad(hp);
         return .{
             .center_pad = .{ center[0], center[1], center[2], 0.0 },
-            .half_pad = .{ half_extents[0], half_extents[1], half_extents[2], 0.0 },
+            .half_pad = .{ half_extents[0], half_extents[1], half_extents[2], emissive_boost },
             .quat = .{ cz * sx, sz * sx, sz * cx, cz * cx },
             .color_layer = .{ rgb[0], rgb[1], rgb[2], layer },
         };
@@ -1330,7 +1371,9 @@ pub const WorldFxState = struct {
     }
 
     /// Build camera-space 3D boxes for whatever sits in the active hotbar slot (a 5-piece forged
-    /// pickaxe, glowing torch, textured voxel block, stick, metal ingot, or bare hand).
+    /// pickaxe, glowing torch, textured voxel block, handheld 3D Brass Compass with live magnetic
+    /// needle, matches with flare spark, bow drill, firewood pieces, river stone, colored trail flag,
+    /// wild food, stick, metal ingot, or bare hand).
     ///
     /// Called every frame by `WorldRenderer.renderWorld` (`renderer.zig`) and drawn inside its
     /// `0.0..0.001` depth-sliced viewport so the viewmodel always sits cleanly in front of nearby
@@ -1340,6 +1383,7 @@ pub const WorldFxState = struct {
         block_registry: *const voxel.BlockRegistry,
         item_registry: *const items.ItemRegistry,
         held_stack: items.ItemStack,
+        visual_state: HeldItemVisualState,
         out_boxes: []OrientedBoxInstance,
     ) u32 {
         var box_count: usize = 0;
@@ -1354,6 +1398,9 @@ pub const WorldFxState = struct {
         const base_z: f32 = -0.34 + bob_z - swing_arc * 0.10;
         const base_yaw: f32 = -0.52 + swing_arc * 0.42;
         const base_pitch: f32 = -0.18 - swing_arc * 0.88;
+        const bi: items.BuiltInItems = item_registry.built_ins;
+        const bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.spruce_bark));
+        const oak_bark_layer: f32 = _f32(@backingInt(meshing.BlockTextureLayer.oak_bark));
 
         switch (held_stack.payload) {
             .procedural_tool => {
@@ -1431,19 +1478,21 @@ pub const WorldFxState = struct {
                             .{ 0.0, 0.0, 0.0 },
                             .{ 0.032, 0.032, 0.16 },
                             .{ 0.85, 0.64, 0.38 },
-                            _f32(@backingInt(meshing.BlockTextureLayer.oak_bark)),
+                            oak_bark_layer,
                         );
-                        appendRotatedLocalBox(
-                            out_boxes,
-                            &box_count,
-                            .{ base_x, base_y, base_z },
+                        appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitchEmissive(
+                            .{
+                                base_x + rotateYawPitchLocal(.{ 0.0, 0.0, 0.18 }, base_yaw, base_pitch)[0],
+                                base_y + rotateYawPitchLocal(.{ 0.0, 0.0, 0.18 }, base_yaw, base_pitch)[1],
+                                base_z + rotateYawPitchLocal(.{ 0.0, 0.0, 0.18 }, base_yaw, base_pitch)[2],
+                            },
+                            .{ 0.044, 0.044, 0.048 },
                             base_yaw,
                             base_pitch,
-                            .{ 0.0, 0.0, 0.18 },
-                            .{ 0.044, 0.044, 0.048 },
                             .{ 1.0, 0.84, 0.32 },
                             -1.0,
-                        );
+                            2.8,
+                        ));
                     } else {
                         appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
                             .{ base_x, base_y, base_z + 0.04 },
@@ -1454,7 +1503,336 @@ pub const WorldFxState = struct {
                             visual.layer,
                         ));
                     }
-                } else if (item_id == item_registry.built_ins.stick) {
+                } else if (item_id == bi.brass_compass) {
+                    // Handheld 3D Brass Compass held level right in front of lower-right view so the
+                    // hiker can read magnetic North clearly without any HUD compass bar.
+                    const cx: f32 = 0.24 + bob_x * 0.6;
+                    const cy: f32 = 0.68;
+                    const cz: f32 = -0.24 + bob_z * 0.5;
+                    const tilt_pitch: f32 = 0.72;
+                    // Octagonal-stepped machined brass body + rim.
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ cx, cy, cz },
+                        .{ 0.105, 0.105, 0.016 },
+                        0.0,
+                        tilt_pitch,
+                        .{ 0.78, 0.60, 0.22 },
+                        -1.0,
+                    ));
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ cx, cy, cz },
+                        .{ 0.105, 0.105, 0.015 },
+                        0.7854,
+                        tilt_pitch,
+                        .{ 0.72, 0.54, 0.18 },
+                        -1.0,
+                    ));
+                    // Recessed ivory dial face.
+                    const dial_off: [3]f32 = rotateYawPitchLocal(.{ 0.0, 0.0, 0.014 }, 0.0, tilt_pitch);
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ cx + dial_off[0], cy + dial_off[1], cz + dial_off[2] },
+                        .{ 0.082, 0.082, 0.005 },
+                        0.0,
+                        tilt_pitch,
+                        .{ 0.94, 0.90, 0.80 },
+                        -1.0,
+                    ));
+                    // Subtle brass bezel rim ring (top/bottom/left/right ticks).
+                    const ticks = [_][3]f32{
+                        .{ 0.0, 0.070, 0.019 },
+                        .{ 0.0, -0.070, 0.019 },
+                        .{ 0.070, 0.0, 0.019 },
+                        .{ -0.070, 0.0, 0.019 },
+                    };
+                    for (ticks, 0..) |tk, idx| {
+                        const t_off: [3]f32 = rotateYawPitchLocal(tk, 0.0, tilt_pitch);
+                        const tick_col: [3]f32 = if (idx == 0) .{ 0.82, 0.16, 0.12 } else .{ 0.28, 0.24, 0.18 };
+                        appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                            .{ cx + t_off[0], cy + t_off[1], cz + t_off[2] },
+                            .{ 0.007, 0.012, 0.004 },
+                            0.0,
+                            tilt_pitch,
+                            tick_col,
+                            -1.0,
+                        ));
+                    }
+                    // Two-tone spring-damped magnetic needle rotating in the dial's local plane.
+                    // `compass_needle_rel_yaw == 0` points straight ahead along +Y (North!).
+                    const nyaw: f32 = visual_state.compass_needle_rel_yaw;
+                    const nx: f32 = -sinRad(nyaw);
+                    const ny: f32 = cosRad(nyaw);
+                    // Build full rotation: first spin around dial Z by `nyaw`, then tilt by `tilt_pitch`.
+                    const hp: f32 = tilt_pitch * 0.5;
+                    const hy: f32 = nyaw * 0.5;
+                    const cx_q: f32 = cosRad(hp);
+                    const sx_q: f32 = sinRad(hp);
+                    const cz_q: f32 = cosRad(hy);
+                    const sz_q: f32 = sinRad(hy);
+                    // Hamilton product q_pitch_x * q_yaw_z:
+                    const needle_quat: [4]f32 = .{
+                        sx_q * cz_q,
+                        -sx_q * sz_q,
+                        cx_q * sz_q,
+                        cx_q * cz_q,
+                    };
+                    const n_tip_local: [3]f32 = rotateYawPitchLocal(
+                        .{ nx * 0.032, ny * 0.032, 0.024 },
+                        0.0,
+                        tilt_pitch,
+                    );
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromQuat(
+                        .{ cx + n_tip_local[0], cy + n_tip_local[1], cz + n_tip_local[2] },
+                        .{ 0.009, 0.034, 0.004 },
+                        needle_quat,
+                        .{ 0.90, 0.14, 0.10 },
+                        -1.0,
+                    ));
+                    const s_tip_local: [3]f32 = rotateYawPitchLocal(
+                        .{ -nx * 0.028, -ny * 0.028, 0.024 },
+                        0.0,
+                        tilt_pitch,
+                    );
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromQuat(
+                        .{ cx + s_tip_local[0], cy + s_tip_local[1], cz + s_tip_local[2] },
+                        .{ 0.008, 0.030, 0.004 },
+                        needle_quat,
+                        .{ 0.24, 0.28, 0.34 },
+                        -1.0,
+                    ));
+                    // Center brass pivot pin.
+                    const pin_off: [3]f32 = rotateYawPitchLocal(.{ 0.0, 0.0, 0.027 }, 0.0, tilt_pitch);
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ cx + pin_off[0], cy + pin_off[1], cz + pin_off[2] },
+                        .{ 0.011, 0.011, 0.005 },
+                        0.0,
+                        tilt_pitch,
+                        .{ 0.92, 0.74, 0.28 },
+                        -1.0,
+                    ));
+                } else if (item_id == bi.matches) {
+                    // Matchbox + held pine matchstick with crimson phosphorus head (+ live strike flare!).
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x + 0.06, base_y - 0.04, base_z - 0.02 },
+                        base_yaw + 0.22,
+                        base_pitch + 0.15,
+                        .{ 0.0, 0.0, 0.0 },
+                        .{ 0.068, 0.092, 0.028 },
+                        .{ 0.76, 0.24, 0.18 },
+                        -1.0,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x + 0.06, base_y - 0.04, base_z - 0.02 },
+                        base_yaw + 0.22,
+                        base_pitch + 0.15,
+                        .{ 0.070, 0.0, 0.0 },
+                        .{ 0.006, 0.086, 0.024 },
+                        .{ 0.26, 0.18, 0.14 },
+                        -1.0,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x - 0.07, base_y + 0.05, base_z + 0.02 },
+                        base_yaw - 0.35,
+                        base_pitch - 0.15,
+                        .{ 0.0, 0.0, 0.06 },
+                        .{ 0.010, 0.010, 0.11 },
+                        .{ 0.90, 0.78, 0.56 },
+                        -1.0,
+                    );
+                    const head_off: [3]f32 = rotateYawPitchLocal(
+                        .{ 0.0, 0.0, 0.17 },
+                        base_yaw - 0.35,
+                        base_pitch - 0.15,
+                    );
+                    const head_pos: [3]f32 = .{
+                        base_x - 0.07 + head_off[0],
+                        base_y + 0.05 + head_off[1],
+                        base_z + 0.02 + head_off[2],
+                    };
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        head_pos,
+                        .{ 0.016, 0.016, 0.020 },
+                        base_yaw - 0.35,
+                        base_pitch - 0.15,
+                        .{ 0.86, 0.18, 0.14 },
+                        -1.0,
+                    ));
+                    if (visual_state.match_flare_t > 0.01) {
+                        const flare_s: f32 = 0.028 + visual_state.match_flare_t * 0.038;
+                        appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitchEmissive(
+                            .{ head_pos[0], head_pos[1], head_pos[2] + 0.025 },
+                            .{ flare_s, flare_s, flare_s * 1.4 },
+                            base_yaw,
+                            0.0,
+                            .{ 1.0, 0.68, 0.18 },
+                            -1.0,
+                            4.2,
+                        ));
+                    }
+                } else if (item_id == bi.bow_drill) {
+                    const spin_jitter: f32 = if (visual_state.bow_drill_t > 0.0)
+                        sinRad(visual_state.bow_drill_t * 28.0) * 0.03
+                    else
+                        0.0;
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x + spin_jitter, base_y, base_z },
+                        base_yaw,
+                        base_pitch,
+                        .{ 0.0, 0.0, 0.06 },
+                        .{ 0.16, 0.018, 0.018 },
+                        .{ 0.62, 0.42, 0.24 },
+                        oak_bark_layer,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw,
+                        base_pitch,
+                        .{ 0.0, 0.0, 0.02 },
+                        .{ 0.016, 0.016, 0.18 },
+                        .{ 0.78, 0.58, 0.34 },
+                        oak_bark_layer,
+                    );
+                    if (visual_state.bow_drill_t > 0.05) {
+                        appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitchEmissive(
+                            .{ base_x, base_y + 0.08, base_z - 0.08 },
+                            .{ 0.022, 0.022, 0.022 },
+                            0.0,
+                            0.0,
+                            .{ 1.0, 0.36, 0.08 },
+                            -1.0,
+                            visual_state.bow_drill_t * 3.0,
+                        ));
+                    }
+                } else if (item_id == bi.firewood_twig) {
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw - 0.30,
+                        base_pitch - 0.08,
+                        .{ 0.0, 0.0, 0.04 },
+                        .{ 0.020, 0.020, 0.21 },
+                        .{ 0.74, 0.54, 0.34 },
+                        bark_layer,
+                    );
+                } else if (item_id == bi.firewood_branch) {
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw - 0.22,
+                        base_pitch - 0.04,
+                        .{ 0.0, 0.0, 0.03 },
+                        .{ 0.042, 0.042, 0.25 },
+                        .{ 0.68, 0.48, 0.30 },
+                        bark_layer,
+                    );
+                } else if (item_id == bi.firewood_log) {
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw - 0.14,
+                        base_pitch + 0.04,
+                        .{ 0.0, 0.0, 0.02 },
+                        .{ 0.072, 0.072, 0.28 },
+                        .{ 0.62, 0.44, 0.28 },
+                        oak_bark_layer,
+                    );
+                } else if (item_id == bi.river_stone) {
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ base_x, base_y, base_z + 0.02 },
+                        .{ 0.095, 0.082, 0.062 },
+                        base_yaw,
+                        base_pitch + 0.18,
+                        .{ 0.62, 0.66, 0.70 },
+                        _f32(@backingInt(meshing.BlockTextureLayer.river_pebbles)),
+                    ));
+                } else if (item_id == bi.trail_flag) {
+                    const flag_rgb: [3]f32 = switch (visual_state.active_flag_color & 3) {
+                        0 => .{ 0.98, 0.46, 0.08 }, // blazing trail orange
+                        1 => .{ 0.96, 0.86, 0.16 }, // snare yellow
+                        2 => .{ 0.20, 0.62, 0.98 }, // creek blue
+                        else => .{ 0.92, 0.18, 0.18 }, // camp crimson
+                    };
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw,
+                        base_pitch + 0.12,
+                        .{ 0.0, 0.0, 0.06 },
+                        .{ 0.056, 0.012, 0.16 },
+                        flag_rgb,
+                        -1.0,
+                    );
+                    appendRotatedLocalBox(
+                        out_boxes,
+                        &box_count,
+                        .{ base_x, base_y, base_z },
+                        base_yaw + 0.18,
+                        base_pitch + 0.18,
+                        .{ 0.03, 0.01, -0.02 },
+                        .{ 0.036, 0.010, 0.12 },
+                        flag_rgb,
+                        -1.0,
+                    );
+                } else if (item_id == bi.plant_fiber) {
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ base_x, base_y, base_z + 0.02 },
+                        .{ 0.085, 0.065, 0.055 },
+                        base_yaw,
+                        base_pitch + 0.12,
+                        .{ 0.76, 0.66, 0.42 },
+                        -1.0,
+                    ));
+                } else if (item_id == bi.raw_rabbit or item_id == bi.cooked_rabbit or item_id == bi.charred_meat) {
+                    const meat_col: [3]f32 = if (item_id == bi.raw_rabbit)
+                        .{ 0.84, 0.44, 0.42 }
+                    else if (item_id == bi.cooked_rabbit)
+                        .{ 0.66, 0.36, 0.16 }
+                    else
+                        .{ 0.14, 0.12, 0.12 };
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ base_x, base_y, base_z + 0.02 },
+                        .{ 0.095, 0.065, 0.048 },
+                        base_yaw,
+                        base_pitch + 0.18,
+                        meat_col,
+                        -1.0,
+                    ));
+                } else if (item_id == bi.raw_trout or item_id == bi.cooked_trout) {
+                    const fish_col: [3]f32 = if (item_id == bi.raw_trout)
+                        .{ 0.60, 0.74, 0.78 }
+                    else
+                        .{ 0.78, 0.56, 0.28 };
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ base_x, base_y, base_z + 0.02 },
+                        .{ 0.135, 0.038, 0.046 },
+                        base_yaw - 0.20,
+                        base_pitch + 0.16,
+                        fish_col,
+                        -1.0,
+                    ));
+                } else if (item_id == bi.wild_berries) {
+                    appendBox(out_boxes, &box_count, OrientedBoxInstance.fromYawPitch(
+                        .{ base_x, base_y, base_z + 0.02 },
+                        .{ 0.062, 0.062, 0.048 },
+                        base_yaw,
+                        base_pitch + 0.14,
+                        .{ 0.78, 0.14, 0.24 },
+                        -1.0,
+                    ));
+                } else if (item_id == bi.stick) {
                     appendRotatedLocalBox(
                         out_boxes,
                         &box_count,
@@ -1464,12 +1842,12 @@ pub const WorldFxState = struct {
                         .{ 0.0, 0.0, 0.04 },
                         .{ 0.024, 0.024, 0.22 },
                         .{ 0.82, 0.60, 0.36 },
-                        _f32(@backingInt(meshing.BlockTextureLayer.oak_bark)),
+                        oak_bark_layer,
                     );
                 } else {
-                    const ingot_color: [3]f32 = if (item_id == item_registry.built_ins.gold_ingot)
+                    const ingot_color: [3]f32 = if (item_id == bi.gold_ingot)
                         .{ 0.96, 0.78, 0.26 }
-                    else if (item_id == item_registry.built_ins.iron_ingot)
+                    else if (item_id == bi.iron_ingot)
                         .{ 0.80, 0.84, 0.88 }
                     else
                         .{ 0.34, 0.34, 0.38 };
@@ -1550,9 +1928,10 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
     try expect(fx.drops.items.len < before_drops);
     try expect(fx.collected_count_total >= 1);
 
-    // Emit world boxes (mobs + drops + 3D sign) and held pickaxe boxes.
-    var world_boxes: [max_world_boxes]OrientedBoxInstance = undefined;
-    const world_count: u32 = fx.buildWorldBoxInstances(&world, .{ 0, 0, 0 }, &world_boxes);
+    // Emit world boxes (mobs + drops + 3D sign) onto a heap buffer (keeping WASM stack lean).
+    const world_boxes: []OrientedBoxInstance = try testing_allocator.alloc(OrientedBoxInstance, max_world_boxes);
+    defer testing_allocator.free(world_boxes);
+    const world_count: u32 = fx.buildWorldBoxInstances(&world, .{ 0, 0, 0 }, world_boxes);
     try expect(world_count > 30);
 
     const pickaxe: items.ProceduralTool = item_reg.forgeTool(
@@ -1566,6 +1945,7 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
         &block_reg,
         &item_reg,
         items.ItemStack.fromTool(pickaxe),
+        .{},
         &held_boxes,
     );
     try expectEqual(@as(u32, 5), held_count);

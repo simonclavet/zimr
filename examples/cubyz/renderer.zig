@@ -30,6 +30,7 @@ const world_sim = @import("world_sim.zig");
 const meshing = @import("meshing.zig");
 const physics = @import("physics.zig");
 const entities_fx = @import("entities_fx.zig");
+const backcountry = @import("backcountry.zig");
 const cubyz_compute = @import("cubyz_compute.zig");
 
 const chunk_vs_io = @import("cubyz_chunk_opaque_vs_io");
@@ -1154,7 +1155,151 @@ pub const BlockIconBaker = struct {
         addCrispOutline(atlas, slot);
     }
 
-    /// Bake every built-in block and item icon into one 512x256 RGBA8 atlas and register it with
+    /// Paint a diagonal firewood piece scaled by `thickness_px` (twig, medium branch, or thick log).
+    fn bakeFirewoodIcon(
+        atlas: []u8,
+        slot: meshing.ItemIconSlot,
+        thickness_px: u32,
+        bark_dark: [4]u8,
+        bark_light: [4]u8,
+        core_ring: [4]u8,
+    ) void {
+        var step: u32 = 0;
+        while (step < 34) : (step += 1) {
+            const sx: u32 = 10 + step;
+            const sy: u32 = 46 - step;
+            fillRect(atlas, slot, sx, sy, thickness_px, thickness_px, bark_dark);
+            fillRect(atlas, slot, sx, sy, @max(thickness_px / 2, 2), @max(thickness_px / 2, 2), bark_light);
+        }
+        // Cut end-grain ring highlight at top-right end.
+        fillRect(atlas, slot, 44, 12, thickness_px, thickness_px, core_ring);
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a smooth water-worn alpine river stone icon.
+    fn bakeRiverStoneIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        var py: u32 = 16;
+        while (py < 48) : (py += 1) {
+            var px: u32 = 12;
+            while (px < 52) : (px += 1) {
+                const dx: f32 = (_f32(px) - 32.0) / 18.0;
+                const dy: f32 = (_f32(py) - 33.0) / 13.0;
+                if (dx * dx + dy * dy <= 0.95) {
+                    const shade: i32 = if (px + py < 56) 156 else if (px + py < 72) 124 else 92;
+                    const grain: i32 = _i32(((px * 17 + py * 31) & 7)) * 2;
+                    const v: u8 = BlockTextureArray.clampU8(shade + grain);
+                    putTilePx(atlas, slot, px, py, v - 4, v, v + 5, 255);
+                }
+            }
+        }
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a matchbox with two red-tipped pine matches poking out.
+    fn bakeMatchesIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        // Matchsticks protruding from top of box.
+        fillRect(atlas, slot, 22, 12, 5, 18, .{ 226, 198, 140, 255 });
+        fillRect(atlas, slot, 21, 9, 7, 7, .{ 220, 44, 34, 255 });
+        fillRect(atlas, slot, 34, 15, 5, 16, .{ 220, 190, 132, 255 });
+        fillRect(atlas, slot, 33, 12, 7, 7, .{ 228, 52, 38, 255 });
+        // Crimson cardboard matchbox + dark striker strip on the side.
+        fillRect(atlas, slot, 14, 26, 36, 26, .{ 194, 52, 42, 255 });
+        fillRect(atlas, slot, 18, 30, 28, 12, .{ 244, 224, 178, 255 });
+        fillRect(atlas, slot, 22, 33, 20, 6, .{ 232, 136, 36, 255 });
+        fillRect(atlas, slot, 14, 46, 36, 6, .{ 74, 48, 38, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a wooden bow drill fire-starter icon (arched bow, cord, vertical spindle).
+    fn bakeBowDrillIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        fillRect(atlas, slot, 12, 18, 40, 6, .{ 138, 92, 48, 255 });
+        fillRect(atlas, slot, 10, 22, 6, 14, .{ 118, 76, 38, 255 });
+        fillRect(atlas, slot, 48, 22, 6, 14, .{ 118, 76, 38, 255 });
+        fillRect(atlas, slot, 14, 32, 36, 3, .{ 216, 196, 148, 255 });
+        fillRect(atlas, slot, 29, 12, 6, 38, .{ 178, 130, 74, 255 });
+        fillRect(atlas, slot, 26, 46, 12, 6, .{ 244, 126, 32, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a fluttering high-visibility trail flag ribbon tied to a bark post.
+    fn bakeTrailFlagIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        fillRect(atlas, slot, 14, 12, 10, 42, .{ 108, 76, 46, 255 });
+        fillRect(atlas, slot, 14, 20, 12, 8, .{ 252, 124, 24, 255 });
+        fillRect(atlas, slot, 24, 20, 26, 8, .{ 255, 144, 34, 255 });
+        fillRect(atlas, slot, 24, 28, 20, 7, .{ 232, 98, 18, 255 });
+        fillRect(atlas, slot, 26, 35, 12, 6, .{ 252, 124, 24, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a circular machined Brass Compass icon with ivory dial and crimson North needle.
+    fn bakeCompassIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        var py: u32 = 10;
+        while (py < 54) : (py += 1) {
+            var px: u32 = 10;
+            while (px < 54) : (px += 1) {
+                const dx: f32 = _f32(px) - 32.0;
+                const dy: f32 = _f32(py) - 32.0;
+                const r: f32 = @sqrt(dx * dx + dy * dy);
+                if (r <= 20.5) {
+                    if (r >= 15.5) {
+                        const hi: bool = px + py < 62;
+                        const rgb: [3]u8 = if (hi) .{ 232, 188, 74 } else .{ 164, 122, 36 };
+                        putTilePx(atlas, slot, px, py, rgb[0], rgb[1], rgb[2], 255);
+                    } else {
+                        putTilePx(atlas, slot, px, py, 242, 232, 206, 255);
+                    }
+                }
+            }
+        }
+        // Crimson North needle pointing up, dark steel South needle pointing down.
+        fillRect(atlas, slot, 29, 17, 6, 15, .{ 218, 36, 30, 255 });
+        fillRect(atlas, slot, 29, 32, 6, 14, .{ 58, 66, 78, 255 });
+        fillRect(atlas, slot, 29, 29, 6, 6, .{ 232, 186, 66, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a coiled bundle of natural plant fiber cordage.
+    fn bakePlantFiberIcon(atlas: []u8, slot: meshing.ItemIconSlot) void {
+        fillRect(atlas, slot, 16, 20, 32, 8, .{ 198, 176, 114, 255 });
+        fillRect(atlas, slot, 14, 28, 36, 8, .{ 176, 152, 94, 255 });
+        fillRect(atlas, slot, 18, 36, 28, 8, .{ 152, 130, 78, 255 });
+        fillRect(atlas, slot, 28, 18, 8, 28, .{ 222, 198, 134, 255 });
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a cut of wild rabbit meat (raw pink, cooked golden-brown, or charred charcoal).
+    fn bakeMeatIcon(
+        atlas: []u8,
+        slot: meshing.ItemIconSlot,
+        outer_rgba: [4]u8,
+        inner_rgba: [4]u8,
+        bone_rgba: [4]u8,
+    ) void {
+        fillRect(atlas, slot, 16, 20, 28, 24, outer_rgba);
+        fillRect(atlas, slot, 20, 24, 20, 16, inner_rgba);
+        fillRect(atlas, slot, 42, 28, 10, 8, bone_rgba);
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Paint a brook trout icon (silvery-teal raw or golden-seared cooked).
+    fn bakeTroutIcon(
+        atlas: []u8,
+        slot: meshing.ItemIconSlot,
+        back_rgba: [4]u8,
+        belly_rgba: [4]u8,
+        speck_rgba: [4]u8,
+    ) void {
+        fillRect(atlas, slot, 14, 24, 30, 10, back_rgba);
+        fillRect(atlas, slot, 16, 32, 28, 9, belly_rgba);
+        fillRect(atlas, slot, 44, 22, 8, 20, back_rgba);
+        fillRect(atlas, slot, 10, 28, 6, 8, back_rgba);
+        fillRect(atlas, slot, 18, 27, 4, 4, .{ 22, 26, 32, 255 });
+        fillRect(atlas, slot, 26, 28, 4, 4, speck_rgba);
+        fillRect(atlas, slot, 34, 29, 4, 4, speck_rgba);
+        addCrispOutline(atlas, slot);
+    }
+
+    /// Bake every built-in block and item icon into one 512x384 RGBA8 atlas and register it with
     /// `frame.gl` so `game_ui.zig` can draw textured item slots. Called once by `WorldRenderer.init`.
     pub fn initFromLayers(
         allocator: Allocator,
@@ -1199,6 +1344,41 @@ pub const BlockIconBaker = struct {
         bakeIsometricCube(pixels, layers, .scree_gravel, .scree_gravel, .scree_gravel, neutral_tint, neutral_tint);
         bakeIsometricCube(pixels, layers, .river_pebbles, .river_pebbles, .river_pebbles, neutral_tint, neutral_tint);
         bakeBerriesIcon(pixels, .wild_berries);
+        bakeFirewoodIcon(
+            pixels,
+            .firewood_twig,
+            5,
+            .{ 132, 92, 52, 255 },
+            .{ 176, 130, 78, 255 },
+            .{ 222, 190, 138, 255 },
+        );
+        bakeFirewoodIcon(
+            pixels,
+            .firewood_branch,
+            8,
+            .{ 108, 72, 42, 255 },
+            .{ 148, 104, 62, 255 },
+            .{ 212, 178, 124, 255 },
+        );
+        bakeFirewoodIcon(
+            pixels,
+            .firewood_log,
+            12,
+            .{ 84, 56, 34, 255 },
+            .{ 122, 84, 50, 255 },
+            .{ 204, 168, 114, 255 },
+        );
+        bakeRiverStoneIcon(pixels, .river_stone);
+        bakeMatchesIcon(pixels, .matches);
+        bakeBowDrillIcon(pixels, .bow_drill);
+        bakeTrailFlagIcon(pixels, .trail_flag);
+        bakeCompassIcon(pixels, .brass_compass);
+        bakePlantFiberIcon(pixels, .plant_fiber);
+        bakeMeatIcon(pixels, .raw_rabbit, .{ 198, 96, 94, 255 }, .{ 232, 140, 134, 255 }, .{ 238, 232, 214, 255 });
+        bakeMeatIcon(pixels, .cooked_rabbit, .{ 144, 74, 34, 255 }, .{ 194, 114, 54, 255 }, .{ 236, 224, 198, 255 });
+        bakeTroutIcon(pixels, .raw_trout, .{ 102, 148, 162, 255 }, .{ 198, 214, 220, 255 }, .{ 236, 112, 94, 255 });
+        bakeTroutIcon(pixels, .cooked_trout, .{ 178, 116, 46, 255 }, .{ 224, 174, 96, 255 }, .{ 112, 62, 24, 255 });
+        bakeMeatIcon(pixels, .charred_meat, .{ 36, 32, 30, 255 }, .{ 58, 48, 44, 255 }, .{ 164, 154, 142, 255 });
 
         const image: z.Image = .{
             .data = pixels.ptr,
@@ -2568,6 +2748,7 @@ pub const WorldRenderer = struct {
         world: *const world_sim.ServerWorld,
         phys_world: *const physics.VoxelPhysicsWorld,
         fx: *const entities_fx.WorldFxState,
+        bc: *const backcountry.BackcountryState,
         held_stack: items.ItemStack,
         target_block: ?physics.BlockRayTarget,
         day_phase: f32,
@@ -2706,9 +2887,21 @@ pub const WorldRenderer = struct {
             self.cull_pipe.run("buildChunkIndirectDraws", slot_count);
         }
 
-        // 3. Build and upload 3D world entities, zimrphysics rigid bodies, and held-item boxes.
-        var world_box_count_usize: usize = fx.buildWorldBoxInstances(world, floating_origin, self.staging_world_boxes);
+        // 3. Build and upload 3D world entities in strict 3-tier priority so sparks/smoke can never
+        //    evict firewood, cooking food, trail flags, cairns, or flickering flames.
+        var world_box_count_usize: usize = 0;
+        bc.emitTier1Boxes(phys_world, self.staging_world_boxes, &world_box_count_usize);
+        bc.emitTier2Flames(phys_world, self.staging_world_boxes, &world_box_count_usize);
         phys_world.emitDynamicBodyInstances(world.block_registry, self.staging_world_boxes, &world_box_count_usize);
+        if (world_box_count_usize < self.staging_world_boxes.len) {
+            const fx_count: u32 = fx.buildWorldBoxInstances(
+                world,
+                floating_origin,
+                self.staging_world_boxes[world_box_count_usize..],
+            );
+            world_box_count_usize += @intCast(fx_count);
+        }
+        bc.emitTier3Particles(phys_world, self.staging_world_boxes, &world_box_count_usize);
         const world_box_count: u32 = @intCast(world_box_count_usize);
         if (world_box_count > 0) {
             z.wgpu.queueWriteBuffer(
@@ -2718,10 +2911,17 @@ pub const WorldRenderer = struct {
                 sliceAsBytes(self.staging_world_boxes[0..world_box_count]),
             );
         }
+        const held_visual: entities_fx.HeldItemVisualState = .{
+            .compass_needle_rel_yaw = bc.compass.needle_yaw,
+            .active_flag_color = @backingInt(bc.active_flag_color),
+            .match_flare_t = clamp01(bc.match_flare_timer / 0.55),
+            .bow_drill_t = clamp01(bc.bow_drill_progress / 3.0),
+        };
         const held_box_count: u32 = fx.buildHeldItemInstances(
             world.block_registry,
             world.item_registry,
             held_stack,
+            held_visual,
             self.staging_held_boxes,
         );
         if (held_box_count > 0) {

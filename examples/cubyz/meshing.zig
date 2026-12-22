@@ -93,10 +93,24 @@ pub const ItemIconSlot = enum(u8) {
     scree_gravel = 25,
     river_pebbles = 26,
     wild_berries = 27,
+    firewood_twig = 28,
+    firewood_branch = 29,
+    firewood_log = 30,
+    river_stone = 31,
+    matches = 32,
+    bow_drill = 33,
+    trail_flag = 34,
+    brass_compass = 35,
+    plant_fiber = 36,
+    raw_rabbit = 37,
+    cooked_rabbit = 38,
+    raw_trout = 39,
+    cooked_trout = 40,
+    charred_meat = 41,
 
-    pub const slot_count: u32 = 28;
+    pub const slot_count: u32 = 42;
     pub const atlas_cols: u32 = 8;
-    pub const atlas_rows: u32 = 4;
+    pub const atlas_rows: u32 = 6;
 };
 
 /// Map any inventory `ItemStack` to its baked 3D icon slot in the `BlockIconBaker` atlas.
@@ -196,6 +210,48 @@ pub fn iconSlotForStack(
             }
             if (id == bi.wild_berries) {
                 break :blk .wild_berries;
+            }
+            if (id == bi.firewood_twig) {
+                break :blk .firewood_twig;
+            }
+            if (id == bi.firewood_branch) {
+                break :blk .firewood_branch;
+            }
+            if (id == bi.firewood_log) {
+                break :blk .firewood_log;
+            }
+            if (id == bi.river_stone) {
+                break :blk .river_stone;
+            }
+            if (id == bi.matches) {
+                break :blk .matches;
+            }
+            if (id == bi.bow_drill) {
+                break :blk .bow_drill;
+            }
+            if (id == bi.trail_flag) {
+                break :blk .trail_flag;
+            }
+            if (id == bi.brass_compass) {
+                break :blk .brass_compass;
+            }
+            if (id == bi.plant_fiber) {
+                break :blk .plant_fiber;
+            }
+            if (id == bi.raw_rabbit) {
+                break :blk .raw_rabbit;
+            }
+            if (id == bi.cooked_rabbit) {
+                break :blk .cooked_rabbit;
+            }
+            if (id == bi.raw_trout) {
+                break :blk .raw_trout;
+            }
+            if (id == bi.cooked_trout) {
+                break :blk .cooked_trout;
+            }
+            if (id == bi.charred_meat) {
+                break :blk .charred_meat;
             }
             break :blk .stone;
         },

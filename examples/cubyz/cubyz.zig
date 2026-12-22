@@ -32,6 +32,7 @@ pub const net_protocol = @import("net_protocol.zig");
 pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
 pub const entities_fx = @import("entities_fx.zig");
+pub const backcountry = @import("backcountry.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
 
 const Allocator = std.mem.Allocator;
@@ -1101,6 +1102,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         menu_bg_shader: z.shader.LoadedShader(menu_bg_io),
         world_renderer: renderer.WorldRenderer,
         fx: entities_fx.WorldFxState,
+        bc: backcountry.BackcountryState,
         voxel_audio: VoxelAudio,
         ui_state: game_ui.UiState,
         caps: z.wgpu.DeviceCapabilities,
@@ -1127,6 +1129,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         smoothed_fps: f32 = 60.0,
         smoothed_frame_ms: f32 = 16.67,
         frame_counter: u32 = 0,
+        e_interact_consumed: bool = false,
     };
 
     /// Cancel and join every in-flight background chunk worker job so tearing down a world never
@@ -1146,6 +1149,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     fn tearDownActiveWorld(app_state: *AppState) void {
         cancelChunkJobs(app_state);
         app_state.fx.clear();
+        app_state.bc.resetForWorld(0, .{ 0.0, 0.0, 0.0 });
         if (app_state.phys_world) |*phys_world| {
             phys_world.deinit();
             app_state.phys_world = null;
@@ -1192,6 +1196,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.ws_recv_buf = &.{};
         }
         app_state.voxel_audio.deinit();
+        app_state.bc.deinit();
         app_state.fx.deinit();
         app_state.world_renderer.deinit();
         app_state.menu_bg_shader.deinit();
@@ -1537,7 +1542,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state: *AppState,
         active: *ServerSession,
         mesh_storage: *meshing.MeshStorage,
-        phys_world: *const physics.VoxelPhysicsWorld,
+        phys_world: *physics.VoxelPhysicsWorld,
         render_distance_chunks: f32,
         dt_seconds: f32,
     ) void {
@@ -1573,6 +1578,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     ) catch |err| {
                         std.log.warn("cubyz worker install mesh failed: {s}", .{@errorName(err)});
                     };
+                    if (slot.pos.voxel_size == 1) {
+                        app_state.bc.populateChunkScatter(
+                            &active.world,
+                            phys_world,
+                            &active.assets.items_reg,
+                            @divFloor(slot.pos.world_x, voxel.chunk_size),
+                            @divFloor(slot.pos.world_y, voxel.chunk_size),
+                        );
+                    }
                     // Remesh already-loaded face-adjacent chunks at the same LOD to seal borders
                     // and propagate our cross-chunk light halo.
                     const chunk_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, slot.pos.voxel_size);
@@ -1689,10 +1703,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player with starter
     /// gear, finds a dry scenic spawn spot, generates the immediate 3x3x3 chunk ring, shapes a
     /// natural pebble mountain spring (zero human structures), builds initial meshes, attaches
-    /// `VoxelPhysicsWorld`, populates peaceful wildlife, uploads initial faces, and enters `.in_game`.
-    ///
-    /// Called by `launchSelectedWorld` (singleplayer), `pollOpfsAndUserfileImports` (imported
-    /// `.cubyzsave`), and `pollRemoteServerLink` (upon receiving a server Welcome frame).
+    /// `VoxelPhysicsWorld`, populates peaceful wildlife and forest-floor deadfall, uploads initial
+    /// faces, and enters `.in_game`.
     fn launchSessionWithWorld(
         frame: *z.Frame,
         app_state: *AppState,
@@ -1738,9 +1750,24 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.mesh_storage = mesh_storage;
         const active_world: *const world_sim.ServerWorld = &app_state.session.?.world;
         app_state.phys_world = physics.VoxelPhysicsWorld.init(app_state.allocator, active_world, spawn_pos) catch null;
+        app_state.bc.resetForWorld(active_world.world_seed, spawn_pos);
         if (app_state.phys_world) |*phys_world| {
             phys_world.bindQueryPointers(active_world);
             phys_world.pitch_rad = -0.22;
+            // Scatter natural fallen twigs, branches, logs, and creek stones across spawn ring.
+            var sy: i32 = spawn_cy - 1;
+            while (sy <= spawn_cy + 1) : (sy += 1) {
+                var sx: i32 = spawn_cx - 1;
+                while (sx <= spawn_cx + 1) : (sx += 1) {
+                    app_state.bc.populateChunkScatter(
+                        active_world,
+                        phys_world,
+                        &app_state.session.?.assets.items_reg,
+                        sx,
+                        sy,
+                    );
+                }
+            }
             phys_world.refreshTelemetry(0.0);
         }
         app_state.fx.populateSpawnScene(
@@ -1754,6 +1781,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.world_renderer.syncMeshes(frame.gpu.queue, &app_state.mesh_storage.?) catch |err| {
             std.log.warn("cubyz initial mesh sync failed: {s}", .{@errorName(err)});
         };
+        const initial_clock: backcountry.BackcountryClock =
+            backcountry.evaluateBackcountryClock(active_world.world_time_ticks);
+        app_state.ui_state.day_phase = initial_clock.render_day_phase;
 
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
@@ -2534,109 +2564,230 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.target_entity = phys_world.pickDynamicEntity(6.5);
         }
 
-        if (playing and pointer_locked) {
-            if (z.isMouseButtonPressed(frame.input, .left)) {
-                app_state.fx.triggerSwing();
-                const hit_entity_closer: bool = if (app_state.target_entity) |entity_hit|
-                    (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
-                else
-                    false;
-                if (hit_entity_closer) {
-                    phys_world.pushTargetedEntity(app_state.target_entity.?, 180.0);
-                    app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 0.80);
-                } else if (app_state.target_block) |target| {
-                    const hit_x: i32 = target.hit_block[0];
-                    const hit_y: i32 = target.hit_block[1];
-                    const hit_z: i32 = target.hit_block[2];
-                    const hit_block: voxel.Block = active.world.getLoadedBlock(hit_x, hit_y, hit_z) orelse
-                        voxel.Block.air;
-                    const is_bedrock: bool = hit_block.typ == active.assets.blocks.built_ins.bedrock;
-                    if (!hit_block.isAir() and !is_bedrock) {
-                        active.world.setBlock(&active.vfs, hit_x, hit_y, hit_z, voxel.Block.air) catch |err| {
-                            std.log.warn("cubyz break block failed: {s}", .{@errorName(err)});
-                        };
-                        mesh_storage.rebuildAroundWorldBlock(&active.world, hit_x, hit_y, hit_z) catch |err| {
-                            std.log.warn("cubyz remesh after break failed: {s}", .{@errorName(err)});
-                        };
-                        app_state.fx.spawnBlockBreakBurst(
-                            &active.assets.blocks,
-                            hit_x,
-                            hit_y,
-                            hit_z,
-                            hit_block.typ,
-                            14,
-                        ) catch |err| {
-                            std.log.warn("cubyz break burst failed: {s}", .{@errorName(err)});
-                        };
-                        const drop_item_id: items.ItemId = entities_fx.findItemIdForBlock(
-                            &active.assets.blocks,
-                            &active.assets.items_reg,
-                            hit_block.typ,
-                        );
-                        _ = phys_world.spawnTumblingDrop(
-                            .{ _f64(hit_x) + 0.5, _f64(hit_y) + 0.5, _f64(hit_z) + 0.5 },
-                            .{ 0.6, -0.4, 3.6 },
-                            hit_block.typ,
-                            drop_item_id,
-                            1,
-                        ) catch |err| {
-                            std.log.warn("cubyz spawn physics drop failed: {s}", .{@errorName(err)});
-                        };
-                        app_state.voxel_audio.playSfx(
-                            app_state.voxel_audio.break_sfx,
-                            app_state.ui_state.settings,
-                            0.95,
-                        );
-                        if (app_state.remote.phase == .connected) {
-                            if (app_state.remote.session) |*net_session| {
-                                if (net_session.buildBlockUpdateFrame(
-                                    app_state.allocator,
-                                    .{ hit_x, hit_y, hit_z },
-                                    voxel.Block.air,
-                                )) |update_frame| {
-                                    defer app_state.allocator.free(update_frame);
-                                    z.net.ws.sendBinary(app_state.remote.ws_handle, update_frame);
-                                } else |_| {}
+        const is_creative: bool = active.world.players.items.len > 0 and
+            active.world.players.items[0].gamemode == .creative;
+        const selected_slot: usize = @min(app_state.ui_state.selected_hotbar_slot, 8);
+        const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
+        const held_item_id: ?items.ItemId = switch (held_stack.payload) {
+            .base_item => |id| id,
+            else => null,
+        };
+        const bi: items.BuiltInItems = active.assets.items_reg.built_ins;
+
+        if (playing) {
+            // `R` toggles trail-flag color (Orange/Yellow/Blue/Red) or firewood drop alignment.
+            if (z.isKeyPressed(frame.input, .r)) {
+                if (held_item_id == bi.trail_flag) {
+                    app_state.bc.active_flag_color = app_state.bc.active_flag_color.next();
+                    var cbuf: [64]u8 = undefined;
+                    const msg: []const u8 = bufPrint(&cbuf, "Trail Flag color: #ffd264{s}##", .{
+                        app_state.bc.active_flag_color.label(),
+                    }) catch "Flag color changed";
+                    app_state.ui_state.pushToast(msg, .{ .r = 248, .g = 156, .b = 62, .a = 255 });
+                } else if (held_item_id == bi.firewood_twig or
+                    held_item_id == bi.firewood_branch or
+                    held_item_id == bi.firewood_log)
+                {
+                    app_state.bc.drop_lengthwise = !app_state.bc.drop_lengthwise;
+                    const align_msg: []const u8 = if (app_state.bc.drop_lengthwise)
+                        "Drop orientation: #ffd264Lengthwise##"
+                    else
+                        "Drop orientation: #ffd264Crosswise##";
+                    app_state.ui_state.pushToast(align_msg, .{ .r = 212, .g = 178, .b = 112, .a = 255 });
+                }
+            }
+
+            // `E` picks up targeted firewood, cooking food, river stone, trail flag, or wild berries.
+            if (z.isKeyPressed(frame.input, .e)) {
+                if (player_inventory) |inv| {
+                    var mod_block: ?[3]i32 = null;
+                    const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
+                        &active.world,
+                        &active.vfs,
+                        phys_world,
+                        &active.assets.items_reg,
+                        inv,
+                        app_state.target_block,
+                        app_state.target_entity,
+                        &mod_block,
+                    );
+                    switch (outcome) {
+                        .none => {},
+                        .picked_up_item => |picked| {
+                            app_state.e_interact_consumed = true;
+                            app_state.voxel_audio.playSfx(
+                                app_state.voxel_audio.pickup_sfx,
+                                app_state.ui_state.settings,
+                                1.12,
+                            );
+                            if (mod_block) |mb| {
+                                mesh_storage.rebuildAroundWorldBlock(&active.world, mb[0], mb[1], mb[2]) catch |err| {
+                                    std.log.warn("cubyz forage remesh failed: {s}", .{@errorName(err)});
+                                };
                             }
-                        }
+                            var pbuf: [96]u8 = undefined;
+                            const msg: []const u8 = bufPrint(&pbuf, "Picked up #78e09a{d}x {s}##", .{
+                                picked.count,
+                                picked.label,
+                            }) catch "Picked up item";
+                            app_state.ui_state.pushToast(msg, .{ .r = 104, .g = 208, .b = 136, .a = 255 });
+                        },
+                        .too_hot_to_pickup => {
+                            app_state.e_interact_consumed = true;
+                            app_state.ui_state.pushToast("#ff9c54Too hot to pick up.##", .{
+                                .r = 240,
+                                .g = 128,
+                                .b = 64,
+                                .a = 255,
+                            });
+                        },
+                        .inventory_full => {
+                            app_state.e_interact_consumed = true;
+                            app_state.ui_state.pushToast("#ff8474Backpack is full.##", .{
+                                .r = 228,
+                                .g = 86,
+                                .b = 76,
+                                .a = 255,
+                            });
+                        },
                     }
                 }
-            } else if (z.isMouseButtonPressed(frame.input, .right)) {
-                if (app_state.target_block) |target| {
-                    app_state.fx.triggerSwing();
-                    const place_x: i32 = target.place_block[0];
-                    const place_y: i32 = target.place_block[1];
-                    const place_z: i32 = target.place_block[2];
-                    const overlaps_player: bool = phys_world.blockOverlapsPlayer(place_x, place_y, place_z);
-                    if (!overlaps_player) {
-                        if (selectedHotbarBlock(app_state, active)) |place_block| {
-                            active.world.setBlock(&active.vfs, place_x, place_y, place_z, place_block) catch |err| {
-                                std.log.warn("cubyz place block failed: {s}", .{@errorName(err)});
+            }
+        }
+
+        if (playing and pointer_locked) {
+            // Emergency Bow Drill friction ignition while holding LMB on a dry twig (3.0 s).
+            if (held_item_id == bi.bow_drill) {
+                const bow_ignited: bool = app_state.bc.stepBowDrill(
+                    phys_world,
+                    app_state.target_entity,
+                    z.isMouseButtonDown(frame.input, .left),
+                    delta_seconds,
+                );
+                if (bow_ignited) {
+                    app_state.voxel_audio.playSfx(app_state.voxel_audio.place_sfx, app_state.ui_state.settings, 1.32);
+                    app_state.ui_state.pushToast("#ffb854Bow drill ember caught!##", .{
+                        .r = 248,
+                        .g = 166,
+                        .b = 64,
+                        .a = 255,
+                    });
+                }
+            } else {
+                app_state.bc.bow_drill_progress = 0.0;
+            }
+
+            if (z.isMouseButtonPressed(frame.input, .left)) {
+                app_state.fx.triggerSwing();
+                const striking_match_on_wood: bool = held_item_id == bi.matches and
+                    app_state.target_entity != null and
+                    app_state.target_entity.?.kind.isFirewood() and
+                    app_state.target_entity.?.distance <= 3.4;
+                if (striking_match_on_wood) {
+                    const hit: physics.EntityRayHit = app_state.target_entity.?;
+                    const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
+                        phys_world,
+                        hit,
+                        0.34,
+                        0.45,
+                    );
+                    if (res == .ignited or res == .fizzled_wet_or_thick) {
+                        if (!is_creative) {
+                            if (player_inventory) |inv| {
+                                if (selected_slot < inv.slots.len and inv.slots[selected_slot].count > 0) {
+                                    inv.slots[selected_slot].count -= 1;
+                                    if (inv.slots[selected_slot].count == 0) {
+                                        inv.slots[selected_slot] = items.ItemStack.empty;
+                                    }
+                                }
+                            }
+                        }
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.place_sfx,
+                            app_state.ui_state.settings,
+                            if (res == .ignited) 1.38 else 0.72,
+                        );
+                        if (res == .fizzled_wet_or_thick) {
+                            app_state.ui_state.pushToast("#b8cbe0Too thick or damp -- start with dry twigs.##", .{
+                                .r = 164,
+                                .g = 186,
+                                .b = 208,
+                                .a = 255,
+                            });
+                        }
+                    }
+                } else {
+                    const hit_entity_closer: bool = if (app_state.target_entity) |entity_hit|
+                        (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
+                    else
+                        false;
+                    if (hit_entity_closer) {
+                        const push_imp: f32 = if (app_state.target_entity.?.kind.isFirewood()) 18.0 else 180.0;
+                        phys_world.pushTargetedEntity(app_state.target_entity.?, push_imp);
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.place_sfx,
+                            app_state.ui_state.settings,
+                            0.80,
+                        );
+                    } else if (app_state.target_block) |target| {
+                        const hit_x: i32 = target.hit_block[0];
+                        const hit_y: i32 = target.hit_block[1];
+                        const hit_z: i32 = target.hit_block[2];
+                        const hit_block: voxel.Block = active.world.getLoadedBlock(hit_x, hit_y, hit_z) orelse
+                            voxel.Block.air;
+                        const is_bedrock: bool = hit_block.typ == active.assets.blocks.built_ins.bedrock;
+                        if (!hit_block.isAir() and !is_bedrock) {
+                            // Breaking a tree trunk automatically returns any tied trail flags.
+                            const popped_flags: u16 = app_state.bc.removeFlagsOnBlock(.{ hit_x, hit_y, hit_z });
+                            if (popped_flags > 0) {
+                                if (player_inventory) |inv| {
+                                    _ = inv.insertStack(
+                                        &active.assets.items_reg,
+                                        .fromBaseItem(bi.trail_flag, popped_flags),
+                                    );
+                                }
+                            }
+                            active.world.setBlock(&active.vfs, hit_x, hit_y, hit_z, voxel.Block.air) catch |err| {
+                                std.log.warn("cubyz break block failed: {s}", .{@errorName(err)});
                             };
-                            mesh_storage.rebuildAroundWorldBlock(&active.world, place_x, place_y, place_z) catch |err| {
-                                std.log.warn("cubyz remesh after place failed: {s}", .{@errorName(err)});
+                            mesh_storage.rebuildAroundWorldBlock(&active.world, hit_x, hit_y, hit_z) catch |err| {
+                                std.log.warn("cubyz remesh after break failed: {s}", .{@errorName(err)});
                             };
                             app_state.fx.spawnBlockBreakBurst(
                                 &active.assets.blocks,
-                                place_x,
-                                place_y,
-                                place_z,
-                                place_block.typ,
-                                6,
+                                hit_x,
+                                hit_y,
+                                hit_z,
+                                hit_block.typ,
+                                14,
                             ) catch |err| {
-                                std.log.warn("cubyz place burst failed: {s}", .{@errorName(err)});
+                                std.log.warn("cubyz break burst failed: {s}", .{@errorName(err)});
+                            };
+                            const drop_item_id: items.ItemId = entities_fx.findItemIdForBlock(
+                                &active.assets.blocks,
+                                &active.assets.items_reg,
+                                hit_block.typ,
+                            );
+                            _ = phys_world.spawnTumblingDrop(
+                                .{ _f64(hit_x) + 0.5, _f64(hit_y) + 0.5, _f64(hit_z) + 0.5 },
+                                .{ 0.6, -0.4, 3.6 },
+                                hit_block.typ,
+                                drop_item_id,
+                                1,
+                            ) catch |err| {
+                                std.log.warn("cubyz spawn physics drop failed: {s}", .{@errorName(err)});
                             };
                             app_state.voxel_audio.playSfx(
-                                app_state.voxel_audio.place_sfx,
+                                app_state.voxel_audio.break_sfx,
                                 app_state.ui_state.settings,
-                                1.04,
+                                0.95,
                             );
                             if (app_state.remote.phase == .connected) {
                                 if (app_state.remote.session) |*net_session| {
                                     if (net_session.buildBlockUpdateFrame(
                                         app_state.allocator,
-                                        .{ place_x, place_y, place_z },
-                                        place_block,
+                                        .{ hit_x, hit_y, hit_z },
+                                        voxel.Block.air,
                                     )) |update_frame| {
                                         defer app_state.allocator.free(update_frame);
                                         z.net.ws.sendBinary(app_state.remote.ws_handle, update_frame);
@@ -2646,7 +2797,259 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 }
+            } else if (z.isMouseButtonPressed(frame.input, .right)) {
+                var consumed_item: bool = false;
+                var handled_bc_rmb: bool = false;
+
+                if (held_item_id) |id| {
+                    if (id == bi.matches) {
+                        handled_bc_rmb = true;
+                        if (app_state.target_entity) |hit| {
+                            if (hit.kind.isFirewood() and hit.distance <= 3.4) {
+                                app_state.fx.triggerSwing();
+                                const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
+                                    phys_world,
+                                    hit,
+                                    0.34,
+                                    0.45,
+                                );
+                                if (res == .ignited or res == .fizzled_wet_or_thick) {
+                                    consumed_item = true;
+                                    app_state.voxel_audio.playSfx(
+                                        app_state.voxel_audio.place_sfx,
+                                        app_state.ui_state.settings,
+                                        if (res == .ignited) 1.38 else 0.72,
+                                    );
+                                    if (res == .fizzled_wet_or_thick) {
+                                        app_state.ui_state.pushToast(
+                                            "#b8cbe0Too thick or damp -- start with dry twigs.##",
+                                            .{ .r = 164, .g = 186, .b = 208, .a = 255 },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else if (id == bi.firewood_twig or id == bi.firewood_branch or id == bi.firewood_log) {
+                        handled_bc_rmb = true;
+                        app_state.fx.triggerSwing();
+                        const size: backcountry.FirewoodSize = if (id == bi.firewood_twig)
+                            .twig
+                        else if (id == bi.firewood_branch)
+                            .branch
+                        else
+                            .log;
+                        const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
+                            phys_world,
+                            app_state.target_block,
+                            app_state.target_entity,
+                        );
+                        const wood_id: u32 = app_state.bc.spawnFirewood(
+                            phys_world,
+                            &active.assets.items_reg,
+                            size,
+                            drop_pose.world_pos,
+                            drop_pose.rot,
+                            drop_pose.vel,
+                            0.04,
+                            .{ 0, 0 },
+                            255,
+                        ) catch 0;
+                        if (wood_id != 0) {
+                            consumed_item = true;
+                            app_state.voxel_audio.playSfx(
+                                app_state.voxel_audio.place_sfx,
+                                app_state.ui_state.settings,
+                                0.88,
+                            );
+                        }
+                    } else if (id == bi.raw_rabbit or id == bi.raw_trout) {
+                        handled_bc_rmb = true;
+                        app_state.fx.triggerSwing();
+                        const kind: backcountry.CookingFoodKind = if (id == bi.raw_rabbit) .rabbit else .trout;
+                        const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
+                            phys_world,
+                            app_state.target_block,
+                            app_state.target_entity,
+                        );
+                        const cook_id: u32 = app_state.bc.spawnCookingFood(
+                            phys_world,
+                            &active.assets.items_reg,
+                            kind,
+                            drop_pose.world_pos,
+                            drop_pose.rot,
+                            drop_pose.vel,
+                            0.0,
+                        ) catch 0;
+                        if (cook_id != 0) {
+                            consumed_item = true;
+                            app_state.voxel_audio.playSfx(
+                                app_state.voxel_audio.place_sfx,
+                                app_state.ui_state.settings,
+                                1.05,
+                            );
+                        }
+                    } else if (id == bi.cooked_rabbit or
+                        id == bi.cooked_trout or
+                        id == bi.charred_meat or
+                        id == bi.wild_berries)
+                    {
+                        handled_bc_rmb = true;
+                        app_state.fx.triggerSwing();
+                        const relief: f32 = if (id == bi.cooked_rabbit)
+                            0.65
+                        else if (id == bi.cooked_trout)
+                            0.55
+                        else if (id == bi.charred_meat)
+                            0.28
+                        else
+                            0.12;
+                        app_state.bc.vitals.eatFood(relief);
+                        consumed_item = true;
+                        app_state.voxel_audio.playSfx(
+                            app_state.voxel_audio.pickup_sfx,
+                            app_state.ui_state.settings,
+                            0.85,
+                        );
+                    } else if (id == bi.trail_flag) {
+                        handled_bc_rmb = true;
+                        if (app_state.target_block) |target| {
+                            if (target.distance <= 4.0 and target.normal[2] == 0) {
+                                const day_num: u16 = @intCast(@min(active.world.world_time_ticks / 24000, 65535));
+                                if (app_state.bc.placeTrailFlag(
+                                    &active.world,
+                                    target.hit_block,
+                                    target.normal,
+                                    day_num,
+                                )) {
+                                    app_state.fx.triggerSwing();
+                                    consumed_item = true;
+                                    app_state.voxel_audio.playSfx(
+                                        app_state.voxel_audio.place_sfx,
+                                        app_state.ui_state.settings,
+                                        1.22,
+                                    );
+                                }
+                            }
+                        }
+                    } else if (id == bi.river_stone) {
+                        handled_bc_rmb = true;
+                        app_state.fx.triggerSwing();
+                        var stacked_cairn: bool = false;
+                        if (app_state.target_block) |target| {
+                            if (target.distance <= 4.0 and target.normal[2] > 0) {
+                                stacked_cairn = app_state.bc.placeOrStackCairn(&active.world, target.hit_block);
+                            }
+                        }
+                        if (stacked_cairn) {
+                            consumed_item = true;
+                            app_state.voxel_audio.playSfx(
+                                app_state.voxel_audio.place_sfx,
+                                app_state.ui_state.settings,
+                                0.78,
+                            );
+                        } else {
+                            const drop_pose: backcountry.FreeformDropPose = app_state.bc.computeFreeformDropPose(
+                                phys_world,
+                                app_state.target_block,
+                                app_state.target_entity,
+                            );
+                            if (phys_world.spawnHearthStoneBody(
+                                drop_pose.world_pos,
+                                drop_pose.rot,
+                                drop_pose.vel,
+                                bi.river_stone,
+                            )) |_| {
+                                consumed_item = true;
+                                app_state.voxel_audio.playSfx(
+                                    app_state.voxel_audio.place_sfx,
+                                    app_state.ui_state.settings,
+                                    0.72,
+                                );
+                            } else |_| {}
+                        }
+                    } else if (id == bi.brass_compass or id == bi.bow_drill or id == bi.plant_fiber) {
+                        handled_bc_rmb = true;
+                    }
+                }
+
+                if (consumed_item and !is_creative) {
+                    if (player_inventory) |inv| {
+                        if (selected_slot < inv.slots.len and inv.slots[selected_slot].count > 0) {
+                            inv.slots[selected_slot].count -= 1;
+                            if (inv.slots[selected_slot].count == 0) {
+                                inv.slots[selected_slot] = items.ItemStack.empty;
+                            }
+                        }
+                    }
+                }
+
+                if (!handled_bc_rmb) {
+                    if (app_state.target_block) |target| {
+                        app_state.fx.triggerSwing();
+                        const place_x: i32 = target.place_block[0];
+                        const place_y: i32 = target.place_block[1];
+                        const place_z: i32 = target.place_block[2];
+                        const overlaps_player: bool = phys_world.blockOverlapsPlayer(place_x, place_y, place_z);
+                        if (!overlaps_player) {
+                            if (selectedHotbarBlock(app_state, active)) |place_block| {
+                                active.world.setBlock(&active.vfs, place_x, place_y, place_z, place_block) catch |err| {
+                                    std.log.warn("cubyz place block failed: {s}", .{@errorName(err)});
+                                };
+                                mesh_storage.rebuildAroundWorldBlock(
+                                    &active.world,
+                                    place_x,
+                                    place_y,
+                                    place_z,
+                                ) catch |err| {
+                                    std.log.warn("cubyz remesh after place failed: {s}", .{@errorName(err)});
+                                };
+                                app_state.fx.spawnBlockBreakBurst(
+                                    &active.assets.blocks,
+                                    place_x,
+                                    place_y,
+                                    place_z,
+                                    place_block.typ,
+                                    6,
+                                ) catch |err| {
+                                    std.log.warn("cubyz place burst failed: {s}", .{@errorName(err)});
+                                };
+                                app_state.voxel_audio.playSfx(
+                                    app_state.voxel_audio.place_sfx,
+                                    app_state.ui_state.settings,
+                                    1.04,
+                                );
+                                if (app_state.remote.phase == .connected) {
+                                    if (app_state.remote.session) |*net_session| {
+                                        if (net_session.buildBlockUpdateFrame(
+                                            app_state.allocator,
+                                            .{ place_x, place_y, place_z },
+                                            place_block,
+                                        )) |update_frame| {
+                                            defer app_state.allocator.free(update_frame);
+                                            z.net.ws.sendBinary(app_state.remote.ws_handle, update_frame);
+                                        } else |_| {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+        // Advance Outfirst Trails backcountry simulation (5 Hz fire, stasis, cooking, compass, vitals).
+        app_state.bc.step(
+            &active.world,
+            phys_world,
+            &active.assets.items_reg,
+            player_inventory,
+            selected_slot,
+            is_creative,
+            delta_seconds,
+        );
+        if (app_state.bc.vitals.dead and app_state.ui_state.screen == .in_game) {
+            z.enableCursor(frame.input);
+            app_state.ui_state.screen = .dead;
         }
 
         // Stream surrounding 5-LOD chunks off the main thread via `zimr.jobs` Web Workers / threads.
@@ -2712,6 +3115,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .menu_bg_shader = bg_shader,
             .world_renderer = world_renderer,
             .fx = entities_fx.WorldFxState.init(allocator, 0xC0B7_2026),
+            .bc = backcountry.BackcountryState.init(allocator, 0),
             .voxel_audio = VoxelAudio.init(allocator, frame),
             .ui_state = game_ui.UiState.initDefault(),
             .caps = caps,
@@ -2736,12 +3140,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     /// syncs slash-command side effects (`/time`, `/tp`), and dispatches the returned `UiAction`.
     fn updateFrame(frame: *z.Frame, app_state: *AppState) void {
         app_state.frame_counter += 1;
+        app_state.e_interact_consumed = false;
         const delta_seconds: f32 = clamp(frame.time.delta_time, 0.0001, 0.25);
         const instant_fps: f32 = 1.0 / delta_seconds;
         app_state.smoothed_fps = app_state.smoothed_fps * 0.90 + instant_fps * 0.10;
         app_state.smoothed_frame_ms = app_state.smoothed_frame_ms * 0.90 + (delta_seconds * 1000.0) * 0.10;
-        const advance_day: bool = app_state.ui_state.screen != .pause;
-        app_state.ui_state.tick(delta_seconds, advance_day);
+        const advance_menu_day: bool = app_state.session == null and app_state.ui_state.screen != .pause;
+        app_state.ui_state.tick(delta_seconds, advance_menu_day);
         app_state.voxel_audio.syncMusicVolume(app_state.ui_state.settings);
 
         pollOpfsAndUserfileImports(frame, app_state);
@@ -2758,15 +3163,21 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.screen == .inventory or
                 app_state.ui_state.screen == .sign_editor;
             if (world_is_running) {
-                app_state.sim_accum_sec += delta_seconds;
+                const cycle_mult: f32 = clamp(app_state.ui_state.settings.day_cycle_speed, 0.0, 5.0);
+                app_state.sim_accum_sec += delta_seconds * @max(cycle_mult, 0.0);
                 const tick_step: f32 = 0.05;
-                while (app_state.sim_accum_sec >= tick_step) {
+                var sim_substeps: u32 = 0;
+                while (app_state.sim_accum_sec >= tick_step and sim_substeps < 8) : (sim_substeps += 1) {
                     active.world.tickSimulation(tick_step) catch {
                         app_state.sim_accum_sec = 0.0;
                         break;
                     };
                     app_state.sim_accum_sec -= tick_step;
                 }
+                const clock: backcountry.BackcountryClock =
+                    backcountry.evaluateBackcountryClock(active.world.world_time_ticks);
+                app_state.ui_state.day_phase = clock.render_day_phase;
+
                 if (app_state.mesh_storage) |*mesh_storage| {
                     if (app_state.phys_world) |*phys_world| {
                         stepPlayerAndWorldInteractions(
@@ -2793,6 +3204,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 &active.world,
                 phys_world,
                 &app_state.fx,
+                &app_state.bc,
                 held_stack,
                 app_state.target_block,
                 app_state.ui_state.day_phase,
@@ -2822,6 +3234,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         const ui: z.ui_real.Ui = app_state.ui_host.begin(frame);
         const render_stats: renderer.RenderStats = app_state.world_renderer.last_stats;
+        var prompt_buf: [128]u8 = undefined;
         var view: game_ui.LiveWorldView = .{
             .block_icon_tex_id = app_state.world_renderer.icon_baker.tex_id,
             .caps = app_state.caps,
@@ -2852,6 +3265,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .remote_connecting = app_state.remote.phase != .disconnected and app_state.remote.phase != .connected,
             .remote_status = app_state.remote.statusSlice(),
             .audio_active = app_state.voxel_audio.ready,
+            .survival_cue = app_state.bc.vitals.cue,
+            .death_cause = app_state.bc.vitals.death_cause,
+            .distance_hiked_m = app_state.bc.vitals.distance_hiked_m,
+            .flags_placed_count = app_state.bc.trail_flags.items.len,
+            .active_fire_elements = app_state.bc.activeFireElementCount(),
+            .live_firewood_count = app_state.bc.liveFirewoodCount(),
         };
         var prev_world_time_ticks: u64 = 0;
         var prev_player_pos: [3]f64 = .{ 0.0, 0.0, 0.0 };
@@ -2861,8 +3280,26 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             view.items_reg = &active.assets.items_reg;
             view.recipes = &active.assets.recipes;
             prev_world_time_ticks = active.world.world_time_ticks;
+            const clock: backcountry.BackcountryClock =
+                backcountry.evaluateBackcountryClock(active.world.world_time_ticks);
+            view.clock_phase_label = clock.phase_label;
+            view.clock_day_number = clock.day_number;
             if (active.world.players.items.len > 0) {
                 prev_player_pos = active.world.players.items[0].position;
+            }
+            if (app_state.phys_world) |*phys_world| {
+                const held_stack: items.ItemStack = selectedHotbarStack(app_state, active);
+                const prompt: backcountry.InteractPrompt = app_state.bc.buildInteractPrompt(
+                    &active.world,
+                    phys_world,
+                    &active.assets.items_reg,
+                    held_stack,
+                    app_state.target_block,
+                    app_state.target_entity,
+                    &prompt_buf,
+                );
+                view.interact_prompt = prompt.text;
+                view.has_e_interact = app_state.e_interact_consumed or prompt.has_e_action;
             }
         }
         if (app_state.phys_world) |*phys_world| {
@@ -2892,8 +3329,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         // Synchronize `/time` and `/tp` slash-command mutations into the renderer and physics engine.
         if (app_state.session) |*active| {
             if (active.world.world_time_ticks != prev_world_time_ticks) {
-                const ticks_in_day: u64 = active.world.world_time_ticks % 24000;
-                app_state.ui_state.day_phase = _f32(_u32(ticks_in_day)) / 24000.0;
+                const clock: backcountry.BackcountryClock =
+                    backcountry.evaluateBackcountryClock(active.world.world_time_ticks);
+                app_state.ui_state.day_phase = clock.render_day_phase;
             }
             if (active.world.players.items.len > 0) {
                 const new_pos: [3]f64 = active.world.players.items[0].position;
@@ -2916,6 +3354,27 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .save_world => saveOrExportActiveWorld(app_state, false),
             .export_world => saveOrExportActiveWorld(app_state, true),
             .save_sign => saveSignFromEditor(app_state),
+            .respawn_at_camp => {
+                app_state.bc.vitals.respawnAtCamp();
+                const camp_pos: [3]f64 = app_state.bc.vitals.last_camp_pos;
+                if (app_state.phys_world) |*phys_world| {
+                    phys_world.player.position = phys_world.worldToLocal(camp_pos);
+                    phys_world.player.linear_velocity = vec(0.0, 0.0, 0.0);
+                    _ = phys_world.maybeRebaseOrigin();
+                }
+                if (app_state.session) |*active| {
+                    if (active.world.players.items.len > 0) {
+                        active.world.players.items[0].position = camp_pos;
+                    }
+                }
+                app_state.ui_state.screen = .in_game;
+                app_state.ui_state.pushToast("#78e09aWoke up at camp -- your trails await.##", .{
+                    .r = 96,
+                    .g = 212,
+                    .b = 128,
+                    .a = 255,
+                });
+            },
             .return_to_title => {
                 z.enableCursor(frame.input);
                 app_state.remote.disconnect(app_state.allocator);
@@ -2971,6 +3430,7 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(meshing);
     refAllDecls(physics);
     refAllDecls(entities_fx);
+    refAllDecls(backcountry);
     refAllDecls(cubyz_compute);
 }
 
