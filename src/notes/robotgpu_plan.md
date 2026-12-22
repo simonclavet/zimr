@@ -478,3 +478,8 @@ Asked one at a time, the recommendation first.
   MEASURED FOR IT: are our 60 frames a second 30 with one put in between? Not the plain middle: on four takes the worst
   joint of a frame is 0.3 to 1.0 degree from the middle of its neighbours in the median, on the half that is nearer.
   The stream keeps the 60.
+- Dec 22, 09:45 to 10:05: TWO FIXES, neither the plan's own work. THE NIGHT'S QUEUE (94004800): on Windows it let go
+  of a trainer's streams before ending it, so a trainer that never spoke again held it for good. The trainer is ended
+  first now. Its test (`test-geno_trainer`, in the gate) watches a quiet shell, and fails on the old order. Tonight's
+  trainer must be built from a main that holds it. A PAGE'S RUNTIME (33b9dd13): a web app built alone installs
+  `web/zimr.js` too, in zimr and in a project that depends on it. Found by Bob.

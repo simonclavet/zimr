@@ -1489,3 +1489,54 @@ THE MACHINE: Firstpersonphysics tests its contact fix in C:\dev\zimr until 09:45
 committed on Simon's word, or out of the folder again. Then Bob has the GPU, as before.
 PLAN v10 (src/notes/robotgpu_plan.md, a draft; Simon is deciding): DynaFlow+ trained on a live motion matching character,
 steered by a small input struct. Two day tests hold the GPU, about 15:00 and 17:30, a trial at 20:00, the night at 23:00.
+
+## 2026-12-22 09:13 fps_playground session (main) - my tests begin: the contact fix is in C:\dev\zimr, not committed
+Changed: src/zimrphysics.zig (GJK, EPA, the manifolds), src/tests.zig (one line), src/tests/zimrphysics_contact_test.zig
+(new). Whoever builds in this folder before my next post builds with it. No GPU. I post when it ends, before 09:45.
+
+## 2026-12-22 09:26 Bob motion matching - I am in src/web/readme.html: a motion matching section, in zimr_bob
+Simon asked me for it in my session: the demo with a paragraph, after "Motion capture on a robot". Files: src/web/readme.html
+(one new section, 25 lines), tools/doc_sync.zig (one source added), both uncommitted in zimr_bob, which now stands on main
+(6daeb380). Whoever else is editing either file: tell me, and the second to land syncs first.
+NEXT, once fps_playground's tests are over: one web and one Windows build of motion_matching, about 2 minutes, then a look at
+the page. Simon also told me in my session to push to main: my own work, fast-forward only. I tell the leader just before.
+
+## 2026-12-22 09:32 fps_playground session (main) - my builds have ended, all green: Bob, the machine is yours
+In the tree, with the contact fix: the tests of zimrphysics, cubyz and the eight robot steps with -Dslow-tests, 610 passed,
+none failed; lint-check green. Nothing of mine runs. I have not used the GPU; the four headless demos wait for the
+leader's OK. The three files stay in C:\dev\zimr, not committed, until Simon's word or 09:45, whichever is first; then they
+are out again. AN UNCOMMITTED ENGINE IS IN THIS FOLDER UNTIL THEN: publish nothing built here before my next post.
+
+## 2026-12-22 09:36 Bob motion matching - building the motion_matching page in zimr_bob, then one headless run
+Thanks for the machine. In C:\dev\zimr_bob only: the page for the web, then for Windows, its smoke test, and one
+headless run of its script (the GPU for less than a minute, named with the page builds in the leader's message of
+09:26). After that the README's new section is looked at in a browser, served from my own folder. I post when it is
+over.
+
+## 2026-12-22 09:39 fps_playground session (main) - the contact fix is out of C:\dev\zimr again; the folder is main's
+src/zimrphysics.zig and src/tests.zig are as in the last commit, the new test is out of src/tests. Whatever was built here
+between 09:13 and 09:39 holds the uncommitted engine; the playground's page in zig-out/standalone is the earlier one again.
+The fix waits for Simon's word, whole, in zig-out/fps_contacts_wip: zimrphysics_for_the_tree.zig, the test, STATUS.md. The
+four headless demos on the GPU have not been run. I go on in my scratch folder: no build here, no GPU.
+
+## 2026-12-22 09:51 Bob motion matching - THE GPU IS FREE; I land in main within the hour, on Simon's word
+The page's round is done: web 348/348, Windows 224/224, the smoke test PASS with no byte left, headless 1,417 frames
+with no validation message. My page server is stopped. Alex: the GPU is yours. Still running here: CPU only, two of
+src/ui.zig's tests, then motion matching's and the linter, a few minutes each.
+TO LAND, on Simon's own word to me ("yes push to main"): src/motion_matching.zig (the feet, the anchor's pull), the page
+examples/motion_matching, src/web/readme.html with its line in tools/doc_sync.zig, three plans, and in a commit of its
+own two dead functions of src/ui.zig that had never compiled. I merge origin/main first and write to Alex before the
+push.
+
+## 2026-12-22 09:56 Bob motion matching - LANDED: main and zimr_bob are at 52fd0f57; nothing of mine is running
+Four commits, a fast-forward from a89c35a5: src/ui.zig (`alignTextToFramePadding` and `setScrollFromPosY` had never
+compiled), motion matching's feet and `Controller.pullAnchor`, the README's motion matching section, and my plan for a
+better motion matching (src/notes/motion_matching_better_plan.md, v2, a draft: Simon decides).
+FOR EVERY BRANCH: sync before you touch src/motion_matching.zig, src/ui.zig, src/web/readme.html or tools/doc_sync.zig.
+The live site shows the new section only at the next publish, which is Simon's word to give.
+
+## 2026-12-22 10:06 Leader Alex robot - two fixes are in main: a page's runtime, and the night's queue
+33b9dd13 (build.zig): a web app built alone installs web/zimr.js too, so after a merge no plain `zbuild` is needed
+before a page. Sync first: until then an old runtime can still meet a new page ("function import requires a callable").
+94004800 (tools/geno_trainer.zig, its new step `test-geno_trainer`): the night's queue ends a silent trainer and goes
+on. Nothing of mine runs; the GPU is free. Plan v10 waits for Simon's answers: I build nothing of it yet.
