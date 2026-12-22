@@ -195,8 +195,8 @@ pub const Recipe = struct {
     rehearsal: learner.Rehearsal = .{},
     /// GOING ON (robotgpu_plan.md v10's 4.10; `learner.GoingOn`): a share of the characters are not put back on their
     /// reference when they stray from it, half a metre off or however far `deviation_end` says: they go on from where
-    /// they are, and their motion begins again there. It opens over `full_hours`. For a run on a stream, which plays a
-    /// motion from anywhere (`robot_lab.GenoRun.problem`).
+    /// they are, and their motion begins again there. Nobody before `from_hours`: he learns to follow first. For a run
+    /// on a stream, which plays a motion from anywhere (`robot_lab.GenoRun.problem`).
     going_on: learner.GoingOn = .{},
     /// THE EULER STEPS HE IS JUDGED IN AS HIS USER PLAYS HIM: five, the paper's - or one, the noise looked at once,
     /// where a motion's middle is what is asked for. `play_steps` on his feet - steered (`steering_rollouts`), and
@@ -286,9 +286,13 @@ pub const Recipe = struct {
                 "0: off)";
         }
         const going_on: learner.GoingOn = recipe.going_on;
-        const going_on_usable: bool = going_on.share >= 0 and going_on.share <= 1 and going_on.full_hours >= 0;
+        const opens_at_once: bool = going_on.full_hours == 0;
+        const opens_in_order: bool = opens_at_once or going_on.full_hours >= going_on.from_hours;
+        const going_on_usable: bool = going_on.share >= 0 and going_on.share <= 1 and going_on.from_hours >= 0 and
+            opens_in_order;
         if (!going_on_usable) {
-            return "learner.supertrack.dynaflow.going_on: a share from 0 (off) to 1, and hours, 0 or more";
+            return "learner.supertrack.dynaflow.going_on: a share from 0 (off) to 1; from_hours, 0 or more; and " ++
+                "full_hours, not before from_hours (0: at once)";
         }
         if (going_on.share > 0 and recipe.deviation_end == 0) {
             return "learner.supertrack.dynaflow.going_on: with a deviation end (deviation_end above 0), which the " ++

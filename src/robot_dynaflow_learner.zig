@@ -66,6 +66,7 @@ const assertf = zm.assertf;
 const assertUnreachable = zm.assertUnreachable;
 const isFinite = zm.isFinite;
 const nan = zm.nan;
+const clamp01 = zm.clamp01;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const sqrt = zm.sqrt;
@@ -1043,16 +1044,29 @@ pub const Rehearsal = struct {
 /// they stray from it (`track.Task.drift_end`, `track.Fleet.goes_on`). Their episode ends there as another's does, and
 /// the next begins where they are, with a motion that begins on their body (`Answerer`): until they fall they go on
 /// from where their own choices took them, as a player's character must. The others are put back on a perfect pose, and
-/// a policy that can hardly walk learns from that first - so the share opens as it learns.
-/// Measured Dec 22: with every one put back he lost his reference every 1.6 to 1.9 s through a whole night, and alone
-/// he fell after 2 to 3 s; with none put back from the first round on, T a decision stood at 2.3 over 300 rounds, where
-/// it rises to 2.8.
+/// A POLICY THAT CANNOT FOLLOW YET LEARNS IT FROM THAT FIRST: nobody goes on before `from_hours`.
+/// Measured Dec 22. Every one put back, alone he fell after 2 to 3 s. None put back from the first round on, T a
+/// decision stood at 2.3 over 300 rounds, where it rises to 2.8. The share opened along a line over the first 45
+/// minutes, he was worse after 1,440 rounds than the one put back all along: through the judge's course a fall every
+/// 5.1 s against 12.3. All of them at once, on that one: after 720 rounds more a fall every 24 s alone, against 2.9.
 pub const GoingOn = struct {
     /// The share of them, once it is open. 0: every one is put back.
     share: f32 = 0,
-    /// It opens along a straight line, from none as the training begins to all of it this many hours later. 0: open
-    /// from the first round.
+    /// The hours of training before which nobody goes on.
+    from_hours: f32 = 0,
+    /// From then the share opens along a straight line, to all of it this many hours into the training. Not past
+    /// `from_hours`: all of it at once.
     full_hours: f32 = 0,
+
+    /// How much of the share is open `hours` into the training, from 0 to 1.
+    pub fn openAt(going_on: GoingOn, hours: f32) f32 {
+        const hours_to_open: f32 = going_on.full_hours - going_on.from_hours;
+        const opens_along_a_line: bool = hours_to_open > 0;
+        if (opens_along_a_line) {
+            return clamp01((hours - going_on.from_hours) / hours_to_open);
+        }
+        return if (hours >= going_on.from_hours) 1 else 0;
+    }
 
     /// Whether character `character` goes on in window `window`, `hours` into the training, on the stream `rng`.
     pub fn isGoingOn(
@@ -1062,8 +1076,7 @@ pub const GoingOn = struct {
         character: u32,
         hours: f32,
     ) bool {
-        const open_share: f32 = if (going_on.full_hours > 0) @min(hours / going_on.full_hours, 1) else 1;
-        return rng.split(window).unitFloat(f32, character) < going_on.share * open_share;
+        return rng.split(window).unitFloat(f32, character) < going_on.share * going_on.openAt(hours);
     }
 };
 

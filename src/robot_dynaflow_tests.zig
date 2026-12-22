@@ -2755,6 +2755,25 @@ test "robot_dynaflow_learner: who strays and goes on is where he was, and is ans
     try expectApproxEqAbs(@as(f32, 0.5), _f32(counts[2]) / draws, 0.045);
 }
 
+test "robot_dynaflow_learner: nobody goes on before the share opens, then all of it at once or along its line (4.10)" {
+    const rng: zn.Rng = .init(11);
+    const at_once: learner.GoingOn = .{ .share = 1, .from_hours = 0.8 };
+    for ([_]f32{ 0, 0.4, 0.79 }) |before| {
+        try expect(!at_once.isGoingOn(rng, 3, 5, before));
+    }
+    for ([_]f32{ 0.8, 0.81, 7 }) |after| {
+        try expect(at_once.isGoingOn(rng, 3, 5, after));
+    }
+    // Along a line from one hour to three: none, a quarter, half, all - and nothing is owed for the hours before it.
+    const along_a_line: learner.GoingOn = .{ .share = 0.6, .from_hours = 1, .full_hours = 3 };
+    for ([_]f32{ 0, 1, 1.5, 2, 3, 9 }, [_]f32{ 0, 0, 0.25, 0.5, 1, 1 }) |hours, open| {
+        try expectApproxEqAbs(open, along_a_line.openAt(hours), 1.0e-6);
+    }
+    // From the first round on, where no hour is said.
+    const from_the_first: learner.GoingOn = .{ .share = 1 };
+    try expect(from_the_first.isGoingOn(rng, 0, 0, 0));
+}
+
 test "robot_dynaflow_learner: the shortcut in the learner - every chunk jumps, told its jump, aimed at X1* (DF13)" {
     // Two characters on Geno's dance, ONE chunk a window, every character jumping (`Shortcut.share` 1, three levels,
     // weight 3). One round: every chunk jumped, none failed; each chunk's jump one of the ladder's (1, 1/2, 1/4) and
@@ -3783,8 +3802,21 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: with a deviation end"));
     all_go_on.deviation_end = 0.5;
     try expect(all_go_on.problem() == null);
-    all_go_on.going_on.share = 1.5;
-    try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: a share"));
+    // Nobody before 48 minutes, then all of them at once; a line that would end before it begins is refused, and hours
+    // that are none.
+    all_go_on.going_on = .{ .share = 1, .from_hours = 0.8 };
+    try expect(all_go_on.problem() == null);
+    const refused = [_]learner.GoingOn{
+        .{ .share = 1, .from_hours = 0.8, .full_hours = 0.5 },
+        .{ .share = 1, .from_hours = -0.1 },
+        .{ .share = 1, .from_hours = nan(f32) },
+        .{ .share = 1, .full_hours = -1 },
+        .{ .share = 1.5 },
+    };
+    for (refused) |going_on| {
+        all_go_on.going_on = going_on;
+        try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: a share"));
+    }
     terminating.deviation_end = 0.5;
     try expect(terminating.problem() == null);
     // Episodes carried on (4.11): a share of the starts, and somewhere near enough to go on.
