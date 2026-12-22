@@ -438,7 +438,35 @@ THE WHOLE
     that begins again from him           8.3 s              7.4 s          10.2 s     (every 1.0 to 1.2 s)
 
   Half as many falls behind the leader he is trained behind; the pull gains nothing. Read again on a policy that has
-  learned more, before the lab is told to change.
+  learned more, before the lab is told to change. READ AGAIN AT 18:40: 4.11.
+
+4.11 BEHIND MOTION MATCHING HE PLAYS FROM NOISE (measured by Charlie2 in the lab itself, Dec 22, 18:03 to 18:39). This
+  afternoon's best policy, 2,160 rounds old, 16 characters of 40 s, every fall read by one rule - a low head he was not
+  asked for - and watched through his falls to the end. The speed is read once the same has been asked for 1.5 s:
+
+    behind motion matching, every site given     a gentle stick                  the course
+                                                 a fall every   his speed        a fall every   his speed
+    tracking's flow time, begun again from him
+      half a metre off                           12.0 s         59 %             14.5 s         45 %
+      the same, or after 33 decisions            23.4 s         67 %             11.3 s         50 %
+      or after 9 decisions (counted otherwise)   27.5 s         -                21.0 s         -
+    FROM NOISE, half a metre off or 33           52.5 s         104 %            14.9 s         70 %
+    nobody to follow, the input alone            212 s          101 %            23.7 s         73 %
+
+  12 to 43 falls a row; 3 for the 212 s.
+  SO THE LAG IS A PART, AND HOW HE PLAYS IS THE LARGER ONE. A leader three centimetres away does not cure it; playing
+  from noise, in one step from a quarter of it as he does alone, gives him his whole speed back and halves the falls.
+  Why, from the draws of tonight's recipe: 72 % of the windows are told no site, and each of those begins on his own
+  body; 45 % are rehearsals, all of them alone. Every site at tracking's flow times, which is how he was judged and
+  shown behind a leader, is 3 % of them; every site from noise, as at play, none.
+  THE LAB'S TECHNIQUE 2 IS THIS ONE NOW: from noise, begun again half a metre off or after 33 decisions, and from the
+  floor he gets up on the input alone. The judge reads it too (`robot_course.Way.from_noise`, 2b62b10c), in place of the
+  pulled leader. ITS BLIND SPOT, found by Charlie2 in its own count first: a leader begun again from a falling body
+  falls with him, and a fall read against the leader is then excused. Behind a leader who begins again he is now watched
+  as one alone is, by what he was asked. The rows of `answered` written before 18:36 can hide falls.
+  A SHARE OF THE REHEARSALS MAY FOLLOW (`Rehearsal.following_share`): given every site, in one step, exactly as the lab
+  plays him. Whether it closes the gap between 52 s and 212 s, and what it costs him alone, is compared from 19:15 on:
+  tonight's recipe beside the same with a tenth of the characters following, 720 rounds each from one policy.
 
 ## 5. The day
 
@@ -556,7 +584,9 @@ down, stay 2 s, get up running, run a circle, stop, dance 10 s, stop.
 
   A STANDER MUST FAIL: every line that counts falls is read with the limbs' speed beside it. One judgement scatters by
   about 4 of 32, so the last three are read together.
-  THE BARS STAND ON `following`, the leader who goes on without him, whatever the two others (4.10) say.
+  THE BARS STAND ON `following`, the leader who goes on without him and the tracking's flow time, as they were set
+  before anything was measured. Nobody plays him so any more: the row to read beside them is `from_noise`, the way the
+  lab plays him behind motion matching (4.11), whose falls are counted as those of one alone are.
   THE FIRST DAY TEST passes if, at round 1,440, he moves (30 % of the stream's limb speed on the input alone) and turns
   after the first change of way. If he stands there too, 2.2 is wrong, and the night takes rung 2 while I look for why.
   IT ALSO TESTS 2.8: at round 1,440 each second of his motion has been practised about 700 times. He should follow the
