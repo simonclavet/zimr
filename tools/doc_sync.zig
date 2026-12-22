@@ -188,6 +188,19 @@ const pairs = [_]Pair{
             "src/shaders/compute_image_fs.zig",
         },
     },
+    .{
+        .doc = "src/notes/tutorials/cubyz-voxel-tutorial.html",
+        .srcs = &.{
+            "examples/cubyz/voxel.zig",
+            "examples/cubyz/items.zig",
+            "examples/cubyz/terrain.zig",
+            "examples/cubyz/world_sim.zig",
+            "examples/cubyz/net_protocol.zig",
+            "examples/cubyz/cubyz.zig",
+            "src/net_core.zig",
+            "src/codecs.zig",
+        },
+    },
 };
 
 /// Replace the HTML entities a code block can legally contain. Deliberately not a general

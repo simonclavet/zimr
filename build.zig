@@ -7764,6 +7764,8 @@ pub fn build(b: *std.Build) void {
         .{ .source = b.path("src/notes/tutorials/goban_tutorial.html"), .name = "goban_tutorial.html" },
         // zimr_raytracer_v2: pure-Zig Embree-class GPU compute ray tracer course.
         .{ .source = b.path("src/notes/tutorials/raytracer-v2-tutorial.html"), .name = "raytracer-v2-tutorial.html" },
+        // Cubyz: pure-Zig zero-dependency multiplayer voxel sandbox port.
+        .{ .source = b.path("src/notes/tutorials/cubyz-voxel-tutorial.html"), .name = "cubyz-voxel-tutorial.html" },
         // The per-file atlas, generated as HTML by `zig build files-html`.
         .{ .source = b.path("src/notes/files.html"), .name = "files.html" },
     };
@@ -10226,6 +10228,7 @@ pub fn build(b: *std.Build) void {
         "src/notes/tutorials/goban_tutorial.html",
         "src/notes/tutorials/zimrnum-tutorial.html",
         "src/notes/tutorials/raytracer-v2-tutorial.html",
+        "src/notes/tutorials/cubyz-voxel-tutorial.html",
     };
     const doc_folds_step: *Step = steps.writes(
         "doc-folds",
@@ -10649,6 +10652,78 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .quick_tests },
         );
         goban_test_step.dependOn(&goban_test_run.step);
+    }
+
+    // test-cubyz: Stage C0+ unit tests for the zero-dependency Cubyz port (`examples/cubyz/cubyz.zig`).
+    // Explicitly sets `link_libc = false` and `link_libcpp = false` so the compiler itself guards
+    // our zero-C-dependency invariant across voxel storage, terrain, inventories, `.region` saves,
+    // and X25519 + ChaCha20-Poly1305 + MLDSA44 networking.
+    {
+        const cubyz_net_core_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/net_core.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        const cubyz_test_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/cubyz/cubyz.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_test_mod.addImport("zm", zimrmath_mod);
+        cubyz_test_mod.addImport("net_core", cubyz_net_core_test_mod);
+        const cubyz_test: *Compile = b.addTest(.{ .root_module = cubyz_test_mod });
+        if (test_filter) |f| {
+            cubyz_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
+        }
+        const cubyz_test_run: *Run = b.addRunArtifact(cubyz_test);
+        const cubyz_test_step: *Step = steps.check(
+            "test-cubyz",
+            "The Cubyz port's voxel, terrain, inventory, persistence, and encrypted net tests",
+            .{ .tier = .quick_tests },
+        );
+        cubyz_test_step.dependOn(&cubyz_test_run.step);
+    }
+
+    // cubyz-server / run-cubyz-server: standalone headless dedicated server built with zero C libraries.
+    {
+        const cubyz_net_core_srv_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/net_core.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        const cubyz_server_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("examples/cubyz/cubyz.zig"),
+            .target = native_target,
+            .optimize = .ReleaseSafe,
+            .link_libc = false,
+            .link_libcpp = false,
+        });
+        cubyz_server_mod.addImport("zm", zimrmath_mod);
+        cubyz_server_mod.addImport("net_core", cubyz_net_core_srv_mod);
+        const cubyz_server_exe: *Compile = b.addExecutable(.{
+            .name = "cubyz-server",
+            .root_module = cubyz_server_mod,
+        });
+        const cubyz_server_install: *Step.InstallArtifact = b.addInstallArtifact(cubyz_server_exe, .{});
+        const cubyz_server_step: *Step = steps.build(
+            "cubyz-server",
+            "Build the zero-dependency headless Cubyz server binary",
+        );
+        cubyz_server_step.dependOn(&cubyz_server_install.step);
+
+        const cubyz_server_run: *Run = b.addRunArtifact(cubyz_server_exe);
+        cubyz_server_run.addPassthruArgs();
+        const run_cubyz_server_step: *Step = steps.runs(
+            "run-cubyz-server",
+            "Run the headless Cubyz server (pass flags after `--`)",
+        );
+        run_cubyz_server_step.dependOn(&cubyz_server_run.step);
     }
 
     // test-zimrnum-flow: the checks of zimrnum_flow's pure files (`examples/zimrnum_flow/tests.zig`) - the drawing, its
