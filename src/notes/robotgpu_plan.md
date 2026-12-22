@@ -2054,3 +2054,38 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   says how many watched pushes were come back from. ALSO: a policy kept at every judgement
   (`chunk_policy_round_<n>.znet`), the shoved rollouts judged in the steps he is played in, and the get-ups in their
   own (`Recipe.rise_steps`): the middle of every way up is to lie there. Five mutations, red.
+- Dec 21, 20:05: REHEARSAL, COMPARED AT ROUND 600 - WHAT KEEPS HIM ON HIS FEET (n17_check/50_rehearse: 12b's recipe with
+  `.rehearsal = .{ .share = 0.45, .one_step_share = 0.67 }`; 27 minutes from nothing), beside 12b_carry and 11_day at
+  the same round:
+      from noise, never fell                 11_day       12b_carry        50_rehearse
+        dancing 20 s, 5 steps                0 of 32      0, 2.2 s up      4, 8.9 s up
+        dancing 20 s, 1 step                 4 (all of    3, 7.9 s (all)   25, 18.8 s (from a quarter)
+                                             the noise)
+        shoved at 3 m/s, 8 s, 5 steps        0            0, 2.2 s         11, 5.8 s
+        steered at a walk, 15 s              0 of 16      0, 2.3 s         4, 7.9 s
+          straight ahead, of 1.2 m/s         0.33         0.23             0.56
+      get-ups                                0            0                0
+      tracked, a fall every  dance           3.7 s        8.2              3.5
+                             walk, run       66, 30       66, 30           8.5, 16
+  Tracking pays for it at this age. He does not obey yet: sent straight ahead he starts, then stands whatever the
+  stick says - in five looks from all of the noise as in one (54_judge_five: 0.53 m/s, then 0), so it is not the one
+  look averaging his first steps away. Without rehearsal the first leg went 0.33, 0.53, 0.95 m/s at rounds 600, 1200
+  and 1533: it comes with the rounds. ONE LOOK FROM A QUARTER OF THE NOISE IS NO GIFT OF THE INPUT: 12b's last policy,
+  which never rehearsed it, stays up 4.7 s on it, where 11_day's happened to stay 18.
+- Dec 21, 20:05: THE PUSHES' TOP OPENS, AND HOLDS (n17_check/53_night_on: 12b's policy gone on with under the night's
+  settings, the pushes' line in 9 minutes): 3.0 m/s after 48 rounds, 4.1 after 100, held there since - he comes back
+  from about four in ten of the pushes near the top, and the bar is six. 11 falls among 183 episodes ended a round, as
+  many as without such pushes. The night's line: 2 hours.
+- Dec 21, 20:14: THE NIGHT's OWN SETTINGS HOLD (53_night_on at its round 450, 24.5 minutes; 12b's policy gone on with,
+  about 1,830 rounds in all; stopped there, on Simon's "Dont spend too much time testing"):
+      dancing 20 s, 1 step from a quarter     31 of 32 never fell, 19.6 s up (coverage 0.009: he mostly stands)
+        the same, shoved at 3 m/s, 8 s        22 of 32, 7.2 s up
+      dancing 20 s, 5 steps from all          1 of 32, 8.0 s up
+      get-ups in 5 steps, lying / limp        13 of 32 in 8.6 s / 11 of 32 in 7.8 s (12b's last policy: 0 / 5)
+      steered at a walk, 15 s                 5 of 16 never fell, 7.0 s up; straight 0.71 m/s of 1.2, 38 degrees off;
+                                              the later legs near 0 m/s: HE DOES NOT TURN YET
+      steered at a run                        2 of 16, 4.0 s up; straight 0.65 m/s of 2.5
+      tracked, a fall every                   dance 6.5 s, get-up 5.9, walk 11.8, run 65.6
+  Up, shoved and getting up come within half an hour of these settings; obeying is what the night has to bring. TO
+  WATCH in the morning: the steered legs after the first, and the dance's coverage - a stander passes "never fell".
+  The page plays this policy until the night's takes its place.

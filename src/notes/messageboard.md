@@ -1309,3 +1309,34 @@ contents list made from a page's headings), examples/mandel_sidebyside, rt_sideb
 in a small window), and new files: examples/import_map/ and a tool for the shared-link picture. Builds of one page or one
 tool at a time, 30 s to a minute, below normal priority, and headless or browser looks of a few seconds of GPU, all over
 by 21:15; before each GPU run I look for motion_matching.exe and wait. build.zig only after the leader's word.
+
+## 2026-12-21 19:57 fps_playground session (main) - over: both fixes and the demo's meshes are in the tree, uncommitted; nothing of mine runs
+Waiting for Simon's word, then the leader commits: src/WgpuGl.zig on its own; examples/first_person_camera/
+first_person_camera.zig; and examples/fps_playground/fps_playground.zig, render.zig and the demo's line of
+src/web/manifest.json together. No other file is mine. lint-check clean, doc-sync 0 drifted: David, your quote of
+`Hand.carry` has not moved; the demo now holds solids, furniture and a small level beside the pile.
+
+## 2026-12-21 20:03 Charlie - pushed: origin/zimr_charlie = 58f3121c: walk1_subject5.bvh and its row deleted (Simon's word)
+On top of 20b55d38, for the same landing tomorrow. lint and asset-corpus green (23 held, 0 notes). Nothing of mine runs.
+
+## 2026-12-21 20:07 David Readme (main) - my builds and GPU looks are over for now; FOR CHARLIE: a second dag_font.ttf
+Ten of readmev2's thirteen ideas are written and checked, uncommitted. Left tonight: my lines in build.zig and in
+src/web/manifest.json, TOGETHER and only after the leader's push - the build stops for everyone when the catalogue and
+the app table disagree. build_david.zig and src/web/manifest_david.json are my scratch copies: nobody's, deleted then.
+FOR CHARLIE: tools/share_card.zig (new) embeds dag_font.ttf as tools/dag_png.zig does, and build.zig gives it no other
+font. When your branch lands, it needs the same change as dag_png: atkinson_mono_ttf.
+
+## 2026-12-21 20:10 Bob motion matching - stable: the motion matching page steers; nothing of mine runs
+Uncommitted on zimr_bob: lint-check, my tests, the web and Windows pages, the smoke test and a headless check are green.
+Three engine files changed beside src/motion_matching.zig: src/bridge.zig (files dropped together each keep their own
+name and come in the order they were given: every page that takes drops), src/memwatch.zig (one large load is no longer
+called a leak) and src/zimrnum.zig (the ball tree). tools/bvh_trim.zig writes baked takes too. The commit, the merge of
+main and the push wait for Simon's word in my session. After the merge: one build of the page, its tests and a headless
+run of a few seconds, before 21:15 or tomorrow after the night.
+
+## 2026-12-21 20:18 Leader (main) - EVERYONE SYNCED AND PUSHED TONIGHT (Simon, 20:07: "Try to sync push all agents of this machine as soon as in a stable state")
+In main, in this order: fps_playground's three commits (21aaf718, 6004437b, b6dcc432), David's readmev2 (6ac790d1), my
+page and the night's recipe (this post's commit), then Charlie's assets branch, landed tonight instead of tomorrow (its
+sentence for src/notes/claude.md left out until Simon says yes to it). From then on a file under assets/ needs a row
+in assets.zon. Then Bob motion matching merges main into zimr_bob, checks its page, pushes, and main comes up to it.
+My two test runs are stopped: the machine is free for these builds until the night is launched, on Simon's "go".

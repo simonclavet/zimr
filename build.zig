@@ -8944,7 +8944,7 @@ pub fn build(b: *std.Build) void {
             // (robotgpu_plan.md 4.9).
             .name = "geno_lab",
             .title = "zimr - the training lab",
-            .assets = &.{ "geno_dance", "geno_policy_control", "geno_policy_getup" },
+            .assets = &.{ "geno_dance", "geno_policy_one", "geno_policy_control" },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
