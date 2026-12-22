@@ -14,6 +14,7 @@ const ArrayList = std.ArrayList;
 const bufPrint = std.fmt.bufPrint;
 const Allocator = std.mem.Allocator;
 const eql = std.mem.eql;
+const endsWith = std.mem.endsWith;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectError = std.testing.expectError;
 
@@ -57,6 +58,8 @@ const zeroes = std.mem.zeroes;
 const perspectiveFovRh = zm.perspectiveFovRh;
 const lookAtRh = zm.lookAtRh;
 const inverse = zm.inverse;
+const transpose = zm.transpose;
+const rotationY = zm.rotationY;
 const normalize4 = zm.normalize4;
 const pi = zm.pi;
 const tau = zm.tau;
@@ -4706,6 +4709,179 @@ pub fn getRayCollisionMesh(
         }
     }
     return collision;
+}
+
+const bvtree = @import("bvtree");
+
+/// Convert a `types.Mesh` (indexed or non-indexed) into `bvtree.Triangle` slices
+/// ready for `z.BVTree.build` / `z.BVTree.buildWide` or GPU path tracing.
+pub fn trianglesFromMesh(
+    gpa: Allocator,
+    mesh: Mesh,
+    material_id: u32,
+) Allocator.Error![]bvtree.Triangle {
+    if (mesh.vertices == null or mesh.triangleCount <= 0 or mesh.vertexCount <= 0) {
+        return &.{};
+    }
+    const vc: usize = @intCast(mesh.vertexCount);
+    const tc: usize = @intCast(mesh.triangleCount);
+    const verts: [*]const f32 = mesh.vertices;
+    const has_normals: bool = mesh.normals != null;
+    const norms: [*]const f32 = if (has_normals) mesh.normals else verts;
+    var out: ArrayList(bvtree.Triangle) = .empty;
+    errdefer out.deinit(gpa);
+    try out.ensureTotalCapacity(gpa, tc);
+
+    var t: usize = 0;
+    while (t < tc) : (t += 1) {
+        const idx0: usize = if (mesh.indices != null) mesh.indices[t * 3 + 0] else t * 3 + 0;
+        const idx1: usize = if (mesh.indices != null) mesh.indices[t * 3 + 1] else t * 3 + 1;
+        const idx2: usize = if (mesh.indices != null) mesh.indices[t * 3 + 2] else t * 3 + 2;
+        if (idx0 >= vc or idx1 >= vc or idx2 >= vc) {
+            continue;
+        }
+        try out.append(gpa, .{
+            .v0 = vec(verts[idx0 * 3 + 0], verts[idx0 * 3 + 1], verts[idx0 * 3 + 2]),
+            .v1 = vec(verts[idx1 * 3 + 0], verts[idx1 * 3 + 1], verts[idx1 * 3 + 2]),
+            .v2 = vec(verts[idx2 * 3 + 0], verts[idx2 * 3 + 1], verts[idx2 * 3 + 2]),
+            .n0 = if (has_normals)
+                safeNormalize3(vec(norms[idx0 * 3 + 0], norms[idx0 * 3 + 1], norms[idx0 * 3 + 2]), vec(0, 1, 0))
+            else
+                vec(0.0, 0.0, 0.0),
+            .n1 = if (has_normals)
+                safeNormalize3(vec(norms[idx1 * 3 + 0], norms[idx1 * 3 + 1], norms[idx1 * 3 + 2]), vec(0, 1, 0))
+            else
+                vec(0.0, 0.0, 0.0),
+            .n2 = if (has_normals)
+                safeNormalize3(vec(norms[idx2 * 3 + 0], norms[idx2 * 3 + 1], norms[idx2 * 3 + 2]), vec(0, 1, 0))
+            else
+                vec(0.0, 0.0, 0.0),
+            .prim_id = @intCast(out.items.len),
+            .material_id = material_id,
+        });
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+/// Extract raw `bvtree.Triangle` geometry from an arbitrary `.obj`, `.glb` (glTF
+/// binary), or `.stl` byte buffer using `zimr`'s pure-Zig codecs, capped at `max_tris`.
+pub fn loadTrianglesFromBytes(
+    gpa: Allocator,
+    bytes: []const u8,
+    filename: []const u8,
+    max_tris: usize,
+) ![]bvtree.Triangle {
+    var raw: ArrayList(bvtree.Triangle) = .empty;
+    errdefer raw.deinit(gpa);
+
+    const is_glb: bool = (bytes.len >= 4 and eql(u8, bytes[0..4], "glTF")) or
+        endsWith(u8, filename, ".glb") or endsWith(u8, filename, ".GLB");
+    const is_stl: bool = endsWith(u8, filename, ".stl") or endsWith(u8, filename, ".STL") or
+        codecs.stl.isBinary(bytes);
+
+    if (is_glb) {
+        var gltf_data: codecs.gltf.Data = try codecs.gltf.parse(gpa, bytes);
+        defer gltf_data.deinit();
+        const meshes: []Mesh = try codecs.gltf.meshesFromGltf(gpa, gltf_data);
+        defer {
+            for (meshes) |m| {
+                unloadMesh(gpa, m);
+            }
+            gpa.free(meshes);
+        }
+        for (meshes) |mesh| {
+            const tris: []bvtree.Triangle = try trianglesFromMesh(gpa, mesh, 1);
+            defer gpa.free(tris);
+            const room: usize = if (raw.items.len < max_tris) max_tris - raw.items.len else 0;
+            const take: usize = @min(tris.len, room);
+            for (tris[0..take]) |tri| {
+                var copy: bvtree.Triangle = tri;
+                copy.prim_id = @intCast(raw.items.len);
+                try raw.append(gpa, copy);
+            }
+        }
+    } else if (is_stl) {
+        const stl_mesh: codecs.stl.Mesh = try codecs.stl.parse(gpa, bytes);
+        defer stl_mesh.deinit(gpa);
+        const tc: usize = @min(stl_mesh.triangleCount(), max_tris);
+        try raw.ensureTotalCapacity(gpa, tc);
+        var t: usize = 0;
+        while (t < tc) : (t += 1) {
+            const b: usize = t * 9;
+            try raw.append(gpa, .{
+                .v0 = vec(stl_mesh.positions[b + 0], stl_mesh.positions[b + 1], stl_mesh.positions[b + 2]),
+                .v1 = vec(stl_mesh.positions[b + 3], stl_mesh.positions[b + 4], stl_mesh.positions[b + 5]),
+                .v2 = vec(stl_mesh.positions[b + 6], stl_mesh.positions[b + 7], stl_mesh.positions[b + 8]),
+                .prim_id = @intCast(raw.items.len),
+                .material_id = 1,
+            });
+        }
+    } else {
+        const obj_data: codecs.obj.Data = try codecs.obj.parse(gpa, bytes);
+        defer obj_data.deinit(gpa);
+        const obj_mesh: codecs.obj.Mesh = try obj_data.toMesh(gpa);
+        defer obj_mesh.deinit(gpa);
+        const vc: usize = obj_mesh.vertexCount();
+        const tc: usize = @min(obj_mesh.indices.len / 3, max_tris);
+        try raw.ensureTotalCapacity(gpa, tc);
+        var t: usize = 0;
+        while (t < tc) : (t += 1) {
+            const idx0: usize = obj_mesh.indices[t * 3 + 0];
+            const idx1: usize = obj_mesh.indices[t * 3 + 1];
+            const idx2: usize = obj_mesh.indices[t * 3 + 2];
+            if (idx0 >= vc or idx1 >= vc or idx2 >= vc) {
+                continue;
+            }
+            const p: []const f32 = obj_mesh.positions;
+            try raw.append(gpa, .{
+                .v0 = vec(p[idx0 * 3 + 0], p[idx0 * 3 + 1], p[idx0 * 3 + 2]),
+                .v1 = vec(p[idx1 * 3 + 0], p[idx1 * 3 + 1], p[idx1 * 3 + 2]),
+                .v2 = vec(p[idx2 * 3 + 0], p[idx2 * 3 + 1], p[idx2 * 3 + 2]),
+                .prim_id = @intCast(raw.items.len),
+                .material_id = 1,
+            });
+        }
+    }
+
+    if (raw.items.len == 0) {
+        return error.EmptyMesh;
+    }
+    return raw.toOwnedSlice(gpa);
+}
+
+/// O(log N) watertight ray-mesh intersection backed by a prebuilt `z.BVTree`.
+/// Drop-in accelerated twin of `getRayCollisionMesh`: transforms the world ray into
+/// local space via `inverse(transform)`, traverses with Woop shear intersection,
+/// and transforms the hit point and inverse-transpose normal back to world space.
+pub fn getRayCollisionMeshBvTree(
+    ray: Ray,
+    tree: *const bvtree.BVTree,
+    transform: Matrix,
+) RayCollision {
+    const inv_m: Matrix = inverse(transform);
+    const local_origin_h: Vec = mulMatVec(inv_m, vec4(ray.position[0], ray.position[1], ray.position[2], 1.0));
+    const local_dir_h: Vec = mulMatVec(inv_m, vec4(ray.direction[0], ray.direction[1], ray.direction[2], 0.0));
+    const local_ray: bvtree.TraceRay = .{
+        .origin = vec(local_origin_h[0], local_origin_h[1], local_origin_h[2]),
+        .dir = vec(local_dir_h[0], local_dir_h[1], local_dir_h[2]),
+        .t_near = 1.0e-6,
+        .t_far = 1.0e30,
+    };
+    const hit: bvtree.Hit = tree.raycastClosest(.robust_woop, local_ray, null) orelse return .{
+        .hit = false,
+        .distance = 0.0,
+        .point = vec(0.0, 0.0, 0.0),
+        .normal = vec(0.0, 0.0, 0.0),
+    };
+    // Inverse-transpose maps local geometric normals cleanly under non-uniform scale.
+    const normal_m: Matrix = transpose(inv_m);
+    const world_n_h: Vec = mulMatVec(normal_m, vec4(hit.geom_normal[0], hit.geom_normal[1], hit.geom_normal[2], 0.0));
+    return .{
+        .hit = true,
+        .distance = hit.t,
+        .point = ray.position + ray.direction * splat(hit.t),
+        .normal = safeNormalize3(vec(world_n_h[0], world_n_h[1], world_n_h[2]), vec(0.0, 1.0, 0.0)),
+    };
 }
 
 /// Get the AABB of a Mesh (walks all vertices).
@@ -9853,4 +10029,49 @@ test "fbx model: load-time scale moves mesh and bind together, not one of them" 
         const nlen: f32 = @sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
         try d3_expectApproxEqAbs(@as(f32, 1.0), nlen, 1.0e-3);
     }
+}
+
+test "draw3d: getRayCollisionMeshBvTree matches brute-force getRayCollisionMesh under non-uniform transform" {
+    const gpa: Allocator = testing_allocator;
+    const mesh: Mesh = try genMeshTorus(gpa, 0.35, 1.0, 24, 16);
+    defer unloadMesh(gpa, mesh);
+
+    const tris: []bvtree.Triangle = try trianglesFromMesh(gpa, mesh, 0);
+    defer gpa.free(tris);
+    try expect(tris.len > 200);
+
+    var tree: bvtree.BVTree = try .buildWide(gpa, tris, .{ .quality = .medium });
+    defer tree.deinit(gpa);
+
+    // Non-uniform scale + rotation + translation to exercise inverse-transpose normal mapping.
+    const xform: Matrix = mulMat(
+        translation(1.2, -0.4, 0.7),
+        mulMat(rotationY(0.6), scaling(1.5, 0.75, 1.1)),
+    );
+
+    var hit_count: u32 = 0;
+    var i: i32 = -4;
+    while (i <= 4) : (i += 1) {
+        var j: i32 = -4;
+        while (j <= 4) : (j += 1) {
+            // Slight sub-cell offset avoids exact shared-edge ties along the torus equator (y = 0).
+            const ray: Ray = .{
+                .position = vec(1.2 + _f32(i) * 0.35 + 0.019, -0.4 + _f32(j) * 0.25 + 0.037, 4.5),
+                .direction = normalize3(vec(_f32(-i) * 0.03, _f32(-j) * 0.02, -1.0)),
+            };
+            const brute: RayCollision = getRayCollisionMesh(ray, mesh, xform);
+            const accel: RayCollision = getRayCollisionMeshBvTree(ray, &tree, xform);
+            try expectEqual(brute.hit, accel.hit);
+            if (brute.hit) {
+                hit_count += 1;
+                try expectApproxEqAbs(brute.distance, accel.distance, 1.0e-4);
+                try expectApproxEqAbs(brute.point[0], accel.point[0], 1.0e-4);
+                try expectApproxEqAbs(brute.point[1], accel.point[1], 1.0e-4);
+                try expectApproxEqAbs(brute.point[2], accel.point[2], 1.0e-4);
+                const ndot: f32 = dot3(brute.normal, accel.normal);
+                try expect(ndot > 0.999);
+            }
+        }
+    }
+    try expect(hit_count >= 10);
 }

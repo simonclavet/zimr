@@ -18,7 +18,8 @@
 //!   - Memory: supersampling picks the largest factor that fits a budget, so a
 //!     bigger graph renders a little softer instead of OOM-killing the build.
 //!
-//! Usage: `zig build dag-png`  (writes src/notes/dag.png; run from repo root).
+//! Usage: `zig build dag-png`  (run from the repo root). It writes src/notes/dag.png, the same graph laid out freely
+//! (dag_force.png), and that layout as data for the live map (examples/import_map/graph.zon).
 
 const std = @import("std");
 const cli = @import("cli");
@@ -40,6 +41,9 @@ const allocPrint = std.fmt.allocPrint;
 const Io = std.Io;
 const eql = std.mem.eql;
 const sortSlice = std.mem.sort;
+const splitScalar = std.mem.splitScalar;
+const trim = std.mem.trim;
+const startsWith = std.mem.startsWith;
 
 // ---- tunables (all in final pixels) ---------------------------------------
 const area_k: f32 = 7.0; // px^2 of box area per line of code
@@ -64,6 +68,13 @@ const iso_gap: f32 = 84; // gap between main graph and the isolated strip
 const sweeps: usize = 16; // barycenter ordering sweeps
 const relax_passes: usize = 80; // coordinate relaxation passes
 const min_canvas_w: f32 = 1180; // keep room for the title
+
+// ---- the documentation pages' colours (`tools/docfmt.zig`'s stylesheet), so the picture sits on a page as part of it
+const paper: Color = .{ .r = 10, .g = 10, .b = 10, .a = 255 }; // --bg
+const title_ink: Color = .{ .r = 232, .g = 232, .b = 232, .a = 255 }; // --fg
+const caption_ink: Color = .{ .r = 154, .g = 160, .b = 168, .a = 255 }; // --dim
+const label_ink: Color = .{ .r = 107, .g = 114, .b = 128, .a = 255 }; // --faint
+const rule_ink: Color = .{ .r = 38, .g = 38, .b = 38, .a = 255 }; // --rule
 
 // --- force-directed (freeform) layout tunables ---
 const fd_iters: usize = 820; // total iterations
@@ -91,11 +102,11 @@ fn countLines(io: Io, gpa: Allocator, path: []const u8) !usize {
     return nl + 1;
 }
 
-/// A Spectral-ish ramp: deep indigo (L0) -> blue -> teal -> green -> yellow ->
-/// orange -> red (top).  t in [0,1].
+/// A Spectral-ish ramp: indigo (L0) -> blue -> teal -> green -> yellow -> orange -> red (top), its dark end light
+/// enough to stand on the black `paper`.  t in [0,1].
 fn levelColor(t: f32) Color {
     const anchors = [_][4]f32{
-        .{ 0.00, 49, 54, 149 },
+        .{ 0.00, 74, 80, 190 },
         .{ 0.20, 69, 117, 180 },
         .{ 0.40, 116, 173, 209 },
         .{ 0.55, 150, 191, 150 },
@@ -323,13 +334,12 @@ fn compactRow(row: []const u32, bw: []const f32, cx: []f32) void {
 }
 
 /// `c` pulled toward the paper by `t` (0 = itself, 1 = paper), fully opaque. Edges are drawn this way rather than
-/// translucent: a curve is many short segments, and translucent ones would darken at every joint.
+/// translucent: a curve is many short segments, and translucent ones would add up at every joint.
 fn towardPaper(c: Color, t: f32) Color {
-    const paper: [3]f32 = .{ 252, 252, 254 };
     const mix: [3]f32 = .{
-        _f32(c.r) + (paper[0] - _f32(c.r)) * t,
-        _f32(c.g) + (paper[1] - _f32(c.g)) * t,
-        _f32(c.b) + (paper[2] - _f32(c.b)) * t,
+        _f32(c.r) + (_f32(paper.r) - _f32(c.r)) * t,
+        _f32(c.g) + (_f32(paper.g) - _f32(c.g)) * t,
+        _f32(c.b) + (_f32(paper.b) - _f32(c.b)) * t,
     };
     return .{ .r = @round(mix[0]), .g = @round(mix[1]), .b = @round(mix[2]), .a = 255 };
 }
@@ -478,6 +488,154 @@ fn drawNode(
     }
 }
 
+/// One module as the live map reads it: `examples/import_map/import_map.zig`'s `Module`, field for field.
+const ModuleData = struct {
+    name: []const u8,
+    lines: usize,
+    level: u32,
+    center: [2]f32,
+    size: [2]f32,
+    /// The modules it imports, by their place in the list, and those of them whose edge the pictures draw.
+    imports: []const u32,
+    drawn: []const u32,
+    /// Its main symbols, '|' between lines, and what its file says it is.
+    holds: []const u8,
+    about: []const u8,
+};
+
+/// Where the freeform layout put each module, and whether the graph reaches it at all.
+const Places = struct {
+    x: []const f32,
+    y: []const f32,
+    width: []const f32,
+    height: []const f32,
+    is_connected: []const bool,
+};
+
+/// The longest description kept, in bytes: some three lines of the live map's panel.
+const longest_about: usize = 240;
+
+/// `line` with what the live map's font lacks spelled in ASCII.
+fn asciiOf(gpa: Allocator, line: []const u8) ![]const u8 {
+    const spellings = [_][2][]const u8{
+        .{ "\u{2192}", "->" },  .{ "\u{2194}", "<->" }, .{ "\u{2014}", "-" }, .{ "\u{2013}", "-" },
+        .{ "\u{2026}", "..." }, .{ "\u{2019}", "'" },   .{ "\u{d7}", "x" },
+    };
+    var spelled: []const u8 = line;
+    for (spellings) |spelling| {
+        spelled = try std.mem.replaceOwned(u8, gpa, spelled, spelling[0], spelling[1]);
+    }
+    var kept: ArrayList(u8) = .empty;
+    for (spelled) |byte| {
+        const is_printable: bool = byte >= 32 and byte < 127;
+        if (is_printable) {
+            try kept.append(gpa, byte);
+        }
+    }
+    return kept.items;
+}
+
+/// What a module's file says it is: its curated description, or the first paragraph of its `//!` header, cut at a word
+/// past `longest_about`.
+fn aboutOf(gpa: Allocator, io: Io, name: []const u8) ![]const u8 {
+    const path: []const u8 = try allocPrint(gpa, "src/{s}.zig", .{name});
+    var paragraph: ArrayList(u8) = .empty;
+    for (fd.descriptions) |entry| {
+        if (eql(u8, entry.path, path)) {
+            try paragraph.appendSlice(gpa, entry.text);
+        }
+    }
+    const is_curated: bool = paragraph.items.len > 0;
+    if (!is_curated) {
+        const source: []u8 = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
+        var source_lines: std.mem.SplitIterator(u8, .scalar) = splitScalar(u8, source, '\n');
+        while (source_lines.next()) |source_line| {
+            if (!startsWith(u8, source_line, "//!")) {
+                break;
+            }
+            const words: []const u8 = trim(u8, source_line[3..], " \t\r=-");
+            // The header's own marks for the linter are not about the module.
+            const is_mark: bool = startsWith(u8, words, "lint:") or startsWith(u8, words, "SHADER-SAFE");
+            if (is_mark) {
+                continue;
+            }
+            if (words.len == 0) {
+                if (paragraph.items.len > 0) {
+                    break;
+                }
+                continue;
+            }
+            if (paragraph.items.len > 0) {
+                try paragraph.append(gpa, ' ');
+            }
+            try paragraph.appendSlice(gpa, words);
+        }
+    }
+    const about: []const u8 = try asciiOf(gpa, paragraph.items);
+    if (about.len <= longest_about) {
+        return about;
+    }
+    const last_space: usize = std.mem.lastIndexOfScalar(u8, about[0..longest_about], ' ') orelse longest_about;
+    return allocPrint(gpa, "{s}...", .{about[0..last_space]});
+}
+
+/// Writes the graph and its freeform layout to `examples/import_map/graph.zon`: the connected modules alone,
+/// renumbered.
+fn writeGraphData(
+    gpa: Allocator,
+    io: Io,
+    graph: ig.Graph,
+    reduced: []const ArrayList(u32),
+    level: []const u32,
+    syms: []const []const u8,
+    places: Places,
+    extent: [2]f32,
+) !void {
+    const n: usize = graph.nodeCount();
+    const new_index: []u32 = try gpa.alloc(u32, n);
+    var kept_count: u32 = 0;
+    for (0..n) |i| {
+        new_index[i] = kept_count;
+        kept_count += if (places.is_connected[i]) 1 else 0;
+    }
+    var modules: ArrayList(ModuleData) = .empty;
+    for (0..n) |i| {
+        if (!places.is_connected[i]) {
+            continue;
+        }
+        var imports: ArrayList(u32) = .empty;
+        for (graph.adj[i].items) |imported| {
+            try imports.append(gpa, new_index[imported]);
+        }
+        var drawn: ArrayList(u32) = .empty;
+        for (reduced[i].items) |imported| {
+            try drawn.append(gpa, new_index[imported]);
+        }
+        try modules.append(gpa, .{
+            .name = graph.names[i],
+            .lines = try countLines(io, gpa, try allocPrint(gpa, "src/{s}.zig", .{graph.names[i]})),
+            .level = level[i],
+            .center = .{ @round(places.x[i]), @round(places.y[i]) },
+            .size = .{ @round(places.width[i]), @round(places.height[i]) },
+            .imports = imports.items,
+            .drawn = drawn.items,
+            .holds = try asciiOf(gpa, syms[i]),
+            .about = try aboutOf(gpa, io, graph.names[i]),
+        });
+    }
+    var written: Io.Writer.Allocating = .init(gpa);
+    try written.writer.writeAll("// Written by `zig build dag-png` (tools/dag_png.zig): not edited by hand.\n");
+    try std.zon.stringify.serialize(
+        .{ .extent = extent, .modules = modules.items },
+        .{ .whitespace = false },
+        &written.writer,
+    );
+    try written.writer.writeAll("\n");
+    // One module to a line, so that a change shows in a diff as the modules it touched.
+    const text: []const u8 = try std.mem.replaceOwned(u8, gpa, written.written(), ".{.name=", "\n.{.name=");
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = "examples/import_map/graph.zon", .data = text });
+}
+
 /// Freeform layout. Vertical position is governed by a SINGLE directed force:
 /// each import edge pulls the importer above its dependency. With no level
 /// scaffolding and no competing y-force, a file settles between the things it
@@ -486,6 +644,7 @@ fn drawNode(
 /// springs cluster coupled files; repulsion (x-only) is held back to the final
 /// iterations to fan things out. Colour encodes in-degree (how many files
 /// depend on this). Drawn with the reduced-edge skeleton to avoid a hairball.
+/// `examples/import_map`, the landing page's live map, shows the same layout.
 fn renderForce(
     gpa: Allocator,
     io: Io,
@@ -702,11 +861,11 @@ fn renderForce(
     const ch: i32 = @round(canvas_h);
     var canvas: Canvas = try .init(gpa, cw, ch, .{
         .ss = supersampleFor(cw, ch),
-        .background = .{ .r = 252, .g = 252, .b = 254, .a = 255 },
+        .background = paper,
         .font_atlas_size = 128,
     });
     defer canvas.deinit();
-    try canvas.useFont(@embedFile("dag_font.ttf"));
+    try canvas.useFont(@embedFile("atkinson_mono_ttf"));
 
     // reduced-edge skeleton: importer (bottom) -> dependency (top), tinted by
     // the dependency's in-degree (so edges into fundamental files read warm).
@@ -726,30 +885,33 @@ fn renderForce(
         drawNode(&canvas, graph.names[i], syms[i], fx[i], fy[i], bw[i], bh[i], levelColor(tc));
     }
     if (iso_count > 0) {
-        const div_col: Color = .{ .r = 214, .g = 216, .b = 224, .a = 255 };
         canvas.line(
             .{ margin, iso_label_y },
             .{ canvas_w - margin, iso_label_y },
-            .{ .color = div_col, .thickness = 1.0 },
+            .{ .color = rule_ink, .thickness = 1.0 },
         );
         canvas.text(
             .{ margin, iso_label_y + 6 },
             "module-wired entries (nothing imports them):",
-            .{ .size = 14, .color = .{ .r = 110, .g = 116, .b = 128, .a = 255 } },
+            .{ .size = 14, .color = label_ink },
         );
     }
 
     canvas.text(
         .{ margin, 40 },
         "zimr - src module dependency graph (freeform)",
-        .{ .size = 30, .color = .{ .r = 24, .g = 26, .b = 34, .a = 255 } },
+        .{ .size = 30, .color = title_ink },
     );
     const sub: []const u8 = try allocPrint(gpa, "{d} modules  -  height = dependency depth (each file " ++
         "sits above its deps, below its dependees)  -  color/warmth = how many files depend on it " ++
         "(fundamental sinks to the bottom)", .{n});
-    canvas.text(.{ margin, 84 }, sub, .{ .size = 15, .color = .{ .r = 92, .g = 98, .b = 110, .a = 255 } });
+    canvas.text(.{ margin, 84 }, sub, .{ .size = 15, .color = caption_ink });
 
     try canvas.savePng(io, "src/notes/dag_force.png");
+
+    // The same layout as data, for the live map (`examples/import_map`).
+    const places: Places = .{ .x = fx, .y = fy, .width = bw, .height = bh, .is_connected = conn };
+    try writeGraphData(gpa, io, graph, reduced, level, syms, places, .{ canvas_w, conn_bottom + margin });
     var buf: [256]u8 = undefined;
     var ow: Io.File.Writer = Io.File.stdout().writer(io, &buf);
     try ow.interface.print("wrote src/notes/dag_force.png: {d}x{d}, {d} nodes, {d} reduced edges\n", .{
@@ -998,11 +1160,11 @@ pub fn main(init: std.process.Init) !void {
     const ch: i32 = @round(canvas_h);
     var canvas: Canvas = try .init(gpa, cw, ch, .{
         .ss = supersampleFor(cw, ch),
-        .background = .{ .r = 252, .g = 252, .b = 254, .a = 255 },
+        .background = paper,
         .font_atlas_size = 128,
     });
     defer canvas.deinit();
-    try canvas.useFont(@embedFile("dag_font.ttf"));
+    try canvas.useFont(@embedFile("atkinson_mono_ttf"));
 
     const max_lvl_f: f32 = _f32(max_level);
 
@@ -1012,8 +1174,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         const label: []const u8 = try allocPrint(gpa, "L{d}", .{max_level - ri});
-        const label_color: Color = .{ .r = 150, .g = 154, .b = 166, .a = 255 };
-        canvas.text(.{ 18, row_cy[ri] - 9 }, label, .{ .size = 17, .color = label_color });
+        canvas.text(.{ 18, row_cy[ri] - 9 }, label, .{ .size = 17, .color = caption_ink });
     }
 
     // edges first (under nodes).
@@ -1041,16 +1202,15 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // isolated strip: divider + label + nodes.
-    const div_col: Color = .{ .r = 214, .g = 216, .b = 224, .a = 255 };
     canvas.line(
         .{ margin, iso_label_y },
         .{ canvas_w - margin, iso_label_y },
-        .{ .color = div_col, .thickness = 1.0 },
+        .{ .color = rule_ink, .thickness = 1.0 },
     );
     canvas.text(
         .{ margin, iso_label_y + 6 },
         "module-wired foundations (no in-tree file imports):",
-        .{ .size = 14, .color = .{ .r = 110, .g = 116, .b = 128, .a = 255 } },
+        .{ .size = 14, .color = label_ink },
     );
     for (isolated.items) |id| {
         const fill: Color = levelColor(_f32(level[id]) / max_lvl_f);
@@ -1061,12 +1221,12 @@ pub fn main(init: std.process.Init) !void {
     canvas.text(
         .{ margin, 40 },
         "zimr - src module dependency graph",
-        .{ .size = 30, .color = .{ .r = 24, .g = 26, .b = 34, .a = 255 } },
+        .{ .size = 30, .color = title_ink },
     );
     const sub: []const u8 = try allocPrint(gpa, "{d} modules  -  area ~ lines of code  -  " ++
         "color = DAG level (L0 foundations -> L{d})  -  " ++
         "transitive reduction ({d} edges)", .{ n, max_level, ig.edgeCount(reduced) });
-    canvas.text(.{ margin, 84 }, sub, .{ .size = 15, .color = .{ .r = 92, .g = 98, .b = 110, .a = 255 } });
+    canvas.text(.{ margin, 84 }, sub, .{ .size = 15, .color = caption_ink });
 
     try canvas.savePng(io, out_path);
 

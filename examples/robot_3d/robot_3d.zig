@@ -147,16 +147,7 @@ fn cratePosition(i: usize) Vec {
 
 /// One visual mesh per link, in link order. `link_N.obj` is the shape bolted to
 /// `lbr_iiwa_link_N`, so the index IS the body index minus one.
-const mesh_sources = [_][]const u8{
-    @embedFile("meshes/link_0.obj"),
-    @embedFile("meshes/link_1.obj"),
-    @embedFile("meshes/link_2.obj"),
-    @embedFile("meshes/link_3.obj"),
-    @embedFile("meshes/link_4.obj"),
-    @embedFile("meshes/link_5.obj"),
-    @embedFile("meshes/link_6.obj"),
-    @embedFile("meshes/link_7.obj"),
-};
+const mesh_sources: []const []const u8 = @import("assets").kuka_links.files();
 
 const crate_names = [_][]const u8{ "crate0", "crate1", "crate2", "crate3", "crate4" };
 

@@ -1,54 +1,45 @@
-//! examples/zimr_raytracer_v2/zimr_raytracer_v2.zig - Pure-Zig Embree-class
-//! GPU compute ray tracer with runtime A/B switching across BVH formats
-//! (`BVH2` vs `QBVH8`), build qualities (`LOW` Morton, `MEDIUM` SAH, `HIGH`
-//! spatial splits), live animated `REFIT`, and triangle intersectors.
-//!
-//! Vertical slice:
-//!   - `bvh.zig` builds `LOW` (Morton + radix + SAH rotations), `MEDIUM`
-//!     (adaptive 32-bin SAH), and `HIGH` (16-bin spatial splits + presplits)
-//!     trees in both 32-byte `BVH2` and 96-byte `QBVH8`, plus zero-stack `REFIT`.
-//!   - `rt_kernels.zig` compiles once to WebGPU WGSL, native Vulkan SPIR-V, and
-//!     the CPU twin (`z.Compute(rk)`), executing `renderBvh2` / `renderQbvh8` + `tonemapDisplay`.
-//!   - Zero-copy fullscreen display via `z.DrawComputeImage` reading `b_display`
-//!     directly on the GPU (no full-frame CPU readback).
-//!   - Non-blocking async range readbacks (`Pipe.RangeRequest`) report live GPU
-//!     traversal metrics and verify real GPU <-> CPU pixel parity.
+//! examples/zimr_raytracer_v2/zimr_raytracer_v2.zig - Interactive showcase &
+//! benchmark studio driving `zimr`'s promoted Embree-class `z.bvtree` + `raytracer`
+//! GPU compute path tracer across `BVH2`/`QBVH8`, `LOW`/`MEDIUM`/`HIGH`/`REFIT`,
+//! two-branch GPU Refit (Vulkan PushConstants vs WebGPU Uniform), and 3 envelopes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const bufPrint = std.fmt.bufPrint;
 const log = std.log;
 const sliceAsBytes = std.mem.sliceAsBytes;
 const z = @import("zimr");
 const zm = @import("zm");
-const bvh = @import("bvh.zig");
-const rk = @import("rt_kernels.zig");
+const rt = @import("raytracer");
+const bvh = z.bvtree;
+const rk = rt.rk;
 
-const Camera3D = zm.Camera3D;
-const RayCamera = zm.RayCamera;
 const Vec = zm.Vec;
-const splat = zm.splat;
+const Vec2 = zm.Vec2;
 const vec = zm.vec;
+const sqrt = zm.sqrt;
 const _f32 = zm._f32;
 const _u32 = zm._u32;
+const clamp = zm.clamp;
+const clamp01 = zm.clamp01;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
-/// Compiled GPU kernel blobs (WGSL on WebGPU, SPIR-V on native Vulkan), derived
-/// directly from `rk.kernels` so host and shader lists cannot drift apart.
-const Pipe = z.Compute(rk);
-const kernel_specs: [rk.kernels.len]Pipe.KernelWgsl = blk: {
-    var specs: [rk.kernels.len]Pipe.KernelWgsl = undefined;
-    for (rk.kernels, 0..) |name, i| {
-        specs[i] = .{ .name = name, .wgsl = @embedFile(name ++ "_wgsl") };
-    }
-    break :blk specs;
-};
+const Pipe = rt.Pipe;
+const kernel_specs = rt.kernel_specs;
+pub const RenderEnvelope = rt.RenderEnvelope;
 
-const default_render_w: u32 = 640;
-const default_render_h: u32 = 360;
 const cpu_preview_max_w: u32 = 240;
 const cpu_preview_max_h: u32 = 135;
 const parity_probe_width: u32 = 64;
+const tile_edge_px: u32 = 128;
+const tiles_per_ui_frame: u32 = 2;
+/// Aspect-matched pixel budgets for mobile/narrow WebGPU viewports (paired with
+/// 128x128 TDR-safe tile chunking and 1-submission-in-flight pacing).
+const mobile_rt_target_pixels: f32 = 90_000.0;
+const mobile_video_target_pixels: f32 = 200_000.0;
+const mobile_still_target_pixels: f32 = 420_000.0;
+const mobile_default_bounces: u32 = 4;
 
 const orbit_opts: z.OrbitOptions = .{
     .orbit_sensitivity = 0.006,
@@ -59,13 +50,49 @@ const orbit_opts: z.OrbitOptions = .{
     .fovy_deg = 45.0,
 };
 
-/// Selectable scenes built procedurally in pure Zig (zero external assets).
+/// Selectable scenes built procedurally in pure Zig (zero external assets), plus
+/// `.custom_mesh` for any user-dropped `.obj`, `.glb`, or `.stl` file.
 pub const SceneId = enum(u32) {
     cornell_box = 0,
     crack_stress_grid = 1,
     diagonal_slats = 2,
-    sky_diagnostic = 3,
+    instanced_garden = 3,
+    sky_diagnostic = 4,
+    custom_mesh = 5,
 };
+
+/// Material presets selectable for user-dropped `.obj` / `.glb` / `.stl` meshes.
+const CustomMaterialPreset = enum(u32) {
+    studio_clay = 0,
+    brushed_gold = 1,
+    clear_glass = 2,
+    chrome_mirror = 3,
+
+    fn material(self: CustomMaterialPreset) rk.Material {
+        return switch (self) {
+            .studio_clay => .{ .albedo = vec(0.76, 0.72, 0.66), .kind = rk.material_diffuse },
+            .brushed_gold => .{ .albedo = vec(0.95, 0.76, 0.30), .kind = rk.material_metal, .roughness = 0.14 },
+            .clear_glass => .{
+                .albedo = vec(0.92, 0.98, 0.96),
+                .kind = rk.material_dielectric,
+                .ior = 1.52,
+                .roughness = 0.02,
+            },
+            .chrome_mirror => .{ .albedo = vec(0.92, 0.94, 0.96), .kind = rk.material_metal, .roughness = 0.04 },
+        };
+    }
+
+    fn label(self: CustomMaterialPreset) [:0]const u8 {
+        return switch (self) {
+            .studio_clay => "Clay",
+            .brushed_gold => "Gold",
+            .clear_glass => "Glass",
+            .chrome_mirror => "Chrome",
+        };
+    }
+};
+
+const garden_blas_count: usize = 3;
 
 /// Snapshot of every camera degree of freedom (including pan `target`) used to
 /// detect motion and reset progressive accumulation cleanly.
@@ -97,25 +124,37 @@ const CameraPose = struct {
 /// Snapshot of trace settings that invalidate accumulated radiance when changed.
 const TraceKey = struct {
     scene: SceneId,
+    envelope: RenderEnvelope,
+    integrator_mode: u32,
+    max_bounces: u32,
     node_format: bvh.NodeFormat,
     build_quality: bvh.BuildQuality,
     robust_mode: bvh.RobustMode,
     debug_view: u32,
     enable_shadows: bool,
     backface_cull: bool,
+    use_smooth_normals: bool,
+    enable_dof: bool,
     use_gpu: bool,
     heatmap_scale: f32,
+    custom_mat: CustomMaterialPreset,
 
     fn eql(a: TraceKey, b: TraceKey) bool {
         return a.scene == b.scene and
+            a.envelope == b.envelope and
+            a.integrator_mode == b.integrator_mode and
+            a.max_bounces == b.max_bounces and
             a.node_format == b.node_format and
             a.build_quality == b.build_quality and
             a.robust_mode == b.robust_mode and
             a.debug_view == b.debug_view and
             a.enable_shadows == b.enable_shadows and
             a.backface_cull == b.backface_cull and
+            a.use_smooth_normals == b.use_smooth_normals and
+            a.enable_dof == b.enable_dof and
             a.use_gpu == b.use_gpu and
-            a.heatmap_scale == b.heatmap_scale;
+            a.heatmap_scale == b.heatmap_scale and
+            a.custom_mat == b.custom_mat;
     }
 };
 
@@ -136,32 +175,80 @@ const State = struct {
     cam: z.OrbitCamera = .init(vec(0.0, 1.0, 0.0), 3.55),
 
     scene: SceneId = .cornell_box,
+    envelope: RenderEnvelope = .realtime,
+    integrator_mode: u32 = rk.integrator_path_trace,
+    max_bounces: u32 = 6,
     node_format: bvh.NodeFormat = .qbvh8,
     build_quality: bvh.BuildQuality = .medium,
     bvh2_tree: ?bvh.Bvh2 = null,
     qbvh8_tree: ?bvh.Qbvh8 = null,
     grid_mesh: ?bvh.DisplacedGrid = null,
+    grid_prim_upload: ?[]u32 = null,
     refit_scratch: ?[]bvh.Bounds3 = null,
+    bvh2_refit_schedule: bvh.RefitSchedule = .{ .order = &.{} },
+    qbvh8_refit_schedule: bvh.RefitSchedule = .{ .order = &.{} },
+    refit_table_offset: u32 = 0,
+
+    // User-dropped `.obj` / `.glb` / `.stl` mesh normalized onto the studio stage.
+    custom_mesh_tris: ?[]bvh.Triangle = null,
+    custom_mesh_name: [48]u8 = @splat(0),
+    custom_mesh_name_len: usize = 0,
+    custom_mat_preset: CustomMaterialPreset = .studio_clay,
+
+    // Two-level TLAS + shared BLAS state for `.instanced_garden`.
+    blas2_trees: ?[garden_blas_count]bvh.Bvh2 = null,
+    blas8_trees: ?[garden_blas_count]bvh.Qbvh8 = null,
+    tlas2_tree: ?bvh.TlasBvh2 = null,
+    tlas8_tree: ?bvh.TlasQbvh8 = null,
+    garden_instances: ?[]bvh.Instance = null,
+    blas2_roots: [garden_blas_count]u32 = @splat(bvh.invalid_id),
+    blas8_roots: [garden_blas_count]u32 = @splat(bvh.invalid_id),
+    tlas_refit_scratch: ?[]bvh.Bounds3 = null,
+    tlas_node_upload: ?[]u32 = null,
+    tlas_inst_upload: ?[]Vec = null,
+    effective_tri_count: u32 = 0,
+    stored_tri_count: u32 = 0,
+
     bvh2_stats: bvh.BuildStats = .{},
     qbvh8_stats: bvh.BuildStats = .{},
     uploaded_node_count: u32 = 0,
 
     animate_refit: bool = false,
+    use_gpu_refit: bool = true,
     anim_phase: f32 = 0.0,
 
-    render_w: u32 = default_render_w,
-    render_h: u32 = default_render_h,
+    render_w: u32 = if (rk.is_web_tier) 640 else 800,
+    render_h: u32 = if (rk.is_web_tier) 360 else 450,
     use_gpu: bool = true,
     robust_mode: bvh.RobustMode = .robust_pluecker,
     debug_view: u32 = rk.debug_shaded,
     enable_shadows: bool = true,
     backface_cull: bool = false,
+    use_smooth_normals: bool = true,
+    enable_denoise: bool = false,
+    last_denoise: bool = false,
+    enable_dof: bool = false,
     exposure: f32 = 1.0,
+    last_exposure: f32 = 1.0,
     heatmap_scale: f32 = 24.0,
 
+    // Progressive / tile-chunked accumulation state.
     frame_index: u32 = 0,
     sample_count: u32 = 0,
+    tile_cursor: u32 = 0,
+    rt_tile_cursor: u32 = 0,
+    render_elapsed_s: f32 = 0.0,
+    still_paused: bool = false,
+    still_finished: bool = false,
     cpu_self_check_ok: bool = false,
+
+    // Mobile / narrow-viewport safe execution state.
+    mobile_rt_mode: bool = false,
+    mobile_layout_applied: bool = false,
+    mobile_last_upright: bool = false,
+    mobile_panel_open: bool = false,
+    viewport_w: f32 = 960.0,
+    viewport_h: f32 = 540.0,
 
     stats_request: ?Pipe.RangeRequest(.stats) = null,
     last_stats: [rk.stats_word_count]u32 = @splat(0),
@@ -171,15 +258,26 @@ const State = struct {
     parity_ok: bool = false,
     parity_max_diff: u32 = 0,
 
+    // Pure-Zig PNG export state (`rt.PngExporter` -> `z.codecs.png.encode` + `z.userfile`).
+    png_exporter: rt.PngExporter = .{},
+    status_buf: [64]u8 = @splat(0),
+    status_len: usize = 0,
+
     last_pose: ?CameraPose = null,
     last_trace_key: ?TraceKey = null,
 };
 
+fn setStatus(s: *State, comptime fmt: []const u8, args: anytype) void {
+    const written: []const u8 = bufPrint(&s.status_buf, fmt, args) catch s.status_buf[0..0];
+    s.status_len = written.len;
+}
+
 fn defaultCameraForScene(scene: SceneId) z.OrbitCamera {
     return switch (scene) {
         .cornell_box => blk: {
-            var cam: z.OrbitCamera = .init(vec(0.0, 1.0, 0.0), 3.55);
-            cam.yaw = 0.0;
+            // Frame the Cornell room cleanly in the open viewport right of the control panel.
+            var cam: z.OrbitCamera = .init(vec(-0.78, 0.98, 0.0), 4.05);
+            cam.yaw = -0.04;
             cam.pitch = 0.02;
             break :blk cam;
         },
@@ -195,29 +293,101 @@ fn defaultCameraForScene(scene: SceneId) z.OrbitCamera {
             cam.pitch = 0.32;
             break :blk cam;
         },
+        .instanced_garden => blk: {
+            var cam: z.OrbitCamera = .init(vec(-1.1, 0.05, 0.7), 12.0);
+            cam.yaw = 0.58;
+            cam.pitch = 0.42;
+            break :blk cam;
+        },
         .sky_diagnostic => blk: {
             var cam: z.OrbitCamera = .init(vec(0.0, 0.6, 0.0), 4.5);
             cam.yaw = 0.0;
             cam.pitch = 0.22;
             break :blk cam;
         },
+        .custom_mesh => blk: {
+            var cam: z.OrbitCamera = .init(vec(0.0, 0.85, 0.0), 4.2);
+            cam.yaw = 0.45;
+            cam.pitch = 0.32;
+            break :blk cam;
+        },
     };
+}
+
+/// Center and frame the scene cleanly on narrow / portrait mobile viewports (where the
+/// control panel collapses to a compact top bar), while keeping desktop framing untouched.
+fn cameraForViewport(scene: SceneId, narrow: bool, upright: bool) z.OrbitCamera {
+    var cam: z.OrbitCamera = defaultCameraForScene(scene);
+    if (!narrow and !upright) {
+        return cam;
+    }
+    switch (scene) {
+        .cornell_box => {
+            cam.target = vec(0.0, 0.98, 0.0);
+            cam.yaw = 0.0;
+            cam.pitch = 0.02;
+            cam.distance = if (upright) 4.95 else 3.65;
+        },
+        .instanced_garden => {
+            cam.target = vec(0.0, 0.05, 0.5);
+            cam.distance = if (upright) 13.5 else 11.5;
+        },
+        else => {
+            if (upright) {
+                cam.distance *= 1.25;
+            }
+        },
+    }
+    return cam;
+}
+
+/// Compute an aspect-matched render resolution (multiples of 8, `w * h <= rk.max_pixels`)
+/// so portrait and landscape phones render with zero stretching and bounded pixel count.
+fn aspectMatchedResolution(target_pixels: f32, vw: f32, vh: f32) [2]u32 {
+    const safe_w: f32 = @max(vw, 160.0);
+    const safe_h: f32 = @max(vh, 160.0);
+    const aspect: f32 = clamp(safe_w / safe_h, 0.35, 3.0);
+    const capped_pixels: f32 = @min(target_pixels, _f32(rk.max_pixels) * 0.92);
+    const raw_h: f32 = sqrt(capped_pixels / aspect);
+    const raw_w: f32 = raw_h * aspect;
+    var w: u32 = @max((zm.floori(u32, raw_w) / 8) * 8, 160);
+    var h: u32 = @max((zm.floori(u32, raw_h) / 8) * 8, 160);
+    while (w * h > rk.max_pixels and w > 160 and h > 160) {
+        w -= 8;
+        h -= 8;
+    }
+    return .{ w, h };
+}
+
+fn resolutionForEnvelope(s: *const State, env: RenderEnvelope) [2]u32 {
+    if (!s.mobile_rt_mode) {
+        return env.resolution();
+    }
+    const target_px: f32 = switch (env) {
+        .realtime => mobile_rt_target_pixels,
+        .offline_video => mobile_video_target_pixels,
+        .hero_still => mobile_still_target_pixels,
+    };
+    return aspectMatchedResolution(target_px, s.viewport_w, s.viewport_h);
 }
 
 fn defaultHeatmapScaleForScene(scene: SceneId) f32 {
     return switch (scene) {
-        .cornell_box => 24.0,
+        .cornell_box => 28.0,
         .crack_stress_grid => 56.0,
         .diagonal_slats => 40.0,
+        .instanced_garden => 48.0,
         .sky_diagnostic => 32.0,
+        .custom_mesh => 48.0,
     };
 }
 
-/// Upload a slice to BOTH `.gpu` and `.cpu` storage so toggling backends or
-/// running CPU parity probes immediately sees the exact same scene buffers.
-fn uploadBothBackends(
+/// Upload a slice at `offset` to BOTH `.gpu` and `.cpu` storage so toggling backends
+/// or running CPU parity probes immediately sees the exact same scene buffers.
+fn uploadBothBackendsAt(
     pipe: *Pipe,
     comptime field: Pipe.Field,
+    offset: usize,
     data: []const Pipe.ElemOf(field),
 ) void {
     if (data.len == 0) {
@@ -225,10 +395,31 @@ fn uploadBothBackends(
     }
     const saved: @TypeOf(pipe.backend) = pipe.backend;
     pipe.backend = .gpu;
-    pipe.uploadAt(field, 0, data);
+    pipe.uploadAt(field, offset, data);
     pipe.backend = .cpu;
-    pipe.uploadAt(field, 0, data);
+    pipe.uploadAt(field, offset, data);
     pipe.backend = saved;
+}
+
+/// Upload a slice starting at index 0 to BOTH `.gpu` and `.cpu` storage.
+fn uploadBothBackends(
+    pipe: *Pipe,
+    comptime field: Pipe.Field,
+    data: []const Pipe.ElemOf(field),
+) void {
+    uploadBothBackendsAt(pipe, field, 0, data);
+}
+
+fn clearDisplayBuffer(s: *State, width: u32, height: u32) void {
+    const pixel_count: usize = @min(@as(usize, width) * @as(usize, height), rk.max_pixels);
+    if (pixel_count == 0) {
+        return;
+    }
+    if (s.gpa.alloc(u32, pixel_count)) |blank| {
+        defer s.gpa.free(blank);
+        @memset(blank, 0xFF22_1C18);
+        uploadBothBackends(&s.pipe, .display, blank);
+    } else |_| {}
 }
 
 /// Pack and upload whichever BVH format (`BVH2` or `QBVH8`) is currently active
@@ -244,8 +435,79 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
         s.parity_max_diff = 0;
     }
     s.uploaded_node_count = 0;
+    s.refit_table_offset = 0;
 
     if (s.scene == .sky_diagnostic) {
+        return;
+    }
+
+    if (s.scene == .instanced_garden) {
+        switch (s.node_format) {
+            .bvh2 => {
+                const tlas: *const bvh.TlasBvh2 = if (s.tlas2_tree) |*t| t else return;
+                const blases: *const [garden_blas_count]bvh.Bvh2 = if (s.blas2_trees) |*b| b else return;
+                const layout: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelBvh2Layout(tlas, blases);
+                const node_words: []u32 = try s.gpa.alloc(u32, layout.total_nodes * bvh.bvh2_node_words);
+                defer s.gpa.free(node_words);
+                const prim_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_vertex_words);
+                defer s.gpa.free(prim_words);
+                const meta_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_meta_words);
+                defer s.gpa.free(meta_words);
+                const inst_vec4s: []Vec = try s.gpa.alloc(Vec, layout.instance_count * bvh.instance_vec4s);
+                defer s.gpa.free(inst_vec4s);
+                bvh.packTwoLevelBvh2Gpu(
+                    tlas,
+                    blases,
+                    node_words,
+                    prim_words,
+                    meta_words,
+                    inst_vec4s,
+                    &s.blas2_roots,
+                );
+                uploadBothBackends(&s.pipe, .nodes, node_words);
+                const sched_len: usize = s.bvh2_refit_schedule.order.len;
+                if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
+                    uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.bvh2_refit_schedule.order);
+                    s.refit_table_offset = _u32(node_words.len);
+                }
+                uploadBothBackends(&s.pipe, .prims, prim_words);
+                uploadBothBackends(&s.pipe, .prim_meta, meta_words);
+                uploadBothBackends(&s.pipe, .instances, inst_vec4s);
+                s.uploaded_node_count = _u32(layout.total_nodes);
+            },
+            .qbvh8 => {
+                const tlas: *const bvh.TlasQbvh8 = if (s.tlas8_tree) |*t| t else return;
+                const blases: *const [garden_blas_count]bvh.Qbvh8 = if (s.blas8_trees) |*b| b else return;
+                const layout: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelQbvh8Layout(tlas, blases);
+                const node_words: []u32 = try s.gpa.alloc(u32, layout.total_nodes * bvh.qbvh8_node_words);
+                defer s.gpa.free(node_words);
+                const prim_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_vertex_words);
+                defer s.gpa.free(prim_words);
+                const meta_words: []u32 = try s.gpa.alloc(u32, layout.total_prims * bvh.tri_meta_words);
+                defer s.gpa.free(meta_words);
+                const inst_vec4s: []Vec = try s.gpa.alloc(Vec, layout.instance_count * bvh.instance_vec4s);
+                defer s.gpa.free(inst_vec4s);
+                bvh.packTwoLevelQbvh8Gpu(
+                    tlas,
+                    blases,
+                    node_words,
+                    prim_words,
+                    meta_words,
+                    inst_vec4s,
+                    &s.blas8_roots,
+                );
+                uploadBothBackends(&s.pipe, .nodes, node_words);
+                const sched_len: usize = s.qbvh8_refit_schedule.order.len;
+                if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
+                    uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.qbvh8_refit_schedule.order);
+                    s.refit_table_offset = _u32(node_words.len);
+                }
+                uploadBothBackends(&s.pipe, .prims, prim_words);
+                uploadBothBackends(&s.pipe, .prim_meta, meta_words);
+                uploadBothBackends(&s.pipe, .instances, inst_vec4s);
+                s.uploaded_node_count = _u32(layout.total_nodes);
+            },
+        }
         return;
     }
 
@@ -260,6 +522,11 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
             defer s.gpa.free(meta_words);
             tree.packGpuBuffers(node_words, prim_words, meta_words);
             uploadBothBackends(&s.pipe, .nodes, node_words);
+            const sched_len: usize = s.bvh2_refit_schedule.order.len;
+            if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
+                uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.bvh2_refit_schedule.order);
+                s.refit_table_offset = _u32(node_words.len);
+            }
             uploadBothBackends(&s.pipe, .prims, prim_words);
             uploadBothBackends(&s.pipe, .prim_meta, meta_words);
             s.uploaded_node_count = _u32(tree.nodes.len);
@@ -274,6 +541,11 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
             defer s.gpa.free(meta_words);
             tree.packGpuBuffers(node_words, prim_words, meta_words);
             uploadBothBackends(&s.pipe, .nodes, node_words);
+            const sched_len: usize = s.qbvh8_refit_schedule.order.len;
+            if (sched_len > 0 and node_words.len + sched_len <= rk.max_node_words) {
+                uploadBothBackendsAt(&s.pipe, .nodes, node_words.len, s.qbvh8_refit_schedule.order);
+                s.refit_table_offset = _u32(node_words.len);
+            }
             uploadBothBackends(&s.pipe, .prims, prim_words);
             uploadBothBackends(&s.pipe, .prim_meta, meta_words);
             s.uploaded_node_count = _u32(tree.nodes.len);
@@ -282,6 +554,9 @@ fn uploadActiveTree(s: *State, reset_parity: bool) Allocator.Error!void {
 }
 
 fn freeSceneTrees(s: *State) void {
+    s.bvh2_refit_schedule.deinit(s.gpa);
+    s.qbvh8_refit_schedule.deinit(s.gpa);
+    s.refit_table_offset = 0;
     if (s.bvh2_tree) |*old_tree| {
         old_tree.deinit(s.gpa);
         s.bvh2_tree = null;
@@ -294,10 +569,54 @@ fn freeSceneTrees(s: *State) void {
         old_grid.deinit(s.gpa);
         s.grid_mesh = null;
     }
+    if (s.grid_prim_upload) |old_prims| {
+        s.gpa.free(old_prims);
+        s.grid_prim_upload = null;
+    }
     if (s.refit_scratch) |old_buf| {
         s.gpa.free(old_buf);
         s.refit_scratch = null;
     }
+    if (s.tlas2_tree) |*old_tlas| {
+        old_tlas.deinit(s.gpa);
+        s.tlas2_tree = null;
+    }
+    if (s.tlas8_tree) |*old_tlas| {
+        old_tlas.deinit(s.gpa);
+        s.tlas8_tree = null;
+    }
+    if (s.blas2_trees) |*old_blases| {
+        for (old_blases) |*tree| {
+            tree.deinit(s.gpa);
+        }
+        s.blas2_trees = null;
+    }
+    if (s.blas8_trees) |*old_blases| {
+        for (old_blases) |*tree| {
+            tree.deinit(s.gpa);
+        }
+        s.blas8_trees = null;
+    }
+    if (s.garden_instances) |old_insts| {
+        s.gpa.free(old_insts);
+        s.garden_instances = null;
+    }
+    if (s.tlas_refit_scratch) |old_scratch| {
+        s.gpa.free(old_scratch);
+        s.tlas_refit_scratch = null;
+    }
+    if (s.tlas_node_upload) |old_nodes| {
+        s.gpa.free(old_nodes);
+        s.tlas_node_upload = null;
+    }
+    if (s.tlas_inst_upload) |old_insts| {
+        s.gpa.free(old_insts);
+        s.tlas_inst_upload = null;
+    }
+    s.blas2_roots = @splat(bvh.invalid_id);
+    s.blas8_roots = @splat(bvh.invalid_id);
+    s.effective_tri_count = 0;
+    s.stored_tri_count = 0;
 }
 
 /// Build the chosen procedural scene, construct both its `BVH2` and `QBVH8` trees
@@ -311,7 +630,9 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
 
     s.scene = scene;
     if (reset_camera) {
-        s.cam = defaultCameraForScene(scene);
+        const is_narrow: bool = z.ui_real.Ui.isNarrow(s.viewport_w);
+        const is_upright: bool = s.viewport_h > s.viewport_w;
+        s.cam = cameraForViewport(scene, is_narrow, is_upright);
         s.heatmap_scale = defaultHeatmapScaleForScene(scene);
         s.anim_phase = 0.0;
     }
@@ -329,12 +650,134 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     }
 
     const cfg: bvh.BuildConfig = .{ .quality = s.build_quality };
-    var mat_table: [6 * rk.material_vec4s]Vec = @splat(vec(0.0, 0.0, 0.0));
+    var mat_table: [8 * rk.material_vec4s]Vec = @splat(vec(0.0, 0.0, 0.0));
+
+    if (scene == .instanced_garden) {
+        const torus: []bvh.Triangle = try bvh.buildTorusMesh(s.gpa, 0.72, 0.24, 24, 12, 1);
+        defer s.gpa.free(torus);
+        const crystal: []bvh.Triangle = try bvh.buildCrystalSpireMesh(s.gpa, 2);
+        defer s.gpa.free(crystal);
+        const platform: []bvh.Triangle = try bvh.buildGroundPlatformMesh(s.gpa, 6.8, 0);
+        defer s.gpa.free(platform);
+        const meshes = [garden_blas_count][]const bvh.Triangle{ torus, crystal, platform };
+
+        var blas2: [garden_blas_count]bvh.Bvh2 = undefined;
+        var built2: usize = 0;
+        errdefer for (blas2[0..built2]) |*t| {
+            t.deinit(s.gpa);
+        };
+        for (meshes, 0..) |m, idx| {
+            blas2[idx] = try bvh.buildBvh2(s.gpa, m, cfg);
+            built2 += 1;
+        }
+
+        var blas8: [garden_blas_count]bvh.Qbvh8 = undefined;
+        var built8: usize = 0;
+        errdefer for (blas8[0..built8]) |*t| {
+            t.deinit(s.gpa);
+        };
+        for (meshes, 0..) |m, idx| {
+            blas8[idx] = try bvh.buildQbvh8(s.gpa, m, cfg);
+            built8 += 1;
+        }
+
+        const instances: []bvh.Instance = try bvh.buildInstancedGardenInstances(s.gpa, s.anim_phase);
+        errdefer s.gpa.free(instances);
+
+        var tlas2: bvh.TlasBvh2 = try bvh.buildTlasBvh2(s.gpa, &blas2, instances, cfg);
+        errdefer tlas2.deinit(s.gpa);
+        var tlas8: bvh.TlasQbvh8 = try bvh.buildTlasQbvh8(s.gpa, &blas8, instances, cfg);
+        errdefer tlas8.deinit(s.gpa);
+
+        const scratch8: []bvh.Bounds3 = try s.gpa.alloc(bvh.Bounds3, tlas8.nodes.len);
+        errdefer s.gpa.free(scratch8);
+        const max_tlas_words: usize = @max(
+            tlas2.nodes.len * bvh.bvh2_node_words,
+            tlas8.nodes.len * bvh.qbvh8_node_words,
+        );
+        const node_upload: []u32 = try s.gpa.alloc(u32, max_tlas_words);
+        errdefer s.gpa.free(node_upload);
+        const inst_upload: []Vec = try s.gpa.alloc(Vec, instances.len * bvh.instance_vec4s);
+        errdefer s.gpa.free(inst_upload);
+
+        // Physically based material palette showcasing diffuse, brushed metal, and refractive crystals.
+        const garden_mats = [_]rk.Material{
+            .{ .albedo = vec(0.62, 0.60, 0.56), .kind = rk.material_diffuse }, // 0: warm slate-stone plinth
+            .{ .albedo = vec(0.88, 0.42, 0.28), .kind = rk.material_metal, .roughness = 0.20 }, // 1: brushed copper
+            .{
+                .albedo = vec(0.58, 0.96, 0.78),
+                .kind = rk.material_dielectric,
+                .ior = 1.58,
+                .roughness = 0.03,
+            }, // 2: emerald crystal glass
+            .{
+                .albedo = vec(0.56, 0.78, 0.99),
+                .kind = rk.material_dielectric,
+                .ior = 1.62,
+                .roughness = 0.04,
+            }, // 3: cobalt sapphire glass
+            .{ .albedo = vec(0.96, 0.78, 0.30), .kind = rk.material_metal, .roughness = 0.08 }, // 4: polished gold hero
+            .{ .albedo = vec(0.64, 0.34, 0.78), .kind = rk.material_diffuse }, // 5: matte amethyst ceramic
+        };
+        for (garden_mats, 0..) |mat, mat_idx| {
+            const packed_mat: [rk.material_vec4s]Vec = mat.pack();
+            const base: usize = mat_idx * rk.material_vec4s;
+            @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
+        }
+        uploadBothBackends(&s.pipe, .materials, &mat_table);
+
+        var eff_tris: u32 = 0;
+        for (instances) |inst| {
+            eff_tris += _u32(meshes[inst.blas_index].len);
+        }
+        const stored_tris: u32 = _u32(torus.len + crystal.len + platform.len);
+        const lay2: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelBvh2Layout(&tlas2, &blas2);
+        const lay8: bvh.TwoLevelGpuLayout = bvh.measureTwoLevelQbvh8Layout(&tlas8, &blas8);
+
+        s.bvh2_stats = .{
+            .node_count = _u32(lay2.total_nodes),
+            .bvh_bytes = lay2.total_nodes * bvh.bvh2_node_words * 4 +
+                lay2.instance_count * bvh.instance_vec4s * 16,
+            .max_depth = tlas2.stats.max_depth,
+            .sah_cost = tlas2.stats.sah_cost,
+            .duplication_factor = 1.0,
+        };
+        s.qbvh8_stats = .{
+            .node_count = _u32(lay8.total_nodes),
+            .bvh_bytes = lay8.total_nodes * bvh.qbvh8_node_words * 4 +
+                lay8.instance_count * bvh.instance_vec4s * 16,
+            .max_depth = tlas8.stats.max_depth,
+            .sah_cost = tlas8.stats.sah_cost,
+            .duplication_factor = 1.0,
+        };
+
+        var bvh2_sched: bvh.RefitSchedule = try bvh.buildRefitSchedule(s.gpa, tlas2.nodes);
+        errdefer bvh2_sched.deinit(s.gpa);
+        var qbvh8_sched: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, tlas8.nodes);
+        errdefer qbvh8_sched.deinit(s.gpa);
+
+        s.blas2_trees = blas2;
+        s.blas8_trees = blas8;
+        s.tlas2_tree = tlas2;
+        s.tlas8_tree = tlas8;
+        s.garden_instances = instances;
+        s.tlas_refit_scratch = scratch8;
+        s.tlas_node_upload = node_upload;
+        s.tlas_inst_upload = inst_upload;
+        s.bvh2_refit_schedule = bvh2_sched;
+        s.qbvh8_refit_schedule = qbvh8_sched;
+        s.effective_tri_count = eff_tris;
+        s.stored_tri_count = stored_tris;
+
+        try uploadActiveTree(s, true);
+        return;
+    }
+
     var bvh2_tree: bvh.Bvh2 = undefined;
     var qbvh8_tree: bvh.Qbvh8 = undefined;
 
     if (scene == .cornell_box) {
-        const tris: []bvh.Triangle = try bvh.buildCornellBoxMesh(s.gpa);
+        const tris: []bvh.Triangle = try bvh.buildCornellShowcaseMesh(s.gpa);
         defer s.gpa.free(tris);
         bvh2_tree = try bvh.buildBvh2(s.gpa, tris, cfg);
         errdefer bvh2_tree.deinit(s.gpa);
@@ -342,11 +785,22 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
 
         const cornell_mats = [_]rk.Material{
             .{ .albedo = vec(0.78, 0.77, 0.74) }, // 0: white matte walls / floor / ceiling
-            .{ .albedo = vec(0.72, 0.14, 0.12) }, // 1: red left wall
-            .{ .albedo = vec(0.14, 0.62, 0.18) }, // 2: green right wall
-            .{ .kind = rk.material_emissive, .emission = vec(10.0, 9.2, 7.6) }, // 3: ceiling light
-            .{ .albedo = vec(0.82, 0.80, 0.76) }, // 4: tall block
-            .{ .albedo = vec(0.76, 0.78, 0.82) }, // 5: short block
+            .{ .albedo = vec(0.72, 0.14, 0.12) }, // 1: red left wall (GI color bleed)
+            .{ .albedo = vec(0.14, 0.62, 0.18) }, // 2: green right wall (GI color bleed)
+            .{ .kind = rk.material_emissive, .emission = vec(14.0, 12.6, 10.4) }, // 3: ceiling area light
+            .{ .albedo = vec(0.82, 0.80, 0.76) }, // 4: tall matte block
+            .{ .albedo = vec(0.76, 0.78, 0.82) }, // 5: short matte block
+            .{
+                .albedo = vec(0.98, 0.99, 1.00),
+                .kind = rk.material_dielectric,
+                .ior = 1.5,
+                .roughness = 0.0,
+            }, // 6: clear crown-glass sphere on short block
+            .{
+                .albedo = vec(0.92, 0.94, 0.96),
+                .kind = rk.material_metal,
+                .roughness = 0.03,
+            }, // 7: polished chrome mirror sphere on floor
         };
         for (cornell_mats, 0..) |mat, mat_idx| {
             const packed_mat: [rk.material_vec4s]Vec = mat.pack();
@@ -365,13 +819,33 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
         errdefer qbvh8_tree.deinit(s.gpa);
 
         const scratch_bounds: []bvh.Bounds3 = try s.gpa.alloc(bvh.Bounds3, qbvh8_tree.nodes.len);
+        errdefer s.gpa.free(scratch_bounds);
+        const max_prims: usize = @max(bvh2_tree.prims.len, qbvh8_tree.prims.len);
+        const prim_upload: []u32 = try s.gpa.alloc(u32, max_prims * bvh.tri_vertex_words);
         s.grid_mesh = grid;
+        s.grid_prim_upload = prim_upload;
         s.refit_scratch = scratch_bounds;
 
         const grid_mat: [rk.material_vec4s]Vec = (rk.Material{
-            .albedo = vec(0.18, 0.28, 0.42),
+            .albedo = vec(0.22, 0.36, 0.56),
+            .kind = rk.material_diffuse,
         }).pack();
         @memcpy(mat_table[0..rk.material_vec4s], &grid_mat);
+    } else if (scene == .custom_mesh) {
+        const custom_tris: []const bvh.Triangle = s.custom_mesh_tris orelse return;
+        bvh2_tree = try bvh.buildBvh2(s.gpa, custom_tris, cfg);
+        errdefer bvh2_tree.deinit(s.gpa);
+        qbvh8_tree = try bvh.buildQbvh8(s.gpa, custom_tris, cfg);
+
+        const studio_mats = [_]rk.Material{
+            .{ .albedo = vec(0.68, 0.67, 0.64), .kind = rk.material_diffuse }, // 0: matte studio floor
+            s.custom_mat_preset.material(), // 1: user-dropped mesh
+        };
+        for (studio_mats, 0..) |mat, mat_idx| {
+            const packed_mat: [rk.material_vec4s]Vec = mat.pack();
+            const base: usize = mat_idx * rk.material_vec4s;
+            @memcpy(mat_table[base .. base + rk.material_vec4s], &packed_mat);
+        }
     } else {
         const slats: []bvh.Triangle = try bvh.buildDiagonalSlatsMesh(s.gpa);
         defer s.gpa.free(slats);
@@ -384,8 +858,8 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
             .{ .albedo = vec(0.84, 0.34, 0.20) }, // 1: dense coral cubes
             .{ .albedo = vec(0.20, 0.62, 0.45) },
             .{ .albedo = vec(0.95, 0.85, 0.55) },
-            .{ .albedo = vec(0.24, 0.52, 0.78) }, // 4: forward-rising steel-blue blades
-            .{ .albedo = vec(0.86, 0.64, 0.24) }, // 5: backward-rising golden-amber blades
+            .{ .albedo = vec(0.24, 0.52, 0.78), .kind = rk.material_metal, .roughness = 0.25 }, // 4: steel blades
+            .{ .albedo = vec(0.86, 0.64, 0.24), .kind = rk.material_metal, .roughness = 0.20 }, // 5: gold blades
         };
         for (slat_mats, 0..) |mat, mat_idx| {
             const packed_mat: [rk.material_vec4s]Vec = mat.pack();
@@ -395,27 +869,142 @@ fn loadScene(s: *State, scene: SceneId, reset_camera: bool) !void {
     }
     errdefer qbvh8_tree.deinit(s.gpa);
 
+    var bvh2_sched: bvh.RefitSchedule = try bvh.buildRefitSchedule(s.gpa, bvh2_tree.nodes);
+    errdefer bvh2_sched.deinit(s.gpa);
+    var qbvh8_sched: bvh.RefitSchedule = try bvh.buildQbvh8RefitSchedule(s.gpa, qbvh8_tree.nodes);
+    errdefer qbvh8_sched.deinit(s.gpa);
+
     uploadBothBackends(&s.pipe, .materials, &mat_table);
     s.bvh2_stats = bvh2_tree.stats;
     s.qbvh8_stats = qbvh8_tree.stats;
     s.bvh2_tree = bvh2_tree;
     s.qbvh8_tree = qbvh8_tree;
+    s.bvh2_refit_schedule = bvh2_sched;
+    s.qbvh8_refit_schedule = qbvh8_sched;
 
     try uploadActiveTree(s, true);
 }
 
-/// Build the compute `Params` for the current camera pose, scene, and controls.
-/// `Camera3D.rayBasis()` uses bottom-left origin (`v = 0` bottom, `pdv` up),
-/// whereas `b_display` and `DrawComputeImage` store rows top-to-bottom
-/// (`pixel_y = 0` at the top of the screen, matching PNG layout). Convert once
-/// here so `viewport_top_left` is pixel `(0, 0)` and `pixel_step_down` steps
-/// downward by one row.
+/// Update only the dropped custom model's material slot in GPU + CPU buffers.
+fn uploadCustomMaterialOnly(s: *State) void {
+    var mat_table: [2 * rk.material_vec4s]Vec = @splat(vec(0.0, 0.0, 0.0));
+    const floor_mat: [rk.material_vec4s]Vec = (rk.Material{
+        .albedo = vec(0.68, 0.67, 0.64),
+        .kind = rk.material_diffuse,
+    }).pack();
+    const mesh_mat: [rk.material_vec4s]Vec = s.custom_mat_preset.material().pack();
+    @memcpy(mat_table[0..rk.material_vec4s], &floor_mat);
+    @memcpy(mat_table[rk.material_vec4s .. 2 * rk.material_vec4s], &mesh_mat);
+    uploadBothBackends(&s.pipe, .materials, &mat_table);
+}
+
+/// Extract raw triangles from an arbitrary `.obj`, `.glb` (glTF binary), or `.stl`
+/// buffer via `raytracer.loadExternalTriangles` (`z.loadTrianglesFromBytes`).
+pub fn extractExternalMeshTriangles(
+    gpa: Allocator,
+    bytes: []const u8,
+    filename: []const u8,
+    max_tris: usize,
+) ![]bvh.Triangle {
+    return rt.loadExternalTriangles(gpa, bytes, filename, max_tris);
+}
+
+/// Drain any `.obj`, `.glb`, or `.stl` files picked or dropped via `z.userfile`.
+fn pollUploadedMeshes(s: *State) void {
+    while (z.userfile.pendingCount() > 0) {
+        const size: usize = z.userfile.nextSize();
+        if (size == 0 or size > 64 * 1024 * 1024) {
+            z.userfile.discardNext();
+            setStatus(s, "Skipped file (empty or >64MB)", .{});
+            continue;
+        }
+        var name_buf: [128]u8 = @splat(0);
+        const name_len: usize = z.userfile.nextName(&name_buf);
+        const filename: []const u8 = name_buf[0..name_len];
+        const bytes: []u8 = s.gpa.alloc(u8, size) catch {
+            z.userfile.discardNext();
+            setStatus(s, "OOM reading mesh", .{});
+            return;
+        };
+        defer s.gpa.free(bytes);
+        if (z.userfile.readNext(bytes) == 0) {
+            z.userfile.discardNext();
+            continue;
+        }
+
+        const raw_tris: []bvh.Triangle = rt.loadExternalTriangles(
+            s.gpa,
+            bytes,
+            filename,
+            rk.max_tris - 2,
+        ) catch |err| {
+            setStatus(s, "Load err: {s}", .{@errorName(err)});
+            continue;
+        };
+        defer s.gpa.free(raw_tris);
+
+        const staged: []bvh.Triangle = bvh.normalizeTrianglesToStage(s.gpa, raw_tris, 2.4, 1) catch |err| {
+            setStatus(s, "Stage err: {s}", .{@errorName(err)});
+            continue;
+        };
+        if (s.custom_mesh_tris) |old| {
+            s.gpa.free(old);
+        }
+        s.custom_mesh_tris = staged;
+        const copy_len: usize = @min(filename.len, s.custom_mesh_name.len);
+        @memcpy(s.custom_mesh_name[0..copy_len], filename[0..copy_len]);
+        s.custom_mesh_name_len = copy_len;
+
+        loadScene(s, .custom_mesh, true) catch |err| {
+            setStatus(s, "BVH err: {s}", .{@errorName(err)});
+            continue;
+        };
+        setStatus(s, "Loaded {d}t", .{raw_tris.len});
+    }
+}
+
+/// Request a non-blocking full-frame `.display` readback for pure-Zig PNG export.
+fn requestPngExport(s: *State, width: u32, height: u32) void {
+    s.png_exporter.request(s.gpa, &s.pipe, width, height, s.sample_count) catch |err| {
+        setStatus(s, "PNG read err: {s}", .{@errorName(err)});
+        return;
+    };
+    setStatus(s, "Encoding PNG...", .{});
+}
+
+fn sceneFileTag(scene: SceneId) []const u8 {
+    return switch (scene) {
+        .cornell_box => "cornell",
+        .crack_stress_grid => "grid",
+        .diagonal_slats => "slats",
+        .instanced_garden => "garden",
+        .sky_diagnostic => "sky",
+        .custom_mesh => "mesh",
+    };
+}
+
+/// Complete any pending async PNG readback and stage the encoded PNG in `z.userfile`.
+fn pollPngExport(s: *State) void {
+    if (s.png_exporter.poll(s.gpa, sceneFileTag(s.scene))) |byte_len| {
+        setStatus(s, "{d}KB", .{byte_len / 1024});
+    }
+}
+
+/// Build the compute `Params` for the current camera pose, scene, tile, and controls.
 pub fn buildParams(
     cam: z.OrbitCamera,
     width: u32,
     height: u32,
+    tile_x: u32,
+    tile_y: u32,
+    tile_width: u32,
+    tile_height: u32,
     frame_index: u32,
     sample_count: u32,
+    samples_per_frame: u32,
+    max_bounces: u32,
+    clear_accum: bool,
+    integrator_mode: u32,
     exposure: f32,
     scene: SceneId,
     node_format: bvh.NodeFormat,
@@ -424,55 +1013,49 @@ pub fn buildParams(
     debug_view: u32,
     enable_shadows: bool,
     backface_cull: bool,
+    use_smooth_normals: bool,
+    enable_denoise: bool,
+    enable_dof: bool,
     heatmap_scale: f32,
 ) rk.Params {
-    const cam3d: Camera3D = .{
-        .position = cam.eye(),
-        .target = cam.target,
-        .fovy_deg = orbit_opts.fovy_deg,
-    };
-    const ray_cam: RayCamera = cam3d.rayBasis(_f32(width), _f32(height));
-    const viewport_top_left: Vec = ray_cam.px00 + ray_cam.pdv * splat(_f32(height - 1));
-    const step_down: Vec = -ray_cam.pdv;
     const is_cornell: bool = scene == .cornell_box;
-    return .{
-        .cam_origin_x = ray_cam.origin[0],
-        .cam_origin_y = ray_cam.origin[1],
-        .cam_origin_z = ray_cam.origin[2],
+    var params: rk.Params = .{
         .exposure = exposure,
-        .viewport_top_left_x = viewport_top_left[0],
-        .viewport_top_left_y = viewport_top_left[1],
-        .viewport_top_left_z = viewport_top_left[2],
         .heatmap_scale = heatmap_scale,
-        .pixel_step_right_x = ray_cam.pdu[0],
-        .pixel_step_right_y = ray_cam.pdu[1],
-        .pixel_step_right_z = ray_cam.pdu[2],
         .sun_dir_x = 0.72,
-        .pixel_step_down_x = step_down[0],
-        .pixel_step_down_y = step_down[1],
-        .pixel_step_down_z = step_down[2],
         .sun_dir_y = 0.48,
-        .width = width,
-        .height = height,
-        .tile_x = 0,
-        .tile_y = 0,
-        .tile_width = width,
-        .tile_height = height,
+        .tile_x = tile_x,
+        .tile_y = tile_y,
+        .tile_width = tile_width,
+        .tile_height = tile_height,
         .frame_index = frame_index,
         .sample_count = sample_count,
+        .max_bounces = max_bounces,
+        .samples_per_frame = samples_per_frame,
         .robust_mode = @backingInt(robust_mode),
         .node_format = @backingInt(node_format),
         .debug_view = debug_view,
         .use_backface_cull = if (backface_cull) 1 else 0,
         .sun_dir_z = 0.50,
         .light_pos_x = 0.0,
-        .light_pos_y = 1.90,
+        .light_pos_y = 1.995,
         .light_pos_z = 0.0,
         .light_intensity = 6.2,
         .node_count = node_count,
         .light_kind = if (is_cornell) rk.light_indoor_point else rk.light_directional_sky,
         .enable_shadows = if (enable_shadows) 1 else 0,
+        .tlas_enabled = if (scene == .instanced_garden) 1 else 0,
+        .integrator_mode = integrator_mode,
+        .light_half_extent = 0.32,
+        .firefly_clamp = 6.0,
+        .clear_accum = if (clear_accum) 1 else 0,
+        .use_smooth_normals = if (use_smooth_normals) 1 else 0,
+        .enable_denoise = if (enable_denoise) 1 else 0,
+        .dof_aperture = if (enable_dof) 0.065 else 0.0,
+        .dof_focus_dist = cam.distance,
     };
+    rt.fillCameraParams(&params, cam, orbit_opts.fovy_deg, width, height);
+    return params;
 }
 
 /// Run `renderTestPattern` + `tonemapDisplay` on the CPU twin over an 8x8 probe
@@ -490,7 +1073,15 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         probe_w,
         probe_h,
         0,
+        0,
+        probe_w,
+        probe_h,
+        0,
         1,
+        1,
+        4,
+        true,
+        rk.integrator_path_trace,
         1.0,
         .sky_diagnostic,
         .qbvh8,
@@ -498,6 +1089,9 @@ pub fn runCpuSelfCheck(cam: z.OrbitCamera) bool {
         .robust_pluecker,
         rk.debug_shaded,
         true,
+        false,
+        true,
+        false,
         false,
         32.0,
     );
@@ -527,44 +1121,36 @@ fn evaluateGpuCpuParity(probe: ParityProbe, gpu_pixels: []const u32) u32 {
     cpu_params.tile_width = parity_probe_width;
     cpu_params.tile_height = 1;
     cpu_params.sample_count = 1;
+    cpu_params.clear_accum = 1;
 
     const use_qbvh8: bool = cpu_params.node_format == @backingInt(bvh.NodeFormat.qbvh8);
+    rk.g.P = cpu_params;
     var cpu_id: u32 = 0;
     while (cpu_id < parity_probe_width) : (cpu_id += 1) {
         if (cpu_params.node_count > 0) {
             if (use_qbvh8) {
-                rk.renderQbvh8(.{ .id = cpu_id, .params = cpu_params });
+                rk.renderQbvh8(cpu_id);
             } else {
-                rk.renderBvh2(.{ .id = cpu_id, .params = cpu_params });
+                rk.renderBvh2(cpu_id);
             }
         } else {
-            rk.renderTestPattern(.{ .id = cpu_id, .params = cpu_params });
+            rk.renderTestPattern(cpu_id);
         }
-        rk.tonemapDisplay(.{ .id = cpu_id, .params = cpu_params });
+        rk.tonemapDisplay(cpu_id);
     }
 
     const row_base: usize = @as(usize, probe.probe_y) * @as(usize, probe.params.width) + @as(usize, probe.probe_x);
-    var max_diff: u32 = 0;
-    var i: usize = 0;
-    while (i < parity_probe_width) : (i += 1) {
-        const gpu_px: u32 = gpu_pixels[i];
-        const cpu_px: u32 = rk.g.B.display[row_base + i];
-        inline for ([_]u5{ 0, 8, 16, 24 }) |shift| {
-            const g_ch: u32 = (gpu_px >> shift) & 0xFF;
-            const c_ch: u32 = (cpu_px >> shift) & 0xFF;
-            const ch_diff: u32 = if (g_ch >= c_ch) g_ch - c_ch else c_ch - g_ch;
-            max_diff = @max(max_diff, ch_diff);
-        }
-    }
-    return max_diff;
+    return rt.evaluatePixelDiff(gpu_pixels, rk.g.B.display[row_base .. row_base + parity_probe_width]);
 }
 
 fn sceneLabel(scene: SceneId) [:0]const u8 {
     return switch (scene) {
-        .cornell_box => "Cornell (36t)",
+        .cornell_box => "Cornell Showcase",
         .crack_stress_grid => "Grid (2,048t)",
         .diagonal_slats => "Slats (1,584t)",
+        .instanced_garden => "Garden (48k/688t)",
         .sky_diagnostic => "Sky / Floor",
+        .custom_mesh => "Custom Mesh",
     };
 }
 
@@ -591,6 +1177,10 @@ fn deinit(gpa: Allocator, s: *State) void {
     if (s.parity_probe) |*probe| {
         probe.request.discard();
     }
+    s.png_exporter.deinit();
+    if (s.custom_mesh_tris) |custom| {
+        gpa.free(custom);
+    }
     freeSceneTrees(s);
     s.draw_image.deinit();
     s.pipe.deinit();
@@ -608,7 +1198,9 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     const sky_cam: z.OrbitCamera = defaultCameraForScene(.sky_diagnostic);
     const cpu_ok: bool = runCpuSelfCheck(sky_cam);
 
-    var pipe: Pipe = try .initGpu(
+    // Defer shader compilation until each kernel is actually needed (`prepareKernel`),
+    // compiling one pipeline at a time asynchronously on browsers so phones start smoothly.
+    var pipe: Pipe = try .initGpuLazy(
         gpa,
         f.gpu.device,
         f.gpu.queue,
@@ -637,18 +1229,86 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
         .cpu_self_check_ok = cpu_ok,
     };
     try loadScene(s, .cornell_box, true);
+    clearDisplayBuffer(s, s.render_w, s.render_h);
 }
 
 fn switchScene(s: *State, scene: SceneId) void {
+    if (scene == .custom_mesh and s.custom_mesh_tris == null) {
+        return;
+    }
     loadScene(s, scene, true) catch |err| {
         log.err("zimr_raytracer_v2: failed to load scene: {s}", .{@errorName(err)});
     };
+}
+
+fn resetAccumulation(s: *State) void {
+    s.sample_count = 0;
+    s.tile_cursor = 0;
+    s.rt_tile_cursor = 0;
+    s.render_elapsed_s = 0.0;
+    s.still_paused = false;
+    s.still_finished = false;
+    s.png_exporter.offered = false;
+}
+
+/// Synchronize CPU-side tree bounds with the current animated pose before switching
+/// between `BVH2` and `QBVH8` or falling back from GPU refit to the CPU twin.
+fn syncCpuTreesToCurrentAnim(s: *State) void {
+    if (s.anim_phase == 0.0) {
+        return;
+    }
+    if (s.scene == .instanced_garden) {
+        const instances: []bvh.Instance = s.garden_instances orelse return;
+        const blases2: *const [garden_blas_count]bvh.Bvh2 = if (s.blas2_trees) |*b| b else return;
+        const blases8: *const [garden_blas_count]bvh.Qbvh8 = if (s.blas8_trees) |*b| b else return;
+        if (s.tlas2_tree) |*t2| {
+            bvh.refitTlasBvh2(t2, blases2, instances);
+        }
+        if (s.tlas8_tree) |*t8| {
+            if (s.tlas_refit_scratch) |scratch| {
+                bvh.refitTlasQbvh8(t8, blases8, instances, scratch);
+            }
+        }
+    } else if (s.scene == .crack_stress_grid) {
+        const grid: *const bvh.DisplacedGrid = if (s.grid_mesh) |*g| g else return;
+        if (s.bvh2_tree) |*t2| {
+            bvh.refitBvh2(t2, grid.tris);
+        }
+        if (s.qbvh8_tree) |*t8| {
+            if (s.refit_scratch) |scratch| {
+                bvh.refitQbvh8(t8, grid.tris, scratch);
+            }
+        }
+    }
+}
+
+fn switchEnvelope(s: *State, env: RenderEnvelope) void {
+    if (s.envelope == env) {
+        return;
+    }
+    s.envelope = env;
+    const res: [2]u32 = resolutionForEnvelope(s, env);
+    const res_changed: bool = res[0] != s.render_w or res[1] != s.render_h;
+    s.render_w = res[0];
+    s.render_h = res[1];
+    s.max_bounces = if (s.mobile_rt_mode and env == .realtime)
+        mobile_default_bounces
+    else
+        env.defaultBounces();
+    if (env != .realtime) {
+        s.animate_refit = false;
+    }
+    if (res_changed) {
+        clearDisplayBuffer(s, s.render_w, s.render_h);
+    }
+    resetAccumulation(s);
 }
 
 fn switchNodeFormat(s: *State, format: bvh.NodeFormat) void {
     if (s.node_format == format) {
         return;
     }
+    syncCpuTreesToCurrentAnim(s);
     s.node_format = format;
     uploadActiveTree(s, true) catch |err| {
         log.err("zimr_raytracer_v2: failed to upload BVH format: {s}", .{@errorName(err)});
@@ -665,13 +1325,23 @@ fn switchBuildQuality(s: *State, quality: bvh.BuildQuality) void {
     };
 }
 
-fn handleHotkeys(f: *z.Frame, s: *State) void {
+fn handleHotkeys(f: *z.Frame, s: *State, active_w: u32, active_h: u32) void {
     const KbK: type = z.KeyboardKey;
     const key_1: KbK = .one;
     const key_2: KbK = .two;
     const key_3: KbK = .three;
     const key_4: KbK = .four;
+    const key_5: KbK = .five;
+    const key_6: KbK = .six;
+    const key_a: KbK = .a;
+    const key_b: KbK = .b;
+    const key_d: KbK = .d;
+    const key_e: KbK = .e;
     const key_f: KbK = .f;
+    const key_g: KbK = .g;
+    const key_i: KbK = .i;
+    const key_n: KbK = .n;
+    const key_p: KbK = .p;
     const key_q: KbK = .q;
     const key_v: KbK = .v;
     const key_r: KbK = .r;
@@ -683,7 +1353,31 @@ fn handleHotkeys(f: *z.Frame, s: *State) void {
     } else if (z.isKeyPressed(f.input, key_3)) {
         switchScene(s, .diagonal_slats);
     } else if (z.isKeyPressed(f.input, key_4)) {
+        switchScene(s, .instanced_garden);
+    } else if (z.isKeyPressed(f.input, key_5)) {
         switchScene(s, .sky_diagnostic);
+    } else if (z.isKeyPressed(f.input, key_6)) {
+        switchScene(s, .custom_mesh);
+    } else if (z.isKeyPressed(f.input, key_a)) {
+        s.animate_refit = !s.animate_refit;
+    } else if (z.isKeyPressed(f.input, key_b)) {
+        s.enable_dof = !s.enable_dof;
+    } else if (z.isKeyPressed(f.input, key_d)) {
+        s.enable_denoise = !s.enable_denoise;
+    } else if (z.isKeyPressed(f.input, key_g)) {
+        s.use_gpu_refit = !s.use_gpu_refit;
+    } else if (z.isKeyPressed(f.input, key_n)) {
+        s.use_smooth_normals = !s.use_smooth_normals;
+    } else if (z.isKeyPressed(f.input, key_e)) {
+        const next_e: u32 = (@backingInt(s.envelope) + 1) % 3;
+        switchEnvelope(s, @fromBackingInt(@intCast(next_e)));
+    } else if (z.isKeyPressed(f.input, key_i)) {
+        s.integrator_mode = if (s.integrator_mode == rk.integrator_path_trace)
+            rk.integrator_direct
+        else
+            rk.integrator_path_trace;
+    } else if (z.isKeyPressed(f.input, key_p)) {
+        requestPngExport(s, active_w, active_h);
     } else if (z.isKeyPressed(f.input, key_f)) {
         switchNodeFormat(s, if (s.node_format == .qbvh8) .bvh2 else .qbvh8);
     } else if (z.isKeyPressed(f.input, key_q)) {
@@ -698,16 +1392,117 @@ fn handleHotkeys(f: *z.Frame, s: *State) void {
 }
 
 fn stepLiveRefit(s: *State) void {
-    if (!s.animate_refit or s.scene != .crack_stress_grid) {
+    if (!s.animate_refit or s.envelope != .realtime) {
+        return;
+    }
+    const active_sched: *const bvh.RefitSchedule = if (s.node_format == .qbvh8)
+        &s.qbvh8_refit_schedule
+    else
+        &s.bvh2_refit_schedule;
+    const use_gpu_refit_now: bool = s.use_gpu_refit and active_sched.level_count > 0;
+    if (use_gpu_refit_now and !rt.prepareGpuRefit(&s.pipe, s.node_format)) {
+        return;
+    }
+    // Mutating `.instances` or `.prims` invalidates any in-flight static-frame parity probe.
+    if (s.parity_probe) |*probe| {
+        probe.request.discard();
+        s.parity_probe = null;
+    }
+
+    if (s.scene == .instanced_garden) {
+        const instances: []bvh.Instance = s.garden_instances orelse return;
+        const blases2: *const [garden_blas_count]bvh.Bvh2 = if (s.blas2_trees) |*b| b else return;
+        const blases8: *const [garden_blas_count]bvh.Qbvh8 = if (s.blas8_trees) |*b| b else return;
+        const node_upload: []u32 = s.tlas_node_upload orelse return;
+        const inst_upload: []Vec = s.tlas_inst_upload orelse return;
+
+        s.anim_phase += 0.04;
+        bvh.updateInstancedGardenTransforms(instances, s.anim_phase);
+
+        if (use_gpu_refit_now) {
+            // Pure GPU bottom-up TLAS refit (both BVH2 and QBVH8!): upload ONLY the 146
+            // transformed `GpuInstance`s (zero CPU TLAS refit, 0 B node upload, single
+            // Vulkan push-constant batch natively).
+            switch (s.node_format) {
+                .bvh2 => {
+                    const t2: *bvh.TlasBvh2 = if (s.tlas2_tree) |*t| t else return;
+                    bvh.packTlasInstancesUpdateBvh2Gpu(t2, instances, &s.blas2_roots, inst_upload);
+                    uploadBothBackends(&s.pipe, .instances, inst_upload);
+                    rt.dispatchGpuBvh2Refit(&s.pipe, active_sched, s.refit_table_offset, true);
+                },
+                .qbvh8 => {
+                    const t8: *bvh.TlasQbvh8 = if (s.tlas8_tree) |*t| t else return;
+                    bvh.packTlasInstancesUpdateQbvh8Gpu(t8, instances, &s.blas8_roots, inst_upload);
+                    uploadBothBackends(&s.pipe, .instances, inst_upload);
+                    rt.dispatchGpuQbvh8Refit(&s.pipe, active_sched, s.refit_table_offset, true);
+                },
+            }
+            resetAccumulation(s);
+            return;
+        }
+
+        // CPU incremental TLAS refit: overwrites ONLY the TLAS prefix + instance buffer,
+        // touching ZERO shared BLAS nodes and ZERO triangle buffers with zero allocations.
+        switch (s.node_format) {
+            .bvh2 => {
+                const t2: *bvh.TlasBvh2 = if (s.tlas2_tree) |*t| t else return;
+                bvh.refitTlasBvh2(t2, blases2, instances);
+                const tlas_words: []u32 = node_upload[0 .. t2.nodes.len * bvh.bvh2_node_words];
+                bvh.packTlasUpdateBvh2Gpu(t2, &s.blas2_roots, tlas_words, inst_upload);
+                uploadBothBackends(&s.pipe, .nodes, tlas_words);
+                uploadBothBackends(&s.pipe, .instances, inst_upload);
+            },
+            .qbvh8 => {
+                const t8: *bvh.TlasQbvh8 = if (s.tlas8_tree) |*t| t else return;
+                if (s.tlas_refit_scratch) |scratch| {
+                    bvh.refitTlasQbvh8(t8, blases8, instances, scratch);
+                }
+                const tlas_words: []u32 = node_upload[0 .. t8.nodes.len * bvh.qbvh8_node_words];
+                bvh.packTlasUpdateQbvh8Gpu(t8, &s.blas8_roots, tlas_words, inst_upload);
+                uploadBothBackends(&s.pipe, .nodes, tlas_words);
+                uploadBothBackends(&s.pipe, .instances, inst_upload);
+            },
+        }
+        resetAccumulation(s);
+        return;
+    }
+
+    if (s.scene != .crack_stress_grid) {
         return;
     }
     const grid: *bvh.DisplacedGrid = if (s.grid_mesh) |*g| g else return;
     s.anim_phase += 0.06;
     bvh.deformDisplacedGridMesh(grid, vec(0.0, 0.0, 0.0), 2.8, s.anim_phase);
-    if (s.bvh2_tree) |*t2| {
-        bvh.refitBvh2(t2, grid.tris);
+
+    if (use_gpu_refit_now) {
+        // Pure GPU bottom-up refit (both BVH2 and QBVH8!): upload ONLY updated vertex
+        // positions to `.prims` and refit every BVH node bottom-up on GPU with 0 B node upload.
+        const prim_upload: []u32 = s.grid_prim_upload orelse return;
+        switch (s.node_format) {
+            .bvh2 => {
+                const t2: *bvh.Bvh2 = if (s.bvh2_tree) |*t| t else return;
+                const prim_slice: []u32 = prim_upload[0 .. t2.prims.len * bvh.tri_vertex_words];
+                t2.packUpdatedPrimVerts(grid.tris, prim_slice);
+                uploadBothBackends(&s.pipe, .prims, prim_slice);
+                rt.dispatchGpuBvh2Refit(&s.pipe, active_sched, s.refit_table_offset, false);
+            },
+            .qbvh8 => {
+                const t8: *bvh.Qbvh8 = if (s.qbvh8_tree) |*t| t else return;
+                const prim_slice: []u32 = prim_upload[0 .. t8.prims.len * bvh.tri_vertex_words];
+                t8.packUpdatedPrimVerts(grid.tris, prim_slice);
+                uploadBothBackends(&s.pipe, .prims, prim_slice);
+                rt.dispatchGpuQbvh8Refit(&s.pipe, active_sched, s.refit_table_offset, false);
+            },
+        }
+        resetAccumulation(s);
+        return;
     }
-    if (s.qbvh8_tree) |*t8| {
+
+    if (s.node_format == .bvh2) {
+        if (s.bvh2_tree) |*t2| {
+            bvh.refitBvh2(t2, grid.tris);
+        }
+    } else if (s.qbvh8_tree) |*t8| {
         if (s.refit_scratch) |scratch| {
             bvh.refitQbvh8(t8, grid.tris, scratch);
         }
@@ -715,17 +1510,388 @@ fn stepLiveRefit(s: *State) void {
     uploadActiveTree(s, false) catch |err| {
         log.err("zimr_raytracer_v2: live refit upload failed: {s}", .{@errorName(err)});
     };
-    s.sample_count = 0;
+    resetAccumulation(s);
+}
+
+fn prepareActiveRenderKernel(
+    pipe: *Pipe,
+    scene: SceneId,
+    node_format: bvh.NodeFormat,
+) bool {
+    if (scene == .sky_diagnostic) {
+        return pipe.prepareKernel("renderTestPattern");
+    }
+    return switch (node_format) {
+        .qbvh8 => pipe.prepareKernel("renderQbvh8"),
+        .bvh2 => pipe.prepareKernel("renderBvh2"),
+    };
+}
+
+fn dispatchActiveKernel(
+    pipe: *Pipe,
+    scene: SceneId,
+    node_format: bvh.NodeFormat,
+    pixel_count: u32,
+) void {
+    if (scene == .sky_diagnostic) {
+        pipe.run("renderTestPattern", pixel_count);
+    } else if (node_format == .qbvh8) {
+        pipe.run("renderQbvh8", pixel_count);
+    } else {
+        pipe.run("renderBvh2", pixel_count);
+    }
+}
+
+/// Shared controls & live telemetry interior rendered inside either the desktop
+/// floating panel (`424x534`) or the collapsible mobile bottom drawer.
+fn drawPanelContents(
+    u: z.ui_real.Ui,
+    s: *State,
+    active_w: u32,
+    active_h: u32,
+    is_tiled: bool,
+    target_spp: u32,
+    total_tiles: u32,
+    is_narrow: bool,
+    is_upright: bool,
+    compile_status: ?[]const u8,
+    drew_picker: *bool,
+    drew_save: *bool,
+) void {
+    u.text("{s} {d}x{d} | Spp {d} | {s}", .{
+        if (rk.is_web_tier) "WebGPU" else "Native",
+        active_w,
+        active_h,
+        s.sample_count,
+        sceneLabel(s.scene),
+    });
+    if (compile_status) |msg| {
+        u.text("{s}", .{msg});
+    }
+    if (u.button("1:Cornell", .{})) {
+        switchScene(s, .cornell_box);
+    }
+    u.sameLine(.{});
+    if (u.button("2:Grid", .{})) {
+        switchScene(s, .crack_stress_grid);
+    }
+    u.sameLine(.{});
+    if (u.button("3:Slats", .{})) {
+        switchScene(s, .diagonal_slats);
+    }
+    u.sameLine(.{});
+    if (u.button("4:Inst", .{})) {
+        switchScene(s, .instanced_garden);
+    }
+    u.sameLine(.{});
+    if (u.button("5:Sky", .{})) {
+        switchScene(s, .sky_diagnostic);
+    }
+    if (s.custom_mesh_tris != null) {
+        u.sameLine(.{});
+        if (u.button("6:Mesh", .{})) {
+            switchScene(s, .custom_mesh);
+        }
+    }
+
+    u.text("Env[E]:", .{});
+    u.sameLine(.{});
+    if (u.button("RT", .{})) {
+        switchEnvelope(s, .realtime);
+    }
+    u.sameLine(.{});
+    if (u.button("Video", .{})) {
+        switchEnvelope(s, .offline_video);
+    }
+    u.sameLine(.{});
+    if (u.button("Still", .{})) {
+        switchEnvelope(s, .hero_still);
+    }
+    u.sameLine(.{});
+    u.text("[{s}]", .{s.envelope.label()});
+    u.sameLine(.{});
+    if (u.button(if (s.integrator_mode == rk.integrator_path_trace) "Path GI" else "Direct", .{})) {
+        s.integrator_mode = if (s.integrator_mode == rk.integrator_path_trace)
+            rk.integrator_direct
+        else
+            rk.integrator_path_trace;
+    }
+
+    if (is_tiled) {
+        const pass_frac: f32 = _f32(s.tile_cursor) / _f32(total_tiles);
+        const batch_spp: u32 = if (s.mobile_rt_mode) 1 else s.envelope.sppPerTile();
+        const batch_spp_f: f32 = _f32(@min(batch_spp, target_spp - @min(s.sample_count, target_spp)));
+        const eff_spp: f32 = _f32(s.sample_count) + pass_frac * batch_spp_f;
+        const frac: f32 = if (s.still_finished) 1.0 else clamp01(eff_spp / _f32(target_spp));
+        var prog_buf: [48]u8 = undefined;
+        const prog_text: []const u8 = if (s.still_finished)
+            bufPrint(&prog_buf, "Done {d} spp ({d:.1}s)", .{ s.sample_count, s.render_elapsed_s }) catch "Done"
+        else blk: {
+            const eta_s: f32 = if (frac > 0.02) s.render_elapsed_s * (1.0 - frac) / frac else 0.0;
+            break :blk bufPrint(
+                &prog_buf,
+                "{d:.0}% ({d}/{d} spp) {d:.1}s ETA {d:.0}s",
+                .{ frac * 100.0, s.sample_count, target_spp, s.render_elapsed_s, eta_s },
+            ) catch "...";
+        };
+        const bar_w: f32 = if (is_narrow) 180.0 else 250.0;
+        u.progressBar(frac, .{ bar_w, 0 }, prog_text);
+        u.sameLine(.{});
+        if (u.button(if (s.still_paused) "Resume" else "Pause", .{})) {
+            s.still_paused = !s.still_paused;
+        }
+        u.sameLine(.{});
+        if (u.button("Redo", .{})) {
+            resetAccumulation(s);
+        }
+    }
+
+    u.text("Tree[F]:", .{});
+    u.sameLine(.{});
+    if (u.button("BVH2", .{})) {
+        switchNodeFormat(s, .bvh2);
+    }
+    u.sameLine(.{});
+    if (u.button("QBVH8", .{})) {
+        switchNodeFormat(s, .qbvh8);
+    }
+    u.sameLine(.{});
+    u.text("Q[Q]:", .{});
+    u.sameLine(.{});
+    if (u.button("L", .{})) {
+        switchBuildQuality(s, .low);
+    }
+    u.sameLine(.{});
+    if (u.button("M", .{})) {
+        switchBuildQuality(s, .medium);
+    }
+    u.sameLine(.{});
+    if (u.button("H", .{})) {
+        switchBuildQuality(s, .high);
+    }
+    u.sameLine(.{});
+    u.text("[{s}/{s}]", .{
+        if (s.node_format == .qbvh8) "8" else "2",
+        buildQualityTag(s.build_quality),
+    });
+
+    u.text("Math[R]:", .{});
+    u.sameLine(.{});
+    if (u.button("Moller", .{})) {
+        s.robust_mode = .fast_moeller;
+    }
+    u.sameLine(.{});
+    if (u.button("Pluecker", .{})) {
+        s.robust_mode = .robust_pluecker;
+    }
+    u.sameLine(.{});
+    if (u.button("Woop", .{})) {
+        s.robust_mode = .robust_woop;
+    }
+    u.sameLine(.{});
+    u.text("[{s}]", .{robustModeTag(s.robust_mode)});
+
+    u.text("View[V]:", .{});
+    u.sameLine(.{});
+    if (u.button("Shaded", .{})) {
+        s.debug_view = rk.debug_shaded;
+    }
+    u.sameLine(.{});
+    if (u.button("Nodes", .{})) {
+        s.debug_view = rk.debug_node_heatmap;
+    }
+    u.sameLine(.{});
+    if (u.button("Tris", .{})) {
+        s.debug_view = rk.debug_tri_heatmap;
+    }
+    u.sameLine(.{});
+    if (u.button("Norm", .{})) {
+        s.debug_view = rk.debug_normal;
+    }
+    if (u.button("Bary", .{})) {
+        s.debug_view = rk.debug_barycentric;
+    }
+    u.sameLine(.{});
+    if (u.button("Depth", .{})) {
+        s.debug_view = rk.debug_depth;
+    }
+    u.sameLine(.{});
+    if (u.button("PrimID", .{})) {
+        s.debug_view = rk.debug_prim_id;
+    }
+    u.sameLine(.{});
+    _ = u.checkbox("Shadows", &s.enable_shadows);
+    u.sameLine(.{});
+    _ = u.checkbox("Cull", &s.backface_cull);
+
+    _ = u.checkbox("Anim[A]", &s.animate_refit);
+    u.sameLine(.{});
+    _ = u.checkbox("GpuRefit[G]", &s.use_gpu_refit);
+    u.sameLine(.{});
+    _ = u.checkbox("GPU", &s.use_gpu);
+    u.sameLine(.{});
+    if (u.button("Cam", .{})) {
+        s.cam = cameraForViewport(s.scene, is_narrow, is_upright);
+    }
+    if (s.scene == .custom_mesh) {
+        u.sameLine(.{});
+        var mat_lbl_buf: [24]u8 = undefined;
+        const mat_lbl: []const u8 = bufPrint(&mat_lbl_buf, "Mat:{s}", .{s.custom_mat_preset.label()}) catch "Mat";
+        if (u.button(mat_lbl, .{})) {
+            const next_m: u32 = (@backingInt(s.custom_mat_preset) + 1) % 4;
+            s.custom_mat_preset = @fromBackingInt(@intCast(next_m));
+            uploadCustomMaterialOnly(s);
+        }
+    }
+
+    _ = u.checkbox("SmoothN[N]", &s.use_smooth_normals);
+    u.sameLine(.{});
+    _ = u.checkbox("Denoise[D]", &s.enable_denoise);
+    u.sameLine(.{});
+    _ = u.checkbox("DoF[B]", &s.enable_dof);
+
+    _ = u.slider("Exposure", &s.exposure, .{ .min = 0.25, .max = 3.0, .fmt = "{d:.2}" });
+    if (s.debug_view == rk.debug_node_heatmap or s.debug_view == rk.debug_tri_heatmap) {
+        _ = u.slider("Heatmap", &s.heatmap_scale, .{ .min = 4.0, .max = 128.0, .fmt = "{d:.0}" });
+    } else {
+        var bounces_i32: i32 = @intCast(s.max_bounces);
+        if (u.slider("Bounces", &bounces_i32, .{ .min = 1, .max = 12, .fmt = "{d}" })) {
+            s.max_bounces = @intCast(bounces_i32);
+        }
+    }
+
+    // Pure-Zig PNG export + `.obj` / `.glb` / `.stl` file drop-in controls.
+    if (u.button("Snap PNG", .{})) {
+        requestPngExport(s, active_w, active_h);
+    }
+    if (s.png_exporter.offered) {
+        u.sameLine(.{});
+        _ = u.button("Save PNG", .{});
+        const save_min: Vec2 = u.getItemRectMin();
+        const save_max: Vec2 = u.getItemRectMax();
+        z.userfile.setSaveRect(save_min[0], save_min[1], save_max[0] - save_min[0], save_max[1] - save_min[1]);
+        drew_save.* = true;
+    }
+    u.sameLine(.{});
+    _ = u.button("Load 3D", .{});
+    const load_min: Vec2 = u.getItemRectMin();
+    const load_max: Vec2 = u.getItemRectMax();
+    z.userfile.setPickerRect(
+        load_min[0],
+        load_min[1],
+        load_max[0] - load_min[0],
+        load_max[1] - load_min[1],
+        ".obj,.glb,.stl",
+    );
+    drew_picker.* = true;
+    if (s.status_len > 0) {
+        u.sameLine(.{});
+        u.text("{s}", .{s.status_buf[0..s.status_len]});
+    }
+
+    if (!is_tiled) {
+        u.separator();
+    }
+    const tel: rt.Telemetry = .fromWords(s.last_stats);
+    const active_stats: bvh.BuildStats = if (s.node_format == .qbvh8) s.qbvh8_stats else s.bvh2_stats;
+    const active_kb: f32 = _f32(active_stats.bvh_bytes) / 1024.0;
+    const bvh2_kb: f32 = _f32(s.bvh2_stats.bvh_bytes) / 1024.0;
+    const qbvh8_kb: f32 = _f32(s.qbvh8_stats.bvh_bytes) / 1024.0;
+    if (s.scene == .instanced_garden) {
+        const inst_count: usize = if (s.garden_instances) |insts| insts.len else 0;
+        const ratio: f32 = if (s.stored_tri_count > 0)
+            _f32(s.effective_tri_count) / _f32(s.stored_tri_count)
+        else
+            1.0;
+        u.text("Inst: {d} ({d} eff / {d} stored = {d:.0}x)", .{
+            inst_count,
+            s.effective_tri_count,
+            s.stored_tri_count,
+            ratio,
+        });
+    } else {
+        u.text("Tree: {d}n {d:.1}KB d{d} SAH {d:.1} {d:.2}x", .{
+            active_stats.node_count,
+            active_kb,
+            active_stats.max_depth,
+            active_stats.sah_cost,
+            active_stats.duplication_factor,
+        });
+    }
+    u.text("BVH2 {d}n/{d:.1}KB vs QBVH8 {d}n/{d:.1}KB", .{
+        s.bvh2_stats.node_count,
+        bvh2_kb,
+        s.qbvh8_stats.node_count,
+        qbvh8_kb,
+    });
+    u.text("Trace: {d:.1}n {d:.1}t | Peak: {d}n/{d}t", .{
+        tel.avgNodeSteps(),
+        tel.avgTriTests(),
+        tel.max_node_steps,
+        tel.max_tri_tests,
+    });
+    const refit_tag: []const u8 = if (s.use_gpu_refit)
+        (if (rt.usesNativePushRefit()) "Push" else "Unif")
+    else
+        "CPU";
+    u.text("Ovfl:{d} NaN:{d} | Refit: {d}n [{s}]", .{
+        tel.stack_overflows,
+        tel.nan_guards,
+        tel.refit_nodes,
+        refit_tag,
+    });
+    if (s.parity_checked) {
+        u.text("GPU<->CPU parity: {s} (diff {d}/255)", .{
+            if (s.parity_ok) "PASS" else "FAIL",
+            s.parity_max_diff,
+        });
+    } else {
+        u.text("CPU twin self-check: {s}", .{if (s.cpu_self_check_ok) "PASS" else "FAIL"});
+    }
 }
 
 fn update(f: *z.Frame, s: *State) void {
+    const vw: f32 = f.window.widthf();
+    const vh: f32 = f.window.heightf();
+    s.viewport_w = vw;
+    s.viewport_h = vh;
+    const is_narrow: bool = z.ui_real.Ui.isNarrow(vw);
+    const is_upright: bool = vh > vw;
+    const is_phone: bool = z.host.is_browser and (is_narrow or is_upright);
+
+    // On mobile/narrow browsers, adapt resolution to the screen aspect ratio (targeting
+    // ~90k pixels with 128x128 TDR-safe tile sweeps and 4 bounces) and center the camera.
+    if (is_phone and (!s.mobile_layout_applied or s.mobile_last_upright != is_upright)) {
+        const first_apply: bool = !s.mobile_layout_applied;
+        s.mobile_layout_applied = true;
+        s.mobile_last_upright = is_upright;
+        s.mobile_rt_mode = true;
+        const res: [2]u32 = resolutionForEnvelope(s, s.envelope);
+        s.render_w = res[0];
+        s.render_h = res[1];
+        if (first_apply) {
+            s.max_bounces = mobile_default_bounces;
+        }
+        s.cam = cameraForViewport(s.scene, true, is_upright);
+        clearDisplayBuffer(s, s.render_w, s.render_h);
+        resetAccumulation(s);
+    }
+
     const u: z.ui_real.Ui = s.ui_host.begin(f);
     if (!u.wantCaptureKeyboard()) {
-        handleHotkeys(f, s);
+        const pre_w: u32 = if (s.use_gpu) s.render_w else @min(s.render_w, cpu_preview_max_w);
+        const pre_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
+        handleHotkeys(f, s, pre_w, pre_h);
     }
     _ = s.cam.update(f, u.wantCaptureMouse(), orbit_opts);
 
-    // Poll any in-flight non-blocking async readbacks (stats + GPU/CPU parity).
+    // Poll user-dropped `.obj`/`.glb`/`.stl` meshes and in-flight async GPU readbacks.
+    pollUploadedMeshes(s);
+    pollPngExport(s);
+
+    const active_w: u32 = if (s.use_gpu) s.render_w else @min(s.render_w, cpu_preview_max_w);
+    const active_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
+    const active_pixels: u32 = active_w * active_h;
     if (s.stats_request) |*req| {
         if (req.collect(&s.last_stats)) {
             s.stats_request = null;
@@ -742,93 +1908,296 @@ fn update(f: *z.Frame, s: *State) void {
         }
     }
 
-    // Live animated zero-rebuild REFIT on the displaced grid when enabled.
-    stepLiveRefit(s);
+    // If toggling from GPU back to CPU twin after animated GPU refit, sync CPU tree bounds once.
+    if (s.last_trace_key) |prev| {
+        if (prev.use_gpu and !s.use_gpu and s.anim_phase != 0.0) {
+            syncCpuTreesToCurrentAnim(s);
+            uploadActiveTree(s, false) catch |err| {
+                log.err("zimr_raytracer_v2: CPU refit sync failed: {s}", .{@errorName(err)});
+            };
+        }
+    }
+
+    s.pipe.backend = if (s.use_gpu) .gpu else .cpu;
+    s.pipe.element_count = active_pixels;
+
+    const target_spp: u32 = s.envelope.targetSpp();
+    const is_tiled: bool = target_spp > 0;
+    const tiles_x: u32 = (active_w + tile_edge_px - 1) / tile_edge_px;
+    const tiles_y: u32 = (active_h + tile_edge_px - 1) / tile_edge_px;
+    const total_tiles: u32 = @max(tiles_x * tiles_y, 1);
 
     // Reset progressive accumulation on camera motion or trace-setting change.
-    // Exposure only affects `tonemapDisplay`, so adjusting it keeps accumulated samples.
+    // Exposure and Denoise only affect `tonemapDisplay`, so adjusting them keeps accumulated samples.
     const current_pose: CameraPose = .fromCamera(s.cam);
     const current_key: TraceKey = .{
         .scene = s.scene,
+        .envelope = s.envelope,
+        .integrator_mode = s.integrator_mode,
+        .max_bounces = s.max_bounces,
         .node_format = s.node_format,
         .build_quality = s.build_quality,
         .robust_mode = s.robust_mode,
         .debug_view = s.debug_view,
         .enable_shadows = s.enable_shadows,
         .backface_cull = s.backface_cull,
+        .use_smooth_normals = s.use_smooth_normals,
+        .enable_dof = s.enable_dof,
         .use_gpu = s.use_gpu,
         .heatmap_scale = s.heatmap_scale,
+        .custom_mat = s.custom_mat_preset,
     };
     const pose_changed: bool = if (s.last_pose) |prev| !prev.eql(current_pose) else true;
     const key_changed: bool = if (s.last_trace_key) |prev| !prev.eql(current_key) else true;
     if (pose_changed or key_changed) {
-        s.sample_count = 0;
+        resetAccumulation(s);
         s.last_pose = current_pose;
         s.last_trace_key = current_key;
     }
 
-    s.frame_index +%= 1;
-    s.sample_count +%= 1;
-
-    const active_w: u32 = if (s.use_gpu) s.render_w else @min(s.render_w, cpu_preview_max_w);
-    const active_h: u32 = if (s.use_gpu) s.render_h else @min(s.render_h, cpu_preview_max_h);
-    const active_pixels: u32 = active_w * active_h;
-
-    s.pipe.backend = if (s.use_gpu) .gpu else .cpu;
-    s.pipe.element_count = active_pixels;
-    const zero_stats: [rk.stats_word_count]u32 = @splat(0);
-    s.pipe.upload(.stats, &zero_stats);
-
-    const params: rk.Params = buildParams(
-        s.cam,
-        active_w,
-        active_h,
-        s.frame_index,
-        s.sample_count,
-        s.exposure,
-        s.scene,
-        s.node_format,
-        s.uploaded_node_count,
-        s.robust_mode,
-        s.debug_view,
-        s.enable_shadows,
-        s.backface_cull,
-        s.heatmap_scale,
-    );
-    s.pipe.params = params;
-    if (s.scene == .sky_diagnostic) {
-        s.pipe.run("renderTestPattern", active_pixels);
-    } else if (s.node_format == .qbvh8) {
-        s.pipe.run("renderQbvh8", active_pixels);
-    } else {
-        s.pipe.run("renderBvh2", active_pixels);
-    }
-    s.pipe.run("tonemapDisplay", active_pixels);
-
+    // Sequential asynchronous shader preparation: compile ONE shader at a time off the
+    // main thread (`tonemapDisplay` first, then only the active ray-tracing kernel).
+    var compile_status: ?[]const u8 = null;
     if (s.use_gpu) {
-        if (s.stats_request == null) {
-            s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
+        if (!s.pipe.prepareKernel("tonemapDisplay")) {
+            compile_status = "Compiling display shader (1/2)...";
+        } else if (!prepareActiveRenderKernel(&s.pipe, s.scene, s.node_format)) {
+            compile_status = "Compiling GPU ray tracer (2/2)...";
         }
-        // Automatically verify GPU <-> CPU pixel parity once per loaded scene / BVH config.
-        const should_probe_parity: bool = !s.parity_checked and
-            s.parity_probe == null and
-            !s.animate_refit and
-            s.sample_count == 1 and
-            active_w >= parity_probe_width;
-        if (should_probe_parity) {
-            const probe_x: u32 = (active_w - parity_probe_width) / 2;
-            const probe_y: u32 = active_h / 2;
-            const probe_offset: u32 = probe_y * active_w + probe_x;
-            if (s.pipe.requestRange(s.gpa, .display, probe_offset, parity_probe_width)) |req| {
-                s.parity_probe = .{
-                    .request = req,
-                    .params = params,
-                    .probe_x = probe_x,
-                    .probe_y = probe_y,
-                };
-            } else |_| {}
+    }
+
+    // Strict 1-submission-in-flight pacing on browsers: while the previous dispatch's
+    // stats readback is pending, keep redrawing the last image + 60 fps UI without
+    // flooding the mobile GPU command queue.
+    const gpu_busy: bool = s.use_gpu and z.host.is_browser and (s.stats_request != null);
+    if (compile_status == null and !gpu_busy) {
+        s.frame_index +%= 1;
+
+        if (!is_tiled and !s.mobile_rt_mode) {
+            const zero_stats: [rk.stats_word_count]u32 = @splat(0);
+            s.pipe.upload(.stats, &zero_stats);
+            stepLiveRefit(s);
+
+            const is_first_pass: bool = s.sample_count == 0;
+            const dispatch_sample: u32 = s.sample_count + 1;
+
+            const params: rk.Params = buildParams(
+                s.cam,
+                active_w,
+                active_h,
+                0,
+                0,
+                active_w,
+                active_h,
+                s.frame_index,
+                dispatch_sample,
+                1,
+                s.max_bounces,
+                is_first_pass,
+                s.integrator_mode,
+                s.exposure,
+                s.scene,
+                s.node_format,
+                s.uploaded_node_count,
+                s.robust_mode,
+                s.debug_view,
+                s.enable_shadows,
+                s.backface_cull,
+                s.use_smooth_normals,
+                s.enable_denoise,
+                s.enable_dof,
+                s.heatmap_scale,
+            );
+            s.pipe.params = params;
+            dispatchActiveKernel(&s.pipe, s.scene, s.node_format, active_pixels);
+            s.pipe.run("tonemapDisplay", active_pixels);
+            s.sample_count = dispatch_sample;
+
+            if (s.use_gpu) {
+                if (s.stats_request == null) {
+                    s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
+                }
+                const should_probe_parity: bool = !s.parity_checked and
+                    s.parity_probe == null and
+                    !s.animate_refit and
+                    !s.enable_denoise and
+                    is_first_pass and
+                    active_w >= parity_probe_width;
+                if (should_probe_parity) {
+                    const probe_x: u32 = (active_w - parity_probe_width) / 2;
+                    const probe_y: u32 = active_h / 2;
+                    const probe_offset: u32 = probe_y * active_w + probe_x;
+                    if (s.pipe.requestRange(s.gpa, .display, probe_offset, parity_probe_width)) |req| {
+                        s.parity_probe = .{
+                            .request = req,
+                            .params = params,
+                            .probe_x = probe_x,
+                            .probe_y = probe_y,
+                        };
+                    } else |_| {}
+                }
+            }
+        } else if (!is_tiled and s.mobile_rt_mode) {
+            // Mobile TDR-safe interactive RT sweep: dispatch ONE 128x128 tile per GPU
+            // submission (<= 16,384 pixels), relying on per-pixel `.w` sample counts so
+            // partially swept frames display with zero brightness seams.
+            if (s.rt_tile_cursor == 0) {
+                stepLiveRefit(s);
+            }
+            const zero_stats: [rk.stats_word_count]u32 = @splat(0);
+            s.pipe.upload(.stats, &zero_stats);
+
+            const tx_idx: u32 = s.rt_tile_cursor % tiles_x;
+            const ty_idx: u32 = s.rt_tile_cursor / tiles_x;
+            const tx: u32 = tx_idx * tile_edge_px;
+            const ty: u32 = ty_idx * tile_edge_px;
+            const tw: u32 = @min(tile_edge_px, active_w - tx);
+            const th: u32 = @min(tile_edge_px, active_h - ty);
+            const tile_pixels: u32 = tw * th;
+            const is_first_pass: bool = s.sample_count == 0;
+
+            const tile_params: rk.Params = buildParams(
+                s.cam,
+                active_w,
+                active_h,
+                tx,
+                ty,
+                tw,
+                th,
+                s.frame_index,
+                s.sample_count + 1,
+                1,
+                s.max_bounces,
+                is_first_pass,
+                s.integrator_mode,
+                s.exposure,
+                s.scene,
+                s.node_format,
+                s.uploaded_node_count,
+                s.robust_mode,
+                s.debug_view,
+                s.enable_shadows,
+                s.backface_cull,
+                s.use_smooth_normals,
+                s.enable_denoise,
+                s.enable_dof,
+                s.heatmap_scale,
+            );
+            s.pipe.params = tile_params;
+            dispatchActiveKernel(&s.pipe, s.scene, s.node_format, tile_pixels);
+            s.pipe.run("tonemapDisplay", tile_pixels);
+
+            s.rt_tile_cursor += 1;
+            if (s.rt_tile_cursor >= total_tiles) {
+                s.rt_tile_cursor = 0;
+                s.sample_count += 1;
+            }
+            if (s.use_gpu and s.stats_request == null) {
+                s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
+            }
+        } else if (!s.still_paused and !s.still_finished) {
+            // TDR-safe tile-chunked progressive render: dispatch bounded `128x128` tiles per frame.
+            s.render_elapsed_s += @min(f.time.raw_delta_time, 0.25);
+            const zero_stats: [rk.stats_word_count]u32 = @splat(0);
+            s.pipe.upload(.stats, &zero_stats);
+
+            const frame_tiles: u32 = if (s.mobile_rt_mode) 1 else tiles_per_ui_frame;
+            const spp_per_tile: u32 = if (s.mobile_rt_mode) 1 else s.envelope.sppPerTile();
+            var step: u32 = 0;
+            while (step < frame_tiles and !s.still_finished) : (step += 1) {
+                const tx_idx: u32 = s.tile_cursor % tiles_x;
+                const ty_idx: u32 = s.tile_cursor / tiles_x;
+                const tx: u32 = tx_idx * tile_edge_px;
+                const ty: u32 = ty_idx * tile_edge_px;
+                const tw: u32 = @min(tile_edge_px, active_w - tx);
+                const th: u32 = @min(tile_edge_px, active_h - ty);
+                const tile_pixels: u32 = tw * th;
+
+                const remaining_spp: u32 = target_spp - s.sample_count;
+                const batch_spp: u32 = @min(spp_per_tile, remaining_spp);
+                const is_first_pass: bool = s.sample_count == 0;
+
+                const tile_params: rk.Params = buildParams(
+                    s.cam,
+                    active_w,
+                    active_h,
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    s.frame_index,
+                    s.sample_count + 1,
+                    batch_spp,
+                    s.max_bounces,
+                    is_first_pass,
+                    s.integrator_mode,
+                    s.exposure,
+                    s.scene,
+                    s.node_format,
+                    s.uploaded_node_count,
+                    s.robust_mode,
+                    s.debug_view,
+                    s.enable_shadows,
+                    s.backface_cull,
+                    s.use_smooth_normals,
+                    s.enable_denoise,
+                    s.enable_dof,
+                    s.heatmap_scale,
+                );
+                s.pipe.params = tile_params;
+                dispatchActiveKernel(&s.pipe, s.scene, s.node_format, tile_pixels);
+                s.pipe.run("tonemapDisplay", tile_pixels);
+
+                s.tile_cursor += 1;
+                if (s.tile_cursor >= total_tiles) {
+                    s.tile_cursor = 0;
+                    s.sample_count += batch_spp;
+                    if (s.sample_count >= target_spp) {
+                        s.still_finished = true;
+                        requestPngExport(s, active_w, active_h);
+                    }
+                }
+            }
+            if (s.use_gpu and s.stats_request == null) {
+                s.stats_request = s.pipe.requestRange(s.gpa, .stats, 0, rk.stats_word_count) catch null;
+            }
+        } else if (s.exposure != s.last_exposure or s.enable_denoise != s.last_denoise) {
+            // Re-tonemap existing HDR accumulation live when exposure or denoiser toggles on a paused/finished still.
+            const tone_params: rk.Params = buildParams(
+                s.cam,
+                active_w,
+                active_h,
+                0,
+                0,
+                active_w,
+                active_h,
+                s.frame_index,
+                @max(s.sample_count, 1),
+                1,
+                s.max_bounces,
+                false,
+                s.integrator_mode,
+                s.exposure,
+                s.scene,
+                s.node_format,
+                s.uploaded_node_count,
+                s.robust_mode,
+                s.debug_view,
+                s.enable_shadows,
+                s.backface_cull,
+                s.use_smooth_normals,
+                s.enable_denoise,
+                s.enable_dof,
+                s.heatmap_scale,
+            );
+            s.pipe.params = tone_params;
+            s.pipe.run("tonemapDisplay", active_pixels);
         }
-    } else {
+        s.last_exposure = s.exposure;
+        s.last_denoise = s.enable_denoise;
+    }
+
+    if (!s.use_gpu) {
         if (s.pipe.readLatest(.stats)) |stats_slice| {
             @memcpy(&s.last_stats, stats_slice[0..rk.stats_word_count]);
         }
@@ -840,157 +2209,90 @@ fn update(f: *z.Frame, s: *State) void {
     z.clearViewport(f, z.colors.slate_900);
     s.draw_image.draw(f.gl, active_w, active_h);
 
-    u.setNextWindowPos(.{ 10, 10 }, .{ .once = true });
-    u.setNextWindowSize(.{ 420, 520 }, .{ .once = true });
-    if (u.window("zimr_raytracer_v2 (Embree BVH)", .{})) |win| {
-        defer win.close();
-        u.text("{s} {d}x{d} | Spp {d} | {s}", .{
-            if (rk.is_web_tier) "WebGPU" else "Native",
-            active_w,
-            active_h,
-            s.sample_count,
-            sceneLabel(s.scene),
-        });
-        if (u.button("1:Cornell", .{})) {
-            switchScene(s, .cornell_box);
-        }
-        u.sameLine(.{});
-        if (u.button("2:Grid", .{})) {
-            switchScene(s, .crack_stress_grid);
-        }
-        u.sameLine(.{});
-        if (u.button("3:Slats", .{})) {
-            switchScene(s, .diagonal_slats);
-        }
-        u.sameLine(.{});
-        if (u.button("4:Sky", .{})) {
-            switchScene(s, .sky_diagnostic);
-        }
+    var drew_picker: bool = false;
+    var drew_save: bool = false;
 
-        u.separator();
-        u.text("Tree[F]:", .{});
-        u.sameLine(.{});
-        if (u.button("BVH2", .{})) {
-            switchNodeFormat(s, .bvh2);
+    if (is_narrow) {
+        // Mobile / narrow layout: compact top status pill + collapsible bottom drawer so
+        // the ray-traced viewport remains unobstructed and touch-orbitable on phones.
+        u.setNextWindowPos(.{ 6, 6 }, .{});
+        u.setNextWindowSize(.{ @max(vw - 12.0, 180.0), 40 }, .{});
+        if (u.window("##rt_mobile_bar", .{
+            .flags = .{
+                .no_title_bar = true,
+                .no_resize = true,
+                .no_move = true,
+                .no_scrollbar = true,
+            },
+        })) |bar| {
+            defer bar.close();
+            if (u.button(if (s.mobile_panel_open) "Hide" else "Menu", .{})) {
+                s.mobile_panel_open = !s.mobile_panel_open;
+            }
+            u.sameLine(.{});
+            if (u.button("Cam", .{})) {
+                s.cam = cameraForViewport(s.scene, true, is_upright);
+            }
+            u.sameLine(.{});
+            if (compile_status) |msg| {
+                u.text("{s}", .{msg});
+            } else {
+                u.text("Spp {d} | {s} | {d}x{d}", .{
+                    s.sample_count,
+                    if (s.node_format == .qbvh8) "QBVH8" else "BVH2",
+                    active_w,
+                    active_h,
+                });
+            }
         }
-        u.sameLine(.{});
-        if (u.button("QBVH8", .{})) {
-            switchNodeFormat(s, .qbvh8);
+        if (s.mobile_panel_open) {
+            const drawer_h: f32 = @min(vh * 0.56, 360.0);
+            u.setNextWindowPos(.{ 6, @max(52.0, vh - drawer_h - 6.0) }, .{});
+            u.setNextWindowSize(.{ @max(vw - 12.0, 180.0), drawer_h }, .{});
+            if (u.window("Controls (BVTree + Path Tracer)", .{ .flags = .{ .no_move = true } })) |drawer| {
+                defer drawer.close();
+                drawPanelContents(
+                    u,
+                    s,
+                    active_w,
+                    active_h,
+                    is_tiled,
+                    target_spp,
+                    total_tiles,
+                    is_narrow,
+                    is_upright,
+                    compile_status,
+                    &drew_picker,
+                    &drew_save,
+                );
+            }
         }
-        u.sameLine(.{});
-        u.text("[{s}]", .{if (s.node_format == .qbvh8) "QBVH8" else "BVH2"});
-
-        u.text("Build[Q]:", .{});
-        u.sameLine(.{});
-        if (u.button("LOW", .{})) {
-            switchBuildQuality(s, .low);
+    } else {
+        u.setNextWindowPos(.{ 6, 3 }, .{ .once = true });
+        u.setNextWindowSize(.{ 424, 534 }, .{ .once = true });
+        if (u.window("zimr_raytracer_v2 (BVTree + Path Tracer)", .{})) |win| {
+            defer win.close();
+            drawPanelContents(
+                u,
+                s,
+                active_w,
+                active_h,
+                is_tiled,
+                target_spp,
+                total_tiles,
+                is_narrow,
+                is_upright,
+                compile_status,
+                &drew_picker,
+                &drew_save,
+            );
         }
-        u.sameLine(.{});
-        if (u.button("MED", .{})) {
-            switchBuildQuality(s, .medium);
-        }
-        u.sameLine(.{});
-        if (u.button("HIGH", .{})) {
-            switchBuildQuality(s, .high);
-        }
-        u.sameLine(.{});
-        u.text("[{s}]", .{buildQualityTag(s.build_quality)});
-
-        u.text("Math[R]:", .{});
-        u.sameLine(.{});
-        if (u.button("Moller", .{})) {
-            s.robust_mode = .fast_moeller;
-        }
-        u.sameLine(.{});
-        if (u.button("Pluecker", .{})) {
-            s.robust_mode = .robust_pluecker;
-        }
-        u.sameLine(.{});
-        if (u.button("Woop", .{})) {
-            s.robust_mode = .robust_woop;
-        }
-        u.sameLine(.{});
-        u.text("[{s}]", .{robustModeTag(s.robust_mode)});
-
-        u.separator();
-        u.text("View[V]:", .{});
-        u.sameLine(.{});
-        if (u.button("Shaded", .{})) {
-            s.debug_view = rk.debug_shaded;
-        }
-        u.sameLine(.{});
-        if (u.button("Nodes", .{})) {
-            s.debug_view = rk.debug_node_heatmap;
-        }
-        u.sameLine(.{});
-        if (u.button("Tris", .{})) {
-            s.debug_view = rk.debug_tri_heatmap;
-        }
-        if (u.button("Normal", .{})) {
-            s.debug_view = rk.debug_normal;
-        }
-        u.sameLine(.{});
-        if (u.button("Bary", .{})) {
-            s.debug_view = rk.debug_barycentric;
-        }
-        u.sameLine(.{});
-        if (u.button("Depth", .{})) {
-            s.debug_view = rk.debug_depth;
-        }
-        u.sameLine(.{});
-        if (u.button("PrimID", .{})) {
-            s.debug_view = rk.debug_prim_id;
-        }
-
-        u.separator();
-        _ = u.checkbox("Shadows", &s.enable_shadows);
-        u.sameLine(.{});
-        _ = u.checkbox("Cull", &s.backface_cull);
-        u.sameLine(.{});
-        _ = u.checkbox("Anim REFIT", &s.animate_refit);
-        _ = u.checkbox("GPU compute", &s.use_gpu);
-        u.sameLine(.{});
-        if (u.button("Reset cam", .{})) {
-            s.cam = defaultCameraForScene(s.scene);
-        }
-        _ = u.slider("Exposure", &s.exposure, .{ .min = 0.25, .max = 3.0, .fmt = "{d:.2}" });
-        _ = u.slider("Heatmap", &s.heatmap_scale, .{ .min = 4.0, .max = 128.0, .fmt = "{d:.0}" });
-
-        u.separator();
-        const total_rays: u32 = s.last_stats[rk.stat_rays] + s.last_stats[rk.stat_shadow_rays];
-        const ray_denom: f32 = if (total_rays > 0) _f32(total_rays) else 1.0;
-        const avg_nodes: f32 = _f32(s.last_stats[rk.stat_node_steps]) / ray_denom;
-        const avg_tris: f32 = _f32(s.last_stats[rk.stat_tri_tests]) / ray_denom;
-        const active_stats: bvh.BuildStats = if (s.node_format == .qbvh8) s.qbvh8_stats else s.bvh2_stats;
-        const active_kb: f32 = _f32(active_stats.bvh_bytes) / 1024.0;
-        const bvh2_kb: f32 = _f32(s.bvh2_stats.bvh_bytes) / 1024.0;
-        const qbvh8_kb: f32 = _f32(s.qbvh8_stats.bvh_bytes) / 1024.0;
-        u.text("Tree: {d}n {d:.1}KB d{d} SAH {d:.1} {d:.2}x", .{
-            active_stats.node_count,
-            active_kb,
-            active_stats.max_depth,
-            active_stats.sah_cost,
-            active_stats.duplication_factor,
-        });
-        u.text("BVH2 {d}n/{d:.1}KB vs QBVH8 {d}n/{d:.1}KB", .{
-            s.bvh2_stats.node_count,
-            bvh2_kb,
-            s.qbvh8_stats.node_count,
-            qbvh8_kb,
-        });
-        u.text("Trace: {d:.1} nodes/ray, {d:.1} tris/ray", .{ avg_nodes, avg_tris });
-        u.text("Overflows: {d}  NaN guards: {d}", .{
-            s.last_stats[rk.stat_stack_overflows],
-            s.last_stats[rk.stat_nan_guards],
-        });
-        if (s.parity_checked) {
-            u.text("GPU<->CPU parity: {s} (diff {d}/255)", .{
-                if (s.parity_ok) "PASS" else "FAIL",
-                s.parity_max_diff,
-            });
-        } else {
-            u.text("CPU twin self-check: {s}", .{if (s.cpu_self_check_ok) "PASS" else "FAIL"});
-        }
+    }
+    if (!drew_picker) {
+        z.userfile.hidePicker();
+    }
+    if (!drew_save) {
+        z.userfile.hideSave();
     }
     s.ui_host.render(f);
     z.endDrawing(f.gl);
@@ -1000,7 +2302,7 @@ fn update(f: *z.Frame, s: *State) void {
 pub const app: z.AppSpec(State) = .{
     .config = .{
         .window = .{
-            .title = "zimr - Raytracer v2 (Embree BVH)",
+            .title = "zimr - Raytracer v2 (BVTree + Path Tracer)",
             .width = 960,
             .height = 540,
             .scale_mode = .responsive,

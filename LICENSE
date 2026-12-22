@@ -35,6 +35,11 @@ raylib are individually marked as such in their headers.
 zimr also incorporates code adapted from other open-source projects
 under their own licenses.
 
+THE LICENSE ABOVE DOES NOT COVER EVERY FILE HERE.  Some of the pictures,
+models, motion captures, sounds and fonts are other people's work, under
+their own terms, and several may NOT be used commercially: read "Assets
+under their own terms" below before you ship one.
+
 
 
 # Third-party licenses and attribution
@@ -51,6 +56,136 @@ verbatim below.  zimr aims to be over-attributive rather than
 under-attributive — if you contributed to any of the upstreams
 listed and your name should appear here, please open an issue or
 PR.
+
+---
+
+## Assets under their own terms
+
+The folders' own README and SOURCE files say more about each file.
+What raylib's examples ship is credited here as raylib's license
+tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
+
+### Not for commercial use
+
+- **LAFAN1 motion captures** — `assets/mocap/lafan1/`, the clips in
+  `assets/baked/`, and the takes the build bakes from them.  From the
+  Ubisoft La Forge Animation Dataset, (c) 2018 Ubisoft Entertainment,
+  https://github.com/ubisoft/ubisoft-laforge-animation-dataset, and
+  its re-solve onto Geno's skeleton,
+  https://github.com/orangeduck/lafan1-resolved.  License:
+  CC BY-NC-ND 4.0 — credit, no commercial use, and no sharing of
+  adapted versions.  The paper it asks to cite: Félix G. Harvey, Mike
+  Yurick, Derek Nowrouzezahrai and Christopher Pal, "Robust Motion
+  In-Betweening", ACM Transactions on Graphics 39(4), 2020.
+  zimr cut, retargeted and baked these files.
+- **Geno**, the character — `assets/characters/geno/`.  From
+  lafan1-resolved, whose README makes him "free for non-commercial
+  research use".
+- **Fudesumi and Scarfy**, the sprites — `fudesumi.png`, `scarfy.png`
+  and `scarfy_run.gif` in `assets/textures/`.  By Eiden Marsal,
+  https://www.artstation.com/marshall_z.  License: CC BY-NC 4.0.
+- **Damaged Helmet**, the model — `assets/models/damaged_helmet/`.
+  The 2018 rebuild by ctxwing: CC BY 4.0; the 2016 model it is made
+  from, by theblueturtle_: CC BY-NC 4.0.  zimr's build rewrites one of
+  its five maps, and bakes a small proxy mesh from it.
+
+### Free to use with credit
+
+- **Cyberpunk Street Environment** — the three
+  `assets/textures/cyberpunk_street_*.png`.  By Luis Zuno (@ansimuz),
+  https://ansimuz.itch.io/cyberpunk-street-environment.  License:
+  CC BY 3.0.
+- **The go page's cats** — `assets/textures/cats/`.  85 photographs
+  from Wikimedia Commons, scaled and saved again as JPEG.  Each has its
+  own author and license, most of them CC BY-SA or CC BY: the README
+  there lists every one.
+- **DeepMind's humanoid** — `src/tests/fixtures/robot/humanoid.xml`,
+  and `humanoid_ball.xml`, `humanoid_flex.xml` and
+  `humanoid_flex2.xml`, which zimr changed from it.  Copyright 2021
+  DeepMind Technologies Limited, https://github.com/google-deepmind/mujoco.
+  License: Apache 2.0; the files carry its notice.
+- **Unitree's Go1** — `src/tests/fixtures/robot/go1/go1.xml`, from
+  https://github.com/google-deepmind/mujoco_menagerie.  License: BSD
+  3-Clause, whose notice is at the end of this section.
+- **Atkinson Hyperlegible Mono** — `assets/fonts/atkinson_mono.ttf`,
+  the font of nearly every page.  By the Atkinson Hyperlegible Mono
+  Project Authors.  License: SIL Open Font License 1.1, in
+  `assets/fonts/atkinson_mono_LICENSE.txt`.
+
+### Free to use
+
+- `assets/textures/raybunny.png` — VoidSrc, CC0.
+- `assets/textures/button.png` — @raysan5, CC0.
+- `assets/textures/explosion.png` — Unity Labs Paris, CC0.
+- `assets/textures/tiles_diffuse.png` and `tiles_normal.png` — from
+  raylib's normal map example; recorded here as zlib-licensed when they
+  were added.
+- `assets/models/greenman/` — @iP, from raylib's resources; recorded
+  here as CC0 when they were added.
+- Three freeware fonts in `assets/textures/`, their atlases by
+  @raysan5: `alagard.png` by Hewett Tsoi, `jupiter_crash.png` by Brian
+  Kent (AEnigma), `mecha.png` by Captain Falcon.
+
+### Under their publisher's own terms
+
+- `assets/characters/mixamo/drop_kick.fbx` — Adobe's Mixamo.
+- `assets/models/bunny/bunny.obj` — the Stanford bunny, from the
+  Stanford 3D Scanning Repository,
+  http://graphics.stanford.edu/data/3Dscanrep/.
+- `examples/goban/problems/` — life-and-death problems from Go Game
+  Guru, https://gogameguru.com/, used with its permission.
+
+### Origin or license not known
+
+Nobody has granted anything for these as far as this repository
+records.  If one is yours, or you know where it is from, please open an
+issue.
+
+- `assets/audio/goban/` — from https://github.com/hadim/kaya, which is
+  AGPL-3.0 as a whole and says nothing of the sounds themselves.
+- `assets/textures/goban/` and `assets/audio/cheering_and_clapping.ogg`.
+- `assets/robots/kuka/` and `src/tests/fixtures/robot/kuka_iiwa.urdf` —
+  KUKA's LBR iiwa; the URDF's header names
+  https://github.com/rtkg/lbr_iiwa.
+- `assets/mocap/misc/0005_2feetjump001.bvh`, `assets/sample.fbx`.
+- `assets/textures/parrots.png` (the Kodak set's `kodim23`) and
+  `cat.png`: raylib's table gives neither a license.
+- `assets/textures/booth.png`, `patterns.png` and `raylib_logo.png`:
+  from raylib's examples, not in its tables.
+- `assets/textures/smiley.png`.
+- `src/assets/sample.ogg`, `src/assets/test_sine.wav`.
+
+### The Unitree Go1's notice
+
+    BSD 3-Clause License
+
+    Copyright (c) 2016-2022 HangZhou YuShu TECHNOLOGY CO.,LTD. ("Unitree Robotics")
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice, this
+      list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+
+    * Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
@@ -278,7 +413,7 @@ is anchored here.  Acknowledged for completeness.
 - **License:** Apache 2.0
 - **Author:** Christian Robertson and the Google Fonts team
 
-`assets/RobotoMono-Regular.ttf` is shipped in the repository and
+`assets/fonts/roboto_mono.ttf` is shipped in the repository and
 embedded at compile time into the `text_layout` example via
 `@embedFile`.  Used to demonstrate the TTF loading path
 (`text.loadFontFromTtfData`) end-to-end.  Apache 2.0 is
@@ -573,6 +708,19 @@ The MIT license text reproduced verbatim:
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
     THE SOFTWARE.
 
+
+## ImPlot3D — Breno Cunha Queiroz
+
+- **Upstream:** https://github.com/brenocq/implot3d
+- **License:** MIT
+- **Author:** Breno Cunha Queiroz
+
+`src/plot3d.zig` is a Zig port of ImPlot3D v0.5 WIP.  Its MIT license
+is the text reproduced under mr_ecs above, with this copyright line:
+
+    Copyright (c) 2024-2025 Breno Cunha Queiroz
+
+---
 
 ## BoundedArray — Jacob Young (`jedisct1`) and Zig contributors
 

@@ -302,23 +302,28 @@ Simon's word:
 |---|---|---|---|---|---|
 | - | title, Simon's lede, links, contents | - | - | - | 750 |
 | 1 | One shader, three machines | PBR on the CPU, the GPU and at comptime | `helmet_sw` | `src/shaders/pbr_fs.zig:60-70` (`distributionGgx`), `examples/helmet_sw/helmet_sw.zig:137-195` (the comptime corner, elided) | 260 |
+| 1b | One loop, and its three callers (Dec 21) | one Mandelbrot shader on three machines | `mandel_sidebyside` | `examples/mandelbrot_fs.zig` (the loop), `examples/mandel_sidebyside/mandel_sidebyside.zig` (the three calls) | 240 |
 | 2 | An app is a struct and three functions | 2D | `hello_world` | `examples/hello_world/hello_world.zig` (`app`, part of `update`) | 200 |
 | 3 | One drawing routine, any target | 2D drawing | `fractal_tree` | `examples/fractal_tree/fractal_tree.zig:29-60` (`branch`, over any sink) | 200 |
 | 4 | Models, skeletons, animation | 3D | `bone_socket` | `examples/bone_socket/bone_socket.zig` (the animation and the socket) | 180 |
 | 5 | Shapes from functions | procedural 3D shapes | `shapes_gallery` | `src/draw3d.zig:793` (`kleinUv`), `parametricMesh` | 170 |
 | 6 | Fractals | fractals | `mandel_julia` | `examples/mandel_julia_fs.zig:53-90` (the escape loop) | 170 |
 | 7 | A path tracer | the raytracer | `rt_sidebyside` (Dec 21; was `raytracer`) | `examples/rt_fs.zig` (`shaderMain`'s bounce loop, elided) | 170 |
+| 7b | Embree, ported (Dec 21) | the Embree port | `zimr_raytracer_v2` | `src/gpu/rt_kernels.zig` (`dispatchTrace`; in the example until 85bcc79c) | 230 |
 | 8 | Dear ImGui, ported | the UI | `ui_full_showcase` | `examples/ui_full_showcase/ui_full_showcase.zig` (one window's widgets) | 180 |
 | 9 | Two physics engines, one scene | the physics comparison | `physics_sidebyside` | `examples/physics_sidebyside/physics_sidebyside.zig:100-147, 196-197` | 190 |
+| 9b | A world to walk in (Dec 21) | first-person physics | `fps_playground` | `examples/fps_playground/fps_playground.zig` (`Hand.carry`) | 210 |
 | 10 | A fluid on the GPU | the fluid sim | `fluid_sort` | `examples/fluid_sort/sort_kernels.zig:320-377` (`density`, a kernel) | 190 |
 | 11 | A robot from MuJoCo's files | the robot | `quadruped` | `examples/quadruped/quadruped.zig:416-418` and its step | 190 |
 | 12 | Motion capture on a robot | mocap | `geno_dance` | `src/robot.zig`: `captureScale`, `buildPointSamples`, `solvePointCloud` | 190 |
 | 13 | A network learns what you draw | neural network training | `zimrnum_fit` | `examples/zimrnum_fit/kernels.zig:126` (`trainSteps`) | 190 |
 | 14 | Noise flowing into a drawing | flow matching | `zimrnum_flow` | `examples/zimrnum_flow/exact.zig:79` (`answerAt`, the exact velocity) | 190 |
 | 15 | Sound | sound | `magic_isomorphic_keyboard` | its `:588` (the instrument) and a note struck | 170 |
+| 15b | Under the hood (Dec 21): how Zig becomes a web page (a diagram), the math library, the linter, entities, workers, the rest of the box, the checks, the map | entities; workers | `ecs_solar_system`, `four_ways` | `src/web/demo_loader.zig`, `src/zimrmath.zig`, `tools/zimrlint.zig`, `examples/ecs_solar_system/ecs_solar_system.zig` | 1,390 |
 | 16 | Everything else, in one page | the launcher | `launcher` | - | 60 |
 | 17 | Tutorials | every published page linked (1.3) | - | - | 260 |
 | 18 | Status | the toolchain pin, the size | - | - | 120 |
+| 19 | Building zimr, and a project of your own (Dec 21) | the build commands, the template | - | `AGENTS.md` (the setup, the smoke check), `template/README.md` (commands), `template/build.zig.zon` (`.zimr`), `template/build.zig` (`build`) | 1,260 |
 | | | | | **total** | **about 4,000** |
 
 Alternatives, if a pick reads wrong once it runs in its box: 2D - `snake`, `ecs_boids`, `goban`; 3D -
@@ -338,6 +343,37 @@ reads wrong once it runs in its box, on his word.
 **Amended (Simon, Dec 21): "The raytracer you put is just the image. It should be the sidebyside."** Section 7 runs
 `rt_sidebyside`: one path-tracing shader, `examples/rt_fs.zig`, on the CPU, on the GPU and at comptime. Its snippet is
 that shader's bounce loop; `raytracer` stays in the gallery.
+
+**Amended (Simon, Dec 21): "The new raytracer v2, port of embree should get a mention and a demo and a link to its
+tutorial, just after the simple raytracer".** Section 7b, "Embree, ported", follows the path tracer: what the port
+holds (BVH2 and QBVH8, LOW/MEDIUM/HIGH builds, refit, watertight triangle tests), its kernels' `dispatchTrace` (the
+trace specialized at comptime, picked once per ray), `zimr_raytracer_v2` in its box, and the course's tutorial box,
+moved there from section 7.
+
+**Amended (Simon, Dec 21): "At the end of the readme, add a substantial section about the important zig build
+commands, and how to start a new zimr project from the template".** Section 19, "Building zimr, and a project of your
+own", ends the page after Status, with no demo: the one thing to install (the pinned Zig; `. ./.zenv.sh` on Linux)
+and the smoke check, both quoted from `AGENTS.md`; zimr's commands as a list in the Tutorials index's style, one
+`zig build` line each (a list is not a snippet, so D5 does not reach it, and nothing checks it: its lines were read off
+build.zig's steps on Dec 21; a table, tried first, broke the step names at their dashes in its narrow column); then
+`template/`: where it builds, the `.path` of its `build.zig.zon`, pinning with `zig fetch`, its `build.zig`, a new
+app, and its commands from its README, every block a quote doc-sync checks. Both navigations link it.
+
+**Amended (Simon, Dec 21): "The mandelbrot sidebyside should be used instead of the one with the web worker. Workers
+are not sexy enough to be used at the top of the readme. Keep it for the end. Include the fps physics demo in the
+readme. Mention a bit the other subjects near the end, for example entities, linter, spirvvopt, ctojs, zimrmath etc.
+Look at the file dag graphical representation visualisation. Maybe we should include it. Brainstorm other such ideas to
+make our readme more complete and well explained. The best possible readme".** Four sections change:
+- 1b takes the workers' place at the top: the shader's loop, then its three callers - the compiler, the software
+  rasterizer, the GPU - and `mandel_sidebyside`, moved up from Fractals. Fractals keeps `mandel_julia` and shows only
+  the two lines that turn one set into the other.
+- 9b, `fps_playground`, follows the physics comparison: the hand that carries a cube as a body among the others.
+- 15b, "Under the hood", between Go and the launcher, which stays the last demo (G8): each subject a short paragraph
+  and its own code. `four_ways` is there, with what a job is for.
+- The map: the import graph, looked at and included. `zig build dag-png` had drawn it on white; it draws on the page's
+  black now. The page shows it live (3.5, 7), the layered picture one click away (`dag.png`).
+
+THE CEILING (G3): "more complete" goes past half of the old page's words: about 8,000 now, 61% of its 13,138.
 
 ### 3.2 A section
 
@@ -396,6 +432,30 @@ tutorial. Left for another day: the other renderers (`deferred_render`, `decals`
 and `shadowmap_sw` (the three-machines story the helmet already tells), the small 2D games. (`rt_sidebyside` came in
 on Dec 21, in place of `raytracer`: 3.1.)
 
+### 3.5 Ideas for the best possible page (Dec 21) - "Do them all" (Simon, Dec 21)
+
+Thirteen ideas, asked for with 3.1's last amendment and agreed whole. Ten are in the page; three wait for something.
+
+| # | the idea | what it became |
+|---|---|---|
+| 1 | Fullscreen in the caption, not in the picture | The loader puts "fullscreen" before each "open", where the browser has it, and hides a demo's own button and log strip inside its box: the page and the demos are one site, so it reaches into the frame, and no demo's page changes. It replaces D4's "app button". `mandel_sidebyside` and `rt_sidebyside`: the CPU's label out from under the panel; `four_ways`: a layout for wide windows. |
+| 2 | A wall of pictures at the very top | Twenty-four of the gallery's thumbnails under the subtitle, each a link to its section or to the gallery; `docfmt`'s `.wall`. |
+| 3 | What was ported, in one table | First thing under the hood: the original, its modules here and their size, what it is held to. |
+| 4 | A character that learned to move | WAITS for the sixteenth night's run, read on Dec 22. The leader's choice: `geno_lab`. Today that is its "track" mode with the policy N15-1 - one network that walks, runs, dances and gets up after its clips, and takes a push; its "steer" mode is made for tonight's policy. Not "free": it falls after some seconds. |
+| 5 | Coming from raylib, or from Dear ImGui | A section after "An app is a struct": each original line as a comment over ours. D5's exception is one rule of doc_sync: a comment opening with `// raylib: ` or `// ImGui: ` is let through, and every line of ours is still looked up. |
+| 6 | What the tools make of it | `escape`'s WGSL and its JavaScript in two folds, put there by the docs build (`docfmt --made-wgsl`, `--made-js`), so neither can go stale. |
+| 7 | A live map | `examples/import_map`: pan, zoom, point at a module or tap it. Its data is `graph.zon`, written by `zig build dag-png`. It replaced the small static picture made for the page earlier the same evening. |
+| 8 | A picture for shared links | `zig build share-card`: twelve thumbnails and the name, drawn by zimr with no GPU; the page's `og:image`. |
+| 9 | How it is made | A paragraph under the hood, written from what the repository shows. A DRAFT: Simon's to rewrite. |
+| 10 | What does not work yet | Six lines under Status. |
+| 11 | The contents beside the text | From 1,300 px up; `docfmt` makes the list from the page's own headings (`<!--docfmt:contents-->`), so no section can be forgotten in it. |
+| 12 | Speed, measured | What a page weighs is in, read off the live site: hello world 200,612 bytes of wasm and 153,549 of JavaScript, gzipped. WAITS for a quiet machine: the fluid's step, a physics step, a robot's step beside MuJoCo's (`zig build robot-bench`, `scripts/robot_bench_mujoco.py`), each number with its command. |
+| 13 | Motion matching | WAITS for its page (`motion_matching_plan.md`). |
+
+Looked at and left out: the workers' box running `rt_workers` instead (a path tracer whose tiles land as the workers
+finish - prettier, but Simon said to keep `four_ways`); `net_cursors` in a box (nothing moves until a friend joins and a
+server runs); the graph as an SVG (every box could link its file, but the picture would no longer be drawn by zimr).
+
 ## 4. Wiring - each edit named, each shared file on Alex's OK
 
 - **`src/web/demo_loader.zig`** (new, mine): the loader (D3, 3.3).
@@ -409,7 +469,14 @@ on Dec 21, in place of `raytracer`: 3.1.)
 - **`tools/doc_gate.zig`**: `script_ok` gains `readmev2.html` (D3); the landing page becomes a list, `readme.html`
   and `readmev2.html`, each required to link every published page but the other (D8), with a test case.
 - **`tools/doc_sync.zig`**: one row of `pairs` (D5).
-- Nothing else in `src/`, and nothing in `examples/`, changes. Publishing stays Simon's `zig build publish
+- **`tools/dag_png.zig`** (Dec 21): the page's colours, and the layout written as data for `examples/import_map`.
+- **`tools/docfmt.zig`** (Dec 21): `.wall` and `.side`, and the `contents`, `made-wgsl` and `made-js` markers.
+- **`tools/doc_sync.zig`** (Dec 21): the other library's line, let through (3.5, 5); its test joins `tools-test`.
+- **`tools/share_card.zig`**, **`examples/import_map/`**, **`examples/four_ways/escape_javascript.zig`** (Dec 21, new).
+- **`build.zig`** (Dec 21, on the leader's OK, after his own push) and **`src/web/manifest.json`**, together, since the
+  build refuses a catalogue out of step with its apps: import_map's row and entry, share-card, the readme's made
+  functions, the install of `dag.png` and `share_card.png`, doc_sync's test.
+- Nothing else in `src/` changes, and in `examples/` only the layout and labels named in 3.5's row 1. Publishing stays Simon's `zig build publish
   -Dmode=release`.
 
 ## 5. Phases - each leaves the page publishable (G7)
@@ -633,3 +700,79 @@ posted on the board first); the browser check posted on the board, since it runs
 - **Dec 21, 08:29 - the gate green again:** the leader linked the course from readme.html (7b629d32, as gate
   maintenance), so readmev2's tutorial box and Tutorials line now take that index's words and its place, the Graphics
   group's last line. doc-gate: 20 pages, every page reached; readme and doc-gate 15/15. Uncommitted.
+- **Dec 21, 09:01 - committed and published** (Simon: "Commit and publish so I can see it on the web"): b6b76841 by the
+  leader; the publish mine on the leader's OK, `zig build publish -Dmode=release` from b6b76841, 08:50 to 08:59,
+  12614/12614 steps, origin/pages 3124d4a2. GitHub served it at 09:01: the plain URL has the rt_sidebyside box (the
+  raytracer box gone), 25 demo boxes and 25 code links, the course linked twice; rt_sidebyside/, its source.json, the
+  gallery, the manifest's entry and the course page all 200.
+- **Dec 21, 09:24 - "Embree, ported"** (Simon: "The new raytracer v2, port of embree should get a mention and a demo and
+  a link to its tutorial, just after the simple raytracer"): section 7b after the path tracer (3.1 amended) - what the
+  port holds (BVH2 and QBVH8, LOW/MEDIUM/HIGH, refit, watertight tests), the kernels written once for WGSL, SPIR-V and
+  a CPU twin, `dispatchTrace` quoted whole, `zimr_raytracer_v2` in its box with "open" and "code", and the course's
+  tutorial box moved there from section 7; doc-sync's row gains `examples/zimr_raytracer_v2/rt_kernels.zig`. 26 boxes,
+  13 tutorial boxes, 5,041 words. zimr-raytracer-v2, readme, doc-gate (20 pages), doc-sync (readmev2 293 lines, 0
+  drifted), lint-check of doc_sync.zig: 373/373. In the preview pane it runs in its box (the Cornell box, "Spp" rising),
+  its code link opening the gallery on its three files. FOR THE TWEAKS: its 640x360 image is drawn at that size in
+  the box's corner, not fitted to it, and its 420x520 panel covers most of the image. Uncommitted.
+- **Dec 21, 14:13 - "Building zimr, and a project of your own"** (Simon: "At the end of the readme, add a substantial
+  section about the important zig build commands, and how to start a new zimr project from the template"): section 19,
+  after Status (3.1 amended), linked from both navigations. The setup - the pinned Zig, `. ./.zenv.sh`,
+  `zig build zbuild`, the smoke check, AGENTS.md's lines - then zimr's commands, fourteen `zig build` lines in the
+  Tutorials index's style, read off build.zig's steps (a table first: its narrow column broke the step names at their
+  dashes, seen in the preview), then `template/`: building in place, `.path`, `zig fetch` and `--fork`, its
+  `build.zig`, a new app, its README's commands, `project.addTest`, the linter, and `template-check` in the gate.
+  doc-sync's row gains AGENTS.md, template/README.md, template/build.zig.zon and template/build.zig; Charlie's pending
+  edits to three of them (zimr_charlie, b75f732b) leave every quoted line as it is. 1,295 words; the page 6,342 (G3:
+  6,569). readme, doc-gate (20 pages), doc-sync (readmev2 325 lines, 0 drifted) and lint-check of doc_sync.zig: 22/22.
+  In the preview pane, 1024 and 375 px wide: one command a line, the code blocks scrolling sideways like the page's
+  others, no demo started. Uncommitted.
+- **Dec 21, 14:50 - the Embree section follows 85bcc79c** (raytracer_v2 P5-P7, merged into main as 66d0611e by the
+  leader, who set doc_sync.zig's edit aside for the merge and put it back): rt_kernels.zig moved to
+  `src/gpu/rt_kernels.zig` and `dispatchTrace` changed there - no longer `inline`, two more doc lines on why, no `p`
+  argument (it reads the uniform `P`). doc-sync's row names the new path (3.1's row 7b too), and the quote is taken
+  again, whole, from lines 1131-1155. The prose gains what the commit brought, each read in the example: the trees
+  in the engine as `z.bvtree`, a scene of copies as a tree of trees (TLAS over BLAS, the "Garden" scene), and path
+  tracing by default ("Path GI" on the panel, `integrator_mode`'s default). 6,403 words. readme, doc-gate (20 pages),
+  doc-sync (readmev2 326 lines, 0 drifted) and lint-check of doc_sync.zig: 22/22; the built page holds the new quote
+  and not the old. Not looked at in the preview pane: the demo box is the one that changed, not the page. Uncommitted.
+- **Dec 21, 18:10 - both sections to be committed and published** (Simon, in this session: "On the two readmev2
+  sections (the Embree section and the new section on building zimr and starting a project from the template): (a)
+  commit and publish them now. That covers readmev2.html, readmev2_plan.md and doc_sync.zig."). Main had moved again:
+  origin/main 407e07c6 (raytracer_v2 P8 + P8.1) rewrote `dispatchTrace` - only `node_format` stays `comptime`, and
+  `query_kind`, the triangle test and the culling are run-time values, the same across a warp, so each shader module
+  holds one traversal function. The quote is taken again from its lines 1196-1217 and the sentence before it rewritten;
+  the rest of the section, read against P8's example (Path GI by default, the GPU checkbox and its parity probe, BVH2
+  and QBVH8, LOW/MED/HIGH, Moller and Woop, Nodes), still holds. 6,390 words. This doc_sync.zig, compiled on its own and
+  run on 407e07c6's 78 quoted files with the page: 0 drifted (readmev2 323 lines, the raytracer course 4,705). Here, on
+  a8258441: readme, doc-gate (20 pages) and lint-check of doc_sync.zig green, and doc-sync flags the quote's 14 new
+  lines against the old file, as it must - so the three files land on top of 407e07c6. Sent to the leader to commit,
+  push and publish.
+- **Dec 21, 19:21 - the Mandelbrot at the top, the fps demo, "Under the hood", the map, and thirteen ideas**
+  (Simon's words in 3.1's last amendment; the ideas are 3.5). 1b, 9b and 15b written, Fractals cut to its two lines,
+  `four_ways` moved
+  under the hood with what a job is for, both navigations and Status (counted at 8e2bc794: 614,000 lines in `src/`,
+  190,000 in 346 examples, 145,000 in `tools/`, 4,607 tests). Each claim read in its source first: spirvopt AIMS at
+  spirv-opt's bytes (the robotgpu plan v7 has one module where the two differ), 62 lint rules (build.zig's list), eleven
+  MuJoCo models (`scripts/robot_oracle.py`), 103 of 159 modules importing `zm`. THE MAP: `dag-png` redrawn on the page's
+  black - 159 modules now, 111 on Dec 6 - and `dag_small.png` for the page, 1484 x 1145: the layered picture was
+  unreadable at the page's width, and its full size takes some 118 MB decoded, too much for a phone to hold as a figure.
+  doc-sync's row gains mandelbrot_fs, mandel_sidebyside, fps_playground, demo_loader, zimrmath, zimrlint and
+  ecs_solar_system. 28 boxes, 7,976 words. readme, doc-gate (20 pages), doc-sync (readmev2 388 lines, 0 drifted) and
+  lint-check of doc_sync.zig and dag_png.zig: 22/22. In the preview pane at 1024 and 375 px: the new boxes start, the
+  diagram and the map read at both widths, no sideways scroll. NOT CHECKED: a click in the fps demo's box (fullscreen and
+  the mouse's aim, from inside a frame) - the pane was hidden, one frame a second. OPEN: the two pictures' install in
+  build.zig, on the leader's word once his own line there is pushed (about 20:45); without it the published page would
+  show no map. Uncommitted.
+- **Dec 21, 20:07 - "Do them all": ten of the thirteen ideas in the page, three waiting** (3.5's table says which and for
+  what). Built through a scratch copy of build.zig and of the gallery's catalogue, so that the leader's file and
+  everyone's builds stayed as they were. The page: 29 boxes, 49 headings, about 8,650 words. Checks, on that scratch
+  build: demo-loader-test 12 (4 new), tools-test, readme, doc-gate (20 pages), doc-sync (readmev2 400 lines, 0 drifted),
+  lint-check of every file touched; import_map headless, 60 frames, 0 validation messages. In the preview pane at 375,
+  1024 and 1440 px: the wall, the contents beside the text, the folds, the map lit from `ui` by pointing and by a tap, no
+  sideways scroll (the ports table caused some at first: its sizes moved under the names). FOUND ON THE WAY: on an iPhone
+  `fullscreenEnabled` is undefined, which read as a number is no number, and no number is not zero - the loader would
+  have offered fullscreen there; `js_truthy` now, and the test holds it. NOT CHECKED: a real fullscreen, and the fps demo
+  taking the mouse inside a box - the pane was not shown on a screen. At 20:09 the leader gave build.zig over: the
+  additions written into it and into manifest.json, the scratch copies deleted, and everything run once more on the real
+  files - 532/532 steps, the four demos touched headless with 0 validation messages. To the leader to commit, on Simon's
+  words in his chat at 20:07: "Try to sync push all agents of this machine as soon as in a stable state".

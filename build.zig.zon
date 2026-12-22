@@ -15,9 +15,10 @@
         "tools",
         "webtests",
         "readme.md",
-        // The two files from assets/ every app imports (`roboto_mono_ttf`,
-        // `sample_ogg`) - not the whole directory, which is mostly mocap data.
-        "assets/RobotoMono-Regular.ttf",
-        "assets/sample.ogg",
+        // From assets/, the table build.zig reads as it configures and the fonts
+        // every app can embed - not the whole directory, which is mostly mocap
+        // data. build.zig's `requirePackaged` holds this list to what it needs.
+        "assets/assets.zon",
+        "assets/fonts",
     },
 }

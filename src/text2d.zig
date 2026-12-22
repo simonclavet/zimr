@@ -2823,7 +2823,7 @@ pub fn loadFontFromMemory(
 // open apertures); a debug HUD or game console rendered in this
 // font reads cleanly even at small sizes.
 // License: SIL Open Font License 1.1.  Full text in
-// `examples/assets/fonts/atkinson_mono_LICENSE.txt`.  Compatible with zimr's
+// `assets/fonts/atkinson_mono_LICENSE.txt`.  Compatible with zimr's
 // overall license.
 
 // The embedded Atkinson TTF that lived here

@@ -12,7 +12,7 @@ const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 
-const fudesumi_png = @embedFile("fudesumi.png");
+const fudesumi_png: []const u8 = @import("assets").fudesumi.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const im_w: i32 = 960;
 const im_h: i32 = 480;
@@ -106,6 +106,11 @@ fn update(f: *z.Frame, s: *State) void {
         .{ 40, sh - 34 },
         "fudesumi.png decoded on the CPU",
         .{ .size = 16, .color = c.darkgray, .font = &s.font },
+    );
+    f.gl.text(
+        .{ 40, sh - 52 },
+        "by Eiden Marsal, CC BY-NC 4.0",
+        .{ .size = 12, .color = c.darkgray, .font = &s.font },
     );
     z.endDrawing(f.gl);
 }

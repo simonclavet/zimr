@@ -37,7 +37,7 @@ const translationV = zm.translationV;
 const scalingV = zm.scalingV;
 const quat_identity = zm.quat_identity;
 
-const greenman_glb = @embedFile("greenman.glb");
+const greenman_glb: []const u8 = @import("assets").greenman.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const max_nodes: usize = 32;

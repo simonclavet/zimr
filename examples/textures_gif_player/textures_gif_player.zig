@@ -32,7 +32,7 @@ const _i32 = zm._i32;
 const c = z.colors;
 const common = @import("example_common");
 
-const scarfy_gif = @embedFile("scarfy_run.gif");
+const scarfy_gif: []const u8 = @import("assets").scarfy_run.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const State = struct {

@@ -555,8 +555,11 @@ and by a button (the trainer's push: a speed in a direction).
 
 4.10 THE SIXTEENTH NIGHT - PROPOSED Dec 21 (Simon: "Continue with the plan. Find ways to improve the result").
   THE TWO LEVERS DEC 21 FOUND, each a change of the fifteenth night's control (N15-1), read beside it at equal rounds:
-  PUSHES - N15-1 never trained with one: tracking, it takes them (geno_lab); generating free, G2's pushed line is 0 to 1
-  of 32 (G2 asks 80%). GET-UPS - N15-1, judged Dec 21, rises from 22 of 32 limp falls (69%) and 29 of 32 from lying,
+  PUSHES - N15-1 never trained with one: tracking, the page's shove probe keeps it standing 1 time of 8 at 1 m/s and
+  never above (the morning's "it takes them" was the browser tool's click, which never fired the push); generating
+  free, G2's pushed line is 0 to 1 of 32 (G2 asks 80%). The twelfth night's gradient tracker learned them from these
+  very pushes (fell 5 of 132 at 1 m/s by its third hour, 79 unpushed - the journal, Dec 21).
+  GET-UPS - N15-1, judged Dec 21, rises from 22 of 32 limp falls (69%) and 29 of 32 from lying,
   with the minute's one get-up take; the dedicated get-up run (N15-3) rose from 7, on a fall's leash under half the
   control's (its clips' median root a lying one; `track.MetresFrom` built to measure it from the standing frames).
   N16-1 THE PUSHED CONTROL: N15-1 with the foundation's pushes (B5: 0.5 a second, 0.5 to 5 m/s, open over 1.5 h).
@@ -574,8 +577,60 @@ and by a button (the trainer's push: a speed in a direction).
   directions each - how many recover their tracking): the "pushed just a bit" read run beside run. THE BARS (the
   recipes' heads): readings - the recovery probe, G2's pushed line, the get-ups from limp falls and from lying, G2's
   5-step line and the tracking, each beside N15-1's.
-  N1 OPEN, asked: the night as proposed (RECOMMENDED - one change a run against a known control, Simon's push reactions
-     first); or the paper's flow times (B8, deferred twice) in place of run 3.
+  N1 ANSWERED Dec 21, 16:25, by another goal: ONE run for one policy (4.11). These three never ran; their recipes stay.
+
+4.11 THE SIXTEENTH NIGHT, AS SIMON SET IT (Dec 21: "The goal now is to train tonight one very powerfull dynaflow+ model
+  that can both get up from falls, resist perturbations, dance randomly when we toggle a checkbox, and walk in a desired
+  direction when we use wasd or left stick on a controler. Look at the plan. What is missing to achieve that? Do we have
+  all on gpu with nablaengine? Do we have all the pieces ready? We still have 5 hours before we launch this run. Make it
+  count").
+  WHAT WAS MISSING:
+    TO BE TOLD ANYTHING. The condition was six sites 0.13 s ahead: no way to say "go there" or "dance". BUILT: THE ORDER
+      (`dynaflow.Order`, 17 numbers after the sites) - a STYLE (dance, travel, rise, floor) and the PATH of the next
+      second (where the root is and which way it faces a third, two thirds and one second on, motion matching's three
+      times). In training each frame's own, read off its clip's future (`referenceOrder`: hindsight, no reward), the
+      style given 80% of the time, the path half of it, no site at all in half the windows. At play a user's: a
+      checkbox's style, a stick's path from where he stands (`dynaflow.Steering`). Down, his order is to rise, whatever
+      the user asks. Track N's navigator, a second ahead instead of several.
+    THE DATA. The minute holds 11 s of walking: BUILT nothing, listed: walk1, run1, run2 (LAFAN1; turns, 0.2 to
+      4 m/s), walk2's stops and starts, ten seconds of standing still, dance2 subjects 3 and 5 (never on the floor),
+      three fall-and-get-up takes - thirteen takes, 35 minutes with their mirrors (the day's test had 63, each visited
+      too seldom), each frame's style from its take's name or its head's height (`floorStylesInto`).
+    GET-UPS FROM REAL FALLS. BUILT: a fifth of the episodes begun on one of 256 bodies fallen limp in Geno's own
+      physics, its reference the takes' get-up nearest its pose, placed on it (`fallenPoses`, `track.FallenPose`).
+    PUSHES THAT OPEN. Their top never left 0.6 m/s in the day's runs: the brake counted every reference lost against
+      them, and he loses his every 2 s on his feet. BUILT: it counts falls alone (`Recipe.brake_counts_falls`).
+    SHOVES THAT TEACH. Episodes end half a metre off the reference, so a push past 1.5 m/s ended the lesson. BUILT: THE
+      REFERENCE TAKES THE PUSH TOO (`Fleet.slideWithPush`): it slides as far as a body absorbing it over 0.35 s would.
+      TRIED FIRST, AND WORSE, 160 rounds each: the reference brought under him wherever he went (T a decision DOWN from
+      2.3 to 1.8 - he stood anyhow), or for a second after each push (flat at 2.5); the control's rule 2.98, the slide
+      3.00.
+    TO BE LEFT TO HIMSELF. In training every episode began on a clip's frame. BUILT: EPISODES CARRIED ON
+      (`track.CarryOn`): begun on the body another episode was left with, under the clip's moment nearest to it.
+    TO ACT AS AT PLAY. A window's row looks once at the reference's own chunk under the noise; a player's character
+      starts from noise alone and looks again and again at his OWN guess - a loop no window closed. BUILT: REHEARSAL
+      (`learner.Rehearsal`): a share of the characters act through the player's own sampler, told what a player tells -
+      no site, `rise` down, a path only to travel - some in one look from a quarter of the noise, some in five; scored
+      against the reference and walked back as every other. The get-ups and the steering are judged, and the page
+      plays, in one look (`Recipe.play_steps`).
+    A JUDGE FOR EACH. G2's rollouts ordered to dance; the get-ups ordered to rise; and STEERING (`Run.judgeSteering`):
+      from noise, round four turns and a stop at a walk and at a run - falls, the speed along the way sent and across
+      it, how far from it he faces.
+  ON THE GPU? NO - said plainly. The exact gradient runs on the 5060 for N4a's tracker alone (C1 to C3d, to the bit),
+    at the CPU's own pace; DynaFlow+'s learner walks back only the CPU's fleet (the recipe refuses `.device`), and the
+    GPU trains its network. What was gained instead, on the CPU, every number the same (the fifteenth night's control's
+    dry run equal to the last digit):
+        a round of N15-1's recipe     rows     policy    physics    walk back    regression    in all
+        this morning                  399 ms   222 ms    764 ms     970 ms       ~200 ms       2.5 s
+        a reference evaluated without its dynamics, rows and forward on the fleet's threads, characters shared out as
+        threads finish them, a trainer in ReleaseFast (`-Dtrainer-fast`)
+                                      18 ms    47 ms     416 ms     568 ms       214 ms        1.26 s
+    G5 (DynaFlow+ on the device) stays the plan's, after A5's workgroup a world.
+  THE RECIPE: `recipes/sixteenth_night/one_policy/01_one_policy.zon`, its bars in its head; launcher
+    `run_sixteenth.bat`, queue `night16_one`, about 9.5 hours to 07:00.
+  THE PAGE (geno_lab, `ChunkMode.steer`): W A S D or a left stick or a thumb, a "dance" box, a push, and how he plays on
+    his feet - how much of the noise (`ActorSettings.noise_share`: less is steadier) and how many looks; down, five
+    looks from all of it (`lab.ChunkShow.Wish`) - the morning's, with the night's policy.
 
 4.7 PARKED: C(b), the improved mean flow through the physics (RED on the toy, Dec 19; its untried fixes in the journal:
 MeanFlow's adaptive weight, weight 1, the small jumps first, rows with no derivative); the skip world model (section
@@ -1893,3 +1948,146 @@ verdict - justified, decided, suspect or wrong - and what the fourteenth night s
   back, legs up, past 35 s - the probe's 31% the control does not rise from; the give-up added for it. The roots green;
   tonight's trainer rebuilt from this tree and its control's dry run equal to the morning's but for the minutes.
 
+- Dec 21, 14:28: THE SHOVE PROBE - THE CONTROL CANNOT TAKE A PUSH, AND GETS UP EVERY TIME. "the page's shove probe"
+  (robot_dynaflow_tests, `-Dtest-report -Dtest-optimize=ReleaseFast`, a minute): the page's own show (`.rises`) on the
+  night's control's player, Geno built as the page builds him, 5 s tracking, then shoved in eight directions, watched
+  25 s. Unshoved 8 of 8 stand; shoved at 1 m/s 1 of 8 KEPT STANDING, at 2, 4 and 6 m/s NONE - down 0.4 to 1.6 s after,
+  1.3 to 1.9 m off its reference: it does not brake, and its reference placed on it at once changes nothing (tried).
+  But all 39 that went down ROSE AND TRACKED ON, in 8 to 11 s, none stuck. The native lab agrees (a scripted press of
+  the panel's push at 2 m/s: down in 1.5 s). THE BROWSER MISLED: its tool's click presses and releases in one frame,
+  so the page's push button mostly never fired - the "six shoves of 3 m/s" earlier were no shoves. FOUND ON THE WAY:
+  a probe built on `robot_geno.GenoTask` measured another Geno - its own solver options, not `physicsOptions()` (the
+  capped Newton, the reference pose's inertia: what the policy trained in) - and every shove went down; the probe now
+  builds Geno as the page does. THE LEVER IS TONIGHT's: the pushes (N16-1, N16-2) and the recovery probe on in every
+  run; tomorrow the shove probe on the night's players beside this reading.
+
+- Dec 21, 14:44: THE PHONE's ASSERT FOUND - THE PAGE's GRAB. Simon's photo ("stateOf needs the velocity stage, but
+  this Data is only at .position", repeated): a press on Geno measures the point's mass (`rbt.pointMass`), which
+  factors his mass matrix afresh on the fleet's own Data and leaves it at the position stage (`rbt.factorM`); when the
+  next decision draws a chunk before a physics step has brought him whole again, the sampler's `stateOf` fails. Fixed:
+  `lab.grabbedPointMass` measures, then brings him forward again; the page's hand calls it. Checked in the player's
+  test (a grab on the rising show leaves every stage current, then a chunk is drawn) - RED without the forward, on the
+  test's own line. The published page still has it: it goes with the next publish. ALSO MEASURED: free play from the
+  shove on is worse than tracking (unshoved, it falls within 7 s, 8 of 8) - no "stumble mode" on the page from it.
+
+- Dec 21, 15:05: TONIGHT's PUSHES HAVE TAUGHT THE GRADIENT BEFORE - the twelfth night's evidence for N16-1 and N16-2.
+  The page's control cannot take a push wherever its reference is (re-placed on it every decision for 2 s after the
+  shove, within 8 cm of it: 2 of 8 stood at 1 m/s, none above - it does not absorb the momentum); only training can
+  teach it. The twelfth night trained the same teacher (the simulator's gradient, from nothing, the same 256
+  characters) twice, without and WITH THE FOUNDATION's PUSHES - exactly N16-1's (0.5 a second, 0.5 to 5 m/s open over
+  1.5 h, the brake at 0.6). Its recovery probe (night12_cpu's recovery.csv, the four clips pooled, falls among ~130
+  pushes a speed):
+      minutes   pushes   fell at 1 m/s   2 m/s    3 m/s    4 m/s    5 m/s
+      180       none     79              103      110      119      121
+      194       on        5                7       10       29       45
+      387       on        2                4        5       11       31
+  - by its third hour, 96% stayed up at 1 m/s, 95% at 2 and 92% at 3, where the unpushed run kept 40%, 20% and 15%.
+  DynaFlow+ in N16 learns from the same gradient over its window (32 decisions there, 33 here - 11 chunks of 3):
+  tonight asks whether its flow policy learns what the plain policy did, at equal hours.
+
+- Dec 21, 16:14: PUBLISHED (Simon: "Publish as soon as possible. Make sure all agents have pushed and are synched.
+  Make sure the thumbnails for the gallery are generated"). Main 90bdbab2 with everything finished: 85bcc79c (the
+  raytracer, pushed from elsewhere), zimr_charlie b75f732b (S6 and the claude.md/AGENTS.md rule), Bob's MM3; MM4, Bob
+  viz's line and David's readmev2 wait for Simon in their sessions. From a clean checkout: pages 2f11a690 - 339 pages,
+  336 thumbnails made today by `gallery-shots` (the morning's publish, from a fresh worktree, had none: `dist` mirrors
+  zig-out/web/, shots/ included). geno_lab there: rises when down, the nearest resume, the give-up, the grab fixed -
+  checked live (the new panel; three drags, no assert). Two examples failed their shots: composer_drum (a native-only
+  compile error, fixed in 24b1ca24) and robot_3d, BROKEN IN EVERY RELEASE BUILD since 7f0fd8df at the latest (natively
+  "switch on corrupt value" at model build, on the web a black page with "factorM: pivot 26 is -nan"; Debug clean) -
+  not fixed, its bisect a task of its own; its thumbnail Nov 22's.
+
+
+- Dec 21, 18:39: 4.11's DAY TEST - THE ONE POLICY, 37 MINUTES FROM NOTHING (n17_check/11_day: 16 takes, 63 minutes with
+  their mirrors; the policy 1,024 wide, 1,533 rounds at 1.45 s each), read at rounds 600, 1200 and 1533:
+      tracked, a fall every   dance 3.7, 5.9, 6.1 s; get-up 6.9, 19, 25 s; walk no fall, none, 65 s; run 30 s, none,
+                              none
+      from noise, dancing     5 steps: 0, 0, 0 of 32 never fell in 20 s; 1 step: 4, 8, 4
+      shoved at 3 m/s         0, 0, 1 of 32 stayed up
+      get-ups                 from lying 0, 0, 5 of 32; from limp falls 0, 2, 5
+      steered at a walk       1.2 m/s asked: 0.33, 0.53, 0.95 the way he is sent, 20 degrees off; 16 of 16 fell each
+      steered at a run        2.5 m/s asked: 0.46, 0.72, 1.18
+  Orders are understood within the half hour, and the get-ups, the steering and the tracked dance were still rising
+  when it stopped; dancing free was not (4, 8, 4), and no steered rollout stayed up: staying up is what is short. The
+  night has about fifteen times these rounds.
+  THE DATA CUT from it: sixteen takes visited each too seldom. Now 13, 35 minutes with their mirrors - each clip has
+  as many characters as another, so a skill's share is its number of entries: travel 6, dance 4, the floor 3, beside
+  the minute's four. STANDING STILL ADDED, which no take held: at play nobody sends him anywhere most of the time
+  (walk2's stops and starts; ten seconds upright of sprint1). A "stand of 20.7 s" found in walk3 by speed alone was a
+  man sitting, then lying: drawn before it was believed.
+- Dec 21, 18:44: EPISODES CARRIED ON, BUILT (`track.CarryOn`; the recipe's `dynaflow.carry_on`, off by default). Why: in
+  training every episode begins ON a clip's frame, and ends half a metre off it; at play nobody puts him back. He falls
+  dancing free from bodies he was never trained from (N15-1: 7 to 12 of 32 from round 1584 to 4245, a plateau - more
+  hours alone may not end it). Now a share of the ordinary starts begin on the body an episode was LEFT with - where it
+  stands, at its speed, its filters' memory kept - under the moment of the next clip nearest to it
+  (`track.MatchingTable`: each body's place about the root and its velocity counted for 0.15 s, as motion matching
+  looks), that moment placed on the body. Past 0.3 m on average it is not used: a body toppling has no walk to go on
+  with. Its test: the turn, the place and the memory kept, and a moment 0.6 m off refused; six mutations, each red on
+  the test's own line. ITS COMPARISON is the next entry.
+- Dec 21, 19:12: EPISODES CARRIED ON, COMPARED - A WASH ALONE (n17_check/12b_carry: the day test's recipe with half the
+  ordinary starts carried on, 1,381 rounds in 36 minutes, beside 11_day's 1,533):
+      tracked, a fall every     dance 10.1 s (6.1 without); get-up 17 (25); walk 27 (65); run none (none)
+      from noise, dancing       5 steps 0 of 32 (0), 3.8 s on their feet; 1 step 1 of 32 (4), 7.6 s (8.7)
+      get-ups                   from lying 0 of 32 (5); from limp falls 5 (5) - at round 1200, 7 (2)
+      steered at a walk         16 of 16 fell (16), 3.3 s on their feet, 0.63 m/s straight ahead (0.95)
+  59,000 episodes were carried on, of 193,000 bodies left, 21 cm on average from the moment each went on by.
+- Dec 21, 19:12: WHAT FALLS IS THE FIVE-STEP PLAYER, AND IN ONE STEP THE NOISE IS WHAT DISTURBS. The day test's last
+  policy (round 1533) judged again (`--judge-saved`) with less noise, and in one step:
+      dancing free, never fell in 20 s     whole noise            a quarter of it
+        five Euler steps                   0 of 32, 3.6 s up      0 of 32, 2.5 s
+        one                                4 of 32, 8.7 s         28 OF 32, 18.2 s - hardly moving (coverage 0.005)
+      in one step from a quarter           steered at a walk: 3 of 16 fell, but 0.3 m/s of the 1.2 asked, then none:
+                                           he stands. Get-ups 0 of 32 from lying, 1 from limp falls: he lies there
+  Why: a window's row looks ONCE, at the reference's own chunk under the noise. A player looks five times, each time at
+  his OWN guess rolled through the physics - a loop no window ever closed. And one step from little noise is an input
+  no window ever gave: he keeps his feet on it and does nothing he is told.
+- Dec 21, 19:17: REHEARSAL, BUILT (`learner.Rehearsal`; the recipe's `dynaflow.rehearsal`, off by default): a share of
+  each window's characters act through the player's own sampler (`ChunkSampler.chunkFor`) with the acting weights -
+  from noise, no site given, told what a player tells (`Order.asPlayed`: a style always, a path to travel alone) - some
+  in one step from a quarter of the noise, the others in five from all of it; scored against the reference and walked
+  back as every other row. It costs the five-step ones' physics: about 0.3 s a round. Six mutations, each red on its
+  test's own line.
+- Dec 21, 19:31: THE PUSHES' TOP NEVER OPENED IN EITHER DAY RUN - 0.6 m/s from first to last - and would not have
+  tonight. The brake counts every reference lost against the pushes, and an episode here ends that way every 1.9 s,
+  pushed or not: a character given no site drifts off its reference on its feet (round 1200: 142 episodes ended, 137
+  lost, 2 fell); a rehearsing one never sees it at all. BUILT: the brake counts FALLS ALONE (`Recipe.
+  brake_counts_falls`; a watched push whose character is lost on its feet says nothing); the trainer's push line now
+  says how many watched pushes were come back from. ALSO: a policy kept at every judgement
+  (`chunk_policy_round_<n>.znet`), the shoved rollouts judged in the steps he is played in, and the get-ups in their
+  own (`Recipe.rise_steps`): the middle of every way up is to lie there. Five mutations, red.
+- Dec 21, 20:05: REHEARSAL, COMPARED AT ROUND 600 - WHAT KEEPS HIM ON HIS FEET (n17_check/50_rehearse: 12b's recipe with
+  `.rehearsal = .{ .share = 0.45, .one_step_share = 0.67 }`; 27 minutes from nothing), beside 12b_carry and 11_day at
+  the same round:
+      from noise, never fell                 11_day       12b_carry        50_rehearse
+        dancing 20 s, 5 steps                0 of 32      0, 2.2 s up      4, 8.9 s up
+        dancing 20 s, 1 step                 4 (all of    3, 7.9 s (all)   25, 18.8 s (from a quarter)
+                                             the noise)
+        shoved at 3 m/s, 8 s, 5 steps        0            0, 2.2 s         11, 5.8 s
+        steered at a walk, 15 s              0 of 16      0, 2.3 s         4, 7.9 s
+          straight ahead, of 1.2 m/s         0.33         0.23             0.56
+      get-ups                                0            0                0
+      tracked, a fall every  dance           3.7 s        8.2              3.5
+                             walk, run       66, 30       66, 30           8.5, 16
+  Tracking pays for it at this age. He does not obey yet: sent straight ahead he starts, then stands whatever the
+  stick says - in five looks from all of the noise as in one (54_judge_five: 0.53 m/s, then 0), so it is not the one
+  look averaging his first steps away. Without rehearsal the first leg went 0.33, 0.53, 0.95 m/s at rounds 600, 1200
+  and 1533: it comes with the rounds. ONE LOOK FROM A QUARTER OF THE NOISE IS NO GIFT OF THE INPUT: 12b's last policy,
+  which never rehearsed it, stays up 4.7 s on it, where 11_day's happened to stay 18.
+- Dec 21, 20:05: THE PUSHES' TOP OPENS, AND HOLDS (n17_check/53_night_on: 12b's policy gone on with under the night's
+  settings, the pushes' line in 9 minutes): 3.0 m/s after 48 rounds, 4.1 after 100, held there since - he comes back
+  from about four in ten of the pushes near the top, and the bar is six. 11 falls among 183 episodes ended a round, as
+  many as without such pushes. The night's line: 2 hours.
+- Dec 21, 20:14: THE NIGHT's OWN SETTINGS HOLD (53_night_on at its round 450, 24.5 minutes; 12b's policy gone on with,
+  about 1,830 rounds in all; stopped there, on Simon's "Dont spend too much time testing"):
+      dancing 20 s, 1 step from a quarter     31 of 32 never fell, 19.6 s up (coverage 0.009: he mostly stands)
+        the same, shoved at 3 m/s, 8 s        22 of 32, 7.2 s up
+      dancing 20 s, 5 steps from all          1 of 32, 8.0 s up
+      get-ups in 5 steps, lying / limp        13 of 32 in 8.6 s / 11 of 32 in 7.8 s (12b's last policy: 0 / 5)
+      steered at a walk, 15 s                 5 of 16 never fell, 7.0 s up; straight 0.71 m/s of 1.2, 38 degrees off;
+                                              the later legs near 0 m/s, read on those still up
+      steered at a run                        2 of 16, 4.0 s up; straight 0.65 m/s of 2.5
+      tracked, a fall every                   dance 6.5 s, get-up 5.9, walk 11.8, run 65.6
+  Up, shoved and getting up come within half an hour of these settings; obeying is what the night has to bring. The
+  later legs do not say that he will not turn: they are read on the characters still up, and those who walked may be
+  the ones who fell. TO WATCH in the morning: how many are up in the later legs, before their speed is read; and the
+  dance's coverage - a stander passes "never fell".
+  The page plays this policy until the night's takes its place.

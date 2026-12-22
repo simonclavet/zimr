@@ -17,7 +17,7 @@ const Vec = zm.Vec;
 const vec = zm.vec;
 const Camera3D = zm.Camera3D;
 
-const booth_png = @embedFile("booth.png");
+const booth_png: []const u8 = @import("assets").booth.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const stack_count: u32 = 122;
 const slice_width: f32 = 2.0; // world-space width of a slice quad

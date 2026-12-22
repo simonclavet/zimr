@@ -1,6 +1,6 @@
 # LAFAN1 clips
 
-Motion from Ubisoft La Forge's **LAFAN1** dataset, in two forms.
+Motion from Ubisoft La Forge's **LAFAN1** dataset.
 
 ## The tracking set: LAFAN1 on Geno (what we learn to track)
 
@@ -30,16 +30,16 @@ single-frame jump past 0.15 rad. They do put the body through the floor where gr
 help - 3 cm for walking, running and dancing, 10 cm for the get-up, which spends its time lying
 down.
 
-## The motion-matching set: LAFAN1 on its own skeleton
+## LAFAN1 on its own skeleton: made on demand, not kept
 
-Three takes by subject 5 on LAFAN's own 22-bone skeleton, converted from the motion-matching
-database in Holden's Motion-Matching demo by `tools/lafan_db.zig` (which verifies every file it
-writes against the database, joint by joint, to 0.001 cm): `walk1_subject5.bvh`,
-`run1_subject5.bvh` (60 s each) and `pushandstumble1_subject5.bvh` (4.7 s). They are resampled to
-60 fps and play 10% faster, by that database's design. Kept for the motion-matching work later,
-and as a second route to the same takes.
+Until Dec 21 three takes by subject 5 were here on LAFAN's own 22-bone skeleton, `walk1_subject5.bvh`,
+`run1_subject5.bvh` (60 s each) and `pushandstumble1_subject5.bvh` (4.7 s), read by nothing.
+`tools/lafan_db.zig` makes them again from the motion-matching database in Holden's Motion-Matching
+demo, and verifies every file it writes against it, joint by joint, to 0.001 cm. They are resampled to
+60 fps and play 10% faster, by that database's design. Give it a folder outside `assets/`, where every
+file needs a row of the asset table:
 
-    zig build lafan-db -- <path to database.bin> assets/mocap/lafan1 60
+    zig build lafan-db -- <path to database.bin> <folder> 60
 
 ## The starter set: what the motion matching page walks and runs by
 

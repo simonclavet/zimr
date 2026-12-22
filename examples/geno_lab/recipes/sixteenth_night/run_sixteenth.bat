@@ -1,34 +1,28 @@
 @echo off
-rem THE SIXTEENTH NIGHT ON THE LAPTOP (Dec 21, about 22:00; robotgpu_plan.md v9, 4.10 - PROPOSED, launched only on
-rem Simon's "go"). Three queues, one after another, each run with the CPU to itself - the fifteenth night's control
-rem (N15-1) with one change each, the pushed control FIRST (Simon, Dec 21: push reactions), so that a night cut short
-rem still holds it; UNTIL 07:00 ON DEC 22: each queue's hours capped by the time left to 07:00, worked out when its
-rem turn comes (:hours_left) - at its deadline the running trainer saves and ends - and a queue whose turn comes after
-rem 07:00 starts nothing.
+rem THE SIXTEENTH NIGHT ON THE LAPTOP (Dec 21, about 21:30; robotgpu_plan.md v9, 4.11), launched only on Simon's "go":
+rem ONE RUN, ONE POLICY, UNTIL 07:00 ON DEC 22 - "train tonight one very powerfull dynaflow+ model that can both get up
+rem from falls, resist perturbations, dance randomly when we toggle a checkbox, and walk in a desired direction when we
+rem use wasd or left stick on a controler" (Simon, Dec 21). Its hours are what is left to 07:00 (:hours_left); at its
+rem deadline the trainer saves and ends.
 rem
-rem     night16_pushed\01_pushed_control                run 1: N15-1 trained with the foundation's pushes, 3 hours
-rem     night16_rise\02_push_fall_rise                   run 2: the pushes, the return lane, the get-ups, 3 hours
-rem     night16_getups\03_minute_and_getups              run 3: the get-up database beside the minute, what is left
+rem     night16_one\01_one_policy       orders (a style, a path), walks and runs, dances, falls and get-ups, pushes
 rem
-rem Recipes: examples\geno_lab\recipes\sixteenth_night (README.md); the trainer Dec 21's (geno_trainer_n16.exe), every
-rem recipe dry-run on it. Each queue gives up at its hours - a run's judging comes on top of its training hours; the
-rem GPU's state every five minutes beside them (night16_gpu_log.csv). Plugged in, THE LID OPEN. Windows Update is not
-rem paused tonight.
+rem It takes the place of 4.10's three runs (night16_pushed, night16_rise, night16_getups), which never ran. Recipe and
+rem README: examples\geno_lab\recipes\sixteenth_night. The trainer: geno_trainer_n16_one.exe, ReleaseFast
+rem (-Dtrainer-fast=true), the recipe dry-run on it. The GPU's state every five minutes beside it
+rem (night16_gpu_log.csv). Plugged in, THE LID OPEN. Windows Update is not paused tonight.
 setlocal
 cd /d "%~dp0"
 rem The validation layer off: installed, it checks every call and slows the training several times over.
 set ZIMR_VK_VALIDATE=0
 
-if not exist geno_trainer_n16.exe (
-    echo The trainer geno_trainer_n16.exe is not beside this file.
+if not exist geno_trainer_n16_one.exe (
+    echo The trainer geno_trainer_n16_one.exe is not beside this file.
     exit /b 1
 )
-set RUNS=night16_pushed\01_pushed_control night16_rise\02_push_fall_rise night16_getups\03_minute_and_getups
-for %%r in (%RUNS%) do (
-    if not exist %%r\run.zon (
-        echo The recipe %%r\run.zon is missing.
-        exit /b 1
-    )
+if not exist night16_one\01_one_policy\run.zon (
+    echo The recipe night16_one\01_one_policy\run.zon is missing.
+    exit /b 1
 )
 
 echo %DATE% %TIME% > night16_machine.txt
@@ -36,17 +30,11 @@ nvidia-smi > night16_gpu_before.txt 2>&1
 if exist night16_gpu_log.stop del night16_gpu_log.stop
 start "night16_gpu_log" /min cmd /c gpu_log_sixteenth.bat
 
-call :hours_left 3.7 2026 12 22 7
-echo === Run 1, the pushed control, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_pushed\queue_console.txt
-if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16.exe" --queue=night16_pushed --hours=%RUN_HOURS% >> night16_pushed\queue_console.txt 2>&1
-call :hours_left 3.7 2026 12 22 7
-echo === Run 2, push, fall and rise, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_rise\queue_console.txt
-if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16.exe" --queue=night16_rise --hours=%RUN_HOURS% >> night16_rise\queue_console.txt 2>&1
-call :hours_left 3.7 2026 12 22 7
-echo === Run 3, the minute and the get-ups, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_getups\queue_console.txt
-if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16.exe" --queue=night16_getups --hours=%RUN_HOURS% >> night16_getups\queue_console.txt 2>&1
+call :hours_left 12 2026 12 22 7
+echo === One policy, %RUN_HOURS% h at most: %DATE% %TIME% === >> night16_one\queue_console.txt
+if not "%RUN_HOURS%"=="0" "%~dp0geno_trainer_n16_one.exe" --queue=night16_one --hours=%RUN_HOURS% >> night16_one\queue_console.txt 2>&1
 nvidia-smi -q -d PERFORMANCE,CLOCK,TEMPERATURE,POWER,MEMORY > night16_gpu_after.txt 2>&1
-echo The night is over: %DATE% %TIME% >> night16_getups\queue_console.txt
+echo The night is over: %DATE% %TIME% >> night16_one\queue_console.txt
 rem The GPU's logger stops at its next sample once this file is there.
 echo stop > night16_gpu_log.stop
 exit /b 0

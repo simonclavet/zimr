@@ -37,9 +37,9 @@ const _u32 = zm._u32;
 const c = z.colors;
 const common = @import("example_common");
 
-const mecha_png = @embedFile("mecha.png");
-const alagard_png = @embedFile("alagard.png");
-const jupiter_png = @embedFile("jupiter_crash.png");
+const mecha_png: []const u8 = @import("assets").mecha.bytes();
+const alagard_png: []const u8 = @import("assets").alagard.bytes();
+const jupiter_png: []const u8 = @import("assets").jupiter_crash.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 /// The MAGENTA key colour these XNA-style fonts use for their background.

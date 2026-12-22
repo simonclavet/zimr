@@ -908,6 +908,12 @@ pub fn Compute(comptime M: type) type {
             fn pipelineOf(gp: *Gpu, kernel: usize) wgpu.ComputePipelineHandle {
                 const made: wgpu.ComputePipelineHandle = gp.pipelines[kernel];
                 if (made != .invalid) {
+                    assertf(
+                        wgpu.computePipelineState(made) == .ready,
+                        @src(),
+                        "run: kernel '{s}' dispatched before its background pipeline was ready (prepareKernel)",
+                        .{gp.kernel_names[kernel]},
+                    );
                     return made;
                 }
                 const kept: WaitingPipelines = gp.waiting orelse return made;
@@ -1162,6 +1168,21 @@ pub fn Compute(comptime M: type) type {
         ) !Self {
             const owns_every_field: []const Borrowed = &.{};
             return initGpuMaking(gpa, dev, queue, kernels, owns_every_field, .in_the_background);
+        }
+
+        /// `initGpu`, ITS PIPELINES MADE ONLY WHEN ASKED (`PipelinesMade.at_first_dispatch`): returns at once without
+        /// compiling any shader. Call `prepareKernel(name)` before dispatching a kernel to compile ONLY that kernel
+        /// asynchronously in the background on browsers - one shader at a time, never compiling unused kernels - which
+        /// keeps mobile GPU driver compiler memory and startup latency minimal. Calling `run` directly on an unprepared
+        /// kernel compiles it synchronously on demand (`pipelineOf`).
+        pub fn initGpuLazy(
+            gpa: Allocator,
+            dev: wgpu.DeviceHandle,
+            queue: wgpu.QueueHandle,
+            kernels: []const KernelWgsl,
+        ) !Self {
+            const owns_every_field: []const Borrowed = &.{};
+            return initGpuMaking(gpa, dev, queue, kernels, owns_every_field, .at_first_dispatch);
         }
 
         /// THE GPU PIPE's MAKING, behind `initGpu`, `initGpuBorrowing` and `initGpuInBackground`: the fields' buffers
@@ -2074,6 +2095,60 @@ pub fn Compute(comptime M: type) type {
             return .{ .ready = ready, .total = pipeline_count };
         }
 
+        /// PREPARE ONE KERNEL FOR DISPATCH WITHOUT BLOCKING THE FRAME (`initGpuLazy`).
+        /// On a CPU, measure, or worker pipe, returns `true` at once.
+        /// On a GPU pipe whose pipelines wait (`PipelinesMade.at_first_dispatch`), the first call for `name` compiles
+        /// ONLY that kernel in the background (`createComputePipelineInBackground`) and returns `false` while the
+        /// browser is compiling it, then `true` once `.ready`. Calling `prepareKernel` sequentially for the kernels
+        /// actually needed (e.g. display first, then the active ray tracer) avoids compiling all shaders simultaneously
+        /// on mobile GPU drivers and never compiles unused kernels. On native hosts, compilation completes in the call
+        /// and returns `true` immediately. A pipeline the browser refused trips an assert naming the kernel.
+        pub fn prepareKernel(self: *Self, comptime name: []const u8) bool {
+            // Validate `name` against the module's kernel lists at compile time, matching `run`.
+            _ = comptime kernelIndex(name);
+            if (self.backend != .gpu) {
+                return true;
+            }
+            const gp: *Gpu = &self.gpu.?;
+            const stand_in: ?u16 = self.standInFor(name);
+            const run_name: []const u8 = if (stand_in) |native_index| nativeKernelName(native_index) else name;
+            const ki: usize = blk: {
+                for (gp.kernel_names, 0..) |kn, idx| {
+                    if (eql(u8, kn, run_name)) {
+                        break :blk idx;
+                    }
+                }
+                assertUnreachable(@src(), "prepareKernel: kernel '{s}' is not registered with this pipe", .{run_name});
+                unreachable;
+            };
+            var pipeline: wgpu.ComputePipelineHandle = gp.pipelines[ki];
+            if (pipeline == .invalid) {
+                const kept: WaitingPipelines = gp.waiting orelse {
+                    assertUnreachable(@src(), "prepareKernel: kernel '{s}' has no waiting source", .{run_name});
+                    unreachable;
+                };
+                const module: wgpu.ShaderModuleHandle = wgpu.createShaderModuleWgsl(gp.dev, kept.sources[ki], run_name);
+                assertf(module != .invalid, @src(), "kernel '{s}': WGSL module failed to compile", .{run_name});
+                const pipeline_layout: wgpu.PipelineLayoutHandle = kept.pipeline_layouts[ki];
+                pipeline = wgpu.createComputePipelineInBackground(
+                    gp.dev,
+                    pipeline_layout,
+                    module,
+                    run_name,
+                    run_name,
+                );
+                assertf(pipeline != .invalid, @src(), "kernel '{s}': compute pipeline failed to build", .{run_name});
+                gp.pipelines[ki] = pipeline;
+                wgpu.destroyBindGroupLayout(kept.bind_group_layouts[ki]);
+                wgpu.destroyPipelineLayout(pipeline_layout);
+                wgpu.destroyShaderModule(module);
+            }
+            const state: wgpu.PipelineState = wgpu.computePipelineState(pipeline);
+            const was_refused: bool = state == .failed;
+            assertf(!was_refused, @src(), "kernel '{s}': the browser refused its compute pipeline", .{run_name});
+            return state == .ready;
+        }
+
         /// One pipeline's making (`pipelineMakings`): its kernel, and the milliseconds the host took over it.
         pub const PipelineMaking = struct {
             kernel: []const u8,
@@ -2082,8 +2157,8 @@ pub fn Compute(comptime M: type) type {
 
         /// EACH PIPELINE's MAKING into `makings`, in the pipe's kernel order; returns how many were written - the
         /// pipe's kernels, or `makings.len` if that is fewer. The milliseconds are the browser's own, from asking for
-        /// a pipeline to having it: zero for a pipeline made in the call or still pending, and on a native host.
-        /// Nothing is written for a pipe on the CPU.
+        /// a pipeline to having it: zero for a pipeline made in the call, waiting, or still pending, and on a native
+        /// host. Nothing is written for a pipe on the CPU.
         pub fn pipelineMakings(self: *const Self, makings: []PipelineMaking) usize {
             if (self.backend != .gpu) {
                 return 0;
@@ -2091,7 +2166,8 @@ pub fn Compute(comptime M: type) type {
             const gp: *const Gpu = &self.gpu.?;
             const written: usize = @min(makings.len, gp.pipelines.len);
             for (makings[0..written], gp.pipelines[0..written], gp.kernel_names[0..written]) |*making, pipeline, name| {
-                making.* = .{ .kernel = name, .milliseconds = wgpu.computePipelineMilliseconds(pipeline) };
+                const ms: f64 = if (pipeline == .invalid) 0 else wgpu.computePipelineMilliseconds(pipeline);
+                making.* = .{ .kernel = name, .milliseconds = ms };
             }
             return written;
         }

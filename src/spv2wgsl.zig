@@ -483,7 +483,14 @@ pub const types = struct {
         ControlBarrier = 224,
         AtomicLoad = 227,
         AtomicStore = 228,
+        AtomicExchange = 229,
         AtomicIAdd = 234,
+        AtomicISub = 235,
+        AtomicUMin = 237,
+        AtomicUMax = 239,
+        AtomicAnd = 240,
+        AtomicOr = 241,
+        AtomicXor = 242,
         Phi = 245,
         LoopMerge = 246,
         SelectionMerge = 247,
@@ -2746,7 +2753,16 @@ fn markAtomicBindings(s: *State) !void {
             continue;
         }
         const pointer: u32 = switch (op) {
-            .AtomicIAdd, .AtomicLoad => if (ops.len >= 3) ops[2] else continue,
+            .AtomicIAdd,
+            .AtomicISub,
+            .AtomicUMin,
+            .AtomicUMax,
+            .AtomicExchange,
+            .AtomicAnd,
+            .AtomicOr,
+            .AtomicXor,
+            .AtomicLoad,
+            => if (ops.len >= 3) ops[2] else continue,
             .AtomicStore => if (ops.len >= 1) ops[0] else continue,
             else => continue,
         };
@@ -7762,10 +7778,10 @@ fn emitImageFetch(
 }
 
 /// The atomic instructions kompute emits.
-const AtomicOp = enum { add, load, store };
+const AtomicOp = enum { add, sub, min, max, exchange, bit_and, bit_or, bit_xor, load, store };
 
 /// Lower an atomic instruction to its WGSL builtin. The pointer operand is the address of one storage element - its
-/// wgsl_name is the element's path (`kbuf_grid_counts.items[cell]`) - so the builtin's reference is `&<path>`. Add and
+/// wgsl_name is the element's path (`kbuf_grid_counts.items[cell]`) - so the builtin's reference is `&<path>`. RMW and
 /// load yield a u32, bound with `let`; store is a statement. The scope and memory-semantics operands are not written:
 /// WGSL's atomics are relaxed and device-wide, which is what kompute's are (`kompute.atomic_scope`,
 /// `kompute.atomic_semantics`).
@@ -7775,12 +7791,12 @@ fn emitAtomicOp(
     ops: []const u32,
     kind: AtomicOp,
 ) !void {
-    // The operand counts: [pointer, scope, semantics, value] for the store; [result-type, result-id, pointer, scope,
-    // semantics] for the load, and the value after them for the add.
+    // The operand counts: [pointer, scope, semantics, value] for store; [result-type, result-id, pointer, scope,
+    // semantics] for load, and the value operand after them for every read-modify-write op.
     const operand_count: usize = switch (kind) {
         .store => 4,
         .load => 5,
-        .add => 6,
+        else => 6,
     };
     if (ops.len < operand_count) {
         return error.MalformedSpirv;
@@ -7798,12 +7814,23 @@ fn emitAtomicOp(
     const name: []const u8 = try tempName(s.arena, result);
     setId(s, result, .{ .kind = .value, .type_id = tid, .wgsl_name = name });
     try bindLhs(out, s, result, name, t.wgsl_name);
-    if (kind == .add) {
-        const value: []const u8 = lookupId(s, ops[5]).wgsl_name;
-        try bprint(out, s.arena, "atomicAdd({s}, {s});\n", .{ element, value });
-    } else {
+    if (kind == .load) {
         try bprint(out, s.arena, "atomicLoad({s});\n", .{element});
+        return;
     }
+    const wgsl_fn: []const u8 = switch (kind) {
+        .add => "atomicAdd",
+        .sub => "atomicSub",
+        .min => "atomicMin",
+        .max => "atomicMax",
+        .exchange => "atomicExchange",
+        .bit_and => "atomicAnd",
+        .bit_or => "atomicOr",
+        .bit_xor => "atomicXor",
+        .load, .store => unreachable,
+    };
+    const value: []const u8 = lookupId(s, ops[5]).wgsl_name;
+    try bprint(out, s.arena, "{s}({s}, {s});\n", .{ wgsl_fn, element, value });
 }
 
 /// SPIR-V's workgroup scope (`Scope.Workgroup`).
@@ -8506,6 +8533,13 @@ fn emitOnePerOpcode(
 
         .FunctionCall => try emitFunctionCall(s, out, ops),
         .AtomicIAdd => try emitAtomicOp(s, out, ops, .add),
+        .AtomicISub => try emitAtomicOp(s, out, ops, .sub),
+        .AtomicUMin => try emitAtomicOp(s, out, ops, .min),
+        .AtomicUMax => try emitAtomicOp(s, out, ops, .max),
+        .AtomicExchange => try emitAtomicOp(s, out, ops, .exchange),
+        .AtomicAnd => try emitAtomicOp(s, out, ops, .bit_and),
+        .AtomicOr => try emitAtomicOp(s, out, ops, .bit_or),
+        .AtomicXor => try emitAtomicOp(s, out, ops, .bit_xor),
         .AtomicLoad => try emitAtomicOp(s, out, ops, .load),
         .AtomicStore => try emitAtomicOp(s, out, ops, .store),
         .ControlBarrier => try emitControlBarrier(s, out, ops),
@@ -8862,9 +8896,18 @@ fn opShape(op: types.Op) OpShape {
         .Switch => .{ .value_from = 0, .value_count = 1 }, // selector
         .ReturnValue => .{ .value_from = 0, .value_count = 1 }, // value
 
-        // Atomics: add and load have a result at [1] and their pointer at [2]; the store has no result, its pointer
+        // Atomics: RMW and load have a result at [1] and their pointer at [2]; store has no result, its pointer
         // at [0] and its value at [3]. The scope and semantics operands are constants, never hoisted.
-        .AtomicIAdd, .AtomicLoad => .{ .has_value_result = true, .value_from = 2 },
+        .AtomicIAdd,
+        .AtomicISub,
+        .AtomicUMin,
+        .AtomicUMax,
+        .AtomicExchange,
+        .AtomicAnd,
+        .AtomicOr,
+        .AtomicXor,
+        .AtomicLoad,
+        => .{ .has_value_result = true, .value_from = 2 },
         .AtomicStore => .{ .value_from = 0 },
         // A barrier: no result, and only constant operands.
         .ControlBarrier => .{},
@@ -12038,6 +12081,78 @@ test "fragment storage buffer: read-only emits var<storage, read>, written emits
     const write_words: []u32 = try makeModule(alloc, true);
     const write_wgsl: []const u8 = try convertSpirvToWgsl(alloc, write_words);
     try expect(indexOf(u8, write_wgsl, "var<storage, read_write>") != null);
+}
+
+test "compute storage atomics: all ten SPIR-V atomic ops emit WGSL builtins and atomic<u32>" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const alloc: Allocator = arena.allocator();
+
+    var words: ArrayList(u32) = .empty;
+    try words.appendSlice(alloc, &.{ 0x07230203, 0x00010500, 0, 50, 0 });
+    const emit = struct {
+        fn inst(w: *ArrayList(u32), ga: Allocator, op: types.Op, ops: []const u32) !void {
+            const head: u32 = (@as(u32, @intCast(1 + ops.len)) << 16) | @backingInt(op);
+            try w.append(ga, head);
+            try w.appendSlice(ga, ops);
+        }
+    }.inst;
+
+    try emit(&words, alloc, .Capability, &.{1}); // Shader
+    try emit(&words, alloc, .MemoryModel, &.{ 0, 1 });
+    // EntryPoint GLCompute %1 "main"
+    try emit(&words, alloc, .EntryPoint, &.{ 5, 1, 0x6e69616d, 0 });
+    try emit(&words, alloc, .ExecutionMode, &.{ 1, 17, 64, 1, 1 }); // LocalSize 64,1,1
+    try emit(&words, alloc, .Decorate, &.{ 20, 34, 0 }); // DescriptorSet 0
+    try emit(&words, alloc, .Decorate, &.{ 20, 33, 0 }); // Binding 0
+    try emit(&words, alloc, .Decorate, &.{ 11, 2 }); // Block
+    try emit(&words, alloc, .Decorate, &.{ 12, 6, 4 }); // ArrayStride 4
+    try emit(&words, alloc, .MemberDecorate, &.{ 11, 0, 35, 0 }); // Offset 0
+    try emit(&words, alloc, .TypeVoid, &.{2});
+    try emit(&words, alloc, .TypeFunction, &.{ 3, 2 });
+    try emit(&words, alloc, .TypeInt, &.{ 10, 32, 0 }); // u32
+    try emit(&words, alloc, .Constant, &.{ 10, 16, 0 }); // 0u (index & semantics)
+    try emit(&words, alloc, .Constant, &.{ 10, 17, 1 }); // 1u (device scope & val)
+    try emit(&words, alloc, .Constant, &.{ 10, 18, 4 }); // array length 4
+    try emit(&words, alloc, .TypeArray, &.{ 12, 10, 18 }); // [4]u32
+    try emit(&words, alloc, .TypeStruct, &.{ 11, 12 }); // struct { [4]u32 }
+    try emit(&words, alloc, .TypePointer, &.{ 13, 12, 11 }); // StorageBuffer *struct
+    try emit(&words, alloc, .TypePointer, &.{ 15, 12, 10 }); // StorageBuffer *u32
+    try emit(&words, alloc, .Variable, &.{ 13, 20, 12 }); // storage global
+    try emit(&words, alloc, .Function, &.{ 2, 1, 0, 3 });
+    try emit(&words, alloc, .Label, &.{4});
+    try emit(&words, alloc, .AccessChain, &.{ 15, 30, 20, 16, 16 });
+    try emit(&words, alloc, .AtomicStore, &.{ 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicLoad, &.{ 10, 31, 30, 17, 16 });
+    try emit(&words, alloc, .AtomicIAdd, &.{ 10, 32, 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicISub, &.{ 10, 33, 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicUMin, &.{ 10, 34, 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicUMax, &.{ 10, 35, 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicExchange, &.{ 10, 36, 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicAnd, &.{ 10, 37, 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicOr, &.{ 10, 38, 30, 17, 16, 17 });
+    try emit(&words, alloc, .AtomicXor, &.{ 10, 39, 30, 17, 16, 17 });
+    try emit(&words, alloc, .Return, &.{});
+    try emit(&words, alloc, .FunctionEnd, &.{});
+
+    const wgsl: []const u8 = try convertSpirvToWgsl(alloc, words.items);
+    const expected_tokens = [_][]const u8{
+        "atomic<u32>",
+        "atomicStore(",
+        "atomicLoad(",
+        "atomicAdd(",
+        "atomicSub(",
+        "atomicMin(",
+        "atomicMax(",
+        "atomicExchange(",
+        "atomicAnd(",
+        "atomicOr(",
+        "atomicXor(",
+    };
+    for (expected_tokens) |tok| {
+        try expect(indexOf(u8, wgsl, tok) != null);
+    }
+    try expect(indexOf(u8, wgsl, "/*?") == null);
 }
 
 test "duplicate OpName on two OpFunctionParameters disambiguates signature instead of redeclaring" {

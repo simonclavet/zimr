@@ -9,7 +9,7 @@ const _f32 = zm._f32;
 const _usize = zm._usize;
 const c = z.colors;
 
-const explosion_png = @embedFile("explosion.png");
+const explosion_png: []const u8 = @import("assets").explosion.bytes();
 const frames_per_line: u32 = 5;
 const num_lines: u32 = 5;
 

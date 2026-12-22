@@ -75,7 +75,7 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     defer seq.deinit();
     const step_frames: u32 = (sample_rate * _u32(step_ms)) / 1000;
     // The wave lasts the whole bar - eight steps - so that, looped, its last step is as long as the others.
-    seq.length_frames = steps_per_loop * step_frames;
+    seq.length_frames = _u32(steps_per_loop) * step_frames;
     try seq.add(kick, 0 * step_frames);
     try seq.add(kick, 4 * step_frames);
     try seq.add(snare, 2 * step_frames);

@@ -22,14 +22,15 @@
 //!
 //! Run folders are files by path, which a page does not have: in a web build the list is left out. What a page shows
 //! instead - and the native lab, while no run is shown - is the night's DynaFlow+ policy (robotgpu_plan.md 4.9): its
-//! player's file in the page's own asset table (`geno_policy_control`, `robot_dynaflow_trainer.Player`), Geno tracking
-//! the dance with it as its run's judge played it (`robot_lab.ChunkShow`), the hand pulling as ever - and in the panel
-//! what its decisions cost on the device it runs on. Or generating free, from noise and no site, as the judge's G2
-//! plays it ("new noise" draws another); or getting up from a limp fall, as the judge's get-up probe plays it - the
-//! control best (Dec 21, the night's policies judged from 32 limp falls each: the control 22 stood, the get-up
-//! policy 7), the get-up policy (`geno_policy_getup`) the other choice in any mode; and pushed by a button - the
-//! trainer's push, 0.5 to 6 m/s along the floor, away from the camera or in a direction drawn at random - to watch him
-//! take it. Tracking, a fall ends nothing while "get up when down" is on (`lab.ChunkShow.Episodes.rises`): down, he
+//! player's file in the page's own asset table (`geno_policy_one`, `robot_dynaflow_trainer.Player`), and Geno DOES AS
+//! HE IS TOLD (`ChunkMode.steer`, robotgpu_plan.md 4.11): he goes where W A S D, a controller's left stick or a thumb
+//! on the glass sends him, dances while nobody does and "dance" is ticked, and gets up by himself, from noise and the
+//! order alone. Or he tracks the dance as his run's judge played him (`robot_lab.ChunkShow`), the hand pulling as ever
+//! - and in the panel what his decisions cost on the device they run on. Or he plays free, from noise and no site, as
+//! the judge's G2 plays it ("new noise" draws another); or gets up from a limp fall, as the judge's get-up probe plays
+//! it - the fifteenth night's control (`geno_policy_control`) the other choice in these; and is pushed by a button -
+//! the trainer's push, 0.5 to 6 m/s along the floor, away from the camera or in a direction drawn at random - to watch
+//! him take it. Tracking, a fall ends nothing while "get up when down" is on (`lab.ChunkShow.Episodes.rises`): down, he
 //! plays free until he has been up a second, then his reference is placed on him and he dances on.
 
 const std = @import("std");
@@ -95,8 +96,8 @@ const log = std.log.scoped(.lab);
 const dance_zclip = @import("assets").geno_dance.bytes();
 /// The night's DynaFlow+ control as a page plays it (robotgpu_plan.md 4.9, the asset table's `geno_policy_control`).
 const geno_policy_control: []const u8 = @import("assets").geno_policy_control.bytes();
-/// The night's DynaFlow+ get-up policy as a page plays it (the asset table's `geno_policy_getup`).
-const geno_policy_getup: []const u8 = @import("assets").geno_policy_getup.bytes();
+/// The sixteenth night's policy, told what to do, as a page plays it (the asset table's `geno_policy_one`).
+const geno_policy_one: []const u8 = @import("assets").geno_policy_one.bytes();
 /// THE KIT AT THE LAB's SIZES, native only (`build.zig`'s `configureGenoLab`, `src/gpu/zn_mlp_sizes_lab.zig`): a run's
 /// kept flow laid on the lab's own device to sample the shown character's get-ups (`LabGetUps`). A page has no run
 /// folders, so it has neither.
@@ -526,13 +527,20 @@ fn readRunWatch(
 /// WHAT THE DYNAFLOW+ SHOW PLAYS (robotgpu_plan.md 4.9, PH3): the dance tracked, every site given at the judge's
 /// t0 and steps (`Player.trackingSettings`); or free, from noise with no site given, in the judge's generation's
 /// steps (`Player.generationSettings`, G2's own).
+///
+/// Or he OBEYS (`steer`; robotgpu_plan.md v9's 4.11): from noise on his user's order alone (`lab.ChunkShow.Wish`) -
+/// where the keys, a controller's left stick or a thumb on the glass send him (`askedVelocity`), dancing while nobody
+/// sends him anywhere and the box is ticked - whatever happens to him: shoved, he goes on; down, he gets up first. For
+/// a policy that reads orders.
 const ChunkMode = enum {
+    steer,
     track,
     free,
     get_up,
 
     fn label(mode: ChunkMode) []const u8 {
         return switch (mode) {
+            .steer => "doing as he is told",
             .track => "tracking the dance",
             .free => "free, from noise",
             .get_up => "up from a limp fall",
@@ -540,23 +548,36 @@ const ChunkMode = enum {
     }
 };
 
-/// WHICH OF THE NIGHT's POLICIES PLAYS (robotgpu_plan.md 4.9's P2): the control (N15-1, the night's best generation)
-/// or the get-up policy (N15-3, trained on the get-up database), each from its player's file in the asset table.
+/// HOW FAST HE IS SENT, in m/s: by a key, at a walk, or with Shift at a run - a stick or a thumb pushed all the way.
+const walk_speed: f32 = 1.2;
+const run_speed: f32 = 2.8;
+
+/// A THUMB ON THE GLASS AS A STICK (`thumbStick`): put down in the screen's lower left, off the panel, where it went
+/// down is the stick's middle until it lifts.
+const Thumb = struct {
+    middle: Vec2,
+    /// The stick's reach on this screen, in pixels: this share of its shorter side.
+    const reach_share: f32 = 0.16;
+};
+
+/// WHICH OF THE NIGHTS' POLICIES PLAYS (robotgpu_plan.md 4.9's P2), each from its player's file in the asset table: the
+/// one policy (the sixteenth night's, 4.11), which does as it is told; or the fifteenth night's control (N15-1), which
+/// tracks the dance and plays free, and was never told or shoved in training.
 const PolicyChoice = enum {
+    one,
     control,
-    get_up,
 
     fn label(choice: PolicyChoice) []const u8 {
         return switch (choice) {
+            .one => "N16",
             .control => "N15-1",
-            .get_up => "N15-3 get-up",
         };
     }
 
     fn fileBytes(choice: PolicyChoice) []const u8 {
         return switch (choice) {
+            .one => geno_policy_one,
             .control => geno_policy_control,
-            .get_up => geno_policy_getup,
         };
     }
 };
@@ -1317,6 +1338,13 @@ const State = struct {
     /// What the show plays (`ChunkMode`), and the seed its noises are drawn from - another one each "new noise".
     chunk_mode: ChunkMode,
     chunk_seed: u32,
+    /// WHILE HE OBEYS (`ChunkMode.steer`): whether he dances while nobody sends him anywhere; the thumb that sends him,
+    /// while one is down (`Thumb`); how much of the noise he moves from - less is steadier, more is freer - and how
+    /// many looks he takes before he plays: one, as he rehearsed, is the steadiest.
+    dances: bool,
+    thumb: ?Thumb,
+    noise_share: f32,
+    looks: u32,
     /// Whether tracking gets up after a fall (`lab.ChunkShow.Episodes.rises`) rather than ending its episode there.
     rises_when_down: bool,
     /// THE PUSH (this file's head, `pushShownCharacter`): its speed in m/s, whether its direction is drawn at random
@@ -1839,7 +1867,8 @@ fn drawNewRunWindow(s: *State, u: ui.Ui, io: Io) void {
 fn chunkSettings(s: *const State) dynaflow_learner.ActorSettings {
     const player: *const dynaflow_trainer.Player = s.players.getPtrConst(s.policy);
     var settings: dynaflow_learner.ActorSettings = switch (s.chunk_mode) {
-        .track => player.trackingSettings(),
+        // Obeying, the show itself makes them its own (`lab.ChunkShow.obey`): from noise, on the user's order.
+        .steer, .track => player.trackingSettings(),
         .free, .get_up => player.generationSettings(dynaflow.no_site),
     };
     settings.seed = s.chunk_seed;
@@ -1885,7 +1914,9 @@ fn startChunkShow(s: *State) !void {
     const tracking_episodes: lab.ChunkShow.Episodes = if (s.rises_when_down) .rises else .judged;
     const tracked_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = tracking_episodes };
     const free_dance: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .judged };
+    const obeying: ShowStart = .{ .clip = &s.clip, .frame = 1, .episodes = .ordered };
     const started: ShowStart = switch (s.chunk_mode) {
+        .steer => obeying,
         .track => tracked_dance,
         .free => free_dance,
         .get_up => try limpFallStart(s, arena, player, base),
@@ -1999,13 +2030,17 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
     for (std.enums.values(PolicyChoice)) |choice| {
         s.players.set(choice, try dynaflow_trainer.Player.read(gpa, choice.fileBytes()));
     }
-    s.policy = .control;
+    s.policy = .one;
     s.chunk_arena = try gpa.create(ArenaAllocator);
     s.chunk_arena.* = ArenaAllocator.init(gpa);
     s.chunk_show = null;
     s.chunk_timing = .{};
-    s.chunk_mode = .track;
+    s.chunk_mode = .steer;
     s.chunk_seed = (dynaflow_learner.ActorSettings{}).seed;
+    s.dances = false;
+    s.thumb = null;
+    s.noise_share = (dynaflow_learner.Rehearsal{}).one_step_noise;
+    s.looks = 1;
     s.rises_when_down = true;
     s.push_speed = 2;
     s.push_at_random = false;
@@ -2283,7 +2318,13 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
         return;
     }
     u.text("{s}, {s}", .{ s.policy.label(), s.chunk_mode.label() });
-    // The mode, then the policy - the control the better at getting up too - and another noise.
+    // The mode, then the policy and another noise. A policy that reads no orders cannot be told anything.
+    if (s.players.getPtrConst(s.policy).readsOrders()) {
+        if (u.button("steer", .{})) {
+            restartChunkShow(s, .steer, s.policy, false);
+        }
+        u.sameLine(.{});
+    }
     if (u.button("track", .{})) {
         restartChunkShow(s, .track, s.policy, false);
     }
@@ -2295,16 +2336,24 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     if (u.button("get up", .{})) {
         restartChunkShow(s, .get_up, s.policy, false);
     }
-    if (u.button("N15-1", .{})) {
-        restartChunkShow(s, s.chunk_mode, .control, false);
+    if (u.button("N16", .{})) {
+        restartChunkShow(s, .steer, .one, false);
     }
     u.sameLine(.{});
-    if (u.button("N15-3", .{})) {
-        restartChunkShow(s, s.chunk_mode, .get_up, false);
+    if (u.button("N15-1", .{})) {
+        const mode: ChunkMode = if (s.chunk_mode == .steer) .track else s.chunk_mode;
+        restartChunkShow(s, mode, .control, false);
     }
     u.sameLine(.{});
     if (u.button("new noise", .{})) {
         restartChunkShow(s, s.chunk_mode, s.policy, true);
+    }
+    if (s.chunk_mode == .steer) {
+        _ = u.checkbox("dance", &s.dances);
+        _ = u.slider("noise", &s.noise_share, .{ .min = 0, .max = 1.2 });
+        _ = u.slider("looks", &s.looks, .{ .min = 1, .max = _f32(dynaflow_trainer.generation_sampler_steps) });
+        u.text("go: W A S D (Shift runs), a left stick,", .{});
+        u.text("or a thumb from the lower left", .{});
     }
     // The push: its speed, its direction, and the button - given after the panel, once the camera is known.
     // From a nudge to a shove to the floor: tracking, the control stays up at 3 m/s (Dec 21); the training's pushes
@@ -2327,7 +2376,7 @@ fn drawChunkShowLines(s: *State, u: ui.Ui) void {
     }
     const show: *const lab.ChunkShow = if (s.chunk_show) |*started| started else return;
     if (show.is_rising) {
-        u.text("down: getting up (free)", .{});
+        u.text("down: getting up", .{});
     }
     if (show.given_up > 0) {
         u.text("stuck down 20 s, restarted: {d}", .{show.given_up});
@@ -2458,10 +2507,82 @@ fn drawPanel(s: *State, f: *z.Frame) PanelCapture {
     return .{ .pointer = pointer_captured, .keyboard = u.wantCaptureKeyboard() };
 }
 
+/// THE THUMB's STICK (`Thumb`), across the screen and up it, each from -1 to 1: put down in the lower left with the
+/// panel not under it, held until it lifts. Zero with none down.
+fn thumbStick(s: *State, f: *z.Frame, panel_has_pointer: bool) Vec2 {
+    const no_stick: Vec2 = .{ 0, 0 };
+    const width: f32 = @max(f.window.widthf(), 1);
+    const height: f32 = @max(f.window.heightf(), 1);
+    const is_down: bool = z.getTouchPointCount(f.input) == 1;
+    if (!is_down) {
+        s.thumb = null;
+        return no_stick;
+    }
+    const at: Vec2 = z.getTouchPosition(f.input, 0);
+    if (s.thumb == null) {
+        const just_down: bool = z.isMouseButtonPressed(f.input, .left);
+        const in_the_corner: bool = at[0] < 0.45 * width and at[1] > 0.55 * height;
+        if (!just_down or !in_the_corner or panel_has_pointer) {
+            return no_stick;
+        }
+        s.thumb = .{ .middle = at };
+    }
+    const middle: Vec2 = s.thumb.?.middle;
+    const reach: f32 = Thumb.reach_share * @min(width, height);
+    const stick: Vec2 = .{ (at[0] - middle[0]) / reach, (middle[1] - at[1]) / reach };
+    const pushed_by: f32 = @sqrt(stick[0] * stick[0] + stick[1] * stick[1]);
+    const all_the_way: f32 = @max(pushed_by, 1);
+    return .{ stick[0] / all_the_way, stick[1] / all_the_way };
+}
+
+/// WHERE HIS USER SENDS HIM (`ChunkMode.steer`): a velocity along the robot's floor, in m/s, the camera's way - up is
+/// away from it. The keys W A S D or the arrows, at a walk, with Shift at a run; else a controller's left stick; else
+/// a thumb's (`thumbStick`): all the way is a run. Zero, nobody sends him.
+fn askedVelocity(
+    s: *State,
+    f: *z.Frame,
+    camera: Camera3D,
+    panel: PanelCapture,
+) Vec {
+    const input = f.input;
+    var stick: Vec2 = .{ 0, 0 };
+    if (!panel.keyboard) {
+        const right: bool = z.isKeyDown(input, .d) or z.isKeyDown(input, .right);
+        const left: bool = z.isKeyDown(input, .a) or z.isKeyDown(input, .left);
+        const away: bool = z.isKeyDown(input, .w) or z.isKeyDown(input, .up);
+        const near: bool = z.isKeyDown(input, .s) or z.isKeyDown(input, .down);
+        stick = .{ _f32(@intFromBool(right)) - _f32(@intFromBool(left)), _f32(@intFromBool(away)) -
+            _f32(@intFromBool(near)) };
+    }
+    const by_key: bool = stick[0] != 0 or stick[1] != 0;
+    if (by_key) {
+        const runs: bool = z.isKeyDown(input, .left_shift) or z.isKeyDown(input, .right_shift);
+        const speed_share: f32 = if (runs) 1 else walk_speed / run_speed;
+        const pushed_by: f32 = @sqrt(stick[0] * stick[0] + stick[1] * stick[1]);
+        stick = .{ speed_share * stick[0] / pushed_by, speed_share * stick[1] / pushed_by };
+    } else if (z.isGamepadAvailable(input, 0)) {
+        // A stick at rest is never quite at zero.
+        const rest: f32 = 0.15;
+        const across: f32 = z.getGamepadAxisMovement(input, 0, .left_x);
+        const up: f32 = -z.getGamepadAxisMovement(input, 0, .left_y);
+        const is_pushed: bool = across * across + up * up > rest * rest;
+        stick = if (is_pushed) .{ across, up } else .{ 0, 0 };
+    }
+    const thumb: Vec2 = thumbStick(s, f, panel.pointer);
+    if (s.thumb != null) {
+        stick = thumb;
+    }
+    const sight: Vec = zUpOf(camera.target - camera.position);
+    const away_on_floor: Vec = normalize3(vec(sight[0], sight[1], 0));
+    const right_on_floor: Vec = vec(away_on_floor[1], -away_on_floor[0], 0);
+    return (right_on_floor * splat(stick[0]) + away_on_floor * splat(stick[1])) * splat(run_speed);
+}
+
 /// THE HAND, each frame before the camera moves (`Hold`): a press of the pointer on the character - one finger, the
-/// panel not under it - takes hold of the body under it, measuring the point's mass there (`rbt.pointMass`); while
-/// held, the pointer's ray through the hand's plane is the pull's target, given to the show's fleet
-/// (`robot_track.Fleet.pulls`), which pulls at every physics step; the pointer up or a second finger down lets go.
+/// panel not under it - takes hold of the body under it, measuring the point's mass there (`lab.grabbedPointMass`,
+/// which leaves him whole for his next decision); while held, the pointer's ray through the hand's plane is the pull's
+/// target, given to the show's fleet (`robot_track.Fleet.pulls`), which pulls at every physics step; the pointer up or
+/// a second finger down lets go.
 /// `camera` is the one the frame's picture was drawn with, the pointer's ray its own.
 fn updateHold(s: *State, f: *z.Frame, camera: Camera3D, panel_has_pointer: bool) void {
     const fleet: *track.Fleet = shownFleet(s) orelse {
@@ -2494,7 +2615,7 @@ fn updateHold(s: *State, f: *z.Frame, camera: Camera3D, panel_has_pointer: bool)
     const pick: Pick = pickCharacter(model, data, ray) orelse return;
     const body_rotation: Quat = data.body_orientations[pick.body];
     const point_local: Vec = rotate(conjugate(body_rotation), pick.point - data.body_positions[pick.body]);
-    const point_mass: f32 = rbt.pointMass(model, data, pick.body, pick.point, s.hold_jacobian, s.hold_column);
+    const point_mass: f32 = lab.grabbedPointMass(model, data, pick.body, pick.point, s.hold_jacobian, s.hold_column);
     // The hand's plane faces the camera: its normal the camera's line of sight, in the robot's world.
     const line_of_sight: Vec = normalize3(zUpOf(camera.target - camera.position));
     const hold: Hold = .{
@@ -2559,11 +2680,25 @@ fn update(f: *z.Frame, s: *State) void {
     }
     // The hand, before the camera (`updateHold`): a press on the character is the hand's, anywhere else the camera's.
     const camera_before: Camera3D = s.cam.camera(s.orbit_options);
+    // What he is told, for his next decision, where he obeys.
+    if (s.chunk_mode == .steer) {
+        if (s.chunk_show) |*show| {
+            show.wish = .{
+                .velocity = askedVelocity(s, f, camera_before, panel),
+                .dances = s.dances,
+                .noise_share = s.noise_share,
+                .steps = s.looks,
+            };
+        }
+    } else {
+        s.thumb = null;
+    }
+    const thumb_has_pointer: bool = s.thumb != null;
     if (s.push_asked) {
         s.push_asked = false;
         pushShownCharacter(s, camera_before);
     }
-    updateHold(s, f, camera_before, panel.pointer);
+    updateHold(s, f, camera_before, panel.pointer or thumb_has_pointer);
     // The camera follows the character, whom the dance carries around the room: it orbits his root, eased toward it
     // (`CameraFollow`) - but stays put while a hand holds him, so the hand's plane stays where the pointer sees it.
     const drawn_character: ?*const rbt.Data = drawnCharacter(s);
@@ -2575,7 +2710,7 @@ fn update(f: *z.Frame, s: *State) void {
             s.cam.target += (root_drawn - s.cam.target) * splat(eased_share);
         }
     }
-    const camera_blocked: bool = panel.pointer or s.hold != null;
+    const camera_blocked: bool = panel.pointer or thumb_has_pointer or s.hold != null;
     const cam: Camera3D = s.cam.update(f, camera_blocked, s.orbit_options);
     z.beginMode3D(gl, cam);
     z.drawGrid(gl, 20, 0.5);

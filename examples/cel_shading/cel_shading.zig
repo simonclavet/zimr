@@ -49,7 +49,8 @@ const gbuffer_vs_wgsl = @embedFile("gbuffer_vs.wgsl");
 const cel_fs_wgsl = @embedFile("cel_fs.wgsl");
 const outline_hull_vs_wgsl = @embedFile("outline_hull_vs.wgsl");
 const depth_fs_wgsl = @embedFile("depth_fs.wgsl");
-const bunny_obj = @embedFile("bunny.obj");
+/// The Stanford bunny (the asset table's `bunny`).
+const bunny_obj: []const u8 = @import("assets").bunny.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const ToonVsUbo = @FieldType(toon_vs.Io, "u");

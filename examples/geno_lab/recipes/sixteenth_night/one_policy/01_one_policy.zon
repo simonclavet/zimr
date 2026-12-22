@@ -1,0 +1,141 @@
+// THE SIXTEENTH NIGHT AS SIMON SET IT (Dec 21; robotgpu_plan.md v9, 4.11) - ONE RUN, ONE POLICY: "The goal now is to
+// train tonight one very powerfull dynaflow+ model that can both get up from falls, resist perturbations, dance
+// randomly when we toggle a checkbox, and walk in a desired direction when we use wasd or left stick on a controler."
+// The fifteenth night's control (N15-1) with what each of the four needs:
+//   TOLD WHAT TO DO   the condition's order (`dynaflow.Order`): a style - dance, travel, rise, floor - and the path of
+//                     the next second, each frame's own read off its clip; half the windows see no site at all, as at
+//                     play
+//   WALK AND RUN      walking and running with turns, a walk that stops and starts over, and ten seconds of standing
+//                     still - what he does whenever nobody sends him anywhere (LAFAN1's walk1, walk2, run1, run2 and
+//                     the first rest of sprint1)
+//   DANCE             two takes that never touch the floor (dance2, subjects 3 and 5) beside the minute's
+//   GET UP            three fall-and-get-up takes, and a fifth of the episodes begun on a body fallen limp in Geno's
+//                     own physics, each under the get-up whose pose is nearest its own
+//   TAKE A SHOVE      a push every 3 s on average, 0.5 m/s at first and up to 5 as they are borne; the reference then
+//                     is pushed too (`push_absorb_seconds`): he is held to a stumble, not to the spot he was shoved off
+// and with what the day's tests found missing, whatever he is asked:
+//   LEFT TO HIMSELF   half the episodes begun not on a clip but on the body another episode left, under the clip's
+//                     nearest moment (`carry_on`)
+//   ACTING AS PLAYED  45 of 100 characters act a window through the player's own sampler, told only what a player tells
+//                     (`rehearsal`): two in three in ONE look from a quarter of the noise - how he is steered and
+//                     shoved - the third in five looks from all of it - how he dances most variously, and gets up
+// A wider policy (1,024), its forward now on every thread. Judged as he is played: dancing free on the order alone,
+// shoved, rising, steered round four turns and a stop at a walk and at a run - and as a tracker. A policy kept at every
+// judgement.
+// THE BARS (written before the run), at the last judgement, of 32 (16 steered). In one look from a quarter of the
+// noise, but the rises, which are played in five from all of it:
+//   dance     28 or more never fall in 20 s - and in five looks, half (N15-1, unordered: 11), over 0.05 or more of the
+//             clips' poses (N15-1, unordered: 0.156)
+//   shoved    half or more stay up under 3 m/s while dancing (N15-1, in five looks: 0)
+//   rise      28 or more from lying and from limp falls (N15-1: 29 and 22)
+//   steer     at a walk, 12 of 16 or more never fall in 15 s, at 0.8 m/s or more the way they are sent, facing within
+//             30 degrees of it
+.{
+    .task = .{
+        .motion = .one_minute,
+        .variants = .{ .mirrored = true },
+        // Each clip has as many characters as another, whatever its length: a skill's share of the night is how many
+        // entries it has here - travel 6, dance 4, the floor 3, beside the minute's walk, run, dance and get-up.
+        .getup_database = .{
+            .folder = "../../lafan",
+            // Eighteen minutes, the most useful of each: the day's test on sixteen entries visited each too seldom.
+            .takes = .{
+                .{ .name = "walk1_subject1", .first = 120, .count = 3600 },
+                .{ .name = "walk1_subject1", .first = 4800, .count = 3000 },
+                .{ .name = "walk2_subject3", .first = 345, .count = 2240 },
+                .{ .name = "sprint1_subject4", .first = 3240, .count = 680 },
+                .{ .name = "run1_subject5", .first = 120, .count = 5400 },
+                .{ .name = "run2_subject1", .first = 120, .count = 5400 },
+                .{ .name = "dance2_subject3", .first = 120, .count = 6700 },
+                .{ .name = "dance2_subject3", .first = 6820, .count = 6660 },
+                .{ .name = "dance2_subject5", .first = 120, .count = 6700 },
+                .{ .name = "dance2_subject5", .first = 6820, .count = 6660 },
+                .{ .name = "fallAndGetUp1_subject5", .first = 240, .count = 5400 },
+                .{ .name = "fallAndGetUp2_subject2", .first = 1320, .count = 5400 },
+                .{ .name = "fallAndGetUp3_subject1", .first = 160, .count = 5813 },
+            },
+            .tracked = true,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                // The reference takes each push too, absorbed over a third of a second; an episode ends half a metre
+                // off it, as N15-1's.
+                .push_absorb_seconds = 0.35,
+                .deviation_end = 0.5,
+                .carry_on = .{ .share = 0.5 },
+                .rehearsal = .{ .share = 0.45, .one_step_share = 0.67 },
+                .play_steps = 1,
+                .rise_steps = 5,
+                // The day's runs ended every 2 s off a reference he does not see, on his feet: no failure of a push.
+                .brake_counts_falls = true,
+                .fallen_poses = 256,
+                .judge_generation = true,
+                .generation_rollouts = 32,
+                .getup_rollouts = 32,
+                .getup_fall_rollouts = 32,
+                .steering_rollouts = 16,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{
+                    // A third of the windows tracking's flow times, two thirds the whole range: N15-1's tracking was
+                    // learned by its first hour, its generation still short at its third.
+                    .time_draw = .{ .tracking_share = .{ .share = 0.35 } },
+                    .mask_draw = .{ .none_given = 0.5, .every_given = 0.15 },
+                    .order_draw = .{ .enabled = true, .style = 0.8, .path = 0.5 },
+                },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            .characters = 256,
+            .physics = .cpu_fleet,
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // The fall's leash from the standing frames: the floor takes lie for minutes.
+            .metres_from = .standing_frames,
+            .collect = 32,
+            .rows = 1024,
+            .policy_hidden = 1024,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            .pushes = .{
+                .rate_per_second = 0.33,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                // Two hours: in the day's test, over nine minutes, the brake held the top at 4.1 m/s by itself.
+                .full_hours = 2,
+                // Watched as long as a shove takes to put a body down, not the brake's own 2 s: he drifts off his
+                // reference about every 2 s, and a push then says nothing (`brake_counts_falls`).
+                .brake = .{ .come_back_bar = 0.6, .watch_seconds = 1.2 },
+            },
+            .blends = .{},
+            .fallen_starts = .{ .share = 0.2 },
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 12.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 1440 },
+        // The recovery probe, while tracking: a nudge, a push that needs a step, then two harder.
+        .probe = .{},
+    },
+}

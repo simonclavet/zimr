@@ -21,9 +21,9 @@
         // helmet_sw's corner.
         .{ .name = "helmet_proxy", .mesh = "assets/models/damaged_helmet/damaged_helmet.glb", .grid = 16, .texture_edge = 64 },
         // shadowmap_sw's corner, and its native check (`zig build shadowmap-sw-verify`).
-        .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
+        .{ .name = "bunny_proxy", .mesh = "assets/models/bunny/bunny.obj", .grid = 10, .texture_edge = 2 },
         // The cel-shaded look's native check (`zig build cel-shading-verify`): finer, so the bands have surface.
-        .{ .name = "cel_bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 14, .texture_edge = 2 },
+        .{ .name = "cel_bunny_proxy", .mesh = "assets/models/bunny/bunny.obj", .grid = 14, .texture_edge = 2 },
     },
     // A take (tools/bake_take.zig, ZTAKE001): a capture's window, `count` frames from `first` (0: to the end) - its
     // skeleton as text and its frames as the very floats `codecs.bvh.parse` makes of the capture's text, loaded by
@@ -77,11 +77,52 @@
     .files = .{
         // The helmet as Khronos publishes it, its maps at 2048: what asset_costs measures the bake against.
         .{ .name = "damaged_helmet_source", .path = "assets/models/damaged_helmet/damaged_helmet.glb" },
+        // The two fonts and the two sounds every app can embed: build.zig gives each to every page as a module of its
+        // row's name (`shared_file_rows`), so a page lists none of them. The sounds stay under src/, where codecs' own
+        // tests embed them.
+        .{ .name = "atkinson_mono_ttf", .path = "assets/fonts/atkinson_mono.ttf" },
+        .{ .name = "roboto_mono_ttf", .path = "assets/fonts/roboto_mono.ttf" },
+        .{ .name = "sample_ogg", .path = "src/assets/sample.ogg" },
+        .{ .name = "test_sine_wav", .path = "src/assets/test_sine.wav" },
+        // The Stanford bunny (bun_zipper), drawn whole by five pages (assets/models/bunny/README.md).
+        .{ .name = "bunny", .path = "assets/models/bunny/bunny.obj" },
+        // The pictures the examples show: their authors and licences are in assets/textures/README.md.
+        .{ .name = "cyberpunk_street_background", .path = "assets/textures/cyberpunk_street_background.png" },
+        .{ .name = "cyberpunk_street_midground", .path = "assets/textures/cyberpunk_street_midground.png" },
+        .{ .name = "cyberpunk_street_foreground", .path = "assets/textures/cyberpunk_street_foreground.png" },
+        .{ .name = "fudesumi", .path = "assets/textures/fudesumi.png" },
+        .{ .name = "raybunny", .path = "assets/textures/raybunny.png" },
+        .{ .name = "smiley", .path = "assets/textures/smiley.png" },
+        .{ .name = "alagard", .path = "assets/textures/alagard.png" },
+        .{ .name = "booth", .path = "assets/textures/booth.png" },
+        .{ .name = "button", .path = "assets/textures/button.png" },
+        .{ .name = "cat", .path = "assets/textures/cat.png" },
+        .{ .name = "explosion", .path = "assets/textures/explosion.png" },
+        .{ .name = "jupiter_crash", .path = "assets/textures/jupiter_crash.png" },
+        .{ .name = "mecha", .path = "assets/textures/mecha.png" },
+        .{ .name = "parrots", .path = "assets/textures/parrots.png" },
+        .{ .name = "patterns", .path = "assets/textures/patterns.png" },
+        .{ .name = "raylib_logo", .path = "assets/textures/raylib_logo.png" },
+        .{ .name = "scarfy", .path = "assets/textures/scarfy.png" },
+        .{ .name = "scarfy_run", .path = "assets/textures/scarfy_run.gif" },
+        .{ .name = "tiles_diffuse", .path = "assets/textures/tiles_diffuse.png" },
+        .{ .name = "tiles_normal", .path = "assets/textures/tiles_normal.png" },
+        // raylib's rigged character and his sword (assets/models/greenman/README.md).
+        .{ .name = "greenman", .path = "assets/models/greenman/greenman.glb" },
+        .{ .name = "greenman_sword", .path = "assets/models/greenman/greenman_sword.glb" },
+        // goban's board and its stones, and what the go page cheers with.
+        .{ .name = "goban_wood", .path = "assets/textures/goban/wood.png" },
+        .{ .name = "goban_black_stone", .path = "assets/textures/goban/black_stone.png" },
+        .{ .name = "goban_white_stone", .path = "assets/textures/goban/white_stone.png" },
+        .{ .name = "cheering_and_clapping", .path = "assets/audio/cheering_and_clapping.ogg" },
         // The fifteenth night's DynaFlow+ control (N15-1, round 4245) as a page plays it: its player's file
         // (`robot_dynaflow_trainer.Player`, written by `geno_trainer --judge-saved --player`) - the slow average alone,
         // f32 as trained, 5.0 MB; what geno_lab plays on a phone (robotgpu_plan.md 4.9).
         .{ .name = "geno_policy_control", .path = "assets/policies/geno_policy_control.znet" },
-        // The fifteenth night's get-up policy (N15-3, round 4346), its player's file likewise: geno_lab's get-up.
+        // The sixteenth night's one policy (robotgpu_plan.md 4.11), its player's file likewise: told what to do - walk
+        // there, dance - and getting up by itself; geno_lab's first.
+        .{ .name = "geno_policy_one", .path = "assets/policies/geno_policy_one.znet" },
+        // The fifteenth night's get-up policy (N15-3, round 4346), its player's file likewise; no page plays it now.
         .{ .name = "geno_policy_getup", .path = "assets/policies/geno_policy_getup.znet" },
         // Geno's stance, the T-pose the retargets start from (a single frame of BVH).
         .{ .name = "geno_stance", .path = "assets/characters/geno/geno_stance.bvh" },
@@ -138,5 +179,16 @@
         // The running and the first dance as their text, for Geno's joint ranges (`robot_geno.measureRanges`).
         .{ .name = "run_bvh", .path = "assets/mocap/lafan1/run1_subject2.bvh" },
         .{ .name = "dance1_bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
+    },
+    // A folder of files read together, each as it is: `assets.<row>.files()` gives every file of the folder that ends in
+    // `extension`, in the order of their names. A file put there is in the next build.
+    .folders = .{
+        // What the go page shows at a new level: 85 photographs (assets/textures/cats/README.md).
+        .{ .name = "cats", .path = "assets/textures/cats", .extension = ".jpg" },
+        // goban's sounds, five takes of each (assets/audio/goban/README.md): a stone placed, and stones taken.
+        .{ .name = "goban_moves", .path = "assets/audio/goban/moves", .extension = ".ogg" },
+        .{ .name = "goban_captures", .path = "assets/audio/goban/captures", .extension = ".ogg" },
+        // The KUKA LBR iiwa's visual meshes, one a link, in the links' order (robot_3d).
+        .{ .name = "kuka_links", .path = "assets/robots/kuka", .extension = ".obj" },
     },
 }

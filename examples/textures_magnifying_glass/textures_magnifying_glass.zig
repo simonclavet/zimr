@@ -14,8 +14,8 @@ const Color = zm.Color;
 const c = Color;
 const Vec2 = zm.Vec2;
 
-const parrots_png = @embedFile("parrots.png");
-const bunny_png = @embedFile("raybunny.png");
+const parrots_png: []const u8 = @import("assets").parrots.bytes();
+const bunny_png: []const u8 = @import("assets").raybunny.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const glass: f32 = 256; // magnifier size
 

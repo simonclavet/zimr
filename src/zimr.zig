@@ -320,6 +320,13 @@ pub const getRayCollisionBox = @import("draw3d.zig").getRayCollisionBox;
 pub const getRayCollisionTriangle = @import("draw3d.zig").getRayCollisionTriangle;
 pub const getRayCollisionQuad = @import("draw3d.zig").getRayCollisionQuad;
 pub const getRayCollisionMesh = @import("draw3d.zig").getRayCollisionMesh;
+/// Embree-class spatial acceleration library (BVH2, QBVH8, LOW/MEDIUM/HIGH/REFIT, TLAS/BLAS, watertight math).
+pub const bvtree = @import("bvtree");
+/// First-class `BVTree` spatial acceleration handle (`z.BVTree`) for O(log N) watertight picking & ray tracing.
+pub const BVTree = bvtree.BVTree;
+pub const trianglesFromMesh = @import("draw3d.zig").trianglesFromMesh;
+pub const loadTrianglesFromBytes = @import("draw3d.zig").loadTrianglesFromBytes;
+pub const getRayCollisionMeshBvTree = @import("draw3d.zig").getRayCollisionMeshBvTree;
 pub const checkCollisionSpheres = @import("draw3d.zig").checkCollisionSpheres;
 pub const checkCollisionBoxes = @import("draw3d.zig").checkCollisionBoxes;
 pub const checkCollisionBoxSphere = @import("draw3d.zig").checkCollisionBoxSphere;

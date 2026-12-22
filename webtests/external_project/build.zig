@@ -30,9 +30,9 @@ pub fn build(b: *std.Build) void {
     basic.module.addImport("shared", shared);
     basic.module.addAnonymousImport("hello.txt", .{ .root_source_file = b.path("assets/hello.txt") });
     basic.module.addAnonymousImport("bunny.obj", .{
-        .root_source_file = project.zimrPath("examples/shadowmap/bunny.obj"),
+        .root_source_file = project.zimrPath("assets/models/bunny/bunny.obj"),
     });
-    project.bakeMesh(basic.module, project.zimrPath("examples/shadowmap/bunny.obj"), "bunny_proxy", 10, 2);
+    project.bakeMesh(basic.module, project.zimrPath("assets/models/bunny/bunny.obj"), "bunny_proxy", 10, 2);
 
     const shaded: zimr.Project.AppBuild = project.addApp(.{
         .name = "shaded",

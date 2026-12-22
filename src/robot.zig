@@ -14254,6 +14254,9 @@ pub const DrawPurpose = enum(u32) {
     /// Whether an episode's falls are offered live get-ups (the lab's `LiveGetUps.serve_share`), at the episode's
     /// number: the episodes left out keep the ways' rule's rises, a run's own control.
     live_getup_share,
+    /// Whether an episode begins on a body another left, and which (robot_track's `CarryOn`), at the episode's number.
+    start_carried,
+    start_left_body,
 };
 
 /// One word scrambled - the PCG family's output permutation (O'Neill 2014): integer multiplies, xors and shifts, which

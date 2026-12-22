@@ -335,11 +335,6 @@ pub const descriptions = [_]Entry{
             "`zig build dag-png`.",
     },
     .{
-        .path = "tools/dag_font.ttf",
-        .text = "RobotoMono copy embedded by dag_png.zig for on-image labels (kept beside the " ++
-            "tool so @embedFile can reach it).",
-    },
-    .{
         .path = "scripts/refresh_upstream_index.py",
         .text = "Refreshes scripts/data/upstream_index.json — the raylib upstream example index " ++
             "used to track port coverage.",
@@ -394,15 +389,14 @@ pub const descriptions = [_]Entry{
     },
     .{
         .path = "src/assets/sample.ogg",
-        .text = "Ogg fixture EMBEDDED BY src/codecs.zig via a relative `@embedFile`. " ++
-            "Byte-identical to assets/sample.ogg and NOT redundant: `@embedFile` resolves " ++
-            "relative to the importing file, so codecs cannot reach the repo-root copy. " ++
+        .text = "The one Ogg sample: EMBEDDED BY src/codecs.zig via a relative `@embedFile`, which " ++
+            "cannot leave src/, and by build.zig's `sample_ogg` module for the pages. " ++
             "Deleting this breaks `zig build test` while `zig build tripwires` stays green.",
     },
     .{
         .path = "src/assets/test_sine.wav",
-        .text = "WAV fixture embedded by src/codecs.zig and src/tests/features_test.zig. " ++
-            "See src/assets/sample.ogg for why the identical copy elsewhere is not a substitute.",
+        .text = "The one WAV sample: embedded by src/codecs.zig and src/tests/features_test.zig, and " ++
+            "by build.zig's `test_sine_wav` module for the pages (see src/assets/sample.ogg).",
     },
     .{
         .path = "src/notes/math_audit.csv",
@@ -466,7 +460,7 @@ pub const descriptions = [_]Entry{
         .text = "Stops the dev server (Windows).",
     },
     .{
-        .path = "examples/assets/fonts/atkinson_mono_LICENSE.txt",
+        .path = "assets/fonts/atkinson_mono_LICENSE.txt",
         .text = "License for the bundled Atkinson Hyperlegible Mono font.",
     },
     .{
@@ -480,10 +474,6 @@ pub const descriptions = [_]Entry{
     .{
         .path = "src/notes/zmath-LICENSE.txt",
         .text = "License of the zmath library zimrmath absorbed.",
-    },
-    .{
-        .path = "assets/sample.ogg",
-        .text = "Runtime-fetched OGG sample for audio examples.",
     },
 };
 

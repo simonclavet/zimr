@@ -70,10 +70,11 @@ fn initState(gpa: Allocator, f: *z.Frame, s: *State) !void {
 
 fn update(f: *z.Frame, s: *State) void {
     // A mouse click asks for the pointer lock; a finger never does, since a phone
-    // has no pointer to lock and looks by dragging instead.
+    // has no pointer to lock and looks by dragging instead. The pointer's kind
+    // tells them apart: a browser reports a mouse press as a touch point too.
     const pointer_locked: bool = z.isPointerLocked(f.input);
-    const no_finger_down: bool = z.getTouchPointCount(f.input) == 0;
-    if (!pointer_locked and no_finger_down and z.isMouseButtonPressed(f.input, .left)) {
+    const is_mouse: bool = z.pointerKind(f.input) == .mouse;
+    if (!pointer_locked and is_mouse and z.isMouseButtonPressed(f.input, .left)) {
         z.disableCursor(f.input);
     }
     if (pointer_locked and z.isKeyPressed(f.input, .escape)) {

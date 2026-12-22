@@ -12,7 +12,7 @@ const radFromDeg = zm.radFromDeg;
 const _usize = zm._usize;
 const c = z.colors;
 
-const logo_png = @embedFile("raylib_logo.png");
+const logo_png: []const u8 = @import("assets").raylib_logo.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const num_textures: u32 = 3;
 const angles_deg = [num_textures]f32{ 45.0, 90.0, -90.0 };

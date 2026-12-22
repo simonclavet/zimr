@@ -24,7 +24,8 @@ const scaling = zm.scaling;
 const translation = zm.translation;
 const vec = zm.vec;
 
-const bunny_obj = @embedFile("bunny.obj");
+/// The Stanford bunny (the asset table's `bunny`).
+const bunny_obj: []const u8 = @import("assets").bunny.bytes();
 
 // Model AABB center + a scale that lifts the ~0.15-unit-tall bunny to a few
 // units so it fills the view. Measured from the file.

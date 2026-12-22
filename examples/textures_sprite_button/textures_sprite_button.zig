@@ -9,7 +9,7 @@ const Vec2 = zm.Vec2;
 const _usize = zm._usize;
 const c = z.colors;
 
-const button_png = @embedFile("button.png");
+const button_png: []const u8 = @import("assets").button.bytes();
 const num_frames: u32 = 3;
 
 const State = struct { tex: z.WgpuTexture };

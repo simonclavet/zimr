@@ -2244,6 +2244,23 @@ fn demoLoaderJs(b: *std.Build, c2js_exe: *Compile) LazyPath {
     return to_js.captureStdOut(.{});
 }
 
+/// `escape`, the function `examples/four_ways` runs on four machines, as JavaScript: what the landing page shows it
+/// becomes (`docfmt --made-js`). To C and then through c2js, as the demo loader goes; no page runs it.
+fn escapeJavascript(b: *std.Build, c2js_exe: *Compile) LazyPath {
+    const to_c: *Run = b.addSystemCommand(&.{
+        b.graph.zig_exe,       "build-obj",
+        "-ofmt=c",             "-target",
+        "wasm32-freestanding", "-OReleaseSmall",
+    });
+    to_c.addFileArg(b.path("examples/four_ways/escape_javascript.zig"));
+    to_c.addFileInput(b.path("examples/four_ways/escape.zig"));
+    const escape_c: LazyPath = to_c.addPrefixedOutputFileArg("-femit-bin=", "escape_javascript.c");
+
+    const to_js: *Run = b.addRunArtifact(c2js_exe);
+    to_js.setStdIn(.{ .lazy_path = escape_c });
+    return to_js.captureStdOut(.{});
+}
+
 /// THE AUDIO WORKLET'S PROGRAM - Zig, compiled to JavaScript as the web worker's is.
 ///
 ///     src/audio_worklet.zig --(build-obj -ofmt=c, with zm)--> .c --(c2js)--> .js
@@ -2498,10 +2515,11 @@ fn finishWgpuApp(
 const RobotModules = struct {
     robot: *Module,
     profiler: *Module,
+    bvtree: *Module,
 };
 
-/// robot.zig's and profiler.zig's modules (`RobotModules`): the profiler reads zm and the build options; robot.zig
-/// reads zm and the profiler.
+/// robot.zig's, profiler.zig's, and bvtree.zig's modules (`RobotModules`): the profiler reads zm and the build
+/// options; robot.zig reads zm and the profiler; bvtree.zig reads zm only.
 fn addRobotModules(
     b: *std.Build,
     zimrmath_mod: *Module,
@@ -2513,12 +2531,14 @@ fn addRobotModules(
     const robot_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/robot.zig") });
     robot_mod.addImport("zm", zimrmath_mod);
     robot_mod.addImport("profiler", profiler_mod);
-    const modules: RobotModules = .{ .robot = robot_mod, .profiler = profiler_mod };
+    const bvtree_mod: *Module = b.createModule(.{ .root_source_file = b.path("src/bvtree.zig") });
+    bvtree_mod.addImport("zm", zimrmath_mod);
+    const modules: RobotModules = .{ .robot = robot_mod, .profiler = profiler_mod, .bvtree = bvtree_mod };
     return modules;
 }
 
-/// An engine module's build options, made ONE module and shared with robot.zig's and profiler.zig's modules, which the
-/// engine imports by name (`RobotModules`). Returns those two, for a caller that hands them on.
+/// An engine module's build options, made ONE module and shared with robot.zig's, profiler.zig's, and bvtree.zig's
+/// modules, which the engine imports by name (`RobotModules`). Returns them for a caller that hands them on.
 fn addEngineOptionsAndRobot(
     b: *std.Build,
     engine_mod: *Module,
@@ -2530,6 +2550,7 @@ fn addEngineOptionsAndRobot(
     const robot_modules: RobotModules = addRobotModules(b, zimrmath_mod, options_mod);
     engine_mod.addImport("robot", robot_modules.robot);
     engine_mod.addImport("profiler", robot_modules.profiler);
+    engine_mod.addImport("bvtree", robot_modules.bvtree);
     return robot_modules;
 }
 
@@ -2724,6 +2745,9 @@ pub const ComputeKernel = struct {
     /// Set when the kernel imports robot.zig: it gets the app's own robot module - the one its engine imports, since a
     /// file belongs to one module - for its CPU module and its shaders alike (robotgpu's kernels).
     wants_robot: bool = false,
+    /// Set when the kernel imports bvtree.zig: it gets the app's own bvtree module - the one its engine imports -
+    /// for its CPU module and its SPIR-V/WGSL shaders alike (raytracer kernels).
+    wants_bvtree: bool = false,
     /// A robotgpu kernel's arena lengths, a path imported as `robotgpu_sizes` by its shaders and its CPU module alike.
     robotgpu_sizes: ?[]const u8 = null,
     /// A host-side file built over this kernel module, imported by the app as `host.import_name` - with the engine,
@@ -2734,6 +2758,10 @@ pub const ComputeKernel = struct {
     /// own WGSL module (spv2wgsl --entry) imported as `<entry>_wgsl`.
     /// null = single-kernel module, imported as `<basename>_wgsl`.
     entries: ?[]const []const u8 = null,
+    /// Native-only compute entries (e.g. Vulkan push-constant or subgroup fast paths):
+    /// compiled into SPIR-V and embedded as `<entry>_wgsl` on Vulkan (`vulkan_shaders`),
+    /// never passed to `spv2wgsl` on WebGPU builds.
+    native_entries: []const []const u8 = &.{},
     /// Set when the kernel calls zimrnum directly, so the GPU runs the HOST FUNCTION
     /// rather than a transcription of it. Opt-in per kernel because Zig rejects a
     /// `--dep` for a module the file does not import.
@@ -2841,7 +2869,8 @@ pub const App = struct {
     /// The Android app's icon, from zimr's root. null: Android's default icon.
     android_icon: ?AndroidIcon = null,
     /// The baked files the app embeds, by their rows' names in assets/assets.zon (src/asset_pipeline.zig): its
-    /// `assets` module declares each by that name - `@import("assets").helmet_proxy`.
+    /// `assets` module declares each by that name - `@import("assets").helmet_proxy`. An app made from another
+    /// (`app_deps`) lists that one's rows with its own: the two read the one module.
     assets: []const []const u8 = &.{},
     // lint:off decl-order: AppContext.buildAppModule takes the App this hook belongs to - a cycle
     configure: ?*const fn (AppContext, *Module) void = null,
@@ -2930,6 +2959,9 @@ const ShaderPipeline = shader_codegen.ShaderPipeline;
 const WgslCorpus = shader_codegen.WgslCorpus;
 
 const asset_pipeline = @import("src/asset_pipeline.zig");
+
+/// zimr as a package: its `.paths` are what a project that fetches it gets (`requirePackaged`).
+const zimr_package = @import("build.zig.zon");
 
 const AssetPipeline = asset_pipeline.AssetPipeline;
 
@@ -3966,6 +3998,42 @@ const PlatformCheckEngine = struct {
     numerics: NumericsModules,
 };
 
+/// Stops the build unless zimr's build.zig.zon lists `path`, or a folder it is in, among its `.paths`. A project that
+/// fetches zimr gets only what is listed there, and needs `path` to build: from Dec 19 to 21 the asset table was not
+/// listed, and no such project could configure, while every check here - each on a whole checkout - passed.
+fn requirePackaged(path: []const u8) void {
+    inline for (zimr_package.paths) |listed| {
+        const is_in_listed_folder: bool = startsWith(u8, path, listed ++ "/");
+        if (eql(u8, path, listed) or is_in_listed_folder) {
+            return;
+        }
+    }
+    std.debug.panic("build.zig.zon: `.paths` lacks {s}, which a project that fetches zimr needs", .{path});
+}
+
+/// The asset table's rows every app gets as a module of the row's own name, so a page embeds one without listing it in
+/// its `.assets`: `@embedFile("atkinson_mono_ttf")` (asset_pipeline_plan.md, S6-a). A project's apps get them too.
+const shared_file_rows = [_][]const u8{ "roboto_mono_ttf", "atkinson_mono_ttf", "sample_ogg", "test_sine_wav" };
+
+/// One module a row of `shared_file_rows`, each the row's file itself: made once, so a launcher that imports many
+/// apps into one binary holds each file once.
+fn sharedFileModules(b: *std.Build, assets: *const AssetPipeline) [shared_file_rows.len]*Module {
+    requirePackaged(assets.table_path);
+    var modules: [shared_file_rows.len]*Module = undefined;
+    for (shared_file_rows, &modules) |row_name, *module| {
+        const path: []const u8 = assets.filePath(row_name);
+        requirePackaged(path);
+        module.* = b.createModule(.{ .root_source_file = b.path(path) });
+    }
+    return modules;
+}
+
+fn addSharedFiles(module: *Module, shared_file_mods: [shared_file_rows.len]*Module) void {
+    for (shared_file_rows, shared_file_mods) |row_name, file_mod| {
+        module.addImport(row_name, file_mod);
+    }
+}
+
 pub const AppContext = struct {
     b: *std.Build,
     wgpu_smoke_install: *Step,
@@ -3998,10 +4066,8 @@ pub const AppContext = struct {
     common_mod: *Module,
     /// The music theory the scale demos share (`examples/music_theory`): one module a target, as `common_mod` is.
     music_theory_mod: *Module,
-    roboto_mod: *Module,
-    atkinson_mod: *Module,
-    ogg_mod: *Module,
-    wav_mod: *Module,
+    /// The files every app can embed, one module a row of `shared_file_rows`, in its order.
+    shared_file_mods: [shared_file_rows.len]*Module,
     shader_cache: *StringHashMap(ShaderDep),
     /// THE COMPUTE KERNELS' MODULES, one per kernel source in this context (`wireComputeKernels`) - as `kompute` is
     /// one: two apps taking the same kernel file get the same module, so that a page bundling both (the launcher) sees
@@ -4051,10 +4117,7 @@ pub const AppContext = struct {
         user_mod.addImport("shader_interface", ctx.shader_interface_mod);
         user_mod.addImport("example_common", ctx.common_mod);
         user_mod.addImport("music_theory", ctx.music_theory_mod);
-        user_mod.addImport("roboto_mono_ttf", ctx.roboto_mod);
-        user_mod.addImport("atkinson_mono_ttf", ctx.atkinson_mod);
-        user_mod.addImport("sample_ogg", ctx.ogg_mod);
-        user_mod.addImport("test_sine_wav", ctx.wav_mod);
+        addSharedFiles(user_mod, ctx.shared_file_mods);
         return user_mod;
     }
 
@@ -4145,8 +4208,10 @@ pub const AppContext = struct {
             const app_dir: LazyPath = b.path(b.fmt("examples/{s}", .{app.name}));
             ctx.wireComputeKernels(user_mod, b, app_dir, app.compute_kernels);
         }
-        for (app.app_deps) |dep| {
-            user_mod.addImport(dep, ctx.buildUserModShared(dep));
+        const dep_mods: []*Module = b.allocator.alloc(*Module, app.app_deps.len) catch @panic("OOM");
+        for (app.app_deps, dep_mods) |dep, *dep_mod| {
+            dep_mod.* = ctx.buildUserModShared(dep);
+            user_mod.addImport(dep, dep_mod.*);
         }
         if (app.configure) |configure| {
             configure(ctx, user_mod);
@@ -4154,7 +4219,12 @@ pub const AppContext = struct {
         if (app.assets.len > 0) {
             const pipeline: *AssetPipeline = ctx.asset_pipeline orelse
                 std.debug.panic("{s} names assets, and its build has no asset pipeline", .{app.name});
-            user_mod.addImport("assets", pipeline.module(app.name, app.assets));
+            const assets: *Module = pipeline.module(app.name, app.assets);
+            user_mod.addImport("assets", assets);
+            // The apps it is made from read the same module: the rows it lists are the whole program's.
+            for (dep_mods) |dep_mod| {
+                dep_mod.addImport("assets", assets);
+            }
         }
         return user_mod;
     }
@@ -4211,17 +4281,19 @@ pub const AppContext = struct {
             // put it in two modules on a page that bundles both, `zn_mlp` and `zn_mlp0`, and the launcher's compile
             // refused it (Dec 20). Keyed by the file and by what the kernel asks to import beside the context's own.
             const robot_mod: ?*Module = if (k.wants_robot) ctx.zimr_mod.import_table.get("robot").? else null;
+            const bvtree_mod: ?*Module = if (k.wants_bvtree) ctx.zimr_mod.import_table.get("bvtree").? else null;
             const sizes_file: ?LazyPath = if (k.robotgpu_sizes) |sizes_path| owner.path(sizes_path) else null;
             // A source path is the owner's - zimr's or a project's - so the builder that owns it names it with it.
             const source_name: []const u8 = if (k.source_path) |custom|
                 b.fmt("{x}:{s}", .{ @intFromPtr(owner), custom })
             else
                 b.fmt("{s}/{s}.zig", .{ app_dir.getDisplayName(), k.basename });
-            const kernel_key: []const u8 = b.fmt("{s}|zn {d}|zrl {d}|robot {d}|sizes {s}", .{
+            const kernel_key: []const u8 = b.fmt("{s}|zn {d}|zrl {d}|robot {d}|bvtree {d}|sizes {s}", .{
                 source_name,
                 @intFromBool(k.wants_zimrnum),
                 @intFromBool(k.wants_zimrrl),
                 @intFromBool(k.wants_robot),
+                @intFromBool(k.wants_bvtree),
                 k.robotgpu_sizes orelse "",
             });
             const kernel_mod: *Module = ctx.compute_kernel_cache.get(kernel_key) orelse made: {
@@ -4234,9 +4306,12 @@ pub const AppContext = struct {
                 if (k.wants_zimrrl) {
                     made_mod.addImport("zrl", ctx.zimrrl_mod);
                 }
-                // The app's own robot module, as its engine imports it.
+                // The app's own robot / bvtree modules, as its engine imports them.
                 if (robot_mod) |robot_module| {
                     made_mod.addImport("robot", robot_module);
+                }
+                if (bvtree_mod) |bvtree_module| {
+                    made_mod.addImport("bvtree", bvtree_module);
                 }
                 if (sizes_file) |sizes_root| {
                     const sizes_mod: *Module = b.createModule(.{ .root_source_file = sizes_root });
@@ -4246,30 +4321,45 @@ pub const AppContext = struct {
                 break :made made_mod;
             };
             user_mod.addImport(k.basename, kernel_mod);
-            if (k.host) |kernel_host| {
+            const host_mod_opt: ?*Module = if (k.host) |kernel_host| blk: {
                 const host_mod: *Module = b.createModule(.{ .root_source_file = owner.path(kernel_host.source) });
                 host_mod.addImport("zimr", ctx.zimr_mod);
                 host_mod.addImport("zm", ctx.zimrmath_mod);
                 if (robot_mod) |robot_module| {
                     host_mod.addImport("robot", robot_module);
                 }
+                if (bvtree_mod) |bvtree_module| {
+                    host_mod.addImport("bvtree", bvtree_module);
+                }
                 host_mod.addImport(k.basename, kernel_mod);
                 user_mod.addImport(kernel_host.import_name, host_mod);
-            }
+                break :blk host_mod;
+            } else null;
             const kernel_modules: ShaderPipeline.KernelModules = .{
                 .zimrnum = k.wants_zimrnum,
                 .zimrrl = k.wants_zimrrl,
                 .robot = k.wants_robot,
+                .bvtree = k.wants_bvtree,
                 .robotgpu_sizes = sizes_file,
             };
             if (k.entries) |entries| {
-                ctx.shader_pipeline.addComputeKernelImportsWithModules(
+                ctx.shader_pipeline.addComputeKernelImportsWithModulesAndHost(
                     user_mod,
+                    host_mod_opt,
                     kernel_src,
                     entries,
                     kernel_modules,
                     kernel_embed,
                 );
+                if (ctx.vulkan_shaders and k.native_entries.len > 0) {
+                    ctx.shader_pipeline.addNativeComputeEntryImportsWithModulesAndHost(
+                        user_mod,
+                        host_mod_opt,
+                        kernel_src,
+                        k.native_entries,
+                        kernel_modules,
+                    );
+                }
             } else {
                 ctx.shader_pipeline.addComputeImport(
                     user_mod,
@@ -4364,74 +4454,10 @@ fn configureGenoDance(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
 }
 
-/// asset_costs: what each kind of asset costs to load where the code runs (asset_pipeline_plan.md, S0). Embeds each
-/// asset from the one file the pages or the trainer take it from today, so the page measures the very bytes they load.
-fn configureAssetCosts(ctx: AppContext, mod: *Module) void {
-    const EmbeddedAsset = struct { import_name: []const u8, path: []const u8 };
-    const embedded_assets = [_]EmbeddedAsset{
-        .{ .import_name = "costs_minute_dance.bvh", .path = "assets/mocap/lafan1/dance1_subject2.bvh" },
-        .{ .import_name = "costs_getup.bvh", .path = "assets/mocap/lafan1/fallandgetup2_subject2.bvh" },
-        .{ .import_name = "costs_geno_stance.bvh", .path = "assets/mocap/lafan1/geno_stance.bvh" },
-        .{ .import_name = "costs_geno.fbx", .path = "assets/characters/geno/geno.fbx" },
-        .{ .import_name = "costs_tiles.png", .path = "examples/assets/normalmap/tiles_diffuse.png" },
-        .{ .import_name = "costs_humanoid_flex2.xml", .path = "src/tests/fixtures/robot/humanoid_flex2.xml" },
-        .{ .import_name = "costs_geno.xml", .path = "src/tests/fixtures/robot/geno.xml" },
-    };
-    for (embedded_assets) |asset| {
-        mod.addAnonymousImport(asset.import_name, .{ .root_source_file = ctx.b.path(asset.path) });
-    }
-    // The engine's WGSL, for the rows that make the helmet pages' PBR renderer (helmet_maps_plan.md, M0).
-    wireEngineShaders(ctx, mod);
-}
-
 /// helmet_sw: a CPU vs GPU comparison of one PBR shader. Embeds the engine WGSL (pbr_vs/fs); its comptime corner's
 /// low-res proxy mesh is the asset table's `helmet_proxy` (the app's `.assets`).
 fn configureHelmetSw(ctx: AppContext, mod: *Module) void {
     wireEngineShaders(ctx, mod);
-}
-
-/// shadowmap_sw: the shadow-map CPU | GPU | comptime side-by-side.  Engine
-/// WGSL (depth_* + lit_shadow_*), the full bunny OBJ for the live halves, and
-/// the decimated proxy (mesh_bake OBJ path) for the comptime corner.
-fn configureCelShading(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("bunny.obj", .{
-        .root_source_file = ctx.b.path("examples/shadowmap/bunny.obj"),
-    });
-}
-
-fn configureShadowmapSw(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("bunny.obj", .{
-        .root_source_file = ctx.b.path("examples/shadowmap/bunny.obj"),
-    });
-}
-
-fn configureAnimBlend(ctx: AppContext, mod: *Module) void {
-    // CC0 rigged character (models by @iP) - walk + attack clips.
-    mod.addAnonymousImport("greenman.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/gltf/greenman.glb"),
-    });
-}
-
-fn configureBoneSocket(ctx: AppContext, mod: *Module) void {
-    // CC0 rigged character + sword from raylib's resources (models by @iP).
-    mod.addAnonymousImport("greenman.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/gltf/greenman.glb"),
-    });
-    mod.addAnonymousImport("greenman_sword.glb", .{
-        .root_source_file = ctx.b.path("examples/assets/gltf/greenman_sword.glb"),
-    });
-}
-
-fn configureNormalmap(ctx: AppContext, mod: *Module) void {
-    wireEngineShaders(ctx, mod);
-    mod.addAnonymousImport("tiles_diffuse.png", .{
-        .root_source_file = ctx.b.path("examples/assets/normalmap/tiles_diffuse.png"),
-    });
-    mod.addAnonymousImport("tiles_normal.png", .{
-        .root_source_file = ctx.b.path("examples/assets/normalmap/tiles_normal.png"),
-    });
 }
 
 /// gltf-textured demo: engine WGSL + the shared quad glb data module (also lives
@@ -5811,6 +5837,7 @@ fn addFastTestCompile(
     fast_mod.addImport("codecs", codecs_mod);
     fast_mod.addImport("robot", fast_robot.robot);
     fast_mod.addImport("profiler", fast_robot.profiler);
+    fast_mod.addImport("bvtree", fast_robot.bvtree);
     // `zimrnum` authors its GPU kernels through the kompute DSL, so it needs the same
     // one shared kompute module every compute example uses.
     fast_mod.addImport("kompute", wiring.kompute_mod);
@@ -6636,6 +6663,7 @@ pub fn build(b: *std.Build) void {
     // handed to every test binary that compiles those tests - the fast roots', the engine's (`src/tests.zig`) and the
     // clip baker's. A program that reaches the same files builds no `test` block, so it needs no `assets` of its own.
     const test_assets: *Module = zimr_assets.testModule();
+    const shared_file_mods: [shared_file_rows.len]*Module = sharedFileModules(b, zimr_assets);
     // tools/asset_corpus.zig: holds each baked file to the corpus beside its table (`asset-corpus`, below) - zimr's,
     // and every project's.
     const asset_corpus_exe: *Compile = b.addExecutable(.{
@@ -6676,6 +6704,7 @@ pub fn build(b: *std.Build) void {
     });
     native_plot_png_exe.root_module.addImport("zimr", zimr_native_mod);
     native_plot_png_exe.root_module.addImport("zm", zimrmath_mod);
+    addSharedFiles(native_plot_png_exe.root_module, shared_file_mods);
     const native_plot_png_run: *Run = b.addRunArtifact(native_plot_png_exe);
     const native_plot_png_step: *Step = steps.runs(
         "native-plot-png",
@@ -6873,12 +6902,35 @@ pub fn build(b: *std.Build) void {
     dag_png_exe.root_module.addImport("cli", cli_mod);
     dag_png_exe.root_module.addImport("zimr", zimr_native_mod);
     dag_png_exe.root_module.addImport("zm", zimrmath_mod);
+    addSharedFiles(dag_png_exe.root_module, shared_file_mods);
     const dag_png_run: *Run = b.addRunArtifact(dag_png_exe);
     const dag_png_step: *Step = steps.writes(
         "dag-png",
         "Render the src dependency graph to src/notes/dag.png (native, zimr-drawn)",
     );
     dag_png_step.dependOn(&dag_png_run.step);
+
+    // share-card: the picture a link to zimr shows in a chat, drawn by zimr from the gallery's thumbnails, like
+    // dag-png's. `zig build gallery-shots` makes those, on the GPU; this only reads them.
+    const share_card_exe: *Compile = b.addExecutable(.{
+        .name = "share_card",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/share_card.zig"),
+            .target = host_target,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    share_card_exe.root_module.addImport("cli", cli_mod);
+    share_card_exe.root_module.addImport("zimr", zimr_native_mod);
+    share_card_exe.root_module.addImport("zm", zimrmath_mod);
+    addSharedFiles(share_card_exe.root_module, shared_file_mods);
+    const share_card_run: *Run = b.addRunArtifact(share_card_exe);
+    share_card_run.has_side_effects = true;
+    const share_card_step: *Step = steps.writes(
+        "share-card",
+        "Draw the picture a shared link shows, src/notes/share_card.png, from the gallery's thumbnails",
+    );
+    share_card_step.dependOn(&share_card_run.step);
 
     var shader_pipeline = ShaderPipeline.init(
         b,
@@ -7323,13 +7375,21 @@ pub fn build(b: *std.Build) void {
             "trainer-portable",
             "build the headless trainer with buffers every device binds (128 MB); smaller runs only",
         ) orelse false;
+        // `-Dtrainer-fast=true`: ReleaseFast, a night's trainer without the safety checks - for a run whose build has
+        // passed its short runs checked (`night_trainer_optimize`), where the rounds an hour are what counts.
+        const trainer_fast: bool = b.option(
+            bool,
+            "trainer-fast",
+            "geno-trainer: ReleaseFast, no safety checks (default: ReleaseSafe)",
+        ) orelse false;
+        const trainer_optimize: std.builtin.OptimizeMode = if (trainer_fast) .ReleaseFast else night_trainer_optimize;
         const trainer_exe: *Compile = addGenoTrainer(
             b,
             b.graph.host,
             host_test_inputs,
             cli_mod,
             trainer_portable,
-            night_trainer_optimize,
+            trainer_optimize,
         );
         const trainer_install: *InstallArtifact = b.addInstallArtifact(trainer_exe, .{
             .dest_dir = .{ .override = .{ .custom = "headless/bin" } },
@@ -7429,18 +7489,6 @@ pub fn build(b: *std.Build) void {
         .target = wasm_target,
         .optimize = wasm_optimize,
     });
-    const shared_roboto_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("assets/RobotoMono-Regular.ttf"),
-    });
-    const shared_atkinson_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("examples/assets/fonts/atkinson_mono.ttf"),
-    });
-    const shared_wav_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("examples/assets/test_sine.wav"),
-    });
-    const shared_ogg_mod: *Module = b.createModule(.{
-        .root_source_file = b.path("assets/sample.ogg"),
-    });
     var shader_cache = StringHashMap(ShaderDep).empty;
     var compute_kernel_cache: StringHashMap(*Module) = .empty;
 
@@ -7464,10 +7512,7 @@ pub fn build(b: *std.Build) void {
         .asset_pipeline = zimr_assets,
         .common_mod = shared_common_mod,
         .music_theory_mod = shared_music_theory_mod,
-        .roboto_mod = shared_roboto_mod,
-        .atkinson_mod = shared_atkinson_mod,
-        .ogg_mod = shared_ogg_mod,
-        .wav_mod = shared_wav_mod,
+        .shared_file_mods = shared_file_mods,
         .shader_cache = &shader_cache,
         .compute_kernel_cache = &compute_kernel_cache,
         .build_opts_kernel = build_opts_kernel,
@@ -7726,6 +7771,15 @@ pub fn build(b: *std.Build) void {
         doc_gate_run.addPrefixedFileArg(b.fmt("{s}=", .{page.name}), page.source);
         const fmt_run: *Run = b.addRunArtifact(docfmt_exe);
         fmt_run.setStdIn(.{ .lazy_path = page.source });
+        if (eql(u8, page.name, "readmev2.html")) {
+            // What the build makes of one function, `escape`, for the page to show beside it: the WGSL of the kernel
+            // that calls it, and the JavaScript c2js writes.
+            const escape_kernel: LazyPath = b.path("examples/four_ways/escape_kernel.zig");
+            const kernel_wgsl: LazyPath = shader_pipeline.addCompute(escape_kernel, "mandel", false, false);
+            fmt_run.addPrefixedFileArg("--made-wgsl=", kernel_wgsl);
+            fmt_run.addPrefixedFileArg("--made-js=", escapeJavascript(b, c2js_exe));
+            fmt_run.addArg("--made-function=escape_escape");
+        }
         const page_out: LazyPath = fmt_run.captureStdOut(.{});
         const inst: *InstallFile = b.addInstallFileWithDir(page_out, web_install, page.name);
         b.getInstallStep().dependOn(&inst.step);
@@ -7750,6 +7804,15 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&demo_loader_install.step);
     readme_step.dependOn(&demo_loader_install.step);
     doc_pages_step.dependOn(&demo_loader_install.step);
+    // Two pictures zimr draws of itself: the import graph in layers (`zig build dag-png`), which readmev2.html's map
+    // links, and the one a link to the page shows in a chat (`zig build share-card`).
+    for ([_][]const u8{ "dag.png", "share_card.png" }) |picture| {
+        const picture_source: LazyPath = b.path(b.fmt("src/notes/{s}", .{picture}));
+        const picture_install: *InstallFile = b.addInstallFileWithDir(picture_source, web_install, picture);
+        b.getInstallStep().dependOn(&picture_install.step);
+        readme_step.dependOn(&picture_install.step);
+        doc_pages_step.dependOn(&picture_install.step);
+    }
 
     // (readme.html is produced by the docfmt loop above, along with every other
     // doc page; `zig build readme` still regenerates just that one.)
@@ -8038,6 +8101,14 @@ pub fn build(b: *std.Build) void {
     // engine-shader embeds) set a `.configure` hook instead of growing this
     // struct - see configureHelmetSw. Examples that own their GPU frame (cube,
     // lambert, pbr, gltf) don't fit the runner contract and stay manual above.
+    // What goban's code embeds, for goban and for every app made from it.
+    const goban_assets = [_][]const u8{
+        "goban_wood",
+        "goban_black_stone",
+        "goban_white_stone",
+        "goban_moves",
+        "goban_captures",
+    };
     const wgpu_apps = [_]App{
         .{ .name = "ui_mini_plot_smoke", .title = "zimr - miniPlot smoke test" },
         .{ .name = "ui_kanban_board", .title = "Migrate auth to OAuth2" },
@@ -8069,6 +8140,8 @@ pub fn build(b: *std.Build) void {
         // Simon's ball tree (zimrnum's L19) drawn: points, balls level by level, a search's visited nodes
         // (`src/notes/motion_matching_plan.md`, D16).
         .{ .name = "ball_tree_lab", .title = "zimr - ball tree lab" },
+        // The import graph of src/ as a map to explore, its data written by `zig build dag-png` (tools/dag_png.zig)
+        .{ .name = "import_map", .title = "zimr - the import map" },
         // flomo's motion matching (motion_matching_plan.md): a character steered over a motion database (MM6), and the
         // takes it is made of (MM2v), each read and prepared in a job (`examples/motion_matching/kernels.zig`, D2)
         .{
@@ -8103,8 +8176,20 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "asset_costs",
             .title = "zimr - asset costs",
-            .assets = &.{ "dance1_from_20s", "fall_and_get_up", "damaged_helmet", "damaged_helmet_source" },
-            .configure = configureAssetCosts,
+            .assets = &.{
+                "dance1_bvh",
+                "dance1_from_20s",
+                "fall_and_get_up",
+                "fall_and_get_up_bvh",
+                "lafan1_geno_stance",
+                "geno_fbx",
+                "geno_xml",
+                "humanoid_flex2_xml",
+                "damaged_helmet",
+                "damaged_helmet_source",
+                "tiles_diffuse",
+            },
+            .configure = wireEngineShaders,
         },
         .{ .name = "plot3d_gallery", .title = "zimr - 3D plot gallery" },
         .{ .name = "ui_primitives_zoo_phone", .title = "zimr - primitives zoo (phone)" },
@@ -8204,7 +8289,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "tesseract_view", .title = "zimr - WebGPU - tesseract view" },
         .{ .name = "directional_billboard", .title = "zimr - WebGPU - directional billboard" },
         .{ .name = "yaw_pitch_roll", .title = "zimr - WebGPU - yaw pitch roll" },
-        .{ .name = "decals", .title = "zimr - WebGPU - decals" },
+        .{ .name = "decals", .title = "zimr - WebGPU - decals", .assets = &.{"bunny"} },
         .{ .name = "depth_cue", .title = "zimr - WebGPU - depth cue" },
         .{ .name = "models3d", .title = "zimr - WebGPU - 3D primitives" },
         .{ .name = "wireframe", .title = "zimr - WebGPU - wireframe" },
@@ -8232,7 +8317,11 @@ pub fn build(b: *std.Build) void {
         .{ .name = "robot_demo", .title = "zimr - WebGPU - robot demo" },
         .{ .name = "robot_sidebyside", .title = "zimr - WebGPU - maximal | generalized" },
         .{ .name = "robot_contact", .title = "zimr - WebGPU - robot contact" },
-        .{ .name = "robot_3d", .title = "zimr - WebGPU - KUKA iiwa from URDF" },
+        .{
+            .name = "robot_3d",
+            .title = "zimr - WebGPU - KUKA iiwa from URDF",
+            .assets = &.{"kuka_links"},
+        },
         .{ .name = "quadruped", .title = "zimr - WebGPU - Unitree Go1 from MJCF", .assets = &.{"go1_xml"} },
         .{ .name = "gripper", .title = "zimr - WebGPU - arm and coupled gripper", .assets = &.{"arm_gripper_xml"} },
         .{ .name = "cartpole", .title = "zimr - WebGPU - a policy learning to balance" },
@@ -8256,7 +8345,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "instancing", .title = "zimr - WebGPU - instancing" },
         .{ .name = "gestures_demo", .title = "zimr - WebGPU - gestures" },
         .{ .name = "gestures_testbed", .title = "zimr - WebGPU - gestures testbed" },
-        .{ .name = "png_demo", .title = "zimr - WebGPU - png demo" },
+        .{ .name = "png_demo", .title = "zimr - WebGPU - png demo", .assets = &.{"smiley"} },
         // The jobs flagship: the same `codecs.png.encode`, on the main thread (233 ms of
         // frozen frame) and on a Web Worker (17 ms worst frame gap). One extra field on
         // the spec is the entire opt-in.
@@ -8284,7 +8373,7 @@ pub fn build(b: *std.Build) void {
             .job_kernels = true,
         },
         .{ .name = "procgen_noise", .title = "zimr - WebGPU - procgen noise" },
-        .{ .name = "image_editor", .title = "zimr - WebGPU - image editor" },
+        .{ .name = "image_editor", .title = "zimr - WebGPU - image editor", .assets = &.{"smiley"} },
         .{ .name = "textured_curve", .title = "zimr - WebGPU - textured curve" },
         .{
             .name = "dance_track",
@@ -8311,12 +8400,12 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "bone_socket",
             .title = "zimr - WebGPU - bone socket (rigged character)",
-            .configure = configureBoneSocket,
+            .assets = &.{ "greenman", "greenman_sword" },
         },
         .{
             .name = "models_animation_blend_custom",
             .title = "zimr - WebGPU - animation blend (per-bone)",
-            .configure = configureAnimBlend,
+            .assets = &.{"greenman"},
         },
         .{ .name = "ui_color_picker", .title = "zimr - WebGPU - UI color picker" },
         .{ .name = "ui_custom_widget", .title = "zimr - WebGPU - UI custom widget" },
@@ -8330,23 +8419,75 @@ pub fn build(b: *std.Build) void {
         .{ .name = "camera2d", .title = "zimr - WebGPU - camera2d" },
         .{ .name = "ecs_boids", .title = "zimr - WebGPU - ECS boids" },
         .{ .name = "render_texture", .title = "zimr - WebGPU - render texture" },
-        .{ .name = "textures_background_scrolling", .title = "zimr - WebGPU - textures background scrolling" },
-        .{ .name = "textures_sprite_animation", .title = "zimr - WebGPU - textures sprite animation" },
-        .{ .name = "textures_gif_player", .title = "zimr - WebGPU - textures gif player" },
-        .{ .name = "text_sprite_fonts", .title = "zimr - WebGPU - text sprite fonts" },
-        .{ .name = "textures_image_rotate", .title = "zimr - WebGPU - textures image rotate" },
-        .{ .name = "textures_image_channel", .title = "zimr - WebGPU - textures image channel" },
-        .{ .name = "textures_sprite_stacking", .title = "zimr - WebGPU - textures sprite stacking" },
-        .{ .name = "textures_tiled_drawing", .title = "zimr - WebGPU - textures tiled drawing" },
-        .{ .name = "textures_raw_data", .title = "zimr - WebGPU - textures raw data" },
-        .{ .name = "textures_polygon_drawing", .title = "zimr - WebGPU - textures polygon drawing" },
+        .{
+            .name = "textures_background_scrolling",
+            .title = "zimr - WebGPU - textures background scrolling",
+            .assets = &.{
+                "cyberpunk_street_background",
+                "cyberpunk_street_midground",
+                "cyberpunk_street_foreground",
+            },
+        },
+        .{
+            .name = "textures_sprite_animation",
+            .title = "zimr - WebGPU - textures sprite animation",
+            .assets = &.{"scarfy"},
+        },
+        .{ .name = "textures_gif_player", .title = "zimr - WebGPU - textures gif player", .assets = &.{"scarfy_run"} },
+        .{
+            .name = "text_sprite_fonts",
+            .title = "zimr - WebGPU - text sprite fonts",
+            .assets = &.{ "alagard", "jupiter_crash", "mecha" },
+        },
+        .{
+            .name = "textures_image_rotate",
+            .title = "zimr - WebGPU - textures image rotate",
+            .assets = &.{"raylib_logo"},
+        },
+        .{
+            .name = "textures_image_channel",
+            .title = "zimr - WebGPU - textures image channel",
+            .assets = &.{"fudesumi"},
+        },
+        .{
+            .name = "textures_sprite_stacking",
+            .title = "zimr - WebGPU - textures sprite stacking",
+            .assets = &.{"booth"},
+        },
+        .{
+            .name = "textures_tiled_drawing",
+            .title = "zimr - WebGPU - textures tiled drawing",
+            .assets = &.{"patterns"},
+        },
+        .{ .name = "textures_raw_data", .title = "zimr - WebGPU - textures raw data", .assets = &.{"fudesumi"} },
+        .{
+            .name = "textures_polygon_drawing",
+            .title = "zimr - WebGPU - textures polygon drawing",
+            .assets = &.{"cat"},
+        },
         .{ .name = "textures_screen_buffer", .title = "zimr - WebGPU - textures screen buffer" },
         .{ .name = "textures_fog_of_war", .title = "zimr - WebGPU - textures fog of war" },
-        .{ .name = "textures_blend_modes", .title = "zimr - WebGPU - textures blend modes" },
-        .{ .name = "textures_magnifying_glass", .title = "zimr - WebGPU - textures magnifying glass" },
-        .{ .name = "textures_sprite_explosion", .title = "zimr - WebGPU - textures sprite explosion" },
-        .{ .name = "textures_bunnymark", .title = "zimr - WebGPU - textures bunnymark" },
-        .{ .name = "textures_sprite_button", .title = "zimr - WebGPU - textures sprite button" },
+        .{
+            .name = "textures_blend_modes",
+            .title = "zimr - WebGPU - textures blend modes",
+            .assets = &.{ "cyberpunk_street_background", "cyberpunk_street_foreground" },
+        },
+        .{
+            .name = "textures_magnifying_glass",
+            .title = "zimr - WebGPU - textures magnifying glass",
+            .assets = &.{ "raybunny", "parrots" },
+        },
+        .{
+            .name = "textures_sprite_explosion",
+            .title = "zimr - WebGPU - textures sprite explosion",
+            .assets = &.{"explosion"},
+        },
+        .{ .name = "textures_bunnymark", .title = "zimr - WebGPU - textures bunnymark", .assets = &.{"raybunny"} },
+        .{
+            .name = "textures_sprite_button",
+            .title = "zimr - WebGPU - textures sprite button",
+            .assets = &.{"button"},
+        },
         .{ .name = "textures_mouse_painting", .title = "zimr - WebGPU - textures mouse painting" },
         .{ .name = "textures_npatch_drawing", .title = "zimr - WebGPU - textures N-patch drawing" },
         .{ .name = "textures_framebuffer_rendering", .title = "zimr - WebGPU - textures framebuffer rendering" },
@@ -8435,11 +8576,17 @@ pub fn build(b: *std.Build) void {
         .{ .name = "langton_ant", .title = "zimr - WebGPU - langton ant" },
         // The computer opponent's search runs as a job (examples/goban/kernels.zig): on a worker in a page, a thread
         // natively, inline where neither can be had.
-        .{ .name = "goban", .title = "zimr - goban", .job_kernels = true },
+        .{
+            .name = "goban",
+            .title = "zimr - goban",
+            .assets = &goban_assets,
+            .job_kernels = true,
+        },
         // goban on 8 x 8 against the computer, from a scattered start, with no interface: goban's code, another app.
         .{
             .name = "goban_outposts",
             .title = "zimr - goban outposts",
+            .assets = &goban_assets,
             .job_kernels = true,
             .kernel_deps = &.{"goban"},
             .app_deps = &.{"goban"},
@@ -8448,6 +8595,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "goban_problems",
             .title = "zimr - goban problems",
+            .assets = &goban_assets,
             .job_kernels = true,
             .kernel_deps = &.{"goban"},
             .app_deps = &.{"goban"},
@@ -8456,6 +8604,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "go_puzzles_hero",
             .title = "zimr - go puzzles hero",
+            .assets = &(goban_assets ++ [_][]const u8{ "cats", "cheering_and_clapping" }),
             .job_kernels = true,
             .kernel_deps = &.{"goban"},
             .app_deps = &.{"goban"},
@@ -8465,8 +8614,8 @@ pub fn build(b: *std.Build) void {
             .android_label = "Go Puzzles Hero",
             // goban's own black stone on goban's own board.
             .android_icon = .{
-                .foreground = "examples/goban/black_stone.png",
-                .background = .{ .picture = "examples/goban/wood.png" },
+                .foreground = "assets/textures/goban/black_stone.png",
+                .background = .{ .picture = "assets/textures/goban/wood.png" },
             },
         },
         .{ .name = "snake", .title = "zimr - WebGPU - snake" },
@@ -8544,12 +8693,14 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shadowmap",
             .title = "zimr - WebGPU - shadow map",
+            .assets = &.{"bunny"},
             .configure = wireEngineShaders,
         },
         .{
             .name = "cel_shading",
             .title = "zimr - WebGPU - cel shading + inverted-hull ink",
-            .configure = configureCelShading,
+            .assets = &.{"bunny"},
+            .configure = wireEngineShaders,
         },
         .{
             .name = "depth_writing",
@@ -8604,6 +8755,7 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shaders_shapes_textures",
             .title = "zimr - shaders - shapes + textures (BeginShaderMode)",
+            .assets = &.{"fudesumi"},
             .configure = wireEngineShaders,
         },
         .{
@@ -8624,8 +8776,8 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shadowmap_sw",
             .title = "zimr - WebGPU - one shadow shader: CPU | GPU | comptime",
-            .assets = &.{"bunny_proxy"},
-            .configure = configureShadowmapSw,
+            .assets = &.{ "bunny_proxy", "bunny" },
+            .configure = wireEngineShaders,
         },
         .{
             .name = "pbr_demo",
@@ -8637,7 +8789,8 @@ pub fn build(b: *std.Build) void {
         .{
             .name = "shaders_normalmap_rendering",
             .title = "zimr - shaders - normal map rendering",
-            .configure = configureNormalmap,
+            .assets = &.{ "tiles_diffuse", "tiles_normal" },
+            .configure = wireEngineShaders,
         },
         .{
             .name = "gltf_textured",
@@ -8661,6 +8814,7 @@ pub fn build(b: *std.Build) void {
             .name = "obj_bunny",
             .title = "zimr - WebGPU - OBJ bunny",
             .own_frame = true,
+            .assets = &.{"bunny"},
             .configure = wireEngineShaders,
         },
         .{
@@ -8815,7 +8969,7 @@ pub fn build(b: *std.Build) void {
             // (robotgpu_plan.md 4.9).
             .name = "geno_lab",
             .title = "zimr - the training lab",
-            .assets = &.{ "geno_dance", "geno_policy_control", "geno_policy_getup" },
+            .assets = &.{ "geno_dance", "geno_policy_one", "geno_policy_control" },
             .compute_kernels = &.{
                 .{
                     .basename = "zn_mlp",
@@ -9153,10 +9307,22 @@ pub fn build(b: *std.Build) void {
         // Pure-Zig Embree-class GPU compute ray tracer (plan: src/notes/zimr_raytracer_v2_plan.md).
         .{
             .name = "zimr_raytracer_v2",
-            .title = "zimr - Raytracer v2 (Embree port)",
+            .title = "zimr - Raytracer v2 (BVTree + Path Tracer)",
             .compute_kernels = &.{.{
                 .basename = "rt_kernels",
-                .entries = &.{ "renderTestPattern", "renderBvh2", "renderQbvh8", "tonemapDisplay" },
+                .source_path = "src/gpu/rt_kernels.zig",
+                .wants_bvtree = true,
+                .host = .{ .import_name = "raytracer", .source = "src/raytracer.zig" },
+                .entries = &.{
+                    "renderTestPattern",
+                    "renderBvh2",
+                    "renderQbvh8",
+                    "tonemapDisplay",
+                    "computeBoundsAtomic",
+                    "refitBvh2Level",
+                    "refitQbvh8Level",
+                },
+                .native_entries = &.{ "refitBvh2LevelPushed", "refitQbvh8LevelPushed" },
             }},
         },
     };
@@ -10279,6 +10445,16 @@ pub fn build(b: *std.Build) void {
     // The model baker's tests too (its options): every model the check holds was baked by it.
     const model_bake_tests: *Compile = b.addTest(.{ .root_module = asset_bakers.model_bake.root_module });
     asset_corpus_cmd.step.dependOn(&b.addRunArtifact(model_bake_tests).step);
+    // And the pipeline's: what a row's name, its paths and a folder's files can be. This file imports it, so its tests
+    // are in no other binary.
+    const asset_pipeline_tests: *Compile = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/asset_pipeline.zig"),
+            .target = host_target,
+            .optimize = .Debug,
+        }),
+    });
+    asset_corpus_cmd.step.dependOn(&b.addRunArtifact(asset_pipeline_tests).step);
     // The clip baker's tests on a module of their own: the baker reaches robot_dance, robot_track, robot_geno and
     // robot_mjcf by path, so its test binary compiles their tests too, which read `assets` - and an import on the
     // baker's own module would rebuild the baker whenever a test's asset changed. The filter runs the baker's own two;
@@ -10499,8 +10675,8 @@ pub fn build(b: *std.Build) void {
         flow_test_step.dependOn(&flow_test_run.step);
     }
 
-    // test-raytracer-v2: fast host tests of examples/zimr_raytracer_v2 (kernels, BVH builders, watertightness
-    // oracles) - only zm and kompute, Debug, so nothing of the engine compiles.
+    // test-raytracer-v2: fast host tests of promoted src/gpu/rt_kernels.zig + src/bvtree.zig (BVTree builders,
+    // watertightness oracles, path tracer, GPU bounds reduction & refit) - only zm, bvtree, and kompute.
     {
         const rt_kompute_mod: *Module = b.createModule(.{
             .root_source_file = b.path("src/kompute.zig"),
@@ -10508,26 +10684,27 @@ pub fn build(b: *std.Build) void {
             .optimize = .Debug,
         });
         rt_kompute_mod.addImport("zm", zimrmath_mod);
+        const rt_bvtree_mod: *Module = b.createModule(.{
+            .root_source_file = b.path("src/bvtree.zig"),
+            .target = native_target,
+            .optimize = .Debug,
+        });
+        rt_bvtree_mod.addImport("zm", zimrmath_mod);
         const rt_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("examples/zimr_raytracer_v2/rt_kernels.zig"),
+            .root_source_file = b.path("src/gpu/rt_kernels.zig"),
             .target = native_target,
             .optimize = .Debug,
         });
         rt_test_mod.addImport("zm", zimrmath_mod);
         rt_test_mod.addImport("kompute", rt_kompute_mod);
+        rt_test_mod.addImport("bvtree", rt_bvtree_mod);
         const rt_test: *Compile = b.addTest(.{ .root_module = rt_test_mod });
         if (test_filter) |f| {
             rt_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
         }
         const rt_test_run: *Run = b.addRunArtifact(rt_test);
 
-        const bvh_test_mod: *Module = b.createModule(.{
-            .root_source_file = b.path("examples/zimr_raytracer_v2/bvh.zig"),
-            .target = native_target,
-            .optimize = .Debug,
-        });
-        bvh_test_mod.addImport("zm", zimrmath_mod);
-        const bvh_test: *Compile = b.addTest(.{ .root_module = bvh_test_mod });
+        const bvh_test: *Compile = b.addTest(.{ .root_module = rt_bvtree_mod });
         if (test_filter) |f| {
             bvh_test.filters = b.allocator.dupe([]const u8, &.{f}) catch @panic("OOM");
         }
@@ -10535,7 +10712,7 @@ pub fn build(b: *std.Build) void {
 
         const rt_test_step: *Step = steps.check(
             "test-raytracer-v2",
-            "zimr_raytracer_v2 kernels and BVH unit tests",
+            "zimr_raytracer_v2 kernels and BVTree unit tests",
             .{ .tier = .quick_tests },
         );
         rt_test_step.dependOn(&rt_test_run.step);
@@ -11140,7 +11317,13 @@ pub fn build(b: *std.Build) void {
         "Test the dev server, example_source, docfmt, the doc gate, android_apk and the ABI checks' writers",
         .{ .tier = .invariants },
     );
-    for ([_][]const u8{ "tools/serve.zig", "tools/example_source.zig", "tools/docfmt.zig" }) |tool_root| {
+    const small_tools = [_][]const u8{
+        "tools/serve.zig",
+        "tools/example_source.zig",
+        "tools/docfmt.zig",
+        "tools/doc_sync.zig",
+    };
+    for (small_tools) |tool_root| {
         const tool_test: *Compile = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(tool_root),
@@ -11427,6 +11610,7 @@ pub fn build(b: *std.Build) void {
             // `zig build test-codecs` runs its own tests alone.
             "src/codecs.zig",
             "src/robot.zig",
+            "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.
             "src/robotgpu_tests.zig",
             // A module of its own (`addRobotModules`), so its tests run from a root of their own.

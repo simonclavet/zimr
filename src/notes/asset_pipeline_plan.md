@@ -364,7 +364,7 @@ Paths are from the repo's root (5.9). A draft, with rows for what exists today:
     .proxy_meshes = .{
         // where the helmet and the bunny are until version 2 moves them (S6)
         .{ .name = "helmet_proxy", .mesh = "examples/helmet_sw/DamagedHelmet.glb", .grid = 16, .texture_edge = 64 },
-        .{ .name = "bunny_proxy", .mesh = "examples/shadowmap/bunny.obj", .grid = 10, .texture_edge = 2 },
+        .{ .name = "bunny_proxy", .mesh = "assets/models/bunny/bunny.obj", .grid = 10, .texture_edge = 2 },
     },
     .models = .{
         // version 2 (D1)
@@ -581,9 +581,23 @@ maps come next, Geno's character once his pages feel slow.
 * **S4 CHARACTERS, once the start of the pages that load Geno is felt** (his FBX: 59 ms on the phone, three pages):
   `bake_character`, ZCHAR001, `SkinnedModel.fromBaked`. EXIT: the skinned mesh's vertices, weights and bind pose equal
   to the FBX path's; geno_dance on the phone, side by side with the build before.
-* **S6 THE REST OF THE SOURCES.** Models, textures, fonts and sounds move under `assets/` (`models/`, `textures/`,
-  `fonts/`, `audio/`) and are read through the table; the completeness notes become failures; `build.zig.zon`'s
-  `paths` and the readme follow. EXIT: no asset twice in the tree, none read around the table; every page builds.
+* **S6 THE REST OF THE SOURCES - UNDER WAY (Dec 21, Simon: "Yes continue").** Models, textures, fonts and sounds move
+  under `assets/` (`models/`, `textures/`, `fonts/`, `audio/`) and are read through the table; the completeness notes
+  become failures; `build.zig.zon`'s `paths` and the readme follow. Measured Dec 21: 188 tracked data files, 11 sets
+  of copies holding 7.7 MB (bunny.obj three times, 2.4 MB each; sample.ogg and test_sine.wav twice, one copy in
+  src/assets/; the UI font three times; smiley.png three times; five pairs of example images), and pages reading
+  files around the table, by path or through a module build.zig makes. Its steps, each its own commit:
+  1. The UI font's unread copy and its licence deleted. DONE Dec 21.
+  2. The copies made one: each duplicated file one source under `assets/<kind>/`, a `files` row, its readers on the
+     row. DONE Dec 21 (tests/snapshots' three equal PNGs are a test's inputs, and stay).
+  3. The single files pages embed by path or through a module: rows, under `assets/`. raylib's pictures, greenman, the
+     normal map's tiles, asset_costs' own embeds, and the sets by folder rows (S6-b: goban's sounds, the go page's
+     photos, robot_3d's meshes) DONE Dec 21. Left: flow_player's rollouts.bin, which a night's packer writes in place
+     (the leader's word first), and the robot family's 72 `@embedFile`s of its fixtures (D10: the leader's files, at
+     its time).
+  4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
+  5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme. DONE Dec 21.
+  EXIT: no asset twice in the tree, none read around the table; every page builds.
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
   matching plan's starter set (its D3) as ordinary `take` rows.
@@ -592,7 +606,7 @@ maps come next, Geno's character once his pages feel slow.
 
 ## 7. Decisions
 
-**Open:** none - D9 decided (Dec 20).
+**Open:** none - S6-b decided (Dec 21).
 
 **Proposed with D8, and agreed at its read-back (Dec 20):** what 3.3 takes - the path rule at the
 renames, completeness as notes and then failures, dep files for a baker that finds its own inputs, per-kind defaults
@@ -660,7 +674,15 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   completeness notes become failures when it ends; a file that stays where its tests hold it (D9's robot models) is
   still read through its row - the robot family's 41 `@embedFile`s included, in the robotgpu session's files, with
   its agreement and at a time it chooses. Bakes made for SPEED (S7) still wait for a measured need: D10 is about where
-  every file is read from, not about baking.
+  every file is read from, not about baking. CONFIRMED Dec 21 with S6's start (Simon: "Yes continue").
+* **S6-a (Dec 21): (a)** - "Yes, correct that sentence, and leave the pages alone." The two fonts and the two sounds
+  every page can embed (`atkinson_mono_ttf`, 291 pages; `roboto_mono_ttf`, 14; `sample_ogg`; `test_sine_wav`) are rows
+  of the table, and build.zig gives each to every app as a module of the row's own name (`shared_file_rows`), so a
+  page's `@embedFile` stays as it was. Rejected: every page reading `@import("assets")` and listing the row (b).
+* **S6-b (Dec 21): (a), a folder row** - "Decide for me. Proceed", so decided here. Files read together share one row
+  naming their folder and their extension; `@import("assets").cats.files()` gives them in the order of their names, and
+  a file put in the folder is in the next build. Four rows: the go page's 85 photos, goban's two sets of five sounds,
+  the KUKA's eight meshes. Rejected: a row a file (b), about 100 rows, each listed again in build.zig.
 
 ## 8. Risks
 
@@ -1041,3 +1063,81 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   rest of the sources through the table (D10's reading, to confirm), among them the font nothing reads,
   assets/AtkinsonHyperlegibleMono-Regular.ttf, byte for byte the examples/assets/fonts/atkinson_mono.ttf every page
   embeds; S4 once Geno's pages are felt; S7 on a measured need.
+* Dec 21 - S6 BEGUN, Simon: "Yes continue" - to "Shall I start S6 ... beginning by deleting the duplicate font", after
+  "The plan's reading of that decision still needs your OK: S6 would no longer wait for a measured need": D10's
+  reading confirmed. Step 1 DONE: assets/AtkinsonHyperlegibleMono-Regular.ttf and its licence deleted, each byte for
+  byte the copy in examples/assets/fonts/ that build.zig embeds (nothing read them; `asset_corpus.zig` names the
+  licence's file name only as a test case). The stage's inventory and steps are in section 6; its decision S6-a is
+  asked of Simon.
+* Dec 21 - S6 step 2, the bunny: the Stanford bunny's three copies (examples/shadowmap, decals and obj_bunny, 2.4 MB
+  each) are one, assets/models/bunny/bunny.obj, with a README of its origin; the `files` row `bunny` gives it to the
+  five pages that draw it (cel_shading, decals, obj_bunny, shadowmap, shadowmap_sw), and the proxies `bunny_proxy` and
+  `cel_bunny_proxy` bake from it - their pins held, the bytes the same. build.zig's two configure functions that only
+  added the copy go; the external project names the new path. Checks: lint, asset-corpus (23 held), external-check,
+  the five pages built for the web - 476/476.
+* Dec 21 - S6 step 2, the sounds: sample.ogg (2.3 MB) and test_sine.wav each had a second copy, at assets/ and
+  examples/assets/; their one copy is now where codecs' own tests embed them, src/assets/ - a relative `@embedFile`
+  cannot leave its module's folder (claude.md, "BEFORE DELETING A FILE, GREP ITS BASENAME"), so the file stays where
+  its tests hold it, as D9's robot models do. build.zig's `sample_ogg` and `test_sine_wav` modules read src/assets/;
+  build.zig.zon's paths, the template's notes and the file descriptions follow. How pages read the two (modules
+  every page gets) is decision S6-a's, with the fonts. Checks: lint, test-codecs (240 passed), asset-corpus (23 held,
+  6 notes), template-check, external-check, asset_costs, music_streaming and audio_sound_lab built for the web,
+  tripwires - 671/673, the one failure main's WGSL corpus.
+* Dec 21 (16:50) - S6 steps 2 and 4 DONE. S6-a decided (a), Simon: "Yes, correct that sentence, and leave the pages
+  alone": the two fonts (moved to assets/fonts/, lowercase) and the two sounds are `files` rows, and build.zig makes
+  one module of each for every app (`shared_file_rows`, `sharedFileModules`), so no page changed. The UI font's two
+  other copies, native_plot_png's and dag_png's own, are gone: both embed the same module. The rest of the copies are
+  one file each, with a README of origins and licences: assets/textures/ (smiley, fudesumi, raybunny, the street's
+  three layers, for eight pages) and assets/robots/kuka/ (robot_3d's eight meshes, rows `kuka_link_0` to `_7`; the
+  folder's own link_0.obj was an unread copy). Left alone: tests/snapshots' three equal PNGs, a test's inputs, and
+  shaders_shapes_textures' fudesumi.png, another file of the same name (step 3).
+  A BUG OF THIS PLAN's, FOUND ON THE WAY AND FIXED: from S1 (0f81509c, Dec 19) no project that FETCHES zimr could
+  configure - build.zig reads assets/assets.zon, and build.zig.zon's `.paths` did not list it, so a fetched copy
+  lacked it. template-check and external-check build against the whole checkout, and passed. Reproduced on a copy
+  holding only `.paths` ("cannot read the table assets/assets.zon: FileNotFound"); `.paths` now lists the table and
+  assets/fonts, and `requirePackaged` stops zimr's own build when the table or a shared file is not covered (seen to
+  stop it, with either line taken out). The same kind of copy then built the starter's three pages: 386/386.
+  Checks: lint, asset-corpus (23 held, 3 notes: three LAFAN captures), template-check, external-check, check,
+  test-character_flow, the launcher and 13 pages for the web, tripwires - 1945/1947, the one failure main's WGSL
+  corpus (d1e85dbc); native-plot-png and dag-png run, their labels drawn. No program has a second copy of a source
+  any more; step 3 is next.
+* Dec 21 (17:25) - S6 step 3, the raylib batch: fourteen pictures and the scarfy GIF to assets/textures/, greenman and
+  his sword to assets/models/greenman/, each through its row; shaders_shapes_textures' fudesumi.png dropped (the shared
+  picture compressed otherwise: 0 of 196,608 pixels differ). asset_costs reads seven raw files by the rows they already
+  had, and build.zig loses four configure functions that only named files. With it, on Simon's word ("Yes add credits
+  and any info you deem necessary in the license file and continue"): the LICENSE's "Assets under their own terms", and
+  the artists' names on the five pages whose pictures ask for it; shaders_shapes_textures had its credit in the code but
+  drew no text for want of a font. The fifteen pages of the batch built for the web, 694/694, the corpus 23 held;
+  six of them seen headless, validation on, 0 errors; tripwires 594/596, the one failure main's WGSL corpus. Unread,
+  and waiting for Simon's word to go: examples/assets/lenna.jpg and examples/assets/normalmap/plane.glb. S6-b is
+  asked.
+* Dec 21 (18:03) - S6-b decided and built: FOLDER ROWS (Simon: "Decide for me. Proceed"). A sixth kind, `folders`: a
+  name, a folder, an extension. The build lists the folder as it configures (`AssetPipeline.filesInFolder`, sorted by
+  name) and looks again when a file comes, goes or is renamed (`dependOnDirectoryContents`); the program's module gives
+  them all, `assets.<row>.files()`. A folder missing or empty stops zimr's build - but a fetched zimr, which holds no
+  such folder and builds none of zimr's pages, lists nothing (checked: the starter's page built from a copy that holds
+  only `.paths`).
+  `cats` (85 photos, assets/textures/cats/), `goban_moves` and `goban_captures` (assets/audio/goban/), `kuka_links`,
+  for the eight rows of this afternoon; goban's three pictures and the go page's cheer as file rows. An app made from
+  another (`app_deps`) now shares its one `assets` module with it, and lists the rows of both: goban's three offspring
+  had none. Seen: a photo of 81,755 bytes put in the folder made the page 109,061 bytes longer with nothing else
+  touched, and taking it out gave the first size back. (A first try copied a photo already there: the page did not
+  grow, since the compiler keeps equal data once.)
+  FOUND ON THE WAY: src/asset_pipeline.zig's own tests ran nowhere - build.zig imports the file, no test binary did.
+  asset-corpus runs them now, `namesEndingIn`'s with them (seen to fail with the order reversed).
+  Deleted, unread, on the same word: examples/assets/lenna.jpg and examples/assets/normalmap/plane.glb; examples/assets/
+  is no more. The photos' authors and licenses, 84 of 85, are in assets/textures/cats/README.md, from Commons' own API.
+  Checks: lint, asset-corpus (23 held, 3 notes), test-goban, goban, goban_outposts, goban_problems, go_puzzles_hero and
+  robot_3d for the web, template-check, external-check, check, tripwires - 1641/1643, the one failure main's WGSL
+  corpus; goban and robot_3d seen headless, validation on, 0 errors. Left of S6: step 5 (the notes made failures: three
+  LAFAN captures no row names), flow_player's recording, the robot family's fixtures.
+* Dec 21 (19:20) - S6 step 5 DONE: a file under assets/ that no row names FAILS asset-corpus now, and is named (3.3).
+  The last three were LAFAN1 captures of subject 5: run1 and pushandstumble1 deleted on Simon's word ("Do 1 and 3", to
+  "may I delete run1_subject5.bvh and pushandstumble1_subject5.bvh"), read by nothing; walk1 kept, with a row
+  (`walk1_subject5_bvh`), for the motion matching page's second skeleton (Bob). A project's table is held the same way.
+  Seen: a stray file fails the check with its name, and the tree without it holds 23 with 0 notes. Checks: lint,
+  asset-corpus with its own tests (9), template-check, tripwires - 598/600, the one failure main's WGSL corpus. Left of
+  S6: flow_player's recording, tomorrow, with the leader's OK; the robot family's fixtures, at the leader's time.
+* Dec 21 (20:02) - The last of the three captures, walk1_subject5.bvh, and its row deleted (Simon: "Yes, delete
+  walk1_subject5.bvh and its row"): Bob is done with it, his tests reading a cut of their own. tools/lafan_db.zig makes
+  all three again from its database, into a folder outside assets/.

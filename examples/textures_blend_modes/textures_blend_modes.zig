@@ -10,8 +10,8 @@ const _f32 = zm._f32;
 const Color = zm.Color;
 const c = Color;
 
-const bg_png = @embedFile("bg.png");
-const fg_png = @embedFile("fg.png");
+const bg_png: []const u8 = @import("assets").cyberpunk_street_background.bytes();
+const fg_png: []const u8 = @import("assets").cyberpunk_street_foreground.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const modes = [_]z.BlendMode{ .alpha, .additive, .multiply, .premultiplied };
@@ -75,7 +75,12 @@ fn update(f: *z.Frame, s: *State) void {
     z.endBlendMode(f.gl);
 
     f.gl.text(.{ 20, 20 }, "SPACE / TAP: cycle blend mode", .{ .size = 18, .color = c.black, .font = &s.font });
-    f.gl.text(.{ 20, sh - 40 }, mode_names[s.mode], .{ .size = 24, .color = c.darkblue, .font = &s.font });
+    f.gl.text(.{ 20, sh - 58 }, mode_names[s.mode], .{ .size = 24, .color = c.darkblue, .font = &s.font });
+    f.gl.text(
+        .{ 20, sh - 24 },
+        "Cyberpunk Street Environment by Luis Zuno (@ansimuz), CC BY 3.0",
+        .{ .size = 12, .color = c.darkgray, .font = &s.font },
+    );
     z.endDrawing(f.gl);
 }
 

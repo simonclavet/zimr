@@ -14,6 +14,9 @@
 //!                                     rate (`choiceRate`)
 //!     THE CONDITION (5.2, DF6)        where six of the reference's bodies will be, seen from the character's heading
 //!                                     (`conditionInto`), and which of them a window gives (`MaskDraw`)
+//!     THE ORDER (v9's 4.11)           what a player asks: a style and the path ahead (`Order`, `orderInto`) - in
+//!                                     training the reference's own (`referenceOrder`), at play a stick's
+//!                                     (`Steering`)
 //!     THE CHUNK POLICY's ROW (5.3)    what the policy reads at a chunk's first decision (`ChunkLayout`,
 //!                                     `chunkRowInto`): X_t between the noise and X_1 (`targetChunk`, `flowPointInto`),
 //!                                     a flow time a decision and the step size (`flowTimesInto`), the condition, the
@@ -79,6 +82,9 @@ const _f32 = zm._f32;
 const _f64 = zm._f64;
 const splat = zm.splat;
 const _u32 = zm._u32;
+const exp = zm.exp;
+const atan2Rad = zm.atan2Rad;
+const wrapAngleRad = zm.wrapAngleRad;
 const flowPathPoint = zn.flowPathPoint;
 const flowTimeFeatures = zn.flowTimeFeatures;
 
@@ -701,24 +707,310 @@ pub fn conditionInto(
 
 /// HOW A WINDOW's MASK IS DRAWN (4.10): each site given with probability `keep`, the six independently - except that
 /// a share `none_given` of the draws gives none at all, classifier-free guidance's unconditional share (the six
-/// independent alone would give none 1/64 of the time). Counter-based (`zn.Rng`): the same (rng, index) draws the
-/// same mask on the host and, later, on the device - one stream for the empty draw, one for each site's.
+/// independent alone would give none 1/64 of the time), and a share `every_given` gives all six, tracking's own
+/// condition (the six alone, 1/64 again). Counter-based (`zn.Rng`): the same (rng, index) draws the same mask on the
+/// host and, later, on the device - one stream for the empty and the full draw, one for each site's.
 pub const MaskDraw = struct {
     keep: f32 = 0.5,
     none_given: f32 = 0.1,
+    every_given: f32 = 0,
 
     /// The mask at `index` of `rng`'s draws.
     pub fn draw(rule: MaskDraw, rng: zn.Rng, index: u32) SiteMask {
         var mask: SiteMask = @splat(false);
-        const gives_none: bool = rng.split(0).unitFloat(f32, index) < rule.none_given;
+        const whole_draw: f32 = rng.split(0).unitFloat(f32, index);
+        const gives_none: bool = whole_draw < rule.none_given;
         if (gives_none) {
             return mask;
+        }
+        const gives_every: bool = whole_draw < rule.none_given + rule.every_given;
+        if (gives_every) {
+            return every_site;
         }
         for (&mask, 0..) |*is_given, site| {
             const site_stream: u32 = @intCast(1 + site);
             is_given.* = rng.split(site_stream).unitFloat(f32, index) < rule.keep;
         }
         return mask;
+    }
+};
+
+// =============================================================================
+// THE ORDER (robotgpu_plan.md v9's 4.11): what a player asks of the character - how to move, and where to go
+// =============================================================================
+
+/// THE STYLES AN ORDER NAMES, and the label on every frame a run trains on (`OrderBook`): dancing; travelling -
+/// standing, walking, running; rising, from the floor to standing; and the floor's other half, falling and lying.
+pub const Style = enum { dance, travel, rise, floor };
+
+/// How many styles there are: the order's one-hot.
+pub const style_count: usize = @typeInfo(Style).@"enum".field_names.len;
+
+/// THE PATH's TIMES AHEAD, in decisions: a third, two thirds and a whole second at Geno's 30 decisions a second -
+/// motion matching's three - where the condition's sites look 0.13 s ahead.
+pub const path_times = [_]u32{ 10, 20, 30 };
+
+/// WHERE A PATH IS AT ONE TIME AHEAD: its place on the floor of the world, and the way it faces there, in radians
+/// about the vertical from +x.
+pub const PathPoint = struct {
+    place: Vec,
+    heading_rad: f32,
+};
+
+/// A path: a point a time ahead (`path_times`).
+pub const Path = [path_times.len]PathPoint;
+
+/// WHAT A CHARACTER IS ORDERED: a style, the path its root is to take over the next second, both, or - each null -
+/// neither. IN TRAINING the order is the reference's own, read off its future (`referenceOrder`): the policy learns
+/// what motion carries out what order from every frame of the clips, no reward added. AT PLAY it is a user's: a
+/// button's style, a stick's path (`Steering`).
+pub const Order = struct {
+    style: ?Style = null,
+    path: ?Path = null,
+
+    /// THE ORDER AS A PLAYER GIVES ONE (`robot_lab`'s steered show): a path goes with travel alone - who dances, rises
+    /// or lies is told no way.
+    pub fn asPlayed(order: Order) Order {
+        const travels: bool = if (order.style) |style| style == .travel else false;
+        const played: Order = .{ .style = order.style, .path = if (travels) order.path else null };
+        return played;
+    }
+};
+
+/// The numbers a path's point gives (`orderInto`): its place and the direction it faces, two each.
+pub const numbers_per_path_point: usize = 4;
+
+/// The order's numbers in the condition, after the sites': the path's points, the path's bit, the style's one-hot -
+/// 17.
+pub const order_width: usize = numbers_per_path_point * path_times.len + 1 + style_count;
+
+/// The condition's width with the order (`has_order`) or without it - the sites' alone (`conditionWidth`).
+pub fn orderedConditionWidth(times_ahead: []const u32, has_order: bool) usize {
+    const sites_width: usize = conditionWidth(times_ahead);
+    return if (has_order) sites_width + order_width else sites_width;
+}
+
+/// THE ORDER AS THE POLICY READS IT, into `out` (`order_width`), seen from the character's heading frame `frame`
+/// (`headingFrame`): each path point's place less the character's and the way it faces, along the frame's x and y;
+/// 1 where a path is given; the style's one-hot. What is not given is zeros.
+pub fn orderInto(order: Order, frame: rbt.Pose, out: []f32) void {
+    assertf(out.len == order_width, @src(), "orderInto: {d} numbers, want {d}", .{ out.len, order_width });
+    @memset(out, 0);
+    const path_width: usize = numbers_per_path_point * path_times.len;
+    if (order.path) |path| {
+        const into_frame: Quat = conjugate(frame.rot);
+        for (path, 0..) |point, index| {
+            const place: Vec = rotate(into_frame, point.place - frame.pos);
+            const facing_in_world: Vec = vec(@cos(point.heading_rad), @sin(point.heading_rad), 0);
+            const facing: Vec = rotate(into_frame, facing_in_world);
+            const numbers: []f32 = out[index * numbers_per_path_point ..][0..numbers_per_path_point];
+            numbers[0] = place[0];
+            numbers[1] = place[1];
+            numbers[2] = facing[0];
+            numbers[3] = facing[1];
+        }
+        out[path_width] = 1;
+    }
+    if (order.style) |style| {
+        out[path_width + 1 + @backingInt(style)] = 1;
+    }
+}
+
+/// THE PATH CHARACTER `character`'s REFERENCE TAKES from where its clock stands (`Fleet.clockAhead`,
+/// `rule.decision_steps` physics steps a decision): its root's place and heading at each of `path_times`.
+pub fn referencePath(fleet: *const track.Fleet, character: usize, rule: BlockRule) Path {
+    var path: Path = undefined;
+    const clip_index: usize = fleet.clip_of[character];
+    for (&path, path_times) |*point, decisions_ahead| {
+        const clock: rbt.ReferenceClock = fleet.clockAhead(character, decisions_ahead * rule.decision_steps);
+        const root: rbt.Pose = fleet.referenceRootAt(clip_index, clock);
+        point.* = .{
+            .place = vec(root.pos[0], root.pos[1], 0),
+            .heading_rad = track.rootHeadingRad(root.rot, fleet.root_facing),
+        };
+    }
+    return path;
+}
+
+/// EVERY FRAME's STYLE, clip by clip: `styles[i]` holds a label a frame of `clips[i]`. Found by the clip itself, so
+/// that a judge's fleet of one clip reads the same labels as the fleet that trains on all of them. Borrowed.
+pub const OrderBook = struct {
+    clips: []const *const dance.Clip = &.{},
+    styles: []const []const Style = &.{},
+
+    /// The style of `clip` at `frame` (its last frame's past the end) - or null, a clip the book does not hold.
+    pub fn styleOf(book: OrderBook, clip: *const dance.Clip, frame: usize) ?Style {
+        for (book.clips, book.styles) |held, labels| {
+            if (held == clip) {
+                return labels[@min(frame, labels.len - 1)];
+            }
+        }
+        return null;
+    }
+};
+
+/// WHICH PARTS OF ITS REFERENCE's ORDER A CHARACTER IS GIVEN (`OrderDraw`).
+pub const OrderGiven = struct {
+    style: bool = false,
+    path: bool = false,
+
+    /// Both: the reference's whole order.
+    pub const whole: OrderGiven = .{ .style = true, .path = true };
+};
+
+/// HOW A WINDOW's ORDER IS DRAWN: whether the run's policy reads orders at all - off, its condition is the sites'
+/// alone, as it was - and how often the style and the path are each given, independently: what is left out some of
+/// the time the policy learns to do without, as with the sites (`MaskDraw`). Counter-based, a stream each.
+pub const OrderDraw = struct {
+    enabled: bool = false,
+    style: f32 = 0.8,
+    path: f32 = 0.5,
+
+    pub fn draw(rule: OrderDraw, rng: zn.Rng, index: u32) OrderGiven {
+        const given: OrderGiven = .{
+            .style = rule.enabled and rng.split(0).unitFloat(f32, index) < rule.style,
+            .path = rule.enabled and rng.split(1).unitFloat(f32, index) < rule.path,
+        };
+        return given;
+    }
+};
+
+/// A character is DOWN with its root under this share of its reference's root's height (`referenceOrder`).
+pub const down_share: f32 = 0.5;
+
+/// THE ORDER CHARACTER `character`'s REFERENCE CARRIES OUT, the parts of it `given`: its frame's style (`book`), and
+/// the path its root takes (`referencePath`) - an order read off its answer, so every frame teaches one. A character
+/// that is DOWN under a reference that stands - it fell, or began its episode lying - is told to RISE, whatever its
+/// reference goes on doing: at play, too, a fallen character's order is to rise before it is the user's.
+pub fn referenceOrder(
+    fleet: *const track.Fleet,
+    character: usize,
+    rule: BlockRule,
+    book: OrderBook,
+    given: OrderGiven,
+) Order {
+    var order: Order = .{};
+    if (given.style) {
+        const clip_index: usize = fleet.clip_of[character];
+        order.style = book.styleOf(fleet.clips[clip_index], fleet.frame[character]);
+        const reference_root: rbt.Pose = fleet.referenceRootAt(clip_index, fleet.clockOf(character));
+        const root_height: f32 = fleet.data[character].body_positions[fleet.root][2];
+        const is_down: bool = root_height < down_share * reference_root.pos[2];
+        if (is_down and order.style != null) {
+            order.style = .rise;
+        }
+    }
+    if (given.path) {
+        order.path = referencePath(fleet, character, rule);
+    }
+    return order;
+}
+
+/// HOW A TAKE THAT FALLS AND RISES IS LABELLED (`floorStylesInto`), by its head's height: STANDING at `standing_share`
+/// of its highest or more; a stretch below it that reaches `down_share` or less is a visit to the FLOOR - one that does
+/// not, a crouch or a deep step, stays travel. The rise begins `rise_lead_seconds` before the head last leaves its
+/// lowest: long enough that a body told to rise is shown rising within a second, not lying on. The fall is the
+/// floor's from `fall_lead_seconds` before the head goes down.
+pub const FloorLabels = struct {
+    standing_share: f32 = 0.8,
+    down_share: f32 = 0.5,
+    low_margin: f32 = 0.05,
+    rise_lead_seconds: f32 = 1,
+    fall_lead_seconds: f32 = 0.4,
+};
+
+/// THE STYLES OF A TAKE THAT FALLS AND RISES, a label a frame from its head's heights (`FloorLabels`): travel on its
+/// feet; the floor from a fall's beginning; rise from the end of each lie to standing again. A take that ends down
+/// ends on the floor.
+pub fn floorStylesInto(
+    rule: FloorLabels,
+    head_heights: []const f32,
+    frame_seconds: f32,
+    out: []Style,
+) void {
+    assertf(out.len == head_heights.len, @src(), "{d} labels for {d} frames", .{ out.len, head_heights.len });
+    @memset(out, .travel);
+    var highest: f32 = 0;
+    for (head_heights) |height| {
+        highest = @max(highest, height);
+    }
+    const standing_height: f32 = rule.standing_share * highest;
+    const rise_lead: usize = @round(rule.rise_lead_seconds / frame_seconds);
+    const fall_lead: usize = @round(rule.fall_lead_seconds / frame_seconds);
+    var frame: usize = 0;
+    while (frame < head_heights.len) {
+        if (head_heights[frame] >= standing_height) {
+            frame += 1;
+            continue;
+        }
+        // A stretch off its feet, [first, end), and the last frame its head is at its lowest.
+        const first: usize = frame;
+        var end: usize = first;
+        var lowest: f32 = highest;
+        while (end < head_heights.len and head_heights[end] < standing_height) : (end += 1) {
+            lowest = @min(lowest, head_heights[end]);
+        }
+        frame = end;
+        const visits_the_floor: bool = lowest <= rule.down_share * highest;
+        if (!visits_the_floor) {
+            continue;
+        }
+        var last_low: usize = first;
+        for (first..end) |low_frame| {
+            if (head_heights[low_frame] <= lowest + rule.low_margin) {
+                last_low = low_frame;
+            }
+        }
+        const stands_again: bool = end < head_heights.len;
+        const rise_from: usize = if (stands_again) @max(first, last_low -| rise_lead) else end;
+        @memset(out[first -| fall_lead..rise_from], .floor);
+        @memset(out[rise_from..end], .rise);
+    }
+}
+
+/// WHERE A STICK LEADS (a page's, and the steering judge's): the velocity asked, taken up over `velocity_seconds` as a
+/// body takes it up, and the way faced turned toward it over `heading_seconds` - the path the character is then ordered
+/// (`path`), from where it stands and faces now, so that no lag of the body's builds up in it.
+pub const Steering = struct {
+    /// The velocity the path begins at, in m/s along the floor of the world.
+    velocity: Vec = splat(0),
+    velocity_seconds: f32 = 0.25,
+    heading_seconds: f32 = 0.3,
+    /// A stick asking for less than this, in m/s, turns nobody: the way faced is kept.
+    turns_from: f32 = 0.2,
+
+    /// `seconds` on, `asked` m/s being asked.
+    pub fn advance(steering: *Steering, asked: Vec, seconds: f32) void {
+        const kept: f32 = exp(-seconds / steering.velocity_seconds);
+        steering.velocity = asked + (steering.velocity - asked) * splat(kept);
+    }
+
+    /// The path over the next second from the place `place`, facing `heading_rad`, with `asked` m/s being asked;
+    /// `decision_seconds` a decision.
+    pub fn path(
+        steering: Steering,
+        place: Vec,
+        heading_rad: f32,
+        asked: Vec,
+        decision_seconds: f32,
+    ) Path {
+        var led: Path = undefined;
+        const asked_speed: f32 = @sqrt(asked[0] * asked[0] + asked[1] * asked[1]);
+        const turns: bool = asked_speed >= steering.turns_from;
+        const turn_rad: f32 = if (turns) wrapAngleRad(atan2Rad(asked[1], asked[0]) - heading_rad) else 0;
+        for (&led, path_times) |*point, decisions_ahead| {
+            const seconds: f32 = _f32(decisions_ahead) * decision_seconds;
+            const velocity_kept: f32 = exp(-seconds / steering.velocity_seconds);
+            const heading_kept: f32 = exp(-seconds / steering.heading_seconds);
+            const taken_up: Vec = splat(steering.velocity_seconds * (1 - velocity_kept));
+            const moved: Vec = asked * splat(seconds) + (steering.velocity - asked) * taken_up;
+            const reached: Vec = place + moved;
+            point.* = .{
+                .place = vec(reached[0], reached[1], 0),
+                .heading_rad = heading_rad + turn_rad * (1 - heading_kept),
+            };
+        }
+        return led;
     }
 };
 
@@ -949,12 +1241,14 @@ pub fn chunkRowAtPointInto(
 pub const WindowDraw = struct {
     time_draw: zn.FlowTimeDraw(f32) = .uniform,
     mask_draw: MaskDraw = .{},
+    /// Whether the policy reads orders, and how often each part of one is given (`OrderDraw`).
+    order_draw: OrderDraw = .{},
     /// Whether each chunk of a window draws a flow time of its own (`chunkFlowTime`), in place of the window's one
     /// that its chunks share (5.4, the paper's): each chunk then trains at a noise of its own, as each is sampled.
     time_per_chunk: bool = false,
 
     /// The streams of a window's draws, one a kind.
-    pub const Stream = enum(u32) { flow_time, mask, noise };
+    pub const Stream = enum(u32) { flow_time, mask, noise, order };
 
     /// The generator of window `window`'s draws of kind `stream`.
     fn streamOf(rng: zn.Rng, stream: Stream, window: u32) zn.Rng {
@@ -981,6 +1275,16 @@ pub const WindowDraw = struct {
     /// Character `character`'s condition mask in window `window`.
     pub fn siteMask(rule: WindowDraw, rng: zn.Rng, window: u32, character: u32) SiteMask {
         return rule.mask_draw.draw(streamOf(rng, .mask, window), character);
+    }
+
+    /// Which parts of its reference's order character `character` is given in window `window`.
+    pub fn orderGiven(
+        rule: WindowDraw,
+        rng: zn.Rng,
+        window: u32,
+        character: u32,
+    ) OrderGiven {
+        return rule.order_draw.draw(streamOf(rng, .order, window), character);
     }
 
     /// Character `character`'s noise X_0 for chunk `chunk` of window `window`, into `out_noise`: N(0, I) in the
@@ -1250,13 +1554,23 @@ pub const ChunkTerms = struct {
     /// (`targetChunk`) - the reference's, its world positions term aimed at the reference too - its place the chunk's
     /// first decision. The character must be forward-current.
     pub fn startChunk(terms: *ChunkTerms, character: usize) void {
+        terms.startChunkIn(character, terms.scratch.block);
+    }
+
+    /// `startChunk` in a scratch of the caller's: every number it writes is the character's own, so characters may
+    /// begin their chunks on several threads at once, a scratch each.
+    pub fn startChunkIn(
+        terms: *ChunkTerms,
+        character: usize,
+        scratch: BlockScratch,
+    ) void {
         const fleet: *const track.Fleet = terms.fleet;
-        track.stateOf(fleet.m, &fleet.data[character], terms.scratch.block.simulated);
-        const viewer: rbt.Pose = bodyPose(terms.scratch.block.simulated.*, fleet.root);
+        track.stateOf(fleet.m, &fleet.data[character], scratch.simulated);
+        const viewer: rbt.Pose = bodyPose(scratch.simulated.*, fleet.root);
         terms.viewers[character] = viewer;
         terms.places[character] = 0;
         terms.aims_own_positions[character] = false;
-        targetChunk(fleet, character, terms.rule, terms.scratch.block, viewer, terms.chunkOf(character));
+        targetChunk(fleet, character, terms.rule, scratch, viewer, terms.chunkOf(character));
     }
 
     /// CHARACTER `character`'s CHUNK AIMED AT A TARGET OF ITS OWN (robotgpu_plan.md v9's F2b), after `startChunk`: a

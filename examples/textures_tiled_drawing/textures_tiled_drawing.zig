@@ -16,7 +16,7 @@ const Vec2 = zm.Vec2;
 const c = Color;
 const Rect = z.Rectangle;
 
-const patterns_png = @embedFile("patterns.png");
+const patterns_png: []const u8 = @import("assets").patterns.bytes();
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 
 const patterns = [_]Rect{

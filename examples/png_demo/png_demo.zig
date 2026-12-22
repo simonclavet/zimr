@@ -19,7 +19,7 @@ const common = @import("example_common");
 const c = z.colors;
 
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
-const smiley_png = @embedFile("smiley.png");
+const smiley_png: []const u8 = @import("assets").smiley.bytes();
 
 const State = struct {
     font: z.Font,

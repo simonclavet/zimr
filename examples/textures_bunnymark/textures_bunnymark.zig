@@ -11,7 +11,7 @@ const Vec2 = zm.Vec2;
 const Color = zm.Color;
 const _usize = zm._usize;
 
-const bunny_png = @embedFile("raybunny.png");
+const bunny_png: []const u8 = @import("assets").raybunny.bytes();
 const max_bunnies: usize = 50000;
 const spawn_per_frame: usize = 100;
 

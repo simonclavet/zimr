@@ -1,7 +1,7 @@
 //! shaders_normalmap_rendering - port of raylib [shaders] example - normalmap.
 //! raylib source: examples/shaders/shaders_normalmap_rendering.c (assets:
-//! tiles_diffuse.png, tiles_normal.png - copied under examples/assets/normalmap,
-//! zlib-licensed, porting encouraged).
+//! tiles_diffuse.png, tiles_normal.png - rows of the asset table, under
+//! assets/textures/; zlib-licensed, porting encouraged).
 //!
 //! What a normal map is: the floor is a FLAT quad, but `normalmap_fs` perturbs
 //! the surface normal per-texel from the tangent-space normal map, so the moving
@@ -32,8 +32,8 @@ const common = @import("example_common");
 const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
 const pbr_vs_wgsl = @embedFile("pbr_vs.wgsl");
 const normalmap_fs_wgsl = @embedFile("normalmap_fs.wgsl");
-const tiles_diffuse_png = @embedFile("tiles_diffuse.png");
-const tiles_normal_png = @embedFile("tiles_normal.png");
+const tiles_diffuse_png: []const u8 = @import("assets").tiles_diffuse.bytes();
+const tiles_normal_png: []const u8 = @import("assets").tiles_normal.bytes();
 
 pub var zimr_app: z.App = .{};
 

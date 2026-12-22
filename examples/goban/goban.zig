@@ -7918,21 +7918,9 @@ const ComputerPlayer = struct {
     }
 };
 
-/// A stone's click, and stones taken - five takes of each (`sounds/SOURCE.md` says where they come from).
-const move_oggs = [_][]const u8{
-    @embedFile("sounds/move-0.ogg"),
-    @embedFile("sounds/move-1.ogg"),
-    @embedFile("sounds/move-2.ogg"),
-    @embedFile("sounds/move-3.ogg"),
-    @embedFile("sounds/move-4.ogg"),
-};
-const capture_oggs = [_][]const u8{
-    @embedFile("sounds/capture0.ogg"),
-    @embedFile("sounds/capture1.ogg"),
-    @embedFile("sounds/capture2.ogg"),
-    @embedFile("sounds/capture3.ogg"),
-    @embedFile("sounds/capture4.ogg"),
-};
+/// A stone's click, and stones taken - five takes of each (assets/audio/goban/README.md says where they come from).
+const move_oggs: []const []const u8 = @import("assets").goban_moves.files();
+const capture_oggs: []const []const u8 = @import("assets").goban_captures.files();
 
 /// Which of `take_count` takes to play next, from a random `roll`: any of them the first time, and after that any but
 /// the `previous` one - each of the others equally likely.
@@ -8757,9 +8745,9 @@ const State = struct {
 };
 
 /// The three pictures, in the program: decoded at start, uploaded to the GPU, and their decoded pixels freed.
-const wood_png: []const u8 = @embedFile("wood.png");
-const black_stone_png: []const u8 = @embedFile("black_stone.png");
-const white_stone_png: []const u8 = @embedFile("white_stone.png");
+const wood_png: []const u8 = @import("assets").goban_wood.bytes();
+const black_stone_png: []const u8 = @import("assets").goban_black_stone.bytes();
+const white_stone_png: []const u8 = @import("assets").goban_white_stone.bytes();
 const atkinson_mono_ttf: []const u8 = @embedFile("atkinson_mono_ttf");
 
 /// Decodes a PNG, uploads it as a texture, and frees the decoded pixels, which the GPU now holds.

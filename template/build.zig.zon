@@ -8,10 +8,9 @@
 //     zig fetch --save=zimr https://github.com/simonclavet/zimr/archive/<commit>.tar.gz
 //
 // which writes `.url` and `.hash` here; Zig keeps the fetched copy in zig-pkg/. Pin a
-// commit whose build.zig.zon lists `assets/RobotoMono-Regular.ttf` and
-// `assets/sample.ogg` in `.paths`: an older zimr is missing files every app build
-// needs. `zig build --fork=<a zimr checkout>` then builds against that checkout
-// without editing this file.
+// commit whose build.zig.zon lists `assets/assets.zon` in `.paths`: an older zimr is
+// missing files every app build needs. `zig build --fork=<a zimr checkout>` then
+// builds against that checkout without editing this file.
 //
 // If you rename `.name`, Zig reports a new `.fingerprint` value to use.
 

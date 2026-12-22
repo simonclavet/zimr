@@ -43,7 +43,7 @@ pub fn main() !void {
     // 1. A 900x560 page, supersampled 4x for crisp anti-aliasing.
     var canvas: z.Canvas = try .init(gpa, 900, 560, .{ .ss = 4 });
     defer canvas.deinit();
-    try canvas.useFont(@embedFile("font.ttf"));
+    try canvas.useFont(@embedFile("atkinson_mono_ttf"));
 
     // 2. Configure the plot.
     var p: z.plot.Plot = .{ .title = "damped oscillation (zimr, native PNG)", .style = figure_style };

@@ -291,7 +291,7 @@
       "module": "core",
       "stars": 2,
       "title": "zimr - WebGPU - fps playground",
-      "description": "first-person physics: a capsule character walks, jumps and shoves a pile of cubes; click to lock the mouse",
+      "description": "first-person physics: walk and jump around a small level, and grab, stack and throw solids and furniture; click for fullscreen mouse aim, or two thumbs on a phone",
       "functions": []
     },
     {
@@ -865,6 +865,14 @@
       "stars": 4,
       "title": "zimr - ball tree lab",
       "description": "Simon's ball tree drawn: click points, see its balls level by level, and watch the mouse's search visit, wait on or skip each node",
+      "functions": []
+    },
+    {
+      "name": "import_map",
+      "module": "core",
+      "stars": 4,
+      "title": "zimr - the import map",
+      "description": "zimr's own source as a map: a box for each module, as large as its code; point at one to see what it imports and what imports it",
       "functions": []
     },
     {
