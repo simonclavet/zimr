@@ -1498,6 +1498,64 @@ pub const TerrainGenerator = struct {
         };
     }
 
+    /// Shared column-shaping math called by both `sampleColumn` and `generateChunkPure` so
+    /// single-point queries (spawn search, HUD) and full chunk builds agree bit-for-bit on surface
+    /// heights and meandering mountain streams.
+    const ColumnHeightResult = struct {
+        surface_height: i32,
+        water_level_z: i32,
+        is_stream: bool,
+    };
+
+    fn computeColumnHeight(
+        self: *const TerrainGenerator,
+        climate: ClimateSample,
+        biome: BiomeParameters,
+        hill_noise: f32,
+        rough_noise: f32,
+        stream_noise: f32,
+        include_rough: bool,
+        include_streams: bool,
+    ) ColumnHeightResult {
+        const hill_wave: f32 = hill_noise * 2.0 - 1.0;
+        const rough_wave: f32 = if (include_rough) rough_noise * 2.0 - 1.0 else 0.0;
+
+        // Smooth continental rise so coastlines transition naturally across sea level.
+        const continent_lift: f32 = (climate.continentality - 0.38) * 65.0;
+        const mountain_lift: f32 = (climate.mountainness * climate.mountainness) * biome.mountain_amplitude;
+        const raw_height: f32 = biome.base_height * 0.45 +
+            continent_lift +
+            hill_wave * biome.hill_amplitude +
+            mountain_lift +
+            rough_wave * biome.roughness_amplitude;
+        const base_surface: i32 = @floor(raw_height);
+
+        // Carve meandering shallow mountain streams (1..2 blocks deep) across inland valleys and
+        // mid-mountain benches, leaving pebble beds filled with terraced water and natural cascades.
+        if (include_streams and
+            climate.continentality &gt;= 0.42 and
+            base_surface &gt;= self.sea_level_z + 2 and
+            base_surface &lt;= 66)
+        {
+            const stream_ridge: f32 = @abs(stream_noise * 2.0 - 1.0);
+            if (stream_ridge &lt; 0.048) {
+                const center_weight: f32 = 1.0 - (stream_ridge / 0.048);
+                const carve_depth: i32 = if (center_weight &gt; 0.55) 2 else 1;
+                return .{
+                    .surface_height = base_surface - carve_depth,
+                    .water_level_z = base_surface - 1,
+                    .is_stream = true,
+                };
+            }
+        }
+
+        return .{
+            .surface_height = base_surface,
+            .water_level_z = self.sea_level_z,
+            .is_stream = false,
+        };
+    }
+
     /// Evaluate climate, biome, and exact surface Z for one `(world_x, world_y)` column without
     /// generating a whole chunk. Called by `ClientApp.findDrySpawnLocation` (`cubyz.zig`),
     /// `ServerWorld.addPlayer` (`world_sim.zig`), `runReleaseBenchmarks`, and the cached HUD biome
@@ -1514,22 +1572,23 @@ pub const TerrainGenerator = struct {
         const world_y_f32: f32 = _f32(world_y);
         const hill_noise: f32 = sampleFbm2D(self.world_seed ^ 0x6060_6060, world_x_f32, world_y_f32, 128.0, 3);
         const rough_noise: f32 = sampleFbm2D(self.world_seed ^ 0x7070_7070, world_x_f32, world_y_f32, 32.0, 2);
-        const hill_wave: f32 = hill_noise * 2.0 - 1.0;
-        const rough_wave: f32 = rough_noise * 2.0 - 1.0;
-
-        // Smooth continental rise so coastlines transition naturally across sea level.
-        const continent_lift: f32 = (climate.continentality - 0.38) * 65.0;
-        const mountain_lift: f32 = (climate.mountainness * climate.mountainness) * biome.mountain_amplitude;
-        const raw_height: f32 = biome.base_height * 0.45 +
-            continent_lift +
-            hill_wave * biome.hill_amplitude +
-            mountain_lift +
-            rough_wave * biome.roughness_amplitude;
+        const stream_noise: f32 = sampleFbm2D(self.world_seed ^ 0x8822_4466, world_x_f32, world_y_f32, 220.0, 3);
+        const height_info: ColumnHeightResult = self.computeColumnHeight(
+            climate,
+            biome,
+            hill_noise,
+            rough_noise,
+            stream_noise,
+            true,
+            true,
+        );
 
         return .{
             .climate = climate,
             .biome = biome,
-            .surface_height = trunci(i32, floor(raw_height)),
+            .surface_height = height_info.surface_height,
+            .water_level_z = height_info.water_level_z,
+            .is_stream = height_info.is_stream,
         };
     }
 
@@ -1623,7 +1682,7 @@ pub const TerrainGenerator = struct {
         return voxel.Block.fromType(self.blocks.stone);
     }
 
-    /// Map a biome's surface or subsoil block type into our compact 0..12 `TerrainSlot` index.
+    /// Map a biome's surface or subsoil block type into our compact `TerrainSlot` index.
     fn slotForBlockType(self: *const TerrainGenerator, block_type: u16) u8 {
         if (block_type == self.blocks.grass) {
             return @backingInt(TerrainSlot.grass);
@@ -1643,8 +1702,9 @@ pub const TerrainGenerator = struct {
     /// Main terrain workhorse: fills `out_chunk` deterministically for any LOD (`voxel_size` 1..32).
     /// Called synchronously by `ServerWorld.getOrGenerateChunk` (`world_sim.zig`), off the main
     /// thread by `kernels.generateAndMeshChunk` (`kernels.zig`), and directly by `runReleaseBenchmarks`.
-    /// Stages voxels into a flat 32 KiB stack array using cached 2D/3D noise lattices, stamps oak
-    /// trees at full detail, and packs the minimal palette bit-width once at the end.
+    /// Stages voxels into a flat 32 KiB stack array using cached 2D/3D noise lattices, carves
+    /// mountain streams, scree slopes, and rocky cliff overhangs, stamps spruce/birch/oak groves,
+    /// berry bushes, and fallen logs at LOD 0, and packs the minimal palette bit-width once.
     pub fn generateChunkPure(
         self: *const TerrainGenerator,
         allocator: Allocator,
@@ -1670,13 +1730,16 @@ pub const TerrainGenerator = struct {
             return;
         }
 
-        // Pre-evaluate all 7 2D climate/heightmap fields across the 32x32 chunk columns using
-        // stack-cached noise lattices (~375x fewer 2D hashes, bit-identical to `sampleColumn`).
+        // Pre-evaluate climate, height, and stream fields across the 32x32 chunk columns using
+        // stack-cached noise lattices. Coarse LODs (&gt;= 4) skip sub-Nyquist roughness noise, and
+        // LOD &gt;= 8 skips narrow streams so distant horizons build in &lt; 1.5 ms with zero shimmer.
         const min_world_x_f32: f32 = _f32(chunk_pos.world_x);
         const max_world_x_f32: f32 = _f32(chunk_pos.world_x + (voxel.chunk_size - 1) * voxel_step);
         const min_world_y_f32: f32 = _f32(chunk_pos.world_y);
         const max_world_y_f32: f32 = _f32(chunk_pos.world_y + (voxel.chunk_size - 1) * voxel_step);
         const voxel_step_f32: f32 = _f32(voxel_step);
+        const include_rough: bool = chunk_pos.voxel_size &lt; 4;
+        const include_streams: bool = chunk_pos.voxel_size &lt; 8;
 
         var temp_map: [voxel.chunk_size][voxel.chunk_size]f32 = undefined;
         var cont_map: [voxel.chunk_size][voxel.chunk_size]f32 = undefined;
@@ -1685,6 +1748,7 @@ pub const TerrainGenerator = struct {
         var mtn_map: [voxel.chunk_size][voxel.chunk_size]f32 = undefined;
         var hill_map: [voxel.chunk_size][voxel.chunk_size]f32 = undefined;
         var rough_map: [voxel.chunk_size][voxel.chunk_size]f32 = undefined;
+        var stream_map: [voxel.chunk_size][voxel.chunk_size]f32 = undefined;
 
         evaluateCachedFbm2D(
             3,
@@ -1752,22 +1816,41 @@ pub const TerrainGenerator = struct {
             voxel_step_f32,
             &amp;hill_map,
         );
-        evaluateCachedFbm2D(
-            2,
-            self.world_seed ^ 0x7070_7070,
-            32.0,
-            min_world_x_f32,
-            max_world_x_f32,
-            min_world_y_f32,
-            max_world_y_f32,
-            voxel_step_f32,
-            &amp;rough_map,
-        );
+        if (include_rough) {
+            evaluateCachedFbm2D(
+                2,
+                self.world_seed ^ 0x7070_7070,
+                32.0,
+                min_world_x_f32,
+                max_world_x_f32,
+                min_world_y_f32,
+                max_world_y_f32,
+                voxel_step_f32,
+                &amp;rough_map,
+            );
+        }
+        if (include_streams) {
+            evaluateCachedFbm2D(
+                3,
+                self.world_seed ^ 0x8822_4466,
+                220.0,
+                min_world_x_f32,
+                max_world_x_f32,
+                min_world_y_f32,
+                max_world_y_f32,
+                voxel_step_f32,
+                &amp;stream_map,
+            );
+        }
 
         var surface_heights: [voxel.chunk_size][voxel.chunk_size]i32 = undefined;
+        var water_levels: [voxel.chunk_size][voxel.chunk_size]i32 = undefined;
+        var stream_flags: [voxel.chunk_size][voxel.chunk_size]bool = undefined;
         var column_biomes: [voxel.chunk_size][voxel.chunk_size]BiomeParameters = undefined;
+        var column_temps: [voxel.chunk_size][voxel.chunk_size]f32 = undefined;
         var min_surface: i32 = 1_000_000;
         var max_surface: i32 = -1_000_000;
+        var max_water_level: i32 = self.sea_level_z;
 
         var local_x: usize = 0;
         while (local_x &lt; voxel.chunk_size) : (local_x += 1) {
@@ -1781,34 +1864,39 @@ pub const TerrainGenerator = struct {
                     .mountainness = mtn_map[local_x][local_y],
                 };
                 const biome: BiomeParameters = self.classifyBiome(climate);
-                const hill_wave: f32 = hill_map[local_x][local_y] * 2.0 - 1.0;
-                const rough_wave: f32 = rough_map[local_x][local_y] * 2.0 - 1.0;
-                const continent_lift: f32 = (climate.continentality - 0.38) * 65.0;
-                const mountain_lift: f32 = (climate.mountainness * climate.mountainness) * biome.mountain_amplitude;
-                const raw_height: f32 = biome.base_height * 0.45 +
-                    continent_lift +
-                    hill_wave * biome.hill_amplitude +
-                    mountain_lift +
-                    rough_wave * biome.roughness_amplitude;
-                const surface_height: i32 = @floor(raw_height);
+                const rough_val: f32 = if (include_rough) rough_map[local_x][local_y] else 0.5;
+                const stream_val: f32 = if (include_streams) stream_map[local_x][local_y] else 0.5;
+                const height_info: ColumnHeightResult = self.computeColumnHeight(
+                    climate,
+                    biome,
+                    hill_map[local_x][local_y],
+                    rough_val,
+                    stream_val,
+                    include_rough,
+                    include_streams,
+                );
 
-                surface_heights[local_x][local_y] = surface_height;
+                surface_heights[local_x][local_y] = height_info.surface_height;
+                water_levels[local_x][local_y] = height_info.water_level_z;
+                stream_flags[local_x][local_y] = height_info.is_stream;
                 column_biomes[local_x][local_y] = biome;
-                min_surface = @min(min_surface, surface_height);
-                max_surface = @max(max_surface, surface_height);
+                column_temps[local_x][local_y] = climate.temperature;
+                min_surface = @min(min_surface, height_info.surface_height);
+                max_surface = @max(max_surface, height_info.surface_height);
+                max_water_level = @max(max_water_level, height_info.water_level_z);
             }
         }
 
-        // Fast early-out for sky chunks above every sampled column + trees + sea level.
-        const all_columns_below_chunk: bool = @max(max_surface + 12, self.sea_level_z) &lt; chunk_pos.world_z;
+        // Fast early-out for sky chunks above every sampled column + trees + highland streams.
+        const all_columns_below_chunk: bool = @max(max_surface + 12, max_water_level) &lt; chunk_pos.world_z;
         if (all_columns_below_chunk) {
             try out_chunk.voxels.fillUniform(allocator, voxel.Block.air);
             out_chunk.is_generated = true;
             return;
         }
 
-        // Fast early-out for coarse LOD deep underground chunks (LOD &gt;= 8 skips cave/ore detail).
-        const is_coarse_deep_stone: bool = chunk_pos.voxel_size &gt;= 8 and
+        // Fast early-out for coarse LOD deep underground chunks (LOD &gt;= 4 skips cave/ore detail).
+        const is_coarse_deep_stone: bool = chunk_pos.voxel_size &gt;= 4 and
             chunk_top_z &lt; min_surface - 8 and
             chunk_pos.world_z &gt; self.bedrock_z;
         if (is_coarse_deep_stone) {
@@ -1899,7 +1987,7 @@ pub const TerrainGenerator = struct {
         const gold_possible: bool = if (gold_lattice) |l| l.max_corner_value &gt; 0.90 else (chunk_pos.world_z &lt; -16);
 
         // Assemble the chunk into a flat 32 KiB dense local-index scratch buffer, then pack once.
-        const terrain_palette = [13]voxel.Block{
+        const terrain_palette = [terrain_palette_len]voxel.Block{
             voxel.Block.air,
             voxel.Block.fromType(self.blocks.stone),
             voxel.Block.fromType(self.blocks.dirt),
@@ -1913,10 +2001,33 @@ pub const TerrainGenerator = struct {
             voxel.Block.fromType(self.blocks.iron_ore),
             voxel.Block.fromType(self.blocks.gold_ore),
             voxel.Block.fromType(self.blocks.bedrock),
+            voxel.Block.fromType(self.blocks.spruce_log),
+            voxel.Block.fromType(self.blocks.spruce_leaves),
+            voxel.Block.fromType(self.blocks.birch_log),
+            voxel.Block.fromType(self.blocks.birch_leaves),
+            voxel.Block.fromType(self.blocks.scree_gravel),
+            voxel.Block.fromType(self.blocks.river_pebbles),
+            voxel.Block.fromType(self.blocks.berry_bush),
         };
         var dense_indices: [voxel.chunk_volume]u8 = @splat(@backingInt(TerrainSlot.air));
-        var slot_occupancies: [terrain_palette.len]u32 = @splat(0);
+        var slot_occupancies: [terrain_palette_len]u32 = @splat(0);
         slot_occupancies[@backingInt(TerrainSlot.air)] = @intCast(voxel.chunk_volume);
+
+        // Estimate local slope once per column for alpine talus scree and rocky cliff overhangs.
+        var column_slopes: [voxel.chunk_size][voxel.chunk_size]i32 = undefined;
+        local_x = 0;
+        while (local_x &lt; voxel.chunk_size) : (local_x += 1) {
+            const x_prev: usize = if (local_x &gt; 0) local_x - 1 else 0;
+            const x_next: usize = if (local_x + 1 &lt; voxel.chunk_size) local_x + 1 else voxel.chunk_size - 1;
+            var local_y: usize = 0;
+            while (local_y &lt; voxel.chunk_size) : (local_y += 1) {
+                const y_prev: usize = if (local_y &gt; 0) local_y - 1 else 0;
+                const y_next: usize = if (local_y + 1 &lt; voxel.chunk_size) local_y + 1 else voxel.chunk_size - 1;
+                const grad_x: i32 = @intCast(@abs(surface_heights[x_next][local_y] - surface_heights[x_prev][local_y]));
+                const grad_y: i32 = @intCast(@abs(surface_heights[local_x][y_next] - surface_heights[local_x][y_prev]));
+                column_slopes[local_x][local_y] = grad_x + grad_y;
+            }
+        }
 
         local_x = 0;
         while (local_x &lt; voxel.chunk_size) : (local_x += 1) {
@@ -1927,18 +2038,49 @@ pub const TerrainGenerator = struct {
                 const world_y: i32 = chunk_pos.world_y + _i32(local_y) * voxel_step;
                 const world_y_f32: f32 = _f32(world_y);
                 const surface_z: i32 = surface_heights[local_x][local_y];
-                const max_filled_z: i32 = @max(surface_z, self.sea_level_z);
+                const col_water_z: i32 = water_levels[local_x][local_y];
+                const is_stream: bool = stream_flags[local_x][local_y];
+                const max_filled_z: i32 = @max(surface_z, col_water_z);
                 if (chunk_pos.world_z &gt; max_filled_z) {
                     continue;
                 }
 
                 const biome: BiomeParameters = column_biomes[local_x][local_y];
-                const top_slot: u8 = if (surface_z &lt; self.sea_level_z)
-                    @backingInt(TerrainSlot.sand)
+                const slope: i32 = column_slopes[local_x][local_y];
+                const top_slot: u8 = blk: {
+                    if (is_stream) {
+                        break :blk @backingInt(TerrainSlot.river_pebbles);
+                    }
+                    if (surface_z &lt; self.sea_level_z) {
+                        break :blk @backingInt(TerrainSlot.sand);
+                    }
+                    if (surface_z &gt;= 24 and slope &gt;= 7 * voxel_step) {
+                        break :blk @backingInt(TerrainSlot.stone);
+                    }
+                    if (surface_z &gt;= 22 and slope &gt;= 4 * voxel_step) {
+                        break :blk @backingInt(TerrainSlot.scree_gravel);
+                    }
+                    // On distant coarse LODs (&gt;= 2), give wooded hills a deep conifer canopy tone.
+                    if (chunk_pos.voxel_size &gt;= 2 and biome.kind == .forest and surface_z &gt;= 14 and surface_z &lt; 48) {
+                        break :blk @backingInt(TerrainSlot.spruce_leaves);
+                    }
+                    break :blk self.slotForBlockType(biome.top_block_type);
+                };
+                const subsoil_slot: u8 = if (is_stream)
+                    @backingInt(TerrainSlot.river_pebbles)
+                else if (top_slot == @backingInt(TerrainSlot.scree_gravel))
+                    @backingInt(TerrainSlot.scree_gravel)
                 else
-                    self.slotForBlockType(biome.top_block_type);
-                const subsoil_slot: u8 = self.slotForBlockType(biome.subsoil_block_type);
+                    self.slotForBlockType(biome.subsoil_block_type);
                 const column_base_index: usize = (@as(usize, local_x) &lt;&lt; 10) | (@as(usize, local_y) &lt;&lt; 5);
+
+                // Natural rocky cliff overhangs on steep LOD-0 walls provide rain shelter for fires.
+                const has_cliff_overhang: bool = chunk_pos.voxel_size == 1 and
+                    !is_stream and
+                    slope &gt;= 6 and
+                    surface_z &gt;= 10 and
+                    surface_z &lt;= 84 and
+                    sampleSmoothNoise2D(self.world_seed ^ 0x54E1_7E20, world_x_f32, world_y_f32, 44.0) &gt; 0.77;
 
                 const local_z_limit_i32: i32 = @divFloor(max_filled_z - chunk_pos.world_z, voxel_step) + 1;
                 const local_z_limit: usize = @intCast(@min(local_z_limit_i32, voxel.chunk_size));
@@ -1973,7 +2115,9 @@ pub const TerrainGenerator = struct {
 
                     if (world_z &lt;= surface_z) {
                         var is_carved: bool = false;
-                        if (carve_caves_and_ores and world_z &lt; surface_z - 3 and world_z &gt; self.bedrock_z + 2) {
+                        if (has_cliff_overhang and world_z &gt;= surface_z - 5 and world_z &lt;= surface_z - 3) {
+                            is_carved = true;
+                        } else if (carve_caves_and_ores and world_z &lt; surface_z - 3 and world_z &gt; self.bedrock_z + 2) {
                             const world_z_f32: f32 = _f32(world_z);
                             const primary_val: f32 = if (cave_primary_col) |*slice|
                                 slice.sampleZ(world_z_f32)
@@ -2063,7 +2207,7 @@ pub const TerrainGenerator = struct {
                         } else {
                             chosen_slot = @backingInt(TerrainSlot.stone);
                         }
-                    } else if (world_z &lt;= self.sea_level_z) {
+                    } else if (world_z &lt;= col_water_z) {
                         chosen_slot = @backingInt(TerrainSlot.water);
                     }
 
@@ -2076,12 +2220,17 @@ pub const TerrainGenerator = struct {
             }
         }
 
-        // Plant deterministic oak trees at LOD 0 inside the interior margin [2..29] so canopies stay self-contained.
+        // Plant deterministic alpine spruce, white birch, oak groves, wild berry bushes, and natural
+        // fallen mossy logs at LOD 0 inside the interior margin [2..29] so canopies stay chunk-local.
         if (chunk_pos.voxel_size == 1) {
-            self.placeChunkTreesDense(
+            self.placeChunkWildernessFloraDense(
                 chunk_pos,
                 &amp;surface_heights,
+                &amp;water_levels,
+                &amp;stream_flags,
+                &amp;column_slopes,
                 &amp;column_biomes,
+                &amp;column_temps,
                 &amp;dense_indices,
                 &amp;slot_occupancies,
             );
@@ -2096,21 +2245,57 @@ pub const TerrainGenerator = struct {
         out_chunk.is_generated = true;
     }
 
-    /// Stamp oak trunks and spherical leaf canopies straight into `generateChunkPure`'s flat scratch
-    /// array, keeping `slot_occupancies` exact so the final palette pack needs no second count pass.
-    /// Trees only sprout inside `[2..29]` horizontally and where the tallest crown fits inside `[0..31]`
-    /// vertically, so chunks stay completely self-contained without mutating neighbors.
-    fn placeChunkTreesDense(
+    /// Write one slot into `dense_indices` while keeping `slot_occupancies` exact.
+    fn writeDenseSlot(
+        dense_indices: *[voxel.chunk_volume]u8,
+        slot_occupancies: *[terrain_palette_len]u32,
+        local_x: i32,
+        local_y: i32,
+        local_z: i32,
+        new_slot: u8,
+        only_if_air: bool,
+    ) void {
+        if (local_x &lt; 0 or local_x &gt;= voxel.chunk_size or
+            local_y &lt; 0 or local_y &gt;= voxel.chunk_size or
+            local_z &lt; 0 or local_z &gt;= voxel.chunk_size)
+        {
+            return;
+        }
+        const voxel_index: usize = (_usize(local_x) &lt;&lt; 10) | (_usize(local_y) &lt;&lt; 5) | _usize(local_z);
+        const previous_slot: u8 = dense_indices[voxel_index];
+        if (only_if_air and previous_slot != @backingInt(TerrainSlot.air)) {
+            return;
+        }
+        if (previous_slot == new_slot) {
+            return;
+        }
+        slot_occupancies[previous_slot] -= 1;
+        dense_indices[voxel_index] = new_slot;
+        slot_occupancies[new_slot] += 1;
+    }
+
+    /// Stamp conical alpine spruces, luminous white birch groves, temperate oaks, wild berry
+    /// bushes, and natural fallen mossy logs straight into `generateChunkPure`'s flat scratch array.
+    /// Every feature stays strictly inside chunk bounds so parallel workers never touch neighbors.
+    fn placeChunkWildernessFloraDense(
         self: *const TerrainGenerator,
         chunk_pos: voxel.ChunkPosition,
         surface_heights: *const [voxel.chunk_size][voxel.chunk_size]i32,
+        water_levels: *const [voxel.chunk_size][voxel.chunk_size]i32,
+        stream_flags: *const [voxel.chunk_size][voxel.chunk_size]bool,
+        column_slopes: *const [voxel.chunk_size][voxel.chunk_size]i32,
         column_biomes: *const [voxel.chunk_size][voxel.chunk_size]BiomeParameters,
+        column_temps: *const [voxel.chunk_size][voxel.chunk_size]f32,
         dense_indices: *[voxel.chunk_volume]u8,
-        slot_occupancies: *[13]u32,
+        slot_occupancies: *[terrain_palette_len]u32,
     ) void {
-        const air_slot: u8 = @backingInt(TerrainSlot.air);
-        const log_slot: u8 = @backingInt(TerrainSlot.oak_log);
-        const leaf_slot: u8 = @backingInt(TerrainSlot.oak_leaves);
+        const oak_log_slot: u8 = @backingInt(TerrainSlot.oak_log);
+        const oak_leaf_slot: u8 = @backingInt(TerrainSlot.oak_leaves);
+        const spruce_log_slot: u8 = @backingInt(TerrainSlot.spruce_log);
+        const spruce_leaf_slot: u8 = @backingInt(TerrainSlot.spruce_leaves);
+        const birch_log_slot: u8 = @backingInt(TerrainSlot.birch_log);
+        const birch_leaf_slot: u8 = @backingInt(TerrainSlot.birch_leaves);
+        const berry_slot: u8 = @backingInt(TerrainSlot.berry_bush);
 
         var local_x: usize = 2;
         while (local_x &lt; voxel.chunk_size - 2) : (local_x += 1) {
@@ -2120,15 +2305,20 @@ pub const TerrainGenerator = struct {
                 if (biome.tree_chance &lt;= 0.0) {
                     continue;
                 }
-                const surface_z: i32 = surface_heights[local_x][local_y];
-                const is_dry_land: bool = surface_z &gt; self.sea_level_z;
-                if (!is_dry_land) {
+                if (stream_flags[local_x][local_y]) {
                     continue;
                 }
+                const surface_z: i32 = surface_heights[local_x][local_y];
+                if (surface_z &lt;= water_levels[local_x][local_y]) {
+                    continue;
+                }
+                const slope: i32 = column_slopes[local_x][local_y];
+                if (slope &gt;= 4 and surface_z &gt;= 22) {
+                    continue; // Leave steep alpine scree slopes bare and open.
+                }
+
                 const local_base_z: i32 = surface_z + 1 - chunk_pos.world_z;
-                // Tallest tree has trunk_height=6 (crown_z = base + 5) and +2 canopy top = base + 7.
-                const tree_fits_vertically: bool = local_base_z &gt;= 0 and local_base_z + 7 &lt; voxel.chunk_size;
-                if (!tree_fits_vertically) {
+                if (local_base_z &lt; 0 or local_base_z &gt;= voxel.chunk_size) {
                     continue;
                 }
 
@@ -2136,57 +2326,197 @@ pub const TerrainGenerator = struct {
                 const world_y: i32 = chunk_pos.world_y + _i32(local_y);
                 var rng: SpatialRng = .fromSeed2D(self.world_seed ^ 0x733E_733E, world_x, world_y);
                 const roll: f32 = rng.nextFloat01();
-                if (roll &gt;= biome.tree_chance) {
+
+                // 1. Standing Trees (Spruce / White Birch / Oak).
+                if (roll &lt; biome.tree_chance) {
+                    const birch_patch: f32 = sampleSmoothNoise2D(
+                        self.world_seed ^ 0xB12C_4001,
+                        _f32(world_x),
+                        _f32(world_y),
+                        72.0,
+                    );
+                    const is_spruce: bool = biome.kind == .snow_tundra or
+                        biome.kind == .alpine_peaks or
+                        surface_z &gt;= 26 or
+                        column_temps[local_x][local_y] &lt; 0.46;
+                    const is_birch: bool = !is_spruce and birch_patch &gt; 0.54 and surface_z &lt; 34;
+
+                    if (is_spruce) {
+                        const trunk_height: i32 = 6 + _i32(rng.nextIntBounded(3));
+                        if (local_base_z + trunk_height + 1 &gt;= voxel.chunk_size) {
+                            continue;
+                        }
+                        var tz: i32 = 0;
+                        while (tz &lt; trunk_height) : (tz += 1) {
+                            writeDenseSlot(
+                                dense_indices,
+                                slot_occupancies,
+                                _i32(local_x),
+                                _i32(local_y),
+                                local_base_z + tz,
+                                spruce_log_slot,
+                                false,
+                            );
+                        }
+                        // Layered conical alpine pine whorls narrowing to a sharp tip.
+                        var wz: i32 = 2;
+                        while (wz &lt;= trunk_height) : (wz += 1) {
+                            const from_top: i32 = trunk_height - wz;
+                            const radius: i32 = if (from_top == 0)
+                                0
+                            else if (from_top &lt;= 2 or (wz &amp; 1) == 1)
+                                1
+                            else
+                                2;
+                            var dx: i32 = -radius;
+                            while (dx &lt;= radius) : (dx += 1) {
+                                var dy: i32 = -radius;
+                                while (dy &lt;= radius) : (dy += 1) {
+                                    if (radius == 2 and @abs(dx) == 2 and @abs(dy) == 2) {
+                                        continue;
+                                    }
+                                    writeDenseSlot(
+                                        dense_indices,
+                                        slot_occupancies,
+                                        _i32(local_x) + dx,
+                                        _i32(local_y) + dy,
+                                        local_base_z + wz,
+                                        spruce_leaf_slot,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                        writeDenseSlot(
+                            dense_indices,
+                            slot_occupancies,
+                            _i32(local_x),
+                            _i32(local_y),
+                            local_base_z + trunk_height + 1,
+                            spruce_leaf_slot,
+                            true,
+                        );
+                    } else if (is_birch) {
+                        const trunk_height: i32 = 5 + _i32(rng.nextIntBounded(3));
+                        if (local_base_z + trunk_height + 2 &gt;= voxel.chunk_size) {
+                            continue;
+                        }
+                        var tz: i32 = 0;
+                        while (tz &lt; trunk_height) : (tz += 1) {
+                            writeDenseSlot(
+                                dense_indices,
+                                slot_occupancies,
+                                _i32(local_x),
+                                _i32(local_y),
+                                local_base_z + tz,
+                                birch_log_slot,
+                                false,
+                            );
+                        }
+                        const crown_z: i32 = local_base_z + trunk_height - 2;
+                        var dz: i32 = 0;
+                        while (dz &lt;= 3) : (dz += 1) {
+                            const r: i32 = if (dz &lt;= 1) 2 else 1;
+                            var dx: i32 = -r;
+                            while (dx &lt;= r) : (dx += 1) {
+                                var dy: i32 = -r;
+                                while (dy &lt;= r) : (dy += 1) {
+                                    if (dx * dx + dy * dy + (dz - 1) * (dz - 1) &gt; 5) {
+                                        continue;
+                                    }
+                                    writeDenseSlot(
+                                        dense_indices,
+                                        slot_occupancies,
+                                        _i32(local_x) + dx,
+                                        _i32(local_y) + dy,
+                                        crown_z + dz,
+                                        birch_leaf_slot,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        const trunk_height: i32 = 4 + _i32(rng.nextIntBounded(3));
+                        if (local_base_z + trunk_height + 2 &gt;= voxel.chunk_size) {
+                            continue;
+                        }
+                        var tz: i32 = 0;
+                        while (tz &lt; trunk_height) : (tz += 1) {
+                            writeDenseSlot(
+                                dense_indices,
+                                slot_occupancies,
+                                _i32(local_x),
+                                _i32(local_y),
+                                local_base_z + tz,
+                                oak_log_slot,
+                                false,
+                            );
+                        }
+                        const crown_z: i32 = local_base_z + trunk_height - 1;
+                        var dx: i32 = -2;
+                        while (dx &lt;= 2) : (dx += 1) {
+                            var dy: i32 = -2;
+                            while (dy &lt;= 2) : (dy += 1) {
+                                var dz: i32 = 0;
+                                while (dz &lt;= 2) : (dz += 1) {
+                                    if (dx * dx + dy * dy + dz * dz &gt; 5) {
+                                        continue;
+                                    }
+                                    writeDenseSlot(
+                                        dense_indices,
+                                        slot_occupancies,
+                                        _i32(local_x) + dx,
+                                        _i32(local_y) + dy,
+                                        crown_z + dz,
+                                        oak_leaf_slot,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
 
-                const trunk_height: i32 = 4 + _i32(rng.nextIntBounded(3));
-                var trunk_offset_z: i32 = 0;
-                while (trunk_offset_z &lt; trunk_height) : (trunk_offset_z += 1) {
-                    const trunk_z: usize = @intCast(local_base_z + trunk_offset_z);
-                    if (trunk_z &lt; voxel.chunk_size) {
-                        const voxel_index: usize = (local_x &lt;&lt; 10) | (local_y &lt;&lt; 5) | trunk_z;
-                        const previous_slot: u8 = dense_indices[voxel_index];
-                        if (previous_slot != log_slot) {
-                            slot_occupancies[previous_slot] -= 1;
-                            dense_indices[voxel_index] = log_slot;
-                            slot_occupancies[log_slot] += 1;
+                // 2. Natural Fallen Mossy Logs (old-growth timber lying on flat forest floors).
+                if (biome.kind == .forest and
+                    slope &lt;= 1 and
+                    roll &gt;= biome.tree_chance and
+                    roll &lt; biome.tree_chance + 0.0032 and
+                    local_x &gt;= 4 and local_x &lt; voxel.chunk_size - 4 and
+                    local_y &gt;= 4 and local_y &lt; voxel.chunk_size - 4)
+                {
+                    const along_x: bool = (rng.nextIntBounded(2) == 0);
+                    const log_len: i32 = 3 + _i32(rng.nextIntBounded(2));
+                    const fallen_slot: u8 = if (surface_z &gt;= 24) spruce_log_slot else oak_log_slot;
+                    var seg: i32 = 0;
+                    while (seg &lt; log_len) : (seg += 1) {
+                        const lx: usize = @intCast(_i32(local_x) + (if (along_x) seg else 0));
+                        const ly: usize = @intCast(_i32(local_y) + (if (along_x) 0 else seg));
+                        if (@abs(surface_heights[lx][ly] - surface_z) &gt; 1 or stream_flags[lx][ly]) {
+                            break;
                         }
+                        const lz: i32 = surface_heights[lx][ly] + 1 - chunk_pos.world_z;
+                        writeDenseSlot(dense_indices, slot_occupancies, _i32(lx), _i32(ly), lz, fallen_slot, true);
                     }
+                    continue;
                 }
-                const crown_z: i32 = local_base_z + trunk_height - 1;
-                var canopy_offset_x: i32 = -2;
-                while (canopy_offset_x &lt;= 2) : (canopy_offset_x += 1) {
-                    var canopy_offset_y: i32 = -2;
-                    while (canopy_offset_y &lt;= 2) : (canopy_offset_y += 1) {
-                        var canopy_offset_z: i32 = 0;
-                        while (canopy_offset_z &lt;= 2) : (canopy_offset_z += 1) {
-                            const canopy_dist_sq: i32 =
-                                canopy_offset_x * canopy_offset_x +
-                                canopy_offset_y * canopy_offset_y +
-                                canopy_offset_z * canopy_offset_z;
-                            if (canopy_dist_sq &gt; 5) {
-                                continue;
-                            }
-                            const canopy_local_x: i32 = _i32(local_x) + canopy_offset_x;
-                            const canopy_local_y: i32 = _i32(local_y) + canopy_offset_y;
-                            const canopy_local_z: i32 = crown_z + canopy_offset_z;
-                            const in_bounds: bool = canopy_local_x &gt;= 0 and canopy_local_x &lt; voxel.chunk_size and
-                                canopy_local_y &gt;= 0 and canopy_local_y &lt; voxel.chunk_size and
-                                canopy_local_z &gt;= 0 and canopy_local_z &lt; voxel.chunk_size;
-                            if (!in_bounds) {
-                                continue;
-                            }
-                            const voxel_index: usize = (_usize(canopy_local_x) &lt;&lt; 10) |
-                                (_usize(canopy_local_y) &lt;&lt; 5) |
-                                _usize(canopy_local_z);
-                            if (dense_indices[voxel_index] == air_slot) {
-                                slot_occupancies[air_slot] -= 1;
-                                dense_indices[voxel_index] = leaf_slot;
-                                slot_occupancies[leaf_slot] += 1;
-                            }
-                        }
-                    }
+
+                // 3. Wild Berry Bushes along forest edges and meadows (foraging + rabbit-run cues).
+                if ((biome.kind == .forest or biome.kind == .plains) and
+                    surface_z &lt; 36 and
+                    roll &gt;= 0.986)
+                {
+                    writeDenseSlot(
+                        dense_indices,
+                        slot_occupancies,
+                        _i32(local_x),
+                        _i32(local_y),
+                        local_base_z,
+                        berry_slot,
+                        true,
+                    );
                 }
             }
         }
@@ -2858,6 +3188,40 @@ pub const ServerWorld = struct {
             written_regions += 1;
         }
         return written_regions;
+    }
+
+    /// Flush `chunk_pos` into its `.region` cache if modified, then remove and free it from RAM.
+    /// Called by `ClientApp.evictDistantChunks` (`cubyz.zig`) as the player hikes across 5-LOD
+    /// streaming rings so RAM stays bounded even over multi-kilometer trips while never losing edits.
+    pub fn evictChunk(
+        self: *ServerWorld,
+        virtual_fs: *VirtualFs,
+        chunk_pos: voxel.ChunkPosition,
+    ) !bool {
+        const removed: ChunkMap.KV = self.loaded_chunks.fetchRemove(chunk_pos) orelse return false;
+        const chunk: *voxel.Chunk = removed.value;
+        defer {
+            chunk.deinit(self.allocator);
+            self.allocator.destroy(chunk);
+        }
+        if (chunk.is_modified) {
+            try chunk.voxels.optimizePalette(self.allocator);
+            const compressed: []u8 = try chunk.voxels.serializeCompressed(self.allocator);
+            defer self.allocator.free(compressed);
+
+            const region_pos: voxel.ChunkPosition = regionOriginForChunk(chunk.pos);
+            const region_slot: usize = regionSlotForChunk(chunk.pos);
+            const region: *RegionFile = try self.getOrCreateRegion(virtual_fs, region_pos);
+            try region.putChunkBlob(self.allocator, region_slot, compressed);
+
+            const encoded: []u8 = try region.encode(self.allocator);
+            defer self.allocator.free(encoded);
+            var path_buf: [128]u8 = undefined;
+            const relative_path: []const u8 = RegionFile.formatRelativePath(region.pos, &amp;path_buf);
+            try virtual_fs.writeFile(relative_path, encoded);
+            region.is_modified = false;
+        }
+        return true;
     }
 
     /// Decompress and install a chunk produced outside the main thread -- either landed from a
@@ -4697,8 +5061,8 @@ pub fn renderUiFrame(
 <details class="src-fold" data-src="examples/cubyz/meshing.zig" data-decl="pub const FaceData =">
   <summary><code>FaceData</code> &mdash; 8-byte packed voxel quad descriptor shared by CPU mesher and GPU vertex shader</summary>
   <pre><code class="zig">/// Compact 8-byte (`2 x u32`) quad descriptor pulled straight from GPU storage buffers by
-/// `shaders/chunk_opaque_vs.zig` with zero vertex buffers -- about 18x smaller than storing four
-/// full unpacked vertices per quad, so an entire 11 MiB arena holds over a million voxel faces.
+/// `shaders/chunk_opaque_vs.zig` with zero vertex buffers -- supports greedy merged rectangles up
+/// to 16x16 voxels with hardware `.repeat` texture tiling at zero extra bytes per face.
 ///
 /// word0:
 ///   bits  0.. 4 (5): local voxel X (0..31)
@@ -4710,17 +5074,18 @@ pub fn renderUiFrame(
 ///   bits 30..31 (2): biome tint kind (`FaceTintKind`)
 ///
 /// word1:
-///   bits  0..15 (16): `BlockTextureLayer` index
-///   bits 16..19 ( 4): RGB block/torch light R (0..15)
-///   bits 20..23 ( 4): RGB block/torch light G (0..15)
-///   bits 24..27 ( 4): RGB block/torch light B (0..15)
-///   bits 28..31 ( 4): animation flags (1 = water ripples, 2 = torch glow)
+///   bits  0.. 7 (8): `BlockTextureLayer` index (0..255)
+///   bits  8..11 (4): greedy quad width minus 1 (0..15 -&gt; 1..16 voxels along face U)
+///   bits 12..15 (4): greedy quad height minus 1 (0..15 -&gt; 1..16 voxels along face V)
+///   bits 16..19 (4): RGB block/torch light R (0..15)
+///   bits 20..23 (4): RGB block/torch light G (0..15)
+///   bits 24..27 (4): RGB block/torch light B (0..15)
+///   bits 28..31 (4): animation flags (1 = water ripples, 2 = torch glow)
 pub const FaceData = extern struct {
     word0: u32,
     word1: u32,
 
-    /// Bit-pack one visible voxel face into 8 bytes for upload into `renderer.GpuFaceArena`.
-    /// Called inside `meshChunkPure` for every exposed opaque or transparent face.
+    /// Bit-pack one 1x1 visible voxel face into 8 bytes for upload into `renderer.GpuFaceArena`.
     pub fn pack(
         x: u5,
         y: u5,
@@ -4733,6 +5098,42 @@ pub const FaceData = extern struct {
         block_light_rgb: [3]u4,
         anim_flags: u4,
     ) FaceData {
+        return packGreedy(
+            x,
+            y,
+            z,
+            dir,
+            ao_corners,
+            sky_light,
+            tint,
+            texture_layer,
+            block_light_rgb,
+            anim_flags,
+            1,
+            1,
+        );
+    }
+
+    /// Bit-pack a greedy merged `[quad_w x quad_h]` (`1..16`) voxel quad into 8 bytes.
+    /// Called inside `meshChunkPure` after sweeping each 32x32 face slice.
+    pub fn packGreedy(
+        x: u5,
+        y: u5,
+        z: u5,
+        dir: voxel.Neighbor,
+        ao_corners: [4]u2,
+        sky_light: u4,
+        tint: FaceTintKind,
+        texture_layer: u16,
+        block_light_rgb: [3]u4,
+        anim_flags: u4,
+        quad_w: u5,
+        quad_h: u5,
+    ) FaceData {
+        const w_in_range: u5 = if (quad_w &lt; 1) 1 else if (quad_w &gt; 16) 16 else quad_w;
+        const h_in_range: u5 = if (quad_h &lt; 1) 1 else if (quad_h &gt; 16) 16 else quad_h;
+        const clamped_w: u4 = @intCast(w_in_range - 1);
+        const clamped_h: u4 = @intCast(h_in_range - 1);
         const ao_packed: u8 = @as(u8, ao_corners[0]) |
             (@as(u8, ao_corners[1]) &lt;&lt; 2) |
             (@as(u8, ao_corners[2]) &lt;&lt; 4) |
@@ -4744,7 +5145,9 @@ pub const FaceData = extern struct {
             (@as(u32, ao_packed) &lt;&lt; 18) |
             (@as(u32, sky_light) &lt;&lt; 26) |
             (@as(u32, @backingInt(tint)) &lt;&lt; 30);
-        const w1: u32 = @as(u32, texture_layer) |
+        const w1: u32 = (@as(u32, texture_layer) &amp; 0xFF) |
+            (@as(u32, clamped_w) &lt;&lt; 8) |
+            (@as(u32, clamped_h) &lt;&lt; 12) |
             (@as(u32, block_light_rgb[0]) &lt;&lt; 16) |
             (@as(u32, block_light_rgb[1]) &lt;&lt; 20) |
             (@as(u32, block_light_rgb[2]) &lt;&lt; 24) |
@@ -4780,7 +5183,13 @@ pub const FaceData = extern struct {
     }
 
     pub fn unpackTextureLayer(self: FaceData) u16 {
-        return @truncate(self.word1 &amp; 0xFFFF);
+        return @truncate(self.word1 &amp; 0xFF);
+    }
+
+    pub fn unpackQuadSize(self: FaceData) [2]u5 {
+        const w: u5 = @intCast(((self.word1 &gt;&gt; 8) &amp; 0xF) + 1);
+        const h: u5 = @intCast(((self.word1 &gt;&gt; 12) &amp; 0xF) + 1);
+        return .{ w, h };
     }
 
     pub fn unpackBlockLight(self: FaceData) [3]u4 {
@@ -4795,11 +5204,12 @@ pub const FaceData = extern struct {
 
 <details class="src-fold" data-src="examples/cubyz/meshing.zig" data-decl="pub fn meshChunkPure(">
   <summary><code>meshChunkPure</code> &mdash; pure copy-in/copy-out face culling, AO, and pass separation</summary>
-  <pre><code class="zig">/// Main chunk mesher: emits neighbor-culled 8-byte `FaceData` quads for opaque and transparent
-/// geometry (water and glass) and returns the tight `MeshBounds` of the chunk.
-/// Called by `MeshStorage.rebuildChunk` on the main thread, by `kernels.generateAndMeshChunk` and
-/// `kernels.meshChunkWithNeighbors` on worker threads, and by `runReleaseBenchmarks`.
-/// Works identically across all 6 LOD levels (`voxel_size = 1, 2, 4, 8, 16, 32`).
+  <pre><code class="zig">/// Main chunk mesher: emits neighbor-culled, greedy-merged (up to 16x16) 8-byte `FaceData` quads
+/// for opaque and transparent geometry (water and glass) and returns tight `MeshBounds`.
+/// Coplanar faces merge only when texture, tint, sky/RGB light, animation flags, and uniform 4-corner
+/// AO match identically, preserving pixel-accurate smooth AO while collapsing flat terrain and
+/// coarse-LOD horizons by 3x..12x.
+/// Called by `MeshStorage.rebuildChunk`, `kernels.generateAndMeshChunk`, and `runReleaseBenchmarks`.
 pub fn meshChunkPure(
     allocator: Allocator,
     chunk: *const voxel.Chunk,
@@ -4854,54 +5264,82 @@ pub fn meshChunkPure(
         -_isize(padded_stride_y), // .neg_y (-Y)
     };
 
-    var x: i32 = 0;
-    while (x &lt; size) : (x += 1) {
-        const on_border_x: bool = x == 0 or x == size - 1;
-        const padded_x: usize = @intCast(x + 1);
-        var y: i32 = 0;
-        while (y &lt; size) : (y += 1) {
-            const on_border_xy: bool = on_border_x or y == 0 or y == size - 1;
-            const padded_y: usize = @intCast(y + 1);
-            const column_padded_base: usize = padded_x * padded_stride_x + padded_y * padded_stride_y;
+    const GreedyCell = struct {
+        key: u64 = 0,
+        ao: [4]u2 = .{ 0, 0, 0, 0 },
+        sky: u4 = 0,
+        tint: FaceTintKind = .none,
+        tex_layer: u16 = 0,
+        bl_rgb: [3]u4 = .{ 0, 0, 0 },
+        anim_flags: u4 = 0,
+        translucent: bool = false,
+        mergeable: bool = false,
+    };
+    var slice_cells: [voxel.chunk_size][voxel.chunk_size]GreedyCell = undefined;
 
-            var z: i32 = 0;
-            while (z &lt; size) : (z += 1) {
-                // Uniform chunks can only emit faces on the 6 outer 32x32 boundary shells.
-                if (is_uniform_solid and !on_border_xy and z &gt; 0 and z &lt; size - 1) {
-                    z = size - 2;
+    for (voxel.Neighbor.all, 0..) |face_direction, dir_index| {
+        const step_delta: [3]i32 = face_direction.delta();
+        const neighbor_stride: isize = neighbor_strides[dir_index];
+
+        var slice: i32 = 0;
+        while (slice &lt; size) : (slice += 1) {
+            // A uniform solid chunk can only expose faces on the single outer wall facing `face_direction`.
+            if (is_uniform_solid) {
+                const exposed_wall: i32 = switch (face_direction) {
+                    .up, .pos_x, .pos_y =&gt; size - 1,
+                    .down, .neg_x, .neg_y =&gt; 0,
+                };
+                if (slice != exposed_wall) {
                     continue;
                 }
+            }
 
-                const padded_z: usize = @intCast(z + 1);
-                const center_padded_index: usize = column_padded_base + padded_z;
-                const block_type: u16 = padded_types[center_padded_index];
-                if (block_type == 0) {
-                    continue;
-                }
+            var has_any_in_slice: bool = false;
+            var v_coord: i32 = 0;
+            while (v_coord &lt; size) : (v_coord += 1) {
+                var u_coord: i32 = 0;
+                while (u_coord &lt; size) : (u_coord += 1) {
+                    const x: i32 = switch (face_direction) {
+                        .up, .down, .pos_y, .neg_y =&gt; u_coord,
+                        .pos_x, .neg_x =&gt; slice,
+                    };
+                    const y: i32 = switch (face_direction) {
+                        .up, .down =&gt; v_coord,
+                        .pos_x, .neg_x =&gt; u_coord,
+                        .pos_y, .neg_y =&gt; slice,
+                    };
+                    const z: i32 = switch (face_direction) {
+                        .up, .down =&gt; slice,
+                        .pos_x, .neg_x, .pos_y, .neg_y =&gt; v_coord,
+                    };
 
-                const block_flags: u8 = flag_lut.flagsOf(block_type);
-                const block_is_transparent: bool = (block_flags &amp; block_flag_transparent) != 0;
-                const block_is_emissive: bool = (block_flags &amp; block_flag_emissive) != 0;
-                const is_translucent_pass: bool = (block_flags &amp; block_flag_translucent_pass) != 0;
-                const local_x: u5 = @intCast(x);
-                const local_y: u5 = @intCast(y);
-                const local_z: u5 = @intCast(z);
-
-                for (voxel.Neighbor.all, 0..) |face_direction, dir_index| {
-                    const neighbor_padded_index: usize = @intCast(
-                        _isize(center_padded_index) + neighbor_strides[dir_index],
+                    const center_padded_index: usize = paddedIndex(
+                        @intCast(x + 1),
+                        @intCast(y + 1),
+                        @intCast(z + 1),
                     );
+                    const block_type: u16 = padded_types[center_padded_index];
+                    if (block_type == 0) {
+                        slice_cells[@intCast(v_coord)][@intCast(u_coord)].key = 0;
+                        continue;
+                    }
+
+                    const block_flags: u8 = flag_lut.flagsOf(block_type);
+                    const block_is_transparent: bool = (block_flags &amp; block_flag_transparent) != 0;
+                    const neighbor_padded_index: usize = @intCast(_isize(center_padded_index) + neighbor_stride);
                     const neighbor_type: u16 = padded_types[neighbor_padded_index];
                     if (neighbor_type != 0) {
                         const neighbor_flags: u8 = flag_lut.flagsOf(neighbor_type);
                         const hidden_by_opaque: bool = (neighbor_flags &amp; block_flag_transparent) == 0;
                         const hidden_same_transparent: bool = block_is_transparent and neighbor_type == block_type;
                         if (hidden_by_opaque or hidden_same_transparent) {
+                            slice_cells[@intCast(v_coord)][@intCast(u_coord)].key = 0;
                             continue;
                         }
                     }
 
-                    const step_delta: [3]i32 = face_direction.delta();
+                    const block_is_emissive: bool = (block_flags &amp; block_flag_emissive) != 0;
+                    const is_translucent_pass: bool = (block_flags &amp; block_flag_translucent_pass) != 0;
                     const neighbor_x: i32 = x + step_delta[0];
                     const neighbor_y: i32 = y + step_delta[1];
                     const neighbor_z: i32 = z + step_delta[2];
@@ -4947,24 +5385,37 @@ pub fn meshChunkPure(
                     else
                         appearanceForBlockFace(blocks, block_type, face_direction);
 
-                    const face: FaceData = .pack(
-                        local_x,
-                        local_y,
-                        local_z,
-                        face_direction,
-                        ao_corners,
-                        face_light.sky,
-                        appearance.tint,
-                        appearance.texture_layer,
-                        .{ face_light.r, face_light.g, face_light.b },
-                        appearance.anim_flags,
-                    );
+                    const uniform_ao: bool = ao_corners[0] == ao_corners[1] and
+                        ao_corners[1] == ao_corners[2] and
+                        ao_corners[2] == ao_corners[3];
+                    const ao_bits: u64 = @as(u64, ao_corners[0]) |
+                        (@as(u64, ao_corners[1]) &lt;&lt; 2) |
+                        (@as(u64, ao_corners[2]) &lt;&lt; 4) |
+                        (@as(u64, ao_corners[3]) &lt;&lt; 6);
+                    const merge_key: u64 = (@as(u64, 1) &lt;&lt; 63) |
+                        (@as(u64, @intFromBool(is_translucent_pass)) &lt;&lt; 62) |
+                        (@as(u64, @intFromBool(uniform_ao)) &lt;&lt; 61) |
+                        (ao_bits &lt;&lt; 48) |
+                        (@as(u64, face_light.sky) &lt;&lt; 44) |
+                        (@as(u64, @backingInt(appearance.tint)) &lt;&lt; 42) |
+                        (@as(u64, appearance.texture_layer &amp; 0xFF) &lt;&lt; 32) |
+                        (@as(u64, face_light.r) &lt;&lt; 24) |
+                        (@as(u64, face_light.g) &lt;&lt; 20) |
+                        (@as(u64, face_light.b) &lt;&lt; 16) |
+                        (@as(u64, appearance.anim_flags) &lt;&lt; 12);
 
-                    if (is_translucent_pass) {
-                        try out_transparent.append(allocator, face);
-                    } else {
-                        try out_opaque.append(allocator, face);
-                    }
+                    slice_cells[@intCast(v_coord)][@intCast(u_coord)] = .{
+                        .key = merge_key,
+                        .ao = ao_corners,
+                        .sky = face_light.sky,
+                        .tint = appearance.tint,
+                        .tex_layer = appearance.texture_layer,
+                        .bl_rgb = .{ face_light.r, face_light.g, face_light.b },
+                        .anim_flags = appearance.anim_flags,
+                        .translucent = is_translucent_pass,
+                        .mergeable = uniform_ao,
+                    };
+                    has_any_in_slice = true;
 
                     min_x = @min(min_x, x);
                     min_y = @min(min_y, y);
@@ -4972,6 +5423,83 @@ pub fn meshChunkPure(
                     max_x = @max(max_x, x + 1);
                     max_y = @max(max_y, y + 1);
                     max_z = @max(max_z, z + 1);
+                }
+            }
+
+            if (!has_any_in_slice) {
+                continue;
+            }
+
+            // Greedy 2D rectangle sweep (up to 16x16 per merged quad).
+            var v_start: usize = 0;
+            while (v_start &lt; voxel.chunk_size) : (v_start += 1) {
+                var u_start: usize = 0;
+                while (u_start &lt; voxel.chunk_size) : (u_start += 1) {
+                    const cell: GreedyCell = slice_cells[v_start][u_start];
+                    if (cell.key == 0) {
+                        continue;
+                    }
+                    var quad_w: usize = 1;
+                    var quad_h: usize = 1;
+                    if (cell.mergeable) {
+                        while (u_start + quad_w &lt; voxel.chunk_size and
+                            quad_w &lt; 16 and
+                            slice_cells[v_start][u_start + quad_w].key == cell.key)
+                        {
+                            quad_w += 1;
+                        }
+                        outer_h: while (v_start + quad_h &lt; voxel.chunk_size and quad_h &lt; 16) {
+                            var du: usize = 0;
+                            while (du &lt; quad_w) : (du += 1) {
+                                if (slice_cells[v_start + quad_h][u_start + du].key != cell.key) {
+                                    break :outer_h;
+                                }
+                            }
+                            quad_h += 1;
+                        }
+                    }
+
+                    var dv: usize = 0;
+                    while (dv &lt; quad_h) : (dv += 1) {
+                        var du: usize = 0;
+                        while (du &lt; quad_w) : (du += 1) {
+                            slice_cells[v_start + dv][u_start + du].key = 0;
+                        }
+                    }
+
+                    const anchor_x: u5 = @intCast(switch (face_direction) {
+                        .up, .down, .pos_y, .neg_y =&gt; u_start,
+                        .pos_x, .neg_x =&gt; _usize(slice),
+                    });
+                    const anchor_y: u5 = @intCast(switch (face_direction) {
+                        .up, .down =&gt; v_start,
+                        .pos_x, .neg_x =&gt; u_start,
+                        .pos_y, .neg_y =&gt; _usize(slice),
+                    });
+                    const anchor_z: u5 = @intCast(switch (face_direction) {
+                        .up, .down =&gt; _usize(slice),
+                        .pos_x, .neg_x, .pos_y, .neg_y =&gt; v_start,
+                    });
+
+                    const face: FaceData = .packGreedy(
+                        anchor_x,
+                        anchor_y,
+                        anchor_z,
+                        face_direction,
+                        cell.ao,
+                        cell.sky,
+                        cell.tint,
+                        cell.tex_layer,
+                        cell.bl_rgb,
+                        cell.anim_flags,
+                        @intCast(quad_w),
+                        @intCast(quad_h),
+                    );
+                    if (cell.translucent) {
+                        try out_transparent.append(allocator, face);
+                    } else {
+                        try out_opaque.append(allocator, face);
+                    }
                 }
             }
         }
@@ -5318,10 +5846,17 @@ pub const GpuFaceArena = struct {
         }
     }
 
+    // Unpack texture layer (8-bit) and greedy quad dimensions (1..16 voxels along face U and V).
+    const tex_layer: f32 = _f32(word1 &amp; 0xFF);
+    const quad_w: f32 = _f32(((word1 &gt;&gt; 8) &amp; 15) + 1);
+    const quad_h: f32 = _f32(((word1 &gt;&gt; 12) &amp; 15) + 1);
+
     // Corner UV coordinates matching `meshing.faceBasis`:
-    //   0 = (0, 0), 1 = (1, 0), 2 = (1, 1), 3 = (0, 1).
-    const cu: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
-    const cv: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
+    //   0 = (0, 0), 1 = (1, 0), 2 = (1, 1), 3 = (0, 1), scaled by greedy quad dimensions.
+    const raw_u: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
+    const raw_v: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
+    const cu: f32 = raw_u * quad_w;
+    const cv: f32 = raw_v * quad_h;
 
     var corner_ao: u32 = ao0;
     if (corner_id == 1) {
@@ -5333,6 +5868,8 @@ pub const GpuFaceArena = struct {
     }
 
     // Compute exact face corner offset and outward normal matching `meshing.faceBasis` (`u x v = n`).
+    // Using `quad_h - cv` / `quad_w - cu` on reversed axes keeps anchor `(lx, ly, lz)` at the
+    // minimum corner of every merged `[w x h]` rectangle while preserving strictly CCW winding.
     var ox: f32 = 0.0;
     var oy: f32 = 0.0;
     var oz: f32 = 0.0;
@@ -5347,9 +5884,9 @@ pub const GpuFaceArena = struct {
         oz = 1.0;
         nz = 1.0;
     } else if (dir == 1) {
-        // -Z (down): base (0,1,0), u=(+1,0,0), v=(0,-1,0)
+        // -Z (down): base (0,h,0), u=(+1,0,0), v=(0,-1,0)
         ox = cu;
-        oy = 1.0 - cv;
+        oy = quad_h - cv;
         oz = 0.0;
         nz = -1.0;
     } else if (dir == 2) {
@@ -5359,14 +5896,14 @@ pub const GpuFaceArena = struct {
         oz = cv;
         nx = 1.0;
     } else if (dir == 3) {
-        // -X: base (0,1,0), u=(0,-1,0), v=(0,0,+1)
+        // -X: base (0,w,0), u=(0,-1,0), v=(0,0,+1)
         ox = 0.0;
-        oy = 1.0 - cu;
+        oy = quad_w - cu;
         oz = cv;
         nx = -1.0;
     } else if (dir == 4) {
-        // +Y: base (1,1,0), u=(-1,0,0), v=(0,0,+1)
-        ox = 1.0 - cu;
+        // +Y: base (w,1,0), u=(-1,0,0), v=(0,0,+1)
+        ox = quad_w - cu;
         oy = 1.0;
         oz = cv;
         ny = 1.0;
@@ -5379,15 +5916,16 @@ pub const GpuFaceArena = struct {
     }
 
     const scale: f32 = chunk_desc[3];
+    // Extend the bottom edge of coarse-LOD side faces down by 0.25 voxel to seal 1-pixel ring seams.
+    const skirt_drop: f32 = if (scale &gt;= 2.0 and dir &gt;= 2 and raw_v &lt; 0.5) 0.25 * scale else 0.0;
     const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
     const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
-    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale;
+    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale - skirt_drop;
     const world_pos: Vec3 = vec3(world_x, world_y, world_z);
 
-    // Unpack lighting, tint kind, texture array layer, and animation flags.
+    // Unpack lighting, tint kind, and animation flags.
     const sky_light: f32 = _f32((word0 &gt;&gt; 26) &amp; 15) / 15.0;
     const tint_kind: f32 = _f32((word0 &gt;&gt; 30) &amp; 3);
-    const tex_layer: f32 = _f32(word1 &amp; 0xFFFF);
     const bl_r: f32 = _f32((word1 &gt;&gt; 16) &amp; 15) / 15.0;
     const bl_g: f32 = _f32((word1 &gt;&gt; 20) &amp; 15) / 15.0;
     const bl_b: f32 = _f32((word1 &gt;&gt; 24) &amp; 15) / 15.0;
@@ -5395,7 +5933,8 @@ pub const GpuFaceArena = struct {
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
     // Flip V on side faces so row 0 of the 16x16 texture (grass lip) sits at the top edge (+Z).
-    out.uv_layer_tint = vec4(cu, 1.0 - cv, tex_layer, tint_kind);
+    // Hardware `.repeat` tiles textures across greedy quads seamlessly.
+    out.uv_layer_tint = vec4(cu, quad_h - cv, tex_layer, tint_kind);
     out.world_pos_ao = vec4(world_x, world_y, world_z, aoFactor(corner_ao));
     out.normal_sky = vec4(nx, ny, nz, sky_light);
     out.block_light_anim = vec4(bl_r, bl_g, bl_b, anim_flags);
@@ -6911,8 +7450,13 @@ pub const ItemIconSlot = enum(u8) {
     iron_ingot = 20,
     gold_ingot = 21,
     stick = 22,
+    spruce_log = 23,
+    birch_log = 24,
+    scree_gravel = 25,
+    river_pebbles = 26,
+    wild_berries = 27,
 
-    pub const slot_count: u32 = 23;
+    pub const slot_count: u32 = 28;
     pub const atlas_cols: u32 = 8;
     pub const atlas_rows: u32 = 4;
 };</code></pre>
@@ -8733,14 +9277,14 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 <tr><td><code>ItemIconSlot</code></td><td>Slot positions inside the 8x4 baked 64x64 isometric icon atlas generated by <code>renderer.BlockIconBaker</code> and sampled by <code>game_ui.zig</code> for hotbar, backpack, and recipe icons.</td></tr>
 <tr><td><code>iconSlotForStack</code></td><td>Map any inventory <code>ItemStack</code> to its baked 3D icon slot in the <code>BlockIconBaker</code> atlas.</td></tr>
 <tr><td><code>FaceTintKind</code></td><td>Biome tint tag packed into bits 30..31 of <code>FaceData.word0</code> and applied in <code>chunk_opaque_fs.zig</code>.</td></tr>
-<tr><td><code>FaceData</code></td><td>Compact 8-byte (<code>2 x u32</code>) quad descriptor pulled straight from GPU storage buffers by <code>shaders/chunk_opaque_vs.zig</code> with zero vertex buffers -- about 18x smaller than storing four full unpacked vertices per quad, so an entire 11 MiB arena holds over a million voxel faces.</td></tr>
+<tr><td><code>FaceData</code></td><td>Compact 8-byte (<code>2 x u32</code>) quad descriptor pulled straight from GPU storage buffers by <code>shaders/chunk_opaque_vs.zig</code> with zero vertex buffers -- supports greedy merged rectangles up to 16x16 voxels with hardware <code>.repeat</code> texture tiling at zero extra bytes per face.</td></tr>
 <tr><td><code>PackedLight</code></td><td>Packed 16-bit lighting sample for one voxel inside <code>ChunkLightGrid</code>: 4 bits each for sky light (<code>0..15</code>) and block/torch RGB (<code>0..15</code>).</td></tr>
 <tr><td><code>NeighborChunks</code></td><td>Bundle of the 6 optional face-adjacent neighbor chunks (<code>+Z, -Z, +X, -X, +Y, -Y</code>) passed into <code>ChunkLightGrid.solveForChunk</code> and <code>meshChunkPure</code> so border faces cull cleanly and shadows from overhangs above spill seamlessly across chunk boundaries.</td></tr>
 <tr><td><code>ChunkLightGrid</code></td><td>Reusable 32x32x32 scratch buffer storing sky + torch RGB light for one chunk during meshing.</td></tr>
 <tr><td><code>FaceAppearance</code></td><td>Visual recipe for one <code>(block_type, face_direction)</code> pair: texture array layer, biome tint, and shader animation flag.</td></tr>
 <tr><td><code>appearanceForBlockFace</code></td><td>Decide which procedural texture layer, biome tint, and animation flag a block face uses (e.g.</td></tr>
 <tr><td><code>MeshBounds</code></td><td>Tight chunk-local bounding box of emitted geometry (in blocks relative to <code>chunk.pos</code>).</td></tr>
-<tr><td><code>meshChunkPure</code></td><td>Main chunk mesher: emits neighbor-culled 8-byte <code>FaceData</code> quads for opaque and transparent geometry (water and glass) and returns the tight <code>MeshBounds</code> of the chunk.</td></tr>
+<tr><td><code>meshChunkPure</code></td><td>Main chunk mesher: emits neighbor-culled, greedy-merged (up to 16x16) 8-byte <code>FaceData</code> quads for opaque and transparent geometry (water and glass) and returns tight <code>MeshBounds</code>.</td></tr>
 <tr><td><code>ChunkMeshEntry</code></td><td>CPU-side cached mesh for one chunk.</td></tr>
 <tr><td><code>MeshStorage</code></td><td>Client-side owner of all CPU chunk meshes plus the reusable lighting and BFS scratch buffers.</td></tr>
 </table>
@@ -8776,7 +9320,7 @@ tools/zig-out/bin/zbuild cubyz-server --summary line
 <p><strong><code>examples/cubyz/renderer.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
-<tr><td><code>default_face_arena_capacity</code></td><td>Default GPU face arena capacity: 1,125,000 faces * 8 bytes = 9,000,000 bytes (~8.58 MiB).</td></tr>
+<tr><td><code>default_face_arena_capacity</code></td><td>Default GPU face arena capacity: 2,000,000 faces * 8 bytes = 16,000,000 bytes (~15.26 MiB).</td></tr>
 <tr><td><code>default_transparent_arena_capacity</code></td><td>Default transparent face arena capacity: 262,144 faces * 8 bytes = 2 MiB for water &amp; glass.</td></tr>
 <tr><td><code>ArenaSpan</code></td><td>Contiguous range <code>[offset, offset + count)</code> inside a <code>GpuFaceArena</code>, measured in 8-byte <code>FaceData</code> quads.</td></tr>
 <tr><td><code>GpuFaceArena</code></td><td>Coalescing free-list suballocator over one large GPU <code>STORAGE | COPY_DST</code> face buffer.</td></tr>

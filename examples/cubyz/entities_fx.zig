@@ -309,6 +309,9 @@ pub fn findItemIdForBlock(
     if (block_type == built_in_blocks.stone) {
         return built_in_items.cobblestone;
     }
+    if (block_type == built_in_blocks.berry_bush) {
+        return built_in_items.wild_berries;
+    }
     var item_index: usize = 0;
     while (item_index < item_registry.specs.items.len) : (item_index += 1) {
         const spec: items.BaseItemSpec = item_registry.specs.items[item_index];

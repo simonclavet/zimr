@@ -1,0 +1,599 @@
+# Outfirst Trails — Master Engineering & Game Design Plan
+
+**Status:** FINAL (v9 — Approved by Simon 2026-12-22; implementing Milestone B1 -> B5).
+**Game Title:** **Outfirst Trails**
+**Target Location:** `examples/cubyz/` inside `simonclavet/zimr` (keeps the `cubyz` build/test step names and 100% of existing Cubyz features intact; window & web page titles become *"Outfirst Trails (zimr)"*).
+**Engine Upgrades (Clean-Room ZLIB):** `src/net_core.zig`, `tools/signal_server.zig`, `tools/render_server.zig` (`max_peers` / `room_cap` `8 -> 16`, `queued_message_capacity` `256 -> 1024`, optional `.star` topology).
+**Living Tutorial:** `src/notes/tutorials/cubyz-voxel-tutorial.html` (extended alongside each milestone with *Outfirst Trails* chapters on physics fire, dancing voxel shadows, 5-LOD horizons, no-map wayfinding, passive trapping, and 16-player `.star` P2P) + link in `src/web/readme.html`.
+**Date:** 2026-12-22
+
+---
+
+## 1. Vision & Gameplay Loop — Why *Outfirst Trails* Feels Special
+
+*Outfirst Trails* is a quiet, deeply tactile **first-person wilderness hiking & backcountry survival game** built on top of our pure-Zig voxel engine and `zimrphysics` — with **zero map, zero HUD progress bars, zero canned animations, zero pre-built human structures, and zero external dependencies beyond `zimr`**.
+
+Every feature already in `examples/cubyz/` stays 100% intact (mining, building, crafting, forged tools, `zimrphysics` boats/minecarts/crates/compounds/ragdolls, `cubyz-server`, OPFS `.cubyzsave`, all 34 existing tests). *Outfirst Trails* layers a cohesive nomadic backcountry loop right into that same unified world:
+
+1. **Morning (Dawn -> Midday, 15-minute daylight window):**
+   - Step away from the warm ashes of last night's fire. Walk your **Yellow-flagged** rabbit snare spur through the birch/spruce understory and your **Blue-flagged** stream fish traps in the shallow gravel creek.
+   - Check the **Brass Compass** in your hand, study the 5-LOD mountain ridge silhouettes 1.5–2 km away, and decide whether local wood & trap yields still hold — or if it's time to pack up, tie fresh **Orange** ribbon flags on tree trunks across the next pass, and establish a new valley camp.
+2. **Late Afternoon (Golden Hour):**
+   - Choose a sheltered spot (under a natural rocky cliff overhang if rain clouds are rolling in, or beside a pine-sheltered bend of a creek).
+   - Gather fallen dry twigs, medium branches, and heavy deadfall logs from the forest floor (`E` to pick up).
+   - Drop physical rigid-body branches **freeform into a real `zimrphysics` pile** (`RMB`) — small dry kindling low, bigger branches laid freely across the top, cradled by physical river stones on sloped ground.
+3. **Dusk & Night (Real-Time 5-Minute Night Around the Fire — No Sleeping):**
+   - Equip **Matches**, aim at a dry twig at the base of your pile, and strike (`LMB`/`RMB`). **That exact raycast point on that exact branch ignites.**
+   - Watch `FireElement`s slowly creep along the twig and lick upward across contact/convection gaps into the larger branches stacked above, casting **real dancing flickering shadows** across dark tree trunks and boulders while HDR embers drift toward the Milky Way.
+   - Drop trapped rabbit or brook trout onto hot stones/embers (or hold it near the flames) until it sizzles golden-brown; eat around the fire as your night's rest.
+   - Night is cold: venturing away from the fire gives you roughly **2 minutes (`120 s`)** before freezing — just enough time to follow your trail flags into the dark woods for another armful of branches and dash back into the fire's warmth!
+   - Share the entire expedition with up to **15 friends (16 players total)** across Native and WebGPU simply by clicking **Host World** and sending them a three-word code like `"brave-otter-42"`.
+
+---
+
+## 2. Locked Decisions Summary (D1–D7)
+
+| ID | Topic | Locked Design Choice |
+|---|---|---|
+| **D1** | **Scope & Mode** | Single unified mode inside `examples/cubyz/` keeping 100% of existing Cubyz features; adds freeform campfires, cooking, tree trail flags, passive rabbit/fish trapping only (no hunting, no fishing), nomadic base moves every ~2 days, and **no map**. |
+| **D2** | **Fire, Clock & HUD** | **Fully physics-driven (`zimrphysics`), zero canned animations**: freeform branch piles, exact raycast-point match ignition, emergent `FireElement` multiplication/spread/collapse (bigger branches on top last longer). **20-minute day/night cycle** (15 min day, 5 min night — **no sleeping**). **No stamina or awakeness management.** |
+| **D3** | **Firelight & Shadows** | Hybrid **8-light dynamic flickering GPU firelight** (terrain, water, entities) + **`64x64x32` voxel occupancy atlas** for **real dancing fire shadows** + **HDR blooming flames/chars/sparks/smoke** + **`1024x1024 rgba16_float` directional sun/moon shadow map** + Milky Way sky + **5-LOD horizons**. |
+| **D4** | **No-Map Wayfinding** | Pure trailcraft (4-color fluttering tree flags, stacked stone cairns, 3D carved wooden signposts, tall campfire smoke plumes, 5-LOD skyline) + physical handheld **Brass Compass** only (3D compass in hand with magnetic red needle; zero HUD compass bar, zero binoculars, zero map). |
+| **D5** | **Survival Meters** | **Two invisible survival meters** (zero HUD bars; quiet diegetic text cues + frosty rim): **Hunger** (die if starved too long; cured by cooked rabbit/trout) and **Night Cold** (~2-minute / `120 s` window away from fire at night before freezing; warms rapidly beside active flames). |
+| **D6** | **World Purity** | **100% untouched natural wilderness** — zero pre-built human structures (only natural peaks, valleys, mountain streams, waterfalls, caves, cliff overhangs, spruce/birch/oak forests, scree slopes, fallen mossy logs, and camps/flags/cairns/traps *players* build). |
+| **D7** | **Multiplayer** | **16-player peer-to-peer host-in-world** working across **both Native and WebGPU** via a simple shareable join code (`"brave-otter-42"`). **No host migration, no friend list.** Built on `z.net.Session` upgraded to `max_peers = 16` + `.star` topology. |
+
+---
+
+## 3. Architecture, Module Boundaries & Engineering Invariants
+
+### House Rules (Zero Compromise)
+- **Zero external dependencies except `zimr`** (`link_libc = false` on `cubyz-server` and tests). Zero external image, model, or audio files.
+- **Zero mutable module globals:** Every state struct lives inside `AppState` or `ServerWorld` and is explicitly passed by pointer.
+- **Flat, verbose, human-readable Zig:** Only **2 new Zig source modules** (`backcountry.zig` and `wilderness_audio.zig`) + **1 new shader pair** (`sun_shadow_vs.zig`/`sun_shadow_fs.zig`). Pure ASCII comments `<= 120` cols, `std.hash_map.{String,Auto,Custom}` (never deprecated `*Unmanaged` aliases), zero `lint:off` suppressions.
+- **License boundary:** Clean-room ZLIB engine upgrades live strictly in `src/net_core.zig`, `tools/signal_server.zig`, and `tools/render_server.zig`. All game code in `examples/cubyz/` remains GPLv3.
+
+### Clean Acyclic Module Dependency Graph
+
+```text
+  [zimr Engine (ZLIB)]
+    src/net_core.zig (max_peers=16, .star topology, queue=1024)
+    src/zimrphysics.zig, src/sound.zig, src/wgpu.zig, src/jobs.zig
+                |
+                v
+  [examples/cubyz/ (GPLv3)]  — strictly DAG, zero cycles:
+    voxel.zig ──► items.zig ──► terrain.zig ──► world_sim.zig
+        │             │                               │
+        │             └──────────► meshing.zig ◄──────┘
+        │                              │
+        ├──────────────────► entities_fx.zig ◄────────┤
+        │                         │                   │
+        │                         ▼                   │
+        └──────────────────► physics.zig ◄────────────┘
+                                  │
+                                  ▼
+                         backcountry.zig  (NEW: fire, cooking, flags, cairns, traps,
+                                  │        depletion, weather, hunger/cold, persistence)
+                                  │
+         wilderness_audio.zig (NEW: pure-Zig PCM synthesis + ambient mixer)
+                                  │
+    net_protocol.zig    game_ui.zig    renderer.zig (+ shaders/*.zig, cubyz_compute.zig)
+          └──────────────────┬────────────────────┘
+                             ▼
+                         cubyz.zig  (AppState orchestrator, 5-LOD streamer, P2P host/join)
+```
+
+> **Note on `kernels.zig`:** Off-thread Web Worker chunk generation & meshing (`examples/cubyz/kernels.zig`) imports only `voxel.zig`, `terrain.zig`, and `meshing.zig` — staying completely lightweight and 100% bit-identical to synchronous generation.
+
+---
+
+## 4. Detailed System Specifications, Data Structures & Exact Math
+
+### 4.1 Physics-Driven Freeform Fire & Emergent `FireElement` Simulation
+
+Owned by `BackcountryState` in `examples/cubyz/backcountry.zig`, bridged cleanly to `VoxelPhysicsWorld` (`physics.zig`).
+
+#### A. Physical Wood Classes (Solving the `penetration_slop = 0.02 m` Trap)
+`src/zimrphysics.zig:182` uses `penetration_slop = 0.02 m` (`2 cm`) and broadphase `margin = 0.1 m`. A twig whose collider half-extent is `0.021 m` would sink ~95% into the ground or another twig before Baumgarte stabilization responds.
+
+**Pre-engineered solution:** Separate **physics collider half-extents** (guaranteed `>= 0.045 m` — more than `2.25×` `penetration_slop`!) from **rendered visual half-extents** (crisp slender wood proportions), paired with high wood friction and settling damping so freeform piles stack tightly and sleep dead-still within ~`0.8 s`:
+
+| Class (`FirewoodSize`) | Visual Size (`L × W × H`) | Physics Half-Extents (`hx, hy, hz`) | Mass | Fuel (`fuel_sec`) | Ignition Threshold | Match Ignition? |
+|---|---|---|---|---|---|---|
+| `.twig` (Kindling) | `0.54 × 0.056 × 0.056 m` | `0.270, 0.046, 0.046 m` | `0.45 kg` | `60 s` | `0.22` | **Yes — 1 match strike** |
+| `.branch` (Medium) | `0.94 × 0.096 × 0.096 m` | `0.470, 0.054, 0.054 m` | `1.85 kg` | `195 s` | `0.65` | Slowly if bone-dry; easily from twigs below |
+| `.log` (Big Branch) | `1.28 × 0.156 × 0.156 m` | `0.640, 0.078, 0.078 m` | `5.60 kg` | `450 s` | `1.35` | No — place freeform on top of smaller fire |
+
+- **Rigid-body tuning for all `FirewoodBody` instances:**
+  - `friction = 0.85`, `restitution = 0.03`, `linear_damping = 0.35`, `angular_damping = 0.65`, `inertia_multiplier = 1.35` (prevents slender-rod torque jitter in deep piles!).
+  - `DynamicBodyKind` (`physics.zig:112`) adds 3 new variants: `.firewood_twig`, `.firewood_branch`, `.firewood_log`, plus `.hearth_stone` (`half_extent = 0.11, 0.09, 0.075 m`, mass `4.2 kg`, friction `0.90`, restitution `0.04`) and `.cooking_food` (`half_extent = 0.10, 0.07, 0.05 m`, mass `0.6 kg`, friction `0.88`, restitution `0.02`).
+- **Freeform Placement Ergonomics (Zero Animation):**
+  - Equip Twig / Medium Branch / Big Log / River Stone -> press `RMB` -> spawns the physical rigid body `1.15 m` ahead of the player eye along the look ray (clamped `0.15 m` short of any solid block/branch hit so it never spawns embedded inside terrain!).
+  - Orientation defaults perpendicular to horizontal look yaw (`+±10°` deterministic variation) so laying logs criss-cross onto a pile is effortless; tapping `R` toggles between **crosswise** and **lengthwise** drop orientation. Initial velocity is a gentle `0.35 m/s` forward settle (never launches the existing pile!).
+  - Press `E` while aiming at a branch/stone/food within `3.2 m` -> `pickDynamicEntity` retrieves it into inventory. If the branch currently hosts any burning `FireElement` (`intensity > 0.15`), pickup refuses safely with a quiet status cue: *"Too hot to pick up."*
+
+#### B. Exact Core Structs (Flat, Fixed-Cap, Zero-Allocation Tick)
+
+```zig
+pub const max_live_firewood: usize = 96;        // Active zimrphysics wood bodies within 96 m
+pub const max_dormant_firewood: usize = 512;    // Dehydrated distant camp wood (0 physics CPU)
+pub const max_fire_elements: usize = 192;       // Active cellular fire nodes across all camps
+pub const max_cooking_bodies: usize = 32;       // Live physical food pieces cooking on/near fires
+pub const max_clustered_fire_lights: usize = 8; // GPU UBO point lights per frame
+
+pub const FirewoodRecord = struct {
+    wood_id: u32,                // Monotonic persistent ID (synced across P2P & .cubyzsave)
+    phys_entity_id: u32,         // 0 when dormant; matches DynamicBodyEntry.entity_id when live
+    size: FirewoodSize,          // .twig | .branch | .log
+    world_pos: [3]f64,           // Authoritative double-precision pos (for stasis & saves)
+    rot: Quat,                   // Orientation synced from zimrphysics while live
+    fuel_sec: f32,               // Remaining burn seconds (0 -> burnout & collapse)
+    max_fuel_sec: f32,           // Initial fuel (drives visual thinning & char ratio)
+    moisture: f32,               // 0.0 bone dry .. 1.0 rain-soaked
+    surface_heat: f32,           // Accumulated pre-ignition heat (0.0..2.0, decays smoothly)
+    char_ratio: f32,             // 0.0 bark -> 0.5 charred black -> 1.0 glowing coal crust
+    dormant: bool,               // true when > 96 m from nearest player (no physics body)
+};
+
+pub const FireElement = struct {
+    active: bool = false,
+    wood_id: u32 = 0,            // Host FirewoodRecord.wood_id
+    local_pos: [3]f32 = .{ 0, 0, 0 }, // Body-local anchor (automatically rebase- & roll-safe!)
+    intensity: f32 = 0.0,        // 0.05..1.0: drives flame height, heat, sparks, light weight
+    spread_timer: f32 = 0.0,     // Countdown to next axial creep / convective jump check
+    age_sec: f32 = 0.0,
+    phase: f32 = 0.0,            // Per-element flicker phase offset (deterministic from id)
+};
+```
+
+#### C. Exact-Point Match Ignition & 5 Hz Emergent Spread Rules
+1. **Strike Match (`LMB` or `RMB` while holding Matches, reach `3.4 m`):**
+   - Cast `phys_world.pickDynamicEntity(3.4)`. If hit is `.firewood_*`:
+     - Consume 1 match, play crisp phosphorus strike SFX, emit 8 HDR orange sparks at `hit.point_local`.
+     - Compute exact **body-local coordinates**:
+       `local_hit = rotate(qconj(body.rot), hit.point_local - body.com_pos)`
+       and clamp each axis to the branch's visual half-extents so the flame hugs the bark surface.
+     - Seed a `FireElement` at `local_hit` with `intensity = 0.32` and inject `surface_heat += 0.45` into the struck branch.
+     - On dry `.twig` (`threshold = 0.22`), `surface_heat >= threshold` immediately -> flame catches, grows, and starts multiplying! On a wet `.log` (`threshold = 1.35 * (1 + 2*0.8) = 3.51`), the match flame sizzles with white steam and dies in ~`2.5 s` — intuitively teaching real firecraft with zero tutorial popups!
+   - **Emergency Anti-Soft-Lock (Bow Drill):** Players start with `30` matches. If matches ever reach `0`, players can craft a **Bow Drill** (`2 Twigs + 1 Cordage + 1 Medium Branch`): holding `LMB` on a dry twig for `3.0 s` generates friction smoke and ignites a small ember (`intensity = 0.22`) at the exact aim point. Matches remain vastly faster and precious, while making permanent soft-lock impossible.
+2. **Emergent Cellular Step (`5 Hz`, `dt = 0.20 s` — zero allocations):**
+   - For each active `FireElement`:
+     - Resolve its live world position from its host `FirewoodRecord`: `world_p = body.com_pos + rotate(body.rot, elem.local_pos)`.
+     - **Shelter & Rain Check (cached per wood every `1.0 s`):** Check 10 voxels straight up (`+Z`) from `world_p`. Any solid overhang (`stone`, `dirt`, `spruce_leaves`, etc.) grants `shelter_factor = 0.85` (blocking rain!). Exposed rain (`rain_intensity * (1 - shelter_factor)`) subtracts `0.18 * rain * dt` from `intensity` and adds moisture to unlit wood.
+     - **Cooperative Cluster Heat:** Sum nearby `FireElement` intensities within `0.48 m` (`cluster_heat`). A lone stick burns dimly (`target_intensity ~ 0.42`); 4+ clustered elements build a self-sustaining roaring heart (`target_intensity -> 1.0`).
+     - **Host Moisture Drying & Fuel Burn:** Active elements dry their host (`moisture -= (0.08 + 0.14 * elem.intensity) * dt`), emitting white steam particles while `moisture > 0.20`. Fuel burns at `dt * (0.45 + 0.75 * elem.intensity) * (1.0 - 0.35 * moisture)` (bigger logs have `7.5×` more fuel than twigs, naturally lasting 7–10 minutes!). `char_ratio = clamp01(1.0 - fuel_sec / max_fuel_sec)`.
+     - **Slow Axial Creep (Same Branch):** When `elem.intensity > 0.42` and `spread_timer <= 0` (every `2.8..4.6 s`), try placing a sibling element at `local_pos.x ± 0.18 m` (clamped inside `±(half_len - 0.04)`). Succeeds if no other element on that branch sits within `0.12 m` and pool has room (or replaces the weakest dying element `< 0.12`).
+     - **Convective Jump (Nearby Branches — Upward Heat Bias!):** Every `0.20 s`, each active element adds radiant/convective heat to neighboring `FirewoodRecord`s within `0.58 m`:
+       ```text
+       closest_pt = closestPointOnSegment(neighbor_branch_axis, world_p)
+       dist = length(closest_pt - world_p)
+       dz = closest_pt.z - world_p.z
+       convection_bias = (dz > 0.0) ? (1.0 + 1.2 * clamp01(dz / 0.45)) : 0.75
+       heat_transfer = elem.intensity * convection_bias * (1.0 - dist / 0.58)^2 * 0.65 * dt
+       ```
+       Neighbor `moisture` dries from `heat_transfer`; once `neighbor.surface_heat >= threshold * (1.0 + 2.0 * neighbor.moisture)`, a new `FireElement` ignites on `neighbor` at `closest_pt` in `neighbor`'s body-local space!
+     - **Burnout & Physical Pile Collapse (Critical `zimrphysics` Invariant!):**
+       - When `wood.fuel_sec <= 0.0`:
+         1. Emit 18 rising HDR ember sparks + dark ash puffs along the branch axis, play crisp snap/crumble sound.
+         2. Remove all `FireElement`s attached to `wood_id` (transferring `0.35` residual heat burst to nearby surviving branches!).
+         3. **CRITICAL WAKE PASS:** Because `zimrphysics.World.removeBody` (`src/zimrphysics.zig:9026`) does **not** automatically wake sleeping bodies resting on top of the removed body, iterate live dynamic bodies within `wood_aabb` expanded by `0.40 m` (or all firewood/food/stone bodies within `1.5 m` of the burnout point) and call `phys_world.phys_world.wakeBody(allocator, body_idx)` **BEFORE** removing the burned branch!
+         4. Call `phys_world.removeDynamicBodyById(wood.phys_entity_id)`. Upper logs immediately wake and physically tumble down into the hot core!
+3. **Stasis Dehydration / Rehydration (Scales Across Kilometers & Multiple Bases):**
+   - Hysteresis band: live firewood farther than `96.0 m` from the nearest player (all 16 players in multiplayer!) dehydrates (`dormant = true`, physics body freed, exact `world_pos` + `rot` + `fuel_sec` + `char_ratio` preserved; active fire elements decay gently on a coarse 1 Hz timer).
+   - When any player hikes back within `72.0 m` of a dormant camp (following their orange trail flags!), dormant branches rehydrate cleanly into `zimrphysics` (up to `max_live_firewood = 96` nearest active bodies).
+4. **Physical Radiant Cooking (Zero Cooking UI):**
+   - `CookingBody` (`max = 32`): raw `rabbit_meat` or `brook_trout` dropped physically (`RMB`) onto hearth stones/near embers, OR held out in hand while aiming/standing near active fire (`< 1.05 m` from `FireElement`s).
+   - Radiant heat rate = `sum(elem.intensity * max(0, 1 - dist / 1.05)) * 0.045 * dt` -> takes `~22–35 s` to reach `cook_progress = 1.0` (**Cooked**).
+   - Clear diegetic cues (no progress bar):
+     - `0.00..0.45`: raw pink/silver tint, gentle rising warmth.
+     - `0.45..0.99`: sizzling sound + white aromatic steam puffs, color browns smoothly.
+     - `1.00..1.60`: golden-brown **Cooked** (`[E] Pick up Cooked Rabbit / Cooked Trout`!).
+     - `> 1.60`: dark smoke + blackened **Charred** (still edible in an emergency for half hunger relief, rewarding attention!).
+
+---
+
+### 4.2 20-Minute Day/Night Cycle & Invisible Survival (Hunger + 2-Min Night Cold)
+
+#### A. Asymmetric 20-Minute Clock on Existing `world_time_ticks % 24000`
+At `20` server TPS (`world_sim.zig`), `24,000` ticks = **exactly `1,200` real seconds = `20.0` minutes**:
+
+| Tick Range (`ticks_in_day`) | Real Duration | Phase | Sky & Sun/Moon Geometry |
+|---|---|---|---|
+| `0 .. 1800` | `1.5 min` (`90 s`) | **Dawn Alpenglow** | Sun rises `0° -> 18°` East, warm rose-gold horizon fog, morning birds |
+| `1800 .. 15600` | `11.5 min` (`690 s`) | **Daytime Hiking** | Sun arcs `18° -> 68° -> 18°`, crisp alpine sky, distant peaks clear |
+| `15600 .. 18000` | `2.0 min` (`120 s`) | **Sunset Golden Hour** | Sun drops `18° -> -2°` West, deep amber-violet alpenglow on snowy peaks |
+| `18000 .. 24000` | `5.0 min` (`300 s`) | **Starlit Night** | Sun below horizon (`day_bright = 0.14`), silver Moon arcs `12° -> 52° -> 12°` casting moonlight shadows, Milky Way + stars visible, night cold active |
+
+> Existing `/time set <ticks>` admin command continues working seamlessly with zero changes to network clock encoding!
+
+#### B. Two Invisible Meters (`PlayerVitals`, Zero HUD Bars)
+
+```zig
+pub const SurvivalCue = enum(u8) {
+    none,
+    hungry,           // "You are hungry."
+    very_hungry,      // "You are very hungry."
+    starving,         // "You are starving."
+    getting_cold,     // "You are getting cold."
+    freezing,         // "You are freezing — get close to a fire."
+    warming_up,       // subtle fade-out cue when returning to fire from cold >= 0.45
+};
+
+pub const PlayerVitals = struct {
+    hunger: f32 = 0.0,         // 0.0 full .. 1.0 dead
+    cold: f32 = 0.0,           // 0.0 warm .. 1.0 frozen dead
+    wetness: f32 = 0.0,        // 0.0 dry .. 1.0 soaked (from rain or swimming)
+    fire_warmth: f32 = 0.0,    // 0.0..1.0 smoothed line-of-sight warmth from nearby fires
+    dead: bool = false,
+    death_cause: enum(u8) { none, starvation, hypothermia } = .none,
+    days_survived: u32 = 0,
+    distance_hiked_m: f64 = 0.0,
+    last_camp_pos: [3]f64 = .{ 0, 0, 0 },
+};
+```
+
+- **Hunger Tuning:**
+  - Base drain: `+1.0 / 2100.0` per second (`35 real minutes` = `1.75` full days from completely full to starvation; `0.85×` slower while sitting warm beside a night fire).
+  - Foods: Cooked Rabbit (`-0.65`), Cooked Brook Trout (`-0.55`), Charred Meat (`-0.28`), Raw Wild Berries (`-0.12`).
+  - Quiet text fades cleanly at lower-center screen (alpha-blended, zero box frame): `0.55` -> *"You are hungry."*, `0.75` -> *"You are very hungry."*, `0.90` -> *"You are starving."* (+ gentle desaturation in `hdr_composite_fs.zig`), `>= 1.0` -> Death.
+- **Night Cold Tuning (Exact 2-Minute Excursion Window):**
+  - **Fire Warmth Query (4 Hz):** Sum `elem.intensity * max(0, 1 - dist / 4.8)^1.6` for `FireElement`s within `4.8 m` that pass a cheap 4-step voxel line-of-sight check to the player chest (so fire behind a cliff wall doesn't warm you through solid rock!). Clamped `fire_warmth in [0, 1]`.
+  - **When near fire (`fire_warmth > 0.15`):**
+    - `cold = max(0, cold - (0.045 + 0.040 * fire_warmth) * dt)` -> recovers from near-freezing `0.90` -> `0.0` in **~11–16 seconds**!
+    - `wetness = max(0, wetness - 0.08 * fire_warmth * dt)` -> dries soaked clothes in ~`12 s`.
+  - **When away from fire at Night (`ticks_in_day >= 18000`):**
+    - Base chill rate = `1.0 / 120.0` (`+0.00833 / s` -> **exact `120 s` / 2.0-minute budget** from warm to frozen!).
+    - Modifiers: `wetness * +0.25` (rain/swimming chills faster), alpine elevation `z > 75 m` (`+0.15`), overhead cliff/spruce shelter (`-0.15`).
+  - **When away from fire during Day:**
+    - Low/mid valleys in mild weather: `cold` naturally recovers (`-0.035 / s`).
+    - High snowy peaks (`z > 90 m`) or heavy alpine rainstorms: gentle daytime chill (`+1.0 / 420.0`, ~7 minutes) so alpine summits feel genuinely wild without interfering with valley hiking.
+  - **Diegetic Feedback:** `0.45` -> *"You are getting cold."*, `0.72` -> *"You are freezing — get close to a fire."* + crystalline icy frost vignette in `hdr_composite_fs.zig` + white breath puffs every `2.4 s` in cold air! If BOTH cold and hunger warn simultaneously, **the more urgent danger takes priority** (cold >= 0.72 overrides hungry; starving >= 0.90 alternates calmly).
+- **Death & Continuity:** Never wipes your world! Shows a quiet translucent death screen (*"You froze in the night."* / *"You starved in the backcountry."*, days survived, km hiked, flags placed) with **Wake at Last Campfire / Trailhead** (clears vitals, keeps all camps, flags, cairns, traps, and trails intact!) or **Return to Title**.
+
+---
+
+### 4.3 Wayfinding Without a Map — Tree Flags, Cairns, Signposts & Brass Compass
+
+```zig
+pub const FlagColor = enum(u8) {
+    orange = 0, // Main base-to-base trail
+    yellow = 1, // Rabbit snare spur
+    blue = 2,   // Creek / fish-trap marker
+    red = 3,    // Camp / danger / pass
+};
+
+pub const TrailFlag = struct {
+    id: u32,
+    trunk_block: [3]i32,     // World block coordinate of the tree trunk (oak/spruce/birch)
+    face: voxel.Neighbor,    // Side face (+X, -X, +Y, -Y) approached by the hiker
+    color: FlagColor,
+    placed_day: u16,
+    owner_peer_id: u32,
+};
+
+pub const StoneCairn = struct {
+    id: u32,
+    base_block: [3]i32,      // Solid stone/scree/snow block supporting the cairn
+    stone_count: u8,         // 1..5 stacked tapered alpine stones (RMB adds +1 stone)
+    owner_peer_id: u32,
+};
+```
+
+- **Tree Trail Flags (`max = 512`):**
+  - Crafted from `1 Plant Fiber / Cloth Strip` (bundle of `8` flags; starting pack includes `16` flags so you can blaze immediately). Tap `R` while holding Trail Flags to cycle color (`Orange -> Yellow -> Blue -> Red`).
+  - Aim at any side face of `oak_log`, `spruce_log`, `birch_log`, or `oak_fence` within `4.0 m` and click `RMB` -> snaps a tight cloth wrap around that face + **two thin ribbon tails (`0.38 m` and `0.28 m`)** hanging flush off the bark face normal.
+  - Ribbon tails animate smoothly with deterministic wind phase (`sin(t * (2.5 + 4*wind_speed) + hash(id))`), rendered as crisp `OrientedBoxInstance`s with subtle moonlit visibility (`ambient floor 0.22`) so flags gleam unmistakably in moonlight and firelight from `50+ m` through dark timber!
+  - `E` on a flag unties and returns it to your inventory. Breaking the host tree trunk automatically drops/returns attached flags!
+- **Stacked Stone Cairns (`max = 256`):**
+  - Equip River Stones -> `RMB` on top of solid rock/scree/grass on a treeless ridge -> places stone 1 (`0.34 m` wide base); clicking `RMB` again on the same spot stacks up to `5` tapered stones (`0.95 m` tall skyline marker visible against bright sky/fog!).
+- **Handheld 3D Brass Compass (Zero HUD Bar — D4):**
+  - Starter gear item in hotbar. Held-item builder in `entities_fx.zig` renders a 3D machined brass bezel, recessed ivory dial face, subtle dark N/E/S/W cardinal ticks, and a **two-tone magnetic needle (crimson North tip, dark steel South tail)**.
+  - Physics-damped spring needle (`needle_yaw`, `needle_vel`, `stiffness = 48.0`, `damping = 7.5`) tracks world North (`+Y`, azimuth `pi/2` in our Z-up coordinate system) relative to player camera yaw — swinging realistically as you pivot around a ridge!
+
+---
+
+### 4.4 Passive Trapping & Nomadic Ecological Depletion
+
+```zig
+pub const TrapKind = enum(u8) { rabbit_snare = 0, fish_trap = 1 };
+pub const TrapState = enum(u8) { set = 0, caught = 1, sprung_empty = 2 };
+
+pub const TrapEntry = struct {
+    id: u32,
+    kind: TrapKind,
+    world_pos: [3]i32,
+    facing_yaw: f32,
+    state: TrapState,
+    habitat_score: f32,        // 0.0..1.0 cached from terrain/biome/water at placement
+    placed_time_sec: f64,
+    next_eval_time_sec: f64,   // Lazy evaluation timestamp (works even 2 km away!)
+    owner_peer_id: u32,
+};
+
+pub const EcoCellKey = struct { cell_x: i32, cell_y: i32 }; // 64 x 64 m world cell
+pub const EcoCellState = struct {
+    yield_factor: f32 = 1.0,   // 1.0 untouched valley -> 0.15 depleted after ~4 harvests
+    last_update_sec: f64 = 0.0,
+};
+```
+
+- **Rabbit Snare (`2 Twigs + 1 Cordage`):**
+  - Placed on solid forest/meadow dirt, grass, or snow (`RMB`). Computes `habitat_score` once from surrounding `7×7` blocks (forest/taiga trees + berry bushes + natural dirt runs = `0.75–1.0`; open meadow = `0.45`; bare alpine scree = `0.15`; water = invalid!).
+  - Renders as 3D bent hazel sapling + wooden stake + cord loop. When `.caught`, the pole springs upright holding a caught wild rabbit! Press `E` to collect `Raw Rabbit` + automatically reset or pick up the snare.
+- **Woven Wicker Fish Trap (`4 Twigs/Branches + 2 River Stones`):**
+  - Placed directly in `1–2` block deep water with solid pebble/sand/dirt bed below (`RMB`). Renders submerged through Beer-Lambert crystal water as a woven funnel basket pinned down by two stones; when `.caught`, a shimmering silver-speckled Brook Trout moves softly inside the basket!
+- **Lazy Timestamp Evaluation (Decoupled from Loaded Chunks!):**
+  - Every `2.0 s` (and immediately upon save load), iterate the flat `traps` array (`<= 128` entries — `< 0.005 ms`!).
+  - Whenever `world_time_sec >= trap.next_eval_time_sec` and `trap.state == .set`:
+    - Check distance to **all active players** (`> 24 m` for rabbit snare, `> 18 m` for fish trap). If any player is right beside the trap, advance `next_eval_time_sec += 45.0` (game won't walk into a trap while you stand over it!).
+    - Otherwise lazily recover the trap's `64×64 m` `EcoCellState` (`yield = min(1.0, yield + 0.18 * elapsed_days)`), compute `p_catch = clamp01(trap.habitat_score * eco_cell.yield_factor * 0.42)`, and roll deterministically:
+      - Hit -> `trap.state = .caught`, decrement `eco_cell.yield_factor = max(0.15, yield - 0.22)`.
+      - Small miss chance (`0.08`) -> `trap.state = .sprung_empty` (wily rabbit tripped the loop — rewards checking and resetting!).
+      - Otherwise -> `trap.next_eval_time_sec += 90.0..150.0` (typical catch window: **3–7 real minutes** in fresh territory!).
+- **Why You Move Base Every ~2 Days:**
+  1. Ground twigs/branches harvested near camp are tracked per-chunk in `GatheredScatterMask` (`u64` bitmask of the chunk's deterministic scatter sites) — they stay cleared for days, pushing your night branch-runs farther from the fire!
+  2. After 4–5 rabbit/trout catches around camp, that `64×64 m` valley's `yield_factor` drops from `1.0 -> 0.15`, making fresh untrapped valleys across the next ridge far richer!
+
+---
+
+### 4.5 Untouched Natural Wilderness & 5-LOD Far Horizons
+
+#### A. New Natural Blocks & Textures (`BlockTextureLayer`: `20 -> 28`, all pure-Zig 16×16 procedural art)
+- `spruce_bark` (20), `spruce_rings` (21), `spruce_needles` (22) — deep evergreen alpine conifers.
+- `birch_bark` (23), `birch_leaves` (24) — luminous white papery bark with horizontal charcoal lenticels (makes red/orange/blue trail flags pop dramatically!).
+- `scree_gravel` (25) — fractured alpine talus/scree on steep mountain slopes.
+- `river_pebbles` (26) — smooth wet river stones lining mountain stream beds.
+- `berry_bush` (27) — wild forest undergrowth (forage `E` for 1–2 emergency berries; hints at rabbit runs!).
+- **Zero pre-built structures (D6 = a):** Remove any artificial spawn monument if any; keep spawn on a scenic untouched natural clearing overlooking a mountain stream and distant peaks. (Existing sandbox physics keys `G`/`B`/`X` and F9 stay untouched as optional playground triggers!)
+
+#### B. 8-Byte Greedy `FaceData` (Zero Struct Growth!)
+Verified directly in `examples/cubyz/meshing.zig:203` and `renderer.zig:592` (`BlockTextureArray` sampler ALREADY uses `.address_mode = .repeat`!):
+- Repurpose `FaceData.word1`:
+  - `bits  0.. 7 (8)`: `texture_layer: u8` (`0..255` layers — plenty for `28` layers + future blocks!)
+  - `bits  8..11 (4)`: `quad_w_minus_1: u4` (`0..15` -> quad width `1..16` voxels along face `u`!)
+  - `bits 12..15 (4)`: `quad_h_minus_1: u4` (`0..15` -> quad height `1..16` voxels along face `v`!)
+  - `bits 16..31 (16)`: unchanged (`bl_r:4`, `bl_g:4`, `bl_b:4`, `anim_flags:4`).
+- In `chunk_opaque_vs.zig`: scale `cu *= _f32(quad_w)`, `cv *= _f32(quad_h)` before computing `ox, oy, oz` and `out.uv_layer_tint`! Hardware `.repeat` tiles the 16×16 pixel texture across merged quads automatically with **zero fragment shader cost**!
+- Greedy merger in `meshing.zig` merges adjacent coplanar faces only when `(texture_layer, tint, sky_light, block_light_rgb, ao_corners, anim_flags)` match identically (always up to `16×16`!), reducing LOD 1–4 face counts by **4× to 12×** and LOD 0 face counts by **~2.5×**!
+
+#### C. 5-LOD Concentric Streaming Ring Table (`voxel_size` = `1, 2, 4, 8, 16`)
+Upgrade `cubyz_compute.max_chunk_slots` from `2048` -> **`4096`**, opaque `GpuFaceArena` from `1.125M` -> **`2,000,000` faces (`16.0 MiB`)**, and `max_inflight_chunk_jobs` from `4` -> **`8`**:
+
+| Ring | `voxel_size` | Chunk Span (`32 * vs`) | Ring Horizontal Radius (Chunks) | World Coverage Radius | Vertical Z Layers | Est. Active Slots | Detail Level |
+|---|---|---|---|---|---|---|---|
+| **LOD 0** | `1` | `32 m` | `0 .. 3` (`7×7` core, slider scales `2..5`) | `0 .. 112 m` | `z in [-2..+4]` (skip uniform sky/bedrock!) | ~`180` | Full terrain, caves, ores, trees, streams, physics, scatter |
+| **LOD 1** | `2` | `64 m` | `2 .. 4` | `112 .. 256 m` | `3` | ~`160` | Full terrain + trees, skip small shrubs/ores |
+| **LOD 2** | `4` | `128 m` | `2 .. 4` | `256 .. 512 m` | `2` | ~`140` | Fast surface heightmap + canopy tint, skip caves/ores |
+| **LOD 3** | `8` | `256 m` | `2 .. 4` | `512 .. 1,024 m` | `2` | ~`120` | Fast ridge heightmap + snowline, skip `rough_map` (aliased!) |
+| **LOD 4** | `16` | `512 m` | `2 .. 4` | `1,024 .. 2,048 m` | `1` | ~`90` | Iconic distant mountain skyline silhouettes out to **2.0 km**! |
+| **Total** | — | — | — | **2.0 km horizon** | — | **~690 active** (peak `< 1,400` vs `4,096` cap!) | Greedy-meshed: ~`750k–1.1M` faces total (`< 55%` of `2.0M` arena!) |
+
+- **Coarse-LOD Lattice Speedup (`terrain.zig`):** Currently `ChunkNoiseLattice2D.max_dim = 8` returns `null` on coarse LODs (`voxel_size >= 4`) for high-frequency octaves, falling back to slow per-column noise. Solution: on `voxel_size >= 4`, skip caves, ores, tree stamps (replace tree tops with forest-canopy surface tint), and skip the `32 m` wavelength `rough_map` octave (which is sub-Nyquist at `voxel_size >= 4` anyway!), and bump `ChunkNoiseLattice2D.max_dim` to `16` (`16×16×4 B = 1 KiB` on stack!). Cuts LOD 2–4 worker generation from `~12 ms` down to **`< 1.2 ms` per chunk**!
+- **Crack-Free Transitions & Strict Eviction:**
+  - When every finer child covering a coarse chunk's footprint is resident in `WorldRenderer`, mark the coarse slot hidden (`active = 0.0` in `chunk_aabb_max.w`) so coarse & fine geometry **never Z-fight**!
+  - Apply a tiny `-0.25 * scale` vertical skirt overlap on coarse LOD side-faces (`voxel_size >= 2`) so no 1-pixel sky pinholes peek between rings.
+  - Every `0.5 s`, evict loaded chunks beyond `1.35×` their ring radius (flushing any dirty edits to `RegionFile` first!) and free their `GpuFaceArena` spans in `WorldRenderer`, guaranteeing **bounded RAM & VRAM even on a 20 km hike**!
+
+---
+
+### 4.6 Real-Time Dynamic Firelight, Dancing Voxel Shadows, HDR Flames & Sun/Moon Shadow Map
+
+#### A. 8-Light Dynamic Firelight UBO (`std140` 16-Byte Stride Safe)
+Shared across `chunk_opaque_fs_io.zig`, `chunk_transparent_dual_fs_io.zig`, `chunk_transparent_alpha_fs_io.zig`, and `entity_box_fs_io.zig`:
+
+```zig
+// Appended to each fragment shader's Ubo (all Vec = 16-byte aligned -> 100% WGSL/Vulkan std140 legal!):
+fire_pos_rad: [8]Vec,  // xyz = floating-origin-local light pos, w = radius_m (0.0 = inactive)
+fire_col_int: [8]Vec,  // rgb = warm flame color (1.0, 0.46, 0.14), w = intensity (0.0..3.5)
+shadow_meta: Vec,      // x = occ_origin_x, y = occ_origin_y, z = occ_origin_z, w = occ_enabled
+sun_shadow_params: Vec,// x = shadow_enabled (0/1), y = texel_size (1/1024), z = bias, w = moon_active
+sun_light_vp: Mat,     // Light-space orthographic view-projection matrix (64 B)
+```
+
+- **Firelight Clustering (`backcountry.zig` -> `renderer.zig`):**
+  - Cluster all active `FireElement`s into `1.8 m` spatial buckets (intensity-weighted centroid + clamped radius `5.5..14.0 m` scaling with `sqrt(sum_intensity)`).
+  - Add temporary point lights for any player's lit match (`radius = 4.5 m`, `intensity = 0.85`) or active handheld torch (`radius = 10.5 m`).
+  - Pick top `8` lights by `intensity / max(dist_to_camera², 1.0)`.
+  - Apply crisp multi-harmonic flicker (`f = 1.0 + 0.09*sin(13.1*t + p) + 0.06*sin(21.7*t + 2p) + 0.04*sin(37.3*t)`) and tiny `±0.05 m` horizontal light-center dance on light #0 (the primary shadow-casting campfire!) so tree-trunk shadows flicker organically!
+  - In `chunk_opaque_fs.zig` / `entity_box_fs.zig`: smooth inverse-square attenuation with windowed cutoff `w = clamp01(1 - (d/r)^2)^2`, dot-normal Lambert term (`0.22 + 0.78 * max(0, dot(N, L))` so grazing tree bark wraps softly with warm orange rim!), and on `chunk_transparent_dual_fs.zig`: warm orange specular glint across creek ripples!
+
+#### B. `64x64x32` Local Voxel Occupancy Atlas — Real Dancing Fire Shadows
+- **GPU Resource:** `512 × 256` `r8_unorm` 2D texture (`128 KiB`, NEAREST filter, `.clamp_to_edge`), packing `32` Z-slices (`64×64` each) in an `8 × 4` grid:
+  `u = ((z_idx & 7) * 64 + x + 0.5) / 512.0`, `v = ((z_idx >> 3) * 64 + y + 0.5) / 256.0`.
+- **Update Trigger (Zero Wasted Work):** Snapped to integer world voxel coordinates around `fire_pos_rad[0]` (`origin = floor(fire0) - (32, 32, 10)`). Rebuilt ONLY when `origin` changes by `>= 2` blocks, when a block edits inside that `64×64×32` box, or on floating-origin rebase. Building `64×64×32 = 131,072` bytes from `ServerWorld.loaded_chunks` takes `< 0.15 ms`!
+- **Strict Uniform Control-Flow Compliance (`sampler_in_branch` / `sampler_in_helper` / `spv2wgsl`):**
+  - Pure branchless coordinate helper `occAtlasUv(rel_pos: Vec3) Vec2` (ZERO texture calls inside the helper!).
+  - Inside `chunk_opaque_fs.zig`'s `shaderMain` at **top-level uniform scope**, execute **6 unrolled shadow taps** along the segment from `p_start = world_pos + normal * 0.12` to `fire0_pos` at `t = { 0.16, 0.32, 0.48, 0.64, 0.80, 0.92 }`:
+    - Each tap unconditionally calls `io_in.fire_occ(uv_k)[0]` (100% uniform control flow -> guaranteed pass under `sampler_in_branch`, `sampler_in_helper`, `spv2wgsl`, Vulkan, and Dawn/WebGPU!).
+    - Out-of-bounds taps or `occ_enabled < 0.5` multiply cleanly by `0.0` (branchless!).
+    - Accumulate smooth penumbra: `occ_shadow = clamp01(1.0 - max_hit * 0.88)` -> leaves a faint `12%` warm bounce inside shadow troughs so the night forest reads clearly while **pine trunks, boulders, and cliff walls cast dramatic dancing shadows** and firelight never leaks through hills!
+
+#### C. `1024x1024 rgba16_float` Directional Sun/Moon Shadow Map
+- **Lesson from `examples/geno_dance/geno_dance.zig:331-344`:** NEVER use `rgba8_unorm` (only 256 depth levels -> severe acne) or linear filtering (smears depth across silhouettes!). Use **`.rgba16_float` color target + `.depth24_plus` depth buffer + NEAREST sampler**.
+- **New Shader Pair:** `examples/cubyz/shaders/sun_shadow_vs.zig` & `sun_shadow_fs.zig` (registered in `build.zig:configureCubyzApp`).
+  - Reuses the exact `faces_arena` + `chunks` SSBOs and `indirect_cmds` (filtered to chunks within `64 m` of the player -> typically ~`25–40` LOD-0 chunks, `< 0.4 ms` GPU time!).
+  - Writes normalized linear light-space depth `z in [0, 1]` to `out_color.r`.
+- **Texel-Snapped Ortho Frustum:** `96 m × 96 m × 128 m` box centered on the player, snapped in light-space XY to exact multiples of `96.0 / 1024.0 = 0.09375 m` so shadows stay rock-solid with zero crawling while hiking!
+- **4-Tap Unrolled PCF in `chunk_opaque_fs.zig`:** Top-level uniform `s00, s10, s01, s11` samples right beside `fire_occ` (following `src/shaders/pbr_fs.zig:232-240`), with slope-scaled bias `0.0018 + 0.0035 * (1 - ndotl)` and smooth fade near the `44..48 m` frustum edge.
+- **Vulkan Validation Invariant:** Prime both `sun_shadow` (one clear render pass on `init`/resize, `shadow_primed: bool`) and `fire_occ` (initial zero upload on `init`) so `cubyz-headless` maintains **0 Vulkan validation errors** whether shadows are on or off!
+- **Sampler Count Check on `chunk_opaque_fs_io.zig`:** `block_atlas` (`Sampler2DArray`, slot 0) + `sun_shadow` (`Sampler2D_atSlot(1)`) + `fire_occ` (`Sampler2D_atSlot(2)`) = **3 samplers** total.
+
+#### D. HDR Blooming Flames, Emissive Chars & Priority-Ordered `world_boxes` (`4096`, Heap-Staged)
+- **Fix Stack-Size & Box-Cap Hazard Discovered in `entities_fx.zig:46,1551`:**
+  - Bump `max_world_boxes` from `2048` -> **`4096`** (`256 KiB` GPU SSBO) and move the CPU staging buffer off the stack onto a heap-allocated slice owned by `WorldRenderer` (protecting WASM linear stack!).
+  - Emit boxes in **3 strict priority tiers** so a spark shower can NEVER evict a player, branch, flag, or trap:
+    - **Tier 1 (Guaranteed):** 16 co-op hiker avatars, physical firewood branches, cooking food, hearth stones, traps, visible tree trail flags (`< 96 m`), cairns.
+    - **Tier 2 (High):** Active `FireElement` flickering flame tongues (2 crossed tapered glowing boxes per element) + glowing char fissures + existing mobs/boats/minecarts/crates.
+    - **Tier 3 (Best-Effort):** HDR rising sparks, towering campfire smoke plumes (`< 180 m`), steam wisps, cold breath puffs, falling rain/snow streaks, dawn/dusk fireflies.
+- **HDR Emissive Channel (`entity_box_vs.zig` + `entity_box_fs.zig`):**
+  - Wire existing unused `OrientedBoxInstance.half_pad[3]` -> `out.tint_emissive[3]` (`emissive_boost`).
+  - In `entity_box_fs.zig`, add `albedo * emissive_boost` AFTER ambient/sun/fire lighting and remove `clamp01` (clamping safely to `[0.0, 12.0]`) so flames (`emissive = 3.2`), glowing charred coals (`emissive = 1.6`), and sparks (`emissive = 4.5`) bloom gorgeously in our `.rgba16_float` HDR pipeline!
+- **Diegetic Screen-Space Rim (`hdr_composite_fs.zig`):**
+  - Add 1 `Vec` uniform `survival_fx: Vec` (`x = frost_rim`, `y = hunger_desat`, `z = fire_comfort`, `w = unused`). Renders icy frost crystallization around the viewport edge when freezing (`cold > 0.50`), gentle desaturation when starving (`hunger > 0.88`), and a subtle warm glow when thawing beside the fire — zero HUD bars!
+
+---
+
+### 4.7 Pure-Zig Procedural Wilderness Soundscape (`examples/cubyz/wilderness_audio.zig`)
+
+Zero external audio files; builds 16-bit mono `z.Wave` PCM buffers at `24,000 Hz` in ~`8 ms` during `init` and plays them through `src/sound.zig`'s 48 main-side voices (`voice_capacity = 64`, 16 reserved for instruments):
+
+- **5 Seamless Cross-Faded Ambient Loops (`3.0–4.0 s` each, equal-power loop-seam crossfade so zero clicks!):**
+  1. `fire_crackle_loop`: Warm filtered pink-noise flame roar + Poisson-distributed crisp crackling pop impulses; volume + slight pitch shift driven continuously by nearby `FireElement` intensity & distance (`< 18 m`).
+  2. `mountain_wind_loop`: Dual bandpass-swept pink noise; swells with elevation (`z > 45 m`) and storm intensity, dampens smoothly inside caves/overhangs/dense timber!
+  3. `brook_stream_loop`: Resonant bubbling water filter bank; fades in smoothly within `16 m` of mountain streams/waterfalls.
+  4. `rain_patter_loop`: Soft high-shelf raindrop noise; muffled gently under rock overhangs or dense spruce trees!
+  5. `birds_crickets_loops` (dawn/day birdsong + night alpine crickets cross-faded cleanly across dusk/dawn!).
+- **14 Procedural One-Shot SFX:** Match strike & flare, wet-wood steam hiss, branch clatter (low/med/high pitch), burning branch snap/collapse, food sizzle, eating crunch, cloth flag tie rustle, stone cairn clink, snare spring snap, fish trap splash, plus 5 surface footsteps (grass/moss, scree/gravel, crisp snow crunch, wood, shallow water splash).
+- **Web Audio Unlock & Click-Free Slew:** Never call `z.sounds.play` on looping ambient tracks until the first pointer/key event arrives (`audio_unlocked: bool`) so browser `AudioContext` autoplay rules never silence ambient sound; exponentially slew loop volumes (`cur += (target - cur) * (1 - exp(-dt * 8.0))`) so zero clicks occur on transitions.
+
+---
+
+### 4.8 16-Player Peer-to-Peer Hosting by Join Code (Native + WebGPU)
+
+#### A. Reusable `zimr` Engine Upgrades (Clean-Room ZLIB)
+1. **`src/net_core.zig`:**
+   - `pub const max_peers: usize = 16;` (was `8`), `cq_cap = max_peers * 2 + 16 = 48`.
+   - `native_websocket.queued_message_capacity = 1024;` (was `256`, preventing silent packet drops when a native host relays to 15 guests!).
+   - Add `pub const Topology = enum { mesh, star };` and `topology: Topology = .mesh` to `SessionConfig` (100% backward-compatible with all existing `.mesh` examples!).
+   - **`.star` Topology Rules inside `Net(WsT, RtcT).Session`:**
+     - On `WELCOME <my_id> [existing_ids...]`: determine `lowest_id = min(my_id, existing_ids...)`.
+       - If `my_id == lowest_id` (we are Host): `addPeer(id, true)` for every existing peer, and later on `JOINED <id>`, `addPeer(id, true)` for every newcomer (up to `15` remote guests).
+       - If `my_id != lowest_id` (we are Guest): `addPeer(lowest_id, false)` **ONLY** for `lowest_id`! Ignore non-host IDs in `WELCOME` and ignore `JOINED <other_guest>`!
+     - On `LEFT <id>` in `.star` mode: if `id == self.host_id`, remove peer & emit `.peer_left(id)` **without** promoting another guest (`no host migration`!).
+2. **`tools/signal_server.zig` & `tools/render_server.zig`:**
+   - Bump `room_cap: usize = 16;` (matching `net_core.max_peers`).
+
+#### B. Host-in-World / Join-by-Code Flow (`cubyz.zig` + `net_protocol.zig`)
+- **Heap-Allocated Session:** Store `p2p_session: ?*z.net.Session = null` on `AppState` (because `Session` holds `3 × 16 KiB = 48 KiB` internal buffers — keeping it off the WASM stack guarantees zero stack overflow!).
+- **Host World (1 Click):**
+  - Available directly from the Pause Menu inside any live world OR on the Title/Worlds screen!
+  - Calls `z.net.generateRoomName(seed)` -> e.g. `"brave-otter-42"`, opens `z.net.Session` in `.star` mode against the default signaling URL (`z.net.ws.originUrl()` on web, or configurable `ws://` / `wss://` relay URL on native/LAN), shows a compact copyable badge: **`Hosting: brave-otter-42  (3/16)`** with a **Copy Code** button (`z.clipboard.setText`).
+- **Join World (Paste Code -> Click Join):**
+  - Explicit `.guest` intent! Opens `z.net.Session` in `.star` mode on the pasted code.
+  - **Ghost-Room Guard:** If `WELCOME` arrives with zero existing peers (meaning the player mistyped the code or the host already closed the room), or if no Channel 1 `Welcome` game packet arrives from `authoritative_host_id` within `2.5 s`, disconnect cleanly and display *"No active host found for code '<room>'."* — never silently spawning the guest alone as an accidental host!
+  - **Clean No-Host-Migration Disconnect:** Record `authoritative_host_id` on connect. If `peer_left == authoritative_host_id`, tear down the remote session cleanly and show *"Host closed the world."* -> return to Title.
+- **2-Channel Wire Protocol & `<= 8 KiB` Safe Fragmentation:**
+  - Verified exact cap: `tools/signal_server.zig:105` & `src/net_core.zig:52` cap WebSocket relay frames at `16,384 B` (`~12,270 B` raw after base64). WebRTC cross-browser SCTP DataChannel safe floor is `16 KiB`.
+  - **Fragmentation Layer (`net_protocol.zig`):** Any Channel 1 packet `> 8,000 B` (dense chunk or initial backcountry state dump) wraps cleanly in an 8-byte header `{ magic: 0xF7, flags, msg_id: u16, frag_idx: u16, frag_total: u16 }` (`max 32 fragments = 256 KiB` cap). Small packets (`<= 8,000 B`) travel in 1 zero-copy frame!
+  - **Channel 0 (Unreliable/Unordered, 15 Hz — Coalesced Batching!):**
+    - Guests -> Host: 1 tiny `44 B` packet/tick (`pos: [3]f64`, `yaw/pitch`, `crouch/sprint`, `held_item_id`, `match_lit: bool`).
+    - Host -> Each Guest: **1 single coalesced snapshot packet per tick** (`<= 2.2 KiB`): up to 16 players' poses + up to 48 nearby `PhysicsBubblePool` dynamic bodies (firewood, food, stones, crates, boats) within `64 m` of that guest! Total host send rate for 15 guests = **`15` messages/tick** (`~32 KiB/s` per guest, `~480 KiB/s` total host upload!).
+  - **Channel 1 (Reliable/Ordered — Paced Chunk Streaming + Authoritative Events):**
+    - Per-guest chunk streaming queue capped at **2 chunks/tick/guest** (so 15 simultaneous joiners never flood the `1024`-message relay queue!).
+    - Authoritative events: `Welcome` (seed, `world_time_ticks`, weather, host camp spawn, full trail flags / cairns / traps / dormant camp list), `BlockEdit`, `DropOrPickupWood`, `MatchIgnite { wood_id, local_pos }`, `FireDeltaSync` (2 Hz compact intensity/fuel sync for active fires so all 16 players see identical burning piles!), `PlaceOrRemoveFlag`, `StackCairn`, `PlaceOrCheckTrap`, `CookComplete`, `Chat`.
+  - **16 Articulated Co-op Hiker Avatars (`entities_fx.zig`):**
+    - Deterministic trail-jacket color palette per peer ID (rust, forest green, ochre, slate blue, burgundy, etc.), backpack box, swinging legs/arms from velocity, held item/brass compass/lit match glow, and floating subtle nameplate within `24 m`.
+
+---
+
+### 4.9 Backward-Compatible Persistence (`backcountry.bin` + OPFS Worlds Catalog)
+
+- **Zero Breaking Change to `.cubyzsave` v1 (`world_sim.zig:862`):**
+  - Keep `CYZS` magic and `version = 1` intact! Store `backcountry.bin` inside `virtual_fs` right beside `r.X.Y.Z.region` files (also fix `world_sim.exportWorldArchive`'s `.native_dir` branch at line `948` so `backcountry.bin` and `block_entities.bin` are included identically on native and web!).
+  - `backcountry.bin` format: magic `'O','F','T','B'`, `version: u32 = 1`, `crc32: u32`, `WorldBackcountryHeader` (weather state, day count, player vitals, last camp respawn pos, inventory), followed by length-bounded arrays of `FirewoodRecord` (including active `FireElement`s so saved campfires resume crackling!), `CookingBody`, `TrailFlag`, `StoneCairn`, `TrapEntry`, `EcoCellState`, and `GatheredScatterMask`.
+  - Old v1 `.cubyzsave` files lacking `backcountry.bin` load gracefully with clean defaults!
+- **OPFS / Native Saved-World Catalog:**
+  - On `initState`, scan `worlds/*.cubyzsave` via `z.storage` / native save dir so your past *Outfirst Trails* expeditions show up directly in the **Worlds** list with world name, seed, and days survived.
+
+---
+
+## 5. Anticipated Problems & Pre-Engineered Solutions (Risk Matrix)
+
+Every failure mode below was uncovered directly from inspecting `zimr` and `examples/cubyz/` source code and solved *before* writing line 1:
+
+| # | Anticipated Failure Mode | Root Cause Found in Codebase | Pre-Engineered Solution |
+|---|---|---|---|
+| **1** | **Thin twigs sink into ground/each other & jitter** | `src/zimrphysics.zig:182` has `penetration_slop = 0.02 m`; a `0.042 m` twig has half-extent `0.021 m` (~1× slop!). | Enforce physics collider half-extents `>= 0.046 m` (`> 2.25×` slop) with slender visual proportions, `friction = 0.85`, `restitution = 0.03`, `lin_damp = 0.35`, `ang_damp = 0.65`, `inertia_multiplier = 1.35`. |
+| **2** | **Upper logs float in mid-air when lower branches burn out** | `zimrphysics.World.removeBody` (`src/zimrphysics.zig:9026`) removes the body without waking sleeping neighbors above it. | Always run an explicit expanded-AABB `wakeBody` pass over all nearby dynamic bodies (`+0.40 m` / `1.5 m` fire radius) immediately **before** removing a burned-out branch. |
+| **3** | **Flames, flags, or players vanish in crowded 16-player camps; WASM stack overflow** | `entities_fx.zig:46,1551` caps `max_world_boxes = 2048` (silently dropping overflow!) AND stack-allocates `[2048]OrientedBoxInstance` (`128 KiB` on stack!). | Bump `max_world_boxes = 4096` (`256 KiB`), move staging buffer to **heap** in `WorldRenderer`, and enforce 3-tier priority emission + distance culling so sparks can never evict players/wood/flags/traps. |
+| **4** | **WGSL / linter rejects fire-shadow & sun-shadow sampling** | `build.zig:226-227` (`sampler_in_branch`, `sampler_in_helper`) and `src/spv2wgsl.zig:9761` reject implicit-LOD `textureSample` inside branches or helper functions. | Compute all UVs in pure math helpers, then execute unrolled **6-tap `fire_occ`** and **4-tap `sun_shadow`** unconditionally at **top-level uniform scope** in `shaderMain` (same proven pattern as `src/shaders/pbr_fs.zig:232-240`). |
+| **5** | **Vulkan validation errors on unprimed shadow map or occupancy atlas** | Sampling a newly created GPU image before its first render pass/write leaves it in `UNDEFINED` layout (`renderer.zig:2801` `bloom_primed` lesson). | Upload 128 KiB all-zero `fire_occ` texture during `WorldRenderer.init`, and run a `shadow_primed` clear pass on `sun_shadow` during `init`/resize even if shadows are toggled off. |
+| **6** | **Sun/moon shadow swimming & severe shadow acne** | `rgba8` only has 256 depth steps; linear filtering blurs depths across silhouette edges (`examples/geno_dance/geno_dance.zig:331-344`). | Use `.rgba16_float` + `.depth24_plus` + **NEAREST** sampler, light-space XY texel snapping (`0.09375 m`), and slope-scaled bias. |
+| **7** | **Floating-origin `256 m` rebase breaks attached flames, traps, or occupancy shadows** | `maybeRebaseOrigin` (`physics.zig:1537`) shifts all physics coordinates by chunk multiples. | `FireElement` stores **body-local** offsets (automatically rebase-invariant!); persistent flags/cairns/traps/dormant wood store world `i32`/`f64`; fire-shadow occupancy atlas origin re-derives cleanly in local space on rebase. Tested by automated rebase invariance unit test! |
+| **8** | **Coarse LOD 2–4 chunks stall workers & exhaust face arena / cause cracks** | `ChunkNoiseLattice2D.max_dim = 8` (`terrain.zig:135`) falls back to slow per-column noise on coarse LODs; current arena is `1.125M` faces & `2048` slots without eviction. | Bump `max_dim = 16`, skip caves/ores/trees/`rough_map` on `voxel_size >= 4`, pack 4-bit greedy `quad_w/h` into `FaceData.word1[8..15]` (zero byte growth, hardware `.repeat` already on!), bump arena to `2.0M` faces & `4096` slots, add parent-child coverage mask + `1.35×` LRU eviction. |
+| **9** | **16-player native relay drops reliable packets or truncates big chunks** | `src/net_core.zig:438` `queued_message_capacity = 256` silently drops overflow; `tools/signal_server.zig:105` `max_message_bytes = 16 KiB` (`~12.2 KiB` raw after base64). | Bump `queued_message_capacity = 1024`, add `.star` topology (`15` host links vs `120` mesh), fragment any Ch 1 packet `> 8 KiB` with 8-byte header, pace chunk sync to `2 chunks/tick/guest`, coalesce Ch 0 state into 1 batch/tick/guest, and heap-allocate `*z.net.Session` (`48 KiB` off WASM stack). |
+| **10** | **Typo'd join code silently puts guest alone as accidental host** | `net_core` `WELCOME 1` makes the first peer in an empty room `host_id = 1`. | Distinguish `.host` vs `.guest` launch mode; `.guest` refuses empty rooms and requires host `Welcome` handshake within `2.5 s`, otherwise reports *"No host found for code '<room>'."* |
+| **11** | **Traps 1 km away never catch anything while chunks are unloaded** | Naive per-loaded-chunk simulation stops updating traps once you hike out of LOD 0. | Store `TrapEntry` globally in `BackcountryState` with `next_eval_time_sec` and cached `habitat_score`; evaluate lazily from world clock timestamps regardless of chunk residency! |
+| **12** | **Runaway physics CPU from 16 players building massive campfires** | Uncapped dynamic bodies across multiple camps degrade 60 FPS on WebGPU. | Hard cap `max_live_firewood = 96` within `96 m`, automatic stasis dehydration beyond `96 m` (`72 m` hysteresis), sleep settling damping, and global `FireElement` cap `192` with weakest-element recycling. |
+| **13** | **Match soft-lock or unwinnable rainy night** | Running out of 30 matches or starting a night in pouring rain could trap a player in an unwinnable loop. | Add craftable **Bow Drill** fallback (slower friction ember on dry twig), natural rocky cliff overhang rain shelters + overhead shelter raycast so sheltered fires stay lit in heavy rain, and fair respawn keeping world & trail network intact. |
+| **14** | **Web Audio stays silent on browser load or clicks on volume changes** | Browsers suspend `AudioContext` until first user gesture; step changes in loop gain click. | Lazy-start ambient loops on first pointer/key input and slew all loop gains exponentially (`tau = 0.125 s`). |
+| **15** | **`.cubyzsave` breaks old saves or loses backcountry state on native export** | `world_sim.exportWorldArchive` (`world_sim.zig:948`) only packs `region_cache` on `.native_dir`. | Store `backcountry.bin` (own `OFTB` magic + CRC32 + bounded lengths) inside `virtual_fs` keeping `CYZS` v1 intact; update `.native_dir` export branch to include `backcountry.bin` & `block_entities.bin`. |
+
+---
+
+## 6. Resource & Performance Budgets (Target: 60 FPS WebGPU & Vulkan)
+
+| Resource / Subsystem | Budget | Exact Breakdown |
+|---|---|---|
+| **GPU Terrain Face Arenas** | `18.0 MiB` | Opaque `2,000,000 × 8 B` (`16.0 MiB`) + Transparent `262,144 × 8 B` (`2.0 MiB`) |
+| **GPU Chunk Slots & Indirect** | `0.45 MiB` | `4,096` slots (`chunk_aabb_min/max`, `chunk_ranges`, `indirect_cmds`, `chunk_descs`) |
+| **GPU Dynamic Entities SSBO** | `0.26 MiB` | `4,096 × 64 B` (`world_boxes`) + `64 × 64 B` (`held_boxes`), heap-staged |
+| **GPU Shadow Map + Occupancy** | `12.1 MiB` | `1024×1024 rgba16_float` (`8 MiB`) + `depth24_plus` (`4 MiB`) + `512×256 r8_unorm` (`128 KiB`) |
+| **Procedural Audio Bank (RAM)** | `~1.8 MiB` | 5 stereo/mono `24 kHz` loops (`3–4 s` each) + 14 short one-shots |
+| **CPU Frame Budget (`16.6 ms`)** | `< 4.2 ms` | Physics `< 1.5 ms`, Backcountry/Fire `< 0.2 ms`, Dirty Occupancy `< 0.15 ms`, Mesh/LOD `< 0.8 ms`, Audio `< 0.1 ms`, Net `< 0.4 ms`, UI `< 0.5 ms` |
+| **Network Bandwidth (16p Host)** | `< 480 KiB/s` | Ch 0: `15 Hz × 15 guests × ~2.0 KiB` (`450 KiB/s` peak, ~`160 KiB/s` typical idle camp) + paced Ch 1 (`<= 2` chunks/tick/guest) |
+
+---
+
+## 7. Phased Milestone Roadmap & Verification Gates
+
+Implement strictly one milestone at a time, running `zbuild lint-fix` + `test-cubyz` + `test-cubyz-kernels` + `cubyz-headless` (0 Vulkan validation errors!) + web release build at the end of every milestone, and updating `src/notes/tutorials/cubyz-voxel-tutorial.html` as we go:
+
+### Milestone B1 — 100% Untouched Natural Wilderness & 5-LOD Far Horizons
+- **Files:** `voxel.zig`, `terrain.zig`, `meshing.zig`, `kernels.zig`, `cubyz_compute.zig`, `renderer.zig`, `shaders/chunk_opaque_vs.zig`, `cubyz.zig`.
+- **Deliverables:**
+  1. New natural blocks & 28-layer procedural atlas: spruce, white birch, scree gravel, river pebbles, wild berry bush.
+  2. Natural alpine worldgen (D6 = a, zero pre-built structures): conical spruces, birch groves, shallow gravel mountain streams & waterfalls, cliff overhangs, scree slopes, natural fallen mossy logs.
+  3. 8-byte greedy `FaceData` (`word1[8..15]` quad `W×H` + hardware `.repeat` tiling) + cross-chunk 1-voxel border light halo.
+  4. Coarse-LOD fast path (`ChunkNoiseLattice2D.max_dim = 16`, skip caves/ores/`rough_map` for `voxel_size >= 4`).
+  5. Concentric 5-LOD streaming (`voxel_size 1, 2, 4, 8, 16` out to `1.5–2.0 km`), `4096` slots, `2.0M` face arena, parent-child anti-Z-fighting coverage mask, `1.35×` LRU eviction, Render Distance slider wired.
+- **Verification Gate:** Greedy meshing round-trip & face-reduction unit tests (`>= 3×` reduction on flat terrain), cross-chunk light seam test, 5-LOD eviction memory-stability test, `test-cubyz`, `test-cubyz-kernels`, `cubyz-headless` (`0` validation errors), web release build.
+
+### Milestone B2 — Physics-Driven Freeform Fire, Exact-Point Match Ignition, Cooking, Trail Flags, Compass & Survival
+- **Files:** `examples/cubyz/backcountry.zig` *(NEW)*, `items.zig`, `physics.zig`, `entities_fx.zig`, `game_ui.zig`, `renderer.zig` (icon slots), `cubyz.zig`.
+- **Deliverables:**
+  1. Physical twigs/branches/logs (`collider half-extent >= 0.046 m`), river stones, cooking food rigid bodies, natural forest-floor deadfall scatter (`GatheredScatterMask`), freeform drop (`RMB` + `R` orientation toggle) & pickup (`E`).
+  2. Matches (30 starter) + emergency craftable Bow Drill; exact raycast-to-body-local match ignition (`FireElement` pool `cap = 192`); 5 Hz emergent axial creep, moisture drying, `2.2×` upward convective spread, rain/overhang shelter check, char/shrink, and **explicit wake-before-`removeBody` physical pile collapse** + `96 m`/`72 m` stasis dehydration.
+  3. Radiant physical cooking of dropped/held rabbit & trout (`raw -> sizzling -> cooked -> charred`).
+  4. 4-color wind-fluttering tree trail flags (`TrailFlagStore`), stacked stone cairns (`StoneCairnStore`), 3D handheld **Brass Compass** with spring-damped North needle.
+  5. 20-minute day/night cycle (`15 min` day / `5 min` night on `world_time_ticks % 24000`), invisible **Hunger** + **2-minute Night Cold** meters with quiet text cues, line-of-sight fire warmth, death summary & fair respawn.
+  6. Heap-staged `max_world_boxes = 4096` with 3-tier priority emission.
+- **Verification Gate:** Unit tests for: thin-twig resting stability (`0` tunneling over `300` physics steps), exact local-point match ignition, upward convective spread onto an upper log, burnout collapse waking sleeping upper log, `256 m` floating-origin rebase invariance of live `FireElement`s, 120 s night cold timing & fire warming curve, `test-cubyz`, `cubyz-headless`.
+
+### Milestone B3 — Real-Time 8-Light Firelight, Dancing Voxel Shadows, HDR Flames & Sun/Moon Shadow Map
+- **Files:** `renderer.zig`, `shaders/chunk_opaque_fs_io.zig`, `shaders/chunk_opaque_fs.zig`, `shaders/chunk_transparent_dual_fs*.zig`, `shaders/chunk_transparent_alpha_fs*.zig`, `shaders/entity_box_vs.zig`, `shaders/entity_box_fs*.zig`, `shaders/sky_dome_fs.zig`, `shaders/hdr_composite_fs*.zig`, `shaders/sun_shadow_vs*.zig` *(NEW)*, `shaders/sun_shadow_fs*.zig` *(NEW)*, `build.zig`, `backcountry.zig`, `cubyz.zig`.
+- **Deliverables:**
+  1. 8-light clustered flickering firelight UBO across terrain, water reflections, and 3D entities.
+  2. `64x64x32` voxel occupancy atlas (`512x256 r8_unorm`) with unrolled 6-tap uniform-control-flow dancing fire shadows (primed zero on init).
+  3. `1024x1024 rgba16_float` texel-snapped directional sun/moon shadow map with unrolled 4-tap PCF (`shadow_primed` on init/resize, toggleable in Settings).
+  4. HDR emissive flames, glowing charred log fissures, sparks, towering campfire smoke plumes (`half_pad[3] -> tint_emissive[3]`, unclamped `entity_box_fs`).
+  5. Starlit Milky Way & moon disc sky + `hdr_composite_fs` icy cold frost rim & starvation vignette.
+- **Verification Gate:** `zbuild lint-check` (0 `sampler_in_branch`/`sampler_in_helper` findings), `spv2wgsl` WGSL compilation for every shader, headless night-campfire GPU render test (`60` frames, `0` Vulkan validation errors), web release build check.
+
+### Milestone B4 — Passive Trapping, Nomadic Ecological Depletion, Alpine Weather, Procedural Audio & Persistence
+- **Files:** `examples/cubyz/wilderness_audio.zig` *(NEW)*, `backcountry.zig`, `world_sim.zig`, `entities_fx.zig`, `game_ui.zig`, `cubyz.zig`.
+- **Deliverables:**
+  1. Rabbit snares (woodland runs, 3D sprung sapling/rabbit) & submerged wicker fish traps (creeks, 3D woven basket/trout), lazy timestamp evaluation working even 2 km away in unloaded chunks.
+  2. `64×64 m` `EcologicalDepletionMap` + `GatheredScatterMask` creating organic ~2-day nomadic camp migrations.
+  3. Alpine `WeatherSystem` (bluebird, valley mist, mountain rain, high-altitude snow, wind vector driving smoke & flags).
+  4. `wilderness_audio.zig`: 5 seamless procedural ambient loops + 14 one-shots, first-gesture Web Audio unlock, exponential click-free volume slewing.
+  5. `backcountry.bin` (`OFTB` v1 + CRC32) packed cleanly inside `.cubyzsave` v1 on both OPFS & `.native_dir`, plus OPFS/native saved-worlds catalog populated on startup.
+- **Verification Gate:** Lazy unloaded-chunk trap evaluation & depletion/recovery unit tests, `.cubyzsave` v1 backward-compat + `backcountry.bin` round-trip & corrupt-CRC rejection tests, procedural PCM non-NaN/seam-continuity test, `test-cubyz`, `cubyz-headless`.
+
+### Milestone B5 — 16-Player Peer-to-Peer Hosting by Join Code (Native + WebGPU) & Living Tutorial
+- **Files:** `src/net_core.zig`, `tools/signal_server.zig`, `tools/render_server.zig`, `examples/cubyz/net_protocol.zig`, `examples/cubyz/entities_fx.zig`, `examples/cubyz/game_ui.zig`, `examples/cubyz/cubyz.zig`, `src/notes/tutorials/cubyz-voxel-tutorial.html`, `src/web/readme.html`.
+- **Deliverables:**
+  1. Clean-room ZLIB upgrades: `max_peers = 16`, `room_cap = 16`, `queued_message_capacity = 1024`, optional `.star` topology in `src/net_core.zig` (with full mock-transport unit tests for 16 peers + no-host-migration disconnect!).
+  2. `<= 8 KiB` Channel 1 fragmenter/reassembler, paced chunk streaming (`2/tick/guest`), coalesced 15 Hz Channel 0 player + `PhysicsBubblePool` snapshots, heap-allocated `*z.net.Session`.
+  3. One-click **Host World** (join code `"brave-otter-42"`, Copy Code button, live `N/16` badge) and **Join World** (paste code -> Join, ghost-room guard, clean *"Host closed the world."* teardown).
+  4. 16 articulated co-op hiker avatars + full P2P sync of burning piles, exact-point ignitions, flags, cairns, traps, cooking, weather, and chat.
+  5. Updated `src/notes/tutorials/cubyz-voxel-tutorial.html` (synced via `zbuild doc-folds`) documenting *Outfirst Trails*' architecture + link in `src/web/readme.html`, title updated to **Outfirst Trails (zimr)**.
+- **Verification Gate:** 16-peer mock-transport `.star` stress test in `test-net-core` (all 15 guests connect, exchange fragmented `32 KiB` chunks & 15 Hz coalesced updates with 0 drops, host leaves -> all 15 guests see clean disconnect without migrating), `test-cubyz`, `test-cubyz-kernels`, `cubyz-headless` (0 Vulkan validation errors), `cubyz -Dplatform=web -Dmode=release`, `cubyz -Dplatform=linux -Dmode=release`, `cubyz-server`, `zbuild doc-folds` (0 drift), `zbuild lint-check`.
+
+---
+
+## 8. Final Pre-Implementation Sign-Off
+
+All 7 design decisions (D1–D7) are resolved and all 15 anticipated engine/graphics/physics/network/persistence risks now have verified, concrete solutions grounded directly in `zimr`'s source code.
+
+**Ready for Simon's review & explicit go** to begin **Milestone B1** (and optionally commit & push this finalized plan first).

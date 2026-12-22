@@ -21,6 +21,7 @@ const bufPrint = std.fmt.bufPrint;
 const cubyz_opts = @import("cubyz_opts");
 const zm = @import("zm");
 const _f64 = zm._f64;
+const _i32 = zm._i32;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
 pub const voxel = @import("voxel.zig");
@@ -833,7 +834,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const vec = zm.vec;
 
     /// Cap on concurrent background chunk-gen + meshing jobs so Web Workers stay responsive.
-    const max_inflight_chunk_jobs: usize = 4;
+    const max_inflight_chunk_jobs: usize = 8;
 
     /// One in-flight `zimr.jobs` worker slot owned by `AppState.chunk_jobs` and driven by
     /// `pumpChunkWorkers` to generate and mesh chunks off the main thread.
@@ -1118,6 +1119,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         ws_recv_buf: []u8 = &.{},
         sim_accum_sec: f32 = 0.0,
         phys_accum_sec: f32 = 0.0,
+        evict_accum_sec: f32 = 0.0,
         stream_cursor: usize = 0,
         regions_saved_total: usize = 0,
         last_net_handshake_ok: bool = false,
@@ -1218,12 +1220,14 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     const world_x: i32 = ring_x * step_blocks;
                     const world_y: i32 = ring_y * step_blocks;
                     const sample: terrain.ColumnSample = terrain_gen.sampleColumn(world_x, world_y);
-                    const is_scenic_land: bool = (sample.biome.kind == .forest or sample.biome.kind == .plains) and
+                    const is_scenic_land: bool = !sample.is_stream and
+                        (sample.biome.kind == .forest or sample.biome.kind == .plains) and
                         sample.surface_height >= terrain_gen.sea_level_z + 6;
                     if (is_scenic_land) {
                         return .{ world_x, world_y };
                     }
-                    const is_dry_land: bool = sample.biome.kind != .ocean and
+                    const is_dry_land: bool = !sample.is_stream and
+                        sample.biome.kind != .ocean and
                         sample.surface_height >= terrain_gen.sea_level_z + 4;
                     if (fallback_dry == null and is_dry_land) {
                         fallback_dry = .{ world_x, world_y };
@@ -1235,8 +1239,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     /// Synchronously generate the immediate `(2*radius_xy + 1) x (2*radius_xy + 1) x 3` chunk ring
-    /// around spawn so the player lands on solid ground on frame 1 while outer rings stream in off
-    /// the main thread via `pumpChunkWorkers`. Called by `launchSessionWithWorld`.
+    /// around spawn so the player lands on solid ground on frame 1 while outer LOD rings stream in
+    /// off the main thread via `pumpChunkWorkers`. Called by `launchSessionWithWorld`.
     fn generateSpawnRing(
         active: *ServerSession,
         center_cx: i32,
@@ -1263,11 +1267,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         }
     }
 
-    /// Carve a small crystal-clear alpine spring pond, a tinted-glass lantern pavilion with a warm
-    /// torch, and a 3D wooden signpost just ahead of spawn so water, glass, and lighting shine at
-    /// once. Called by `launchSessionWithWorld` on fresh singleplayer worlds (skipped when restoring
-    /// an imported `.cubyzsave` or joining a remote server).
-    fn buildSpawnShowcase(
+    /// Shape a 100% untouched natural alpine spring pool lined with river pebbles and a fallen
+    /// spruce log just ahead of spawn (zero pre-built human structures). Called on fresh worlds.
+    fn carveNaturalSpawnSpring(
         active: *ServerSession,
         spawn_xy: [2]i32,
         spawn_z: i32,
@@ -1283,12 +1285,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             ) void {
                 const placed_block: voxel.Block = .{ .typ = block_type, .data = 0 };
                 sess.world.setBlock(&sess.vfs, world_x, world_y, world_z, placed_block) catch |err| {
-                    std.log.warn("cubyz showcase setBlock failed: {s}", .{@errorName(err)});
+                    std.log.warn("cubyz natural spring setBlock failed: {s}", .{@errorName(err)});
                 };
             }
         }.put;
 
-        // 1. Stone-rimmed alpine spring pond (5x5x2) with sand floor & shimmering dual-source water.
+        // 1. Natural pebble-rimmed alpine spring basin (crystal shallow water + smooth river pebbles).
         const pond_center_x: i32 = spawn_xy[0] - 2;
         const pond_center_y: i32 = spawn_xy[1] + 9;
         const pond_surface_z: i32 = @floor(
@@ -1299,15 +1301,19 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         while (pond_dy <= 3) : (pond_dy += 1) {
             var pond_dx: i32 = -3;
             while (pond_dx <= 3) : (pond_dx += 1) {
+                const dist_sq: i32 = pond_dx * pond_dx + pond_dy * pond_dy;
+                if (dist_sq > 10) {
+                    continue;
+                }
                 const world_x: i32 = pond_center_x + pond_dx;
                 const world_y: i32 = pond_center_y + pond_dy;
-                const is_rim: bool = @abs(pond_dx) == 3 or @abs(pond_dy) == 3;
-                if (is_rim) {
-                    putBlock(active, world_x, world_y, pond_top_z, built_ins.cobblestone);
+                if (dist_sq >= 7) {
+                    putBlock(active, world_x, world_y, pond_top_z, built_ins.river_pebbles);
                     putBlock(active, world_x, world_y, pond_top_z + 1, built_ins.air);
                     putBlock(active, world_x, world_y, pond_top_z + 2, built_ins.air);
                 } else {
-                    putBlock(active, world_x, world_y, pond_top_z - 2, built_ins.sand);
+                    const bed_block: u16 = if (dist_sq <= 2) built_ins.sand else built_ins.river_pebbles;
+                    putBlock(active, world_x, world_y, pond_top_z - 2, bed_block);
                     putBlock(active, world_x, world_y, pond_top_z - 1, built_ins.water);
                     putBlock(active, world_x, world_y, pond_top_z, built_ins.water);
                     putBlock(active, world_x, world_y, pond_top_z + 1, built_ins.air);
@@ -1317,46 +1323,39 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
-        // 2. Small tinted-glass lantern pavilion right beside the spring with a glowing warm torch.
-        const pav_center_x: i32 = spawn_xy[0] + 4;
-        const pav_center_y: i32 = spawn_xy[1] + 10;
-        const pav_surface_z: i32 = @floor(
-            entities_fx.findGroundSurfaceZ(&active.world, pav_center_x, pav_center_y, spawn_z),
-        );
-        const pav_floor_z: i32 = pav_surface_z - 1;
-        var pav_dy: i32 = -1;
-        while (pav_dy <= 1) : (pav_dy += 1) {
-            var pav_dx: i32 = -1;
-            while (pav_dx <= 1) : (pav_dx += 1) {
-                const world_x: i32 = pav_center_x + pav_dx;
-                const world_y: i32 = pav_center_y + pav_dy;
-                putBlock(active, world_x, world_y, pav_floor_z, built_ins.oak_planks);
-                putBlock(active, world_x, world_y, pav_floor_z + 4, built_ins.oak_planks);
-                const is_corner: bool = @abs(pav_dx) == 1 and @abs(pav_dy) == 1;
-                const is_wall: bool = @abs(pav_dx) == 1 or @abs(pav_dy) == 1;
-                var pav_dz: i32 = 1;
-                while (pav_dz <= 3) : (pav_dz += 1) {
-                    if (is_corner) {
-                        putBlock(active, world_x, world_y, pav_floor_z + pav_dz, built_ins.oak_log);
-                    } else if (is_wall and pav_dz >= 2) {
-                        putBlock(active, world_x, world_y, pav_floor_z + pav_dz, built_ins.glass);
-                    } else if (is_wall and pav_dz == 1) {
-                        putBlock(active, world_x, world_y, pav_floor_z + pav_dz, built_ins.cobblestone);
-                    } else {
-                        putBlock(active, world_x, world_y, pav_floor_z + pav_dz, built_ins.air);
-                    }
-                }
-            }
+        // 2. Natural fallen timber log resting on the grassy bank beside the spring.
+        const log_base_x: i32 = spawn_xy[0] + 3;
+        const log_base_y: i32 = spawn_xy[1] + 6;
+        var seg: i32 = 0;
+        while (seg < 4) : (seg += 1) {
+            const lx: i32 = log_base_x + seg;
+            const lz: i32 = @floor(entities_fx.findGroundSurfaceZ(&active.world, lx, log_base_y, spawn_z));
+            putBlock(active, lx, log_base_y, lz, built_ins.spruce_log);
         }
-        putBlock(active, pav_center_x, pav_center_y, pav_floor_z + 1, built_ins.torch);
-        putBlock(active, pav_center_x, pav_center_y - 1, pav_floor_z + 1, built_ins.air);
+    }
 
-        // 3. 3D wooden signpost greeting the player beside the spring.
-        const sign_x: i32 = spawn_xy[0] - 4;
-        const sign_y: i32 = spawn_xy[1] + 5;
-        const sign_z: i32 = @floor(entities_fx.findGroundSurfaceZ(&active.world, sign_x, sign_y, spawn_z));
-        active.world.block_entities.putSign(.{ sign_x, sign_y, sign_z }, "Cubyz Alpine Spring") catch |err| {
-            std.log.warn("cubyz showcase putSign failed: {s}", .{@errorName(err)});
+    /// One concentric LOD streaming shell (`voxel_size` in `{1, 2, 4, 8, 16}`).
+    const LodRingSpec = struct {
+        voxel_size: u31,
+        radius_xy: i32,
+        z_min: i32,
+        z_max: i32,
+        z_relative_to_player: bool,
+    };
+
+    /// Build the 5 concentric LOD streaming rings scaled cleanly from `settings.render_distance`.
+    /// Covers full 1 m detail near the player out to 1.5..2.0 km alpine skyline silhouettes at LOD 4.
+    fn buildLodRingSpecs(render_distance_chunks: f32) [5]LodRingSpec {
+        const rd: i32 = @trunc(clamp(render_distance_chunks, 4.0, 16.0));
+        const raw_lod0: i32 = @divFloor(rd, 3);
+        const lod0_rad: i32 = if (raw_lod0 < 2) 2 else if (raw_lod0 > 4) 4 else raw_lod0;
+        const coarse_rad: i32 = if (rd >= 11) 3 else 2;
+        return .{
+            .{ .voxel_size = 1, .radius_xy = lod0_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
+            .{ .voxel_size = 2, .radius_xy = coarse_rad, .z_min = -1, .z_max = 1, .z_relative_to_player = true },
+            .{ .voxel_size = 4, .radius_xy = coarse_rad, .z_min = 0, .z_max = 1, .z_relative_to_player = false },
+            .{ .voxel_size = 8, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
+            .{ .voxel_size = 16, .radius_xy = coarse_rad, .z_min = 0, .z_max = 0, .z_relative_to_player = false },
         };
     }
 
@@ -1383,20 +1382,168 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         return active_count;
     }
 
-    /// Drive off-main-thread chunk streaming via `zimr.jobs` (`examples/cubyz/kernels.zig`).
+    /// Return true when every finer child chunk overlapping `coarse_pos`'s active vertical terrain
+    /// range (`[min_z, max_z)`) is already resident in `world.loaded_chunks`.
+    /// Used both to hide covered coarse LOD chunks (zero Z-fighting) and to skip submitting coarse
+    /// worker jobs directly under the player's already-loaded finer ring.
+    fn isCoarseChunkCoveredByFiner(
+        world: *const world_sim.ServerWorld,
+        coarse_pos: voxel.ChunkPosition,
+        geom_min_z_world: i32,
+        geom_max_z_world: i32,
+    ) bool {
+        if (coarse_pos.voxel_size <= 1) {
+            return false;
+        }
+        const child_vs: u31 = coarse_pos.voxel_size >> 1;
+        const child_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, child_vs);
+        const terrain_top_z: i32 = world.terrain_generator.max_terrain_height_z + 16;
+        const terrain_bot_z: i32 = world.terrain_generator.bedrock_z;
+
+        var checked_any: bool = false;
+        var dz: i32 = 0;
+        while (dz < 2) : (dz += 1) {
+            const child_z: i32 = coarse_pos.world_z + dz * child_span;
+            const child_top_z: i32 = child_z + child_span;
+            if (child_z > terrain_top_z or child_top_z <= terrain_bot_z) {
+                continue;
+            }
+            if (child_top_z <= geom_min_z_world or child_z >= geom_max_z_world) {
+                continue;
+            }
+            var dy: i32 = 0;
+            while (dy < 2) : (dy += 1) {
+                var dx: i32 = 0;
+                while (dx < 2) : (dx += 1) {
+                    const child_pos: voxel.ChunkPosition = .{
+                        .world_x = coarse_pos.world_x + dx * child_span,
+                        .world_y = coarse_pos.world_y + dy * child_span,
+                        .world_z = child_z,
+                        .voxel_size = child_vs,
+                    };
+                    checked_any = true;
+                    if (!world.loaded_chunks.contains(child_pos)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return checked_any;
+    }
+
+    /// Refresh `hidden_by_finer_lod` on every coarse chunk in `mesh_storage` whenever a chunk lands
+    /// or evicts so ring transitions stay seamless with zero Z-fighting and zero holes.
+    fn updateCoarseLodVisibility(
+        world: *const world_sim.ServerWorld,
+        mesh_storage: *meshing.MeshStorage,
+    ) void {
+        var iter: meshing.MeshStorage.EntryMap.Iterator = mesh_storage.entries.iterator();
+        while (iter.next()) |entry| {
+            const pos: voxel.ChunkPosition = entry.key_ptr.*;
+            if (pos.voxel_size <= 1) {
+                continue;
+            }
+            const mesh: *meshing.ChunkMeshEntry = entry.value_ptr.*;
+            const span_i32: i32 = @as(i32, voxel.chunk_size) * @as(i32, pos.voxel_size);
+            const min_z: i32 = if (mesh.bounds.has_geometry)
+                pos.world_z + floori(i32, mesh.bounds.min_local[2])
+            else
+                pos.world_z;
+            const max_z: i32 = if (mesh.bounds.has_geometry)
+                pos.world_z + floori(i32, mesh.bounds.max_local[2]) + 1
+            else
+                pos.world_z + span_i32;
+            const covered: bool = isCoarseChunkCoveredByFiner(world, pos, min_z, max_z);
+            if (mesh.hidden_by_finer_lod != covered) {
+                mesh.hidden_by_finer_lod = covered;
+                mesh_storage.next_revision += 1;
+            }
+        }
+    }
+
+    /// Evict chunks that have drifted beyond `1.35x` their LOD ring's radius around the player,
+    /// flushing modified LOD-0 chunks to `.region` storage first and freeing CPU + GPU memory.
+    fn evictDistantChunks(
+        active: *ServerSession,
+        mesh_storage: *meshing.MeshStorage,
+        player_world_pos: [3]f64,
+        rings: *const [5]LodRingSpec,
+    ) usize {
+        const px: i32 = @floor(player_world_pos[0]);
+        const py: i32 = @floor(player_world_pos[1]);
+        const pz: i32 = @floor(player_world_pos[2]);
+
+        var to_evict: [64]voxel.ChunkPosition = undefined;
+        var evict_count: usize = 0;
+
+        var key_iter: world_sim.ServerWorld.ChunkMap.KeyIterator = active.world.loaded_chunks.keyIterator();
+        while (key_iter.next()) |pos_ptr| {
+            const pos: voxel.ChunkPosition = pos_ptr.*;
+            var ring_opt: ?LodRingSpec = null;
+            for (rings.*) |r| {
+                if (r.voxel_size == pos.voxel_size) {
+                    ring_opt = r;
+                    break;
+                }
+            }
+            const ring: LodRingSpec = ring_opt orelse continue;
+            const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, pos.voxel_size);
+            const evict_xy: i32 = (ring.radius_xy + 2) * span;
+            const center_x: i32 = pos.world_x + @divFloor(span, 2);
+            const center_y: i32 = pos.world_y + @divFloor(span, 2);
+            const dist_x: i32 = @intCast(@abs(center_x - px));
+            const dist_y: i32 = @intCast(@abs(center_y - py));
+            var out_of_range: bool = dist_x > evict_xy or dist_y > evict_xy;
+            if (!out_of_range and ring.z_relative_to_player) {
+                const center_z: i32 = pos.world_z + @divFloor(span, 2);
+                const dist_z: i32 = @intCast(@abs(center_z - pz));
+                const evict_z: i32 = (@max(_i32(@abs(ring.z_max)), 2) + 2) * span;
+                if (dist_z > evict_z) {
+                    out_of_range = true;
+                }
+            }
+            if (out_of_range) {
+                to_evict[evict_count] = pos;
+                evict_count += 1;
+                if (evict_count >= to_evict.len) {
+                    break;
+                }
+            }
+        }
+
+        var evicted: usize = 0;
+        var idx: usize = 0;
+        while (idx < evict_count) : (idx += 1) {
+            const pos: voxel.ChunkPosition = to_evict[idx];
+            const removed_world: bool = active.world.evictChunk(&active.vfs, pos) catch false;
+            const removed_mesh: bool = mesh_storage.removeChunk(pos);
+            if (removed_world or removed_mesh) {
+                evicted += 1;
+            }
+        }
+        if (evicted > 0) {
+            updateCoarseLodVisibility(&active.world, mesh_storage);
+        }
+        return evicted;
+    }
+
+    /// Drive off-main-thread 5-LOD concentric chunk streaming via `zimr.jobs` (`kernels.zig`).
     ///
-    /// Called every gameplay frame by `stepPlayerAndWorldInteractions`. First it polls any completed
-    /// worker jobs into `app_state.worker_result_buf` (zero landing-frame allocations), installs the
-    /// compressed chunk + prebuilt faces into `ServerWorld` and `MeshStorage`, and remeshes already
-    /// loaded face-adjacent neighbors so border seams disappear. Then it fills any free worker slots
-    /// with missing chunks within `radius_xy` around the player.
+    /// Called every gameplay frame by `stepPlayerAndWorldInteractions`. First it polls completed
+    /// worker jobs into `app_state.worker_result_buf`, installs compressed grids + greedy meshes,
+    /// stitches same-LOD neighbor borders, and updates coarse-LOD visibility masks. Then it submits
+    /// missing chunks ring-by-ring from LOD 0 (full detail) out to LOD 4 (2 km horizon).
     fn pumpChunkWorkers(
         app_state: *AppState,
         active: *ServerSession,
         mesh_storage: *meshing.MeshStorage,
         phys_world: *const physics.VoxelPhysicsWorld,
-        radius_xy: i32,
+        render_distance_chunks: f32,
+        dt_seconds: f32,
     ) void {
+        const rings: [5]LodRingSpec = buildLodRingSpecs(render_distance_chunks);
+        var landed_any: bool = false;
+
         // 1. Collect landed worker jobs (zero allocations on landing frame).
         for (&app_state.chunk_jobs) |*slot| {
             if (!slot.active) {
@@ -1426,8 +1573,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     ) catch |err| {
                         std.log.warn("cubyz worker install mesh failed: {s}", .{@errorName(err)});
                     };
-                    // Remesh already-loaded face-adjacent chunks so newly occluded border faces disappear.
-                    const chunk_span: i32 = voxel.chunk_size * @as(i32, slot.pos.voxel_size);
+                    // Remesh already-loaded face-adjacent chunks at the same LOD to seal borders
+                    // and propagate our cross-chunk light halo.
+                    const chunk_span: i32 = @as(i32, voxel.chunk_size) * @as(i32, slot.pos.voxel_size);
                     for (voxel.Neighbor.all) |direction| {
                         const step_delta: [3]i32 = direction.delta();
                         const neighbor_pos: voxel.ChunkPosition = .{
@@ -1443,6 +1591,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                     app_state.worker_jobs_completed += 1;
+                    landed_any = true;
                 }
             } else |err| {
                 std.log.warn("cubyz worker decode output failed: {s}", .{@errorName(err)});
@@ -1451,53 +1600,86 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             slot.active = false;
         }
 
-        // 2. Submit missing chunks around the player into free worker slots.
-        const world_pos: [3]f64 = phys_world.worldPositionF64();
-        const player_chunk_x: i32 = @divFloor(floori(i32, world_pos[0]), voxel.chunk_size);
-        const player_chunk_y: i32 = @divFloor(floori(i32, world_pos[1]), voxel.chunk_size);
-        const player_chunk_z: i32 = @divFloor(floori(i32, world_pos[2]), voxel.chunk_size);
+        if (landed_any) {
+            updateCoarseLodVisibility(&active.world, mesh_storage);
+        }
 
-        var offset_z: i32 = -1;
-        while (offset_z <= 1) : (offset_z += 1) {
-            var offset_y: i32 = -radius_xy;
-            while (offset_y <= radius_xy) : (offset_y += 1) {
-                var offset_x: i32 = -radius_xy;
-                while (offset_x <= radius_xy) : (offset_x += 1) {
-                    var free_slot: ?*ChunkJobSlot = null;
-                    for (&app_state.chunk_jobs) |*slot| {
-                        if (!slot.active) {
-                            free_slot = slot;
-                            break;
+        const world_pos: [3]f64 = phys_world.worldPositionF64();
+        app_state.evict_accum_sec += dt_seconds;
+        if (app_state.evict_accum_sec >= 0.5) {
+            app_state.evict_accum_sec = 0.0;
+            _ = evictDistantChunks(active, mesh_storage, world_pos, &rings);
+        }
+
+        // 2. Submit missing chunks across concentric rings (LOD 0 -> LOD 4, nearest radius first).
+        const px: i32 = @floor(world_pos[0]);
+        const py: i32 = @floor(world_pos[1]);
+        const pz: i32 = @floor(world_pos[2]);
+
+        for (rings) |ring| {
+            const span: i32 = @as(i32, voxel.chunk_size) * @as(i32, ring.voxel_size);
+            const center_cx: i32 = @divFloor(px, span);
+            const center_cy: i32 = @divFloor(py, span);
+            const center_cz: i32 = if (ring.z_relative_to_player) @divFloor(pz, span) else 0;
+
+            var shell: i32 = 0;
+            while (shell <= ring.radius_xy) : (shell += 1) {
+                var offset_z: i32 = ring.z_min;
+                while (offset_z <= ring.z_max) : (offset_z += 1) {
+                    var offset_y: i32 = -shell;
+                    while (offset_y <= shell) : (offset_y += 1) {
+                        var offset_x: i32 = -shell;
+                        while (offset_x <= shell) : (offset_x += 1) {
+                            if (shell > 0 and @abs(offset_x) != shell and @abs(offset_y) != shell) {
+                                continue;
+                            }
+                            var free_slot: ?*ChunkJobSlot = null;
+                            for (&app_state.chunk_jobs) |*slot| {
+                                if (!slot.active) {
+                                    free_slot = slot;
+                                    break;
+                                }
+                            }
+                            const dst_slot: *ChunkJobSlot = free_slot orelse return;
+                            const chunk_pos: voxel.ChunkPosition = .{
+                                .world_x = (center_cx + offset_x) * span,
+                                .world_y = (center_cy + offset_y) * span,
+                                .world_z = (center_cz + offset_z) * span,
+                                .voxel_size = ring.voxel_size,
+                            };
+                            if (active.world.loaded_chunks.contains(chunk_pos) or
+                                isChunkInFlight(app_state, chunk_pos))
+                            {
+                                continue;
+                            }
+                            if (ring.voxel_size > 1 and
+                                isCoarseChunkCoveredByFiner(
+                                    &active.world,
+                                    chunk_pos,
+                                    chunk_pos.world_z,
+                                    chunk_pos.world_z + span,
+                                ))
+                            {
+                                continue;
+                            }
+                            const job_header: kernels.ChunkGenMeshHeader = .{
+                                .world_seed = active.world.world_seed,
+                                .world_x = chunk_pos.world_x,
+                                .world_y = chunk_pos.world_y,
+                                .world_z = chunk_pos.world_z,
+                                .voxel_size = @intCast(chunk_pos.voxel_size),
+                            };
+                            if (kernels.registry.submit(
+                                app_state.allocator,
+                                kernels.generateAndMeshChunk,
+                                job_header,
+                                &.{},
+                            )) |job| {
+                                dst_slot.* = .{ .active = true, .pos = chunk_pos, .job = job };
+                            } else |_| {
+                                return;
+                            }
                         }
-                    }
-                    const dst_slot: *ChunkJobSlot = free_slot orelse return;
-                    const chunk_pos: voxel.ChunkPosition = .{
-                        .world_x = (player_chunk_x + offset_x) * voxel.chunk_size,
-                        .world_y = (player_chunk_y + offset_y) * voxel.chunk_size,
-                        .world_z = (player_chunk_z + offset_z) * voxel.chunk_size,
-                        .voxel_size = 1,
-                    };
-                    const already_present: bool = active.world.loaded_chunks.get(chunk_pos) != null or
-                        isChunkInFlight(app_state, chunk_pos);
-                    if (already_present) {
-                        continue;
-                    }
-                    const job_header: kernels.ChunkGenMeshHeader = .{
-                        .world_seed = active.world.world_seed,
-                        .world_x = chunk_pos.world_x,
-                        .world_y = chunk_pos.world_y,
-                        .world_z = chunk_pos.world_z,
-                        .voxel_size = @intCast(chunk_pos.voxel_size),
-                    };
-                    if (kernels.registry.submit(
-                        app_state.allocator,
-                        kernels.generateAndMeshChunk,
-                        job_header,
-                        &.{},
-                    )) |job| {
-                        dst_slot.* = .{ .active = true, .pos = chunk_pos, .job = job };
-                    } else |_| {
-                        return;
                     }
                 }
             }
@@ -1505,8 +1687,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     }
 
     /// Wire a freshly initialized `ServerSession` into `AppState`: adds the player with starter
-    /// gear, finds a dry scenic spawn spot, generates the immediate 3x3x3 chunk ring, optionally
-    /// carves the alpine spring showcase + rigid-body sandbox, builds initial meshes, attaches
+    /// gear, finds a dry scenic spawn spot, generates the immediate 3x3x3 chunk ring, shapes a
+    /// natural pebble mountain spring (zero human structures), builds initial meshes, attaches
     /// `VoxelPhysicsWorld`, populates peaceful wildlife, uploads initial faces, and enters `.in_game`.
     ///
     /// Called by `launchSelectedWorld` (singleplayer), `pollOpfsAndUserfileImports` (imported
@@ -1539,7 +1721,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         const spawn_cz: i32 = @divFloor(surface_z, voxel.chunk_size);
         generateSpawnRing(&new_session, spawn_cx, spawn_cy, spawn_cz, 1);
         if (build_showcase) {
-            buildSpawnShowcase(&new_session, dry_xy, surface_z);
+            carveNaturalSpawnSpring(&new_session, dry_xy, surface_z);
         }
 
         var mesh_storage: meshing.MeshStorage = meshing.MeshStorage.init(app_state.allocator) catch {
@@ -1559,16 +1741,6 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         if (app_state.phys_world) |*phys_world| {
             phys_world.bindQueryPointers(active_world);
             phys_world.pitch_rad = -0.22;
-            if (build_showcase) {
-                phys_world.populateSpawnSandbox(
-                    active_world,
-                    &app_state.session.?.assets.items_reg,
-                    dry_xy,
-                    surface_z,
-                ) catch |err| {
-                    std.log.warn("cubyz populateSpawnSandbox failed: {s}", .{@errorName(err)});
-                };
-            }
             phys_world.refreshTelemetry(0.0);
         }
         app_state.fx.populateSpawnScene(
@@ -1585,6 +1757,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         app_state.sim_accum_sec = 0.0;
         app_state.phys_accum_sec = 0.0;
+        app_state.evict_accum_sec = 0.0;
         app_state.ui_state.active_world_index = world_index;
         if (world_index) |selected_world_index| {
             if (selected_world_index < app_state.ui_state.world_count) {
@@ -2476,8 +2649,15 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
-        // Stream surrounding chunks off the main thread via `zimr.jobs` Web Workers / threads.
-        pumpChunkWorkers(app_state, active, mesh_storage, phys_world, 2);
+        // Stream surrounding 5-LOD chunks off the main thread via `zimr.jobs` Web Workers / threads.
+        pumpChunkWorkers(
+            app_state,
+            active,
+            mesh_storage,
+            phys_world,
+            app_state.ui_state.settings.render_distance,
+            delta_seconds,
+        );
         app_state.world_renderer.syncMeshes(frame.gpu.queue, mesh_storage) catch |err| {
             std.log.warn("cubyz mesh sync failed: {s}", .{@errorName(err)});
         };
@@ -2762,7 +2942,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     pub const app_spec: z.AppSpec(AppState) = .{
         .config = .{
             .window = .{
-                .title = "Cubyz - Pure-Zig Voxel Sandbox (zimr)",
+                .title = "Outfirst Trails (zimr)",
                 .width = 1280,
                 .height = 720,
                 .depth_format = .depth24_plus,
