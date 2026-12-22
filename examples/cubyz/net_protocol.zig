@@ -14,7 +14,8 @@
 //!      and initial spawn coordinates. All subsequent gameplay packets flow over `SecureChannel`.
 
 const std = @import("std");
-const net_core = @import("net_core");
+const cubyz_opts = @import("cubyz_opts");
+const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 const voxel = @import("voxel.zig");
 const world_sim = @import("world_sim.zig");
 

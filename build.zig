@@ -4469,6 +4469,18 @@ fn configureGltfTextured(ctx: AppContext, mod: *Module) void {
     });
 }
 
+/// Cubyz GUI client app: wires its custom shaders under `examples/cubyz/shaders/` and turns on
+/// `cubyz_opts.enable_client` (while `cubyz-server` and `test-cubyz` keep it false and stay zero-C).
+fn configureCubyzApp(ctx: AppContext, mod: *Module) void {
+    const b: *std.Build = ctx.b;
+    ctx.addShaderDepFrom(mod, "menu_background_fs", b.path("examples/cubyz/shaders"));
+    mod.addImport("cubyz_menu_bg_io", ctx.shader_cache.get("menu_background_fs").?.io_mod);
+    mod.addImport("cubyz_trivial_vs_io", ctx.shader_cache.get("trivial_vs").?.io_mod);
+    const opts: *Options = b.addOptions();
+    opts.addOption(bool, "enable_client", true);
+    mod.addOptions("cubyz_opts", opts);
+}
+
 // ============================================================================
 // Project: the build of an application that depends on zimr.
 // ============================================================================
@@ -8670,6 +8682,12 @@ pub fn build(b: *std.Build) void {
             .configure = configureHelmetSw,
         },
         .{ .name = "decal_sw", .title = "zimr - WebGPU - one decal shader: CPU | GPU" },
+        .{
+            .name = "cubyz",
+            .title = "Cubyz - Pure-Zig Multiplayer Voxel Sandbox (zimr)",
+            .shaders = &.{"trivial_vs"},
+            .configure = configureCubyzApp,
+        },
         // Own-frame 3D demos: the example IS the exe and drives its own GPU
         // frame; `.own_frame` routes finishWgpuApp (and natively `nativeAppExe`)
         // to root the exe at the demo instead of the shared runner. Same
@@ -10673,6 +10691,9 @@ pub fn build(b: *std.Build) void {
             .link_libc = false,
             .link_libcpp = false,
         });
+        const cubyz_headless_opts: *Options = b.addOptions();
+        cubyz_headless_opts.addOption(bool, "enable_client", false);
+        cubyz_test_mod.addOptions("cubyz_opts", cubyz_headless_opts);
         cubyz_test_mod.addImport("zm", zimrmath_mod);
         cubyz_test_mod.addImport("net_core", cubyz_net_core_test_mod);
         const cubyz_test: *Compile = b.addTest(.{ .root_module = cubyz_test_mod });
@@ -10704,6 +10725,9 @@ pub fn build(b: *std.Build) void {
             .link_libc = false,
             .link_libcpp = false,
         });
+        const cubyz_server_opts: *Options = b.addOptions();
+        cubyz_server_opts.addOption(bool, "enable_client", false);
+        cubyz_server_mod.addOptions("cubyz_opts", cubyz_server_opts);
         cubyz_server_mod.addImport("zm", zimrmath_mod);
         cubyz_server_mod.addImport("net_core", cubyz_net_core_srv_mod);
         const cubyz_server_exe: *Compile = b.addExecutable(.{

@@ -10,7 +10,9 @@
 //! `.region` persistence, and X25519 + ChaCha20-Poly1305 + MLDSA44 encrypted multiplayer protocol.
 
 const std = @import("std");
-const net_core = @import("net_core");
+const bufPrint = std.fmt.bufPrint;
+const cubyz_opts = @import("cubyz_opts");
+const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
 pub const voxel = @import("voxel.zig");
 pub const items = @import("items.zig");
@@ -416,6 +418,302 @@ pub fn main(init: std.process.Init) !void {
 // ============================================================================
 // Unified Test Suite (`zbuild test-cubyz`)
 // ============================================================================
+
+/// Full GUI client runtime compiled only for the `cubyz` app target (omitted from `cubyz-server`
+/// so the headless dedicated server keeps `link_libc = false` and zero GPU/UI dependencies).
+const ClientApp = if (cubyz_opts.enable_client) struct {
+    const z = @import("zimr");
+    const zm = @import("zm");
+    const game_ui = @import("game_ui.zig");
+    const menu_bg_io = @import("cubyz_menu_bg_io");
+    const trivial_vs_io = @import("cubyz_trivial_vs_io");
+    const menu_bg_wgsl = @embedFile("menu_background_fs.wgsl");
+    const trivial_vs_wgsl = @embedFile("trivial_vs.wgsl");
+    const atkinson_mono_ttf = @embedFile("atkinson_mono_ttf");
+
+    pub const AppState = struct {
+        gpa: Allocator,
+        font: z.Font,
+        ui_host: z.UiHost,
+        skin_atlas: game_ui.UiSkinAtlas,
+        menu_bg_shader: z.shader.LoadedShader(menu_bg_io),
+        ui_state: game_ui.UiState,
+        caps: z.wgpu.DeviceCapabilities,
+        session: ?ServerSession = null,
+        sim_accum_sec: f32 = 0.0,
+        regions_saved_total: usize = 0,
+        last_net_handshake_ok: bool = false,
+        last_net_encrypted_bytes: u64 = 0,
+        smoothed_fps: f32 = 60.0,
+        smoothed_frame_ms: f32 = 16.67,
+    };
+
+    fn deinitState(gpa: Allocator, s: *AppState) void {
+        if (s.session) |*active| {
+            active.deinit();
+            s.session = null;
+        }
+        s.menu_bg_shader.deinit();
+        s.skin_atlas.deinit();
+        s.ui_host.deinit();
+        z.unloadFont(gpa, s.font);
+    }
+
+    fn launchSelectedWorld(s: *AppState, world_index: usize) void {
+        if (world_index >= s.ui_state.world_count) {
+            return;
+        }
+        if (s.session) |*existing| {
+            existing.deinit();
+            s.session = null;
+        }
+        const summary: *game_ui.WorldSummary = &s.ui_state.worlds[world_index];
+        var new_session: ServerSession = ServerSession.init(s.gpa, null, .{
+            .world_name = summary.nameSlice(),
+            .world_seed = summary.seed,
+            .save_dir = null,
+            .spawn_radius_chunks = 1,
+        }) catch {
+            s.ui_state.pushToast("#ff8474Failed to initialize world session##", .{
+                .r = 228,
+                .g = 76,
+                .b = 72,
+                .a = 255,
+            });
+            return;
+        };
+
+        const player_name: []const u8 = s.ui_state.player_name_buf[0..s.ui_state.player_name_len];
+        const final_name: []const u8 = if (player_name.len > 0) player_name else "Explorer";
+        const player: *world_sim.PlayerRecord = new_session.world.addPlayer(final_name) catch {
+            new_session.deinit();
+            return;
+        };
+        player.gamemode = summary.gamemode;
+        if (new_session.world.inventories.get(player.inventory_id)) |inv| {
+            game_ui.populateStarterInventory(inv, &new_session.assets.items_reg);
+        }
+
+        // Generate the immediate spawn column so biome/chunk telemetry is live on frame 1.
+        _ = new_session.world.getOrGenerateChunk(&new_session.vfs, .{
+            .world_x = 0,
+            .world_y = 0,
+            .world_z = 0,
+            .voxel_size = 1,
+        }) catch {
+            s.ui_state.pushToast("#ff8474Spawn chunk generation failed##", .{
+                .r = 228,
+                .g = 76,
+                .b = 72,
+                .a = 255,
+            });
+        };
+        summary.chunks_generated = new_session.world.total_chunks_generated;
+
+        s.session = new_session;
+        s.sim_accum_sec = 0.0;
+        s.ui_state.active_world_index = world_index;
+        s.ui_state.screen = .in_game;
+
+        var msg_buf: [120]u8 = undefined;
+        const msg: []const u8 = bufPrint(
+            &msg_buf,
+            "#78e09aEntered {s}## (seed {d})",
+            .{ summary.nameSlice(), summary.seed },
+        ) catch "World loaded";
+        s.ui_state.pushToast(msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+    }
+
+    fn saveActiveWorld(s: *AppState) void {
+        if (s.session) |*active| {
+            const written: usize = active.world.saveModifiedRegions(&active.vfs) catch 0;
+            s.regions_saved_total += written;
+            if (s.ui_state.active_world_index) |idx| {
+                if (idx < s.ui_state.world_count) {
+                    s.ui_state.worlds[idx].regions_saved += written;
+                }
+            }
+            var msg_buf: [112]u8 = undefined;
+            const msg: []const u8 = bufPrint(
+                &msg_buf,
+                "#ffd264Saved world## ({d} modified .region archive(s) flushed)",
+                .{written},
+            ) catch "World saved";
+            s.ui_state.pushToast(msg, .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+        }
+    }
+
+    fn runLocalHandshakeCheck(s: *AppState) void {
+        const summary: SmokeSummary = runHeadlessSmoke(s.gpa, null, .{
+            .world_name = "net_check",
+            .world_seed = 77777,
+            .save_dir = null,
+            .tick_count = 4,
+            .spawn_radius_chunks = 0,
+            .smoke_mode = true,
+        }) catch {
+            s.last_net_handshake_ok = false;
+            s.ui_state.pushToast("#ff8474Local encrypted handshake failed##", .{
+                .r = 228,
+                .g = 76,
+                .b = 72,
+                .a = 255,
+            });
+            return;
+        };
+        s.last_net_handshake_ok = summary.chunk_stream_matches and summary.reload_block_matches;
+        s.last_net_encrypted_bytes = summary.encrypted_bytes_sent;
+        var msg_buf: [128]u8 = undefined;
+        const msg: []const u8 = bufPrint(
+            &msg_buf,
+            "#78e09aHandshake OK:## {d} encrypted bytes (X25519+MLDSA44)",
+            .{summary.encrypted_bytes_sent},
+        ) catch "Handshake OK";
+        s.ui_state.pushToast(msg, .{ .r = 96, .g = 212, .b = 128, .a = 255 });
+    }
+
+    fn initState(gpa: Allocator, f: *z.Frame, s: *AppState) !void {
+        const font: z.Font = try z.loadFontPixel(f, gpa, atkinson_mono_ttf, 16);
+        errdefer z.unloadFont(gpa, font);
+
+        var ui_host: z.UiHost = .init(gpa, font);
+        errdefer ui_host.deinit();
+
+        var skin_atlas: game_ui.UiSkinAtlas = try .init(gpa, f);
+        errdefer skin_atlas.deinit();
+
+        const bg_shader: z.shader.LoadedShader(menu_bg_io) = try z.shader.loadShaderVF(
+            trivial_vs_io,
+            menu_bg_io,
+            .{
+                .f = f.gpu,
+                .gpa = gpa,
+                .vs_wgsl_source = trivial_vs_wgsl,
+                .fs_wgsl_source = menu_bg_wgsl,
+                .label = "cubyz_menu_bg",
+            },
+        );
+
+        s.* = .{
+            .gpa = gpa,
+            .font = font,
+            .ui_host = ui_host,
+            .skin_atlas = skin_atlas,
+            .menu_bg_shader = bg_shader,
+            .ui_state = game_ui.UiState.initDefault(),
+            .caps = z.wgpu.deviceCapabilities(f.gpu.device),
+        };
+        s.ui_host.ctx.style.font = &s.font;
+        s.ui_host.ctx.style.font_size = 16.0;
+    }
+
+    fn updateFrame(f: *z.Frame, s: *AppState) void {
+        const dt: f32 = zm.clamp(f.time.delta_time, 0.0001, 0.25);
+        const inst_fps: f32 = 1.0 / dt;
+        s.smoothed_fps = s.smoothed_fps * 0.90 + inst_fps * 0.10;
+        s.smoothed_frame_ms = s.smoothed_frame_ms * 0.90 + (dt * 1000.0) * 0.10;
+        s.ui_state.tick(dt);
+
+        // Advance active world at fixed 20 Hz simulation steps.
+        if (s.session) |*active| {
+            const world_is_running: bool = s.ui_state.screen == .in_game or
+                s.ui_state.screen == .inventory or
+                s.ui_state.screen == .sign_editor;
+            if (world_is_running) {
+                s.sim_accum_sec += dt;
+                const tick_step: f32 = 0.05;
+                while (s.sim_accum_sec >= tick_step) {
+                    active.world.tickSimulation(tick_step) catch {
+                        s.sim_accum_sec = 0.0;
+                        break;
+                    };
+                    s.sim_accum_sec -= tick_step;
+                }
+            }
+        }
+
+        // 1. Render animated stepped-voxel panorama backdrop via pure-Zig shader.
+        z.clearViewport(f, .{ .r = 10, .g = 14, .b = 22, .a = 255 });
+        const sw: f32 = @max(f.window.widthf(), 1.0);
+        const sh: f32 = @max(f.window.heightf(), 1.0);
+        const mouse: zm.Vec2 = z.getMousePosition(f.input);
+        const px: f32 = zm.clamp((mouse[0] / sw) - 0.5, -0.5, 0.5);
+        const py: f32 = zm.clamp((mouse[1] / sh) - 0.5, -0.5, 0.5);
+        const dim_amount: f32 = switch (s.ui_state.screen) {
+            .title => 0.12,
+            .in_game => 0.0,
+            else => 0.42,
+        };
+
+        s.menu_bg_shader.pushUbo(f.gpu.queue, .{
+            .resolution = .{ sw, sh },
+            .time_sec = f.time.time,
+            .day_phase = s.ui_state.day_phase,
+            .dim_amount = dim_amount,
+            .parallax_x = px,
+            .parallax_y = py,
+        });
+        z.bindFullscreenShader(f.gl, menu_bg_io, &s.menu_bg_shader);
+        z.drawFullscreenTriangle(f.gl);
+
+        // 2. Build and render Cubyz's game-styled UI and HUD on top.
+        const u: z.ui_real.Ui = s.ui_host.begin(f);
+        var view: game_ui.LiveWorldView = .{
+            .caps = s.caps,
+            .fps = s.smoothed_fps,
+            .frame_ms = s.smoothed_frame_ms,
+            .regions_saved_total = s.regions_saved_total,
+            .last_net_handshake_ok = s.last_net_handshake_ok,
+            .last_net_encrypted_bytes = s.last_net_encrypted_bytes,
+        };
+        if (s.session) |*active| {
+            view.world = &active.world;
+            view.blocks = &active.assets.blocks;
+            view.items_reg = &active.assets.items_reg;
+            view.recipes = &active.assets.recipes;
+        }
+
+        const action: game_ui.UiAction = game_ui.renderUiFrame(f, u, &s.ui_state, &s.skin_atlas, view);
+        s.ui_host.render(f);
+
+        switch (action) {
+            .none => {},
+            .launch_world => |req| launchSelectedWorld(s, req.world_index),
+            .save_world => saveActiveWorld(s),
+            .return_to_title => {
+                if (s.session) |*active| {
+                    active.deinit();
+                    s.session = null;
+                }
+                s.ui_state.active_world_index = null;
+                s.ui_state.screen = .title;
+            },
+            .run_local_net_handshake => runLocalHandshakeCheck(s),
+            .quit => {
+                if (comptime z.host.drives_own_frames) {
+                    z.requestQuit();
+                }
+            },
+        }
+    }
+
+    pub const app_spec: z.AppSpec(AppState) = .{
+        .config = .{
+            .window = .{
+                .title = "Cubyz - Pure-Zig Voxel Sandbox (zimr)",
+                .width = 1280,
+                .height = 720,
+                .depth_format = null,
+            },
+        },
+        .init = initState,
+        .deinit = deinitState,
+        .update = updateFrame,
+        .memory = .managed,
+    };
+} else struct {};
+
+pub const app = if (cubyz_opts.enable_client) ClientApp.app_spec else struct {};
 
 test "cubyz submodules all compile and pass their tests" {
     refAllDecls(voxel);

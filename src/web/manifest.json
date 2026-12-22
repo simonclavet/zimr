@@ -692,6 +692,14 @@
       "functions": []
     },
     {
+      "name": "cubyz",
+      "module": "core",
+      "stars": 3,
+      "title": "Cubyz - Pure-Zig Multiplayer Voxel Sandbox (zimr)",
+      "description": "zero-dependency pure-Zig port of Cubyz: 32^3 palette chunks, 6-LOD procedural biomes, encrypted X25519 + MLDSA44 multiplayer, 9-slice voxel game UI, animated panorama shader, and interactive crafting/hotbar HUD",
+      "functions": []
+    },
+    {
       "name": "goban_outposts",
       "module": "core",
       "stars": 2,
