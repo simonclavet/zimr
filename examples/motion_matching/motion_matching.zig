@@ -249,6 +249,8 @@ const State = struct {
     wanted_aim: Vec = splat(0),
     /// The legs hold the feet to the ground (`mm.FeetSettings.leg_ik`); without, the feet slide as the blend has them.
     holds_feet: bool = true,
+    /// A foot left behind steps to its place (`mm.LeftBehind`); without, it slides there.
+    foot_steps: bool = true,
     show_asked: bool = true,
 
     unit_choice: mm.UnitChoice = .auto,
@@ -982,6 +984,7 @@ fn drawSteerControls(s: *State, u: ui.Ui) void {
             });
         }
         _ = u.checkbox("feet held to the ground", &s.holds_feet);
+        _ = u.checkbox("a foot left behind steps", &s.foot_steps);
         _ = u.checkbox("anchor", &s.show_anchor);
         u.sameLine(.{});
         _ = u.checkbox("asked", &s.show_asked);
@@ -1308,6 +1311,7 @@ fn steer(
         const step_seconds: f32 = @min(f.time.delta_time, longest_step_seconds);
         const asked: mm.ControlInput = .{ .velocity = s.wanted_velocity, .aim_direction = s.wanted_aim };
         controller.settings.feet.leg_ik = s.holds_feet;
+        controller.settings.feet.left_behind = if (s.foot_steps) .steps else .slides;
         controller.step(&s.database, &s.search_heap, asked, step_seconds);
         const wanted_target: Vec = controller.anchor_position + eye_level;
         s.cam.target = lerpOverTime(s.cam.target, wanted_target, follow_rate, step_seconds);
