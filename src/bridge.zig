@@ -2431,6 +2431,166 @@ const ZimrWgpu = struct {
         return 0;
     }
 
+    // ---- Async OPFS / IndexedDB virtual file storage (web.storage) ---------
+    // Replaces localStorage's ~5 MB string cap for multi-hundred-MB binary
+    // voxel saves. Tries Origin Private File System (OPFS) first and falls
+    // back transparently to IndexedDB; never throws in sandboxed frames.
+    // Operation holder: { st: 0 pending | 1 ready | -1 not_found | -2 err, data: Uint8Array|null }.
+    fn ensureStorageHelper() Value {
+        const existing: Value = global().get("__zimr_vfs");
+        if (!existing.isNull()) {
+            return existing;
+        }
+        const init_vfs: Value = global().get("Function").new(.{
+            str("var g=globalThis;if(g.__zimr_vfs)return g.__zimr_vfs;" ++
+                "var mode=0,dbP=null;" ++
+                "function clean(p){return String(p||'').replace(/^\\/+|\\/+$/g,'')" ++
+                ".split('/').filter(function(s){return s&&s!=='.'&&s!=='..';});}" ++
+                "function openDb(){if(dbP)return dbP;dbP=new Promise(function(res,rej){try{" ++
+                "var req=g.indexedDB.open('zimr_vfs',1);" ++
+                "req.onupgradeneeded=function(){var d=req.result;" ++
+                "if(!d.objectStoreNames.contains('files'))d.createObjectStore('files');};" ++
+                "req.onsuccess=function(){if(!mode)mode=2;res(req.result);};" ++
+                "req.onerror=function(){rej(req.error);};}catch(e){rej(e);}});return dbP;}" ++
+                "function idbTx(rw,fn){return openDb().then(function(db){return new Promise(function(res,rej){" ++
+                "var tx=db.transaction('files',rw?'readwrite':'readonly');var st=tx.objectStore('files');" ++
+                "var r=fn(st);r.onsuccess=function(){res(r.result);};" ++
+                "r.onerror=function(){rej(r.error);};});});}" ++
+                "function opfsRoot(){if(!g.navigator||!g.navigator.storage||!g.navigator.storage.getDirectory)" ++
+                "return Promise.reject(new Error('no-opfs'));" ++
+                "return g.navigator.storage.getDirectory()" ++
+                ".then(function(r){return r.getDirectoryHandle('zimr_vfs',{create:true});});}" ++
+                "function opfsWalk(root,segs,create){var p=Promise.resolve(root);" ++
+                "for(var i=0;i<segs.length-1;i++){(function(seg){p=p.then(function(d){" ++
+                "return d.getDirectoryHandle(seg,{create:create});});})(segs[i]);}return p;}" ++
+                "function opfsListRec(dir,cur,out){return new Promise(function(res){" ++
+                "if(!dir.entries){res();return;}var it=dir.entries();" ++
+                "function step(){it.next().then(function(n){if(n.done){res();return;}" ++
+                "var name=n.value[0],h=n.value[1],full=cur?(cur+'/'+name):name;" ++
+                "if(h.kind==='directory'){opfsListRec(h,full,out).then(step);}" ++
+                "else{out[full]=1;step();}}).catch(function(){res();});}step();});}" ++
+                "var api={backend:function(){return mode;}," ++
+                "write:function(path,bytes,op){var segs=clean(path);if(!segs.length){op.st=-2;return;}" ++
+                "var norm=segs.join('/');" ++
+                "opfsRoot().then(function(r){return opfsWalk(r,segs,true);})" ++
+                ".then(function(d){return d.getFileHandle(segs[segs.length-1],{create:true});})" ++
+                ".then(function(fh){return fh.createWritable();})" ++
+                ".then(function(w){return w.write(bytes).then(function(){return w.close();});})" ++
+                ".then(function(){mode=1;op.st=1;})" ++
+                ".catch(function(){idbTx(true,function(st){return st.put(bytes,norm);})" ++
+                ".then(function(){if(!mode)mode=2;op.st=1;}).catch(function(){op.st=-2;});});}," ++
+                "read:function(path,op){var segs=clean(path);if(!segs.length){op.st=-1;return;}" ++
+                "var norm=segs.join('/');" ++
+                "function tryIdb(nf){idbTx(false,function(st){return st.get(norm);}).then(function(v){" ++
+                "if(v===undefined||v===null){op.st=-1;return;}" ++
+                "op.data=v instanceof Uint8Array?v:new Uint8Array(v);if(!mode)mode=2;op.st=1;})" ++
+                ".catch(function(){op.st=nf?-1:-2;});}" ++
+                "opfsRoot().then(function(r){return opfsWalk(r,segs,false);})" ++
+                ".then(function(d){return d.getFileHandle(segs[segs.length-1]);})" ++
+                ".then(function(fh){return fh.getFile();})" ++
+                ".then(function(f){return f.arrayBuffer();})" ++
+                ".then(function(ab){mode=1;op.data=new Uint8Array(ab);op.st=1;})" ++
+                ".catch(function(e){tryIdb(!!(e&&e.name==='NotFoundError'));});}," ++
+                "del:function(path,op){var segs=clean(path);if(!segs.length){op.st=1;return;}" ++
+                "var norm=segs.join('/');" ++
+                "var p1=opfsRoot().then(function(r){return opfsWalk(r,segs,false);})" ++
+                ".then(function(d){return d.removeEntry(segs[segs.length-1]);}).catch(function(){});" ++
+                "var p2=idbTx(true,function(st){return st.delete(norm);}).catch(function(){});" ++
+                "Promise.all([p1,p2]).then(function(){op.st=1;});}," ++
+                "list:function(prefix,op){var pfx=clean(prefix).join('/');var seen={};" ++
+                "var p1=opfsRoot().then(function(r){mode=1;return opfsListRec(r,'',seen);}).catch(function(){});" ++
+                "var p2=idbTx(false,function(st){return st.getAllKeys();}).then(function(keys){" ++
+                "if(keys){for(var i=0;i<keys.length;i++){seen[String(keys[i])]=1;}}}).catch(function(){});" ++
+                "Promise.all([p1,p2]).then(function(){var arr=[];for(var k in seen){" ++
+                "if(!pfx||k===pfx||k.indexOf(pfx+'/')===0||k.indexOf(pfx)===0)arr.push(k);}" ++
+                "arr.sort();op.data=new TextEncoder().encode(arr.join('\\n'));op.st=1;});}};" ++
+                "g.__zimr_vfs=api;return api;"),
+        });
+        return init_vfs.call("call", .{global()});
+    }
+
+    fn jsStorageBackend() f64 {
+        const api: Value = ensureStorageHelper();
+        return js_to_num(api.call("backend", .{}).h);
+    }
+
+    fn jsStorageWrite(path_ptr: f64, path_len: f64, data_ptr: f64, data_len: f64) f64 {
+        const api: Value = ensureStorageHelper();
+        const op: Value = global().get("Object").new(.{});
+        op.set("st", @as(f64, 0));
+        // Copy payload immediately so wasm can reuse or free its slice right away.
+        const copy: Value = modBytes(data_ptr, data_len).call("slice", .{});
+        _ = api.call("write", .{ modString(path_ptr, path_len), copy, op });
+        return @floatFromInt(tblInsert(op));
+    }
+
+    fn jsStorageRead(path_ptr: f64, path_len: f64) f64 {
+        const api: Value = ensureStorageHelper();
+        const op: Value = global().get("Object").new(.{});
+        op.set("st", @as(f64, 0));
+        _ = api.call("read", .{ modString(path_ptr, path_len), op });
+        return @floatFromInt(tblInsert(op));
+    }
+
+    fn jsStorageDelete(path_ptr: f64, path_len: f64) f64 {
+        const api: Value = ensureStorageHelper();
+        const op: Value = global().get("Object").new(.{});
+        op.set("st", @as(f64, 0));
+        _ = api.call("del", .{ modString(path_ptr, path_len), op });
+        return @floatFromInt(tblInsert(op));
+    }
+
+    fn jsStorageList(prefix_ptr: f64, prefix_len: f64) f64 {
+        const api: Value = ensureStorageHelper();
+        const op: Value = global().get("Object").new(.{});
+        op.set("st", @as(f64, 0));
+        _ = api.call("list", .{ modString(prefix_ptr, prefix_len), op });
+        return @floatFromInt(tblInsert(op));
+    }
+
+    fn jsStoragePoll(handle: f64) f64 {
+        const op: Value = tblGet(handle);
+        if (op.isNull()) {
+            return -2;
+        }
+        return op.getNum("st");
+    }
+
+    fn jsStorageDataLen(handle: f64) f64 {
+        const op: Value = tblGet(handle);
+        if (op.isNull()) {
+            return 0;
+        }
+        const data: Value = op.get("data");
+        if (data.isNull()) {
+            return 0;
+        }
+        return data.getNum("length");
+    }
+
+    fn jsStorageDataCopy(handle: f64, out_ptr: f64, out_cap: f64) f64 {
+        const op: Value = tblGet(handle);
+        if (op.isNull()) {
+            return -1;
+        }
+        const data: Value = op.get("data");
+        if (data.isNull()) {
+            return 0;
+        }
+        const n: f64 = data.getNum("length");
+        if (n > out_cap) {
+            return -2;
+        }
+        if (n > 0) {
+            _ = modBytes(out_ptr, n).call("set", .{data});
+        }
+        return n;
+    }
+
+    fn jsStorageRelease(handle: f64) void {
+        tblRelease(handle);
+    }
+
     // ---- WebSocket host (zimr P2P signaling client; see src/net.zig) ---------
     // Each socket lives in the object table as a small holder { ws, q, st }:
     //   ws = the browser WebSocket
@@ -7777,6 +7937,16 @@ const ZimrBoot = struct {
                     dom.set("js_persistence_size", funcNum(&ZimrWgpu.jsPersistenceSize));
                     dom.set("js_persistence_read", funcNum(&ZimrWgpu.jsPersistenceRead));
                     dom.set("js_persistence_remove", funcNum(&ZimrWgpu.jsPersistenceRemove));
+                    // Async OPFS / IndexedDB virtual file storage (`web.storage`).
+                    dom.set("js_storage_backend", funcNum(&ZimrWgpu.jsStorageBackend));
+                    dom.set("js_storage_write", funcNum(&ZimrWgpu.jsStorageWrite));
+                    dom.set("js_storage_read", funcNum(&ZimrWgpu.jsStorageRead));
+                    dom.set("js_storage_delete", funcNum(&ZimrWgpu.jsStorageDelete));
+                    dom.set("js_storage_list", funcNum(&ZimrWgpu.jsStorageList));
+                    dom.set("js_storage_poll", funcNum(&ZimrWgpu.jsStoragePoll));
+                    dom.set("js_storage_data_len", funcNum(&ZimrWgpu.jsStorageDataLen));
+                    dom.set("js_storage_data_copy", funcNum(&ZimrWgpu.jsStorageDataCopy));
+                    dom.set("js_storage_release", funcNum(&ZimrWgpu.jsStorageRelease));
                     // User-supplied files: drag-and-drop plus the mobile file picker.
                     dom.set("js_userfile_pending_count", funcNum(&ZimrBoot.ufPendingCount));
                     dom.set("js_userfile_next_size", funcNum(&ZimrBoot.ufNextSize));

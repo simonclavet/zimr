@@ -1700,7 +1700,194 @@ pub const userfile = struct {
     }
 };
 
+/// Async multi-hundred-MB binary file store for browser apps backed by the
+/// Origin Private File System (`navigator.storage.getDirectory()`, OPFS) with
+/// automatic transparent fallback to IndexedDB (`zimr_vfs`), replacing
+/// `localStorage`'s ~5 MB text limit for voxel worlds and binary archives.
+///
+/// Mirrors `web.fetch`'s non-blocking handle+poll protocol:
+///   const op = z.web.storage.writeFile("worlds/alpine.cubyzsave", archive_bytes);
+///   // each frame:
+///   switch (z.web.storage.poll(op)) {
+///       .pending => {},
+///       .ready => { z.web.storage.release(op); },
+///       .not_found, .err => { z.web.storage.release(op); },
+///   }
+pub const storage = struct {
+    const is_wasm: bool = builtin.target.cpu.arch.isWasm();
+
+    pub const Handle = u32;
+
+    pub const Status = enum(i32) {
+        pending = 0,
+        ready = 1,
+        not_found = -1,
+        err = -2,
+    };
+
+    pub const Backend = enum(u32) {
+        unavailable = 0,
+        opfs = 1,
+        indexed_db = 2,
+    };
+
+    extern "dom" fn js_storage_backend() u32;
+    extern "dom" fn js_storage_write(
+        path_ptr: [*]const u8,
+        path_len: usize,
+        data_ptr: [*]const u8,
+        data_len: usize,
+    ) Handle;
+    extern "dom" fn js_storage_read(path_ptr: [*]const u8, path_len: usize) Handle;
+    extern "dom" fn js_storage_delete(path_ptr: [*]const u8, path_len: usize) Handle;
+    extern "dom" fn js_storage_list(prefix_ptr: [*]const u8, prefix_len: usize) Handle;
+    extern "dom" fn js_storage_poll(handle: Handle) i32;
+    extern "dom" fn js_storage_data_len(handle: Handle) usize;
+    extern "dom" fn js_storage_data_copy(
+        handle: Handle,
+        out_ptr: [*]u8,
+        out_cap: usize,
+    ) i32;
+    extern "dom" fn js_storage_release(handle: Handle) void;
+
+    /// Active browser storage backend once the first operation has probed it.
+    pub fn backend() Backend {
+        if (comptime !is_wasm) {
+            return .unavailable;
+        }
+        return switch (js_storage_backend()) {
+            1 => .opfs,
+            2 => .indexed_db,
+            else => .unavailable,
+        };
+    }
+
+    /// Start an async binary write to `path` (nested slash paths like `"worlds/a/r.region"`
+    /// are created automatically). Payload bytes are copied immediately before returning.
+    pub fn writeFile(path: []const u8, bytes: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_write(path.ptr, path.len, bytes.ptr, bytes.len);
+    }
+
+    /// Start an async binary read of `path`. Poll until `.ready`, then copy or `takeAlloc`.
+    pub fn readFile(path: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_read(path.ptr, path.len);
+    }
+
+    /// Start an async deletion of `path` across OPFS and IndexedDB.
+    pub fn deleteFile(path: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_delete(path.ptr, path.len);
+    }
+
+    /// Start an async listing of all stored files matching `prefix`. When `.ready`, the
+    /// payload is UTF-8 newline-separated relative file paths.
+    pub fn listFiles(prefix: []const u8) Handle {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        return js_storage_list(prefix.ptr, prefix.len);
+    }
+
+    /// Poll an in-flight storage operation without blocking.
+    pub fn poll(handle: Handle) Status {
+        if (comptime !is_wasm) {
+            return .err;
+        }
+        if (handle == 0) {
+            return .err;
+        }
+        return switch (js_storage_poll(handle)) {
+            0 => .pending,
+            1 => .ready,
+            -1 => .not_found,
+            else => .err,
+        };
+    }
+
+    /// Byte length of a `.ready` `readFile` or `listFiles` result.
+    pub fn dataLen(handle: Handle) usize {
+        if (comptime !is_wasm) {
+            return 0;
+        }
+        if (handle == 0) {
+            return 0;
+        }
+        return js_storage_data_len(handle);
+    }
+
+    /// Copy the `.ready` payload into `out`, returning the slice written or null if `out`
+    /// is too small or the handle is invalid.
+    pub fn copyData(handle: Handle, out: []u8) ?[]u8 {
+        if (comptime !is_wasm) {
+            return null;
+        }
+        if (handle == 0) {
+            return null;
+        }
+        const n: i32 = js_storage_data_copy(handle, out.ptr, out.len);
+        if (n < 0) {
+            return null;
+        }
+        return out[0..@intCast(n)];
+    }
+
+    /// Allocate and copy a `.ready` payload into an owned slice, releasing `handle` after.
+    pub fn takeAlloc(gpa: Allocator, handle: Handle) Allocator.Error!?[]u8 {
+        defer release(handle);
+        if (comptime !is_wasm) {
+            return null;
+        }
+        if (poll(handle) != .ready) {
+            return null;
+        }
+        const n: usize = dataLen(handle);
+        const buf: []u8 = try gpa.alloc(u8, n);
+        if (n == 0) {
+            return buf;
+        }
+        if (copyData(handle, buf) == null) {
+            gpa.free(buf);
+            return null;
+        }
+        return buf;
+    }
+
+    /// Release the JS-side operation holder once finished or abandoned.
+    pub fn release(handle: Handle) void {
+        if (comptime !is_wasm) {
+            return;
+        }
+        if (handle == 0) {
+            return;
+        }
+        js_storage_release(handle);
+    }
+
+    test "web.storage host stubs return safe defaults without touching caller buffer" {
+        var scratch: [16]u8 = @splat(0x5A);
+        try expectEqual(Backend.unavailable, backend());
+        try expectEqual(@as(Handle, 0), writeFile("worlds/test.cubyzsave", "abc"));
+        try expectEqual(@as(Handle, 0), readFile("worlds/test.cubyzsave"));
+        try expectEqual(@as(Handle, 0), deleteFile("worlds/test.cubyzsave"));
+        try expectEqual(@as(Handle, 0), listFiles("worlds/"));
+        try expectEqual(Status.err, poll(0));
+        try expectEqual(@as(usize, 0), dataLen(0));
+        try expectEqual(@as(?[]u8, null), copyData(0, &scratch));
+        try expectEqual(@as(u8, 0x5A), scratch[0]);
+        release(0);
+    }
+};
+
 comptime {
     _ = fetch;
     _ = userfile;
+    _ = storage;
 }
