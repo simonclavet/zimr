@@ -21,7 +21,7 @@
 <div class="note">
 <b>What this tutorial builds.</b> A voxel sandbox like Cubyz combines half a dozen classic systems problems into one executable: compact 3D chunk compression, sub-voxel block rotation and collision, infinite multi-LOD procedural terrain, region-batched disk and browser saves, end-to-end encrypted multiplayer, GPU indirect terrain meshing, and rigid-body character physics. We build the entire port directly inside <code>examples/cubyz/</code> with <b>zero external dependencies except <code>zimr</code></b> (<code>link_libc = false</code>, <code>link_libcpp = false</code>) and <b>zero mutable module globals</b>.
 <br><br>
-<b>How to read the code.</b> This tutorial grows alongside each implementation stage (C0 through C7). Every key struct and algorithm is embedded inside an expandable fold pulled directly from <code>examples/cubyz/</code> and the underlying <code>zimr</code> engine modules (<code>src/net_core.zig</code>, <code>src/codecs.zig</code>, <code>src/gpu_abi.zig</code>, <code>src/wgpu*.zig</code>, <code>src/spv2wgsl.zig</code>, <code>src/x11.zig</code>, <code>src/alsa.zig</code>) on every build so the prose and the running code can never drift apart.
+<b>How to read the code.</b> This tutorial grows alongside each implementation stage (C0 through C7). Every key struct and algorithm is embedded inside an expandable fold pulled directly from <code>examples/cubyz/</code> and the underlying <code>zimr</code> engine modules (<code>src/net_core.zig</code>, <code>src/codecs.zig</code>, <code>src/gpu_abi.zig</code>, <code>src/wgpu*.zig</code>, <code>src/ui.zig</code>, <code>src/spv2wgsl.zig</code>, <code>src/x11.zig</code>, <code>src/alsa.zig</code>) on every build so the prose and the running code can never drift apart.
 </div>
 
 <div class="note" id="contents">
@@ -46,6 +46,7 @@
   <li><a href="#gpu-abi-pool">Capability Negotiation, Vulkan Suballocation &amp; Indirect Draws</a></li>
   <li><a href="#voxel-shaders">Voxel Shader Resources &amp; Zero-Compiler-Patch Dual-Source Blending</a></li>
   <li><a href="#linux-parity">Zero-Header Linux Desktop Parity (X11 L4&ndash;L8, ALSA &amp; Evdev)</a></li>
+  <li><a href="#game-ui-hud">Real-Game Immediate-Mode UI: 9-Slice Atlases, Rich Text &amp; Voxel HUD</a></li>
   </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
@@ -3212,9 +3213,432 @@ pub const Asound = struct {
 };</code></pre>
 </details>
 
+<h3 id="game-ui-hud">3.4 Real-Game Immediate-Mode UI: 9-Slice Atlases, Rich Text &amp; Voxel HUD</h3>
+
+<p>Upstream Cubyz links <b>FreeType</b>, <b>HarfBuzz</b>, and <b>8 bespoke UI shaders</b> (panel boxes, beveled borders, rounded bars, icon quads, rich text runs) just to draw menus, chat, and a hotbar. Rather than porting 8 single-purpose UI shaders or shipping two C text libraries to WebAssembly, we upgraded <code>zimr.ui</code> itself into a game-grade immediate-mode UI system and built all of Cubyz's menus, HUD, inventory, crafting, chat, and debug overlays in a single flat zero-global file: <code>examples/cubyz/game_ui.zig</code>.</p>
+
+<ul>
+  <li><b>9-slice texture skinning in 1 draw atlas:</b> <code>NineSlice</code> + <code>computeNineSliceQuads</code> decompose any target rectangle into up to 9 textured sub-quads &mdash; 4 unstretched corners, 4 single-axis edges, and 1 center fill &mdash; with automatic border clamping when a tiny button is smaller than <code>left + right</code>. Cubyz synthesizes a single <b>256&times;64 procedural voxel atlas</b> (<code>UiSkinAtlas</code>, 8 beveled pixel-art tiles: window, button normal/hover/active, recessed slot, selected gold slot, bar frame, tooltip) and uploads it once as <code>1</code> GPU texture, replacing all 8 upstream UI shaders.</li>
+  <li><b>Pixel-crisp fonts &amp; shadowed inline rich text without FreeType/HarfBuzz:</b> <code>z.loadFontPixel</code> bakes exact <code>1:1</code> pixel heights with hard alpha thresholding (<code>alpha &gt;= 128</code>) and nearest-neighbor (<code>.point</code>) sampling. <code>parseRichText</code> parses Cubyz's inline markup (<code>#RRGGBB</code> hex color, <code>**bold**</code>, <code>*italic*</code>, <code>##</code> reset, <code>\#</code> escape) into a fixed stack array with zero heap allocations, and <code>drawTextAtS</code> draws a configurable <code>1&ndash;2 px</code> drop shadow behind every glyph so labels stay legible over bright sky or snow.</li>
+  <li><b>Click-through HUD layers &amp; game widgets:</b> First-person games need health bars, crosshairs, coordinates, and hotbars on screen without ever stealing mouse capture from the 3D camera. <code>Ui.beginHudLayer</code> anchors frameless overlays to any of 9 screen anchor points with <code>no_inputs = true</code>, and both <code>wantCaptureMouse</code> and <code>prev_window_rects</code> skip non-interactive windows so FPS camera look stays completely unobstructed. On top of that foundation sit reusable game primitives: <code>Ui.itemSlot</code> (drag-and-drop payload, stack badge, durability strip, right-click split, Shift-click quick-move), <code>Ui.statBar</code> (smooth or segmented hearts/energy/bubbles), <code>Ui.drawCrosshair</code>, <code>Ui.toastStack</code>, and D-pad/keyboard directional focus navigation.</li>
+  <li><b>One codebase for zero-C server and WebGPU/Vulkan client:</b> <code>examples/cubyz/cubyz.zig</code> gates its client harness with <code>cubyz_opts.enable_client</code> and hides desktop-only lifecycle calls behind <code>comptime z.host.drives_own_frames</code>. That lets <code>cubyz-server</code> compile as a static executable with zero C libraries while <code>cubyz</code> compiles the exact same world simulation with an animated stepped-voxel panorama shader (<code>menu_background_fs.zig</code>) and full GUI into a <b>1.60 MiB</b> release WebGPU <code>.wasm</code> module.</li>
+</ul>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 260" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="9-slice UI decomposition, 256x64 voxel skin atlas, and click-through HUD stack" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c2-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <!-- Left: 9-slice grid -->
+  <rect x="18" y="18" width="215" height="224" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.6"/>
+  <text x="125" y="40" fill="#bae6fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" text-anchor="middle" font-weight="bold">9-Slice Sub-Quads</text>
+  <rect x="40" y="54" width="36" height="36" fill="#334155" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="76" y="54" width="98" height="36" fill="#1d4ed8" fill-opacity="0.35" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="174" y="54" width="36" height="36" fill="#334155" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="40" y="90" width="36" height="84" fill="#1d4ed8" fill-opacity="0.35" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="76" y="90" width="98" height="84" fill="#0f766e" fill-opacity="0.35" stroke="#34d399" stroke-width="1.3"/>
+  <rect x="174" y="90" width="36" height="84" fill="#1d4ed8" fill-opacity="0.35" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="40" y="174" width="36" height="36" fill="#334155" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="76" y="174" width="98" height="36" fill="#1d4ed8" fill-opacity="0.35" stroke="#38bdf8" stroke-width="1.3"/>
+  <rect x="174" y="174" width="36" height="36" fill="#334155" stroke="#38bdf8" stroke-width="1.3"/>
+  <text x="58" y="76" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1:1</text>
+  <text x="125" y="76" fill="#93c5fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">stretch X</text>
+  <text x="192" y="76" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1:1</text>
+  <text x="58" y="135" fill="#93c5fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">Y</text>
+  <text x="125" y="135" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">fill X &amp; Y</text>
+  <text x="192" y="135" fill="#93c5fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">Y</text>
+  <text x="125" y="230" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">sharp corners at any size</text>
+
+  <line x1="233" y1="130" x2="262" y2="130" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c2-arr)"/>
+
+  <!-- Middle: 256x64 Procedural UiSkinAtlas -->
+  <rect x="266" y="18" width="248" height="224" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.6"/>
+  <text x="390" y="40" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" text-anchor="middle" font-weight="bold">UiSkinAtlas (256&times;64)</text>
+  <text x="390" y="56" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">1 GPU texture &middot; 8 procedural 32&times;32 tiles</text>
+
+  <!-- Top row of 4 tiles -->
+  <rect x="282" y="72" width="50" height="46" rx="3" fill="#2c323c" stroke="#64748b" stroke-width="1.4"/>
+  <text x="307" y="99" fill="#e2e8f0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">panel</text>
+  <rect x="338" y="72" width="50" height="46" rx="3" fill="#3a4452" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="363" y="99" fill="#e2e8f0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">btn</text>
+  <rect x="394" y="72" width="50" height="46" rx="3" fill="#475569" stroke="#38bdf8" stroke-width="1.4"/>
+  <text x="419" y="99" fill="#bae6fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">hover</text>
+  <rect x="450" y="72" width="50" height="46" rx="3" fill="#1e293b" stroke="#fbbf24" stroke-width="1.4"/>
+  <text x="475" y="99" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">active</text>
+
+  <!-- Bottom row of 4 tiles -->
+  <rect x="282" y="128" width="50" height="46" rx="3" fill="#181c24" stroke="#475569" stroke-width="1.4"/>
+  <text x="307" y="155" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">slot</text>
+  <rect x="338" y="128" width="50" height="46" rx="3" fill="#2b2618" stroke="#facc15" stroke-width="1.8"/>
+  <text x="363" y="155" fill="#fef08a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="8.5" text-anchor="middle">select</text>
+  <rect x="394" y="128" width="50" height="46" rx="3" fill="#1f2937" stroke="#34d399" stroke-width="1.4"/>
+  <text x="419" y="155" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">bar</text>
+  <rect x="450" y="128" width="50" height="46" rx="3" fill="#111827" stroke="#a78bfa" stroke-width="1.4"/>
+  <text x="475" y="155" fill="#ddd6fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="8.5" text-anchor="middle">tooltip</text>
+
+  <text x="390" y="202" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Style.skin = &amp;atlas.skin</text>
+  <text x="390" y="220" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9.5" text-anchor="middle">replaces 8 Cubyz UI shaders</text>
+
+  <line x1="514" y1="130" x2="544" y2="130" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c2-arr)"/>
+
+  <!-- Right: Layered Frame Stack -->
+  <rect x="548" y="18" width="254" height="224" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.6"/>
+  <text x="675" y="40" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" text-anchor="middle" font-weight="bold">Single-Pass UI Frame</text>
+
+  <rect x="566" y="54" width="218" height="38" rx="6" fill="#0b1220" stroke="#a78bfa" stroke-width="1.3"/>
+  <text x="675" y="71" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">1. menu_background_fs (Zig shader)</text>
+  <text x="675" y="85" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">3 voxel ridges &middot; sun &middot; stars &middot; clouds</text>
+
+  <rect x="566" y="102" width="218" height="58" rx="6" fill="#0b1220" stroke="#34d399" stroke-width="1.3"/>
+  <text x="675" y="119" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">2. Click-Through HUD Layers</text>
+  <text x="675" y="134" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">crosshair &middot; statBar &middot; 9-slot hotbar</text>
+  <text x="675" y="149" fill="#34d399" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">wantCaptureMouse() == false!</text>
+
+  <rect x="566" y="170" width="218" height="58" rx="6" fill="#0b1220" stroke="#fbbf24" stroke-width="1.3"/>
+  <text x="675" y="187" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">3. Interactive Modals &amp; Toasts</text>
+  <text x="675" y="202" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">Title &middot; Worlds &middot; 36-slot Inv &middot; Craft</text>
+  <text x="675" y="217" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="9" text-anchor="middle">returns flat UiAction to cubyz.zig</text>
+</svg>
+<figcaption>Stage C2 UI pipeline: <code>computeNineSliceQuads</code> stretches one procedural 256&times;64 <code>UiSkinAtlas</code> cleanly across every widget while <code>beginHudLayer</code> keeps gameplay overlays click-through.</figcaption>
+</figure>
+
+<details class="src-fold" data-src="src/ui.zig" data-decl="pub fn computeNineSliceQuads(">
+  <summary><code>computeNineSliceQuads</code> &mdash; pure 9-slice sub-quad geometry with small-rect clamping</summary>
+  <pre><code class="zig">/// Pure geometry helper: decompose `dst` into up to 9 textured sub-quads for `ns`.
+/// Scales corner borders down proportionally when `dst` is smaller than `left + right`
+/// or `top + bottom`, and omits zero-area center/edge strips.
+pub fn computeNineSliceQuads(
+    dst: Rectangle,
+    ns: NineSlice,
+    out_quads: *[9]NineSliceQuad,
+) usize {
+    const valid_dst: bool = dst.width &gt; 0 and dst.height &gt; 0;
+    const valid_tex: bool = ns.tex_size[0] &gt; 0 and ns.tex_size[1] &gt; 0;
+    if (!valid_dst or !valid_tex) {
+        return 0;
+    }
+
+    const src_l: f32 = @max(ns.border_px[0], 0);
+    const src_t: f32 = @max(ns.border_px[1], 0);
+    const src_r: f32 = @max(ns.border_px[2], 0);
+    const src_b: f32 = @max(ns.border_px[3], 0);
+
+    const h_sum: f32 = src_l + src_r;
+    const v_sum: f32 = src_t + src_b;
+    const h_scale: f32 = if (h_sum &gt; dst.width and h_sum &gt; 0) dst.width / h_sum else 1.0;
+    const v_scale: f32 = if (v_sum &gt; dst.height and v_sum &gt; 0) dst.height / v_sum else 1.0;
+
+    const dst_l: f32 = src_l * h_scale;
+    const dst_r: f32 = src_r * h_scale;
+    const dst_t: f32 = src_t * v_scale;
+    const dst_b: f32 = src_b * v_scale;
+
+    const xs: [4]f32 = .{ dst.x, dst.x + dst_l, dst.x + dst.width - dst_r, dst.x + dst.width };
+    const ys: [4]f32 = .{ dst.y, dst.y + dst_t, dst.y + dst.height - dst_b, dst.y + dst.height };
+
+    const du: f32 = ns.uv_max[0] - ns.uv_min[0];
+    const dv: f32 = ns.uv_max[1] - ns.uv_min[1];
+    const u_l: f32 = ns.uv_min[0] + clamp(src_l / ns.tex_size[0], 0.0, 0.5) * du;
+    const u_r: f32 = ns.uv_max[0] - clamp(src_r / ns.tex_size[0], 0.0, 0.5) * du;
+    const v_t: f32 = ns.uv_min[1] + clamp(src_t / ns.tex_size[1], 0.0, 0.5) * dv;
+    const v_b: f32 = ns.uv_max[1] - clamp(src_b / ns.tex_size[1], 0.0, 0.5) * dv;
+
+    const us: [4]f32 = .{ ns.uv_min[0], u_l, u_r, ns.uv_max[0] };
+    const vs: [4]f32 = .{ ns.uv_min[1], v_t, v_b, ns.uv_max[1] };
+
+    var count: usize = 0;
+    var row: usize = 0;
+    while (row &lt; 3) : (row += 1) {
+        const qh: f32 = ys[row + 1] - ys[row];
+        if (qh &lt;= 0.001) {
+            continue;
+        }
+        var col: usize = 0;
+        while (col &lt; 3) : (col += 1) {
+            const qw: f32 = xs[col + 1] - xs[col];
+            if (qw &lt;= 0.001) {
+                continue;
+            }
+            out_quads[count] = .{
+                .rect = .{ .x = xs[col], .y = ys[row], .width = qw, .height = qh },
+                .uv0 = .{ us[col], vs[row] },
+                .uv1 = .{ us[col + 1], vs[row + 1] },
+            };
+            count += 1;
+        }
+    }
+    return count;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/ui.zig" data-decl="pub fn parseRichText(">
+  <summary><code>parseRichText</code> &mdash; allocation-free Cubyz <code>#RRGGBB</code> / <code>**bold**</code> / <code>*italic*</code> parser</summary>
+  <pre><code class="zig">/// Pure zero-allocation parser for inline game markup:
+///   - `#RRGGBB` changes the active foreground color
+///   - `##` or UTF-8 section sign (`0xC2 0xA7`) resets color, bold, and italic
+///   - `**` toggles bold; `*` toggles italic
+///   - `\#`, `\*`, `\\` emit literal characters
+pub fn parseRichText(
+    content: []const u8,
+    base_color: Color,
+    out_spans: []RichTextSpan,
+) usize {
+    var count: usize = 0;
+    var cur_color: Color = base_color;
+    var cur_bold: bool = false;
+    var cur_italic: bool = false;
+
+    var i: usize = 0;
+    while (i &lt; content.len and count &lt; out_spans.len) {
+        // Escaped literal character.
+        const has_escape: bool = content[i] == '\\' and i + 1 &lt; content.len;
+        if (has_escape) {
+            out_spans[count] = .{
+                .text = content[i + 1 .. i + 2],
+                .color = cur_color,
+                .bold = cur_bold,
+                .italic = cur_italic,
+            };
+            count += 1;
+            i += 2;
+            continue;
+        }
+
+        // UTF-8 section sign (0xC2 0xA7) resets style.
+        const is_section_reset: bool = content[i] == 0xC2 and i + 1 &lt; content.len and content[i + 1] == 0xA7;
+        if (is_section_reset) {
+            cur_color = base_color;
+            cur_bold = false;
+            cur_italic = false;
+            i += 2;
+            continue;
+        }
+
+        // `##` reset or `#RRGGBB` color tag.
+        if (content[i] == '#') {
+            if (i + 1 &lt; content.len and content[i + 1] == '#') {
+                cur_color = base_color;
+                cur_bold = false;
+                cur_italic = false;
+                i += 2;
+                continue;
+            }
+            if (i + 6 &lt; content.len) {
+                const maybe_r: ?u8 = parseHexByte(content[i + 1], content[i + 2]);
+                const maybe_g: ?u8 = parseHexByte(content[i + 3], content[i + 4]);
+                const maybe_b: ?u8 = parseHexByte(content[i + 5], content[i + 6]);
+                if (maybe_r != null and maybe_g != null and maybe_b != null) {
+                    cur_color = .{ .r = maybe_r.?, .g = maybe_g.?, .b = maybe_b.?, .a = base_color.a };
+                    i += 7;
+                    continue;
+                }
+            }
+        }
+
+        // `**` bold toggle or `*` italic toggle.
+        if (content[i] == '*') {
+            if (i + 1 &lt; content.len and content[i + 1] == '*') {
+                cur_bold = !cur_bold;
+                i += 2;
+                continue;
+            }
+            cur_italic = !cur_italic;
+            i += 1;
+            continue;
+        }
+
+        // Plain text slice up to the next markup starter.
+        const start: usize = i;
+        i += 1;
+        while (i &lt; content.len) : (i += 1) {
+            const b: u8 = content[i];
+            const is_ctrl: bool = b == '#' or b == '*' or b == '\\' or b == 0xC2;
+            if (is_ctrl) {
+                break;
+            }
+        }
+        out_spans[count] = .{
+            .text = content[start..i],
+            .color = cur_color,
+            .bold = cur_bold,
+            .italic = cur_italic,
+        };
+        count += 1;
+    }
+    return count;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/wgpu_app.zig" data-decl="pub fn loadFontPixel(">
+  <summary><code>loadFontPixel</code> &mdash; crisp 1:1 nearest-neighbor pixel font rasterizer (no FreeType/HarfBuzz)</summary>
+  <pre><code class="zig">/// Pixel-crisp game font loader (ideal for pixel/bitmap TTFs such as `unscii-16`):
+/// bakes ASCII (32..126) + Latin-1 upper (160..255) at exact `pixel_height` without
+/// DPR multiplication, thresholds coverage to razor-sharp 1-bit pixel edges, and
+/// uploads with nearest-neighbor (`.point`) filtering so integer 1x/2x/3x scales
+/// stay crisp on every display. Free with `z.unloadFont` / `z.releaseFont`.
+pub fn loadFontPixel(
+    f: *Frame,
+    gpa: Allocator,
+    ttf_bytes: []const u8,
+    pixel_height: i32,
+) !Font {
+    const app: *App = appOf(f.gl);
+    _ = try app.ensureRenderer2D();
+    const r: *Renderer2D = &amp;app.renderer_2d.?;
+
+    const ascii_count: usize = 126 - 32 + 1;
+    const latin1_count: usize = 255 - 160 + 1;
+    var codepoints: [ascii_count + latin1_count]u21 = undefined;
+    for (codepoints[0..ascii_count], 0..) |*cp, offset| {
+        cp.* = @intCast(32 + offset);
+    }
+    for (codepoints[ascii_count..], 0..) |*cp, offset| {
+        cp.* = @intCast(160 + offset);
+    }
+
+    const tt: codecs.truetype.Font = try codecs.truetype.loadFontFromTtf(gpa, ttf_bytes);
+    const clamped_height: i32 = @max(pixel_height, 6);
+    const atlas: text2d.FontAtlas = try text2d.bakeFontAtlas(gpa, &amp;tt, clamped_height, &amp;codepoints, 1);
+    defer image_mod.unloadImage(gpa, atlas.image);
+
+    const aw: u32 = @intCast(atlas.image.width);
+    const ah: u32 = @intCast(atlas.image.height);
+    const pixels: []u8 = @as([*]u8, @ptrCast(atlas.image.data.?))[0 .. aw * ah * 4];
+    var byte_index: usize = 0;
+    while (byte_index &lt; pixels.len) : (byte_index += 4) {
+        const alpha: u8 = pixels[byte_index + 3];
+        const sharp_alpha: u8 = if (alpha &gt;= 128) 255 else 0;
+        pixels[byte_index + 0] = 255;
+        pixels[byte_index + 1] = 255;
+        pixels[byte_index + 2] = 255;
+        pixels[byte_index + 3] = sharp_alpha;
+    }
+
+    const tex: WgpuTexture = .createFromPixels(app.gpu_frame.device, app.gpu_frame.queue, .{
+        .pixels = pixels,
+        .width = aw,
+        .height = ah,
+        .label = "pixel_font_atlas",
+    });
+    const tex_id: u32 = r.registerOwnedTexture(tex);
+
+    return .{
+        .baseSize = atlas.base_size,
+        .glyphCount = @intCast(atlas.glyphs.len),
+        .glyphPadding = atlas.glyph_padding,
+        .texture = .{ .id = tex_id, .width = @intCast(aw), .height = @intCast(ah) },
+        .recs = atlas.recs.ptr,
+        .glyphs = atlas.glyphs.ptr,
+    };
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/game_ui.zig" data-decl="pub fn swapOrMergeSlots(">
+  <summary><code>swapOrMergeSlots</code> &mdash; drag-and-drop inventory stacking &amp; swapping over <code>Ui.itemSlot</code></summary>
+  <pre><code class="zig">/// Swap or merge two inventory slots cleanly (supports drag-and-drop and shift-click transfer).
+pub fn swapOrMergeSlots(
+    inv: *items.Inventory,
+    item_reg: *const items.ItemRegistry,
+    from_idx: usize,
+    to_idx: usize,
+) void {
+    const valid_bounds: bool = from_idx &lt; inv.slots.len and to_idx &lt; inv.slots.len and from_idx != to_idx;
+    if (!valid_bounds) {
+        return;
+    }
+    const src: *items.ItemStack = &amp;inv.slots[from_idx];
+    const dst: *items.ItemStack = &amp;inv.slots[to_idx];
+    if (src.isEmpty()) {
+        return;
+    }
+    if (dst.canStackWith(src.*)) {
+        const max_stack: u16 = item_reg.maxStackSize(dst.*);
+        if (dst.count &lt; max_stack) {
+            const room: u16 = max_stack - dst.count;
+            const moved: u16 = @min(room, src.count);
+            dst.count += moved;
+            src.count -= moved;
+            if (src.count == 0) {
+                src.* = items.ItemStack.empty;
+            }
+            return;
+        }
+    }
+    const temp: items.ItemStack = dst.*;
+    dst.* = src.*;
+    src.* = temp;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/menu_background_fs.zig" data-decl="fn voxelRidgeHeight(">
+  <summary><code>voxelRidgeHeight</code> &mdash; quantized voxel mountain ridges in pure-Zig SPIR-V / WGSL</summary>
+  <pre><code class="zig">fn voxelRidgeHeight(x: f32, freq: f32, steps: f32, seed_offset: f32) f32 {
+    const sx: f32 = x * freq + seed_offset;
+    const h0: f32 = valueNoise1D(sx);
+    const h1: f32 = valueNoise1D(sx * 2.13 + 7.1) * 0.5;
+    const h2: f32 = valueNoise1D(sx * 4.41 + 19.3) * 0.25;
+    const combined: f32 = (h0 + h1 + h2) / 1.75;
+    // Quantize vertically into discrete voxel terraces for a crisp blocky silhouette.
+    return floor(combined * steps) / steps;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/game_ui.zig" data-decl="pub fn renderUiFrame(">
+  <summary><code>renderUiFrame</code> &mdash; zero-global immediate-mode game screen &amp; HUD dispatcher</summary>
+  <pre><code class="zig">/// Master per-frame UI driver. Applies theme, processes hotkeys, renders active screen/HUD, and
+/// returns any high-level lifecycle action requested by the player.
+pub fn renderUiFrame(
+    f: *z.Frame,
+    u: Ui,
+    state: *UiState,
+    atlas: *const UiSkinAtlas,
+    view: LiveWorldView,
+) UiAction {
+    applyTheme(u, state, atlas);
+    handleShortcuts(f, u, state);
+
+    const sw: f32 = @max(f.window.widthf(), 320.0);
+    const sh: f32 = @max(f.window.heightf(), 240.0);
+    var action: UiAction = .none;
+
+    switch (state.screen) {
+        .title =&gt; action = drawTitleScreen(u, state, view, sw, sh),
+        .worlds =&gt; action = drawWorldsScreen(u, state, sw, sh),
+        .multiplayer =&gt; action = drawMultiplayerScreen(u, state, view, sw, sh),
+        .settings =&gt; drawSettingsScreen(u, state, sw, sh),
+        .in_game =&gt; drawInGameHud(u, state, view, sw, sh),
+        .pause =&gt; {
+            drawInGameHud(u, state, view, sw, sh);
+            action = drawPauseModal(u, state, sw, sh);
+        },
+        .inventory =&gt; {
+            drawInGameHud(u, state, view, sw, sh);
+            drawInventoryModal(u, state, view, sw, sh);
+        },
+        .sign_editor =&gt; {
+            drawInGameHud(u, state, view, sw, sh);
+            drawSignEditorModal(u, state, sw, sh);
+        },
+    }
+
+    if (state.show_f3_debug) {
+        drawF3DebugHud(u, state, view);
+    }
+    if (state.show_f8_skin_inspector) {
+        drawF8SkinInspector(u, state);
+    }
+    drawLiveToasts(u, state);
+
+    return action;
+}</code></pre>
+</details>
+
 <h2 id="reference">4. API Reference</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/cubyz.zig-->
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -3331,6 +3755,37 @@ pub const Asound = struct {
 <tr><td><code>handleServerGameplayFrame</code></td><td>Server-side dispatch for an authenticated client packet.</td></tr>
 </table>
 
+<p><strong><code>examples/cubyz/game_ui.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>Ui</code></td><td>—</td></tr>
+<tr><td><code>Preset</code></td><td>—</td></tr>
+<tr><td><code>NineSlice</code></td><td>—</td></tr>
+<tr><td><code>GameSkin</code></td><td>—</td></tr>
+<tr><td><code>ItemSlotEvent</code></td><td>—</td></tr>
+<tr><td><code>CrosshairStyle</code></td><td>—</td></tr>
+<tr><td><code>ToastEntry</code></td><td>—</td></tr>
+<tr><td><code>MenuScreen</code></td><td>Active top-level game screen / modal state.</td></tr>
+<tr><td><code>WorldSummary</code></td><td>Saved world metadata listed on the Singleplayer World Selection screen.</td></tr>
+<tr><td><code>ClientSettings</code></td><td>Player-configurable graphics, audio, and control settings.</td></tr>
+<tr><td><code>ChatLine</code></td><td>One chat log entry stored inline in <code>UiState</code>.</td></tr>
+<tr><td><code>LiveToast</code></td><td>One fading toast stored inline in <code>UiState</code>.</td></tr>
+<tr><td><code>UiAction</code></td><td>High-level action returned from <code>renderUiFrame</code> to <code>cubyz.zig</code> (avoids any import cycle).</td></tr>
+<tr><td><code>LiveWorldView</code></td><td>Read-only world &amp; GPU telemetry passed into <code>renderUiFrame</code> each frame.</td></tr>
+<tr><td><code>UiSkinAtlas</code></td><td>Procedural 256x64 pixel-art 9-slice UI atlas uploaded once to GPU (<code>1</code> texture slot).</td></tr>
+<tr><td><code>UiState</code></td><td>Explicit, zero-global UI state owned by <code>AppState</code> in <code>cubyz.zig</code>.</td></tr>
+<tr><td><code>ItemVisual</code></td><td>Visual swatch color + short code for each built-in item so inventory slots read cleanly before C4 3D icons.</td></tr>
+<tr><td><code>visualForItemStack</code></td><td>—</td></tr>
+<tr><td><code>formatItemTooltip</code></td><td>—</td></tr>
+<tr><td><code>swapOrMergeSlots</code></td><td>Swap or merge two inventory slots cleanly (supports drag-and-drop and shift-click transfer).</td></tr>
+<tr><td><code>splitSlotIntoEmpty</code></td><td>Right-click split: move half of <code>slot_idx</code> into the first empty slot in <code>inv</code>.</td></tr>
+<tr><td><code>quickTransferSlot</code></td><td>Shift-click quick move between hotbar (<code>0..9</code>) and backpack (<code>9..36</code>).</td></tr>
+<tr><td><code>populateStarterInventory</code></td><td>Populate a fresh player inventory with starter voxel building materials + a forged pickaxe.</td></tr>
+<tr><td><code>applyTheme</code></td><td>Apply <code>state.settings</code> theme preset and optional 9-slice skin onto <code>u.ctx.style</code>.</td></tr>
+<tr><td><code>handleShortcuts</code></td><td>Handle global keyboard shortcuts (<code>Esc</code>, <code>E</code>/<code>I</code>, <code>T</code>, <code>F3</code>, <code>F8</code>, <code>1..9</code>, mouse wheel hotbar).</td></tr>
+<tr><td><code>renderUiFrame</code></td><td>Master per-frame UI driver.</td></tr>
+</table>
+
 <p><strong><code>examples/cubyz/cubyz.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -3346,6 +3801,7 @@ pub const Asound = struct {
 <tr><td><code>runHeadlessSmoke</code></td><td>End-to-end headless verification: boot a <code>ServerSession</code>, generate spawn chunks, authenticate a client over <code>LocalChannelPair</code> with X25519 + ChaCha20-Poly1305 + MLDSA44, stream a chunk, place a fence + stone block, tick the 20 Hz simulation, save <code>.region</code> files, and reload the world in a brand-new <code>ServerSession</code> to prove persistence from disk/VFS.</td></tr>
 <tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>).</td></tr>
 <tr><td><code>main</code></td><td>—</td></tr>
+<tr><td><code>app</code></td><td>—</td></tr>
 </table>
 <!--doc-folds:ref-end-->
 
