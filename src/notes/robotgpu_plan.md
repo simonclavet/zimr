@@ -179,9 +179,10 @@ THE WHOLE
     then the round as it is today: 33 decisions of physics, its gradient, the network's steps
     then the table of hard motions counts who fell, doing what
 
-  The slot holds the round's 66 frames and the 8 after it that the sites look ahead to (a whole second after it, if D34
-  gives him a path to read). About 19,000 steps of motion matching a round, at 15 us: 0.02 s over 14 threads, if it
-  scales, of a round's 1.8.
+  The slot holds 76 frames: the round's, the 8 after it that the sites look ahead to (a whole second, if D34 gives him a
+  path to read), and THE ONE BEFORE IT, because a frame's speeds are read from the frame before and are zero at a clip's
+  first. About 19,000 steps of motion matching a round, at 15 us: 0.02 s over 14 threads, if it scales, of a round's
+  1.8.
 
 4.2 THE MOTION MATCHING CHARACTER takes a `CharacterInput` (4.5) and plays it. It is the lab's technique 1 as it stands.
     TRAVEL       `move`, on his feet: Bob's controller, the velocity and the facing asked, over the 73 minutes of
@@ -217,16 +218,17 @@ THE WHOLE
 
 4.5 THE INPUT, AND WHAT THE POLICY READS (D34).
 
-    /// What gameplay asks of the character, every frame.
+    /// What gameplay asks of the character, every frame. In the game's world: metres, y up.
     pub const CharacterInput = struct {
         /// Where to go and how fast, in m/s along the ground. Zero: stand still.
         velocity: Vec = splat(0),
-        /// The way to face. Null: the way he goes.
+        /// The way to face, along the ground. Null: the way he goes.
         aim_direction: ?Vec = null,
         /// What to do. Asking a character that lies down to move gets him up, running if a speed is asked.
         action: enum { move, lie_on_back, lie_on_front, lie_on_side, dance } = .move,
     };
 
+  Y UP, as Bob's controller and the games are; the robot's world is z up, and `robot_stream.zig` turns it in one place.
   Bob's `ControlInput` is its first two fields. In the network it is 9 numbers, seen from his own heading: the velocity
   2, the facing 2, the action 5. It is always given: no window goes without it.
 
@@ -272,6 +274,8 @@ THE WHOLE
     the lab (robot_lab.zig,       Charlie2  the menu "driven by" (4.9)
       examples/geno_lab)
 
+  THE JUDGE's COURSE has a cap of its own: a judged episode stops at its clip's frame count, counted in decisions
+  (`judgeOptions`), which on a slot is 2.5 s of a minute's course.
   The curriculum's bins, `carry_on` and the pairing of limp falls with a clip are not used on slots: the table, the
   answers and 4.3 take their place. The joints' boxes and the features' normaliser are measured on ten minutes of stream
   played before the start, since a slot is empty then.
@@ -280,11 +284,18 @@ THE WHOLE
   and the buttons, one menu, "driven by":
     1  MOTION MATCHING, no physics
     2  MOTION MATCHING IN PHYSICS: it moves first, the policy follows its sites, and it is pulled back to the body when
-       he is late or shoved. Playable today with last night's policy
+       he is late or shoved. Playable today with last night's policy. The pull compares the two at THE BODY's own
+       moment, not with motion matching's newest frame, 8 ahead: at 2.8 m/s that is 0.37 m, and he would be held back
+       all along
     3  THE POLICY ON THE INPUT: he generates, and motion matching is not there at all: no takes in memory, on the web
-      too
+       too
     4  later: the flow's own motion, and planning
-  All of them read the one struct, and 1 and 2 are `matched_character.zig`, the code that trained him.
+  All of them read the one struct, and 1 and 2 are `matched_character.zig`, the code that trained him. For the lab,
+  `robot_stream.zig` offers ONE such character by itself, without a fleet: a step on an input, his pose in Geno's joint
+  coordinates, the pull towards a body.
+  WHERE (Charlie2, from the code): on `ChunkShow`, which is what the stick steers today, not on `LiveFlow`. Technique 3
+  plays last night's policy until tonight's exists. ON THE WEB, 1 and 2 walk and run only at first: the page's takes
+  hold no floor and no dance; a few segments of both come later.
 
 ## 5. The day
 
@@ -427,6 +438,8 @@ Asked one at a time, the recommendation first.
   from it, the player's own input is there instead. "What is drawn is told" (idea 13) came of it, and two thresholds for
   being down. D33 is settled by it, D34 asked anew. Last night's trainer was built before 1fd51fea: its engine misplaced
   contacts of a sphere against a capsule, a pair Geno never has, so its readings stand.
+  CHARLIE2 READ 4.9 AGAINST THE CODE: which way is up, the frame before a slot's first, the judge's cap, the pull's
+  moment. The first three checked in the code by me, the last by its arithmetic; all are in 4.1, 4.5, 4.8 and 4.9.
   LANDED MEANWHILE: zbuild's fix (9085d2f5): on Windows a stopped build is stopped whole.
   BEFORE THAT: zimr_charlie be28fe90 in main (the six file-structs; lint starts again on Windows, green on main;
   the robot tests 1,463 passed on zimrphysics as of 1fd51fea).
