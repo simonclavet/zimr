@@ -11713,6 +11713,8 @@ pub fn build(b: *std.Build) void {
             "src/codecs.zig",
             // `net_core.zig` - WebSocket framing, LocalChannelPair, pure-Zig UdpSocket, SecureChannel, WebSocketServer.
             "src/net_core.zig",
+            // `zimrphysics.zig` - 3D rigid-body & CharacterVirtual physics, including Shape.voxel_grid & rebaseOrigin.
+            "src/zimrphysics.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.
