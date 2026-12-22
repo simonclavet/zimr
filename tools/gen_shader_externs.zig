@@ -907,7 +907,6 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
                         "                return zm_mod.fetchDepth2D(_Spirv._tex_{s}, coord);\n" ++
                         "            }}\n" ++
                         "            _ = self;\n" ++
-                        "            _ = coord;\n" ++
                         "            return 1.0;\n" ++
                         "        }}\n",
                     .{ field_name, field_name },
@@ -945,7 +944,6 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
                             "                return zm_mod.sampleLodArray(" ++
                             "_Spirv._tex_{s}, _Spirv._smp_{s}, uv, layer);\n" ++
                             "            }}\n" ++
-                            "            _ = layer;\n" ++
                             "            return sampleTextureRgba8(self._{s}, uv);\n" ++
                             "        }}\n",
                         .{ field_name, field_name, field_name, field_name },
@@ -957,8 +955,6 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
                             "                return zm_mod.sampleLevelArray(" ++
                             "_Spirv._tex_{s}, _Spirv._smp_{s}, uv, layer, lod);\n" ++
                             "            }}\n" ++
-                            "            _ = layer;\n" ++
-                            "            _ = lod;\n" ++
                             "            return sampleTextureRgba8(self._{s}, uv);\n" ++
                             "        }}\n",
                         .{ field_name, field_name, field_name, field_name },
@@ -980,7 +976,6 @@ pub fn emit(comptime IfaceMod: type, writer: anytype) !void {
                             "                return zm_mod.sampleLevelCube(" ++
                             "_Spirv._tex_{s}, _Spirv._smp_{s}, dir, lod);\n" ++
                             "            }}\n" ++
-                            "            _ = lod;\n" ++
                             "            return sampleTextureRgba8(self._{s}, .{{ dir[0], dir[1] }});\n" ++
                             "        }}\n",
                         .{ field_name, field_name, field_name, field_name },
