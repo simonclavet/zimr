@@ -1,8 +1,9 @@
 # No more file-as-struct: the plan
 
-**Status:** v3, Dec 21, 2026 - **converted on `zimr_charlie`**, on Simon's go ("snake_case for all six files. And
-actually you can do it now"); `rename` is 9b798820, `wrap` is 76cbbe49. Left: `guard`, landing in main, and the change
-to `claude.md`, which waits for Simon's word in the leader's chat (section 5, commit 4). What was run: section 11.
+**Status:** v3, Dec 22, 2026 - **done and checked on `zimr_charlie`**, on Simon's go ("snake_case for all six files. And
+actually you can do it now"); `rename` is 9b798820, `wrap` is 76cbbe49, `guard` is 71873f01. Left: landing in main, and
+the change to `claude.md`, which waits for Simon's word in the leader's chat (section 5, commit 4). What was run:
+section 11.
 **Asked by Simon, Dec 21:** zimr stops using the file-as-struct idiom, because he does not like it. It will be hard to
 merge and will annoy the agents working on these files, so the plan is to be detailed and robust; it is implemented
 at night, while no other agent has anything checked out.
@@ -273,8 +274,25 @@ and `test_font_render.zig`); the late-branch merge both ways; the revert.
 - Dec 21, 22:10: **`guard`:** the rule fires on a field at a file's top level and is clean
   over the tree; the linter's own 144 tests pass; the cheatsheet's five sections are identical, and three are new (D3).
   Every build stopped here: the leader's trial run, then the night, hold the machine until Dec 22, 07:00.
-- **LEFT FOR DEC 22, after the night - about 10 minutes, before "ready":** merge main; the generated files of commit 3
+- LEFT FOR DEC 22, after the night, before "ready" (done, the next entry): merge main; the generated files of commit 3
   (`files-md`, `files-html`, `dag-png`), in a commit of their own; `lint-check` and the whole `test`, which has not run
   since main was merged; the 65 examples that name one of the six types and are not among the 45 pages drawn (`test`
   compiles only 11 web programs); one Linux build; `tripwires`. Also to look at: `z.ui`'s `Gl` shows `...` in the
   cheatsheet now, its value having passed the page's 72 characters.
+- Dec 22, 08:50: **the check before landing.** Main merged (4073d4af, f0f02bde): the night's commits, cubyz's stages C0
+  to C7 among them, with no conflict. None imports an old name, 0 of 1,042 files has a field at its top level, and the
+  six files both sides changed differ from main by this plan's lines alone.
+  - The whole `test`: 1,014 of 1,014 steps, **4,627 of 4,796 passed, 169 skipped, none failed**, 196 s. None of the
+    4,078 names is gone; 23 are new.
+  - The 65 examples that name one of the six types, and cubyz, compile for the web (6,364 steps); six programs compile
+    for Windows and for Linux. The 5,934 file names in imports and in build.zig all have git's exact case, which Windows
+    does not check and Linux does.
+  - The rule finds each of the six files as they were. The share card, drawn with `Canvas` and `Sprite`, is
+    byte-identical.
+  - Not done again after the merge: the 45 pages' pictures. No Linux machine has built this branch: the Linux programs
+    were compiled on Windows.
+- Dec 22: **two faults of main met on the way, each fixed in a commit of its own.** 054faa42: Windows could not start the
+  linter over the tree any more, 907 file names being longer than a command line may be; it takes a list now. 612520b7:
+  the editor configs lacked cubyz, so `tripwires` was red.
+- Dec 22: `z.ui`'s `Gl` reads `...` in the cheatsheet because its value was exactly the page's 72 characters and is 80
+  now: left so. `files.html` had not been regenerated since Oct 25: most of its difference is two months of others' files.
