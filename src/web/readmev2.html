@@ -1212,17 +1212,6 @@ p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
                 <li>Every line of the code blocks on this page is looked up in its source, and one that is no longer there fails the build.</li>
             </ul>
 
-            <h3 id="made">How it is made</h3>
-
-            <p>
-                Several AI sessions work at once, each under a name and on a branch of its own. One of them leads. They
-                share a board, a file where each writes what it is editing, what it has merged, and who holds the GPU.
-                Anything large starts as a plan: what exists, the ways it could be done, the open questions, put to Simon
-                one at a time, then a journal of what was tried and what was measured. At night the laptop trains the
-                robots, and the morning starts with reading how the run went. The plans and the journals are in the
-                repository, in <code>src/notes</code>, wrong turns included.
-            </p>
-
             <h3 id="map">The map</h3>
 
             <p>

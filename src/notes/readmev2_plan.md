@@ -446,7 +446,7 @@ Thirteen ideas, asked for with 3.1's last amendment and agreed whole. Ten are in
 | 6 | What the tools make of it | `escape`'s WGSL and its JavaScript in two folds, put there by the docs build (`docfmt --made-wgsl`, `--made-js`), so neither can go stale. |
 | 7 | A live map | `examples/import_map`: pan, zoom, point at a module or tap it. Its data is `graph.zon`, written by `zig build dag-png`. It replaced the small static picture made for the page earlier the same evening. |
 | 8 | A picture for shared links | `zig build share-card`: twelve thumbnails and the name, drawn by zimr with no GPU; the page's `og:image`. |
-| 9 | How it is made | A paragraph under the hood, written from what the repository shows. A DRAFT: Simon's to rewrite. |
+| 9 | How it is made | Written, then TAKEN OUT the same evening (Simon: "No need to discuss how it is made. My hand written paragraph is enough"). |
 | 10 | What does not work yet | Six lines under Status. |
 | 11 | The contents beside the text | From 1,300 px up; `docfmt` makes the list from the page's own headings (`<!--docfmt:contents-->`), so no section can be forgotten in it. |
 | 12 | Speed, measured | What a page weighs is in, read off the live site: hello world 200,612 bytes of wasm and 153,549 of JavaScript, gzipped. WAITS for a quiet machine: the fluid's step, a physics step, a robot's step beside MuJoCo's (`zig build robot-bench`, `scripts/robot_bench_mujoco.py`), each number with its command. |
@@ -776,3 +776,6 @@ posted on the board first); the browser check posted on the board, since it runs
   additions written into it and into manifest.json, the scratch copies deleted, and everything run once more on the real
   files - 532/532 steps, the four demos touched headless with 0 validation messages. To the leader to commit, on Simon's
   words in his chat at 20:07: "Try to sync push all agents of this machine as soon as in a stable state".
+- **Dec 21, 20:46 - "How it is made" taken out** (Simon: "No need to discuss how it is made. My hand written paragraph
+  is enough"): his introduction says it. In main since 6ac790d1: everything before this line. The page is ready to be
+  published, on his word in the leader's chat; 3.5's three waiting ideas come after.
