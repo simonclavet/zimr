@@ -122,9 +122,9 @@ test "motion_matching job: the search tree built in a job is the database's own,
     };
     var allocating: Writer.Allocating = .init(gpa);
     defer allocating.deinit();
-    try mm.writeSearchTree(database.search_index.?.tree, &allocating.writer);
+    try mm.writeSearchTree(database.tables[0].tree.?, &allocating.writer);
     const header: kernels.TreeHeader = .{ .row_width = @intCast(database.features.rowWidth()) };
-    const row_bytes: []const u8 = sliceAsBytes(database.search_rows);
+    const row_bytes: []const u8 = sliceAsBytes(database.tables[0].rows);
     var job: jobs.Job = try kernels.registry.submit(gpa, kernels.buildTreeJob, header, row_bytes);
     defer job.deinit();
     const tree_bytes: []const u8 = try landedBytes(&job);
@@ -137,7 +137,7 @@ test "motion_matching job: the search tree built in a job is the database's own,
             tree.deinit(gpa);
         }
     }
-    is_the_databases = try database.installTree(gpa, tree, database.table_version);
+    is_the_databases = database.tables[0].installTree(gpa, tree, database.tables[0].version);
     try expect(is_the_databases);
     // rows that are not whole numbers, and numbers that are not whole rows
     for ([_]usize{ 7, 4 }) |cut| {
@@ -197,7 +197,7 @@ test "motion_matching page: its starter takes are characters of one skeleton and
         try expectEqual(expected.frame_count, prepared.motion_frames.end);
     }
     // From a stroll to a run: the fast end of it is the stick's full speed on the page.
-    const fast_speed: f32 = try database.movingSpeed(gpa, 0.95) orelse 0;
+    const fast_speed: f32 = try database.movingSpeed(gpa, 0, 0.95) orelse 0;
     try expectApproxEqAbs(@as(f32, 2.75), fast_speed, 0.25);
 }
 

@@ -850,10 +850,10 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
             </p>
 
             <pre><code class="language-zig">writeFeatureRow(database.features, controller.queryInputs(database, input), query);
-database.normalisation.normaliseRow(database.features, query, normalised_query);
-controller.last_search = database.search(normalised_query, .{});
+table.normalisation.normaliseRow(database.features, query, normalised_query);
+controller.last_search = table.search(heap, normalised_query, .{});
 ...
-if (controller.last_search) |found| {
+if (controller.searchNow(database, heap, input)) |found| {
     controller.spawnCursor(database, found.take_frame.take, found.take_frame.frame, false);
 }</code></pre>
 

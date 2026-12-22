@@ -66,7 +66,7 @@ pub const TreeHeader = extern struct {
     row_width: u32,
 };
 
-/// THE TREE's JOB: the search table's rows, as they lie in the page's memory (`mm.Database.search_rows`), made a tree -
+/// THE TREE's JOB: the search table's rows, as they lie in the page's memory (`mm.SearchTable.rows`), made a tree -
 /// exactly `mm.searchTreeOf`, which the database would run inline - and written for the page (`mm.writeSearchTree`).
 pub fn buildTreeJob(
     gpa: Allocator,
