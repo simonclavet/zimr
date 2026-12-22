@@ -353,8 +353,9 @@ fn update(f: *z.Frame, s: *State) void {
     s.ui_host.render(f);
 
     // ---- Labels + comptime corner inset (bottom-right): the third target ----
+    // The CPU's label is at the bottom left: the panel has the top.
     f.gl.text(
-        .{ 16, 14 },
+        .{ 16, vh - 38 },
         "CPU rt_fs",
         .{ .size = 22, .color = .{ .r = 235, .g = 235, .b = 245, .a = 255 }, .font = &s.font },
     );

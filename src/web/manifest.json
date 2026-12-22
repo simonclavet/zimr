@@ -868,6 +868,14 @@
       "functions": []
     },
     {
+      "name": "import_map",
+      "module": "core",
+      "stars": 4,
+      "title": "zimr - the import map",
+      "description": "zimr's own source as a map: a box for each module, as large as its code; point at one to see what it imports and what imports it",
+      "functions": []
+    },
+    {
       "name": "motion_matching",
       "module": "core",
       "stars": 4,

@@ -1,7 +1,8 @@
 //! docfmt - build-time formatter for every published zimr doc page.
 //!
 //! A plain stdin -> stdout filter, run from build.zig over each page in the web
-//! install list.  It does exactly two things:
+//! install list.  It does two things to every page, and two more where a page
+//! asks for them:
 //!
 //!   1. Replaces the `<!--docfmt:style-->` marker with THE shared stylesheet -
 //!      the single `style` constant below.  There is no doc.css: the pages live
@@ -16,6 +17,17 @@
 //!      mis-tagged.  WGSL gets the small tokenizer at the bottom of this file.
 //!      Everything else - prose, shell blocks, MJCF, the ASCII pipeline diagrams
 //!      in bare `<pre><code>` - passes through byte-for-byte.
+//!
+//!   3. Replaces a `<!--docfmt:contents-->` marker with the page's contents,
+//!      made from its own `<h2 id>` and `<h3 id>` headings: a list that stands
+//!      beside the page where the window is wide enough (`.side`), and that no
+//!      new section can be forgotten in.
+//!
+//!   4. Replaces `<!--docfmt:made-wgsl-->` and `<!--docfmt:made-js-->` with a
+//!      code block holding what the build made of one function: the function's
+//!      text, taken out of the file the build passes (`--made-wgsl`,
+//!      `--made-js`). The landing page shows a Zig function beside both, and
+//!      neither can go stale: they are the build's own output.
 //!
 //! On brand: the highlighting happens at BUILD time, so every served page is
 //! pure HTML+CSS with zero runtime JS and zero network fetches.  This replaces
@@ -32,6 +44,7 @@ const indexOf = std.mem.indexOf;
 const indexOfPos = std.mem.indexOfPos;
 const indexOfScalarPos = std.mem.indexOfScalarPos;
 const cli = @import("cli");
+const replaceOwned = std.mem.replaceOwned;
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
 const Writer = Io.Writer;
@@ -379,20 +392,53 @@ const style =
     \\.tut-index{list-style:none;padding-left:0;}
     \\.tut-index li{padding:.25em 0;border-bottom:1px solid var(--rule);}
     \\.tut-index a{border:0;}
+    \\/* a wall of small pictures, each a link to what it shows */
+    \\.wall{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin:0 0 1.8em;}
+    \\.wall a{display:block;border:0;line-height:0;}
+    \\.wall img{
+    \\  width:100%;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--rule);border-radius:2px;
+    \\}
+    \\.wall a:hover img{border-color:var(--link);}
+    \\@media(max-width:700px){.wall{grid-template-columns:repeat(4,1fr);}}
+    \\/* a page's contents (docfmt's `contents` marker), beside the page where the window has the room for it */
+    \\.side{display:none;}
+    \\@media(min-width:1300px){
+    \\  .side{
+    \\    display:block;position:fixed;top:2.2rem;bottom:1.5rem;left:max(1rem,calc(50% - 430px - 13.5rem));
+    \\    width:12rem;overflow-y:auto;font-size:.74em;line-height:1.45;scrollbar-width:thin;
+    \\    scrollbar-color:var(--rule) transparent;
+    \\  }
+    \\  .side a{display:block;border:0;color:var(--faint);padding:.12em 0 .12em .9em;}
+    \\  .side a.of-h2{color:var(--dim);margin-top:.55em;padding-left:0;}
+    \\  .side a:hover{color:var(--link);}
+    \\}
     \\/* `.reveal` was animated in by the JS that docfmt replaced; without a rule
     \\   it is simply visible, which is the correct end state. */
     \\@media(max-width:700px){body{font-size:14px;padding:1.4rem .8rem 4rem;}pre{font-size:12px;}}
     \\</style>
 ;
 
-/// The command line (std's cli, `src/command_line.zig`): none - but the parser still gives it `--help` and refuses
-/// an argument it would otherwise ignore.
-const NoArgs = struct {};
+/// The command line (std's cli, `src/command_line.zig`): the page comes on stdin, and a page that shows what the build
+/// makes of a function is given the files holding it.
+const Args = struct {
+    @"--made-wgsl": ?[]const u8 = null,
+    @"--made-js": ?[]const u8 = null,
+    @"--made-function": []const u8 = "",
+};
 
-const docfmt_cli: cli.Config(NoArgs) = .{
+const docfmt_cli: cli.Config(Args) = .{
     .prog = "docfmt",
     .description = "Formats a doc page for publishing: the page on stdin, styled and highlighted on stdout.",
+    .args = .{
+        .@"--made-wgsl" = .{ .description = "the WGSL file whose function a `made-wgsl` marker shows" },
+        .@"--made-js" = .{ .description = "the JavaScript file whose function a `made-js` marker shows" },
+        .@"--made-function" = .{ .description = "what that function's name holds, in both files" },
+    },
 };
+
+const contents_marker: []const u8 = "<!--docfmt:contents-->";
+const made_wgsl_marker: []const u8 = "<!--docfmt:made-wgsl-->";
+const made_js_marker: []const u8 = "<!--docfmt:made-js-->";
 
 fn readAllStdin(gpa: Allocator, io: Io) ![]u8 {
     var list: ArrayList(u8) = .empty;
@@ -693,6 +739,90 @@ fn highlightBlock(gpa: Allocator, w: *Writer, escaped: []const u8, lang: Lang) !
     }
 }
 
+/// The page's contents: a link for each of its `<h2 id="...">` and `<h3 id="...">` headings, in order, the heading's
+/// own words and markup inside it.
+fn contentsOf(gpa: Allocator, src: []const u8) ![]const u8 {
+    var made: Writer.Allocating = .init(gpa);
+    const w: *Writer = &made.writer;
+    try w.writeAll("<nav class=\"side\" aria-label=\"contents\">\n");
+    var i: usize = 0;
+    while (indexOfPos(u8, src, i, "<h")) |at| {
+        i = at + 2;
+        const is_section: bool = startsWith(u8, src[i..], "2 id=\"") or startsWith(u8, src[i..], "3 id=\"");
+        if (!is_section) {
+            continue;
+        }
+        const heading_level: u8 = src[i];
+        const id_start: usize = i + "2 id=\"".len;
+        const id_end: usize = indexOfScalarPos(u8, src, id_start, '"') orelse return error.UnclosedHeading;
+        const words_start: usize = (indexOfScalarPos(u8, src, id_end, '>') orelse return error.UnclosedHeading) + 1;
+        const words_end: usize = indexOfPos(u8, src, words_start, "</h") orelse return error.UnclosedHeading;
+        try w.print("<a class=\"of-h{c}\" href=\"#{s}\">{s}</a>\n", .{
+            heading_level,
+            src[id_start..id_end],
+            src[words_start..words_end],
+        });
+        i = words_end;
+    }
+    try w.writeAll("</nav>");
+    return made.written();
+}
+
+/// The text of the first function of `file` whose name holds `name`, from its first line - `fn <name>(...` in WGSL,
+/// `function <name>(...` in JavaScript - to the brace that closes it at the start of a line.
+fn functionNamed(file: []const u8, name: []const u8) ?[]const u8 {
+    var line_start: usize = 0;
+    while (line_start < file.len) {
+        const line_end: usize = indexOfScalarPos(u8, file, line_start, '\n') orelse file.len;
+        const line: []const u8 = file[line_start..line_end];
+        const is_function: bool = startsWith(u8, line, "fn ") or startsWith(u8, line, "function ");
+        const name_end: usize = indexOfScalarPos(u8, line, 0, '(') orelse 0;
+        if (is_function and indexOf(u8, line[0..name_end], name) != null) {
+            const close: usize = indexOfPos(u8, file, line_end, "\n}") orelse return null;
+            return file[line_start .. close + "\n}".len];
+        }
+        line_start = line_end + 1;
+    }
+    return null;
+}
+
+/// The code block a `made-...` marker stands for: the function of `path`'s file whose name holds `name`.
+fn madeBlock(
+    gpa: Allocator,
+    io: Io,
+    path: ?[]const u8,
+    name: []const u8,
+    class: []const u8,
+) ![]const u8 {
+    const given: []const u8 = path orelse return error.MadeFileNotGiven;
+    const file: []u8 = try Io.Dir.cwd().readFileAlloc(io, given, gpa, .unlimited);
+    const function: []const u8 = functionNamed(file, name) orelse return error.MadeFunctionNotFound;
+    var made: Writer.Allocating = .init(gpa);
+    const w: *Writer = &made.writer;
+    try w.print("<pre><code class=\"{s}\">", .{class});
+    try escapeInto(w, function);
+    try w.writeAll("</code></pre>");
+    return made.written();
+}
+
+/// `src` with the markers a page may hold beside the stylesheet's replaced: its contents, and what the build made of a
+/// function.
+fn withMadeParts(gpa: Allocator, io: Io, src: []const u8, args: Args) ![]const u8 {
+    var page: []const u8 = src;
+    if (indexOf(u8, page, contents_marker) != null) {
+        page = try replaceOwned(u8, gpa, page, contents_marker, try contentsOf(gpa, src));
+    }
+    if (indexOf(u8, page, made_wgsl_marker) != null) {
+        const block: []const u8 = try madeBlock(gpa, io, args.@"--made-wgsl", args.@"--made-function", "wgsl");
+        page = try replaceOwned(u8, gpa, page, made_wgsl_marker, block);
+    }
+    if (indexOf(u8, page, made_js_marker) != null) {
+        const block: []const u8 = try madeBlock(gpa, io, args.@"--made-js", args.@"--made-function", "language-js");
+        page = try replaceOwned(u8, gpa, page, made_js_marker, block);
+    }
+    return page;
+}
+
 fn transform(gpa: Allocator, w: *Writer, src: []const u8) !void {
     const code_open: []const u8 = "<code class=\"";
     var i: usize = 0;
@@ -748,7 +878,7 @@ fn transform(gpa: Allocator, w: *Writer, src: []const u8) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    _ = cli.args(&init, NoArgs, docfmt_cli);
+    const args: Args = cli.args(&init, Args, docfmt_cli);
     var arena: ArenaAllocator = .init(init.gpa);
     defer arena.deinit();
     const gpa: Allocator = arena.allocator();
@@ -759,7 +889,7 @@ pub fn main(init: std.process.Init) !void {
     var aw: Writer.Allocating = .init(gpa);
     const w: *Writer = &aw.writer;
 
-    try transform(gpa, w, src);
+    try transform(gpa, w, try withMadeParts(gpa, io, src, args));
 
     try File.stdout().writeStreamingAll(io, aw.written());
 }
@@ -771,6 +901,8 @@ pub fn main(init: std.process.Init) !void {
 // ---------------------------------------------------------------- shared
 
 const expect = std.testing.expect;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const testing_allocator = std.testing.allocator;
 
 test "docfmt: the stylesheet's CSS escapes are single backslashes - a multiline literal takes them as written" {
     // CSS decodes `\25b8` into a character (a small right triangle); `\\25b8` is an ESCAPED backslash followed by
@@ -779,4 +911,31 @@ test "docfmt: the stylesheet's CSS escapes are single backslashes - a multiline 
     // it: one backslash per CSS escape, and no doubled one anywhere.
     try expect(indexOf(u8, style, "\\\\") == null);
     try expect(indexOf(u8, style, "content:\"\\25b8\\00a0\"") != null);
+}
+
+test "docfmt: a page's contents are its h2 and h3 headings that have an id, in order" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const page: []const u8 =
+        "<h1 id=\"top\">zimr</h1><h2 id=\"one\">One</h2><p>..</p><h3 id=\"two\">Two <code>b</code></h3>" ++
+        "<h3>no id</h3><h2 id=\"three\">Three</h2>";
+    const expected: []const u8 =
+        "<nav class=\"side\" aria-label=\"contents\">\n" ++
+        "<a class=\"of-h2\" href=\"#one\">One</a>\n" ++
+        "<a class=\"of-h3\" href=\"#two\">Two <code>b</code></a>\n" ++
+        "<a class=\"of-h2\" href=\"#three\">Three</a>\n" ++
+        "</nav>";
+    try expectEqualStrings(expected, try contentsOf(arena.allocator(), page));
+}
+
+test "docfmt: a made function is found by a part of its name, whole, in WGSL and in JavaScript" {
+    const wgsl: []const u8 =
+        "fn mandel(p: S) {\n  escape_escape(1);\n}\n\n" ++
+        "fn escape_escape(a: f32) -> u32 {\n  loop {\n  }\n}\n";
+    const wgsl_function: []const u8 = functionNamed(wgsl, "escape") orelse return error.TestExpectedFunction;
+    try expectEqualStrings("fn escape_escape(a: f32) -> u32 {\n  loop {\n  }\n}", wgsl_function);
+    const js: []const u8 = "let x = 1;\nfunction shown_escape__12(a0) {\n  return 1;\n}\n";
+    const js_function: []const u8 = functionNamed(js, "escape__") orelse return error.TestExpectedFunction;
+    try expectEqualStrings("function shown_escape__12(a0) {\n  return 1;\n}", js_function);
+    try expect(functionNamed(js, "mandel") == null);
 }

@@ -8,14 +8,51 @@
             name="description"
             content="Zig ports of raylib, Dear ImGui, ImPlot, Box2D, Jolt and MuJoCo, with a numpy/pandas/PyTorch-style numerics library - one source for WebGPU in the browser, Vulkan on Windows and Linux, and Android."
         />
+        <!-- what a link to this page shows in a chat: drawn by zimr (`zig build share-card`) -->
+        <meta property="og:type" content="website" />
+        <meta property="og:title" content="zimr" />
+        <meta property="og:description" content="Graphics, UI, physics, robots and neural networks, all in Zig, shaders included - live in your browser." />
+        <meta property="og:image" content="https://simonclavet.github.io/zimr/share_card.png" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta name="twitter:card" content="summary_large_image" />
 <!--docfmt:style-->
     </head>
     <body>
+<!--docfmt:contents-->
         <div class="blog-container">
             <h1 class="title">zimr</h1>
             <h2 class="subtitle">
                 A Zig port of many things.
             </h2>
+
+            <!-- the gallery's own thumbnails (`zig build gallery-shots`), each a link to its demo -->
+            <div class="wall">
+                <a href="#embree" title="zimr_raytracer_v2"><img src="shots/zimr_raytracer_v2.png" alt="zimr_raytracer_v2" /></a>
+                <a href="#pbr" title="helmet_sw"><img src="shots/helmet_sw.png" alt="helmet_sw" /></a>
+                <a href="#fluid" title="fluid_sort"><img src="shots/fluid_sort.png" alt="fluid_sort" /></a>
+                <a href="index.html#comptime_mandelbrot" title="comptime_mandelbrot"><img src="shots/comptime_mandelbrot.png" alt="comptime_mandelbrot" /></a>
+                <a href="#sound" title="audio_scale_star_hands"><img src="shots/audio_scale_star_hands.png" alt="audio_scale_star_hands" /></a>
+                <a href="#robot" title="quadruped"><img src="shots/quadruped.png" alt="quadruped" /></a>
+                <a href="#playground" title="fps_playground"><img src="shots/fps_playground.png" alt="fps_playground" /></a>
+                <a href="#toon" title="cel_shading"><img src="shots/cel_shading.png" alt="cel_shading" /></a>
+                <a href="#flow" title="zimrnum_flow"><img src="shots/zimrnum_flow.png" alt="zimrnum_flow" /></a>
+                <a href="#raytracer" title="rt_sidebyside"><img src="shots/rt_sidebyside.png" alt="rt_sidebyside" /></a>
+                <a href="#imgui" title="ui_full_showcase"><img src="shots/ui_full_showcase.png" alt="ui_full_showcase" /></a>
+                <a href="#physics" title="physics_sidebyside"><img src="shots/physics_sidebyside.png" alt="physics_sidebyside" /></a>
+                <a href="index.html#deferred_render" title="deferred_render"><img src="shots/deferred_render.png" alt="deferred_render" /></a>
+                <a href="index.html#julia_gallery" title="julia_gallery"><img src="shots/julia_gallery.png" alt="julia_gallery" /></a>
+                <a href="index.html#geno_mirror" title="geno_mirror"><img src="shots/geno_mirror.png" alt="geno_mirror" /></a>
+                <a href="#sink" title="fractal_tree"><img src="shots/fractal_tree.png" alt="fractal_tree" /></a>
+                <a href="index.html#shadowmap" title="shadowmap"><img src="shots/shadowmap.png" alt="shadowmap" /></a>
+                <a href="#sound" title="magic_isomorphic_keyboard"><img src="shots/magic_isomorphic_keyboard.png" alt="magic_isomorphic_keyboard" /></a>
+                <a href="index.html#hybrid_render" title="hybrid_render"><img src="shots/hybrid_render.png" alt="hybrid_render" /></a>
+                <a href="index.html#plot3d_demo" title="plot3d_demo"><img src="shots/plot3d_demo.png" alt="plot3d_demo" /></a>
+                <a href="index.html#bullet_hell" title="bullet_hell"><img src="shots/bullet_hell.png" alt="bullet_hell" /></a>
+                <a href="index.html#instancing" title="instancing"><img src="shots/instancing.png" alt="instancing" /></a>
+                <a href="index.html#rl_humanoid" title="rl_humanoid"><img src="shots/rl_humanoid.png" alt="rl_humanoid" /></a>
+                <a href="#map" title="import_map"><img src="shots/import_map.png" alt="import_map" /></a>
+            </div>
 
             <p class="lede">
 
@@ -106,6 +143,7 @@
                 <a href="#contents">contents</a>
                 <a href="#docs">tutorials</a>
                 <a href="cheatsheet.html">cheatsheet</a>
+                <a href="#underneath">under the hood</a>
                 <a href="#limits">status</a>
                 <a href="#build">build</a>
             </nav>
@@ -115,7 +153,7 @@
                 the build, and under them a live demo. A demo starts when you reach it and stops once you scroll away;
                 most have a fullscreen button in a corner, "open &#8599;" gives each a page of its own, and "code" shows
                 it in the example gallery with all of its source. The script that starts and stops them is Zig too,
-                carried to JavaScript by c2js.
+                <a href="#pipeline">carried to JavaScript by c2js</a>.
             </p>
 
             <nav class="toplinks" id="contents">
@@ -126,6 +164,7 @@
                 <a href="#learning">machine learning</a>
                 <a href="#sound">sound</a>
                 <a href="#go">go</a>
+                <a href="#underneath">under the hood</a>
                 <a href="#launcher">every flagship, one page</a>
                 <a href="#docs">tutorials</a>
                 <a href="#limits">status</a>
@@ -135,8 +174,8 @@
             <h2 id="everywhere">One source, every machine</h2>
 
             <p>
-                The idea under all the rest: one piece of Zig, run wherever it is needed - on the GPU, on the CPU, on a
-                worker thread, inside the compiler, and on every platform an app builds for.
+                The idea under all the rest: one piece of Zig, run wherever it is needed - on the GPU, on the CPU,
+                inside the compiler, and on every platform an app builds for.
             </p>
 
             <h3 id="pbr">One shader, three machines</h3>
@@ -144,9 +183,9 @@
 
             <p>
                 A shader in zimr is an ordinary Zig function, <code>shaderMain</code>, over typed inputs and outputs.
-                The build compiles it to SPIR-V and translates that to WGSL for the browser's GPU. The same function
-                runs on the CPU too, once per pixel, in zimr's software rasterizer - and in the compiler, which runs
-                it while compiling a constant:
+                The build compiles it to SPIR-V and <a href="#pipeline">translates that to WGSL</a> for the browser's
+                GPU. The same function runs on the CPU too, once per pixel, in zimr's software rasterizer - and in the
+                compiler, which runs it while compiling a constant:
             </p>
 
             <pre><code class="language-zig">const corner_image: [corner_size * corner_size * 4]u8 = blk: {
@@ -176,33 +215,57 @@
                 </figcaption>
             </figure>
 
-            <h3 id="fourways">One function, four machines</h3>
+            <h3 id="mandelbrot">One loop, and its three callers</h3>
 
             <p>
-                Nothing in this function says where it runs, and below it runs four ways at once: by the compiler, into
-                a table baked into the program; on the main thread; on a Web Worker, through zimr's jobs - whose
-                worker program is Zig too; and on the GPU, as a compute kernel. The last three are one call.
+                The same three machines, on a shader small enough to read. This loop is the Mandelbrot set: a point is
+                squared and shifted, again and again, until it flies away or is taken to stay forever.
             </p>
 
-            <pre><code class="language-zig">pub fn escape(cx: f32, cy: f32, max: u32) u32 {
-    var x: f32 = 0.0;
-    var y: f32 = 0.0;
-    var i: u32 = 0;
-    while (i &lt; max and x * x + y * y &lt; 4.0) : (i += 1) {
-        const t: f32 = x * x - y * y + cx;
-        y = 2.0 * x * y + cy;
-        x = t;
+            <pre><code class="language-zig">while (i &lt; 1024) : (i +%= 1) {
+    if (_f32(i) &gt;= io_in.u.max_iter) {
+        break;
     }
-    return i;
-}
-...
-const it: u32 = escape(u, v, 40); // &lt;-- THE SAME FUNCTION, at compile time
-...
-p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
+    ...
+    if (cnorm2(z) &gt; 128.0) {
+        escaped = 1;
+        break;
+    }
+    z = cmandelbrotStep(z, c_complex);
+    n += 1.0;
+}</code></pre>
 
-            <figure class="demo-embed" data-demo="four_ways/">
-                <iframe title="four_ways - one escape function at compile time, on the CPU, on a worker and on the GPU"></iframe>
-                <figcaption>Live: run each machine and watch the frame gaps. <a href="four_ways/">open &#8599;</a> &middot; <a href="index.html#four_ways">code</a></figcaption>
+            <p>
+                And here are its callers. The compiler calls the shader like any other function, a pixel at a time, while
+                it builds a constant. The software rasterizer calls it for each pixel of a small picture, every frame.
+                The GPU runs it over the whole screen:
+            </p>
+
+            <pre><code class="language-zig">// ---- Comptime corner: the SAME shaderMain, run by the Zig COMPILER ----------
+...
+const corner_image: [corner_rows * corner_cols]Color = blk: {
+    ...
+            const out: shader.Out = shader.shaderMain(io);
+    ...
+};
+...
+// ---- CPU side: dispatch the SAME shaderMain per pixel into raster ---------
+...
+z.raster_shader.dispatchFragmentShader(&amp;s.sw, shader, base_io, .{
+    .x = 0,
+    .y = 0,
+    .w = @intCast(sw_dims[0]),
+    .h = @intCast(sw_dims[1]),
+});
+...
+// ---- GPU side: the SAME shaderMain as a full-res fullscreen pass --------
+...
+z.bindFullscreenShader(f.gl, shader_io, &amp;s.gpu_shader);
+z.drawFullscreenTriangle(f.gl);</code></pre>
+
+            <figure class="demo-embed" data-demo="mandel_sidebyside/">
+                <iframe title="mandel_sidebyside - one Mandelbrot shader on the CPU, on the GPU and at compile time"></iframe>
+                <figcaption>Live: the CPU left of the line, the GPU right of it, and in the corner the picture the compiler made. Drag to pan, scroll or pinch to zoom; the line follows the pointer. <a href="mandel_sidebyside/">open &#8599;</a> &middot; <a href="index.html#mandel_sidebyside">code</a></figcaption>
             </figure>
 
             <h3 id="app">An app is a struct and three functions</h3>
@@ -246,6 +309,39 @@ pub const app: z.AppSpec(State) = .{
                 <iframe title="hello_world - an app's whole shape"></iframe>
                 <figcaption>Live: move the pointer, drag the slider. <a href="hello_world/">open &#8599;</a> &middot; <a href="index.html#hello_world">code</a></figcaption>
             </figure>
+
+            <h3 id="coming">Coming from raylib, or from Dear ImGui</h3>
+
+            <p>
+                The calls are the ones you know, with two changes. Nothing is global: what a raylib call finds by itself,
+                the input, the clock, the window, comes from the frame, <code>f</code>. And what was a longer row of
+                arguments, or a second function ending in <code>Ex</code>, is one set of named options with defaults.
+                Each original line below stands over zimr's:
+            </p>
+
+            <pre><code class="language-zig">// raylib: Vector2 mouse = GetMousePosition();
+const mouse: Vec2 = z.getMousePosition(f.input);
+// raylib: DrawCircleV(mouse, circle_radius, circle_color);
+f.gl.circle(mouse, s.circle_radius, .{ .color = circle_color });
+// raylib: DrawTextEx(font, "Hello, World!", (Vector2){ cx - 90, cy - 18 }, 32, 0, WHITE);
+f.gl.text(.{ cx - 90, cy - 18 }, "Hello, World!", .{ .size = 32, .color = white, .font = &amp;s.font });
+// raylib: float dt = GetFrameTime();
+const dt: f32 = f.time.delta_time;
+// raylib: bool jump = IsKeyPressed(KEY_SPACE);
+wishes.jump = z.isKeyPressed(f.input, .space);
+
+// ImGui: ImGui::SameLine();
+u.sameLine(.{});
+// ImGui: if (ImGui::Button("Reset")) { counter = 0; }
+if (u.button("Reset", .{})) {
+    s.counter = 0;
+}
+// ImGui: ImGui::Text("Counter: %d", counter);
+u.text("Counter: {d}", .{s.counter});
+// ImGui: ImGui::Checkbox("Show advanced", &amp;show_advanced);
+_ = u.checkbox("Show advanced", &amp;s.show_advanced);
+// ImGui: ImGui::SliderFloat("Volume (slider)", &amp;volume, 0, 1, "%.2f");
+_ = u.slider("Volume (slider)", &amp;s.volume, .{ .max = 1, .fmt = "{d:.2}" });</code></pre>
 
             <h2 id="graphics">Graphics</h2>
             <p class="tut"><a href="tutorial.html">Graphics from scratch</a> &mdash; from a first triangle to reading a raymarched shader, for a reader new to GPUs.</p>
@@ -365,40 +461,17 @@ const lighting: f32 = @min(ambient_floor + quantized, 1.0);</code></pre>
             <h3 id="fractals">Fractals</h3>
 
             <p>
-                A fragment shader in Zig: one escape-time loop, its <code>t</code> sliding the picture from the
-                Mandelbrot set to a Julia set. Nothing in the tree is written in a shading language.
+                The Mandelbrot set starts every pixel at zero and shifts it by its own place; a Julia set starts it at
+                its place and shifts every pixel alike. The loop is <a href="#mandelbrot">the one above</a>, so sliding between
+                the two takes two lines before it:
             </p>
 
             <pre><code class="language-zig">var z: Complex = pixel_complex * t_vec;
-const c: Complex = pixel_complex * one_minus_t + julia_c * t_vec;
-...
-while (i &lt; 1024) : (i +%= 1) {
-    if (_f32(i) &gt;= io_in.u.max_iter) {
-        break;
-    }
-    if (cnorm2(z) &gt; 128.0) {
-        ...
-        escaped = 1;
-        break;
-    }
-    z = cmandelbrotStep(z, c);
-    n += 1.0;
-}</code></pre>
+const c: Complex = pixel_complex * one_minus_t + julia_c * t_vec;</code></pre>
 
             <figure class="demo-embed" data-demo="mandel_julia/">
                 <iframe title="mandel_julia - a shader morphing between the Mandelbrot and Julia sets"></iframe>
                 <figcaption>Live: the Mandelbrot set turning into a Julia set and back. <a href="mandel_julia/">open &#8599;</a> &middot; <a href="index.html#mandel_julia">code</a></figcaption>
-            </figure>
-
-            <p>
-                A second Mandelbrot shader runs on all three machines at once: the CPU's software rasterizer left of
-                the line, the GPU right of it, and in the corner a picture the compiler made. The two halves share
-                one view, so a drag or a pinch moves both:
-            </p>
-
-            <figure class="demo-embed" data-demo="mandel_sidebyside/">
-                <iframe title="mandel_sidebyside - one Mandelbrot shader on the CPU, on the GPU and at compile time"></iframe>
-                <figcaption>Live: drag to pan, scroll or pinch to zoom; the line follows the pointer. <a href="mandel_sidebyside/">open &#8599;</a> &middot; <a href="index.html#mandel_sidebyside">code</a></figcaption>
             </figure>
 
             <h3 id="raytracer">A path tracer</h3>
@@ -587,6 +660,29 @@ p3.step(&amp;s.world3d, fixed_dt) catch assertUnreachable(@src(), "OOM", .{});</
             <figure class="demo-embed" data-demo="physics_sidebyside/">
                 <iframe title="physics_sidebyside - the same falling boxes in the 2D and the 3D engine"></iframe>
                 <figcaption>Live: Box2D's port on the left, Jolt's on the right. <a href="physics_sidebyside/">open &#8599;</a> &middot; <a href="index.html#physics_sidebyside">code</a></figcaption>
+            </figure>
+
+            <h3 id="playground">A world to walk in</h3>
+
+            <p>
+                Jolt's port again, from inside: walk among falling cubes, jump on them, pick them up, stack them, throw
+                them. You are a capsule swept through the world, Jolt's character controller. A cube in your hand stays
+                a body like the others: at each step the hand sets the speed that would bring it to its place in front
+                of you, held to a limit, and the solver does the rest. So it knocks against the floor and the other
+                cubes, where a cube simply placed there would pass through them.
+            </p>
+
+            <pre><code class="language-zig">// The player's own velocity comes on top, or a body carried at a run would trail behind.
+const wanted_velocity: Vec = atMost(to_place * splat(carry_stiffness), carry_speed) + carrier_velocity;
+const velocity: Vec = world.getLinearVelocity(index);
+const velocity_change: Vec = atMost(wanted_velocity - velocity, carry_acceleration * step_time);
+// The world's step adds gravity to what is set here. Taken off beforehand, it does not make the body sag.
+const against_gravity: Vec = world.gravity * splat(-step_time);
+try world.setLinearVelocity(world.allocator, held.body, velocity + velocity_change + against_gravity);</code></pre>
+
+            <figure class="demo-embed" data-demo="fps_playground/">
+                <iframe title="fps_playground - walk, jump, grab, stack and throw"></iframe>
+                <figcaption>Live: a click goes fullscreen and aims with the mouse, Escape gives both back; WASD walks, Space jumps, the left button grabs, then, held and let go, throws. On a phone, go fullscreen and use two thumbs. <a href="fps_playground/">open &#8599;</a> &middot; <a href="index.html#fps_playground">code</a></figcaption>
             </figure>
 
             <h3 id="testbeds">Each engine's own demos</h3>
@@ -881,6 +977,273 @@ switch (after) {
                 <figcaption>Live: a fight, then a life puzzle, then a kill. <a href="go_puzzles_hero/">open &#8599;</a> &middot; <a href="index.html#go_puzzles_hero">code</a></figcaption>
             </figure>
 
+            <h2 id="underneath">Under the hood</h2>
+
+            <p>
+                What the rest stands on, all of it Zig in the same repository.
+            </p>
+
+            <h3 id="ports">What was ported</h3>
+
+            <table>
+                <tr><th>the original</th><th>here</th><th>held to</th></tr>
+                <tr><td>raylib</td><td><code>shapes2d</code>, <code>text2d</code>, <code>image</code>, <code>draw3d</code>, <code>runtime</code><br />29,400 lines</td><td>some fifty of its own examples, ported too</td></tr>
+                <tr><td>raylib's software renderer</td><td><code>raster</code><br />7,300 lines</td><td>the GPU's picture, beside it</td></tr>
+                <tr><td>Dear ImGui</td><td><code>ui</code><br />46,000 lines</td><td>709 tests, some of whole windows, drawn to a picture and compared pixel by pixel</td></tr>
+                <tr><td>ImPlot, ImPlot3D</td><td><code>plot</code>, <code>plot_ui</code>, <code>plot3d</code><br />9,400 lines</td><td>tests of its axes, ticks and cameras</td></tr>
+                <tr><td>Box2D 3.1</td><td><code>zimrphysics2d</code><br />14,600 lines</td><td>its 137 sample scenes</td></tr>
+                <tr><td>Jolt</td><td><code>zimrphysics</code><br />18,600 lines</td><td>small worlds whose outcome is known: rest heights, bounces, energy kept</td></tr>
+                <tr><td>MuJoCo</td><td><code>robot</code>, <code>mjcf</code>, <code>robot_mjcf</code><br />42,100 lines</td><td>numbers recorded from MuJoCo itself, on eleven models</td></tr>
+                <tr><td>MuJoCo Warp</td><td><code>robotgpu</code><br />18,100 lines</td><td>the same kernels on the CPU</td></tr>
+                <tr><td>Embree</td><td><code>bvtree</code>, <code>rt_kernels</code><br />12,100 lines</td><td>the CPU's pixels against the GPU's</td></tr>
+                <tr><td>spirv-opt</td><td><code>spirvopt</code><br />51,600 lines</td><td>aims at its output, byte for byte</td></tr>
+                <tr><td>stb_truetype, stb_image's JPEG</td><td><code>codecs</code>, in part<br />21,800 lines</td><td>for its own Vorbis decoder, stb_vorbis, frame by frame</td></tr>
+                <tr><td>in the style of numpy, pandas, PyTorch</td><td><code>zimrnum</code>, <code>zimrrl</code><br />48,100 lines</td><td>numpy's results, in places; the GPU's against the CPU's</td></tr>
+            </table>
+
+            <h3 id="pipeline">How Zig becomes a web page</h3>
+
+            <p>
+                A browser takes WebAssembly, WGSL and JavaScript. Zig compiles to the first; three tools of zimr's own
+                make the other two. <code>spirvopt</code>, run on every compute kernel, is Khronos's SPIR-V optimizer
+                ported: 51,600 lines in one file, aiming at the original's output byte for byte. <code>spv2wgsl</code>
+                turns SPIR-V, where control flow is a graph of jumps, back into the <code>if</code>s and loops that WGSL
+                wants. <code>c2js</code> turns the C that Zig can write into JavaScript.
+            </p>
+
+            <figure class="demo-embed">
+                <svg viewBox="0 0 480 382" width="100%" style="max-width:600px" role="img" font-size="14" aria-label="Three roads from Zig to a web page. The app and the engine: compiled by Zig to WebAssembly. Shaders and compute kernels: compiled by Zig to SPIR-V, the kernels made smaller by spirvopt, then translated to WGSL by spv2wgsl. The browser's side, bridge.zig: compiled by Zig to C, then turned into JavaScript by c2js. All three meet in one web page, drawing through WebGPU.">
+                    <g fill="none" stroke="currentColor" stroke-opacity="0.5"><path d="M80 58V106M76 100l4 6 4-6"/><path d="M240 58V106M236 100l4 6 4-6"/><path d="M400 58V106M396 100l4 6 4-6"/><path d="M240 140V184M236 178l4 6 4-6"/><path d="M240 218V262M236 256l4 6 4-6"/><path d="M400 140V262M396 256l4 6 4-6"/><path d="M80 140V336M76 330l4 6 4-6"/><path d="M240 296V336M236 330l4 6 4-6"/><path d="M400 296V336M396 330l4 6 4-6"/></g>
+                    <rect x="6" y="10" width="148" height="48" rx="3" fill="var(--panel)" stroke="var(--tok-num)" stroke-width="1"/>
+                    <text x="80" y="30" fill="currentColor" text-anchor="middle">app, engine</text>
+                    <text x="80" y="48" fill="var(--dim)" text-anchor="middle">.zig</text>
+                    <rect x="166" y="10" width="148" height="48" rx="3" fill="var(--panel)" stroke="var(--tok-num)" stroke-width="1"/>
+                    <text x="240" y="30" fill="currentColor" text-anchor="middle">shaders, kernels</text>
+                    <text x="240" y="48" fill="var(--dim)" text-anchor="middle">.zig</text>
+                    <rect x="326" y="10" width="148" height="48" rx="3" fill="var(--panel)" stroke="var(--tok-num)" stroke-width="1"/>
+                    <text x="400" y="30" fill="currentColor" text-anchor="middle">browser side</text>
+                    <text x="400" y="48" fill="var(--dim)" text-anchor="middle">bridge.zig</text>
+                    <rect x="6" y="106" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="80" y="128" fill="currentColor" text-anchor="middle">WebAssembly</text>
+                    <rect x="166" y="106" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="240" y="128" fill="currentColor" text-anchor="middle">SPIR-V</text>
+                    <rect x="326" y="106" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="400" y="128" fill="currentColor" text-anchor="middle">C</text>
+                    <rect x="166" y="184" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="240" y="206" fill="currentColor" text-anchor="middle">smaller SPIR-V</text>
+                    <rect x="166" y="262" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="240" y="284" fill="currentColor" text-anchor="middle">WGSL</text>
+                    <rect x="326" y="262" width="148" height="34" rx="3" fill="var(--panel)" stroke="var(--rule)" stroke-width="1"/>
+                    <text x="400" y="284" fill="currentColor" text-anchor="middle">JavaScript</text>
+                    <text x="89" y="86" fill="var(--link)" text-anchor="start">zig</text>
+                    <text x="249" y="86" fill="var(--link)" text-anchor="start">zig</text>
+                    <text x="409" y="86" fill="var(--link)" text-anchor="start">zig</text>
+                    <text x="249" y="166" fill="var(--link)" text-anchor="start">spirvopt</text>
+                    <text x="249" y="244" fill="var(--link)" text-anchor="start">spv2wgsl</text>
+                    <text x="409" y="205" fill="var(--link)" text-anchor="start">c2js</text>
+                    <rect x="6" y="336" width="468" height="40" rx="3" fill="var(--panel)" stroke="var(--tok-str)" stroke-width="1"/>
+                    <text x="240" y="361" fill="currentColor" text-anchor="middle">one web page, drawing through WebGPU</text>
+                </svg>
+                <figcaption>In cyan, the tools. A Windows or Linux program takes a shorter road: machine code, its SPIR-V inside for Vulkan.</figcaption>
+            </figure>
+
+            <p>
+                One function, taken down two of those roads: <code>escape</code>, which <a href="#workers">four machines
+                run</a> further down. The build wrote both of these while it made this page. They are for machines to
+                read, which is why they are folded.
+            </p>
+
+            <details><summary>its WGSL, by spv2wgsl: the loop rebuilt from SPIR-V's jumps</summary>
+<!--docfmt:made-wgsl-->
+            </details>
+            <details><summary>its JavaScript, by c2js: every jump a case of one switch</summary>
+<!--docfmt:made-js-->
+            </details>
+
+            <p>
+                This page's own script is made that way. The function below started the demos you scrolled past: Zig,
+                holding the browser's objects by number, run as JavaScript.
+            </p>
+
+            <pre><code class="language-zig">/// Starts `demo`'s app: a new frame running the box's `data-demo` page takes the place of its empty one.
+fn startDemo(demo: *Demo) void {
+    const old_frame: Handle = frameOf(demo.*);
+    const new_frame: Handle = frameLike(old_frame);
+    setProperty(new_frame, "allow", string("autoplay; fullscreen"));
+    setProperty(new_frame, "src", call1(demo.box, "getAttribute", string("data-demo")));
+    callVoid1(old_frame, "replaceWith", new_frame);
+    demo.is_running = true;
+}</code></pre>
+
+            <h3 id="math">One math library</h3>
+
+            <p>
+                <code>zimrmath</code> compiles for the CPU, for the GPU and for the compiler itself, which is why one
+                shader can run on all three. Vectors, matrices, quaternions, complex numbers, colours, springs, FFTs - and
+                one name for each thing. GLSL says <code>mix</code> where HLSL says <code>lerp</code>; here it is
+                <code>lerp</code>, and <code>mix</code> exists only to say so to whoever looks for it. An angle's unit is
+                in the name as well: there is no plain <code>sin</code>, only <code>sinRad</code> and <code>sinTurns</code>.
+            </p>
+
+            <pre><code class="language-zig">pub fn rotate(q: Quat, v: Vec) Vec {
+    const w: Vec = splat(q[3]);
+    const axis: Vec = dirFromArr3(q);
+    const uv: Vec = cross(axis, v);
+    return v + ((uv * w) + cross(axis, uv)) * splat(2.0);
+}
+...
+/// GLSL/WGSL's `mix` - the spelling zimr does NOT use. USE `zm.lerp`.
+/// zimr already had `lerp` (vector-generic, scalar factor), which IS this
+/// operation; a second spelling would be pure noise.
+...
+fn mix() void {} // lint:off unused-global: reference-pinned discoverability stub</code></pre>
+
+            <h3 id="linter">A linter with reasons</h3>
+
+            <p>
+                <code>zimrlint</code> holds every file to 62 rules the compiler has no opinion on: a type written on every
+                local, braces on every branch, no mutable globals, no two files that import each other, nothing in a
+                shader that a GPU lacks. A finding fails the build as a compile error would, <code>zig build
+                lint-fix</code> repairs what a machine can and prints the diff, and every rule carries its reason:
+            </p>
+
+            <pre><code class="language-zig">.tag = "turn-in-radian-call",
+.title = "turn-in-radian-call - a pi or tau inside a trig argument means you wanted turns",
+.body =
+\\`sinRad(x * tau)` multiplies a turn count by tau so that a radian
+\\function will take it - and every fast trig implementation divides
+\\it straight back out. The multiply and the divide cancel, and both
+\\lose bits: measured at f32, `sin(tau*x)` at x = 100_000.25 turns is
+\\off by 2.76e-4 where `sinTurns(x)` is EXACT, and over 2000 whole
+\\turns at f64 the radian route drifts to 1.38e-12 where turns return
+\\exactly zero.
+...</code></pre>
+
+            <h3 id="entities">Entities</h3>
+
+            <p>
+                An entity is a number, its components are plain structs, and entities with the same components lie side by
+                side in memory. A system is a function, and its parameters are its query: <code>forEach</code> reads
+                their types and calls it for every entity that has them all. The 2D physics engine is built on the same
+                module.
+            </p>
+
+            <pre><code class="language-zig">fn advanceOrbit(ctx: struct { dt: f32 }, o: *Orbit) void {
+    o.theta += o.omega * ctx.dt;
+}
+...
+fn destroyExpired(
+    cb: *ecs.CmdBuf,
+    e: ecs.Entity,
+    l: *const Lifetime,
+) void {
+    if (l.remaining &lt;= 0) {
+        e.destroy(cb);
+    }
+}
+...
+s.es.forEach(advanceOrbit, .{ .dt = dt });
+...
+s.es.forEach(integrateShip, .{ .dt = dt });
+...
+s.es.forEach(destroyExpired, &amp;s.cb);</code></pre>
+
+            <p>
+                A ship can be destroyed inside the loop that visits it: the command buffer keeps the order for the end of
+                the frame.
+            </p>
+
+            <figure class="demo-embed" data-demo="ecs_solar_system/">
+                <iframe title="ecs_solar_system - planets, moons and ships in an entity store"></iframe>
+                <figcaption>Live: planets around a sun, moons around planets, and ships that last five seconds. <a href="ecs_solar_system/">open &#8599;</a> &middot; <a href="index.html#ecs_solar_system">code</a></figcaption>
+            </figure>
+
+            <h3 id="workers">Web Workers, in Zig too</h3>
+
+            <p>
+                A browser runs a page on one thread, and work that takes a quarter of a second there is a page frozen for
+                a quarter of a second. zimr's jobs move it to a Web Worker, or to a thread in a native program: a job is
+                a plain function of bytes. The work is not done sooner, it is done elsewhere, and no frame waits for it.
+                Below, one function runs four ways: by the compiler, into a table baked into the program; on the main
+                thread; on a worker; and on the GPU, as a compute kernel. The last three are one call.
+            </p>
+
+            <pre><code class="language-zig">pub fn escape(cx: f32, cy: f32, max: u32) u32 {
+    var x: f32 = 0.0;
+    var y: f32 = 0.0;
+    var i: u32 = 0;
+    while (i &lt; max and x * x + y * y &lt; 4.0) : (i += 1) {
+        const t: f32 = x * x - y * y + cx;
+        y = 2.0 * x * y + cy;
+        x = t;
+    }
+    return i;
+}
+...
+const it: u32 = escape(u, v, 40); // &lt;-- THE SAME FUNCTION, at compile time
+...
+p.run("mandel", fk.pixels); // &lt;-- cpu | worker | gpu</code></pre>
+
+            <figure class="demo-embed" data-demo="four_ways/">
+                <iframe title="four_ways - one escape function at compile time, on the CPU, on a worker and on the GPU"></iframe>
+                <figcaption>Live: run each machine and watch the frame gaps. <a href="four_ways/">open &#8599;</a> &middot; <a href="index.html#four_ways">code</a></figcaption>
+            </figure>
+
+            <h3 id="toolbox">The rest of the box</h3>
+
+            <ul class="tut-index">
+                <li><code>z.profiler</code> &mdash; two lines at the top of a function time it. The panel draws the longest frame of the last two seconds as a flame graph: the hitch, not the average (<a href="index.html#profiler_flamegraph">demo</a>)</li>
+                <li><code>z.codecs</code> &mdash; files, by zimr's own code. PNG, JPEG, WAV and BVH, read and written; GIF, Ogg Vorbis, TrueType, glTF, OBJ, STL, FBX and XML, read; and the robots' URDF and MJCF (<a href="index.html#mocap_viewer">demo</a>: drop a BVH or an FBX on it)</li>
+                <li><code>z.net</code> &mdash; a few friends in one room, browser to browser over WebRTC. A small server, Zig too, introduces them, and carries the game only for those who cannot reach each other (<a href="index.html#net_cursors">demo</a>, with that server running)</li>
+                <li><code>z.serialize</code> &mdash; a plain struct to bytes and back, an old save still read after a field is added (<a href="index.html#state_persistence">demo</a>)</li>
+                <li><code>zig build &lt;app&gt;-headless</code> &mdash; any app with no window, its input read from a script and its frames saved as pictures. The gallery's thumbnails are taken this way</li>
+            </ul>
+
+            <h3 id="checks">How it is checked</h3>
+
+            <p>
+                Most of this code was written by an AI, as the top of the page says, so nothing is taken on trust. The
+                <a href="#ports">table of ports</a> says what each is held to. The rest:
+            </p>
+            <ul>
+                <li>A GPU kernel is compared with its CPU twin, on the same data. The <a href="#embree">ray tracer</a> prints the verdict on its panel as it runs.</li>
+                <li>Every graphics shader's WGSL is kept, so a change to the translator shows which shaders it changes.</li>
+                <li>Every example but one, which needs a browser, is run with no window under Vulkan's validation layer. One message from the layer, or one leaked allocation, fails it.</li>
+                <li>Every line of the code blocks on this page is looked up in its source, and one that is no longer there fails the build.</li>
+            </ul>
+
+            <h3 id="made">How it is made</h3>
+
+            <p>
+                Several AI sessions work at once, each under a name and on a branch of its own. One of them leads. They
+                share a board, a file where each writes what it is editing, what it has merged, and who holds the GPU.
+                Anything large starts as a plan: what exists, the ways it could be done, the open questions, put to Simon
+                one at a time, then a journal of what was tried and what was measured. At night the laptop trains the
+                robots, and the morning starts with reading how the run went. The plans and the journals are in the
+                repository, in <code>src/notes</code>, wrong turns included.
+            </p>
+
+            <h3 id="map">The map</h3>
+
+            <p>
+                zimr's source, drawn by zimr: some 150 modules of <code>src/</code>, each as large as its code and set
+                above what it imports. There is always an above, since no two files may import each other. The colours go
+                from the foundations, in blue, to what is built on everything else, in red. Point at a module: what it
+                imports turns blue, what imports it orange. Try <code>zimrmath</code>, near the bottom, which two modules
+                in three import, or <code>zimr</code>, near the top, the one an app imports.
+            </p>
+
+            <figure class="demo-embed" data-demo="import_map/">
+                <iframe title="import_map - zimr's source as a map to explore"></iframe>
+                <figcaption>Live: point at a module, or tap it; drag to pan, scroll or pinch to zoom, and the large boxes list what they hold. On a phone, go fullscreen. <a href="import_map/">open &#8599;</a> &middot; <a href="index.html#import_map">code</a></figcaption>
+            </figure>
+
+            <p>
+                The build also draws it <a href="dag.png">in layers, as one large picture</a>, with no GPU, through one
+                more of the <a href="#sink">sinks</a> above. The <a href="files.html">file atlas</a> describes every
+                file.
+            </p>
+
             <h2 id="launcher">Every flagship, one page</h2>
 
             <p>
@@ -947,10 +1310,22 @@ switch (after) {
             <p>
                 Zig moves fast, so one monorepo moves to each new Zig at once. The toolchain is pinned to one build,
                 <code>0.18.0-dev.1829+2d368e17e</code> (the <code>minimum_zig_version</code> in
-                <code>build.zig.zon</code>); other versions are not expected to work. For calibration, on Dec 20 2026:
-                about 589,000 lines of Zig in <code>src/</code>, 184,000 in 342 examples and 140,000 in
-                <code>tools/</code>, with some 4,500 <code>test</code> blocks.
+                <code>build.zig.zon</code>); other versions are not expected to work. For calibration, on Dec 21 2026:
+                about 614,000 lines of Zig in <code>src/</code>, 190,000 in 347 examples and 145,000 in
+                <code>tools/</code>, with some 4,600 <code>test</code> blocks. To a reader, hello world is a download of
+                0.2 MB of WebAssembly and 0.15 MB of JavaScript, the JavaScript once for all the demos. As one file to
+                send, it is 3.4 MB.
             </p>
+
+            <h3 id="notyet">What does not work yet</h3>
+            <ul>
+                <li>There is no iPhone or Mac app, and nothing for consoles. A browser runs the demos there: Chrome 113, Safari 26 or Firefox 141, or later.</li>
+                <li>Safari on iPhone gives a page no fullscreen. There, "open" under a demo gives it a page of its own.</li>
+                <li>Multiplayer needs its small server started by hand; no public one runs.</li>
+                <li><code>robot_3d</code>, the KUKA arm, is broken in optimized builds.</li>
+                <li>The learned characters still fall.</li>
+                <li>The API changes without notice, with the code and with Zig.</li>
+            </ul>
 
             <h2 id="build">Building zimr, and a project of your own</h2>
 

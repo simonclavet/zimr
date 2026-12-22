@@ -17,6 +17,9 @@
 //!     device, its audio.
 //!   - Starting one more when the most are running stops the running demo out of view that came into view least
 //!     recently (`demoToStop`). A demo in view is never stopped for another; the newcomer waits for room.
+//!   - Each caption gains a "fullscreen" link that takes its box's frame fullscreen, where the browser can (Safari on
+//!     iPhone cannot: there the caption keeps its "open" alone). In a box, a demo's page therefore hides the button it
+//!     has for that, which covers a corner of the picture, and its log (`boxed_page_style`).
 //!
 //! Without JavaScript the boxes stay empty, and each box's caption still links its demo's own page.
 //!
@@ -61,12 +64,22 @@ extern fn js_call2(
     first_argument: Handle,
     second_argument: Handle,
 ) Handle;
+/// `object[name]()` with its result dropped.
+extern fn js_call0v(object: Handle, name_pointer: [*]const u8, name_length: u32) void;
 /// `js_call1` with its result dropped, so that no handle is made for it.
 extern fn js_call1v(
     object: Handle,
     name_pointer: [*]const u8,
     name_length: u32,
     first_argument: Handle,
+) void;
+/// `js_call2` with its result dropped.
+extern fn js_call2v(
+    object: Handle,
+    name_pointer: [*]const u8,
+    name_length: u32,
+    first_argument: Handle,
+    second_argument: Handle,
 ) void;
 extern fn js_new2(
     constructor: Handle,
@@ -78,6 +91,10 @@ extern fn js_str(text_pointer: [*]const u8, text_length: u32) Handle;
 extern fn js_num(number: f64) Handle;
 extern fn js_to_num(value: Handle) f64;
 extern fn js_strict_eq(first: Handle, second: Handle) u32;
+/// Whether the value is null or undefined.
+extern fn js_is_null(value: Handle) u32;
+/// Whether the value counts as true.
+extern fn js_truthy(value: Handle) u32;
 /// A JavaScript function calling the Zig function `function`: its arguments arrive as handles, freed after the call.
 extern fn js_func(function: *const anyopaque) Handle;
 extern fn js_mark() Handle;
@@ -125,6 +142,16 @@ fn callVoid1(object: Handle, comptime name: []const u8, argument: Handle) void {
     js_call1v(object, name.ptr, name.len, argument);
 }
 
+/// `object.name(first, second)`, for a result that is not wanted.
+fn callVoid2(
+    object: Handle,
+    comptime name: []const u8,
+    first: Handle,
+    second: Handle,
+) void {
+    js_call2v(object, name.ptr, name.len, first, second);
+}
+
 // ---- The demos and which one makes room ----
 
 /// The most boxes a page may hold; the landing page has about fifteen.
@@ -142,6 +169,11 @@ const in_view_margin: []const u8 = "-25% 0px";
 
 /// Where a box is near: the screen and a screen's height above and below it. Past it, a box is far away.
 const near_margin: []const u8 = "100% 0px";
+
+/// What a demo's page hides when it runs in a box: its fullscreen button - the caption has a link for that - and the
+/// strip of log lines it shows at its bottom, a `<pre>` known by its place in the stack. An error's panel still shows.
+/// (Both are the page's that `tools/c2js.zig` writes around every app.)
+const boxed_page_style: []const u8 = "#fsbtn, pre[style*='99997'] { display: none !important; }";
 
 /// One box of the page, and its demo.
 const Demo = struct {
@@ -197,8 +229,10 @@ const Loader = struct {
     view_clock: u32 = 0,
     global: Handle = 0,
     document: Handle = 0,
-    /// `onSettled` as a JavaScript function, made once.
+    /// `onSettled`, `onFrameLoaded` and `onFullscreenClicked` as JavaScript functions, made once.
     settled_callback: Handle = 0,
+    frame_loaded_callback: Handle = 0,
+    fullscreen_clicked_callback: Handle = 0,
     /// The id of the pending settle timer (`setTimeout`), or 0 when none is pending.
     settle_timer: f64 = 0,
 };
@@ -230,6 +264,7 @@ fn startDemo(demo: *Demo) void {
     const new_frame: Handle = frameLike(old_frame);
     setProperty(new_frame, "allow", string("autoplay; fullscreen"));
     setProperty(new_frame, "src", call1(demo.box, "getAttribute", string("data-demo")));
+    callVoid2(new_frame, "addEventListener", string("load"), loader.frame_loaded_callback);
     callVoid1(old_frame, "replaceWith", new_frame);
     demo.is_running = true;
 }
@@ -241,11 +276,11 @@ fn stopDemo(demo: *Demo) void {
     demo.is_running = false;
 }
 
-/// The demo whose box an observer's entry is about. Only the boxes are observed, so every entry is about one.
-fn demoOfEntry(entry: Handle) *Demo {
-    const target: Handle = property(entry, "target");
+/// The demo whose box is `box`. Only the boxes are observed, and only their captions gain a link, so it is always one
+/// of them.
+fn demoOfBox(box: Handle) *Demo {
     for (loader.demos[0..loader.demo_count]) |*demo| {
-        const is_its_box: bool = js_strict_eq(demo.box, target) != 0;
+        const is_its_box: bool = js_strict_eq(demo.box, box) != 0;
         if (is_its_box) {
             return demo;
         }
@@ -253,29 +288,74 @@ fn demoOfEntry(entry: Handle) *Demo {
     unreachable;
 }
 
-/// Once the page has held still: starts the demo of every box in view not running yet. When the most are running, it
-/// stops the one out of view seen least recently first; when every running demo is in view, the box waits.
+/// A demo's page has loaded in its box: it hides what it shows for itself alone (`boxed_page_style`). The page comes
+/// from this one's site, so its document is within reach.
+fn onFrameLoaded(event: Handle) void {
+    const mark: Handle = js_mark();
+    defer js_reset(mark);
+    const frame_document: Handle = property(property(event, "target"), "contentDocument");
+    const is_out_of_reach: bool = js_is_null(frame_document) != 0;
+    if (is_out_of_reach) {
+        return;
+    }
+    const style: Handle = call1(frame_document, "createElement", string("style"));
+    setProperty(style, "textContent", string(boxed_page_style));
+    callVoid1(property(frame_document, "documentElement"), "appendChild", style);
+}
+
+/// Makes sure `demo` runs, stopping the running demo out of view seen least recently when the most are running. False
+/// when every running demo is in view: a demo in view is never stopped for another.
+fn startWithRoom(demo: *Demo) bool {
+    if (demo.is_running) {
+        return true;
+    }
+    const demos: []Demo = loader.demos[0..loader.demo_count];
+    const has_room: bool = runningCount(demos) < loader.most_running;
+    if (!has_room) {
+        const stop_index: usize = demoToStop(demos) orelse return false;
+        stopDemo(&demos[stop_index]);
+    }
+    startDemo(demo);
+    return true;
+}
+
+/// Once the page has held still: starts the demo of every box in view not running yet, the ones there is no room for
+/// left waiting (`startWithRoom`).
 fn onSettled() void {
     const mark: Handle = js_mark();
     defer js_reset(mark);
     loader.settle_timer = 0;
-    const demos: []Demo = loader.demos[0..loader.demo_count];
-    for (demos) |*demo| {
-        const should_start: bool = demo.is_in_view and !demo.is_running;
-        if (!should_start) {
-            continue;
+    for (loader.demos[0..loader.demo_count]) |*demo| {
+        if (demo.is_in_view) {
+            _ = startWithRoom(demo);
         }
-        const has_room: bool = runningCount(demos) < loader.most_running;
-        if (!has_room) {
-            const stop_index: ?usize = demoToStop(demos);
-            const every_running_demo_is_in_view: bool = stop_index == null;
-            if (every_running_demo_is_in_view) {
-                continue;
-            }
-            stopDemo(&demos[stop_index.?]);
-        }
-        startDemo(demo);
     }
+}
+
+/// A click on a caption's "fullscreen": the box's frame goes fullscreen, its demo started first if it was not running,
+/// and takes the keyboard. With no room for it, the link does what a link does: it opens the demo's own page.
+fn onFullscreenClicked(event: Handle) void {
+    const mark: Handle = js_mark();
+    defer js_reset(mark);
+    const box: Handle = call1(property(event, "currentTarget"), "closest", string("figure"));
+    const demo: *Demo = demoOfBox(box);
+    if (!startWithRoom(demo)) {
+        return;
+    }
+    js_call0v(event, "preventDefault", "preventDefault".len);
+    const frame: Handle = frameOf(demo.*);
+    js_call0v(frame, "requestFullscreen", "requestFullscreen".len);
+    js_call0v(frame, "focus", "focus".len);
+}
+
+/// Adds "fullscreen" to the caption of `demo`'s box, before its first link to a page of its own, its "open".
+fn addFullscreenLink(demo: Demo) void {
+    const open_link: Handle = call1(demo.box, "querySelector", string("figcaption a[href$='/']"));
+    const link: Handle = call1(loader.document, "createElement", string("a"));
+    setProperty(link, "href", property(open_link, "href"));
+    setProperty(link, "textContent", string("fullscreen"));
+    callVoid2(link, "addEventListener", string("click"), loader.fullscreen_clicked_callback);
+    callVoid2(open_link, "before", link, string(" \u{b7} "));
 }
 
 /// Has `onSettled` run once the page has held still for `settle_milliseconds` from now - in place of a run already
@@ -303,7 +383,7 @@ fn onViewChanged(entries: Handle) void {
     var entry_index: u32 = 0;
     while (entry_index < entry_count) : (entry_index += 1) {
         const entry: Handle = js_get_index(entries, entry_index);
-        const demo: *Demo = demoOfEntry(entry);
+        const demo: *Demo = demoOfBox(property(entry, "target"));
         const is_in_view: bool = numberProperty(entry, "isIntersecting") != 0;
         const came_into_view: bool = is_in_view and !demo.is_in_view;
         if (came_into_view) {
@@ -325,7 +405,7 @@ fn onNearnessChanged(entries: Handle) void {
     var entry_index: u32 = 0;
     while (entry_index < entry_count) : (entry_index += 1) {
         const entry: Handle = js_get_index(entries, entry_index);
-        const demo: *Demo = demoOfEntry(entry);
+        const demo: *Demo = demoOfBox(property(entry, "target"));
         const is_far_away: bool = numberProperty(entry, "isIntersecting") == 0;
         const should_stop: bool = is_far_away and demo.is_running;
         if (should_stop) {
@@ -354,6 +434,10 @@ fn start() callconv(.c) void {
     const has_coarse_pointer: bool = numberProperty(coarse_pointer_query, "matches") != 0;
     loader.most_running = if (has_coarse_pointer) most_running_with_finger else most_running_with_mouse;
     loader.settled_callback = js_func(&onSettled);
+    loader.frame_loaded_callback = js_func(&onFrameLoaded);
+    loader.fullscreen_clicked_callback = js_func(&onFullscreenClicked);
+    // Undefined, not false, where the browser has no such thing: read as a number, it would be no number and no zero.
+    const has_fullscreen: bool = js_truthy(property(loader.document, "fullscreenEnabled")) != 0;
 
     const boxes: Handle = call1(loader.document, "querySelectorAll", string("figure[data-demo]"));
     const box_count: u32 = js_len(boxes);
@@ -367,6 +451,9 @@ fn start() callconv(.c) void {
     const nearness_observer: Handle = observer(&onNearnessChanged, near_margin);
     for (loader.demos[0..loader.demo_count], 0..) |*demo, box_index| {
         demo.* = .{ .box = js_get_index(boxes, @intCast(box_index)) };
+        if (has_fullscreen) {
+            addFullscreenLink(demo.*);
+        }
         callVoid1(in_view_observer, "observe", demo.box);
         callVoid1(nearness_observer, "observe", demo.box);
     }

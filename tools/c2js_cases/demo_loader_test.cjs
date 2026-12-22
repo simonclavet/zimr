@@ -7,7 +7,8 @@
 // read; a box in view starts its demo once the page holds still, in a new frame titled as the box's and allowed
 // fullscreen; never more than three run with a mouse, two with a finger; room is made by stopping the running demo
 // out of view seen least recently, never one in view; a box far away stops its demo, and the room goes to a box
-// waiting in view.
+// waiting in view; each caption gains a "fullscreen" link where the browser has fullscreen, and a click on it takes the
+// box's frame fullscreen; and a demo's page, once loaded in its box, hides its own fullscreen button and its log.
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
@@ -23,17 +24,36 @@ const nearMargin = '100% 0px';
 
 // ---- The stand-in page ----
 
-// A page of `boxCount` boxes, the loader's program loaded into it and its document read.
-function loadPage(boxCount, coarsePointer) {
+// A page of `boxCount` boxes, the loader's program loaded into it and its document read. `fullscreen` is what the
+// document says of it: nothing at all where the browser has no fullscreen for pages (Safari on iPhone).
+function loadPage(boxCount, coarsePointer, fullscreen = { fullscreenEnabled: true }) {
   let nextTimerId = 1;
   const timers = new Map();
   const documentListeners = [];
   const errors = [];
   const observers = [];
-  class Frame {
+  class Element {
+    constructor() {
+      this.listeners = {};
+      this.calls = [];
+    }
+    addEventListener(type, listener) {
+      assert.strictEqual(this.listeners[type], undefined, `one ${type} listener`);
+      this.listeners[type] = listener;
+    }
+  }
+  class Frame extends Element {
     constructor(title) {
+      super();
       this.title = title;
       this.box = null;
+    }
+    requestFullscreen() {
+      assert.ok(this.box, 'a frame no box holds was asked to go fullscreen');
+      this.calls.push('requestFullscreen');
+    }
+    focus() {
+      this.calls.push('focus');
     }
     replaceWith(other) {
       assert.ok(this.box, 'a frame no box holds was replaced');
@@ -47,12 +67,18 @@ function loadPage(boxCount, coarsePointer) {
       this.demo = `demo_${index}/`;
       this.frame = new Frame(`demo ${index}`);
       this.frame.box = this;
+      // The caption's own links: the demo's page, and what the loader puts before it.
+      this.openLink = { href: `https://site/demo_${index}/`, before: (...nodes) => this.added.push(nodes) };
+      this.added = [];
     }
     getAttribute(name) {
       assert.strictEqual(name, 'data-demo');
       return this.demo;
     }
     querySelector(selector) {
+      if (selector === "figcaption a[href$='/']") {
+        return this.openLink;
+      }
       assert.strictEqual(selector, 'iframe');
       return this.frame;
     }
@@ -72,6 +98,7 @@ function loadPage(boxCount, coarsePointer) {
   const page = {
     document: {
       readyState: 'loading',
+      ...fullscreen,
       addEventListener(type, listener) {
         documentListeners.push({ type, listener });
       },
@@ -80,6 +107,9 @@ function loadPage(boxCount, coarsePointer) {
         return boxes;
       },
       createElement(tag) {
+        if (tag === 'a') {
+          return new Element();
+        }
         assert.strictEqual(tag, 'iframe');
         return new Frame(undefined);
       },
@@ -133,6 +163,22 @@ function loadPage(boxCount, coarsePointer) {
     },
     running() {
       return boxes.flatMap((box, index) => (box.frame.src ? [index] : []));
+    },
+    // A click on the "fullscreen" of box `index`'s caption: whether the link's own way was prevented.
+    clickFullscreen(index) {
+      const [link] = boxes[index].added[0];
+      let prevented = false;
+      link.closest = (selector) => {
+        assert.strictEqual(selector, 'figure');
+        return boxes[index];
+      };
+      link.listeners.click({
+        currentTarget: link,
+        preventDefault() {
+          prevented = true;
+        },
+      });
+      return prevented;
     },
   };
 }
@@ -223,6 +269,66 @@ check('two at most with a coarse pointer', () => {
   page.view([[0, true], [1, true], [2, true]]);
   page.settle();
   assert.deepStrictEqual(page.running(), [0, 1]);
+});
+
+check('each caption gains one "fullscreen" before its "open", where the browser has fullscreen', () => {
+  const page = loadPage(6, false);
+  page.boxes.forEach((box, index) => {
+    assert.strictEqual(box.added.length, 1);
+    const [link, separator] = box.added[0];
+    assert.strictEqual(link.textContent, 'fullscreen');
+    assert.strictEqual(link.href, `https://site/demo_${index}/`, 'without the loader the link would open the demo');
+    assert.strictEqual(separator, ' \u00b7 ');
+  });
+  for (const without of [{}, { fullscreenEnabled: false }]) {
+    const plain = loadPage(6, true, without);
+    assert.deepStrictEqual(plain.boxes.map((box) => box.added.length), [0, 0, 0, 0, 0, 0]);
+  }
+});
+
+check('a click on "fullscreen" takes the running frame fullscreen and gives it the keyboard', () => {
+  const page = loadPage(6, false);
+  page.view([[2, true]]);
+  page.settle();
+  const frame = page.boxes[2].frame;
+  assert.strictEqual(page.clickFullscreen(2), true);
+  assert.strictEqual(page.boxes[2].frame, frame, 'the running demo goes on, in the same frame');
+  assert.deepStrictEqual(frame.calls, ['requestFullscreen', 'focus']);
+});
+
+check('a click on "fullscreen" starts a demo that was not running, with the room the rule gives it', () => {
+  const page = loadPage(6, false);
+  page.view([[0, true], [1, true], [2, true]]);
+  page.settle();
+  page.view([[0, false], [3, true]]);
+  assert.strictEqual(page.clickFullscreen(3), true);
+  assert.deepStrictEqual(page.running(), [1, 2, 3]);
+  assert.deepStrictEqual(page.boxes[3].frame.calls, ['requestFullscreen', 'focus']);
+  // Every running demo in view: no room, so the link opens the demo's own page, as a link does.
+  assert.strictEqual(page.clickFullscreen(4), false);
+  assert.deepStrictEqual(page.running(), [1, 2, 3]);
+});
+
+check("a demo's page hides its own fullscreen button and its log once loaded in its box", () => {
+  const page = loadPage(6, false);
+  page.view([[0, true]]);
+  page.settle();
+  const frame = page.boxes[0].frame;
+  const styles = [];
+  frame.contentDocument = {
+    createElement(tag) {
+      assert.strictEqual(tag, 'style');
+      return {};
+    },
+    documentElement: { appendChild: (style) => styles.push(style.textContent) },
+  };
+  frame.listeners.load({ target: frame });
+  assert.strictEqual(styles.length, 1);
+  assert.ok(styles[0].includes('#fsbtn') && styles[0].includes('99997'), styles[0]);
+  // A page out of reach is left as it is.
+  frame.contentDocument = null;
+  frame.listeners.load({ target: frame });
+  assert.strictEqual(styles.length, 1);
 });
 
 check('more boxes than the loader holds: an error in the console, and nothing watched', () => {
