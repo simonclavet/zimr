@@ -7,7 +7,7 @@
 //!   * MM0: `FlomoDump`, the reader of the files flomo's `-dumpmm` mode writes, and the tests that read the two
 //!     fixtures in `src/tests/fixtures/motion_matching/` (its README says how each was made).
 //!   * MM1: `gaussianSmooth`, flomo's smoothing of the anchor's velocity and acceleration, and `solveLegIk`, its leg
-//!     IK, with the one change from flomo's that `idealKneePosition` explains.
+//!     IK, with three changes from flomo's, which `kneePlaneNormal`, `idealKneePosition` and `solveLegIk` explain.
 //!   * MM2: a capture read as a character (`takeWithRoles`), its anchor, its feature rows and its segment rows
 //!     (`prepareTake`), and the `Database` of prepared takes; `readDrop`, which does it all for a dropped file.
 //!   * MM3: the search, by brute force and by the ball tree (`SearchTable.search`).
@@ -346,6 +346,10 @@ pub const LegJoints = struct {
     shin: usize,
     foot: usize,
     toe: usize,
+    /// THE AXIS THE KNEE BENDS ABOUT, IN THE THIGH's OWN FRAME, read from the take's poses (`readKneeAxes`; F33): the
+    /// normal of the plane thigh and shin lie in, on the side that makes a turn about it carry the thigh ahead of the
+    /// line to the ankle - the body's right. About -x on Geno.
+    knee_axis: Vec = vec(-1, 0, 0),
 };
 
 /// ONE POSE OF A SKELETON, joint by joint, every parent before its children: the local transforms the leg IK reads
@@ -359,7 +363,7 @@ pub const SkeletonPose = struct {
 };
 
 /// WHAT THE LEG IK DID with the line from the thigh joint to the ankle: the reach its clamp allowed it at most, the
-/// reach it gave, and by how much that is short of the one wanted - how far the toe is from its target.
+/// reach it gave, and how far that leaves the toe from its target.
 pub const LegIkReach = struct {
     allowed: f32,
     given: f32,
@@ -422,22 +426,46 @@ fn directionAndLength(direction: Vec) DirectionAndLength {
 }
 
 /// Some unit direction perpendicular to the unit direction `direction`: across it from whichever of x and y it leans
-/// on less (flomo's last resort for the knee's plane).
+/// on less (flomo's last resort, for a knee's plane that does not hold the line to the ankle).
 fn anyPerpendicular(direction: Vec) Vec {
     const helper: Vec = if (@abs(direction[0]) < @abs(direction[1])) vec(1, 0, 0) else vec(0, 1, 0);
     return normalize3(cross(direction, helper));
 }
 
+/// THE PLANE A KNEE BENDS IN, by its normal: the leg's own, through thigh and shin as the pose has them, where the knee
+/// is bent; and THE KNEE's (`knee_axis`: `LegJoints.knee_axis` as the pose's thigh holds it) where the leg is too near
+/// straight, or folded, to have one. A knee is a hinge: the two planes are one but for the few degrees a captured knee
+/// gives, so that going over from one to the other as a leg straightens turns nothing round. A knee bent backward is
+/// put right by it. One bent PAST ITS FOLD, as what is left of a body's own pose can add up to (`ClosingGap`), keeps
+/// the side it is on: the leg that bends the right way to the same ankle is nearly half a turn away.
+///
+/// NOT FLOMO's (F33), which goes over to the plane of the reach and the foot's forward. A foot that points back along
+/// its leg - a body lying down, a toe pointed - has that plane AGAINST the knee's: the mix of the two passes through no
+/// plane at all, and the knee went to the other side of its leg in a single frame, at up to 67 rad/s on Geno.
+fn kneePlaneNormal(hip_to_knee: Vec, knee_to_ankle: Vec, knee_axis: Vec) Vec {
+    const own_plane: DirectionAndLength = directionAndLength(-cross(hip_to_knee, knee_to_ankle));
+    const is_bent_past_a_right_angle: bool = dot3(hip_to_knee, knee_to_ankle) < 0;
+    const is_past_its_fold: bool = is_bent_past_a_right_angle and dot3(own_plane.direction, knee_axis) < 0;
+    const axis: Vec = if (is_past_its_fold) -knee_axis else knee_axis;
+    const bones_multiplied: f32 = length3(hip_to_knee) * length3(knee_to_ankle);
+    const sine_of_the_bend: f32 = own_plane.length / @max(bones_multiplied, 1.0e-12);
+    // the leg's own plane alone from about 20 degrees of bend, and up to as near the fold
+    const sine_with_a_plane: f32 = 0.35;
+    const share_by_the_bend: f32 = clamp01(sine_of_the_bend / sine_with_a_plane);
+    // and within 60 degrees of the knee's, no captured knee being near that: less beyond, none against it
+    const share_by_the_side: f32 = clamp01(2 * dot3(own_plane.direction, axis));
+    return normalize3(lerp(axis, own_plane.direction, share_by_the_bend * share_by_the_side));
+}
+
 /// THE KNEE WHERE IT SHOULD BE (flomo's `CalculateIdealKneePos`), from the thigh joint, in the hips' frame: the
 /// thigh's length along the line to the ankle's target, turned off that line by the law of cosines' angle at the hip
-/// - cos a = (thigh^2 + reach^2 - shin^2) / (2 thigh reach) - about the normal of the plane the knee bends in. That
-/// plane is the animation's own (thigh and shin, as they are now), blended near its degenerate end into the plane of
-/// the reach and the foot's forward, then the plane of the reach and the knee, before an arbitrary one.
+/// - cos a = (thigh^2 + reach^2 - shin^2) / (2 thigh reach) - about the normal of the plane the knee bends in
+/// (`kneePlaneNormal`).
 fn idealKneePosition(
     hip_to_target: Vec,
     hip_to_knee: Vec,
     knee_to_ankle: Vec,
-    ankle_to_toe: Vec,
+    knee_axis: Vec,
     thigh_length: f32,
     shin_length: f32,
 ) Vec {
@@ -449,39 +477,15 @@ fn idealKneePosition(
     const cos_angle_at_hip: f32 = (thigh_length * thigh_length + reach.length * reach.length -
         shin_length * shin_length) / (2 * thigh_length * reach.length);
     const angle_at_hip: f32 = acosRad(clamp(cos_angle_at_hip, -1, 1));
-    // the planes, strongest first: each normal and its length (how far from degenerate it is)
-    const animation_plane: DirectionAndLength = directionAndLength(-cross(hip_to_knee, knee_to_ankle));
-    const foot_forward: Vec = directionAndLength(ankle_to_toe).direction;
-    const foot_plane: DirectionAndLength = directionAndLength(cross(hip_to_target, foot_forward));
-    const knee_plane: DirectionAndLength = directionAndLength(cross(hip_to_target, hip_to_knee));
-    const blend_below: f32 = 0.1;
-    const degenerate_below: f32 = 0.0001;
-    var plane_normal: Vec = undefined;
-    if (animation_plane.length > blend_below) {
-        plane_normal = animation_plane.direction;
-    } else if (animation_plane.length > degenerate_below and foot_plane.length > degenerate_below) {
-        const share: f32 = animation_plane.length / blend_below;
-        const blended: Vec = foot_plane.direction + (animation_plane.direction - foot_plane.direction) * splat(share);
-        plane_normal = normalize3(blended);
-    } else if (foot_plane.length > blend_below) {
-        plane_normal = foot_plane.direction;
-    } else if (foot_plane.length > degenerate_below and knee_plane.length > degenerate_below) {
-        const share: f32 = foot_plane.length / blend_below;
-        const blended: Vec = knee_plane.direction + (foot_plane.direction - knee_plane.direction) * splat(share);
-        plane_normal = normalize3(blended);
-    } else if (knee_plane.length > degenerate_below) {
-        plane_normal = knee_plane.direction;
-    } else {
-        plane_normal = anyPerpendicular(reach.direction);
-    }
-    // ONE CHANGE FROM FLOMO's: the turn is about the plane's normal made perpendicular to the reach, so that the thigh
-    // leaves the reach line at the law of cosines' angle exactly and the shin ends on the ankle's target. The
-    // animation's plane holds the leg as it is, not the line to a new target: turning about its normal as it is, as
-    // flomo does, turns the thigh off the line by less than that angle, and the ankle falls short - by 0.35 mm on
-    // Geno's aiming cut (frame 180, the toe moved 3 cm), and past the tests' 0.1 mm on the hand-made leg.
+    // ANOTHER CHANGE FROM FLOMO's: the turn is about the plane's normal made perpendicular to the reach, so that the
+    // thigh leaves the reach line at the law of cosines' angle exactly and the shin ends on the ankle's target. The
+    // plane holds the leg as it is, not the line to a new target: turning about its normal as it is, as flomo does,
+    // turns the thigh off the line by less than that angle, and the ankle falls short - by 0.35 mm on Geno's aiming
+    // cut (frame 180, the toe moved 3 cm), and past the tests' 0.1 mm on the hand-made leg.
+    const plane_normal: Vec = kneePlaneNormal(hip_to_knee, knee_to_ankle, knee_axis);
     const normal_across_the_reach: DirectionAndLength =
         directionAndLength(plane_normal - reach.direction * splat(dot3(plane_normal, reach.direction)));
-    const plane_holds_the_reach: bool = normal_across_the_reach.length > degenerate_below;
+    const plane_holds_the_reach: bool = normal_across_the_reach.length > 0.0001;
     const bend_axis: Vec = if (plane_holds_the_reach)
         normal_across_the_reach.direction
     else
@@ -490,6 +494,11 @@ fn idealKneePosition(
     return rotate(turn_off_the_line, reach.direction) * splat(thigh_length);
 }
 
+/// HOW FAR A POSE MAY BEND A KNEE before its leg begins to go over from the leg IK to the pose, and by where it has.
+/// Geno's walk, run and fall bend one by 151 degrees at most.
+const reaches_to_degrees: f32 = 145;
+const folded_from_degrees: f32 = 163;
+
 /// FLOMO's LEG IK (`leg_ik.h`, `SolveLegIK` and `SolveLegIKInPlace`): the leg's toe put on `toe_target`, the foot
 /// keeping the global rotation the pose gives it, the knee bending in the plane the pose bends it in.
 ///
@@ -497,7 +506,10 @@ fn idealKneePosition(
 ///   2. A SOFT CLAMP keeps the leg from straightening past the pose: the line from the thigh joint to the ankle may
 ///      reach the pose's own extension plus half of the slack left to a straight leg, eased in linearly from a
 ///      quarter of that slack - and never past the straight leg.
-///   3. The knee goes where `idealKneePosition` puts it; the thigh turns onto it (`alignBone`), the shin onto the
+///   3. NOT FLOMO's (F33): A LEG THAT THE POSE FOLDS UP IS LEFT TO THE POSE, more and more from
+///      `reaches_to_degrees` of bend and wholly from `folded_from_degrees`. Its ankle is so near its thigh joint that
+///      the line from there to a target a few centimetres off points anywhere, and the whole leg would turn after it.
+///   4. The knee goes where `idealKneePosition` puts it; the thigh turns onto it (`alignBone`), the shin onto the
 ///      ankle's target, and the foot's local rotation is set back to its kept global one.
 ///
 /// The leg's local rotations are rewritten and every global transform refreshed (`character_flow.forwardKinematics`).
@@ -525,20 +537,22 @@ pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReac
     var shin_rotation: Quat = pose.local_rotations[leg.shin];
     const foot_rotation: Quat = pose.local_rotations[leg.foot];
 
-    // 1. the ankle's target, the foot's global rotation kept
+    // 1. the ankle's target from the thigh joint, in the hips' frame, the foot's global rotation kept
     const thigh_joint: Vec = hips_position + rotate(hips_rotation, thigh_offset);
     const foot_global: Quat = qmul(qmul(qmul(hips_rotation, thigh_rotation), shin_rotation), foot_rotation);
-    var hip_to_ankle: Vec = toe_target - rotate(foot_global, toe_offset) - thigh_joint;
+    const hip_to_ankle: Vec = toe_target - rotate(foot_global, toe_offset) - thigh_joint;
+    const ankle_wanted: Vec = rotate(into_hips_frame, hip_to_ankle);
 
-    // 2. the soft clamp, from the pose's own extension (the thigh joint to the ankle, in the hips' frame)
+    // 2. the soft clamp, from the pose's own extension (the thigh joint to the ankle)
     const straight_leg: f32 = thigh_length + shin_length;
     const knee_now: Vec = rotate(thigh_rotation, knee_offset);
-    const ankle_now: Vec = knee_now + rotate(qmul(thigh_rotation, shin_rotation), ankle_offset);
+    const knee_to_ankle_now: Vec = rotate(qmul(thigh_rotation, shin_rotation), ankle_offset);
+    const ankle_now: Vec = knee_now + knee_to_ankle_now;
     const extension_now: f32 = length3(ankle_now);
     const slack: f32 = (straight_leg - extension_now) * 0.5;
     const allowed: f32 = extension_now + slack;
     const soft_start: f32 = extension_now + 0.25 * slack;
-    const reach_wanted: f32 = length3(hip_to_ankle);
+    const reach_wanted: f32 = length3(ankle_wanted);
     var reach_given: f32 = reach_wanted;
     const reaches_into_the_clamp: bool = reach_wanted > soft_start and straight_leg > soft_start + 0.001;
     if (reaches_into_the_clamp) {
@@ -547,20 +561,22 @@ pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReac
         reach_given = straight_leg;
     }
     const reach_shortened: bool = reach_given != reach_wanted;
-    if (reach_shortened) {
-        hip_to_ankle = normalize3(hip_to_ankle) * splat(reach_given);
-    }
+    const ankle_in_reach: Vec = if (reach_shortened) normalize3(ankle_wanted) * splat(reach_given) else ankle_wanted;
 
-    // 3. the knee, then the thigh onto it, the shin onto the ankle, the foot back to its global rotation
-    const target_ankle: Vec = rotate(into_hips_frame, hip_to_ankle);
-    const shin_in_hips: Quat = qmul(thigh_rotation, shin_rotation);
-    const knee_to_ankle_now: Vec = rotate(shin_in_hips, ankle_offset);
-    const ankle_to_toe_now: Vec = rotate(qmul(shin_in_hips, foot_rotation), toe_offset);
+    // 3. the pose's own ankle for a leg that the pose folds up
+    const cos_bend: f32 = dot3(knee_now, knee_to_ankle_now) / (thigh_length * shin_length);
+    const cos_folded: f32 = cosRad(radFromDeg(folded_from_degrees));
+    const cos_reaching: f32 = cosRad(radFromDeg(reaches_to_degrees));
+    const reaching_share: f32 = clamp01((cos_bend - cos_folded) / (cos_reaching - cos_folded));
+    const is_folding: bool = reaching_share < 1;
+    const target_ankle: Vec = if (is_folding) lerp(ankle_now, ankle_in_reach, reaching_share) else ankle_in_reach;
+
+    // 4. the knee, then the thigh onto it, the shin onto the ankle, the foot back to its global rotation
     const ideal_knee: Vec = idealKneePosition(
         target_ankle,
         knee_now,
         knee_to_ankle_now,
-        ankle_to_toe_now,
+        rotate(thigh_rotation, leg.knee_axis),
         thigh_length,
         shin_length,
     );
@@ -581,7 +597,8 @@ pub fn solveLegIk(pose: SkeletonPose, leg: LegJoints, toe_target: Vec) LegIkReac
         pose.global_positions,
         pose.global_rotations,
     );
-    return .{ .allowed = allowed, .given = reach_given, .short_by = reach_wanted - reach_given };
+    const left_short: Vec = ankle_wanted - target_ankle;
+    return .{ .allowed = allowed, .given = length3(target_ankle), .short_by = length3(left_short) };
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -686,6 +703,9 @@ fn nearestOwnAxis(direction: Vec) Vec {
 ///   It is the hips' own direction when the two are within 60 degrees - a clip spent looking aside does not turn it -
 ///   and the head's nearest axis otherwise.
 /// A take whose thighs and spine give no direction keeps +z for both, and +y for the up.
+///
+/// And each leg's `LegJoints.knee_axis` as the hips alone say it, for a take that does not bend its knees: the way
+/// across them, from the left thigh to the right, as that leg's thigh sees it.
 fn readForwards(gpa: Allocator, take: character_flow.Take, roles: *TakeRoles) !void {
     const joint_count: usize = take.skeleton.jointCount();
     const positions: []Vec = try gpa.alloc(Vec, joint_count);
@@ -695,6 +715,7 @@ fn readForwards(gpa: Allocator, take: character_flow.Take, roles: *TakeRoles) !v
     const sample_count: usize = @min(take.frame_count, pose_sample_frames);
     var left_in_hips: Vec = splat(0);
     var up_in_hips: Vec = splat(0);
+    var right_in_thighs: [2]Vec = @splat(splat(0));
     var hips_seen_by_head: [pose_sample_frames]Quat = undefined;
     var uprightness: [pose_sample_frames]f32 = undefined;
     for (0..sample_count) |sample| {
@@ -711,10 +732,16 @@ fn readForwards(gpa: Allocator, take: character_flow.Take, roles: *TakeRoles) !v
         const into_hips: Quat = conjugate(rotations[roles.hips]);
         left_in_hips += rotate(into_hips, left_thigh - right_thigh);
         up_in_hips += rotate(into_hips, positions[roles.spine] - (left_thigh + right_thigh) * splat(0.5));
+        for (&right_in_thighs, roles.legs) |*right_in_thigh, leg| {
+            right_in_thigh.* += rotate(conjugate(rotations[leg.thigh]), right_thigh - left_thigh);
+        }
         hips_seen_by_head[sample] = qmul(conjugate(rotations[roles.head]), rotations[roles.hips]);
         const hips_to_head: Vec = positions[roles.head] - positions[roles.hips];
         const rise: f32 = clamp01(hips_to_head[1] / @max(length3(hips_to_head), 1.0e-6));
         uprightness[sample] = rise * rise;
+    }
+    for (&roles.legs, right_in_thighs) |*leg, right_in_thigh| {
+        leg.knee_axis = safeNormalize3(right_in_thigh, leg.knee_axis);
     }
     const across_the_hips: Vec = cross(left_in_hips, up_in_hips);
     const has_a_direction: bool = length3(across_the_hips) > 1.0e-6;
@@ -740,6 +767,29 @@ fn readForwards(gpa: Allocator, take: character_flow.Take, roles: *TakeRoles) !v
     const is_near_the_hips_own: bool =
         dot3(forward_in_head, roles.hips_forward) >= length3(forward_in_head) * cosRad(radFromDeg(degrees_aside));
     roles.head_forward = if (is_near_the_hips_own) roles.hips_forward else nearestOwnAxis(forward_in_head);
+}
+
+/// THE AXIS EACH KNEE OF `roles` BENDS ABOUT, READ FROM `take`'s POSES (`LegJoints.knee_axis`; F33): the normal of the
+/// plane thigh and shin lie in, as the thigh sees it, summed over every frame - each as long as the sine of the bend,
+/// so that the frames that bend the knee say most. In Geno's walk, run and fall a knee bent by more than 40 degrees
+/// stays within 15 degrees of that one axis, 2 to 5 on average. A take that bends a knee by less than a degree or so
+/// says nothing of it, and leaves the axis as `readForwards` found it, across the hips.
+fn readKneeAxes(take: character_flow.Take, roles: *TakeRoles) void {
+    for (&roles.legs) |*leg| {
+        const hip_to_knee: Vec = take.skeleton.offsets[leg.shin];
+        const ankle_offset: Vec = take.skeleton.offsets[leg.foot];
+        var normals: Vec = splat(0);
+        for (0..take.frame_count) |frame| {
+            const knee_to_ankle: Vec = rotate(take.local_rotations[take.at(frame, leg.shin)], ankle_offset);
+            normals -= cross(hip_to_knee, knee_to_ankle);
+        }
+        const normals_of_right_angles: f32 = _f32(take.frame_count) * length3(hip_to_knee) * length3(ankle_offset);
+        const sine_of_a_degree_or_so: f32 = 0.02;
+        const is_bent_at_times: bool = length3(normals) > normals_of_right_angles * sine_of_a_degree_or_so;
+        if (is_bent_at_times) {
+            leg.knee_axis = normalize3(normals);
+        }
+    }
 }
 
 /// `takeWithRoles`, each joint left where the capture puts it, frame by frame - what flomo's database reads, so what
@@ -774,6 +824,7 @@ fn takeAsCaptured(
     errdefer take.deinit(gpa);
     var roles: TakeRoles = try takeRolesOf(capture_roles, take_joint_of, take.skeleton.parents);
     try readForwards(gpa, take, &roles);
+    readKneeAxes(take, &roles);
     return .{ .ready = .{ .take = take, .roles = roles } };
 }
 
@@ -2857,7 +2908,7 @@ pub fn readDrop(gpa: Allocator, bytes: []const u8, choices: DropChoices) !DropRe
 
 /// The bytes of a drop's reading begin with these (`writeDropReading`): bytes of another kind, or of a layout this
 /// reader does not know, are refused rather than read as a take. Its digit is the layout's version.
-const drop_reading_magic: []const u8 = "zimr motion matching drop 3\n";
+const drop_reading_magic: []const u8 = "zimr motion matching drop 4\n";
 
 /// The bytes of a search tree begin with these (`writeSearchTree`), for the same reasons.
 const search_tree_magic: []const u8 = "zimr motion matching tree 1\n";
@@ -4975,10 +5026,10 @@ pub const Controller = struct {
 
         // 13. THE LEG IK (before 12, which reads nothing of it): each leg reaches for its virtual toe, still in the
         // anchor's frame, where `solveLegIk` poses the skeleton from its root. Then the pose is put in the world, where
-        // the anchor now stands. `solveLegIk` chooses the knee's plane anew, and does not give back the leg it was
-        // given even where the toe is in its place already (F32). So as a stretch begins and ends the leg is part of
-        // the way from the pose's own to the reaching one; and on a body just taken over it is the reaching one turned
-        // by what is left of the difference that there was at first (`ClosingGap.legs`).
+        // the anchor now stands. `solveLegIk` chooses the plane of a knee that is nearly straight anew, and does not
+        // give back that leg as it was even where the toe is in its place already (F32). So as a stretch begins and
+        // ends the leg is part of the way from the pose's own to the reaching one; and on a body just taken over it is
+        // the reaching one turned by what is left of the difference that there was at first (`ClosingGap.legs`).
         const share_step: f32 = dt / @max(settings.feet.unlock_seconds, dt);
         const share_change: f32 = if (plays_a_stretch) -share_step else share_step;
         controller.leg_ik_share = clamp(controller.leg_ik_share + share_change, 0, 1);
@@ -5019,6 +5070,9 @@ pub const Controller = struct {
 // ------------------------------------------------------------------------------------------------------------------
 // TESTS
 // ------------------------------------------------------------------------------------------------------------------
+
+/// The measurement tests' tables, printed only under `-Dtest-report`.
+const report = @import("test_report.zig");
 
 /// flomo's numbers for `assets/lafan1/walk1_subject2.bvh` (Geno, 20 s at 60 fps, no fingers).
 const walk_dump_bytes: []const u8 = @embedFile("tests/fixtures/motion_matching/flomo_walk1_subject2.mmdump");
@@ -5207,6 +5261,19 @@ fn kneeAheadOfTheLeg(global_positions: []const Vec, leg: LegJoints) f32 {
     return off_the_line[2];
 }
 
+/// How far a leg's knee is bent about its own axis (`LegJoints.knee_axis`): not at all when the leg is straight, pi
+/// when it is folded, below zero when it is bent the wrong way.
+fn kneeBendRad(
+    global_positions: []const Vec,
+    global_rotations: []const Quat,
+    leg: LegJoints,
+) f32 {
+    const hip_to_knee: Vec = global_positions[leg.shin] - global_positions[leg.thigh];
+    const knee_to_ankle: Vec = global_positions[leg.foot] - global_positions[leg.shin];
+    const axis: Vec = rotate(global_rotations[leg.thigh], leg.knee_axis);
+    return atan2Rad(-dot3(cross(hip_to_knee, knee_to_ankle), axis), dot3(hip_to_knee, knee_to_ankle));
+}
+
 test "the leg IK: a toe target in reach is reached, the foot keeps its rotation, the knee bends the way it bent" {
     const offsets: [6]Vec = .{
         vec(0, 0.05, 0),
@@ -5255,6 +5322,98 @@ test "the leg IK: a straight leg, and a target at the hip itself, stay finite" {
         try expect(isFinite(position[0]) and isFinite(position[1]) and isFinite(position[2]));
         try expect(isFinite(rotation[3]));
     }
+}
+
+test "the leg IK: a knee bends the way knees bend, its leg straight or folded, wherever its foot points (F33)" {
+    // two of them bent backward to begin with
+    for ([_]f32{ -0.3, -0.05, 0, 0.02, 0.1, 0.3, 1, 2.6, 2.9, 3 }) |bend| {
+        for (0..8) |eighth| {
+            var leg: TestLeg = .make(bend);
+            // the foot turned all the way round its shin: ahead of the leg, across it, back along it
+            leg.local_rotations[TestLeg.joints.foot] = quatFromYawYUp(_f32(eighth) * pi / 4);
+            leg.refresh();
+            const lifted: Vec = leg.global_positions[TestLeg.joints.toe] + vec(0, 0.02, 0);
+            _ = solveLegIk(leg.pose(), TestLeg.joints, lifted);
+            // lifted by 2 cm, a straight leg bends its knee by 0.44 rad
+            const bend_after: f32 = kneeBendRad(&leg.global_positions, &leg.global_rotations, TestLeg.joints);
+            try expect(bend_after > 0.4);
+        }
+    }
+}
+
+test "the leg IK: a leg nearly straight bends about its knee's own axis, wherever it leans and its thigh turns (F33)" {
+    const joints: LegJoints = TestLeg.joints;
+    const a_degree_or_so: f32 = 0.02;
+    for ([_]f32{ -1, 0, 1 }) |thigh_yaw| {
+        // the little it is bent is up to 46 degrees off that axis
+        for ([_]f32{ -0.8, 0, 0.8 }) |axis_yaw| {
+            var leg: TestLeg = .make(a_degree_or_so);
+            const bends_about: Vec = vec(cosRad(axis_yaw), 0, sinRad(axis_yaw));
+            leg.local_rotations[joints.shin] = quatFromNormAxisAngle(bends_about, a_degree_or_so);
+            leg.local_rotations[joints.thigh] = qmul(leg.local_rotations[joints.thigh], quatFromYawYUp(thigh_yaw));
+            leg.refresh();
+            const lifted: Vec = leg.global_positions[joints.toe] + vec(0, 0.1, 0);
+            _ = solveLegIk(leg.pose(), joints, lifted);
+            const hip_to_knee: Vec = leg.global_positions[joints.shin] - leg.global_positions[joints.thigh];
+            const knee_to_ankle: Vec = leg.global_positions[joints.foot] - leg.global_positions[joints.shin];
+            const normal: Vec = normalize3(-cross(hip_to_knee, knee_to_ankle));
+            const bent_about: Vec = rotate(conjugate(leg.global_rotations[joints.thigh]), normal);
+            try expect(length3(bent_about - joints.knee_axis) < 0.1);
+        }
+    }
+}
+
+test "the leg IK gives back a bent leg whose toe is in its place, though its knee bends off its axis (F32)" {
+    for ([_]f32{ 0.4, 1, 2, 2.7 }) |bend| {
+        // the axis the knee does bend about, up to 23 degrees off its own, as captured knees are at worst
+        for ([_]f32{ -0.4, 0, 0.4 }) |axis_yaw| {
+            for (0..8) |eighth| {
+                var leg: TestLeg = .make(bend);
+                const bends_about: Vec = vec(cosRad(axis_yaw), 0, sinRad(axis_yaw));
+                leg.local_rotations[TestLeg.joints.shin] = quatFromNormAxisAngle(bends_about, bend);
+                leg.local_rotations[TestLeg.joints.foot] = quatFromYawYUp(_f32(eighth) * pi / 4);
+                leg.refresh();
+                const rotations_before: [5]Quat = leg.local_rotations;
+                _ = solveLegIk(leg.pose(), TestLeg.joints, leg.global_positions[TestLeg.joints.toe]);
+                for (rotations_before, leg.local_rotations) |before, after| {
+                    try expect(length3(turnBetween(before, after)) < 1.0e-3);
+                }
+            }
+        }
+    }
+}
+
+test "the leg IK: a leg folding up, and on past its fold, goes over to the pose's own, and leaps nowhere (F33)" {
+    const bend_step: f32 = 0.02;
+    var furthest_turned: f32 = 0;
+    for ([_]Vec{ vec(0, 0.03, 0), vec(0, -0.03, 0), vec(0.03, 0, 0), vec(0, 0, 0.03), vec(0, 0, -0.03) }) |offset| {
+        var rotations_before: [5]Quat = undefined;
+        // from 126 degrees to 195, somewhat more than one at a time
+        for (0..60) |step| {
+            const bend: f32 = 2.2 + bend_step * _f32(step);
+            var leg: TestLeg = .make(bend);
+            const own_rotations: [5]Quat = leg.local_rotations;
+            const toe_target: Vec = leg.global_positions[TestLeg.joints.toe] + offset;
+            const reach: LegIkReach = solveLegIk(leg.pose(), TestLeg.joints, toe_target);
+            const toe_to_target: Vec = toe_target - leg.global_positions[TestLeg.joints.toe];
+            try expectApproxEqAbs(length3(toe_to_target), reach.short_by, 1.0e-4);
+            const is_folded: bool = bend > radFromDeg(folded_from_degrees);
+            for (own_rotations, leg.local_rotations) |own_rotation, rotation| {
+                try expect(!is_folded or length3(turnBetween(own_rotation, rotation)) < 1.0e-3);
+            }
+            if (step > 0) {
+                for (rotations_before, leg.local_rotations) |before, after| {
+                    furthest_turned = @max(furthest_turned, length3(turnBetween(before, after)));
+                }
+            }
+            rotations_before = leg.local_rotations;
+        }
+    }
+    report.print("a leg folding up by {d:.3} rad a step turns a joint by {d:.3} at most\n", .{
+        bend_step,
+        furthest_turned,
+    });
+    try expect(furthest_turned < 4 * bend_step);
 }
 
 /// The aiming cut beside the dumps: 6 s of Geno walking while aiming aside.
@@ -5405,8 +5564,6 @@ test "gaussianSmooth: a constant stays itself, a ramp stays itself inside, and a
 
 /// The captures the tests read (`test_assets` in build.zig): the walk is the take flomo's walk dump was made from.
 const assets = @import("assets");
-/// The measurement tests' tables, printed only under `-Dtest-report`.
-const report = @import("test_report.zig");
 
 /// LAFAN1's walk on Geno (`assets/lafan1/walk1_subject2.bvh`), read as a dropped capture and made a take with its
 /// roles, in centimetres and y up as flomo read it - each joint where the capture puts it, as flomo's database has it,
@@ -6748,6 +6905,65 @@ test "the body's forward and up are read from its bones: +z and +y on Geno; on L
         // it walks: the hips' own up, whichever of their axes that is, is the world's within a few degrees
         const up: Vec = rotate(poses.global_rotations[poses.at(frame, roles.hips)], roles.hips_up);
         try expect(up[1] > cosRad(radFromDeg(most_degrees_of_tilt)));
+    }
+}
+
+test "the axis a knee bends about, read from the takes, Geno's and LAFAN1's own; from the hips if no knee bends (F33)" {
+    const gpa: Allocator = testing_allocator;
+    var walk: RoledTake = try testWalkTake(gpa);
+    defer walk.deinit(gpa);
+    var own_skeleton: RoledTake = try testRoledTakeOf(gpa, own_skeleton_bvh, 100);
+    defer own_skeleton.deinit(gpa);
+    for ([_]RoledTake{ walk, own_skeleton }) |roled| {
+        const roles: TakeRoles = roled.roles;
+        var poses: TakePoses = try posesOfTake(gpa, roled.take);
+        defer poses.deinit(gpa);
+        var bent_knees: usize = 0;
+        var worst_off: f32 = 0;
+        var worst_from_the_right: f32 = 0;
+        for (0..poses.frame_count) |frame| {
+            const right_of_the_hips: Vec = cross(roles.hips_forward, roles.hips_up);
+            const right: Vec = rotate(poses.global_rotations[poses.at(frame, roles.hips)], right_of_the_hips);
+            for (roles.legs) |leg| {
+                const knee: Vec = poses.global_positions[poses.at(frame, leg.shin)];
+                const hip_to_knee: Vec = knee - poses.global_positions[poses.at(frame, leg.thigh)];
+                const knee_to_ankle: Vec = poses.global_positions[poses.at(frame, leg.foot)] - knee;
+                const axis: Vec = rotate(poses.global_rotations[poses.at(frame, leg.thigh)], leg.knee_axis);
+                worst_from_the_right = @max(worst_from_the_right, acosRad(clamp(dot3(axis, right), -1, 1)));
+                const normal: Vec = -cross(hip_to_knee, knee_to_ankle);
+                // by 20 degrees: where the leg IK takes the leg's own plane for the knee's
+                const is_well_bent: bool = length3(normal) > 0.35 * length3(hip_to_knee) * length3(knee_to_ankle);
+                if (is_well_bent) {
+                    bent_knees += 1;
+                    worst_off = @max(worst_off, acosRad(clamp(dot3(axis, normalize3(normal)), -1, 1)));
+                }
+            }
+        }
+        report.print("a knee's axis: {d} bent knees within {d:.3} rad of it, it within {d:.3} of the body's right\n", .{
+            bent_knees,
+            worst_off,
+            worst_from_the_right,
+        });
+        try expect(bent_knees > poses.frame_count / 4);
+        try expect(worst_off < 0.5);
+        try expect(worst_from_the_right < 1);
+    }
+    // LAFAN1's own again, its knees held straight: the way across the hips, not far from the axis they bend about
+    const read_from_the_knees: [2]LegJoints = own_skeleton.roles.legs;
+    const offsets: []const Vec = own_skeleton.take.skeleton.offsets;
+    for (&own_skeleton.roles.legs) |*leg| {
+        leg.knee_axis = splat(0);
+        for (0..own_skeleton.take.frame_count) |frame| {
+            const shin: usize = own_skeleton.take.at(frame, leg.shin);
+            own_skeleton.take.local_rotations[shin] = shortestTurn(offsets[leg.foot], offsets[leg.shin]);
+        }
+    }
+    try readForwards(gpa, own_skeleton.take, &own_skeleton.roles);
+    readKneeAxes(own_skeleton.take, &own_skeleton.roles);
+    for (own_skeleton.roles.legs, read_from_the_knees) |leg, bent_leg| {
+        const off: f32 = acosRad(clamp(dot3(leg.knee_axis, bent_leg.knee_axis), -1, 1));
+        report.print("  with its knees held straight: {d:.3} rad from that\n", .{off});
+        try expect(off < 0.6);
     }
 }
 
@@ -9231,6 +9447,47 @@ const TestBodyStepper = struct {
         }
     }
 };
+
+test "put on the bodies of somebody who falls and lies, no knee leaps to the other side of its leg (F33)" {
+    const gpa: Allocator = testing_allocator;
+    var bodies: TestBodyTakes = try .init(gpa);
+    defer bodies.deinit(gpa);
+    const database: *const Database = &bodies.database;
+    const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+    var controller: Controller = try .init(gpa, database, .{});
+    defer controller.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    const fall: character_flow.Take = bodies.takes[TestBodyTakes.fall];
+    const rng: zn.Rng = .init(5);
+    const start_count: usize = 400;
+    var fastest: f32 = 0;
+    for (0..start_count) |start_index| {
+        // each time from another of his frames, told to go another way
+        const frame: usize = 10 + start_index * (fall.frame_count - 80) / start_count;
+        const draw: u32 = @intCast(2 * start_index);
+        const direction: f32 = rng.uniform(f32, draw, 0, 2 * pi);
+        const speed: f32 = rng.uniform(f32, draw + 1, 0, 5);
+        const velocity: Vec = vec(sinRad(direction), 0, cosRad(direction)) * splat(speed);
+        const input: ControlInput = .{ .velocity = velocity, .aim_direction = velocity };
+        const fallen: TestBody = .ofTake(fall, frame, 0, splat(0));
+        const nearest: BodyMatch = controller.nearestToBody(database, &bodies.heap, fallen.body(), input).?;
+        controller.startFromBody(database, fallen.body(), .{ .frame = nearest.take_frame }, 1);
+        for (0..45) |_| {
+            var shins_before: [2]Quat = undefined;
+            for (&shins_before, legs) |*shin_before, leg| {
+                shin_before.* = controller.local_rotations[leg.shin];
+            }
+            controller.step(database, &bodies.heap, input, dt);
+            for (shins_before, legs) |shin_before, leg| {
+                const turned_by: Vec = turnBetween(shin_before, controller.local_rotations[leg.shin]);
+                fastest = @max(fastest, length3(turned_by) / dt);
+            }
+        }
+    }
+    report.print("put on {d} bodies that fall and lie: a knee at {d:.1} rad/s at most\n", .{ start_count, fastest });
+    // the takes' own knees turn at 11.6 rad/s at most, and with flomo's planes a knee put on such bodies at up to 67
+    try expect(fastest < 30);
+}
 
 test "threads put their controllers on bodies over one database: to the bit as one thread does them all (4.8)" {
     const gpa: Allocator = testing_allocator;
