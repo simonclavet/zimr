@@ -232,6 +232,24 @@ pub const BindGroupLayoutEntry = struct {
     pub const StorageTextureAccess = enum(u32) { write_only, read_only, read_write };
 };
 
+pub fn viewDimFromShader(dim: shader.TextureViewDim) BindGroupLayoutEntry.ViewDimension {
+    return switch (dim) {
+        .d2 => .d2,
+        .d2_array => .d2_array,
+        .cube => .cube,
+    };
+}
+
+pub fn sampleTypeFromShader(kind: shader.TextureSampleKind) BindGroupLayoutEntry.SampleType {
+    return switch (kind) {
+        .float => .float,
+        .unfilterable_float => .unfilterable_float,
+        .depth => .depth,
+        .sint => .sint,
+        .uint => .uint,
+    };
+}
+
 /// Walk a schema type (`_fs_io.zig` module) and produce the bind
 /// group layout entries it implies.  Convention:
 ///
@@ -264,17 +282,28 @@ pub fn autoMaterialBindGroupLayout(comptime ShaderIo: type) []const BindGroupLay
             const sinfo = @typeInfo(SamplersT);
             if (sinfo == .@"struct") {
                 var idx: u32 = 1;
-                for (sinfo.@"struct".field_names) |_| {
+                for (sinfo.@"struct".field_types) |field_type| {
+                    const dim: BindGroupLayoutEntry.ViewDimension = viewDimFromShader(
+                        shader.samplerViewDim(field_type),
+                    );
+                    const stype: BindGroupLayoutEntry.SampleType = sampleTypeFromShader(
+                        shader.samplerSampleKind(field_type),
+                    );
                     entries = entries ++ &[_]BindGroupLayoutEntry{
                         .{
                             .binding = idx,
                             .visibility = .{ .fragment = true },
-                            .resource = .{ .texture = .{} },
+                            .resource = .{ .texture = .{
+                                .sample_type = stype,
+                                .view_dimension = dim,
+                            } },
                         },
                         .{
                             .binding = idx + 1,
                             .visibility = .{ .fragment = true },
-                            .resource = .{ .sampler = .{} },
+                            .resource = .{ .sampler = .{
+                                .filtering = stype == .float,
+                            } },
                         },
                     };
                     idx += 2;
@@ -384,6 +413,10 @@ pub const ResolvedField = struct {
     /// Shader stages a sampler binding is visible to (samplers only; UBO and
     /// storage keep their own all-stage visibility). Default fragment-only.
     stages: shader.Stages = .{ .fragment = true },
+    /// For `.sampler_2d` fields: texture view dimension (`.d2`, `.d2_array`, `.cube`).
+    view_dim: shader.TextureViewDim = .d2,
+    /// For `.sampler_2d` fields: texture sample kind (`.float`, `.depth`, ...).
+    sample_kind: shader.TextureSampleKind = .float,
     /// For `.storage_buffer` fields: whether the buffer is bound read-only
     /// (`var<storage, read>`) vs read-write. Ignored for other kinds.
     read_only: bool = true,
@@ -548,6 +581,8 @@ pub fn solveLayout(comptime SchemaT: type) ResolvedLayout {
                             .shared => .shared,
                         },
                         .stages = slot.stages,
+                        .view_dim = slot.view_dim,
+                        .sample_kind = slot.sample_kind,
                     }};
                     claimed_in_group[slot.group] |= @as(u64, 1) << @intCast(slot.binding);
                     claimed_in_group[slot.group] |= @as(u64, 1) << @intCast(slot.binding + 1);
@@ -1100,4 +1135,42 @@ test "layoutWgslMismatch: catches a binding the host never lays out" {
     try expectEqual(@as(u32, 3), m.?.group);
     try expectEqual(@as(u32, 7), m.?.binding);
     try expectEqualStrings("<nothing>", m.?.expected);
+}
+
+const VoxelSamplersFs = struct {
+    pub const Inputs = struct {};
+    pub const Samplers = struct {
+        atlas: shader.Sampler2DArray(.albedo, .{}),
+        skybox: shader.SamplerCube(.cubemap, .{}),
+        scene_depth: shader.DepthTexture2D_atSlot(8, .{}),
+    };
+};
+
+test "stage C1: solveLayout and autoMaterialBindGroupLayout preserve array, cube, and depth metadata" {
+    const resolved: ResolvedLayout = comptime solveLayout(VoxelSamplersFs);
+    try expectEqual(@as(usize, 3), resolved.fields.len);
+    try expectEqual(shader.TextureViewDim.d2_array, resolved.fields[0].view_dim);
+    try expectEqual(shader.TextureSampleKind.float, resolved.fields[0].sample_kind);
+    try expectEqual(shader.TextureViewDim.cube, resolved.fields[1].view_dim);
+    try expectEqual(shader.TextureSampleKind.float, resolved.fields[1].sample_kind);
+    try expectEqual(shader.TextureViewDim.d2, resolved.fields[2].view_dim);
+    try expectEqual(shader.TextureSampleKind.depth, resolved.fields[2].sample_kind);
+
+    const bgl: []const BindGroupLayoutEntry = comptime autoMaterialBindGroupLayout(VoxelSamplersFs);
+    try expectEqual(@as(usize, 6), bgl.len);
+    try expectEqual(BindGroupLayoutEntry.ViewDimension.d2_array, bgl[0].resource.texture.view_dimension);
+    try expectEqual(BindGroupLayoutEntry.ViewDimension.cube, bgl[2].resource.texture.view_dimension);
+    try expectEqual(BindGroupLayoutEntry.SampleType.depth, bgl[4].resource.texture.sample_type);
+    try expectEqual(false, bgl[5].resource.sampler.filtering);
+
+    const wgsl: []const u8 =
+        \\@group(1) @binding(0) var atlas: texture_2d_array<f32>;
+        \\@group(1) @binding(1) var atlas_sampler: sampler;
+        \\@group(1) @binding(2) var skybox: texture_cube<f32>;
+        \\@group(1) @binding(3) var skybox_sampler: sampler;
+        \\@group(1) @binding(4) var scene_depth: texture_depth_2d;
+        \\@group(1) @binding(5) var scene_depth_sampler: sampler;
+    ;
+    const mismatch: ?LayoutWgslMismatch = try layoutWgslMismatch(testing_allocator, VoxelSamplersFs, wgsl);
+    try expect(mismatch == null);
 }

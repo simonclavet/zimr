@@ -289,6 +289,8 @@ const DecoInfo = struct {
     block: bool = false,
     has_offset: bool = false,
     offset: u32 = 0,
+    has_index: bool = false,
+    index: u32 = 0,
     flat: bool = false,
 };
 
@@ -546,6 +548,7 @@ pub const types = struct {
         Centroid = 16,
         Sample = 18,
         Location = 30,
+        Index = 32,
         Binding = 33,
         DescriptorSet = 34,
         Offset = 35,
@@ -824,6 +827,7 @@ const State = struct {
 
     glsl_ext_set: u32 = 0,
     entry: EntryPoint = .{},
+    uses_dual_source_blending: bool = false,
 
     // Coverage logging: opcodes we hit in pass 4 but don't have a handler for.
     // Each opcode is recorded at most once.
@@ -1397,14 +1401,17 @@ fn glslExtName(n: u32) []const u8 {
 fn imageTypeName(
     arena: Allocator,
     dim: u32,
+    depth: u32,
     arrayed: u32,
     ms: u32,
     sampled: u32,
     stype: []const u8,
 ) ![]const u8 {
     // dim: 0=1D 1=2D 2=3D 3=Cube
+    // depth: 0=not depth, 1=depth, 2=unknown
     // sampled: 1=sampled, 2=storage, 0=unknown (treated as sampled).
     const storage: bool = sampled == 2;
+    const is_depth: bool = depth == 1 and !storage;
     const dim_str: []const u8 = switch (dim) {
         0 => "1d",
         1 => if (ms != 0) "multisampled_2d" else "2d",
@@ -1415,6 +1422,8 @@ fn imageTypeName(
     const arr_str: []const u8 = if (arrayed != 0) "_array" else "";
     if (storage) {
         return allocPrint(arena, "texture_storage_{s}{s}<rgba8unorm, write>", .{ dim_str, arr_str });
+    } else if (is_depth) {
+        return allocPrint(arena, "texture_depth_{s}{s}", .{ dim_str, arr_str });
     } else {
         return allocPrint(arena, "texture_{s}{s}<{s}>", .{ dim_str, arr_str, stype });
     }
@@ -1550,6 +1559,11 @@ fn applyMemberDecoration(s: *State, ops: []const u32) !void {
             d.has_offset = true;
             d.offset = ops[3];
         },
+        .Index => {
+            d.has_index = true;
+            d.index = ops[3];
+            s.uses_dual_source_blending = true;
+        },
         .Flat => d.flat = true,
         else => {},
     }
@@ -1624,6 +1638,11 @@ fn pass2Decorations(s: *State) !void {
                     .Location => {
                         d.has_location = true;
                         d.location = ops[2];
+                    },
+                    .Index => {
+                        d.has_index = true;
+                        d.index = ops[2];
+                        s.uses_dual_source_blending = true;
                     },
                     .Binding => {
                         d.has_binding = true;
@@ -1769,6 +1788,13 @@ fn emitTypeStruct(s: *State, ops: []const u32) !void {
                 break :blk try allocPrint(s.arena, "  @builtin({s}) ", .{builtinName(md.builtin)});
             }
             if (md.has_location) {
+                if (md.has_index) {
+                    break :blk try allocPrint(
+                        s.arena,
+                        "  @location({d}) @blend_src({d}) ",
+                        .{ md.location, md.index },
+                    );
+                }
                 if (md.flat) {
                     break :blk try allocPrint(s.arena, "  @location({d}) @interpolate(flat) ", .{md.location});
                 }
@@ -1811,17 +1837,40 @@ fn emitTypePointer(s: *State, ops: []const u32) void {
     });
 }
 
+const ImageTraits = struct {
+    dim: u32,
+    depth: u32,
+    arrayed: u32,
+};
+
+fn packImageTraits(dim: u32, depth: u32, arrayed: u32) u32 {
+    return (dim & 0xF) | ((depth & 0x3) << 4) | ((arrayed & 0x1) << 6);
+}
+
+fn unpackImageTraits(bits: u32) ImageTraits {
+    return .{
+        .dim = bits & 0xF,
+        .depth = (bits >> 4) & 0x3,
+        .arrayed = (bits >> 6) & 0x1,
+    };
+}
+
 fn emitTypeImage(s: *State, ops: []const u32) !void {
     // Layout: result_id, sampled_type, Dim, Depth, Arrayed, MS, Sampled, ImageFormat
     const result: u32 = ops[0];
     const sampled_type: u32 = ops[1];
     const dim: u32 = ops[2];
+    const depth: u32 = ops[3];
     const arrayed: u32 = ops[4];
     const ms: u32 = ops[5];
     const sampled: u32 = ops[6];
     const stype: []const u8 = lookupType(s, sampled_type).wgsl_name;
-    const name: []const u8 = try imageTypeName(s.arena, dim, arrayed, ms, sampled, stype);
-    setId(s, result, .{ .kind = .type_image, .wgsl_name = name });
+    const name: []const u8 = try imageTypeName(s.arena, dim, depth, arrayed, ms, sampled, stype);
+    setId(s, result, .{
+        .kind = .type_image,
+        .wgsl_name = name,
+        .extra_a = packImageTraits(dim, depth, arrayed),
+    });
 }
 
 fn emitTypeSampledImage(s: *State, ops: []const u32) void {
@@ -2850,7 +2899,9 @@ fn emitIoField(
     if (d.has_builtin) {
         try bprint(&s.header_buf, s.arena, "  @builtin({s}) ", .{builtinName(d.builtin)});
     } else if (d.has_location) {
-        if (d.flat) {
+        if (d.has_index) {
+            try bprint(&s.header_buf, s.arena, "  @location({d}) @blend_src({d}) ", .{ d.location, d.index });
+        } else if (d.flat) {
             try bprint(&s.header_buf, s.arena, "  @location({d}) @interpolate(flat) ", .{d.location});
         } else {
             try bprint(&s.header_buf, s.arena, "  @location({d}) ", .{d.location});
@@ -2920,6 +2971,41 @@ fn emitEntrySignature(s: *State) !void {
             auto_loc += 1;
         }
         try bstr(&s.header_buf, s.arena, "};\n\n");
+    }
+
+    // Zig's `@extern` decorations currently expose `.location` and `.flat`, not SPIR-V `Index` (32).
+    // A fragment shader declaring an output named `blend_src_1` opts into dual-source blending: promote
+    // location-0 color output to `@location(0) @blend_src(0)` and `blend_src_1` to `@location(0) @blend_src(1)`.
+    const is_fragment: bool = @as(types.ExecModel, @fromBackingInt(@intCast(s.entry.exec_model))) == .Fragment;
+    if (is_fragment and outputs.items.len >= 2) {
+        var blend1_vid: ?u32 = null;
+        for (outputs.items) |vid| {
+            const d: DecoInfo = s.decos[vid];
+            if (!d.has_index and std.mem.eql(u8, s.ids[vid].wgsl_name, "blend_src_1")) {
+                blend1_vid = vid;
+                break;
+            }
+        }
+        if (blend1_vid) |b1| {
+            s.decos[b1].has_location = true;
+            s.decos[b1].location = 0;
+            s.decos[b1].has_index = true;
+            s.decos[b1].index = 1;
+            for (outputs.items) |vid| {
+                if (vid == b1) {
+                    continue;
+                }
+                const d: *DecoInfo = &s.decos[vid];
+                if (!d.has_builtin and (!d.has_location or d.location == 0)) {
+                    d.has_location = true;
+                    d.location = 0;
+                    d.has_index = true;
+                    d.index = 0;
+                    break;
+                }
+            }
+            s.uses_dual_source_blending = true;
+        }
     }
 
     // Decide the output return type.  If the entry's single output is a
@@ -7726,21 +7812,38 @@ fn emitImageSample(
         return;
     }
 
-    const tex: []const u8 = lookupId(s, si.extra_a).wgsl_name;
+    const tex_info: *const IdInfo = lookupId(s, si.extra_a);
+    const tex: []const u8 = tex_info.wgsl_name;
     const smp: []const u8 = lookupId(s, si.extra_b).wgsl_name;
+    const img_traits: ImageTraits = unpackImageTraits(lookupType(s, tex_info.type_id).extra_a);
+    const is_2d_array: bool = img_traits.dim == 1 and img_traits.arrayed != 0;
+    const is_depth: bool = img_traits.depth == 1;
 
     const t: *const IdInfo = lookupType(s, tid);
+    const wrap_depth_vec4: bool = is_depth and std.mem.eql(u8, t.wgsl_name, "vec4<f32>");
     const name: []const u8 = try tempName(s.arena, result);
     setId(s, result, .{ .kind = .value, .type_id = tid, .wgsl_name = name });
 
+    const coord_expr: []const u8 = if (is_2d_array)
+        try allocPrint(s.arena, "({s}).xy, i32(({s}).z)", .{ coord, coord })
+    else
+        coord;
+
+    try bindLhs(out, s, result, name, t.wgsl_name);
+    if (wrap_depth_vec4) {
+        try bstr(out, s.arena, "vec4<f32>(");
+    }
     if (explicit_lod) {
         // ImageSampleExplicitLod has an Lod operand in the ImageOperands tail
         // (after a small bitfield word). For the common case, ops[4] is the
         // operands mask and ops[5] is the LOD.
-        const lod: []const u8 = if (ops.len > 5) lookupId(s, ops[5]).wgsl_name else "0.0";
-        try bindLhs(out, s, result, name, t.wgsl_name);
-        try bprint(out, s.arena, "textureSampleLevel({s}, {s}, {s}, {s});\n", .{
-            tex, smp, coord, lod,
+        const raw_lod: []const u8 = if (ops.len > 5) lookupId(s, ops[5]).wgsl_name else "0.0";
+        const lod_expr: []const u8 = if (is_depth)
+            try allocPrint(s.arena, "i32({s})", .{raw_lod})
+        else
+            raw_lod;
+        try bprint(out, s.arena, "textureSampleLevel({s}, {s}, {s}, {s})", .{
+            tex, smp, coord_expr, lod_expr,
         });
     } else {
         // Faithful implicit-LOD sample.  WGSL forbids `textureSample`
@@ -7752,10 +7855,14 @@ fn emitImageSample(
         // (pbr_fs shadow map) is sampled ahead of its non-uniform frustum
         // test in the source - so implicit-LOD `textureSample` is valid.
         // (This replaced an earlier `textureSampleLevel(..., 0.0)` interim.)
-        try bindLhs(out, s, result, name, t.wgsl_name);
-        try bprint(out, s.arena, "textureSample({s}, {s}, {s});\n", .{
-            tex, smp, coord,
+        try bprint(out, s.arena, "textureSample({s}, {s}, {s})", .{
+            tex, smp, coord_expr,
         });
+    }
+    if (wrap_depth_vec4) {
+        try bstr(out, s.arena, ", 0.0, 0.0, 1.0);\n");
+    } else {
+        try bstr(out, s.arena, ";\n");
     }
 }
 
@@ -7766,15 +7873,35 @@ fn emitImageFetch(
 ) !void {
     const tid: u32 = ops[0];
     const result: u32 = ops[1];
-    const img_name: []const u8 = lookupId(s, ops[2]).wgsl_name;
+    const img_info: *const IdInfo = lookupId(s, ops[2]);
+    const img_name: []const u8 = img_info.wgsl_name;
     const coord: []const u8 = lookupId(s, ops[3]).wgsl_name;
+    const img_traits: ImageTraits = unpackImageTraits(lookupType(s, img_info.type_id).extra_a);
+    const is_2d_array: bool = img_traits.dim == 1 and img_traits.arrayed != 0;
+    const is_depth: bool = img_traits.depth == 1;
+    const has_lod_operand: bool = ops.len > 5 and (ops[4] & 0x2) != 0;
+    const lod_expr: []const u8 = if (has_lod_operand) lookupId(s, ops[5]).wgsl_name else "0";
+
     const t: *const IdInfo = lookupType(s, tid);
+    const wrap_depth_vec4: bool = is_depth and std.mem.eql(u8, t.wgsl_name, "vec4<f32>");
     const name: []const u8 = try tempName(s.arena, result);
     setId(s, result, .{ .kind = .value, .type_id = tid, .wgsl_name = name });
+
+    const coord_expr: []const u8 = if (is_2d_array)
+        try allocPrint(s.arena, "({s}).xy, i32(({s}).z)", .{ coord, coord })
+    else
+        coord;
+
     try bindLhs(out, s, result, name, t.wgsl_name);
-    try bprint(out, s.arena, "textureLoad({s}, {s}, 0);\n", .{
-        img_name, coord,
-    });
+    if (wrap_depth_vec4) {
+        try bprint(out, s.arena, "vec4<f32>(textureLoad({s}, {s}, {s}), 0.0, 0.0, 1.0);\n", .{
+            img_name, coord_expr, lod_expr,
+        });
+    } else {
+        try bprint(out, s.arena, "textureLoad({s}, {s}, {s});\n", .{
+            img_name, coord_expr, lod_expr,
+        });
+    }
 }
 
 /// The atomic instructions kompute emits.
@@ -11772,6 +11899,9 @@ pub fn convertSpirvToWgslEntry(
     try pass4Functions(&state);
 
     var final: ArrayList(u8) = .empty;
+    if (state.uses_dual_source_blending) {
+        try final.appendSlice(arena, "enable dual_source_blending;\n\n");
+    }
     try final.appendSlice(arena, state.header_buf.items);
     try final.appendSlice(arena, state.body_buf.items);
     const out: []const u8 = try final.toOwnedSlice(arena);
@@ -13033,6 +13163,201 @@ pub const wgsl_check = struct {
         try testing.expectEqual(@as(u32, 0), s.phi_overwrite_after_if);
     }
 };
+
+fn spvTestOp(opcode: u16, word_count: u16) u32 {
+    return (@as(u32, word_count) << 16) | @as(u32, opcode);
+}
+
+test "stage C1: texture_2d_array implicit and explicit LOD split (uv, layer)" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const words = [_]u32{
+        0x07230203, 0x00010000, 0, 30, 0,
+        spvTestOp(17, 2), 1, // OpCapability Shader
+        spvTestOp(14, 3), 0, 1, // OpMemoryModel Logical GLSL450
+        spvTestOp(15, 7), 4, 20, 0x6e69616d, 0, 14, 15, // EntryPoint Fragment %20 "main" %14 %15
+        spvTestOp(16, 3), 20, 7, // OriginUpperLeft
+        spvTestOp(5, 4), 10, 0x616c7461, 0x73, // OpName %10 "atlas" (actually "alta" + "s" -> "altas", fine)
+        spvTestOp(5, 4), 11, 0x736d7061, 0, // OpName %11 "amps"
+        spvTestOp(71, 4), 10, 34, 1, // DescriptorSet 1
+        spvTestOp(71, 4), 10, 33, 0, // Binding 0
+        spvTestOp(71, 4), 11, 34, 1, // DescriptorSet 1
+        spvTestOp(71, 4), 11, 33, 1, // Binding 1
+        spvTestOp(71, 4), 14, 30, 0, // Input %14 Location 0
+        spvTestOp(71, 4), 15, 30, 0, // Output %15 Location 0
+        spvTestOp(19, 2), 1, // %1 = void
+        spvTestOp(33, 3), 2, 1, // %2 = fn() void
+        spvTestOp(22, 3), 3, 32, // %3 = f32
+        spvTestOp(23, 4), 4, 3, 3, // %4 = vec3<f32>
+        spvTestOp(23, 4), 5, 3, 4, // %5 = vec4<f32>
+        spvTestOp(25, 9), 6, 3, 1, 0, 1, 0, 1, 0, // %6 = Image 2D Arrayed
+        spvTestOp(26, 2), 7, // %7 = Sampler
+        spvTestOp(27, 3), 8, 6, // %8 = SampledImage %6
+        spvTestOp(32, 4), 9, 0, 6, // %9 = ptr UniformConstant %6
+        spvTestOp(32, 4), 12, 0, 7, // %12 = ptr UniformConstant %7
+        spvTestOp(32, 4), 13, 1, 4, // %13 = ptr Input vec3
+        spvTestOp(32, 4), 16, 3, 5, // %16 = ptr Output vec4
+        spvTestOp(59, 4), 9, 10, 0, // %10 = var texture_2d_array
+        spvTestOp(59, 4), 12, 11, 0, // %11 = var sampler
+        spvTestOp(59, 4), 13, 14, 1, // %14 = var Input uvw
+        spvTestOp(59, 4), 16, 15, 3, // %15 = var Output color
+        spvTestOp(43, 4), 3,                 17, 0x3f800000, // %17 = 1.0f
+        spvTestOp(54, 5), 1,                 20, 0,
+        2,                spvTestOp(248, 2), 21,
+        spvTestOp(61, 4), 6, 22, 10, // OpLoad img
+        spvTestOp(61, 4), 7, 23, 11, // OpLoad smp
+        spvTestOp(86, 5), 8, 24, 22, 23, // OpSampledImage
+        spvTestOp(61, 4), 4, 25, 14, // OpLoad uvw
+        spvTestOp(87, 5), 5, 26, 24, 25, // OpImageSampleImplicitLod
+        spvTestOp(88, 7), 5, 27, 24, 25, 2, 17, // OpImageSampleExplicitLod Lod 1.0
+        spvTestOp(129, 5), 5,  28, 26,                27, // OpFAdd
+        spvTestOp(62, 3),  15, 28, spvTestOp(253, 1), spvTestOp(56, 1),
+    };
+    const wgsl: []const u8 = try convertSpirvToWgsl(arena.allocator(), &words);
+    try expect(indexOf(u8, wgsl, ": texture_2d_array<f32>;") != null);
+    try expect(indexOf(u8, wgsl, "textureSample(") != null);
+    try expect(indexOf(u8, wgsl, ").xy, i32((") != null);
+    try expect(indexOf(u8, wgsl, "textureSampleLevel(") != null);
+}
+
+test "stage C1: texture_cube and texture_depth_2d sample, level, and fetch" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const words = [_]u32{
+        0x07230203,       0x00010000,       0,                38,               0,
+        spvTestOp(17, 2), 1,                spvTestOp(14, 3), 0,                1,
+        spvTestOp(15, 7), 4,                30,               0x6e69616d,       0,
+        18,               19,               spvTestOp(16, 3), 30,               7,
+        spvTestOp(71, 4), 14,               34,               1,                spvTestOp(71, 4),
+        14,               33,               0,                spvTestOp(71, 4), 15,
+        34,               1,                spvTestOp(71, 4), 15,               33,
+        1,                spvTestOp(71, 4), 16,               34,               1,
+        spvTestOp(71, 4), 16,               33,               2,                spvTestOp(71, 4),
+        18,               30,               0,                spvTestOp(71, 4), 19,
+        30,               0,
+        spvTestOp(19, 2), 1, // void
+        spvTestOp(33, 3), 2,
+        1,
+        spvTestOp(22, 3), 3, 32, // f32
+        spvTestOp(21, 4), 4, 32, 1, // i32
+        spvTestOp(23, 4), 5, 3, 2, // vec2<f32>
+        spvTestOp(23, 4), 6, 3, 3, // vec3<f32>
+        spvTestOp(23, 4), 7, 3, 4, // vec4<f32>
+        spvTestOp(23, 4), 8, 4, 2, // vec2<i32>
+        spvTestOp(25, 9), 9, 3, 3, 0, 0, 0, 1, 0, // %9 = Image Cube
+        spvTestOp(25, 9), 10, 3, 1, 1, 0, 0, 1, 0, // %10 = Image 2D Depth=1
+        spvTestOp(26, 2), 11, // %11 = Sampler
+        spvTestOp(27, 3), 12, 9, // %12 = SampledImage Cube
+        spvTestOp(27, 3), 13,               10, // %13 = SampledImage Depth2D
+        spvTestOp(32, 4), 20,               0,
+        9,                spvTestOp(32, 4), 21,
+        0,                11,               spvTestOp(32, 4),
+        22,               0,                10,
+        spvTestOp(32, 4), 23,               1,
+        6,                spvTestOp(32, 4), 24,
+        3,                7,
+        spvTestOp(59, 4), 20, 14, 0, // %14 = skybox cube
+        spvTestOp(59, 4), 21, 15, 0, // %15 = sampler
+        spvTestOp(59, 4), 22, 16, 0, // %16 = depth 2d
+        spvTestOp(59, 4), 23, 18, 1, // %18 = input dir
+        spvTestOp(59, 4), 24, 19, 3, // %19 = output color
+        spvTestOp(43, 4), 3, 25, 0x00000000, // %25 = 0.0f
+        spvTestOp(43, 4), 4, 26, 0, // %26 = 0i
+        spvTestOp(44, 5), 5, 27, 25, 25, // %27 = vec2(0.0, 0.0)
+        spvTestOp(44, 5),  8,                28,               26, 26, // %28 = vec2(0, 0)
+        spvTestOp(54, 5),  1,                30,               0,  2,
+        spvTestOp(248, 2), 31,               spvTestOp(61, 4), 9,  32,
+        14,                spvTestOp(61, 4), 11,               33, 15,
+        spvTestOp(61, 4),  10,               34,               16, spvTestOp(86, 5),
+        12,                35,               32,               33, spvTestOp(61, 4),
+        6,                 36,               18,
+        spvTestOp(87, 5), 7,  37, 35, 36, // cube sample
+        spvTestOp(86, 5), 13, 17, 34, 33,
+        spvTestOp(88, 7), 7, 29, 17, 27, 2, 25, // depth sampleLevel -> i32(lod) + vec4 wrap
+        spvTestOp(95, 7), 7,  19_000 & 0, 34,                28,               2, 26, // placeholder patched below
+        spvTestOp(62, 3), 19, 37,         spvTestOp(253, 1), spvTestOp(56, 1),
+    };
+    // Keep result id within bound (use id 38 -> bump bound to 40 cleanly).
+    var buf: [words.len]u32 = words;
+    buf[3] = 40;
+    // Patch OpImageFetch result_id to 38 and combine %37 + %29 + %38? Simply assign %38 to output %19 via OpFAdd?
+    // Find OpImageFetch word index:
+    for (&buf, 0..) |*w, idx| {
+        if (w.* == spvTestOp(95, 7)) {
+            buf[idx + 2] = 38;
+            break;
+        }
+    }
+    const wgsl: []const u8 = try convertSpirvToWgsl(arena.allocator(), &buf);
+    try expect(indexOf(u8, wgsl, ": texture_cube<f32>;") != null);
+    try expect(indexOf(u8, wgsl, ": texture_depth_2d;") != null);
+    try expect(indexOf(u8, wgsl, "vec4<f32>(textureSampleLevel(") != null);
+    try expect(indexOf(u8, wgsl, ", i32(") != null);
+    try expect(indexOf(u8, wgsl, "vec4<f32>(textureLoad(") != null);
+}
+
+test "stage C1: dual-source blending emits enable directive and @blend_src via Index and blend_src_1" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+
+    // Case A: explicit SPIR-V OpDecorate Index 0 / Index 1.
+    const explicit_words = [_]u32{
+        0x07230203,       0x00010000, 0,                20,         0,
+        spvTestOp(17, 2), 1,          spvTestOp(14, 3), 0,          1,
+        spvTestOp(15, 7), 4,          15,               0x6e69616d, 0,
+        6,                7,          spvTestOp(16, 3), 15,         7,
+        spvTestOp(71, 4), 6, 30, 0, // Location 0
+        spvTestOp(71, 4), 6, 32, 0, // Index 0
+        spvTestOp(71, 4), 7, 30, 0, // Location 0
+        spvTestOp(71, 4),  7,                32,               1, // Index 1
+        spvTestOp(19, 2),  1,                spvTestOp(33, 3), 2,
+        1,                 spvTestOp(22, 3), 3,                32,
+        spvTestOp(23, 4),  4,                3,                4,
+        spvTestOp(32, 4),  5,                3,                4,
+        spvTestOp(59, 4),  5,                6,                3,
+        spvTestOp(59, 4),  5,                7,                3,
+        spvTestOp(43, 4),  3,                8,                0x3f800000,
+        spvTestOp(44, 7),  4,                9,                8,
+        8,                 8,                8,                spvTestOp(54, 5),
+        1,                 15,               0,                2,
+        spvTestOp(248, 2), 16,               spvTestOp(62, 3), 6,
+        9,                 spvTestOp(62, 3), 7,                9,
+        spvTestOp(253, 1), spvTestOp(56, 1),
+    };
+    const wgsl_explicit: []const u8 = try convertSpirvToWgsl(arena.allocator(), &explicit_words);
+    try expect(startsWith(u8, wgsl_explicit, "enable dual_source_blending;\n"));
+    try expect(indexOf(u8, wgsl_explicit, "@location(0) @blend_src(0)") != null);
+    try expect(indexOf(u8, wgsl_explicit, "@location(0) @blend_src(1)") != null);
+
+    // Case B: Zig-authored fragment shader convention (`color` at Location 0 + `blend_src_1` at Location 1).
+    const zig_words = [_]u32{
+        0x07230203,       0x00010000, 0,                20,         0,
+        spvTestOp(17, 2), 1,          spvTestOp(14, 3), 0,          1,
+        spvTestOp(15, 7), 4,          15,               0x6e69616d, 0,
+        6,                7,          spvTestOp(16, 3), 15,         7,
+        spvTestOp(5, 4), 6, 0x6f6c6f63, 0x00000072, // "color"
+        spvTestOp(5, 5), 7, 0x6e656c62, 0x72735f64, 0x00315f63, // "blend_src_1"
+        spvTestOp(71, 4), 6, 30, 0, // Location 0
+        spvTestOp(71, 4),  7,                30,               1, // Location 1 -> promoted to Location 0, blend_src 1
+        spvTestOp(19, 2),  1,                spvTestOp(33, 3), 2,
+        1,                 spvTestOp(22, 3), 3,                32,
+        spvTestOp(23, 4),  4,                3,                4,
+        spvTestOp(32, 4),  5,                3,                4,
+        spvTestOp(59, 4),  5,                6,                3,
+        spvTestOp(59, 4),  5,                7,                3,
+        spvTestOp(43, 4),  3,                8,                0x3f800000,
+        spvTestOp(44, 7),  4,                9,                8,
+        8,                 8,                8,                spvTestOp(54, 5),
+        1,                 15,               0,                2,
+        spvTestOp(248, 2), 16,               spvTestOp(62, 3), 6,
+        9,                 spvTestOp(62, 3), 7,                9,
+        spvTestOp(253, 1), spvTestOp(56, 1),
+    };
+    const wgsl_zig: []const u8 = try convertSpirvToWgsl(arena.allocator(), &zig_words);
+    try expect(startsWith(u8, wgsl_zig, "enable dual_source_blending;\n"));
+    try expect(indexOf(u8, wgsl_zig, "@location(0) @blend_src(0) color:") != null);
+    try expect(indexOf(u8, wgsl_zig, "@location(0) @blend_src(1) blend_src_1:") != null);
+}
 
 // `wgsl_check`'s tests in this file's own binary (`zig build test-spv2wgsl`), as the submodules' are pulled in above:
 // until Dec 9 nothing here referred to it, and its 13 tests ran in the engine's binary alone (build.zig,

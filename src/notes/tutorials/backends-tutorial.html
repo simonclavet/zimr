@@ -1467,6 +1467,9 @@ pub fn convertSpirvToWgslEntry(
     try pass4Functions(&amp;state);
 
     var final: ArrayList(u8) = .empty;
+    if (state.uses_dual_source_blending) {
+        try final.appendSlice(arena, "enable dual_source_blending;\n\n");
+    }
     try final.appendSlice(arena, state.header_buf.items);
     try final.appendSlice(arena, state.body_buf.items);
     const out: []const u8 = try final.toOwnedSlice(arena);
@@ -1751,6 +1754,67 @@ pub fn legalize(
             const is_pointer: bool = declaration != null and declaration.?.op == .TypePointer;
             if (is_pointer) {
                 try dropped_starts.put(gpa, stride_start, {});
+            }
+        }
+    }
+
+    // 3b. Dual-source fragment outputs: Zig's `@extern` decorations expose `.location` and `.flat`, not SPIR-V
+    // `Index` (32). A fragment entry declaring an output named `blend_src_1` without an explicit `Index` opts into
+    // dual-source blending (matching spv2wgsl): rewrite `blend_src_1` to Location 0 Index 1 and mark the primary
+    // Location 0 color output Index 0.
+    for (module.entry_points.items) |entry_point| {
+        if (entry_point.execution_model != .Fragment) {
+            continue;
+        }
+        var blend1_id: ?u32 = null;
+        for (entry_point.interface) |global_id| {
+            const variable: Module.Variable = module.variables.get(global_id) orelse continue;
+            if (variable.storage_class != .Output) {
+                continue;
+            }
+            const var_name: []const u8 = module.names.get(global_id) orelse continue;
+            const dec: Decorations = module.decorations.get(global_id) orelse .{};
+            if (dec.index == null and eql(u8, var_name, "blend_src_1")) {
+                blend1_id = global_id;
+                break;
+            }
+        }
+        const b1: u32 = blend1_id orelse continue;
+        const b1_dec: Decorations = module.decorations.get(b1) orelse .{};
+        if (b1_dec.location != 0) {
+            if (b1_dec.location_start) |loc_start| {
+                try dropped_starts.put(gpa, loc_start, {});
+            }
+            try new_decorations.appendSlice(gpa, &amp;.{
+                instructionHead(.Decorate, 4),
+                b1,
+                @backingInt(Decoration.Location),
+                0,
+            });
+        }
+        try new_decorations.appendSlice(gpa, &amp;.{
+            instructionHead(.Decorate, 4),
+            b1,
+            @backingInt(Decoration.Index),
+            1,
+        });
+        for (entry_point.interface) |global_id| {
+            if (global_id == b1) {
+                continue;
+            }
+            const variable: Module.Variable = module.variables.get(global_id) orelse continue;
+            if (variable.storage_class != .Output) {
+                continue;
+            }
+            const dec: Decorations = module.decorations.get(global_id) orelse .{};
+            if (dec.builtin == null and dec.index == null and (dec.location == null or dec.location == 0)) {
+                try new_decorations.appendSlice(gpa, &amp;.{
+                    instructionHead(.Decorate, 4),
+                    global_id,
+                    @backingInt(Decoration.Index),
+                    0,
+                });
+                break;
             }
         }
     }

@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const zm = @import("zm");
 const Vec = zm.Vec;
 const Vec2 = zm.Vec2;
+const Vec3 = zm.Vec3;
 
 // ===========================================================================
 // @SpirvType-backed textures, samplers and sampling
@@ -202,6 +203,294 @@ pub inline fn sampleLevel(
           [uv] "" (uv),
           [lod] "" (lod),
     );
+}
+
+/// Sampled 2D texture array (`texture_2d_array<f32>` in WGSL). Used by voxel block texture atlases.
+pub fn Texture2DArray() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return opaque {};
+    }
+    return @SpirvType(.{ .image = .{
+        .usage = .{ .sampled = f32 },
+        .format = .unknown,
+        .dim = .@"2d",
+        .depth = .unknown,
+        .arrayed = true,
+        .multisampled = false,
+        .access = .unknown,
+    } });
+}
+
+fn SampledImage2DArray() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return opaque {};
+    }
+    return @SpirvType(.{ .sampled_image = Texture2DArray() });
+}
+
+pub fn Texture2DArrayPtr() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return *const anyopaque;
+    }
+    return *addrspace(.constant) const Texture2DArray();
+}
+
+pub fn texture2DArray(
+    comptime name: [:0]const u8,
+    comptime set: u32,
+    comptime bind: u32,
+) Texture2DArrayPtr() {
+    return @extern(Texture2DArrayPtr(), .{
+        .name = name,
+        .decoration = .{ .descriptor = .{ .set = set, .binding = bind } },
+    });
+}
+
+/// Sample a 2D texture array with implicit LOD (fragment stage, uniform control flow).
+/// `layer` is the 0-based slice index; spv2wgsl splits the 3-component SPIR-V coordinate into
+/// `textureSample(tex, samp, uvw.xy, i32(uvw.z))`.
+pub inline fn sampleLodArray(
+    tex: Texture2DArrayPtr(),
+    samp: SamplerPtr(),
+    uv: Vec2,
+    layer: f32,
+) Vec {
+    const uvw: Vec3 = .{ uv[0], uv[1], layer };
+    return asm volatile (
+        \\%img = OpLoad %img_ty %tex
+        \\%smp = OpLoad %smp_ty %samp
+        \\%si  = OpSampledImage %si_ty %img %smp
+        \\%res = OpImageSampleImplicitLod %v4f %si %uvw
+        : [res] "" (-> Vec),
+        : [img_ty] "t" (Texture2DArray()),
+          [smp_ty] "t" (Sampler()),
+          [si_ty] "t" (SampledImage2DArray()),
+          [v4f] "t" (Vec),
+          [tex] "" (tex),
+          [samp] "" (samp),
+          [uvw] "" (uvw),
+    );
+}
+
+/// Sample a 2D texture array at an explicit LOD (valid in any control flow or shader stage).
+pub inline fn sampleLevelArray(
+    tex: Texture2DArrayPtr(),
+    samp: SamplerPtr(),
+    uv: Vec2,
+    layer: f32,
+    lod: f32,
+) Vec {
+    const uvw: Vec3 = .{ uv[0], uv[1], layer };
+    return asm volatile (
+        \\%img = OpLoad %img_ty %tex
+        \\%smp = OpLoad %smp_ty %samp
+        \\%si  = OpSampledImage %si_ty %img %smp
+        \\%res = OpImageSampleExplicitLod %v4f %si %uvw Lod %lod
+        : [res] "" (-> Vec),
+        : [img_ty] "t" (Texture2DArray()),
+          [smp_ty] "t" (Sampler()),
+          [si_ty] "t" (SampledImage2DArray()),
+          [v4f] "t" (Vec),
+          [tex] "" (tex),
+          [samp] "" (samp),
+          [uvw] "" (uvw),
+          [lod] "" (lod),
+    );
+}
+
+/// Sampled cubemap texture (`texture_cube<f32>` in WGSL). Used by voxel skyboxes and reflection probes.
+pub fn TextureCube() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return opaque {};
+    }
+    return @SpirvType(.{ .image = .{
+        .usage = .{ .sampled = f32 },
+        .format = .unknown,
+        .dim = .cube,
+        .depth = .unknown,
+        .arrayed = false,
+        .multisampled = false,
+        .access = .unknown,
+    } });
+}
+
+fn SampledImageCube() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return opaque {};
+    }
+    return @SpirvType(.{ .sampled_image = TextureCube() });
+}
+
+pub fn TextureCubePtr() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return *const anyopaque;
+    }
+    return *addrspace(.constant) const TextureCube();
+}
+
+pub fn textureCube(
+    comptime name: [:0]const u8,
+    comptime set: u32,
+    comptime bind: u32,
+) TextureCubePtr() {
+    return @extern(TextureCubePtr(), .{
+        .name = name,
+        .decoration = .{ .descriptor = .{ .set = set, .binding = bind } },
+    });
+}
+
+/// Sample a cubemap texture with implicit LOD along direction `dir`.
+pub inline fn sampleLodCube(
+    tex: TextureCubePtr(),
+    samp: SamplerPtr(),
+    dir: Vec3,
+) Vec {
+    return asm volatile (
+        \\%img = OpLoad %img_ty %tex
+        \\%smp = OpLoad %smp_ty %samp
+        \\%si  = OpSampledImage %si_ty %img %smp
+        \\%res = OpImageSampleImplicitLod %v4f %si %dir
+        : [res] "" (-> Vec),
+        : [img_ty] "t" (TextureCube()),
+          [smp_ty] "t" (Sampler()),
+          [si_ty] "t" (SampledImageCube()),
+          [v4f] "t" (Vec),
+          [tex] "" (tex),
+          [samp] "" (samp),
+          [dir] "" (dir),
+    );
+}
+
+/// Sample a cubemap texture at an explicit LOD along direction `dir`.
+pub inline fn sampleLevelCube(
+    tex: TextureCubePtr(),
+    samp: SamplerPtr(),
+    dir: Vec3,
+    lod: f32,
+) Vec {
+    return asm volatile (
+        \\%img = OpLoad %img_ty %tex
+        \\%smp = OpLoad %smp_ty %samp
+        \\%si  = OpSampledImage %si_ty %img %smp
+        \\%res = OpImageSampleExplicitLod %v4f %si %dir Lod %lod
+        : [res] "" (-> Vec),
+        : [img_ty] "t" (TextureCube()),
+          [smp_ty] "t" (Sampler()),
+          [si_ty] "t" (SampledImageCube()),
+          [v4f] "t" (Vec),
+          [tex] "" (tex),
+          [samp] "" (samp),
+          [dir] "" (dir),
+          [lod] "" (lod),
+    );
+}
+
+/// Sampled 2D depth texture (`texture_depth_2d` in WGSL). Used by fog, deferred lighting, and water depth reads.
+pub fn DepthTexture2D() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return opaque {};
+    }
+    return @SpirvType(.{ .image = .{
+        .usage = .{ .sampled = f32 },
+        .format = .unknown,
+        .dim = .@"2d",
+        .depth = .depth,
+        .arrayed = false,
+        .multisampled = false,
+        .access = .unknown,
+    } });
+}
+
+fn SampledDepth2D() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return opaque {};
+    }
+    return @SpirvType(.{ .sampled_image = DepthTexture2D() });
+}
+
+pub fn DepthTexture2DPtr() type {
+    if (comptime !builtin.target.cpu.arch.isSpirv()) {
+        return *const anyopaque;
+    }
+    return *addrspace(.constant) const DepthTexture2D();
+}
+
+pub fn depthTexture2D(
+    comptime name: [:0]const u8,
+    comptime set: u32,
+    comptime bind: u32,
+) DepthTexture2DPtr() {
+    return @extern(DepthTexture2DPtr(), .{
+        .name = name,
+        .decoration = .{ .descriptor = .{ .set = set, .binding = bind } },
+    });
+}
+
+/// Sample a 2D depth texture with implicit LOD, returning the scalar depth value in `[0, 1]`.
+pub inline fn sampleDepth2D(
+    tex: DepthTexture2DPtr(),
+    samp: SamplerPtr(),
+    uv: Vec2,
+) f32 {
+    const sampled: Vec = asm volatile (
+        \\%img = OpLoad %img_ty %tex
+        \\%smp = OpLoad %smp_ty %samp
+        \\%si  = OpSampledImage %si_ty %img %smp
+        \\%res = OpImageSampleImplicitLod %v4f %si %uv
+        : [res] "" (-> Vec),
+        : [img_ty] "t" (DepthTexture2D()),
+          [smp_ty] "t" (Sampler()),
+          [si_ty] "t" (SampledDepth2D()),
+          [v4f] "t" (Vec),
+          [tex] "" (tex),
+          [samp] "" (samp),
+          [uv] "" (uv),
+    );
+    return sampled[0];
+}
+
+/// Sample a 2D depth texture at an explicit LOD (`lod` truncated to integer mip level in WGSL).
+pub inline fn sampleDepth2DLevel(
+    tex: DepthTexture2DPtr(),
+    samp: SamplerPtr(),
+    uv: Vec2,
+    lod: f32,
+) f32 {
+    const sampled: Vec = asm volatile (
+        \\%img = OpLoad %img_ty %tex
+        \\%smp = OpLoad %smp_ty %samp
+        \\%si  = OpSampledImage %si_ty %img %smp
+        \\%res = OpImageSampleExplicitLod %v4f %si %uv Lod %lod
+        : [res] "" (-> Vec),
+        : [img_ty] "t" (DepthTexture2D()),
+          [smp_ty] "t" (Sampler()),
+          [si_ty] "t" (SampledDepth2D()),
+          [v4f] "t" (Vec),
+          [tex] "" (tex),
+          [samp] "" (samp),
+          [uv] "" (uv),
+          [lod] "" (lod),
+    );
+    return sampled[0];
+}
+
+/// Fetch a single texel from a 2D depth texture at integer pixel coordinates `coord` (mip 0).
+pub inline fn fetchDepth2D(
+    tex: DepthTexture2DPtr(),
+    coord: @Vector(2, i32),
+) f32 {
+    const zero: i32 = 0;
+    const fetched: Vec = asm volatile (
+        \\%img = OpLoad %img_ty %tex
+        \\%res = OpImageFetch %v4f %img %coord Lod %zero
+        : [res] "" (-> Vec),
+        : [img_ty] "t" (DepthTexture2D()),
+          [v4f] "t" (Vec),
+          [tex] "" (tex),
+          [coord] "" (coord),
+          [zero] "" (zero),
+    );
+    return fetched[0];
 }
 
 /// The SPIR-V storage 2D image type (`texture_storage_2d<...>` in WGSL). Unlike
