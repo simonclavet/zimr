@@ -6158,6 +6158,7 @@ pub const requests = [_]Request{
     .{ .name = "openSocket", .signature = fn (url: []const u8) u32 },
     .{ .name = "socketState", .signature = fn (handle: u32) SocketState },
     .{ .name = "sendSocket", .signature = fn (handle: u32, bytes: []const u8) void },
+    .{ .name = "sendSocketBinary", .signature = fn (handle: u32, bytes: []const u8) void },
     .{ .name = "pollSocket", .signature = fn (handle: u32, out: []u8) ?[]const u8 },
     .{ .name = "closeSocket", .signature = fn (handle: u32) void },
     .{ .name = "socketOriginUrl", .signature = fn (out: []u8) []const u8 },

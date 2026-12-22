@@ -11609,6 +11609,8 @@ pub fn build(b: *std.Build) void {
             // `codecs.zig` - the image and audio codecs: PNG, GIF, WAV, Ogg Vorbis. Every root here imports it already;
             // `zig build test-codecs` runs its own tests alone.
             "src/codecs.zig",
+            // `net_core.zig` - WebSocket framing, LocalChannelPair, pure-Zig UdpSocket, SecureChannel, WebSocketServer.
+            "src/net_core.zig",
             "src/robot.zig",
             "src/bvtree.zig",
             // robotgpu, the simulator on the GPU: its layout, packing and twin.

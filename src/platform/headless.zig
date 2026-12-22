@@ -655,6 +655,11 @@ pub fn sendSocket(handle: u32, bytes: []const u8) void {
     _ = bytes;
 }
 
+pub fn sendSocketBinary(handle: u32, bytes: []const u8) void {
+    _ = handle;
+    _ = bytes;
+}
+
 pub fn pollSocket(handle: u32, out: []u8) ?[]const u8 {
     _ = handle;
     _ = out;

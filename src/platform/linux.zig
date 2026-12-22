@@ -248,6 +248,10 @@ pub fn sendSocket(handle: u32, bytes: []const u8) void {
     native_websocket.send(handle, bytes);
 }
 
+pub fn sendSocketBinary(handle: u32, bytes: []const u8) void {
+    native_websocket.sendBinary(handle, bytes);
+}
+
 pub fn pollSocket(handle: u32, out: []u8) ?[]const u8 {
     return native_websocket.poll(handle, out);
 }

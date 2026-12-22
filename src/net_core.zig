@@ -26,6 +26,7 @@
 //! headless smoke test runs the UI without any real networking.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const bufPrint = std.fmt.bufPrint;
 const indexOfScalar = std.mem.indexOfScalar;
 const eql = std.mem.eql;
@@ -35,6 +36,8 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
+const expectError = std.testing.expectError;
+const testing_allocator = std.testing.allocator;
 const trim = std.mem.trim;
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
@@ -344,6 +347,39 @@ pub const websocket = struct {
         hasher.final(&digest);
         return std.base64.standard.Encoder.encode(out, &digest);
     }
+
+    /// Validates an HTTP client WebSocket upgrade head and returns its `Sec-WebSocket-Key` slice,
+    /// or null when the request is not a valid RFC 6455 upgrade.
+    pub fn parseClientHandshakeKey(request_head: []const u8) ?[]const u8 {
+        const starts_with_get: bool = startsWith(u8, request_head, "GET ");
+        if (!starts_with_get) {
+            return null;
+        }
+        const upgrade_value: []const u8 = findHeaderValue(request_head, "upgrade") orelse return null;
+        const is_websocket_upgrade: bool = std.ascii.eqlIgnoreCase(upgrade_value, "websocket");
+        if (!is_websocket_upgrade) {
+            return null;
+        }
+        const key_value: []const u8 = findHeaderValue(request_head, "sec-websocket-key") orelse return null;
+        const key_is_non_empty: bool = key_value.len > 0;
+        if (!key_is_non_empty) {
+            return null;
+        }
+        return key_value;
+    }
+
+    /// Writes and flushes an RFC 6455 HTTP 101 Switching Protocols response for `client_key`.
+    pub fn writeServerHandshake(writer: *Io.Writer, client_key: []const u8) Io.Writer.Error!void {
+        var accept_buf: [28]u8 = undefined;
+        const accept_key: []const u8 = computeAccept(client_key, &accept_buf);
+        try writer.writeAll("HTTP/1.1 101 Switching Protocols\r\n");
+        try writer.writeAll("Upgrade: websocket\r\n");
+        try writer.writeAll("Connection: Upgrade\r\n");
+        try writer.writeAll("Sec-WebSocket-Accept: ");
+        try writer.writeAll(accept_key);
+        try writer.writeAll("\r\n\r\n");
+        try writer.flush();
+    }
 };
 
 /// A WebSocket client for native platforms, over `std.Io`'s sockets and the protocol above (`websocket`): what the
@@ -385,6 +421,12 @@ pub const native_websocket = struct {
         closed = 2,
     };
 
+    /// An outbound WebSocket message paired with its wire opcode (`.text` or `.binary`).
+    const OutgoingMessage = struct {
+        opcode: websocket.Opcode,
+        payload: []u8,
+    };
+
     /// The memory sockets and their messages live in, shared by the app's thread and the sockets' tasks.
     const heap: Allocator = std.heap.smp_allocator;
 
@@ -418,7 +460,7 @@ pub const native_websocket = struct {
         url_bytes: [url_room]u8 = undefined,
         url_byte_count: usize = 0,
         /// Messages the app sent, waiting for the writing task, oldest first.
-        outgoing_messages: ArrayList([]u8) = .empty,
+        outgoing_messages: ArrayList(OutgoingMessage) = .empty,
         received_messages: ArrayList([]u8) = .empty,
         /// The pong the reading task owes the other end, for the writing task to send.
         pong_payload: [control_payload_room]u8 = undefined,
@@ -691,6 +733,16 @@ pub const native_websocket = struct {
     /// Queues `bytes` as a text message for the writing task, and returns at once; dropped when the socket is not
     /// open, when the queue is full, or when memory runs out.
     pub fn send(handle: Handle, bytes: []const u8) void {
+        enqueueOutgoing(handle, .text, bytes);
+    }
+
+    /// Queues `bytes` as a binary WebSocket frame (opcode 0x2) for the writing task, and returns at once; dropped
+    /// when the socket is not open, when the queue is full, or when memory runs out.
+    pub fn sendBinary(handle: Handle, bytes: []const u8) void {
+        enqueueOutgoing(handle, .binary, bytes);
+    }
+
+    fn enqueueOutgoing(handle: Handle, opcode: websocket.Opcode, bytes: []const u8) void {
         const socket: *Socket = socketOf(handle) orelse return;
         const io: Io = socketIo();
         const copy: []u8 = heap.dupe(u8, bytes) catch return;
@@ -698,7 +750,7 @@ pub const native_websocket = struct {
         const has_room: bool = socket.outgoing_messages.items.len < queued_message_capacity;
         const is_queued: bool = socket.state == .open and has_room;
         if (is_queued) {
-            socket.outgoing_messages.append(heap, copy) catch {
+            socket.outgoing_messages.append(heap, .{ .opcode = opcode, .payload = copy }) catch {
                 socket.state_lock.unlock(io);
                 heap.free(copy);
                 return;
@@ -761,7 +813,7 @@ pub const native_websocket = struct {
 
     fn freeSocket(socket: *Socket) void {
         for (socket.outgoing_messages.items) |message| {
-            heap.free(message);
+            heap.free(message.payload);
         }
         socket.outgoing_messages.deinit(heap);
         for (socket.received_messages.items) |message| {
@@ -1006,7 +1058,7 @@ pub const native_websocket = struct {
     /// What the writing task takes to write in one pass, under the socket's lock: the messages queued, the pong owed,
     /// and whether to say goodbye.
     const WritingWork = struct {
-        messages: ArrayList([]u8),
+        messages: ArrayList(OutgoingMessage),
         pong_payload: [control_payload_room]u8,
         pong_payload_len: usize,
         owes_pong: bool,
@@ -1046,7 +1098,7 @@ pub const native_websocket = struct {
             var work: WritingWork = takeWritingWork(io, socket);
             defer work.messages.deinit(heap);
             defer for (work.messages.items) |message| {
-                heap.free(message);
+                heap.free(message.payload);
             };
             if (work.isEmpty()) {
                 continue;
@@ -1074,7 +1126,7 @@ pub const native_websocket = struct {
             try bufferClientFrame(io, writer, .pong, work.pong_payload[0..work.pong_payload_len]);
         }
         for (work.messages.items) |message| {
-            try bufferClientFrame(io, writer, .text, message);
+            try bufferClientFrame(io, writer, message.opcode, message.payload);
         }
         if (work.says_goodbye) {
             var status: [2]u8 = undefined;
@@ -1833,4 +1885,713 @@ test "native_websocket: an answer is accepted only with the status, both upgrade
     const wrong_accept: []const u8 = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" ++
         "Connection: Upgrade\r\nSec-WebSocket-Accept: AAAA\r\n\r\n";
     try expect(!native_websocket.isAcceptedAnswer(wrong_accept, key));
+}
+
+// ============================================================================
+// Reusable Game Networking Primitives (LocalChannelPair, UdpSocket,
+// SecureChannel, WebSocketServer)
+// ============================================================================
+
+/// Bounded in-memory FIFO byte-message queue used by `LocalChannelPair`.
+const LocalMessageQueue = struct {
+    allocator: Allocator,
+    slots: []?[]u8,
+    head_index: usize = 0,
+    queued_count: usize = 0,
+
+    const Error = error{
+        QueueFull,
+        OutOfMemory,
+    };
+
+    fn init(allocator: Allocator, max_messages: usize) Allocator.Error!LocalMessageQueue {
+        const capacity: usize = @max(@as(usize, 1), max_messages);
+        const slots: []?[]u8 = try allocator.alloc(?[]u8, capacity);
+        @memset(slots, null);
+        return .{
+            .allocator = allocator,
+            .slots = slots,
+            .head_index = 0,
+            .queued_count = 0,
+        };
+    }
+
+    fn deinit(self: *LocalMessageQueue) void {
+        for (self.slots) |maybe_msg| {
+            if (maybe_msg) |msg| {
+                self.allocator.free(msg);
+            }
+        }
+        self.allocator.free(self.slots);
+        self.slots = &.{};
+        self.head_index = 0;
+        self.queued_count = 0;
+    }
+
+    fn push(self: *LocalMessageQueue, payload: []const u8) Error!void {
+        const queue_is_full: bool = self.queued_count >= self.slots.len;
+        if (queue_is_full) {
+            return error.QueueFull;
+        }
+        const owned_copy: []u8 = try self.allocator.dupe(u8, payload);
+        const tail_index: usize = (self.head_index + self.queued_count) % self.slots.len;
+        self.slots[tail_index] = owned_copy;
+        self.queued_count += 1;
+    }
+
+    fn popOwned(self: *LocalMessageQueue) ?[]u8 {
+        const queue_is_empty: bool = self.queued_count == 0;
+        if (queue_is_empty) {
+            return null;
+        }
+        const msg: []u8 = self.slots[self.head_index] orelse return null;
+        self.slots[self.head_index] = null;
+        self.head_index = (self.head_index + 1) % self.slots.len;
+        self.queued_count -= 1;
+        return msg;
+    }
+
+    fn popInto(self: *LocalMessageQueue, out_buffer: []u8) error{BufferTooSmall}!?[]const u8 {
+        const queue_is_empty: bool = self.queued_count == 0;
+        if (queue_is_empty) {
+            return null;
+        }
+        const msg: []u8 = self.slots[self.head_index] orelse return null;
+        const message_exceeds_buffer: bool = msg.len > out_buffer.len;
+        if (message_exceeds_buffer) {
+            return error.BufferTooSmall;
+        }
+        self.slots[self.head_index] = null;
+        self.head_index = (self.head_index + 1) % self.slots.len;
+        self.queued_count -= 1;
+        defer self.allocator.free(msg);
+        @memcpy(out_buffer[0..msg.len], msg);
+        return out_buffer[0..msg.len];
+    }
+};
+
+/// Zero-socket bidirectional in-memory channel pair for local singleplayer client/server
+/// messaging. Eliminates loopback UDP, OS sockets, and encryption overhead on both native
+/// and single-threaded WebAssembly builds while keeping the exact same packet framing.
+pub const LocalChannelPair = struct {
+    client_to_server: LocalMessageQueue,
+    server_to_client: LocalMessageQueue,
+
+    pub const default_capacity: usize = 1024;
+    pub const SendError = LocalMessageQueue.Error;
+    pub const PollError = error{BufferTooSmall};
+
+    pub fn init(allocator: Allocator, max_messages_per_direction: usize) Allocator.Error!LocalChannelPair {
+        var c2s: LocalMessageQueue = try .init(allocator, max_messages_per_direction);
+        errdefer c2s.deinit();
+        const s2c: LocalMessageQueue = try .init(allocator, max_messages_per_direction);
+        return .{
+            .client_to_server = c2s,
+            .server_to_client = s2c,
+        };
+    }
+
+    pub fn deinit(self: *LocalChannelPair) void {
+        self.client_to_server.deinit();
+        self.server_to_client.deinit();
+    }
+
+    pub fn sendClientToServer(self: *LocalChannelPair, payload: []const u8) SendError!void {
+        return self.client_to_server.push(payload);
+    }
+
+    pub fn sendServerToClient(self: *LocalChannelPair, payload: []const u8) SendError!void {
+        return self.server_to_client.push(payload);
+    }
+
+    pub fn pollServerFromClient(self: *LocalChannelPair, out_buffer: []u8) PollError!?[]const u8 {
+        return self.client_to_server.popInto(out_buffer);
+    }
+
+    pub fn pollClientFromServer(self: *LocalChannelPair, out_buffer: []u8) PollError!?[]const u8 {
+        return self.server_to_client.popInto(out_buffer);
+    }
+
+    pub fn popServerFromClientOwned(self: *LocalChannelPair) ?[]u8 {
+        return self.client_to_server.popOwned();
+    }
+
+    pub fn popClientFromServerOwned(self: *LocalChannelPair) ?[]u8 {
+        return self.server_to_client.popOwned();
+    }
+
+    pub fn pendingClientToServerCount(self: *const LocalChannelPair) usize {
+        return self.client_to_server.queued_count;
+    }
+
+    pub fn pendingServerToClientCount(self: *const LocalChannelPair) usize {
+        return self.server_to_client.queued_count;
+    }
+};
+
+/// Whether the target platform supports native `std.Io.net` OS sockets (false on wasm32).
+// lint:off arch-check: net_core is std-only without host.zig; wasm32 has no POSIX/Winsock sockets
+const has_os_sockets: bool = !builtin.target.cpu.arch.isWasm();
+
+/// One received UDP datagram: the sender's IP address and the payload slice inside the
+/// caller's receive buffer.
+pub const UdpDatagram = struct {
+    from: std.Io.net.IpAddress,
+    payload: []const u8,
+};
+
+/// Pure-Zig UDP datagram socket over `std.Io.net` (zero C dependencies, no `winsock2.h`).
+/// On WebAssembly targets, opening returns `error.UnsupportedPlatform`.
+pub const UdpSocket = struct {
+    const Io = std.Io;
+    const IpAddress = Io.net.IpAddress;
+
+    socket: if (has_os_sockets) Io.net.Socket else void,
+
+    pub fn open(io: Io, bind_address: IpAddress) !UdpSocket {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            const bound_socket: Io.net.Socket = try bind_address.bind(io, .{
+                .mode = .dgram,
+                .protocol = .udp,
+            });
+            return .{ .socket = bound_socket };
+        }
+    }
+
+    pub fn openAnyIpv4(io: Io, bind_port: u16) !UdpSocket {
+        const addr: IpAddress = .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = bind_port } };
+        return open(io, addr);
+    }
+
+    pub fn openLoopbackIpv4(io: Io, bind_port: u16) !UdpSocket {
+        const addr: IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = bind_port } };
+        return open(io, addr);
+    }
+
+    pub fn localPort(self: *const UdpSocket) u16 {
+        if (comptime !has_os_sockets) {
+            return 0;
+        } else {
+            return self.socket.address.getPort();
+        }
+    }
+
+    pub fn localAddress(self: *const UdpSocket) IpAddress {
+        if (comptime !has_os_sockets) {
+            return .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = 0 } };
+        } else {
+            return self.socket.address;
+        }
+    }
+
+    pub fn sendTo(
+        self: *const UdpSocket,
+        io: Io,
+        destination: IpAddress,
+        payload: []const u8,
+    ) !void {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            try self.socket.send(io, &destination, payload);
+        }
+    }
+
+    /// Receive one datagram into `out_buffer`, returning `null` when `timeout` expires.
+    pub fn recvFrom(
+        self: *const UdpSocket,
+        io: Io,
+        out_buffer: []u8,
+        timeout: Io.Timeout,
+    ) !?UdpDatagram {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            const incoming: Io.net.IncomingMessage = self.socket.receiveTimeout(io, out_buffer, timeout) catch |err| {
+                if (err == error.Timeout) {
+                    return null;
+                }
+                return err;
+            };
+            return .{
+                .from = incoming.from,
+                .payload = incoming.data,
+            };
+        }
+    }
+
+    pub fn close(self: *UdpSocket, io: Io) void {
+        if (comptime !has_os_sockets) {
+            return;
+        } else {
+            self.socket.close(io);
+        }
+    }
+};
+
+/// Pure-Zig authenticated encrypted transport channel built on `std.crypto`:
+///   - Ephemeral `X25519` Diffie-Hellman key exchange (rejects low-order points)
+///   - Canonical SHA-256 handshake `transcriptHash` (client_pub || server_pub) for higher-level
+///     identity signatures (`Ed25519`, `ECDSA`, `MLDSA44`)
+///   - `HkdfSha256` directional key separation (`c2s` vs `s2c` keys)
+///   - `ChaCha20Poly1305` AEAD with monotonic 64-bit counter nonces (replay & reorder proof)
+///
+/// Works identically on native desktop/server and WebAssembly with zero C crypto libraries.
+pub const SecureChannel = struct {
+    const X25519 = std.crypto.dh.X25519;
+    const HkdfSha256 = std.crypto.kdf.hkdf.HkdfSha256;
+    const ChaCha20Poly1305 = std.crypto.aead.chacha_poly.ChaCha20Poly1305;
+    const Sha256 = std.crypto.hash.sha2.Sha256;
+
+    pub const key_length: usize = 32;
+    pub const tag_length: usize = ChaCha20Poly1305.tag_length;
+    pub const frame_header_length: usize = 4;
+    pub const frame_overhead: usize = frame_header_length + tag_length;
+
+    pub const Role = enum(u8) {
+        client = 0,
+        server = 1,
+    };
+
+    pub const Error = error{
+        HandshakeIncomplete,
+        HandshakeAlreadyComplete,
+        InvalidPeerPublicKey,
+        BufferTooSmall,
+        InvalidFrame,
+        NonceExhausted,
+        AuthenticationFailed,
+    };
+
+    role: Role,
+    local_secret_key: [key_length]u8,
+    local_public_key: [key_length]u8,
+    peer_public_key: [key_length]u8 = @splat(0),
+    transcript_hash: [32]u8 = @splat(0),
+    send_key: [key_length]u8 = @splat(0),
+    recv_key: [key_length]u8 = @splat(0),
+    send_counter: u64 = 0,
+    recv_counter: u64 = 0,
+    handshake_complete: bool = false,
+
+    /// Create a new channel endpoint from a 32-byte ephemeral secret seed (`io.random(&seed)` in production).
+    pub fn init(role: Role, ephemeral_secret_seed: [key_length]u8) SecureChannel {
+        const public_key: [key_length]u8 = X25519.recoverPublicKey(ephemeral_secret_seed);
+        return .{
+            .role = role,
+            .local_secret_key = ephemeral_secret_seed,
+            .local_public_key = public_key,
+        };
+    }
+
+    /// Complete the X25519 handshake with the peer's 32-byte ephemeral public key, deriving
+    /// directional `ChaCha20Poly1305` keys and the canonical channel-binding `transcript_hash`.
+    pub fn completeHandshake(self: *SecureChannel, peer_public_key: [key_length]u8) Error!void {
+        if (self.handshake_complete) {
+            return error.HandshakeAlreadyComplete;
+        }
+        const shared_secret: [key_length]u8 = X25519.scalarmult(self.local_secret_key, peer_public_key) catch {
+            return error.InvalidPeerPublicKey;
+        };
+
+        const client_public: [key_length]u8 = if (self.role == .client) self.local_public_key else peer_public_key;
+        const server_public: [key_length]u8 = if (self.role == .server) self.local_public_key else peer_public_key;
+
+        var transcript_hasher: Sha256 = .init(.{});
+        transcript_hasher.update("zimr-secure-channel-v1");
+        transcript_hasher.update(&client_public);
+        transcript_hasher.update(&server_public);
+        var transcript: [32]u8 = undefined;
+        transcript_hasher.final(&transcript);
+
+        const prk: [HkdfSha256.prk_length]u8 = HkdfSha256.extract(&transcript, &shared_secret);
+        var client_to_server_key: [key_length]u8 = undefined;
+        var server_to_client_key: [key_length]u8 = undefined;
+        HkdfSha256.expand(&client_to_server_key, "zimr-c2s-chacha20poly1305", prk);
+        HkdfSha256.expand(&server_to_client_key, "zimr-s2c-chacha20poly1305", prk);
+
+        self.peer_public_key = peer_public_key;
+        self.transcript_hash = transcript;
+        if (self.role == .client) {
+            self.send_key = client_to_server_key;
+            self.recv_key = server_to_client_key;
+        } else {
+            self.send_key = server_to_client_key;
+            self.recv_key = client_to_server_key;
+        }
+        self.send_counter = 0;
+        self.recv_counter = 0;
+        self.handshake_complete = true;
+    }
+
+    /// Canonical 32-byte handshake binding hash (identical on both client and server),
+    /// intended to be signed by higher-level identity keys (`Ed25519`/`ECDSA`/`MLDSA44`).
+    pub fn transcriptHash(self: *const SecureChannel) ?[32]u8 {
+        if (!self.handshake_complete) {
+            return null;
+        }
+        return self.transcript_hash;
+    }
+
+    fn buildNonce(counter: u64) [ChaCha20Poly1305.nonce_length]u8 {
+        var nonce: [ChaCha20Poly1305.nonce_length]u8 = @splat(0);
+        writeInt(u64, nonce[4..12], counter, .little);
+        return nonce;
+    }
+
+    /// Encrypt and authenticate `plaintext` into `out_sealed` as `[ciphertext][16-byte tag]`.
+    pub fn sealMessage(
+        self: *SecureChannel,
+        plaintext: []const u8,
+        out_sealed: []u8,
+    ) Error![]u8 {
+        if (!self.handshake_complete) {
+            return error.HandshakeIncomplete;
+        }
+        const max_counter: u64 = ~@as(u64, 0);
+        if (self.send_counter == max_counter) {
+            return error.NonceExhausted;
+        }
+        const total_length: usize = plaintext.len + tag_length;
+        if (out_sealed.len < total_length) {
+            return error.BufferTooSmall;
+        }
+        const counter: u64 = self.send_counter;
+        const nonce: [ChaCha20Poly1305.nonce_length]u8 = buildNonce(counter);
+        var associated_data: [8]u8 = undefined;
+        writeInt(u64, &associated_data, counter, .little);
+
+        var tag: [tag_length]u8 = undefined;
+        ChaCha20Poly1305.encrypt(
+            out_sealed[0..plaintext.len],
+            &tag,
+            plaintext,
+            &associated_data,
+            nonce,
+            self.send_key,
+        );
+        @memcpy(out_sealed[plaintext.len..total_length], &tag);
+        self.send_counter += 1;
+        return out_sealed[0..total_length];
+    }
+
+    /// Authenticate and decrypt `[ciphertext][16-byte tag]` into `out_plaintext`.
+    pub fn openMessage(
+        self: *SecureChannel,
+        sealed: []const u8,
+        out_plaintext: []u8,
+    ) Error![]u8 {
+        if (!self.handshake_complete) {
+            return error.HandshakeIncomplete;
+        }
+        const max_counter: u64 = ~@as(u64, 0);
+        if (self.recv_counter == max_counter) {
+            return error.NonceExhausted;
+        }
+        if (sealed.len < tag_length) {
+            return error.InvalidFrame;
+        }
+        const plaintext_len: usize = sealed.len - tag_length;
+        if (out_plaintext.len < plaintext_len) {
+            return error.BufferTooSmall;
+        }
+        const counter: u64 = self.recv_counter;
+        const nonce: [ChaCha20Poly1305.nonce_length]u8 = buildNonce(counter);
+        var associated_data: [8]u8 = undefined;
+        writeInt(u64, &associated_data, counter, .little);
+
+        const tag: [tag_length]u8 = sealed[plaintext_len..][0..tag_length].*;
+        ChaCha20Poly1305.decrypt(
+            out_plaintext[0..plaintext_len],
+            sealed[0..plaintext_len],
+            tag,
+            &associated_data,
+            nonce,
+            self.recv_key,
+        ) catch return error.AuthenticationFailed;
+        self.recv_counter += 1;
+        return out_plaintext[0..plaintext_len];
+    }
+
+    /// Encrypt `plaintext` into a length-prefixed stream frame: `[u32le plaintext_len][ciphertext][tag]`.
+    pub fn sealFrame(
+        self: *SecureChannel,
+        plaintext: []const u8,
+        out_frame: []u8,
+    ) Error![]u8 {
+        const max_frame_payload: usize = ~@as(u32, 0);
+        const total_length: usize = frame_header_length + plaintext.len + tag_length;
+        if (out_frame.len < total_length or plaintext.len > max_frame_payload) {
+            return error.BufferTooSmall;
+        }
+        writeInt(u32, out_frame[0..4], @intCast(plaintext.len), .little);
+        _ = try self.sealMessage(plaintext, out_frame[4..total_length]);
+        return out_frame[0..total_length];
+    }
+
+    /// Decrypt one length-prefixed stream frame from `frame_bytes` into `out_plaintext`.
+    pub fn openFrame(
+        self: *SecureChannel,
+        frame_bytes: []const u8,
+        out_plaintext: []u8,
+    ) Error![]u8 {
+        if (frame_bytes.len < frame_overhead) {
+            return error.InvalidFrame;
+        }
+        const declared_plaintext_len: usize = readInt(u32, frame_bytes[0..4], .little);
+        const expected_total_len: usize = frame_header_length + declared_plaintext_len + tag_length;
+        if (frame_bytes.len != expected_total_len) {
+            return error.InvalidFrame;
+        }
+        return self.openMessage(frame_bytes[4..expected_total_len], out_plaintext);
+    }
+};
+
+/// One accepted client connection on a `WebSocketServer`. Owns its stream and read/write buffers.
+pub const WebSocketPeer = struct {
+    const Io = std.Io;
+
+    pub const MessageKind = enum {
+        text,
+        binary,
+        closed,
+    };
+
+    pub const ReceivedMessage = struct {
+        kind: MessageKind,
+        payload: []const u8,
+    };
+
+    stream: if (has_os_sockets) Io.net.Stream else void,
+    read_buffer: [4096]u8 = undefined,
+    write_buffer: [4096]u8 = undefined,
+
+    pub fn writeBinary(self: *WebSocketPeer, io: Io, payload: []const u8) !void {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            var stream_writer: Io.net.Stream.Writer = self.stream.writer(io, &self.write_buffer);
+            try websocket.writeFrame(&stream_writer.interface, .binary, payload, null);
+        }
+    }
+
+    pub fn writeText(self: *WebSocketPeer, io: Io, payload: []const u8) !void {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            var stream_writer: Io.net.Stream.Writer = self.stream.writer(io, &self.write_buffer);
+            try websocket.writeFrame(&stream_writer.interface, .text, payload, null);
+        }
+    }
+
+    /// Read the next data message into `out_buffer`, automatically replying to pings with pongs.
+    pub fn readMessage(self: *WebSocketPeer, io: Io, out_buffer: []u8) !ReceivedMessage {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            var stream_reader: Io.net.Stream.Reader = self.stream.reader(io, &self.read_buffer);
+            var stream_writer: Io.net.Stream.Writer = self.stream.writer(io, &self.write_buffer);
+            while (true) {
+                const frame: websocket.Frame = websocket.readFrame(&stream_reader.interface, out_buffer) catch |err| {
+                    if (err == error.EndOfStream) {
+                        return .{ .kind = .closed, .payload = out_buffer[0..0] };
+                    }
+                    return err;
+                };
+                switch (frame.opcode) {
+                    .binary => return .{ .kind = .binary, .payload = out_buffer[0..frame.payload_len] },
+                    .text => return .{ .kind = .text, .payload = out_buffer[0..frame.payload_len] },
+                    .ping => {
+                        const ping_bytes: []const u8 = out_buffer[0..frame.payload_len];
+                        try websocket.writeFrame(&stream_writer.interface, .pong, ping_bytes, null);
+                    },
+                    .pong => {},
+                    .close => return .{ .kind = .closed, .payload = out_buffer[0..0] },
+                    else => return error.ProtocolError,
+                }
+            }
+        }
+    }
+
+    pub fn close(self: *WebSocketPeer, io: Io) void {
+        if (comptime !has_os_sockets) {
+            return;
+        } else {
+            self.stream.close(io);
+        }
+    }
+};
+
+/// Pure-Zig RFC 6455 WebSocket TCP listener for native game servers accepting browser or
+/// native WebSocket clients (binary and text frames).
+pub const WebSocketServer = struct {
+    const Io = std.Io;
+    const IpAddress = Io.net.IpAddress;
+
+    server: if (has_os_sockets) Io.net.Server else void,
+
+    pub fn listen(io: Io, bind_address: IpAddress) !WebSocketServer {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            const listener: Io.net.Server = try bind_address.listen(io, .{ .reuse_address = true });
+            return .{ .server = listener };
+        }
+    }
+
+    pub fn listenLoopbackIpv4(io: Io, bind_port: u16) !WebSocketServer {
+        const addr: IpAddress = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = bind_port } };
+        return listen(io, addr);
+    }
+
+    pub fn localPort(self: *const WebSocketServer) u16 {
+        if (comptime !has_os_sockets) {
+            return 0;
+        } else {
+            return self.server.socket.address.getPort();
+        }
+    }
+
+    /// Accept one incoming TCP client and complete the RFC 6455 WebSocket HTTP 101 handshake.
+    pub fn accept(self: *WebSocketServer, io: Io) !WebSocketPeer {
+        if (comptime !has_os_sockets) {
+            return error.UnsupportedPlatform;
+        } else {
+            var stream: Io.net.Stream = try self.server.accept(io);
+            errdefer stream.close(io);
+
+            var handshake_read_buf: [4096]u8 = undefined;
+            var handshake_write_buf: [512]u8 = undefined;
+            var reader: Io.net.Stream.Reader = stream.reader(io, &handshake_read_buf);
+            var writer: Io.net.Stream.Writer = stream.writer(io, &handshake_write_buf);
+
+            const head_len: usize = websocket.readHead(&reader.interface) orelse return error.InvalidHandshake;
+            const request_head: []const u8 = reader.interface.buffered()[0..head_len];
+            const client_key: []const u8 = websocket.parseClientHandshakeKey(request_head) orelse {
+                return error.InvalidHandshake;
+            };
+            try websocket.writeServerHandshake(&writer.interface, client_key);
+            return .{ .stream = stream };
+        }
+    }
+
+    pub fn deinit(self: *WebSocketServer, io: Io) void {
+        if (comptime !has_os_sockets) {
+            return;
+        } else {
+            self.server.deinit(io);
+        }
+    }
+};
+
+test "LocalChannelPair: bidirectional FIFO roundtrip, capacity guard, and zero leaks" {
+    var channel: LocalChannelPair = try .init(testing_allocator, 2);
+    defer channel.deinit();
+
+    try channel.sendClientToServer("hello-server");
+    try channel.sendClientToServer("chunk-request");
+    try expectError(error.QueueFull, channel.sendClientToServer("overflow"));
+    try expectEqual(@as(usize, 2), channel.pendingClientToServerCount());
+
+    var scratch: [64]u8 = undefined;
+    try expectError(error.BufferTooSmall, channel.pollServerFromClient(scratch[0..4]));
+    const first_msg: []const u8 = (try channel.pollServerFromClient(&scratch)).?;
+    try expectEqualStrings("hello-server", first_msg);
+    const second_msg: []const u8 = (try channel.pollServerFromClient(&scratch)).?;
+    try expectEqualStrings("chunk-request", second_msg);
+    try expect((try channel.pollServerFromClient(&scratch)) == null);
+
+    try channel.sendServerToClient("welcome-client");
+    try expectEqual(@as(usize, 1), channel.pendingServerToClientCount());
+    const reply: []const u8 = (try channel.pollClientFromServer(&scratch)).?;
+    try expectEqualStrings("welcome-client", reply);
+    try expectEqual(@as(usize, 0), channel.pendingServerToClientCount());
+}
+
+test "SecureChannel: X25519 handshake, transcript binding, bidirectional AEAD, and tamper rejection" {
+    const client_seed: [32]u8 = @splat(0x11);
+    const server_seed: [32]u8 = @splat(0x22);
+    var client: SecureChannel = .init(.client, client_seed);
+    var server: SecureChannel = .init(.server, server_seed);
+
+    try expect(client.transcriptHash() == null);
+    try client.completeHandshake(server.local_public_key);
+    try server.completeHandshake(client.local_public_key);
+
+    // Client and server derive identical canonical handshake transcripts.
+    const client_hash: [32]u8 = client.transcriptHash().?;
+    const server_hash: [32]u8 = server.transcriptHash().?;
+    try expectEqualSlices(u8, &client_hash, &server_hash);
+
+    // Bidirectional encrypted frames round-trip and identical plaintexts yield distinct ciphertexts.
+    var frame_a: [128]u8 = undefined;
+    var frame_b: [128]u8 = undefined;
+    var plain_buf: [128]u8 = undefined;
+
+    const sealed_a: []u8 = try client.sealFrame("place-block:stone", &frame_a);
+    const sealed_b: []u8 = try client.sealFrame("place-block:stone", &frame_b);
+    try expect(!eql(u8, sealed_a, sealed_b));
+
+    const opened_a: []u8 = try server.openFrame(sealed_a, &plain_buf);
+    try expectEqualStrings("place-block:stone", opened_a);
+    const opened_b: []u8 = try server.openFrame(sealed_b, &plain_buf);
+    try expectEqualStrings("place-block:stone", opened_b);
+
+    // Server -> client uses distinct directional key; replaying a client frame back to client fails.
+    var s2c_frame: [128]u8 = undefined;
+    const sealed_reply: []u8 = try server.sealFrame("chunk-data-ok", &s2c_frame);
+    const opened_reply: []u8 = try client.openFrame(sealed_reply, &plain_buf);
+    try expectEqualStrings("chunk-data-ok", opened_reply);
+
+    // Flipping 1 bit in ciphertext or tag is rejected by ChaCha20Poly1305.
+    var tampered: [128]u8 = undefined;
+    const sealed_tamper: []u8 = try client.sealFrame("secret-payload", &tampered);
+    sealed_tamper[6] ^= 0x01;
+    try expectError(error.AuthenticationFailed, server.openFrame(sealed_tamper, &plain_buf));
+
+    // Low-order all-zero X25519 peer public key is rejected.
+    var bad_client: SecureChannel = .init(.client, client_seed);
+    const all_zero_key: [32]u8 = @splat(0);
+    try expectError(error.InvalidPeerPublicKey, bad_client.completeHandshake(all_zero_key));
+}
+
+test "UdpSocket: loopback IPv4 send, receive, and timeout" {
+    var threaded: std.Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const io: std.Io = threaded.io();
+
+    var server_udp: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer server_udp.close(io);
+    var client_udp: UdpSocket = try .openLoopbackIpv4(io, 0);
+    defer client_udp.close(io);
+
+    const server_port: u16 = server_udp.localPort();
+    try expect(server_port != 0);
+
+    try client_udp.sendTo(io, server_udp.localAddress(), "cubyz-udp-ping");
+
+    var recv_buf: [256]u8 = undefined;
+    const short_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(200), .clock = .awake } };
+    const datagram: UdpDatagram = (try server_udp.recvFrom(io, &recv_buf, short_timeout)).?;
+    try expectEqualStrings("cubyz-udp-ping", datagram.payload);
+    try expectEqual(client_udp.localPort(), datagram.from.getPort());
+
+    // Subsequent poll with no pending datagram returns null cleanly on timeout.
+    const fast_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(15), .clock = .awake } };
+    const empty_poll: ?UdpDatagram = try server_udp.recvFrom(io, &recv_buf, fast_timeout);
+    try expect(empty_poll == null);
+}
+
+test "websocket: server handshake parser and response match RFC 6455" {
+    const request: []const u8 = "GET /play HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" ++
+        "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    const key: []const u8 = websocket.parseClientHandshakeKey(request).?;
+    try expectEqualStrings("dGhlIHNhbXBsZSBub25jZQ==", key);
+
+    var response_buf: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&response_buf);
+    try websocket.writeServerHandshake(&writer, key);
+    try expect(native_websocket.isAcceptedAnswer(writer.buffered(), key));
 }

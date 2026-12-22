@@ -215,6 +215,12 @@ pub fn sendSocket(handle: u32, bytes: []const u8) void {
     @compileError("template platform: `sendSocket` is not written");
 }
 
+pub fn sendSocketBinary(handle: u32, bytes: []const u8) void {
+    _ = handle;
+    _ = bytes;
+    @compileError("template platform: `sendSocketBinary` is not written");
+}
+
 pub fn pollSocket(handle: u32, out: []u8) ?[]const u8 {
     _ = handle;
     _ = out;

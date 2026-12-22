@@ -1255,6 +1255,7 @@ pub const ws = struct {
     extern "dom" fn js_ws_open(url_ptr: [*]const u8, url_len: usize) Handle;
     extern "dom" fn js_ws_state(handle: Handle) i32;
     extern "dom" fn js_ws_send(handle: Handle, ptr: [*]const u8, len: usize) void;
+    extern "dom" fn js_ws_send_binary(handle: Handle, ptr: [*]const u8, len: usize) void;
     extern "dom" fn js_ws_poll(handle: Handle, out_ptr: [*]u8, out_cap: usize) i32;
     extern "dom" fn js_ws_close(handle: Handle) void;
     extern "dom" fn js_ws_origin_url(out_ptr: [*]u8, out_cap: usize) usize;
@@ -1294,6 +1295,18 @@ pub const ws = struct {
             return;
         }
         js_ws_send(handle, bytes.ptr, bytes.len);
+    }
+
+    /// Send `bytes` as a binary WebSocket frame (opcode 0x2, zero base64 overhead).
+    /// Safe to call before the socket is open - dropped rather than throwing.
+    pub fn sendBinary(handle: Handle, bytes: []const u8) void {
+        if (comptime !is_wasm) {
+            return;
+        }
+        if (handle == 0) {
+            return;
+        }
+        js_ws_send_binary(handle, bytes.ptr, bytes.len);
     }
 
     /// Drain the next queued inbound message into `out`. Returns the message as

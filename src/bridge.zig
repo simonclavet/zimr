@@ -2440,6 +2440,20 @@ const ZimrWgpu = struct {
         _ = ws.call("send", .{modString(ptr, len)});
     }
 
+    fn jsWsSendBinary(handle: f64, ptr: f64, len: f64) void {
+        const holder: Value = tblGet(handle);
+        if (holder.isNull()) {
+            return;
+        }
+        const ws: Value = holder.get("ws");
+        if (ws.getNum("readyState") != 1) {
+            return;
+        }
+        // Copy out of linear memory so WebSocket.send sends a clean binary ArrayBuffer frame.
+        const payload: Value = modBytes(ptr, len).call("slice", .{});
+        _ = ws.call("send", .{payload});
+    }
+
     fn jsWsPoll(handle: f64, out_ptr: f64, out_cap: f64) f64 {
         const holder: Value = tblGet(handle);
         if (holder.isNull()) {
@@ -7439,6 +7453,7 @@ const ZimrBoot = struct {
                     dom.set("js_ws_open", funcNum(&ZimrWgpu.jsWsOpen));
                     dom.set("js_ws_state", funcNum(&ZimrWgpu.jsWsState));
                     dom.set("js_ws_send", funcNum(&ZimrWgpu.jsWsSend));
+                    dom.set("js_ws_send_binary", funcNum(&ZimrWgpu.jsWsSendBinary));
                     dom.set("js_ws_poll", funcNum(&ZimrWgpu.jsWsPoll));
                     dom.set("js_ws_close", funcNum(&ZimrWgpu.jsWsClose));
                     dom.set("js_ws_origin_url", funcNum(&ZimrWgpu.jsWsOriginUrl));

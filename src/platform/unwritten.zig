@@ -258,6 +258,12 @@ pub fn sendSocket(handle: u32, bytes: []const u8) void {
     refuse("sendSocket");
 }
 
+pub fn sendSocketBinary(handle: u32, bytes: []const u8) void {
+    _ = handle;
+    _ = bytes;
+    refuse("sendSocketBinary");
+}
+
 pub fn pollSocket(handle: u32, out: []u8) ?[]const u8 {
     _ = handle;
     _ = out;

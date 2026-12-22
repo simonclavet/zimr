@@ -273,6 +273,11 @@ pub const ws = struct {
         platform.current.sendSocket(handle, bytes);
     }
 
+    /// Sends `bytes` as a binary WebSocket message (opcode 0x2); dropped before the socket is open.
+    pub fn sendBinary(handle: Handle, bytes: []const u8) void {
+        platform.current.sendSocketBinary(handle, bytes);
+    }
+
     /// The oldest received message, copied into `out`; null when none waits, or when it is longer than `out` (it is
     /// then dropped). Call in a loop each frame to drain what arrived.
     pub fn poll(handle: Handle, out: []u8) ?[]const u8 {
@@ -316,6 +321,23 @@ pub const ConnState = net_core.ConnState;
 /// ~24 bytes) and return the slice. Deterministic in `seed`; pass a timestamp
 /// or frame count for a fresh room.
 pub const generateRoomName = net_core.generateRoomName;
+
+/// Zero-socket bidirectional in-memory channel pair for local singleplayer client/server messaging.
+pub const LocalChannelPair = net_core.LocalChannelPair;
+
+/// Pure-Zig UDP datagram socket built on `std.Io.net` (native platforms; unsupported on wasm32).
+pub const UdpSocket = net_core.UdpSocket;
+pub const UdpDatagram = net_core.UdpDatagram;
+
+/// Pure-Zig X25519 + HKDF-SHA256 + ChaCha20Poly1305 authenticated encrypted channel with handshake transcript binding.
+pub const SecureChannel = net_core.SecureChannel;
+
+/// Pure-Zig RFC 6455 WebSocket server listener and peer connection for native game servers.
+pub const WebSocketServer = net_core.WebSocketServer;
+pub const WebSocketPeer = net_core.WebSocketPeer;
+
+/// Raw RFC 6455 WebSocket wire framing and handshake helpers.
+pub const websocket = net_core.websocket;
 
 /// Typed-message helpers (tag + z.serialize) for structured game messages.
 pub const typed = @import("net_typed.zig");

@@ -132,6 +132,21 @@ pub const png = struct {
         };
     }
 
+    /// Whether `(color_type, bit_depth)` is a legal PNG combination per ISO/IEC 15948 Table 11.1.
+    fn isValidBitDepthForColorType(color_type: u8, bit_depth: u8) bool {
+        return switch (color_type) {
+            0 => bit_depth == 1 or bit_depth == 2 or bit_depth == 4 or bit_depth == 8 or bit_depth == 16,
+            2, 4, 6 => bit_depth == 8 or bit_depth == 16,
+            3 => bit_depth == 1 or bit_depth == 2 or bit_depth == 4 or bit_depth == 8,
+            else => false,
+        };
+    }
+
+    /// Read a big-endian u16 from a 2-byte slice (used for 16-bit PNG samples and tRNS keys).
+    fn readU16BE(bytes: []const u8) u16 {
+        return (@as(u16, bytes[0]) << 8) | @as(u16, bytes[1]);
+    }
+
     /// Read a big-endian u32 from a slice. PNG uses network byte order.
     fn readU32BE(bytes: []const u8) u32 {
         return (@as(u32, bytes[0]) << 24) |
@@ -140,8 +155,30 @@ pub const png = struct {
             @as(u32, bytes[3]);
     }
 
-    /// Decode PNG bytes into an RGBA8 image.  Caller owns `pixels`
-    /// release with `Image.deinit(allocator)`.
+    /// Extract one MSB-first packed sub-byte sample (1, 2, or 4 bits) at pixel column `pixel_x`.
+    fn readPackedSample(row_bytes: []const u8, pixel_x: usize, bit_depth: u8) u8 {
+        const bit_offset: usize = pixel_x * _usize(bit_depth);
+        const byte_index: usize = bit_offset >> 3;
+        const bit_in_byte: u3 = @intCast(bit_offset & 7);
+        const shift: u3 = @intCast(8 - bit_depth - @as(u8, bit_in_byte));
+        const mask: u8 = (@as(u8, 1) << @intCast(bit_depth)) - 1;
+        return (row_bytes[byte_index] >> shift) & mask;
+    }
+
+    /// Scale a 1-, 2-, or 4-bit grayscale sample uniformly into 0..255 by bit replication.
+    fn scaleSubByteGrayToU8(sample: u8, bit_depth: u8) u8 {
+        return switch (bit_depth) {
+            1 => if (sample != 0) 255 else 0,
+            2 => sample * 85,
+            4 => sample * 17,
+            else => sample,
+        };
+    }
+
+    /// Decode PNG bytes into an RGBA8 image.  Supports 1-, 2-, 4-, 8-, and 16-bit
+    /// non-interlaced images across color types 0 (gray), 2 (RGB), 3 (palette),
+    /// 4 (gray+alpha), and 6 (RGBA), including `tRNS` transparency.  Caller owns
+    /// `pixels` and releases them with `Image.deinit(allocator)`.
     pub fn decode(allocator: Allocator, png_bytes: []const u8) Error!Image {
         if (png_bytes.len < png_signature.len) {
             return Error.UnexpectedEnd;
@@ -154,7 +191,7 @@ pub const png = struct {
         var header: ?Header = null;
         var idat_concat: ArrayList(u8) = .empty;
         defer idat_concat.deinit(allocator);
-        // PLTE (palette RGB triples) + tRNS (per-entry alpha) for indexed PNGs;
+        // PLTE (palette RGB triples) + tRNS (per-entry alpha or transparent key color);
         // both slice into png_bytes, which outlives this decode.
         var plte: []const u8 = &.{};
         var trns: []const u8 = &.{};
@@ -198,36 +235,43 @@ pub const png = struct {
         }
 
         const h: Header = header orelse return Error.InvalidIHDR;
-        if (h.bit_depth != 8) {
+        const dimensions_are_zero: bool = h.width == 0 or h.height == 0;
+        if (dimensions_are_zero) {
+            return Error.InvalidIHDR;
+        }
+        const channels: u8 = channelsForColorType(h.color_type) orelse return Error.UnsupportedColorType;
+        const bit_depth_is_supported: bool = isValidBitDepthForColorType(h.color_type, h.bit_depth);
+        if (!bit_depth_is_supported) {
             return Error.UnsupportedBitDepth;
         }
         if (h.interlace != 0) {
             return Error.UnsupportedInterlace;
         }
-        const channels: u8 = channelsForColorType(h.color_type) orelse return Error.UnsupportedColorType;
         if (idat_concat.items.len == 0) {
             return Error.NoIDAT;
         }
 
         // Decompress IDAT (zlib-framed DEFLATE) into the filtered scanline
-        // buffer.  Each scanline is `width * channels` bytes preceded by a
-        // 1-byte filter type.
-        const bpp: u8 = channels; // bytes per pixel (8-bit channels)
-        const stride: u32 = h.width * bpp;
-        const filtered_len: u32 = (stride + 1) * h.height;
-        const filtered = try allocator.alloc(u8, filtered_len);
+        // buffer.  Each scanline starts on a byte boundary (`ceil(width * bpp_bits / 8)`)
+        // preceded by a 1-byte filter type.  Per PNG spec section 9.2, the filter byte
+        // stride `filter_bpp` is `max(1, bits_per_pixel / 8)`.
+        const bits_per_pixel: usize = _usize(channels) * _usize(h.bit_depth);
+        const row_stride_bytes: usize = (_usize(h.width) * bits_per_pixel + 7) / 8;
+        const filter_bpp: u8 = @intCast(@max(@as(usize, 1), bits_per_pixel / 8));
+        const filtered_len: usize = (row_stride_bytes + 1) * _usize(h.height);
+        const filtered: []u8 = try allocator.alloc(u8, filtered_len);
         defer allocator.free(filtered);
 
-        inflateZlib(idat_concat.items, filtered) catch return Error.DecompressionFailed;
+        inflateZlib(allocator, idat_concat.items, filtered) catch return Error.DecompressionFailed;
 
-        // Unfilter into a contiguous pixel buffer (no per-row prefix).
-        const raw = try allocator.alloc(u8, stride * h.height);
+        // Unfilter into a contiguous scanline buffer (no per-row filter prefix).
+        const raw: []u8 = try allocator.alloc(u8, row_stride_bytes * _usize(h.height));
         defer allocator.free(raw);
-        unfilterScanlines(filtered, raw, h.width, h.height, bpp) catch return Error.InvalidFilter;
+        unfilterScanlines(filtered, raw, row_stride_bytes, h.height, filter_bpp) catch return Error.InvalidFilter;
 
         // Expand to RGBA8.  This is the only allocation the caller keeps.
-        const rgba = try allocator.alloc(u8, h.width * h.height * 4);
-        expandToRGBA8(raw, rgba, h.width, h.height, h.color_type, plte, trns);
+        const rgba: []u8 = try allocator.alloc(u8, _usize(h.width) * _usize(h.height) * 4);
+        expandToRGBA8(raw, rgba, h.width, h.height, row_stride_bytes, h.color_type, h.bit_depth, plte, trns);
 
         return .{
             .pixels = rgba,
@@ -236,13 +280,17 @@ pub const png = struct {
         };
     }
 
-    /// Decompress zlib-framed DEFLATE bytes.  Wraps Zig stdlib's flate
-    /// Decompress + Reader/Writer interface.  Errors are mapped to a
-    /// single bool via the caller's Error.DecompressionFailed.
-    fn inflateZlib(input: []const u8, output: []u8) !void {
+    /// Decompress zlib-framed DEFLATE bytes.  Supplies a full `flate.max_window_len`
+    /// ring buffer so `Decompress` uses its indirect path and handles valid zlib
+    /// streams that end with an empty stored/final block (e.g. Z_SYNC_FLUSH from
+    /// libpng/Aseprite/ImageMagick) without tripping `WriteFailed` on exact-sized
+    /// output buffers.
+    fn inflateZlib(allocator: Allocator, input: []const u8, output: []u8) !void {
+        const window_buf: []u8 = try allocator.alloc(u8, std.compress.flate.max_window_len);
+        defer allocator.free(window_buf);
         var reader: Io.Reader = .fixed(input);
         var writer: Io.Writer = .fixed(output);
-        var decompress: std.compress.flate.Decompress = .init(&reader, .zlib, &.{});
+        var decompress: std.compress.flate.Decompress = .init(&reader, .zlib, window_buf);
         _ = decompress.reader.streamRemaining(&writer) catch return error.DecompressionFailed;
         if (writer.end != output.len) {
             return error.DecompressionFailed;
@@ -250,29 +298,28 @@ pub const png = struct {
     }
 
     /// Reverse the per-scanline PNG filtering.  `filtered` is
-    /// `(stride + 1) * height` bytes (stride bytes per scanline plus a
-    /// 1-byte filter-type prefix).  `out` is `stride * height` bytes
+    /// `(row_stride_bytes + 1) * height` bytes (scanline bytes plus a
+    /// 1-byte filter-type prefix).  `out` is `row_stride_bytes * height` bytes
     /// (no prefixes).
     fn unfilterScanlines(
         filtered: []const u8,
         out: []u8,
-        width: u32,
+        row_stride_bytes: usize,
         height: u32,
         bpp: u8,
     ) !void {
-        const stride: usize = @as(usize, width) * bpp;
         var prev_row: []const u8 = &[_]u8{};
         var y: usize = 0;
         while (y < height) : (y += 1) {
-            // PNG prefixes every row with ONE filter-type byte, hence `stride + 1` per row and the
-            // `+ 1` offsets below - the filtered buffer is taller-per-row than the output.
-            const row_start: usize = y * (stride + 1);
+            // PNG prefixes every row with ONE filter-type byte, hence `row_stride_bytes + 1` per row
+            // and the `+ 1` offsets below - the filtered buffer is taller-per-row than the output.
+            const row_start: usize = y * (row_stride_bytes + 1);
             const filter_type: u8 = filtered[row_start];
-            const cur_in: []const u8 = filtered[row_start + 1 .. row_start + 1 + stride];
+            const cur_in: []const u8 = filtered[row_start + 1 .. row_start + 1 + row_stride_bytes];
             // The output row is written IN PLACE as the filter runs, and the Sub/Paeth filters read
             // `cur_out` for bytes they have already unfiltered - so this slice is both destination
             // and left-neighbour source. That is why it cannot be a copy.
-            const cur_out: []u8 = out[y * stride .. (y + 1) * stride];
+            const cur_out: []u8 = out[y * row_stride_bytes .. (y + 1) * row_stride_bytes];
 
             // PNG row filters: each byte's raw value is corrected based on
             // its neighbours.  See PNG spec section 9.  Inlined here rather
@@ -336,62 +383,137 @@ pub const png = struct {
         return @intCast(c);
     }
 
-    /// Expand the unfiltered raw pixel buffer to RGBA8 (4 bytes per pixel)
-    /// based on the source color type.
+    /// Expand the unfiltered raw scanlines to RGBA8 (4 bytes per pixel)
+    /// across all PNG bit depths (1, 2, 4, 8, 16) and color types (0, 2, 3, 4, 6).
     fn expandToRGBA8(
         raw: []const u8,
-        rgba: []u8,
+        out_rgba: []u8,
         width: u32,
         height: u32,
+        row_stride_bytes: usize,
         color_type: u8,
+        bit_depth: u8,
         plte: []const u8,
         trns: []const u8,
     ) void {
-        const n: usize = @as(usize, width) * @as(usize, height);
-        var i: usize = 0;
-        switch (color_type) {
-            0 => { // Grayscale -> RGBA
-                while (i < n) : (i += 1) {
-                    // One grey byte fills R, G and B; alpha is opaque.
-                    const g: u8 = raw[i];
-                    rgba[i * 4 + 0] = g;
-                    rgba[i * 4 + 1] = g;
-                    rgba[i * 4 + 2] = g;
-                    rgba[i * 4 + 3] = 255;
+        const width_usize: usize = _usize(width);
+        const height_usize: usize = _usize(height);
+
+        // Fast path: 8-bit RGBA is already in the target layout.
+        const is_direct_rgba8: bool = color_type == 6 and bit_depth == 8;
+        if (is_direct_rgba8) {
+            @memcpy(out_rgba, raw[0 .. width_usize * height_usize * 4]);
+            return;
+        }
+
+        const has_gray_trns: bool = color_type == 0 and trns.len >= 2;
+        const gray_trns_key: u16 = if (has_gray_trns) readU16BE(trns[0..2]) else 0;
+        const has_rgb_trns: bool = color_type == 2 and trns.len >= 6;
+        const rgb_trns_r: u16 = if (has_rgb_trns) readU16BE(trns[0..2]) else 0;
+        const rgb_trns_g: u16 = if (has_rgb_trns) readU16BE(trns[2..4]) else 0;
+        const rgb_trns_b: u16 = if (has_rgb_trns) readU16BE(trns[4..6]) else 0;
+
+        var y: usize = 0;
+        while (y < height_usize) : (y += 1) {
+            const row_bytes: []const u8 = raw[y * row_stride_bytes .. (y + 1) * row_stride_bytes];
+            const out_row_offset: usize = y * width_usize * 4;
+
+            var x: usize = 0;
+            while (x < width_usize) : (x += 1) {
+                const dst: usize = out_row_offset + x * 4;
+                switch (color_type) {
+                    0 => { // Grayscale (1, 2, 4, 8, or 16 bit)
+                        if (bit_depth == 16) {
+                            const sample16: u16 = readU16BE(row_bytes[x * 2 .. x * 2 + 2]);
+                            const gray8: u8 = @intCast(sample16 >> 8);
+                            const is_transparent: bool = has_gray_trns and sample16 == gray_trns_key;
+                            out_rgba[dst + 0] = gray8;
+                            out_rgba[dst + 1] = gray8;
+                            out_rgba[dst + 2] = gray8;
+                            out_rgba[dst + 3] = if (is_transparent) 0 else 255;
+                        } else if (bit_depth == 8) {
+                            const gray8: u8 = row_bytes[x];
+                            const is_transparent: bool = has_gray_trns and @as(u16, gray8) == gray_trns_key;
+                            out_rgba[dst + 0] = gray8;
+                            out_rgba[dst + 1] = gray8;
+                            out_rgba[dst + 2] = gray8;
+                            out_rgba[dst + 3] = if (is_transparent) 0 else 255;
+                        } else {
+                            const raw_sample: u8 = readPackedSample(row_bytes, x, bit_depth);
+                            const gray8: u8 = scaleSubByteGrayToU8(raw_sample, bit_depth);
+                            const is_transparent: bool = has_gray_trns and @as(u16, raw_sample) == gray_trns_key;
+                            out_rgba[dst + 0] = gray8;
+                            out_rgba[dst + 1] = gray8;
+                            out_rgba[dst + 2] = gray8;
+                            out_rgba[dst + 3] = if (is_transparent) 0 else 255;
+                        }
+                    },
+                    2 => { // RGB (8 or 16 bit)
+                        if (bit_depth == 16) {
+                            const src: usize = x * 6;
+                            const r16: u16 = readU16BE(row_bytes[src + 0 .. src + 2]);
+                            const g16: u16 = readU16BE(row_bytes[src + 2 .. src + 4]);
+                            const b16: u16 = readU16BE(row_bytes[src + 4 .. src + 6]);
+                            const is_transparent: bool = has_rgb_trns and
+                                r16 == rgb_trns_r and g16 == rgb_trns_g and b16 == rgb_trns_b;
+                            out_rgba[dst + 0] = @intCast(r16 >> 8);
+                            out_rgba[dst + 1] = @intCast(g16 >> 8);
+                            out_rgba[dst + 2] = @intCast(b16 >> 8);
+                            out_rgba[dst + 3] = if (is_transparent) 0 else 255;
+                        } else {
+                            const src: usize = x * 3;
+                            const r8: u8 = row_bytes[src + 0];
+                            const g8: u8 = row_bytes[src + 1];
+                            const b8: u8 = row_bytes[src + 2];
+                            const is_transparent: bool = has_rgb_trns and
+                                @as(u16, r8) == rgb_trns_r and
+                                @as(u16, g8) == rgb_trns_g and
+                                @as(u16, b8) == rgb_trns_b;
+                            out_rgba[dst + 0] = r8;
+                            out_rgba[dst + 1] = g8;
+                            out_rgba[dst + 2] = b8;
+                            out_rgba[dst + 3] = if (is_transparent) 0 else 255;
+                        }
+                    },
+                    3 => { // Palette (1, 2, 4, or 8 bit) via PLTE + tRNS
+                        const palette_index: usize = if (bit_depth == 8)
+                            row_bytes[x]
+                        else
+                            readPackedSample(row_bytes, x, bit_depth);
+                        const plte_offset: usize = palette_index * 3;
+                        out_rgba[dst + 0] = if (plte_offset + 0 < plte.len) plte[plte_offset + 0] else 0;
+                        out_rgba[dst + 1] = if (plte_offset + 1 < plte.len) plte[plte_offset + 1] else 0;
+                        out_rgba[dst + 2] = if (plte_offset + 2 < plte.len) plte[plte_offset + 2] else 0;
+                        out_rgba[dst + 3] = if (palette_index < trns.len) trns[palette_index] else 255;
+                    },
+                    4 => { // Grayscale + Alpha (8 or 16 bit)
+                        if (bit_depth == 16) {
+                            const src: usize = x * 4;
+                            const gray8: u8 = row_bytes[src + 0];
+                            const alpha8: u8 = row_bytes[src + 2];
+                            out_rgba[dst + 0] = gray8;
+                            out_rgba[dst + 1] = gray8;
+                            out_rgba[dst + 2] = gray8;
+                            out_rgba[dst + 3] = alpha8;
+                        } else {
+                            const src: usize = x * 2;
+                            const gray8: u8 = row_bytes[src + 0];
+                            out_rgba[dst + 0] = gray8;
+                            out_rgba[dst + 1] = gray8;
+                            out_rgba[dst + 2] = gray8;
+                            out_rgba[dst + 3] = row_bytes[src + 1];
+                        }
+                    },
+                    6 => { // RGBA (16 bit; 8 bit handled by fast path above)
+                        const src: usize = x * 8;
+                        out_rgba[dst + 0] = row_bytes[src + 0];
+                        out_rgba[dst + 1] = row_bytes[src + 2];
+                        out_rgba[dst + 2] = row_bytes[src + 4];
+                        out_rgba[dst + 3] = row_bytes[src + 6];
+                    },
+                    else => assertUnreachable(@src(), "png: colour type {d}, which validation refuses", .{color_type}),
                 }
-            },
-            2 => { // RGB -> RGBA
-                while (i < n) : (i += 1) {
-                    rgba[i * 4 + 0] = raw[i * 3 + 0];
-                    rgba[i * 4 + 1] = raw[i * 3 + 1];
-                    rgba[i * 4 + 2] = raw[i * 3 + 2];
-                    rgba[i * 4 + 3] = 255;
-                }
-            },
-            3 => { // Palette (indexed) -> RGBA via PLTE (RGB) + tRNS (alpha)
-                while (i < n) : (i += 1) {
-                    const idx: usize = raw[i];
-                    const p3: usize = idx * 3;
-                    rgba[i * 4 + 0] = if (p3 + 0 < plte.len) plte[p3 + 0] else 0;
-                    rgba[i * 4 + 1] = if (p3 + 1 < plte.len) plte[p3 + 1] else 0;
-                    rgba[i * 4 + 2] = if (p3 + 2 < plte.len) plte[p3 + 2] else 0;
-                    rgba[i * 4 + 3] = if (idx < trns.len) trns[idx] else 255;
-                }
-            },
-            4 => { // Grayscale + Alpha -> RGBA
-                while (i < n) : (i += 1) {
-                    // Grey + alpha: two bytes in, four out. The grey level fills R, G and B.
-                    const g: u8 = raw[i * 2 + 0];
-                    rgba[i * 4 + 0] = g;
-                    rgba[i * 4 + 1] = g;
-                    rgba[i * 4 + 2] = g;
-                    rgba[i * 4 + 3] = raw[i * 2 + 1];
-                }
-            },
-            6 => { // RGBA -> RGBA (memcpy)
-                @memcpy(rgba, raw[0 .. n * 4]);
-            },
-            else => assertUnreachable(@src(), "png: colour type {d}, which validation refuses", .{color_type}),
+            }
         }
     }
 
@@ -679,6 +801,203 @@ pub const png = struct {
         // bit depth at 24, color type at 25
         try std.testing.expectEqual(@as(u8, 8), png_bytes[24]);
         try std.testing.expectEqual(@as(u8, 6), png_bytes[25]);
+    }
+
+    /// Test helper: build a minimal PNG with arbitrary bit_depth, color_type, optional PLTE/tRNS,
+    /// and pre-filtered scanline bytes (each row prefixed with its filter byte).
+    fn buildTestPng(
+        allocator: Allocator,
+        width: u32,
+        height: u32,
+        bit_depth: u8,
+        color_type: u8,
+        plte: ?[]const u8,
+        trns: ?[]const u8,
+        filtered_scanlines: []const u8,
+    ) ![]u8 {
+        var out: ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+        try out.appendSlice(allocator, &png_signature);
+
+        var ihdr: [13]u8 = undefined;
+        writeInt(u32, ihdr[0..4], width, .big);
+        writeInt(u32, ihdr[4..8], height, .big);
+        ihdr[8] = bit_depth;
+        ihdr[9] = color_type;
+        ihdr[10] = 0;
+        ihdr[11] = 0;
+        ihdr[12] = 0;
+        try writeChunk(allocator, &out, "IHDR", &ihdr);
+        if (plte) |palette_bytes| {
+            try writeChunk(allocator, &out, "PLTE", palette_bytes);
+        }
+        if (trns) |alpha_bytes| {
+            try writeChunk(allocator, &out, "tRNS", alpha_bytes);
+        }
+        const idat_payload: []u8 = try deflateZlib(allocator, filtered_scanlines);
+        defer allocator.free(idat_payload);
+        try writeChunk(allocator, &out, "IDAT", idat_payload);
+        try writeChunk(allocator, &out, "IEND", &[_]u8{});
+        return out.toOwnedSlice(allocator);
+    }
+
+    test "decode 4-bit palette PNG with tRNS alpha and odd width row padding" {
+        const allocator: Allocator = testing_allocator;
+        // 3x2 image at 4-bit palette: row stride = ceil(3 * 4 / 8) = 2 bytes per row.
+        // Palette: 0 = red (alpha 0), 1 = green (alpha 128), 2 = blue (opaque 255), 3 = white (opaque 255).
+        const plte = [_]u8{
+            255, 0,   0,
+            0,   255, 0,
+            0,   0,   255,
+            255, 255, 255,
+        };
+        const trns = [_]u8{ 0, 128 };
+        // Row 0 indices: [0, 1, 2] -> packed nibbles 0x01, 0x20 (low nibble padding ignored).
+        // Row 1 indices: [3, 2, 0] -> packed nibbles 0x32, 0x00.
+        const filtered = [_]u8{
+            0, 0x01, 0x20,
+            0, 0x32, 0x00,
+        };
+        const png_bytes: []u8 = try buildTestPng(allocator, 3, 2, 4, 3, &plte, &trns, &filtered);
+        defer allocator.free(png_bytes);
+
+        const decoded: Image = try decode(allocator, png_bytes);
+        defer decoded.deinit(allocator);
+        try expectEqual(@as(u32, 3), decoded.width);
+        try expectEqual(@as(u32, 2), decoded.height);
+        const expected = [_]u8{
+            255, 0,   0,   0,   0, 255, 0,   128, 0,   0, 255, 255,
+            255, 255, 255, 255, 0, 0,   255, 255, 255, 0, 0,   0,
+        };
+        try bvh_expectEqualSlices(u8, &expected, decoded.pixels);
+    }
+
+    test "decode 1-bit and 2-bit grayscale PNGs with non-byte-aligned width" {
+        const allocator: Allocator = testing_allocator;
+        // 5x1 1-bit grayscale: bits [1, 0, 1, 1, 0] -> 0b10110_000 = 0xB0.
+        const filtered_1bit = [_]u8{ 0, 0xB0 };
+        const png_1bit: []u8 = try buildTestPng(allocator, 5, 1, 1, 0, null, null, &filtered_1bit);
+        defer allocator.free(png_1bit);
+        const img1: Image = try decode(allocator, png_1bit);
+        defer img1.deinit(allocator);
+        const expected_1bit = [_]u8{
+            255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+        };
+        try bvh_expectEqualSlices(u8, &expected_1bit, img1.pixels);
+
+        // 4x1 2-bit grayscale: samples [0, 1, 2, 3] -> 0b00_01_10_11 = 0x1B -> [0, 85, 170, 255].
+        const filtered_2bit = [_]u8{ 0, 0x1B };
+        const png_2bit: []u8 = try buildTestPng(allocator, 4, 1, 2, 0, null, null, &filtered_2bit);
+        defer allocator.free(png_2bit);
+        const img2: Image = try decode(allocator, png_2bit);
+        defer img2.deinit(allocator);
+        const expected_2bit = [_]u8{
+            0, 0, 0, 255, 85, 85, 85, 255, 170, 170, 170, 255, 255, 255, 255, 255,
+        };
+        try bvh_expectEqualSlices(u8, &expected_2bit, img2.pixels);
+    }
+
+    test "decode 16-bit RGBA with Sub filter (bpp=8) and 16-bit RGB with tRNS key" {
+        const allocator: Allocator = testing_allocator;
+        // 2x1 16-bit RGBA with filter type 1 (Sub, bpp = 8 bytes per pixel):
+        // Pixel 0: R=0x1000, G=0x2000, B=0x3000, A=0x8000
+        // Pixel 1 delta (Sub): +0x0500, +0x1000, +0x2000, +0x7F00 -> 0x1500, 0x3000, 0x5000, 0xFF00
+        const filtered_rgba16 = [_]u8{
+            1, // Sub filter
+            0x10,
+            0x00,
+            0x20,
+            0x00,
+            0x30,
+            0x00,
+            0x80,
+            0x00,
+            0x05,
+            0x00,
+            0x10,
+            0x00,
+            0x20,
+            0x00,
+            0x7F,
+            0x00,
+        };
+        const png_rgba16: []u8 = try buildTestPng(allocator, 2, 1, 16, 6, null, null, &filtered_rgba16);
+        defer allocator.free(png_rgba16);
+        const img16: Image = try decode(allocator, png_rgba16);
+        defer img16.deinit(allocator);
+        const expected_rgba16 = [_]u8{
+            0x10, 0x20, 0x30, 0x80,
+            0x15, 0x30, 0x50, 0xFF,
+        };
+        try bvh_expectEqualSlices(u8, &expected_rgba16, img16.pixels);
+
+        // 2x1 16-bit RGB with tRNS key matching pixel 0 exactly (0x1234, 0x5678, 0x9ABC).
+        const trns_rgb16 = [_]u8{ 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC };
+        const filtered_rgb16 = [_]u8{
+            0,
+            0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, // matches tRNS -> alpha 0
+            0x12, 0x35, 0x56, 0x78, 0x9A, 0xBC, // differs in low byte -> opaque
+        };
+        const png_rgb16: []u8 = try buildTestPng(allocator, 2, 1, 16, 2, null, &trns_rgb16, &filtered_rgb16);
+        defer allocator.free(png_rgb16);
+        const img_rgb16: Image = try decode(allocator, png_rgb16);
+        defer img_rgb16.deinit(allocator);
+        const expected_rgb16 = [_]u8{
+            0x12, 0x56, 0x9A, 0,
+            0x12, 0x56, 0x9A, 255,
+        };
+        try bvh_expectEqualSlices(u8, &expected_rgb16, img_rgb16.pixels);
+    }
+
+    test "decode rejects invalid (color_type, bit_depth) pairs" {
+        const allocator: Allocator = testing_allocator;
+        const dummy_row = [_]u8{ 0, 0 };
+        // 4-bit RGB and 16-bit palette are illegal per PNG spec Table 11.1.
+        const bad_rgb4: []u8 = try buildTestPng(allocator, 1, 1, 4, 2, null, null, &dummy_row);
+        defer allocator.free(bad_rgb4);
+        try expectError(Error.UnsupportedBitDepth, decode(allocator, bad_rgb4));
+
+        const bad_plte16: []u8 = try buildTestPng(allocator, 1, 1, 16, 3, &.{ 0, 0, 0 }, null, &dummy_row);
+        defer allocator.free(bad_plte16);
+        try expectError(Error.UnsupportedBitDepth, decode(allocator, bad_plte16));
+    }
+
+    test "decode PNG with trailing Z_SYNC_FLUSH empty stored block" {
+        const allocator: Allocator = testing_allocator;
+        // Build a 1x1 RGBA PNG whose IDAT zlib stream ends with a non-final empty stored block
+        // (Z_SYNC_FLUSH: 0x00, 0x00, 0x00, 0xFF, 0xFF) followed by a final empty fixed-Huffman block
+        // (0x03, 0x00). Streaming PNG encoders (e.g. stb_image_write / libpng flush) emit this form.
+        const raw_scanline = [_]u8{ 0x00, 0x11, 0x22, 0x33, 0x44 };
+        const adler: u32 = std.hash.Adler32.hash(&raw_scanline);
+        var adler_be: [4]u8 = undefined;
+        writeInt(u32, &adler_be, adler, .big);
+
+        var idat: ArrayList(u8) = .empty;
+        defer idat.deinit(allocator);
+        try idat.appendSlice(allocator, &.{
+            0x78, 0x01, // zlib header (deflate, 32K window)
+            0x00, 0x05, 0x00, 0xFA, 0xFF, // non-final stored block, LEN=5, NLEN=~5
+        });
+        try idat.appendSlice(allocator, &raw_scanline);
+        try idat.appendSlice(allocator, &.{
+            0x00, 0x00, 0x00, 0xFF, 0xFF, // Z_SYNC_FLUSH empty stored block
+            0x03, 0x00, // final empty fixed-Huffman block (EOB=256)
+        });
+        try idat.appendSlice(allocator, &adler_be);
+
+        var out: ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        try out.appendSlice(allocator, &png_signature);
+        var ihdr: [13]u8 = .{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0 };
+        try writeChunk(allocator, &out, "IHDR", &ihdr);
+        try writeChunk(allocator, &out, "IDAT", idat.items);
+        try writeChunk(allocator, &out, "IEND", &[_]u8{});
+
+        const img: Image = try decode(allocator, out.items);
+        defer img.deinit(allocator);
+        try expectEqual(@as(u32, 1), img.width);
+        try expectEqual(@as(u32, 1), img.height);
+        try bvh_expectEqualSlices(u8, &[_]u8{ 0x11, 0x22, 0x33, 0x44 }, img.pixels);
     }
 
     // ---- decode tests + embedded test fixtures
