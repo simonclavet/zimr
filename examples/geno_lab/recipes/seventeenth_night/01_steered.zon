@@ -11,6 +11,9 @@
 //   ANSWERED FROM HIS OWN BODY   told the input alone - half the windows, and every rehearsed one - the motion
 //                     matching character starts again from the simulated body before each round (1.1 s), and shows him
 //                     the way on from wherever he is; told more, only if he has strayed from the motion he had
+//   NOT PUT BACK      half a metre off his motion he was put back on it, on a perfect pose, every second or two: alone,
+//                     he fell after two seconds. Now he goes on from where he is, and his motion begins again there
+//                     (`going_on`): none of them at first, all of them after three quarters of an hour
 //   FALLEN BODIES     a fifth of the episodes begin on a body fallen limp or left by another, and he is shown the way
 //                     up that fits the way he lies
 //   HARD MOTIONS      what he falls in is asked for more, up to four times its share (`player`)
@@ -44,6 +47,8 @@
                 // off it, as N15-1's.
                 .push_absorb_seconds = 0.35,
                 .deviation_end = 0.5,
+                // And from wherever he then is he goes on: nobody at first, everybody from 45 minutes on.
+                .going_on = .{ .share = 1, .full_hours = 0.75 },
                 .rehearsal = .{ .share = 0.45, .one_step_share = 0.67 },
                 .play_steps = 1,
                 .rise_steps = 5,

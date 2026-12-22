@@ -23,6 +23,7 @@ What last night lacked (its morning read, robotgpu_plan.md, section 2), and toni
 | last night | tonight |
 | --- | --- |
 | told an order alone he stood, whatever was asked: he was scored against a clip he could not see | told the input alone, the motion matching character starts again from HIS body before every round (1.1 s), and shows him the way on from wherever he is |
+| half a metre off his motion he was put back on it, on a perfect pose, every second or two: he never met what comes after two seconds of his own choices | he goes on from where he is, and motion matching begins again there, in the middle of the round; only a fall or ten seconds puts him back. Nobody at first, everybody after 45 minutes |
 | 36 minutes of motion, each second practised 900 times: he fell every 5 to 15 s behind anything longer than a clip | about 8 minutes, each second practised thousands of times; what he falls in is asked for more, up to four times |
 | obeyed the first way only, his order a path no stick makes | the input is what a stick or a game gives, and training's player gives the same |
 | the judge read four clips he trained on | a minute's course, a gentle stick and a wild one, on seeds never trained on |

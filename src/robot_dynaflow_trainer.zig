@@ -193,9 +193,10 @@ pub const Recipe = struct {
     /// exactly as a player's do - from noise, on their own guesses, told what a player tells - some in one step, the
     /// others in several: written `.rehearsal = .{ .share = 0.4 }`. Off by default.
     rehearsal: learner.Rehearsal = .{},
-    /// GOING ON (robotgpu_plan.md v10's 4.9; `learner.GoingOn`): a share of the characters are not put back on their
-    /// reference when they stray from it, half a metre off or however far `deviation_end` says; it opens over
-    /// `full_hours`. For a run on a stream, where the next window's motion begins wherever they then are.
+    /// GOING ON (robotgpu_plan.md v10's 4.10; `learner.GoingOn`): a share of the characters are not put back on their
+    /// reference when they stray from it, half a metre off or however far `deviation_end` says: they go on from where
+    /// they are, and their motion begins again there. It opens over `full_hours`. For a run on a stream, which plays a
+    /// motion from anywhere (`robot_lab.GenoRun.problem`).
     going_on: learner.GoingOn = .{},
     /// THE EULER STEPS HE IS JUDGED IN AS HIS USER PLAYS HIM: five, the paper's - or one, the noise looked at once,
     /// where a motion's middle is what is asked for. `play_steps` on his feet - steered (`steering_rollouts`), and

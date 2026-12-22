@@ -48,6 +48,7 @@ const testing_allocator = std.testing.allocator;
 const readInt = std.mem.readInt;
 const floatMax = zm.floatMax;
 const qmul = zm.qmul;
+const length3 = zm.length3;
 const vec = zm.vec;
 const normalize3 = zm.normalize3;
 const quatFromNormAxisAngle = zm.quatFromNormAxisAngle;
@@ -2674,9 +2675,10 @@ test "robot_dynaflow_learner: the deviation end kept as a termination - its rows
         "none flagged", .{ kept.lost, kept.fell, kept_flags, unkept.lost });
 }
 
-test "robot_dynaflow_learner: who goes on is not put back when he strays; their share opens with the hours (4.9)" {
-    // Two characters on Geno's dance, a deviation end of a millimetre and no grace. Every one put back: episodes end
-    // with the character up. Every one going on: none ends but by a fall.
+test "robot_dynaflow_learner: who strays and goes on is where he was, and is answered; the share opens (4.10)" {
+    // Two characters on Geno's dance, a deviation end of a millimetre and no grace. Every one put back: nobody is
+    // answered. Every one going on: each episode that ends with him up begins again where he is, more than the
+    // millimetre off his reference still, and whoever writes his motions is told of it.
     var arena_state: ArenaAllocator = .init(testing_allocator);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
@@ -2693,11 +2695,38 @@ test "robot_dynaflow_learner: who goes on is not put back when he strays; their 
     const own: *learner.Learner(zn_mlp) =
         try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, DanceLearning.options);
     defer own.deinit();
+    const Seen = struct {
+        answered: u32 = 0,
+        nearest: f32 = 1.0e30,
+        all_begun: bool = true,
+
+        fn answer(context: *anyopaque, seen_fleet: *track.Fleet) void {
+            const seen: *@This() = @ptrCast(@alignCast(context));
+            for (seen_fleet.went_on, 0..) |went_on, character| {
+                if (!went_on) {
+                    continue;
+                }
+                const clip: *const dance.Clip = seen_fleet.clips[seen_fleet.clip_of[character]];
+                const reference: [3]f32 = clip.pose(seen_fleet.frame[character])[0..3].*;
+                const body: [3]f32 = seen_fleet.data[character].joint_positions[0..3].*;
+                const between: Vec = vec(body[0] - reference[0], body[1] - reference[1], body[2] - reference[2]);
+                const has_begun: bool = seen_fleet.dones[character] and seen_fleet.steps[character] == 0;
+                seen.answered += 1;
+                seen.nearest = @min(seen.nearest, length3(between));
+                seen.all_begun = seen.all_begun and has_begun;
+            }
+        }
+    };
+    var seen: Seen = .{};
+    own.answerer = .{ .context = &seen, .answerFn = Seen.answer };
     const put_back: learner.RoundMeasures = try own.learnRound();
     try expect(put_back.lost > put_back.fell);
+    try expectEqual(@as(u32, 0), seen.answered);
     own.options.going_on = .{ .share = 1 };
     const went_on: learner.RoundMeasures = try own.learnRound();
-    try expectEqual(went_on.fell, went_on.lost);
+    try expect(seen.answered > 0);
+    try expectEqual(went_on.lost - went_on.fell, seen.answered);
+    try expect(seen.all_begun and seen.nearest > drifting_task.drift_end);
     // Half of them once the share is open, two hours in: nobody as the training begins, a quarter after one hour, and
     // whoever went on then goes on still.
     const going_on: learner.GoingOn = .{ .share = 0.5, .full_hours = 2 };
@@ -3748,7 +3777,7 @@ test "robot_dynaflow_trainer: a recipe's numbers reach the chunk learner in N4a'
     try expect(startsWith(u8, no_drift_to_forgive, "learner.supertrack.dynaflow.brake_counts_falls:"));
     falls_counted.deviation_end = 0.5;
     try expect(falls_counted.problem() == null);
-    // Characters who go on (4.9): a share of them, where the others are put back.
+    // Characters who go on (4.10): a share of them, where the others are put back.
     var all_go_on: dynaflow_trainer.Recipe = .{ .enabled = true, .going_on = .{ .share = 1, .full_hours = 1 } };
     try expect(startsWith(u8, all_go_on.problem().?, "learner.supertrack.dynaflow.going_on: with a deviation end"));
     all_go_on.deviation_end = 0.5;

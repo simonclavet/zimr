@@ -2904,6 +2904,16 @@ const RunStream = struct {
         run_stream.stream.beginRound(chunk_learner.fleet, run_stream.told_nothing, run_stream.limp_falls);
     }
 
+    /// The stream as the learner asks it in the middle of a round, for those who stray and go on.
+    fn answerer(run_stream: *const RunStream) dynaflow_learner.Answerer {
+        return .{ .context = run_stream.stream, .answerFn = answerStrayed };
+    }
+
+    fn answerStrayed(context: *anyopaque, fleet: *track.Fleet) void {
+        const stream: *robot_stream.Stream = @ptrCast(@alignCast(context));
+        stream.answerStrayed(fleet);
+    }
+
     /// What the last turns did, and what is fallen in, by name.
     fn sayTurns(run_stream: *RunStream, io: Io) void {
         const counts: robot_stream.Stream.TurnCounts = run_stream.stream.takeCounts();
@@ -2912,9 +2922,10 @@ const RunStream = struct {
         // lint:off catch-suppression: a line cut short says what fits
         run_stream.stream.writeFalls(&falls) catch {};
         const turns: f32 = _f32(@max(counts.turns, 1));
-        say(io, "geno_trainer: the stream, a round - {d:.0} characters' motions begun again on their bodies, {d:.1} " ++
-            "episodes begun on a fallen body, {d:.0} references lost; {s}", .{
+        say(io, "geno_trainer: the stream, a round - {d:.0} characters' motions begun again on their bodies, {d:.0} " ++
+            "more where they had strayed, {d:.1} episodes begun on a fallen body, {d:.0} references lost; {s}", .{
             _f32(counts.answered) / turns,
+            _f32(counts.answered_midway) / turns,
             _f32(counts.begun_on_bodies) / turns,
             _f32(counts.lost) / turns,
             falls.buffered(),
@@ -16779,6 +16790,9 @@ fn runDynaFlow(
     var recent_rounds: RecentRounds = .{};
     var minutes_told: f32 = minutes_before;
     const characters: u64 = fleet.options.envs;
+    if (run_stream) |streamed| {
+        dynaflow_run.chunk_learner.answerer = streamed.answerer();
+    }
     while (true) {
         const pushes_waited: bool = !fleet.pushesHaveBegun();
         fleet.tellTraining(minutes_told / 60.0, recent_rounds.recentFailures(seconds_a_decision, characters));
@@ -16883,7 +16897,7 @@ fn runDynaFlow(
                 for (training_fleet.goes_on) |goes_on| {
                     going_on += @intFromBool(goes_on);
                 }
-                say(io, "geno_trainer: {d} of the {d} characters went on this round if they strayed; the others were " ++
+                say(io, "geno_trainer: {d} of the {d} characters go on when they stray, this round; the others are " ++
                     "put back", .{ going_on, training_fleet.goes_on.len });
             }
             if (dynaflow_run.recipe.rehearsal.share > 0) {

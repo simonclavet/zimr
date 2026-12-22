@@ -7899,8 +7899,8 @@ pub const Task = struct {
     /// THE DEVIATION END (dynaflow_plan.md 5.4's 4a; robotgpu_plan.md v9's B3): under SuperMimic's fall rule, an
     /// episode also ends when the root is this far from its reference's root, in metres (`Termination.root_position`)
     /// - so a chunk learner's window at a low flow time, playing the motions' mean, ends where its reference is lost
-    /// and the next window starts on it. The task's own limits keep theirs. Off by default; and off for a character who
-    /// goes on (`Fleet.goes_on`).
+    /// and the next window starts on it - or where the character is (`Fleet.goes_on`). The task's own limits keep
+    /// theirs. Off by default.
     drift_end: f32 = 1.0e30,
     /// Bodies whose floor contact is never UNEXPECTED (`TrackingError.unexpected_contact`): the ones the robot
     /// stands on. A foot is down through every stance while the reference lifts it into each swing, and a
@@ -15512,20 +15512,25 @@ fn restartEnded(self: *Fleet) void {
         self.foldStartBinFailures();
         self.refreshStartBins();
     }
-    // The bodies they leave, every one before any start draws among them.
+    // The bodies they leave, every one before any start draws among them. Who goes on leaves none.
     if (self.left_bodies.len &gt; 0) {
-        for (self.ended_this_decision, 0..) |ended, env| {
-            if (ended) {
+        for (self.ended_this_decision, self.went_on, 0..) |ended, went_on, env| {
+            const is_left: bool = ended and !went_on;
+            if (is_left) {
                 self.keepLeftBody(env);
             }
         }
     }
-    for (self.ended_this_decision, 0..) |*ended, env| {
+    for (self.ended_this_decision, self.went_on, 0..) |*ended, went_on, env| {
         if (!ended.*) {
             continue;
         }
         ended.* = false;
-        self.restart(env);
+        if (went_on) {
+            self.goOnFromHere(env);
+        } else {
+            self.restart(env);
+        }
     }
 }</code></pre></details>
 
@@ -16784,9 +16789,13 @@ pub const Fleet = struct {
     decisions_since_push: []u32,
     push_velocities: [][2]f32,
     push_slid: []f32,
-    /// WHO GOES ON when he strays from his reference: `Task.drift_end` does not end his episode, a fall does. Set
-    /// between two decisions by who trains (`robot_dynaflow_learner.GoingOn`); none as the fleet is made.
+    /// WHO IS NOT PUT BACK when he strays from his reference (`Task.drift_end`): his episode ends there as another's
+    /// does, and the next begins where he is, as he is (`goOnFromHere`). Set between two decisions by who trains
+    /// (`robot_dynaflow_learner.GoingOn`); none as the fleet is made.
     goes_on: []bool,
+    /// Who did so at the last decision: whoever writes his reference now begins another on his body
+    /// (`robot_stream.Stream.answerStrayed`).
+    went_on: []bool,
     /// THE FALLEN STARTS FROM PHYSICS (`FallenPose`), the caller's, given after `init`: where there are any, a fallen
     /// episode begins on one of them with its own get-up for a reference, in place of a lying frame under the episode's
     /// drawn moment. None: as before.
@@ -17104,6 +17113,7 @@ pub const Fleet = struct {
             .push_velocities = undefined,
             .push_slid = undefined,
             .goes_on = undefined,
+            .went_on = undefined,
         };
         fleet.arena = ArenaAllocator.init(gpa);
         errdefer fleet.arena.deinit();
@@ -17184,6 +17194,7 @@ pub const Fleet = struct {
             .push_velocities = try owned.alloc([2]f32, options.envs),
             .push_slid = try owned.alloc(f32, options.envs),
             .goes_on = try owned.alloc(bool, options.envs),
+            .went_on = try owned.alloc(bool, options.envs),
             .next_segment = 0,
             .push_top = .startingWith(options.pushes.full_hours, options.pushes.take_off_seconds),
             .pushes_given = 0,
@@ -17237,6 +17248,7 @@ pub const Fleet = struct {
         @memset(fleet.outside_own_limits, false);
         @memset(fleet.fallen, false);
         @memset(fleet.goes_on, false);
+        @memset(fleet.went_on, false);
         // Each ball's rotation box over every frame of every clip (`rbt.rotationBoxes`).
         var frame_total: usize = 0;
         for (clips) |box_clip| {
@@ -18064,21 +18076,34 @@ pub const Fleet = struct {
             self.foldStartBinFailures();
             self.refreshStartBins();
         }
-        // The bodies they leave, every one before any start draws among them.
+        // The bodies they leave, every one before any start draws among them. Who goes on leaves none.
         if (self.left_bodies.len &gt; 0) {
-            for (self.ended_this_decision, 0..) |ended, env| {
-                if (ended) {
+            for (self.ended_this_decision, self.went_on, 0..) |ended, went_on, env| {
+                const is_left: bool = ended and !went_on;
+                if (is_left) {
                     self.keepLeftBody(env);
                 }
             }
         }
-        for (self.ended_this_decision, 0..) |*ended, env| {
+        for (self.ended_this_decision, self.went_on, 0..) |*ended, went_on, env| {
             if (!ended.*) {
                 continue;
             }
             ended.* = false;
-            self.restart(env);
+            if (went_on) {
+                self.goOnFromHere(env);
+            } else {
+                self.restart(env);
+            }
         }
+    }
+
+    /// A NEW EPISODE FOR CHARACTER `env` WHERE HE IS, AS HE IS (`went_on`): his body, his filters and his action before
+    /// stay. So does his reference, at its moment, until whoever writes it begins another on his body.
+    fn goOnFromHere(self: *Fleet, env: usize) void {
+        self.beginEpisode(env);
+        self.beginCounts(env, self.clip_of[env], self.frame[env]);
+        self.start_kinds[env] = .ordinary;
     }
 
     /// THE MOMENTS TO GO ON BY AND THE ROOM FOR THE BODIES LEFT (`CarryOn`), made once, with the fleet: every clip's
@@ -18246,14 +18271,6 @@ pub const Fleet = struct {
     /// `restart` calls it with a random clip and frame - the random draws in the same order as always, so a fleet's
     /// runs are bit-for-bit what they were; a JUDGE calls it with chosen ones (`judge`).
     fn startEpisodeAt(self: *Fleet, env: usize, clip_index: usize, frame: usize) void {
-        // The curriculum's view of the new episode: the bin it starts in, nothing earned yet.
-        if (self.bins_start.len &gt; 0) {
-            self.start_bins[env] = self.startBinOf(clip_index, frame);
-            self.episode_discounted_returns[env] = 0;
-            self.episode_discount_powers[env] = 1;
-            self.episode_reward_sums[env] = 0;
-            self.episode_decisions[env] = 0;
-        }
         const clip: *const dance.Clip = self.clips[clip_index];
         const decision_frames: usize = self.options.decide_every;
         const leaves_a_decision: bool = frame + decision_frames &lt; clip.frame_count;
@@ -18277,19 +18294,8 @@ pub const Fleet = struct {
         const speed_range: f32 = self.options.reference_speed_range;
         const drawn_speed: f32 = rbt.drawReferenceSpeed(self.draw_seed, world, episode, speed_range);
         const speed: f32 = if (self.options.reference_held) 0 else drawn_speed;
-        self.placements[env] = .{};
-        self.blends[env] = .{};
-        // A fresh episode follows no way: its reference is its home.
-        self.follows_way[env] = false;
+        self.beginCounts(env, clip_index, frame);
         self.placePlayhead(env, .{ .origin = @intCast(frame), .speed = speed });
-        self.steps[env] = 0;
-        // No aftermath in a fresh episode. `in_aftermath` is left alone: it describes the step just taken, and the step
-        // that ends an aftermath is one of its steps, even though the episode it ended is replaced here.
-        self.aftermath_steps_left[env] = 0;
-        self.return_streaks[env] = 0;
-        // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
-        self.watched_push_left[env] = 0;
-        self.decisions_since_push[env] = maxInt(u32);
         // The filter starts at rest: a tracker's servo aims at the reference until the policy has spoken. A fleet
         // commanded by pose begins where its character stands: the joints' numbers applied become the pose command of
         // the start pose (`rbt.poseCommandsOf`), its servo holding the body where the start placed it - a pose command
@@ -18298,6 +18304,31 @@ pub const Fleet = struct {
         // body's own pose, the action before is a move of nothing: zero. The device's `start_pose_commands` begins a
         // world so. The limbs' stiffnesses start at zero in every form.
         self.commandStartPose(env);
+    }
+
+    /// WHAT AN EPISODE of character `env` COUNTS FROM ITS START, begun again for one that starts at `frame` of clip
+    /// `clip_index`: no step taken, no push borne, its reference where its clip has it.
+    fn beginCounts(self: *Fleet, env: usize, clip_index: usize, frame: usize) void {
+        // The curriculum's view of the new episode: the bin it starts in, nothing earned yet.
+        if (self.bins_start.len &gt; 0) {
+            self.start_bins[env] = self.startBinOf(clip_index, frame);
+            self.episode_discounted_returns[env] = 0;
+            self.episode_discount_powers[env] = 1;
+            self.episode_reward_sums[env] = 0;
+            self.episode_decisions[env] = 0;
+        }
+        self.placements[env] = .{};
+        self.blends[env] = .{};
+        // A fresh episode follows no way: its reference is its home.
+        self.follows_way[env] = false;
+        self.steps[env] = 0;
+        // No aftermath in a fresh episode. `in_aftermath` is left alone: it describes the step just taken, and the step
+        // that ends an aftermath is one of its steps, even though the episode it ended is replaced here.
+        self.aftermath_steps_left[env] = 0;
+        self.return_streaks[env] = 0;
+        // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
+        self.watched_push_left[env] = 0;
+        self.decisions_since_push[env] = maxInt(u32);
         self.effort_sums[env] = .{};
         self.segment[env] = self.next_segment;
         self.next_segment += 1;
@@ -20646,6 +20677,7 @@ pub const Fleet = struct {
             self.rewards[env] = earned;
             self.super_mimic_rewards[env] = self.superMimicReward(env, actions, sim);
             self.dones[env] = false;
+            self.went_on[env] = false;
             reward_total += earned;
             // HOME. The rewards above are the reference's - on a way, how well the way is followed. The episode's
             // rule below - is the reference lost, is it held again, has the character fallen - and the gap the
@@ -20681,10 +20713,7 @@ pub const Fleet = struct {
             const home_last_frame: u32 = @intCast(home_clip.frame_count - 1);
             const home_playhead: rbt.ReferencePlayhead = self.homeClockOf(env).head;
             const clip_over: bool = home_playhead.reachesPast(physics_steps, home_last_frame);
-            var limits: Termination = self.options.task.termination;
-            if (self.goes_on[env]) {
-                limits.root_position = (Task{}).drift_end;
-            }
+            const limits: Termination = self.options.task.termination;
             const verdict: rbt.EpisodeVerdict = rbt.judgeEpisode(&amp;counters, rules, err_from_home, limits, clip_over);
             // THE TASK's OWN LIMITS, WATCHED BESIDE THE RULE (`own_limits`): whether this decision is outside them,
             // asked as the rule is asked - past the grace, a broken character always (`rbt.outsideLimits`). Where the
@@ -20743,6 +20772,7 @@ pub const Fleet = struct {
             if (finished) {
                 self.episodes += 1;
                 self.dones[env] = true;
+                self.went_on[env] = self.goes_on[env] and ends_at_loss and !past_fall;
                 // Why it ended, and where - before `restart` replaces the state just measured. An episode that ends
                 // during its aftermath - by its end, the cap or the clip - ended because its reference was lost.
                 const ended_in_aftermath: bool = was_in_aftermath or aftermath_begins;

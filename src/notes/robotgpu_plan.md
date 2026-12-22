@@ -267,7 +267,8 @@ THE WHOLE
   TOLD THE SITES he follows, and an episode ends as last night's: a fall, or half a metre off. He is put back on his
   motion matching character, where it is at that moment. The stream never waits.
   TOLD THE INPUT ALONE he leads: 4.1's right branch. A round is long enough (1.1 s) for a drift to cost him, and short
-  enough that he is never scored against somebody far away. The same two ends hold inside the round.
+  enough that he is never scored against somebody far away. The same two ends hold inside the round - until he goes on
+  (4.10), which the day test showed to be the missing half of this.
   A FIFTH OF THE EPISODES BEGIN ON A BODY THAT FELL: the 256 limp falls of last night, and the bodies his own failures
   left, both answered by 4.3. Never more than a quarter of the characters fallen at once: early on everybody falls.
 
@@ -362,6 +363,29 @@ THE WHOLE
   WHERE (Charlie2, from the code): on `ChunkShow`, which is what the stick steers today, not on `LiveFlow`. Technique 3
   plays last night's policy until tonight's exists. ON THE WEB, 1 and 2 walk and run only at first: the page's takes
   hold no floor and no dance; a few segments of both come later.
+
+4.10 GOING ON (found by the day test, Dec 22, afternoon). An episode that ended half a metre off was begun again on a
+  perfect pose. That happened to two characters in three every round, from round 100 on and all of last night: he was
+  put back every 1.6 to 1.9 s, and never trained on what comes after two seconds of his own choices. Alone, he fell
+  after two to three.
+  NOW he is not put back. Half a metre off, his episode ends as before, and the next one begins WHERE HE IS: his body,
+  his filters and his last action stay, and motion matching begins again from his body at that very moment, in the
+  middle of the round, asked what had been asked already (`robot_stream.Stream.answerStrayed`). Only a fall, or ten
+  seconds, puts him back.
+  NOT FROM THE FIRST ROUND: one who can hardly walk learns little from the second before he falls. The share of those
+  who go on opens from none to all over the training's first hours (`robot_dynaflow_learner.GoingOn`).
+  MEASURED, from the day test's policy of round 1,440, twelve minutes more, 360 rounds, of 32 characters:
+
+    told the input alone                 put back (1,440)       going on (1,440 + 360)
+    the course, a fall every             2.9 s                  22 s
+    a gentle stick, a fall every         2.2 s                  34 s
+    shoved at 3 m/s as he runs, up       0 of 32                25 of 32
+    told to dance 20 s, up               0 of 32                22 of 32
+    the speed asked, the way asked       146 %, 6 degrees off   88 %, 14 degrees off
+
+  In that test nobody was answered in the middle of a round: one who strayed was held against his old motion, metres
+  off, to the round's end. FROM THE FIRST ROUND ON it was worse than being put back, at everything, after 360 rounds.
+  ONE CAUTION: its pushes had begun again at their lightest, 1 m/s at the most where the day test had come to 2.2.
 
 ## 5. The day
 
@@ -583,6 +607,10 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   one were only partly in what he trained on, and are left out of 2.8's table.
   SIMON, 11:24: "As soon as ready, sync, push, publish when all stable." IN MAIN SINCE: the cloud's cubyz (cb1fd5f7),
   Firstpersonphysics' two commits (9861db08), Charlie2's button in the lab (f23811b2). The cut for the site is at 12:30.
+- Dec 22, 14:36 to 16:05: THE DAY TEST, 1,449 rounds from nothing, and what it said. He moved and turned as asked, so
+  2.2 was right; and alone he fell every 2 to 3.5 s, no less at round 1,440 than at 720. He was being put back on a
+  perfect pose every 1.6 s. Two hours of tests on that alone: nobody put back from the first round on (worse), then
+  nobody put back from round 1,440 on (4.10's table).
 - Dec 22, 11:51 to 12:10: THE FLOOR ON GENO, measured (4.2): short enough that all of it could be practised, and raised
   out of the floor in nearly every frame. THE GO: Simon, 12:04, "Yes build". Bob has its own go for its six pieces since
   11:12 ("yes, build all six and push each to main"). Charlie2 has its four pieces in order. RUNG 1 CHANGED SHAPE: no

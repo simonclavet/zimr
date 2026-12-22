@@ -3537,6 +3537,9 @@ pub const GenoRun = struct {
             if (run.streamProblem()) |why| {
                 return why;
             }
+        } else if (run.learner == .supertrack and run.learner.supertrack.dynaflow.going_on.share > 0) {
+            return "learner.supertrack.dynaflow.going_on: on a stream (task.stream), which plays a motion from " ++
+                "wherever a character has strayed to";
         }
         // A flow's rollouts are tracked by SuperTrack, the learner whose clips they become.
         if (reference.source == .kinematic_flow) {
@@ -5147,6 +5150,14 @@ test "GenoRunTask.stream: the seventeenth night's recipe, as written and as a dr
         errdefer report.print("  refusal {d}: {s}\n", .{ which, why });
         try expect(startsWith(u8, why, "task.stream"));
     }
+    // Characters who go on want a motion from where they are: on the stream, and not on a night's clips.
+    var going_on: GenoRun = night;
+    going_on.learner.supertrack.dynaflow.going_on = .{ .share = 0.7, .full_hours = 1.5 };
+    try expectEqual(no_problem, going_on.problem());
+    var on_clips: GenoRun = try embeddedNightRun("seventh_night_01_everything", arena);
+    try expectEqual(no_problem, on_clips.problem());
+    on_clips.learner.supertrack.dynaflow.going_on = .{ .share = 0.7 };
+    try expect(startsWith(u8, on_clips.problem().?, "learner.supertrack.dynaflow.going_on: on a stream"));
 }
 
 test "ChosenTakes: the eighth night's chunk code flow refit on its live run's chosen rises, and what is refused" {
