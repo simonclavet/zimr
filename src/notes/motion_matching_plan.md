@@ -3,8 +3,8 @@
 STATUS (Dec 20, v15 FINAL - every decision agreed Dec 19 - and UNDER WAY since Simon's go, Dec 20: "You can start
 working on the plan in the bob branch"): written after a full read of flomo and a survey of zimr. MM0 to MM4 and the
 take viewer (MM2v) DONE (Dec 21): the database, its search and the controller, checked against flomo's own numbers.
-MM6: the page steers since Dec 21, by hand or by drops; its panels come next. Where the work stands is the journal
-(section 11).
+MM5, the feet, DONE (Dec 22). MM6: the page steers since Dec 21, by hand or by drops; its panels come next. MM10 is the
+leader's since Dec 22, in geno_lab. Where the work stands is the journal (section 11).
   * D1 DECIDED (section 9): motion matching first, no machine learning, the feet included, and the product a page
     where dropped BVH or FBX becomes a controllable character at once. That settled D8 and D11 too.
   * D2 DECIDED: any humanoid skeleton; capsules first, then Geno's mesh, then the FBX's own skin.
@@ -422,6 +422,10 @@ F23 (found in MM6, Dec 21) Several files dropped together all took the last one'
     that takes drops had it. Fixed: a file has its record and its place from the moment it is given, and one the browser
     cannot read gives its place up with a warning, where it was silent. The bridge has no tests: seen in Chrome with
     four made files, the first the slowest to read, one unreadable, one no capture.
+F24 (found in MM5, Dec 22) Dragging turned on again after a while of the Basic mode went on from the pose it was left
+    at (`lookaheadDragInitialized` is set once and never cleared by the mode, `controlled_character.h:875`), so the
+    character jumped to an old pose for a tenth of a second. The port had it as well. Fixed: a drag begins again at the
+    pose shown.
 
 ## 3. What zimr already has (and what it lacks)
 
@@ -804,12 +808,12 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
        * the gathered current features equal the row;
        * the weights sum to 1;
        * a scripted course is bitwise repeatable.
-  MM5  THE FEET (after MM6, D17): steps 9-11 and 13, into the running page. Tests:
+  MM5  THE FEET (after MM6, D17): steps 9-11 and 13, into the running page. DONE Dec 22 (the journal). Tests:
        * the toe speed difference is held;
        * unlocking happens one foot at a time;
-       * foot slip is lower with the IK than without.
-  MM6  THE PAGE WITH CAPSULES, web and native (section 7.4), before the feet (D17) - the steered character's feet
-       slide until MM5:
+       * foot slip is lower with the IK than without;
+       * a take played back keeps its toes, and the query still reads the pose before the leg IK.
+  MM6  THE PAGE WITH CAPSULES, web and native (section 7.4), before the feet (D17):
        * drop to jobs to character;
        * the first measurement of drop-to-control, which sets M-G3's bar;
        * the starter set (D3):
@@ -832,6 +836,9 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
        * mirrored takes at the drop (left and right paired by name);
        * flomo's aim and timescale copies;
        * no transition onto the frame already playing (F8);
+       * a foot that catches up STEPS: flomo's slides over the floor at about 0.9 m/s for its 0.35 s, 18 times a minute
+         on a course of many turns and stops (MM5's journal). Lifted along an arc it would be a step, and a better
+         reference for a simulated body;
        * inertialisation as the blend's third mode (7.7), read beside dragging;
        * a GPU batch search for crowds;
        * the skeleton consolidation (D4).
@@ -846,7 +853,9 @@ Each stage ends green: its tests, a mutation seen red, lint, and its code reread
          copy onto Geno's coordinates - into the ring the tracker reads. The lead is the input's latency; measured,
          and kept as short as the tracker's window allows.
        * NO DRIFT: the kinematic root is pulled toward the simulated root, as DReCon does, so the two never part.
-         The pull's strength is a setting, and its effect on tracking is measured.
+         The pull's strength is a setting, and its effect on tracking is measured. The means is there since Dec 22:
+         `Controller.pullAnchor`. Running ahead of the body, it is given the anchor moved as the reference of now has
+         to move to stand on the body of now, not the body's own place.
        * THE FEET: the reference keeps its virtual toes and IK - the pose the tracker is asked for. The simulated
          body's feet are its own.
        * THE TRACKER: the best one robotgpu has when MM10 starts (today DynaFlow+'s, or the gradient tracker), loaded
@@ -1529,3 +1538,32 @@ All sixteen were listed back together and agreed on Dec 19 (Simon: "Yes agree on
   motion matching tests that read a capture, one does not read LAFAN1: "a take of another skeleton is refused" reads
   2FeetJump. TO DO FIRST, once the night is over and tests may run: that test on LAFAN1's own skeleton, a fixture
   already (`own_skeleton_bvh`).
+- Dec 22: MM5 - THE FEET, and the anchor's pull. The leader's order after the night, which passes on Simon's goal of a
+  character controlled by different techniques, in physics or not: the leader takes MM10 in geno_lab, this session the
+  pull it needs, then the feet before the panels.
+  * D20's test first: another skeleton refused is LAFAN1's own now, beside Geno's walk. No motion matching test reads
+    anything but LAFAN1.
+  * `Controller.pullAnchor(.{ .position, .yaw, .share, .toes })`: the anchor, the pose and the history go along as one
+    rigid move, so the next query finds the toes, the head and the past where they were. What the player asks stays in
+    the world. The virtual toes stay too by default - a planted foot does not slide under a pull, its leg takes it up -
+    or go along (the leader's wish): after a shove of half a metre, the legs would reach back for toes left behind.
+  * THE VIRTUAL TOES (`moveVirtualToes`, flomo's steps 9 to 11, in one function so that its rules can be tested by
+    hand) and the leg IK of MM1 toward them. As flomo's but for: the free place is dragged by F14's share; the IK runs
+    in the anchor's frame before the pose is put in the world, since `solveLegIk` poses the skeleton from its root; a
+    toe's catching up ends exactly on its free place. `Controller.toes_before_ik` is what the query reads.
+  * MEASURED on the page's starter takes, half a minute of steering with turns and stops. A toe that stands in the
+    takes goes 0.018 m/s over the floor there, 0.177 in the blend, and 0.026 with the leg IK. 9 times a toe was left
+    behind and had to catch up, which slides (MM9's list has what to do). A take played back keeps its toes to 0.5 mm,
+    9 mm at most.
+  * TRIED AND LEFT AS FLOMO'S: hurrying a toe toward its place ahead in the world, not from the anchor - the same slide
+    to the third decimal; no correction of the speeds' difference - a planted toe the same, one in the air 0.148 m/s
+    faster than its take against 0.128.
+  * F24 found and fixed. The page has the feet on, and a checkbox to see it without.
+- Dec 22: THE PAGE IN THE README (Simon: "Put motion matching demo in the readme with a paragraph explaining it"),
+  after "Motion capture on a robot". Its box on a phone is 347 x 195 pixels, and there the panel hid the character and
+  both sticks: under 300 pixels of height it waits behind a button now (`hasRoomForPanel`, `drawPanelButton`), and the
+  file picker that lies over Load goes with it. Seen in the box: a finger on the left stick walks the character. Met on
+  the way and fixed: two of the UI's functions had never compiled, since nobody had called them -
+  `alignTextToFramePadding` and `setScrollFromPosY`, a test each.
+- Dec 22: what makes the system better, beyond the port's own stages, is planned in `motion_matching_better_plan.md`, a
+  draft whose decisions, D21 on, are Simon's to take.
