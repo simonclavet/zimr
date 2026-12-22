@@ -2455,6 +2455,9 @@ fn finishWgpuApp(
     /// The example's web/<name>/source.json install (`installExampleSource`), so
     /// building the example alone also refreshes what the gallery's code pane shows.
     source_install: *Step,
+    /// The shared runtime's install, web/zimr.js, which the served page loads: a page must never meet an older runtime
+    /// than the one its wasm was built with.
+    runtime_install: *Step,
     /// Where the app's web build is recorded, under its name: the app's own step depends on it when the build is
     /// for the web (`-Dplatform=web`), and `serve`, `dist` and `test-all-examples` always do.
     web_builds: *StringHashMap(*Step),
@@ -2502,6 +2505,7 @@ fn finishWgpuApp(
     web_build.dependOn(&install_art.step);
     web_build.dependOn(&index_install.step);
     web_build.dependOn(source_install);
+    web_build.dependOn(runtime_install);
     const standalone_basename: []const u8 = b.fmt("{s}.html", .{under});
     web_build.dependOn(addWgpuStandalone(b, c2js_exe, exe, standalone_basename, title, kernel_wasm, fullscreen_button));
     web_build.dependOn(&addBridgeImportCheck(b, bridge_import_check_exe, b.path("src/bridge.zig"), exe).step);
@@ -4693,7 +4697,7 @@ pub const Project = struct {
     /// Set when `Config.lint` is: every app's step and `check` depend on it.
     lint_step: ?*Step,
     /// What every served page needs beside its own files: zimr.js, and the public directory's gallery. A web app's
-    /// `run-<name>` installs these and that app only; the default install, every app.
+    /// own step installs these and that app only; the default install, every app.
     site_step: *Step,
     /// The dev server, and the port it serves on (`Config.port`): `serve`, and each web app's `run-<name>`.
     serve_exe: *Compile,
@@ -5000,8 +5004,6 @@ pub const Project = struct {
             .page => {
                 const page_run: *Run = addServeRun(b, p.serve_exe, p.port, b.fmt("/{s}/", .{name}));
                 page_run.step.dependOn(app_step);
-                // The page loads ../zimr.js, one of the site's shared files.
-                page_run.step.dependOn(p.site_step);
                 return &page_run.step;
             },
         }
@@ -5166,6 +5168,8 @@ pub const Project = struct {
         app_step.dependOn(&wasm_install.step);
         app_step.dependOn(&page_install.step);
         app_step.dependOn(&standalone_install.step);
+        // The page loads ../zimr.js, one of the site's shared files: never an older one than the app beside it.
+        app_step.dependOn(p.site_step);
         if (ctx.bridge_import_check) |check_exe| {
             app_step.dependOn(&addBridgeImportCheck(b, check_exe, ctx.b.path("src/bridge.zig"), exe).step);
         }
@@ -7867,13 +7871,12 @@ pub fn build(b: *std.Build) void {
     // in bridgePage), so the ~500KB runtime is fetched + cached ONCE instead of
     // inlined into every page. c2js WITHOUT --html - bare JS to stdout. The
     // standalone twin inlines this same file (--main-js-embed; file://-portable).
-    {
-        const zimr_js: LazyPath = runtimeJs(b, c2js_exe);
-        const zimr_js_install: *InstallFile = b.addInstallFileWithDir(zimr_js, web_install, "zimr.js");
-        b.getInstallStep().dependOn(&zimr_js_install.step);
-        const zimr_js_smoke: *InstallFile = b.addInstallFileWithDir(zimr_js, smoke_install, "zimr.js");
-        smoke_install_step.dependOn(&zimr_js_smoke.step);
-    }
+    // Every web app's own step installs it too (`finishWgpuApp`).
+    const zimr_js: LazyPath = runtimeJs(b, c2js_exe);
+    const zimr_js_install: *InstallFile = b.addInstallFileWithDir(zimr_js, web_install, "zimr.js");
+    b.getInstallStep().dependOn(&zimr_js_install.step);
+    const zimr_js_smoke: *InstallFile = b.addInstallFileWithDir(zimr_js, smoke_install, "zimr.js");
+    smoke_install_step.dependOn(&zimr_js_smoke.step);
 
     // ---- WebGPU demo (Phase 1 of the wgpu migration; see notes/MIGRATION_PROGRESS.md).
     // Standalone target - does NOT touch the existing GL example flow
@@ -9446,6 +9449,7 @@ pub fn build(b: *std.Build) void {
             kernel_wasm,
             wgpu_app.fullscreen_button,
             &source_install.step,
+            &zimr_js_install.step,
             &web_builds,
             bridge_import_check_exe,
         );
@@ -9947,6 +9951,7 @@ pub fn build(b: *std.Build) void {
             launcher_kernels,
             true,
             &launcher_source.step,
+            &zimr_js_install.step,
             &web_builds,
             bridge_import_check_exe,
         );
