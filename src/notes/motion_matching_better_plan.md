@@ -208,7 +208,8 @@ EVERY IDEA, AND WHAT BECOMES OF IT
            0.4 m/s) rides on the pose's for those 0.2 s, then lands; one that stands is held;
          * the legs: the leg IK changes even a leg whose toe is in its place (F32), so what it takes from the body's own
            is measured at the start, and closes with the rest;
-         * the floor: while the gap closes no joint goes under it. A body thrown down at 3 m/s went on for 18 cm;
+         * the floor: while the gap closes it stops a body that falls. One thrown down at 3 m/s went on for 18 cm. A
+           limb that only swings through it is let through: the floor pushes nobody up faster than 0.5 m/s;
          - the virtual control: the body's own speed. The stick that he is given first is no change of it, and the next
            search is a whole period away.
   THE CHECK, Alex's: the first frame out is the body to a millimetre, and leaves at the body's own speeds.
@@ -297,6 +298,12 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 22, 15:20 to 15:40: THE FLOOR THROWS NOBODY UP (4.8). Alex found it on his limp bodies, one answer in 5,120: a
+  shin that swung 4 cm through the floor for three frames took all of the body up with it, 76 mm in one frame. The floor
+  now takes hold of him as fast as his root comes down and lets go as fast as that rises, and moves him at 0.5 m/s at
+  most beyond that; what is left of it is gone when the gap has closed. A leg whipped at 10 rad/s by one who lies had
+  thrown his hips up at 6.9 m/s, and does at 0.53. My first version of this lifted one who had fallen at 3 m/s off the
+  floor again, by 11 cm: a mutation that passed unseen led to it. 8 mutations, 8 red.
 - Dec 22, 13:28 to 15:20: PIECE 6 BUILT, the start from a body (4.8), before the foot that steps, as Alex's training
   needs it first. Seven bodies - walking, running, going down, lying, put on their own frame or on quite another: the
   first pose is the body within 1.2e-6 m and 6.3e-7 rad, and a step later no joint is more than 4.3 mm or 0.0125 rad
