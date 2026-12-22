@@ -376,8 +376,8 @@ THE WHOLE
   his filters and his last action stay, and motion matching begins again from his body at that very moment, in the
   middle of the round, asked what had been asked already (`robot_stream.Stream.answerStrayed`). Only a fall, or ten
   seconds, puts him back.
-  NOT FROM THE FIRST ROUND: one who can hardly walk learns little from the second before he falls. The share of those
-  who go on opens from none to all over the training's first hours (`robot_dynaflow_learner.GoingOn`).
+  NOT BEFORE HE CAN FOLLOW: one who can hardly walk learns little from the second before he falls. Nobody goes on for
+  the first 48 minutes, about 1,490 rounds; then everybody does, at once (`robot_dynaflow_learner.GoingOn`).
   MEASURED, from the day test's policy of round 1,440, 360 rounds more (twelve minutes), then 720; 32 characters:
 
     told the input alone                 put back (1,440)   going on, + 360   + 720
@@ -411,7 +411,22 @@ THE WHOLE
     up again from a limp fall                23 of 32     6            13
 
   Ahead where he is alone, behind where he follows and gets up: he trains on harder moments, and is less far for it at
-  the same round. Whether that is made up for by round 1,440 and 2,160 is what the run from 16:49 is for.
+  the same round.
+  AND IT IS NOT MADE UP FOR (17:41). At round 1,440, a fall every, 32 characters:
+
+                                             put back     going on over the first 45 minutes, the foot steps
+    following, a gentle stick                5.4 s        3.4 s
+    following, a wild one                    4.1 s        2.7 s
+    following, through the course            12.3 s       5.1 s
+    the course on the input alone            2.9 s        3.1 s, at 12 % of the speed asked
+    a gentle stick on the input alone        2.2 s        3.1 s, at 15 % of it
+    up again from a limp fall                26 of 32     17
+    T a decision, the last 120 rounds        3.2          2.8, and falling since round 600
+
+  He was no better at round 1,440 than at 720, and on the input alone he now stood where he was asked to walk. SO THE
+  ORDER IS THE ONE THAT WORKED: put back until he can follow, then nobody. Those were two runs, one begun on the other's
+  policy, with older feet and pushes begun again at 1 m/s; whether one run from nothing does as well is the test from
+  17:55, and by then the pushes are as light (1.2 m/s at 48 minutes: section 6).
   THE FOOT THAT STEPS STAYS: trained as far, T is within 0.03 of the sliding one's and he falls as often in training;
   the judged rows differ by what one judgement scatters, and his feet do not slide.
 
@@ -492,8 +507,13 @@ the tables and the stretches in 75 minutes, the foot that steps 40 later, the st
     15:47   nobody put back, from the day test's policy: 4.10's table; stopped at 16:19
     16:22   TONIGHT'S RECIPE from nothing, going on over the first 45 minutes, its feet sliding: stopped at 16:49,
             judged at round 720
-    16:49   the same with feet that step, from nothing, to about 19:10: judged every 720 rounds
-    20:00   THE TRIAL, on the night's own files; the evening as above
+    16:49   the same with feet that step, from nothing: stopped at 17:44, round 1,491, worse than the day test at 1,440
+    17:46   nobody goes on before 48 minutes, the pushes lighter, Bob's knee repair in: the trainer built
+    17:55   THE TRIAL, brought forward: the night's own trainer and recipe from nothing, to about 20:15, judged at round
+            720, 1,440 (both to be read beside the day test's), 2,160, 2,880 and 3,600 (beside 4.10's first table)
+    20:15   what is ready merged, tested, pushed, THE SITE PUBLISHED (Simon, 17:47: "Take the time to merge and push and
+            publish when stabilised"); by 21:30 nothing else runs here
+    22:00   the night's folder, and the evening as above
 
   THE CHECKS, a couple of minutes each: the same seed gives the same stream to the bit on 1 thread and on 14; an
   answered slot begins on the body within a millimetre, at its speeds; the condition at play equals the condition in
@@ -507,13 +527,15 @@ with only this changed:
     the motion       the stream (4.2, 4.6), 256 characters steered live, in place of 16 takes and their mirrors
     begun fallen     on the bodies he is left on and on 256 limp falls, a fifth of the episodes, answered by 4.3
     what he reads    the input and the path behind the body (4.5) in place of last night's orders
-    once he strays   he goes on from where he is (4.10): nobody at first, everybody after 45 minutes
+    once he strays   he goes on from where he is (4.10): nobody for the first 48 minutes, then everybody at once
+    the pushes       one every five seconds, to 4 m/s over four hours; it was one every three, to 5 over two. He must
+                     now live with what each push does to him, and is judged at 3
     dropped          `carry_on` and the clips' curriculum, which slots have no use for
     judged           by the course and the other players' minutes too, on seeds never trained on (7)
 
-Kept as they were: the policy's width (1,024), the flow times (35 % tracking), the rehearsal (45 %), the pushes to
-5 m/s over two hours, the end of an episode half a metre off, the judgement every 1,440 rounds. The network and its
-learning are last night's: if tonight is better, it is the stream, the going on, or on the floor the untilted heading.
+Kept as they were: the policy's width (1,024), the flow times (35 % tracking), the rehearsal (45 %), the end of an
+episode half a metre off, the judgement every 1,440 rounds. The network and its learning are last night's: if tonight is
+better, it is the stream, the going on, the lighter pushes, or on the floor the untilted heading.
 
 ## 7. The bars, set before the run
 
@@ -691,5 +713,10 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   as often behind it as behind the two others. THE JUDGED MINUTES, READ FOR THE FIRST TIME, by a portable trainer
   beside the run (4 min, 19 MB): on the input alone at round 720 he does not walk yet when told to; he stands, bows
   until he counts as fallen, and of 24 so counted on the course, the gentle stick and the shoved run 16 were up again,
-  10 of them within a second. THE STREAM's HARDEST PIECES are three ways up from the floor, lost about 100 times a minute
-  practised early on and 32 to 48 after 2,160 rounds: they come with practice, so nothing is taken out.
+  10 of them within a second. THE STREAM's HARDEST PIECES are three ways up from the floor, lost about 100 times a
+  minute practised early on and 32 to 48 after 2,160 rounds: they come with practice, so nothing is taken out.
+- Dec 22, 17:40 to 17:55: ROUND 1,440 OF TONIGHT'S RECIPE FROM NOTHING was worse than the day test's at everything he
+  follows (4.10): going on, opened over the first 45 minutes, kept him from learning to follow. The run stopped at
+  round 1,491. `GoingOn.from_hours` (b24f7bcb): nobody for 48 minutes, then everybody at once. The pushes lighter
+  (section 6). BOB'S KNEE REPAIR IS IN (056e7967): after a start from a body a knee could turn at 67 rad/s in one frame;
+  25 at most now on 6,000 bodies. Tests: 370 passed on that merge (7 skipped), 361 with `from_hours` (5 skipped).
