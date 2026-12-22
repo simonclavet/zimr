@@ -84,6 +84,10 @@ const compute_host = @import("compute_host.zig");
 const Vec = zm.Vec;
 const vec_zero = zm.vec_zero;
 const vec = zm.vec;
+const Quat = zm.Quat;
+const splat = zm.splat;
+const qmul = zm.qmul;
+const quatFromAxisAngle = zm.quatFromAxisAngle;
 const length3 = zm.length3;
 const clamp01 = zm.clamp01;
 const Random = std.Random;
@@ -14845,8 +14849,49 @@ pub const ChunkShow = struct {
     /// OBEYS (`ordered`, robotgpu_plan.md v9's 4.11; Simon, Dec 21: "get up from falls, resist perturbations, dance
     /// randomly when we toggle a checkbox, and walk in a desired direction when we use wasd or left stick"): no
     /// reference, no site and nothing that ends - the policy plays from noise on its user's order alone (`Wish`), one
-    /// it can be given whatever state it is in (`orderNow`).
-    pub const Episodes = enum { judged, get_up, rises, ordered };
+    /// it can be given whatever state it is in (`orderNow`). Or a character that FOLLOWS SOMEBODY WHO IS BEING MADE UP
+    /// AS IT GOES (`follows`, robotgpu_plan.md v10's 4.9, "motion matching in physics"): a `Leader`, a little ahead of
+    /// it, whose newest frames are its reference (`Following`); it falls and gets up as `rises` does, and follows on
+    /// from where it stands. Begun by `startFollowing`.
+    pub const Episodes = enum { judged, get_up, rises, ordered, follows };
+
+    /// WHO GOES AHEAD OF A CHARACTER THAT FOLLOWS (`Episodes.follows`): whoever makes a motion frame after frame, each
+    /// as long as a physics step - the motion matching character, steered while it is followed.
+    pub const Leader = struct {
+        context: *anyopaque,
+        /// One frame on: the leader's coordinates, the model's, into `out_coordinates`.
+        step: *const fn (context: *anyopaque, out_coordinates: []f32) void,
+        /// THE LEADER TOLD WHERE ITS FOLLOWER IS: its place and its facing moved by `share` of what lies between its
+        /// own root, `frames_ago` frames before its newest, and `body_root`.
+        pull: *const fn (
+            context: *anyopaque,
+            body_root: rbt.Pose,
+            frames_ago: u32,
+            share: f32,
+        ) void,
+    };
+
+    /// HOW A CHARACTER FOLLOWS (`Episodes.follows`): its reference is THE SLOT, a short clip of its leader's newest
+    /// frames - the one before the character's own moment, which gives that moment's velocities, that moment, and as
+    /// many after it as the policy looks ahead. Before each decision the frames it has played leave at the slot's
+    /// front, and as many new ones come in at its end (`leadOn`): the leader hears a stick at most a decision late.
+    pub const Following = struct {
+        leader: Leader,
+        slot: *dance.Clip,
+        /// The slot's frames after the character's own moment.
+        look_ahead: u32,
+
+        /// The character's own moment in the slot, between two decisions.
+        pub const now_frame: u32 = 1;
+        /// How long the leader takes to come most of the way (all but 1/e) to a follower that is late or was shoved:
+        /// long enough that the pull itself is no jolt, 0.2 m/s for a gap of 10 cm.
+        pub const pull_seconds: f32 = 0.5;
+
+        /// The share of the gap closed in one frame of `frame_time` seconds.
+        fn pullShare(frame_time: f32) f32 {
+            return 1 - @exp(-frame_time / pull_seconds);
+        }
+    };
 
     /// WHAT A USER ASKS OF A CHARACTER THAT OBEYS (`Episodes.ordered`; `ChunkShow.wish`), set whenever it changes.
     pub const Wish = struct {
@@ -14881,6 +14926,10 @@ pub const ChunkShow = struct {
     /// Every this many frames of the clip, one a risen character may resume at (`resume_frames`).
     pub const resume_stride: usize = 4;
 
+    /// A FOLLOWER IS DOWN with its head under this share of the highest (`Episodes.follows`), as the judge's course has
+    /// it (robotgpu_plan.md v10's section 7): its leader stands, so there is no crouch of a reference's to allow for.
+    pub const follower_down_share: f32 = 0.6;
+
     pub const Rising = struct {
         tracking: dynaflow_learner.ActorSettings,
         free: dynaflow_learner.ActorSettings,
@@ -14913,6 +14962,10 @@ pub const ChunkShow = struct {
     wish: Wish = .{},
     steering: dynaflow.Steering = .{},
     orders: []dynaflow.Order = &.{},
+    /// A CHARACTER THAT FOLLOWS (`Episodes.follows`): its leader and the slot; null for the other episodes.
+    following: ?Following = null,
+    /// Its decisions in a row with its head under `Rising.up_height` while its leader stands: bent low, not lying.
+    bent_decisions: u32 = 0,
     /// Decisions down since the fall, and the falls given up on (`Rising.give_up_decisions`).
     down_decisions: u32 = 0,
     given_up: u32 = 0,
@@ -14946,15 +14999,17 @@ pub const ChunkShow = struct {
     ) !ChunkShow {
         const run_options: robot_track.Fleet.Options = player.fleetOptions(base);
         const played_options: robot_track.Fleet.Options = switch (episodes) {
-            .judged, .rises => run_options,
+            .judged, .rises, .follows => run_options,
             .get_up, .ordered => dynaflow_trainer.getUpOptionsOf(run_options),
         };
-        const plays_one: bool = episodes == .rises or episodes == .ordered;
+        const plays_one: bool = episodes == .rises or episodes == .ordered or episodes == .follows;
         const one_where_one_plays: bool = !plays_one or base.envs == 1;
-        assertf(one_where_one_plays, @src(), "a show that rises or obeys plays one character, not {d}", .{base.envs});
+        assertf(one_where_one_plays, @src(), "a show that rises, obeys or follows plays one character, not {d}", .{
+            base.envs,
+        });
         var options: robot_track.Fleet.Options = robot_track.judgeOptions(played_options, base.envs, clip);
         options.task = robot_track.judgeTask(options.task);
-        if (episodes == .ordered) {
+        if (episodes == .ordered or episodes == .follows) {
             options.max_steps = maxInt(u32);
         }
         const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(options.body_names) orelse {
@@ -14988,8 +15043,9 @@ pub const ChunkShow = struct {
         }
         // A show that rises: its free play the get-up probe's - `settings` from noise with no site
         // (`generationSettingsOf`) - the probe's hold of a stand in decisions, and its lying and standing shares of the
-        // clip's highest head.
-        if (episodes == .rises) {
+        // clip's highest head. One that follows rises the same way, its leader standing as the show begins; told what
+        // to do where its policy reads orders: to rise.
+        if (episodes == .rises or episodes == .follows) {
             const probe: dynaflow_trainer.GetUpProbe = dynaflow_trainer.getup_probe;
             const hold_rounded: u32 = @round(probe.stand_hold_seconds / show.decision_seconds);
             const watch_rounded: u32 = @round(probe.watch_seconds / show.decision_seconds);
@@ -15003,21 +15059,119 @@ pub const ChunkShow = struct {
             for (head_heights) |height| {
                 highest_head = @max(highest_head, height);
             }
+            var free: dynaflow_learner.ActorSettings =
+                dynaflow_trainer.generationSettingsOf(settings, dynaflow.no_site);
+            if (episodes == .follows and player.readsOrders()) {
+                show.orders = try arena.alloc(dynaflow.Order, 1);
+                show.orders[0] = .{ .style = .rise };
+                free.orders = .{ .given = show.orders };
+            }
+            const down_share: f32 = if (episodes == .follows) follower_down_share else probe.lying_share;
             show.rising = .{
                 .tracking = settings,
-                .free = dynaflow_trainer.generationSettingsOf(settings, dynaflow.no_site),
+                .free = free,
                 .hold_decisions = @max(hold_rounded, 1),
                 .head_body = head_body,
-                .down_height = probe.lying_share * highest_head,
+                .down_height = down_share * highest_head,
                 .up_height = probe.stand_share * highest_head,
                 .give_up_decisions = @max(watch_rounded, 1),
             };
-            try show.measureResumes(arena, clip, options.decide_every);
+            if (episodes == .rises) {
+                try show.measureResumes(arena, clip, options.decide_every);
+            }
         }
         if (episodes == .ordered) {
             try show.obey(arena, clip, options);
         }
         return show;
+    }
+
+    /// A SHOW OF ONE CHARACTER THAT FOLLOWS `leader` (`Episodes.follows`), who stands as it begins: the slot made and
+    /// filled with the leader's first frames, and the character put on the one that is its own moment. `player`,
+    /// `base` and `settings` as `start` takes them, `settings` those it tracks with. Memory: `arena`'s, the slot's too.
+    pub fn startFollowing(
+        arena: Allocator,
+        model: *rbt.Model,
+        leader: Leader,
+        player: *const dynaflow_trainer.Player,
+        base: robot_track.Fleet.Options,
+        settings: dynaflow_learner.ActorSettings,
+    ) !ChunkShow {
+        // As far as the policy looks: its chunk's own decisions, and the times its condition gives the sites at.
+        var decisions_ahead: u32 = @intCast(player.layout.decisions);
+        for (settings.times_ahead) |time_ahead| {
+            decisions_ahead = @max(decisions_ahead, time_ahead);
+        }
+        const look_ahead: u32 = decisions_ahead * player.rule.decision_steps;
+        const frame_count: usize = Following.now_frame + 1 + look_ahead;
+        const width: usize = model.coordinate_count;
+        const slot: *dance.Clip = try arena.create(dance.Clip);
+        slot.* = .{
+            .gpa = arena,
+            .frame_count = frame_count,
+            .frame_time = model.opt.timestep,
+            .nq = width,
+            .targets = try arena.alloc(f32, frame_count * width),
+            .residual = try arena.alloc(f32, frame_count),
+            .residual_body = try arena.alloc(u32, frame_count),
+        };
+        @memset(slot.residual, 0);
+        @memset(slot.residual_body, 0);
+        const following: Following = .{ .leader = leader, .slot = slot, .look_ahead = look_ahead };
+        writeLeaderFrames(following, 0);
+        var show: ChunkShow =
+            try .start(arena, model, slot, Following.now_frame, player, base, settings, .follows);
+        show.following = following;
+        return show;
+    }
+
+    /// The slot's frames from `first_frame` to its last, each the leader's next.
+    fn writeLeaderFrames(following: Following, first_frame: usize) void {
+        const slot: *dance.Clip = following.slot;
+        for (first_frame..slot.frame_count) |frame| {
+            following.leader.step(following.leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);
+        }
+    }
+
+    /// THE LEADER BROUGHT ON BEFORE A DECISION (`Episodes.follows`): the frames the character has played leave the
+    /// slot, the leader makes as many more, and the character's own moment is the slot's `Following.now_frame` again.
+    ///
+    /// Before each new frame the leader is pulled towards the character, the two compared AT THE CHARACTER's OWN
+    /// MOMENT: compared with the leader's newest frame, 0.13 s ahead, a runner would look late and be held back all
+    /// along. While the character is down the leader is put where it lies, whole - then compared with his newest frame,
+    /// which holds the pulls before it: an older one does not, and a whole pull made again on a gap already closed
+    /// would carry him farther each time.
+    fn leadOn(show: *ChunkShow) void {
+        const following: Following = show.following orelse return;
+        const character: usize = 0;
+        const fleet: *robot_track.Fleet = show.fleet;
+        const frames_played: usize = fleet.frame[character] - Following.now_frame;
+        if (frames_played == 0) {
+            return;
+        }
+        const slot: *dance.Clip = following.slot;
+        const kept_frames: usize = slot.frame_count - frames_played;
+        @memmove(slot.targets[0 .. kept_frames * slot.nq], slot.targets[frames_played * slot.nq ..]);
+        const body_root: rbt.Pose = show.rootOf(character);
+        for (kept_frames..slot.frame_count, 0..) |frame, frames_made| {
+            const frames_ago: u32 = @intCast(following.look_ahead - frames_played + frames_made);
+            if (show.is_rising) {
+                following.leader.pull(following.leader.context, body_root, 0, 1);
+            } else {
+                const share: f32 = Following.pullShare(slot.frame_time);
+                following.leader.pull(following.leader.context, body_root, frames_ago, share);
+            }
+            following.leader.step(following.leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);
+        }
+        fleet.refreshClipRoots(0);
+        fleet.placeReferenceAt(character, Following.now_frame);
+    }
+
+    /// Character `character`'s root in the world.
+    fn rootOf(show: *const ChunkShow, character: usize) rbt.Pose {
+        const data: *const rbt.Data = &show.fleet.data[character];
+        const root: usize = show.fleet.root;
+        return .{ .pos = data.body_positions[root], .rot = data.body_orientations[root] };
     }
 
     /// A SHOW OF ONE CHARACTER THAT OBEYS (`Episodes.ordered`), once its fleet is made: its heights from `clip` - the
@@ -15195,13 +15349,15 @@ pub const ChunkShow = struct {
     }
 
     /// ONE DECISION, now: every character's action from the actor, then the decision's physics, whole - each
-    /// character's joints before it kept (`previous_joints`), and kept again where its episode began anew - and, in a
-    /// show that rises, its way after it (`followFall`).
+    /// character's joints before it kept (`previous_joints`), and kept again where its episode began anew - its leader
+    /// brought on before it, where it follows one (`leadOn`) - and, in a show that rises or follows, its way after it
+    /// (`followFall`).
     pub fn decide(show: *ChunkShow) void {
         const characters: usize = show.fleet.options.envs;
         for (0..characters) |character| {
             show.keepJoints(character);
         }
+        show.leadOn();
         show.orderNow();
         const actor: robot_track.Actor = show.chunk_actor.actor();
         actor.act(actor.context, show.fleet, show.actions);
@@ -15215,17 +15371,23 @@ pub const ChunkShow = struct {
         show.followFall();
     }
 
-    /// A SHOW THAT RISES, AFTER A DECISION (`Episodes.rises`): tracking, its head down on the floor turns it free
-    /// (`Rising.free`); free, `Rising.hold_decisions` decisions with its head up again turn it back to tracking
-    /// (`resumeTracking`) - or, down the probe's whole watch without standing, its episode begins again
+    /// A SHOW THAT RISES, AFTER A DECISION (`Episodes.rises`, `Episodes.follows`): tracking, its head down on the
+    /// floor turns it free (`Rising.free`); free, `Rising.hold_decisions` decisions with its head up again turn it back
+    /// to tracking (`resumeTracking`) - or, down the probe's whole watch without standing, its episode begins again
     /// (`Rising.give_up_decisions`). A new episode - the clip's end, a reset - begins tracking. Nothing for the other
     /// episodes.
+    ///
+    /// ONE THAT FOLLOWS is down only while its leader stands (`leaderStands`) - and then also when it has been BENT LOW
+    /// for `Rising.hold_decisions`, its head under the height that would call it up again. Last night's policy settles
+    /// there beside a leader who stands still, doubled over and quite steady (seen in the lab on Dec 22, 40 s of it):
+    /// not a fall, and nothing in tracking brings it back.
     fn followFall(show: *ChunkShow) void {
         const rising: Rising = show.rising orelse return;
         const character: usize = 0;
         const fleet: *const robot_track.Fleet = show.fleet;
         const begins_episode: bool = fleet.steps[character] == 0;
         if (begins_episode) {
+            show.bent_decisions = 0;
             if (show.is_rising) {
                 show.is_rising = false;
                 show.chunk_actor.useSettings(rising.tracking);
@@ -15234,9 +15396,14 @@ pub const ChunkShow = struct {
         }
         const head_height: f32 = fleet.data[character].body_positions[rising.head_body][2];
         if (!show.is_rising) {
-            const is_down: bool = head_height < rising.down_height;
+            const leader_stands: bool = show.leaderStands();
+            const is_bent: bool = show.following != null and leader_stands and head_height < rising.up_height;
+            show.bent_decisions = if (is_bent) show.bent_decisions + 1 else 0;
+            const stays_bent: bool = show.bent_decisions >= rising.hold_decisions;
+            const is_down: bool = leader_stands and (head_height < rising.down_height or stays_bent);
             if (is_down) {
                 show.is_rising = true;
+                show.bent_decisions = 0;
                 show.up_streak = 0;
                 show.down_decisions = 0;
                 show.chunk_actor.useSettings(rising.free);
@@ -15260,16 +15427,35 @@ pub const ChunkShow = struct {
         }
     }
 
+    /// Whether the leader has his head up at the character's own moment (`Rising.up_height`): one who lies down, or is
+    /// on his way up, is followed there, and his follower has not fallen. With no leader, always.
+    fn leaderStands(show: *const ChunkShow) bool {
+        const following: Following = show.following orelse return true;
+        const rising: Rising = show.rising orelse return true;
+        const character: usize = 0;
+        const fleet: *robot_track.Fleet = show.fleet;
+        fleet.referenceAt(following.slot, character);
+        return fleet.reference.state.positions[rising.head_body][2] >= rising.up_height;
+    }
+
     /// TRACKING AGAIN after a rise (`Episodes.rises`): the character's reference placed on it at the clip's frame
     /// nearest the pose it stands in (`nearestResumeFrame`) - its root over the character's, its heading the
     /// character's (`robot_track.Fleet.placeReferenceOnCharacter`) - and the actor tracking from its next decision, a
-    /// fresh chunk. The character is not moved.
+    /// fresh chunk. The character is not moved. Where it follows a leader (`Episodes.follows`), the leader is put over
+    /// it whole and the slot written anew from there, so that nothing is left in it of the pulls that brought him.
     pub fn resumeTracking(show: *ChunkShow) void {
         const rising: Rising = show.rising orelse return;
         const character: usize = 0;
         const fleet: *robot_track.Fleet = show.fleet;
-        const resume_frame: usize = show.nearestResumeFrame(character);
-        fleet.placeReferenceOnCharacter(character, fleet.clip_of[character], resume_frame);
+        if (show.following) |following| {
+            following.leader.pull(following.leader.context, show.rootOf(character), 0, 1);
+            writeLeaderFrames(following, 0);
+            fleet.refreshClipRoots(0);
+            fleet.placeReferenceAt(character, Following.now_frame);
+        } else {
+            const resume_frame: usize = show.nearestResumeFrame(character);
+            fleet.placeReferenceOnCharacter(character, fleet.clip_of[character], resume_frame);
+        }
         show.is_rising = false;
         show.up_streak = 0;
         show.chunk_actor.useSettings(rising.tracking);
@@ -19672,4 +19858,399 @@ test "robot_lab: no two motions share a weights file's tag - a file for another 
             try expect(tags_differ);
         }
     }
+}
+
+// -------- A character that follows (`ChunkShow.Episodes.follows`) --------
+
+const assets = @import("assets");
+const mjcf = @import("mjcf.zig");
+
+/// Geno as the page builds him, the page's policy, and a take of his to play.
+const FollowingGeno = struct {
+    document: codecs.xml.Document,
+    robot: mjcf.Robot,
+    imported: robot_mjcf.Imported,
+    walk: dance.Clip,
+    player: dynaflow_trainer.Player,
+
+    fn init(gpa: Allocator) !*FollowingGeno {
+        const made: *FollowingGeno = try gpa.create(FollowingGeno);
+        errdefer gpa.destroy(made);
+        made.* = .{
+            .document = try codecs.xml.parse(gpa, assets.geno_xml.bytes(), null),
+            .robot = undefined,
+            .imported = undefined,
+            .walk = undefined,
+            .player = undefined,
+        };
+        errdefer made.document.deinit();
+        made.robot = try mjcf.readRobot(gpa, &made.document);
+        errdefer made.robot.deinit();
+        for (made.robot.joints) |*joint| {
+            if (joint.kind == .ball) {
+                joint.armature = geno.standing_armature;
+            }
+        }
+        made.imported = try robot_mjcf.build(gpa, &made.robot, geno.physicsOptions());
+        errdefer made.imported.deinit();
+        made.walk = try .fromBytes(gpa, assets.geno_walk.bytes());
+        errdefer made.walk.deinit();
+        made.player = try .read(gpa, assets.geno_policy_one.bytes());
+        return made;
+    }
+
+    fn deinit(made: *FollowingGeno, gpa: Allocator) void {
+        made.player.deinit(gpa);
+        made.walk.deinit();
+        made.imported.deinit();
+        made.robot.deinit();
+        made.document.deinit();
+        gpa.destroy(made);
+    }
+
+    fn base(made: *const FollowingGeno) robot_track.Fleet.Options {
+        return .{ .envs = 1, .task = tracking_task, .body_names = made.imported.names };
+    }
+};
+
+/// A LEADER THAT PLAYS A TAKE, or holds one frame of it, moved over the floor by the pulls it is given where it heeds
+/// them; each pull kept, and its root in every frame it made.
+const TakeLeader = struct {
+    take: *const dance.Clip,
+    next_frame: usize,
+    holds_still: bool = false,
+    heeds_pulls: bool = false,
+    moved_by: Vec = vec_zero,
+    roots: [512]Vec = undefined,
+    frames_made: usize = 0,
+    pulls: [512]Pulled = undefined,
+    pull_count: usize = 0,
+
+    const Pulled = struct { body_root: rbt.Pose, frames_ago: u32, share: f32 };
+
+    fn leader(self: *TakeLeader) ChunkShow.Leader {
+        return .{ .context = self, .step = step, .pull = pull };
+    }
+
+    fn step(context: *anyopaque, out_coordinates: []f32) void {
+        const self: *TakeLeader = @ptrCast(@alignCast(context));
+        @memcpy(out_coordinates, self.take.pose(self.next_frame));
+        out_coordinates[0] += self.moved_by[0];
+        out_coordinates[1] += self.moved_by[1];
+        self.roots[self.frames_made] = vec(out_coordinates[0], out_coordinates[1], out_coordinates[2]);
+        self.frames_made += 1;
+        if (!self.holds_still) {
+            self.next_frame += 1;
+        }
+    }
+
+    fn pull(context: *anyopaque, body_root: rbt.Pose, frames_ago: u32, share: f32) void {
+        const self: *TakeLeader = @ptrCast(@alignCast(context));
+        self.pulls[self.pull_count] = .{ .body_root = body_root, .frames_ago = frames_ago, .share = share };
+        self.pull_count += 1;
+        if (self.heeds_pulls) {
+            const gap: Vec = body_root.pos - self.roots[self.frames_made - 1 - frames_ago];
+            self.moved_by += vec(gap[0], gap[1], 0) * splat(share);
+        }
+    }
+};
+
+/// A lying root's height.
+const lying_height: f32 = 0.15;
+
+/// A show's character put in `pose`, the model's coordinates, still.
+fn putInPose(show: *ChunkShow, pose: []const f32) void {
+    const data: *rbt.Data = &show.fleet.data[0];
+    @memcpy(data.joint_positions, pose);
+    @memset(data.joint_velocities, 0);
+    data.stage = .stale;
+    rbt.forward(show.fleet.m, data);
+}
+
+/// A show's character, on his feet, put flat, his root at `root`, still: a quarter turn about +x.
+fn layFlat(show: *ChunkShow, root: Vec) void {
+    const data: *rbt.Data = &show.fleet.data[0];
+    const flat: Quat = quatFromAxisAngle(vec(1, 0, 0), 0.5 * pi);
+    const standing_turn: Quat = data.joint_positions[3..7].*;
+    @memcpy(data.joint_positions[0..3], &[3]f32{ root[0], root[1], root[2] });
+    @memcpy(data.joint_positions[3..7], &@as([4]f32, qmul(flat, standing_turn)));
+    @memset(data.joint_velocities, 0);
+    data.stage = .stale;
+    rbt.forward(show.fleet.m, data);
+}
+
+test "robot_lab: a character that follows a take made as it goes plays what tracking the take plays, to the bit" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    const start_frame: usize = 40;
+    const model: *rbt.Model = &made.imported.model;
+    // The capture's file rounds a frame to 0.016667 s; a leader's lasts a physics step, 1/60 s. The take's the same
+    // here, or its velocities would differ in their last digits.
+    made.walk.frame_time = model.opt.timestep;
+    var tracking: ChunkShow =
+        try .start(arena, model, &made.walk, start_frame, &made.player, made.base(), settings, .judged);
+    defer tracking.end();
+    // The leader begins a frame earlier: the slot's first frame is the one before the character's.
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = start_frame - 1 };
+    var following: ChunkShow =
+        try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer following.end();
+    const decisions: usize = 30;
+    for (0..decisions) |_| {
+        tracking.decide();
+        following.decide();
+        try expectEqualSlices(f32, tracking.actions, following.actions);
+        const tracked: []const f32 = tracking.fleet.data[0].joint_positions;
+        try expectEqualSlices(f32, tracked, following.fleet.data[0].joint_positions);
+    }
+    // A second of one episode, no fall in it: the two were never begun again.
+    try expectEqual(@as(u32, decisions), tracking.fleet.steps[0]);
+    try expectEqual(@as(u32, decisions), following.fleet.steps[0]);
+    try expect(!following.is_rising);
+}
+
+test "robot_lab: a leader is pulled towards his follower at the follower's own moment, a little a frame" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    const model: *rbt.Model = &made.imported.model;
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 39 };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer show.end();
+    // The policy looks 4 decisions of 2 frames ahead: the frame before, his moment, and 8 more.
+    try expectEqual(@as(usize, 10), take_leader.frames_made);
+    show.decide();
+    try expectEqual(@as(usize, 0), take_leader.pull_count);
+    const after_one: rbt.Pose = show.rootOf(0);
+    show.decide();
+    // The fleet's own record of the slot's roots is the slot's, frame for frame (`Fleet.refreshClipRoots`).
+    const slot: *const dance.Clip = show.following.?.slot;
+    for (show.fleet.clip_roots[0..slot.frame_count], 0..) |root_pose, frame| {
+        const written: []const f32 = slot.pose(frame);
+        const written_root: Vec = vec(written[0], written[1], written[2]);
+        try expectApproxEqAbs(@as(f32, 0), length3(written_root - root_pose.pos), 1.0e-6);
+    }
+    // Two frames played, two made. He stands at the leader's frame 3 of 0 to 9: six before the newest, then seven.
+    try expectEqual(@as(usize, 12), take_leader.frames_made);
+    try expectEqual(@as(usize, 2), take_leader.pull_count);
+    const pulls: []const TakeLeader.Pulled = take_leader.pulls[0..2];
+    try expectEqual(@as(u32, 6), pulls[0].frames_ago);
+    try expectEqual(@as(u32, 7), pulls[1].frames_ago);
+    for (pulls) |pulled| {
+        try expectEqual(after_one.pos, pulled.body_root.pos);
+        try expectEqual(after_one.rot, pulled.body_root.rot);
+        // Half a second's e-fold, a sixtieth at a time: 30 such pulls leave 1/e of a gap.
+        try expectApproxEqAbs(@as(f32, 0.0328), pulled.share, 1.0e-4);
+    }
+}
+
+test "robot_lab: a follower that is down has its leader brought to it, and follows on from where it stands up" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    const model: *rbt.Model = &made.imported.model;
+    var take_leader: TakeLeader =
+        .{ .take = &made.walk, .next_frame = 40, .holds_still = true, .heeds_pulls = true };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer show.end();
+    const fleet: *robot_track.Fleet = show.fleet;
+    show.decide();
+    layFlat(&show, vec(3, -1, lying_height));
+    show.decide();
+    try expect(show.is_rising);
+    try expectEqual(@as(f32, 0), show.chunk_actor.settings.sampler.start_time);
+    try expectEqual(@as(usize, 1), show.orders.len);
+    try expectEqual(dynaflow.Style.rise, show.orders[0].style.?);
+    // Down: pulled the whole way, against his newest frame, each time.
+    const pulls_before: usize = take_leader.pull_count;
+    for (0..5) |_| {
+        show.decide();
+    }
+    try expect(show.is_rising);
+    try expectEqual(pulls_before + 10, take_leader.pull_count);
+    const last_pull: TakeLeader.Pulled = take_leader.pulls[take_leader.pull_count - 1];
+    try expectEqual(@as(u32, 0), last_pull.frames_ago);
+    try expectEqual(@as(f32, 1), last_pull.share);
+    const leader_root: Vec = take_leader.roots[take_leader.frames_made - 1];
+    try expectApproxEqAbs(last_pull.body_root.pos[0], leader_root[0], 1.0e-4);
+    try expectApproxEqAbs(last_pull.body_root.pos[1], leader_root[1], 1.0e-4);
+    // Up again: the slot is the leader standing over him, every frame of it, and he tracks it.
+    show.resumeTracking();
+    try expect(!show.is_rising);
+    try expectEqual(settings.sampler.start_time, show.chunk_actor.settings.sampler.start_time);
+    const now: rbt.Pose = show.rootOf(0);
+    const slot: *const dance.Clip = show.following.?.slot;
+    for (0..slot.frame_count) |frame| {
+        try expectApproxEqAbs(now.pos[0], slot.pose(frame)[0], 1.0e-4);
+        try expectApproxEqAbs(now.pos[1], slot.pose(frame)[1], 1.0e-4);
+    }
+    fleet.referenceAt(slot, 0);
+    const reference_root: Vec = fleet.reference.state.positions[fleet.root];
+    try expectApproxEqAbs(now.pos[0], reference_root[0], 1.0e-4);
+    try expectApproxEqAbs(now.pos[1], reference_root[1], 1.0e-4);
+}
+
+test "robot_lab: a follower that never gets up is stood up where it lies, and follows on" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    const model: *rbt.Model = &made.imported.model;
+    var take_leader: TakeLeader =
+        .{ .take = &made.walk, .next_frame = 40, .holds_still = true, .heeds_pulls = true };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer show.end();
+    const rising: ChunkShow.Rising = show.rising.?;
+    show.decide();
+    layFlat(&show, vec(3, -1, lying_height));
+    show.decide();
+    // The slot filled with the leader over him, and his patience gone but for one decision.
+    for (0..5) |_| {
+        show.decide();
+    }
+    try expect(show.is_rising);
+    show.down_decisions = rising.give_up_decisions - 1;
+    show.decide();
+    try expectEqual(@as(u32, 1), show.given_up);
+    try expect(!show.is_rising);
+    try expectEqual(settings.sampler.start_time, show.chunk_actor.settings.sampler.start_time);
+    // On his feet, within a step of where he lay: the fleet put him on some frame of the slot, whichever it drew.
+    try expect(show.fleet.data[0].body_positions[rising.head_body][2] > rising.up_height);
+    try expectApproxEqAbs(@as(f32, 3), show.rootOf(0).pos[0], 0.5);
+    try expectApproxEqAbs(@as(f32, -1), show.rootOf(0).pos[1], 0.5);
+    // And the slot rolls on from that frame to his own moment again.
+    show.decide();
+    show.decide();
+    const frame_after: u32 = ChunkShow.Following.now_frame + made.player.rule.decision_steps;
+    try expectEqual(frame_after, show.fleet.frame[0]);
+    try expect(!show.is_rising);
+}
+
+test "robot_lab: a follower whose leader lies down lies with him, and is down only once the leader stands again" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    const model: *rbt.Model = &made.imported.model;
+    var on_the_floor: dance.Clip = try .fromBytes(testing_allocator, assets.geno_getup.bytes());
+    defer on_the_floor.deinit();
+    // The capture's lowest root: he lies there.
+    var lying_frame: usize = 0;
+    for (0..on_the_floor.frame_count) |frame| {
+        const is_lower: bool = on_the_floor.pose(frame)[2] < on_the_floor.pose(lying_frame)[2];
+        lying_frame = if (is_lower) frame else lying_frame;
+    }
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer show.end();
+    // The leader lies from here on: five decisions, and every frame of the slot does.
+    take_leader.take = &on_the_floor;
+    take_leader.next_frame = lying_frame;
+    for (0..5) |_| {
+        show.decide();
+    }
+    const lying_root: []const f32 = on_the_floor.pose(lying_frame);
+    const rising: ChunkShow.Rising = show.rising.?;
+    const standing: []const f32 = try arena.dupe(f32, show.fleet.data[0].joint_positions);
+    // However long he lies there.
+    for (0..rising.hold_decisions + 5) |_| {
+        putInPose(&show, standing);
+        layFlat(&show, vec(lying_root[0], lying_root[1], lying_height));
+        show.decide();
+        try expect(show.fleet.data[0].body_positions[rising.head_body][2] < rising.down_height);
+        try expect(!show.is_rising);
+    }
+    // The leader on his feet again. His follower, on the way up, has his second to get there: the time they lay does
+    // not count against him.
+    take_leader.take = &made.walk;
+    take_leader.next_frame = 40;
+    for (0..5) |_| {
+        putInPose(&show, standing);
+        layFlat(&show, vec(0, 0, 0.5 * (rising.down_height + rising.up_height)));
+        show.decide();
+        try expect(!show.is_rising);
+    }
+    // Flat on the floor beside a leader who stands: down.
+    putInPose(&show, standing);
+    layFlat(&show, vec(0, 0, lying_height));
+    show.decide();
+    try expect(show.is_rising);
+}
+
+test "robot_lab: a follower bent low while its leader stands is down once it has been so for the time a rise holds" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    const model: *rbt.Model = &made.imported.model;
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer show.end();
+    const data: *rbt.Data = &show.fleet.data[0];
+    const standing: []const f32 = try arena.dupe(f32, data.joint_positions);
+    const rising: ChunkShow.Rising = show.rising.?;
+    // Held level in the air, his head neither down nor up: nothing he does in a decision changes that.
+    const between: Vec = vec(0, 0, 0.5 * (rising.down_height + rising.up_height));
+    const almost: usize = rising.hold_decisions - 1;
+    for (0..2) |_| {
+        for (0..almost) |_| {
+            putInPose(&show, standing);
+            layFlat(&show, between);
+            show.decide();
+            const head_height: f32 = data.body_positions[rising.head_body][2];
+            try expect(head_height > rising.down_height and head_height < rising.up_height);
+            try expect(!show.is_rising);
+        }
+        // One decision on his feet, and the count begins again.
+        putInPose(&show, standing);
+        show.decide();
+        try expect(data.body_positions[rising.head_body][2] >= rising.up_height);
+    }
+    for (0..almost + 1) |_| {
+        try expect(!show.is_rising);
+        putInPose(&show, standing);
+        layFlat(&show, between);
+        show.decide();
+    }
+    try expect(show.is_rising);
+}
+
+test "robot_lab: a follower with its head under six tenths of the highest is down at once, and not above it" {
+    const made: *FollowingGeno = try .init(testing_allocator);
+    defer made.deinit(testing_allocator);
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const settings: dynaflow_learner.ActorSettings = made.player.trackingSettings();
+    const model: *rbt.Model = &made.imported.model;
+    var take_leader: TakeLeader = .{ .take = &made.walk, .next_frame = 40, .holds_still = true };
+    var show: ChunkShow = try .startFollowing(arena, model, take_leader.leader(), &made.player, made.base(), settings);
+    defer show.end();
+    const standing: []const f32 = try arena.dupe(f32, show.fleet.data[0].joint_positions);
+    // Up again is eight tenths of the highest, which gives the highest.
+    const highest_head: f32 = show.rising.?.up_height / 0.8;
+    // Level in the air, his head at his root's height, within 5 cm.
+    layFlat(&show, vec(0, 0, 0.66 * highest_head));
+    show.decide();
+    try expect(!show.is_rising);
+    putInPose(&show, standing);
+    layFlat(&show, vec(0, 0, 0.54 * highest_head));
+    show.decide();
+    try expect(show.is_rising);
 }

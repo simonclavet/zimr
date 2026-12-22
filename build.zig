@@ -11890,6 +11890,9 @@ pub fn build(b: *std.Build) void {
             // flomo's motion matching, native to zimr (`src/notes/motion_matching_plan.md`): its closure is `zm` and
             // `zn`, the codecs and character_flow - shader-free, so its tests run in seconds here.
             "src/motion_matching.zig",
+            // What gameplay asks of a character, and the numbers a policy reads of it (`src/notes/robotgpu_plan.md`,
+            // 4.5): its closure is `zm` alone.
+            "src/character_input.zig",
             // The GPU sweep's CPU reference and the table that judges it. Its closure is
             // `zm` + `zn`, so it belongs in this tier: the row invariants - no duplicated
             // (kernel, input) pair, no negative tolerance, no out_len past the buffer - are
@@ -11922,6 +11925,8 @@ pub fn build(b: *std.Build) void {
             "src/robot_dynaflow.zig",
             "src/robot_dynaflow_learner.zig",
             "src/robot_dynaflow_tests.zig",
+            // What a motion asks of Geno that no body can do: sliding toes, the floor, his ranges, jolts.
+            "src/stream_measures.zig",
             "src/robot_world.zig",
             "src/robot_supertrack.zig",
             "src/robot_latent.zig",
