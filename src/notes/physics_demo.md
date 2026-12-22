@@ -462,20 +462,21 @@ distance constraint already got.
 
 
 ### Open engine items (collision robustness)
-- **Polytope deep-penetration EPA degeneracy (NaN).** The big-rotor stirrer (zimr229)
-  pinned this down: 36 SPHERES churned hard (avg ~2.7 m/s) are 36/36 stable over 3000 steps,
-  but box/cylinder/capsule shapes go non-finite when wedged into deep penetration (a flat wall
-  + a fast blade is the worst case). Same family as the sphere-vs-cylinder note. Worked around
-  in the stirrer with a ROUND wall (tangential push, no corner wedge) + FAT convex radius (GJK
-  resolves the contact before EPA). The underlying EPA path still needs the real fix: reproduce
-  with two boxes forced flush into deep penetration and trace where the expanding polytope /
-  contact normal goes non-finite (the pyramid EPA "unbounded face growth" note is the lead).
-- **tapered_capsule and convex_hull NaN under heavy crowding.** Found building the 36-object
-  stirrer (zimr228): a bowl full of churning tapered_capsules OR convex_hulls goes non-finite
-  within ~300 steps, while sphere/box/cylinder/capsule are rock-solid at the same count. Each
-  shape is fine in isolation and in light scenes (the showcase scene shows one of each) — the
-  failure needs many of them in sustained deep contact. Isolated per-shape (sphere/box/
-  cylinder/capsule all 36/36; tapered_capsule and convex_hull each 0/36 + NaN). The stirrer
-  excludes these two shapes for now. Likely the same family as the sphere-vs-cylinder
-  deep-penetration manifold note. Next: reproduce minimally (two tapered_capsules forced into
-  deep penetration) and trace where the manifold/normal goes non-finite.
+- **Contacts of hulls, cylinders and tapered capsules that were not a number** — FIXED 2026-12.
+  Two items stood here, the polytope's degeneracy in deep penetration and the NaN of
+  tapered capsules and hulls under heavy crowding. They were one fault: the general contact
+  search, GJK then EPA, through which every pair goes that has no routine of its own.
+  Root causes: (a) EPA could start from a flat tetrahedron, and a face without area has no
+  normal; (b) its faces were wound at random, so it lost the nearest one, and the way out came
+  up to 2.2 m too long; (c) GJK ended at the first direction that parts the solids, with a
+  distance that was too large, so contacts were missed; (d) in f32 the direction between two
+  solids that barely touch was mostly rounding. Now the polytope is one closed surface, GJK
+  goes on until the distance has settled, and both work in f64 from A's position.
+  Measured before -> after: 80,000 poses of 40 pairs, not a number 445 -> 0, more than 1 mm
+  off 22,873 -> 0 (worst 0.3 mm); a stirred bowl of 36 pyramids, wedges, cones, cylinders or a
+  mix of them, not a number within 0.6 to 2.5 s -> finite for 120 s, with round and with flat
+  walls. The pairs with a routine of their own did not change by one bit.
+  Test: `src/tests/zimrphysics_contact_test.zig`.
+  NOT SOLVED BY IT: a blade that gives way to nothing, against a FLAT wall, still presses the
+  solids out at up to 195 m/s. So the stirrer keeps its round wall. It could take tapered
+  capsules and hulls now; it still leaves them out.

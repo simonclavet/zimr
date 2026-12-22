@@ -1,8 +1,17 @@
-//! Cubyz zimr port - game-styled menus, HUD, inventory, crafting, chat, and debug overlays.
+//! Cubyz Game UI, HUD, Inventory, Crafting, Chat & Debug Overlays (examples/cubyz/game_ui.zig)
+//!
+//! Every screen and overlay the player clicks through lives right here: title screen, world list,
+//! multiplayer setup, settings, in-game HUD (crosshair, vitals, 9-slot hotbar, chat), inventory
+//! and crafting workbench, sign editor, and the F3/F8/F9 developer inspectors.
+//!
+//! Notice how `game_ui.zig` never mutates world lifecycle or spawns network sockets directly --
+//! instead, `renderUiFrame` returns a small `UiAction` enum back to `ClientApp.updateFrame` in
+//! `cubyz.zig`. That keeps UI drawing completely decoupled from GPU setup, worker threads, and
+//! networking (and avoids import cycles).
 //!
 //! Licensed under GNU GPLv3 (see `examples/cubyz/LICENSE`).
 //! Architectural invariant: ZERO mutable module globals. All UI state lives in `UiState` and
-//! `UiSkinAtlas`, owned explicitly by `AppState` in `cubyz.zig`.
+//! `UiSkinAtlas`, owned explicitly by `ClientApp` in `cubyz.zig`.
 
 const std = @import("std");
 const z = @import("zimr");
@@ -31,7 +40,8 @@ pub const ItemSlotEvent = z.ui_real.ItemSlotEvent;
 pub const CrosshairStyle = z.ui_real.CrosshairStyle;
 pub const ToastEntry = z.ui_real.ToastEntry;
 
-/// Active top-level game screen / modal state.
+/// Which top-level menu or modal currently owns focus (checked by `ClientApp` in `cubyz.zig` to
+/// decide whether mouse movement steers the camera or clicks UI widgets).
 pub const MenuScreen = enum {
     title,
     worlds,
@@ -43,7 +53,8 @@ pub const MenuScreen = enum {
     sign_editor,
 };
 
-/// Saved world metadata listed on the Singleplayer World Selection screen.
+/// Saved world summary row shown on the Singleplayer Worlds screen.
+/// Stored inline inside `UiState.worlds` so creating or deleting local worlds allocates nothing.
 pub const WorldSummary = struct {
     name_buf: [48]u8 = @splat(0),
     name_len: usize = 0,
@@ -52,6 +63,7 @@ pub const WorldSummary = struct {
     chunks_generated: u64 = 0,
     regions_saved: usize = 0,
 
+    /// Build a `WorldSummary` by copying `name` into its inline fixed buffer (truncated if over 48 bytes).
     pub fn fromName(
         name: []const u8,
         seed: u64,
@@ -64,12 +76,14 @@ pub const WorldSummary = struct {
         return out;
     }
 
+    /// Return the live world display name slice stored in `name_buf`.
     pub fn nameSlice(self: *const WorldSummary) []const u8 {
         return self.name_buf[0..self.name_len];
     }
 };
 
-/// Player-configurable graphics, audio, and control settings.
+/// Player-configurable graphics, audio, and control settings edited in `drawSettingsScreen` and
+/// read every frame by `ClientApp` (`cubyz.zig`) and `WorldRenderer` (`renderer.zig`).
 pub const ClientSettings = struct {
     render_distance: f32 = 8.0,
     fov_degrees: f32 = 75.0,
@@ -86,7 +100,7 @@ pub const ClientSettings = struct {
     invert_y: bool = false,
 };
 
-/// One chat log entry stored inline in `UiState`.
+/// One fixed-capacity chat line stored inline in `UiState.chat_lines` (supports `#rrggbb` color tags).
 pub const ChatLine = struct {
     buf: [192]u8 = @splat(0),
     len: usize = 0,
@@ -96,7 +110,7 @@ pub const ChatLine = struct {
     }
 };
 
-/// One fading toast stored inline in `UiState`.
+/// One fading toast notification stored inline in `UiState.toasts` and ticked by `UiState.tick`.
 pub const LiveToast = struct {
     buf: [128]u8 = @splat(0),
     len: usize = 0,
@@ -106,7 +120,9 @@ pub const LiveToast = struct {
     active: bool = false,
 };
 
-/// High-level action returned from `renderUiFrame` to `cubyz.zig` (avoids any import cycle).
+/// High-level request returned from `renderUiFrame` to `ClientApp.updateFrame` (`cubyz.zig`).
+/// Returning an action value instead of invoking app methods directly keeps `game_ui.zig` free of
+/// back-references to `cubyz.zig` and makes UI transitions straightforward to trace.
 pub const UiAction = union(enum) {
     none: void,
     launch_world: struct {
@@ -114,6 +130,7 @@ pub const UiAction = union(enum) {
     },
     save_world: void,
     export_world: void,
+    save_sign: void,
     return_to_title: void,
     run_local_net_handshake: void,
     connect_remote_server: void,
@@ -124,7 +141,8 @@ pub const UiAction = union(enum) {
     quit: void,
 };
 
-/// Read-only world, 3D renderer, physics, and GPU telemetry passed into `renderUiFrame` each frame.
+/// Snapshot of live world, renderer, worker, audio, network, and physics stats passed into
+/// `renderUiFrame` each frame by `ClientApp` (`cubyz.zig`).
 pub const LiveWorldView = struct {
     world: ?*world_sim.ServerWorld = null,
     blocks: ?*const voxel.BlockRegistry = null,
@@ -169,7 +187,9 @@ pub const LiveWorldView = struct {
     targeted_entity_kind: ?physics.DynamicBodyKind = null,
 };
 
-/// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once to GPU (`1` texture slot).
+/// Procedural 256x64 pixel-art 9-slice UI atlas uploaded once at startup (`ClientApp.initState`).
+/// Packs 11 beveled stone-and-gold tiles into a single GPU texture slot so every panel, button,
+/// inventory slot, tooltip, and stat bar renders crisply with zero external PNG assets.
 pub const UiSkinAtlas = struct {
     pub const width: u32 = 256;
     pub const height: u32 = 64;
@@ -179,28 +199,31 @@ pub const UiSkinAtlas = struct {
     tex_id: u32,
     skin: GameSkin,
 
-    fn putPixel(pixels: []u8, x: u32, y: u32, col: Color) void {
-        if (x >= width or y >= height) {
+    /// Write one RGBA8 pixel into the staging atlas buffer with bounds protection.
+    fn putPixel(pixels: []u8, pixel_x: u32, pixel_y: u32, color: Color) void {
+        if (pixel_x >= width or pixel_y >= height) {
             return;
         }
-        const idx: usize = (@as(usize, y) * @as(usize, width) + @as(usize, x)) * 4;
-        pixels[idx + 0] = col.r;
-        pixels[idx + 1] = col.g;
-        pixels[idx + 2] = col.b;
-        pixels[idx + 3] = col.a;
+        const byte_index: usize = (@as(usize, pixel_y) * @as(usize, width) + @as(usize, pixel_x)) * 4;
+        pixels[byte_index + 0] = color.r;
+        pixels[byte_index + 1] = color.g;
+        pixels[byte_index + 2] = color.b;
+        pixels[byte_index + 3] = color.a;
     }
 
-    fn clampByte(v: i16) u8 {
-        if (v < 0) {
+    /// Clamp a signed channel offset result cleanly back into `[0, 255]`.
+    fn clampByte(value: i16) u8 {
+        if (value < 0) {
             return 0;
         }
-        if (v > 255) {
+        if (value > 255) {
             return 255;
         }
-        return @intCast(v);
+        return @intCast(value);
     }
 
-    /// Paint one 32x32 beveled voxel panel tile at grid cell `(tile_col, tile_row)` with subtle stone grain.
+    /// Paint one 32x32 beveled voxel panel tile at grid cell `(tile_col, tile_row)` with a dark
+    /// outer rim, top-left highlight, bottom-right shadow, and subtle deterministic stone grain.
     fn paintBeveledTile(
         pixels: []u8,
         tile_col: u32,
@@ -211,39 +234,41 @@ pub const UiSkinAtlas = struct {
         bevel_lo: Color,
         grain_strength: u8,
     ) void {
-        const ox: u32 = tile_col * tile_px;
-        const oy: u32 = tile_row * tile_px;
-        var y: u32 = 0;
-        while (y < tile_px) : (y += 1) {
-            var x: u32 = 0;
-            while (x < tile_px) : (x += 1) {
-                const is_outer: bool = x == 0 or y == 0 or x == tile_px - 1 or y == tile_px - 1;
-                const is_hi: bool = !is_outer and (x <= 2 or y <= 2);
-                const is_lo: bool = !is_outer and !is_hi and (x >= tile_px - 3 or y >= tile_px - 3);
+        const origin_x: u32 = tile_col * tile_px;
+        const origin_y: u32 = tile_row * tile_px;
+        var local_y: u32 = 0;
+        while (local_y < tile_px) : (local_y += 1) {
+            var local_x: u32 = 0;
+            while (local_x < tile_px) : (local_x += 1) {
+                const is_outer: bool = local_x == 0 or local_y == 0 or
+                    local_x == tile_px - 1 or local_y == tile_px - 1;
+                const is_hi: bool = !is_outer and (local_x <= 2 or local_y <= 2);
+                const is_lo: bool = !is_outer and !is_hi and (local_x >= tile_px - 3 or local_y >= tile_px - 3);
 
-                var col: Color = fill;
+                var color: Color = fill;
                 if (is_outer) {
-                    col = outer_border;
+                    color = outer_border;
                 } else if (is_hi) {
-                    col = bevel_hi;
+                    color = bevel_hi;
                 } else if (is_lo) {
-                    col = bevel_lo;
+                    color = bevel_lo;
                 } else if (grain_strength > 0) {
-                    const hash: u32 = (x *% 374761393 +% y *% 668265263 +% tile_col *% 2246822519) >> 24;
+                    const hash: u32 = (local_x *% 374761393 +% local_y *% 668265263 +% tile_col *% 2246822519) >> 24;
                     const delta: i16 = @as(i16, @intCast(hash % (@as(u32, grain_strength) * 2 + 1))) -
                         @as(i16, grain_strength);
-                    col.r = clampByte(@as(i16, col.r) + delta);
-                    col.g = clampByte(@as(i16, col.g) + delta);
-                    col.b = clampByte(@as(i16, col.b) + delta);
+                    color.r = clampByte(@as(i16, color.r) + delta);
+                    color.g = clampByte(@as(i16, color.g) + delta);
+                    color.b = clampByte(@as(i16, color.b) + delta);
                 }
-                putPixel(pixels, ox + x, oy + y, col);
+                putPixel(pixels, origin_x + local_x, origin_y + local_y, color);
             }
         }
     }
 
+    /// Build a `NineSlice` UV descriptor pointing at tile `(tile_col, tile_row)` in the 256x64 atlas.
     fn tileNineSlice(tex_id: u32, tile_col: u32, tile_row: u32, border: f32) NineSlice {
-        const inv_w: f32 = 1.0 / _f32(width);
-        const inv_h: f32 = 1.0 / _f32(height);
+        const inv_width: f32 = 1.0 / _f32(width);
+        const inv_height: f32 = 1.0 / _f32(height);
         const x0: f32 = _f32(tile_col * tile_px);
         const y0: f32 = _f32(tile_row * tile_px);
         const x1: f32 = x0 + _f32(tile_px);
@@ -251,16 +276,18 @@ pub const UiSkinAtlas = struct {
         return .{
             .tex_id = tex_id,
             .tex_size = .{ _f32(tile_px), _f32(tile_px) },
-            .uv_min = .{ x0 * inv_w, y0 * inv_h },
-            .uv_max = .{ x1 * inv_w, y1 * inv_h },
+            .uv_min = .{ x0 * inv_width, y0 * inv_height },
+            .uv_max = .{ x1 * inv_width, y1 * inv_height },
             .border_px = .{ border, border, border, border },
         };
     }
 
-    pub fn init(gpa: Allocator, f: *z.Frame) Allocator.Error!UiSkinAtlas {
+    /// Paint all 11 skin tiles on the CPU, upload them as one RGBA8 GPU texture, and bind their
+    /// `NineSlice` descriptors into `GameSkin`. Called once by `ClientApp.initState` (`cubyz.zig`).
+    pub fn init(allocator: Allocator, frame: *z.Frame) Allocator.Error!UiSkinAtlas {
         const byte_count: usize = @as(usize, width) * @as(usize, height) * 4;
-        const pixels: []u8 = try gpa.alloc(u8, byte_count);
-        defer gpa.free(pixels);
+        const pixels: []u8 = try allocator.alloc(u8, byte_count);
+        defer allocator.free(pixels);
         @memset(pixels, 0);
 
         // Row 0: Window, Panel, Button Idle, Button Hovered, Button Active, Button Disabled, Slot, Selected Slot
@@ -377,15 +404,15 @@ pub const UiSkinAtlas = struct {
             0,
         );
 
-        const img: z.Image = .{
+        const image: z.Image = .{
             .data = pixels.ptr,
             .width = @intCast(width),
             .height = @intCast(height),
             .mipmaps = 1,
             .format = 7, // RGBA8
         };
-        const texture: z.WgpuTexture = z.loadTextureFromImage(f.gl, img);
-        const tex_id: u32 = z.registerTexture(f.gl, texture);
+        const texture: z.WgpuTexture = z.loadTextureFromImage(frame.gl, image);
+        const tex_id: u32 = z.registerTexture(frame.gl, texture);
 
         return .{
             .texture = texture,
@@ -406,18 +433,39 @@ pub const UiSkinAtlas = struct {
         };
     }
 
+    /// Release the skin atlas GPU texture during `ClientApp.deinitState`.
     pub fn deinit(self: *UiSkinAtlas) void {
         self.texture.deinit();
     }
 };
 
-fn copyIntoBuf(buf: []u8, out_len: *usize, text: []const u8) void {
-    const n: usize = @min(text.len, buf.len);
-    @memcpy(buf[0..n], text[0..n]);
-    out_len.* = n;
+/// Copy `text` into a fixed inline buffer, clamping cleanly to `dst_buf.len`.
+fn copyIntoBuf(dst_buf: []u8, out_len: *usize, text: []const u8) void {
+    const copy_len: usize = @min(text.len, dst_buf.len);
+    @memcpy(dst_buf[0..copy_len], text[0..copy_len]);
+    out_len.* = copy_len;
 }
 
-/// Explicit, zero-global UI state owned by `AppState` in `cubyz.zig`.
+/// Center the next modal window cleanly inside `(screen_width, screen_height)` with an optional
+/// vertical nudge (`y_bias`). Shared by all modal screens so resizing the browser or desktop window
+/// keeps dialogs centered.
+fn positionCenteredModal(
+    ui: Ui,
+    panel_width: f32,
+    panel_height: f32,
+    screen_width: f32,
+    screen_height: f32,
+    y_bias: f32,
+) void {
+    const pos_x: f32 = (screen_width - panel_width) * 0.5;
+    const pos_y: f32 = @max(24.0, (screen_height - panel_height) * 0.5 + y_bias);
+    ui.setNextWindowPos(.{ pos_x, pos_y }, .{ .once = false });
+    ui.setNextWindowSize(.{ panel_width, panel_height }, .{ .once = false });
+}
+
+/// Explicit, zero-global UI state owned by `ClientApp` in `cubyz.zig`.
+/// Everything lives in inline fixed arrays (worlds, chat log, sign text, toasts, text inputs), so
+/// `UiState` never allocates or leaks heap memory.
 pub const UiState = struct {
     screen: MenuScreen = .title,
     return_screen: MenuScreen = .title,
@@ -459,6 +507,11 @@ pub const UiState = struct {
     show_f8_skin_inspector: bool = false,
     show_f9_physics: bool = false,
 
+    // Cached integer-column HUD biome lookup (avoids re-running FBM noise every rendered frame).
+    last_biome_world_seed: u64 = 0,
+    last_biome_xy: [2]i32 = .{ 0x7FFF_FFFF, 0x7FFF_FFFF },
+    last_biome_kind: terrain.BiomeKind = .plains,
+
     // Chat + Slash commands.
     chat_open: bool = false,
     chat_input_buf: [140]u8 = @splat(0),
@@ -473,51 +526,56 @@ pub const UiState = struct {
     // Transient toast notifications.
     toasts: [6]LiveToast = @splat(.{}),
 
-    fn writeChatAt(self: *UiState, idx: usize, line: []const u8) void {
-        const n: usize = @min(line.len, self.chat_lines[idx].buf.len);
-        @memcpy(self.chat_lines[idx].buf[0..n], line[0..n]);
-        self.chat_lines[idx].len = n;
+    fn writeChatAt(self: *UiState, line_index: usize, line: []const u8) void {
+        copyIntoBuf(&self.chat_lines[line_index].buf, &self.chat_lines[line_index].len, line);
     }
 
+    /// Append a message to the 12-line rolling chat history, shifting older lines off the top when full.
+    /// Called by `submitChatLine` here and by `ClientApp` (`cubyz.zig`) for server notices and remote chat.
     pub fn pushChat(self: *UiState, line: []const u8) void {
         if (self.chat_count < self.chat_lines.len) {
             self.writeChatAt(self.chat_count, line);
             self.chat_count += 1;
         } else {
-            var i: usize = 1;
-            while (i < self.chat_lines.len) : (i += 1) {
-                self.chat_lines[i - 1] = self.chat_lines[i];
+            var shift_index: usize = 1;
+            while (shift_index < self.chat_lines.len) : (shift_index += 1) {
+                self.chat_lines[shift_index - 1] = self.chat_lines[shift_index];
             }
             self.writeChatAt(self.chat_lines.len - 1, line);
         }
     }
 
-    pub fn pushToast(self: *UiState, msg: []const u8, accent: Color) void {
-        var target_idx: usize = 0;
+    /// Show a fading bottom-right toast banner for 3.6 seconds, overwriting the oldest active toast
+    /// if all 6 slots are busy. Called throughout `game_ui.zig` and `cubyz.zig` on saves, crafting,
+    /// networking events, and sandbox interactions.
+    pub fn pushToast(self: *UiState, message: []const u8, accent: Color) void {
+        var target_index: usize = 0;
         var oldest_age: f32 = -1.0;
-        for (&self.toasts, 0..) |*slot, i| {
+        for (&self.toasts, 0..) |*slot, toast_index| {
             if (!slot.active) {
-                target_idx = i;
+                target_index = toast_index;
                 break;
             }
             if (slot.age_sec > oldest_age) {
                 oldest_age = slot.age_sec;
-                target_idx = i;
+                target_index = toast_index;
             }
         }
-        const dst: *LiveToast = &self.toasts[target_idx];
-        const n: usize = @min(msg.len, dst.buf.len);
-        @memcpy(dst.buf[0..n], msg[0..n]);
-        dst.len = n;
-        dst.age_sec = 0.0;
-        dst.duration_sec = 3.6;
-        dst.accent = accent;
-        dst.active = true;
+        const dst_toast: *LiveToast = &self.toasts[target_index];
+        copyIntoBuf(&dst_toast.buf, &dst_toast.len, message);
+        dst_toast.age_sec = 0.0;
+        dst_toast.duration_sec = 3.6;
+        dst_toast.accent = accent;
+        dst_toast.active = true;
     }
 
-    pub fn tick(self: *UiState, dt: f32) void {
-        const clamped_dt: f32 = clamp(dt, 0.0, 0.25);
-        self.day_phase = @mod(self.day_phase + clamped_dt * 0.008 * self.settings.day_cycle_speed, 1.0);
+    /// Advance the day/night clock (when unpaused) and expire finished toast banners.
+    /// Called once per frame by `ClientApp.updateFrame` in `cubyz.zig`.
+    pub fn tick(self: *UiState, delta_seconds: f32, advance_day: bool) void {
+        const clamped_dt: f32 = clamp(delta_seconds, 0.0, 0.25);
+        if (advance_day) {
+            self.day_phase = @mod(self.day_phase + clamped_dt * 0.008 * self.settings.day_cycle_speed, 1.0);
+        }
         for (&self.toasts) |*slot| {
             if (!slot.active) {
                 continue;
@@ -529,6 +587,8 @@ pub const UiState = struct {
         }
     }
 
+    /// Recompute the short human-readable SHA-256 fingerprint displayed on the Multiplayer screen
+    /// whenever the player edits their account passphrase (or on initial startup).
     pub fn refreshAccountFingerprint(self: *UiState) void {
         const phrase: []const u8 = self.account_phrase_buf[0..self.account_phrase_len];
         var hash: [32]u8 = undefined;
@@ -541,34 +601,38 @@ pub const UiState = struct {
         self.account_fingerprint_len = formatted.len;
     }
 
+    /// Seed default local worlds ("Emerald Valley" and "Creative Citadel"), sensible multiplayer
+    /// defaults, and the welcome chat hint. Called once during `ClientApp.initState` in `cubyz.zig`.
     pub fn initDefault() UiState {
-        var s: UiState = .{};
-        s.worlds[0] = WorldSummary.fromName("Emerald Valley", 0x5A17_C0B12, .survival);
-        s.worlds[1] = WorldSummary.fromName("Creative Citadel", 424242, .creative);
-        s.world_count = 2;
+        var state: UiState = .{};
+        state.worlds[0] = WorldSummary.fromName("Emerald Valley", 0x5A17_C0B12, .survival);
+        state.worlds[1] = WorldSummary.fromName("Creative Citadel", 424242, .creative);
+        state.world_count = 2;
 
-        copyIntoBuf(&s.new_world_name_buf, &s.new_world_name_len, "New Frontier");
-        copyIntoBuf(&s.new_world_seed_buf, &s.new_world_seed_len, "20261221");
-        copyIntoBuf(&s.server_addr_buf, &s.server_addr_len, "ws://127.0.0.1:47649");
-        copyIntoBuf(&s.player_name_buf, &s.player_name_len, "Explorer");
-        copyIntoBuf(&s.account_phrase_buf, &s.account_phrase_len, "zimr-pure-zig-voxel-key");
-        s.refreshAccountFingerprint();
-        s.pushChat(
+        copyIntoBuf(&state.new_world_name_buf, &state.new_world_name_len, "New Frontier");
+        copyIntoBuf(&state.new_world_seed_buf, &state.new_world_seed_len, "20261221");
+        copyIntoBuf(&state.server_addr_buf, &state.server_addr_len, "ws://127.0.0.1:47649");
+        copyIntoBuf(&state.player_name_buf, &state.player_name_len, "Explorer");
+        copyIntoBuf(&state.account_phrase_buf, &state.account_phrase_len, "zimr-pure-zig-voxel-key");
+        state.refreshAccountFingerprint();
+        state.pushChat(
             "#78d48c[Cubyz]## Welcome! Press #ffcf5cE## Inv, #ffcf5cT## Chat, #ffcf5cF3## Debug.",
         );
-        return s;
+        return state;
     }
 };
 
-/// Visual swatch color + short code for each built-in item so inventory slots read cleanly before C4 3D icons.
+/// Fallback color swatch and 2-letter tag shown in an item slot when its baked 3D icon is unavailable.
 pub const ItemVisual = struct {
     color: Color,
     code: []const u8,
 };
 
+/// Look up the fallback color swatch and short 2-letter code for an item stack.
+/// Called by `drawInGameHud` (hotbar) and `drawInteractiveInventorySlot` (backpack modal).
 pub fn visualForItemStack(
     stack: items.ItemStack,
-    item_reg: *const items.ItemRegistry,
+    item_registry: *const items.ItemRegistry,
 ) ItemVisual {
     if (stack.isEmpty()) {
         return .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 }, .code = "" };
@@ -576,45 +640,45 @@ pub fn visualForItemStack(
     return switch (stack.payload) {
         .empty => .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 }, .code = "" },
         .procedural_tool => .{ .color = .{ .r = 164, .g = 178, .b = 196, .a = 255 }, .code = "TL" },
-        .base_item => |id| blk: {
-            const b: items.BuiltInItems = item_reg.built_ins;
-            if (id == b.stone) {
+        .base_item => |item_id| blk: {
+            const built_ins: items.BuiltInItems = item_registry.built_ins;
+            if (item_id == built_ins.stone) {
                 break :blk .{ .color = .{ .r = 130, .g = 136, .b = 144, .a = 255 }, .code = "ST" };
             }
-            if (id == b.dirt) {
+            if (item_id == built_ins.dirt) {
                 break :blk .{ .color = .{ .r = 136, .g = 96, .b = 64, .a = 255 }, .code = "DT" };
             }
-            if (id == b.sand) {
+            if (item_id == built_ins.sand) {
                 break :blk .{ .color = .{ .r = 216, .g = 198, .b = 136, .a = 255 }, .code = "SN" };
             }
-            if (id == b.oak_log) {
+            if (item_id == built_ins.oak_log) {
                 break :blk .{ .color = .{ .r = 112, .g = 78, .b = 46, .a = 255 }, .code = "LG" };
             }
-            if (id == b.oak_planks) {
+            if (item_id == built_ins.oak_planks) {
                 break :blk .{ .color = .{ .r = 186, .g = 144, .b = 90, .a = 255 }, .code = "PL" };
             }
-            if (id == b.cobblestone) {
+            if (item_id == built_ins.cobblestone) {
                 break :blk .{ .color = .{ .r = 104, .g = 108, .b = 114, .a = 255 }, .code = "CB" };
             }
-            if (id == b.glass) {
+            if (item_id == built_ins.glass) {
                 break :blk .{ .color = .{ .r = 148, .g = 216, .b = 236, .a = 210 }, .code = "GL" };
             }
-            if (id == b.oak_fence) {
+            if (item_id == built_ins.oak_fence) {
                 break :blk .{ .color = .{ .r = 166, .g = 122, .b = 72, .a = 255 }, .code = "FN" };
             }
-            if (id == b.torch) {
+            if (item_id == built_ins.torch) {
                 break :blk .{ .color = .{ .r = 246, .g = 186, .b = 68, .a = 255 }, .code = "TR" };
             }
-            if (id == b.coal) {
+            if (item_id == built_ins.coal) {
                 break :blk .{ .color = .{ .r = 46, .g = 48, .b = 54, .a = 255 }, .code = "CL" };
             }
-            if (id == b.iron_ingot) {
+            if (item_id == built_ins.iron_ingot) {
                 break :blk .{ .color = .{ .r = 204, .g = 210, .b = 218, .a = 255 }, .code = "Fe" };
             }
-            if (id == b.gold_ingot) {
+            if (item_id == built_ins.gold_ingot) {
                 break :blk .{ .color = .{ .r = 242, .g = 198, .b = 66, .a = 255 }, .code = "Au" };
             }
-            if (id == b.stick) {
+            if (item_id == built_ins.stick) {
                 break :blk .{ .color = .{ .r = 152, .g = 110, .b = 66, .a = 255 }, .code = "SK" };
             }
             break :blk .{ .color = .{ .r = 128, .g = 156, .b = 180, .a = 255 }, .code = "IT" };
@@ -622,9 +686,11 @@ pub fn visualForItemStack(
     };
 }
 
+/// Format the hover tooltip label for a hotbar or backpack slot (item name + count, or forged tool
+/// damage and durability). Called by `drawInGameHud` and `drawInteractiveInventorySlot`.
 pub fn formatItemTooltip(
     stack: items.ItemStack,
-    item_reg: *const items.ItemRegistry,
+    item_registry: *const items.ItemRegistry,
     out_buf: []u8,
 ) []const u8 {
     if (stack.isEmpty()) {
@@ -632,8 +698,8 @@ pub fn formatItemTooltip(
     }
     return switch (stack.payload) {
         .empty => "",
-        .base_item => |id| blk: {
-            const spec: items.BaseItemSpec = item_reg.specOf(id);
+        .base_item => |item_id| blk: {
+            const spec: items.BaseItemSpec = item_registry.specOf(item_id);
             break :blk bufPrint(out_buf, "{s} (x{d})", .{ spec.display_name, stack.count }) catch spec.display_name;
         },
         .procedural_tool => |tool| bufPrint(
@@ -644,146 +710,182 @@ pub fn formatItemTooltip(
     };
 }
 
-/// Swap or merge two inventory slots cleanly (supports drag-and-drop and shift-click transfer).
+/// Swap or merge two inventory slots cleanly when the player drags one slot onto another.
+/// Called by `drawInteractiveInventorySlot` (and verified by `cubyz.zig`'s inventory UI tests).
+/// If both slots hold the same stackable item and the destination has room, it tops up the stack
+/// instead of doing a blind swap.
 pub fn swapOrMergeSlots(
-    inv: *items.Inventory,
-    item_reg: *const items.ItemRegistry,
-    from_idx: usize,
-    to_idx: usize,
+    inventory: *items.Inventory,
+    item_registry: *const items.ItemRegistry,
+    from_index: usize,
+    to_index: usize,
 ) void {
-    const valid_bounds: bool = from_idx < inv.slots.len and to_idx < inv.slots.len and from_idx != to_idx;
+    const valid_bounds: bool = from_index < inventory.slots.len and
+        to_index < inventory.slots.len and
+        from_index != to_index;
     if (!valid_bounds) {
         return;
     }
-    const src: *items.ItemStack = &inv.slots[from_idx];
-    const dst: *items.ItemStack = &inv.slots[to_idx];
-    if (src.isEmpty()) {
+    const src_slot: *items.ItemStack = &inventory.slots[from_index];
+    const dst_slot: *items.ItemStack = &inventory.slots[to_index];
+    if (src_slot.isEmpty()) {
         return;
     }
-    if (dst.canStackWith(src.*)) {
-        const max_stack: u16 = item_reg.maxStackSize(dst.*);
-        if (dst.count < max_stack) {
-            const room: u16 = max_stack - dst.count;
-            const moved: u16 = @min(room, src.count);
-            dst.count += moved;
-            src.count -= moved;
-            if (src.count == 0) {
-                src.* = items.ItemStack.empty;
+    if (dst_slot.canStackWith(src_slot.*)) {
+        const max_stack: u16 = item_registry.maxStackSize(dst_slot.*);
+        if (dst_slot.count < max_stack) {
+            const room: u16 = max_stack - dst_slot.count;
+            const moved: u16 = @min(room, src_slot.count);
+            dst_slot.count += moved;
+            src_slot.count -= moved;
+            if (src_slot.count == 0) {
+                src_slot.* = items.ItemStack.empty;
             }
             return;
         }
+        // Both stacks are identical and already full: skip pointless swap.
+        if (src_slot.count >= max_stack) {
+            return;
+        }
     }
-    const temp: items.ItemStack = dst.*;
-    dst.* = src.*;
-    src.* = temp;
+    const temp_stack: items.ItemStack = dst_slot.*;
+    dst_slot.* = src_slot.*;
+    src_slot.* = temp_stack;
 }
 
-/// Right-click split: move half of `slot_idx` into the first empty slot in `inv`.
-pub fn splitSlotIntoEmpty(inv: *items.Inventory, slot_idx: usize) bool {
-    if (slot_idx >= inv.slots.len) {
+/// Right-click split handler called by `drawInteractiveInventorySlot`: peels off half of
+/// `slot_index` into the first empty slot in the same inventory region (hotbar `0..9` or backpack
+/// `9..len`) first, spilling over to the other region only if the current region is full.
+pub fn splitSlotIntoEmpty(inventory: *items.Inventory, slot_index: usize) bool {
+    if (slot_index >= inventory.slots.len or inventory.slots[slot_index].count < 2) {
         return false;
     }
-    if (inv.slots[slot_idx].count < 2) {
-        return false;
+    const hotbar_end: usize = @min(@as(usize, 9), inventory.slots.len);
+    const in_hotbar: bool = slot_index < hotbar_end;
+    const primary_start: usize = if (in_hotbar) 0 else hotbar_end;
+    const primary_end: usize = if (in_hotbar) hotbar_end else inventory.slots.len;
+
+    var search_index: usize = primary_start;
+    while (search_index < primary_end) : (search_index += 1) {
+        if (search_index != slot_index and inventory.slots[search_index].isEmpty()) {
+            inventory.slots[search_index] = inventory.slots[slot_index].splitHalf();
+            return true;
+        }
     }
-    for (inv.slots, 0..) |slot, i| {
-        if (i != slot_idx and slot.isEmpty()) {
-            inv.slots[i] = inv.slots[slot_idx].splitHalf();
+    for (inventory.slots, 0..) |slot, fallback_index| {
+        if (fallback_index != slot_index and slot.isEmpty()) {
+            inventory.slots[fallback_index] = inventory.slots[slot_index].splitHalf();
             return true;
         }
     }
     return false;
 }
 
-/// Shift-click quick move between hotbar (`0..9`) and backpack (`9..36`).
+/// Shift-click quick transfer between hotbar (`0..9`) and backpack (`9..36`).
+/// Called by `drawInteractiveInventorySlot`; tries topping up matching partial stacks in the target
+/// region first before dropping leftovers into an empty slot.
 pub fn quickTransferSlot(
-    inv: *items.Inventory,
-    item_reg: *const items.ItemRegistry,
-    slot_idx: usize,
+    inventory: *items.Inventory,
+    item_registry: *const items.ItemRegistry,
+    slot_index: usize,
 ) bool {
-    if (slot_idx >= inv.slots.len or inv.slots[slot_idx].isEmpty()) {
+    if (slot_index >= inventory.slots.len or inventory.slots[slot_index].isEmpty()) {
         return false;
     }
-    const in_hotbar: bool = slot_idx < 9;
+    const in_hotbar: bool = slot_index < 9;
     const range_start: usize = if (in_hotbar) 9 else 0;
-    const range_end: usize = if (in_hotbar) inv.slots.len else @min(@as(usize, 9), inv.slots.len);
-    const src: *items.ItemStack = &inv.slots[slot_idx];
+    const range_end: usize = if (in_hotbar) inventory.slots.len else @min(@as(usize, 9), inventory.slots.len);
+    const src_slot: *items.ItemStack = &inventory.slots[slot_index];
+    var moved_any: bool = false;
 
     // First try stacking into existing matching slots in the target region.
-    var i: usize = range_start;
-    while (i < range_end) : (i += 1) {
-        if (inv.slots[i].canStackWith(src.*)) {
-            const max_stack: u16 = item_reg.maxStackSize(inv.slots[i]);
-            if (inv.slots[i].count < max_stack) {
-                const moved: u16 = @min(max_stack - inv.slots[i].count, src.count);
-                inv.slots[i].count += moved;
-                src.count -= moved;
-                if (src.count == 0) {
-                    src.* = items.ItemStack.empty;
+    var target_index: usize = range_start;
+    while (target_index < range_end) : (target_index += 1) {
+        if (inventory.slots[target_index].canStackWith(src_slot.*)) {
+            const max_stack: u16 = item_registry.maxStackSize(inventory.slots[target_index]);
+            if (inventory.slots[target_index].count < max_stack) {
+                const moved: u16 = @min(max_stack - inventory.slots[target_index].count, src_slot.count);
+                inventory.slots[target_index].count += moved;
+                src_slot.count -= moved;
+                moved_any = true;
+                if (src_slot.count == 0) {
+                    src_slot.* = items.ItemStack.empty;
                     return true;
                 }
             }
         }
     }
     // Otherwise move into the first empty slot in the target region.
-    i = range_start;
-    while (i < range_end) : (i += 1) {
-        if (inv.slots[i].isEmpty()) {
-            inv.slots[i] = src.*;
-            src.* = items.ItemStack.empty;
+    target_index = range_start;
+    while (target_index < range_end) : (target_index += 1) {
+        if (inventory.slots[target_index].isEmpty()) {
+            inventory.slots[target_index] = src_slot.*;
+            src_slot.* = items.ItemStack.empty;
             return true;
         }
     }
-    return false;
+    return moved_any;
 }
 
-/// Populate a fresh player inventory with starter voxel building materials + a forged pickaxe.
+/// Stock a newly launched world's player inventory with starter building blocks, torches, ingots,
+/// and a freshly forged iron pickaxe. Called by `ClientApp.launchSessionWithWorld` in `cubyz.zig`
+/// (and unit tests).
 pub fn populateStarterInventory(
-    inv: *items.Inventory,
-    item_reg: *const items.ItemRegistry,
+    inventory: *items.Inventory,
+    item_registry: *const items.ItemRegistry,
 ) void {
-    const b: items.BuiltInItems = item_reg.built_ins;
-    const pickaxe: items.ProceduralTool = item_reg.forgeTool(
+    const built_ins: items.BuiltInItems = item_registry.built_ins;
+    const pickaxe: items.ProceduralTool = item_registry.forgeTool(
         0xC0B12,
-        b.iron_ingot,
-        b.stick,
-        b.stick,
+        built_ins.iron_ingot,
+        built_ins.stick,
+        built_ins.stick,
     );
 
-    _ = inv.insertStack(item_reg, items.ItemStack.fromTool(pickaxe));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.stone, 48));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.dirt, 32));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.oak_log, 16));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.oak_planks, 24));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.glass, 12));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.oak_fence, 8));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.torch, 16));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.coal, 10));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.iron_ingot, 6));
-    _ = inv.insertStack(item_reg, items.ItemStack.fromBaseItem(b.gold_ingot, 4));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromTool(pickaxe));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.stone, 48));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.dirt, 32));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.oak_log, 16));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.oak_planks, 24));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.glass, 12));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.oak_fence, 8));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.torch, 16));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.coal, 10));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.iron_ingot, 6));
+    _ = inventory.insertStack(item_registry, items.ItemStack.fromBaseItem(built_ins.gold_ingot, 4));
 }
 
-/// Apply `state.settings` theme preset and optional 9-slice skin onto `u.ctx.style`.
-pub fn applyTheme(u: Ui, state: *const UiState, atlas: *const UiSkinAtlas) void {
-    u.ctx.style.applyPreset(state.settings.ui_preset);
-    u.ctx.style.skin = if (state.settings.use_9slice_skin) &atlas.skin else null;
+/// Apply the player's chosen UI theme preset and optional 9-slice pixel-art skin onto `ui.ctx.style`.
+/// Called at the top of `renderUiFrame` so live toggles in Settings or F8 take effect immediately.
+pub fn applyTheme(ui: Ui, state: *const UiState, atlas: *const UiSkinAtlas) void {
+    ui.ctx.style.applyPreset(state.settings.ui_preset);
+    ui.ctx.style.skin = if (state.settings.use_9slice_skin) &atlas.skin else null;
 }
 
-/// Handle global keyboard shortcuts (`Esc`, `E`/`I`, `T`, `F3`, `F8`, `1..9`, mouse wheel hotbar).
-pub fn handleShortcuts(f: *z.Frame, u: Ui, state: *UiState) void {
-    const typing_text: bool = u.wantCaptureKeyboard() or state.chat_open;
+/// Process global UI hotkeys every frame before drawing menus (`Esc`, `E`/`I`, `T`, `F3`, `F8`,
+/// `F9`, hotbar `1..9`, and mouse wheel hotbar scrolling). Called at the start of `renderUiFrame`.
+/// Carefully respects `ui.wantCaptureKeyboard()` so typing in chat or world-name inputs never
+/// accidentally toggles inventory or closes a modal out from under the cursor.
+pub fn handleShortcuts(frame: *z.Frame, ui: Ui, state: *UiState) void {
+    const keyboard_captured: bool = ui.wantCaptureKeyboard();
+    const typing_text: bool = keyboard_captured or state.chat_open;
 
-    if (z.isKeyPressed(f.input, .f3)) {
+    if (z.isKeyPressed(frame.input, .f3)) {
         state.show_f3_debug = !state.show_f3_debug;
     }
-    if (z.isKeyPressed(f.input, .f8)) {
+    if (z.isKeyPressed(frame.input, .f8)) {
         state.show_f8_skin_inspector = !state.show_f8_skin_inspector;
     }
-    if (z.isKeyPressed(f.input, .f9)) {
+    if (z.isKeyPressed(frame.input, .f9)) {
         state.show_f9_physics = !state.show_f9_physics;
     }
 
-    if (z.isKeyPressed(f.input, .escape)) {
+    if (z.isKeyPressed(frame.input, .escape)) {
+        // When a text input inside a modal screen is focused, let the input widget defocus first
+        // rather than discarding the whole modal screen on a single Escape press.
+        if (state.screen != .in_game and keyboard_captured) {
+            return;
+        }
         switch (state.screen) {
             .in_game => {
                 if (state.chat_open) {
@@ -805,12 +907,12 @@ pub fn handleShortcuts(f: *z.Frame, u: Ui, state: *UiState) void {
     }
 
     if (state.screen == .in_game) {
-        const toggle_inv: bool = z.isKeyPressed(f.input, .e) or z.isKeyPressed(f.input, .i);
-        if (toggle_inv) {
+        const toggle_inventory: bool = z.isKeyPressed(frame.input, .e) or z.isKeyPressed(frame.input, .i);
+        if (toggle_inventory) {
             state.screen = .inventory;
             return;
         }
-        if (z.isKeyPressed(f.input, .t)) {
+        if (z.isKeyPressed(frame.input, .t)) {
             state.chat_open = true;
             return;
         }
@@ -818,42 +920,41 @@ pub fn handleShortcuts(f: *z.Frame, u: Ui, state: *UiState) void {
         const number_keys: [9]z.KeyboardKey = .{
             .one, .two, .three, .four, .five, .six, .seven, .eight, .nine,
         };
-        for (number_keys, 0..) |key, slot_idx| {
-            if (z.isKeyPressed(f.input, key)) {
-                state.selected_hotbar_slot = slot_idx;
+        for (number_keys, 0..) |key, slot_index| {
+            if (z.isKeyPressed(frame.input, key)) {
+                state.selected_hotbar_slot = slot_index;
             }
         }
-        const wheel: f32 = z.getMouseWheelMove(f.input);
-        if (wheel > 0.1) {
+        const wheel_delta: f32 = z.getMouseWheelMove(frame.input);
+        if (wheel_delta > 0.1) {
             state.selected_hotbar_slot = (state.selected_hotbar_slot + 8) % 9;
-        } else if (wheel < -0.1) {
+        } else if (wheel_delta < -0.1) {
             state.selected_hotbar_slot = (state.selected_hotbar_slot + 1) % 9;
         }
     } else if (state.screen == .inventory) {
-        if (z.isKeyPressed(f.input, .e) or z.isKeyPressed(f.input, .i)) {
+        if (z.isKeyPressed(frame.input, .e) or z.isKeyPressed(frame.input, .i)) {
             state.screen = .in_game;
         }
     }
 }
 
+/// Render the centered hero title card shown on launch (and after returning from a world).
+/// Called by `renderUiFrame` when `state.screen == .title`.
 fn drawTitleScreen(
-    u: Ui,
+    ui: Ui,
     state: *UiState,
     view: LiveWorldView,
-    sw: f32,
-    sh: f32,
+    screen_width: f32,
+    screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
 
     // Centered hero title card.
-    const panel_w: f32 = @min(440.0, sw - 40.0);
-    const panel_h: f32 = 380.0;
-    const px: f32 = (sw - panel_w) * 0.5;
-    const py: f32 = @max(24.0, (sh - panel_h) * 0.5 - 12.0);
-    u.setNextWindowPos(.{ px, py }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+    const panel_width: f32 = @min(440.0, screen_width - 40.0);
+    const panel_height: f32 = 380.0;
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -12.0);
 
-    if (u.window("##cubyz_title", .{
+    if (ui.window("##cubyz_title", .{
         .flags = .{
             .no_title_bar = true,
             .no_resize = true,
@@ -861,38 +962,38 @@ fn drawTitleScreen(
             .no_scrollbar = true,
             .no_saved_settings = true,
         },
-    })) |w| {
-        defer w.close();
-        u.richText("#ffd264**CUBYZ** ##*Pure-Zig Voxel Sandbox*");
-        u.richTextWrapped(
+    })) |window| {
+        defer window.close();
+        ui.richText("#ffd264**CUBYZ** ##*Pure-Zig Voxel Sandbox*");
+        ui.richTextWrapped(
             "Zero C dependencies, native #7cd6ffVulkan## & #78e09aWebGPU##, powered by #ffbe66zimr##.",
-            panel_w - 32.0,
+            panel_width - 32.0,
         );
-        u.separator();
+        ui.separator();
 
-        const btn_w: f32 = panel_w - 30.0;
-        if (u.button("Play Singleplayer", .{ .size = .{ btn_w, 42 } })) {
+        const button_width: f32 = panel_width - 30.0;
+        if (ui.button("Play Singleplayer", .{ .size = .{ button_width, 42 } })) {
             state.screen = .worlds;
         }
-        if (u.button("Quick Launch World", .{ .size = .{ btn_w, 40 } })) {
+        if (ui.button("Quick Launch World", .{ .size = .{ button_width, 40 } })) {
             action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
         }
-        if (u.button("Multiplayer & Account", .{ .size = .{ btn_w, 40 } })) {
+        if (ui.button("Multiplayer & Account", .{ .size = .{ button_width, 40 } })) {
             state.screen = .multiplayer;
         }
-        if (u.button("Settings", .{ .size = .{ btn_w, 40 } })) {
+        if (ui.button("Settings", .{ .size = .{ button_width, 40 } })) {
             state.return_screen = .title;
             state.screen = .settings;
         }
         if (comptime z.host.drives_own_frames) {
-            if (u.button("Quit", .{ .size = .{ btn_w, 36 } })) {
+            if (ui.button("Quit", .{ .size = .{ button_width, 36 } })) {
                 action = .quit;
             }
         }
 
-        u.separator();
+        ui.separator();
         var cap_buf: [140]u8 = undefined;
-        const cap_str: []const u8 = bufPrint(
+        const cap_line: []const u8 = bufPrint(
             &cap_buf,
             "#9fb2c8GPU: {d} array layers | dual-src={s} | {d:.0} fps##",
             .{
@@ -901,66 +1002,74 @@ fn drawTitleScreen(
                 view.fps,
             },
         ) catch "GPU ready";
-        u.richText(cap_str);
+        ui.richText(cap_line);
     }
 
     return action;
 }
 
+/// Render the Singleplayer Worlds list, new-world form, and `.cubyzsave` file-picker overlay.
+/// Called by `renderUiFrame` when `state.screen == .worlds`; returns `.launch_world` when the
+/// player picks or creates a world.
 fn drawWorldsScreen(
-    u: Ui,
+    ui: Ui,
     state: *UiState,
-    sw: f32,
-    sh: f32,
+    screen_width: f32,
+    screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_w: f32 = @min(620.0, sw - 40.0);
-    const panel_h: f32 = @min(460.0, sh - 40.0);
-    u.setNextWindowPos(.{ (sw - panel_w) * 0.5, (sh - panel_h) * 0.5 }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+    const panel_width: f32 = @min(620.0, screen_width - 40.0);
+    const panel_height: f32 = @min(460.0, screen_height - 40.0);
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (u.window("Singleplayer Worlds", .{
+    if (ui.window("Singleplayer Worlds", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
-        u.richText("#ffd264**Select a World** ##or create a new procedural seed:");
-        u.separator();
+    })) |window| {
+        defer window.close();
+        ui.richText("#ffd264**Select a World** ##or create a new procedural seed:");
+        ui.separator();
 
-        var i: usize = 0;
-        while (i < state.world_count) : (i += 1) {
-            const world: *const WorldSummary = &state.worlds[i];
-            const is_selected: bool = i == state.selected_world_index;
+        var world_index: usize = 0;
+        while (world_index < state.world_count) : (world_index += 1) {
+            const world_summary: *const WorldSummary = &state.worlds[world_index];
+            const is_selected: bool = world_index == state.selected_world_index;
             var row_buf: [128]u8 = undefined;
-            const gm_str: []const u8 = if (world.gamemode == .creative) "Creative" else "Survival";
+            const gamemode_label: []const u8 = if (world_summary.gamemode == .creative) "Creative" else "Survival";
             const row_label: []const u8 = bufPrint(
                 &row_buf,
                 "{s} {s}  [seed={d} | {s}]##world_{d}",
-                .{ if (is_selected) ">" else " ", world.nameSlice(), world.seed, gm_str, i },
-            ) catch world.nameSlice();
-            if (u.button(row_label, .{ .size = .{ panel_w - 34.0, 34 } })) {
-                state.selected_world_index = i;
+                .{
+                    if (is_selected) ">" else " ",
+                    world_summary.nameSlice(),
+                    world_summary.seed,
+                    gamemode_label,
+                    world_index,
+                },
+            ) catch world_summary.nameSlice();
+            if (ui.button(row_label, .{ .size = .{ panel_width - 34.0, 34 } })) {
+                state.selected_world_index = world_index;
             }
         }
 
-        u.separator();
-        u.richText("#90d8ff**Create New World**##");
-        _ = u.inputText("World Name", &state.new_world_name_buf, &state.new_world_name_len, .{});
-        _ = u.inputText("Seed", &state.new_world_seed_buf, &state.new_world_seed_len, .{});
+        ui.separator();
+        ui.richText("#90d8ff**Create New World**##");
+        _ = ui.inputText("World Name", &state.new_world_name_buf, &state.new_world_name_len, .{});
+        _ = ui.inputText("Seed", &state.new_world_seed_buf, &state.new_world_seed_len, .{});
 
         const mode_label: []const u8 = if (state.new_world_gamemode == .creative)
             "Mode: Creative"
         else
             "Mode: Survival";
-        if (u.button(mode_label, .{ .size = .{ 170, 32 } })) {
+        if (ui.button(mode_label, .{ .size = .{ 170, 32 } })) {
             state.new_world_gamemode = if (state.new_world_gamemode == .survival) .creative else .survival;
         }
-        u.sameLine(.{});
-        if (u.button("Create & Launch", .{ .size = .{ 180, 32 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Create & Launch", .{ .size = .{ 180, 32 } })) {
             if (state.world_count < state.worlds.len) {
                 const raw_name: []const u8 = state.new_world_name_buf[0..state.new_world_name_len];
                 const final_name: []const u8 = if (raw_name.len > 0) raw_name else "Untitled World";
-                const seed_str: []const u8 = state.new_world_seed_buf[0..state.new_world_seed_len];
-                const seed: u64 = parseInt(u64, seed_str, 10) catch 0x5A17_C0B12;
+                const seed_text: []const u8 = state.new_world_seed_buf[0..state.new_world_seed_len];
+                const seed: u64 = parseInt(u64, seed_text, 10) catch 0x5A17_C0B12;
                 state.worlds[state.world_count] = WorldSummary.fromName(final_name, seed, state.new_world_gamemode);
                 state.selected_world_index = state.world_count;
                 state.world_count += 1;
@@ -968,22 +1077,22 @@ fn drawWorldsScreen(
             }
         }
 
-        u.separator();
-        if (u.button("Play Selected", .{ .size = .{ 150, 36 } })) {
+        ui.separator();
+        if (ui.button("Play Selected", .{ .size = .{ 150, 36 } })) {
             if (state.selected_world_index < state.world_count) {
                 action = .{ .launch_world = .{ .world_index = state.selected_world_index } };
             }
         }
-        u.sameLine(.{});
-        const import_origin: Vec2 = u.getCursorScreenPos();
-        _ = u.button("Import .cubyzsave", .{ .size = .{ 170, 36 } });
+        ui.sameLine(.{});
+        const import_origin: Vec2 = ui.getCursorScreenPos();
+        _ = ui.button("Import .cubyzsave", .{ .size = .{ 170, 36 } });
         z.userfile.setPickerRect(import_origin[0], import_origin[1], 170.0, 36.0, ".cubyzsave");
-        u.sameLine(.{});
-        if (u.button("Delete", .{ .size = .{ 96, 36 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Delete", .{ .size = .{ 96, 36 } })) {
             if (state.world_count > 1 and state.selected_world_index < state.world_count) {
-                var k: usize = state.selected_world_index + 1;
-                while (k < state.world_count) : (k += 1) {
-                    state.worlds[k - 1] = state.worlds[k];
+                var shift_index: usize = state.selected_world_index + 1;
+                while (shift_index < state.world_count) : (shift_index += 1) {
+                    state.worlds[shift_index - 1] = state.worlds[shift_index];
                 }
                 state.world_count -= 1;
                 if (state.selected_world_index >= state.world_count) {
@@ -992,8 +1101,8 @@ fn drawWorldsScreen(
                 state.pushToast("#ff9070World removed from local list##", .{ .r = 228, .g = 92, .b = 76, .a = 255 });
             }
         }
-        u.sameLine(.{});
-        if (u.button("Back", .{ .size = .{ 84, 36 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Back", .{ .size = .{ 84, 36 } })) {
             state.screen = .title;
         }
     }
@@ -1001,39 +1110,40 @@ fn drawWorldsScreen(
     return action;
 }
 
+/// Render the Multiplayer & Account screen (WebSocket server URL, player name, key passphrase,
+/// connect/disconnect controls, and local encrypted handshake self-test). Called by `renderUiFrame`.
 fn drawMultiplayerScreen(
-    u: Ui,
+    ui: Ui,
     state: *UiState,
     view: LiveWorldView,
-    sw: f32,
-    sh: f32,
+    screen_width: f32,
+    screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_w: f32 = @min(600.0, sw - 40.0);
-    const panel_h: f32 = @min(440.0, sh - 40.0);
-    u.setNextWindowPos(.{ (sw - panel_w) * 0.5, (sh - panel_h) * 0.5 }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+    const panel_width: f32 = @min(600.0, screen_width - 40.0);
+    const panel_height: f32 = @min(440.0, screen_height - 40.0);
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (u.window("Multiplayer & Account", .{
+    if (ui.window("Multiplayer & Account", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
-        u.richText("#78e09a**Encrypted Binary WebSocket Cross-Play**## (X25519 + ChaCha20-Poly1305 + MLDSA44)");
-        u.separator();
+    })) |window| {
+        defer window.close();
+        ui.richText("#78e09a**Encrypted Binary WebSocket Cross-Play**## (X25519 + ChaCha20-Poly1305 + MLDSA44)");
+        ui.separator();
 
-        _ = u.inputText("Server URL", &state.server_addr_buf, &state.server_addr_len, .{});
-        _ = u.inputText("Player Name", &state.player_name_buf, &state.player_name_len, .{});
-        if (u.inputText("Account Phrase", &state.account_phrase_buf, &state.account_phrase_len, .{})) {
+        _ = ui.inputText("Server URL", &state.server_addr_buf, &state.server_addr_len, .{});
+        _ = ui.inputText("Player Name", &state.player_name_buf, &state.player_name_len, .{});
+        if (ui.inputText("Account Phrase", &state.account_phrase_buf, &state.account_phrase_len, .{})) {
             state.refreshAccountFingerprint();
         }
 
-        var fp_buf: [96]u8 = undefined;
-        const fp_line: []const u8 = bufPrint(
-            &fp_buf,
+        var fingerprint_buf: [96]u8 = undefined;
+        const fingerprint_line: []const u8 = bufPrint(
+            &fingerprint_buf,
             "#9fb2c8Key Fingerprint (Ed25519/ECDSA/MLDSA44): #ffd264{s}##",
             .{state.account_fingerprint_buf[0..state.account_fingerprint_len]},
         ) catch "Key ready";
-        u.richText(fp_line);
+        ui.richText(fingerprint_line);
 
         var conn_buf: [144]u8 = undefined;
         const conn_line: []const u8 = bufPrint(
@@ -1041,24 +1151,24 @@ fn drawMultiplayerScreen(
             "#9fb2c8Remote Server Status: #7cd6ff{s}##",
             .{view.remote_status},
         ) catch "Offline";
-        u.richText(conn_line);
+        ui.richText(conn_line);
 
-        u.separator();
+        ui.separator();
         if (view.remote_connected or view.remote_connecting) {
-            if (u.button("Disconnect Server", .{ .size = .{ 200, 38 } })) {
+            if (ui.button("Disconnect Server", .{ .size = .{ 200, 38 } })) {
                 action = .disconnect_remote_server;
             }
         } else {
-            if (u.button("Connect via WebSocket", .{ .size = .{ 210, 38 } })) {
+            if (ui.button("Connect via WebSocket", .{ .size = .{ 210, 38 } })) {
                 action = .connect_remote_server;
             }
         }
-        u.sameLine(.{});
-        if (u.button("Test Local Handshake", .{ .size = .{ 200, 38 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Test Local Handshake", .{ .size = .{ 200, 38 } })) {
             action = .run_local_net_handshake;
         }
-        u.sameLine(.{});
-        if (u.button("Back", .{ .size = .{ 96, 38 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Back", .{ .size = .{ 96, 38 } })) {
             state.screen = .title;
         }
 
@@ -1069,75 +1179,81 @@ fn drawMultiplayerScreen(
                 "#78e09aHandshake verified:## sealed {d} bytes with zero C crypto libraries.",
                 .{view.last_net_encrypted_bytes},
             ) catch "Handshake verified";
-            u.richText(status_line);
+            ui.richText(status_line);
         }
     }
     return action;
 }
 
-fn drawSettingsScreen(u: Ui, state: *UiState, sw: f32, sh: f32) void {
-    const panel_w: f32 = @min(560.0, sw - 40.0);
-    const panel_h: f32 = @min(440.0, sh - 40.0);
-    u.setNextWindowPos(.{ (sw - panel_w) * 0.5, (sh - panel_h) * 0.5 }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+/// Render the tabbed Settings dialog (Graphics, Audio, Controls) and return to `state.return_screen`
+/// (either `.title` or `.pause`) when the player clicks Done. Called by `renderUiFrame`.
+fn drawSettingsScreen(
+    ui: Ui,
+    state: *UiState,
+    screen_width: f32,
+    screen_height: f32,
+) void {
+    const panel_width: f32 = @min(560.0, screen_width - 40.0);
+    const panel_height: f32 = @min(440.0, screen_height - 40.0);
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (u.window("Settings", .{
+    if (ui.window("Settings", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
+    })) |window| {
+        defer window.close();
 
-        if (u.button("Graphics", .{ .size = .{ 130, 32 } })) {
+        if (ui.button("Graphics", .{ .size = .{ 130, 32 } })) {
             state.settings_tab = 0;
         }
-        u.sameLine(.{});
-        if (u.button("Audio", .{ .size = .{ 130, 32 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Audio", .{ .size = .{ 130, 32 } })) {
             state.settings_tab = 1;
         }
-        u.sameLine(.{});
-        if (u.button("Controls", .{ .size = .{ 130, 32 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Controls", .{ .size = .{ 130, 32 } })) {
             state.settings_tab = 2;
         }
-        u.separator();
+        ui.separator();
 
         if (state.settings_tab == 0) {
-            _ = u.slider("Render Distance", &state.settings.render_distance, .{
+            _ = ui.slider("Render Distance", &state.settings.render_distance, .{
                 .min = 4,
                 .max = 16,
                 .fmt = "{d:.0} chunks",
             });
-            _ = u.slider("Field of View", &state.settings.fov_degrees, .{
+            _ = ui.slider("Field of View", &state.settings.fov_degrees, .{
                 .min = 55,
                 .max = 110,
                 .fmt = "{d:.0} deg",
             });
-            _ = u.slider("Resolution Scale", &state.settings.resolution_scale, .{
+            _ = ui.slider("Resolution Scale", &state.settings.resolution_scale, .{
                 .min = 0.5,
                 .max = 1.5,
                 .fmt = "{d:.2}x",
             });
-            _ = u.slider("Day Cycle Speed", &state.settings.day_cycle_speed, .{
+            _ = ui.slider("Day Cycle Speed", &state.settings.day_cycle_speed, .{
                 .min = 0.0,
                 .max = 5.0,
                 .fmt = "{d:.1}x",
             });
-            _ = u.checkbox("Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
-            _ = u.checkbox("HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
+            _ = ui.checkbox("Use 9-Slice Pixel Skin", &state.settings.use_9slice_skin);
+            _ = ui.checkbox("HDR Bloom (rgba16_float)", &state.settings.bloom_enabled);
 
             const preset_label: []const u8 = if (state.settings.ui_preset == .game_voxel)
                 "Theme: Game Voxel"
             else
                 "Theme: Game Dark";
-            if (u.button(preset_label, .{ .size = .{ 200, 32 } })) {
+            if (ui.button(preset_label, .{ .size = .{ 200, 32 } })) {
                 state.settings.ui_preset = if (state.settings.ui_preset == .game_voxel) .game_dark else .game_voxel;
             }
-            u.sameLine(.{});
-            const ch_label: []const u8 = switch (state.settings.crosshair_style) {
+            ui.sameLine(.{});
+            const crosshair_label: []const u8 = switch (state.settings.crosshair_style) {
                 .plus => "Crosshair: Plus",
                 .dot => "Crosshair: Dot",
                 .brackets => "Crosshair: Brackets",
                 .circle_dot => "Crosshair: Circle",
             };
-            if (u.button(ch_label, .{ .size = .{ 190, 32 } })) {
+            if (ui.button(crosshair_label, .{ .size = .{ 190, 32 } })) {
                 state.settings.crosshair_style = switch (state.settings.crosshair_style) {
                     .plus => .dot,
                     .dot => .brackets,
@@ -1146,56 +1262,59 @@ fn drawSettingsScreen(u: Ui, state: *UiState, sw: f32, sh: f32) void {
                 };
             }
         } else if (state.settings_tab == 1) {
-            _ = u.slider("Master Volume", &state.settings.master_volume, .{
+            _ = ui.slider("Master Volume", &state.settings.master_volume, .{
                 .min = 0.0,
                 .max = 1.0,
                 .fmt = "{d:.2}",
             });
-            _ = u.slider("Music Volume", &state.settings.music_volume, .{
+            _ = ui.slider("Music Volume", &state.settings.music_volume, .{
                 .min = 0.0,
                 .max = 1.0,
                 .fmt = "{d:.2}",
             });
-            _ = u.slider("SFX Volume", &state.settings.sfx_volume, .{
+            _ = ui.slider("SFX Volume", &state.settings.sfx_volume, .{
                 .min = 0.0,
                 .max = 1.0,
                 .fmt = "{d:.2}",
             });
-            u.richTextWrapped(
+            ui.richTextWrapped(
                 "#9fb2c8Audio runs via pure-Zig Ogg Vorbis + zimr ALSA (Linux), " ++
                     "WASAPI (Windows), and AudioWorklet (Web).",
-                panel_w - 36.0,
+                panel_width - 36.0,
             );
         } else {
-            _ = u.slider("Mouse Sensitivity", &state.settings.mouse_sensitivity, .{
+            _ = ui.slider("Mouse Sensitivity", &state.settings.mouse_sensitivity, .{
                 .min = 0.2,
                 .max = 3.0,
                 .fmt = "{d:.2}x",
             });
-            _ = u.checkbox("Invert Y Axis", &state.settings.invert_y);
-            u.separator();
-            u.richText("#ffd264**Keybinds**##");
-            u.richText("  #90d8ffE / I##   Inventory & Crafting Workbench");
-            u.richText("  #90d8ff1 - 9##   Select Hotbar Slot (or Mouse Wheel)");
-            u.richText("  #90d8ffT##       Open Chat & Slash Commands");
-            u.richText("  #90d8ffF3##      Toggle Telemetry Overlay");
-            u.richText("  #90d8ffF8##      Toggle UI Skin Inspector");
-            u.richText("  #90d8ffEsc##     Pause / Back");
+            _ = ui.checkbox("Invert Y Axis", &state.settings.invert_y);
+            ui.separator();
+            ui.richText("#ffd264**Keybinds**##");
+            ui.richText("  #90d8ffE / I##   Inventory & Crafting Workbench");
+            ui.richText("  #90d8ff1 - 9##   Select Hotbar Slot (or Mouse Wheel)");
+            ui.richText("  #90d8ffT##       Open Chat & Slash Commands");
+            ui.richText("  #90d8ffF3##      Toggle Telemetry Overlay");
+            ui.richText("  #90d8ffF8##      Toggle UI Skin Inspector");
+            ui.richText("  #90d8ffEsc##     Pause / Back");
         }
 
-        u.separator();
-        if (u.button("Done", .{ .size = .{ 140, 36 } })) {
+        ui.separator();
+        if (ui.button("Done", .{ .size = .{ 140, 36 } })) {
             state.screen = state.return_screen;
         }
     }
 }
 
+/// UV rectangle inside the baked 3D isometric item-icon atlas produced by `BlockIconBaker` (`renderer.zig`).
 const BakedIconUv = struct {
     tex_id: u32 = 0,
     uv0: Vec2 = .{ 0.0, 0.0 },
     uv1: Vec2 = .{ 1.0, 1.0 },
 };
 
+/// Resolve the baked 3D isometric icon UV rectangle for `stack` in the icon atlas, or return
+/// `tex_id = 0` so the slot falls back gracefully to `visualForItemStack`.
 fn bakedIconForStack(
     view: LiveWorldView,
     stack: items.ItemStack,
@@ -1203,12 +1322,13 @@ fn bakedIconForStack(
     if (view.block_icon_tex_id == 0) {
         return .{};
     }
-    const blocks: *const voxel.BlockRegistry = view.blocks orelse return .{};
-    const item_reg: *const items.ItemRegistry = view.items_reg orelse return .{};
-    const slot: meshing.ItemIconSlot = meshing.iconSlotForStack(blocks, item_reg, stack) orelse return .{};
-    const idx: u32 = @backingInt(slot);
-    const col: f32 = _f32(idx % meshing.ItemIconSlot.atlas_cols);
-    const row: f32 = _f32(idx / meshing.ItemIconSlot.atlas_cols);
+    const block_registry: *const voxel.BlockRegistry = view.blocks orelse return .{};
+    const item_registry: *const items.ItemRegistry = view.items_reg orelse return .{};
+    const icon_slot: meshing.ItemIconSlot = meshing.iconSlotForStack(block_registry, item_registry, stack) orelse
+        return .{};
+    const slot_index: u32 = @backingInt(icon_slot);
+    const col: f32 = _f32(slot_index % meshing.ItemIconSlot.atlas_cols);
+    const row: f32 = _f32(slot_index / meshing.ItemIconSlot.atlas_cols);
     const inv_cols: f32 = 1.0 / _f32(meshing.ItemIconSlot.atlas_cols);
     const inv_rows: f32 = 1.0 / _f32(meshing.ItemIconSlot.atlas_rows);
     return .{
@@ -1218,6 +1338,7 @@ fn bakedIconForStack(
     };
 }
 
+/// Grab player 0's live `items.Inventory` from `view.world`, if a world is loaded.
 fn activePlayerInventory(view: LiveWorldView) ?*items.Inventory {
     const world: *world_sim.ServerWorld = view.world orelse return null;
     if (world.players.items.len == 0) {
@@ -1226,16 +1347,19 @@ fn activePlayerInventory(view: LiveWorldView) ?*items.Inventory {
     return world.inventories.get(world.players.items[0].inventory_id);
 }
 
+/// Dispatch whatever the player typed in the chat input bar: slash commands (`/seed`, `/tp`,
+/// `/time`, `/stats`, etc.) go straight to `ServerWorld.executeCommand`, while normal text appends
+/// to the chat log. Called when pressing Enter or clicking Send in `drawInGameHud`.
 fn submitChatLine(state: *UiState, view: LiveWorldView) void {
-    const raw: []const u8 = state.chat_input_buf[0..state.chat_input_len];
-    if (raw.len == 0) {
+    const raw_input: []const u8 = state.chat_input_buf[0..state.chat_input_len];
+    if (raw_input.len == 0) {
         state.chat_open = false;
         return;
     }
-    if (startsWith(u8, raw, "/")) {
+    if (startsWith(u8, raw_input, "/")) {
         if (view.world) |world| {
             var reply_buf: [160]u8 = undefined;
-            const reply: []const u8 = world.executeCommand(0, raw, &reply_buf);
+            const reply: []const u8 = world.executeCommand(0, raw_input, &reply_buf);
             var out_buf: [192]u8 = undefined;
             const formatted: []const u8 = bufPrint(&out_buf, "#7cd6ff[Server]## {s}", .{reply}) catch reply;
             state.pushChat(formatted);
@@ -1246,38 +1370,42 @@ fn submitChatLine(state: *UiState, view: LiveWorldView) void {
     } else {
         var line_buf: [192]u8 = undefined;
         const player_name: []const u8 = state.player_name_buf[0..state.player_name_len];
-        const formatted: []const u8 = bufPrint(&line_buf, "#ffd264<{s}>## {s}", .{ player_name, raw }) catch raw;
+        const formatted: []const u8 = bufPrint(&line_buf, "#ffd264<{s}>## {s}", .{ player_name, raw_input }) catch
+            raw_input;
         state.pushChat(formatted);
     }
     state.chat_input_len = 0;
     state.chat_open = false;
 }
 
+/// Draw the full gameplay HUD: center reticle, top-left world/biome banner, bottom-center vitals
+/// and 9-slot hotbar, bottom-left chat box, and top-right quick action buttons.
+/// Called by `renderUiFrame` whenever a world is active (stays visible behind Pause/Inventory/Sign modals).
 fn drawInGameHud(
-    u: Ui,
+    ui: Ui,
     state: *UiState,
     view: LiveWorldView,
-    sw: f32,
-    sh: f32,
+    screen_width: f32,
+    screen_height: f32,
 ) void {
-    _ = sw;
-    _ = sh;
+    _ = screen_width;
+    _ = screen_height;
 
     // 1. Center reticle (only when no modal menu is covering gameplay).
     if (state.screen == .in_game and !state.chat_open) {
-        u.drawCrosshair(state.settings.crosshair_style, 16.0, 2.0, .{ .r = 248, .g = 248, .b = 242, .a = 235 });
+        ui.drawCrosshair(state.settings.crosshair_style, 16.0, 2.0, .{ .r = 248, .g = 248, .b = 242, .a = 235 });
     }
 
     // 2. Top-left click-through status ribbon (never steals mouse capture).
-    if (u.beginHudLayer("##hud_banner", .{
+    if (ui.beginHudLayer("##hud_banner", .{
         .anchor = .top_left,
         .offset = .{ 16, 14 },
         .size = .{ 440, 88 },
         .show_background = true,
-    })) |h| {
-        defer h.close();
-        const world_name: []const u8 = if (state.active_world_index) |idx|
-            (if (idx < state.world_count) state.worlds[idx].nameSlice() else "World")
+    })) |hud_layer| {
+        defer hud_layer.close();
+        const world_name: []const u8 = if (state.active_world_index) |world_index|
+            (if (world_index < state.world_count) state.worlds[world_index].nameSlice() else "World")
         else
             "Sandbox";
         var title_buf: [128]u8 = undefined;
@@ -1293,14 +1421,20 @@ fn drawInGameHud(
             world_name,
             mode_tag,
         }) catch world_name;
-        u.richText(title_line);
+        ui.richText(title_line);
 
         if (view.world) |world| {
+            const player_col_x: i32 = @floor(view.player_world_pos[0]);
+            const player_col_y: i32 = @floor(view.player_world_pos[1]);
+            const biome_stale: bool = world.world_seed != state.last_biome_world_seed or
+                player_col_x != state.last_biome_xy[0] or
+                player_col_y != state.last_biome_xy[1];
+            if (biome_stale) {
+                state.last_biome_world_seed = world.world_seed;
+                state.last_biome_xy = .{ player_col_x, player_col_y };
+                state.last_biome_kind = world.terrain_generator.sampleColumn(player_col_x, player_col_y).biome.kind;
+            }
             var pos_buf: [144]u8 = undefined;
-            const col: terrain.ColumnSample = world.terrain_generator.sampleColumn(
-                @floor(view.player_world_pos[0]),
-                @floor(view.player_world_pos[1]),
-            );
             const pos_line: []const u8 = bufPrint(
                 &pos_buf,
                 "#9fb2c8XYZ ({d:.1}, {d:.1}, {d:.1}) | Biome: #78e09a{s}##",
@@ -1308,28 +1442,34 @@ fn drawInGameHud(
                     view.player_world_pos[0],
                     view.player_world_pos[1],
                     view.player_world_pos[2],
-                    @tagName(col.biome.kind),
+                    @tagName(state.last_biome_kind),
                 },
             ) catch "Ready";
-            u.richText(pos_line);
+            ui.richText(pos_line);
         }
         if (state.screen == .in_game and !view.pointer_locked and !state.chat_open) {
-            u.richText("#b8cbe0Click viewport to lock mouse | WASD + Space + LMB/RMB##");
+            ui.richText("#b8cbe0Click viewport to lock mouse | WASD + Space + LMB/RMB##");
         }
     }
 
     // 3. Bottom-center Vitals (Health, Energy, Oxygen) + 9-Slot Hotbar!
     const slot_size: f32 = 50.0;
-    const hotbar_w: f32 = slot_size * 9.0 + 8.0 * 8.0 + 28.0;
-    const hotbar_h: f32 = 124.0;
+    const hotbar_width: f32 = slot_size * 9.0 + 8.0 * 8.0 + 28.0;
+    const hotbar_height: f32 = 124.0;
     const hotbar_interactive: bool = state.screen == .in_game;
-    const cw: f32 = _f32(@max(u.ctx.canvas_w, 1));
-    const ch: f32 = _f32(@max(u.ctx.canvas_h, 1));
-    const hb_pos: Vec2 = z.ui_real.hudAnchorOrigin(cw, ch, .{ hotbar_w, hotbar_h }, .bottom_center, .{ 0, 14 });
-    u.setNextWindowPos(hb_pos, .{ .once = false });
-    u.setNextWindowSize(.{ hotbar_w, hotbar_h }, .{ .once = false });
+    const canvas_w: f32 = _f32(@max(ui.ctx.canvas_w, 1));
+    const canvas_h: f32 = _f32(@max(ui.ctx.canvas_h, 1));
+    const hotbar_pos: Vec2 = z.ui_real.hudAnchorOrigin(
+        canvas_w,
+        canvas_h,
+        .{ hotbar_width, hotbar_height },
+        .bottom_center,
+        .{ 0, 14 },
+    );
+    ui.setNextWindowPos(hotbar_pos, .{ .once = false });
+    ui.setNextWindowSize(.{ hotbar_width, hotbar_height }, .{ .once = false });
 
-    if (u.window("##hud_hotbar", .{
+    if (ui.window("##hud_hotbar", .{
         .flags = .{
             .no_title_bar = true,
             .no_resize = true,
@@ -1338,66 +1478,66 @@ fn drawInGameHud(
             .no_saved_settings = true,
             .no_inputs = !hotbar_interactive,
         },
-    })) |w| {
-        defer w.close();
+    })) |window| {
+        defer window.close();
 
         // Three smooth stat bars across the top of the hotbar frame.
-        const bar_w: f32 = (hotbar_w - 48.0) / 3.0;
-        var hp_buf: [32]u8 = undefined;
-        const hp_lbl: []const u8 = bufPrint(&hp_buf, "HP {d:.0}/{d:.0}", .{
+        const bar_width: f32 = (hotbar_width - 48.0) / 3.0;
+        var health_buf: [32]u8 = undefined;
+        const health_label: []const u8 = bufPrint(&health_buf, "HP {d:.0}/{d:.0}", .{
             state.player_health,
             state.player_max_health,
         }) catch "HP";
-        u.statBar("hud_hp", state.player_health, state.player_max_health, .{
-            .size = .{ bar_w, 18 },
+        ui.statBar("hud_hp", state.player_health, state.player_max_health, .{
+            .size = .{ bar_width, 18 },
             .fill_color = .{ .r = 212, .g = 58, .b = 64, .a = 255 },
             .segments = 10,
-            .label = hp_lbl,
+            .label = health_label,
         });
-        u.sameLine(.{});
-        var en_buf: [32]u8 = undefined;
-        const en_lbl: []const u8 = bufPrint(&en_buf, "EN {d:.0}", .{state.player_energy}) catch "EN";
-        u.statBar("hud_en", state.player_energy, state.player_max_energy, .{
-            .size = .{ bar_w, 18 },
+        ui.sameLine(.{});
+        var energy_buf: [32]u8 = undefined;
+        const energy_label: []const u8 = bufPrint(&energy_buf, "EN {d:.0}", .{state.player_energy}) catch "EN";
+        ui.statBar("hud_en", state.player_energy, state.player_max_energy, .{
+            .size = .{ bar_width, 18 },
             .fill_color = .{ .r = 224, .g = 166, .b = 54, .a = 255 },
             .segments = 5,
-            .label = en_lbl,
+            .label = energy_label,
         });
-        u.sameLine(.{});
-        var o2_buf: [32]u8 = undefined;
-        const o2_lbl: []const u8 = bufPrint(&o2_buf, "O2 {d:.0}%", .{state.player_oxygen}) catch "O2";
-        u.statBar("hud_o2", state.player_oxygen, state.player_max_oxygen, .{
-            .size = .{ bar_w, 18 },
+        ui.sameLine(.{});
+        var oxygen_buf: [32]u8 = undefined;
+        const oxygen_label: []const u8 = bufPrint(&oxygen_buf, "O2 {d:.0}%", .{state.player_oxygen}) catch "O2";
+        ui.statBar("hud_o2", state.player_oxygen, state.player_max_oxygen, .{
+            .size = .{ bar_width, 18 },
             .fill_color = .{ .r = 68, .g = 178, .b = 228, .a = 255 },
             .segments = 5,
-            .label = o2_lbl,
+            .label = oxygen_label,
         });
 
         // 9 hotbar slots bound directly to the active player's real `items.Inventory`.
-        const maybe_inv: ?*items.Inventory = activePlayerInventory(view);
-        const maybe_reg: ?*const items.ItemRegistry = view.items_reg;
-        var slot_idx: usize = 0;
-        while (slot_idx < 9) : (slot_idx += 1) {
-            if (slot_idx > 0) {
-                u.sameLine(.{});
+        const maybe_inventory: ?*items.Inventory = activePlayerInventory(view);
+        const maybe_item_reg: ?*const items.ItemRegistry = view.items_reg;
+        var slot_index: usize = 0;
+        while (slot_index < 9) : (slot_index += 1) {
+            if (slot_index > 0) {
+                ui.sameLine(.{});
             }
             var id_buf: [24]u8 = undefined;
-            const slot_id: []const u8 = bufPrint(&id_buf, "hb_{d}", .{slot_idx}) catch "hb";
+            const slot_id: []const u8 = bufPrint(&id_buf, "hb_{d}", .{slot_index}) catch "hb";
             var tip_buf: [96]u8 = undefined;
-            var vis: ItemVisual = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 }, .code = "" };
+            var visual: ItemVisual = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 0 }, .code = "" };
             var icon: BakedIconUv = .{};
             var count: u32 = 0;
             var durability: f32 = -1.0;
             var tooltip: []const u8 = "";
 
-            if (maybe_inv) |inv| {
-                if (maybe_reg) |reg| {
-                    if (slot_idx < inv.slots.len) {
-                        const stack: items.ItemStack = inv.slots[slot_idx];
-                        vis = visualForItemStack(stack, reg);
+            if (maybe_inventory) |inventory| {
+                if (maybe_item_reg) |item_registry| {
+                    if (slot_index < inventory.slots.len) {
+                        const stack: items.ItemStack = inventory.slots[slot_index];
+                        visual = visualForItemStack(stack, item_registry);
                         icon = bakedIconForStack(view, stack);
                         count = stack.count;
-                        tooltip = formatItemTooltip(stack, reg, &tip_buf);
+                        tooltip = formatItemTooltip(stack, item_registry, &tip_buf);
                         if (stack.payload == .procedural_tool) {
                             const tool: items.ProceduralTool = stack.payload.procedural_tool;
                             durability = _f32(tool.durability) / _f32(@max(tool.max_durability, 1));
@@ -1406,31 +1546,37 @@ fn drawInGameHud(
                 }
             }
 
-            const ev: ItemSlotEvent = u.itemSlot(slot_id, .{
+            const event: ItemSlotEvent = ui.itemSlot(slot_id, .{
                 .size = slot_size,
                 .tex_id = icon.tex_id,
                 .uv0 = icon.uv0,
                 .uv1 = icon.uv1,
-                .fallback_color = vis.color,
-                .fallback_label = if (icon.tex_id != 0) "" else vis.code,
+                .fallback_color = visual.color,
+                .fallback_label = if (icon.tex_id != 0) "" else visual.code,
                 .count = count,
                 .durability = durability,
-                .selected = slot_idx == state.selected_hotbar_slot,
+                .selected = slot_index == state.selected_hotbar_slot,
                 .tooltip = tooltip,
             });
-            if (ev.left_clicked) {
-                state.selected_hotbar_slot = slot_idx;
+            if (event.left_clicked) {
+                state.selected_hotbar_slot = slot_index;
             }
         }
     }
 
     // 4. Bottom-left chat log & interactive slash command bar.
-    const chat_w: f32 = 410.0;
-    const chat_h: f32 = if (state.chat_open) 210.0 else 155.0;
-    const chat_pos: Vec2 = z.ui_real.hudAnchorOrigin(cw, ch, .{ chat_w, chat_h }, .bottom_left, .{ 16, 150 });
-    u.setNextWindowPos(chat_pos, .{ .once = false });
-    u.setNextWindowSize(.{ chat_w, chat_h }, .{ .once = false });
-    if (u.window("##hud_chat", .{
+    const chat_width: f32 = 410.0;
+    const chat_height: f32 = if (state.chat_open) 210.0 else 155.0;
+    const chat_pos: Vec2 = z.ui_real.hudAnchorOrigin(
+        canvas_w,
+        canvas_h,
+        .{ chat_width, chat_height },
+        .bottom_left,
+        .{ 16, 150 },
+    );
+    ui.setNextWindowPos(chat_pos, .{ .once = false });
+    ui.setNextWindowSize(.{ chat_width, chat_height }, .{ .once = false });
+    if (ui.window("##hud_chat", .{
         .flags = .{
             .no_title_bar = true,
             .no_resize = true,
@@ -1439,21 +1585,23 @@ fn drawInGameHud(
             .no_saved_settings = true,
             .no_inputs = !state.chat_open,
         },
-    })) |w| {
-        defer w.close();
+    })) |window| {
+        defer window.close();
         const visible_start: usize = if (state.chat_count > 6) state.chat_count - 6 else 0;
-        var ci: usize = visible_start;
-        while (ci < state.chat_count) : (ci += 1) {
-            u.richTextWrapped(state.chat_lines[ci].slice(), chat_w - 28.0);
+        var line_index: usize = visible_start;
+        while (line_index < state.chat_count) : (line_index += 1) {
+            ui.richTextWrapped(state.chat_lines[line_index].slice(), chat_width - 28.0);
         }
         if (state.chat_open) {
-            u.separator();
-            _ = u.inputText("##chat_in", &state.chat_input_buf, &state.chat_input_len, .{
-                .width = chat_w - 96.0,
+            ui.separator();
+            const submitted_enter: bool = ui.inputText("##chat_in", &state.chat_input_buf, &state.chat_input_len, .{
+                .width = chat_width - 96.0,
                 .hint = "/seed, /stats, /time, /tp ...",
+                .enter_returns_true = true,
             });
-            u.sameLine(.{});
-            if (u.button("Send", .{ .size = .{ 64, 28 } })) {
+            ui.sameLine(.{});
+            const clicked_send: bool = ui.button("Send", .{ .size = .{ 64, 28 } });
+            if (submitted_enter or clicked_send) {
                 submitChatLine(state, view);
             }
         }
@@ -1461,12 +1609,18 @@ fn drawInGameHud(
 
     // 5. Top-right quick sandbox actions when in-game (inventory, sign, physics inspector, vitals).
     if (state.screen == .in_game) {
-        const qa_w: f32 = 212.0;
-        const qa_h: f32 = 184.0;
-        const qa_pos: Vec2 = z.ui_real.hudAnchorOrigin(cw, ch, .{ qa_w, qa_h }, .top_right, .{ 16, 14 });
-        u.setNextWindowPos(qa_pos, .{ .once = false });
-        u.setNextWindowSize(.{ qa_w, qa_h }, .{ .once = false });
-        if (u.window("##hud_actions", .{
+        const actions_width: f32 = 212.0;
+        const actions_height: f32 = 184.0;
+        const actions_pos: Vec2 = z.ui_real.hudAnchorOrigin(
+            canvas_w,
+            canvas_h,
+            .{ actions_width, actions_height },
+            .top_right,
+            .{ 16, 14 },
+        );
+        ui.setNextWindowPos(actions_pos, .{ .once = false });
+        ui.setNextWindowSize(.{ actions_width, actions_height }, .{ .once = false });
+        if (ui.window("##hud_actions", .{
             .flags = .{
                 .no_title_bar = true,
                 .no_resize = true,
@@ -1474,18 +1628,18 @@ fn drawInGameHud(
                 .no_scrollbar = true,
                 .no_saved_settings = true,
             },
-        })) |w| {
-            defer w.close();
-            if (u.button("Inventory [E]", .{ .size = .{ qa_w - 28.0, 28 } })) {
+        })) |window| {
+            defer window.close();
+            if (ui.button("Inventory [E]", .{ .size = .{ actions_width - 28.0, 28 } })) {
                 state.screen = .inventory;
             }
-            if (u.button("Physics [F9]", .{ .size = .{ qa_w - 28.0, 28 } })) {
+            if (ui.button("Physics [F9]", .{ .size = .{ actions_width - 28.0, 28 } })) {
                 state.show_f9_physics = !state.show_f9_physics;
             }
-            if (u.button("Edit Sign", .{ .size = .{ qa_w - 28.0, 28 } })) {
+            if (ui.button("Edit Sign", .{ .size = .{ actions_width - 28.0, 28 } })) {
                 state.screen = .sign_editor;
             }
-            if (u.button("Test Hit (-15 HP)", .{ .size = .{ qa_w - 28.0, 28 } })) {
+            if (ui.button("Test Hit (-15 HP)", .{ .size = .{ actions_width - 28.0, 28 } })) {
                 state.player_health = @max(5.0, state.player_health - 15.0);
                 state.pushToast("#ff8474Took 15 damage! Watch the golden damage trail.##", .{
                     .r = 228,
@@ -1494,148 +1648,175 @@ fn drawInGameHud(
                     .a = 255,
                 });
             }
-            if (u.button("Heal (+25 HP)", .{ .size = .{ qa_w - 28.0, 28 } })) {
+            if (ui.button("Heal (+25 HP)", .{ .size = .{ actions_width - 28.0, 28 } })) {
                 state.player_health = @min(state.player_max_health, state.player_health + 25.0);
             }
         }
     }
 }
 
+/// Render the centered Pause modal (Resume, Save World, Export `.cubyzsave`, Settings, Return to Title).
+/// Called by `renderUiFrame` when `state.screen == .pause`.
 fn drawPauseModal(
-    u: Ui,
+    ui: Ui,
     state: *UiState,
     view: LiveWorldView,
-    sw: f32,
-    sh: f32,
+    screen_width: f32,
+    screen_height: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_w: f32 = 360.0;
-    const panel_h: f32 = 324.0;
-    u.setNextWindowPos(.{ (sw - panel_w) * 0.5, (sh - panel_h) * 0.5 }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+    const panel_width: f32 = 360.0;
+    const panel_height: f32 = 324.0;
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (u.window("Paused", .{
+    if (ui.window("Paused", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
-        const bw: f32 = panel_w - 28.0;
-        if (u.button("Resume Game", .{ .size = .{ bw, 38 } })) {
+    })) |window| {
+        defer window.close();
+        const button_width: f32 = panel_width - 28.0;
+        if (ui.button("Resume Game", .{ .size = .{ button_width, 38 } })) {
             state.screen = .in_game;
         }
-        if (u.button("Save World (OPFS / .region)", .{ .size = .{ bw, 36 } })) {
+        if (ui.button("Save World (OPFS / .region)", .{ .size = .{ button_width, 36 } })) {
             action = .save_world;
         }
-        const save_origin: Vec2 = u.getCursorScreenPos();
-        if (u.button("Export .cubyzsave Archive", .{ .size = .{ bw, 36 } })) {
+        const save_origin: Vec2 = ui.getCursorScreenPos();
+        if (ui.button("Export .cubyzsave Archive", .{ .size = .{ button_width, 36 } })) {
             action = .export_world;
         }
         if (view.archive_bytes_ready > 0) {
-            z.userfile.setSaveRect(save_origin[0], save_origin[1], bw, 36.0);
+            z.userfile.setSaveRect(save_origin[0], save_origin[1], button_width, 36.0);
         }
-        if (u.button("Settings", .{ .size = .{ bw, 36 } })) {
+        if (ui.button("Settings", .{ .size = .{ button_width, 36 } })) {
             state.return_screen = .pause;
             state.screen = .settings;
         }
-        if (u.button("Return to Title Screen", .{ .size = .{ bw, 36 } })) {
+        if (ui.button("Return to Title Screen", .{ .size = .{ button_width, 36 } })) {
             action = .return_to_title;
         }
     }
     return action;
 }
 
+/// Draw one interactive inventory slot inside the Backpack & Hotbar modal, wiring up drag-and-drop
+/// (`swapOrMergeSlots`), shift-click quick move (`quickTransferSlot`), right-click half split
+/// (`splitSlotIntoEmpty`), and hotbar selection. Called in loops by `drawInventoryModal`.
 fn drawInteractiveInventorySlot(
-    u: Ui,
+    ui: Ui,
     state: *UiState,
     view: LiveWorldView,
-    inv: *items.Inventory,
-    item_reg: *const items.ItemRegistry,
-    slot_idx: usize,
+    inventory: *items.Inventory,
+    item_registry: *const items.ItemRegistry,
+    slot_index: usize,
     slot_px: f32,
     selected: bool,
 ) void {
-    if (slot_idx >= inv.slots.len) {
+    if (slot_index >= inventory.slots.len) {
         return;
     }
-    const stack: items.ItemStack = inv.slots[slot_idx];
-    const vis: ItemVisual = visualForItemStack(stack, item_reg);
+    const stack: items.ItemStack = inventory.slots[slot_index];
+    const visual: ItemVisual = visualForItemStack(stack, item_registry);
     const icon: BakedIconUv = bakedIconForStack(view, stack);
     var id_buf: [24]u8 = undefined;
-    const slot_id: []const u8 = bufPrint(&id_buf, "inv_{d}", .{slot_idx}) catch "inv";
+    const slot_id: []const u8 = bufPrint(&id_buf, "inv_{d}", .{slot_index}) catch "inv";
     var tip_buf: [96]u8 = undefined;
-    const tooltip: []const u8 = formatItemTooltip(stack, item_reg, &tip_buf);
+    const tooltip: []const u8 = formatItemTooltip(stack, item_registry, &tip_buf);
     var durability: f32 = -1.0;
     if (stack.payload == .procedural_tool) {
         const tool: items.ProceduralTool = stack.payload.procedural_tool;
         durability = _f32(tool.durability) / _f32(@max(tool.max_durability, 1));
     }
 
-    const ev: ItemSlotEvent = u.itemSlot(slot_id, .{
+    const event: ItemSlotEvent = ui.itemSlot(slot_id, .{
         .size = slot_px,
         .tex_id = icon.tex_id,
         .uv0 = icon.uv0,
         .uv1 = icon.uv1,
-        .fallback_color = vis.color,
-        .fallback_label = if (icon.tex_id != 0) "" else vis.code,
+        .fallback_color = visual.color,
+        .fallback_label = if (icon.tex_id != 0) "" else visual.code,
         .count = stack.count,
         .durability = durability,
         .selected = selected,
         .tooltip = tooltip,
-        .drag_source_id = if (!stack.isEmpty()) @intCast(slot_idx) else null,
+        .drag_source_id = if (!stack.isEmpty()) @intCast(slot_index) else null,
         .accept_drops = true,
     });
 
-    if (ev.dropped_from_id) |src_id| {
-        swapOrMergeSlots(inv, item_reg, @intCast(src_id), slot_idx);
-    } else if (ev.shift_clicked) {
-        _ = quickTransferSlot(inv, item_reg, slot_idx);
-    } else if (ev.right_clicked) {
-        _ = splitSlotIntoEmpty(inv, slot_idx);
-    } else if (ev.left_clicked and slot_idx < 9) {
-        state.selected_hotbar_slot = slot_idx;
+    if (event.dropped_from_id) |src_id| {
+        swapOrMergeSlots(inventory, item_registry, @intCast(src_id), slot_index);
+    } else if (event.shift_clicked) {
+        _ = quickTransferSlot(inventory, item_registry, slot_index);
+    } else if (event.right_clicked) {
+        _ = splitSlotIntoEmpty(inventory, slot_index);
+    } else if (event.left_clicked and slot_index < 9) {
+        state.selected_hotbar_slot = slot_index;
     }
 }
 
+/// Format a recipe's ingredients into a compact string like `"1x Coal + 1x Stick"` for button labels
+/// inside the Crafting Recipes tab of `drawInventoryModal`.
+fn formatRecipeIngredients(
+    recipe: items.Recipe,
+    item_registry: *const items.ItemRegistry,
+    out_buf: []u8,
+) []const u8 {
+    var written: usize = 0;
+    var ingredient_index: usize = 0;
+    while (ingredient_index < recipe.ingredient_count) : (ingredient_index += 1) {
+        const req: items.RecipeIngredient = recipe.ingredients[ingredient_index];
+        const sep: []const u8 = if (ingredient_index > 0) " + " else "";
+        const piece: []const u8 = bufPrint(
+            out_buf[written..],
+            "{s}{d}x {s}",
+            .{ sep, req.count, item_registry.specOf(req.item_id).display_name },
+        ) catch break;
+        written += piece.len;
+    }
+    return out_buf[0..written];
+}
+
+/// Render the Inventory & Crafting Workbench modal (36-slot backpack + hotbar grid on tab 0,
+/// one-click recipe crafting list on tab 1). Called by `renderUiFrame` when `state.screen == .inventory`.
 fn drawInventoryModal(
-    u: Ui,
+    ui: Ui,
     state: *UiState,
     view: LiveWorldView,
-    sw: f32,
-    sh: f32,
+    screen_width: f32,
+    screen_height: f32,
 ) void {
-    const maybe_inv: ?*items.Inventory = activePlayerInventory(view);
-    const maybe_reg: ?*const items.ItemRegistry = view.items_reg;
+    const maybe_inventory: ?*items.Inventory = activePlayerInventory(view);
+    const maybe_item_reg: ?*const items.ItemRegistry = view.items_reg;
     const maybe_recipes: ?*const items.RecipeBook = view.recipes;
-    if (maybe_inv == null or maybe_reg == null) {
+    if (maybe_inventory == null or maybe_item_reg == null) {
         return;
     }
-    const inv: *items.Inventory = maybe_inv.?;
-    const item_reg: *const items.ItemRegistry = maybe_reg.?;
+    const inventory: *items.Inventory = maybe_inventory.?;
+    const item_registry: *const items.ItemRegistry = maybe_item_reg.?;
 
-    const panel_w: f32 = @min(760.0, sw - 40.0);
-    const panel_h: f32 = @min(460.0, sh - 60.0);
-    u.setNextWindowPos(.{ (sw - panel_w) * 0.5, @max(24.0, (sh - panel_h) * 0.5 - 24.0) }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+    const panel_width: f32 = @min(760.0, screen_width - 40.0);
+    const panel_height: f32 = @min(460.0, screen_height - 60.0);
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, -24.0);
 
-    if (u.window("Inventory & Crafting Workbench", .{
+    if (ui.window("Inventory & Crafting Workbench", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
+    })) |window| {
+        defer window.close();
 
-        if (u.button("Backpack & Hotbar", .{ .size = .{ 180, 30 } })) {
+        if (ui.button("Backpack & Hotbar", .{ .size = .{ 180, 30 } })) {
             state.inventory_tab = 0;
         }
-        u.sameLine(.{});
-        if (u.button("Crafting Recipes", .{ .size = .{ 180, 30 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Crafting Recipes", .{ .size = .{ 180, 30 } })) {
             state.inventory_tab = 1;
         }
-        u.sameLine(.{});
-        if (u.button("Close [E]", .{ .size = .{ 110, 30 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Close [E]", .{ .size = .{ 110, 30 } })) {
             state.screen = .in_game;
         }
-        u.separator();
+        ui.separator();
 
         if (state.inventory_tab == 0) {
-            u.richText("#9fb2c8Drag & drop slots to swap | Right-click to split | Shift+click to quick-move##");
+            ui.richText("#9fb2c8Drag & drop slots to swap | Right-click to split | Shift+click to quick-move##");
 
             // Render 3 backpack rows (slots 9..35) then separator then hotbar row (slots 0..8).
             const slot_px: f32 = 52.0;
@@ -1644,136 +1825,156 @@ fn drawInventoryModal(
                 var col: usize = 0;
                 while (col < 9) : (col += 1) {
                     if (col > 0) {
-                        u.sameLine(.{});
+                        ui.sameLine(.{});
                     }
-                    const slot_idx: usize = 9 + row * 9 + col;
-                    drawInteractiveInventorySlot(u, state, view, inv, item_reg, slot_idx, slot_px, false);
+                    const slot_index: usize = 9 + row * 9 + col;
+                    drawInteractiveInventorySlot(ui, state, view, inventory, item_registry, slot_index, slot_px, false);
                 }
             }
-            u.separator();
-            var hcol: usize = 0;
-            while (hcol < 9) : (hcol += 1) {
-                if (hcol > 0) {
-                    u.sameLine(.{});
+            ui.separator();
+            var hotbar_col: usize = 0;
+            while (hotbar_col < 9) : (hotbar_col += 1) {
+                if (hotbar_col > 0) {
+                    ui.sameLine(.{});
                 }
                 drawInteractiveInventorySlot(
-                    u,
+                    ui,
                     state,
                     view,
-                    inv,
-                    item_reg,
-                    hcol,
+                    inventory,
+                    item_registry,
+                    hotbar_col,
                     slot_px,
-                    hcol == state.selected_hotbar_slot,
+                    hotbar_col == state.selected_hotbar_slot,
                 );
             }
-        } else if (maybe_recipes) |book| {
-            u.richText("#ffd264**Available Recipes**## (click to craft directly into your backpack):");
-            for (book.recipes.items, 0..) |recipe, r_idx| {
-                const craftable: bool = book.canCraft(r_idx, inv);
-                const out_name: []const u8 = switch (recipe.output.payload) {
-                    .base_item => |id| item_reg.specOf(id).display_name,
+        } else if (maybe_recipes) |recipe_book| {
+            ui.richText("#ffd264**Available Recipes**## (click to craft directly into your backpack):");
+            for (recipe_book.recipes.items, 0..) |recipe, recipe_index| {
+                const craftable: bool = recipe_book.canCraft(recipe_index, inventory);
+                const output_name: []const u8 = switch (recipe.output.payload) {
+                    .base_item => |item_id| item_registry.specOf(item_id).display_name,
                     else => "Item",
                 };
-                var btn_buf: [140]u8 = undefined;
-                const btn_label: []const u8 = bufPrint(
-                    &btn_buf,
-                    "Craft {s} x{d}  [{s}]##recipe_{d}",
-                    .{ out_name, recipe.output.count, if (craftable) "READY" else "NEED ITEMS", r_idx },
-                ) catch out_name;
+                var ingredient_buf: [96]u8 = undefined;
+                const ingredients_str: []const u8 = formatRecipeIngredients(recipe, item_registry, &ingredient_buf);
+                var button_buf: [192]u8 = undefined;
+                const button_label: []const u8 = bufPrint(
+                    &button_buf,
+                    "Craft {s} x{d} ({s})  [{s}]##recipe_{d}",
+                    .{
+                        output_name,
+                        recipe.output.count,
+                        ingredients_str,
+                        if (craftable) "READY" else "NEED ITEMS",
+                        recipe_index,
+                    },
+                ) catch output_name;
 
-                u.beginDisabled(!craftable);
-                if (u.button(btn_label, .{ .size = .{ panel_w - 36.0, 34 } })) {
-                    if (book.craftOnce(r_idx, item_reg, inv)) {
+                ui.beginDisabled(!craftable);
+                if (ui.button(button_label, .{ .size = .{ panel_width - 36.0, 34 } })) {
+                    if (recipe_book.craftOnce(recipe_index, item_registry, inventory)) {
                         var msg_buf: [96]u8 = undefined;
-                        const msg: []const u8 = bufPrint(
+                        const toast_msg: []const u8 = bufPrint(
                             &msg_buf,
                             "#78e09aCrafted## {s} x{d}!",
-                            .{ out_name, recipe.output.count },
+                            .{ output_name, recipe.output.count },
                         ) catch "Crafted!";
-                        state.pushToast(msg, .{ .r = 96, .g = 212, .b = 124, .a = 255 });
+                        state.pushToast(toast_msg, .{ .r = 96, .g = 212, .b = 124, .a = 255 });
                     }
                 }
-                u.endDisabled();
+                ui.endDisabled();
             }
         }
     }
 }
 
-fn drawSignEditorModal(u: Ui, state: *UiState, sw: f32, sh: f32) void {
-    const panel_w: f32 = 380.0;
-    const panel_h: f32 = 240.0;
-    u.setNextWindowPos(.{ (sw - panel_w) * 0.5, (sh - panel_h) * 0.5 }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
+/// Render the 4-line wooden sign editor modal; returns `.save_sign` so `ClientApp` persists the
+/// edited lines into `ServerWorld.block_entities`. Called by `renderUiFrame`.
+fn drawSignEditorModal(
+    ui: Ui,
+    state: *UiState,
+    screen_width: f32,
+    screen_height: f32,
+) UiAction {
+    var action: UiAction = .none;
+    const panel_width: f32 = 380.0;
+    const panel_height: f32 = 240.0;
+    positionCenteredModal(ui, panel_width, panel_height, screen_width, screen_height, 0.0);
 
-    if (u.window("Edit Sign Text", .{
+    if (ui.window("Edit Sign Text", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
+    })) |window| {
+        defer window.close();
         var row: usize = 0;
         while (row < 4) : (row += 1) {
-            var lbl_buf: [16]u8 = undefined;
-            const lbl: []const u8 = bufPrint(&lbl_buf, "Line {d}", .{row + 1}) catch "Line";
-            _ = u.inputText(lbl, &state.sign_lines[row], &state.sign_lens[row], .{});
+            var label_buf: [16]u8 = undefined;
+            const row_label: []const u8 = bufPrint(&label_buf, "Line {d}", .{row + 1}) catch "Line";
+            _ = ui.inputText(row_label, &state.sign_lines[row], &state.sign_lens[row], .{});
         }
-        if (u.button("Save Sign", .{ .size = .{ 140, 32 } })) {
-            state.pushToast("#ffd264Sign text updated.##", .{ .r = 236, .g = 190, .b = 76, .a = 255 });
+        if (ui.button("Save Sign", .{ .size = .{ 140, 32 } })) {
+            action = .save_sign;
+            state.pushToast("#ffd264Sign text saved to world.##", .{ .r = 236, .g = 190, .b = 76, .a = 255 });
             state.screen = .in_game;
         }
-        u.sameLine(.{});
-        if (u.button("Cancel", .{ .size = .{ 110, 32 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Cancel", .{ .size = .{ 110, 32 } })) {
             state.screen = .in_game;
         }
     }
+    return action;
 }
 
-fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
-    if (u.beginHudLayer("##f3_debug", .{
+/// Render the click-through F3 performance and engine telemetry overlay (FPS, GPU feature paths,
+/// visible chunk/face counts, arena fill, worker jobs, storage/audio/network status, origin, and
+/// targeted block). Toggled via F3 and drawn by `renderUiFrame` during gameplay.
+fn drawF3DebugHud(ui: Ui, state: *const UiState, view: LiveWorldView) void {
+    if (ui.beginHudLayer("##f3_debug", .{
         .anchor = .top_left,
         .offset = .{ 16, 112 },
         .size = .{ 560, 236 },
         .show_background = true,
-    })) |h| {
-        defer h.close();
-        u.richText("#7cd6ff**F3 Telemetry**## (pure-Zig zimr + zimrphysics)");
-        var l1: [128]u8 = undefined;
-        u.richText(bufPrint(&l1, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0} | FOV: {d:.0}", .{
+    })) |hud_layer| {
+        defer hud_layer.close();
+        ui.richText("#7cd6ff**F3 Telemetry**## (pure-Zig zimr + zimrphysics)");
+        var line1_buf: [128]u8 = undefined;
+        ui.richText(bufPrint(&line1_buf, "FPS: #78e09a{d:.1}## ({d:.2} ms) | RD: {d:.0} | FOV: {d:.0}", .{
             view.fps,
             view.frame_ms,
             state.settings.render_distance,
             state.settings.fov_degrees,
         }) catch "FPS");
-        var l2: [144]u8 = undefined;
-        u.richText(bufPrint(&l2, "GPU: water={s} bloom={s} indirect={s}", .{
+        var line2_buf: [144]u8 = undefined;
+        ui.richText(bufPrint(&line2_buf, "GPU: water={s} bloom={s} indirect={s}", .{
             if (view.using_dual_source) "dual-src" else "alpha",
             if (view.bloom_active) "rgba16f" else "off",
             if (view.using_gpu_indirect) "gpu-compute" else "cpu-twin",
         }) catch "GPU");
-        var l3: [144]u8 = undefined;
-        u.richText(bufPrint(&l3, "3D: visible={d}/{d} | opq={d} trans={d} | boxes={d}", .{
+        var line3_buf: [144]u8 = undefined;
+        ui.richText(bufPrint(&line3_buf, "3D: visible={d}/{d} | opq={d} trans={d} | boxes={d}", .{
             view.visible_chunks,
             view.resident_gpu_chunks,
             view.drawn_faces,
             view.transparent_faces,
             view.entity_boxes_drawn,
         }) catch "3D");
-        var l3b: [128]u8 = undefined;
-        u.richText(bufPrint(&l3b, "Arenas: opaque={d}/{d} | trans={d}", .{
+        var arena_buf: [128]u8 = undefined;
+        ui.richText(bufPrint(&arena_buf, "Arenas: opaque={d}/{d} | trans={d}", .{
             view.arena_used_faces,
             view.arena_capacity_faces,
             view.transparent_arena_used_faces,
         }) catch "Arenas");
-        var l3c: [160]u8 = undefined;
-        u.richText(bufPrint(&l3c, "C5: jobs={s}(act={d},done={d}) | save={s} | sfx={s} | net={s}", .{
+        var jobs_buf: [160]u8 = undefined;
+        ui.richText(bufPrint(&jobs_buf, "Runtime: jobs={s}(act={d},done={d}) | save={s} | sfx={s} | net={s}", .{
             if (view.workers_parallel) "parallel" else "inline",
             view.worker_jobs_active,
             view.worker_jobs_completed,
             view.storage_backend,
             if (view.audio_active) "on" else "off",
             view.remote_status,
-        }) catch "C5");
-        var l4: [128]u8 = undefined;
-        u.richText(bufPrint(&l4, "Origin: ({d}, {d}, {d}) | gnd={s} fly={s} eye_h2o={s}", .{
+        }) catch "Runtime");
+        var origin_buf: [128]u8 = undefined;
+        ui.richText(bufPrint(&origin_buf, "Origin: ({d}, {d}, {d}) | gnd={s} fly={s} eye_h2o={s}", .{
             view.floating_origin[0],
             view.floating_origin[1],
             view.floating_origin[2],
@@ -1781,18 +1982,18 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
             if (view.player_flying) "yes" else "no",
             if (view.eye_in_water) "yes" else "no",
         }) catch "Physics");
-        if (view.target_block) |tb| {
-            var l5: [96]u8 = undefined;
+        if (view.target_block) |target_block| {
+            var target_buf: [96]u8 = undefined;
             const target_line: []const u8 = bufPrint(
-                &l5,
+                &target_buf,
                 "Target block: #ffd264({d}, {d}, {d})##",
-                .{ tb[0], tb[1], tb[2] },
+                .{ target_block[0], target_block[1], target_block[2] },
             ) catch "Target";
-            u.richText(target_line);
+            ui.richText(target_line);
         }
         if (view.world) |world| {
-            var l6: [128]u8 = undefined;
-            u.richText(bufPrint(&l6, "World seed={d} tick={d} chunks={d} saved_reg={d}", .{
+            var world_buf: [128]u8 = undefined;
+            ui.richText(bufPrint(&world_buf, "World seed={d} tick={d} chunks={d} saved_reg={d}", .{
                 world.world_seed,
                 world.tick_count,
                 world.loaded_chunks.count(),
@@ -1802,137 +2003,157 @@ fn drawF3DebugHud(u: Ui, state: *const UiState, view: LiveWorldView) void {
     }
 }
 
-fn drawF8SkinInspector(u: Ui, state: *UiState) void {
-    u.setNextWindowPos(.{ 392, 14 }, .{ .once = true });
-    u.setNextWindowSize(.{ 250, 140 }, .{ .once = true });
-    if (u.window("F8 UI Skin Inspector", .{
+/// Render the small floating F8 UI skin inspector so you can compare the 9-slice pixel-art skin
+/// against flat presets on the fly. Toggled via F8 and drawn by `renderUiFrame`.
+fn drawF8SkinInspector(ui: Ui, state: *UiState) void {
+    // Place beside the 440 px top-left HUD banner (`x = 16..456`) so the two never overlap.
+    ui.setNextWindowPos(.{ 472, 14 }, .{ .once = true });
+    ui.setNextWindowSize(.{ 250, 140 }, .{ .once = true });
+    if (ui.window("F8 UI Skin Inspector", .{
         .flags = .{ .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
-        _ = u.checkbox("9-Slice Pixel Skin", &state.settings.use_9slice_skin);
-        if (u.button("Switch Preset", .{ .size = .{ 180, 30 } })) {
+    })) |window| {
+        defer window.close();
+        _ = ui.checkbox("9-Slice Pixel Skin", &state.settings.use_9slice_skin);
+        if (ui.button("Switch Preset", .{ .size = .{ 180, 30 } })) {
             state.settings.ui_preset = if (state.settings.ui_preset == .game_voxel) .game_dark else .game_voxel;
         }
-        u.richText("#ffd264Bold:**YES** ##*Italic*");
+        ui.richText("#ffd264Bold:**YES** ##*Italic*");
     }
 }
 
+/// Render the F9 `zimrphysics` live inspector (body counts, contacts, islands, constraints, step
+/// time sparkline, and buttons to spawn crates, collapsing arches, or explosions).
+/// Toggled via F9 and called by `renderUiFrame` during gameplay.
 fn drawF9PhysicsInspector(
-    u: Ui,
+    ui: Ui,
     view: LiveWorldView,
-    sw: f32,
+    screen_width: f32,
 ) UiAction {
     var action: UiAction = .none;
-    const panel_w: f32 = 348.0;
-    const panel_h: f32 = 326.0;
-    const x: f32 = @max(16.0, sw - panel_w - 16.0);
-    u.setNextWindowPos(.{ x, 208.0 }, .{ .once = false });
-    u.setNextWindowSize(.{ panel_w, panel_h }, .{ .once = false });
-    if (u.window("F9 zimrphysics Inspector", .{
+    const panel_width: f32 = 348.0;
+    const panel_height: f32 = 326.0;
+    const panel_x: f32 = @max(16.0, screen_width - panel_width - 16.0);
+    ui.setNextWindowPos(.{ panel_x, 208.0 }, .{ .once = false });
+    ui.setNextWindowSize(.{ panel_width, panel_height }, .{ .once = false });
+    if (ui.window("F9 zimrphysics Inspector", .{
         .flags = .{ .no_resize = true, .no_move = true, .no_saved_settings = true },
-    })) |w| {
-        defer w.close();
-        const t: physics.PhysicsDebugTelemetry = view.phys_telemetry;
+    })) |window| {
+        defer window.close();
+        const telemetry: physics.PhysicsDebugTelemetry = view.phys_telemetry;
 
-        var b1: [128]u8 = undefined;
-        u.richText(bufPrint(&b1, "Bodies: #78e09a{d}## dyn ({d} awake / {d} sleep) | {d} total", .{
-            t.dynamic_bodies,
-            t.awake_bodies,
-            t.sleeping_bodies,
-            t.total_bodies,
+        var bodies_buf: [128]u8 = undefined;
+        ui.richText(bufPrint(&bodies_buf, "Bodies: #78e09a{d}## dyn ({d} awake / {d} sleep) | {d} total", .{
+            telemetry.dynamic_bodies,
+            telemetry.awake_bodies,
+            telemetry.sleeping_bodies,
+            telemetry.total_bodies,
         }) catch "Bodies");
 
-        var b2: [128]u8 = undefined;
-        u.richText(bufPrint(&b2, "Contacts: #ffd264{d}## | Islands: {d} | Joints: {d} | Rails: {d}", .{
-            t.active_contacts,
-            t.island_count,
-            t.joint_constraints,
-            t.path_constraints,
+        var contacts_buf: [128]u8 = undefined;
+        ui.richText(bufPrint(&contacts_buf, "Contacts: #ffd264{d}## | Islands: {d} | Joints: {d} | Rails: {d}", .{
+            telemetry.active_contacts,
+            telemetry.island_count,
+            telemetry.joint_constraints,
+            telemetry.path_constraints,
         }) catch "Contacts");
 
-        var b3: [128]u8 = undefined;
-        u.richText(bufPrint(&b3, "Compounds: +{d} / -{d} removed | Rebases: {d}", .{
-            t.compound_shapes_created,
-            t.compound_shapes_removed,
-            t.rebase_count,
+        var compounds_buf: [128]u8 = undefined;
+        ui.richText(bufPrint(&compounds_buf, "Compounds: +{d} / -{d} removed | Rebases: {d}", .{
+            telemetry.compound_shapes_created,
+            telemetry.compound_shapes_removed,
+            telemetry.rebase_count,
         }) catch "Compounds");
 
-        var b4: [128]u8 = undefined;
-        u.richText(bufPrint(&b4, "Player: {d:.1} m/s | mu={d:.2} e={d:.2} | {s}", .{
-            t.player_speed_mps,
-            t.player_ground_friction,
-            t.player_ground_restitution,
+        var player_buf: [128]u8 = undefined;
+        ui.richText(bufPrint(&player_buf, "Player: {d:.1} m/s | mu={d:.2} e={d:.2} | {s}", .{
+            telemetry.player_speed_mps,
+            telemetry.player_ground_friction,
+            telemetry.player_ground_restitution,
             if (view.player_grounded) "GROUND" else if (view.player_in_water) "WATER" else "AIR",
         }) catch "Player");
 
-        if (view.targeted_entity_kind) |ek| {
-            var b5: [96]u8 = undefined;
-            u.richText(bufPrint(&b5, "BroadPhase Ray Hit: #7cd6ff{s}## (LMB kicks)", .{@tagName(ek)}) catch "Hit");
+        if (view.targeted_entity_kind) |entity_kind| {
+            var hit_buf: [96]u8 = undefined;
+            ui.richText(bufPrint(&hit_buf, "BroadPhase Ray Hit: #7cd6ff{s}## (LMB kicks)", .{
+                @tagName(entity_kind),
+            }) catch "Hit");
         }
 
-        var ov_buf: [64]u8 = undefined;
-        const ov: []const u8 = bufPrint(&ov_buf, "step {d:.2} ms (avg {d:.2} ms)", .{
-            t.last_step_ms,
-            t.avg_step_ms,
+        // Unroll circular `step_history_ms` chronologically from oldest to newest sample.
+        var ordered_history: [64]f32 = @splat(0.0);
+        const history_len: usize = ordered_history.len;
+        const cursor: usize = telemetry.step_history_cursor % history_len;
+        const tail_count: usize = history_len - cursor;
+        @memcpy(ordered_history[0..tail_count], telemetry.step_history_ms[cursor..history_len]);
+        @memcpy(ordered_history[tail_count..history_len], telemetry.step_history_ms[0..cursor]);
+
+        var overlay_buf: [64]u8 = undefined;
+        const overlay_label: []const u8 = bufPrint(&overlay_buf, "step {d:.2} ms (avg {d:.2} ms)", .{
+            telemetry.last_step_ms,
+            telemetry.avg_step_ms,
         }) catch "step";
-        u.plotLines("", &t.step_history_ms, .{
-            .overlay = ov,
+        ui.plotLines("", &ordered_history, .{
+            .overlay = overlay_label,
             .min = 0.0,
             .max = 2.5,
-            .width = panel_w - 28.0,
+            .width = panel_width - 28.0,
             .height = 64.0,
         });
 
-        u.separator();
-        u.richText("#ffd264**Rigid-Body Sandbox**## (hotkeys G / B / X):");
-        if (u.button("Throw Crate [G]", .{ .size = .{ 154, 30 } })) {
+        ui.separator();
+        ui.richText("#ffd264**Rigid-Body Sandbox**## (hotkeys G / B / X):");
+        if (ui.button("Throw Crate [G]", .{ .size = .{ 154, 30 } })) {
             action = .throw_crate;
         }
-        u.sameLine(.{});
-        if (u.button("Drop Arch [B]", .{ .size = .{ 154, 30 } })) {
+        ui.sameLine(.{});
+        if (ui.button("Drop Arch [B]", .{ .size = .{ 154, 30 } })) {
             action = .drop_compound;
         }
-        if (u.button("Radial Explosion Impulse [X]", .{ .size = .{ panel_w - 28.0, 30 } })) {
+        if (ui.button("Radial Explosion Impulse [X]", .{ .size = .{ panel_width - 28.0, 30 } })) {
             action = .trigger_explosion;
         }
     }
     return action;
 }
 
-fn drawLiveToasts(u: Ui, state: *const UiState) void {
+/// Collect all currently active toasts into a stack slice and hand them to `ui.toastStack` at the
+/// bottom-right corner. Called at the very end of `renderUiFrame` so toasts float above modals.
+fn drawLiveToasts(ui: Ui, state: *const UiState) void {
     var active_entries: [6]ToastEntry = undefined;
-    var count: usize = 0;
+    var active_count: usize = 0;
     for (&state.toasts) |*slot| {
         if (!slot.active) {
             continue;
         }
-        active_entries[count] = .{
+        active_entries[active_count] = .{
             .text = slot.buf[0..slot.len],
             .age_sec = slot.age_sec,
             .duration_sec = slot.duration_sec,
             .accent = slot.accent,
         };
-        count += 1;
+        active_count += 1;
     }
-    if (count > 0) {
-        u.toastStack(active_entries[0..count], .bottom_right, .{ 18, 18 });
+    if (active_count > 0) {
+        ui.toastStack(active_entries[0..active_count], .bottom_right, .{ 18, 18 });
     }
 }
 
-/// Master per-frame UI driver. Applies theme, processes hotkeys, renders active screen/HUD, and
-/// returns any high-level lifecycle action requested by the player.
+/// Top-level per-frame UI entry point called once per frame by `ClientApp.updateFrame` (`cubyz.zig`).
+/// Applies the active theme/skin, processes global hotkeys, draws whichever screen/modals/inspectors
+/// are open, hides browser file-picker/save overlays when their screens are closed, and returns any
+/// `UiAction` the player clicked so `cubyz.zig` can carry it out cleanly.
 pub fn renderUiFrame(
-    f: *z.Frame,
-    u: Ui,
+    frame: *z.Frame,
+    ui: Ui,
     state: *UiState,
     atlas: *const UiSkinAtlas,
     view: LiveWorldView,
 ) UiAction {
-    applyTheme(u, state, atlas);
-    handleShortcuts(f, u, state);
+    applyTheme(ui, state, atlas);
+    handleShortcuts(frame, ui, state);
 
-    const sw: f32 = @max(f.window.widthf(), 320.0);
-    const sh: f32 = @max(f.window.heightf(), 240.0);
+    const screen_width: f32 = @max(frame.window.widthf(), 320.0);
+    const screen_height: f32 = @max(frame.window.heightf(), 240.0);
     var action: UiAction = .none;
 
     if (state.screen != .worlds) {
@@ -1943,38 +2164,38 @@ pub fn renderUiFrame(
     }
 
     switch (state.screen) {
-        .title => action = drawTitleScreen(u, state, view, sw, sh),
-        .worlds => action = drawWorldsScreen(u, state, sw, sh),
-        .multiplayer => action = drawMultiplayerScreen(u, state, view, sw, sh),
-        .settings => drawSettingsScreen(u, state, sw, sh),
-        .in_game => drawInGameHud(u, state, view, sw, sh),
+        .title => action = drawTitleScreen(ui, state, view, screen_width, screen_height),
+        .worlds => action = drawWorldsScreen(ui, state, screen_width, screen_height),
+        .multiplayer => action = drawMultiplayerScreen(ui, state, view, screen_width, screen_height),
+        .settings => drawSettingsScreen(ui, state, screen_width, screen_height),
+        .in_game => drawInGameHud(ui, state, view, screen_width, screen_height),
         .pause => {
-            drawInGameHud(u, state, view, sw, sh);
-            action = drawPauseModal(u, state, view, sw, sh);
+            drawInGameHud(ui, state, view, screen_width, screen_height);
+            action = drawPauseModal(ui, state, view, screen_width, screen_height);
         },
         .inventory => {
-            drawInGameHud(u, state, view, sw, sh);
-            drawInventoryModal(u, state, view, sw, sh);
+            drawInGameHud(ui, state, view, screen_width, screen_height);
+            drawInventoryModal(ui, state, view, screen_width, screen_height);
         },
         .sign_editor => {
-            drawInGameHud(u, state, view, sw, sh);
-            drawSignEditorModal(u, state, sw, sh);
+            drawInGameHud(ui, state, view, screen_width, screen_height);
+            action = drawSignEditorModal(ui, state, screen_width, screen_height);
         },
     }
 
     if (state.show_f3_debug and state.screen == .in_game) {
-        drawF3DebugHud(u, state, view);
+        drawF3DebugHud(ui, state, view);
     }
     if (state.show_f8_skin_inspector) {
-        drawF8SkinInspector(u, state);
+        drawF8SkinInspector(ui, state);
     }
     if (state.show_f9_physics and state.screen == .in_game) {
-        const phys_action: UiAction = drawF9PhysicsInspector(u, view, sw);
+        const phys_action: UiAction = drawF9PhysicsInspector(ui, view, screen_width);
         if (action == .none) {
             action = phys_action;
         }
     }
-    drawLiveToasts(u, state);
+    drawLiveToasts(ui, state);
 
     return action;
 }

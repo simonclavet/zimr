@@ -1,0 +1,468 @@
+// src/tests/zimrphysics_contact_test.zig - the contacts of solids with flat faces, and of round ones against them:
+// convex hulls, cylinders, tapered capsules, and spheres and capsules on hulls, triangles and planes.
+//
+// All of these go through one search, for the closest points (GJK) or for the shortest way out (EPA). Until December
+// 2026 it was wrong in many poses. Contacts were missed, because it stopped at the first direction that parts the
+// solids. The way out was up to metres too long, because the faces of its polytope were wound at random. Contacts were
+// not a number, because it could start flat. And a drum on its side touched one length beyond its end.
+//
+// The poses of the first test overlap by construction (one point is inside both solids), so a contact has to be there.
+// How far a solid reaches along a direction is worked out by this file's own `reach`, which shares nothing with the
+// engine.
+
+const std = @import("std");
+const zimrphysics = @import("../zimrphysics.zig");
+const zm = @import("zm");
+const _f32 = zm._f32;
+
+const Allocator = std.mem.Allocator;
+const Random = std.Random;
+const Vec = zm.Vec;
+const Quat = zm.Quat;
+const vec = zm.vec;
+const splat = zm.splat;
+const dot3 = zm.dot3;
+const length3 = zm.length3;
+const normalize3 = zm.normalize3;
+const rotate = zm.rotate;
+const conjugate = zm.conjugate;
+const vec_zero = zm.vec_zero;
+const max = zm.max;
+const pi = zm.pi;
+const tau = zm.tau;
+const expect = std.testing.expect;
+const testing_allocator = std.testing.allocator;
+
+const World = zimrphysics.World;
+const Shape = zimrphysics.Shape;
+const ShapeId = zimrphysics.ShapeId;
+const Manifold = zimrphysics.Manifold;
+
+/// What the search may be off by: it promises 0.1 mm, and the rounding of its numbers comes on top.
+const millimetre: f32 = 0.001;
+
+const Pose = struct { pos: Vec, rot: Quat };
+
+/// How far a solid reaches along `dir` (length 1) from its centre. `sharp`: with the edges of boxes and cylinders as
+/// they are drawn; the search sees them rounded by their convex radius.
+fn reach(shape: *const Shape, rot: Quat, dir: Vec, sharp: bool) f32 {
+    const d: Vec = rotate(conjugate(rot), dir);
+    switch (shape.*) {
+        .sphere => |s| return s.radius,
+        .box => |b| {
+            const rounding: f32 = if (sharp) 0.0 else b.convex_radius;
+            return dot3(b.half_extent - splat(rounding), @abs(d)) + rounding;
+        },
+        .capsule => |c| return c.half_height * @abs(d[1]) + c.radius,
+        .cylinder => |c| {
+            const rounding: f32 = if (sharp) 0.0 else c.convex_radius;
+            const level: f32 = @sqrt(d[0] * d[0] + d[2] * d[2]);
+            return (c.half_height - rounding) * @abs(d[1]) + (c.radius - rounding) * level + rounding;
+        },
+        .tapered_capsule => |c| {
+            return @max(c.half_height * d[1] + c.top_radius, -c.half_height * d[1] + c.bottom_radius);
+        },
+        .convex_hull => |h| {
+            var farthest: f32 = -zm.floatMax(f32);
+            for (h.points) |point| {
+                farthest = @max(farthest, dot3(point, d));
+            }
+            return farthest;
+        },
+        else => unreachable, // not a solid of this test
+    }
+}
+
+/// How far along `d` (length 1) from its middle a cylinder that stands on Y goes on.
+fn insideDrum(d: Vec, radius: f32, half_height: f32) f32 {
+    const level: f32 = @sqrt(d[0] * d[0] + d[2] * d[2]);
+    return @min(radius / @max(level, 1.0e-6), half_height / @max(@abs(d[1]), 1.0e-6));
+}
+
+/// How far along `dir` (length 1) from its middle a solid certainly goes on.
+fn insideAlong(shape: *const Shape, rot: Quat, dir: Vec) f32 {
+    const d: Vec = rotate(conjugate(rot), dir);
+    switch (shape.*) {
+        .sphere => |s| return s.radius,
+        .box => |b| {
+            const walls: Vec = b.half_extent / max(@abs(d), splat(1.0e-6));
+            return @min(walls[0], walls[1], walls[2]) - b.convex_radius;
+        },
+        .capsule => |c| return @max(c.radius, insideDrum(d, c.radius, c.half_height)),
+        .cylinder => |c| return insideDrum(d, c.radius, c.half_height) - c.convex_radius,
+        .tapered_capsule => |c| return 0.45 * (c.top_radius + c.bottom_radius),
+        .convex_hull => |h| {
+            var least: f32 = zm.floatMax(f32);
+            for (h.faces) |face| {
+                const share: f32 = dot3(face.normal, d);
+                if (share > 1.0e-6) {
+                    least = @min(least, dot3(face.normal, h.points[h.face_vertices[face.first_vertex]]) / share);
+                }
+            }
+            return least;
+        },
+        else => unreachable, // not a solid of this test
+    }
+}
+
+/// Directions spread evenly over the sphere.
+fn spreadDirection(index: usize, count: usize) Vec {
+    const height: f32 = 1.0 - 2.0 * (_f32(index) + 0.5) / _f32(count);
+    const level: f32 = @sqrt(1.0 - height * height);
+    const golden_angle: f32 = 2.39996323;
+    const turn: f32 = golden_angle * _f32(index);
+    return vec(level * @cos(turn), height, level * @sin(turn));
+}
+
+fn randomDirection(random: Random) Vec {
+    return normalize3(vec(random.floatNorm(f32), random.floatNorm(f32), random.floatNorm(f32) + 1.0e-6));
+}
+
+fn randomRotation(random: Random) Quat {
+    return zm.quatFromAxisAngle(randomDirection(random), tau * random.float(f32));
+}
+
+/// Keeps the manifold of every pair of bodies that touches, by the lower of the two bodies' numbers.
+const Recorder = struct {
+    const Record = struct { manifold: Manifold, a: zimrphysics.BodyIndex };
+
+    found: []?Record, // a place for every number, from 0
+
+    fn onContact(
+        context: ?*anyopaque,
+        _: *const World,
+        a: zimrphysics.BodyIndex,
+        b: zimrphysics.BodyIndex,
+        _: u32,
+        manifold: *const Manifold,
+        _: *zimrphysics.ContactSettings,
+    ) void {
+        const self: *Recorder = @ptrCast(@alignCast(context.?));
+        self.found[@min(a, b)] = .{ .manifold = manifold.*, .a = a };
+    }
+};
+
+/// The solids that the tests put together.
+const Solids = struct {
+    pyramid: ShapeId,
+    wedge: ShapeId,
+    slab: ShapeId,
+    drum: ShapeId,
+    cone: ShapeId,
+    box: ShapeId,
+    capsule: ShapeId,
+    ball: ShapeId,
+
+    fn init(gpa: Allocator, world: *World) !Solids {
+        return .{
+            .pyramid = try world.shapes.addConvexHull(gpa, &.{
+                vec(-0.45, 0, -0.45), vec(0.45, 0, -0.45), vec(0.45, 0, 0.45), vec(-0.45, 0, 0.45), vec(0, 0.75, 0),
+            }),
+            .wedge = try world.shapes.addConvexHull(gpa, &.{
+                vec(-0.35, 0, 0.5), vec(-0.35, 0, -0.5), vec(-0.35, 0.55, -0.5),
+                vec(0.35, 0, 0.5),  vec(0.35, 0, -0.5),  vec(0.35, 0.55, -0.5),
+            }),
+            .slab = try world.shapes.addConvexHull(gpa, &.{
+                vec(-2, -0.5, -2), vec(2, -0.5, -2), vec(2, -0.5, 2), vec(-2, -0.5, 2),
+                vec(-2, 0.5, -2),  vec(2, 0.5, -2),  vec(2, 0.5, 2),  vec(-2, 0.5, 2),
+            }),
+            .drum = try world.shapes.add(gpa, .{
+                .cylinder = .{ .half_height = 0.375, .radius = 0.3, .convex_radius = 0.02 },
+            }),
+            .cone = try world.shapes.add(gpa, .{
+                .tapered_capsule = .{ .half_height = 0.3, .top_radius = 0.1, .bottom_radius = 0.25 },
+            }),
+            .box = try world.shapes.add(gpa, .{
+                .box = .{ .half_extent = vec(0.4, 0.2, 0.3), .convex_radius = 0.02 },
+            }),
+            .capsule = try world.shapes.add(gpa, .{ .capsule = .{ .half_height = 0.35, .radius = 0.2 } }),
+            .ball = try world.shapes.add(gpa, .{ .sphere = .{ .radius = 0.3 } }),
+        };
+    }
+};
+
+/// Check one contact against `reach`: it has a direction, no other direction parts the two sooner, its deepest point is
+/// as deep as they overlap along it, and its points are on the two solids.
+fn expectRightContact(
+    shape_a: *const Shape,
+    a: Pose,
+    shape_b: *const Shape,
+    b: Pose,
+    m: *const Manifold,
+) !void {
+    const n: Vec = m.normal;
+    try expect(@abs(length3(n) - 1.0) < 1.0e-3); // false for a number that is none
+    const between: Vec = b.pos - a.pos;
+
+    const wayOut = struct {
+        fn along(
+            sa: *const Shape,
+            ra: Quat,
+            sb: *const Shape,
+            rb: Quat,
+            apart: Vec,
+            dir: Vec,
+            sharp: bool,
+        ) f32 {
+            return reach(sa, ra, dir, sharp) + reach(sb, rb, -dir, sharp) - dot3(apart, dir);
+        }
+    }.along;
+    const way_out: f32 = wayOut(shape_a, a.rot, shape_b, b.rot, between, n, false);
+    const sharp_way_out: f32 = wayOut(shape_a, a.rot, shape_b, b.rot, between, n, true);
+
+    var deepest: f32 = -zm.floatMax(f32);
+    for (m.points[0..m.count]) |point| {
+        deepest = @max(deepest, dot3(point.point_on_a - point.point_on_b, n));
+    }
+    // From a hair under the rounded solids' overlap to a hair over that of the sharp ones.
+    try expect(deepest > way_out - 1.5 * millimetre);
+    try expect(deepest < sharp_way_out + 1.5 * millimetre);
+
+    const spread_count: usize = 200;
+    const near_count: usize = 40;
+    for (0..spread_count + near_count) |index| {
+        // Everywhere, and then close around the contact's own direction.
+        const dir: Vec = if (index < spread_count)
+            spreadDirection(index, spread_count)
+        else
+            normalize3(n + spreadDirection(index - spread_count, near_count) * splat(0.05));
+        try expect(wayOut(shape_a, a.rot, shape_b, b.rot, between, dir, false) > way_out - millimetre);
+        for (m.points[0..m.count]) |point| {
+            const beyond_a: f32 = dot3(point.point_on_a - a.pos, dir) - reach(shape_a, a.rot, dir, true);
+            const beyond_b: f32 = dot3(point.point_on_b - b.pos, dir) - reach(shape_b, b.rot, dir, true);
+            try expect(beyond_a < 2.0 * millimetre);
+            try expect(beyond_b < 2.0 * millimetre);
+        }
+    }
+}
+
+test "contacts of hulls, cylinders and cones: there, the shortest way out, and on the solids" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 4096);
+    defer world.deinit(gpa);
+    const solids: Solids = try .init(gpa, &world);
+
+    const pairs = [_][2]ShapeId{
+        .{ solids.pyramid, solids.pyramid }, .{ solids.pyramid, solids.wedge }, .{ solids.pyramid, solids.drum },
+        .{ solids.pyramid, solids.box },     .{ solids.pyramid, solids.ball },  .{ solids.wedge, solids.capsule },
+        .{ solids.wedge, solids.drum },      .{ solids.wedge, solids.cone },    .{ solids.drum, solids.drum },
+        .{ solids.drum, solids.box },        .{ solids.drum, solids.ball },     .{ solids.drum, solids.capsule },
+        .{ solids.cone, solids.box },        .{ solids.capsule, solids.ball },
+    };
+    const poses_per_pair: usize = 60;
+    const count: usize = pairs.len * poses_per_pair;
+    const found: []?Recorder.Record = try gpa.alloc(?Recorder.Record, world.bodies.data.len);
+    defer gpa.free(found);
+    @memset(found, null);
+    const poses: []Pose = try gpa.alloc(Pose, 2 * count);
+    defer gpa.free(poses);
+    const first_bodies: []zimrphysics.BodyIndex = try gpa.alloc(zimrphysics.BodyIndex, count); // of each pair
+    defer gpa.free(first_bodies);
+    var recorder: Recorder = .{ .found = found };
+    world.contact_listener = .{ .context = &recorder, .on_contact_added = Recorder.onContact };
+
+    // Every pose is a pair of bodies of its own, 4 m from the next.
+    var rng: Random.DefaultPrng = .init(12);
+    const random: Random = rng.random();
+    for (0..count) |index| {
+        const shape_ids: [2]ShapeId = pairs[index / poses_per_pair];
+        const shape_a: *const Shape = world.shapes.get(shape_ids[0]);
+        const shape_b: *const Shape = world.shapes.get(shape_ids[1]);
+        const home: Vec = vec(4.0 * _f32(index % 40) - 80.0, 0.0, 4.0 * _f32(index / 40) - 40.0);
+        const a: Pose = .{ .pos = home, .rot = randomRotation(random) };
+        const rot_b: Quat = randomRotation(random);
+        // The middle of each solid is inside of it, so B's middle put up to as far out as the two reach towards each
+        // other along one line keeps them in contact, from just touching to one in the other.
+        const dir: Vec = randomDirection(random);
+        const inside_a: Vec = dir * splat(insideAlong(shape_a, a.rot, dir) * (0.6 + 0.38 * random.float(f32)));
+        const inside_b: Vec = -dir * splat(insideAlong(shape_b, rot_b, -dir) * (0.6 + 0.38 * random.float(f32)));
+        const b: Pose = .{ .pos = home + inside_a - inside_b, .rot = rot_b };
+
+        const first: zimrphysics.BodyHandle = try world.createBody(.{
+            .shape = shape_ids[0],
+            .position = a.pos,
+            .rotation = a.rot,
+            .motion_type = .static,
+        });
+        first_bodies[index] = first.index();
+        _ = try world.createBody(.{ .shape = shape_ids[1], .position = b.pos, .rotation = b.rot });
+        poses[2 * index] = a;
+        poses[2 * index + 1] = b;
+    }
+    // The contacts are made before anything moves.
+    try zimrphysics.step(&world, 1.0 / 60.0);
+
+    for (0..count) |index| {
+        const record: Recorder.Record = found[first_bodies[index]] orelse {
+            std.log.err("pair {d}: solids that overlap have no contact", .{index / poses_per_pair});
+            return error.ContactMissing;
+        };
+        // Which of the two is the contact's A is the engine's choice.
+        const shape_ids: [2]ShapeId = pairs[index / poses_per_pair];
+        const side_a: usize = if (record.a == first_bodies[index]) 0 else 1;
+        const side_b: usize = 1 - side_a;
+        const shape_a: *const Shape = world.shapes.get(shape_ids[side_a]);
+        const shape_b: *const Shape = world.shapes.get(shape_ids[side_b]);
+        const a: Pose = poses[2 * index + side_a];
+        const b: Pose = poses[2 * index + side_b];
+        expectRightContact(shape_a, a, shape_b, b, &record.manifold) catch |err| {
+            std.log.err("pair {d}, pose {d}: a wrong contact", .{ index / poses_per_pair, index });
+            return err;
+        };
+    }
+}
+
+test "sweeps of hulls, cylinders and cones: they stop where they meet a wide slab" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 16);
+    defer world.deinit(gpa);
+    const solids: Solids = try .init(gpa, &world);
+    const top: f32 = 0.5; // of the slab, which goes 2 m each way
+    _ = try world.createBody(.{ .shape = solids.slab, .position = vec_zero, .motion_type = .static });
+
+    const movers = [_]ShapeId{
+        solids.pyramid, solids.wedge, solids.drum,    solids.cone,
+        solids.box,     solids.ball,  solids.capsule,
+    };
+    var rng: Random.DefaultPrng = .init(7);
+    const random: Random = rng.random();
+    for (movers) |mover| {
+        const shape: *const Shape = world.shapes.get(mover);
+        for (0..100) |_| {
+            const rot: Quat = randomRotation(random);
+            const start: Vec = vec(random.float(f32) - 0.5, 3.0, random.float(f32) - 0.5);
+            const direction: Vec = normalize3(vec(random.float(f32) - 0.5, -1.0, random.float(f32) - 0.5));
+            const distance: f32 = 6.0;
+            const hit: zimrphysics.ShapeCastHit = (try zimrphysics.castShapeClosest(
+                &world,
+                gpa,
+                shape,
+                start,
+                rot,
+                direction,
+                distance,
+                .{},
+            )) orelse return error.HitMissing;
+            const lowest: f32 = start[1] + direction[1] * distance * hit.fraction -
+                reach(shape, rot, vec(0, -1, 0), false);
+            // It may stop anywhere within the slop that solids rest at.
+            try expect(lowest > top - millimetre);
+            try expect(lowest < top + world.settings.penetration_slop + millimetre);
+            try expect(hit.normal[1] > 0.9999);
+        }
+    }
+}
+
+test "a ball that has sunk to its middle into a ground of triangles comes up" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 16);
+    defer world.deinit(gpa);
+    const ground: ShapeId = try world.shapes.addMesh(
+        gpa,
+        &.{ vec(-5, 0, -5), vec(-5, 0, 5), vec(5, 0, 5), vec(5, 0, -5) },
+        &.{ .{ 0, 1, 2 }, .{ 0, 2, 3 } }, // counter-clockwise seen from above
+    );
+    const solids: Solids = try .init(gpa, &world);
+    _ = try world.createBody(.{ .shape = ground, .position = vec_zero, .motion_type = .static });
+    const ball: zimrphysics.BodyHandle = try world.createBody(.{ .shape = solids.ball, .position = vec(1, 0, -2) });
+    for (0..120) |_| {
+        try zimrphysics.step(&world, 1.0 / 60.0);
+    }
+    const height: f32 = world.bodies.data[ball.index()].com_pos[1];
+    try expect(@abs(height - 0.3) < 0.03);
+}
+
+test "a capsule that leans on a plane or on a slab touches with its lowest point" {
+    const gpa: Allocator = testing_allocator;
+    for ([_]bool{ true, false }) |is_plane| {
+        for (0..19) |step_index| {
+            const lean: f32 = _f32(step_index) * 5.0 * pi / 180.0;
+            const rot: Quat = zm.quatFromAxisAngle(vec(0, 0, 1), lean);
+            var world: World = try .init(gpa, 8);
+            defer world.deinit(gpa);
+            const solids: Solids = try .init(gpa, &world);
+            const top: f32 = if (is_plane) 0.0 else 0.5;
+            const under: zimrphysics.BodyHandle = try world.createBody(.{
+                .shape = if (is_plane) try world.shapes.addPlane(gpa, vec(0, 1, 0), 0.0, 50.0) else solids.slab,
+                .position = vec_zero,
+                .motion_type = .static,
+            });
+            // Its lowest point is 5 mm deep.
+            const below: f32 = reach(world.shapes.get(solids.capsule), rot, vec(0, -1, 0), false);
+            _ = try world.createBody(.{
+                .shape = solids.capsule,
+                .position = vec(0, top + below - 0.005, 0),
+                .rotation = rot,
+            });
+            var found: [8]?Recorder.Record = @splat(null);
+            var recorder: Recorder = .{ .found = &found };
+            world.contact_listener = .{ .context = &recorder, .on_contact_added = Recorder.onContact };
+            try zimrphysics.step(&world, 1.0 / 60.0);
+
+            const manifold: Manifold = (found[under.index()] orelse return error.ContactMissing).manifold;
+            var deepest: f32 = -zm.floatMax(f32);
+            for (manifold.points[0..manifold.count]) |point| {
+                deepest = @max(deepest, dot3(point.point_on_a - point.point_on_b, manifold.normal));
+            }
+            try expect(@abs(deepest - 0.005) < 1.5 * millimetre);
+        }
+    }
+}
+
+test "a stirred bowl of hulls, cylinders and cones: every number stays a number" {
+    const gpa: Allocator = testing_allocator;
+    var world: World = try .init(gpa, 64);
+    defer world.deinit(gpa);
+    const solids: Solids = try .init(gpa, &world);
+
+    // A square bowl 3 m wide, and a blade across it that gives way to nothing: it wedges the solids into each other and
+    // into the corners. The search used to answer "not a number" here in less than a second.
+    const wall: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.8, 2.0, 0.15), .convex_radius = 0.02 },
+    });
+    for (0..4) |side| {
+        const turn: f32 = _f32(side) * 0.5 * pi;
+        _ = try world.createBody(.{
+            .shape = wall,
+            .position = vec(1.65 * @sin(turn), 2.5, 1.65 * @cos(turn)),
+            .rotation = zm.quatFromAxisAngle(vec(0, 1, 0), turn),
+            .motion_type = .static,
+        });
+    }
+    _ = try world.createBody(.{ .shape = solids.slab, .position = vec_zero, .motion_type = .static });
+    const blade_shape: ShapeId = try world.shapes.add(gpa, .{
+        .box = .{ .half_extent = vec(1.3, 0.25, 0.1), .convex_radius = 0.02 },
+    });
+    const blade: zimrphysics.BodyHandle = try world.createBody(.{
+        .shape = blade_shape,
+        .position = vec(0, 0.8, 0),
+        .motion_type = .kinematic,
+    });
+    try world.setAngularVelocity(gpa, blade, vec(0, 2, 0));
+
+    const kinds = [_]ShapeId{ solids.pyramid, solids.cone, solids.drum, solids.wedge };
+    var rng: Random.DefaultPrng = .init(3);
+    const random: Random = rng.random();
+    var bodies: [20]zimrphysics.BodyHandle = undefined;
+    for (&bodies, 0..) |*body, index| {
+        const corner: Vec = vec(
+            if (index % 2 == 0) -0.7 else 0.7,
+            1.5 + 0.9 * _f32(index / 4),
+            if (index % 4 < 2) -0.7 else 0.7,
+        );
+        body.* = try world.createBody(.{
+            .shape = kinds[(index + index / 4) % kinds.len],
+            .position = corner,
+            .rotation = randomRotation(random),
+        });
+    }
+    for (0..240) |_| {
+        try zimrphysics.step(&world, 1.0 / 60.0);
+        for (bodies) |body| {
+            const at: Vec = zimrphysics.getPosition(&world, body);
+            const velocity: Vec = world.getLinearVelocity(body.index());
+            try expect(length3(at) < 1000.0); // false for a number that is none
+            try expect(length3(velocity) < 1000.0);
+        }
+    }
+}

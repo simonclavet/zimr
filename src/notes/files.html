@@ -10,7 +10,7 @@
 <p class="faint"><a href="readme.html">&#8592; zimr</a></p>
 <h1>zimr file atlas</h1>
 <p><em>Generated 2026-12-22 by <code>zig build files-md</code> (tools/gen_files_md.zig) — regenerate after structural changes; counts/deps are computed, descriptions come from <code>//!</code> headers (preferred) or tools/file_descriptions.zig.</em></p>
-<p><strong>1034 .zig files, 999,953 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
+<p><strong>1035 .zig files, 1,005,855 lines of Zig.</strong> Module-name dependencies (<code>zm</code>, <code>shader_interface</code>, <code>build_options</code>, <code>sw_runtime</code>, …) are build-wired; file dependencies are direct <code>@import</code> paths. <em>Dependents</em> are in-tree importers (plus <code>build.zig (wired)</code> when the build references the path).</p>
 <h2>Topography</h2>
 <p>The <code>src/*.zig</code> module import graph: <strong>160 modules, 801 edges, 0 cycles</strong> (243 edges after transitive reduction — see the graph below). The DAG levels below are longest-path layers — bottom-up: <code>L0</code> imports no in-tree module, and each level builds only on lower ones. This is the suggested reading order, and the order of the <em>src (core)</em> section.</p>
 <ul>
@@ -295,11 +295,6 @@
 <p>!<a href="dag.png">src module dependency graph</a></p>
 <p>Grouped entries (not per-file): <code>tests/fixtures/external/tint/</code> — 363 SPIR-V/WGSL fixtures from Tint's corpus driving the spv2wgsl regression; <code>tests/fixtures/phi_repro/</code> — 7 minimized phi-node repros; <code>tests/snapshots/</code> — UI snapshot PNG baselines; <code>assets/</code> — runtime-fetched images.</p>
 <h2>(root)</h2>
-<h3><code>.git</code></h3>
-<p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>2 lines</em></p>
-<p><strong>Deps:</strong> —</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>.gitattributes</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>12 lines</em></p>
@@ -327,17 +322,17 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>LICENSE</code></h3>
 <p>Project license.</p>
-<p><em>834 lines</em></p>
+<p><em>843 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>build.zig</code></h3>
 <p>The build graph: discovers shader sources, runs the SPIR-V→WGSL pipeline per engine/example shader, defines every wgpu example's wasm module + page install, the six native host demos, the host test target (with WGSL + externs wiring for the refAllDecls policy), lint (a hard dependency of every compile), smoke harnesses, docs, dist, and the standalone-HTML bakers. The single most load-bearing file in the repo; edit with exact-text anchors and verify with a full gate run.</p>
-<p><em>13,025 lines · 140 fns</em></p>
+<p><em>13,046 lines · 140 fns</em></p>
 <p><strong>Deps:</strong> <code>../X.zig</code>, <code>../shader_interface.zig</code>, <code>../spv2wgsl.zig</code>, <code>../x.zig</code>, <code>default_shapes_vs.zig</code>, <code>math.zig</code>, <code>src/asset_pipeline.zig</code>, <code>src/gpu/zn_mlp_kernels.zig</code>, <code>src/robotgpu_program.zig</code>, <code>src/shader_codegen.zig</code>, <code>tools/abi_check_c.zig</code>, <code>tools/fs_space.zig</code>, <code>ui.zig</code>, <code>x.zig</code>, <code>zimr.zig</code>, <code>zn_matmul.zig</code>, <code>zn_mlp_kernel_lists.zig</code>, <code>&lt;basename&gt;</code> (module), <code>&lt;name&gt;_externs</code> (module), <code>assets</code> (module), <code>build.zig.zon</code> (module), <code>build_options</code> (module), <code>ex_&lt;name&gt;</code> (module), <code>io</code> (module), <code>kernels</code> (module), <code>math</code> (module), <code>shader_interface</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>build.zig.zon</code></h3>
 <p>Root package manifest (no external deps by design).</p>
-<p><em>28 lines</em></p>
+<p><em>31 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>generate_editor_configs.bat</code></h3>
@@ -493,8 +488,8 @@
 <p><strong>Dependents:</strong> <code>build.zig</code>, <code>build.zig (wired)</code>, <code>src/tests.zig</code></p>
 <h3><code>src/spv2wgsl.zig</code></h3>
 <p>The pure-Zig SPIR-V→WGSL transpiler entry: parses SPIR-V binaries, reconstructs structured control flow via the CFG walkers in src/spv2wgsl/, runs the sample-uniformity pass (Chrome/Tint uniform-control-flow), and emits WGSL. Known item: the recursive emitFunctionBody needs a big stack on one Tint fixture (iterative emitter queued in P6).</p>
-<p><em>L0 · 13,368 lines · 243 fns · 31 tests</em></p>
-<p><strong>Deps:</strong> —</p>
+<p><em>L0 · 13,372 lines · 243 fns · 31 tests</em></p>
+<p><strong>Deps:</strong> <code>assets</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/tests.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/spv_vulkan.zig</code></h3>
 <p>SPIR-V for the Vulkan host: reads a module, reflects an entry point's interface (sets, bindings, locations, vertex inputs), checks it against the rules zimr knows, and legalizes it at load time (DepthReplacing, NonWritable, unused pointer ArrayStrides; refuses Linkage). Std only.</p>
@@ -703,9 +698,9 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/native_input.zig</code>, <code>src/native_window.zig</code></p>
 <h3><code>src/zimrphysics.zig</code></h3>
 <p>lint:alias zimrphysics physics.zig - a single-file, single-threaded rigid-body engine.</p>
-<p><em>L2 · 19,764 lines · 462 fns · 6 tests</em></p>
+<p><em>L2 · 19,918 lines · 471 fns · 6 tests</em></p>
 <p><strong>Deps:</strong> <code>src/entities.zig</code>, <code>src/physics_common.zig</code>, <code>profiler</code> (module), <code>zm</code> (module)</p>
-<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bench.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/tests.zig</code>, <code>src/tests/character_walk_test.zig</code>, <code>src/tests/zimrphysics_stack_test.zig</code>, <code>src/zimr.zig</code></p>
+<p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bench.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/tests.zig</code>, <code>src/tests/character_walk_test.zig</code>, <code>src/tests/zimrphysics_contact_test.zig</code>, <code>src/tests/zimrphysics_stack_test.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/zimrphysics2d.zig</code></h3>
 <p>lint:alias zimrphysics2d zimrphysics2d.zig - a single-file, single-threaded 2D rigid-body engine.</p>
 <p><em>L2 · 14,619 lines · 425 fns · 10 tests</em></p>
@@ -758,7 +753,7 @@
 <p><strong>Dependents:</strong> <code>src/native_loop.zig</code>, <code>src/wgpu.zig</code></p>
 <h3><code>src/codecs.zig</code></h3>
 <p>Asset codecs: PNG encode/decode, JPEG decode, glTF/GLB parse (meshes, skins, animations, JOINTS/WEIGHTS → Mesh bone arrays), OBJ export support, TTF font parsing + atlas baking.</p>
-<p><em>L5 · 22,099 lines · 481 fns · 67 tests</em></p>
+<p><em>L5 · 22,097 lines · 481 fns · 67 tests</em></p>
 <p><strong>Deps:</strong> <code>src/bvh_synth.zig</code>, <code>src/codecs.zig</code>, <code>src/platform.zig</code>, <code>src/types.zig</code>, <code>src/web.zig</code>, <code>assets</code> (module), <code>zm</code> (module), <code>zn</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/canvas.zig</code>, <code>src/character_flow.zig</code>, <code>src/codecs.zig</code>, <code>src/draw3d.zig</code>, <code>src/errors.zig</code>, <code>src/gpu_learn_tests.zig</code>, <code>src/image.zig</code>, <code>src/mjcf.zig</code>, <code>src/motion_matching.zig</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bench.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mjcf.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_mpc.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/sound.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/test_font_render.zig</code>, <code>src/tests.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/text2d.zig</code>, <code>src/ui.zig</code>, <code>src/urdf.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/native_loop.zig</code></h3>
@@ -813,8 +808,8 @@
 <p><strong>Dependents:</strong> <code>src/tests.zig</code>, <code>src/tests/snapshot_regression_test.zig</code>, <code>src/tests/ui_dock_screenshot_test.zig</code>, <code>src/tests/ui_screenshot_test.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/sound.zig</code></h3>
 <p>Audio: sounds (one-shot), streams (ring-buffered PCM with FIFO recycle), and music, over web-audio bridge externs with host no-op fallbacks.</p>
-<p><em>L6 · 10,164 lines · 324 fns</em></p>
-<p><strong>Deps:</strong> <code>src/codecs.zig</code>, <code>src/platform.zig</code>, <code>src/types.zig</code>, <code>src/web.zig</code>, <code>zm</code> (module), <code>zn</code> (module)</p>
+<p><em>L6 · 10,167 lines · 324 fns</em></p>
+<p><strong>Deps:</strong> <code>src/codecs.zig</code>, <code>src/platform.zig</code>, <code>src/types.zig</code>, <code>src/web.zig</code>, <code>assets</code> (module), <code>zm</code> (module), <code>zn</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/audio_worklet.zig</code>, <code>src/audio_worklet_test_module.zig</code>, <code>src/tests.zig</code>, <code>src/tests/features_test.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/urdf.zig</code></h3>
 <p>urdf.zig - read a URDF into a description zimr can build a robot from.</p>
@@ -848,7 +843,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bench.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mjcf.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_mpc.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/motion_matching.zig</code></h3>
 <p>MOTION MATCHING, NATIVE TO ZIMR: Simon's flomo (<code>C:\dev\tests202601\Flomo</code>, C++ and raylib) ported by <code>src/notes/motion_matching_plan.md</code> - its database of feature rows and pose segments, its search, its controller of blended cursors and lookahead dragging, its virtual toes and its leg IK - checked, stage by stage, against the numbers flomo itself computes (the plan's D10).</p>
-<p><em>L7 · 5,891 lines · 150 fns · 56 tests</em></p>
+<p><em>L7 · 6,454 lines · 156 fns · 62 tests</em></p>
 <p><strong>Deps:</strong> <code>src/character_flow.zig</code>, <code>src/codecs.zig</code>, <code>src/test_report.zig</code>, <code>assets</code> (module), <code>zm</code> (module), <code>zn</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_urdf.zig</code></h3>
@@ -868,7 +863,7 @@
 <p><strong>Dependents:</strong> <code>src/draw3d.zig</code>, <code>src/effects2d.zig</code>, <code>src/material.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/wgpu_smoke_test.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/robot_mjcf.zig</code></h3>
 <p>robot_mjcf.zig - turning a parsed MJCF file into something the engine can simulate.</p>
-<p><em>L8 · 7,352 lines · 45 fns · 35 tests</em></p>
+<p><em>L8 · 7,423 lines · 47 fns · 37 tests</em></p>
 <p><strong>Deps:</strong> <code>src/codecs.zig</code>, <code>src/mjcf.zig</code>, <code>src/robot_scene.zig</code>, <code>src/test_report.zig</code>, <code>assets</code> (module), <code>build_options</code> (module), <code>robot</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bench.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_control.zig</code>, <code>src/robot_dance.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_gym.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_maximal.zig</code>, <code>src/robot_mocap_tutorial.zig</code>, <code>src/robot_mpc.zig</code>, <code>src/robot_physics.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track.zig</code>, <code>src/robot_world.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/sprite.zig</code></h3>
@@ -998,7 +993,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/tests.zig</code></p>
 <h3><code>src/wgpu_gl.zig</code></h3>
 <p>lint:alias wgpu_gl src/wgpu_gl.zig - the WebGPU <code>gl: anytype</code> adapter (the "third renderer").</p>
-<p><em>L11 · 1,319 lines · 74 fns · 9 tests</em></p>
+<p><em>L11 · 1,643 lines · 87 fns · 14 tests</em></p>
 <p><strong>Deps:</strong> <code>src/draw2d.zig</code>, <code>src/glyph_atlas.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/image.zig</code>, <code>src/raster.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sprite.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_texture.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/draw3d.zig</code>, <code>src/effects2d.zig</code>, <code>src/tests.zig</code>, <code>src/ui.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/draw3d.zig</code></h3>
@@ -1018,7 +1013,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>src/robot_bake_clip.zig</code>, <code>src/robot_bmpc_dance.zig</code>, <code>src/robot_dynaflow.zig</code>, <code>src/robot_dynaflow_learner.zig</code>, <code>src/robot_dynaflow_tests.zig</code>, <code>src/robot_dynaflow_trainer.zig</code>, <code>src/robot_geno.zig</code>, <code>src/robot_lab.zig</code>, <code>src/robot_latent.zig</code>, <code>src/robot_latent_kit.zig</code>, <code>src/robot_latent_kit_tests.zig</code>, <code>src/robot_policy.zig</code>, <code>src/robot_ppo_track.zig</code>, <code>src/robot_ppo_track_tests.zig</code>, <code>src/robot_st_bench.zig</code>, <code>src/robot_tests.zig</code>, <code>src/robot_track_env.zig</code>, <code>src/robot_track_gradient.zig</code>, <code>src/robot_track_resident.zig</code>, <code>src/robot_track_resident_tests.zig</code>, <code>src/robot_world.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/ui.zig</code></h3>
 <p>The immediate-mode UI — the Dear ImGui port, and the largest file in the tree. UiContext + Ui frame handles, the full widget set (windows, docking, tables, plots, drag-drop, text editing, multiselect, style editor), the DrawList replay over a generic <code>gl: anytype</code> renderer trait, layout, persistence (typed state storage + disk), and the raster-based screenshot/snapshot pipeline (renderToBytes/renderToPng/snapshotPng). The Gl selector picks WgpuGl in wasm builds and the inert TestGlStub (alias of shapes2d.TestGl) in host-test builds.</p>
-<p><em>L12 · 47,445 lines · 794 fns · 701 tests</em></p>
+<p><em>L12 · 47,498 lines · 794 fns · 703 tests</em></p>
 <p><strong>Deps:</strong> <code>src/codecs.zig</code>, <code>src/draw2d.zig</code>, <code>src/easings.zig</code>, <code>src/frame_arena.zig</code>, <code>src/host.zig</code>, <code>src/platform.zig</code>, <code>src/raster.zig</code>, <code>src/runtime.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sprite.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/utils.zig</code>, <code>src/web.zig</code>, <code>src/wgpu_gl.zig</code>, <code>build_options</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/plot3d.zig</code>, <code>src/plot_ui.zig</code>, <code>src/profiler_ui.zig</code>, <code>src/tests.zig</code>, <code>src/tests/snapshot_regression_test.zig</code>, <code>src/tests/ui_dock_builder_test.zig</code>, <code>src/tests/ui_dock_screenshot_test.zig</code>, <code>src/tests/ui_screenshot_test.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/zimr.zig</code></p>
 <h3><code>src/plot3d.zig</code></h3>
@@ -1178,24 +1173,14 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/tests.zig</code></h3>
 <p>Host test aggregator and the refAllDecls policy artifact: every live source file is force-analyzed here so no declaration can rot unanalyzed. Also imports the cross-cutting test suites under src/tests/ and the spv2wgsl internals. zm and shader_interface are referenced as MODULES (file-importing them would double-own their graphs).</p>
-<p><em>L20 · 186 lines · 0 fns · 2 tests</em></p>
-<p><strong>Deps:</strong> <code>X.zig</code>, <code>src/bind_group_cache.zig</code>, <code>src/canvas.zig</code>, <code>src/codecs.zig</code>, <code>src/compute_host.zig</code>, <code>src/dom_input.zig</code>, <code>src/draw3d.zig</code>, <code>src/easings.zig</code>, <code>src/entities.zig</code>, <code>src/errors.zig</code>, <code>src/frame_pacer.zig</code>, <code>src/glyph_atlas.zig</code>, <code>src/gpu.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/image.zig</code>, <code>src/kompute.zig</code>, <code>src/leakwatch.zig</code>, <code>src/native_input.zig</code>, <code>src/net_core.zig</code>, <code>src/plot.zig</code>, <code>src/raster.zig</code>, <code>src/raster_pixel.zig</code>, <code>src/raster_shader.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/runtime.zig</code>, <code>src/shader_codegen.zig</code>, <code>src/shader_connect.zig</code>, <code>src/shader_introspect.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sound.zig</code>, <code>src/spv2wgsl.zig</code>, <code>src/sw_adapter.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests/character_walk_test.zig</code>, <code>src/tests/cpu_shadowmap_test.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/tests/ext_storage_test.zig</code>, <code>src/tests/features_test.zig</code>, <code>src/tests/leak_test.zig</code>, <code>src/tests/multiapp_test.zig</code>, <code>src/tests/shader_enum_test.zig</code>, <code>src/tests/snapshot_regression_test.zig</code>, <code>src/tests/ui_dock_builder_test.zig</code>, <code>src/tests/ui_dock_screenshot_test.zig</code>, <code>src/tests/ui_screenshot_test.zig</code>, <code>src/tests/zimrphysics_stack_test.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>src/utils.zig</code>, <code>src/web.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimr.zig</code>, <code>src/zimrphysics.zig</code>, <code>shader_interface</code> (module), <code>zm</code> (module)</p>
+<p><em>L20 · 187 lines · 0 fns · 2 tests</em></p>
+<p><strong>Deps:</strong> <code>X.zig</code>, <code>src/bind_group_cache.zig</code>, <code>src/canvas.zig</code>, <code>src/codecs.zig</code>, <code>src/compute_host.zig</code>, <code>src/dom_input.zig</code>, <code>src/draw3d.zig</code>, <code>src/easings.zig</code>, <code>src/entities.zig</code>, <code>src/errors.zig</code>, <code>src/frame_pacer.zig</code>, <code>src/glyph_atlas.zig</code>, <code>src/gpu.zig</code>, <code>src/gpu_iface.zig</code>, <code>src/image.zig</code>, <code>src/kompute.zig</code>, <code>src/leakwatch.zig</code>, <code>src/native_input.zig</code>, <code>src/net_core.zig</code>, <code>src/plot.zig</code>, <code>src/raster.zig</code>, <code>src/raster_pixel.zig</code>, <code>src/raster_shader.zig</code>, <code>src/renderer_2d.zig</code>, <code>src/renderer_trait.zig</code>, <code>src/runtime.zig</code>, <code>src/shader_codegen.zig</code>, <code>src/shader_connect.zig</code>, <code>src/shader_introspect.zig</code>, <code>src/shader_runtime_wgpu.zig</code>, <code>src/shapes2d.zig</code>, <code>src/sound.zig</code>, <code>src/spv2wgsl.zig</code>, <code>src/sw_adapter.zig</code>, <code>src/sw_runtime.zig</code>, <code>src/tests/character_walk_test.zig</code>, <code>src/tests/cpu_shadowmap_test.zig</code>, <code>src/tests/errors_test.zig</code>, <code>src/tests/ext_storage_test.zig</code>, <code>src/tests/features_test.zig</code>, <code>src/tests/leak_test.zig</code>, <code>src/tests/multiapp_test.zig</code>, <code>src/tests/shader_enum_test.zig</code>, <code>src/tests/snapshot_regression_test.zig</code>, <code>src/tests/ui_dock_builder_test.zig</code>, <code>src/tests/ui_dock_screenshot_test.zig</code>, <code>src/tests/ui_screenshot_test.zig</code>, <code>src/tests/zimrphysics_contact_test.zig</code>, <code>src/tests/zimrphysics_stack_test.zig</code>, <code>src/text2d.zig</code>, <code>src/types.zig</code>, <code>src/ui.zig</code>, <code>src/utils.zig</code>, <code>src/web.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_app.zig</code>, <code>src/wgpu_gl.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimr.zig</code>, <code>src/zimrphysics.zig</code>, <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/android/WebViewActivity.java</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>144 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
-<h3><code>src/assets/sample.ogg</code></h3>
-<p>The one Ogg sample: EMBEDDED BY src/codecs.zig via a relative <code>@embedFile</code>, which cannot leave src/, and by build.zig's <code>sample_ogg</code> module for the pages. Deleting this breaks <code>zig build test</code> while <code>zig build tripwires</code> stays green.</p>
-<p><em>19,742 lines</em></p>
-<p><strong>Deps:</strong> —</p>
-<p><strong>Dependents:</strong> —</p>
-<h3><code>src/assets/test_sine.wav</code></h3>
-<p>The one WAV sample: embedded by src/codecs.zig and src/tests/features_test.zig, and by build.zig's <code>test_sine_wav</code> module for the pages (see src/assets/sample.ogg).</p>
-<p><em>201 lines</em></p>
-<p><strong>Deps:</strong> —</p>
-<p><strong>Dependents:</strong> —</p>
 <h3><code>src/cli/init_args.zig</code></h3>
 <p>PR 36930's <code>std.process.Init.args</code>, vendored beside <code>cli.zig</code>. In the PR it is a METHOD of <code>std.process.Init</code>; a copy outside std cannot add one, so it is a free function taking the <code>Init</code>. The body is the PR's but for three names that live in <code>std.process</code> there: <code>std.cli</code> -&gt; the sibling <code>cli.zig</code>, <code>fatal</code> -&gt; <code>std.process.fatal</code>, <code>exit</code> -&gt; <code>std.process.exit</code>. Reach it through <code>src/command_line.zig</code>.</p>
 <p><em>38 lines · 1 fns</em></p>
@@ -1353,7 +1338,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/asset_pipeline_plan.md</code></h3>
 <p>Note: asset_pipeline_plan.md - zimr's assets baked by the build, one table, one mechanism</p>
-<p><em>1,144 lines</em></p>
+<p><em>1,176 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/bench/b1_10min_seed1.csv</code></h3>
@@ -1578,17 +1563,17 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/file_struct_plan.md</code></h3>
 <p>Note: No more file-as-struct: the plan</p>
-<p><em>299 lines</em></p>
+<p><em>302 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/files.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>36,387 lines</em></p>
+<p><em>36,403 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/files.md</code></h3>
 <p>Note: zimr file atlas</p>
-<p><em>58,055 lines</em></p>
+<p><em>58,082 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/first_run_handover.md</code></h3>
@@ -1738,7 +1723,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/messageboard.md</code></h3>
 <p>Note: messageboard.md - THE AGENTS' BOARD ON SIMON'S MACHINE (Simon, Dec 19: "Yes")</p>
-<p><em>1,460 lines</em></p>
+<p><em>1,677 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/mocap_plan.md</code></h3>
@@ -1751,9 +1736,14 @@
 <p><em>113 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
+<h3><code>src/notes/motion_matching_better_plan.md</code></h3>
+<p>Note: A better motion matching - the plan (v2, Dec 22 2026)</p>
+<p><em>257 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/motion_matching_plan.md</code></h3>
 <p>Note: motion_matching_plan.md - flomo's motion matching, native to zimr</p>
-<p><em>1,532 lines</em></p>
+<p><em>1,570 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/mpc_harness_bug.md</code></h3>
@@ -1788,7 +1778,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/physics_demo.md</code></h3>
 <p>Note: physics_demo.md — represent every Jolt sample in the zimrphysics demo</p>
-<p><em>482 lines</em></p>
+<p><em>483 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/platform_api.md</code></h3>
@@ -1848,7 +1838,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/readmev2_plan.md</code></h3>
 <p>Note: readmev2 - the landing page rebuilt around fifteen live demos - the plan (v1, Dec 20 2026)</p>
-<p><em>794 lines</em></p>
+<p><em>805 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/retarget_formulation.md</code></h3>
@@ -1892,8 +1882,8 @@
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/robotgpu_plan.md</code></h3>
-<p>Note: robotgpu plan v9 - one policy through Geno's own physics: reproduce DynaFlow+ and ∇Mimic, then pass them</p>
-<p><em>2,162 lines</em></p>
+<p>Note: robotgpu plan v10 - DynaFlow+ trained on a live motion matching character</p>
+<p><em>564 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/rocket_plan.md</code></h3>
@@ -2193,7 +2183,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/cubyz-voxel-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>7,632 lines</em></p>
+<p><em>8,896 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/debug-reload-tutorial.md</code></h3>
@@ -2263,7 +2253,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/notes/tutorials/robot-mocap-tutorial.html</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>41,965 lines</em></p>
+<p><em>41,967 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/notes/tutorials/robots.html</code></h3>
@@ -3121,7 +3111,7 @@
 <h3><code>src/tests/features_test.zig</code></h3>
 <p>Cross-cutting host test suite (see file for scope).</p>
 <p><em>299 lines · 2 fns · 7 tests</em></p>
-<p><strong>Deps:</strong> <code>src/sound.zig</code>, <code>src/types.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimr.zig</code>, <code>zm</code> (module)</p>
+<p><strong>Deps:</strong> <code>src/sound.zig</code>, <code>src/types.zig</code>, <code>src/wgpu.zig</code>, <code>src/wgpu_texture.zig</code>, <code>src/zimr.zig</code>, <code>assets</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>src/tests.zig</code></p>
 <h3><code>src/tests/fixtures/motion_matching/README.md</code></h3>
 <p>Note: Motion-matching fixtures</p>
@@ -3150,7 +3140,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/tests/fixtures/robot/arm_gripper.xml</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>59 lines</em></p>
+<p><em>65 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>src/tests/fixtures/robot/chain.xml</code></h3>
@@ -3323,6 +3313,11 @@
 <p><em>88 lines · 0 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>src/shapes2d.zig</code>, <code>src/text2d.zig</code>, <code>src/ui.zig</code></p>
 <p><strong>Dependents:</strong> <code>src/tests.zig</code></p>
+<h3><code>src/tests/zimrphysics_contact_test.zig</code></h3>
+<p>Cross-cutting host test suite (see file for scope).</p>
+<p><em>469 lines · 10 fns · 5 tests</em></p>
+<p><strong>Deps:</strong> <code>src/zimrphysics.zig</code>, <code>zm</code> (module)</p>
+<p><strong>Dependents:</strong> <code>src/tests.zig</code></p>
 <h3><code>src/tests/zimrphysics_stack_test.zig</code></h3>
 <p>Cross-cutting host test suite (see file for scope).</p>
 <p><em>202 lines · 0 fns · 2 tests</em></p>
@@ -3346,7 +3341,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/readme.html</code></h3>
 <p>The dark-brutalist project landing page; README.md links here. Installed into zig-out/web and carried by dist.</p>
-<p><em>1,466 lines</em></p>
+<p><em>1,491 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>src/web/readmev2.html</code></h3>
@@ -3691,53 +3686,53 @@
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/cubyz/cubyz.zig</code></h3>
-<p>Cubyz zimr port - root module and headless dedicated server (<code>cubyz-server</code>).</p>
-<p><em>2,581 lines · 45 fns · 4 tests</em></p>
+<p>Cubyz Pure-Zig Voxel Sandbox -- Root App, Headless Server &amp; Benchmarks (examples/cubyz/cubyz.zig)</p>
+<p><em>2,963 lines · 46 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_menu_bg_io</code> (module), <code>cubyz_opts</code> (module), <code>cubyz_trivial_vs_io</code> (module), <code>kompute</code> (module), <code>net_core</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/cubyz/cubyz_compute.zig</code></h3>
 <p>Cubyz GPU/CPU Frustum Culling &amp; DrawIndirect Builder (examples/cubyz/cubyz_compute.zig)</p>
-<p><em>158 lines · 2 fns</em></p>
+<p><em>231 lines · 2 fns</em></p>
 <p><strong>Deps:</strong> <code>kompute</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/entities_fx.zig</code></h3>
 <p>Cubyz 3D Entities, Dropped Items, Break Particles, 3D Signs &amp; Held Viewmodel (examples/cubyz/entities_fx.zig)</p>
-<p><em>1,356 lines · 25 fns · 1 tests</em></p>
+<p><em>1,570 lines · 31 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/game_ui.zig</code></h3>
-<p>Cubyz zimr port - game-styled menus, HUD, inventory, crafting, chat, and debug overlays.</p>
-<p><em>1,981 lines · 41 fns</em></p>
+<p>Cubyz Game UI, HUD, Inventory, Crafting, Chat &amp; Debug Overlays (examples/cubyz/game_ui.zig)</p>
+<p><em>2,202 lines · 43 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/items.zig</code></h3>
-<p>Cubyz Items, Procedural Tools, Recipes, Inventories &amp; Item Drops (examples/cubyz/items.zig)</p>
-<p><em>810 lines · 43 fns · 1 tests</em></p>
+<p>Items, procedural tools, crafting recipes, inventories, drops, and block entities (<code>examples/cubyz/items.zig</code>).</p>
+<p><em>932 lines · 45 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/world_sim.zig</code></p>
 <h3><code>examples/cubyz/kernels.zig</code></h3>
-<p>Cubyz Pure Off-Main-Thread Worker Kernels (<code>examples/cubyz/kernels.zig</code>)</p>
-<p><em>411 lines · 7 fns · 1 tests</em></p>
+<p>Pure off-main-thread chunk worker kernels (<code>examples/cubyz/kernels.zig</code>).</p>
+<p><em>463 lines · 9 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>zimr</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/meshing.zig</code></h3>
-<p>Cubyz 6-LOD Voxel Meshing, Lighting Solver, and Mesh Storage (examples/cubyz/meshing.zig)</p>
-<p><em>1,134 lines · 31 fns · 2 tests</em></p>
+<p>Voxel face meshing, sky + torch RGB lighting solver, and CPU mesh cache (<code>examples/cubyz/meshing.zig</code>).</p>
+<p><em>1,618 lines · 36 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/net_protocol.zig</code></h3>
-<p>Zero-global multiplayer protocol and cryptographic authentication for the Cubyz zimr port.</p>
-<p><em>1,359 lines · 50 fns · 4 tests</em></p>
+<p>Encrypted multiplayer wire protocol and cryptographic player identity (<code>examples/cubyz/net_protocol.zig</code>).</p>
+<p><em>1,491 lines · 51 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_opts</code> (module), <code>net_core</code> (module), <code>zimr</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/physics.zig</code></h3>
 <p>Cubyz Native 3D Voxel Physics, Player Controller &amp; Rigid-Body Sandbox (examples/cubyz/physics.zig)</p>
-<p><em>2,220 lines · 49 fns · 5 tests</em></p>
+<p><em>2,660 lines · 53 fns · 5 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_opts</code> (module), <code>zimr</code> (module), <code>zimrphysics</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/cubyz/renderer.zig</code></h3>
 <p>Cubyz 3D Voxel World Renderer (examples/cubyz/renderer.zig)</p>
-<p><em>2,425 lines · 42 fns</em></p>
+<p><em>2,861 lines · 49 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/cubyz_compute.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>examples/cubyz/world_sim.zig</code>, <code>cubyz_block_selection_fs_io</code> (module), <code>cubyz_block_selection_vs_io</code> (module), <code>cubyz_chunk_opaque_fs_io</code> (module), <code>cubyz_chunk_opaque_vs_io</code> (module), <code>cubyz_chunk_trans_alpha_fs_io</code> (module), <code>cubyz_chunk_trans_dual_fs_io</code> (module), <code>cubyz_entity_box_fs_io</code> (module), <code>cubyz_entity_box_vs_io</code> (module), <code>cubyz_hdr_bloom_blur_fs_io</code> (module), <code>cubyz_hdr_bloom_bright_fs_io</code> (module), <code>cubyz_hdr_composite_fs_io</code> (module), <code>cubyz_sky_dome_fs_io</code> (module), <code>cubyz_sky_dome_vs_io</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code></p>
 <h3><code>examples/cubyz/shaders/block_selection_fs.zig</code></h3>
@@ -3891,18 +3886,18 @@
 <p><strong>Deps:</strong> <code>shader_interface</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/shaders/sky_dome_vs.zig</code></p>
 <h3><code>examples/cubyz/terrain.zig</code></h3>
-<p>Cubyz Pure Explicit-State Terrain Generator (examples/cubyz/terrain.zig)</p>
-<p><em>732 lines · 22 fns · 2 tests</em></p>
+<p>Deterministic procedural terrain generator (<code>examples/cubyz/terrain.zig</code>).</p>
+<p><em>1,519 lines · 30 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/world_sim.zig</code></p>
 <h3><code>examples/cubyz/voxel.zig</code></h3>
 <p>Cubyz Voxel Core (examples/cubyz/voxel.zig)</p>
-<p><em>1,706 lines · 76 fns · 4 tests</em></p>
+<p><em>2,169 lines · 82 fns · 4 tests</em></p>
 <p><strong>Deps:</strong> <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/kernels.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/world_sim.zig</code></p>
 <h3><code>examples/cubyz/world_sim.zig</code></h3>
-<p>Cubyz Authoritative Server World, 4x4x4 Region Storage &amp; Simulation (examples/cubyz/world_sim.zig)</p>
-<p><em>963 lines · 31 fns · 2 tests</em></p>
+<p>Authoritative voxel world state, 4x4x4 region storage, and simulation (<code>examples/cubyz/world_sim.zig</code>).</p>
+<p><em>1,136 lines · 34 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>examples/cubyz/items.zig</code>, <code>examples/cubyz/terrain.zig</code>, <code>examples/cubyz/voxel.zig</code>, <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> <code>examples/cubyz/cubyz.zig</code>, <code>examples/cubyz/entities_fx.zig</code>, <code>examples/cubyz/game_ui.zig</code>, <code>examples/cubyz/meshing.zig</code>, <code>examples/cubyz/net_protocol.zig</code>, <code>examples/cubyz/physics.zig</code>, <code>examples/cubyz/renderer.zig</code></p>
 <h3><code>examples/damaged_helmet/damaged_helmet.zig</code></h3>
@@ -4037,17 +4032,17 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/flow_player/build_night_page.ps1</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>65 lines</em></p>
+<p><em>75 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/flow_player/flow_player.zig</code></h3>
 <p>examples/flow_player - Geno, playing what a kinematic flow dreams up.</p>
-<p><em>712 lines · 23 fns</em></p>
+<p><em>713 lines · 23 fns</em></p>
 <p><strong>Deps:</strong> <code>assets</code> (module), <code>example_common</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/flow_player/morning_report.ps1</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>51 lines</em></p>
+<p><em>57 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/fluid_sort/fluid_sort.zig</code></h3>
@@ -4137,7 +4132,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/geno_lab/geno_lab.zig</code></h3>
 <p>examples/geno_lab - the training lab: a run's policy, shown on Geno.</p>
-<p><em>2,761 lines · 101 fns</em></p>
+<p><em>2,776 lines · 102 fns</em></p>
 <p><strong>Deps:</strong> <code>assets</code> (module), <code>zimr</code> (module), <code>zm</code> (module), <code>zn_mlp_lab</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/geno_lab/recipes/device_teacher/01_gradient_on_the_device.zon</code></h3>
@@ -5582,7 +5577,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/goban/problems/SOURCE.md</code></h3>
 <p>Note: goban's go problems</p>
-<p><em>33 lines</em></p>
+<p><em>43 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/goban/problems/cho-easy-0001.sgf</code></h3>
@@ -33472,7 +33467,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>examples/motion_matching/motion_matching.zig</code></h3>
 <p>examples/motion_matching - flomo's motion matching, native to zimr (<code>src/notes/motion_matching_plan.md</code>): a character that walks where a stick points, each of its poses taken from captured motion.</p>
-<p><em>1,351 lines · 51 fns</em></p>
+<p><em>1,402 lines · 53 fns</em></p>
 <p><strong>Deps:</strong> <code>examples/motion_matching/kernels.zig</code>, <code>examples/motion_matching/steering.zig</code>, <code>assets</code> (module), <code>example_common</code> (module), <code>zimr</code> (module), <code>zm</code> (module)</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>examples/motion_matching/steering.zig</code></h3>
@@ -35539,7 +35534,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/doc_sync.zig</code></h3>
 <p>doc_sync - check that the code shown in a tutorial is the code that actually ships.</p>
-<p><em>411 lines · 5 fns · 1 tests</em></p>
+<p><em>413 lines · 5 fns · 1 tests</em></p>
 <p><strong>Deps:</strong> <code>cli</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/docfmt.zig</code></h3>
@@ -35559,7 +35554,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/file_descriptions.zig</code></h3>
 <p>file_descriptions.zig - curated path -&gt; description data for gen_files_md.zig (the file atlas).  GENERATED from the old scripts/gen_files_md.py dicts; edit descriptions here now. The right long-term home for a description is the file's own //! header - move entries out as files get touched.</p>
-<p><em>598 lines · 0 fns</em></p>
+<p><em>597 lines · 0 fns</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code>, <code>tools/dag_png.zig</code>, <code>tools/gen_files_md.zig</code></p>
 <h3><code>tools/files_html.zig</code></h3>
@@ -35574,7 +35569,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/flow_pack.zig</code></h3>
 <p>tools/flow_pack - A FLOW's ROLLOUTS, PACKED FOR THE PHONE: <code>zig build flow-pack -- --run=&lt;folder&gt; --out=&lt;file&gt;</code>.</p>
-<p><em>284 lines · 9 fns</em></p>
+<p><em>285 lines · 9 fns</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/fs_space.zig</code></h3>
@@ -35610,7 +35605,7 @@
 <p><strong>Dependents:</strong> —</p>
 <h3><code>tools/geno_trainer.zig</code></h3>
 <p>geno_trainer.zig - Geno trained to track motion, headless, in a run folder: the training that runs for hours, and the queue that runs a night of them.</p>
-<p><em>18,116 lines · 453 fns</em></p>
+<p><em>18,195 lines · 454 fns · 2 tests</em></p>
 <p><strong>Deps:</strong> <code>assets</code> (module), <code>cli</code> (module), <code>robotgpu</code> (module), <code>robotgpu_host</code> (module), <code>zimr</code> (module), <code>zm</code> (module), <code>zn_mlp</code> (module), <code>zn_mlp_twin</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/get_zig.sh</code></h3>
@@ -35836,7 +35831,7 @@
 <h3><code>tools/vorbis_reference/vorbis_reference.zig</code></h3>
 <p>The engine's Vorbis decoder against stb_vorbis (<code>zig build vorbis-reference</code>): the sample both decode, compared frame by frame. stb_vorbis is the reference: its decoding is the one most used outside libvorbis itself, and its samples are a decoder's samples, not an encoder's - the same file, two decoders, the same frames to within the order sums are taken in. A difference past that is a wrong sign, index or scale,…</p>
 <p><em>270 lines · 7 fns · 2 tests</em></p>
-<p><strong>Deps:</strong> <code>codecs</code> (module)</p>
+<p><strong>Deps:</strong> <code>assets</code> (module), <code>codecs</code> (module)</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/wgsl_corpus.zig</code></h3>
 <p>wgsl_corpus - the spv2wgsl regression corpus: every graphics shader the build compiles, held to tests/fixtures/wgsl_corpus.txt.</p>
@@ -35850,7 +35845,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/zbuild.zig</code></h3>
 <p>zbuild - a build-log distiller for <code>zig build</code>.</p>
-<p><em>775 lines · 15 fns · 10 tests</em></p>
+<p><em>889 lines · 17 fns · 12 tests</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>tools/zig_bump.ps1</code></h3>
@@ -35988,7 +35983,7 @@
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>assets/assets.zon</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
-<p><em>195 lines</em></p>
+<p><em>215 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> <code>build.zig (wired)</code></p>
 <h3><code>assets/audio/cheering_and_clapping.ogg</code></h3>
@@ -36049,6 +36044,16 @@
 <h3><code>assets/audio/goban/moves/move-4.ogg</code></h3>
 <p>(no description yet — add a //! header or a dict entry)</p>
 <p><em>37 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
+<h3><code>assets/audio/sample.ogg</code></h3>
+<p>96 seconds of stereo Ogg Vorbis: the asset table's <code>sample_ogg</code>, which every page can embed, and which the tests of codecs and sound decode.</p>
+<p><em>19,742 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
+<h3><code>assets/audio/test_sine.wav</code></h3>
+<p>Half a second of a computed 440 Hz sine, 16-bit mono at 22,050 Hz: the asset table's <code>test_sine_wav</code>, which every page can embed, and which the tests of codecs and sound decode.</p>
+<p><em>201 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/baked/README.md</code></h3>
@@ -36149,6 +36154,11 @@
 <h3><code>assets/fonts/atkinson_mono_LICENSE.txt</code></h3>
 <p>License for the bundled Atkinson Hyperlegible Mono font.</p>
 <p><em>94 lines</em></p>
+<p><strong>Deps:</strong> —</p>
+<p><strong>Dependents:</strong> —</p>
+<h3><code>assets/mocap/flow/README.md</code></h3>
+<p>Note: A flow's rollouts</p>
+<p><em>31 lines</em></p>
 <p><strong>Deps:</strong> —</p>
 <p><strong>Dependents:</strong> —</p>
 <h3><code>assets/mocap/lafan1/README.md</code></h3>

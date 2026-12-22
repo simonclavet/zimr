@@ -247,6 +247,38 @@ fn convertGeom(geom: mjcf.Geom) ?rbt.GeomSpec {
     };
 }
 
+/// The robot's body of that name, counted from its own first body. The empty name is no body's, as in
+/// `Imported.bodyIndex`: every anonymous body carries it.
+fn bodyPlace(robot: *const mjcf.Robot, name: []const u8) ?u32 {
+    if (name.len == 0) {
+        return null;
+    }
+    for (robot.bodies, 0..) |body, place| {
+        if (eql(u8, body.name, name)) {
+            return @intCast(place);
+        }
+    }
+    return null;
+}
+
+/// MJCF's `<contact><exclude>` of every placed robot, as pairs of tree bodies: those the model says never collide.
+///
+/// Each robot's names are looked up among its own bodies, so two copies of one robot each leave out their own pairs.
+/// The tree holds the world, then every robot's bodies in the order they are placed.
+fn excludedPairs(arena: Allocator, placed: []const Placed) ![]const [2]u32 {
+    var pairs: ArrayList([2]u32) = .empty;
+    var first_body: u32 = 1; // after the world
+    for (placed) |entry| {
+        for (entry.robot.excludes) |exclude| {
+            const place_1: u32 = bodyPlace(entry.robot, exclude.body1) orelse return error.UnknownExcludedBody;
+            const place_2: u32 = bodyPlace(entry.robot, exclude.body2) orelse return error.UnknownExcludedBody;
+            try pairs.append(arena, .{ first_body + place_1, first_body + place_2 });
+        }
+        first_body += @intCast(entry.robot.bodies.len);
+    }
+    return pairs.items;
+}
+
 /// Build several imported robots and any loose objects into ONE tree.
 ///
 /// -- ** WHY ONE TREE AND NOT THREE MODELS --
@@ -498,6 +530,7 @@ pub fn buildMultiScene(
         .options = options,
     });
     errdefer model.deinit();
+    model.exclude_pairs = try excludedPairs(model.arena.allocator(), placed);
 
     // ** THE MAPPING IS THE IDENTITY, and proving that deleted a whole mechanism.
     //
@@ -621,21 +654,7 @@ pub fn buildScene(
 /// A caller that wants Y-up applies the same one-line root rotation URDF uses. Doing it here
 /// would bake a display convention into an import path whose job is fidelity.
 pub fn build(gpa: Allocator, robot: *const mjcf.Robot, options: rbt.Options) !Imported {
-    var imported: Imported = try buildScene(gpa, robot, &.{}, options);
-    errdefer imported.deinit();
-    // `<contact><exclude>`: names become body indices, kept in the model's own arena. (Robots built as
-    // scenes - `buildScene`, `buildMultiScene` - do not read exclusions yet.)
-    if (robot.excludes.len > 0) {
-        const pairs: [][2]u32 = try imported.model.arena.allocator().alloc([2]u32, robot.excludes.len);
-        for (robot.excludes, 0..) |exclude, k| {
-            pairs[k] = .{
-                imported.bodyIndex(exclude.body1) orelse return error.UnknownExcludedBody,
-                imported.bodyIndex(exclude.body2) orelse return error.UnknownExcludedBody,
-            };
-        }
-        imported.model.exclude_pairs = pairs;
-    }
-    return imported;
+    return buildScene(gpa, robot, &.{}, options);
 }
 
 /// Whether `length` is exactly the qpos width of some prefix of the model's joints.
@@ -1220,6 +1239,58 @@ test "* two robots and a ball in ONE tree" {
 
     // One momentum budget: 18 + 27 for the robots, 6 for the ball.
     try expectEqual(@as(u32, 51), model.dof_count);
+}
+
+test "mjcf: every robot of a scene keeps the pairs that it excludes" {
+    // Until December 2026 only a robot built alone kept them. The gripper is built with its cube: its upper arm pressed
+    // on the base that it turns in, and never reached its target.
+    const gpa: Allocator = testing_allocator;
+    const source: []const u8 = @embedFile("tests/fixtures/robot/humanoid.xml");
+    var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
+    defer doc.deinit();
+    var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
+    defer robot.deinit();
+
+    // The same robot twice: each copy leaves out its own pairs, not the first one's again.
+    var imported: Imported = try buildMultiScene(gpa, &.{
+        .{ .robot = &robot, .prefix = "left/" },
+        .{ .robot = &robot, .prefix = "right/", .at = vec(2, 0, 0) },
+    }, &.{}, .{ .max_contacts = 8 });
+    defer imported.deinit();
+    const expected = [_][2][]const u8{
+        .{ "left/waist_lower", "left/thigh_right" },
+        .{ "left/waist_lower", "left/thigh_left" },
+        .{ "right/waist_lower", "right/thigh_right" },
+        .{ "right/waist_lower", "right/thigh_left" },
+    };
+    try expectEqual(expected.len, imported.model.exclude_pairs.len);
+    for (expected, imported.model.exclude_pairs) |names, pair| {
+        try expectEqual(imported.bodyIndex(names[0]).?, pair[0]);
+        try expectEqual(imported.bodyIndex(names[1]).?, pair[1]);
+    }
+}
+
+test "mjcf: a pair that names no body of the robot is refused" {
+    const gpa: Allocator = testing_allocator;
+    // The first body is anonymous, so its name is empty too: the empty name must not find it, on either side.
+    const wrong_pairs = [_][2][]const u8{
+        .{ "", "hand" },
+        .{ "hand", "" },
+        .{ "ghost", "hand" },
+        .{ "hand", "ghost" },
+    };
+    inline for (wrong_pairs) |wrong| {
+        const source: []const u8 =
+            "<mujoco><worldbody><body><geom type=\"sphere\" size=\"0.1\"/>" ++
+            "<body name=\"hand\"><joint type=\"hinge\"/><geom type=\"sphere\" size=\"0.1\"/></body>" ++
+            "</body></worldbody>" ++
+            "<contact><exclude body1=\"" ++ wrong[0] ++ "\" body2=\"" ++ wrong[1] ++ "\"/></contact></mujoco>";
+        var doc: codecs.xml.Document = try codecs.xml.parse(gpa, source, null);
+        defer doc.deinit();
+        var robot: mjcf.Robot = try mjcf.readRobot(gpa, &doc);
+        defer robot.deinit();
+        try expectError(error.UnknownExcludedBody, build(gpa, &robot, .{ .max_contacts = 1 }));
+    }
 }
 
 test "mjcf: a keyframe applies to a robot inside a larger scene" {
