@@ -1,0 +1,3043 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Multiplayer Voxel Worlds in Pure Zig — Porting Cubyz to zimr</title>
+<meta name="description" content="Building a zero-dependency multiplayer voxel sandbox in pure Zig on zimr: adaptive bit-packed palette chunks, 14-mode block rotations, WASM-safe inventories, 6-LOD procedural terrain, 4x4x4 region persistence, and X25519 + ChaCha20-Poly1305 + MLDSA44 networking — every code block embedded verbatim from shipped source." />
+<!--docfmt:style-->
+<!--
+  Editing this page? Its CODE blocks and API Reference are generated from source by:
+      zig build doc-folds
+  Never hand-paste code into a `data-src` block; edit the Zig source and re-run `doc-folds`.
+-->
+</head>
+<body>
+<div class="doc">
+
+<h1>Multiplayer Voxel Worlds in Pure Zig</h1>
+<p class="sub">Porting the Cubyz voxel sandbox to <code>zimr</code> with zero C dependencies, zero module globals, and a first-class WebGPU/WASM target &mdash; every code block embedded verbatim from the compiled program.</p>
+
+<div class="note">
+<b>What this tutorial builds.</b> A voxel sandbox like Cubyz combines half a dozen classic systems problems into one executable: compact 3D chunk compression, sub-voxel block rotation and collision, infinite multi-LOD procedural terrain, region-batched disk and browser saves, end-to-end encrypted multiplayer, GPU indirect terrain meshing, and rigid-body character physics. We build the entire port directly inside <code>examples/cubyz/</code> with <b>zero external dependencies except <code>zimr</code></b> (<code>link_libc = false</code>, <code>link_libcpp = false</code>) and <b>zero mutable module globals</b>.
+<br><br>
+<b>How to read the code.</b> This tutorial grows alongside each implementation stage (C0 through C7). Every key struct and algorithm is embedded inside an expandable fold pulled directly from <code>examples/cubyz/</code>, <code>src/net_core.zig</code>, and <code>src/codecs.zig</code> on every build so the prose and the running code can never drift apart.
+</div>
+
+<div class="note" id="contents">
+<strong>Contents</strong><!--doc-folds:toc-->
+<ol>
+<li><a href="#part1">Zero-Dependency Voxel Foundations</a>
+  <ol>
+  <li><a href="#zero-globals">Zero C Dependencies, Zero Module Globals</a></li>
+  <li><a href="#palette-chunks">Bit-Packed Voxel Chunks &amp; Adaptive Palettes</a></li>
+  <li><a href="#rotations-collision">All 14 Block Rotation Modes &amp; Greedy 16&sup3; Collision Merging</a></li>
+  <li><a href="#wasm-inventories">WASM-Safe Inventories Without Virtual Memory</a></li>
+  </ol></li>
+<li><a href="#part2">Procedural Worlds &amp; Encrypted Multiplayer Without C</a>
+  <ol>
+  <li><a href="#procedural-terrain">Deterministic 6-LOD Terrain, Biomes, Caves &amp; Trees</a></li>
+  <li><a href="#region-storage">Virtual Filesystems &amp; 4&times;4&times;4</a></li>
+  <li><a href="#encrypted-net">Pure-Zig Encrypted &amp; Post-Quantum Multiplayer</a></li>
+  <li><a href="#png-codec">Pure-Zig PNG Assets: Catching a Real Bug Across 1,137 Textures</a></li>
+  </ol></li>
+<li><a href="#reference">API Reference</a></li>
+</ol>
+<!--doc-folds:toc-end-->
+</div>
+
+<h2 id="part1">1. Zero-Dependency Voxel Foundations</h2>
+
+<p>Most voxel engines start out simple &mdash; a 3D array of block IDs inside a global <code>world</code> variable &mdash; and then quietly accumulate two architectural debts that hurt years later. First, they pull in a dozen C/C++ libraries (GLFW, FreeType, HarfBuzz, OpenSSL, zlib, libvorbis, stb_image, OS virtual-memory wrappers), which makes building for WebAssembly painful or impossible. Second, they store registries, chunk tables, and network handlers in module-level mutable globals, which makes running two worlds side by side in a leak-checked test suite almost impossible.</p>
+
+<p>In Stage C0 we establish a clean foundation before drawing a single triangle: a complete, pure-Zig headless Cubyz core and standalone <code>cubyz-server</code> binary that compiles with <code>link_libc = false</code> and <code>link_libcpp = false</code>, runs all unit tests under <code>std.testing.allocator</code>, and holds every byte of state inside explicit owner structs.</p>
+
+<h3 id="zero-globals">1.1 Zero C Dependencies, Zero Module Globals</h3>
+
+<p>Upstream Cubyz spreads its block registry across dozens of module-level <code>[65536]</code> arrays and stores player keys, inventories, and packet dispatch tables in static globals. In our <code>zimr</code> port, every subsystem lives inside a plain Zig struct passed explicitly by pointer:</p>
+
+<ul>
+  <li><b><code>AssetStore</code></b> owns the immutable registries (<code>BlockRegistry</code>, <code>ItemRegistry</code>, <code>RecipeBook</code>).</li>
+  <li><b><code>VirtualFs</code></b> abstracts file storage so the exact same world code writes to RAM (tests), a native OS folder (<code>cubyz-server</code>), or browser OPFS/IndexedDB (Stage C5).</li>
+  <li><b><code>ServerWorld</code></b> owns loaded chunks, cached <code>.region</code> archives, pointer-stable inventories, item drops, block entities, players, and pending block updates.</li>
+  <li><b><code>ServerSession</code></b> ties them together as one root object. Destroying a <code>ServerSession</code> cleanly frees every allocation &mdash; which means our smoke test spins up two independent <code>ServerWorld</code> instances in the same function to prove on-disk <code>.region</code> persistence with zero leaks.</li>
+</ul>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 265" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Explicit zero-global ownership tree rooted at ServerSession" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c0-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="290" y="16" width="240" height="46" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+  <text x="410" y="37" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="13" text-anchor="middle" font-weight="bold">ServerSession</text>
+  <text x="410" y="53" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">explicit root owner (0 globals)</text>
+
+  <line x1="340" y1="62" x2="145" y2="102" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c0-arr)"/>
+  <line x1="410" y1="62" x2="410" y2="102" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c0-arr)"/>
+  <line x1="480" y1="62" x2="670" y2="102" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c0-arr)"/>
+
+  <rect x="24" y="106" width="240" height="62" rx="8" fill="#1e293b" stroke="#a78bfa" stroke-width="1.8"/>
+  <text x="144" y="128" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">AssetStore</text>
+  <text x="144" y="145" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">BlockRegistry &middot; ItemRegistry</text>
+  <text x="144" y="160" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">RecipeBook (immutable after init)</text>
+
+  <rect x="292" y="106" width="236" height="62" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="410" y="128" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">VirtualFs</text>
+  <text x="410" y="145" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">.memory (tests) &middot; .native_dir</text>
+  <text x="410" y="160" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">.opfs / IndexedDB (web C5)</text>
+
+  <rect x="556" y="106" width="240" height="62" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="676" y="128" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">ServerWorld</text>
+  <text x="676" y="145" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">TerrainGenerator (pure)</text>
+  <text x="676" y="160" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">loaded_chunks &middot; region_cache</text>
+
+  <line x1="676" y1="168" x2="676" y2="196" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c0-arr)"/>
+  <rect x="440" y="200" width="356" height="48" rx="8" fill="#0b1220" stroke="#64748b" stroke-width="1.4"/>
+  <text x="618" y="220" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">InventoryStore (32-slot shelves) &middot; ItemDropPool</text>
+  <text x="618" y="237" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">BlockEntityStore &middot; players &middot; pending_updates</text>
+
+  <rect x="24" y="200" width="388" height="48" rx="8" fill="#0b1220" stroke="#38bdf8" stroke-width="1.4"/>
+  <text x="218" y="220" fill="#bae6fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">AuthenticatedSession (per peer)</text>
+  <text x="218" y="237" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">SecureChannel (X25519 + ChaCha20) + AccountKeyRing</text>
+</svg>
+<figcaption>Every mutable structure in <code>examples/cubyz/</code> is owned explicitly from <code>ServerSession</code> downward. Zero <code>.module_var</code> globals means multiple worlds run concurrently in leak-checked unit tests.</figcaption>
+</figure>
+
+<details class="src-fold" data-src="examples/cubyz/cubyz.zig" data-decl="pub const AssetStore =">
+  <summary><code>AssetStore</code> &mdash; explicit owner of block, item, and recipe registries</summary>
+  <pre><code class="zig">/// Explicit, zero-global owner of all immutable block, item, and crafting registries.
+/// Replaces Cubyz's global registry arrays so tests and servers never share mutable static state.
+pub const AssetStore = struct {
+    blocks: voxel.BlockRegistry,
+    items_reg: items.ItemRegistry,
+    recipes: items.RecipeBook,
+
+    pub fn initDefault(allocator: Allocator) Allocator.Error!AssetStore {
+        var blocks: voxel.BlockRegistry = try .initDefault(allocator);
+        errdefer blocks.deinit();
+        var items_reg: items.ItemRegistry = try .initDefault(allocator, &amp;blocks);
+        errdefer items_reg.deinit();
+        var recipes: items.RecipeBook = try .initDefault(allocator, &amp;items_reg);
+        errdefer recipes.deinit();
+
+        return .{
+            .blocks = blocks,
+            .items_reg = items_reg,
+            .recipes = recipes,
+        };
+    }
+
+    pub fn deinit(self: *AssetStore) void {
+        self.recipes.deinit();
+        self.items_reg.deinit();
+        self.blocks.deinit();
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/cubyz.zig" data-decl="pub const ServerSession =">
+  <summary><code>ServerSession</code> &mdash; top-level world, VFS, and spawn loader</summary>
+  <pre><code class="zig">/// Top-level owner of a running Cubyz world, its backing `VirtualFs`, and its assets.
+pub const ServerSession = struct {
+    allocator: Allocator,
+    settings: GameSettings,
+    assets: *AssetStore,
+    vfs: world_sim.VirtualFs,
+    world: world_sim.ServerWorld,
+
+    pub fn init(
+        allocator: Allocator,
+        io: ?Io,
+        settings: GameSettings,
+    ) !ServerSession {
+        const assets_ptr: *AssetStore = try allocator.create(AssetStore);
+        errdefer allocator.destroy(assets_ptr);
+        assets_ptr.* = try AssetStore.initDefault(allocator);
+        errdefer assets_ptr.deinit();
+
+        var vfs: world_sim.VirtualFs = blk: {
+            if (settings.save_dir) |dir_path| {
+                const active_io: Io = io orelse return error.MissingIoForNativeSaveDir;
+                break :blk world_sim.VirtualFs.initNativeDir(active_io, dir_path);
+            }
+            break :blk world_sim.VirtualFs.initMemory(allocator);
+        };
+        errdefer vfs.deinit();
+
+        const world: world_sim.ServerWorld = .init(
+            allocator,
+            settings.world_seed,
+            &amp;assets_ptr.blocks,
+            &amp;assets_ptr.items_reg,
+        );
+
+        return .{
+            .allocator = allocator,
+            .settings = settings,
+            .assets = assets_ptr,
+            .vfs = vfs,
+            .world = world,
+        };
+    }
+
+    pub fn deinit(self: *ServerSession) void {
+        self.world.deinit();
+        self.vfs.deinit();
+        self.assets.deinit();
+        self.allocator.destroy(self.assets);
+    }
+
+    /// Generate or load a cubic neighborhood of LOD 1 chunks around the world origin.
+    pub fn ensureSpawnAreaLoaded(self: *ServerSession, radius_chunks: i32) !usize {
+        var loaded_count: usize = 0;
+        var cx: i32 = -radius_chunks;
+        while (cx &lt;= radius_chunks) : (cx += 1) {
+            var cy: i32 = -radius_chunks;
+            while (cy &lt;= radius_chunks) : (cy += 1) {
+                var cz: i32 = 0;
+                while (cz &lt;= 1) : (cz += 1) {
+                    const pos: voxel.ChunkPosition = .{
+                        .world_x = cx * @as(i32, voxel.chunk_size),
+                        .world_y = cy * @as(i32, voxel.chunk_size),
+                        .world_z = cz * @as(i32, voxel.chunk_size),
+                        .voxel_size = 1,
+                    };
+                    _ = try self.world.getOrGenerateChunk(&amp;self.vfs, pos);
+                    loaded_count += 1;
+                }
+            }
+        }
+        return loaded_count;
+    }
+};</code></pre>
+</details>
+
+<h3 id="palette-chunks">1.2 Bit-Packed Voxel Chunks &amp; Adaptive Palettes</h3>
+
+<p>A Cubyz chunk is a cube of <code>32 &times; 32 &times; 32 = 32,768</code> voxels, and each <code>Block</code> is a 32-bit <code>bitpack struct(u32)</code> containing a 16-bit registered block type plus 16 bits of rotation/connectivity state. Storing raw blocks directly would consume <b>128 KiB per chunk</b> &mdash; over 500 MiB for a modest 4,096-chunk view volume, and far too large to stream smoothly over a browser WebSocket.</p>
+
+<p>In practice, almost every chunk in a voxel world is overwhelmingly homogeneous: sky chunks contain 1 distinct block (air), deep underground chunks contain 1&ndash;4 distinct blocks (stone plus an ore vein), and busy surface chunks rarely exceed 16&ndash;40 distinct block states. <code>PaletteVoxelGrid</code> exploits this distribution by separating <em>what</em> blocks appear in the chunk (the <code>palette</code> array) from <em>where</em> they appear (a bit-packed <code>[]u64</code> index array whose bit width adapts automatically):</p>
+
+<ul>
+  <li><b>0 bits/voxel (1 unique block):</b> <b>0 bytes</b> of index storage. Uniform sky and deep-stone chunks take literally one 4-byte palette entry.</li>
+  <li><b>1 bit/voxel (2 unique blocks):</b> 4,096 bytes &mdash; 32&times; smaller than raw storage.</li>
+  <li><b>2 bits/voxel (up to 4 unique blocks):</b> 8,192 bytes &mdash; 16&times; smaller.</li>
+  <li><b>4 bits/voxel (up to 16 unique blocks):</b> 16,384 bytes &mdash; 8&times; smaller (covers most surface terrain).</li>
+  <li><b>8 bits/voxel (up to 256 unique blocks):</b> 32,768 bytes &mdash; 4&times; smaller.</li>
+  <li><b>16 bits/voxel (up to 32,768 unique blocks):</b> 65,536 bytes &mdash; worst-case fallback.</li>
+</ul>
+
+<p>Each palette entry tracks an occupancy reference count (<code>counts</code>) so that when a player mines the last torch or grass block in a chunk, <code>optimizePalette</code> can compact the table and shrink the bit width right back down before raw DEFLATE serialization. Notice also <code>LocalBlockPos</code>: its bit layout puts <code>z</code> in the lowest 5 bits (<code>z</code> fastest, then <code>y</code>, then <code>x</code>), matching Cubyz's Z-up world so vertical sunlight and heightmap columns walk contiguous memory.</p>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 230" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Adaptive bit-packed PaletteVoxelGrid memory layout" xmlns="http://www.w3.org/2000/svg">
+  <text x="24" y="28" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" font-weight="bold">LocalBlockPos (u15 index = (x &lt;&lt; 10) | (y &lt;&lt; 5) | z)</text>
+  <rect x="24" y="38" width="110" height="28" rx="4" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="79" y="56" fill="#e0f2fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">x: u5 (10..14)</text>
+  <rect x="138" y="38" width="110" height="28" rx="4" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="193" y="56" fill="#e0f2fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">y: u5 (5..9)</text>
+  <rect x="252" y="38" width="130" height="28" rx="4" fill="#134e4a" stroke="#34d399" stroke-width="1.5"/>
+  <text x="317" y="56" fill="#d1fae5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">z: u5 (0..4, fastest)</text>
+
+  <text x="24" y="96" fill="#f8fafc" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" font-weight="bold">Adaptive PaletteVoxelGrid (32,768 voxels per chunk)</text>
+
+  <rect x="24" y="108" width="230" height="104" rx="6" fill="#1e293b" stroke="#a78bfa" stroke-width="1.6"/>
+  <text x="139" y="128" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Palette + Refcounts</text>
+  <text x="38" y="148" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">[0] air        (count=21,400)</text>
+  <text x="38" y="165" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">[1] stone      (count= 8,912)</text>
+  <text x="38" y="182" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">[2] dirt       (count= 1,944)</text>
+  <text x="38" y="199" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">[3] grass      (count=   512)</text>
+
+  <rect x="278" y="108" width="518" height="104" rx="6" fill="#1e293b" stroke="#fbbf24" stroke-width="1.6"/>
+  <text x="537" y="128" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Packed u64 Word Storage Footprint vs Raw 128 KiB</text>
+  <text x="294" y="149" fill="#34d399" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">0-bit (1 state)    :      0 B  (uniform sky / bedrock)</text>
+  <text x="294" y="165" fill="#38bdf8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">1-bit (2 states)   :  4,096 B  (32x compression)</text>
+  <text x="294" y="181" fill="#38bdf8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">2-bit (4 states)   :  8,192 B  (16x compression, example at left)</text>
+  <text x="294" y="197" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5">4-bit / 8-bit / 16 : 16 KiB / 32 KiB / 64 KiB + raw DEFLATE on wire</text>
+</svg>
+<figcaption><code>PaletteVoxelGrid</code> grows or shrinks its bit width automatically as unique block states enter or leave a 32&times;32&times;32 chunk.</figcaption>
+</figure>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub const Block =">
+  <summary><code>Block</code> &mdash; 32-bit packed block type and state</summary>
+  <pre><code class="zig">/// A single voxel stored in a chunk: 16-bit registered block type + 16-bit rotation/state data.
+pub const Block = bitpack struct(u32) {
+    typ: u16,
+    data: u16,
+
+    pub const air: Block = .{ .typ = 0, .data = 0 };
+
+    pub fn fromType(block_type: u16) Block {
+        return .{ .typ = block_type, .data = 0 };
+    }
+
+    pub fn toU32(self: Block) u32 {
+        return @bitCast(self);
+    }
+
+    pub fn fromU32(bits: u32) Block {
+        return @bitCast(bits);
+    }
+
+    pub fn isAir(self: Block) bool {
+        return self.typ == 0;
+    }
+
+    pub fn eql(self: Block, other: Block) bool {
+        return self.toU32() == other.toU32();
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub const LocalBlockPos =">
+  <summary><code>LocalBlockPos</code> &mdash; Z-fastest 15-bit local chunk address</summary>
+  <pre><code class="zig">/// 15-bit local coordinate inside a 32x32x32 chunk (`z` fastest for cache-friendly vertical columns).
+pub const LocalBlockPos = bitpack struct(u15) {
+    z: u5,
+    y: u5,
+    x: u5,
+
+    pub fn init(x: u5, y: u5, z: u5) LocalBlockPos {
+        return .{ .x = x, .y = y, .z = z };
+    }
+
+    pub fn fromWorldCoords(world_x: i32, world_y: i32, world_z: i32) LocalBlockPos {
+        return .{
+            .x = @intCast(world_x &amp; chunk_mask),
+            .y = @intCast(world_y &amp; chunk_mask),
+            .z = @intCast(world_z &amp; chunk_mask),
+        };
+    }
+
+    pub fn toIndex(self: LocalBlockPos) u15 {
+        return @bitCast(self);
+    }
+
+    pub fn fromIndex(index: u15) LocalBlockPos {
+        return @bitCast(index);
+    }
+
+    pub const NeighborStep = struct {
+        pos: LocalBlockPos,
+        crossed_chunk_border: bool,
+    };
+
+    pub fn neighbor(self: LocalBlockPos, dir: Neighbor) NeighborStep {
+        return switch (dir) {
+            .up =&gt; .{ .pos = LocalBlockPos.init(self.x, self.y, self.z +% 1), .crossed_chunk_border = self.z == 31 },
+            .down =&gt; .{ .pos = LocalBlockPos.init(self.x, self.y, self.z -% 1), .crossed_chunk_border = self.z == 0 },
+            .pos_x =&gt; .{ .pos = LocalBlockPos.init(self.x +% 1, self.y, self.z), .crossed_chunk_border = self.x == 31 },
+            .neg_x =&gt; .{ .pos = LocalBlockPos.init(self.x -% 1, self.y, self.z), .crossed_chunk_border = self.x == 0 },
+            .pos_y =&gt; .{ .pos = LocalBlockPos.init(self.x, self.y +% 1, self.z), .crossed_chunk_border = self.y == 31 },
+            .neg_y =&gt; .{ .pos = LocalBlockPos.init(self.x, self.y -% 1, self.z), .crossed_chunk_border = self.y == 0 },
+        };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub const PaletteVoxelGrid =">
+  <summary><code>PaletteVoxelGrid</code> &mdash; adaptive 0/1/2/4/8/16-bit voxel storage and DEFLATE codec</summary>
+  <pre><code class="zig">/// Zero-global palette-compressed storage for a 32x32x32 voxel chunk.
+/// Tracks per-entry voxel occupancy so `optimizePalette` can reclaim dead palette slots and
+/// shrink memory (all the way down to 0 index bytes for uniform air/stone chunks).
+pub const PaletteVoxelGrid = struct {
+    bit_width: PaletteBitWidth = .bits_0,
+    /// Packed palette indices (empty when `bit_width == .bits_0`).
+    packed_words: []u64 = &amp;.{},
+    /// Active palette mapping small palette index -&gt; full 32-bit `Block`.
+    palette_blocks: ArrayList(Block) = .empty,
+    /// Exact number of voxels referencing each palette slot (sums to `chunk_volume`).
+    palette_occupancy: ArrayList(u32) = .empty,
+
+    pub const SerializeError = VoxelSerializeError;
+
+    pub fn initUniform(allocator: Allocator, uniform_block: Block) Allocator.Error!PaletteVoxelGrid {
+        var grid: PaletteVoxelGrid = .{};
+        errdefer grid.deinit(allocator);
+        try grid.palette_blocks.append(allocator, uniform_block);
+        try grid.palette_occupancy.append(allocator, @intCast(chunk_volume));
+        return grid;
+    }
+
+    pub fn deinit(self: *PaletteVoxelGrid, allocator: Allocator) void {
+        if (self.packed_words.len &gt; 0) {
+            allocator.free(self.packed_words);
+        }
+        self.palette_blocks.deinit(allocator);
+        self.palette_occupancy.deinit(allocator);
+        self.* = .{};
+    }
+
+    pub fn fillUniform(
+        self: *PaletteVoxelGrid,
+        allocator: Allocator,
+        uniform_block: Block,
+    ) Allocator.Error!void {
+        if (self.packed_words.len &gt; 0) {
+            allocator.free(self.packed_words);
+            self.packed_words = &amp;.{};
+        }
+        self.bit_width = .bits_0;
+        self.palette_blocks.clearRetainingCapacity();
+        self.palette_occupancy.clearRetainingCapacity();
+        try self.palette_blocks.append(allocator, uniform_block);
+        try self.palette_occupancy.append(allocator, @intCast(chunk_volume));
+    }
+
+    pub fn isUniform(self: *const PaletteVoxelGrid) bool {
+        return self.bit_width == .bits_0;
+    }
+
+    pub fn memoryUsageBytes(self: *const PaletteVoxelGrid) usize {
+        return self.packed_words.len * @sizeOf(u64) +
+            self.palette_blocks.items.len * @sizeOf(Block) +
+            self.palette_occupancy.items.len * @sizeOf(u32);
+    }
+
+    fn readPackedIndex(
+        words: []const u64,
+        bit_width: PaletteBitWidth,
+        voxel_index: usize,
+    ) u16 {
+        const bits: u6 = @backingInt(bit_width);
+        if (bits == 0) {
+            return 0;
+        }
+        const entries_per_word: usize = @as(usize, 64) / @as(usize, bits);
+        const word_index: usize = voxel_index / entries_per_word;
+        const bit_offset: u6 = @intCast((voxel_index % entries_per_word) * @as(usize, bits));
+        const mask: u64 = (@as(u64, 1) &lt;&lt; bits) - 1;
+        return @intCast((words[word_index] &gt;&gt; bit_offset) &amp; mask);
+    }
+
+    fn writePackedIndex(
+        words: []u64,
+        bit_width: PaletteBitWidth,
+        voxel_index: usize,
+        palette_index: u16,
+    ) void {
+        const bits: u6 = @backingInt(bit_width);
+        if (bits == 0) {
+            return;
+        }
+        const entries_per_word: usize = @as(usize, 64) / @as(usize, bits);
+        const word_index: usize = voxel_index / entries_per_word;
+        const bit_offset: u6 = @intCast((voxel_index % entries_per_word) * @as(usize, bits));
+        const mask: u64 = (@as(u64, 1) &lt;&lt; bits) - 1;
+        const cleared: u64 = words[word_index] &amp; ~(mask &lt;&lt; bit_offset);
+        words[word_index] = cleared | (@as(u64, palette_index) &lt;&lt; bit_offset);
+    }
+
+    pub fn getBlock(self: *const PaletteVoxelGrid, local_pos: LocalBlockPos) Block {
+        if (self.palette_blocks.items.len == 0) {
+            return Block.air;
+        }
+        const palette_index: u16 = readPackedIndex(self.packed_words, self.bit_width, local_pos.toIndex());
+        return self.palette_blocks.items[palette_index];
+    }
+
+    fn repackBitWidth(
+        self: *PaletteVoxelGrid,
+        allocator: Allocator,
+        target_width: PaletteBitWidth,
+    ) Allocator.Error!void {
+        if (target_width == self.bit_width) {
+            return;
+        }
+        const new_word_count: usize = target_width.wordCount();
+        const new_words: []u64 = if (new_word_count &gt; 0) try allocator.alloc(u64, new_word_count) else &amp;.{};
+        if (new_word_count &gt; 0) {
+            @memset(new_words, 0);
+            if (self.bit_width != .bits_0) {
+                var voxel_index: usize = 0;
+                while (voxel_index &lt; chunk_volume) : (voxel_index += 1) {
+                    const idx: u16 = readPackedIndex(self.packed_words, self.bit_width, voxel_index);
+                    writePackedIndex(new_words, target_width, voxel_index, idx);
+                }
+            }
+        }
+        if (self.packed_words.len &gt; 0) {
+            allocator.free(self.packed_words);
+        }
+        self.packed_words = new_words;
+        self.bit_width = target_width;
+    }
+
+    fn findOrInsertPaletteSlot(
+        self: *PaletteVoxelGrid,
+        allocator: Allocator,
+        block: Block,
+    ) Allocator.Error!u16 {
+        var free_slot: ?u16 = null;
+        for (self.palette_blocks.items, self.palette_occupancy.items, 0..) |existing, occupancy, slot_index| {
+            if (existing == block) {
+                return @intCast(slot_index);
+            }
+            if (occupancy == 0 and free_slot == null) {
+                free_slot = @intCast(slot_index);
+            }
+        }
+        if (free_slot) |reused_index| {
+            self.palette_blocks.items[reused_index] = block;
+            return reused_index;
+        }
+        const new_index: usize = self.palette_blocks.items.len;
+        const required_width: PaletteBitWidth = .fromPaletteCount(new_index + 1);
+        if (@backingInt(required_width) &gt; @backingInt(self.bit_width)) {
+            try self.repackBitWidth(allocator, required_width);
+        }
+        try self.palette_blocks.append(allocator, block);
+        try self.palette_occupancy.append(allocator, 0);
+        return @intCast(new_index);
+    }
+
+    pub fn setBlock(
+        self: *PaletteVoxelGrid,
+        allocator: Allocator,
+        local_pos: LocalBlockPos,
+        new_block: Block,
+    ) Allocator.Error!void {
+        const voxel_index: usize = local_pos.toIndex();
+        const old_palette_index: u16 = readPackedIndex(self.packed_words, self.bit_width, voxel_index);
+        const old_block: Block = self.palette_blocks.items[old_palette_index];
+        if (old_block == new_block) {
+            return;
+        }
+
+        const new_palette_index: u16 = try self.findOrInsertPaletteSlot(allocator, new_block);
+        self.palette_occupancy.items[old_palette_index] -= 1;
+        self.palette_occupancy.items[new_palette_index] += 1;
+        writePackedIndex(self.packed_words, self.bit_width, voxel_index, new_palette_index);
+    }
+
+    /// Remove zero-occupancy palette entries and shrink `bit_width` to the tightest tier (including
+    /// collapsing completely back to 0 bits when only one block type remains).
+    pub fn optimizePalette(self: *PaletteVoxelGrid, allocator: Allocator) Allocator.Error!void {
+        var active_count: usize = 0;
+        var single_active_block: Block = Block.air;
+        for (self.palette_blocks.items, self.palette_occupancy.items) |block, occupancy| {
+            if (occupancy &gt; 0) {
+                active_count += 1;
+                single_active_block = block;
+            }
+        }
+        if (active_count &lt;= 1) {
+            try self.fillUniform(allocator, single_active_block);
+            return;
+        }
+
+        const target_width: PaletteBitWidth = .fromPaletteCount(active_count);
+        const old_palette_len: usize = self.palette_blocks.items.len;
+        const already_optimal: bool = active_count == old_palette_len and target_width == self.bit_width;
+        if (already_optimal) {
+            return;
+        }
+
+        const old_to_new_palette: []u16 = try allocator.alloc(u16, old_palette_len);
+        defer allocator.free(old_to_new_palette);
+
+        var new_palette: ArrayList(Block) = .empty;
+        errdefer new_palette.deinit(allocator);
+        var new_occupancy: ArrayList(u32) = .empty;
+        errdefer new_occupancy.deinit(allocator);
+
+        for (self.palette_blocks.items, self.palette_occupancy.items, 0..) |block, occupancy, old_idx| {
+            if (occupancy &gt; 0) {
+                old_to_new_palette[old_idx] = @intCast(new_palette.items.len);
+                try new_palette.append(allocator, block);
+                try new_occupancy.append(allocator, occupancy);
+            } else {
+                old_to_new_palette[old_idx] = 0;
+            }
+        }
+
+        const new_word_count: usize = target_width.wordCount();
+        const new_words: []u64 = try allocator.alloc(u64, new_word_count);
+        @memset(new_words, 0);
+
+        var voxel_index: usize = 0;
+        while (voxel_index &lt; chunk_volume) : (voxel_index += 1) {
+            const old_idx: u16 = readPackedIndex(self.packed_words, self.bit_width, voxel_index);
+            writePackedIndex(new_words, target_width, voxel_index, old_to_new_palette[old_idx]);
+        }
+
+        if (self.packed_words.len &gt; 0) {
+            allocator.free(self.packed_words);
+        }
+        self.palette_blocks.deinit(allocator);
+        self.palette_occupancy.deinit(allocator);
+
+        self.packed_words = new_words;
+        self.palette_blocks = new_palette;
+        self.palette_occupancy = new_occupancy;
+        self.bit_width = target_width;
+    }
+
+    /// Serialize this palette-compressed grid to a pure-Zig DEFLATE byte stream:
+    ///   [u8 version=1][u8 bit_width][u16le palette_count][palette_count * u32le blocks][packed u64le words]
+    pub fn serializeCompressed(self: *const PaletteVoxelGrid, allocator: Allocator) SerializeError![]u8 {
+        const palette_len: usize = self.palette_blocks.items.len;
+        const word_bytes: usize = self.packed_words.len * @sizeOf(u64);
+        const raw_len: usize = 4 + palette_len * 4 + word_bytes;
+        const raw: []u8 = try allocator.alloc(u8, raw_len);
+        defer allocator.free(raw);
+
+        raw[0] = 1; // format version
+        raw[1] = @backingInt(self.bit_width);
+        writeInt(u16, raw[2..4], @intCast(palette_len), .little);
+
+        var cursor: usize = 4;
+        for (self.palette_blocks.items) |block| {
+            writeInt(u32, raw[cursor..][0..4], block.toU32(), .little);
+            cursor += 4;
+        }
+        for (self.packed_words) |word| {
+            writeInt(u64, raw[cursor..][0..8], word, .little);
+            cursor += 8;
+        }
+
+        return deflateBytes(allocator, raw);
+    }
+
+    /// Decode a chunk previously produced by `serializeCompressed` and reconstruct exact occupancies.
+    pub fn deserializeCompressed(allocator: Allocator, compressed: []const u8) SerializeError!PaletteVoxelGrid {
+        const raw: []u8 = try inflateBytes(allocator, compressed);
+        defer allocator.free(raw);
+
+        if (raw.len &lt; 4 or raw[0] != 1) {
+            return error.CorruptChunkData;
+        }
+        const bit_width: PaletteBitWidth = switch (raw[1]) {
+            0 =&gt; .bits_0,
+            1 =&gt; .bits_1,
+            2 =&gt; .bits_2,
+            4 =&gt; .bits_4,
+            8 =&gt; .bits_8,
+            16 =&gt; .bits_16,
+            else =&gt; return error.CorruptChunkData,
+        };
+        const palette_len: usize = readInt(u16, raw[2..4], .little);
+        if (palette_len == 0 or palette_len &gt; bit_width.maxEntries()) {
+            return error.CorruptChunkData;
+        }
+        const expected_words: usize = bit_width.wordCount();
+        const expected_len: usize = 4 + palette_len * 4 + expected_words * 8;
+        if (raw.len != expected_len) {
+            return error.CorruptChunkData;
+        }
+
+        var grid: PaletteVoxelGrid = .{ .bit_width = bit_width };
+        errdefer grid.deinit(allocator);
+
+        try grid.palette_blocks.ensureTotalCapacity(allocator, palette_len);
+        try grid.palette_occupancy.ensureTotalCapacity(allocator, palette_len);
+        var cursor: usize = 4;
+        var p: usize = 0;
+        while (p &lt; palette_len) : (p += 1) {
+            const block: Block = .fromU32(readInt(u32, raw[cursor..][0..4], .little));
+            grid.palette_blocks.appendAssumeCapacity(block);
+            grid.palette_occupancy.appendAssumeCapacity(0);
+            cursor += 4;
+        }
+
+        if (expected_words &gt; 0) {
+            grid.packed_words = try allocator.alloc(u64, expected_words);
+            for (grid.packed_words) |*word| {
+                word.* = readInt(u64, raw[cursor..][0..8], .little);
+                cursor += 8;
+            }
+            var voxel_index: usize = 0;
+            while (voxel_index &lt; chunk_volume) : (voxel_index += 1) {
+                const idx: u16 = readPackedIndex(grid.packed_words, bit_width, voxel_index);
+                if (idx &gt;= palette_len) {
+                    return error.CorruptChunkData;
+                }
+                grid.palette_occupancy.items[idx] += 1;
+            }
+        } else {
+            grid.palette_occupancy.items[0] = @intCast(chunk_volume);
+        }
+
+        return grid;
+    }
+};</code></pre>
+</details>
+
+<h3 id="rotations-collision">1.3 All 14 Block Rotation Modes &amp; Greedy 16&sup3; Collision Merging</h3>
+
+<p>Voxel worlds are much richer than uniform unit cubes: logs align along X, Y, or Z; stairs occupy octant sub-blocks; fences connect to whichever horizontal neighbors are solid; torches cling to walls or floors; carpets cover arbitrary combinations of the six faces. Upstream Cubyz registers 14 separate rotation modules via a build-time code generator (<code>scripts/mod_finder.zig</code>) and dispatches through heap-allocated vtable pointers.</p>
+
+<p>Because the set of geometric symmetry groups is small and fixed, we replace both the code generator and the vtables with one flat <code>BlockRotationKind</code> enum and explicit <code>switch</code> functions (<code>rotateBlockDataZ</code> and <code>updateBlockFromNeighbor</code>). Every rotation rule is readable in one place, inlines cleanly, and compiles with zero runtime indirection.</p>
+
+<p>Sub-voxel blocks also complicate physics: a staircase or connected fence is not a single unit box. Following Cubyz's <code>16 &times; 16 &times; 16</code> sub-voxel collision grid, <code>CollisionGrid16</code> stores 256 vertical columns of <code>u16</code> bitmasks (512 bytes total), and <code>greedyMergeCollisionGrid</code> sweeps Z, then X, then Y to collapse contiguous occupied sub-voxels into the minimum number of axis-aligned <code>CollisionBox</code>es &mdash; ready to feed directly into <code>zimrphysics</code>'s <code>Shape.voxel_grid</code> in Stage C3.</p>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub const BlockRotationKind =">
+  <summary><code>BlockRotationKind</code> &mdash; all 14 rotation modes as a flat enum</summary>
+  <pre><code class="zig">/// All 14 Cubyz block rotation modes consolidated into one flat enum (eliminates upstream's
+/// `scripts/mod_finder.zig` codegen and per-mode heap vtables).
+pub const BlockRotationKind = enum(u8) {
+    no_rotation = 0,
+    direction = 1,
+    planar = 2,
+    log = 3,
+    fence = 4,
+    stairs = 5,
+    branch = 6,
+    carpet = 7,
+    decayable = 8,
+    hanging = 9,
+    ore = 10,
+    sign = 11,
+    texture_pile = 12,
+    torch = 13,
+
+    pub fn fromId(id_text: []const u8) BlockRotationKind {
+        if (eql(u8, id_text, "cubyz:direction")) {
+            return .direction;
+        }
+        if (eql(u8, id_text, "cubyz:planar")) {
+            return .planar;
+        }
+        if (eql(u8, id_text, "cubyz:log")) {
+            return .log;
+        }
+        if (eql(u8, id_text, "cubyz:fence")) {
+            return .fence;
+        }
+        if (eql(u8, id_text, "cubyz:stairs")) {
+            return .stairs;
+        }
+        if (eql(u8, id_text, "cubyz:branch")) {
+            return .branch;
+        }
+        if (eql(u8, id_text, "cubyz:carpet")) {
+            return .carpet;
+        }
+        if (eql(u8, id_text, "cubyz:decayable")) {
+            return .decayable;
+        }
+        if (eql(u8, id_text, "cubyz:hanging")) {
+            return .hanging;
+        }
+        if (eql(u8, id_text, "cubyz:ore")) {
+            return .ore;
+        }
+        if (eql(u8, id_text, "cubyz:sign")) {
+            return .sign;
+        }
+        if (eql(u8, id_text, "cubyz:texture_pile")) {
+            return .texture_pile;
+        }
+        if (eql(u8, id_text, "cubyz:torch")) {
+            return .torch;
+        }
+        return .no_rotation;
+    }
+
+    pub fn dependsOnNeighbors(self: BlockRotationKind) bool {
+        return switch (self) {
+            .fence, .branch, .carpet, .torch =&gt; true,
+            else =&gt; false,
+        };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub fn rotateBlockDataZ(">
+  <summary><code>rotateBlockDataZ</code> &mdash; deterministic 90&deg; Z-axis blueprint rotation</summary>
+  <pre><code class="zig">/// Rotate one 16-bit block metadata payload counterclockwise around +Z by `angle`.
+pub fn rotateBlockDataZ(kind: BlockRotationKind, raw_data: u16, angle: Degrees) u16 {
+    const turns: u2 = @backingInt(angle);
+    if (turns == 0) {
+        return raw_data;
+    }
+    var current: u16 = raw_data;
+    var step: u8 = 0;
+    while (step &lt; turns) : (step += 1) {
+        current = rotateBlockDataQuarterTurnZ(kind, current);
+    }
+    return current;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/voxel.zig" data-decl="pub fn greedyMergeCollisionGrid(">
+  <summary><code>greedyMergeCollisionGrid</code> &mdash; 16&sup3; bitfield to minimal AABBs</summary>
+  <pre><code class="zig">/// Greedily merge a 16x16x16 sub-voxel bitmask into minimal non-overlapping 3D AABBs
+/// (exact algorithmic core of Cubyz's `models.zig:366-389`, zero globals).
+pub fn greedyMergeCollisionGrid(
+    source_grid: *const CollisionGrid16,
+    allocator: Allocator,
+    out_boxes: *ArrayList(CollisionBox),
+) Allocator.Error!void {
+    var working: CollisionGrid16 = source_grid.*;
+    const inv_res: f32 = 1.0 / _f32(collision_grid_resolution);
+
+    var x: usize = 0;
+    while (x &lt; collision_grid_resolution) : (x += 1) {
+        var y: usize = 0;
+        while (y &lt; collision_grid_resolution) : (y += 1) {
+            while (working.columns[x][y] != 0) {
+                const start_z: usize = @ctz(working.columns[x][y]);
+                const shifted: CollisionColumnBits = working.columns[x][y] &gt;&gt; @intCast(start_z);
+                const run_height: usize = @min(collision_grid_resolution - start_z, @as(usize, @ctz(~shifted)));
+                const end_z: usize = start_z + run_height;
+
+                var z_mask: CollisionColumnBits = 0;
+                var z_bit: usize = start_z;
+                while (z_bit &lt; end_z) : (z_bit += 1) {
+                    z_mask |= @as(CollisionColumnBits, 1) &lt;&lt; @intCast(z_bit);
+                }
+
+                const box_min: [3]usize = .{ x, y, start_z };
+                var box_max: [3]usize = .{ x + 1, y + 1, end_z };
+
+                while (collisionGridCanExpand(&amp;working, box_min, box_max, true, z_mask)) {
+                    box_max[0] += 1;
+                }
+                while (collisionGridCanExpand(&amp;working, box_min, box_max, false, z_mask)) {
+                    box_max[1] += 1;
+                }
+
+                var clear_x: usize = box_min[0];
+                while (clear_x &lt; box_max[0]) : (clear_x += 1) {
+                    var clear_y: usize = box_min[1];
+                    while (clear_y &lt; box_max[1]) : (clear_y += 1) {
+                        working.columns[clear_x][clear_y] &amp;= ~z_mask;
+                    }
+                }
+
+                try out_boxes.append(allocator, .{
+                    .min = .{
+                        _f32(box_min[0]) * inv_res,
+                        _f32(box_min[1]) * inv_res,
+                        _f32(box_min[2]) * inv_res,
+                    },
+                    .max = .{
+                        _f32(box_max[0]) * inv_res,
+                        _f32(box_max[1]) * inv_res,
+                        _f32(box_max[2]) * inv_res,
+                    },
+                });
+            }
+        }
+    }
+}</code></pre>
+</details>
+
+<h3 id="wasm-inventories">1.4 WASM-Safe Inventories Without Virtual Memory</h3>
+
+<p>Every open chest, crafting table, and player backpack in a multiplayer server needs a stable handle (and pointer) even while hundreds of other containers are created and closed. Upstream Cubyz achieves pointer stability using <code>VirtualList</code>, which reserves gigabytes of virtual address space up front via OS <code>VirtualAlloc</code> or <code>mmap</code> and commits pages on demand. That trick cannot work on 32-bit WebAssembly, where the entire linear address space is bounded and there is no <code>mmap</code>.</p>
+
+<p>In <code>examples/cubyz/items.zig</code>, <code>InventoryStore</code> replaces <code>VirtualList</code> with a flat fixed-shelf pool (<code>ArrayList(*[32]Inventory)</code>). Each 32-entry shelf lives at its own stable heap address and never relocates when new shelves are appended, giving <b>O(1) indexing (<code>shelves[id / 32][id % 32]</code>), permanent pointer stability, zero virtual-address reservation, and identical behavior on Linux, Windows, and WASM</b>. On top of it live stackable <code>ItemStack</code>s, procedural tools (<code>ProceduralTool.forgeFromMaterialStats</code> combining head, handle, and binding <code>ToolMaterialStats</code>), and shapeless crafting (<code>RecipeBook</code>).</p>
+
+<details class="src-fold" data-src="examples/cubyz/items.zig" data-decl="pub const ProceduralTool =">
+  <summary><code>ProceduralTool</code> &mdash; procedural material stats, block damage, and durability</summary>
+  <pre><code class="zig">/// Procedural tool forged on the 5x5 crafting grid from head, binding, and handle materials.
+pub const ProceduralTool = struct {
+    seed: u32,
+    head_item_id: ItemId,
+    handle_item_id: ItemId,
+    binding_item_id: ItemId,
+    damage: f32,
+    swing_speed: f32,
+    max_durability: u32,
+    durability: u32,
+
+    pub fn forgeFromMaterialStats(
+        seed: u32,
+        head_item_id: ItemId,
+        head_mat: ToolMaterialStats,
+        handle_item_id: ItemId,
+        handle_mat: ToolMaterialStats,
+        binding_item_id: ItemId,
+        binding_mat: ToolMaterialStats,
+    ) ProceduralTool {
+        const combined_damage: f32 = head_mat.mass_damage * 0.65 +
+            head_mat.hardness_damage * 0.35 +
+            handle_mat.mass_damage * 0.15;
+        const combined_speed: f32 = @max(
+            0.25,
+            handle_mat.swing_speed * 0.6 + binding_mat.swing_speed * 0.2 + head_mat.swing_speed * 0.2,
+        );
+        const raw_durability: f32 = _f32(head_mat.durability) * 0.7 +
+            _f32(handle_mat.durability) * 0.2 +
+            _f32(binding_mat.durability) * 0.35;
+        const max_durability: u32 = @max(@as(u32, 1), trunci(u32, raw_durability));
+
+        return .{
+            .seed = seed,
+            .head_item_id = head_item_id,
+            .handle_item_id = handle_item_id,
+            .binding_item_id = binding_item_id,
+            .damage = combined_damage,
+            .swing_speed = combined_speed,
+            .max_durability = max_durability,
+            .durability = max_durability,
+        };
+    }
+
+    pub fn blockDamageAgainst(self: ProceduralTool, block_spec: voxel.BlockSpec) f32 {
+        const effective_damage: f32 = self.damage - block_spec.block_resistance;
+        return @max(0.0, effective_damage);
+    }
+
+    /// Spend durability points; returns true if the tool broke (reached zero durability).
+    pub fn consumeDurability(self: *ProceduralTool, cost: u32) bool {
+        if (cost &gt;= self.durability) {
+            self.durability = 0;
+            return true;
+        }
+        self.durability -= cost;
+        return false;
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/items.zig" data-decl="pub const InventoryStore =">
+  <summary><code>InventoryStore</code> &mdash; pointer-stable WASM-safe inventory table on 32-slot heap shelves</summary>
+  <pre><code class="zig">/// Pointer-stable inventory table backed by fixed 32-entry heap shelves (replaces OS `VirtualList`
+/// `mmap`, so zero virtual address space is reserved and WebAssembly works identically to native).
+pub const InventoryStore = struct {
+    pub const shelf_capacity: usize = 32;
+    pub const Shelf = [shelf_capacity]Inventory;
+
+    allocator: Allocator,
+    shelves: ArrayList(*Shelf) = .empty,
+    len: usize = 0,
+    free_ids: ArrayList(InventoryId) = .empty,
+
+    pub fn init(allocator: Allocator) InventoryStore {
+        return .{ .allocator = allocator };
+    }
+
+    fn slotPtr(self: *InventoryStore, index: usize) *Inventory {
+        return &amp;self.shelves.items[index / shelf_capacity][index % shelf_capacity];
+    }
+
+    pub fn deinit(self: *InventoryStore) void {
+        var idx: usize = 0;
+        while (idx &lt; self.len) : (idx += 1) {
+            const inv: *Inventory = self.slotPtr(idx);
+            if (inv.slots.len &gt; 0) {
+                self.allocator.free(inv.slots);
+                inv.slots = &amp;.{};
+            }
+        }
+        for (self.shelves.items) |shelf| {
+            self.allocator.destroy(shelf);
+        }
+        self.shelves.deinit(self.allocator);
+        self.free_ids.deinit(self.allocator);
+    }
+
+    pub fn createInventory(self: *InventoryStore, slot_count: usize) Allocator.Error!InventoryId {
+        const slots: []ItemStack = try self.allocator.alloc(ItemStack, slot_count);
+        @memset(slots, ItemStack.empty);
+        errdefer self.allocator.free(slots);
+
+        if (self.free_ids.items.len &gt; 0) {
+            const reused_id: InventoryId = self.free_ids.pop().?;
+            const slot_ptr: *Inventory = self.slotPtr(reused_id);
+            slot_ptr.* = .{ .id = reused_id, .slots = slots, .is_active = true };
+            return reused_id;
+        }
+
+        const capacity: usize = self.shelves.items.len * shelf_capacity;
+        if (self.len == capacity) {
+            const new_shelf: *Shelf = try self.allocator.create(Shelf);
+            errdefer self.allocator.destroy(new_shelf);
+            @memset(new_shelf, Inventory{});
+            try self.shelves.append(self.allocator, new_shelf);
+        }
+
+        const new_id: InventoryId = @intCast(self.len);
+        const slot_ptr: *Inventory = self.slotPtr(self.len);
+        self.len += 1;
+        slot_ptr.* = .{ .id = new_id, .slots = slots, .is_active = true };
+        return new_id;
+    }
+
+    pub fn get(self: *InventoryStore, id: InventoryId) ?*Inventory {
+        if (id &gt;= self.len) {
+            return null;
+        }
+        const inv: *Inventory = self.slotPtr(id);
+        if (!inv.is_active) {
+            return null;
+        }
+        return inv;
+    }
+
+    pub fn destroyInventory(self: *InventoryStore, id: InventoryId) Allocator.Error!void {
+        const inv: *Inventory = self.get(id) orelse return;
+        self.allocator.free(inv.slots);
+        inv.slots = &amp;.{};
+        inv.is_active = false;
+        try self.free_ids.append(self.allocator, id);
+    }
+};</code></pre>
+</details>
+
+<h2 id="part2">2. Procedural Worlds &amp; Encrypted Multiplayer Without C</h2>
+
+<p>Once individual chunks and inventories work cleanly, a multiplayer voxel server needs three systems working in concert: deterministic infinite terrain generation that can be reproduced identically at any Level of Detail (LOD), region-batched persistence that saves modified chunks cleanly, and an authenticated, encrypted network layer that speaks the same wire protocol over loopback memory queues, native UDP sockets, and browser WebSockets.</p>
+
+<h3 id="procedural-terrain">2.1 Deterministic 6-LOD Terrain, Biomes, Caves &amp; Trees</h3>
+
+<p>One of Cubyz's signature features is massive view distance via 6 octree LOD levels (<code>lod_1</code> = 1&times;1&times;1 blocks up to <code>lod_32</code> = 32&times;32&times;32 macro-voxels per cell). To make chunk generation safely parallelizable across native worker threads and browser Web Workers (Stage C5), <code>TerrainGenerator</code> is completely immutable after construction and <code>generateChunkPure</code> touches zero shared mutable state:</p>
+
+<ul>
+  <li><b>Spatial hashing (<code>SpatialRng</code>):</b> SplitMix64 mixes the 64-bit world seed with <code>(x, y, z)</code> coordinates so any column, cave sample, or tree placement is bit-identical regardless of generation order.</li>
+  <li><b>5-axis climate sampling (<code>ClimateSample</code>):</b> Multi-octave fBm and ridged noise sample temperature, humidity, continentalness, erosion, and weirdness to pick among 7 biomes (ocean, desert, plains, forest, alpine, tundra, swamp) and blend elevation continuously.</li>
+  <li><b>Fast uniform early-outs:</b> Before allocating any index buffer, <code>generateChunkPure</code> inspects the chunk's column height bounds. If the entire 32&sup3; volume sits above the tallest possible canopy, it leaves the chunk as a 0-bit all-air palette; if it sits deep below sea level with no caves, it stays tiny and fast.</li>
+  <li><b>3D caves, ores, and deterministic trees:</b> At fine LODs, intersecting two 3D noise ridges carves winding spaghetti caves while deterministic cell hashing places oak trunks and leafy canopies without needing neighbor-chunk write locks.</li>
+</ul>
+
+<details class="src-fold" data-src="examples/cubyz/terrain.zig" data-decl="pub const SpatialRng =">
+  <summary><code>SpatialRng</code> &mdash; deterministic SplitMix64 spatial PRNG</summary>
+  <pre><code class="zig">/// Deterministic 48-bit LCG PRNG matching Cubyz's spatial hashing approach (zero globals).
+pub const SpatialRng = struct {
+    state: u64,
+
+    const multiplier: u64 = 0x5DEECE66D;
+    const addend: u64 = 0xB;
+    const state_mask: u64 = (@as(u64, 1) &lt;&lt; 48) - 1;
+
+    pub fn fromSeed2D(world_seed: u64, world_x: i32, world_y: i32) SpatialRng {
+        const ux: u64 = @as(u32, @bitCast(world_x));
+        const uy: u64 = @as(u32, @bitCast(world_y));
+        var h: u64 = world_seed ^ (ux *% 0x9E3779B97F4A7C15) ^ (uy *% 0xBF58476D1CE4E5B9);
+        h = (h ^ (h &gt;&gt; 30)) *% 0xBF58476D1CE4E5B9;
+        h = (h ^ (h &gt;&gt; 27)) *% 0x94D049BB133111EB;
+        h = h ^ (h &gt;&gt; 31);
+        return .{ .state = (h ^ multiplier) &amp; state_mask };
+    }
+
+    pub fn fromSeed3D(
+        world_seed: u64,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+    ) SpatialRng {
+        const ux: u64 = @as(u32, @bitCast(world_x));
+        const uy: u64 = @as(u32, @bitCast(world_y));
+        const uz: u64 = @as(u32, @bitCast(world_z));
+        var h: u64 = world_seed ^
+            (ux *% 0x9E3779B97F4A7C15) ^
+            (uy *% 0xBF58476D1CE4E5B9) ^
+            (uz *% 0x94D049BB133111EB);
+        h = (h ^ (h &gt;&gt; 30)) *% 0xBF58476D1CE4E5B9;
+        h = (h ^ (h &gt;&gt; 27)) *% 0x94D049BB133111EB;
+        h = h ^ (h &gt;&gt; 31);
+        return .{ .state = (h ^ multiplier) &amp; state_mask };
+    }
+
+    pub fn nextBits(self: *SpatialRng, bit_count: u6) u32 {
+        self.state = (self.state *% multiplier +% addend) &amp; state_mask;
+        const shift: u6 = 48 - bit_count;
+        return @intCast(self.state &gt;&gt; shift);
+    }
+
+    /// Uniform float in [0.0, 1.0).
+    pub fn nextFloat01(self: *SpatialRng) f32 {
+        const raw24: u32 = self.nextBits(24);
+        return _f32(raw24) * (1.0 / 16777216.0);
+    }
+
+    /// Uniform float in [-1.0, 1.0).
+    pub fn nextFloatSigned(self: *SpatialRng) f32 {
+        return self.nextFloat01() * 2.0 - 1.0;
+    }
+
+    /// Uniform integer in [0, upper_bound).
+    pub fn nextIntBounded(self: *SpatialRng, upper_bound: u32) u32 {
+        if (upper_bound &lt;= 1) {
+            return 0;
+        }
+        return self.nextBits(31) % upper_bound;
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/terrain.zig" data-decl="pub const TerrainGenerator =">
+  <summary><code>TerrainGenerator</code> &mdash; immutable 6-LOD biome, cave, ore, and tree generator</summary>
+  <pre><code class="zig">/// Immutable, explicit-state procedural world generator (zero globals, zero locks during generation).
+pub const TerrainGenerator = struct {
+    world_seed: u64,
+    sea_level_z: i32 = 0,
+    bedrock_z: i32 = -128,
+    max_terrain_height_z: i32 = 192,
+    min_terrain_height_z: i32 = -64,
+    blocks: voxel.BuiltInBlocks,
+
+    pub fn init(world_seed: u64, registry: *const voxel.BlockRegistry) TerrainGenerator {
+        return .{
+            .world_seed = world_seed,
+            .blocks = registry.built_ins,
+        };
+    }
+
+    pub fn sampleClimate(
+        self: *const TerrainGenerator,
+        world_x: i32,
+        world_y: i32,
+    ) ClimateSample {
+        const fx: f32 = _f32(world_x);
+        const fy: f32 = _f32(world_y);
+        return .{
+            .temperature = sampleFbm2D(self.world_seed ^ 0x1010_1010, fx, fy, 768.0, 3),
+            .continentality = sampleFbm2D(self.world_seed ^ 0x2020_2020, fx, fy, 960.0, 4),
+            .humidity = sampleFbm2D(self.world_seed ^ 0x3030_3030, fx, fy, 640.0, 3),
+            .vegetation = sampleFbm2D(self.world_seed ^ 0x4040_4040, fx, fy, 512.0, 3),
+            .mountainness = sampleRidged2D(self.world_seed ^ 0x5050_5050, fx, fy, 420.0, 4),
+        };
+    }
+
+    pub fn classifyBiome(self: *const TerrainGenerator, climate: ClimateSample) BiomeParameters {
+        const is_ocean: bool = climate.continentality &lt; 0.36;
+        if (is_ocean) {
+            return .{
+                .kind = .ocean,
+                .base_height = -20.0,
+                .hill_amplitude = 8.0,
+                .mountain_amplitude = 4.0,
+                .roughness_amplitude = 2.0,
+                .top_block_type = self.blocks.sand,
+                .subsoil_block_type = self.blocks.sand,
+                .subsoil_depth = 3,
+                .tree_chance = 0.0,
+            };
+        }
+        const is_beach: bool = climate.continentality &lt; 0.42;
+        if (is_beach) {
+            return .{
+                .kind = .beach,
+                .base_height = 2.0,
+                .hill_amplitude = 3.0,
+                .mountain_amplitude = 2.0,
+                .roughness_amplitude = 1.5,
+                .top_block_type = self.blocks.sand,
+                .subsoil_block_type = self.blocks.sand,
+                .subsoil_depth = 4,
+                .tree_chance = 0.0,
+            };
+        }
+        const is_alpine: bool = climate.mountainness &gt; 0.68;
+        if (is_alpine) {
+            return .{
+                .kind = .alpine_peaks,
+                .base_height = 48.0,
+                .hill_amplitude = 22.0,
+                .mountain_amplitude = 76.0,
+                .roughness_amplitude = 6.0,
+                .top_block_type = self.blocks.snow,
+                .subsoil_block_type = self.blocks.stone,
+                .subsoil_depth = 2,
+                .tree_chance = 0.002,
+            };
+        }
+        const is_cold: bool = climate.temperature &lt; 0.33;
+        if (is_cold) {
+            return .{
+                .kind = .snow_tundra,
+                .base_height = 14.0,
+                .hill_amplitude = 12.0,
+                .mountain_amplitude = 18.0,
+                .roughness_amplitude = 3.0,
+                .top_block_type = self.blocks.snow,
+                .subsoil_block_type = self.blocks.dirt,
+                .subsoil_depth = 3,
+                .tree_chance = 0.006,
+            };
+        }
+        const is_desert: bool = climate.temperature &gt; 0.65 and climate.humidity &lt; 0.45;
+        if (is_desert) {
+            return .{
+                .kind = .desert,
+                .base_height = 12.0,
+                .hill_amplitude = 14.0,
+                .mountain_amplitude = 12.0,
+                .roughness_amplitude = 2.5,
+                .top_block_type = self.blocks.sand,
+                .subsoil_block_type = self.blocks.sand,
+                .subsoil_depth = 5,
+                .tree_chance = 0.0,
+            };
+        }
+        const is_forest: bool = climate.vegetation &gt; 0.50;
+        if (is_forest) {
+            return .{
+                .kind = .forest,
+                .base_height = 16.0,
+                .hill_amplitude = 16.0,
+                .mountain_amplitude = 22.0,
+                .roughness_amplitude = 3.5,
+                .top_block_type = self.blocks.grass,
+                .subsoil_block_type = self.blocks.dirt,
+                .subsoil_depth = 4,
+                .tree_chance = 0.022,
+            };
+        }
+        return .{
+            .kind = .plains,
+            .base_height = 10.0,
+            .hill_amplitude = 10.0,
+            .mountain_amplitude = 12.0,
+            .roughness_amplitude = 2.5,
+            .top_block_type = self.blocks.grass,
+            .subsoil_block_type = self.blocks.dirt,
+            .subsoil_depth = 4,
+            .tree_chance = 0.005,
+        };
+    }
+
+    pub fn sampleColumn(
+        self: *const TerrainGenerator,
+        world_x: i32,
+        world_y: i32,
+    ) ColumnSample {
+        const climate: ClimateSample = self.sampleClimate(world_x, world_y);
+        const biome: BiomeParameters = self.classifyBiome(climate);
+
+        const fx: f32 = _f32(world_x);
+        const fy: f32 = _f32(world_y);
+        const hill_wave: f32 = sampleFbm2D(self.world_seed ^ 0x6060_6060, fx, fy, 128.0, 3) * 2.0 - 1.0;
+        const rough_wave: f32 = sampleFbm2D(self.world_seed ^ 0x7070_7070, fx, fy, 32.0, 2) * 2.0 - 1.0;
+
+        // Smooth continental rise so coastlines transition naturally across sea level.
+        const continent_lift: f32 = (climate.continentality - 0.38) * 65.0;
+        const mountain_lift: f32 = (climate.mountainness * climate.mountainness) * biome.mountain_amplitude;
+        const raw_height: f32 = biome.base_height * 0.45 +
+            continent_lift +
+            hill_wave * biome.hill_amplitude +
+            mountain_lift +
+            rough_wave * biome.roughness_amplitude;
+
+        return .{
+            .climate = climate,
+            .biome = biome,
+            .surface_height = trunci(i32, floor(raw_height)),
+        };
+    }
+
+    /// True if `(world_x, world_y, world_z)` lies inside a carved underground cave tunnel.
+    pub fn isCarvedCave(
+        self: *const TerrainGenerator,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+    ) bool {
+        if (world_z &lt;= self.bedrock_z + 2) {
+            return false;
+        }
+        const fx: f32 = _f32(world_x);
+        const fy: f32 = _f32(world_y);
+        const fz: f32 = _f32(world_z);
+        // Two intersecting zero-isosurfaces carve twisting 3D spaghetti caves.
+        const n1: f32 = @abs(sampleSmoothNoise3D(self.world_seed ^ 0xA1A1_A1A1, fx, fy, fz * 1.35, 36.0) * 2.0 - 1.0);
+        const n2: f32 = @abs(sampleSmoothNoise3D(self.world_seed ^ 0xB2B2_B2B2, fx, fy, fz * 1.35, 36.0) * 2.0 - 1.0);
+        const is_tunnel: bool = n1 &lt; 0.13 and n2 &lt; 0.13;
+        return is_tunnel;
+    }
+
+    /// Choose an underground stone or ore block deterministically at `(world_x, world_y, world_z)`.
+    pub fn chooseUndergroundBlock(
+        self: *const TerrainGenerator,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+    ) voxel.Block {
+        if (world_z &lt;= self.bedrock_z) {
+            return voxel.Block.fromType(self.blocks.bedrock);
+        }
+        const fx: f32 = _f32(world_x);
+        const fy: f32 = _f32(world_y);
+        const fz: f32 = _f32(world_z);
+
+        const coal_noise: f32 = sampleSmoothNoise3D(self.world_seed ^ 0xC1C1_0001, fx, fy, fz, 14.0);
+        if (coal_noise &gt; 0.84) {
+            return voxel.Block.fromType(self.blocks.coal_ore);
+        }
+        if (world_z &lt; 32) {
+            const iron_noise: f32 = sampleSmoothNoise3D(self.world_seed ^ 0xC1C1_0002, fx, fy, fz, 12.0);
+            if (iron_noise &gt; 0.87) {
+                return voxel.Block.fromType(self.blocks.iron_ore);
+            }
+        }
+        if (world_z &lt; -16) {
+            const gold_noise: f32 = sampleSmoothNoise3D(self.world_seed ^ 0xC1C1_0003, fx, fy, fz, 10.0);
+            if (gold_noise &gt; 0.90) {
+                return voxel.Block.fromType(self.blocks.gold_ore);
+            }
+        }
+        return voxel.Block.fromType(self.blocks.stone);
+    }
+
+    /// Pure deterministic chunk generator: populates `out_chunk` at any LOD (`voxel_size` 1..32).
+    /// Performs fast uniform-air / uniform-stone early-outs so sky and deep underground chunks
+    /// stay 0 bytes of palette index memory!
+    pub fn generateChunkPure(
+        self: *const TerrainGenerator,
+        allocator: Allocator,
+        out_chunk: *voxel.Chunk,
+    ) Allocator.Error!void {
+        const pos: voxel.ChunkPosition = out_chunk.pos;
+        const voxel_step: i32 = @intCast(pos.voxel_size);
+        const chunk_width_blocks: i32 = @intCast(pos.chunkWidthBlocks());
+        const chunk_top_z: i32 = pos.world_z + chunk_width_blocks;
+
+        // Fast early-out: well above the highest mountain + tree canopy -&gt; uniform air (0 index bytes).
+        const is_high_sky: bool = pos.world_z &gt; self.max_terrain_height_z + 16;
+        if (is_high_sky) {
+            try out_chunk.voxels.fillUniform(allocator, voxel.Block.air);
+            out_chunk.is_generated = true;
+            return;
+        }
+
+        // Sample the 32x32 column heightmap once for this chunk.
+        var surface_heights: [voxel.chunk_size][voxel.chunk_size]i32 = undefined;
+        var column_biomes: [voxel.chunk_size][voxel.chunk_size]BiomeParameters = undefined;
+        var min_surface: i32 = 1_000_000;
+        var max_surface: i32 = -1_000_000;
+
+        var lx: usize = 0;
+        while (lx &lt; voxel.chunk_size) : (lx += 1) {
+            const world_x: i32 = pos.world_x + _i32(lx) * voxel_step;
+            var ly: usize = 0;
+            while (ly &lt; voxel.chunk_size) : (ly += 1) {
+                const world_y: i32 = pos.world_y + _i32(ly) * voxel_step;
+                const col: ColumnSample = self.sampleColumn(world_x, world_y);
+                surface_heights[lx][ly] = col.surface_height;
+                column_biomes[lx][ly] = col.biome;
+                min_surface = @min(min_surface, col.surface_height);
+                max_surface = @max(max_surface, col.surface_height);
+            }
+        }
+
+        // Fast early-out for sky chunks above every sampled column + trees + sea level.
+        const all_columns_below_chunk: bool = @max(max_surface + 12, self.sea_level_z) &lt; pos.world_z;
+        if (all_columns_below_chunk) {
+            try out_chunk.voxels.fillUniform(allocator, voxel.Block.air);
+            out_chunk.is_generated = true;
+            return;
+        }
+
+        // Fast early-out for coarse LOD deep underground chunks (LOD &gt;= 8 skips cave/ore detail).
+        const is_coarse_deep_stone: bool = pos.voxel_size &gt;= 8 and
+            chunk_top_z &lt; min_surface - 8 and
+            pos.world_z &gt; self.bedrock_z;
+        if (is_coarse_deep_stone) {
+            try out_chunk.voxels.fillUniform(allocator, voxel.Block.fromType(self.blocks.stone));
+            out_chunk.is_generated = true;
+            return;
+        }
+
+        try out_chunk.voxels.fillUniform(allocator, voxel.Block.air);
+        const carve_caves_and_ores: bool = pos.voxel_size &lt;= 2;
+
+        lx = 0;
+        while (lx &lt; voxel.chunk_size) : (lx += 1) {
+            const world_x: i32 = pos.world_x + _i32(lx) * voxel_step;
+            var ly: usize = 0;
+            while (ly &lt; voxel.chunk_size) : (ly += 1) {
+                const world_y: i32 = pos.world_y + _i32(ly) * voxel_step;
+                const surface_z: i32 = surface_heights[lx][ly];
+                const biome: BiomeParameters = column_biomes[lx][ly];
+
+                var lz: usize = 0;
+                while (lz &lt; voxel.chunk_size) : (lz += 1) {
+                    const world_z: i32 = pos.world_z + _i32(lz) * voxel_step;
+                    var chosen: voxel.Block = voxel.Block.air;
+
+                    if (world_z &lt;= surface_z) {
+                        const carved: bool = carve_caves_and_ores and
+                            world_z &lt; surface_z - 3 and
+                            self.isCarvedCave(world_x, world_y, world_z);
+                        if (carved) {
+                            chosen = if (world_z &lt; self.sea_level_z - 16)
+                                voxel.Block.fromType(self.blocks.water)
+                            else
+                                voxel.Block.air;
+                        } else if (world_z == surface_z) {
+                            const underwater: bool = surface_z &lt; self.sea_level_z;
+                            const top_type: u16 = if (underwater) self.blocks.sand else biome.top_block_type;
+                            chosen = voxel.Block.fromType(top_type);
+                        } else if (world_z &gt;= surface_z - biome.subsoil_depth) {
+                            chosen = voxel.Block.fromType(biome.subsoil_block_type);
+                        } else if (carve_caves_and_ores) {
+                            chosen = self.chooseUndergroundBlock(world_x, world_y, world_z);
+                        } else {
+                            chosen = voxel.Block.fromType(self.blocks.stone);
+                        }
+                    } else if (world_z &lt;= self.sea_level_z) {
+                        chosen = voxel.Block.fromType(self.blocks.water);
+                    }
+
+                    if (!chosen.isAir()) {
+                        try out_chunk.setBlock(allocator, @intCast(lx), @intCast(ly), @intCast(lz), chosen);
+                    }
+                }
+            }
+        }
+
+        // Plant deterministic oak trees at LOD 0 inside the interior margin [2..29] so canopies stay self-contained.
+        if (pos.voxel_size == 1) {
+            try self.placeChunkTrees(allocator, &amp;surface_heights, &amp;column_biomes, out_chunk);
+        }
+
+        try out_chunk.voxels.optimizePalette(allocator);
+        out_chunk.is_generated = true;
+    }
+
+    fn placeChunkTrees(
+        self: *const TerrainGenerator,
+        allocator: Allocator,
+        surface_heights: *const [voxel.chunk_size][voxel.chunk_size]i32,
+        column_biomes: *const [voxel.chunk_size][voxel.chunk_size]BiomeParameters,
+        out_chunk: *voxel.Chunk,
+    ) Allocator.Error!void {
+        const pos: voxel.ChunkPosition = out_chunk.pos;
+        const log_block: voxel.Block = .fromType(self.blocks.oak_log);
+        const leaf_block: voxel.Block = .fromType(self.blocks.oak_leaves);
+
+        var lx: usize = 2;
+        while (lx &lt; voxel.chunk_size - 2) : (lx += 1) {
+            var ly: usize = 2;
+            while (ly &lt; voxel.chunk_size - 2) : (ly += 1) {
+                const biome: BiomeParameters = column_biomes[lx][ly];
+                if (biome.tree_chance &lt;= 0.0) {
+                    continue;
+                }
+                const surface_z: i32 = surface_heights[lx][ly];
+                const is_dry_land: bool = surface_z &gt; self.sea_level_z;
+                if (!is_dry_land) {
+                    continue;
+                }
+                const local_base_z: i32 = surface_z + 1 - pos.world_z;
+                const tree_fits_vertically: bool = local_base_z &gt;= 0 and local_base_z + 6 &lt; voxel.chunk_size;
+                if (!tree_fits_vertically) {
+                    continue;
+                }
+
+                const world_x: i32 = pos.world_x + _i32(lx);
+                const world_y: i32 = pos.world_y + _i32(ly);
+                var rng: SpatialRng = .fromSeed2D(self.world_seed ^ 0x733E_733E, world_x, world_y);
+                const roll: f32 = rng.nextFloat01();
+                if (roll &gt;= biome.tree_chance) {
+                    continue;
+                }
+
+                const trunk_height: i32 = 4 + _i32(rng.nextIntBounded(3));
+                var tz: i32 = 0;
+                while (tz &lt; trunk_height) : (tz += 1) {
+                    const lz: usize = @intCast(local_base_z + tz);
+                    if (lz &lt; voxel.chunk_size) {
+                        try out_chunk.setBlock(allocator, @intCast(lx), @intCast(ly), @intCast(lz), log_block);
+                    }
+                }
+                const crown_z: i32 = local_base_z + trunk_height - 1;
+                var dx: i32 = -2;
+                while (dx &lt;= 2) : (dx += 1) {
+                    var dy: i32 = -2;
+                    while (dy &lt;= 2) : (dy += 1) {
+                        var dz: i32 = 0;
+                        while (dz &lt;= 2) : (dz += 1) {
+                            const dist_sq: i32 = dx * dx + dy * dy + dz * dz;
+                            if (dist_sq &gt; 5) {
+                                continue;
+                            }
+                            const cx: i32 = _i32(lx) + dx;
+                            const cy: i32 = _i32(ly) + dy;
+                            const cz: i32 = crown_z + dz;
+                            const in_bounds: bool = cx &gt;= 0 and cx &lt; voxel.chunk_size and
+                                cy &gt;= 0 and cy &lt; voxel.chunk_size and
+                                cz &gt;= 0 and cz &lt; voxel.chunk_size;
+                            if (!in_bounds) {
+                                continue;
+                            }
+                            const existing: voxel.Block = out_chunk.getBlock(
+                                @intCast(cx),
+                                @intCast(cy),
+                                @intCast(cz),
+                            );
+                            if (existing.isAir()) {
+                                try out_chunk.setBlock(
+                                    allocator,
+                                    @intCast(cx),
+                                    @intCast(cy),
+                                    @intCast(cz),
+                                    leaf_block,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+};</code></pre>
+</details>
+
+<h3 id="region-storage">2.2 Virtual Filesystems &amp; 4&times;4&times;4 <code>.region</code> Persistence</h3>
+
+<p>Saving every 32&sup3; chunk as its own file quickly produces tens of thousands of tiny files &mdash; punishing desktop filesystems and overwhelming browser storage quotas. Instead, <code>world_sim.zig</code> groups <code>4 &times; 4 &times; 4 = 64</code> chunks into a single binary <code>.region</code> file (<code>RegionFile</code>), keyed by its quantized region origin <code>(rx, ry, rz, lod)</code>.</p>
+
+<p>Each <code>.region</code> file begins with a compact header (format version, chunk count, and a 64-entry byte-length table) followed immediately by the raw DEFLATE-compressed <code>PaletteVoxelGrid</code> payloads of whichever slots have been modified. Unmodified chunks stay absent from the region file and regenerate deterministically on demand, keeping save directories tiny. All I/O flows through <code>VirtualFs</code>, so <code>ServerWorld.saveModifiedRegions</code> and <code>ServerWorld.getOrGenerateChunk</code> work identically against an in-memory map, a native directory on disk, or browser OPFS.</p>
+
+<details class="src-fold" data-src="examples/cubyz/world_sim.zig" data-decl="pub const VirtualFs =">
+  <summary><code>VirtualFs</code> &mdash; unified memory and native-directory file backend</summary>
+  <pre><code class="zig">/// Virtual filesystem abstraction shared by tests (in-memory), native dedicated server (`std.Io.Dir`),
+/// and Stage C5 Web builds (OPFS / IndexedDB). Zero globals.
+pub const VirtualFs = union(enum) {
+    memory: MemoryStore,
+    native_dir: NativeDirStore,
+
+    pub const Error = error{
+        FileNotFound,
+        IoFailed,
+        OutOfMemory,
+    };
+
+    pub const MemoryStore = struct {
+        allocator: Allocator,
+        files: StringHashMapUnmanaged([]u8) = .empty,
+
+        pub fn deinit(self: *MemoryStore) void {
+            var it: StringHashMapUnmanaged([]u8).Iterator = self.files.iterator();
+            while (it.next()) |entry| {
+                self.allocator.free(entry.key_ptr.*);
+                self.allocator.free(entry.value_ptr.*);
+            }
+            self.files.deinit(self.allocator);
+        }
+    };
+
+    pub const NativeDirStore = struct {
+        io: Io,
+        root_path: []const u8,
+    };
+
+    pub fn initMemory(allocator: Allocator) VirtualFs {
+        return .{ .memory = .{ .allocator = allocator } };
+    }
+
+    pub fn initNativeDir(io: Io, root_path: []const u8) VirtualFs {
+        return .{ .native_dir = .{ .io = io, .root_path = root_path } };
+    }
+
+    pub fn deinit(self: *VirtualFs) void {
+        switch (self.*) {
+            .memory =&gt; |*mem| mem.deinit(),
+            .native_dir =&gt; {},
+        }
+    }
+
+    pub fn writeFile(
+        self: *VirtualFs,
+        relative_path: []const u8,
+        data: []const u8,
+    ) Error!void {
+        switch (self.*) {
+            .memory =&gt; |*mem| {
+                const copy: []u8 = try mem.allocator.dupe(u8, data);
+                errdefer mem.allocator.free(copy);
+                if (mem.files.getPtr(relative_path)) |existing_ptr| {
+                    mem.allocator.free(existing_ptr.*);
+                    existing_ptr.* = copy;
+                    return;
+                }
+                const owned_key: []u8 = try mem.allocator.dupe(u8, relative_path);
+                errdefer mem.allocator.free(owned_key);
+                try mem.files.put(mem.allocator, owned_key, copy);
+            },
+            .native_dir =&gt; |native| {
+                var cwd: Io.Dir = .cwd();
+                var full_path_buf: [512]u8 = undefined;
+                const full_path: []const u8 = bufPrint(
+                    &amp;full_path_buf,
+                    "{s}/{s}",
+                    .{ native.root_path, relative_path },
+                ) catch return error.IoFailed;
+                if (std.fs.path.dirname(full_path)) |parent_dir| {
+                    cwd.createDirPath(native.io, parent_dir) catch return error.IoFailed;
+                }
+                cwd.writeFile(native.io, .{ .sub_path = full_path, .data = data }) catch return error.IoFailed;
+            },
+        }
+    }
+
+    pub fn readFileAlloc(
+        self: *const VirtualFs,
+        allocator: Allocator,
+        relative_path: []const u8,
+    ) Error![]u8 {
+        switch (self.*) {
+            .memory =&gt; |mem| {
+                const stored: []const u8 = mem.files.get(relative_path) orelse return error.FileNotFound;
+                return try allocator.dupe(u8, stored);
+            },
+            .native_dir =&gt; |native| {
+                const cwd: Io.Dir = .cwd();
+                var full_path_buf: [512]u8 = undefined;
+                const full_path: []const u8 = bufPrint(
+                    &amp;full_path_buf,
+                    "{s}/{s}",
+                    .{ native.root_path, relative_path },
+                ) catch return error.IoFailed;
+                return cwd.readFileAlloc(native.io, full_path, allocator, .unlimited) catch |err| switch (err) {
+                    error.FileNotFound =&gt; return error.FileNotFound,
+                    error.OutOfMemory =&gt; return error.OutOfMemory,
+                    else =&gt; return error.IoFailed,
+                };
+            },
+        }
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/world_sim.zig" data-decl="pub const RegionFile =">
+  <summary><code>RegionFile</code> &mdash; 4&times;4&times;4 = 64-chunk binary region archive</summary>
+  <pre><code class="zig">/// In-memory representation of a single 4x4x4 `.region` file (zero global caches).
+pub const RegionFile = struct {
+    pos: voxel.ChunkPosition,
+    chunk_blobs: [region_volume][]u8 = @splat(&amp;.{}),
+    is_modified: bool = false,
+
+    pub const FormatError = error{
+        CorruptRegionFile,
+        OutOfMemory,
+    };
+
+    pub fn initEmpty(pos: voxel.ChunkPosition) RegionFile {
+        return .{ .pos = pos };
+    }
+
+    pub fn deinit(self: *RegionFile, allocator: Allocator) void {
+        for (&amp;self.chunk_blobs) |*blob| {
+            if (blob.len &gt; 0) {
+                allocator.free(blob.*);
+                blob.* = &amp;.{};
+            }
+        }
+    }
+
+    pub fn putChunkBlob(
+        self: *RegionFile,
+        allocator: Allocator,
+        slot_index: usize,
+        compressed_chunk: []const u8,
+    ) Allocator.Error!void {
+        const copy: []u8 = try allocator.dupe(u8, compressed_chunk);
+        if (self.chunk_blobs[slot_index].len &gt; 0) {
+            allocator.free(self.chunk_blobs[slot_index]);
+        }
+        self.chunk_blobs[slot_index] = copy;
+        self.is_modified = true;
+    }
+
+    pub fn getChunkBlob(self: *const RegionFile, slot_index: usize) ?[]const u8 {
+        const blob: []const u8 = self.chunk_blobs[slot_index];
+        if (blob.len == 0) {
+            return null;
+        }
+        return blob;
+    }
+
+    /// Encode this 4x4x4 region to Cubyz's binary `.region` format.
+    pub fn encode(self: *const RegionFile, allocator: Allocator) Allocator.Error![]u8 {
+        var payload_bytes: usize = 0;
+        for (self.chunk_blobs) |blob| {
+            payload_bytes += blob.len;
+        }
+        const out: []u8 = try allocator.alloc(u8, region_header_bytes + payload_bytes);
+        writeInt(u32, out[0..4], region_format_version, .little);
+        writeInt(u32, out[4..8], @intCast(payload_bytes), .little);
+
+        var header_cursor: usize = 8;
+        for (self.chunk_blobs) |blob| {
+            writeInt(u32, out[header_cursor..][0..4], @intCast(blob.len), .little);
+            header_cursor += 4;
+        }
+
+        var body_cursor: usize = region_header_bytes;
+        for (self.chunk_blobs) |blob| {
+            if (blob.len &gt; 0) {
+                @memcpy(out[body_cursor..][0..blob.len], blob);
+                body_cursor += blob.len;
+            }
+        }
+        return out;
+    }
+
+    /// Decode a binary `.region` file back into an owned `RegionFile`.
+    pub fn decode(
+        allocator: Allocator,
+        pos: voxel.ChunkPosition,
+        raw: []const u8,
+    ) FormatError!RegionFile {
+        if (raw.len &lt; region_header_bytes) {
+            return error.CorruptRegionFile;
+        }
+        const file_version: u32 = readInt(u32, raw[0..4], .little);
+        const declared_payload: usize = readInt(u32, raw[4..8], .little);
+        if (file_version != region_format_version or raw.len != region_header_bytes + declared_payload) {
+            return error.CorruptRegionFile;
+        }
+
+        var region: RegionFile = .initEmpty(pos);
+        errdefer region.deinit(allocator);
+
+        var lengths: [region_volume]usize = undefined;
+        var sum_lengths: usize = 0;
+        var header_cursor: usize = 8;
+        var slot: usize = 0;
+        while (slot &lt; region_volume) : (slot += 1) {
+            const len: usize = readInt(u32, raw[header_cursor..][0..4], .little);
+            lengths[slot] = len;
+            sum_lengths += len;
+            header_cursor += 4;
+        }
+        if (sum_lengths != declared_payload) {
+            return error.CorruptRegionFile;
+        }
+
+        var body_cursor: usize = region_header_bytes;
+        slot = 0;
+        while (slot &lt; region_volume) : (slot += 1) {
+            const len: usize = lengths[slot];
+            if (len &gt; 0) {
+                region.chunk_blobs[slot] = try allocator.dupe(u8, raw[body_cursor..][0..len]);
+                body_cursor += len;
+            }
+        }
+        return region;
+    }
+
+    pub fn formatRelativePath(pos: voxel.ChunkPosition, out_buf: []u8) []const u8 {
+        return bufPrint(
+            out_buf,
+            "chunks/{d}/{d}/{d}/{d}.region",
+            .{ pos.voxel_size, pos.world_x, pos.world_y, pos.world_z },
+        ) catch out_buf[0..0];
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/world_sim.zig" data-decl="pub const ServerWorld =">
+  <summary><code>ServerWorld</code> &mdash; authoritative chunk loading, block edits, 20 Hz ticks, and saves</summary>
+  <pre><code class="zig">/// Authoritative voxel world simulation owned explicitly by `ServerSession` (zero module globals).
+pub const ServerWorld = struct {
+    pub const ChunkMap = HashMapUnmanaged(voxel.ChunkPosition, *voxel.Chunk, voxel.ChunkPosition.HashContext, 80);
+    pub const RegionMap = HashMapUnmanaged(voxel.ChunkPosition, *RegionFile, voxel.ChunkPosition.HashContext, 80);
+
+    allocator: Allocator,
+    world_seed: u64,
+    block_registry: *const voxel.BlockRegistry,
+    item_registry: *const items.ItemRegistry,
+    terrain_generator: terrain.TerrainGenerator,
+    loaded_chunks: ChunkMap = .empty,
+    region_cache: RegionMap = .empty,
+    inventories: items.InventoryStore,
+    item_drops: items.ItemDropPool,
+    block_entities: items.BlockEntityStore,
+    players: ArrayList(PlayerRecord) = .empty,
+    pending_updates: ArrayList(BlockUpdateEvent) = .empty,
+    tick_count: u64 = 0,
+    world_time_ticks: u64 = 6000,
+    next_player_id: u32 = 1,
+    total_chunks_generated: u64 = 0,
+    total_chunks_loaded_from_disk: u64 = 0,
+
+    pub fn init(
+        allocator: Allocator,
+        world_seed: u64,
+        block_registry: *const voxel.BlockRegistry,
+        item_registry: *const items.ItemRegistry,
+    ) ServerWorld {
+        return .{
+            .allocator = allocator,
+            .world_seed = world_seed,
+            .block_registry = block_registry,
+            .item_registry = item_registry,
+            .terrain_generator = terrain.TerrainGenerator.init(world_seed, block_registry),
+            .inventories = items.InventoryStore.init(allocator),
+            .item_drops = items.ItemDropPool.init(allocator),
+            .block_entities = items.BlockEntityStore.init(allocator),
+        };
+    }
+
+    pub fn deinit(self: *ServerWorld) void {
+        var chunk_it: ChunkMap.ValueIterator = self.loaded_chunks.valueIterator();
+        while (chunk_it.next()) |chunk_ptr| {
+            chunk_ptr.*.deinit(self.allocator);
+            self.allocator.destroy(chunk_ptr.*);
+        }
+        self.loaded_chunks.deinit(self.allocator);
+
+        var region_it: RegionMap.ValueIterator = self.region_cache.valueIterator();
+        while (region_it.next()) |region_ptr| {
+            region_ptr.*.deinit(self.allocator);
+            self.allocator.destroy(region_ptr.*);
+        }
+        self.region_cache.deinit(self.allocator);
+
+        self.inventories.deinit();
+        self.item_drops.deinit();
+        self.block_entities.deinit();
+        self.players.deinit(self.allocator);
+        self.pending_updates.deinit(self.allocator);
+    }
+
+    pub fn addPlayer(self: *ServerWorld, player_name: []const u8) Allocator.Error!*PlayerRecord {
+        const inv_id: items.InventoryId = try self.inventories.createInventory(36);
+        var record: PlayerRecord = .{
+            .id = self.next_player_id,
+            .inventory_id = inv_id,
+        };
+        self.next_player_id += 1;
+        const clamped_len: usize = @min(player_name.len, record.name_buf.len);
+        @memcpy(record.name_buf[0..clamped_len], player_name[0..clamped_len]);
+        record.name_len = @intCast(clamped_len);
+
+        // Place new player safely above terrain surface at (0, 0).
+        const spawn_col: terrain.ColumnSample = self.terrain_generator.sampleColumn(0, 0);
+        const safe_z: i32 = @max(spawn_col.surface_height + 2, self.terrain_generator.sea_level_z + 2);
+        record.position = .{ 0.5, 0.5, _f64(safe_z) };
+
+        try self.players.append(self.allocator, record);
+        return &amp;self.players.items[self.players.items.len - 1];
+    }
+
+    fn getOrLoadRegion(
+        self: *ServerWorld,
+        vfs: *const VirtualFs,
+        region_pos: voxel.ChunkPosition,
+    ) !*RegionFile {
+        if (self.region_cache.get(region_pos)) |existing| {
+            return existing;
+        }
+        const region_ptr: *RegionFile = try self.allocator.create(RegionFile);
+        errdefer self.allocator.destroy(region_ptr);
+
+        var path_buf: [128]u8 = undefined;
+        const rel_path: []const u8 = RegionFile.formatRelativePath(region_pos, &amp;path_buf);
+        const maybe_bytes: ?[]u8 = vfs.readFileAlloc(self.allocator, rel_path) catch |err| switch (err) {
+            error.FileNotFound =&gt; null,
+            else =&gt; return err,
+        };
+        if (maybe_bytes) |raw_region| {
+            defer self.allocator.free(raw_region);
+            region_ptr.* = try RegionFile.decode(self.allocator, region_pos, raw_region);
+        } else {
+            region_ptr.* = RegionFile.initEmpty(region_pos);
+        }
+        errdefer region_ptr.deinit(self.allocator);
+
+        try self.region_cache.put(self.allocator, region_pos, region_ptr);
+        return region_ptr;
+    }
+
+    /// Return the chunk at `pos`, loading from `.region` storage in `vfs` if saved or generating
+    /// deterministically via `terrain.generateChunkPure`.
+    pub fn getOrGenerateChunk(
+        self: *ServerWorld,
+        vfs: *const VirtualFs,
+        pos: voxel.ChunkPosition,
+    ) !*voxel.Chunk {
+        if (self.loaded_chunks.get(pos)) |existing| {
+            return existing;
+        }
+
+        const chunk_ptr: *voxel.Chunk = try self.allocator.create(voxel.Chunk);
+        errdefer self.allocator.destroy(chunk_ptr);
+
+        const region_pos: voxel.ChunkPosition = regionOriginForChunk(pos);
+        const region_slot: usize = regionSlotForChunk(pos);
+        const region: *RegionFile = try self.getOrLoadRegion(vfs, region_pos);
+
+        if (region.getChunkBlob(region_slot)) |compressed_blob| {
+            const restored_grid: voxel.PaletteVoxelGrid = try .deserializeCompressed(
+                self.allocator,
+                compressed_blob,
+            );
+            chunk_ptr.* = .{
+                .pos = pos,
+                .voxels = restored_grid,
+                .is_generated = true,
+                .is_modified = false,
+            };
+            self.total_chunks_loaded_from_disk += 1;
+        } else {
+            chunk_ptr.* = try voxel.Chunk.init(self.allocator, pos);
+            errdefer chunk_ptr.deinit(self.allocator);
+            try self.terrain_generator.generateChunkPure(self.allocator, chunk_ptr);
+            self.total_chunks_generated += 1;
+        }
+
+        try self.loaded_chunks.put(self.allocator, pos, chunk_ptr);
+        return chunk_ptr;
+    }
+
+    pub fn getLoadedBlock(
+        self: *const ServerWorld,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+    ) ?voxel.Block {
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(
+            .{ world_x, world_y, world_z },
+            .lod_1,
+        );
+        const chunk_ptr: *voxel.Chunk = self.loaded_chunks.get(chunk_pos) orelse return null;
+        const local: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
+        return chunk_ptr.getBlock(local.x, local.y, local.z);
+    }
+
+    /// Place or break a block at `(world_x, world_y, world_z)`, mark its chunk dirty, and enqueue
+    /// neighbor rotation updates (fences, branches) for the next tick.
+    pub fn setBlock(
+        self: *ServerWorld,
+        vfs: *const VirtualFs,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+        new_block: voxel.Block,
+    ) !void {
+        const chunk_pos: voxel.ChunkPosition = .fromWorldPos(
+            .{ world_x, world_y, world_z },
+            .lod_1,
+        );
+        const chunk_ptr: *voxel.Chunk = try self.getOrGenerateChunk(vfs, chunk_pos);
+        const local: voxel.LocalBlockPos = .fromWorldCoords(world_x, world_y, world_z);
+
+        var placed_block: voxel.Block = new_block;
+        // Immediately synchronize neighbor-dependent metadata (e.g. fence connections) against loaded neighbors.
+        const placed_spec: voxel.BlockSpec = self.block_registry.blockSpec(placed_block.typ);
+        if (placed_spec.rotation_kind.dependsOnNeighbors()) {
+            for (voxel.Neighbor.all) |dir| {
+                const d: [3]i32 = dir.delta();
+                if (self.getLoadedBlock(world_x + d[0], world_y + d[1], world_z + d[2])) |neighbor_block| {
+                    _ = voxel.updateBlockFromNeighbor(self.block_registry, &amp;placed_block, dir, neighbor_block);
+                }
+            }
+        }
+
+        try chunk_ptr.setBlock(self.allocator, local.x, local.y, local.z, placed_block);
+        chunk_ptr.is_modified = true;
+
+        // Notify adjacent blocks so neighboring fences/branches reconnect on the next tick.
+        for (voxel.Neighbor.all) |dir| {
+            const d: [3]i32 = dir.delta();
+            try self.pending_updates.append(self.allocator, .{
+                .world_pos = .{ world_x + d[0], world_y + d[1], world_z + d[2] },
+                .due_tick = self.tick_count + 1,
+            });
+        }
+    }
+
+    /// Advance world time, process due neighbor block updates, and age item drops (20 Hz server tick).
+    pub fn tickSimulation(self: *ServerWorld, dt_seconds: f32) !void {
+        self.tick_count += 1;
+        self.world_time_ticks += 1;
+        _ = self.item_drops.tickAges(dt_seconds);
+
+        var idx: usize = 0;
+        while (idx &lt; self.pending_updates.items.len) {
+            const ev: BlockUpdateEvent = self.pending_updates.items[idx];
+            if (ev.due_tick &gt; self.tick_count) {
+                idx += 1;
+                continue;
+            }
+            _ = self.pending_updates.swapRemove(idx);
+            const wx: i32 = ev.world_pos[0];
+            const wy: i32 = ev.world_pos[1];
+            const wz: i32 = ev.world_pos[2];
+            const maybe_current: ?voxel.Block = self.getLoadedBlock(wx, wy, wz);
+            if (maybe_current) |current_block| {
+                const spec: voxel.BlockSpec = self.block_registry.blockSpec(current_block.typ);
+                if (!spec.rotation_kind.dependsOnNeighbors()) {
+                    continue;
+                }
+                var updated: voxel.Block = current_block;
+                var changed: bool = false;
+                for (voxel.Neighbor.all) |dir| {
+                    const d: [3]i32 = dir.delta();
+                    const neighbor_block: voxel.Block = self.getLoadedBlock(
+                        wx + d[0],
+                        wy + d[1],
+                        wz + d[2],
+                    ) orelse voxel.Block.air;
+                    if (voxel.updateBlockFromNeighbor(self.block_registry, &amp;updated, dir, neighbor_block)) {
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    const cpos: voxel.ChunkPosition = .fromWorldPos(.{ wx, wy, wz }, .lod_1);
+                    if (self.loaded_chunks.get(cpos)) |cptr| {
+                        const local: voxel.LocalBlockPos = .fromWorldCoords(wx, wy, wz);
+                        try cptr.setBlock(self.allocator, local.x, local.y, local.z, updated);
+                        cptr.is_modified = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flush all modified chunks into their 4x4x4 `.region` files and write dirty regions to `vfs`.
+    /// Returns the number of region files written.
+    pub fn saveModifiedRegions(self: *ServerWorld, vfs: *VirtualFs) !usize {
+        var chunk_it: ChunkMap.ValueIterator = self.loaded_chunks.valueIterator();
+        while (chunk_it.next()) |chunk_ptr| {
+            const chunk: *voxel.Chunk = chunk_ptr.*;
+            if (!chunk.is_modified) {
+                continue;
+            }
+            try chunk.voxels.optimizePalette(self.allocator);
+            const compressed: []u8 = try chunk.voxels.serializeCompressed(self.allocator);
+            defer self.allocator.free(compressed);
+
+            const region_pos: voxel.ChunkPosition = regionOriginForChunk(chunk.pos);
+            const region_slot: usize = regionSlotForChunk(chunk.pos);
+            const region: *RegionFile = try self.getOrLoadRegion(vfs, region_pos);
+            try region.putChunkBlob(self.allocator, region_slot, compressed);
+            chunk.is_modified = false;
+        }
+
+        var written_regions: usize = 0;
+        var region_it: RegionMap.ValueIterator = self.region_cache.valueIterator();
+        while (region_it.next()) |region_ptr| {
+            const region: *RegionFile = region_ptr.*;
+            if (!region.is_modified) {
+                continue;
+            }
+            const encoded: []u8 = try region.encode(self.allocator);
+            defer self.allocator.free(encoded);
+
+            var path_buf: [128]u8 = undefined;
+            const rel_path: []const u8 = RegionFile.formatRelativePath(region.pos, &amp;path_buf);
+            try vfs.writeFile(rel_path, encoded);
+            region.is_modified = false;
+            written_regions += 1;
+        }
+        return written_regions;
+    }
+
+    /// Execute a server slash-command (`/seed`, `/time &lt;ticks&gt;`, `/tp &lt;x&gt; &lt;y&gt; &lt;z&gt;`, `/stats`)
+    /// writing the human-readable response into `out_reply`.
+    pub fn executeCommand(
+        self: *ServerWorld,
+        player_index: usize,
+        command_line: []const u8,
+        out_reply: []u8,
+    ) []const u8 {
+        var tokens = splitScalar(u8, command_line, ' ');
+        const verb: []const u8 = tokens.first();
+        if (eql(u8, verb, "/seed")) {
+            return bufPrint(out_reply, "World seed: {d}", .{self.world_seed}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/stats")) {
+            return bufPrint(
+                out_reply,
+                "Chunks loaded: {d} (gen={d}, disk={d}), tick={d}, players={d}",
+                .{
+                    self.loaded_chunks.count(),
+                    self.total_chunks_generated,
+                    self.total_chunks_loaded_from_disk,
+                    self.tick_count,
+                    self.players.items.len,
+                },
+            ) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/time")) {
+            if (tokens.next()) |ticks_str| {
+                const parsed: u64 = parseInt(u64, ticks_str, 10) catch {
+                    return bufPrint(out_reply, "Invalid time: {s}", .{ticks_str}) catch out_reply[0..0];
+                };
+                self.world_time_ticks = parsed;
+                return bufPrint(out_reply, "Set world time to {d}", .{self.world_time_ticks}) catch out_reply[0..0];
+            }
+            return bufPrint(out_reply, "World time: {d}", .{self.world_time_ticks}) catch out_reply[0..0];
+        }
+        if (eql(u8, verb, "/tp") and player_index &lt; self.players.items.len) {
+            const sx: []const u8 = tokens.next() orelse return "Usage: /tp &lt;x&gt; &lt;y&gt; &lt;z&gt;";
+            const sy: []const u8 = tokens.next() orelse return "Usage: /tp &lt;x&gt; &lt;y&gt; &lt;z&gt;";
+            const sz: []const u8 = tokens.next() orelse return "Usage: /tp &lt;x&gt; &lt;y&gt; &lt;z&gt;";
+            const tx: i32 = parseInt(i32, sx, 10) catch return "Invalid /tp coordinate";
+            const ty: i32 = parseInt(i32, sy, 10) catch return "Invalid /tp coordinate";
+            const tz: i32 = parseInt(i32, sz, 10) catch return "Invalid /tp coordinate";
+            self.players.items[player_index].position = .{ _f64(tx), _f64(ty), _f64(tz) };
+            return bufPrint(out_reply, "Teleported to ({d}, {d}, {d})", .{ tx, ty, tz }) catch out_reply[0..0];
+        }
+        return "Unknown command";
+    }
+};</code></pre>
+</details>
+
+<h3 id="encrypted-net">2.3 Pure-Zig Encrypted &amp; Post-Quantum Multiplayer</h3>
+
+<p>Upstream Cubyz links LibreSSL for TLS/crypto and drops down to raw C socket headers on each OS. In <code>zimr</code>, we built four clean-room ZLIB transport primitives directly into <code>src/net_core.zig</code> using only Zig's standard library (<code>std.Io.net</code> and <code>std.crypto</code>):</p>
+
+<ol>
+  <li><b><code>LocalChannelPair</code>:</b> bounded in-process bidirectional FIFO ring for zero-socket singleplayer and deterministic loopback tests.</li>
+  <li><b><code>UdpSocket</code>:</b> pure-Zig UDP datagrams over <code>std.Io.net.Socket</code> (zero <code>winsock2.h</code>, compiles cleanly on wasm32 as a graceful stub).</li>
+  <li><b><code>WebSocketServer</code> + binary WebSocket sends:</b> pure-Zig RFC 6455 listener over <code>std.Io.net.Server</code> plus binary-frame (<code>opcode = 0x2</code>) support across all <code>zimr</code> platforms so browsers and native clients talk directly to the same <code>cubyz-server</code>.</li>
+  <li><b><code>SecureChannel</code>:</b> ephemeral <code>X25519</code> key exchange, canonical SHA-256 <code>transcriptHash</code> (sorted so client and server derive the exact same 32-byte digest), <code>HkdfSha256</code> directional <code>c2s</code>/<code>s2c</code> keys, and <code>ChaCha20Poly1305</code> AEAD frames with monotonic <code>u64</code> counter nonces that prevent replay or reordering.</li>
+</ol>
+
+<p>On top of <code>SecureChannel</code>, <code>examples/cubyz/net_protocol.zig</code> implements Cubyz's three-algorithm player identity model (<code>Ed25519</code>, <code>EcdsaP256Sha256</code>, and NIST post-quantum <code>MLDSA44</code>) inside an explicit, zero-global <code>AccountKeyRing</code> derived via 2,048 rounds of salted SHA-512. During <code>handshake_auth</code>, the client signs <code>SecureChannel.transcriptHash()</code> &mdash; cryptographically binding its long-term account identity to that exact ephemeral X25519 session so a man-in-the-middle cannot relay a captured signature onto another connection.</p>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 290" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Three-step X25519, ChaCha20-Poly1305, and MLDSA44 authenticated multiplayer handshake" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="net-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="net-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+  <rect x="44" y="16" width="170" height="36" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.8"/>
+  <text x="129" y="39" fill="#e0f2fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">Client Session</text>
+  <line x1="129" y1="52" x2="129" y2="274" stroke="#334155" stroke-width="2" stroke-dasharray="4,4"/>
+
+  <rect x="606" y="16" width="170" height="36" rx="6" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="691" y="39" fill="#d1fae5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" text-anchor="middle" font-weight="bold">Server Session</text>
+  <line x1="691" y1="52" x2="691" y2="274" stroke="#334155" stroke-width="2" stroke-dasharray="4,4"/>
+
+  <line x1="138" y1="84" x2="680" y2="84" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#net-r)"/>
+  <text x="410" y="76" fill="#bae6fd" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">1a. handshake_hello (cleartext: version, role, client X25519 pubkey)</text>
+
+  <line x1="680" y1="112" x2="138" y2="112" stroke="#34d399" stroke-width="1.8" marker-end="url(#net-l)"/>
+  <text x="410" y="104" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">1b. handshake_hello (cleartext: version, role, server X25519 pubkey)</text>
+
+  <rect x="195" y="124" width="430" height="28" rx="5" fill="#1e293b" stroke="#fbbf24" stroke-width="1.4"/>
+  <text x="410" y="142" fill="#fde68a" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.8" text-anchor="middle">Both derive HKDF-SHA256 c2s/s2c AEAD keys + 32B transcriptHash</text>
+
+  <line x1="138" y1="178" x2="680" y2="178" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#net-r)"/>
+  <text x="410" y="170" fill="#e9d5ff" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">2. [AEAD] handshake_auth (name, key_type, pubkey, MLDSA44/Ed25519 sig(transcriptHash))</text>
+
+  <line x1="680" y1="210" x2="138" y2="210" stroke="#34d399" stroke-width="1.8" marker-end="url(#net-l)"/>
+  <text x="410" y="202" fill="#a7f3d0" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">3. [AEAD] handshake_welcome (player_id, world_seed, spawn_pos, server_tick)</text>
+
+  <line x1="138" y1="242" x2="680" y2="242" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#net-r)"/>
+  <text x="410" y="234" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">4. [AEAD] chunk_request / block_update / player_state / chat_message</text>
+
+  <line x1="680" y1="266" x2="138" y2="266" stroke="#34d399" stroke-width="1.8" marker-end="url(#net-l)"/>
+  <text x="410" y="258" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11" text-anchor="middle">5. [AEAD] chunk_data (DEFLATE palette) / confirmed block_update / chat</text>
+</svg>
+<figcaption>All gameplay packets flow over <code>SecureChannel</code> with per-packet monotonic counter nonces, independent of whether the underlying carrier is <code>LocalChannelPair</code>, <code>UdpSocket</code>, or <code>WebSocketServer</code>.</figcaption>
+</figure>
+
+<details class="src-fold" data-src="src/net_core.zig" data-decl="pub const SecureChannel =">
+  <summary><code>SecureChannel</code> &mdash; clean-room X25519 + HKDF-SHA256 + ChaCha20-Poly1305 channel</summary>
+  <pre><code class="zig">/// Pure-Zig authenticated encrypted transport channel built on `std.crypto`:
+///   - Ephemeral `X25519` Diffie-Hellman key exchange (rejects low-order points)
+///   - Canonical SHA-256 handshake `transcriptHash` (client_pub || server_pub) for higher-level
+///     identity signatures (`Ed25519`, `ECDSA`, `MLDSA44`)
+///   - `HkdfSha256` directional key separation (`c2s` vs `s2c` keys)
+///   - `ChaCha20Poly1305` AEAD with monotonic 64-bit counter nonces (replay &amp; reorder proof)
+///
+/// Works identically on native desktop/server and WebAssembly with zero C crypto libraries.
+pub const SecureChannel = struct {
+    const X25519 = std.crypto.dh.X25519;
+    const HkdfSha256 = std.crypto.kdf.hkdf.HkdfSha256;
+    const ChaCha20Poly1305 = std.crypto.aead.chacha_poly.ChaCha20Poly1305;
+    const Sha256 = std.crypto.hash.sha2.Sha256;
+
+    pub const key_length: usize = 32;
+    pub const tag_length: usize = ChaCha20Poly1305.tag_length;
+    pub const frame_header_length: usize = 4;
+    pub const frame_overhead: usize = frame_header_length + tag_length;
+
+    pub const Role = enum(u8) {
+        client = 0,
+        server = 1,
+    };
+
+    pub const Error = error{
+        HandshakeIncomplete,
+        HandshakeAlreadyComplete,
+        InvalidPeerPublicKey,
+        BufferTooSmall,
+        InvalidFrame,
+        NonceExhausted,
+        AuthenticationFailed,
+    };
+
+    role: Role,
+    local_secret_key: [key_length]u8,
+    local_public_key: [key_length]u8,
+    peer_public_key: [key_length]u8 = @splat(0),
+    transcript_hash: [32]u8 = @splat(0),
+    send_key: [key_length]u8 = @splat(0),
+    recv_key: [key_length]u8 = @splat(0),
+    send_counter: u64 = 0,
+    recv_counter: u64 = 0,
+    handshake_complete: bool = false,
+
+    /// Create a new channel endpoint from a 32-byte ephemeral secret seed (`io.random(&amp;seed)` in production).
+    pub fn init(role: Role, ephemeral_secret_seed: [key_length]u8) SecureChannel {
+        const public_key: [key_length]u8 = X25519.recoverPublicKey(ephemeral_secret_seed);
+        return .{
+            .role = role,
+            .local_secret_key = ephemeral_secret_seed,
+            .local_public_key = public_key,
+        };
+    }
+
+    /// Complete the X25519 handshake with the peer's 32-byte ephemeral public key, deriving
+    /// directional `ChaCha20Poly1305` keys and the canonical channel-binding `transcript_hash`.
+    pub fn completeHandshake(self: *SecureChannel, peer_public_key: [key_length]u8) Error!void {
+        if (self.handshake_complete) {
+            return error.HandshakeAlreadyComplete;
+        }
+        const shared_secret: [key_length]u8 = X25519.scalarmult(self.local_secret_key, peer_public_key) catch {
+            return error.InvalidPeerPublicKey;
+        };
+
+        const client_public: [key_length]u8 = if (self.role == .client) self.local_public_key else peer_public_key;
+        const server_public: [key_length]u8 = if (self.role == .server) self.local_public_key else peer_public_key;
+
+        var transcript_hasher: Sha256 = .init(.{});
+        transcript_hasher.update("zimr-secure-channel-v1");
+        transcript_hasher.update(&amp;client_public);
+        transcript_hasher.update(&amp;server_public);
+        var transcript: [32]u8 = undefined;
+        transcript_hasher.final(&amp;transcript);
+
+        const prk: [HkdfSha256.prk_length]u8 = HkdfSha256.extract(&amp;transcript, &amp;shared_secret);
+        var client_to_server_key: [key_length]u8 = undefined;
+        var server_to_client_key: [key_length]u8 = undefined;
+        HkdfSha256.expand(&amp;client_to_server_key, "zimr-c2s-chacha20poly1305", prk);
+        HkdfSha256.expand(&amp;server_to_client_key, "zimr-s2c-chacha20poly1305", prk);
+
+        self.peer_public_key = peer_public_key;
+        self.transcript_hash = transcript;
+        if (self.role == .client) {
+            self.send_key = client_to_server_key;
+            self.recv_key = server_to_client_key;
+        } else {
+            self.send_key = server_to_client_key;
+            self.recv_key = client_to_server_key;
+        }
+        self.send_counter = 0;
+        self.recv_counter = 0;
+        self.handshake_complete = true;
+    }
+
+    /// Canonical 32-byte handshake binding hash (identical on both client and server),
+    /// intended to be signed by higher-level identity keys (`Ed25519`/`ECDSA`/`MLDSA44`).
+    pub fn transcriptHash(self: *const SecureChannel) ?[32]u8 {
+        if (!self.handshake_complete) {
+            return null;
+        }
+        return self.transcript_hash;
+    }
+
+    fn buildNonce(counter: u64) [ChaCha20Poly1305.nonce_length]u8 {
+        var nonce: [ChaCha20Poly1305.nonce_length]u8 = @splat(0);
+        writeInt(u64, nonce[4..12], counter, .little);
+        return nonce;
+    }
+
+    /// Encrypt and authenticate `plaintext` into `out_sealed` as `[ciphertext][16-byte tag]`.
+    pub fn sealMessage(
+        self: *SecureChannel,
+        plaintext: []const u8,
+        out_sealed: []u8,
+    ) Error![]u8 {
+        if (!self.handshake_complete) {
+            return error.HandshakeIncomplete;
+        }
+        const max_counter: u64 = ~@as(u64, 0);
+        if (self.send_counter == max_counter) {
+            return error.NonceExhausted;
+        }
+        const total_length: usize = plaintext.len + tag_length;
+        if (out_sealed.len &lt; total_length) {
+            return error.BufferTooSmall;
+        }
+        const counter: u64 = self.send_counter;
+        const nonce: [ChaCha20Poly1305.nonce_length]u8 = buildNonce(counter);
+        var associated_data: [8]u8 = undefined;
+        writeInt(u64, &amp;associated_data, counter, .little);
+
+        var tag: [tag_length]u8 = undefined;
+        ChaCha20Poly1305.encrypt(
+            out_sealed[0..plaintext.len],
+            &amp;tag,
+            plaintext,
+            &amp;associated_data,
+            nonce,
+            self.send_key,
+        );
+        @memcpy(out_sealed[plaintext.len..total_length], &amp;tag);
+        self.send_counter += 1;
+        return out_sealed[0..total_length];
+    }
+
+    /// Authenticate and decrypt `[ciphertext][16-byte tag]` into `out_plaintext`.
+    pub fn openMessage(
+        self: *SecureChannel,
+        sealed: []const u8,
+        out_plaintext: []u8,
+    ) Error![]u8 {
+        if (!self.handshake_complete) {
+            return error.HandshakeIncomplete;
+        }
+        const max_counter: u64 = ~@as(u64, 0);
+        if (self.recv_counter == max_counter) {
+            return error.NonceExhausted;
+        }
+        if (sealed.len &lt; tag_length) {
+            return error.InvalidFrame;
+        }
+        const plaintext_len: usize = sealed.len - tag_length;
+        if (out_plaintext.len &lt; plaintext_len) {
+            return error.BufferTooSmall;
+        }
+        const counter: u64 = self.recv_counter;
+        const nonce: [ChaCha20Poly1305.nonce_length]u8 = buildNonce(counter);
+        var associated_data: [8]u8 = undefined;
+        writeInt(u64, &amp;associated_data, counter, .little);
+
+        const tag: [tag_length]u8 = sealed[plaintext_len..][0..tag_length].*;
+        ChaCha20Poly1305.decrypt(
+            out_plaintext[0..plaintext_len],
+            sealed[0..plaintext_len],
+            tag,
+            &amp;associated_data,
+            nonce,
+            self.recv_key,
+        ) catch return error.AuthenticationFailed;
+        self.recv_counter += 1;
+        return out_plaintext[0..plaintext_len];
+    }
+
+    /// Encrypt `plaintext` into a length-prefixed stream frame: `[u32le plaintext_len][ciphertext][tag]`.
+    pub fn sealFrame(
+        self: *SecureChannel,
+        plaintext: []const u8,
+        out_frame: []u8,
+    ) Error![]u8 {
+        const max_frame_payload: usize = ~@as(u32, 0);
+        const total_length: usize = frame_header_length + plaintext.len + tag_length;
+        if (out_frame.len &lt; total_length or plaintext.len &gt; max_frame_payload) {
+            return error.BufferTooSmall;
+        }
+        writeInt(u32, out_frame[0..4], @intCast(plaintext.len), .little);
+        _ = try self.sealMessage(plaintext, out_frame[4..total_length]);
+        return out_frame[0..total_length];
+    }
+
+    /// Decrypt one length-prefixed stream frame from `frame_bytes` into `out_plaintext`.
+    pub fn openFrame(
+        self: *SecureChannel,
+        frame_bytes: []const u8,
+        out_plaintext: []u8,
+    ) Error![]u8 {
+        if (frame_bytes.len &lt; frame_overhead) {
+            return error.InvalidFrame;
+        }
+        const declared_plaintext_len: usize = readInt(u32, frame_bytes[0..4], .little);
+        const expected_total_len: usize = frame_header_length + declared_plaintext_len + tag_length;
+        if (frame_bytes.len != expected_total_len) {
+            return error.InvalidFrame;
+        }
+        return self.openMessage(frame_bytes[4..expected_total_len], out_plaintext);
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const AccountKeyRing =">
+  <summary><code>AccountKeyRing</code> &mdash; deterministic 2,048-round SHA-512 Ed25519 / ECDSA / MLDSA44 keys</summary>
+  <pre><code class="zig">/// Explicit, zero-global owner of a player's three deterministic signing key pairs derived from
+/// an account phrase using Cubyz's salted 2,048-round SHA-512 key derivation function.
+pub const AccountKeyRing = struct {
+    ed25519: Ed25519.KeyPair,
+    ecdsa_p256_sha256: EcdsaP256Sha256.KeyPair,
+    mldsa44: MLDSA44.KeyPair,
+
+    pub const kdf_rounds: usize = 2048;
+
+    // Distinct per-algorithm domain salts matching Cubyz's `authentication.zig` so compromising
+    // one algorithm's key reveals nothing about the other two.
+    const ed25519_salt: []const u8 = "n59zw0qz53q05b73q9a50vmso";
+    const ecdsa_salt: []const u8 = "4t7z3592a09p85z4piotfh7z";
+    const mldsa_salt: []const u8 = "u89564epogz1qi9up5zc94309";
+
+    pub const DeriveError = Allocator.Error || error{KeyDerivationFailed};
+
+    fn deriveSeed32(
+        allocator: Allocator,
+        account_phrase: []const u8,
+        salt: []const u8,
+    ) Allocator.Error![32]u8 {
+        const salted: []u8 = try allocator.alloc(u8, account_phrase.len + salt.len);
+        defer {
+            std.crypto.secureZero(u8, salted);
+            allocator.free(salted);
+        }
+        @memcpy(salted[0..account_phrase.len], account_phrase);
+        @memcpy(salted[account_phrase.len..], salt);
+
+        var digest: [64]u8 = undefined;
+        defer std.crypto.secureZero(u8, &amp;digest);
+        Sha512.hash(salted, &amp;digest, .{});
+
+        var round: usize = 1;
+        while (round &lt; kdf_rounds) : (round += 1) {
+            var next_digest: [64]u8 = undefined;
+            Sha512.hash(&amp;digest, &amp;next_digest, .{});
+            digest = next_digest;
+        }
+        return digest[0..32].*;
+    }
+
+    pub fn initFromAccountPhrase(allocator: Allocator, account_phrase: []const u8) DeriveError!AccountKeyRing {
+        var ed_seed: [32]u8 = try deriveSeed32(allocator, account_phrase, ed25519_salt);
+        defer std.crypto.secureZero(u8, &amp;ed_seed);
+        var ec_seed: [32]u8 = try deriveSeed32(allocator, account_phrase, ecdsa_salt);
+        defer std.crypto.secureZero(u8, &amp;ec_seed);
+        var pq_seed: [32]u8 = try deriveSeed32(allocator, account_phrase, mldsa_salt);
+        defer std.crypto.secureZero(u8, &amp;pq_seed);
+
+        const ed_pair: Ed25519.KeyPair = Ed25519.KeyPair.generateDeterministic(ed_seed) catch
+            return error.KeyDerivationFailed;
+        const ec_pair: EcdsaP256Sha256.KeyPair = EcdsaP256Sha256.KeyPair.generateDeterministic(ec_seed) catch
+            return error.KeyDerivationFailed;
+        const pq_pair: MLDSA44.KeyPair = MLDSA44.KeyPair.generateDeterministic(pq_seed) catch
+            return error.KeyDerivationFailed;
+
+        return .{
+            .ed25519 = ed_pair,
+            .ecdsa_p256_sha256 = ec_pair,
+            .mldsa44 = pq_pair,
+        };
+    }
+
+    pub fn deinit(self: *AccountKeyRing) void {
+        std.crypto.secureZero(u8, asBytes(self));
+    }
+
+    pub fn publicKey(self: *const AccountKeyRing, key_type: AccountKeyType) AccountPublicKey {
+        return switch (key_type) {
+            .ed25519 =&gt; .{ .ed25519 = self.ed25519.public_key },
+            .ecdsa_p256_sha256 =&gt; .{ .ecdsa_p256_sha256 = self.ecdsa_p256_sha256.public_key },
+            .mldsa44 =&gt; .{ .mldsa44 = self.mldsa44.public_key },
+        };
+    }
+
+    /// Sign `message` with `key_type` and write the encoded signature bytes into `out_buffer`.
+    /// Passing `noise_opt = null` produces deterministic signatures (ideal for reproducible tests).
+    pub fn signMessage(
+        self: *const AccountKeyRing,
+        key_type: AccountKeyType,
+        message: []const u8,
+        noise_opt: ?[32]u8,
+        out_buffer: []u8,
+    ) error{ BufferTooSmall, SigningFailed }![]u8 {
+        const needed: usize = key_type.signatureEncodedLength();
+        if (out_buffer.len &lt; needed) {
+            return error.BufferTooSmall;
+        }
+        switch (key_type) {
+            .ed25519 =&gt; {
+                const sig: Ed25519.Signature = self.ed25519.sign(message, noise_opt) catch
+                    return error.SigningFailed;
+                const encoded: [Ed25519.Signature.encoded_length]u8 = sig.toBytes();
+                @memcpy(out_buffer[0..encoded.len], &amp;encoded);
+            },
+            .ecdsa_p256_sha256 =&gt; {
+                const sig: EcdsaP256Sha256.Signature = self.ecdsa_p256_sha256.sign(message, noise_opt) catch
+                    return error.SigningFailed;
+                const encoded: [EcdsaP256Sha256.Signature.encoded_length]u8 = sig.toBytes();
+                @memcpy(out_buffer[0..encoded.len], &amp;encoded);
+            },
+            .mldsa44 =&gt; {
+                const sig: MLDSA44.Signature = self.mldsa44.sign(message, noise_opt) catch
+                    return error.SigningFailed;
+                const encoded: [MLDSA44.Signature.encoded_length]u8 = sig.toBytes();
+                @memcpy(out_buffer[0..encoded.len], &amp;encoded);
+            },
+        }
+        return out_buffer[0..needed];
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub const AuthenticatedSession =">
+  <summary><code>AuthenticatedSession</code> &mdash; transcript-bound handshake and encrypted packet framing</summary>
+  <pre><code class="zig">/// Per-connection encrypted and authenticated protocol state. Owned explicitly by the caller
+/// (client or server peer list) with zero global state.
+pub const AuthenticatedSession = struct {
+    role: net_core.SecureChannel.Role,
+    state: HandshakeState = .awaiting_hello,
+    channel: net_core.SecureChannel,
+    peer_player_id: u32 = 0,
+    peer_name_buf: [max_player_name_bytes]u8 = @splat(0),
+    peer_name_len: u8 = 0,
+    peer_key_type: ?AccountKeyType = null,
+    bytes_sent: u64 = 0,
+    bytes_received: u64 = 0,
+    packets_sent: u64 = 0,
+    packets_received: u64 = 0,
+
+    pub const ProtocolError = error{
+        WrongHandshakeState,
+        IncompatibleProtocolVersion,
+        InvalidRole,
+        InvalidUtf8Name,
+        EmptyPlayerName,
+        HandshakeNotComplete,
+        EmptyPacket,
+        UnknownProtocolId,
+        CryptoError,
+    } || BinaryReader.ReadError || AccountPublicKey.DecodeError || AccountPublicKey.VerifyError || Allocator.Error;
+
+    pub fn init(role: net_core.SecureChannel.Role, ephemeral_secret_seed: [32]u8) AuthenticatedSession {
+        return .{
+            .role = role,
+            .state = .awaiting_hello,
+            .channel = net_core.SecureChannel.init(role, ephemeral_secret_seed),
+        };
+    }
+
+    pub fn peerName(self: *const AuthenticatedSession) []const u8 {
+        return self.peer_name_buf[0..self.peer_name_len];
+    }
+
+    /// Build the cleartext `handshake_hello` frame containing protocol version, sender role, and
+    /// our ephemeral X25519 public key.
+    pub fn buildHelloFrame(self: *AuthenticatedSession, allocator: Allocator) Allocator.Error![]u8 {
+        var writer: BinaryWriter = .{};
+        errdefer writer.deinit(allocator);
+        try writer.writeU8(allocator, @backingInt(ProtocolId.handshake_hello));
+        try writer.writeLeInt(allocator, u32, protocol_version);
+        try writer.writeU8(allocator, @backingInt(self.role));
+        try writer.writeSlice(allocator, &amp;self.channel.local_public_key);
+        const frame: []u8 = try writer.bytes.toOwnedSlice(allocator);
+        self.bytes_sent += frame.len;
+        self.packets_sent += 1;
+        return frame;
+    }
+
+    /// Consume the peer's cleartext `handshake_hello` frame and complete X25519 key derivation.
+    pub fn processHelloFrame(self: *AuthenticatedSession, frame: []const u8) ProtocolError!void {
+        if (self.state != .awaiting_hello) {
+            return error.WrongHandshakeState;
+        }
+        var reader: BinaryReader = .init(frame);
+        const proto: ProtocolId = try reader.readEnum(ProtocolId);
+        if (proto != .handshake_hello) {
+            return error.WrongHandshakeState;
+        }
+        const remote_version: u32 = try reader.readLeInt(u32);
+        if (remote_version != protocol_version) {
+            return error.IncompatibleProtocolVersion;
+        }
+        const remote_role: net_core.SecureChannel.Role = try reader.readEnum(net_core.SecureChannel.Role);
+        const roles_match: bool = remote_role == self.role;
+        if (roles_match) {
+            return error.InvalidRole;
+        }
+        const pk_slice: []const u8 = try reader.readSlice(32);
+        const peer_pk: [32]u8 = pk_slice[0..32].*;
+        self.channel.completeHandshake(peer_pk) catch return error.CryptoError;
+
+        self.bytes_received += frame.len;
+        self.packets_received += 1;
+        self.state = switch (self.role) {
+            .client =&gt; .awaiting_welcome,
+            .server =&gt; .awaiting_auth,
+        };
+    }
+
+    /// Seal an arbitrary `(protocol_id, payload)` pair inside an authenticated `ChaCha20Poly1305` frame.
+    pub fn sealPacket(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        protocol_id: ProtocolId,
+        payload: []const u8,
+    ) ProtocolError![]u8 {
+        if (!self.channel.handshake_complete) {
+            return error.HandshakeNotComplete;
+        }
+        const plaintext: []u8 = try allocator.alloc(u8, 1 + payload.len);
+        defer allocator.free(plaintext);
+        plaintext[0] = @backingInt(protocol_id);
+        @memcpy(plaintext[1..], payload);
+
+        const out_frame: []u8 = try allocator.alloc(u8, plaintext.len + net_core.SecureChannel.frame_overhead);
+        errdefer allocator.free(out_frame);
+        const sealed: []const u8 = self.channel.sealFrame(plaintext, out_frame) catch return error.CryptoError;
+        self.bytes_sent += sealed.len;
+        self.packets_sent += 1;
+        return out_frame;
+    }
+
+    /// Open an authenticated `ChaCha20Poly1305` frame and return its owned `(protocol_id, payload)`.
+    pub fn openPacket(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        frame: []const u8,
+    ) ProtocolError!DecodedPacket {
+        if (!self.channel.handshake_complete) {
+            return error.HandshakeNotComplete;
+        }
+        if (frame.len &lt; net_core.SecureChannel.frame_overhead + 1) {
+            return error.EmptyPacket;
+        }
+        const max_plain_len: usize = frame.len - net_core.SecureChannel.frame_overhead;
+        const plain_buf: []u8 = try allocator.alloc(u8, max_plain_len);
+        defer allocator.free(plain_buf);
+
+        const opened: []const u8 = self.channel.openFrame(frame, plain_buf) catch return error.CryptoError;
+        if (opened.len == 0) {
+            return error.EmptyPacket;
+        }
+        const proto: ProtocolId = fromInt(ProtocolId, opened[0]) orelse return error.UnknownProtocolId;
+        const payload_copy: []u8 = try allocator.dupe(u8, opened[1..]);
+
+        self.bytes_received += frame.len;
+        self.packets_received += 1;
+        return .{ .protocol_id = proto, .payload = payload_copy };
+    }
+
+    /// Client step: build encrypted `handshake_auth` signing `SecureChannel.transcriptHash()`.
+    pub fn buildClientAuthFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        player_name: []const u8,
+        key_ring: *const AccountKeyRing,
+        key_type: AccountKeyType,
+        signing_noise: ?[32]u8,
+    ) ProtocolError![]u8 {
+        if (self.role != .client or self.state != .awaiting_welcome) {
+            return error.WrongHandshakeState;
+        }
+        const transcript: [32]u8 = self.channel.transcriptHash() orelse return error.HandshakeNotComplete;
+
+        var pk_buf: [MLDSA44.PublicKey.encoded_length]u8 = undefined;
+        const pk_bytes: []u8 = key_ring.publicKey(key_type).encodeBytes(&amp;pk_buf) catch return error.CryptoError;
+
+        var sig_buf: [MLDSA44.Signature.encoded_length]u8 = undefined;
+        const sig_bytes: []u8 = key_ring.signMessage(key_type, &amp;transcript, signing_noise, &amp;sig_buf) catch
+            return error.CryptoError;
+
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writer.writeLenPrefixedBytes(allocator, player_name);
+        try writer.writeU8(allocator, @backingInt(key_type));
+        try writer.writeLenPrefixedBytes(allocator, pk_bytes);
+        try writer.writeLenPrefixedBytes(allocator, sig_bytes);
+
+        return self.sealPacket(allocator, .handshake_auth, writer.bytes.items);
+    }
+
+    /// Server step: verify encrypted `handshake_auth` signature against `transcriptHash()`,
+    /// register the player in `world`, and return the encrypted `handshake_welcome` frame.
+    pub fn processClientAuthAndBuildWelcome(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        auth_frame: []const u8,
+        world: *world_sim.ServerWorld,
+    ) ProtocolError![]u8 {
+        if (self.role != .server or self.state != .awaiting_auth) {
+            return error.WrongHandshakeState;
+        }
+        const packet: DecodedPacket = try self.openPacket(allocator, auth_frame);
+        defer packet.deinit(allocator);
+        if (packet.protocol_id != .handshake_auth) {
+            return error.WrongHandshakeState;
+        }
+
+        var reader: BinaryReader = .init(packet.payload);
+        const name_slice: []const u8 = try reader.readLenPrefixedBytes(max_player_name_bytes);
+        if (name_slice.len == 0) {
+            return error.EmptyPlayerName;
+        }
+        if (!std.unicode.utf8ValidateSlice(name_slice)) {
+            return error.InvalidUtf8Name;
+        }
+        const key_type: AccountKeyType = try reader.readEnum(AccountKeyType);
+        const pk_bytes: []const u8 = try reader.readLenPrefixedBytes(MLDSA44.PublicKey.encoded_length);
+        const sig_bytes: []const u8 = try reader.readLenPrefixedBytes(MLDSA44.Signature.encoded_length);
+
+        const decoded_pk: AccountPublicKey = try .decodeBytes(key_type, pk_bytes);
+        const transcript: [32]u8 = self.channel.transcriptHash() orelse return error.HandshakeNotComplete;
+        try decoded_pk.verifySignature(&amp;transcript, sig_bytes);
+
+        const player: *world_sim.PlayerRecord = try world.addPlayer(name_slice);
+        @memcpy(self.peer_name_buf[0..name_slice.len], name_slice);
+        self.peer_name_len = @intCast(name_slice.len);
+        self.peer_player_id = player.id;
+        self.peer_key_type = key_type;
+        self.state = .authenticated;
+
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writer.writeLeInt(allocator, u32, player.id);
+        try writer.writeLeInt(allocator, u64, world.world_seed);
+        try writer.writeF64(allocator, player.position[0]);
+        try writer.writeF64(allocator, player.position[1]);
+        try writer.writeF64(allocator, player.position[2]);
+        try writer.writeLeInt(allocator, u64, world.tick_count);
+        return self.sealPacket(allocator, .handshake_welcome, writer.bytes.items);
+    }
+
+    /// Client step: consume encrypted `handshake_welcome` and transition to `.authenticated`.
+    pub fn processWelcomeFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        welcome_frame: []const u8,
+    ) ProtocolError!WelcomeInfo {
+        if (self.role != .client or self.state != .awaiting_welcome) {
+            return error.WrongHandshakeState;
+        }
+        const packet: DecodedPacket = try self.openPacket(allocator, welcome_frame);
+        defer packet.deinit(allocator);
+        if (packet.protocol_id != .handshake_welcome) {
+            return error.WrongHandshakeState;
+        }
+        var reader: BinaryReader = .init(packet.payload);
+        const info: WelcomeInfo = .{
+            .player_id = try reader.readLeInt(u32),
+            .world_seed = try reader.readLeInt(u64),
+            .spawn_pos = .{
+                try reader.readF64(),
+                try reader.readF64(),
+                try reader.readF64(),
+            },
+            .server_tick = try reader.readLeInt(u64),
+        };
+        self.peer_player_id = info.player_id;
+        self.state = .authenticated;
+        return info;
+    }
+
+    pub fn buildChunkRequestFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        pos: voxel.ChunkPosition,
+    ) ProtocolError![]u8 {
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writer.writeChunkPos(allocator, pos);
+        return self.sealPacket(allocator, .chunk_request, writer.bytes.items);
+    }
+
+    pub fn buildBlockUpdateFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        world_pos: [3]i32,
+        block: voxel.Block,
+    ) ProtocolError![]u8 {
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writer.writeLeInt(allocator, i32, world_pos[0]);
+        try writer.writeLeInt(allocator, i32, world_pos[1]);
+        try writer.writeLeInt(allocator, i32, world_pos[2]);
+        try writer.writeLeInt(allocator, u32, @bitCast(block));
+        return self.sealPacket(allocator, .block_update, writer.bytes.items);
+    }
+
+    pub fn buildChatFrame(
+        self: *AuthenticatedSession,
+        allocator: Allocator,
+        sender_id: u32,
+        message: []const u8,
+    ) ProtocolError![]u8 {
+        var writer: BinaryWriter = .{};
+        defer writer.deinit(allocator);
+        try writer.writeLeInt(allocator, u32, sender_id);
+        try writer.writeLenPrefixedBytes(allocator, message);
+        return self.sealPacket(allocator, .chat_message, writer.bytes.items);
+    }
+
+    pub fn decodeChunkDataPayload(payload: []const u8) BinaryReader.ReadError!ChunkDataPacket {
+        var reader: BinaryReader = .init(payload);
+        const pos: voxel.ChunkPosition = try reader.readChunkPos();
+        const compressed: []const u8 = try reader.readLenPrefixedBytes(max_packet_payload_bytes);
+        return .{ .pos = pos, .compressed_voxels = compressed };
+    }
+
+    pub fn decodeBlockUpdatePayload(payload: []const u8) BinaryReader.ReadError!BlockUpdatePacket {
+        var reader: BinaryReader = .init(payload);
+        const wx: i32 = try reader.readLeInt(i32);
+        const wy: i32 = try reader.readLeInt(i32);
+        const wz: i32 = try reader.readLeInt(i32);
+        const raw_block: u32 = try reader.readLeInt(u32);
+        return .{ .world_pos = .{ wx, wy, wz }, .block = @bitCast(raw_block) };
+    }
+
+    pub fn decodeChatPayload(payload: []const u8) BinaryReader.ReadError!ChatPacket {
+        var reader: BinaryReader = .init(payload);
+        const sender_id: u32 = try reader.readLeInt(u32);
+        const msg: []const u8 = try reader.readLenPrefixedBytes(4096);
+        return .{ .sender_id = sender_id, .message = msg };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/net_protocol.zig" data-decl="pub fn handleServerGameplayFrame(">
+  <summary><code>handleServerGameplayFrame</code> &mdash; flat switch dispatch for chunk streaming, edits, and chat</summary>
+  <pre><code class="zig">/// Server-side dispatch for an authenticated client packet. Appends zero or more encrypted reply
+/// frames (caller owns every slice) into `out_replies`.
+pub fn handleServerGameplayFrame(
+    allocator: Allocator,
+    session: *AuthenticatedSession,
+    world: *world_sim.ServerWorld,
+    vfs: *const world_sim.VirtualFs,
+    incoming_frame: []const u8,
+    out_replies: *ArrayList([]u8),
+) !void {
+    if (session.state != .authenticated) {
+        return error.WrongHandshakeState;
+    }
+    const packet: DecodedPacket = try session.openPacket(allocator, incoming_frame);
+    defer packet.deinit(allocator);
+
+    switch (packet.protocol_id) {
+        .chunk_request =&gt; {
+            var reader: BinaryReader = .init(packet.payload);
+            const pos: voxel.ChunkPosition = try reader.readChunkPos();
+            const chunk_ptr: *voxel.Chunk = try world.getOrGenerateChunk(vfs, pos);
+            const compressed: []u8 = try chunk_ptr.voxels.serializeCompressed(allocator);
+            defer allocator.free(compressed);
+
+            var writer: BinaryWriter = .{};
+            defer writer.deinit(allocator);
+            try writer.writeChunkPos(allocator, pos);
+            try writer.writeLenPrefixedBytes(allocator, compressed);
+            const reply: []u8 = try session.sealPacket(allocator, .chunk_data, writer.bytes.items);
+            try out_replies.append(allocator, reply);
+        },
+        .block_update =&gt; {
+            const upd: BlockUpdatePacket = try AuthenticatedSession.decodeBlockUpdatePayload(packet.payload);
+            try world.setBlock(vfs, upd.world_pos[0], upd.world_pos[1], upd.world_pos[2], upd.block);
+            const confirmed: voxel.Block = world.getLoadedBlock(
+                upd.world_pos[0],
+                upd.world_pos[1],
+                upd.world_pos[2],
+            ) orelse upd.block;
+            const reply: []u8 = try session.buildBlockUpdateFrame(allocator, upd.world_pos, confirmed);
+            try out_replies.append(allocator, reply);
+        },
+        .player_state =&gt; {
+            var reader: BinaryReader = .init(packet.payload);
+            const px: f64 = try reader.readF64();
+            const py: f64 = try reader.readF64();
+            const pz: f64 = try reader.readF64();
+            for (world.players.items) |*player| {
+                if (player.id == session.peer_player_id) {
+                    player.position = .{ px, py, pz };
+                    break;
+                }
+            }
+        },
+        .chat_message =&gt; {
+            const chat: ChatPacket = try AuthenticatedSession.decodeChatPayload(packet.payload);
+            const is_slash_command: bool = chat.message.len &gt; 0 and chat.message[0] == '/';
+            if (is_slash_command) {
+                var player_index: usize = 0;
+                for (world.players.items, 0..) |player, idx| {
+                    if (player.id == session.peer_player_id) {
+                        player_index = idx;
+                        break;
+                    }
+                }
+                var reply_buf: [256]u8 = undefined;
+                const reply_text: []const u8 = world.executeCommand(player_index, chat.message, &amp;reply_buf);
+                const reply: []u8 = try session.buildChatFrame(allocator, 0, reply_text);
+                try out_replies.append(allocator, reply);
+            } else {
+                const echo: []u8 = try session.buildChatFrame(allocator, session.peer_player_id, chat.message);
+                try out_replies.append(allocator, echo);
+            }
+        },
+        .keepalive =&gt; {
+            const reply: []u8 = try session.sealPacket(allocator, .keepalive, packet.payload);
+            try out_replies.append(allocator, reply);
+        },
+        .disconnect =&gt; {
+            session.state = .disconnected;
+        },
+        .handshake_hello, .handshake_auth, .handshake_welcome, .chunk_data, .item_drop_sync =&gt; {
+            return error.WrongHandshakeState;
+        },
+    }
+}</code></pre>
+</details>
+
+<h3 id="png-codec">2.4 Pure-Zig PNG Assets: Catching a Real Bug Across 1,137 Textures</h3>
+
+<p>Deleting <code>stb_image</code> means <code>zimr</code>'s own pure-Zig PNG decoder in <code>src/codecs.zig</code> must decode every single texture in Cubyz's asset tree without fail. Auditing all 1,137 PNGs in upstream <code>assets/</code> revealed two concrete gaps &mdash; and one subtle bug we would never have found with toy test fixtures alone:</p>
+
+<ul>
+  <li><b>Sub-byte and 16-bit formats + <code>tRNS</code>:</b> Cubyz ships 28 4-bit palette PNGs with <code>tRNS</code> alpha tables (its stained-glass blocks) and 7 16-bit PNGs. We upgraded <code>png.decode</code>, <code>unfilterScanlines</code>, and <code>expandToRGBA8</code> to cover every legal PNG <code>(color_type, bit_depth)</code> combination (1, 2, 4, 8, and 16 bits) plus <code>tRNS</code> transparency for grayscale, RGB, and palette images.</li>
+  <li><b>The <code>Z_SYNC_FLUSH</code> trailing-block bug:</b> Running our upgraded decoder across all 1,137 real Cubyz PNGs decoded 1,132 cleanly &mdash; and failed with <code>DecompressionFailed</code> on 5 completely valid 8-bit RGBA UI and entity textures. Inspecting their IDAT streams showed why: their zlib encoder appended a trailing zero-length <code>Z_SYNC_FLUSH</code> stored block (<code>00 00 ff ff 03 00</code>). Passing an empty <code>&amp;.{}</code> window slice to Zig's <code>flate.Decompress.init</code> selected its direct-stream fast path, which raised <code>error.WriteFailed</code> when reading the trailing empty block against an exact-sized output buffer. Allocating a <code>flate.max_window_len</code> buffer switches <code>Decompress</code> to its buffered indirect path &mdash; and all <b>1,137 / 1,137 Cubyz PNGs (4,728,683 pixels)</b> immediately decoded with zero failures.</li>
+</ul>
+
+<details class="src-fold" data-src="src/codecs.zig" data-in="pub const png =" data-decl="fn inflateZlib(">
+  <summary><code>png.inflateZlib</code> &mdash; buffered zlib inflation handling <code>Z_SYNC_FLUSH</code> PNGs</summary>
+  <pre><code class="zig">/// Decompress zlib-framed DEFLATE bytes.  Supplies a full `flate.max_window_len`
+/// ring buffer so `Decompress` uses its indirect path and handles valid zlib
+/// streams that end with an empty stored/final block (e.g. Z_SYNC_FLUSH from
+/// libpng/Aseprite/ImageMagick) without tripping `WriteFailed` on exact-sized
+/// output buffers.
+fn inflateZlib(allocator: Allocator, input: []const u8, output: []u8) !void {
+    const window_buf: []u8 = try allocator.alloc(u8, std.compress.flate.max_window_len);
+    defer allocator.free(window_buf);
+    var reader: Io.Reader = .fixed(input);
+    var writer: Io.Writer = .fixed(output);
+    var decompress: std.compress.flate.Decompress = .init(&amp;reader, .zlib, window_buf);
+    _ = decompress.reader.streamRemaining(&amp;writer) catch return error.DecompressionFailed;
+    if (writer.end != output.len) {
+        return error.DecompressionFailed;
+    }
+}</code></pre>
+</details>
+
+<h2 id="reference">3. API Reference</h2>
+
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/cubyz.zig-->
+<p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>chunk_shift</code></td><td>Every chunk is 32 x 32 x 32 voxels (2^5 along each axis, 32,768 total voxels).</td></tr>
+<tr><td><code>chunk_size</code></td><td>—</td></tr>
+<tr><td><code>chunk_volume</code></td><td>—</td></tr>
+<tr><td><code>chunk_mask</code></td><td>—</td></tr>
+<tr><td><code>collision_grid_resolution</code></td><td>Sub-voxel resolution used to rasterize custom block models (stairs, slabs, fences) into AABBs.</td></tr>
+<tr><td><code>CollisionColumnBits</code></td><td>—</td></tr>
+<tr><td><code>Neighbor</code></td><td>Right-handed Z-up 6-neighbor directions (+Z up, +Y forward, +X right), matching Cubyz's world frame.</td></tr>
+<tr><td><code>Degrees</code></td><td>Quarter-turn rotations around the vertical +Z axis.</td></tr>
+<tr><td><code>LodLevel</code></td><td>Six powers-of-two octree levels of detail (voxel side = 1, 2, 4, 8, 16, 32 blocks).</td></tr>
+<tr><td><code>Block</code></td><td>A single voxel stored in a chunk: 16-bit registered block type + 16-bit rotation/state data.</td></tr>
+<tr><td><code>BlockRotationKind</code></td><td>All 14 Cubyz block rotation modes consolidated into one flat enum (eliminates upstream's <code>scripts/mod_finder.zig</code> codegen and per-mode heap vtables).</td></tr>
+<tr><td><code>FenceConnections</code></td><td>4-bit horizontal neighbor connectivity bitmask used by <code>BlockRotationKind.fence</code>.</td></tr>
+<tr><td><code>SixWayMask</code></td><td>6-bit full 3D neighbor connectivity bitmask used by <code>BlockRotationKind.branch</code>, <code>carpet</code>, and <code>torch</code>.</td></tr>
+<tr><td><code>stairSubBlockBit</code></td><td>Bitmask for a single 2x2x2 sub-block octant inside Cubyz's chiseled <code>stairs</code> rotation mode.</td></tr>
+<tr><td><code>rotateBlockDataZ</code></td><td>Rotate one 16-bit block metadata payload counterclockwise around +Z by <code>angle</code>.</td></tr>
+<tr><td><code>CollisionBox</code></td><td>Axis-aligned bounding box in block-local [0, 1]^3 coordinates (feeds <code>zimrphysics.Shape.voxel_grid</code>).</td></tr>
+<tr><td><code>CollisionGrid16</code></td><td>16x16x16 bit grid representing solid sub-voxels inside one 1x1x1 block.</td></tr>
+<tr><td><code>greedyMergeCollisionGrid</code></td><td>Greedily merge a 16x16x16 sub-voxel bitmask into minimal non-overlapping 3D AABBs (exact algorithmic core of Cubyz's <code>models.zig:366-389</code>, zero globals).</td></tr>
+<tr><td><code>BlockSpec</code></td><td>Static material &amp; gameplay properties of one registered block type.</td></tr>
+<tr><td><code>OreSpec</code></td><td>Ore vein configuration stored inside <code>BlockRegistry</code> (zero module globals).</td></tr>
+<tr><td><code>BuiltInBlocks</code></td><td>Canonical IDs resolved after calling <code>BlockRegistry.registerBuiltInBlocks</code>.</td></tr>
+<tr><td><code>BlockRegistry</code></td><td>Explicit owner of all block specifications (replaces 35 module-level <code>[65536]</code> arrays in upstream Cubyz).</td></tr>
+<tr><td><code>updateBlockFromNeighbor</code></td><td>Update neighbor-dependent block metadata (e.g., fences connecting to adjacent solid blocks or fences).</td></tr>
+<tr><td><code>blockCollisionBoxes</code></td><td>Build the exact collision boxes for a block (supports full cubes, chiseled stairs, fences, and empty air).</td></tr>
+<tr><td><code>ChunkPosition</code></td><td>World-space origin and LOD scale of one 32x32x32 chunk.</td></tr>
+<tr><td><code>LocalBlockPos</code></td><td>15-bit local coordinate inside a 32x32x32 chunk (<code>z</code> fastest for cache-friendly vertical columns).</td></tr>
+<tr><td><code>PaletteBitWidth</code></td><td>Bit-width tiers for <code>PaletteVoxelGrid</code> (powers of two so indices never straddle a u64 word!).</td></tr>
+<tr><td><code>VoxelSerializeError</code></td><td>—</td></tr>
+<tr><td><code>deflateBytes</code></td><td>Compress <code>input</code> with pure-Zig raw DEFLATE (<code>std.compress.flate</code>).</td></tr>
+<tr><td><code>inflateBytes</code></td><td>Decompress a pure-Zig raw DEFLATE buffer into an owned slice.</td></tr>
+<tr><td><code>PaletteVoxelGrid</code></td><td>Zero-global palette-compressed storage for a 32x32x32 voxel chunk.</td></tr>
+<tr><td><code>Chunk</code></td><td>One 32x32x32 voxel chunk owned explicitly by a <code>ServerWorld</code> or <code>MeshStorage</code> (zero global pools).</td></tr>
+<tr><td><code>Blueprint</code></td><td>Portable 3D voxel structure template (trees, houses, WorldEdit selections) supporting Z-rotation and pure-Zig DEFLATE serialization.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/items.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>ItemId</code></td><td>—</td></tr>
+<tr><td><code>InventoryId</code></td><td>—</td></tr>
+<tr><td><code>ToolMaterialStats</code></td><td>Material properties of a craftable tool component (stone, wood, copper, iron, gold, diamond).</td></tr>
+<tr><td><code>BaseItemSpec</code></td><td>Static definition of one base item in <code>ItemRegistry</code>.</td></tr>
+<tr><td><code>ProceduralTool</code></td><td>Procedural tool forged on the 5x5 crafting grid from head, binding, and handle materials.</td></tr>
+<tr><td><code>ItemPayload</code></td><td>One item slot payload: empty, a stackable base item, or a unique procedural tool.</td></tr>
+<tr><td><code>ItemStack</code></td><td>An item slot holding a payload and stack quantity (0 when empty).</td></tr>
+<tr><td><code>BuiltInItems</code></td><td>Canonical item IDs populated by <code>ItemRegistry.registerBuiltInItems</code>.</td></tr>
+<tr><td><code>ItemRegistry</code></td><td>Explicit owner of all registered item specifications (zero globals).</td></tr>
+<tr><td><code>Inventory</code></td><td>A fixed-slot container (player hotbar+backpack, chest, workbench).</td></tr>
+<tr><td><code>RecipeIngredient</code></td><td>One shapeless crafting recipe ingredient.</td></tr>
+<tr><td><code>Recipe</code></td><td>Shapeless crafting recipe mapping up to 4 inputs to one output stack.</td></tr>
+<tr><td><code>RecipeBook</code></td><td>Explicit crafting recipe table (zero globals).</td></tr>
+<tr><td><code>InventoryStore</code></td><td>Pointer-stable inventory table backed by fixed 32-entry heap shelves (replaces OS <code>VirtualList</code> <code>mmap</code>, so zero virtual address space is reserved and WebAssembly works identically to native).</td></tr>
+<tr><td><code>ItemDrop</code></td><td>A dropped item entity in 3D world space (carries a quaternion ready for Stage C6 <code>zimrphysics</code> tumbling).</td></tr>
+<tr><td><code>ItemDropPool</code></td><td>Explicit pool of active item drops in a world (zero globals).</td></tr>
+<tr><td><code>BlockEntityData</code></td><td>Per-block persistent entity state (signs, chests, workbenches).</td></tr>
+<tr><td><code>BlockEntityStore</code></td><td>Explicit map from world block coordinate to its attached block entity.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/terrain.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>SpatialRng</code></td><td>Deterministic 48-bit LCG PRNG matching Cubyz's spatial hashing approach (zero globals).</td></tr>
+<tr><td><code>sampleSmoothNoise2D</code></td><td>Smooth 2D value noise in [0.0, 1.0] with quintic interpolation.</td></tr>
+<tr><td><code>sampleSmoothNoise3D</code></td><td>Smooth 3D value noise in [0.0, 1.0] used for 3D cave carving and ore veins.</td></tr>
+<tr><td><code>sampleFbm2D</code></td><td>Multi-octave fractal Brownian motion in [0.0, 1.0].</td></tr>
+<tr><td><code>sampleRidged2D</code></td><td>Ridged multifractal noise in [0.0, 1.0] for sharp mountain ranges (mirrors Cubyz's <code>mountainMap</code>).</td></tr>
+<tr><td><code>ClimateSample</code></td><td>Five continuous climate axes matching Cubyz's <code>climateWavelengths</code> (<code>terrain.zig:115-120</code>).</td></tr>
+<tr><td><code>BiomeKind</code></td><td>—</td></tr>
+<tr><td><code>BiomeParameters</code></td><td>—</td></tr>
+<tr><td><code>ColumnSample</code></td><td>Result of evaluating a single <code>(world_x, world_y)</code> terrain column.</td></tr>
+<tr><td><code>TerrainGenerator</code></td><td>Immutable, explicit-state procedural world generator (zero globals, zero locks during generation).</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/world_sim.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>region_shift</code></td><td>Every <code>.region</code> file packs a 4 x 4 x 4 cube of 64 compressed chunks.</td></tr>
+<tr><td><code>region_size</code></td><td>—</td></tr>
+<tr><td><code>region_volume</code></td><td>—</td></tr>
+<tr><td><code>region_format_version</code></td><td>—</td></tr>
+<tr><td><code>region_header_bytes</code></td><td>—</td></tr>
+<tr><td><code>VirtualFs</code></td><td>Virtual filesystem abstraction shared by tests (in-memory), native dedicated server (<code>std.Io.Dir</code>), and Stage C5 Web builds (OPFS / IndexedDB).</td></tr>
+<tr><td><code>regionOriginForChunk</code></td><td>Coordinates of one 4x4x4 region file aligned to <code>(chunk_size * region_size * voxel_size)</code>.</td></tr>
+<tr><td><code>regionSlotForChunk</code></td><td>0..63 flat slot index of <code>chunk_pos</code> inside its owning 4x4x4 <code>RegionFile</code>.</td></tr>
+<tr><td><code>RegionFile</code></td><td>In-memory representation of a single 4x4x4 <code>.region</code> file (zero global caches).</td></tr>
+<tr><td><code>Gamemode</code></td><td>—</td></tr>
+<tr><td><code>PlayerRecord</code></td><td>Server-tracked player record (position in <code>f64</code> for large worlds, velocity in <code>f32</code>).</td></tr>
+<tr><td><code>BlockUpdateEvent</code></td><td>Queued delayed block update (neighbor rotation propagation, gravity/fluid ticks).</td></tr>
+<tr><td><code>ServerWorld</code></td><td>Authoritative voxel world simulation owned explicitly by <code>ServerSession</code> (zero module globals).</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/net_protocol.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>protocol_version</code></td><td>—</td></tr>
+<tr><td><code>max_packet_payload_bytes</code></td><td>—</td></tr>
+<tr><td><code>max_player_name_bytes</code></td><td>—</td></tr>
+<tr><td><code>AccountKeyType</code></td><td>Signature algorithms supported for player account identity, matching Cubyz's three-key model so servers can migrate smoothly if one algorithm is ever deprecated.</td></tr>
+<tr><td><code>AccountPublicKey</code></td><td>Decoded public key of any supported account signature algorithm.</td></tr>
+<tr><td><code>AccountKeyRing</code></td><td>Explicit, zero-global owner of a player's three deterministic signing key pairs derived from an account phrase using Cubyz's salted 2,048-round SHA-512 key derivation function.</td></tr>
+<tr><td><code>ProtocolId</code></td><td>Flat enum of every wire packet kind.</td></tr>
+<tr><td><code>BinaryWriter</code></td><td>Simple little-endian binary writer backed by an explicit <code>ArrayList(u8)</code>.</td></tr>
+<tr><td><code>BinaryReader</code></td><td>Bounds-checked little-endian binary reader over an immutable byte slice.</td></tr>
+<tr><td><code>HandshakeState</code></td><td>—</td></tr>
+<tr><td><code>DecodedPacket</code></td><td>—</td></tr>
+<tr><td><code>WelcomeInfo</code></td><td>—</td></tr>
+<tr><td><code>ChunkDataPacket</code></td><td>—</td></tr>
+<tr><td><code>BlockUpdatePacket</code></td><td>—</td></tr>
+<tr><td><code>ChatPacket</code></td><td>—</td></tr>
+<tr><td><code>AuthenticatedSession</code></td><td>Per-connection encrypted and authenticated protocol state.</td></tr>
+<tr><td><code>handleServerGameplayFrame</code></td><td>Server-side dispatch for an authenticated client packet.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/cubyz.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>voxel</code></td><td>—</td></tr>
+<tr><td><code>items</code></td><td>—</td></tr>
+<tr><td><code>terrain</code></td><td>—</td></tr>
+<tr><td><code>world_sim</code></td><td>—</td></tr>
+<tr><td><code>net_protocol</code></td><td>—</td></tr>
+<tr><td><code>GameSettings</code></td><td>Explicit configuration for a headless Cubyz world or server run.</td></tr>
+<tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting registries.</td></tr>
+<tr><td><code>ServerSession</code></td><td>Top-level owner of a running Cubyz world, its backing <code>VirtualFs</code>, and its assets.</td></tr>
+<tr><td><code>SmokeSummary</code></td><td>Measured output of <code>runHeadlessSmoke</code>, reported by <code>cubyz-server --smoke</code> and verified in tests.</td></tr>
+<tr><td><code>runHeadlessSmoke</code></td><td>End-to-end headless verification: boot a <code>ServerSession</code>, generate spawn chunks, authenticate a client over <code>LocalChannelPair</code> with X25519 + ChaCha20-Poly1305 + MLDSA44, stream a chunk, place a fence + stone block, tick the 20 Hz simulation, save <code>.region</code> files, and reload the world in a brand-new <code>ServerSession</code> to prove persistence from disk/VFS.</td></tr>
+<tr><td><code>parseServerArgs</code></td><td>Parse CLI flags for <code>cubyz-server</code> (<code>--world</code>, <code>--seed</code>, <code>--save-dir</code>, <code>--ticks</code>, <code>--spawn-radius</code>, <code>--smoke</code>).</td></tr>
+<tr><td><code>main</code></td><td>—</td></tr>
+</table>
+<!--doc-folds:ref-end-->
+
+</div>
+</body>
+</html>
