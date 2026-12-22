@@ -6025,7 +6025,6 @@ fn walkNode(
     if (pos == .statement) {
         try checkBranchBraces(ctx, node, tag);
     }
-    try checkStdMath(ctx, node, tag);
     try checkTurnInRadianCall(ctx, node, tag);
     try checkDebugPrint(ctx, node, tag);
     try checkArchCheck(ctx, node, tag);
@@ -8156,22 +8155,16 @@ fn runChecks(ctx: Ctx) !void {
 
     // -- *** std-math IS SWEPT OVER EVERY NODE, NOT WALKED --
     //
-    // `childNodes` enumerates tags and returns NO children for anything unlisted, and `walkNode`
-    // visits only some children of the tags it does handle - `if`/`while` bodies but never their
-    // CONDITIONS, for instance. Every gap is a place a rule silently does not apply, and they
-    // were found one at a time by grepping for violations the linter reported zero of:
-    // `.assign` right-hand sides, `.while_cont` bodies, positional `.{ a, b, c }` initialisers,
-    // `if (std.math.isNan(x))` conditions. Each fix revealed the next.
+    // `childNodes` enumerates tags and returns NO children for anything unlisted, so a syntax shape
+    // the walk does not know is a place where a rule silently does not apply. Such gaps were found
+    // one at a time, by grepping for violations the linter reported zero of: `.assign` right-hand
+    // sides, `.while_cont` bodies, positional `.{ a, b, c }` initialisers, `if (std.math.isNan(x))`
+    // conditions. `--coverage` finds them all at once since Oct 11 - in the gate, not in every lint.
     //
-    // `std-math` is the rule that cannot afford any of them: it has no `lint:off`, and what it
-    // guards is that zimr's math compiles for SPIR-V at all. So it does not participate in the
-    // walk. It runs over EVERY node index in the file, which is complete by construction and
-    // cannot develop a new blind spot when an unfamiliar syntax shape appears.
-    //
-    // The other rules stay on the walk because they need `pos` (statement vs expression) or
-    // `fn_depth`, which a flat sweep does not have. Widening them is worth doing and is a
-    // separate job: each newly-reached node is a violation that has to be either fixed or
-    // baselined, and doing it rule-by-rule keeps that reviewable.
+    // `std-math` is the rule that cannot afford one in between: it has no `// lint:off`, and what it
+    // guards is that zimr's math compiles for SPIR-V at all. So it runs over EVERY node index in the
+    // file, which is complete by construction - and not on the walk as well, where it printed each
+    // finding a second time until Dec 22.
     {
         var node_index: u32 = 0;
         while (node_index < ctx.ast.nodes.len) : (node_index += 1) {
@@ -12251,6 +12244,16 @@ test "own-clock: a system clock outside the platform layer fires; inside it, it 
     defer arena.deinit();
     try expect(!try ruleFiresAt(arena.allocator(), "src/platform/windows.zig", source, "own-clock"));
     try expectClean("fn f(platform: anytype) u64 {\n    return platform.current.now();\n}\n", "own-clock");
+}
+
+test "std-math reports a use once, wherever it stands" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const source: []const u8 = "const half_turn: f32 = std.math.pi;\n" ++
+        "fn isBad(x: f32) bool {\n    if (std.math.isNan(x)) {\n        return true;\n    }\n    return false;\n}\n";
+    const issues: []Issue = try issuesTagged(arena.allocator(), source, "std-math");
+    try expect(issues.len == 2);
+    try expect(issues[0].line == 1 and issues[1].line == 3);
 }
 
 test "process-exit: std.process.exit fires; returning an error does not" {
