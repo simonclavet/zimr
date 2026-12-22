@@ -417,6 +417,20 @@ pub const Shared = struct {
     input_book: dynaflow.InputBook = .{},
 };
 
+/// How many chunks a round's window holds: the recipe's, or as many as cover `collect` decisions.
+fn windowChunks(recipe: Recipe, collect: u32) u32 {
+    const chunk_decisions: u32 = @max(recipe.chunk_decisions, 1);
+    const chunks_for_collect: u32 = (collect + chunk_decisions - 1) / chunk_decisions;
+    const window_chunks: u32 = if (recipe.window_chunks > 0) recipe.window_chunks else chunks_for_collect;
+    return @max(window_chunks, 1);
+}
+
+/// How many decisions each character makes in a round, for `collect` of the recipe's learner: what a slot of a stream
+/// has to hold (`robot_stream.SlotShape.round_frames`).
+pub fn windowDecisions(recipe: Recipe, collect: u32) u32 {
+    return windowChunks(recipe, collect) * @max(recipe.chunk_decisions, 1);
+}
+
 /// THE CHUNK LEARNER's OPTIONS for `recipe` beside N4a's numbers `shared` (this file's head). The window: the recipe's
 /// chunks, or as many of H decisions as cover `collect`. The slow average follows once a round, after the regression's
 /// steps, warmed up as N4a's is (`learner.PolicySettings.average_warm_decay`): its keep a round the product of its
@@ -424,15 +438,13 @@ pub const Shared = struct {
 /// of the same last few hundred updates N4a's follows after each of its own.
 pub fn learnerOptions(recipe: Recipe, shared: Shared) learner.Options {
     const chunk_decisions: u32 = @max(recipe.chunk_decisions, 1);
-    const chunks_for_collect: u32 = (shared.collect + chunk_decisions - 1) / chunk_decisions;
-    const window_chunks: u32 = if (recipe.window_chunks > 0) recipe.window_chunks else chunks_for_collect;
     var average_keep: f32 = 1;
     for (0..shared.regression_steps) |_| {
         average_keep *= shared.policy_average_decay;
     }
     const options: learner.Options = .{
         .chunk_decisions = chunk_decisions,
-        .window_chunks = @max(window_chunks, 1),
+        .window_chunks = windowChunks(recipe, shared.collect),
         .beta = recipe.beta,
         .objective = recipe.objective,
         .floor_terms = recipe.floor_terms,
@@ -1699,7 +1711,7 @@ pub const KeptCritic = struct {
 pub fn Run(comptime M: type) type {
     return struct {
         const Self = @This();
-        const Learner = learner.Learner(M);
+        pub const Learner = learner.Learner(M);
         const Actor = learner.ChunkActor;
 
         chunk_learner: *Learner,
@@ -2824,16 +2836,55 @@ pub fn Run(comptime M: type) type {
             count: u32,
         ) !usize {
             const fleet: *track.Fleet = self.chunk_learner.fleet;
+            const falls: LimpFalls = try self.limpFallsForStarts(gpa, arena, count) orelse return 0;
+            const book: dynaflow.OrderBook = self.chunk_learner.options.order_book;
+            fleet.fallen_poses = try fallenPoses(arena, fleet, falls, book) orelse return 0;
+            return fleet.fallen_poses.len;
+        }
+
+        /// `count` limp falls off the first clip's standing frames, kept in the training fleet's boxes, their draws
+        /// apart from the judge's falls'; null where that clip never stands.
+        fn limpFallsForStarts(
+            self: *const Self,
+            gpa: Allocator,
+            arena: Allocator,
+            count: u32,
+        ) !?LimpFalls {
             var probe: GetUpProbe = getup_probe;
             probe.fall_seed +%= 7919;
             const options: track.Fleet.Options = self.getUpOptions();
             const boxes: ?[]const ?rbt.RotationBox = options.rotation_boxes;
-            const made: ?LimpFalls =
-                try limpFallsClip(gpa, arena, self.model, fleet.clips[0], options, probe, boxes, count);
-            const falls: LimpFalls = made orelse return 0;
-            const book: dynaflow.OrderBook = self.chunk_learner.options.order_book;
-            fleet.fallen_poses = try fallenPoses(arena, fleet, falls, book) orelse return 0;
-            return fleet.fallen_poses.len;
+            const clip: *const dance.Clip = self.chunk_learner.fleet.clips[0];
+            return limpFallsClip(gpa, arena, self.model, clip, options, probe, boxes, count);
+        }
+
+        /// BODIES FALLEN LIMP, for a stream to begin episodes on (`robot_stream.Stream.turnOver`): `count` of them,
+        /// each as it lies and as it moves there, with no frame of any clip beside it - the stream finds its own way
+        /// up. None where the first clip never stands. Memory: `arena`'s.
+        pub fn limpFallPoses(
+            self: *const Self,
+            gpa: Allocator,
+            arena: Allocator,
+            count: u32,
+        ) ![]track.FallenPose {
+            if (count == 0) {
+                return &.{};
+            }
+            const falls: LimpFalls = try self.limpFallsForStarts(gpa, arena, count) orelse return &.{};
+            const fleet: *const track.Fleet = self.chunk_learner.fleet;
+            var data: rbt.Data = try .init(arena, self.model);
+            var state: track.State = try .init(arena, self.model.body_count);
+            const poses: []track.FallenPose = try arena.alloc(track.FallenPose, falls.starts.len);
+            for (poses, falls.starts) |*pose, start| {
+                fleet.referenceStateInto(&falls.clip, @intCast(start), &data, &state);
+                pose.* = .{
+                    .positions = try arena.dupe(f32, data.joint_positions),
+                    .velocities = try arena.dupe(f32, data.joint_velocities),
+                    .clip = 0,
+                    .frame = 0,
+                };
+            }
+            return poses;
         }
 
         /// WHAT THE JUDGE PLAYS: the chunk policy's slow average (5.6), read with the learner's rule, layout and

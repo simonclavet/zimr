@@ -527,6 +527,12 @@ pub const motion_matching = @import("motion_matching.zig");
 /// What gameplay asks of a steered character, whatever moves him - where to go, the way to face, lie down, dance - and
 /// the numbers a policy reads of it.
 pub const character_input = @import("character_input.zig");
+/// The motion matching character that `character_input` steers: what each capture is for, and who plays them.
+pub const matched_character = @import("matched_character.zig");
+/// That character on Geno, frame by frame - alone, or ahead of a body that follows him.
+pub const robot_stream = @import("robot_stream.zig");
+/// The minutes a policy is judged by: a course of inputs, a gentle stick and a wild one, followed and alone.
+pub const robot_course = @import("robot_course.zig");
 /// SuperTrack's loop with the data and both networks resident on the GPU - what the training page runs.
 pub const robot_track_resident = @import("robot_track_resident.zig");
 /// SuperTrack (a supervised world model + a policy through it) and its kit driver.

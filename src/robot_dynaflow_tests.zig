@@ -18,6 +18,7 @@ const gradient = @import("robot_track_gradient.zig");
 const learner = @import("robot_dynaflow_learner.zig");
 const robot_critic = @import("robot_critic.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
+const robot_course = @import("robot_course.zig");
 const compute_host = @import("compute_host.zig");
 const kit_mlp = @import("kit_mlp.zig");
 const zn_mlp = @import("gpu/zn_mlp.zig");
@@ -36,6 +37,7 @@ const Io = std.Io;
 const CharacterInput = character_input.CharacterInput;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectEqualDeep = std.testing.expectEqualDeep;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectError = std.testing.expectError;
@@ -4754,6 +4756,107 @@ test "robot_track: an episode carried on - the body another left, its clip's nea
     }
 }
 
+test "robot_track: a fleet on slots - written again under its characters, who live on; its losses told (v10, 4.4)" {
+    // TWO CHARACTERS, each on a slot: 24 frames of the dance, the first's from its frame 120, the second's from 300.
+    // Five decisions of two frames take the clocks from the present, frame 1, to frame 11. The slots are written again
+    // ten frames later in the dance, and turned over: each clock is back on frame 1, each body where it was, still in
+    // its episode - and the reference it follows the one it followed, its root read from the frames just written.
+    // THE SECOND THROWN a metre aside loses its reference at the next decision, at the slot's frame 3: that is told,
+    // the body it leaves is kept, and it begins again on its slot's motion where that has got to, not at another
+    // moment. THE FIRST PUT ON THAT BODY by its owner lies where it lay, moving as it moved, at the present.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.init(arena, .pose, 600)) orelse return error.SkipZigTest;
+    defer learning.deinit();
+    const m: *rbt.Model = &learning.task.imported.model;
+    const danced: *const dance.Clip = learning.fleet.clips[0];
+    const width: usize = danced.nq;
+    const slot_frames: usize = 24;
+    const first_frames = [2]usize{ 120, 300 };
+    var slots: [2]dance.Clip = undefined;
+    for (&slots, first_frames) |*slot, first| {
+        slot.* = .{
+            .gpa = arena,
+            .frame_count = slot_frames,
+            .frame_time = danced.frame_time,
+            .nq = width,
+            .targets = try arena.dupe(f32, danced.targets[first * width ..][0 .. slot_frames * width]),
+            .residual = try arena.alloc(f32, slot_frames),
+            .residual_body = try arena.alloc(u32, slot_frames),
+        };
+    }
+    var options: track.Fleet.Options = learning.fleet.options;
+    options.slots = true;
+    options.clip_assignment = .by_character;
+    options.first_trained_clip = 1;
+    options.task.termination_rule = .super_mimic_fall;
+    options.task.drift_end = 0.5;
+    options.task.termination.grace_steps = 0;
+    const fleet: *track.Fleet = try .init(arena, m, &.{ danced, &slots[0], &slots[1] }, options);
+    defer fleet.deinit();
+    const present: u32 = track.Fleet.slot_present;
+    try expectEqualSlices(usize, &.{ 1, 2 }, fleet.clip_of);
+    try expectEqualSlices(u32, &.{ present, present }, fleet.frame);
+    // Driven toward the pose they are to be in, so that they stay near it.
+    const actions: []f32 = try arena.alloc(f32, 2 * fleet.action_width);
+    @memset(actions, 0);
+    for (0..5) |_| {
+        _ = fleet.step(actions);
+    }
+    try expectEqualSlices(bool, &.{ false, false }, fleet.failures);
+    try expectEqualSlices(u32, &.{ 11, 11 }, fleet.frame);
+    var roots_before: [2]rbt.Pose = undefined;
+    var bodies_before: [2][]f32 = undefined;
+    for (&roots_before, &bodies_before, 0..) |*root, *body, character| {
+        root.* = fleet.referenceRootAt(1 + character, fleet.clockOf(character));
+        body.* = try arena.dupe(f32, fleet.data[character].joint_positions);
+    }
+    for (&slots, first_frames) |*slot, first| {
+        @memcpy(slot.targets, danced.targets[(first + 10) * width ..][0 .. slot_frames * width]);
+    }
+    fleet.turnSlotsOver();
+    try expectEqualSlices(u32, &.{ present, present }, fleet.frame);
+    try expectEqualSlices(u32, &.{ 5, 5 }, fleet.steps);
+    for (roots_before, bodies_before, 0..) |root_before, body_before, character| {
+        const root: rbt.Pose = fleet.referenceRootAt(1 + character, fleet.clockOf(character));
+        try expect(std.meta.eql(root_before, root));
+        try expectEqualSlices(f32, body_before, fleet.data[character].joint_positions);
+    }
+    // The second lost.
+    try expectEqual(@as(usize, 0), fleet.slotLosses().len);
+    fleet.data[1].joint_positions[0] += 1;
+    rbt.forward(m, &fleet.data[1]);
+    _ = fleet.step(actions);
+    try expectEqualSlices(bool, &.{ false, true }, fleet.failures);
+    const losses: []const track.SlotLoss = fleet.slotLosses();
+    try expectEqual(@as(usize, 1), losses.len);
+    try expect(std.meta.eql(track.SlotLoss{ .character = 1, .frame = present + 2 }, losses[0]));
+    try expectEqualSlices(u32, &.{ present + 2, present + 2 }, fleet.frame);
+    try expectEqualSlices(u32, &.{ 6, 0 }, fleet.steps);
+    // Its body begun again on its slot's frame, but for the lift that rests it on the floor.
+    const begun: []const f32 = fleet.data[1].joint_positions;
+    const its_frame: []const f32 = slots[1].pose(present + 2);
+    for (begun, its_frame, 0..) |own, wanted, coordinate| {
+        const is_height: bool = coordinate == 2;
+        const tolerance: f32 = if (is_height) 0.05 else 1.0e-5;
+        try expectApproxEqAbs(wanted, own, tolerance);
+    }
+    // The body it left, thrown aside; and the first put on it.
+    try expectEqual(@as(usize, 1), fleet.leftBodyCount());
+    const left: track.BodyState = fleet.leftBody(0);
+    try expect(left.positions[0] > its_frame[0] + 0.8);
+    fleet.startOnSlotBody(0, left.positions, left.velocities);
+    try expectEqualSlices(f32, left.positions, fleet.data[0].joint_positions);
+    try expectEqualSlices(f32, left.velocities, fleet.data[0].joint_velocities);
+    try expectEqualSlices(u32, &.{ present, present + 2 }, fleet.frame);
+    try expectEqualSlices(rbt.StartKind, &.{ .fallen, .ordinary }, fleet.start_kinds);
+    try expectEqual(@as(u64, 1), fleet.fallen_starts);
+    // The losses are forgotten with the next turn.
+    fleet.turnSlotsOver();
+    try expectEqual(@as(usize, 0), fleet.slotLosses().len);
+}
+
 test "robot_track: the pushes' brake counts falls alone - a character lost on its feet says nothing (4.11)" {
     // Four characters set on their clip, then moved by hand: one a metre aside, upright - past the half metre off its
     // reference an episode ends at; one 0.4 m up - past SuperMimic's fall, which reads how far the hips are from the
@@ -6051,5 +6154,83 @@ test "robot_dynaflow_trainer: a policy told the input - its file says how it rea
                 try expectError(error.PolicyMeaningDiffers, run.readPolicy(testing_allocator, altered));
             }
         }
+    }
+}
+
+test "robot_course: a policy is read the same on one thread and on four, following and alone (v10's section 7)" {
+    // Four pieces of the dance, two seconds each, as minutes a player asked: what he asked is a wild stick's. A policy
+    // nobody trained falls in them, so each way reads falls, and each character is watched to his fall or the end.
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    var learning: DanceLearning = (try DanceLearning.initTold(arena, .pose, 600, 1, .input)) orelse
+        return error.SkipZigTest;
+    defer learning.deinit();
+    const fleet: *track.Fleet = learning.fleet;
+    const dance_clip: *const dance.Clip = fleet.clips[0];
+    const count: usize = 4;
+    const frame_count: usize = 122;
+    var clips: [count]dance.Clip = undefined;
+    var pointers: [count]*const dance.Clip = undefined;
+    var inputs: [count][]CharacterInput = undefined;
+    for (&clips, &pointers, &inputs, 0..) |*clip, *pointer, *asked, character| {
+        clip.* = dance_clip.*;
+        clip.frame_count = frame_count;
+        clip.targets = dance_clip.targets[(60 + 100 * character) * dance_clip.nq ..][0 .. frame_count * dance_clip.nq];
+        pointer.* = clip;
+        asked.* = try arena.alloc(CharacterInput, frame_count);
+        robot_course.Stick.wild.askInto(@intCast(character), 6, asked.*);
+    }
+    const minutes: robot_course.Minutes = .{
+        .gpa = arena,
+        .stick = .wild,
+        .clips = &clips,
+        .pointers = &pointers,
+        .inputs = &inputs,
+    };
+    var options: learner.Options = DanceLearning.options;
+    options.input_book = .{ .clips = &.{dance_clip}, .inputs = &.{
+        try dynaflow.inputsOfClip(arena, fleet, dance_clip, .dance),
+    } };
+    options.draws = .{ .input_draw = .{ .enabled = true } };
+    var pipe: compute_host.Compute(zn_mlp) = .initCpu();
+    const own: *learner.Learner(zn_mlp) =
+        try .init(testing_allocator, &pipe, fleet, learning.rule, learning.sites, options);
+    defer own.deinit();
+    const judged: robot_course.Judged = .{
+        .model = fleet.m,
+        .options = dynaflow.AfterSites.fleetOptions(.input, .{
+            .task = robot_geno.tracking_task,
+            .body_names = fleet.options.body_names,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .command = .pose,
+            .rotation_boxes = fleet.rotation_boxes,
+        }),
+        .played = .{
+            .forward = &own.policy.host,
+            .weights = own.policy.average,
+            .rule = own.rule,
+            .layout = own.layout,
+            .sites = own.sites,
+        },
+        .following = .{ .times_ahead = options.times_ahead },
+        .alone = .{ .times_ahead = options.times_ahead, .site_mask = dynaflow.no_site },
+    };
+    var threaded: Io.Threaded = .init(testing_allocator, .{});
+    defer threaded.deinit();
+    const gpa: Allocator = testing_allocator;
+    const four: robot_course.Threads = .{ .count = 4, .io = threaded.io() };
+    for ([_]robot_course.Way{ .following, .alone }) |way| {
+        const by_one: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, .{});
+        const by_four: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four);
+        try expectEqualDeep(by_one, by_four);
+        try expectEqual(@as(u32, count), by_one.characters);
+        try expect(by_one.fell > 0);
+        try expect(by_one.seconds_watched > 0.5 and by_one.seconds_watched < 8.1);
+        // Shoved, he reads otherwise.
+        const shove: robot_course.Shove = .{ .at_seconds = 0.1, .up_again_seconds = 0.1 };
+        const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four);
+        try expect(shoved.seconds_watched != by_one.seconds_watched);
     }
 }

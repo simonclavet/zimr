@@ -94,6 +94,7 @@ const Random = std.Random;
 const report = @import("test_report.zig");
 const resident = @import("robot_track_resident.zig");
 const robot_critic = @import("robot_critic.zig");
+const robot_stream = @import("robot_stream.zig");
 const dynaflow_trainer = @import("robot_dynaflow_trainer.zig");
 const dynaflow = @import("robot_dynaflow.zig");
 const dynaflow_learner = @import("robot_dynaflow_learner.zig");
@@ -1770,6 +1771,9 @@ pub const GenoRunTask = struct {
     getup_database: GetUpDatabase = .{},
     /// The bodies' own rises an earlier run kept, as ways the rule rises by (`KeptRises`).
     kept_rises: KeptRises = .{},
+    /// What the training fleet follows in place of clips: a motion matching character each, played live
+    /// (`robot_stream.Recipe`; robotgpu_plan.md v10).
+    stream: robot_stream.Recipe = .{},
 };
 
 /// PPO's recipe in a `GenoRun`: every field of `PpoRecipe`, its decision interval and DReCon's filter included - PPO
@@ -3450,6 +3454,47 @@ pub const GenoRun = struct {
         return reference.source == .kinematic_flow and reference.flow.then == .stop;
     }
 
+    /// What a run that follows a stream may not ask for beside it (`GenoRunTask.stream`), or null. Its clips are the
+    /// stream's slots, written again before every round: whatever starts, blends or weighs by a clip's frame reads
+    /// another motion there a second later.
+    fn streamProblem(run: GenoRun) ?[]const u8 {
+        if (run.task.stream.problem()) |why| {
+            return why;
+        }
+        const learns_by_chunks: bool = run.learner == .supertrack and run.learner.supertrack.dynaflow.enabled;
+        if (!learns_by_chunks) {
+            return "task.stream: DynaFlow+ follows it (learner.supertrack.dynaflow.enabled)";
+        }
+        if (run.task.reference.source != .mocap) {
+            return "task.stream: in a flow's rollouts' place (task.reference.source .mocap)";
+        }
+        if (run.task.variants.any()) {
+            return "task.stream: with no mirror image and no speed range (task.variants)";
+        }
+        if (run.task.getup_database.tracked or run.task.kept_rises.isOn()) {
+            return "task.stream: its folder holds every take - task.getup_database.tracked false, task.kept_rises none";
+        }
+        const settings: SuperTrackLearner = run.learner.supertrack;
+        const recipe: dynaflow_trainer.Recipe = settings.dynaflow;
+        if (settings.fallen_starts.share > 0 or recipe.fallen_poses > 0) {
+            return "task.stream: its own body_starts begin episodes on fallen bodies - " ++
+                "learner.supertrack.fallen_starts' share and dynaflow.fallen_poses 0";
+        }
+        if (recipe.carry_on.isOn()) {
+            return "task.stream: its own body_starts carry episodes on - learner.supertrack.dynaflow.carry_on's " ++
+                "share 0";
+        }
+        if (settings.drift_starts.share > 0 or settings.judged_start_share > 0) {
+            return "task.stream: an episode begins at its slot's present - learner.supertrack.drift_starts' share " ++
+                "and judged_start_share 0";
+        }
+        if (settings.curriculum.bin_seconds > 0) {
+            return "task.stream: its own table asks for what is fallen in - learner.supertrack.curriculum's " ++
+                "bin_seconds 0";
+        }
+        return null;
+    }
+
     /// What makes this run impossible to train, naming the field by its path in the run file and the range it must be
     /// in - or null when it can be trained: the learner's own settings, its decision and filter among them, then the
     /// controls. One definition of each check, shared with `PpoRun`, which names the same fields by its own paths.
@@ -3486,6 +3531,11 @@ pub const GenoRun = struct {
             if (!has_ways) {
                 return "task.kept_rises: ways the rule rises by - with learner.supertrack.teacher.ways and " ++
                     "teacher.planners above 0";
+            }
+        }
+        if (run.task.stream.isOn()) {
+            if (run.streamProblem()) |why| {
+                return why;
             }
         }
         // A flow's rollouts are tracked by SuperTrack, the learner whose clips they become.
@@ -5066,6 +5116,37 @@ test "the seventh night's recipes: everything, the flow's get-ups alone, the mot
     }
     try expectEqual(@as(f32, 5), everything.controls.stop_after_hours);
     try checks.finish();
+}
+
+test "GenoRunTask.stream: the seventeenth night's recipe, as written and as a dry run, and what is refused by name" {
+    var arena_state: ArenaAllocator = .init(testing_allocator);
+    defer arena_state.deinit();
+    const arena: Allocator = arena_state.allocator();
+    const night: GenoRun = try embeddedNightRun("seventeenth_night_01_steered", arena);
+    const no_problem: ?[]const u8 = null;
+    try expectEqual(no_problem, night.problem());
+    try expectEqual(no_problem, night.dryRun().problem());
+    // Told the input at play and in training, and judged through the course.
+    try expect(night.task.stream.isOn());
+    try expect(night.learner.supertrack.dynaflow.draws.input_draw.enabled);
+    try expect(night.task.stream.course_characters == 32);
+    // Its own numbers out of their ranges, then what else begins, blends or weighs an episode by a clip's frame: a
+    // slot's frames are written again every round.
+    var refused: [9]GenoRun = @splat(night);
+    refused[0].task.stream.player.floor_share = 0.99;
+    refused[1].task.stream.body_starts.most_at_once = 1.5;
+    refused[2].task.stream.player.field_radius = 0;
+    refused[3].task.stream.measured_rounds = 0;
+    refused[4].learner.supertrack.dynaflow.enabled = false;
+    refused[5].learner.supertrack.dynaflow.carry_on.share = 0.5;
+    refused[6].learner.supertrack.fallen_starts.share = 0.25;
+    refused[7].learner.supertrack.judged_start_share = 0.1;
+    refused[8].learner.supertrack.curriculum.bin_seconds = 0.5;
+    for (refused, 0..) |run, which| {
+        const why: []const u8 = run.problem() orelse "taken";
+        errdefer report.print("  refusal {d}: {s}\n", .{ which, why });
+        try expect(startsWith(u8, why, "task.stream"));
+    }
 }
 
 test "ChosenTakes: the eighth night's chunk code flow refit on its live run's chosen rises, and what is refused" {

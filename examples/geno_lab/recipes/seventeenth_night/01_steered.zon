@@ -1,0 +1,113 @@
+// THE SEVENTEENTH NIGHT (Dec 22; robotgpu_plan.md v10) - ONE CHARACTER, STEERED: "we will train dynaflow+ on a motion
+// matching character that can run around and volontarily go lie down on the floor ... So now we train the state of the
+// art dynaflow+ on a stream of curriculum weighted motion matching" (Simon, Dec 22). From nothing.
+// The sixteenth night's one policy, and what is changed:
+//   A STREAM IN PLACE OF CLIPS   each of the 256 characters follows a motion matching character of his own
+//                     (`stream`), played anew before every round by a player who walks, runs, turns, stops, lies
+//                     down, gets up and dances. Its motions are few, about eight minutes, each practised thousands
+//                     of times
+//   TOLD THE INPUT    a velocity, a facing and an action (`CharacterInput`), what a game asks at play, and never a
+//                     path; with the path he is to follow behind it, or without
+//   ANSWERED FROM HIS OWN BODY   told the input alone - half the windows, and every rehearsed one - the motion
+//                     matching character starts again from the simulated body before each round (1.1 s), and shows him
+//                     the way on from wherever he is; told more, only if he has strayed from the motion he had
+//   FALLEN BODIES     a fifth of the episodes begin on a body fallen limp or left by another, and he is shown the way
+//                     up that fits the way he lies
+//   HARD MOTIONS      what he falls in is asked for more, up to four times its share (`player`)
+//   THE COURSE        judged as he will be steered: a minute of inputs, a gentle stick and a wild one, on seeds never
+//                     trained on, following and on the input alone (course.csv)
+// Kept as they were: the network and its learning, the flow times, the rehearsal, the pushes.
+// THE BARS (robotgpu_plan.md, section 7, written before the run) are in this folder's README.
+.{
+    .task = .{
+        .motion = .one_minute,
+        .stream = .{
+            .folder = "../../lafan_stream",
+            .player = .{},
+            // A fifth of the episodes begun on a fallen body, half of them on one another episode left; never more than
+            // a quarter of the characters at once.
+            .body_starts = .{ .share = 0.2, .left_share = 0.5, .most_at_once = 0.25 },
+            .limp_falls = 256,
+            .measured_rounds = 3,
+            .course_characters = 32,
+        },
+    },
+    .learner = .{
+        .supertrack = .{
+            // THE TEACHER: the simulator's gradient, alone - its clip, its step and its 8 regression steps the
+            // defaults.
+            .simulator_gradient = .{ .enabled = true },
+            .dynaflow = .{
+                .enabled = true,
+                .command = .pose,
+                // The reference takes each push too, absorbed over a third of a second; an episode ends half a metre
+                // off it, as N15-1's.
+                .push_absorb_seconds = 0.35,
+                .deviation_end = 0.5,
+                .rehearsal = .{ .share = 0.45, .one_step_share = 0.67 },
+                .play_steps = 1,
+                .rise_steps = 5,
+                // A reference lost on his feet is no failure of a push.
+                .brake_counts_falls = true,
+                .judge_generation = true,
+                .generation_rollouts = 32,
+                .getup_rollouts = 32,
+                .getup_fall_rollouts = 32,
+                .steering_rollouts = 16,
+                .floor_terms = true,
+                .objective = .by_regime,
+                .chunk_exploration = .first_decision,
+                .draws = .{
+                    // A third of the windows tracking's flow times, two thirds the whole range.
+                    .time_draw = .{ .tracking_share = .{ .share = 0.35 } },
+                    .mask_draw = .{ .none_given = 0.5, .every_given = 0.15 },
+                    .input_draw = .{ .enabled = true, .path_behind = 0.5 },
+                },
+            },
+            .teacher = .{},
+            .phases = .{},
+            // Half N4a's exploration (21's; 31's rule).
+            .sigma = 0.05,
+            .characters = 256,
+            .physics = .cpu_fleet,
+            .physics_threads = 14,
+            .limb_stiffness = true,
+            .decide_every = 2,
+            .max_steps = 300,
+            // The fall's leash from the standing frames: lying down is part of the motion.
+            .metres_from = .standing_frames,
+            .collect = 32,
+            .rows = 1024,
+            .policy_hidden = 1024,
+            .hidden = 64,
+            .window = 2,
+            .policy_window = 2,
+            .replay_steps = 64,
+            .warmup_decisions = 0,
+            .pushes = .{
+                .rate_per_second = 0.33,
+                .speed_min = 0.5,
+                .speed_max = 5,
+                .full_hours = 2,
+                // Watched as long as a shove takes to put a body down, not the brake's own 2 s (`brake_counts_falls`).
+                .brake = .{ .come_back_bar = 0.6, .watch_seconds = 1.2 },
+            },
+            // A slot is written again every round: nothing starts, blends or weighs by a clip's frame.
+            .blends = .{},
+            .curriculum = .{},
+            .fallen_starts = .{},
+            .aftermath_steps = 0,
+            .return_steps = 0,
+            .return_window_share = 0,
+            .return_distance_weight = 0,
+        },
+    },
+    .controls = .{
+        .stop_after_training_rounds = 0,
+        .stop_after_hours = 12.0,
+        .save_minutes = 10,
+        .judge = .{ .at_iterations = .{}, .every_iterations = 1440 },
+        // The recovery probe, while tracking: a nudge, a push that needs a step, then two harder.
+        .probe = .{},
+    },
+}

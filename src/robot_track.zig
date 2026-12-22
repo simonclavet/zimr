@@ -3168,6 +3168,15 @@ pub const CarryOn = struct {
     }
 };
 
+/// A REFERENCE LOST ON A SLOT (`Fleet.Options.slots`): whose, and at which of the slot's frames.
+pub const SlotLoss = struct { character: u32, frame: u32 };
+
+/// A BODY AS THE SIMULATOR HOLDS IT: its coordinates and its velocities.
+pub const BodyState = struct {
+    positions: []const f32,
+    velocities: []const f32,
+};
+
 /// A BODY AN EPISODE LEFT (`CarryOn`): its coordinates and its velocities, what its filters held, and how it looks
 /// (`MatchingTable.lookInto`).
 const LeftBody = struct {
@@ -3382,6 +3391,14 @@ pub const Fleet = struct {
         /// moment placed on it (`placeReferenceOnCharacter`), once the pushes have begun; it is neither drifted nor
         /// pushed at its start.
         fallen_starts: rbt.FallenStarts = .{},
+        /// EACH CHARACTER ON A SLOT OF ITS OWN (robotgpu_plan.md v10, 4.4): a clip a second or two long, its frame 1
+        /// the present, which its owner writes again between decisions while the character lives on
+        /// (`robot_stream.Stream`, `turnSlotsOver`). An episode then begins where the slot's time is, never at a drawn
+        /// frame; the trained clips are the slots, as many as characters, each character's its own
+        /// (`ClipAssignment.by_character`); and what a slot cannot hold is off - starts fallen, drifted or carried on,
+        /// blends, skips and the curriculum: its owner asks for the motions. Every reference lost is kept for it
+        /// (`slotLosses`). The CPU fleet's alone. Off by default.
+        slots: bool = false,
         /// THE EPISODES CARRIED ON (`CarryOn`): the share of the ordinary starts begun on a body another episode left,
         /// the nearest moment of the character's own clip placed on it. None by default. The CPU fleet's alone.
         carry_on: CarryOn = .{},
@@ -3573,6 +3590,11 @@ pub const Fleet = struct {
     /// episode begins on one of them with its own get-up for a reference, in place of a lying frame under the episode's
     /// drawn moment. None: as before.
     fallen_poses: []const FallenPose = &.{},
+    /// THE SLOTS (`Options.slots`): the references lost since they were last turned over, `slot_loss_count` of them
+    /// (`slotLosses`), and a scratch a thread to read their roots with (`turnSlotsOver`). Empty without slots.
+    slot_losses: []SlotLoss = &.{},
+    slot_loss_count: usize = 0,
+    slot_references: []ReferenceScratch = &.{},
     /// THE BODIES EPISODES LEFT (`CarryOn`): the last `Options.carry_on.kept_bodies` of them, `bodies_left` counting
     /// every one kept so far (the next goes where the count, turned round their number, says); the moments they may go
     /// on by; and the episodes begun on one, with their distances' sum. Empty where no start is carried on.
@@ -3768,6 +3790,22 @@ pub const Fleet = struct {
             options.judged_clip_end,
             options.first_trained_clip,
         });
+        if (options.slots) {
+            const trained_end: usize = @min(options.trained_clip_end orelse clips.len, clips.len);
+            const slot_count: usize = trained_end - options.first_trained_clip;
+            const has_one_each: bool = slot_count == options.envs and options.clip_assignment == .by_character;
+            assertf(has_one_each, @src(), "{d} slots, one a character, for {d} characters", .{
+                slot_count,
+                options.envs,
+            });
+            const starts_are_its_owners: bool = options.curriculum.bin_seconds <= 0 and !options.carry_on.isOn() and
+                options.fallen_starts.share == 0 and options.drift_starts.share == 0 and
+                options.judged_start_share == 0;
+            const plays_as_written: bool = options.blends.rate_per_second == 0 and
+                options.skips.rate_per_second == 0 and options.reference_speed_range == 0 and !options.reference_held;
+            assertf(starts_are_its_owners and plays_as_written, @src(), "a fleet on slots draws no start frame, " ++
+                "fallen, drifted, carried-on or judged start, skip, blend or speed: its slots' owner does", .{});
+        }
         const action_width: usize = actionWidth(m, options.limb_stiffness);
         const fleet: *Fleet = try gpa.create(Fleet);
         errdefer gpa.destroy(fleet);
@@ -4133,6 +4171,15 @@ pub const Fleet = struct {
         if (options.carry_on.isOn()) {
             try fleet.prepareCarryOn(gpa, owned);
         }
+        if (options.slots) {
+            fleet.slot_losses = try owned.alloc(SlotLoss, options.envs * most_slot_losses);
+            const slot_references: []ReferenceScratch = try owned.alloc(ReferenceScratch, fleet.drive_scratches.len);
+            for (slot_references) |*slot_reference| {
+                slot_reference.* = try ReferenceScratch.init(owned, m);
+            }
+            fleet.slot_references = slot_references;
+            try fleet.makeRoomForLeftBodies(owned);
+        }
         for (0..options.envs) |env| {
             fleet.restart(env);
         }
@@ -4155,6 +4202,11 @@ pub const Fleet = struct {
     /// frames change. A blend's steps and a way's placement read the roots, so a rewritten clip's are read again
     /// before anything plays it.
     pub fn refreshClipRoots(self: *Fleet, clip_index: usize) void {
+        self.readClipRoots(clip_index, &self.reference);
+    }
+
+    /// `refreshClipRoots`, in `reference`: a thread's own.
+    fn readClipRoots(self: *Fleet, clip_index: usize, reference: *ReferenceScratch) void {
         const clip: *const dance.Clip = self.clips[clip_index];
         const made_frames: usize = self.madeFrameCount(clip_index);
         assertf(clip.frame_count == made_frames, @src(), "clip {d} rewritten with {d} frames, made with {d}", .{
@@ -4163,7 +4215,6 @@ pub const Fleet = struct {
             made_frames,
         });
         const roots: []rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
-        const reference: *ReferenceScratch = &self.reference;
         for (roots, 0..) |*root_pose, frame| {
             self.referenceStateInto(clip, @intCast(frame), &reference.data, &reference.state);
             root_pose.* = .{
@@ -4171,6 +4222,88 @@ pub const Fleet = struct {
                 .rot = reference.state.rotations[self.root],
             };
         }
+    }
+
+    /// The present's frame on a slot: the frame before it is what its speeds are read from.
+    pub const slot_present: u32 = 1;
+
+    /// The most losses kept a character, on average, between two turns of the slots; more are not told.
+    const most_slot_losses: usize = 16;
+
+    /// THE REFERENCES LOST ON THE SLOTS since they were last turned over (`turnSlotsOver`), in the order of the losses.
+    pub fn slotLosses(self: *const Fleet) []const SlotLoss {
+        return self.slot_losses[0..self.slot_loss_count];
+    }
+
+    fn keepSlotLoss(self: *Fleet, env: usize) void {
+        const has_room: bool = self.slot_loss_count < self.slot_losses.len;
+        if (has_room) {
+            self.slot_losses[self.slot_loss_count] = .{ .character = @intCast(env), .frame = self.frame[env] };
+            self.slot_loss_count += 1;
+        }
+    }
+
+    /// THE SLOTS TURNED OVER (`Options.slots`), once their owner has written them again: each character's clock put
+    /// back on the present, its reference where its slot says, and its slot's roots read again, on the fleet's threads.
+    /// Between two decisions; what each character is and does goes on. The losses kept are forgotten.
+    pub fn turnSlotsOver(self: *Fleet) void {
+        assertf(self.options.slots, @src(), "turnSlotsOver: a fleet without slots", .{});
+        self.slot_loss_count = 0;
+        for (0..self.options.envs) |env| {
+            self.placements[env] = .{};
+            self.placePlayhead(env, .{ .origin = slot_present, .speed = 1 });
+        }
+        var queue: CharacterQueue = .{ .count = self.options.envs };
+        const io: Io = self.physics_io orelse {
+            self.readSlotRootsFrom(&queue, &self.slot_references[0]);
+            return;
+        };
+        var group: Io.Group = .init;
+        for (self.slot_references) |*slot_reference| {
+            group.async(io, readSlotRootsFrom, .{ self, &queue, slot_reference });
+        }
+        group.await(io) catch |err| {
+            assertUnreachable(@src(), "the slots' tasks were canceled: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// One of `turnSlotsOver`'s tasks: the queue's characters' slots read until none is left.
+    fn readSlotRootsFrom(
+        self: *Fleet,
+        queue: *CharacterQueue,
+        reference: *ReferenceScratch,
+    ) void {
+        while (queue.take()) |taken| {
+            for (taken.first..taken.end) |env| {
+                self.readClipRoots(self.clip_of[env], reference);
+            }
+        }
+    }
+
+    /// A NEW EPISODE FOR CHARACTER `env` ON A BODY OF ITS OWNER's (`Options.slots`): put at `positions`, moving at
+    /// `velocities`, at the present of its slot, whose motion its owner is about to begin on that very body. Counted a
+    /// fallen start.
+    pub fn startOnSlotBody(
+        self: *Fleet,
+        env: usize,
+        positions: []const f32,
+        velocities: []const f32,
+    ) void {
+        self.beginEpisode(env);
+        self.startEpisodeAt(env, self.clip_of[env], slot_present);
+        self.putOnBody(env, positions, velocities);
+        self.start_kinds[env] = .fallen;
+        self.countStart(env, .fallen);
+    }
+
+    /// THE LAST BODIES THAT EPISODES LEFT (`keepLeftBody`), in no order: the `index`th of them, `leftBodyCount` in all.
+    pub fn leftBody(self: *const Fleet, index: usize) BodyState {
+        const left: LeftBody = self.left_bodies[index];
+        return .{ .positions = left.positions, .velocities = left.velocities };
+    }
+
+    pub fn leftBodyCount(self: *const Fleet) usize {
+        return @min(self.bodies_left, self.left_bodies.len);
     }
 
     /// Where the TRAINED clips end (`Options.trained_clip_end`): the clips from it on are a way's alone.
@@ -4272,6 +4405,9 @@ pub const Fleet = struct {
         // The reference's scratch holds an `rbt.Data` too; its slices go back to the arena with it.
         self.reference.deinit(self.arena.allocator());
         self.home_reference.deinit(self.arena.allocator());
+        for (self.slot_references) |*slot_reference| {
+            slot_reference.deinit(self.arena.allocator());
+        }
         const gpa: Allocator = self.gpa;
         self.arena.deinit();
         gpa.destroy(self);
@@ -4555,6 +4691,11 @@ pub const Fleet = struct {
     /// frame before it (its velocity) and one after (its first target).
     pub fn drawStartFrame(self: *Fleet, env: usize, clip_index: usize) usize {
         const clip: *const dance.Clip = self.clips[clip_index];
+        if (self.options.slots) {
+            // It joins its slot's motion where that has got to: never back in it, nor on in it.
+            const now: usize = self.frame[env];
+            return clamp(now, slot_present, self.lastStartFrame(clip));
+        }
         const curriculum: ResetCurriculum = self.options.curriculum;
         const uniform_frame: bool = curriculum.bin_seconds <= 0;
         if (uniform_frame) {
@@ -4770,6 +4911,12 @@ pub const Fleet = struct {
             .clip_starts = clip_starts,
             .vectors_a_look = vectors_a_look,
         };
+        try self.makeRoomForLeftBodies(owned);
+    }
+
+    /// Room for the last `CarryOn.kept_bodies` bodies that episodes leave. Memory: `owned`, the fleet's.
+    fn makeRoomForLeftBodies(self: *Fleet, owned: Allocator) !void {
+        const vectors_a_look: usize = MatchingTable.vectorsALook(self.m.body_count);
         self.left_bodies = try owned.alloc(LeftBody, self.options.carry_on.kept_bodies);
         for (self.left_bodies) |*left| {
             left.* = .{
@@ -4984,13 +5131,23 @@ pub const Fleet = struct {
         velocities: []const f32,
     ) void {
         self.startEpisodeAt(env, clip_index, frame);
+        self.putOnBody(env, positions, velocities);
+        self.placeReferenceOnCharacter(env, clip_index, frame);
+    }
+
+    /// CHARACTER `env` put at `positions`, moving at `velocities`, its filters holding that pose.
+    fn putOnBody(
+        self: *Fleet,
+        env: usize,
+        positions: []const f32,
+        velocities: []const f32,
+    ) void {
         const data: *rbt.Data = &self.data[env];
         @memcpy(data.joint_positions, positions);
         @memcpy(data.joint_velocities, velocities);
         data.stage = .stale;
         rbt.forward(self.m, data);
         self.commandStartPose(env);
-        self.placeReferenceOnCharacter(env, clip_index, frame);
     }
 
     /// AN EPISODE BEGUN ON A BODY FALLEN IN PHYSICS (`FallenPose`): on the body where the fall left it, moving as it
@@ -7372,6 +7529,9 @@ pub const Fleet = struct {
             }
             if (lost) {
                 self.failed += 1;
+                if (self.options.slots) {
+                    self.keepSlotLoss(env);
+                }
             }
             if (finished) {
                 self.episodes += 1;
