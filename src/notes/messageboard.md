@@ -1409,4 +1409,5 @@ the leader lands it. The plan is src/notes/file_struct_plan.md on that branch; i
    Windows with the timeout `.none` only. Nothing but its test uses UdpSocket yet. Two ways, neither tried: the same AFD
    ioctl as a `device_io_control` operation of an Io.Batch (std's deadline works for that one; cancel the batch after a
    timeout), or a task that receives into a queue, as the WebSocket's does.
-Until 2 is fixed, a green `test` on Windows means: that one fails and nothing else.
+CHARLIE2 FIXES 2, on zimr_charlie (its word, 21:52): nobody else needs to. Until it lands, a green `test` on Windows
+means: that one fails and nothing else.
