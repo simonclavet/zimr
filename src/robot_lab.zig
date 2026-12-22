@@ -82,6 +82,7 @@ const codecs = @import("codecs.zig");
 const robot_mjcf = @import("robot_mjcf.zig");
 const compute_host = @import("compute_host.zig");
 const Vec = zm.Vec;
+const vec_zero = zm.vec_zero;
 const vec = zm.vec;
 const length3 = zm.length3;
 const clamp01 = zm.clamp01;
@@ -14840,8 +14841,40 @@ pub const ChunkShow = struct {
     /// reference is placed on it where its clip has got to (`robot_track.Fleet.placeReferenceOnCharacter`) and it
     /// tracks again (`resumeTracking`). Heights, not SuperMimic's fall (`robot_track.Fleet.fallen`): that fall is
     /// measured against the reference, which a shoved character, a step away and upright, leaves past its leash
-    /// whenever the dance crouches. One character: the show's one actor plays one way at a time.
-    pub const Episodes = enum { judged, get_up, rises };
+    /// whenever the dance crouches. One character: the show's one actor plays one way at a time. Or a character that
+    /// OBEYS (`ordered`, robotgpu_plan.md v9's 4.11; Simon, Dec 21: "get up from falls, resist perturbations, dance
+    /// randomly when we toggle a checkbox, and walk in a desired direction when we use wasd or left stick"): no
+    /// reference, no site and nothing that ends - the policy plays from noise on its user's order alone (`Wish`), one
+    /// it can be given whatever state it is in (`orderNow`).
+    pub const Episodes = enum { judged, get_up, rises, ordered };
+
+    /// WHAT A USER ASKS OF A CHARACTER THAT OBEYS (`Episodes.ordered`; `ChunkShow.wish`), set whenever it changes.
+    pub const Wish = struct {
+        /// Where to go: a velocity along the world's floor, in m/s. None: stay.
+        velocity: Vec = vec_zero,
+        /// Whether to dance while no velocity is asked.
+        dances: bool = false,
+        /// HOW HE PLAYS IT: how much of the noise his chunks begin from (`dynaflow_learner.ActorSettings.noise_share`),
+        /// and in how many Euler steps each is made (`dynaflow_learner.SamplerSettings.steps`) - G2's by default. In
+        /// one, from a quarter of the noise, as he rehearsed it (`dynaflow_learner.Rehearsal`): the motion's middle.
+        noise_share: f32 = 1,
+        steps: u32 = dynaflow_trainer.generation_sampler_steps,
+        /// The same two while he is DOWN: the middle of every way up is to lie there, so he chooses one - the whole
+        /// noise, looked at five times.
+        rise_noise_share: f32 = 1,
+        rise_steps: u32 = dynaflow_trainer.generation_sampler_steps,
+    };
+
+    /// HOW A CHARACTER THAT OBEYS IS WATCHED (`Episodes.ordered`): down with its root under `down_height`, and up
+    /// again - its user's orders followed again - once its head has held `up_height` for `hold_decisions`; begun
+    /// again after `give_up_decisions` down.
+    pub const Obeying = struct {
+        head_body: usize,
+        down_height: f32,
+        up_height: f32,
+        hold_decisions: u32,
+        give_up_decisions: u32,
+    };
 
     /// HOW A SHOW OF EPISODES `rises` PLAYS ITS TWO WAYS (`Episodes.rises`): the actor's tracking and its free play,
     /// and the decisions a risen character holds up before it tracks again.
@@ -14874,6 +14907,12 @@ pub const ChunkShow = struct {
     rising: ?Rising = null,
     is_rising: bool = false,
     up_streak: u32 = 0,
+    /// A CHARACTER THAT OBEYS (`Episodes.ordered`): how it is watched, what its user asks, the stick's path as it is
+    /// led (`dynaflow.Steering`), and the order its actor reads; null and unread for the other episodes.
+    obeying: ?Obeying = null,
+    wish: Wish = .{},
+    steering: dynaflow.Steering = .{},
+    orders: []dynaflow.Order = &.{},
     /// Decisions down since the fall, and the falls given up on (`Rising.give_up_decisions`).
     down_decisions: u32 = 0,
     given_up: u32 = 0,
@@ -14908,12 +14947,16 @@ pub const ChunkShow = struct {
         const run_options: robot_track.Fleet.Options = player.fleetOptions(base);
         const played_options: robot_track.Fleet.Options = switch (episodes) {
             .judged, .rises => run_options,
-            .get_up => dynaflow_trainer.getUpOptionsOf(run_options),
+            .get_up, .ordered => dynaflow_trainer.getUpOptionsOf(run_options),
         };
-        const rises_on_one: bool = episodes != .rises or base.envs == 1;
-        assertf(rises_on_one, @src(), "a show that rises plays one character, not {d}", .{base.envs});
+        const plays_one: bool = episodes == .rises or episodes == .ordered;
+        const one_where_one_plays: bool = !plays_one or base.envs == 1;
+        assertf(one_where_one_plays, @src(), "a show that rises or obeys plays one character, not {d}", .{base.envs});
         var options: robot_track.Fleet.Options = robot_track.judgeOptions(played_options, base.envs, clip);
         options.task = robot_track.judgeTask(options.task);
+        if (episodes == .ordered) {
+            options.max_steps = maxInt(u32);
+        }
         const sites: dynaflow.ConditionSites = dynaflow.ConditionSites.find(options.body_names) orelse {
             return error.ConditionSitesMissing;
         };
@@ -14971,7 +15014,94 @@ pub const ChunkShow = struct {
             };
             try show.measureResumes(arena, clip, options.decide_every);
         }
+        if (episodes == .ordered) {
+            try show.obey(arena, clip, options);
+        }
         return show;
+    }
+
+    /// A SHOW OF ONE CHARACTER THAT OBEYS (`Episodes.ordered`), once its fleet is made: its heights from `clip` - the
+    /// highest head, and the median root its down share is of, as training's orders judge it down
+    /// (`dynaflow.down_share`) - and its actor playing from noise on its order alone. Memory: `arena`'s.
+    fn obey(
+        show: *ChunkShow,
+        arena: Allocator,
+        clip: *const dance.Clip,
+        options: robot_track.Fleet.Options,
+    ) !void {
+        const fleet: *robot_track.Fleet = show.fleet;
+        const probe: dynaflow_trainer.GetUpProbe = dynaflow_trainer.getup_probe;
+        const head_body: usize = try robot_track.headBody(options.task.head_body, options.body_names) orelse {
+            return error.HeadBodyMissing;
+        };
+        const head_heights: []f32 = try robot_track.referenceHeadHeights(arena, fleet.m, clip, options) orelse {
+            return error.HeadBodyMissing;
+        };
+        var highest_head: f32 = 0;
+        for (head_heights) |height| {
+            highest_head = @max(highest_head, height);
+        }
+        const standing_root: f32 = fleet.data[0].body_positions[fleet.root][2];
+        const hold_seconds: f32 = 0.3;
+        const hold_rounded: u32 = @round(hold_seconds / show.decision_seconds);
+        const watch_rounded: u32 = @round(probe.watch_seconds / show.decision_seconds);
+        show.obeying = .{
+            .head_body = head_body,
+            .down_height = dynaflow.down_share * standing_root,
+            .up_height = probe.stand_share * highest_head,
+            .hold_decisions = @max(hold_rounded, 1),
+            .give_up_decisions = @max(watch_rounded, 1),
+        };
+        show.orders = try arena.alloc(dynaflow.Order, 1);
+        show.orders[0] = .{ .style = .travel };
+        var settings: dynaflow_learner.ActorSettings =
+            dynaflow_trainer.generationSettingsOf(show.chunk_actor.settings, dynaflow.no_site);
+        settings.orders = .{ .given = show.orders };
+        show.chunk_actor.useSettings(settings);
+    }
+
+    /// THE ORDER A CHARACTER THAT OBEYS IS GIVEN NOW (`Episodes.ordered`), made before each decision: DOWN, to rise -
+    /// whatever its user asks, until it stands again; asked to go somewhere, to travel there, the path the stick leads
+    /// from where it stands (`dynaflow.Steering`); else to dance where that is asked, wherever it takes him; else to
+    /// travel nowhere: to stand. Down its whole watch, it begins again.
+    fn orderNow(show: *ChunkShow) void {
+        const obeying: Obeying = show.obeying orelse return;
+        const character: usize = 0;
+        const fleet: *const robot_track.Fleet = show.fleet;
+        const data: *const rbt.Data = &fleet.data[character];
+        const place: Vec = data.body_positions[fleet.root];
+        if (!show.is_rising) {
+            show.is_rising = place[2] < obeying.down_height;
+            show.up_streak = 0;
+            show.down_decisions = 0;
+        } else {
+            const is_up: bool = data.body_positions[obeying.head_body][2] >= obeying.up_height;
+            show.up_streak = if (is_up) show.up_streak + 1 else 0;
+            show.is_rising = show.up_streak < obeying.hold_decisions;
+            show.down_decisions += 1;
+            if (show.is_rising and show.down_decisions >= obeying.give_up_decisions) {
+                show.given_up += 1;
+                show.is_rising = false;
+                show.restart(character);
+                return;
+            }
+        }
+        const steps: u32 = if (show.is_rising) show.wish.rise_steps else show.wish.steps;
+        show.chunk_actor.settings.noise_share =
+            if (show.is_rising) show.wish.rise_noise_share else show.wish.noise_share;
+        show.chunk_actor.settings.sampler.steps = steps;
+        show.chunk_actor.sampler.settings.steps = steps;
+        const asked: Vec = show.wish.velocity;
+        show.steering.advance(asked, show.decision_seconds);
+        const heading_rad: f32 = robot_track.rootHeadingRad(data.body_orientations[fleet.root], fleet.root_facing);
+        const goes_somewhere: bool = asked[0] != 0 or asked[1] != 0;
+        const dances: bool = show.wish.dances and !goes_somewhere;
+        show.orders[character] = if (show.is_rising)
+            .{ .style = .rise }
+        else if (dances)
+            .{ .style = .dance }
+        else
+            .{ .style = .travel, .path = show.steering.path(place, heading_rad, asked, show.decision_seconds) };
     }
 
     /// THE RESUMES' TABLE (`resume_frames`, `resume_features`): `clip`'s frames every `resume_stride` from its second,
@@ -15072,6 +15202,7 @@ pub const ChunkShow = struct {
         for (0..characters) |character| {
             show.keepJoints(character);
         }
+        show.orderNow();
         const actor: robot_track.Actor = show.chunk_actor.actor();
         actor.act(actor.context, show.fleet, show.actions);
         _ = show.fleet.step(show.actions);

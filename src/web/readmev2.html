@@ -107,6 +107,7 @@
                 <a href="#docs">tutorials</a>
                 <a href="cheatsheet.html">cheatsheet</a>
                 <a href="#limits">status</a>
+                <a href="#build">build</a>
             </nav>
 
             <p>
@@ -128,6 +129,7 @@
                 <a href="#launcher">every flagship, one page</a>
                 <a href="#docs">tutorials</a>
                 <a href="#limits">status</a>
+                <a href="#build">building, and your own project</a>
             </nav>
 
             <h2 id="everywhere">One source, every machine</h2>
@@ -400,7 +402,6 @@ while (i &lt; 1024) : (i +%= 1) {
             </figure>
 
             <h3 id="raytracer">A path tracer</h3>
-            <p class="tut"><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute.</p>
 
             <p>
                 Glass, metal and matte spheres, path traced by one shader on three machines: the CPU left of the line,
@@ -436,6 +437,58 @@ while (bounce &lt; max_bounces) : (bounce += 1) {
             <figure class="demo-embed" data-demo="rt_sidebyside/">
                 <iframe title="rt_sidebyside - one path-tracing shader on the CPU, on the GPU and at compile time"></iframe>
                 <figcaption>Live: drag to orbit, scroll or pinch to zoom; the line follows the pointer. <a href="rt_sidebyside/">open &#8599;</a> &middot; <a href="index.html#rt_sidebyside">code</a></figcaption>
+            </figure>
+
+            <h3 id="embree">Embree, ported</h3>
+            <p class="tut"><a href="raytracer-v2-tutorial.html">Modern GPU ray tracing, from scratch</a> &mdash; Embree ported in pure Zig: its BVH2 and QBVH8, watertight ray-triangle tests, and the tracer on GPU compute.</p>
+
+            <p>
+                Embree is Intel's ray tracing library: the trees that let a ray skip most of a scene, and the code
+                that builds them and walks them. Its ideas are ported here to Zig, in the engine as
+                <code>z.bvtree</code>, and to the GPU's compute shaders. A tree splits each node in two (BVH2) or in
+                eight (QBVH8, its children's boxes stored in bytes). It is built three ways - LOW orders the triangles
+                along a space-filling curve, MEDIUM splits them by the surface area heuristic, HIGH also cuts the
+                triangles that straddle a split - and it is refit in place when the scene moves. A scene of many
+                copies is a tree of trees: one over the copies, each copy pointing into its mesh's own tree. The
+                triangle tests are watertight: no ray slips through the seam between two triangles that share an
+                edge, as the fast test lets some do.
+            </p>
+
+            <p>
+                By default the demo traces paths of light that bounce several times ("Path GI" on its panel).
+                The kernels are written once and compiled three ways: WGSL for the browser, SPIR-V for Vulkan, and a
+                CPU twin that the panel can switch to and that checks the GPU's pixels. Only the tree's layout is a
+                compile-time parameter of the trace, so each shader holds a single traversal loop. Whether a ray seeks
+                the nearest hit or only asks if anything blocks it is fixed at each call, and the triangle test and
+                back-face culling for the whole frame, so threads running side by side never branch apart over them:
+            </p>
+
+            <pre><code class="language-zig">/// Uniform-driven dispatch wrapper around `traceBvh2Gpu` and `traceQbvh8Gpu`:
+/// specializes at `comptime` on `node_format` (`.bvh2` vs `.qbvh8`) while passing
+/// warp-uniform `query_kind`, `mode`, and `cull` at runtime. Emits exactly ONE
+/// traversal function per shader module with zero SIMD lane divergence.
+fn dispatchTrace(
+    comptime node_format: bvh.NodeFormat,
+    query_kind: bvh.QueryKind,
+    ray: bvh.TraceRay,
+) GpuHit {
+    // Shadow rays always test both sides so thin single-sided walls cast shadows.
+    const cull: bvh.BackfaceCull = if ((query_kind == .closest) and (P.use_backface_cull != 0))
+        .cull_back
+    else
+        .none;
+    const mode: bvh.RobustMode = if (P.robust_mode == 0)
+        .fast_moeller
+    else if (P.robust_mode == 2)
+        .robust_woop
+    else
+        .robust_pluecker;
+    return traceRayFormat(node_format, query_kind, mode, cull, ray);
+}</code></pre>
+
+            <figure class="demo-embed" data-demo="zimr_raytracer_v2/">
+                <iframe title="zimr_raytracer_v2 - Embree's trees and traversal, ported to Zig, on GPU compute"></iframe>
+                <figcaption>Live: drag to orbit, scroll or pinch to zoom; the panel picks the scene, the tree, how it is built and the triangle test, and "Nodes" colours each pixel by how many tree nodes its ray visited. <a href="zimr_raytracer_v2/">open &#8599;</a> &middot; <a href="index.html#zimr_raytracer_v2">code</a></figcaption>
             </figure>
 
             <h2 id="interface">User interface</h2>
@@ -897,6 +950,149 @@ switch (after) {
                 <code>build.zig.zon</code>); other versions are not expected to work. For calibration, on Dec 20 2026:
                 about 589,000 lines of Zig in <code>src/</code>, 184,000 in 342 examples and 140,000 in
                 <code>tools/</code>, with some 4,500 <code>test</code> blocks.
+            </p>
+
+            <h2 id="build">Building zimr, and a project of your own</h2>
+
+            <p>
+                Everything on this page comes out of one tool, the Zig compiler, and one file, <code>build.zig</code>.
+                What follows is what to install, the commands worth knowing, and how to start a project of your own
+                from the template zimr ships.
+            </p>
+
+            <h3 id="setup">One compiler, nothing else</h3>
+            <p>
+                zimr builds with exactly one Zig, the build named under Status. Nothing else is needed: no Node, no
+                emscripten, no Python, no CMake. The dev server, the browser's runtime, the two transpilers and every
+                other tool the build runs are Zig too, compiled by the build the first time it needs them. On Windows,
+                unpack that Zig and put it on PATH. On Linux, the repository fetches it: in each new shell, from the
+                repository's root,
+            </p>
+            <pre><code>. ./.zenv.sh</code></pre>
+            <p>
+                puts the pinned Zig on PATH - downloaded the first time, and kept only if its checksum is the one the
+                repository records - and names anything the GPU checks lack (lavapipe, Mesa's Vulkan on the CPU, and
+                Vulkan's validation layer) with the command that installs it. Then, once per machine,
+                <code>zig build zbuild</code>: two or three minutes, cold, printing nothing while Zig compiles
+                <code>build.zig</code> itself. After that, one line says whether the machine works:
+            </p>
+            <pre><code>tools/zig-out/bin/zbuild --complete lint-check test-zimrmath hello-world-headless --summary line</code></pre>
+            <p>
+                It lints the whole tree, runs the math library's tests, and builds an app and runs it on the GPU with
+                no window. It ends <code>Build Summary: N/N steps succeeded</code>.
+            </p>
+
+            <h3 id="commands">The commands</h3>
+            <p>
+                Each command is <code>zig build</code> and a step; <code>zig build --help</code> lists them all. An
+                app's step is its folder's name with dashes - <code>examples/hello_world</code> is
+                <code>hello-world</code> - and two options shape it. <code>-Dplatform</code> picks the machine:
+                <code>web</code>, <code>windows</code>, <code>linux</code> or <code>android</code>, this one's by
+                default. <code>-Dmode</code> picks the build: <code>debug</code> by default, <code>release</code> for
+                anything someone will open (optimized, zimr's asserts kept), <code>ship</code> without the asserts and
+                the profiler.
+            </p>
+            <ul class="tut-index">
+                <li><code>zig build</code> &mdash; the browser's runtime, the gallery and the doc pages, into <code>zig-out/web/</code>; no app</li>
+                <li><code>zig build hello-world</code> &mdash; one app. On the web, a page in <code>zig-out/web/hello_world/</code>, served, and one file that opens from disk, <code>zig-out/standalone/hello_world.html</code>: the one to send. Natively, a program in <code>zig-out/windows/</code> or <code>zig-out/linux/</code>; on Android, an APK (with the Android SDK and a JDK)</li>
+                <li><code>zig build run-hello-world</code> &mdash; the same, then runs it: the program (from Windows, a Linux one in WSL), the page in your browser through the dev server, or the app on the phone plugged in</li>
+                <li><code>zig build hello-world-headless</code> &mdash; runs it with no window, on the GPU</li>
+                <li><code>zig build serve</code> &mdash; every example for the web, then the whole gallery at <code>http://127.0.0.1:8080/</code></li>
+                <li><code>zig build serve-only</code> &mdash; the server alone; beside it, <code>zig build --watch run-hello-world -Dplatform=web</code> rebuilds the page and reloads its tab at every save</li>
+                <li><code>zig build all-examples</code> &mdash; every example, for <code>-Dplatform</code></li>
+                <li><code>zig build test-zimrnum</code> &mdash; one test root alone, the fast loop; <code>-Dtest-filter=&lt;name&gt;</code> runs one test</li>
+                <li><code>zig build test</code> &mdash; the unit tests, and every example type-checked</li>
+                <li><code>zig build lint-check</code> &mdash; the style, checked: the linter's rules and <code>zig fmt</code>'s layout</li>
+                <li><code>zig build lint-fix</code> &mdash; the style, applied: the one step that rewrites sources, printing each file's diff</li>
+                <li><code>zig build gate</code> &mdash; the check before a change lands: the style, the invariants (the shader corpus, the doc gates), the tests, and the template's build</li>
+                <li><code>zig build doc-pages</code> &mdash; every doc page: this one, the tutorials, and the cheatsheet, which lists the API from the source</li>
+                <li><code>zig build zbuild</code> &mdash; installs <code>tools/zig-out/bin/zbuild</code></li>
+            </ul>
+            <p>
+                <code>zbuild &lt;step&gt;</code> is <code>zig build &lt;step&gt;</code> with the same arguments and
+                output, until something fails: where Zig prints every step that failed because another did, zbuild
+                ends with the roots alone - compile errors, lint findings, the steps that failed on their own. It stops
+                at the first; <code>--complete</code>, given first, runs the build to its end.
+            </p>
+
+            <h3 id="template">A project of your own</h3>
+            <p>
+                The repository holds a starter project, <code>template/</code>: three apps - bouncing balls under a
+                Dear ImGui panel, a 3D cube, and hello world as a program that owns its <code>main</code> - called
+                <code>myproject1</code> to <code>myproject3</code> so that you rename them. It builds where it ships,
+                straight after a clone:
+            </p>
+            <pre><code>git clone https://github.com/simonclavet/zimr
+cd zimr/template
+zig build serve -Dplatform=web     # then open http://127.0.0.1:8081/</code></pre>
+            <p>
+                For real work, copy the folder to where your project should live. zimr is its one dependency, and the
+                one line to change is in <code>build.zig.zon</code>: the dependency's <code>.path</code>, the way from
+                the project to zimr.
+            </p>
+            <pre><code class="language-zig">.dependencies = .{
+    .zimr = .{
+        // Where zimr is, RELATIVE to this file (Zig rejects an absolute path):
+        //   ".."               as shipped: this folder inside zimr (zimr/template/)
+        //   "../zimr"          copied next to a checkout (code/zimr/ + code/mygame/)
+        //   "thirdparty/zimr"  zimr inside this project (mygame/thirdparty/zimr/)
+        .path = "..",
+    },
+},</code></pre>
+            <p>
+                Or pin a published zimr: delete <code>.path</code> and run the first line below, which writes the
+                commit's address and hash in its place. The second builds a pinned project against a local checkout,
+                without editing anything.
+            </p>
+            <pre><code>zig fetch --save=zimr https://github.com/simonclavet/zimr/archive/&lt;commit&gt;.tar.gz
+zig build --fork=../zimr serve</code></pre>
+            <p>
+                <code>build.zig</code> lists the apps. <code>zimr.Project</code> gives the project zimr's steps and
+                options - its own gallery, <code>run-&lt;app&gt;</code>, <code>-Dplatform</code>, <code>-Dmode</code>,
+                the linter - and an app is one row:
+            </p>
+            <pre><code class="language-zig">pub fn build(b: *std.Build) void {
+    const project: *zimr.Project = .init(b, .{
+        // zimr's own gallery serves on 8080, so this one can run beside it.
+        .port = "8081",
+        ...
+    });
+
+    _ = project.addApp(.{ .name = "myproject1", .title = "myproject1 - bouncing balls" });
+    _ = project.addApp(.{ .name = "myproject2", .title = "myproject2 - 3D cube" });
+    // Owns its `main` (and each frame), instead of being a descriptor zimr's runner drives: see src/myproject3.zig.
+    _ = project.addApp(.{ .name = "myproject3", .title = "myproject3 - owns its main", .own_frame = true });
+
+    // project.addTest(b.path("src/util.zig"));
+}</code></pre>
+            <p>
+                A new app is a file in <code>src/</code> - a descriptor with its <code>init</code>,
+                <code>deinit</code> and <code>update</code>, as in <a href="#app">An app is a struct and three
+                functions</a>, or a program with its own <code>main</code> like <code>myproject3</code> - and a row
+                here. A row takes more when its app needs it: Zig shaders (<code>.shaders</code>), GPU compute
+                (<code>.compute_kernels</code>), Web Workers (<code>.job_kernels</code>), rows of the asset table the
+                build bakes (<code>.assets</code>), and the Android app's ID, name and icon. Then a card in
+                <code>public/index.html</code>, the project's gallery, and <code>zig build editor-configs</code>,
+                which gives VS Code and Zed the app's debug configurations: in Chrome, with breakpoints in the Zig
+                source, and as a Windows program under CodeLLDB.
+            </p>
+            <p>
+                The project's steps are zimr's, but for one: a plain <code>zig build</code> builds every app. From the
+                template's README:
+            </p>
+            <pre><code>zig build                          # debug build of every app for this machine's platform (Windows: .exe files)
+zig build run-myproject1           # build it, then run it: the program, or with -Dplatform=web its page in a browser
+zig build check                    # lint + host tests + every app, and the editor configs current
+zig build serve -Dplatform=web                     # terminal 1: the server, left running
+zig build --watch run-myproject1 -Dplatform=web    # terminal 2: rebuild and reload on every save</code></pre>
+            <p>
+                The last two are the loop to work in: each save rebuilds the app and reloads its tab. Tests live in
+                files that do not import zimr - pure-CPU code, which may import zimr's math, <code>zm</code>, and its
+                numerics, <code>zn</code> - each named in <code>build.zig</code> by <code>project.addTest</code>. The
+                linter holds the project to zimr's own rules, all of them switched on in <code>build.zig</code>'s list,
+                and <code>zig build lint-fix</code> applies its fixes. Back in zimr, <code>zig build
+                template-check</code>, part of <code>gate</code>, builds the template against the checkout, so a
+                change to zimr that breaks the template fails the gate.
             </p>
         </div>
         <script src="demo_loader.js" defer></script>

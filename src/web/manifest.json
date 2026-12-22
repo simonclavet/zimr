@@ -291,7 +291,7 @@
       "module": "core",
       "stars": 2,
       "title": "zimr - WebGPU - fps playground",
-      "description": "first-person physics: a capsule character walks, jumps and shoves a pile of cubes; click to lock the mouse",
+      "description": "first-person physics: walk and jump around a small level, and grab, stack and throw solids and furniture; click for fullscreen mouse aim, or two thumbs on a phone",
       "functions": []
     },
     {

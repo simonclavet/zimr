@@ -15201,18 +15201,27 @@ fn judgeDynaFlow(
 /// and with where the run stands, what this run carries on from (`carryDynaFlowOn`). Written LAST, after every file
 /// of its judgement - the judge's log, the probes', generation's: a process ended before it leaves rows past the
 /// file's round, which the carried-on run drops (`appendJudgementsThrough`, `lab.appendRowsThrough`) and makes again.
+///
+/// AND KEPT AS THIS JUDGEMENT JUDGED IT, beside it (`chunk_policy_round_<iteration>.znet`; 12 MB at 1,024 wide): a
+/// night that goes wrong late still holds its best policy, and any of them can be judged again (`--judge-saved
+/// --policy=`). Not the one before the first round.
 /// Memory: the file's bytes in an arena of `gpa`, freed before the return.
 fn saveChunkPolicyFile(
     gpa: Allocator,
     io: Io,
     folder: []const u8,
     dynaflow_run: *DynaFlowRun,
+    iteration: u64,
     training_minutes: f32,
 ) !void {
     var arena_state: ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena: Allocator = arena_state.allocator();
     const policy_bytes: []u8 = try dynaflow_run.encodePolicy(arena, training_minutes);
+    if (iteration > 0) {
+        const kept_name: []const u8 = try allocPrint(arena, "chunk_policy_round_{d}.znet", .{iteration});
+        try writeWhole(arena, io, try pathIn(arena, folder, kept_name), policy_bytes);
+    }
     const policy_path: []const u8 = try pathIn(arena, folder, dynaflow_trainer.policy_file_name);
     try writeWhole(arena, io, policy_path, policy_bytes);
 }
@@ -15388,12 +15397,16 @@ fn sayGetUps(
         try allocPrint(arena, "each from its own limp fall off the {s}'s standing frames", .{start_label})
     else
         try allocPrint(arena, "from lying - {s}'s frame {d}", .{ start_label, getups.start_frame });
-    say(io, "judged at iteration {d}, {s} ({d} noises, free, 5 steps, {s}, watched {d:.0} s whole): {d} of {d} " ++
+    const played: dynaflow_learner.ActorSettings = dynaflow_run.playedSettings(dynaflow_run.recipe.rise_steps);
+    say(io, "judged at iteration {d}, {s} ({d} noises, free, {d} step(s) from {d:.2} of the noise, {s}, watched " ++
+        "{d:.0} s whole): {d} of {d} " ++
         "stood ({d:.0}%), in {d:.1} s on average (spread {d:.1} s), {d:.2} m apart where they stood; coverage " ++
         "{d:.3}, density {d:.3} against the {d} clips' poses", .{
         iteration,
         probe_said,
         getups.rollouts,
+        played.sampler.steps,
+        played.noise_share,
         start_said,
         getups.watched_seconds,
         getups.stood,
@@ -15438,11 +15451,11 @@ fn sayG2Rollouts(
     const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
     const first_label: []const u8 = run_clips.labels[0];
     var g2: dynaflow_trainer.G2Reading = .{};
-    // G2's plays (B4b): its own five Euler steps, the one step its coverage is read against, the five steps pushed -
-    // and, where the recipe asks (DF13), the steps told their sizes, the shortcut's.
+    // G2's plays (B4b): its own five Euler steps, the one step its coverage is read against, the steps he is played in
+    // pushed (`Recipe.play_steps`) - and, where the recipe asks (DF13), the steps told their sizes, the shortcut's.
     const RolloutPlay = dynaflow_trainer.RolloutPlay;
     const in_jumps: RolloutPlay = .{ .steps = dynaflow_run.recipe.generation_jumps, .tells_jump = true };
-    const plays = [_]RolloutPlay{ .five_steps, .one_step, .five_steps_pushed, in_jumps };
+    const plays = [_]RolloutPlay{ .five_steps, .one_step, .pushedIn(dynaflow_run.recipe.play_steps), in_jumps };
     const judged_plays: []const RolloutPlay = if (in_jumps.steps > 0) &plays else plays[0..3];
     for (judged_plays) |play| {
         const judged_rollouts: ?dynaflow_trainer.GenerationRollouts =
@@ -15474,19 +15487,21 @@ fn sayG2Rollouts(
         const told: []const u8 = if (play.tells_jump) ", told their sizes" else "";
         const pushed: []const u8 = if (play.pushed) ", each pushed" else "";
         say(io, "judged at iteration {d}, generated from {d} noises (free, from standing - {s}'s frame {d}, {d} " ++
-            "step(s){s}{s}): {d} of {d} never fell in {d:.0} s ({d:.0}%); coverage {d:.3}, density {d:.3} against " ++
-            "the {d} clips' poses", .{
+            "step(s) from {d:.2} of the noise{s}{s}): {d} of {d} never fell in {d:.0} s ({d:.0}%), {d:.2} s on " ++
+            "their feet on average; coverage {d:.3}, density {d:.3} against the {d} clips' poses", .{
             iteration,
             many.rollouts,
             first_label,
             many.start_frame,
             play.steps,
+            dynaflow_run.playedSettings(play.steps).noise_share,
             told,
             pushed,
             many.rollouts - many.fell,
             many.rollouts,
             many.watched_seconds,
             100 * many.neverFellShare(),
+            many.meanSecondsUp(),
             coverage_said,
             density_said,
             judged_clips.len,
@@ -15513,14 +15528,150 @@ fn sayG2Rollouts(
     });
 }
 
+/// THE STEERING JUDGED (`robot_dynaflow_trainer.Recipe.steering_rollouts`; `Run.judgeSteering`) at `iteration`, once at
+/// a walk and once at a run: a line each - how many of `rollouts` fell, then leg by leg how fast they went the way they
+/// were sent, how fast across it, and how far from it they faced. Memory: `arena`'s.
+fn saySteering(
+    gpa: Allocator,
+    io: Io,
+    arena: Allocator,
+    dynaflow_run: *DynaFlowRun,
+    judged_clips: []const *const dance.Clip,
+    rollouts: u32,
+    iteration: u64,
+) !void {
+    const gaits = [_]struct { name: []const u8, speed: f32 }{
+        .{ .name = "WALKED", .speed = 1.2 },
+        .{ .name = "RAN", .speed = 2.5 },
+    };
+    for (gaits) |gait| {
+        const judged: ?dynaflow_trainer.SteeringReading =
+            try dynaflow_run.judgeSteering(gpa, arena, judged_clips, rollouts, gait.speed);
+        const steering: dynaflow_trainer.SteeringReading = judged orelse {
+            say(io, "judged at iteration {d}: the first judged clip never stands - nobody to steer", .{iteration});
+            return;
+        };
+        const leg_names = [_][]const u8{ "straight", "left", "right", "about", "stop" };
+        var legs: Io.Writer.Allocating = .init(arena);
+        for (steering.legs, leg_names) |leg, leg_name| {
+            try legs.writer.print("; {s} {d:.2} m/s, across {d:.2}, facing {d:.0} deg off", .{
+                leg_name,
+                leg.along(),
+                leg.across(),
+                leg.turnedAwayDeg(),
+            });
+        }
+        const played: dynaflow_learner.ActorSettings = dynaflow_run.playedSettings(dynaflow_run.recipe.play_steps);
+        say(io, "judged at iteration {d}, STEERED FROM NOISE in {d} step(s) from {d:.2} of it, {s} at {d:.1} m/s " ++
+            "asked: {d} of {d} fell, {d:.2} s on their feet on average{s}", .{
+            iteration,
+            played.sampler.steps,
+            played.noise_share,
+            gait.name,
+            steering.speed,
+            steering.fell,
+            steering.rollouts,
+            steering.seconds_up,
+            legs.written(),
+        });
+    }
+}
+
+/// EVERY CLIP OF A RUN's FRAMES' STYLES (`dynaflow.OrderBook`), by its label: a dance dances, a walk, a run or a sprint
+/// travels, and a take that falls and gets up is labelled frame by frame from its head's height
+/// (`dynaflow.floorStylesInto`). Each clip's shares said. Memory: `arena`'s, for as long as the run reads orders.
+fn clipStyles(
+    arena: Allocator,
+    io: Io,
+    model: *rbt.Model,
+    run_clips: *const RunClips,
+    options: track.Fleet.Options,
+) !dynaflow.OrderBook {
+    const Style: type = dynaflow.Style;
+    const styles: [][]const Style = try arena.alloc([]const Style, run_clips.clips.len);
+    var seconds: std.EnumArray(Style, f32) = .initFill(0);
+    for (run_clips.clips, run_clips.labels, styles) |clip, label, *kept| {
+        const labels: []Style = try arena.alloc(Style, clip.frame_count);
+        const falls_and_rises: bool = startsWith(u8, label, "fallAndGetUp") or startsWith(u8, label, "get-up");
+        if (falls_and_rises) {
+            const heights: []const f32 = try track.referenceHeadHeights(arena, model, clip, options) orelse
+                return error.TheTaskNamesNoHead;
+            dynaflow.floorStylesInto(.{}, heights, clip.frame_time, labels);
+        } else {
+            const dances: bool = startsWith(u8, label, "dance");
+            @memset(labels, if (dances) .dance else .travel);
+        }
+        for (labels) |style| {
+            seconds.getPtr(style).* += clip.frame_time;
+        }
+        kept.* = labels;
+    }
+    say(io, "geno_trainer: the clips' styles, for the orders - dance {d:.1} min, travel {d:.1}, rise {d:.1}, the " ++
+        "floor {d:.1}, over {d} clips", .{
+        seconds.get(.dance) / 60,
+        seconds.get(.travel) / 60,
+        seconds.get(.rise) / 60,
+        seconds.get(.floor) / 60,
+        run_clips.clips.len,
+    });
+    return .{ .clips = run_clips.clips, .styles = styles };
+}
+
+/// Whether a recipe asks for rollouts from noise (`sayRecipeRollouts`).
+fn asksForRollouts(recipe: *const dynaflow_trainer.Recipe) bool {
+    const counts = [_]u32{
+        recipe.generation_rollouts,
+        recipe.getup_rollouts,
+        recipe.getup_fall_rollouts,
+        recipe.steering_rollouts,
+    };
+    return for (counts) |count| {
+        if (count > 0) {
+            break true;
+        }
+    } else false;
+}
+
+/// THE ROLLOUTS FROM NOISE A RECIPE ASKS FOR, each kind said at `iteration`: G2's, dancing free and shoved
+/// (`sayG2Rollouts`, `Recipe.generation_rollouts`); the get-ups from lying and from limp falls (`sayGetUps`); the
+/// steering (`saySteering`). A run judges itself by these, and `--judge-saved` reads a policy that takes orders by the
+/// same (`judgeSavedDynaFlow`) - so that two sets of lines differ by what differs between two recipes. Memory: the
+/// judge's scratch in `arena`.
+fn sayRecipeRollouts(
+    gpa: Allocator,
+    io: Io,
+    arena: Allocator,
+    dynaflow_run: *DynaFlowRun,
+    run_clips: *const RunClips,
+    iteration: u64,
+    captures: ?*const G2Captures,
+    folder: []const u8,
+) !void {
+    const recipe: *const dynaflow_trainer.Recipe = &dynaflow_run.recipe;
+    const freely: u32 = recipe.generation_rollouts;
+    if (freely > 0) {
+        try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, freely, iteration, captures, folder);
+    }
+    const from_lying: u32 = recipe.getup_rollouts;
+    if (from_lying > 0) {
+        try sayGetUps(gpa, io, arena, dynaflow_run, run_clips, from_lying, false, iteration, captures, folder);
+    }
+    const from_falls: u32 = recipe.getup_fall_rollouts;
+    if (from_falls > 0) {
+        try sayGetUps(gpa, io, arena, dynaflow_run, run_clips, from_falls, true, iteration, captures, folder);
+    }
+    if (recipe.steering_rollouts > 0) {
+        const judged_clips: []const *const dance.Clip = run_clips.clips[0..run_clips.judged_count];
+        try saySteering(gpa, io, arena, dynaflow_run, judged_clips, recipe.steering_rollouts, iteration);
+    }
+}
+
 /// GENERATION JUDGED (`robot_dynaflow_trainer.Recipe.judge_generation`; dynaflow_plan.md 12.6's 3a), after the
 /// policy's judgement at `iteration`: each judged clip from its first frame, free and with every site given
 /// (`robot_dynaflow_trainer.Run.judgeGeneration`) - each said in a line and kept as a row of the folder's
-/// generation.csv (`GenerationJudgement.appendRow`), written whole. And where the recipe asks for many rollouts
-/// (`Recipe.generation_rollouts`, robotgpu_plan.md v9's B4 and B4b): G2's rollouts in the paper's protocol
-/// (`sayG2Rollouts`) - that many noises from one standing pose, free, the reference held, a line a play, then G2's
-/// three numbers in G2's words. Nothing where the recipe asks for neither. Memory: the judge's scratch in an arena of
-/// its own, freed before the return.
+/// generation.csv (`GenerationJudgement.appendRow`), written whole. Before them, the rollouts from noise the recipe
+/// asks for (`sayRecipeRollouts`). Nothing where the recipe asks for neither. Memory: the judge's scratch in an arena
+/// of its own, freed before the return.
 fn judgeDynaFlowGeneration(
     gpa: Allocator,
     io: Io,
@@ -15533,14 +15684,7 @@ fn judgeDynaFlowGeneration(
     captures: ?*const G2Captures,
 ) !void {
     const judges_generation: bool = dynaflow_run.recipe.judge_generation;
-    const rollouts: u32 = dynaflow_run.recipe.generation_rollouts;
-    const judges_rollouts: bool = rollouts > 0;
-    const getup_rollouts: u32 = dynaflow_run.recipe.getup_rollouts;
-    const judges_getups: bool = getup_rollouts > 0;
-    const getup_fall_rollouts: u32 = dynaflow_run.recipe.getup_fall_rollouts;
-    const judges_fallen_getups: bool = getup_fall_rollouts > 0;
-    const judges_any_generation: bool = judges_generation or judges_rollouts or judges_getups or judges_fallen_getups;
-    if (!judges_any_generation) {
+    if (!judges_generation and !asksForRollouts(&dynaflow_run.recipe)) {
         return;
     }
     var arena_state: ArenaAllocator = .init(gpa);
@@ -15553,15 +15697,7 @@ fn judgeDynaFlowGeneration(
     const judged_labels: []const []const u8 = run_clips.labels[0..run_clips.judged_count];
     const modes = [_]bool{ false, true };
     const judged_modes: []const bool = if (judges_generation) &modes else &.{};
-    if (judges_rollouts) {
-        try sayG2Rollouts(gpa, io, arena, dynaflow_run, run_clips, rollouts, iteration, captures, folder);
-    }
-    if (judges_getups) {
-        try sayGetUps(gpa, io, arena, dynaflow_run, run_clips, getup_rollouts, false, iteration, captures, folder);
-    }
-    if (judges_fallen_getups) {
-        try sayGetUps(gpa, io, arena, dynaflow_run, run_clips, getup_fall_rollouts, true, iteration, captures, folder);
-    }
+    try sayRecipeRollouts(gpa, io, arena, dynaflow_run, run_clips, iteration, captures, folder);
     for (judged_clips, judged_labels) |clip, clip_label| {
         for (judged_modes) |sites_given| {
             const judged: dynaflow_trainer.GenerationJudgement =
@@ -15963,7 +16099,9 @@ fn writeDynaFlowPlayer(
     return .finished;
 }
 
-/// THE SAVED POLICY's RETURNS READ, NOTHING TRAINED (`--judge-saved` on a DynaFlow+ run; robotgpu_plan.md v9's D2):
+/// THE SAVED POLICY's RETURNS READ, NOTHING TRAINED (`--judge-saved` on a DynaFlow+ run; robotgpu_plan.md v9's D2) -
+/// or, for a policy that takes orders, the rollouts from noise its recipe asks for, as its run's judge reads them
+/// (`sayRecipeRollouts`; 4.11), and nothing else:
 /// the policy alone of the file `--policy` names, or else of the run's own file in its folder, or else of the file
 /// its recipe starts from (`SavedDynaFlowPolicy`) - never the run carried on, nor its critic, which a judgement
 /// does not read: a file written before the critic was kept is judged as any other - refused, said, where its rows
@@ -16004,6 +16142,23 @@ fn judgeSavedDynaFlow(
     const listed: []const u32 = dynaflow_run.recipe.return_candidates;
     const candidate_counts: []const u32 = if (listed.len > 0) listed else &d2_counts;
     const g2_rollouts: u32 = dynaflow_trainer.g2_probe.rollouts;
+    // A policy that takes orders is read as its run's own judge reads it, the recipe's rollouts with the steering
+    // among them (4.11): at another noise, or replanning every decision, that is then the lines' one difference.
+    const takes_orders: bool = dynaflow_run.recipe.draws.order_draw.enabled;
+    if (takes_orders and asksForRollouts(&dynaflow_run.recipe)) {
+        const recipe: *const dynaflow_trainer.Recipe = &dynaflow_run.recipe;
+        const replans: []const u8 = if (recipe.judge_replan) "every decision" else "at each chunk's end";
+        say(io, "geno_trainer: --judge-saved: the chunk policy {s} ({s}), its recipe's rollouts from noise - the " ++
+            "noise at {d:.2} of its spread, replanned {s} - nothing trained, nothing written", .{
+            judged_path,
+            round_said,
+            recipe.judge_noise_share,
+            replans,
+        });
+        const kept_round: u64 = if (kept_progress) |progress| progress.rounds else 0;
+        try sayRecipeRollouts(gpa, io, arena, dynaflow_run, run_clips, kept_round, null, saved.folder);
+        return .finished;
+    }
     say(io, "geno_trainer: --judge-saved: the chunk policy {s} ({s}), get-ups from noise (from lying and from " ++
         "limp falls), G2's probe from {d} noises, then its returns read generating at best of {any} - nothing " ++
         "trained, nothing written", .{
@@ -16080,6 +16235,14 @@ fn runDynaFlow(
         return .refused;
     }
     const teaching: resident.SimulatorGradient = settings.simulator_gradient;
+    // The clips' styles where the policy reads orders, and the falls its fallen starts begin on: the run's own.
+    var orders_arena: ArenaAllocator = .init(gpa);
+    defer orders_arena.deinit();
+    const reads_orders: bool = settings.dynaflow.draws.order_draw.enabled;
+    const order_book: dynaflow.OrderBook = if (reads_orders)
+        try clipStyles(orders_arena.allocator(), io, model, run_clips, fleet.options)
+    else
+        .{};
     const shared: dynaflow_trainer.Shared = .{
         .collect = settings.collect,
         .policy_hidden = settings.policy_hidden,
@@ -16103,6 +16266,7 @@ fn runDynaFlow(
         .critic = teaching.critic,
         .critic_options = teaching.critic_options,
         .differentiates_penalties = teaching.differentiates_penalties,
+        .order_book = order_book,
     };
     // The pipe cleared for the learner, as SuperTrack's is: the kernels' check wrote its buffers before it.
     z.kit_mlp.clearBuffers(zn_mlp, pipe);
@@ -16121,6 +16285,13 @@ fn runDynaFlow(
         return .refused;
     };
     defer dynaflow_run.deinit();
+    const trains: bool = start_mode != .judge_saved;
+    const fallen_poses: u32 = settings.dynaflow.fallen_poses;
+    if (trains and fallen_poses > 0) {
+        const given: usize = try dynaflow_run.giveFallenPoses(gpa, orders_arena.allocator(), fallen_poses);
+        say(io, "geno_trainer: {d} falls made limp in Geno's physics, each with the takes' nearest get-up: what " ++
+            "the fallen starts begin on", .{given});
+    }
     // G2's kept rollouts written to be watched (`G2Captures`): where the recipe plays G2's probe, or `--judge-saved` is
     // given a folder for them (`--g2-captures`).
     const writes_captures: bool = settings.dynaflow.generation_rollouts > 0 or g2_captures_folder.len > 0;
@@ -16223,7 +16394,7 @@ fn runDynaFlow(
         );
         if (!servo_first) {
             try judgeDynaFlowGeneration(gpa, io, folder, &dynaflow_run, run_clips, &generations, 0, 0, captures);
-            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, 0);
+            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, 0, 0);
         }
     }
     const seconds_a_decision: f32 = track.secondsPerDecision(run_clips.clips[0].frame_time, fleet.options.decide_every);
@@ -16308,6 +16479,48 @@ fn runDynaFlow(
             statistics.clipped,
             statistics.nonfinite,
         });
+        // Where the round's time went (`dynaflow_learner.RoundTimes`), now and then.
+        const says_times: bool = iteration % 48 == 8;
+        if (says_times) {
+            const times: dynaflow_learner.RoundTimes = measures.times;
+            const training_fleet: *const track.Fleet = dynaflow_run.chunk_learner.fleet;
+            // The brake's own reading (`rbt.PushBrake`): what holds the top where it is.
+            say(io, "geno_trainer: {d} pushes given so far, {d} episodes begun fallen; the push top {d:.1} m/s, {d} " ++
+                "of {d} watched pushes come back from so far; {d} slides of a reference with its push this round", .{
+                training_fleet.pushes_given,
+                training_fleet.fallen_starts,
+                training_fleet.pushTopSpeed(),
+                training_fleet.watched_pushes_came_back,
+                training_fleet.watched_pushes_settled,
+                measures.references_moved,
+            });
+            if (training_fleet.options.carry_on.isOn()) {
+                const carried_starts: u64 = training_fleet.carried_starts;
+                say(io, "geno_trainer: {d} episodes carried on so far, of {d} bodies left; {d:.1} cm on average " ++
+                    "from the moment each went on by", .{
+                    carried_starts,
+                    training_fleet.bodies_left,
+                    100 * training_fleet.carried_distance_sum / _f64(@max(carried_starts, 1)),
+                });
+            }
+            if (dynaflow_run.recipe.rehearsal.share > 0) {
+                say(io, "geno_trainer: {d} of the {d} chunks rehearsed this round - played as at play - {d} of them " ++
+                    "cut short by a broken roll", .{
+                    measures.rehearsed_chunks,
+                    measures.chunks,
+                    measures.failed_rehearsals,
+                });
+            }
+            say(io, "geno_trainer: round {d}'s time - rows {d:.0} ms, policy {d:.0} ms, physics {d:.0} ms, the walk " ++
+                "back {d:.0} ms, regression {d:.0} ms", .{
+                iteration,
+                times.rows_ms,
+                times.policy_ms,
+                times.physics_ms,
+                times.walk_ms,
+                times.regression_ms,
+            });
+        }
         // The shortcut's line, where the recipe teaches the policy to jump (DF13): the chunks that jumped, those whose
         // target a broken roll left unmade, and how far the jumps landed from X1* - their l in its parts (F2b).
         if (dynaflow_run.recipe.shortcut.share > 0) {
@@ -16409,7 +16622,7 @@ fn runDynaFlow(
                     minutes,
                 );
             }
-            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, minutes);
+            try saveChunkPolicyFile(gpa, io, folder, &dynaflow_run, iteration, minutes);
             judging_ms += ClockReading.now(machine_share).workingMsSince(judging_start);
             const scales: track.SuperMimicScales = geno.tracking_task.super_mimic;
             const success: ?lab.JudgeLog.SuperMimicSuccess =
@@ -16604,6 +16817,10 @@ fn runSuperTrack(
         if (ends_at_a_deviation) {
             fleet_options.task.drift_end = settings.dynaflow.deviation_end;
         }
+        // Its episodes carried on, on the bodies others left (`Recipe.carry_on`); its pushes' brake
+        // (`Recipe.brake_counts_falls`).
+        fleet_options.carry_on = settings.dynaflow.carry_on;
+        fleet_options.brake_counts_falls = settings.dynaflow.brake_counts_falls;
     }
     // A run tracking a flow's rollouts starts its characters on them alone: the motion capture before them is the
     // judge's (`RunClips.firstTrainedClip`); a run with get-ups baked as ways never starts on them, its last clips.

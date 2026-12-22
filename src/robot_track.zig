@@ -81,12 +81,15 @@ const rmx = @import("robot_maximal.zig");
 
 const Allocator = std.mem.Allocator;
 const Vec = zm.Vec;
+const maxInt = zm.maxInt;
+const exp = zm.exp;
 const Quat = zm.Quat;
 const vec = zm.vec;
 const splat = zm.splat;
 const vec_zero = zm.vec_zero;
 const clamp = zm.clamp;
 const isFinite = zm.isFinite;
+const inf = zm.inf;
 const _f32 = zm._f32;
 const pow = zm.pow;
 const _f64 = zm._f64;
@@ -3074,6 +3077,139 @@ pub const StepRecording = struct {
     measures_decision_end: bool = true,
 };
 
+/// A FLEET's CHARACTERS SHARED AMONG ITS THREADS, a few at a time as each thread finishes the ones it had: a character
+/// in contact costs several times one in the air, so equal shares handed out at the start leave every thread waiting
+/// for the unluckiest at each physics step. What a character's work writes is its own and its thread's scratch, so
+/// who does it changes no number.
+pub const CharacterQueue = struct {
+    count: usize,
+    next: std.atomic.Value(usize) = .init(0),
+
+    /// The characters taken at once: few enough to even out, enough that the counter is not what the threads do.
+    const taken_at_once: usize = 4;
+
+    /// CHARACTERS [`first`, `end`), a queue's taking.
+    pub const Taken = struct { first: usize, end: usize };
+
+    /// The next characters, no other thread's - or null, none left.
+    pub fn take(queue: *CharacterQueue) ?Taken {
+        const first: usize = queue.next.fetchAdd(taken_at_once, .monotonic);
+        if (first >= queue.count) {
+            return null;
+        }
+        return .{ .first = first, .end = @min(first + taken_at_once, queue.count) };
+    }
+};
+
+/// A BODY FALLEN IN GENO's OWN PHYSICS, FOR A FALLEN START (`Fleet.fallen_poses`): the coordinates and velocities it
+/// begins with - a limp fall's, a lie no take holds - and the moment of a clip it is to rise by, a take's get-up from
+/// the pose nearest its own.
+pub const FallenPose = struct {
+    positions: []const f32,
+    velocities: []const f32,
+    clip: usize,
+    frame: usize,
+};
+
+/// AN EPISODE BEGUN ON A BODY ANOTHER LEFT (`Fleet.Options.carry_on`; robotgpu_plan.md v9's 4.11). A start on its clip
+/// (reference-state initialisation) throws away the body the last episode ended in - so a learner meets the states its
+/// own drift leads to only up to the moment an episode ends on them, and a policy played free lives in nothing else. A
+/// share of the ordinary starts takes such a body instead - lost while still on its feet, out of time, or down - moving
+/// as it moved, and places on it the moment of the character's own clip NEAREST it, as motion matching picks a frame
+/// (Clavet 2016; `MatchingTable`). What is learned there is the way back to the clips from where the policy really goes
+/// - and, the body being any clip's, the change from one motion to another.
+pub const CarryOn = struct {
+    /// The share of the ordinary starts begun so. 0: none, and no body is kept.
+    share: f32 = 0,
+    /// The farthest the nearest moment may be from the body, in metres (`MatchingTable.Moment.distance`): past it
+    /// another body is drawn, `tries` in all, and then the start is an ordinary one - a body toppling over has no walk
+    /// to go on with.
+    farthest: f32 = 0.3,
+    tries: u32 = 4,
+    /// How many bodies are kept: the last to have been left.
+    kept_bodies: u32 = 512,
+
+    /// Whether any start is begun so.
+    pub fn isOn(carry_on: CarryOn) bool {
+        return carry_on.share > 0;
+    }
+};
+
+/// A BODY AN EPISODE LEFT (`CarryOn`): its coordinates and its velocities, what its filters held, and how it looks
+/// (`MatchingTable.lookInto`).
+const LeftBody = struct {
+    positions: []f32,
+    velocities: []f32,
+    applied_action: []f32,
+    previous_action: []f32,
+    look: []Vec,
+};
+
+/// THE MOMENTS A CARRIED-ON EPISODE MAY GO ON BY (`CarryOn`): every clip's frames, `seconds_apart` apart, each as its
+/// bodies LOOK from the root's trajectory frame (`rbt.trajectoryOf`: the root's point on the floor, its turn about the
+/// vertical) - so that two moments are compared as they would stand once one is placed on the other.
+pub const MatchingTable = struct {
+    /// Every moment's look, `vectors_a_look` a moment, and its frame in its clip; the clips' moments one clip after
+    /// another, clip c's from `clip_starts[c]` to `clip_starts[c + 1]`.
+    looks: []const Vec = &.{},
+    frames: []const u32 = &.{},
+    clip_starts: []const usize = &.{},
+    vectors_a_look: usize = 0,
+
+    const seconds_apart: f32 = 1.0 / 15.0;
+    /// What a velocity counts for: two bodies a metre a second apart are this many metres apart.
+    const velocity_seconds: f32 = 0.15;
+    /// The last moments of a clip are nobody's: an episode begun there would end at once.
+    const seconds_left: f32 = 1.0;
+
+    /// A MOMENT: its frame, and how far it is from the body it was found for - the root mean square, over the bodies,
+    /// of the distance between their places and (`velocity_seconds`) between their velocities, in metres.
+    pub const Moment = struct { frame: usize, distance: f32 };
+
+    /// HOW `state`'s BODIES LOOK, from its body `root`'s trajectory frame: each body's place, then its velocity times
+    /// `velocity_seconds` - the world's body left out. `out` is `vectorsALook` long.
+    pub fn lookInto(state: State, root: usize, out: []Vec) void {
+        const root_pose: rbt.Pose = .{ .pos = state.positions[root], .rot = state.rotations[root] };
+        const frame: rbt.Pose = rbt.trajectoryOf(root_pose);
+        const into_frame: Quat = conjugate(frame.rot);
+        const counted: Vec = splat(velocity_seconds);
+        for (state.positions[1..], state.velocities[1..], 0..) |position, velocity, body| {
+            const place: Vec = rotate(into_frame, position - frame.pos);
+            const turned_velocity: Vec = rotate(into_frame, velocity);
+            out[2 * body] = vec(place[0], place[1], place[2]);
+            out[2 * body + 1] = counted * vec(turned_velocity[0], turned_velocity[1], turned_velocity[2]);
+        }
+    }
+
+    /// The vectors of a look at a model of `body_count` bodies, the world among them.
+    pub fn vectorsALook(body_count: usize) usize {
+        return 2 * (body_count - 1);
+    }
+
+    /// CLIP `clip`'s MOMENT NEAREST `look` - or null, a clip too short to hold one. Every moment is read: a clip has a
+    /// thousand or two, and a round of training some tens of starts.
+    pub fn nearest(table: MatchingTable, clip: usize, look: []const Vec) ?Moment {
+        var nearest_moment: ?usize = null;
+        var least: f32 = inf(f32);
+        for (table.clip_starts[clip]..table.clip_starts[clip + 1]) |moment| {
+            const theirs: []const Vec = table.looks[moment * table.vectors_a_look ..][0..table.vectors_a_look];
+            var squares: Vec = vec_zero;
+            for (theirs, look) |their_vector, own_vector| {
+                const apart: Vec = their_vector - own_vector;
+                squares += apart * apart;
+            }
+            const sum: f32 = squares[0] + squares[1] + squares[2];
+            if (sum < least) {
+                least = sum;
+                nearest_moment = moment;
+            }
+        }
+        const found: usize = nearest_moment orelse return null;
+        const body_count: f32 = 0.5 * _f32(table.vectors_a_look);
+        return .{ .frame = table.frames[found], .distance = @sqrt(least / body_count) };
+    }
+};
+
 /// WHICH FRAMES A FLEET's METRES ARE MEASURED FROM (`Fleet.Options.metres_from`, `rbt.metresScale`): its standing
 /// root height is the median of its clips' root heights - over EVERY FRAME, or over its STANDING FRAMES alone, those
 /// whose root is at half its highest height or more (`standingRootHeights`). The median shrugs off a few lying frames,
@@ -3207,6 +3343,14 @@ pub const Fleet = struct {
         /// moment placed on it (`placeReferenceOnCharacter`), once the pushes have begun; it is neither drifted nor
         /// pushed at its start.
         fallen_starts: rbt.FallenStarts = .{},
+        /// THE EPISODES CARRIED ON (`CarryOn`): the share of the ordinary starts begun on a body another episode left,
+        /// the nearest moment of the character's own clip placed on it. None by default. The CPU fleet's alone.
+        carry_on: CarryOn = .{},
+        /// WHAT THE PUSHES' BRAKE COUNTS AGAINST THEM (`rbt.PushBrake`): every reference lost, as the brake's rule has
+        /// it - or, true, a fall alone (`Fleet.fallen`): a watched push whose character is lost on its feet, its
+        /// reference drifted away from it, says nothing. For characters that often act without seeing their reference:
+        /// they leave it pushed or not, and that is no failure of theirs. Off by default. The CPU fleet's alone.
+        brake_counts_falls: bool = false,
         /// THE REFERENCE's SPEED: each episode's drawn uniform in [1 - this, 1 + this] (`rbt.drawReferenceSpeed`), the
         /// reference played at it (`rbt.ReferencePlayhead`) - every tempo between the two from the clips as captured.
         /// 0: every episode at the clips' own speed. Not with the servo's feedforward, which is the captured clip's
@@ -3381,6 +3525,23 @@ pub const Fleet = struct {
     /// starts). A device's tables hold the same entries in the same order (robotgpu's `ClipPoses.lying_frames`).
     fallen_starts: u64 = 0,
     lying_frames: []const rbt.LyingFrame = &.{},
+    /// EACH CHARACTER's LAST PUSH (`push`) in its episode: the decisions since - the most a count holds before any -
+    /// the velocity it gave, along the floor, and the share of its way the reference has slid (`slideWithPush`).
+    decisions_since_push: []u32,
+    push_velocities: [][2]f32,
+    push_slid: []f32,
+    /// THE FALLEN STARTS FROM PHYSICS (`FallenPose`), the caller's, given after `init`: where there are any, a fallen
+    /// episode begins on one of them with its own get-up for a reference, in place of a lying frame under the episode's
+    /// drawn moment. None: as before.
+    fallen_poses: []const FallenPose = &.{},
+    /// THE BODIES EPISODES LEFT (`CarryOn`): the last `Options.carry_on.kept_bodies` of them, `bodies_left` counting
+    /// every one kept so far (the next goes where the count, turned round their number, says); the moments they may go
+    /// on by; and the episodes begun on one, with their distances' sum. Empty where no start is carried on.
+    left_bodies: []LeftBody = &.{},
+    bodies_left: usize = 0,
+    matching: MatchingTable = .{},
+    carried_starts: u64 = 0,
+    carried_distance_sum: f64 = 0,
     /// THE RETURN LANE's COUNTS: each character's episode's kind of start (`rbt.StartKind`) - its restart's, or a
     /// device's as its host makes the draw again (`robotgpu_host.countTrainerDecisions`) - and the returns of the
     /// drifted and the fallen episodes, among `returns`.
@@ -3657,6 +3818,9 @@ pub const Fleet = struct {
             .steps_since_loss = undefined,
             .returned = undefined,
             .watched_push_left = undefined,
+            .decisions_since_push = undefined,
+            .push_velocities = undefined,
+            .push_slid = undefined,
         };
         fleet.arena = ArenaAllocator.init(gpa);
         errdefer fleet.arena.deinit();
@@ -3733,6 +3897,9 @@ pub const Fleet = struct {
             .steps_since_loss = try owned.alloc(u32, options.envs),
             .returned = try owned.alloc(bool, options.envs),
             .watched_push_left = try owned.alloc(u32, options.envs),
+            .decisions_since_push = try owned.alloc(u32, options.envs),
+            .push_velocities = try owned.alloc([2]f32, options.envs),
+            .push_slid = try owned.alloc(f32, options.envs),
             .next_segment = 0,
             .push_top = .startingWith(options.pushes.full_hours, options.pushes.take_off_seconds),
             .pushes_given = 0,
@@ -3917,6 +4084,9 @@ pub const Fleet = struct {
         if (options.fallen_starts.share > 0) {
             fleet.lying_frames = try fleet.findLyingFrames(owned, options.fallen_starts.lying_share);
         }
+        if (options.carry_on.isOn()) {
+            try fleet.prepareCarryOn(gpa, owned);
+        }
         for (0..options.envs) |env| {
             fleet.restart(env);
         }
@@ -4087,6 +4257,13 @@ pub const Fleet = struct {
         self.start_groups[env] = self.groupOfNewEpisode(env, drawn_half);
         // A FALLEN START: the character as a lying frame lies, the episode's drawn moment its reference, placed on it
         // - and nothing more, neither pushed nor drifted.
+        if (kind == .fallen and self.fallen_poses.len > 0) {
+            const pose_count: u32 = @intCast(self.fallen_poses.len);
+            const drawn_pose: u32 = rbt.drawLyingFrame(self.draw_seed, world, episode, pose_count);
+            self.startOnFallenPose(env, self.fallen_poses[drawn_pose]);
+            self.countStart(env, .fallen);
+            return;
+        }
         if (kind == .fallen) {
             const lying_count: u32 = @intCast(self.lying_frames.len);
             const lying_entry: u32 = rbt.drawLyingFrame(self.draw_seed, world, episode, lying_count);
@@ -4094,6 +4271,11 @@ pub const Fleet = struct {
             self.startEpisodeAt(env, lying.clip, lying.frame);
             self.placeReferenceOnCharacter(env, clip_index, frame);
             self.countStart(env, .fallen);
+            return;
+        }
+        // CARRIED ON (`CarryOn`): on a body another episode left, where one drawn is near enough to a moment of its
+        // clip - neither pushed at its start nor drifted.
+        if (kind == .ordinary and self.tryCarryOn(env, clip_index)) {
             return;
         }
         self.startEpisodeAt(env, clip_index, frame);
@@ -4491,6 +4673,14 @@ pub const Fleet = struct {
             self.foldStartBinFailures();
             self.refreshStartBins();
         }
+        // The bodies they leave, every one before any start draws among them.
+        if (self.left_bodies.len > 0) {
+            for (self.ended_this_decision, 0..) |ended, env| {
+                if (ended) {
+                    self.keepLeftBody(env);
+                }
+            }
+        }
         for (self.ended_this_decision, 0..) |*ended, env| {
             if (!ended.*) {
                 continue;
@@ -4498,6 +4688,108 @@ pub const Fleet = struct {
             ended.* = false;
             self.restart(env);
         }
+    }
+
+    /// THE MOMENTS TO GO ON BY AND THE ROOM FOR THE BODIES LEFT (`CarryOn`), made once, with the fleet: every clip's
+    /// frames `MatchingTable.seconds_apart` apart, from the first a start may take. Memory: `owned`, the fleet's.
+    fn prepareCarryOn(self: *Fleet, gpa: Allocator, owned: Allocator) !void {
+        const vectors_a_look: usize = MatchingTable.vectorsALook(self.m.body_count);
+        var data: rbt.Data = try .init(gpa, self.m);
+        defer data.deinit();
+        var state: State = try .init(gpa, self.m.body_count);
+        defer state.deinit(gpa);
+        var frames: ArrayList(u32) = .empty;
+        const clip_starts: []usize = try owned.alloc(usize, self.clips.len + 1);
+        for (self.clips, clip_starts[0..self.clips.len]) |clip, *clip_start| {
+            clip_start.* = frames.items.len;
+            const frames_apart: usize = @round(MatchingTable.seconds_apart / clip.frame_time);
+            const frames_left: usize = @round(MatchingTable.seconds_left / clip.frame_time);
+            const last_frame: usize = self.lastStartFrame(clip) -| frames_left;
+            var frame: usize = 1;
+            while (frame <= last_frame) : (frame += @max(frames_apart, 1)) {
+                try frames.append(owned, @intCast(frame));
+            }
+        }
+        clip_starts[self.clips.len] = frames.items.len;
+        const looks: []Vec = try owned.alloc(Vec, frames.items.len * vectors_a_look);
+        for (self.clips, 0..) |clip, clip_index| {
+            for (clip_starts[clip_index]..clip_starts[clip_index + 1]) |moment| {
+                self.referenceStateInto(clip, frames.items[moment], &data, &state);
+                MatchingTable.lookInto(state, self.root, looks[moment * vectors_a_look ..][0..vectors_a_look]);
+            }
+        }
+        self.matching = .{
+            .looks = looks,
+            .frames = frames.items,
+            .clip_starts = clip_starts,
+            .vectors_a_look = vectors_a_look,
+        };
+        self.left_bodies = try owned.alloc(LeftBody, self.options.carry_on.kept_bodies);
+        for (self.left_bodies) |*left| {
+            left.* = .{
+                .positions = try owned.alloc(f32, self.m.coordinate_count),
+                .velocities = try owned.alloc(f32, self.m.dof_count),
+                .applied_action = try owned.alloc(f32, self.action_width),
+                .previous_action = try owned.alloc(f32, self.action_width),
+                .look = try owned.alloc(Vec, vectors_a_look),
+            };
+        }
+    }
+
+    /// CHARACTER `env`'s BODY KEPT AS ITS EPISODE LEFT IT (`CarryOn`), before its restart replaces it, in the oldest
+    /// one's place. One whose numbers broke is nobody's.
+    fn keepLeftBody(self: *Fleet, env: usize) void {
+        const data: *const rbt.Data = &self.data[env];
+        for ([_][]const f32{ data.joint_positions, data.joint_velocities }) |numbers| {
+            for (numbers) |number| {
+                if (!isFinite(number)) {
+                    return;
+                }
+            }
+        }
+        const action_size: usize = self.action_width;
+        const left: LeftBody = self.left_bodies[self.bodies_left % self.left_bodies.len];
+        @memcpy(left.positions, data.joint_positions);
+        @memcpy(left.velocities, data.joint_velocities);
+        @memcpy(left.applied_action, self.applied_actions[env * action_size ..][0..action_size]);
+        @memcpy(left.previous_action, self.previous_actions[env * action_size ..][0..action_size]);
+        MatchingTable.lookInto(self.terminal[env], self.root, left.look);
+        self.bodies_left += 1;
+    }
+
+    /// CHARACTER `env`'s EPISODE CARRIED ON, where its draw says so (`CarryOn.share`): on one of the bodies left, the
+    /// nearest moment of clip `clip_index` placed on it - the first of `CarryOn.tries` bodies drawn that has one near
+    /// enough. Its filters go on from what they held: the body does. False, nothing done, where the draw says no or no
+    /// body drawn is near.
+    fn tryCarryOn(self: *Fleet, env: usize, clip_index: usize) bool {
+        const carry_on: CarryOn = self.options.carry_on;
+        const kept: u32 = @intCast(@min(self.bodies_left, self.left_bodies.len));
+        if (kept == 0) {
+            return false;
+        }
+        const world: u32 = @intCast(env);
+        const episode: u32 = self.episode_numbers[env];
+        const chance: f32 = rbt.drawUniform(self.draw_seed, world, episode, .start_carried, 0);
+        if (chance >= carry_on.share) {
+            return false;
+        }
+        for (0..carry_on.tries) |attempt| {
+            const index: u32 = @intCast(attempt);
+            const drawn: u32 = rbt.drawBelow(self.draw_seed, world, episode, .start_left_body, index, kept);
+            const left: LeftBody = self.left_bodies[drawn];
+            const moment: MatchingTable.Moment = self.matching.nearest(clip_index, left.look) orelse return false;
+            if (moment.distance > carry_on.farthest) {
+                continue;
+            }
+            self.startOnBody(env, clip_index, moment.frame, left.positions, left.velocities);
+            const action_size: usize = self.action_width;
+            @memcpy(self.applied_actions[env * action_size ..][0..action_size], left.applied_action);
+            @memcpy(self.previous_actions[env * action_size ..][0..action_size], left.previous_action);
+            self.carried_starts += 1;
+            self.carried_distance_sum += moment.distance;
+            return true;
+        }
+        return false;
     }
 
     /// THE CURRICULUM's ROUND, once per decision with any start: each clip's softmax over its bins' returns
@@ -4600,6 +4892,7 @@ pub const Fleet = struct {
         self.return_streaks[env] = 0;
         // Nor a watched push: one that was pending ended with the episode before (`rbt.settleWatchedPush`).
         self.watched_push_left[env] = 0;
+        self.decisions_since_push[env] = maxInt(u32);
         // The filter starts at rest: a tracker's servo aims at the reference until the policy has spoken. A fleet
         // commanded by pose begins where its character stands: the joints' numbers applied become the pose command of
         // the start pose (`rbt.poseCommandsOf`), its servo holding the body where the start placed it - a pose command
@@ -4607,6 +4900,15 @@ pub const Fleet = struct {
         // action rate's, and what the first decision's choice is blended into, `actionBefore`). Commanded from the
         // body's own pose, the action before is a move of nothing: zero. The device's `start_pose_commands` begins a
         // world so. The limbs' stiffnesses start at zero in every form.
+        self.commandStartPose(env);
+        self.effort_sums[env] = .{};
+        self.segment[env] = self.next_segment;
+        self.next_segment += 1;
+    }
+
+    /// CHARACTER `env`'s FILTERS AT ITS EPISODE's START, from the pose it stands in (`startEpisodeAt` says why): at
+    /// rest for a tracker, the start pose's command for a fleet commanded by pose.
+    fn commandStartPose(self: *Fleet, env: usize) void {
         const action_size: usize = self.action_width;
         const previous: []f32 = self.previous_actions[env * action_size ..][0..action_size];
         const applied: []f32 = self.applied_actions[env * action_size ..][0..action_size];
@@ -4622,9 +4924,33 @@ pub const Fleet = struct {
                 @memcpy(previous[0..joint_numbers], applied[0..joint_numbers]);
             }
         }
-        self.effort_sums[env] = .{};
-        self.segment[env] = self.next_segment;
-        self.next_segment += 1;
+    }
+
+    /// AN EPISODE BEGUN ON A BODY THAT IS NOT ITS CLIP's: begun at `frame` of clip `clip_index` (`startEpisodeAt`),
+    /// then the character put at `positions` and moving at `velocities`, its filters holding that pose - and its
+    /// reference placed on it (`placeReferenceOnCharacter`).
+    fn startOnBody(
+        self: *Fleet,
+        env: usize,
+        clip_index: usize,
+        frame: usize,
+        positions: []const f32,
+        velocities: []const f32,
+    ) void {
+        self.startEpisodeAt(env, clip_index, frame);
+        const data: *rbt.Data = &self.data[env];
+        @memcpy(data.joint_positions, positions);
+        @memcpy(data.joint_velocities, velocities);
+        data.stage = .stale;
+        rbt.forward(self.m, data);
+        self.commandStartPose(env);
+        self.placeReferenceOnCharacter(env, clip_index, frame);
+    }
+
+    /// AN EPISODE BEGUN ON A BODY FALLEN IN PHYSICS (`FallenPose`): on the body where the fall left it, moving as it
+    /// moved, the get-up its reference (`startOnBody`).
+    pub fn startOnFallenPose(self: *Fleet, env: usize, fallen: FallenPose) void {
+        self.startOnBody(env, fallen.clip, fallen.frame, fallen.positions, fallen.velocities);
     }
 
     /// What the policy sees for every environment: the simulated character and the reference it is
@@ -4666,7 +4992,12 @@ pub const Fleet = struct {
             clip.frame_time,
         );
         d.stage = .stale;
-        rbt.forward(self.m, d);
+        // The bodies' poses and velocities alone, not the dynamics (`rbt.forward`): the same numbers to the bit, and a
+        // reference is evaluated for every character at every decision (Dec 21: the mass matrix, its factorisation and
+        // the constraints were most of a learner's serial time).
+        rbt.kinematics(self.m, d);
+        rbt.comPos(self.m, d);
+        rbt.comVel(self.m, d);
         stateOf(self.m, d, out);
     }
 
@@ -5879,7 +6210,7 @@ pub const Fleet = struct {
     }
 
     /// Every character's physics step (`driveOnce`), `decision_steps_taken` of the decision's physics steps behind it:
-    /// split into `drive_scratches.len` tasks of consecutive characters run on `physics_io`'s threads and waited for,
+    /// taken from a queue by `drive_scratches.len` tasks on `physics_io`'s threads (`CharacterQueue`) and waited for,
     /// or - without threads, or with one task - in one loop here. A character's collision world failing is flagged
     /// (`drive_failed`) for the step to report.
     fn driveEveryCharacter(
@@ -5897,15 +6228,27 @@ pub const Fleet = struct {
             driveCharacters(self, 0, envs, actions, decision_steps_taken, 0);
             return;
         }
+        var queue: CharacterQueue = .{ .count = envs };
         var group: Io.Group = .init;
         for (0..task_count) |task| {
-            const first: usize = task * envs / task_count;
-            const end: usize = (task + 1) * envs / task_count;
-            group.async(io, driveCharacters, .{ self, first, end, actions, decision_steps_taken, task });
+            group.async(io, driveFromQueue, .{ self, &queue, actions, decision_steps_taken, task });
         }
         group.await(io) catch |err| {
             assertUnreachable(@src(), "the physics' tasks were canceled: {s}", .{@errorName(err)});
         };
+    }
+
+    /// One of `driveEveryCharacter`'s tasks: the queue's characters driven in `task`'s scratch until none is left.
+    fn driveFromQueue(
+        self: *Fleet,
+        queue: *CharacterQueue,
+        actions: []const f32,
+        decision_steps_taken: u32,
+        task: usize,
+    ) void {
+        while (queue.take()) |taken| {
+            driveCharacters(self, taken.first, taken.end, actions, decision_steps_taken, task);
+        }
     }
 
     /// WHERE A SERVO AIMS FROM AT `clock` (`ReferenceAim`): the clock's playhead, its blend and the clip the blend
@@ -6345,6 +6688,9 @@ pub const Fleet = struct {
         // policy's features read before the next step - is recomputed at once, so no reader sees the motion from
         // before the push (the device observes before it acts, to the same end).
         rbt.forward(self.m, character_data);
+        self.decisions_since_push[env] = 0;
+        self.push_velocities[env] = .{ velocity_change_x, velocity_change_y };
+        self.push_slid[env] = 0;
         self.segment[env] = self.next_segment;
         self.next_segment += 1;
     }
@@ -6551,6 +6897,48 @@ pub const Fleet = struct {
         const time: rbt.ClipTime = head.clipTime(last_frame);
         const roots: []const rbt.Pose = self.clip_roots[self.clip_root_starts[clip_index]..][0..clip.frame_count];
         return rbt.poseBetween(roots[time.frame], roots[time.nextFrame()], time.phase);
+    }
+
+    /// THE REFERENCE's ROOT AT THE CLOCK `clock`, PLACED: clip `clip_index`'s root where the clock's playhead stands
+    /// (`clipRootAt`) under its placement - what `referenceOfClock` gives the root's body, without the other bodies.
+    /// Not through a blend.
+    pub fn referenceRootAt(
+        self: *const Fleet,
+        clip_index: usize,
+        clock: rbt.ReferenceClock,
+    ) rbt.Pose {
+        assertf(!clock.blend.isBlending(), @src(), "a reference's root alone through a blend", .{});
+        return clock.placement.placePose(self.clipRootAt(clip_index, clock.head));
+    }
+
+    /// THE REFERENCE TAKES CHARACTER `env`'s PUSH TOO: moved along the floor the way the push went, as far as a body
+    /// that absorbs it over `absorb_seconds` has gone `seconds_ahead` from now - v tau (1 - e^(-t / tau)) in all, a
+    /// third of a metre for 1 m/s over a third of a second, a metre for 3 - its heading, its clock and its motion as
+    /// they were. A pushed character is then held to a stumble a body can make, not to a spot on the floor it was
+    /// driven off: a reference left where it was ends the episode of any push past 1.5 m/s at half a metre, and one
+    /// brought under its character wherever it went taught it to stand anyhow (Dec 21: T a decision flat at 2.5 over
+    /// 160 rounds, or down to 1.8, where it rises to 3.0). Between chunks alone, for a learner that reads a chunk's
+    /// target once. Returns whether it was moved.
+    pub fn slideWithPush(
+        self: *Fleet,
+        env: usize,
+        absorb_seconds: f32,
+        seconds_ahead: f32,
+    ) bool {
+        const was_pushed: bool = self.decisions_since_push[env] != maxInt(u32);
+        const slid_before: f32 = self.push_slid[env];
+        const whole_enough: f32 = 0.995;
+        if (!was_pushed or slid_before >= whole_enough) {
+            return false;
+        }
+        const decision_seconds: f32 = _f32(self.options.decide_every) * self.m.opt.timestep;
+        const seconds: f32 = _f32(self.decisions_since_push[env]) * decision_seconds + seconds_ahead;
+        const slid: f32 = 1 - exp(-seconds / absorb_seconds);
+        const further: f32 = absorb_seconds * (slid - slid_before);
+        self.push_slid[env] = slid;
+        self.placements[env].offset_x += further * self.push_velocities[env][0];
+        self.placements[env].offset_y += further * self.push_velocities[env][1];
+        return true;
     }
 
     /// The blends as a decision draws them (`rbt.drawBlend`), in physics steps and frames: a blend's steps; the most
@@ -6774,6 +7162,7 @@ pub const Fleet = struct {
             self.advanceReferenceFrame(env);
             self.steps[env] += 1;
             self.steps_total += 1;
+            self.decisions_since_push[env] +|= 1;
             stateOf(self.m, d, &self.sim_state);
             self.referenceAt(clip, env);
             // The decision's end kept for its backward, before any restart replaces the state (`StepRecording`), where
@@ -6861,7 +7250,9 @@ pub const Fleet = struct {
             }
             // A watched push, after the judgement (`rbt.settleWatchedPush`): one that ends counted is the brake's.
             const watched_end: rbt.WatchedPushEnd = rbt.settleWatchedPush(&self.watched_push_left[env], verdict);
-            if (watched_end.isCounted()) {
+            const lost_on_its_feet: bool = watched_end == .failed and !past_fall;
+            const says_nothing: bool = self.options.brake_counts_falls and lost_on_its_feet;
+            if (watched_end.isCounted() and !says_nothing) {
                 self.noteWatchedPush(watched_end.cameBack());
             }
             const lost: bool = verdict.lost;
@@ -7003,6 +7394,9 @@ pub const CharacterApart = struct {
     /// What the copy's decision is driven toward where it is not the given (`Fleet.askedAction`).
     asked: []f32,
     effort: rbt.EffortSums = .{},
+    /// THE SCRATCH ITS PHYSICS STEPS WORK IN: null, the fleet's first. A copy that decides on a thread, beside others
+    /// on theirs, is given its thread's own (`Fleet.drive_scratches`) - and is made in an arena of its own.
+    drive: ?*DriveScratch = null,
 
     pub fn init(arena: Allocator, fleet: *const Fleet) !CharacterApart {
         const m: *const rbt.Model = fleet.m;
@@ -7048,7 +7442,7 @@ pub const CharacterApart = struct {
     /// (`rbt.givenAtDecision`), then the decision's physics steps (`Options.decide_every`), each the fleet's own
     /// `driveOnce` aimed from `clock`, the clock carried a step after each (`Fleet.clockCarried`) - clip `clip_index`
     /// the motion it plays. No reward, no episode's end, no push, no hand. Returns the clock where the decision leaves
-    /// it. Uses the fleet's first drive scratch: never while the fleet's physics steps.
+    /// it. Works in one of the fleet's drive scratches (`drive`): never while the fleet's physics steps.
     pub fn decide(
         apart: *CharacterApart,
         fleet: *Fleet,
@@ -7062,7 +7456,7 @@ pub const CharacterApart = struct {
             given.* = rbt.givenAtDecision(choice, given.*, shares.of(number, joint_numbers));
         }
         const clip: *const dance.Clip = fleet.clips[clip_index];
-        const drive: *DriveScratch = &fleet.drive_scratches[0];
+        const drive: *DriveScratch = apart.drive orelse &fleet.drive_scratches[0];
         const asked: []const f32 = fleet.askedAction(apart.data, apart.given, apart.asked);
         var carried: rbt.ReferenceClock = clock;
         for (0..fleet.options.decide_every) |physics_step| {
@@ -7642,6 +8036,7 @@ pub fn judgeOptions(
     judged.pushes = .{};
     judged.skips = .{};
     judged.blends = .{};
+    judged.carry_on = .{};
     judged.reference_speed_range = 0;
     judged.max_steps = if (options.reference_held) options.max_steps else @intCast(clip.frame_count);
     judged.task.termination.grace_steps = 0;

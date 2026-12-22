@@ -1068,10 +1068,27 @@ pub const Window = struct {
         }
     }
 
-    /// THE WINDOW's BACKWARD: the objective's gradient in every choice, into `gradients`. The characters split among
-    /// the window's tasks, on the fleet's threads (`track.Fleet.physics_io`) and waited for - or, without threads,
-    /// one loop here: a character's walk back touches its own data and its task's scratches alone
-    /// (`track.Fleet.decisionBackward`). `shares` are the decision's blend's, as the learner gave the actions.
+    /// One of `backward`'s tasks: the queue's characters walked back in task `task_index`'s scratch until none is left.
+    fn backwardFromQueue(
+        window: *Window,
+        fleet: *track.Fleet,
+        queue: *track.CharacterQueue,
+        alive_value: f32,
+        end_values: ?EndValues,
+        shares: track.DecisionShares,
+        task_index: usize,
+    ) void {
+        while (queue.take()) |taken| {
+            const first: usize = taken.first;
+            backwardCharacters(window, fleet, first, taken.end, alive_value, end_values, shares, task_index);
+        }
+    }
+
+    /// THE WINDOW's BACKWARD: the objective's gradient in every choice, into `gradients`. The characters taken from a
+    /// queue (`track.CharacterQueue`) by the window's tasks, on the fleet's threads (`track.Fleet.physics_io`) and
+    /// waited for - or, without threads, one loop here: a character's walk back touches its own data and its task's
+    /// scratches alone (`track.Fleet.decisionBackward`). `shares` are the decision's blend's, as the learner gave the
+    /// actions.
     /// `end_values`, a critic's (`EndValues`), value each character's piece that ends with the window; null, the
     /// constant values every piece (`aliveValue`). Every character is left where it stood. `error.BackwardFailed`
     /// when a character's walk back failed - its gradients are zero, the others' whole.
@@ -1106,15 +1123,13 @@ pub const Window = struct {
         }
         const threads: ?Io = if (task_count > 1) fleet.physics_io else null;
         if (threads) |io| {
+            var queue: track.CharacterQueue = .{ .count = characters };
             var group: Io.Group = .init;
             for (0..task_count) |task_index| {
-                const first: usize = task_index * characters / task_count;
-                const end: usize = (task_index + 1) * characters / task_count;
-                group.async(io, backwardCharacters, .{
+                group.async(io, backwardFromQueue, .{
                     window,
                     fleet,
-                    first,
-                    end,
+                    &queue,
                     alive_value,
                     end_values,
                     shares,

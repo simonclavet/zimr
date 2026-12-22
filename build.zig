@@ -7321,13 +7321,21 @@ pub fn build(b: *std.Build) void {
             "trainer-portable",
             "build the headless trainer with buffers every device binds (128 MB); smaller runs only",
         ) orelse false;
+        // `-Dtrainer-fast=true`: ReleaseFast, a night's trainer without the safety checks - for a run whose build has
+        // passed its short runs checked (`night_trainer_optimize`), where the rounds an hour are what counts.
+        const trainer_fast: bool = b.option(
+            bool,
+            "trainer-fast",
+            "geno-trainer: ReleaseFast, no safety checks (default: ReleaseSafe)",
+        ) orelse false;
+        const trainer_optimize: std.builtin.OptimizeMode = if (trainer_fast) .ReleaseFast else night_trainer_optimize;
         const trainer_exe: *Compile = addGenoTrainer(
             b,
             b.graph.host,
             host_test_inputs,
             cli_mod,
             trainer_portable,
-            night_trainer_optimize,
+            trainer_optimize,
         );
         const trainer_install: *InstallArtifact = b.addInstallArtifact(trainer_exe, .{
             .dest_dir = .{ .override = .{ .custom = "headless/bin" } },
