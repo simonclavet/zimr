@@ -77,7 +77,9 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
   adapted versions.  The paper it asks to cite: Félix G. Harvey, Mike
   Yurick, Derek Nowrouzezahrai and Christopher Pal, "Robust Motion
   In-Betweening", ACM Transactions on Graphics 39(4), 2020.
-  zimr cut, retargeted and baked these files.
+  zimr cut, retargeted and baked these files.  The policies in
+  `assets/policies/` and the motion in `assets/mocap/flow/` were
+  learned from them.
 - **Geno**, the character — `assets/characters/geno/`.  From
   lafan1-resolved, whose README makes him "free for non-commercial
   research use".
@@ -125,6 +127,10 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
 - Three freeware fonts in `assets/textures/`, their atlases by
   @raysan5: `alagard.png` by Hewett Tsoi, `jupiter_crash.png` by Brian
   Kent (AEnigma), `mecha.png` by Captain Falcon.
+- The go problems named `gokyo-*` and `hatsuyoron-*`, in
+  `examples/goban/problems/` — from two classical collections: Gokyo
+  Shumyo, by Hayashi Genbi (1812), and Igo Hatsuyoron, by Inoue
+  Dosetsu Inseki (1713).
 
 ### Under their publisher's own terms
 
@@ -132,8 +138,9 @@ tables credit it (`examples/*/resources/LICENSE.md`, read Dec 21, 2026).
 - `assets/models/bunny/bunny.obj` — the Stanford bunny, from the
   Stanford 3D Scanning Repository,
   http://graphics.stanford.edu/data/3Dscanrep/.
-- `examples/goban/problems/` — life-and-death problems from Go Game
-  Guru, https://gogameguru.com/, used with its permission.
+- The go problems named `ggg-*`, and `heart-go-problem.sgf`, in
+  `examples/goban/problems/` — from Go Game Guru,
+  https://gogameguru.com/, used with its permission.
 
 ### Origin or license not known
 
@@ -141,6 +148,8 @@ Nobody has granted anything for these as far as this repository
 records.  If one is yours, or you know where it is from, please open an
 issue.
 
+- The go problems named `cho-*`, in `examples/goban/problems/` — from
+  the three volumes of Cho Chikun's Encyclopedia of Life and Death.
 - `assets/audio/goban/` — from https://github.com/hadim/kaya, which is
   AGPL-3.0 as a whole and says nothing of the sounds themselves.
 - `assets/textures/goban/` and `assets/audio/cheering_and_clapping.ogg`.
