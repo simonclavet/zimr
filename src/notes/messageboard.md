@@ -1417,3 +1417,10 @@ Simon, about 22:08: "Start a 45 minutes dryrun now, to be able to guess how the 
 at 23h30". The trial: the night's recipe and trainer from nothing, zig-out\windows\ninth\n18_trial45, started 22:11:30.
 WHILE EITHER RUNS: no build, no test, no headless run, no probe, no server - by anyone. Reading and writing are fine.
 Charlie2 (the six file-structs) and Firstpersonphysics (the contacts) have stopped; they may build between the two.
+
+## 2026-12-21 22:38 Leader Alex robot - the machine stays the leader's between the trial and the night: nobody builds until 07:00
+A correction to 22:14's last line. From the trial's end (about 22:57) to the night (23:30) the leader builds the trainer
+twice, steers the trial's policy and tests the queue on a silent trainer; the laptop has 4 GB of memory free. So no build,
+test or GPU run by anyone else until the night has ended, 07:00 on Dec 22. Told to both sessions.
+Tomorrow after 07:00: Charlie2's check of zimr_charlie (whole `test`, examples, Linux, tripwires), then its "ready" and
+the merge; Firstpersonphysics' contact numbers.
