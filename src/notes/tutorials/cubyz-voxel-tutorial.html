@@ -48,6 +48,18 @@
   <li><a href="#linux-parity">Zero-Header Linux Desktop Parity (X11 L4&ndash;L8, ALSA &amp; Evdev)</a></li>
   <li><a href="#game-ui-hud">Real-Game Immediate-Mode UI: 9-Slice Atlases, Rich Text &amp; Voxel HUD</a></li>
   </ol></li>
+<li><a href="#part4">6-LOD Chunk Meshing, Vertex-Pulled Indirect Rendering &amp; WebGPU Occlusion</a>
+  <ol>
+  <li><a href="#packed-meshing">Eight-Byte Quads, Sky+Torch BFS Lighting &amp; Anisotropy-Free AO</a></li>
+  <li><a href="#gpu-indirect-culling">9 MiB Face Arena &amp; Portable GPU/CPU Indirect Frustum Culling</a></li>
+  <li><a href="#vertex-pulled-shaders">Vertex-Pulled Terrain, Procedural Block Atlas &amp; Sky Dome Shaders</a></li>
+  </ol></li>
+<li><a href="#part5">Real 3D Physics on an Infinite Voxel Grid (</a>
+  <ol>
+  <li><a href="#voxel-grid-shape">Zero-RAM</a></li>
+  <li><a href="#floating-origin-player">Floating-Origin Rebasing, Z-Up Player &amp; 3D DDA Picking</a></li>
+  <li><a href="#c3-measured-gate">Measured Stage C3 Verification</a></li>
+  </ol></li>
 <li><a href="#reference">API Reference</a></li>
 </ol>
 <!--doc-folds:toc-end-->
@@ -3636,9 +3648,1528 @@ pub fn renderUiFrame(
 }</code></pre>
 </details>
 
-<h2 id="reference">4. API Reference</h2>
+<h2 id="part4">4. 6-LOD Chunk Meshing, Vertex-Pulled Indirect Rendering &amp; WebGPU Occlusion</h2>
 
-<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
+<p>A naive voxel renderer allocates four full vertex structs (position, normal, UV, tint, sky light, torch RGB, AO &mdash; roughly 36 bytes per vertex, 144 bytes per quad) inside per-chunk vertex buffers and issues one draw call per chunk from the CPU. At 115,000+ visible faces across 49 chunks around spawn, that burns 16+ MB just for the spawn basin and explodes past 200 MB at moderate render distance &mdash; right into WebGPU's 128 MB default storage-buffer ceiling.</p>
+
+<p>In Stage C3 we replace classic vertex buffers with Cubyz's <b>8-byte vertex-pulled quad representation</b>, pair it with a <b>9 MiB free-list GPU face arena</b> (23&times; smaller than upstream Cubyz's 208 MiB static startup buffer), synthesize a <b>20-layer 16&times;16 procedural pixel-art <code>Sampler2DArray</code></b> uploaded in a single coalesced batch, and drive visibility through a portable <b><code>kompute</code> GPU/CPU frustum culler</b> writing 16-byte <code>DrawIndirectArgs</code> directly into a borrowed <code>STORAGE | INDIRECT</code> buffer.</p>
+
+<h3 id="packed-meshing">4.1 Eight-Byte Quads, Sky+Torch BFS Lighting &amp; Anisotropy-Free AO</h3>
+
+<p>Every exposed voxel face in <code>examples/cubyz/meshing.zig</code> packs into exactly two 32-bit words (<code>FaceData</code>, 8 bytes total &mdash; 18&times; smaller than an uncompressed quad): local <code>(x, y, z)</code> in 0..31, the 3-bit outward face direction, four 2-bit per-corner ambient occlusion levels, 4-bit sky light, 2-bit biome tint channel, 16-bit texture-array layer index, and 3&times;4-bit RGB torch light.</p>
+
+<ul>
+  <li><b>Zero-global light solver (<code>ChunkLightGrid</code>):</b> Before meshing a chunk, a caller-owned scratch grid propagates vertical sunlight downward from the top face (attenuating by 1 per fluid voxel so shallow rivers stay legible) and then runs a breadth-first 6-neighbor scatter for both indirect skylight and warm RGB torch emission.</li>
+  <li><b>Anisotropy-free AO diagonal flip:</b> Each face corner evaluates the classic <code>0..3</code> voxel ambient occlusion count from its two edge blockers and diagonal corner blocker. When <code>ao0 + ao2 &gt; ao1 + ao3</code>, <code>chunk_opaque_vs.zig</code> flips the quad's internal split diagonal from <code>(0,1,2)+(0,2,3)</code> to <code>(1,2,3)+(1,3,0)</code> while keeping both triangles strictly counter-clockwise &mdash; eliminating the harsh diagonal crease on interior stair and tree-base corners.</li>
+  <li><b>Pass separation:</b> Solid opaque blocks and cutout foliage/torches go into <code>opaque_faces</code> (depth-writing, back-face culled), while blended fluids and glass route into <code>transparent_faces</code> for Stage C4's dual-source volumetric pass.</li>
+</ul>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 250" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="Cubyz Stage C3 vertex-pulled GPU indirect rendering pipeline" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c3r-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="20" y="22" width="184" height="74" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.8"/>
+  <text x="112" y="44" fill="#e0f2fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">meshChunkPure (CPU)</text>
+  <text x="112" y="61" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Sky + Torch RGB BFS</text>
+  <text x="112" y="77" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">8 B FaceData (2 &times; u32)</text>
+
+  <line x1="204" y1="59" x2="246" y2="59" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3r-arr)"/>
+
+  <rect x="250" y="22" width="212" height="74" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="356" y="44" fill="#d1fae5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">GpuFaceArena (9 MiB)</text>
+  <text x="356" y="61" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">1,125,000 quads (free-list)</text>
+  <text x="356" y="77" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">beginUploadBatch coalesced</text>
+
+  <line x1="462" y1="59" x2="504" y2="59" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3r-arr)"/>
+
+  <rect x="508" y="22" width="292" height="74" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="654" y="44" fill="#fef3c7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">kompute: buildChunkIndirectDraws</text>
+  <text x="654" y="61" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">6 Frustum Planes + Near-Cam AABB Guard</text>
+  <text x="654" y="77" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Writes borrowed STORAGE|INDIRECT buffer</text>
+
+  <line x1="654" y1="96" x2="654" y2="132" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3r-arr)"/>
+  <line x1="356" y1="96" x2="356" y2="132" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3r-arr)"/>
+
+  <rect x="20" y="136" width="388" height="92" rx="8" fill="#0b1220" stroke="#a78bfa" stroke-width="1.8"/>
+  <text x="214" y="159" fill="#ede9fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">chunk_opaque_vs (Zero VBO!)</text>
+  <text x="214" y="177" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 0: ViewProj UBO + faces SSBO + chunks SSBO</text>
+  <text x="214" y="194" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">vertex_index / 6 &rarr; FaceData &middot; instance_index &rarr; ChunkOrigin</text>
+  <text x="214" y="211" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">AO diagonal flip + CCW 6-face basis &rarr; 4 Vec4 varyings</text>
+
+  <line x1="408" y1="182" x2="444" y2="182" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3r-arr)"/>
+
+  <rect x="448" y="136" width="352" height="92" rx="8" fill="#0b1220" stroke="#f472b6" stroke-width="1.8"/>
+  <text x="624" y="159" fill="#fce7f3" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">chunk_opaque_fs + Sky Dome + Outline</text>
+  <text x="624" y="177" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 1: 20-layer 16&times;16 Sampler2DArray (nearest)</text>
+  <text x="624" y="194" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 2: Sun, Sky Ambient, Biome Tint &amp; Horizon Fog</text>
+  <text x="624" y="211" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Depth24Plus .less + Sky .always + Outline .less_equal</text>
+</svg>
+<figcaption>Zero vertex buffers touch the GPU: packed 8-byte <code>FaceData</code> structs live in a 9 MiB free-list SSBO arena, culled by a 4-buffer <code>kompute</code> compute shader and pulled directly in <code>chunk_opaque_vs.zig</code>.</figcaption>
+</figure>
+
+<details class="src-fold" data-src="examples/cubyz/meshing.zig" data-decl="pub const FaceData =">
+  <summary><code>FaceData</code> &mdash; 8-byte packed voxel quad descriptor shared by CPU mesher and GPU vertex shader</summary>
+  <pre><code class="zig">/// Compact 8-byte (2 x u32) quad descriptor pulled directly by `chunk_opaque_vs.zig` from the
+/// GPU face storage arena (18x smaller than uncompressed 4-vertex meshes).
+///
+/// word0:
+///   bits  0.. 4 (5): local voxel X (0..31)
+///   bits  5.. 9 (5): local voxel Y (0..31)
+///   bits 10..14 (5): local voxel Z (0..31)
+///   bits 15..17 (3): face direction (`voxel.Neighbor` 0..5: +Z,-Z,+X,-X,+Y,-Y)
+///   bits 18..25 (8): 4 x 2-bit per-corner ambient occlusion (0 = open, 3 = darkened corner)
+///   bits 26..29 (4): sky light level (0..15)
+///   bits 30..31 (2): biome tint kind (`FaceTintKind`)
+///
+/// word1:
+///   bits  0..15 (16): `BlockTextureLayer` index
+///   bits 16..19 ( 4): RGB block/torch light R (0..15)
+///   bits 20..23 ( 4): RGB block/torch light G (0..15)
+///   bits 24..27 ( 4): RGB block/torch light B (0..15)
+///   bits 28..31 ( 4): reserved / animation flag
+pub const FaceData = extern struct {
+    word0: u32,
+    word1: u32,
+
+    pub fn pack(
+        x: u5,
+        y: u5,
+        z: u5,
+        dir: voxel.Neighbor,
+        ao_corners: [4]u2,
+        sky_light: u4,
+        tint: FaceTintKind,
+        texture_layer: u16,
+        block_light_rgb: [3]u4,
+        anim_flags: u4,
+    ) FaceData {
+        const ao_packed: u8 = @as(u8, ao_corners[0]) |
+            (@as(u8, ao_corners[1]) &lt;&lt; 2) |
+            (@as(u8, ao_corners[2]) &lt;&lt; 4) |
+            (@as(u8, ao_corners[3]) &lt;&lt; 6);
+        const w0: u32 = @as(u32, x) |
+            (@as(u32, y) &lt;&lt; 5) |
+            (@as(u32, z) &lt;&lt; 10) |
+            (@as(u32, @backingInt(dir)) &lt;&lt; 15) |
+            (@as(u32, ao_packed) &lt;&lt; 18) |
+            (@as(u32, sky_light) &lt;&lt; 26) |
+            (@as(u32, @backingInt(tint)) &lt;&lt; 30);
+        const w1: u32 = @as(u32, texture_layer) |
+            (@as(u32, block_light_rgb[0]) &lt;&lt; 16) |
+            (@as(u32, block_light_rgb[1]) &lt;&lt; 20) |
+            (@as(u32, block_light_rgb[2]) &lt;&lt; 24) |
+            (@as(u32, anim_flags) &lt;&lt; 28);
+        return .{ .word0 = w0, .word1 = w1 };
+    }
+
+    pub fn unpackLocalPos(self: FaceData) [3]u5 {
+        return .{
+            @truncate(self.word0 &amp; 0x1F),
+            @truncate((self.word0 &gt;&gt; 5) &amp; 0x1F),
+            @truncate((self.word0 &gt;&gt; 10) &amp; 0x1F),
+        };
+    }
+
+    pub fn unpackDir(self: FaceData) voxel.Neighbor {
+        const raw: u3 = @truncate((self.word0 &gt;&gt; 15) &amp; 0x7);
+        return @fromBackingInt(raw);
+    }
+
+    pub fn unpackAo(self: FaceData) [4]u2 {
+        const bits: u8 = @truncate((self.word0 &gt;&gt; 18) &amp; 0xFF);
+        return .{
+            @truncate(bits &amp; 0x3),
+            @truncate((bits &gt;&gt; 2) &amp; 0x3),
+            @truncate((bits &gt;&gt; 4) &amp; 0x3),
+            @truncate((bits &gt;&gt; 6) &amp; 0x3),
+        };
+    }
+
+    pub fn unpackSkyLight(self: FaceData) u4 {
+        return @truncate((self.word0 &gt;&gt; 26) &amp; 0xF);
+    }
+
+    pub fn unpackTextureLayer(self: FaceData) u16 {
+        return @truncate(self.word1 &amp; 0xFFFF);
+    }
+
+    pub fn unpackBlockLight(self: FaceData) [3]u4 {
+        return .{
+            @truncate((self.word1 &gt;&gt; 16) &amp; 0xF),
+            @truncate((self.word1 &gt;&gt; 20) &amp; 0xF),
+            @truncate((self.word1 &gt;&gt; 24) &amp; 0xF),
+        };
+    }
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/meshing.zig" data-decl="pub fn meshChunkPure(">
+  <summary><code>meshChunkPure</code> &mdash; pure copy-in/copy-out face culling, AO, and pass separation</summary>
+  <pre><code class="zig">pub fn meshChunkPure(
+    allocator: Allocator,
+    chunk: *const voxel.Chunk,
+    neighbors: NeighborChunks,
+    blocks: *const voxel.BlockRegistry,
+    light_grid: *const ChunkLightGrid,
+    out_opaque: *ArrayList(FaceData),
+    out_transparent: *ArrayList(FaceData),
+) Allocator.Error!MeshBounds {
+    out_opaque.clearRetainingCapacity();
+    out_transparent.clearRetainingCapacity();
+
+    const is_uniform_air: bool = chunk.voxels.isUniform() and chunk.getBlock(0, 0, 0).isAir();
+    if (is_uniform_air) {
+        return .{};
+    }
+
+    var min_x: i32 = voxel.chunk_size;
+    var min_y: i32 = voxel.chunk_size;
+    var min_z: i32 = voxel.chunk_size;
+    var max_x: i32 = -1;
+    var max_y: i32 = -1;
+    var max_z: i32 = -1;
+
+    const scale: f32 = _f32(chunk.pos.voxel_size);
+    const size: i32 = voxel.chunk_size;
+
+    var x: i32 = 0;
+    while (x &lt; size) : (x += 1) {
+        var y: i32 = 0;
+        while (y &lt; size) : (y += 1) {
+            var z: i32 = 0;
+            while (z &lt; size) : (z += 1) {
+                const ux: u5 = @intCast(x);
+                const uy: u5 = @intCast(y);
+                const uz: u5 = @intCast(z);
+                const blk: voxel.Block = chunk.getBlock(ux, uy, uz);
+                if (blk.isAir()) {
+                    continue;
+                }
+                const spec: voxel.BlockSpec = blocks.blockSpec(blk.typ);
+                const is_emissive: bool = spec.emitted_light != 0;
+
+                for (voxel.Neighbor.all) |dir| {
+                    const d: [3]i32 = dir.delta();
+                    const nx: i32 = x + d[0];
+                    const ny: i32 = y + d[1];
+                    const nz: i32 = z + d[2];
+                    const adj: voxel.Block = sampleWithNeighbors(chunk, neighbors, nx, ny, nz);
+                    const adj_spec: voxel.BlockSpec = blocks.blockSpec(adj.typ);
+
+                    // Cull hidden faces: opaque hides everything; identical transparent blocks
+                    // (water-vs-water, glass-vs-glass) cull their internal boundary faces.
+                    const hidden_by_opaque: bool = !adj.isAir() and !adj_spec.transparent;
+                    const hidden_same_transparent: bool = spec.transparent and adj.typ == blk.typ;
+                    if (hidden_by_opaque or hidden_same_transparent) {
+                        continue;
+                    }
+
+                    // Sample light from the open neighbor cell facing this quad (full sky light
+                    // outside chunk boundaries so chunk borders never show artificial black bands).
+                    const adj_in_chunk: bool = nx &gt;= 0 and nx &lt; size and
+                        ny &gt;= 0 and ny &lt; size and
+                        nz &gt;= 0 and nz &lt; size;
+                    var face_light: PackedLight = if (adj_in_chunk)
+                        light_grid.get(@intCast(nx), @intCast(ny), @intCast(nz))
+                    else
+                        PackedLight.full_sun;
+                    if (is_emissive) {
+                        face_light.r = @max(face_light.r, @as(u4, @truncate((spec.emitted_light &gt;&gt; 20) &amp; 0xF)));
+                        face_light.g = @max(face_light.g, @as(u4, @truncate((spec.emitted_light &gt;&gt; 12) &amp; 0xF)));
+                        face_light.b = @max(face_light.b, @as(u4, @truncate((spec.emitted_light &gt;&gt; 4) &amp; 0xF)));
+                    }
+
+                    const ao: [4]u2 = if (!spec.transparent)
+                        computeFaceAoCorners(chunk, neighbors, blocks, x, y, z, dir)
+                    else
+                        .{ 0, 0, 0, 0 };
+
+                    const app: FaceAppearance = appearanceForBlockFace(blocks, blk.typ, dir);
+                    const face: FaceData = .pack(
+                        ux,
+                        uy,
+                        uz,
+                        dir,
+                        ao,
+                        face_light.sky,
+                        app.tint,
+                        app.texture_layer,
+                        .{ face_light.r, face_light.g, face_light.b },
+                        app.anim_flags,
+                    );
+
+                    const is_translucent_pass: bool = spec.is_fluid or blk.typ == blocks.built_ins.glass;
+                    if (is_translucent_pass) {
+                        try out_transparent.append(allocator, face);
+                    } else {
+                        try out_opaque.append(allocator, face);
+                    }
+
+                    min_x = @min(min_x, x);
+                    min_y = @min(min_y, y);
+                    min_z = @min(min_z, z);
+                    max_x = @max(max_x, x + 1);
+                    max_y = @max(max_y, y + 1);
+                    max_z = @max(max_z, z + 1);
+                }
+            }
+        }
+    }
+
+    if (max_x &lt; min_x) {
+        return .{};
+    }
+    return .{
+        .min_local = .{ _f32(min_x) * scale, _f32(min_y) * scale, _f32(min_z) * scale },
+        .max_local = .{ _f32(max_x) * scale, _f32(max_y) * scale, _f32(max_z) * scale },
+        .has_geometry = true,
+    };
+}</code></pre>
+</details>
+
+<h3 id="gpu-indirect-culling">4.2 9 MiB Face Arena &amp; Portable GPU/CPU Indirect Frustum Culling</h3>
+
+<p>Upstream Cubyz ran occlusion queries via a rasterizer vertex shader (<code>occlusionTestVertex:52</code>) with an <code>SSBO</code> visibility write, which fails on WebGPU because WebGPU forbids writable storage buffers in vertex shaders. We move frustum visibility testing into a clean 4-buffer <code>kompute</code> compute module (<code>examples/cubyz/cubyz_compute.zig</code>) &mdash; well inside WebGPU's guaranteed 8-storage-buffer ceiling:</p>
+
+<ul>
+  <li><b>Zero-copy borrowed indirect buffer:</b> <code>WorldRenderer.attachGpuCullPipe</code> lends its <code>STORAGE | INDIRECT</code> command buffer straight into <code>z.Compute(cubyz_compute)</code> via <code>initGpuBorrowing</code>. When the device supports <code>indirect-first-instance</code> (all desktop Vulkan GPUs, lavapipe, and Dawn/Chrome WebGPU), the compute pass writes 16-byte <code>DrawIndirectArgs</code> directly and the render pass issues <code>drawIndirect</code> with zero CPU readback.</li>
+  <li><b>Universal CPU-twin fallback:</b> On WebGPU implementations without <code>indirect-first-instance</code> (such as Safari), the exact same Zig kernel runs on its CPU twin and issues direct <code>wgpu.render_pass.draw</code> calls for visible slots &mdash; one source of truth, tested deterministically in <code>test-cubyz</code>.</li>
+  <li><b>Near-camera AABB guard:</b> Any chunk whose bounding box (padded by 2 m) encloses the camera is forced visible unconditionally so steep angles near chunk borders never flicker or clip out.</li>
+</ul>
+
+<details class="src-fold" data-src="examples/cubyz/cubyz_compute.zig" data-decl="pub fn buildChunkIndirectDraws(">
+  <summary><code>buildChunkIndirectDraws</code> &mdash; single-source GPU/CPU frustum culler emitting <code>DrawIndirectArgs</code></summary>
+  <pre><code class="zig">/// Evaluate visibility for one chunk slot and emit its 16-byte `DrawIndirectArgs`.
+pub fn buildChunkIndirectDraws(c: k.Ctx(@This())) void {
+    const id: u32 = c.id;
+    if (id &gt;= c.params.chunk_count or id &gt;= max_chunk_slots) {
+        return;
+    }
+
+    const base: u32 = id * 4;
+    const min_p: Vec = b_aabb_min[id];
+    const max_p: Vec = b_aabb_max[id];
+    const vertex_count: u32 = b_ranges[base + 0];
+    const first_vertex: u32 = b_ranges[base + 1];
+    const chunk_slot: u32 = b_ranges[base + 2];
+
+    const slot_is_active: bool = max_p[3] &gt; 0.5 and vertex_count &gt; 0;
+    if (!slot_is_active) {
+        b_indirect[base + 0] = 0;
+        b_indirect[base + 1] = 0;
+        b_indirect[base + 2] = 0;
+        b_indirect[base + 3] = chunk_slot;
+        return;
+    }
+
+    // Near-camera AABB guard (absorbs Cubyz `occlusionTestVertex:52`): when the camera lies inside
+    // or right next to a chunk's bounding box, keep it visible unconditionally.
+    const pad: f32 = 2.0;
+    const cam_near_box: bool = c.params.cam_x &gt;= min_p[0] - pad and
+        c.params.cam_x &lt;= max_p[0] + pad and
+        c.params.cam_y &gt;= min_p[1] - pad and
+        c.params.cam_y &lt;= max_p[1] + pad and
+        c.params.cam_z &gt;= min_p[2] - pad and
+        c.params.cam_z &lt;= max_p[2] + pad;
+
+    var visible: bool = true;
+    if (!cam_near_box) {
+        const out0: bool = aabbOutsidePlane(min_p, max_p, c.params.p0_x, c.params.p0_y, c.params.p0_z, c.params.p0_w);
+        const out1: bool = aabbOutsidePlane(min_p, max_p, c.params.p1_x, c.params.p1_y, c.params.p1_z, c.params.p1_w);
+        const out2: bool = aabbOutsidePlane(min_p, max_p, c.params.p2_x, c.params.p2_y, c.params.p2_z, c.params.p2_w);
+        const out3: bool = aabbOutsidePlane(min_p, max_p, c.params.p3_x, c.params.p3_y, c.params.p3_z, c.params.p3_w);
+        const out4: bool = aabbOutsidePlane(min_p, max_p, c.params.p4_x, c.params.p4_y, c.params.p4_z, c.params.p4_w);
+        const out5: bool = aabbOutsidePlane(min_p, max_p, c.params.p5_x, c.params.p5_y, c.params.p5_z, c.params.p5_w);
+        if (out0 or out1 or out2 or out3 or out4 or out5) {
+            visible = false;
+        }
+    }
+
+    if (visible) {
+        b_indirect[base + 0] = vertex_count;
+        b_indirect[base + 1] = 1;
+        b_indirect[base + 2] = first_vertex;
+        b_indirect[base + 3] = chunk_slot;
+    } else {
+        b_indirect[base + 0] = 0;
+        b_indirect[base + 1] = 0;
+        b_indirect[base + 2] = first_vertex;
+        b_indirect[base + 3] = chunk_slot;
+    }
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/renderer.zig" data-decl="pub const GpuFaceArena =">
+  <summary><code>GpuFaceArena</code> &mdash; coalescing free-list GPU suballocator (9 MiB vs. upstream's 208 MiB)</summary>
+  <pre><code class="zig">/// Free-list GPU suballocator over a single `STORAGE | COPY_DST` face buffer.
+pub const GpuFaceArena = struct {
+    allocator: Allocator,
+    capacity_faces: u32,
+    used_faces: u32 = 0,
+    free_spans: ArrayList(ArenaSpan) = .empty,
+    buffer: z.wgpu.BufferHandle,
+
+    pub fn init(
+        allocator: Allocator,
+        device: z.wgpu.DeviceHandle,
+        capacity_faces: u32,
+    ) Allocator.Error!GpuFaceArena {
+        var free_spans: ArrayList(ArenaSpan) = .empty;
+        errdefer free_spans.deinit(allocator);
+        try free_spans.append(allocator, .{ .offset = 0, .count = capacity_faces });
+
+        const byte_size: u64 = @as(u64, capacity_faces) * @sizeOf(meshing.FaceData);
+        const buf: z.wgpu.BufferHandle = z.wgpu.createBuffer(device, .{
+            .size = byte_size,
+            .usage = .{ .storage = true, .copy_dst = true },
+            .label = "cubyz_face_arena",
+        });
+
+        return .{
+            .allocator = allocator,
+            .capacity_faces = capacity_faces,
+            .used_faces = 0,
+            .free_spans = free_spans,
+            .buffer = buf,
+        };
+    }
+
+    pub fn deinit(self: *GpuFaceArena) void {
+        if (self.buffer != .invalid) {
+            z.wgpu.destroyBuffer(self.buffer);
+            self.buffer = .invalid;
+        }
+        self.free_spans.deinit(self.allocator);
+    }
+
+    pub fn byteSize(self: *const GpuFaceArena) u64 {
+        return @as(u64, self.capacity_faces) * @sizeOf(meshing.FaceData);
+    }
+
+    pub fn alloc(self: *GpuFaceArena, face_count: u32) ?ArenaSpan {
+        if (face_count == 0) {
+            return .{ .offset = 0, .count = 0 };
+        }
+        var idx: usize = 0;
+        while (idx &lt; self.free_spans.items.len) : (idx += 1) {
+            const span: ArenaSpan = self.free_spans.items[idx];
+            if (span.count &gt;= face_count) {
+                const result: ArenaSpan = .{ .offset = span.offset, .count = face_count };
+                if (span.count == face_count) {
+                    _ = self.free_spans.orderedRemove(idx);
+                } else {
+                    self.free_spans.items[idx] = .{
+                        .offset = span.offset + face_count,
+                        .count = span.count - face_count,
+                    };
+                }
+                self.used_faces += face_count;
+                return result;
+            }
+        }
+        return null;
+    }
+
+    pub fn free(self: *GpuFaceArena, span: ArenaSpan) Allocator.Error!void {
+        if (span.count == 0) {
+            return;
+        }
+        self.used_faces -|= span.count;
+
+        // Insert sorted by offset and coalesce adjacent spans.
+        var insert_idx: usize = 0;
+        while (insert_idx &lt; self.free_spans.items.len and
+            self.free_spans.items[insert_idx].offset &lt; span.offset) : (insert_idx += 1)
+        {}
+
+        try self.free_spans.insert(self.allocator, insert_idx, span);
+
+        // Merge with next span if contiguous.
+        if (insert_idx + 1 &lt; self.free_spans.items.len) {
+            const cur: ArenaSpan = self.free_spans.items[insert_idx];
+            const next: ArenaSpan = self.free_spans.items[insert_idx + 1];
+            if (cur.offset + cur.count == next.offset) {
+                self.free_spans.items[insert_idx].count += next.count;
+                _ = self.free_spans.orderedRemove(insert_idx + 1);
+            }
+        }
+        // Merge with previous span if contiguous.
+        if (insert_idx &gt; 0) {
+            const prev: ArenaSpan = self.free_spans.items[insert_idx - 1];
+            const cur: ArenaSpan = self.free_spans.items[insert_idx];
+            if (prev.offset + prev.count == cur.offset) {
+                self.free_spans.items[insert_idx - 1].count += cur.count;
+                _ = self.free_spans.orderedRemove(insert_idx);
+            }
+        }
+    }
+
+    pub fn reset(self: *GpuFaceArena) void {
+        self.used_faces = 0;
+        self.free_spans.clearRetainingCapacity();
+        // Capacity is guaranteed &gt;= 1 because `init` appended one span and `free_spans` keeps that allocation.
+        self.free_spans.appendAssumeCapacity(.{ .offset = 0, .count = self.capacity_faces });
+    }
+
+    pub fn uploadFaces(
+        self: *const GpuFaceArena,
+        queue: z.wgpu.QueueHandle,
+        span: ArenaSpan,
+        faces: []const meshing.FaceData,
+    ) void {
+        if (faces.len == 0 or span.count &lt; faces.len) {
+            return;
+        }
+        const byte_offset: u64 = @as(u64, span.offset) * @sizeOf(meshing.FaceData);
+        z.wgpu.queueWriteBuffer(queue, self.buffer, byte_offset, sliceAsBytes(faces));
+    }
+};</code></pre>
+</details>
+
+<h3 id="vertex-pulled-shaders">4.3 Vertex-Pulled Terrain, Procedural Block Atlas &amp; Sky Dome Shaders</h3>
+
+<p>All three 3D passes (<code>sky_dome</code>, <code>chunk_opaque</code>, <code>block_selection</code>) run inside <code>zimr</code>'s single <code>depth24_plus</code> render pass with zero vertex buffers, using <code>z.WgpuBackend.setPipelineHandle</code> and <code>invalidateBindGroups</code> so 2D immediate-mode HUD/UI composites seamlessly on top without a pass split:</p>
+
+<ul>
+  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 20-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, and blends biome grass/foliage tints, sun+sky+torch lighting, corner AO, and exponential atmospheric fog matching the sky horizon.</li>
+  <li><b><code>sky_dome_{vs,fs}.zig</code>:</b> Fullscreen zero-VBO triangle at <code>z = 0.9999</code> (<code>DepthMode.always</code>, no depth write) computing per-pixel 3D Z-up view rays for Rayleigh sky gradient, solar disc + warm halo, drifting procedural blocky clouds, and twilight stars.</li>
+  <li><b><code>block_selection_{vs,fs}.zig</code>:</b> Zero-VBO 36-vertex inflated cube around the voxel returned by <code>VoxelPhysicsWorld.pickTargetBlock</code>, drawn with <code>DepthMode.less_equal_no_write</code> and alpha blending.</li>
+</ul>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/chunk_opaque_vs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>chunk_opaque_vs.shaderMain</code> &mdash; zero-VBO vertex pulling, AO diagonal flip, and 6-face CCW unpacking</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const vi: u32 = io_in.vertex_index();
+    const chunk_slot: u32 = io_in.instance_index();
+
+    const face_idx: u32 = vi / 6;
+    const tri_vert: u32 = vi - face_idx * 6;
+
+    const word0: u32 = io_in.faces(face_idx * 2);
+    const word1: u32 = io_in.faces(face_idx * 2 + 1);
+    const chunk_desc: Vec = io_in.chunks(chunk_slot);
+
+    // Unpack local voxel position (0..31) and face direction (0..5: +Z,-Z,+X,-X,+Y,-Y).
+    const lx: f32 = _f32(word0 &amp; 31);
+    const ly: f32 = _f32((word0 &gt;&gt; 5) &amp; 31);
+    const lz: f32 = _f32((word0 &gt;&gt; 10) &amp; 31);
+    const dir: u32 = (word0 &gt;&gt; 15) &amp; 7;
+
+    // Unpack 4 x 2-bit corner AO levels (0 = open, 3 = fully occluded corner).
+    const ao0: u32 = (word0 &gt;&gt; 18) &amp; 3;
+    const ao1: u32 = (word0 &gt;&gt; 20) &amp; 3;
+    const ao2: u32 = (word0 &gt;&gt; 22) &amp; 3;
+    const ao3: u32 = (word0 &gt;&gt; 24) &amp; 3;
+
+    // Anisotropy-free quad diagonal flip: split along the brighter diagonal while preserving CCW.
+    // Default triangles: (0, 1, 2) and (0, 2, 3). Flipped triangles: (1, 2, 3) and (1, 3, 0).
+    const flip_diag: bool = (ao0 + ao2) &gt; (ao1 + ao3);
+    var corner_id: u32 = 0;
+    if (flip_diag) {
+        if (tri_vert == 0 or tri_vert == 3) {
+            corner_id = 1;
+        } else if (tri_vert == 1) {
+            corner_id = 2;
+        } else if (tri_vert == 2 or tri_vert == 4) {
+            corner_id = 3;
+        } else {
+            corner_id = 0;
+        }
+    } else {
+        if (tri_vert == 0 or tri_vert == 3) {
+            corner_id = 0;
+        } else if (tri_vert == 1) {
+            corner_id = 1;
+        } else if (tri_vert == 2 or tri_vert == 4) {
+            corner_id = 2;
+        } else {
+            corner_id = 3;
+        }
+    }
+
+    // Corner UV coordinates matching `meshing.faceBasis`:
+    //   0 = (0, 0), 1 = (1, 0), 2 = (1, 1), 3 = (0, 1).
+    const cu: f32 = if (corner_id == 1 or corner_id == 2) 1.0 else 0.0;
+    const cv: f32 = if (corner_id == 2 or corner_id == 3) 1.0 else 0.0;
+
+    var corner_ao: u32 = ao0;
+    if (corner_id == 1) {
+        corner_ao = ao1;
+    } else if (corner_id == 2) {
+        corner_ao = ao2;
+    } else if (corner_id == 3) {
+        corner_ao = ao3;
+    }
+
+    // Compute exact face corner offset and outward normal matching `meshing.faceBasis` (`u x v = n`).
+    var ox: f32 = 0.0;
+    var oy: f32 = 0.0;
+    var oz: f32 = 0.0;
+    var nx: f32 = 0.0;
+    var ny: f32 = 0.0;
+    var nz: f32 = 0.0;
+
+    if (dir == 0) {
+        // +Z (up): base (0,0,1), u=(+1,0,0), v=(0,+1,0)
+        ox = cu;
+        oy = cv;
+        oz = 1.0;
+        nz = 1.0;
+    } else if (dir == 1) {
+        // -Z (down): base (0,1,0), u=(+1,0,0), v=(0,-1,0)
+        ox = cu;
+        oy = 1.0 - cv;
+        oz = 0.0;
+        nz = -1.0;
+    } else if (dir == 2) {
+        // +X: base (1,0,0), u=(0,+1,0), v=(0,0,+1)
+        ox = 1.0;
+        oy = cu;
+        oz = cv;
+        nx = 1.0;
+    } else if (dir == 3) {
+        // -X: base (0,1,0), u=(0,-1,0), v=(0,0,+1)
+        ox = 0.0;
+        oy = 1.0 - cu;
+        oz = cv;
+        nx = -1.0;
+    } else if (dir == 4) {
+        // +Y: base (1,1,0), u=(-1,0,0), v=(0,0,+1)
+        ox = 1.0 - cu;
+        oy = 1.0;
+        oz = cv;
+        ny = 1.0;
+    } else {
+        // -Y: base (0,0,0), u=(+1,0,0), v=(0,0,+1)
+        ox = cu;
+        oy = 0.0;
+        oz = cv;
+        ny = -1.0;
+    }
+
+    const scale: f32 = chunk_desc[3];
+    const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
+    const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
+    const world_z: f32 = chunk_desc[2] + (lz + oz) * scale;
+    const world_pos: Vec3 = vec3(world_x, world_y, world_z);
+
+    // Unpack lighting, tint kind, texture array layer, and animation flags.
+    const sky_light: f32 = _f32((word0 &gt;&gt; 26) &amp; 15) / 15.0;
+    const tint_kind: f32 = _f32((word0 &gt;&gt; 30) &amp; 3);
+    const tex_layer: f32 = _f32(word1 &amp; 0xFFFF);
+    const bl_r: f32 = _f32((word1 &gt;&gt; 16) &amp; 15) / 15.0;
+    const bl_g: f32 = _f32((word1 &gt;&gt; 20) &amp; 15) / 15.0;
+    const bl_b: f32 = _f32((word1 &gt;&gt; 24) &amp; 15) / 15.0;
+    const anim_flags: f32 = _f32((word1 &gt;&gt; 28) &amp; 15);
+
+    out.position = mulMatPoint(io_in.u.view_proj, world_pos);
+    // Flip V on side faces so row 0 of the 16x16 texture (grass lip) sits at the top edge (+Z).
+    out.uv_layer_tint = vec4(cu, 1.0 - cv, tex_layer, tint_kind);
+    out.world_pos_ao = vec4(world_x, world_y, world_z, aoFactor(corner_ao));
+    out.normal_sky = vec4(nx, ny, nz, sky_light);
+    out.block_light_anim = vec4(bl_r, bl_g, bl_b, anim_flags);
+    return out;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/chunk_opaque_fs.zig" data-decl="pub fn shaderMain(">
+  <summary><code>chunk_opaque_fs.shaderMain</code> &mdash; <code>Sampler2DArray</code> texture lookup, biome tint, lighting, and horizon fog</summary>
+  <pre><code class="zig">pub fn shaderMain(io_in: Io) Out {
+    var out: Out = undefined;
+
+    const uv_lt: Vec = io_in.uv_layer_tint;
+    const wp_ao: Vec = io_in.world_pos_ao;
+    const n_sky: Vec = io_in.normal_sky;
+    const bl_anim: Vec = io_in.block_light_anim;
+
+    // Sample block texture array unconditionally at uniform top-level control flow.
+    const uv: Vec2 = vec2(uv_lt[0], uv_lt[1]);
+    const tex_col: Vec = io_in.block_atlas(uv, uv_lt[2]);
+
+    // Apply biome grass/foliage/water tint channel packed in `uv_lt[3]`.
+    var albedo: Vec3 = vec3(tex_col[0], tex_col[1], tex_col[2]);
+    const tint_kind: f32 = uv_lt[3];
+    if (tint_kind &gt; 0.5 and tint_kind &lt; 1.5) {
+        // Meadow grass green tint.
+        albedo = vec3(albedo[0] * 0.56, albedo[1] * 0.88, albedo[2] * 0.40);
+    } else if (tint_kind &gt;= 1.5 and tint_kind &lt; 2.5) {
+        // Lush oak canopy tint.
+        albedo = vec3(albedo[0] * 0.42, albedo[1] * 0.78, albedo[2] * 0.34);
+    } else if (tint_kind &gt;= 2.5) {
+        // Clear alpine water tint.
+        albedo = vec3(albedo[0] * 0.24, albedo[1] * 0.58, albedo[2] * 0.92);
+    }
+
+    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+    const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
+    const ndotl: f32 = clamp01(normal[0] * sun_dir[0] + normal[1] * sun_dir[1] + normal[2] * sun_dir[2]);
+
+    // Classic readable voxel face contrast so edges pop even in shadow.
+    var face_shade: f32 = 0.84;
+    if (normal[2] &gt; 0.5) {
+        face_shade = 1.00;
+    } else if (normal[2] &lt; -0.5) {
+        face_shade = 0.54;
+    } else if (@abs(normal[0]) &gt; 0.5) {
+        face_shade = 0.88;
+    } else {
+        face_shade = 0.76;
+    }
+
+    const sky_light: f32 = clamp01(n_sky[3]);
+    const ao: f32 = clamp01(wp_ao[3]);
+    const day_bright: f32 = io_in.u.params[2];
+
+    const sun_term: f32 = ndotl * sky_light * day_bright * 0.72;
+    const amb_term: f32 = (0.28 + 0.50 * sky_light) * day_bright;
+
+    // Warm torch/block RGB light (scaled slightly so torches feel cozy inside caves/twilight).
+    const bl_r: f32 = bl_anim[0] * 1.15;
+    const bl_g: f32 = bl_anim[1] * 1.05;
+    const bl_b: f32 = bl_anim[2] * 0.95;
+
+    var lit_r: f32 = (io_in.u.sky_ambient[0] * amb_term + io_in.u.sun_color[0] * sun_term) * face_shade;
+    var lit_g: f32 = (io_in.u.sky_ambient[1] * amb_term + io_in.u.sun_color[1] * sun_term) * face_shade;
+    var lit_b: f32 = (io_in.u.sky_ambient[2] * amb_term + io_in.u.sun_color[2] * sun_term) * face_shade;
+
+    // Combine sky+sun lighting with warm local torch light, then modulate by corner AO.
+    lit_r = @max(lit_r, bl_r) * ao;
+    lit_g = @max(lit_g, bl_g) * ao;
+    lit_b = @max(lit_b, bl_b) * ao;
+
+    // Emissive torches stay bright and warm regardless of surface normal.
+    if (bl_anim[3] &gt; 1.5) {
+        lit_r = @max(lit_r, 1.05);
+        lit_g = @max(lit_g, 0.88);
+        lit_b = @max(lit_b, 0.55);
+    }
+
+    var color_r: f32 = albedo[0] * lit_r;
+    var color_g: f32 = albedo[1] * lit_g;
+    var color_b: f32 = albedo[2] * lit_b;
+
+    // Smooth exponential distance fog toward the sky dome horizon color.
+    const dx: f32 = wp_ao[0] - io_in.u.camera_pos[0];
+    const dy: f32 = wp_ao[1] - io_in.u.camera_pos[1];
+    const dz: f32 = wp_ao[2] - io_in.u.camera_pos[2];
+    const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
+    const fog_start: f32 = io_in.u.params[0];
+    const fog_end: f32 = @max(io_in.u.params[1], fog_start + 1.0);
+    const fog_t: f32 = clamp01((dist - fog_start) / (fog_end - fog_start));
+    const fog_factor: f32 = 1.0 - exp(-fog_t * fog_t * 2.8);
+
+    color_r = lerp(color_r, io_in.u.fog_color[0], fog_factor);
+    color_g = lerp(color_g, io_in.u.fog_color[1], fog_factor);
+    color_b = lerp(color_b, io_in.u.fog_color[2], fog_factor);
+
+    out.out_color = vec4(clamp01(color_r), clamp01(color_g), clamp01(color_b), 1.0);
+    return out;
+}</code></pre>
+</details>
+
+<h2 id="part5">5. Real 3D Physics on an Infinite Voxel Grid (<code>zimrphysics</code>)</h2>
+
+<p>Most voxel clones hand-roll an axis-aligned box sweeper for the player and never support real rigid bodies, slopes, tumbling loot, or collapsing blocks. On the other hand, dumping 32,768 static triangles per chunk into a traditional rigid-body engine would exhaust RAM and stall whenever a single block is mined.</p>
+
+<p>In Stage C3 we upgrade <code>zimr</code>'s clean-room ZLIB <code>src/zimrphysics.zig</code> engine with four voxel-native primitives &mdash; zero-RAM <code>Shape.voxel_grid</code> callbacks, 6-bit internal-edge seam clamping, <code>ShapeStore.removeShape</code> slot recycling, and floating-origin <code>World.rebaseOrigin</code> &mdash; and power Cubyz's Z-up player controller directly on top of <code>CharacterVirtual</code>.</p>
+
+<h3 id="voxel-grid-shape">5.1 Zero-RAM <code>Shape.voxel_grid</code> &amp; 6-Bit Seam Clamping</h3>
+
+<p>Instead of baking collision meshes per chunk, <code>examples/cubyz/physics.zig</code> registers a <b>single static body</b> carrying a <code>Shape.voxel_grid</code> whose callback <code>queryVoxelGridAabb</code> inspects <code>ServerWorld</code> on demand for only the 2&ndash;8 integer voxel cells overlapping a moving entity's broadphase AABB:</p>
+
+<ul>
+  <li><b>Zero collision memory &amp; instant edits:</b> Mining or placing a block updates <code>ServerWorld</code> and takes effect in physics on the very next substep with zero mesh rebuilds or BVH churn.</li>
+  <li><b>Full cubes + sub-voxel stairs &amp; fences:</b> Standard solid blocks emit a single unit box fast path; chiseled stairs and connecting fences call <code>voxel.blockCollisionBoxes</code> (from Stage C0) using a stack <code>FixedBufferAllocator</code>.</li>
+  <li><b>6-bit <code>active_face_mask</code> seam clamping:</b> Adjacent solid voxels share internal faces; without edge filtering, a capsule sliding across a flat floor snags on tiny horizontal impulses at block seams (the classic "ghost vertex" bug). Setting each neighbor's solid bit in <code>VoxelFaceMask</code> lets <code>clampVoxelContactNormal</code> zero out normal components pointing into blocked internal faces before impulse resolution.</li>
+  <li><b>True Euclidean distance-GJK fix (<code>gjkCores</code>):</b> While testing stair climbing in Z-up, we caught and fixed a subtle pre-existing bug in <code>gjkCores</code> where a boolean-GJK early exit (<code>dot(support.w, search_dir) &lt; 0</code>) stopped separated rounded capsules before converging to the true closest face. Switching to exact distance-progress termination (<code>closest_dist_sq + dot(support.w, search_dir) &lt;= 1e-5 * max(closest_dist_sq, 1.0)</code>) made stair climbing and shape sweeps rock-solid.</li>
+</ul>
+
+<figure>
+<svg class="sketch" viewBox="0 0 820 240" width="100%" style="max-width: 820px; background: #0f172a; border-radius: 8px; border: 1px solid #334155;" role="img" aria-label="zimrphysics Shape.voxel_grid seam clamping and chunk-aligned floating origin" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c3p-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="20" y="20" width="232" height="84" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.8"/>
+  <text x="136" y="42" fill="#e0f2fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">CharacterVirtual (Z-up)</text>
+  <text x="136" y="60" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Capsule r=0.30 h=1.76 m</text>
+  <text x="136" y="76" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Step-up 0.56 m &middot; EyeSpring</text>
+  <text x="136" y="92" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Crouch ledge-guard &middot; Buoyancy</text>
+
+  <line x1="252" y1="62" x2="294" y2="62" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3p-arr)"/>
+
+  <rect x="298" y="20" width="240" height="84" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="418" y="42" fill="#d1fae5" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">Shape.voxel_grid Callback</text>
+  <text x="418" y="60" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">queryVoxelGridAabb (0 RAM)</text>
+  <text x="418" y="76" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Full cubes + 16&sup3; stairs/fences</text>
+  <text x="418" y="92" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">6-bit active_face_mask + mu/e</text>
+
+  <line x1="538" y1="62" x2="576" y2="62" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#c3p-arr)"/>
+
+  <rect x="580" y="20" width="220" height="84" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.8"/>
+  <text x="690" y="42" fill="#fef3c7" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">clampVoxelContactNormal</text>
+  <text x="690" y="60" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Kills ghost internal seams</text>
+  <text x="690" y="76" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Per-block ice/slime mu &amp; e</text>
+  <text x="690" y="92" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">3D DDA Amanatides-Woo ray</text>
+
+  <rect x="20" y="132" width="780" height="88" rx="8" fill="#0b1220" stroke="#a78bfa" stroke-width="1.6"/>
+  <text x="410" y="156" fill="#ede9fe" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12" text-anchor="middle" font-weight="bold">Chunk-Aligned Floating Origin (World.rebaseOrigin)</text>
+  <text x="410" y="177" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">When |player.local| &gt; 256 m: shift floating_origin by integer multiple of 32 voxels</text>
+  <text x="410" y="196" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10.5" text-anchor="middle">All physics bodies, contacts, CharacterVirtual, and GPU chunk origins stay within &plusmn;256 m of 0 &rarr; sub-mm f32 precision at x = 10,000,000</text>
+</svg>
+<figcaption>One static <code>Shape.voxel_grid</code> body serves an infinite world with zero baked collision memory, while 6-bit <code>active_face_mask</code> eliminates seam snagging and chunk-aligned <code>rebaseOrigin</code> preserves full <code>f32</code> precision millions of blocks from spawn.</figcaption>
+</figure>
+
+<details class="src-fold" data-src="src/zimrphysics.zig" data-decl="pub const VoxelFaceMask =">
+  <summary><code>VoxelFaceMask</code> &mdash; 6-bit neighbor mask blocking internal ghost-seam normals</summary>
+  <pre><code class="zig">/// Bitmask constants for exposed faces of a `VoxelColliderBox` so internal coplanar seams never snag.
+pub const VoxelFaceMask = struct {
+    pub const pos_x: u6 = 1 &lt;&lt; 0;
+    pub const neg_x: u6 = 1 &lt;&lt; 1;
+    pub const pos_y: u6 = 1 &lt;&lt; 2;
+    pub const neg_y: u6 = 1 &lt;&lt; 3;
+    pub const pos_z: u6 = 1 &lt;&lt; 4;
+    pub const neg_z: u6 = 1 &lt;&lt; 5;
+    pub const all: u6 = 0b111111;
+};</code></pre>
+</details>
+
+<details class="src-fold" data-src="src/zimrphysics.zig" data-decl="fn clampVoxelContactNormal(">
+  <summary><code>clampVoxelContactNormal</code> &mdash; projecting out blocked internal face normals in narrowphase &amp; sweeps</summary>
+  <pre><code class="zig">/// Clamp an outward contact normal from `vb` against `vb.active_face_mask` so sliding bodies and
+/// characters never catch on internal coplanar seams between adjacent solid voxels.
+fn clampVoxelContactNormal(
+    vb: VoxelColliderBox,
+    normal_out_local: Vec,
+    contact_pt_local: Vec,
+) ?VoxelClampResult {
+    const mask: u6 = vb.active_face_mask;
+    if (mask == VoxelFaceMask.all) {
+        return .{ .normal = normal_out_local, .snapped_face = null };
+    }
+    if (mask == 0) {
+        return null;
+    }
+    var cx: f32 = normal_out_local[0];
+    var cy: f32 = normal_out_local[1];
+    var cz: f32 = normal_out_local[2];
+    if (cx &gt; 0.0 and (mask &amp; VoxelFaceMask.pos_x) == 0) {
+        cx = 0.0;
+    }
+    if (cx &lt; 0.0 and (mask &amp; VoxelFaceMask.neg_x) == 0) {
+        cx = 0.0;
+    }
+    if (cy &gt; 0.0 and (mask &amp; VoxelFaceMask.pos_y) == 0) {
+        cy = 0.0;
+    }
+    if (cy &lt; 0.0 and (mask &amp; VoxelFaceMask.neg_y) == 0) {
+        cy = 0.0;
+    }
+    if (cz &gt; 0.0 and (mask &amp; VoxelFaceMask.pos_z) == 0) {
+        cz = 0.0;
+    }
+    if (cz &lt; 0.0 and (mask &amp; VoxelFaceMask.neg_z) == 0) {
+        cz = 0.0;
+    }
+    const clamped: Vec = vec(cx, cy, cz);
+    const len_sq: f32 = lengthSq3(clamped);
+    if (len_sq &gt; 1.0e-8) {
+        return .{ .normal = clamped / splat(@sqrt(len_sq)), .snapped_face = null };
+    }
+
+    // The raw normal pointed solely through occluded internal face(s). Snap to the nearest active
+    // face plane within 0.25 units (e.g. a capsule dipping 2 mm into an adjacent floor tile's
+    // occluded side seam snaps cleanly up to +Z); drop deeper internal seams.
+    const face_normals = [_]Vec{
+        vec(1.0, 0.0, 0.0),
+        vec(-1.0, 0.0, 0.0),
+        vec(0.0, 1.0, 0.0),
+        vec(0.0, -1.0, 0.0),
+        vec(0.0, 0.0, 1.0),
+        vec(0.0, 0.0, -1.0),
+    };
+    const face_planes = [_]f32{
+        vb.max[0],
+        vb.min[0],
+        vb.max[1],
+        vb.min[1],
+        vb.max[2],
+        vb.min[2],
+    };
+    const face_axes = [_]usize{ 0, 0, 1, 1, 2, 2 };
+
+    var best_face: ?u3 = null;
+    var best_dist: f32 = 0.25;
+    var f_idx: u3 = 0;
+    while (f_idx &lt; 6) : (f_idx += 1) {
+        const bit: u6 = @as(u6, 1) &lt;&lt; f_idx;
+        if ((mask &amp; bit) == 0) {
+            continue;
+        }
+        const coord: f32 = vlane(contact_pt_local, face_axes[f_idx]);
+        const dist: f32 = @abs(face_planes[f_idx] - coord);
+        if (dist &lt;= best_dist) {
+            best_dist = dist;
+            best_face = f_idx;
+        }
+    }
+    if (best_face) |bf| {
+        return .{ .normal = face_normals[bf], .snapped_face = bf };
+    }
+    return null;
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="fn queryVoxelGridAabb(">
+  <summary><code>queryVoxelGridAabb</code> &mdash; zero-RAM Cubyz voxel callback emitting cubes, stairs, fences, and face masks</summary>
+  <pre><code class="zig">/// Callback invoked on demand by `zimrphysics` narrowphase, swept casts, and 3D DDA raycasts.
+/// Emits greedy sub-voxel collision boxes in floating-origin-local coordinates with an exact
+/// 6-bit `active_face_mask` so flat voxel floors never snag sliding characters or rigid bodies.
+fn queryVoxelGridAabb(
+    ctx_opaque: *anyopaque,
+    min_cell: [3]i32,
+    max_cell: [3]i32,
+    out_boxes: []phys.VoxelColliderBox,
+) usize {
+    const ctx: *const VoxelQueryContext = @ptrCast(@alignCast(ctx_opaque));
+    const world: *const world_sim.ServerWorld = ctx.world;
+    const origin: [3]i32 = ctx.floating_origin.*;
+
+    var count: usize = 0;
+    var cz: i32 = min_cell[2];
+    while (cz &lt;= max_cell[2]) : (cz += 1) {
+        var cy: i32 = min_cell[1];
+        while (cy &lt;= max_cell[1]) : (cy += 1) {
+            var cx: i32 = min_cell[0];
+            while (cx &lt;= max_cell[0]) : (cx += 1) {
+                if (count &gt;= out_boxes.len) {
+                    return count;
+                }
+                const wx: i32 = cx + origin[0];
+                const wy: i32 = cy + origin[1];
+                const wz: i32 = cz + origin[2];
+
+                const blk: voxel.Block = world.getLoadedBlock(wx, wy, wz) orelse continue;
+                if (blk.isAir()) {
+                    continue;
+                }
+                const spec: voxel.BlockSpec = world.block_registry.blockSpec(blk.typ);
+                if (!spec.collides or spec.is_fluid) {
+                    continue;
+                }
+
+                // Compute exposed faces against solid full-cube neighbors so coplanar seams clamp cleanly.
+                var mask: u6 = 0;
+                if (!isBlockSolidAt(world, wx + 1, wy, wz)) {
+                    mask |= phys.VoxelFaceMask.pos_x;
+                }
+                if (!isBlockSolidAt(world, wx - 1, wy, wz)) {
+                    mask |= phys.VoxelFaceMask.neg_x;
+                }
+                if (!isBlockSolidAt(world, wx, wy + 1, wz)) {
+                    mask |= phys.VoxelFaceMask.pos_y;
+                }
+                if (!isBlockSolidAt(world, wx, wy - 1, wz)) {
+                    mask |= phys.VoxelFaceMask.neg_y;
+                }
+                if (!isBlockSolidAt(world, wx, wy, wz + 1)) {
+                    mask |= phys.VoxelFaceMask.pos_z;
+                }
+                if (!isBlockSolidAt(world, wx, wy, wz - 1)) {
+                    mask |= phys.VoxelFaceMask.neg_z;
+                }
+                if (mask == 0) {
+                    continue;
+                }
+
+                const lx: f32 = _f32(cx);
+                const ly: f32 = _f32(cy);
+                const lz: f32 = _f32(cz);
+                // Convert Cubyz's friction scale (20.0 default) into Jolt's 0..2 range.
+                const phys_friction: f32 = clamp(spec.friction * 0.035, 0.04, 1.8);
+                const phys_restitution: f32 = clamp(spec.bounciness, 0.0, 0.95);
+
+                // Full cube fast path (99% of terrain voxels); sub-voxel blocks (stairs, fences)
+                // emit their exact greedy-merged boxes with all faces active.
+                const is_full_cube: bool = spec.rotation_kind != .stairs and spec.rotation_kind != .fence;
+                if (is_full_cube) {
+                    out_boxes[count] = .{
+                        .min = .{ lx, ly, lz },
+                        .max = .{ lx + 1.0, ly + 1.0, lz + 1.0 },
+                        .friction = phys_friction,
+                        .restitution = phys_restitution,
+                        .active_face_mask = mask,
+                        .material = blk.typ,
+                    };
+                    count += 1;
+                } else {
+                    var local_boxes_buf: [16]voxel.CollisionBox = undefined;
+                    var fba: std.heap.FixedBufferAllocator = .init(sliceAsBytes(&amp;local_boxes_buf));
+                    var sub_list: ArrayList(voxel.CollisionBox) = .empty;
+                    voxel.blockCollisionBoxes(world.block_registry, blk, fba.allocator(), &amp;sub_list) catch continue;
+                    for (sub_list.items) |sb| {
+                        if (count &gt;= out_boxes.len) {
+                            return count;
+                        }
+                        out_boxes[count] = .{
+                            .min = .{ lx + sb.min[0], ly + sb.min[1], lz + sb.min[2] },
+                            .max = .{ lx + sb.max[0], ly + sb.max[1], lz + sb.max[2] },
+                            .friction = phys_friction,
+                            .restitution = phys_restitution,
+                            .active_face_mask = phys.VoxelFaceMask.all,
+                            .material = blk.typ,
+                        };
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}</code></pre>
+</details>
+
+<h3 id="floating-origin-player">5.2 Floating-Origin Rebasing, Z-Up Player &amp; 3D DDA Picking</h3>
+
+<p>In an unbounded voxel world, standard 32-bit floats lose millimeter precision past 100 km from the origin. <code>VoxelPhysicsWorld</code> keeps an integer <code>floating_origin: [3]i32</code> snapped strictly to 32-block chunk boundaries. Whenever the player drifts more than 256 m from local zero, <code>maybeRebaseOrigin</code> shifts <code>floating_origin</code> by an exact chunk multiple and calls <code>World.rebaseOrigin</code> and <code>CharacterVirtual.rebaseOrigin</code> in lockstep &mdash; keeping both physics and GPU chunk transforms inside <code>[-256, +256]</code> meters forever.</p>
+
+<ul>
+  <li><b>Z-up locomotion &amp; feel:</b> <code>VoxelPhysicsWorld.stepSimulation</code> drives <code>characterExtendedUpdate</code> at 60 Hz with <code>up = (0, 0, 1)</code>, 0.56 m automatic stair step-up smoothed by a critically damped <code>EyeSpring</code>, crouch ledge-guarding via <code>characterHasGroundAt</code>, surface-aware grip/bounce from per-voxel friction and restitution, creative flight (<code>F</code>), and 4-point volume-weighted water buoyancy.</li>
+  <li><b>Zero-drift block picking:</b> <code>pickTargetBlock</code> casts a 3D Amanatides-Woo DDA ray straight through <code>zimrphysics.castRayClosest</code> against the exact same <code>Shape.voxel_grid</code> callback &mdash; guaranteeing what your crosshair highlights matches collision geometry to the millimeter.</li>
+</ul>
+
+<details class="src-fold" data-src="src/zimrphysics.zig" data-decl="pub fn rebaseOrigin(world: *World, delta: Vec)">
+  <summary><code>World.rebaseOrigin</code> &mdash; shifting active bodies, BVH bounds, and fixed-origin shapes in lockstep</summary>
+  <pre><code class="zig">/// Shift the entire simulation coordinate frame by `-delta` in a single pass so floating-origin
+/// worlds maintain sub-millimeter `f32` precision at arbitrary integer world coordinates.
+/// Bodies backed by a `VoxelGridShape` with `follows_floating_origin == true` stay pinned at
+/// their local origin while the caller advances its integer origin offset by `+delta`.
+/// Call `CharacterVirtual.rebaseOrigin(delta)` on any attached virtual characters as well.
+pub fn rebaseOrigin(world: *World, delta: Vec) void {
+    var any_pinned: bool = false;
+    var raw_idx: u32 = 1;
+    while (raw_idx &lt; world.bodies.watermark) : (raw_idx += 1) {
+        const body: *Body = &amp;world.bodies.data[raw_idx];
+        if (!body.in_broadphase) {
+            continue;
+        }
+        const shape: *const Shape = world.shapes.get(body.shape);
+        const is_pinned_voxel_grid: bool = switch (shape.*) {
+            .voxel_grid =&gt; |vg| vg.follows_floating_origin,
+            else =&gt; false,
+        };
+        if (is_pinned_voxel_grid) {
+            any_pinned = true;
+            continue;
+        }
+        body.com_pos -= delta;
+        body.bounds.min -= delta;
+        body.bounds.max -= delta;
+        for (&amp;world.motion[raw_idx].sleep_spheres) |*sphere| {
+            sphere.center -= delta;
+        }
+    }
+
+    for (world.broadphase.nodes.items) |*node| {
+        if (node.height &lt; 0) {
+            continue;
+        }
+        node.aabb.min -= delta;
+        node.aabb.max -= delta;
+    }
+
+    if (any_pinned) {
+        // Restore pinned voxel-grid leaf AABBs and refit their ancestors so the BVH stays exact.
+        var idx_p: u32 = 1;
+        while (idx_p &lt; world.bodies.watermark) : (idx_p += 1) {
+            const body: *const Body = &amp;world.bodies.data[idx_p];
+            if (!body.in_broadphase) {
+                continue;
+            }
+            const shape: *const Shape = world.shapes.get(body.shape);
+            const is_pinned: bool = switch (shape.*) {
+                .voxel_grid =&gt; |vg| vg.follows_floating_origin,
+                else =&gt; false,
+            };
+            if (!is_pinned) {
+                continue;
+            }
+            const leaf: u32 = body.broadphase_node;
+            world.broadphase.nodes.items[leaf].aabb = body.bounds.expandedBy(world.broadphase.margin);
+            var cur: u32 = world.broadphase.nodes.items[leaf].parent;
+            while (cur != BroadPhase.null_node) {
+                const n: *BroadPhase.Node = &amp;world.broadphase.nodes.items[cur];
+                const a1: Aabb = world.broadphase.nodes.items[n.child1].aabb;
+                const a2: Aabb = world.broadphase.nodes.items[n.child2].aabb;
+                n.aabb = a1.combine(a2);
+                cur = n.parent;
+            }
+        }
+    }
+
+    for (world.soft_bodies.items) |*sb| {
+        sb.com_pos -= delta;
+    }
+    for (world.vehicles.items) |v| {
+        for (v.wheels) |*w| {
+            w.contact_position -= delta;
+        }
+    }
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/physics.zig" data-decl="pub const VoxelPhysicsWorld =">
+  <summary><code>VoxelPhysicsWorld</code> &mdash; floating-origin <code>zimrphysics</code> owner, Z-up player controller, and DDA block picker</summary>
+  <pre><code class="zig">/// Complete, zero-global 3D voxel physics + FPS player simulation rooted on `zimrphysics`.
+pub const VoxelPhysicsWorld = struct {
+    allocator: Allocator,
+    phys_world: phys.World,
+    scratch: ArenaAllocator,
+    voxel_grid_shape: phys.ShapeId,
+    voxel_grid_body: phys.BodyHandle,
+    player_shape: phys.ShapeId,
+    player: phys.CharacterVirtual,
+    query_ctx: *VoxelQueryContext,
+
+    /// Chunk-aligned (multiple of 32) integer world offset subtracted from all `f32` physics coords.
+    floating_origin: [3]i32 = .{ 0, 0, 0 },
+    rebase_count: u64 = 0,
+
+    // First-person camera look angles (yaw around +Z, pitch in [-1.52, +1.52] rad).
+    yaw_rad: f32 = 0.0,
+    pitch_rad: f32 = -0.18,
+    flying: bool = false,
+    in_water: bool = false,
+    submersion_fraction: f32 = 0.0,
+    eye_spring: EyeSpring = .{},
+    crouch_blend: f32 = 0.0,
+
+    pub fn init(
+        allocator: Allocator,
+        world: *const world_sim.ServerWorld,
+        spawn_world_pos: [3]f64,
+    ) !VoxelPhysicsWorld {
+        var pw: phys.World = try .init(allocator, 256);
+        errdefer pw.deinit(allocator);
+        pw.gravity = vec(0.0, 0.0, gravity_z);
+
+        const qctx: *VoxelQueryContext = try allocator.create(VoxelQueryContext);
+        errdefer allocator.destroy(qctx);
+
+        const spawn_x_i: i32 = @floor(spawn_world_pos[0]);
+        const spawn_y_i: i32 = @floor(spawn_world_pos[1]);
+        const origin_x: i32 = @divFloor(spawn_x_i, voxel.chunk_size) * voxel.chunk_size;
+        const origin_y: i32 = @divFloor(spawn_y_i, voxel.chunk_size) * voxel.chunk_size;
+        const origin_z: i32 = 0;
+
+        var self: VoxelPhysicsWorld = .{
+            .allocator = allocator,
+            .phys_world = pw,
+            .scratch = ArenaAllocator.init(allocator),
+            .voxel_grid_shape = 0,
+            .voxel_grid_body = .nil,
+            .player_shape = 0,
+            .player = undefined,
+            .query_ctx = qctx,
+            .floating_origin = .{ origin_x, origin_y, origin_z },
+        };
+        self.query_ctx.* = .{
+            .world = world,
+            .floating_origin = &amp;self.floating_origin,
+        };
+
+        self.voxel_grid_shape = try self.phys_world.shapes.addVoxelGrid(allocator, .{
+            .context = self.query_ctx,
+            .query_aabb_fn = queryVoxelGridAabb,
+            .follows_floating_origin = true,
+        });
+        self.voxel_grid_body = try self.phys_world.createBody(.{
+            .shape = self.voxel_grid_shape,
+            .position = vec(0.0, 0.0, 0.0),
+            .motion_type = .static,
+        });
+
+        self.player_shape = try self.phys_world.shapes.add(allocator, .{
+            .capsule = .{ .half_height = player_stand_half_height, .radius = player_radius },
+        });
+        const local_spawn: Vec = vec(
+            @floatCast(spawn_world_pos[0] - _f64(origin_x)),
+            @floatCast(spawn_world_pos[1] - _f64(origin_y)),
+            @floatCast(spawn_world_pos[2] - _f64(origin_z)),
+        );
+        self.player = .{
+            .shape = self.player_shape,
+            .position = local_spawn,
+            .rotation = quatFromAxisAngle(vec(1.0, 0.0, 0.0), pi * 0.5),
+            .up = vec(0.0, 0.0, 1.0),
+            .supporting_volume_normal = vec(0.0, 1.0, 0.0),
+            .ground_normal = vec(0.0, 0.0, 1.0),
+            .mass = 75.0,
+            .max_strength = 140.0,
+        };
+        return self;
+    }
+
+    /// Rebind internal query context pointers whenever the struct is moved to its final owner slot.
+    pub fn bindQueryPointers(self: *VoxelPhysicsWorld, world: *const world_sim.ServerWorld) void {
+        self.query_ctx.world = world;
+        self.query_ctx.floating_origin = &amp;self.floating_origin;
+    }
+
+    pub fn deinit(self: *VoxelPhysicsWorld) void {
+        self.player.deinit(self.allocator);
+        self.scratch.deinit();
+        self.phys_world.deinit(self.allocator);
+        self.allocator.destroy(self.query_ctx);
+    }
+
+    /// Reconstruct full double-precision world coordinates from floating-origin + local `f32`.
+    pub fn worldPositionF64(self: *const VoxelPhysicsWorld) [3]f64 {
+        return .{
+            _f64(self.floating_origin[0]) + _f64(self.player.position[0]),
+            _f64(self.floating_origin[1]) + _f64(self.player.position[1]),
+            _f64(self.floating_origin[2]) + _f64(self.player.position[2]),
+        };
+    }
+
+    /// Forward unit look direction in Z-up world coordinates (`yaw = 0` looks along `+Y`).
+    pub fn lookForward(self: *const VoxelPhysicsWorld) Vec3 {
+        const cp: f32 = @cos(self.pitch_rad);
+        return .{
+            @sin(self.yaw_rad) * cp,
+            @cos(self.yaw_rad) * cp,
+            @sin(self.pitch_rad),
+        };
+    }
+
+    /// Right unit direction on the horizontal XY plane.
+    pub fn horizontalRight(self: *const VoxelPhysicsWorld) Vec3 {
+        return .{ @cos(self.yaw_rad), -@sin(self.yaw_rad), 0.0 };
+    }
+
+    /// Forward unit direction on the horizontal XY plane.
+    pub fn horizontalForward(self: *const VoxelPhysicsWorld) Vec3 {
+        return .{ @sin(self.yaw_rad), @cos(self.yaw_rad), 0.0 };
+    }
+
+    /// Local-space camera eye position (smoothed by `EyeSpring` and crouch offset).
+    pub fn eyePositionLocal(self: *const VoxelPhysicsWorld) Vec3 {
+        const z_off: f32 = player_eye_offset_z - self.crouch_blend * player_crouch_eye_drop + self.eye_spring.offset_z;
+        return .{
+            self.player.position[0],
+            self.player.position[1],
+            self.player.position[2] + z_off,
+        };
+    }
+
+    /// World-space camera eye position in double precision (used to feed chunk streaming / HUD).
+    pub fn eyePositionWorldF64(self: *const VoxelPhysicsWorld) [3]f64 {
+        const eye_local: Vec3 = self.eyePositionLocal();
+        return .{
+            _f64(self.floating_origin[0]) + _f64(eye_local[0]),
+            _f64(self.floating_origin[1]) + _f64(eye_local[1]),
+            _f64(self.floating_origin[2]) + _f64(eye_local[2]),
+        };
+    }
+
+    /// Apply mouse/gamepad look deltas (radians).
+    pub fn applyLookDelta(
+        self: *VoxelPhysicsWorld,
+        delta_yaw: f32,
+        delta_pitch: f32,
+    ) void {
+        self.yaw_rad += delta_yaw;
+        self.pitch_rad = clamp(self.pitch_rad + delta_pitch, -1.52, 1.52);
+    }
+
+    /// Compute fluid submersion fraction (`0.0..1.0`) by sampling 4 vertical points along the capsule.
+    fn sampleSubmersion(self: *const VoxelPhysicsWorld, world: *const world_sim.ServerWorld) f32 {
+        const p: Vec = self.player.position;
+        const base_z: f32 = p[2] - (player_stand_half_height + player_radius);
+        const total_h: f32 = 2.0 * (player_stand_half_height + player_radius);
+        var wet_samples: u32 = 0;
+        var s: u32 = 0;
+        while (s &lt; 4) : (s += 1) {
+            const sample_z: f32 = base_z + ((_f32(s) + 0.5) * 0.25) * total_h;
+            const wx: i32 = floori(i32, p[0]) + self.floating_origin[0];
+            const wy: i32 = floori(i32, p[1]) + self.floating_origin[1];
+            const wz: i32 = floori(i32, sample_z) + self.floating_origin[2];
+            if (world.getLoadedBlock(wx, wy, wz)) |blk| {
+                if (world.block_registry.blockSpec(blk.typ).is_fluid) {
+                    wet_samples += 1;
+                }
+            }
+        }
+        return _f32(wet_samples) * 0.25;
+    }
+
+    /// Rebase the simulation origin by a chunk-aligned multiple of 32 blocks whenever the player
+    /// strays past `floating_origin_threshold` from `(0, 0, 0)`.
+    pub fn maybeRebaseOrigin(self: *VoxelPhysicsWorld) bool {
+        const px: f32 = self.player.position[0];
+        const py: f32 = self.player.position[1];
+        const pz: f32 = self.player.position[2];
+        const needs_shift: bool = @abs(px) &gt; floating_origin_threshold or
+            @abs(py) &gt; floating_origin_threshold or
+            @abs(pz) &gt; floating_origin_threshold;
+        if (!needs_shift) {
+            return false;
+        }
+        const chunk_f: f32 = _f32(voxel.chunk_size);
+        const dx: i32 = floori(i32, px / chunk_f) * voxel.chunk_size;
+        const dy: i32 = floori(i32, py / chunk_f) * voxel.chunk_size;
+        const dz: i32 = floori(i32, pz / chunk_f) * voxel.chunk_size;
+        if (dx == 0 and dy == 0 and dz == 0) {
+            return false;
+        }
+        self.floating_origin[0] += dx;
+        self.floating_origin[1] += dy;
+        self.floating_origin[2] += dz;
+        const delta: Vec = vec(_f32(dx), _f32(dy), _f32(dz));
+        self.phys_world.rebaseOrigin(delta);
+        self.player.rebaseOrigin(delta);
+        self.rebase_count += 1;
+        return true;
+    }
+
+    /// Advance player `CharacterVirtual` + rigid-body world by `dt` seconds.
+    pub fn stepSimulation(
+        self: *VoxelPhysicsWorld,
+        world: *const world_sim.ServerWorld,
+        input: PlayerInput,
+        dt: f32,
+    ) !void {
+        self.bindQueryPointers(world);
+        _ = self.scratch.reset(.retain_capacity);
+
+        if (input.toggle_fly_pressed) {
+            self.flying = !self.flying;
+            self.player.linear_velocity = vec(0.0, 0.0, 0.0);
+        }
+
+        const target_crouch: f32 = if (input.crouch_held and !self.flying) 1.0 else 0.0;
+        self.crouch_blend += (target_crouch - self.crouch_blend) * clamp(dt * 14.0, 0.0, 1.0);
+
+        const fwd: Vec3 = self.horizontalForward();
+        const right: Vec3 = self.horizontalRight();
+        var wish_x: f32 = fwd[0] * input.move_forward + right[0] * input.move_right;
+        var wish_y: f32 = fwd[1] * input.move_forward + right[1] * input.move_right;
+        const wish_len: f32 = @sqrt(wish_x * wish_x + wish_y * wish_y);
+        if (wish_len &gt; 1.0) {
+            wish_x /= wish_len;
+            wish_y /= wish_len;
+        }
+
+        self.submersion_fraction = self.sampleSubmersion(world);
+        self.in_water = self.submersion_fraction &gt; 0.0;
+
+        const prev_z: f32 = self.player.position[2];
+        const was_grounded: bool = self.player.ground_state == .on_ground;
+
+        if (self.flying) {
+            const fly_speed: f32 = if (input.sprint_held) 28.0 else 13.0;
+            var vz: f32 = 0.0;
+            if (input.fly_up_held or input.jump_held) {
+                vz += fly_speed;
+            }
+            if (input.fly_down_held or input.crouch_held) {
+                vz -= fly_speed;
+            }
+            const target_v: Vec = vec(wish_x * fly_speed, wish_y * fly_speed, vz);
+            const blend: f32 = clamp(dt * 12.0, 0.0, 1.0);
+            self.player.linear_velocity = self.player.linear_velocity +
+                (target_v - self.player.linear_velocity) * splat(blend);
+            try phys.characterUpdate(&amp;self.phys_world, &amp;self.player, dt, vec(0.0, 0.0, 0.0), self.scratch.allocator());
+        } else {
+            const base_speed: f32 = if (input.crouch_held)
+                2.8
+            else if (input.sprint_held)
+                8.8
+            else
+                5.4;
+
+            var vx: f32 = self.player.linear_velocity[0];
+            var vy: f32 = self.player.linear_velocity[1];
+            var vz: f32 = self.player.linear_velocity[2];
+
+            // Surface-aware horizontal acceleration (ice glides smoothly, stone snaps crisply).
+            const surf_grip: f32 = if (was_grounded) clamp(self.player.ground_friction * 16.0, 1.8, 18.0) else 3.5;
+            const accel_blend: f32 = clamp(dt * surf_grip, 0.0, 1.0);
+            vx += (wish_x * base_speed - vx) * accel_blend;
+            vy += (wish_y * base_speed - vy) * accel_blend;
+
+            if (self.in_water) {
+                // Volume-weighted fluid buoyancy + drag + swim thrust.
+                const buoyancy_accel: f32 = -gravity_z * 1.18 * self.submersion_fraction;
+                vz += (gravity_z + buoyancy_accel) * dt;
+                if (input.jump_held) {
+                    vz += 14.0 * dt;
+                } else if (input.crouch_held) {
+                    vz -= 12.0 * dt;
+                }
+                const water_drag: f32 = clamp(1.0 - dt * 3.8, 0.2, 1.0);
+                vx *= water_drag;
+                vy *= water_drag;
+                vz = clamp(vz * water_drag, -8.0, 6.5);
+            } else {
+                if (was_grounded and vz &lt; 0.0) {
+                    // Support bouncy voxel surfaces when landing fast.
+                    if (self.player.ground_restitution &gt; 0.15 and vz &lt; -4.0) {
+                        vz = -vz * self.player.ground_restitution;
+                    } else {
+                        vz = 0.0;
+                    }
+                }
+                if (was_grounded and (input.jump_pressed or input.jump_held)) {
+                    vz = 9.6; // ~1.92 m jump apex under -24 m/s^2 gravity
+                } else {
+                    vz += gravity_z * dt;
+                }
+            }
+
+            // Crouch ledge-guard: when grounded and crouching, cancel horizontal step off drops.
+            if (was_grounded and input.crouch_held and (vx != 0.0 or vy != 0.0)) {
+                const probe_x: Vec = self.player.position + vec(vx * dt * 2.5, 0.0, 0.0);
+                const probe_y: Vec = self.player.position + vec(0.0, vy * dt * 2.5, 0.0);
+                const ok_x: bool = try phys.characterHasGroundAt(
+                    &amp;self.phys_world,
+                    &amp;self.player,
+                    probe_x,
+                    0.45,
+                    self.scratch.allocator(),
+                );
+                const ok_y: bool = try phys.characterHasGroundAt(
+                    &amp;self.phys_world,
+                    &amp;self.player,
+                    probe_y,
+                    0.45,
+                    self.scratch.allocator(),
+                );
+                if (!ok_x) {
+                    vx = 0.0;
+                }
+                if (!ok_y) {
+                    vy = 0.0;
+                }
+            }
+
+            self.player.linear_velocity = vec(vx, vy, vz);
+            const ext: phys.ExtendedUpdateSettings = .{
+                .stick_to_floor_step_down = vec(0.0, 0.0, -player_step_height),
+                .walk_stairs_step_up = vec(0.0, 0.0, player_step_height),
+                .walk_stairs_step_down_extra = vec(0.0, 0.0, -0.05),
+            };
+            try phys.characterExtendedUpdate(
+                &amp;self.phys_world,
+                &amp;self.player,
+                dt,
+                self.phys_world.gravity,
+                ext,
+                self.scratch.allocator(),
+            );
+
+            // Detect instantaneous stair step-up and feed `EyeSpring` so the camera glides smoothly.
+            const step_dz: f32 = self.player.position[2] - prev_z;
+            if (was_grounded and self.player.ground_state == .on_ground and step_dz &gt; 0.12) {
+                self.eye_spring.impulse(step_dz);
+            }
+        }
+
+        self.eye_spring.update(dt);
+        try phys.step(&amp;self.phys_world, dt);
+        _ = self.maybeRebaseOrigin();
+    }
+
+    /// Cast a 3D DDA ray from the player's camera eye along `lookForward()` via `zimrphysics`.
+    pub fn pickTargetBlock(
+        self: *VoxelPhysicsWorld,
+        world: *const world_sim.ServerWorld,
+        max_reach: f32,
+    ) ?BlockRayTarget {
+        self.bindQueryPointers(world);
+        const eye: Vec3 = self.eyePositionLocal();
+        const dir3: Vec3 = self.lookForward();
+        const origin: Vec = vec(eye[0], eye[1], eye[2]);
+        const dir: Vec = vec(dir3[0], dir3[1], dir3[2]);
+
+        const hit: phys.RayHit = phys.castRayClosest(
+            &amp;self.phys_world,
+            origin,
+            dir,
+            max_reach,
+            .{},
+        ) orelse return null;
+
+        // Nudge 1 mm inside the hit face to identify the exact struck integer block, and 1 mm
+        // outside along the hit normal to identify the adjacent placement cell.
+        const inward: Vec = hit.point - hit.normal * splat(0.002);
+        const outward: Vec = hit.point + hit.normal * splat(0.002);
+        const hit_block: [3]i32 = .{
+            floori(i32, inward[0]) + self.floating_origin[0],
+            floori(i32, inward[1]) + self.floating_origin[1],
+            floori(i32, inward[2]) + self.floating_origin[2],
+        };
+        const place_block: [3]i32 = .{
+            floori(i32, outward[0]) + self.floating_origin[0],
+            floori(i32, outward[1]) + self.floating_origin[1],
+            floori(i32, outward[2]) + self.floating_origin[2],
+        };
+        const norm_i: [3]i32 = .{
+            place_block[0] - hit_block[0],
+            place_block[1] - hit_block[1],
+            place_block[2] - hit_block[2],
+        };
+        return .{
+            .hit_block = hit_block,
+            .place_block = place_block,
+            .normal = norm_i,
+            .distance = hit.distance,
+        };
+    }
+
+    /// True if placing a solid block at `(wx, wy, wz)` would overlap the player's capsule AABB.
+    pub fn blockOverlapsPlayer(
+        self: *const VoxelPhysicsWorld,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+    ) bool {
+        const lx: f32 = _f32(wx - self.floating_origin[0]);
+        const ly: f32 = _f32(wy - self.floating_origin[1]);
+        const lz: f32 = _f32(wz - self.floating_origin[2]);
+        const p: Vec = self.player.position;
+        const half_h: f32 = player_stand_half_height + player_radius;
+        const ox: bool = (p[0] + player_radius &gt; lx) and (p[0] - player_radius &lt; lx + 1.0);
+        const oy: bool = (p[1] + player_radius &gt; ly) and (p[1] - player_radius &lt; ly + 1.0);
+        const oz: bool = (p[2] + half_h &gt; lz) and (p[2] - half_h &lt; lz + 1.0);
+        return ox and oy and oz;
+    }
+};</code></pre>
+</details>
+
+<h3 id="c3-measured-gate">5.3 Measured Stage C3 Verification</h3>
+
+<p>Every piece of Stages C0&ndash;C3 compiles and runs cleanly across native Linux, headless Vulkan (lavapipe under validation layers), zero-C headless server, and WebGPU/WASM release:</p>
+
+<table>
+<tr><th>Check</th><th>Measured Result</th></tr>
+<tr><td><code>test-zimrphysics</code> &amp; <code>test-robot_physics</code></td><td><b>36/36</b> + <b>44/44</b> passed (seam clamping, stair step-up, <code>removeShape</code> churn, <code>rebaseOrigin</code>, 3D DDA)</td></tr>
+<tr><td><code>test-cubyz</code></td><td><b>18/18</b> passed (voxel storage, 14 rotations, terrain, meshing AO/BFS light, <code>cubyz_compute</code> culling, physics landing)</td></tr>
+<tr><td><code>cubyz-headless</code> (lavapipe + Vulkan validation)</td><td><b>60/60 frames</b>, <b>0 errors, 0 warnings</b>; <b>115,351 faces</b> across <b>49 chunks</b> via <code>gpu-compute</code> indirect culling in 9 MiB arena</td></tr>
+<tr><td><code>cubyz -Dplatform=web -Dmode=release</code></td><td><b>396/396 steps</b>; <code>cubyz.wasm</code> = <b>2.0 MiB</b> (all 3D shaders + compute WGSL validated)</td></tr>
+<tr><td><code>cubyz -Dplatform=linux</code> &amp; <code>cubyz-server</code></td><td><b>255/255 steps</b>; <code>ldd cubyz-server</code> &rarr; <code>not a dynamic executable</code> (0 C deps)</td></tr>
+<tr><td>Code hygiene (<code>examples/cubyz/</code>)</td><td><b>0</b> <code>.module_var</code> globals, <b>0</b> <code>lint:off</code> suppressions across the entire port</td></tr>
+</table>
+
+<h2 id="reference">6. API Reference</h2>
+
+<!--doc-folds:ref examples/cubyz/voxel.zig examples/cubyz/items.zig examples/cubyz/terrain.zig examples/cubyz/world_sim.zig examples/cubyz/net_protocol.zig examples/cubyz/meshing.zig examples/cubyz/cubyz_compute.zig examples/cubyz/renderer.zig examples/cubyz/physics.zig examples/cubyz/game_ui.zig examples/cubyz/cubyz.zig-->
 <p><strong><code>examples/cubyz/voxel.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -3755,6 +5286,64 @@ pub fn renderUiFrame(
 <tr><td><code>handleServerGameplayFrame</code></td><td>Server-side dispatch for an authenticated client packet.</td></tr>
 </table>
 
+<p><strong><code>examples/cubyz/meshing.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>BlockTextureLayer</code></td><td>Canonical texture-array layer indices shared between <code>meshing.zig</code> and <code>renderer.zig</code>.</td></tr>
+<tr><td><code>FaceTintKind</code></td><td>Tint channel flag packed into bits 30..31 of <code>FaceData.word0</code>.</td></tr>
+<tr><td><code>FaceData</code></td><td>Compact 8-byte (2 x u32) quad descriptor pulled directly by <code>chunk_opaque_vs.zig</code> from the GPU face storage arena (18x smaller than uncompressed 4-vertex meshes).</td></tr>
+<tr><td><code>PackedLight</code></td><td>Packed 16-bit voxel lighting sample for one cell in a 32x32x32 chunk.</td></tr>
+<tr><td><code>NeighborChunks</code></td><td>Six optional neighbor chunks bordering a target chunk (<code>+Z,-Z,+X,-X,+Y,-Y</code>).</td></tr>
+<tr><td><code>ChunkLightGrid</code></td><td>32x32x32 lighting field solved explicitly for one chunk (zero module globals).</td></tr>
+<tr><td><code>FaceAppearance</code></td><td>Texture layer + biome tint chosen for a given <code>(block_type, face_direction)</code> pair.</td></tr>
+<tr><td><code>appearanceForBlockFace</code></td><td>Map one registered built-in block + face normal to its procedural texture-array layer and tint.</td></tr>
+<tr><td><code>MeshBounds</code></td><td>Pure, copy-in/copy-out chunk mesher.</td></tr>
+<tr><td><code>meshChunkPure</code></td><td>—</td></tr>
+<tr><td><code>ChunkMeshEntry</code></td><td>CPU-side cached mesh for one chunk, ready to upload to the GPU face arena in <code>renderer.zig</code>.</td></tr>
+<tr><td><code>MeshStorage</code></td><td>Explicit, zero-global owner of all CPU chunk meshes and reusable lighting/BFS scratch buffers.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/cubyz_compute.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>max_chunk_slots</code></td><td>Maximum resident render chunk slots handled in one indirect cull dispatch.</td></tr>
+<tr><td><code>config</code></td><td>—</td></tr>
+<tr><td><code>Buffers</code></td><td>Strictly 4 storage buffers (well inside WebGPU's guaranteed 8-buffer per-stage limit).</td></tr>
+<tr><td><code>Params</code></td><td>112-byte uniform block (7 x 16 bytes, scalar fields only for strict WGSL std140 layout).</td></tr>
+<tr><td><code>g</code></td><td>—</td></tr>
+<tr><td><code>buildChunkIndirectDraws</code></td><td>Evaluate visibility for one chunk slot and emit its 16-byte <code>DrawIndirectArgs</code>.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/renderer.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>default_face_arena_capacity</code></td><td>Default GPU face arena capacity: 1,125,000 faces * 8 bytes = 9,000,000 bytes (~8.58 MiB).</td></tr>
+<tr><td><code>ArenaSpan</code></td><td>Free interval inside <code>GpuFaceArena</code> measured in 8-byte <code>FaceData</code> elements.</td></tr>
+<tr><td><code>GpuFaceArena</code></td><td>Free-list GPU suballocator over a single <code>STORAGE | COPY_DST</code> face buffer.</td></tr>
+<tr><td><code>BlockTextureArray</code></td><td>Procedural 20-layer 16x16 RGBA8 pixel-art block texture array uploaded once to GPU.</td></tr>
+<tr><td><code>AtmospherePalette</code></td><td>Smooth day/sunset/night atmosphere palette shared by <code>sky_dome</code> and <code>chunk_opaque</code> fog.</td></tr>
+<tr><td><code>evaluateAtmosphere</code></td><td>—</td></tr>
+<tr><td><code>extractFrustumPlanes</code></td><td>Extract the 6 normalized inward-facing frustum planes from a column-major WebGPU/Vulkan <code>[0, 1]</code> <code>view_proj</code> matrix (<code>dot(n, p) + d &gt;= 0</code> means inside the frustum).</td></tr>
+<tr><td><code>RenderStats</code></td><td>Render statistics returned to <code>game_ui.zig</code>'s F3 debug overlay each frame.</td></tr>
+<tr><td><code>WorldRenderer</code></td><td>Top-level zero-global 3D voxel world renderer owned by <code>ClientApp.AppState</code>.</td></tr>
+</table>
+
+<p><strong><code>examples/cubyz/physics.zig</code></strong></p>
+<table>
+<tr><th>declaration</th><th>what it is</th></tr>
+<tr><td><code>player_radius</code></td><td>Player physical dimensions matching Cubyz's Z-up voxel scale (1.80 m tall, 0.60 m wide).</td></tr>
+<tr><td><code>player_stand_half_height</code></td><td>—</td></tr>
+<tr><td><code>player_eye_offset_z</code></td><td>—</td></tr>
+<tr><td><code>player_crouch_eye_drop</code></td><td>—</td></tr>
+<tr><td><code>player_step_height</code></td><td>—</td></tr>
+<tr><td><code>gravity_z</code></td><td>—</td></tr>
+<tr><td><code>floating_origin_threshold</code></td><td>—</td></tr>
+<tr><td><code>PlayerInput</code></td><td>Per-frame player movement &amp; look intent fed from input (keyboard/mouse/gamepad or tests).</td></tr>
+<tr><td><code>BlockRayTarget</code></td><td>Result of a 3D DDA block raycast from the player's eye through <code>zimrphysics.castRayClosest</code>.</td></tr>
+<tr><td><code>EyeSpring</code></td><td>Critically damped vertical spring smoothing camera eye elevation over voxel stair steps.</td></tr>
+<tr><td><code>VoxelPhysicsWorld</code></td><td>Complete, zero-global 3D voxel physics + FPS player simulation rooted on <code>zimrphysics</code>.</td></tr>
+</table>
+
 <p><strong><code>examples/cubyz/game_ui.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
@@ -3771,7 +5360,7 @@ pub fn renderUiFrame(
 <tr><td><code>ChatLine</code></td><td>One chat log entry stored inline in <code>UiState</code>.</td></tr>
 <tr><td><code>LiveToast</code></td><td>One fading toast stored inline in <code>UiState</code>.</td></tr>
 <tr><td><code>UiAction</code></td><td>High-level action returned from <code>renderUiFrame</code> to <code>cubyz.zig</code> (avoids any import cycle).</td></tr>
-<tr><td><code>LiveWorldView</code></td><td>Read-only world &amp; GPU telemetry passed into <code>renderUiFrame</code> each frame.</td></tr>
+<tr><td><code>LiveWorldView</code></td><td>Read-only world, 3D renderer, physics, and GPU telemetry passed into <code>renderUiFrame</code> each frame.</td></tr>
 <tr><td><code>UiSkinAtlas</code></td><td>Procedural 256x64 pixel-art 9-slice UI atlas uploaded once to GPU (<code>1</code> texture slot).</td></tr>
 <tr><td><code>UiState</code></td><td>Explicit, zero-global UI state owned by <code>AppState</code> in <code>cubyz.zig</code>.</td></tr>
 <tr><td><code>ItemVisual</code></td><td>Visual swatch color + short code for each built-in item so inventory slots read cleanly before C4 3D icons.</td></tr>
@@ -3796,6 +5385,7 @@ pub fn renderUiFrame(
 <tr><td><code>net_protocol</code></td><td>—</td></tr>
 <tr><td><code>meshing</code></td><td>—</td></tr>
 <tr><td><code>physics</code></td><td>—</td></tr>
+<tr><td><code>cubyz_compute</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Explicit configuration for a headless Cubyz world or server run.</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting registries.</td></tr>
 <tr><td><code>ServerSession</code></td><td>Top-level owner of a running Cubyz world, its backing <code>VirtualFs</code>, and its assets.</td></tr>
