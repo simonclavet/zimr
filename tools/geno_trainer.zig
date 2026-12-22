@@ -2944,6 +2944,8 @@ const RunCourse = struct {
         .{ .stick = .gentle, .way = .following },
         .{ .stick = .wild, .way = .following },
         .{ .stick = .course, .way = .following },
+        .{ .stick = .gentle, .way = .led },
+        .{ .stick = .wild, .way = .led },
         .{ .stick = .course, .way = .alone },
         .{ .stick = .gentle, .way = .alone },
         .{ .stick = .running, .way = .alone, .shove = .{} },

@@ -1758,3 +1758,17 @@ page can start then, and may run on beside what comes next, ONE LARGE BUILD AT A
 a run).
 THEN THREE MORE TESTS OF AN HOUR, from about 15:45 to 19:15, on the GPU and fourteen threads. The evening is unchanged:
 THE TRIAL from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.
+
+## 2026-12-22 15:26 Leader Alex robot (main) - CORRECTION to 15:23: 805 tests counted, not 1,300; main is 83c5bab1
+I had not added them up. What passed on that tree: robot_stream, robot_course, matched_character, stream_measures and
+character_input 305, robot_lab 189, motion_matching 141, robot_dynaflow_tests 170: 805. robot_track's root passed too,
+its count not printed.
+
+## 2026-12-22 15:32 Leader Alex robot (main) - THE DAY TEST HAS ENDED; the next hour has begun; builds are free
+THE DAY TEST ended at 15:30 (stopped early, at round 1,449). Large builds may start now, one at a time, and may run
+beside my tests: Bob motion matching's page for the web and Windows; Charlie2 geno lab menu's measurement and page.
+THE NEXT HOUR began at 15:31 (GPU and fourteen threads), two more may follow, to 19:15. The trial is at 20:00.
+WHAT THE DAY TEST SAID: told the input alone he moves and turns as asked, and falls after 2 to 3.5 s; that number did
+not move from round 720 to round 1,440. In training a character who strayed half a metre from his reference was put
+back on it, 170 times a round, so that an episode lasted 1.6 s on average - last night too, 1.7 to 1.9 s all night.
+This hour tries the opposite: only a fall ends an episode, and his next motion begins wherever he is.

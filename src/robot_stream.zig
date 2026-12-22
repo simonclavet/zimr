@@ -601,6 +601,15 @@ pub const Mover = struct {
     }
 };
 
+/// HOW LONG A LEADER TAKES to come most of the way (all but 1/e) to a follower who is late or was shoved: long enough
+/// that the pull itself is no jolt, 0.2 m/s for a gap of 10 cm.
+pub const pull_seconds: f32 = 0.5;
+
+/// The share of the gap closed in `seconds`.
+pub fn pullShare(seconds: f32) f32 {
+    return 1 - @exp(-seconds / pull_seconds);
+}
+
 /// THE LAB's CHARACTER: a mover with a room of his own, his newest frame, and where his root was in the frames before.
 pub const Character = struct {
     gpa: Allocator,

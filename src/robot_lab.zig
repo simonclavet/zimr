@@ -14964,14 +14964,6 @@ pub const ChunkShow = struct {
 
         /// The character's own moment in the slot, between two decisions.
         pub const now_frame: u32 = 1;
-        /// How long the leader takes to come most of the way (all but 1/e) to a follower that is late or was shoved:
-        /// long enough that the pull itself is no jolt, 0.2 m/s for a gap of 10 cm.
-        pub const pull_seconds: f32 = 0.5;
-
-        /// The share of the gap closed in one frame of `frame_time` seconds.
-        fn pullShare(frame_time: f32) f32 {
-            return 1 - @exp(-frame_time / pull_seconds);
-        }
     };
 
     /// WHAT A USER ASKS OF A CHARACTER THAT OBEYS (`Episodes.ordered`; `ChunkShow.wish`), set whenever it changes.
@@ -15239,7 +15231,7 @@ pub const ChunkShow = struct {
             if (show.is_rising) {
                 following.leader.pull(following.leader.context, body_root, 0, 1);
             } else {
-                const share: f32 = Following.pullShare(slot.frame_time);
+                const share: f32 = robot_stream.pullShare(slot.frame_time);
                 following.leader.pull(following.leader.context, body_root, frames_ago, share);
             }
             following.leader.step(following.leader.context, slot.targets[frame * slot.nq ..][0..slot.nq]);

@@ -6157,7 +6157,7 @@ test "robot_dynaflow_trainer: a policy told the input - its file says how it rea
     }
 }
 
-test "robot_course: a policy is read the same on one thread and on four, following and alone (v10's section 7)" {
+test "robot_course: a policy is read the same on one thread and on four, whoever leads (v10's section 7)" {
     // Four pieces of the dance, two seconds each, as minutes a player asked: what he asked is a wild stick's. A policy
     // nobody trained falls in them, so each way reads falls, and each character is watched to his fall or the end.
     var arena_state: ArenaAllocator = .init(testing_allocator);
@@ -6221,7 +6221,8 @@ test "robot_course: a policy is read the same on one thread and on four, followi
     defer threaded.deinit();
     const gpa: Allocator = testing_allocator;
     const four: robot_course.Threads = .{ .count = 4, .io = threaded.io() };
-    for ([_]robot_course.Way{ .following, .alone }) |way| {
+    var readings: std.EnumArray(robot_course.Way, robot_course.Reading) = .initUndefined();
+    for (std.enums.values(robot_course.Way)) |way| {
         const by_one: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, .{});
         const by_four: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, null, four);
         try expectEqualDeep(by_one, by_four);
@@ -6232,5 +6233,8 @@ test "robot_course: a policy is read the same on one thread and on four, followi
         const shove: robot_course.Shove = .{ .at_seconds = 0.1, .up_again_seconds = 0.1 };
         const shoved: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, way, shove, four);
         try expect(shoved.seconds_watched != by_one.seconds_watched);
+        readings.set(way, by_one);
     }
+    // A leader who waits for him is nearer than one who goes on.
+    try expect(readings.get(.led).root_apart.median() < 0.8 * readings.get(.following).root_apart.median());
 }

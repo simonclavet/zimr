@@ -304,8 +304,17 @@ pub const Judged = struct {
     alone: learner.ActorSettings,
 };
 
-/// Whether he follows motion matching or is asked and does it alone.
-pub const Way = enum { following, alone };
+/// WHO LEADS: motion matching, which goes on without him; the same, waiting for him as the lab's leader does; or
+/// nobody - he is asked, and does it alone.
+pub const Way = enum {
+    following,
+    led,
+    alone,
+
+    fn hasLeader(way: Way) bool {
+        return way != .alone;
+    }
+};
 
 /// A SHOVE to every character at once, `at_seconds` into the minute: `speed` of it added to all of him, one way after
 /// another round the circle from `way_rad`. He may be down for `up_again_seconds` after it.
@@ -524,6 +533,7 @@ pub const Reading = struct {
         const stayed_up: u32 = reading.characters - reading.fell;
         const how: []const u8 = switch (way) {
             .following => "following motion matching behind",
+            .led => "led by motion matching, which waits for him, behind",
             .alone => "alone, asked",
         };
         try writer.print("{s} {s}: {d} of {d} never fell in {d:.0} s, a fall every {d:.1} s", .{
@@ -537,7 +547,7 @@ pub const Reading = struct {
         if (reading.bent > 0) {
             try writer.print(" ({d} of them stayed bent over, on their feet)", .{reading.bent});
         }
-        if (way == .following) {
+        if (way.hasLeader()) {
             try writer.print("; {d:.1} cm off its poses, {d:.1} cm from its place (medians)", .{
                 100 * reading.bodies_apart.median(),
                 100 * reading.root_apart.median(),
@@ -733,7 +743,7 @@ const Seat = struct {
                 // The minute's end, his fall - or, alone, a body whose numbers broke.
                 const is_lost: bool = fleet.ends[0] != .clip_end;
                 reading.fell += @intFromBool(is_lost);
-                if (way == .following) {
+                if (way.hasLeader()) {
                     reading.seconds_watched += seconds;
                     reading.up_at_the_end += @intFromBool(!is_lost);
                     reading.strayed += @intFromBool(is_lost and seat.straying.hadStrayed());
@@ -748,7 +758,7 @@ const Seat = struct {
             track.stateOf(fleet.m, &fleet.data[0], &seat.own);
             const own: BodyMoment = .of(seat.own, fleet, seat.head);
             const matched: BodyMoment = .of(seat.matched.state, fleet, seat.head);
-            if (way == .following) {
+            if (way.hasLeader()) {
                 reading.seconds_watched += seconds;
                 const quality: track.QualityStep = fleet.quality[0];
                 reading.root_apart.see(quality.root_distance);
@@ -763,6 +773,13 @@ const Seat = struct {
                 const root: usize = fleet.root;
                 const from_his_place: Vec = seat.own.positions[root] - seat.matched.state.positions[root];
                 seat.straying.see(length3(vec(from_his_place[0], from_his_place[1], 0)));
+                if (way == .led) {
+                    // His place alone: a minute played beforehand could not turn back to the way asked.
+                    const share: f32 = robot_stream.pullShare(seconds);
+                    const placement: *rbt.ReferencePlacement = &fleet.placements[0];
+                    placement.offset_x += share * from_his_place[0];
+                    placement.offset_y += share * from_his_place[1];
+                }
                 continue;
             }
             const last_frame: u32 = @intCast(clip.frame_count - 1);
@@ -845,7 +862,7 @@ pub fn judge(
         errdefer judging.deinit();
         const fleet: *track.Fleet = judging.fleet;
         var settings: learner.ActorSettings = switch (way) {
-            .following => judged.following,
+            .following, .led => judged.following,
             .alone => judged.alone,
         };
         // What is asked is read where the motion that answers it stands, as in training; and each draws his own noise.
