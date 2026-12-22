@@ -597,13 +597,14 @@ maps come next, Geno's character once his pages feel slow.
      inventory, made by searches, had missed four sets. The two sounds, in the tests of codecs, sound and the features
      (the files now in assets/audio/), tools/vorbis_reference's nine streams and the four compiled shaders of
      src/spv2wgsl.zig's tests are read through rows, DONE Dec 22. Left: motion matching's four test fixtures (Bob's
-     file), and the robot family's 72 `@embedFile`s of 16 fixtures (D10: the leader's files, at its time). goban's
+     file), and the robot family's 73 `@embedFile`s of 16 fixtures (D10: the leader's files, at its time). goban's
      1,817 problems, embedded 3,761 times in the index their converter generates, stay as they are for now (S6-c).
   4. The two fonts and the two sounds every page can embed, through modules of their rows (S6-a). DONE Dec 21.
   5. The completeness notes made failures; `build.zig.zon`'s `paths` and the readme. DONE Dec 21.
-  EXIT: no asset twice in the tree, none read around the table; every page builds. PROPOSED, for Simon (Dec 22): the
-  second held by a check, not by a search - an `@embedFile` of a data file by its path fails, but for exceptions named
-  where they are.
+  EXIT: no asset twice in the tree, none read around the table; every page builds. The second is held by a check, not
+  by a search (S6-d): the lint rule `embed-by-path`, in tools/zimrlint.zig, fails an `@embedFile` of a data file's path,
+  but for exceptions named where they are. The two families of fixtures left to step 3 are named in the rule itself,
+  `fixtures_awaiting_rows`: a folder leaves that list in the commit that gives its files rows.
 * **S7 LATER**, each only on a measured need: the UI font's atlas (19 ms, on nearly every page), a run-time folder for
   the served launcher (J), Geno's model fixture as a kind (robot_geno holds it byte-equal like the clips), the motion
   matching plan's starter set (its D3) as ordinary `take` rows.
@@ -697,6 +698,14 @@ configure time; the corpus beside its table (`assets/asset_corpus.txt`, D7); `Pr
   which of them stay comes first. Not taken: a folder row, `Folder` gaining a look-up by name for the index to use (b);
   one SGF collection a book, as the books came, each a `files` row - 5,495 files become about ten, and the converter
   changes (c), the one to look at if they are ever touched.
+* **S6-d (Dec 22): the linter holds S6's exit** - "Yes do it", to a lint rule that fails a build when a data file is
+  embedded by its path. `embed-by-path` judges the NAME: a folder in it, or an extension, makes it a path; what the
+  build gives a module has neither (`cube_fs_wgsl`, `roboto_mono_ttf`); source text (`.zig`, `.wgsl`, `.html`) is the
+  program, not something it reads. Exceptions: goban's generated index, by a directive that its converter writes in it
+  (S6-c), and the fixtures of the robot family and of motion matching until step 3 reaches them. Rejected: asking the
+  disk whether the name is a file beside the source. It gives the same answer on today's tree, but a source linted
+  before its data file came would keep its stamp of "clean", and a data file that build.zig hands over under its own
+  name (`addAnonymousImport("scene.glb", ...)`) would pass, around the table all the same.
 
 ## 8. Risks
 

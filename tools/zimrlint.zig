@@ -39,11 +39,12 @@
 //!                   no-qualified-std,
 //!                   import-at-top, import-at-root, file-as-struct, line-length, ascii-test-names,
 //!                   named-struct-init, screaming-const, canonical-alias,
-//!                   redundant-import, duplicate-case, unused-global
+//!                   redundant-import, duplicate-case, unused-global,
+//!                   prefer-decl-literal, constructor-in-view
 //!     math -> zm  : no-qualified-zm, reserved-math-names, std-math, clamp-pattern,
 //!                   prefer-vec, array-mult, int-from-float, float-from-int,
 //!                   as-round, redundant-cast, std-debug-assert, custom-degrad,
-//!                   turn-in-radian-call, prefer-splat
+//!                   turn-in-radian-call, prefer-splat, as-cast, renamed-zm
 //!     errors      : catch-suppression, no-catch-return, useless-error-return,
 //!                   prefer-assert-unreachable
 //!     bugs        : returned-stack-reference, whole-init-first, state-uninit,
@@ -52,6 +53,8 @@
 //!     shaders     : shader-inline-fn, shader-missing-entry, shader-no-atan,
 //!                   shader-safe, sampler-in-branch, sampler-in-helper
 //!     gpu safety  : raw-pass-state-bind
+//!     platform    : arch-check, browser-call, own-clock, process-exit
+//!     assets      : embed-by-path
 //!     meta        : parse-error (file didn't parse -> AST rules skipped for it),
 //!                   unknown-lint-tag (a `lint:off` naming no rule),
 //!                   zig-fmt (the file is not laid out as `zig fmt` lays it out)
@@ -1887,6 +1890,27 @@ const rule_notes = [_]RuleNote{
         \\
         \\Fix: return an error or an outcome. The entry point's own exit opts out with
         \\`// lint:off process-exit: <why>`.
+        ,
+    },
+    .{
+        .tag = "embed-by-path",
+        .title = "embed-by-path - a data file is read through the asset table, not embedded by its path",
+        .body =
+        \\Every file a program or a test reads is a row of the asset table
+        \\(assets/assets.zon): one name, one place that says where the file is and what
+        \\it is made from. `@embedFile` of a path reaches only the files inside the
+        \\program's own folder, so a file that two programs read was copied into both:
+        \\on Dec 21 the tree held 11 such sets, 7.7 MB of copies.
+        \\
+        \\Fix: a row for the file in assets/assets.zon (`.files`, for a file read as it
+        \\is), the row's name in the program's `.assets` in build.zig - a test reads any
+        \\row without that - and in the code `@import("assets").<row>.bytes()`.
+        \\
+        \\What is judged is the name: a folder in it, or an extension. A name the build
+        \\gives a module has neither (`cube_fs_wgsl`), and source text - `.zig`, `.wgsl`,
+        \\`.html` - is the program, not something it reads. An exception opts out with
+        \\`// lint:off embed-by-path: <why>`; a generated list of files, whole, with
+        \\`//! lint:off embed-by-path: <why>`.
         ,
     },
 };
@@ -4404,6 +4428,68 @@ fn checkProcessExit(
     );
 }
 
+/// The folders of fixtures still embedded by their path, until their tests read rows of the asset table
+/// (src/notes/asset_pipeline_plan.md, S6): nothing in them is reported. A folder leaves this list in the commit that
+/// gives its files rows.
+const fixtures_awaiting_rows = [_][]const u8{ "fixtures/robot/", "fixtures/motion_matching/" };
+
+/// Whether `name`, a string in an `@embedFile`, names a data file by its path: a folder in it, or an extension. A name
+/// the build gives has neither (`cube_fs_wgsl`), and source text is the program, not something it reads.
+fn namesDataFile(name: []const u8) bool {
+    const source_extensions = [_][]const u8{ ".zig", ".wgsl", ".html" };
+    for (source_extensions) |extension| {
+        if (endsWith(u8, name, extension)) {
+            return false;
+        }
+    }
+    for (fixtures_awaiting_rows) |folder| {
+        if (indexOf(u8, name, folder) != null) {
+            return false;
+        }
+    }
+    return indexOfScalar(u8, name, '/') != null or indexOfScalar(u8, name, '.') != null;
+}
+
+/// `embed-by-path` - a data file embedded by its path, around the asset table. Every string of the call is judged, so
+/// that a path put together (`"clips/" ++ name`) is seen too; a call is reported once.
+fn checkEmbedByPath(
+    ctx: Ctx,
+    node: Index,
+    tag: Ast.Node.Tag,
+) !void {
+    const is_builtin_call: bool = tag == .builtin_call_two or tag == .builtin_call_two_comma or
+        tag == .builtin_call or tag == .builtin_call_comma;
+    if (!is_builtin_call) {
+        return;
+    }
+    const ast: *const Ast = ctx.ast;
+    const builtin_token: u32 = ast.nodeMainToken(node);
+    if (!eql(u8, ast.tokenSlice(builtin_token), "@embedFile")) {
+        return;
+    }
+    const closing_token: u32 = ast.lastToken(node);
+    var token: u32 = builtin_token + 1;
+    while (token < closing_token) : (token += 1) {
+        if (ast.tokenTag(token) != .string_literal) {
+            continue;
+        }
+        const quoted: []const u8 = ast.tokenSlice(token);
+        if (!namesDataFile(quoted[1 .. quoted.len - 1])) {
+            continue;
+        }
+        try ctx.emitAt(
+            token,
+            "embed-by-path",
+            0,
+            "{s} is embedded by its path, around the asset table: give the file a row in assets/assets.zon, " ++
+                "name the row in the program's .assets (build.zig), and read `@import(\"assets\").<row>.bytes()`; " ++
+                "an exception opts out with `// lint:off embed-by-path: <why>`",
+            .{quoted},
+        );
+        return;
+    }
+}
+
 /// `debug-print` - bans `std.debug.print` in engine code (`src/`).
 ///
 /// std.debug.print bypasses `std_options` and writes to the raw stderr
@@ -5946,6 +6032,7 @@ fn walkNode(
     try checkBrowserCall(ctx, node, tag);
     try checkOwnClock(ctx, node, tag);
     try checkProcessExit(ctx, node, tag);
+    try checkEmbedByPath(ctx, node, tag);
     try checkStdTimer(ctx, node, tag);
     try checkNoQualifiedZm(ctx, node, tag);
     try checkNoQualifiedStd(ctx, node, tag);
@@ -12169,6 +12256,73 @@ test "own-clock: a system clock outside the platform layer fires; inside it, it 
 test "process-exit: std.process.exit fires; returning an error does not" {
     try expectFires("fn f() void {\n    @import(\"std\").process.exit(1);\n}\n", "process-exit");
     try expectClean("fn f() !void {\n    return error.Failed;\n}\n", "process-exit");
+}
+
+test "embed-by-path: a data file's path fires, wherever the call stands" {
+    try expectFires("const walk = @embedFile(\"clips/walk.bin\");\n", "embed-by-path");
+    try expectFires("const beep = @embedFile(\"beep.ogg\");\n", "embed-by-path");
+    try expectFires("const licence = @embedFile(\"../LICENSE\");\n", "embed-by-path");
+    try expectFires("const sine = @embedFile(\"tests/fixtures/sound/sine.wav\");\n", "embed-by-path");
+    // A path put together from a name: its folder tells, or its extension.
+    try expectFires(
+        "fn clip(comptime name: []const u8) []const u8 {\n    return @embedFile(\"clips/\" ++ name);\n}\n",
+        "embed-by-path",
+    );
+    try expectFires(
+        "fn clip(comptime name: []const u8) []const u8 {\n    return @embedFile(name ++ \".bin\");\n}\n",
+        "embed-by-path",
+    );
+    // In a condition, in the tuple a loop runs over, and in a list of structs.
+    try expectFires(
+        "fn isLong() bool {\n    if (@embedFile(\"clips/walk.bin\").len > 9) {\n        return true;\n    }\n" ++
+            "    return false;\n}\n",
+        "embed-by-path",
+    );
+    try expectFires(
+        "fn total() usize {\n    var sum: usize = 0;\n    inline for (.{@embedFile(\"clips/walk.bin\")}) |clip| {\n" ++
+            "        sum += clip.len;\n    }\n    return sum;\n}\n",
+        "embed-by-path",
+    );
+    try expectFires(
+        "const clips = [_]Clip{\n    .{ .name = \"walk\", .bytes = @embedFile(\"walk.bin\") },\n};\n",
+        "embed-by-path",
+    );
+}
+
+test "embed-by-path: a name the build gives, source text, and a call only written about do not fire" {
+    try expectClean("const shader = @embedFile(\"cube_fs_wgsl\");\n", "embed-by-path");
+    try expectClean(
+        "fn kernel(comptime name: []const u8) []const u8 {\n    return @embedFile(name ++ \"_wgsl\");\n}\n",
+        "embed-by-path",
+    );
+    try expectClean("const shader = @embedFile(\"cube_fs.wgsl\");\n", "embed-by-path");
+    try expectClean("const own_source = @embedFile(\"lint_fixture.zig\");\n", "embed-by-path");
+    try expectClean("const page = @embedFile(\"pages/index.html\");\n", "embed-by-path");
+    try expectClean("const graph = @import(\"tables/graph.zon\");\n", "embed-by-path");
+    try expectClean(
+        "// @embedFile(\"clips/walk.bin\")\nconst line = \"@embedFile(\\\"clips/walk.bin\\\")\";\n",
+        "embed-by-path",
+    );
+}
+
+test "embed-by-path: an explained exception, for a line or for a file, and the fixtures awaiting rows do not fire" {
+    const embed: []const u8 = "const walk = @embedFile(\"clips/walk.bin\");\n";
+    try expectClean("// lint:off embed-by-path: this program's own file\n" ++ embed, "embed-by-path");
+    try expectClean("//! lint:off embed-by-path: a generated list of files\n" ++ embed, "embed-by-path");
+    try expectClean("const go1 = @embedFile(\"tests/fixtures/robot/go1/go1.xml\");\n", "embed-by-path");
+    try expectClean("const walk = @embedFile(\"tests/fixtures/motion_matching/walk.bvh\");\n", "embed-by-path");
+}
+
+test "embed-by-path reports a call once, at the string that names the file" {
+    var arena: ArenaAllocator = .init(testing_allocator);
+    defer arena.deinit();
+    const source: []const u8 = "const first = @embedFile(\"clips/walk.bin\");\n" ++
+        "const second = @embedFile(\"clips/\" ++ \"run.bin\");\n";
+    const issues: []Issue = try issuesTagged(arena.allocator(), source, "embed-by-path");
+    try expect(issues.len == 2);
+    try expect(issues[0].line == 1 and issues[0].col == 26);
+    try expect(indexOf(u8, issues[0].message, "\"clips/walk.bin\"") != null);
+    try expect(issues[1].line == 2 and issues[1].col == 27);
 }
 
 test "screaming-const: a SCREAMING value fires at file scope, in a namespace and in a function; a type alias does not" {

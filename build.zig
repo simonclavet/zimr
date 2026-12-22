@@ -257,6 +257,7 @@ pub const LintRule = enum {
     browser_call, // reach the browser through the platform contract
     own_clock, // read the platform's clock, not the system's
     process_exit, // only a program's entry point exits
+    embed_by_path, // a data file is read through the asset table, not embedded by its path
 };
 
 /// The rules zimr holds its own sources to: every rule. (`decl_order` joined last, once the tree was in order:
@@ -324,6 +325,7 @@ const zimr_lint_rules = [_]LintRule{
     .browser_call,
     .own_clock,
     .process_exit,
+    .embed_by_path,
     // A decl literal where the declaration names the type - one LOGICAL line, however `zig fmt` splits it; `zig build
     // fix` converts every site.
     .prefer_decl_literal,

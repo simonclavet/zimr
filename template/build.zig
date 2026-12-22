@@ -147,6 +147,7 @@ pub fn build(b: *std.Build) void {
                 .browser_call, // reach the browser through the platform contract
                 .own_clock, // read the platform's clock, not the system's
                 .process_exit, // only a program's entry point exits
+                .embed_by_path, // a data file is read through the asset table, not embedded by its path
                 .prefer_decl_literal, // `.make(...)` when the declaration already names the type
                 .constructor_in_view, // a decl-literal constructor only where its declaration names the type
             },
