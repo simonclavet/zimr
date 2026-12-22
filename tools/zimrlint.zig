@@ -7823,7 +7823,7 @@ fn coverageContext(ast: *const Ast, node: Index) []const u8 {
 /// complete as rules, the walker and the language move.
 fn runCoverage(io: Io, gpa: Allocator, files: []const []const u8) !u8 {
     var out_buffer: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buffer);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buffer);
     const out: *Io.Writer = &out_writer.interface;
     // Outermost unwalked nodes, and the files holding any - the summary, and the exit code.
     var root_count: usize = 0;
@@ -9909,7 +9909,7 @@ fn runReorderDecls(
     dry_run: bool,
 ) !u8 {
     var out_buf: [4096]u8 = undefined;
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     const out: *Io.Writer = &out_writer.interface;
     var any_refused: bool = false;
     for (files) |path| {
@@ -10210,7 +10210,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     if (args.list_rules) {
         var list_buf: [1024]u8 = undefined;
-        var list_writer: Io.File.Writer = Io.File.stdout().writer(io, &list_buf);
+        var list_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &list_buf);
         for (rule_notes) |note| {
             const marker: []const u8 = if (note.work_in_progress) "  (work in progress)" else "";
             try list_writer.interface.print("{s}{s}\n", .{ note.tag, marker });
@@ -10320,12 +10320,10 @@ pub fn main(init: std.process.Init) !u8 {
     defer baseline_buf.deinit();
     const baseline_out: *Io.Writer = &baseline_buf.writer;
     var out_buf: [4096]u8 = undefined;
-    // Violations + fix notes go to STDERR, not out: when lint runs as a
-    // build GATE (a dependency of a compile), Zig's Run step surfaces a failed
-    // child's stderr but swallows its out - so out-only reports vanished
-    // from build logs, leaving just "run exe zimrlint failure". stderr makes
-    // the actual `[rule]` line visible (and nothing consumes lint's out).
-    var out_writer: Io.File.Writer = Io.File.stdout().writer(io, &out_buf);
+    // Findings go to standard output, which the build passes straight through. STREAMING: they join a log where it
+    // stands. A positional writer starts at the file's first byte, and in a log shared with other programs
+    // (`zig build lint > log`) the linter wrote over the lines before its own.
+    var out_writer: Io.File.Writer = Io.File.stdout().writerStreaming(io, &out_buf);
     const out: *Io.Writer = &out_writer.interface;
 
     // First-hit tag tracker - drives the detailed rule-note printing
