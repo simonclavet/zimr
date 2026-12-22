@@ -1121,7 +1121,7 @@ pub const FlowReference = struct {
     log_every_updates: u32 = 500,
     /// THE PHASE's PROGRESS ON THE CONSOLE: a line at most every this many minutes of a network's training - its
     /// update, the minutes into the phase, its loss. A night's queue holds a trainer that says nothing for twenty
-    /// minutes hung and ends it (geno_trainer's `QueueSettings.most_silent_minutes`): a flow trained for hours must
+    /// minutes hung and ends it (geno_trainer's `QueueSettings.most_silent_seconds`): a flow trained for hours must
     /// say where it is well inside that.
     progress_minutes: f32 = 5,
     /// THE FLOW's CHECKPOINTS: while the flow trains, both networks written every this many minutes

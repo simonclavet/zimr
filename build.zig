@@ -7468,6 +7468,19 @@ pub fn build(b: *std.Build) void {
             .{ .tier = .gate },
         );
         layout_step.dependOn(&layout_run.step);
+        // `test-geno_trainer`: the tests in the trainer's own file - the night's queue, watching programs that are no
+        // trainers - in the layout trainer's Debug module, which Zig's own backend compiles in seconds.
+        const trainer_tests: *Compile = b.addTest(.{
+            .name = "geno_trainer",
+            .root_module = layout_trainer_exe.root_module,
+            .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .server },
+        });
+        const trainer_tests_step: *Step = steps.check(
+            "test-geno_trainer",
+            "Tests for tools/geno_trainer.zig ALONE: the night's queue, and how it ends a trainer gone silent",
+            .{ .tier = .gate },
+        );
+        trainer_tests_step.dependOn(&b.addRunArtifact(trainer_tests).step);
         // `geno-trainer-check`: the trainer analysed and nothing made. Its compile has no output asked of it - no
         // install, no run - so Zig passes `-fno-emit-bin` and stops after semantic analysis: every compile error the
         // night's binary would meet, without the code generation that is most of its build. In Debug, as the layout's
