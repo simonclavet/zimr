@@ -623,7 +623,7 @@ and both were already answered by existing code:
   (`lib/std/heap.zig:24`). It is not gone. Most of the tree does not use it anyway — engine code
   takes an `Allocator` parameter, and tools use `ArenaAllocator` (`tools/zspv.zig:262`).
 - `std.Io` changed substantially; `std.fs.cwd()` is now `std.Io.Dir.cwd()` and takes an explicit
-  `std.Io` — see `spv2wgsl.zig:3311` (read a fixture) and `Canvas.zig:466` (write a file) for
+  `std.Io` — see `spv2wgsl.zig:3311` (read a fixture) and `canvas.zig:489` (write a file) for
   worked idioms.
 The general rule: grep `src/` and `tools/` for the API first. This codebase is 200k lines and
 almost every stdlib call it needs already appears somewhere.

@@ -237,6 +237,7 @@ pub const LintRule = enum {
     redundant_import, // the module already has a file-scope alias
     canonical_alias, // import a module under the name it declares
     import_at_root, // bind imports at container scope, not mid-expression
+    file_as_struct, // a file holds its type (`pub const X = struct`), it is not the type: no top-level field
     state_uninit, // an app's State must be born from a `.{...}` literal
     no_qualified_zm, // bind zm math keywords once at file scope, use them bare
     no_qualified_std, // bind the hot std names once at file scope, use them bare
@@ -303,6 +304,7 @@ const zimr_lint_rules = [_]LintRule{
     .redundant_import,
     .canonical_alias,
     .import_at_root,
+    .file_as_struct,
     .state_uninit,
     .no_qualified_zm,
     .no_qualified_std,

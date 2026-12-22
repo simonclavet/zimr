@@ -421,7 +421,7 @@ Retained backends implement `rect`/`image`/`text` directly. (Avoids
 |---|---|---|---|---|---|
 | Immediate (`shapes2d` free fns + `WgpuGl` methods) | `drawRectangle*`×8, `drawTexture*`×6, `drawText`, `drawLine`, `drawCircle*`, `drawTriangle` | split (`drawRectangle` = pos+size) **and** `Rectangle` (`drawRectangleRec`) — inconsistent | `Color` | per-call | collapse families; unify rect to `Rectangle`; methodize as `sink.*`; keep `drawX` as shims |
 | `DrawList` (ui.zig) | `addRectFilled`/`addRectOutline`, `addImage`, `addText`, `addLine`, `addCircleFilled`, `addTriangleFilled` | `Rectangle` | `ColorU32` | per-call (`?*const Font`) | rename `add*`→`*`; `Color` at surface (pack internally); fold filled/outline into opts |
-| `Canvas` (Canvas.zig) | `fillRect`, `texturedQuad`, `text`, `line`, `circleFilled`, `triangleFilled`, `pushClip`/`popClip` | `Rect{w,h}` | `Color` | bound (`useFont`) | rename; `Rectangle`; `Texture` handle (not raw `tex_id: u32`); per-call `.font` + default; source-rect not raw UVs; becomes a Sink |
+| `Canvas` (canvas.zig) | `fillRect`, `texturedQuad`, `text`, `line`, `circleFilled`, `triangleFilled`, `pushClip`/`popClip` | `Rect{w,h}` | `Color` | bound (`useFont`) | rename; `Rectangle`; `Texture` handle (not raw `tex_id: u32`); per-call `.font` + default; source-rect not raw UVs; becomes a Sink |
 
 Notable existing inconsistencies this fixes: immediate `drawRectangle` is a
 `*WgpuGl` method (pos+size) while `drawRectangleRec` is `gl: anytype` (`Rectangle`)
@@ -692,7 +692,7 @@ default font yet (explicit `.font` required); Canvas `line`/`text` (plot).
 The core surface (`rect`/`circle`/`image`/`line`) is delivered + verified across the
 main backends. What's left is completeness, and each item needs dedicated effort:
   1. **`text` everywhere.** `drawText` lives ONLY in wgpu_app.zig (not a `gl:
-     anytype` helper), so calling it from WgpuGl.zig is a circular import. Text needs
+     anytype` helper), so calling it from wgpu_gl.zig is a circular import. Text needs
      the `gl: anytype` rendering core relocated to a host-safe module (text2d /
      draw2d), PLUS the per-call `.font` default resolved (adapters hold no default).
   2. **`image` on DrawList + SwAdapter.** DrawList: the handle has no renderer at
@@ -729,7 +729,7 @@ Chosen model + sub-decisions:
   it can't grow CPU pixels). Three roles, distinct: `Image` = transient CPU buffer,
   `Texture` = GPU handle, `Sprite` = the portable asset you load and draw.
 
-`src/Sprite.zig`: `fromImage(gpa, img) → Sprite` (copies + assigns id), `deinit`,
+`src/sprite.zig`: `fromImage(gpa, img) → Sprite` (copies + assigns id), `deinit`,
 `width`/`height`. The primitive is `sink.image(dst, sprite, opts)`.
 
 Progress:
@@ -749,7 +749,7 @@ plot_ui.zig, Canvas) now take `draw2d.LineOpts` / `draw2d.TextOpts`; bodies deri
 col/size/thickness from opts so SVG output is byte-identical. Transformed every
 caller with a balanced-brace splitter:
   - plot.zig: 42 sink.line + 6 self.line + 22 sink.text + 1 self.text
-  - Canvas.zig: 2 self.line (drawPolyline) + 1 test
+  - canvas.zig: 2 self.line (drawPolyline) + 1 test
   - plot_ui.zig: 10 sink.line + 1 sink.text  (MISSED first pass — its own internal
     calls; the full `zig build test` caught them, the flagship gate did not)
   - plot_demo.zig: 2 sink.line + 1 sink.text
@@ -856,7 +856,7 @@ DO NOT (this pass) converge the shapes:
 - `DrawListSink` — src/plot_ui.zig:36 — `line`@66 (`self.dl.addLine(self.gpa,a,b,
   col.toWire(),thickness)`), `text`@114 (`self.dl.addText(self.gpa,self.font,s,pos,
   size,0.0,0,col.toWire())`). Keeps `self.font` as the default.
-- `Canvas` — src/Canvas.zig:210 (`line`), :359 (`text`). `text` uses `self.atlas`
+- `Canvas` — src/canvas.zig:211 (`line`), :371 (`text`). `text` uses `self.atlas`
   (its baked font); the draw2d `text` opts.font (per-call font on Canvas) stays
   DEFERRED — plot passes no font, so null → atlas path. Fine.
 - (`Cap`, plot.zig ~2760: a nested mini-sink with only `texturedQuad` — unaffected.)

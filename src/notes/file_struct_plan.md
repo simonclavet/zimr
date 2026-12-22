@@ -1,7 +1,8 @@
 # No more file-as-struct: the plan
 
-**Status:** v2, Dec 21, 2026 - being implemented, on Simon's go ("snake_case for all six files. And actually you can do
-it now"). Where it stands: the journal, section 11.
+**Status:** v3, Dec 21, 2026 - **converted on `zimr_charlie`**, on Simon's go ("snake_case for all six files. And
+actually you can do it now"); `rename` is 9b798820, `wrap` is 76cbbe49. Left: `guard`, landing in main, and the change
+to `claude.md`, which waits for Simon's word in the leader's chat (section 5, commit 4). What was run: section 11.
 **Asked by Simon, Dec 21:** zimr stops using the file-as-struct idiom, because he does not like it. It will be hard to
 merge and will annoy the agents working on these files, so the plan is to be detailed and robust; it is implemented
 at night, while no other agent has anything checked out.
@@ -13,13 +14,13 @@ at night, while no other agent has anything checked out.
 
 - **Six files use the idiom, out of 998.** No public name changes: `z.Canvas`, `z.WgpuGl`, `z.SwGl`, `Canvas.Options`
   stay as they are, so no example changes.
-- **The conversion is a script and it has been run on scratch copies.** The result parses and lints clean. It has not
-  been compiled or tested: that is the night's work.
+- **The conversion is a script.** What it wrote is what was committed, but for four signatures `lint-fix` splits over
+  several lines. The same 4078 test names run before and after, and 45 pages drawn headless are byte-identical.
 - **It lands as two commits, `rename` then `wrap`, never squashed.** Late work on the old files then merges with no
   conflict. Merged as one step it conflicts, and edits to `Canvas.zig` and `Sprite.zig` vanish from the folder without
   a word (section 6).
 - **A lint rule keeps the idiom out afterwards.**
-- **It needs a night with no training run:** it builds and tests, and a training night allows neither.
+- **It took an evening, not a night:** the whole quick suite runs in 2 min 45 s here.
 
 ## 2. What there is
 
@@ -100,7 +101,8 @@ back with the next agent: it is ordinary Zig, and `claude.md` recommended it unt
 listing their methods, because the export is a whole file (`namespaceOf`, tools/cheatsheet.zig). Once they are types
 inside files, each would shrink to one line, with no error anywhere.
 - (a) **A rule (recommended):** an export opens a section when the type is its file's namesake (`sw_adapter.zig`'s
-  `SwAdapter`). It gives back the five and adds one, `z.WgpuTexture`.
+  `SwAdapter`). It gives back the five and adds three: `z.Renderer2D`, `z.Shader2D`, `z.WgpuTexture`. (Until it ran,
+  this plan said one: it had missed the two whose files split "2D" their own way, `renderer_2d.zig`, `shader2d.zig`.)
 - (b) A list of the five names in the tool. The page stays as it is; the list has to be remembered.
 - (c) Let them become one line each. The page loses the methods of the types people draw with.
 
@@ -133,7 +135,18 @@ the leader fast-forwards main to it.
    `files-html`, `dag-png` (which also writes `examples/import_map/graph.zon`). Archives, changelogs and old journal
    entries keep the old names: they are history.
 4. **`claude.md`** - its line 4902 calls file-as-struct "the house pattern"; it is replaced by the opposite rule. A
-   commit of its own, because an instruction file lands in main only on Simon's word in the leader's chat.
+   commit of its own, because an instruction file lands in main only on Simon's word in the leader's chat. NOT MADE YET;
+   the bullet at :4902-4907 becomes:
+
+   ```
+   - **NO FILE-AS-STRUCT (Simon, Dec 21):** no file has a field at its top level. A file with one main type is named
+     after it in snake_case and declares it - `canvas.zig` holds `pub const Canvas = struct { ... };` - its helper
+     types (Options, Key) nested in it, its private helpers and its tests at file scope. Importers do
+     `const Canvas = @import("canvas.zig").Canvas;`. zimrlint's `file-as-struct` enforces it. `@This()` still names a
+     file that is a namespace (`zimrnum.zig`, `build.zig`, a kernel's `k.Ctx(@This())`), and multi-export namespaces
+     (`gpu.zig`, `raster.zig`) stay namespaces - don't force them. How late work on the six files merged:
+     `file_struct_plan.md`, section 6.
+   ```
 
 Commits 1 and 2 stay next to each other, with nothing between them, and are never squashed. Their messages say so and
 point here. Each of the four must compile, so that a bisect can stop on any of them.
@@ -151,8 +164,8 @@ with late edits in each of the six:
 **The recipe, for the late branch, in its own folder:**
 
 1. Commit everything. Never a stash: every worktree shares it.
-2. `git merge <rename>`
-3. `git merge -Xignore-all-space <wrap>`
+2. `git merge 9b798820` (`rename`)
+3. `git merge -Xignore-all-space 76cbbe49` (`wrap`)
 4. `zig fmt` on the six new files, then `zbuild lint-fix`; commit what they changed.
 5. `git grep -nE '(BindGroupCache|Canvas|FramePacer|Sprite|SwAdapter|WgpuGl)\.zig"\)' -- '*.zig'` must find nothing. An
    import added on the late branch merges without a conflict and still names a file that is gone.
@@ -208,7 +221,7 @@ in scratch: the tree comes back identical, with `Canvas.zig` and `Sprite.zig` un
 | Every example compiled for the web; a few for Windows | green | an import in a branch the tests never compile |
 | Headless frames, before and after, validation layer on: `shapes_demo`, `hello_world`, a UI page, a 3-D page, a page drawing a `Sprite` | same pixels, 0 validation errors | drawing |
 | `dag-png`, `share-card` | the pictures still draw | `Canvas` from outside the engine |
-| The cheatsheet, before and after | the five sections identical, plus `z.WgpuTexture` under D3 (a) | methods gone from the page |
+| The cheatsheet, before and after | the five sections identical, plus the namesakes D3 (a) adds | methods gone from the page |
 
 The pages compared must be ones that end the same twice: `fluid_sort`, `zimrnum_flow` and `zimrnum_fit` do not (the
 board, Dec 21 21:25).
@@ -233,8 +246,7 @@ pass `zig fmt --check` and `zig ast-check`; the linter with the tree's rules and
 files before, after `rename` and after `wrap` (left out: `src/cli*`, `src/tests/fixtures/`, `canvas_render_test.zig`
 and `test_font_render.zig`); the late-branch merge both ways; the revert.
 
-**Not checked:** nothing converted has been compiled, tested or drawn. `ast-check` sees syntax, not types. The lint
-rule and the cheatsheet change are not written.
+**Checked since, on the tree itself:** the journal, section 11.
 
 ## 11. Journal
 
@@ -242,9 +254,27 @@ rule and the cheatsheet change are not written.
 - Dec 21, 21:37: Simon answers D1 and says to do it now. The leader: go ahead, the machine is free, nobody holds the six
   files; Firstpersonphysics' contact work is in `zimrphysics.zig` alone, and its next task, not started, is in
   `WgpuGl.zig` - `wgpu_gl.zig` from now on. Charlie holds nothing.
-- Dec 21, 21:52: the "before", at `7243c8e3`: lint clean; 45 pages drawn headless, 0 validation errors, 44 of them
+- Dec 21, 21:47: the "before", at `7243c8e3`: lint clean; 45 pages drawn headless, 0 validation errors, 44 of them
   byte-identical to the leader's set of 21:15 (so pictures can be compared byte for byte); the quick suite in 2 min
   39 s, **4658 of 4829 passed, 169 skipped, 2 failed**. Section 7 says to stop on a red "before". Going on all the same,
   on this branch only: the two are `zimrnum`'s tutorial table (`isWhole` has no row, since 3c274953) and `net_core`'s
   UDP loopback on Windows (since 7243c8e3), and neither binary compiles any of the six files. The leader is told, and
   whether main moves while they are red is the leader's and Simon's call. The bar here: the same two fail, nothing else.
+- Dec 21, 21:51: **`rename`, 9b798820.** Git records six renames. Lint clean; the same 4078 test names; the same two
+  failures as before, nothing else.
+- Dec 21, 21:55: **`wrap`, 76cbbe49.** The six files are byte for byte the prototype's. `root_field_scan.py`: 0 of 998.
+  Lint clean; the same 4078 test names (15 in the six files, their prefix alone changed); the same two failures. The 45
+  pages drawn again, web and Windows: 90 pictures of 90 byte-identical.
+- Dec 21, 22:06: **918f4aaf, beside the plan, on Simon's word ("Fix bugs when you encounter some"):** `net_core`'s UDP
+  receive on Windows, one of the two red tests; the leader fixed the other (5f4fd48c). On the way, a fault of this Zig's
+  std: on Windows `Io.Batch.cancel` waits, with no end, for something to arrive before it cancels anything, so whatever
+  gives up on a silent stream hangs (`File.MultiReader.deinit` too). `geno_trainer`'s queue had that shape: the leader
+  has it. `zbuild` does not: it ends the build first.
+- Dec 21, 22:10: **`guard`:** the rule fires on a field at a file's top level and is clean
+  over the tree; the linter's own 144 tests pass; the cheatsheet's five sections are identical, and three are new (D3).
+  Every build stopped here: the leader's trial run, then the night, hold the machine until Dec 22, 07:00.
+- **LEFT FOR DEC 22, after the night - about 10 minutes, before "ready":** merge main; the generated files of commit 3
+  (`files-md`, `files-html`, `dag-png`), in a commit of their own; `lint-check` and the whole `test`, which has not run
+  since main was merged; the 65 examples that name one of the six types and are not among the 45 pages drawn (`test`
+  compiles only 11 web programs); one Linux build; `tripwires`. Also to look at: `z.ui`'s `Gl` shows `...` in the
+  cheatsheet now, its value having passed the page's 72 characters.

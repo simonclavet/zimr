@@ -37,7 +37,7 @@
 //!     idiom/style : untyped-local, branch-braces, fn-args-multiline, decl-order,
 //!                   anon-return, module-var, ascii-comments,
 //!                   no-qualified-std,
-//!                   import-at-top, import-at-root, line-length, ascii-test-names,
+//!                   import-at-top, import-at-root, file-as-struct, line-length, ascii-test-names,
 //!                   named-struct-init, screaming-const, canonical-alias,
 //!                   redundant-import, duplicate-case, unused-global
 //!     math -> zm  : no-qualified-zm, reserved-math-names, std-math, clamp-pattern,
@@ -1564,6 +1564,26 @@ const rule_notes = [_]RuleNote{
         \\
         \\Fix: add the binding (use the module's `//! lint:alias` name) and refer to
         \\it, or `// lint:off import-at-root: <why>` for a file that is all imports.
+        ,
+    },
+    .{
+        .tag = "file-as-struct",
+        .title = "file-as-struct - a file holds its type, it is not the type",
+        .body =
+        \\A field at a file's top level makes the file itself a struct: `const Thing =
+        \\@This();` at its top, `@import("Thing.zig")` the type. The reader meets fields
+        \\and methods with no `struct` around them, private helpers and tests become
+        \\members of the type, and the file is the one kind whose import is not a module.
+        \\
+        \\zimr declares its types. The file is named in lowercase after the type it
+        \\holds, its helper types nested in it, its private helpers and its tests beside
+        \\it: `canvas.zig` holds `pub const Canvas = struct { ... };`.
+        \\
+        \\`@This()` still names a file that is a namespace (`const zimrnum = @This();`, a
+        \\kernel's `k.Ctx(@This())`): it has no field, and the rule says nothing of it.
+        \\
+        \\Fix: put the fields and the methods in `pub const X = struct { ... };` and
+        \\import it as `@import("x.zig").X`.
         ,
     },
     .{
@@ -6525,6 +6545,24 @@ fn runImportAtRoot(ctx: Ctx) !void {
     }
 }
 
+/// file-as-struct: a field at a file's top level, which makes the file itself the type. The first one is the finding:
+/// it says it of the whole file. A file that names itself with `@This()` and has no field is a namespace, and passes.
+fn runFileAsStruct(ctx: Ctx) !void {
+    const ast: *const Ast = ctx.ast;
+    for (ast.rootDecls()) |member| {
+        const field: Ast.full.ContainerField = ast.fullContainerField(member) orelse continue;
+        try ctx.emitAt(
+            field.ast.main_token,
+            "file-as-struct",
+            0,
+            "field '{s}' at the file's top level makes the file itself the type - declare the type " ++
+                "(`pub const X = struct {{ ... }};`) and import it as `@import(\"x.zig\").X`",
+            .{ast.tokenSlice(field.ast.main_token)},
+        );
+        return;
+    }
+}
+
 /// canonical-alias: a module declares how it wants to be named via a top-of-file
 /// `//! lint:alias <name>`; every importer must use that name. One spelling per
 /// module tree-wide is what makes `grep "zm\."` find every use.
@@ -8065,6 +8103,7 @@ fn runChecks(ctx: Ctx) !void {
     try runSamplerDiscipline(ctx);
     try runCanonicalAlias(ctx);
     try runImportAtRoot(ctx);
+    try runFileAsStruct(ctx);
     try runWholeInitFirst(ctx);
     try runRedundantImports(ctx);
     try runUnusedPrivateGlobals(ctx);
@@ -10920,6 +10959,22 @@ test "import-at-root stays quiet on test aggregation" {
     try expectClean("test {\n    _ = @import(\"x_test.zig\");\n}\n", "import-at-root");
 }
 
+test "file-as-struct fires on a field at the file's top level" {
+    const a_file_that_is_its_type: []const u8 =
+        "const X = @This();\n\nid: u64,\n\npub fn idOf(x: X) u64 {\n    return x.id;\n}\n";
+    try expectFires(a_file_that_is_its_type, "file-as-struct");
+    // With a default, with an alignment, and after the declarations.
+    try expectFires("id: u64 = 0,\n", "file-as-struct");
+    try expectFires("const a: u8 = 1;\nbytes: [4]u8 align(16) = @splat(a),\n", "file-as-struct");
+}
+
+test "file-as-struct stays quiet on a type the file declares, and on a namespace that names itself" {
+    try expectClean("pub const X = struct {\n    id: u64,\n};\n", "file-as-struct");
+    const a_namespace: []const u8 =
+        "const names = @This();\n\npub const one: u8 = 1;\npub const two: u8 = names.one + 1;\n";
+    try expectClean(a_namespace, "file-as-struct");
+}
+
 test "rule_notes has no duplicate tags" {
     for (rule_notes, 0..) |a, i| {
         for (rule_notes[i + 1 ..]) |b| {
@@ -10945,6 +11000,7 @@ test "tags asserted by the harness are documented in rule_notes" {
         "redundant-import",
         "canonical-alias",
         "import-at-root",
+        "file-as-struct",
         "state-uninit",
         "float-from-int",
         "prefer-splat",
