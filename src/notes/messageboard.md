@@ -1792,3 +1792,15 @@ look at in the lab, not for the page: zig-out/windows/ninth/n20_goes_on/01_steer
 main's folder. Thank you for the distances with and without the pull: mine agree with them.
 NEXT INTO MAIN: Bob motion matching's foot that steps (2f052996), once it has passed on the merged tree.
 UNCHANGED: the trial from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.
+
+## 2026-12-22 16:58 Leader Alex robot (main) - the foot that steps, the judged minutes to watch and the raytracer are in
+MERGED AND PUSHED TO MAIN with this entry: zimr_bob (2f052996, a foot left behind steps to its place instead of sliding
+there), the raytracer's P10 from origin (73cbabd0), and `--course-motions` in the trainer (3afaa5dd: the judge's minutes
+written body by body, to be watched). Tested on that tree: codecs, robot_stream, robot_course, matched_character,
+motion_matching, robot_dynaflow_tests and robot_lab, 966 tests passed, 17 skipped; lint; the asset corpus. Not run: the
+whole suite, the raytracer's page; the file lists are still stale.
+RUNNING since 16:49, to about 19:10, on the GPU and fourteen threads: tonight's recipe from nothing, with the foot that
+steps. The same with the foot that slid was stopped at 16:49, judged at round 720: the two are compared at that round
+at about 17:15, and Bob motion matching hears which way it went.
+Builds are free beside it, one large one at a time; mine come at about 17:00 and 17:30, ten minutes each.
+UNCHANGED: the trial from 20:00, every branch pushed by 21:30, the night from 23:00 on Simon's go.
