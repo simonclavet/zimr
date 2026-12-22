@@ -11,6 +11,9 @@
 # gate. RUN IT WITH NO TRAINER RUNNING: a cold build of the tool chain ran out of memory with 3.7 GB free (Dec 6), and
 # `-Jobs` bounds the compiles at once. Every step is said in <run folder>\page_log.txt. Native commands go through
 # cmd /c, so that PowerShell 5.1 does not take zig's progress on stderr for errors.
+#
+# THE RUN's ROLLOUTS STAY IN THE TREE, over the sample the site's page plays (assets/mocap/flow/rollouts.bin, the asset
+# table's `flow_rollouts`): `git restore` it afterwards, before anything is committed or published.
 param(
     [Parameter(Mandatory = $true)][string]$Run,
     [string]$Worktree = 'C:\dev\zimr_flow',
@@ -50,7 +53,7 @@ Say "the page of $Run - $count rollouts there, $Most at most in the page"
 
 Step 'the packer' $Worktree "zig build flow-pack -j$Jobs"
 $packer = Join-Path $Worktree 'zig-out\bin\flow_pack.exe'
-Step 'the rollouts packed' $Worktree "`"$packer`" --run=`"$Run`" --out=examples/flow_player/rollouts.bin --most=$Most"
+Step 'the rollouts packed' $Worktree "`"$packer`" --run=`"$Run`" --out=assets/mocap/flow/rollouts.bin --most=$Most"
 Step 'the player, for the web, in release' $Worktree "zig build flow-player -Dplatform=web -Dmode=release -j$Jobs"
 $built = Join-Path $Worktree 'zig-out\standalone\flow_player.html'
 if (-not (Test-Path $built)) {
@@ -61,4 +64,5 @@ $page = Join-Path $Run 'flow_player.html'
 Copy-Item -Path $built -Destination $page -Force
 $page_mb = [math]::Round((Get-Item $page).Length / 1MB, 1)
 Say "the page: $page, $page_mb MB"
+Say "the tree now holds this run's rollouts: git restore assets/mocap/flow/rollouts.bin puts the sample back"
 exit 0

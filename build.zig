@@ -8929,7 +8929,7 @@ pub fn build(b: *std.Build) void {
             // geno trainer learned on LAFAN1, packed by tools/flow_pack.zig (`zig build flow-pack`).
             .name = "flow_player",
             .title = "zimr - a flow's dreams, on Geno",
-            .assets = &.{ "geno_bind", "geno_fbx" },
+            .assets = &.{ "geno_bind", "geno_fbx", "flow_rollouts" },
         },
         .{
             // Geno as a physical robot: its model from the fixture, on a floor, pulled through a copied
@@ -12444,7 +12444,7 @@ pub fn build(b: *std.Build) void {
     // through the build, as
     // `measure` is: this Zig's `Build` has no `b.args` to forward its `--run=` and `--out=`. Then:
     //
-    //     zig-out\bin\flow_pack --run=<run folder> --out=examples/flow_player/rollouts.bin
+    //     zig-out\bin\flow_pack --run=<run folder> --out=assets/mocap/flow/rollouts.bin
     const flow_pack_exe: *Compile = b.addExecutable(.{
         .name = "flow_pack",
         .root_module = b.createModule(.{

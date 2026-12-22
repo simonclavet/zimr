@@ -10,9 +10,10 @@
 //! locking, no physics - but the lift below, so what slides or shakes, the flow made.
 //!
 //! THE ROLLOUTS arrive packed (`tools/flow_pack.zig`: one frame in two of the flow's sixty a second, every channel a
-//! 16-bit step between its rollout's extremes), in `rollouts.bin`, beside this file. The page rebuilds one rollout's
-//! BVH data at a time and plays it between its frames - each bone's place and turn blended between the two frames it
-//! falls between - so thirty frames a second play as smoothly as sixty.
+//! 16-bit step between its rollout's extremes), in the asset table's `flow_rollouts` - a sample in the tree, a run's
+//! own in the page `build_night_page.ps1` builds. The page rebuilds one rollout's BVH data at a time and plays it
+//! between its frames - each bone's place and turn blended between the two frames it falls between - so thirty frames
+//! a second play as smoothly as sixty.
 //!
 //! THE LIFT is `geno_fit`'s: Geno's fitted collision shapes posed on every frame, and the character raised by however
 //! far the lowest of them is under the floor, widened and smoothed over a quarter second. The flow was trained on
@@ -65,7 +66,7 @@ const bind_bvh = @import("assets").geno_bind.bytes();
 /// bone's bind frame from this page's own kinematics of the bind file.
 const geno_fbx = @import("assets").geno_fbx.bytes();
 /// The flow's rollouts, packed by `tools/flow_pack.zig`.
-const rollouts_bin = @embedFile("rollouts.bin");
+const rollouts_bin = @import("assets").flow_rollouts.bytes();
 const roboto_mono_ttf = @embedFile("roboto_mono_ttf");
 
 const bg: Color = .{ .r = 22, .g = 24, .b = 30, .a = 255 };

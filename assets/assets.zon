@@ -172,6 +172,9 @@
         .{ .name = "starter_walk_from_45s", .path = "assets/mocap/lafan1/starter/walk1_subject1_from_45s.ztake" },
         .{ .name = "starter_run_from_15s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_15s.ztake" },
         .{ .name = "starter_run_from_120s", .path = "assets/mocap/lafan1/starter/run1_subject2_from_120s.ztake" },
+        // What flow_player plays: motion sampled from noise by a flow that learned LAFAN1, packed by tools/flow_pack.zig
+        // from a run's folder, which the tree does not keep (assets/mocap/flow/README.md).
+        .{ .name = "flow_rollouts", .path = "assets/mocap/flow/rollouts.bin" },
         // LAFAN1's walk and its fall and get-up as their text, for the readers of BVH text (`character_flow.readTake`);
         // the same captures baked are the takes `walk` and `fall_and_get_up`.
         .{ .name = "walk_bvh", .path = "assets/mocap/lafan1/walk1_subject2.bvh" },
