@@ -1,12 +1,13 @@
 # Cubyz → `zimr` Port Plan (Zero External Dependencies, WebGPU Web Build & Native Physics)
 
-**Status:** DRAFT v10 — precision architecture pass (few large flat files, zero globals, verbose readable code, symbol-level `zimr/src/` spec); awaiting Simon's confirmation before marking FINAL (no implementation started).
+**Status:** FINAL (v11) — approved by Simon (Dec 21, 2026: "Lets work directly in zimr and merge and push often. This will be the biggest zimr example. Add to the plan the creation of an interesting tutorial on multiplayer voxel games, like all the other tutorials in zimr. Write the tutorial at the same time as the code. Write beautiful simple code. Proceed").
 **Date:** 2026-12-21
 **Target location:** `examples/cubyz/` inside `simonclavet/zimr` (D2 = d); reference fork `https://github.com/simonclavet/Cubyz` cloned at `/home/antigravity/simonclavet/Cubyz` (`upstream` → `https://github.com/PixelGuys/Cubyz`)
+**Living tutorial:** `src/notes/tutorials/cubyz-voxel-tutorial.html` (published as `cubyz-voxel-tutorial.html`, wired into `doc_pages`, `doc-folds`, `doc-sync`, and `readme.html`)
 **References studied:**
 - `PixelGuys/Cubyz` at HEAD `6d806b3` (`0.6.0-dev`, Zig `0.17.1`, GNU GPLv3)
 - `PixelGuys/Cubyz-Libs` (`build.zig.zon`, v0.4.1) & `PixelGuys/Cubyz-Assets` (v0.3.6)
-- `simonclavet/zimr` at HEAD `98ca64d` (Zig `0.18.0-dev.1829+2d368e17e`, ZLIB license)
+- `simonclavet/zimr` at HEAD `cf053d8` (Zig `0.18.0-dev.1829+2d368e17e`, ZLIB license)
 
 ### Guiding Principles (from Simon, Dec 21)
 - **Zero dependencies except `zimr`:** Eliminate every C/C++ library in `Cubyz-Libs` (all 16 libraries, `link_libc = true`, `link_libcpp = true`, and prebuilt OS/arch binary tarballs). Pure Zig + `zimr` only.
@@ -16,6 +17,7 @@
 - **First-class Web version (WebGPU + WASM):** Playable voxel sandbox right in the browser with progressive asset loading, persistent world saves (OPFS/IndexedDB), audio/music streaming, Web Worker chunkgen/meshing, and cross-play multiplayer.
 - **Full native physics engine (`zimrphysics`) everywhere (D4 = b):** Replace Cubyz's ad-hoc `physics.zig` completely with `zimrphysics` (native `voxel_grid` collider, floating-origin rebasing, `CharacterVirtual` player controller wrapped with fluid buoyancy & `EyeData` spring, tumbling 3D item drops, entity raycasting, props/debris, and foundations for mobs/ragdolls, minecarts, and boats).
 - **Game-grade `zimr.ui` (D7 = c):** Rewrite all Cubyz GUI & HUD in `zimr.ui` and upgrade `zimr/src/ui.zig` with 9-slice skinning, rich colored/shadowed text, textured item slots, stylized HUD bars, transitions, and gamepad focus so `zimr.ui` looks great for a real game.
+- **Living multiplayer voxel tutorial written alongside the code:** Author `src/notes/tutorials/cubyz-voxel-tutorial.html` in lockstep with stages C0–C7 (same style as `raytracer-v2-tutorial.html`, `robots.html`, and `goban_tutorial.html`), embedding real shipped declarations via `doc_folds` (`data-src`/`data-decl`), verified on every build by `doc-sync`, `doc-gate`, and `docfmt` (`zbuild doc-pages`).
 - **Independent hard fork (D1 = d):** Complete architectural freedom — no `PixelGuys/Cubyz` PR-size limits, `Cubyz-formatter` tab rules, or upstream wire-compatibility shackles.
 
 ---
@@ -445,32 +447,51 @@ Every engine addition below is **clean-room ZLIB**, lives in `zimr/src/`, has it
 ### 6.8 `src/bridge.zig` & `src/web.zig` — Web OPFS/IndexedDB Virtual Storage (Stage C5, D5 = a)
 - Add `web.storage` async file store backed by browser **OPFS (`navigator.storage.getDirectory()`)** with automatic IndexedDB fallback (`readFile`, `writeFile`, `deleteFile`, `listFiles`, `hasFile`) supporting multi-100 MB voxel world `.region` saves beyond `localStorage`'s 5 MB cap.
 
+### 6.9 Living Multiplayer Voxel Game Tutorial (`src/notes/tutorials/cubyz-voxel-tutorial.html`)
+Written alongside the code from Stage C0 through Stage C7 (same architecture as `raytracer-v2-tutorial.html`, `robots.html`, and `goban_tutorial.html`):
+- **Goal:** A self-contained, ground-up engineering course on building a **zero-dependency multiplayer voxel sandbox in pure Zig** — from bit-packed `32³` palette chunks and procedural biome terrain, through greedy meshing, GPU indirect rendering and occlusion culling, to reliable encrypted multiplayer (`X25519` + `ChaCha20Poly1305` + binary WebSockets + UDP), Jolt-style `zimrphysics` voxel colliders & `CharacterVirtual`, game-grade immediate-mode UI, and Web Worker streaming.
+- **Zero-drift live code (`doc_folds` + `doc_sync` + `doc_gate` + `docfmt`):**
+  - Opens with `<!--docfmt:style-->` (zero `<style>`, zero `<script>`, zero webfont fetches, highlighted at build time by `docfmt`).
+  - Every data structure and algorithm is embedded straight from `examples/cubyz/*.zig` and the upgraded `src/*.zig` files via `<details class="src-fold" data-src="..." data-decl="...">`, kept up to date by `zbuild doc-folds`, verified by `zbuild doc-sync` and `zbuild doc-gate`, and linked from `src/web/readme.html` under `<h3>Games</h3>`.
+  - Illustrated with clean inline SVG architecture/data-layout diagrams and measured stage-by-stage telemetry tables.
+- **8-Part Outline (authored in lockstep with Stages C0–C7):**
+  - **Part I (C0):** *Zero-Dependency Voxel Foundations* — collapsing 275 files & 503 globals into 12 flat explicit-state files, `Block` (`u32` typ+data), all 14 rotation modes as a flat switch, greedy `16³` block hitboxes, `32³` palette-compressed chunks, and DEFLATE `4×4×4` `.region` storage.
+  - **Part II (C0):** *Procedural Worlds & Encrypted Multiplayer Without C* — flattening 60 terrain modules into pure copy-in/copy-out generators, pure-Zig `LocalChannelPair` (killing loopback UDP for singleplayer), `X25519` + `HKDF-SHA256` + `ChaCha20Poly1305` `SecureChannel` with signed handshake transcripts, and binary WebSocket + UDP transport.
+  - **Part III (C1–C2):** *Portable GPU Abstraction & Real-Game Immediate-Mode UI* — `zimr` GPU ABI indirect draws, dual-source blending, `texture_2d_array` in `spv2wgsl`, 9-slice textured skinning, shadowed rich text, pixel-crisp `unscii-16`, and textured drag-and-drop inventory slots in `zimr.ui`.
+  - **Part IV (C3):** *6-LOD Chunk Meshing, Vertex-Pulled Indirect Rendering & WebGPU Occlusion Culling* — `FaceData` (8 B/quad), deduplicated lighting, moving `occlusionTestVertex:52` into `kompute` compute, shrinking startup SSBOs from 208 MiB → 9.25 MiB, and 4×256 texture-array fallback.
+  - **Part V (C3):** *Real 3D Physics on an Infinite Voxel Grid (`zimrphysics`)* — zero-RAM `Shape.voxel_grid` callbacks, `active_face_mask` internal-edge seam clamping, integer chunk-aligned floating-origin rebasing, and Z-up `CharacterVirtual` with volume-weighted fluid buoyancy and `EyeSpring`.
+  - **Part VI (C4):** *Volumetric Water, Dual-Source Glass, Raymarched Items & Post-Processing* — read-only depth fog, dual-source + alpha fallback blending, raymarched 2D item drops, held-item `0.0..0.001` depth slicing, `rgba16_float` bloom, and lazy 3D block icon baking.
+  - **Part VII (C5):** *Zero-COOP/COEP WebGPU Release* — `zimr.jobs` Web Worker chunkgen & meshing, progressive ~12 MB core asset packs, lazy `.ogg` music streaming via `AudioWorklet`, OPFS/IndexedDB world persistence, and browser ↔ desktop cross-play.
+  - **Part VIII (C6–C7):** *Server Physics Bubbles, Rigid-Body Sandbox & Measured Benchmarks* — 60 Hz `PhysicsBubblePool`, tumbling 3D item drops, collapsing `Compound` structures with `ShapeStore.removeShape`, mob/minecart/boat prototypes, and measured comparisons against upstream Cubyz `6d806b3`.
+
 ---
 
 ## 7. Concrete Staged Implementation Roadmap (`C0` → `C7`)
 
-Every stage has exact file deliverables and an automated, quantitative pass/fail gate. No stage advances on "looks fine".
+Every stage has exact file deliverables, living tutorial chapters, and an automated, quantitative pass/fail gate. No stage advances on "looks fine".
 
-### Stage C0 — Repo Setup, `zimr` Codec/Net Upgrades & Zero-C Headless Core
+### Stage C0 — Repo Setup, `zimr` Codec/Net Upgrades, Zero-C Headless Core & Tutorial Parts I–II
 - **`zimr/src/` & config edits:**
-  - `src/codecs.zig`: 1/2/4/16-bit PNG decoding + glTF node parent verification.
-  - `src/net_core.zig` / `src/net.zig`: `LocalChannelPair`, pure-Zig `UdpSocket`, pure-Zig `SecureChannel` (X25519 + HKDF-SHA256 + ChaCha20Poly1305), binary WebSocket framing + `WebSocketServer`.
-  - `LICENSE`, `examples/cubyz/LICENSE` (GPLv3), `build.zig.zon` (exclude `examples/cubyz/` from published ZLIB `.paths`), `build.zig` (wire `cubyz`, `run-cubyz`, `cubyz-headless`, `cubyz-server`, `test-cubyz`).
+  - `src/codecs.zig`: 1/2/4/16-bit PNG decoding (with `tRNS` alpha support) + glTF node verification.
+  - `src/net_core.zig` / `src/net.zig` / `src/web.zig` / `src/bridge.zig` / `src/platform/*`: `LocalChannelPair`, pure-Zig `UdpSocket`, pure-Zig `SecureChannel` (X25519 + HKDF-SHA256 + ChaCha20Poly1305 + `transcriptHash`), binary WebSocket framing (`opcode = 0x2`) + `WebSocketServer`.
+  - `LICENSE`, `examples/cubyz/LICENSE` (GPLv3), `build.zig.zon` (exclude `examples/cubyz/` from published ZLIB `.paths` while keeping `requirePackaged` green), `build.zig` (wire `cubyz-server`, `test-cubyz`, `doc_pages`, `doc_folds_pages`), `tools/doc_sync.zig`, `src/web/readme.html`.
 - **`examples/cubyz/` files created (flat, zero-global, verbose):**
   - `voxel.zig` (blocks, 14 inline rotation modes, 16³ greedy collision AABBs, 32³ chunks, palette compression, blueprints).
   - `items.zig` (items, procedural tools, recipes, `SegmentedList` inventories, item drops, block entities).
-  - `terrain.zig` (all 60 upstream terrain files flattened into pure explicit-state generation functions).
+  - `terrain.zig` (pure explicit-state procedural terrain: noise, climate, biomes, surface/cave/structure generation).
   - `world_sim.zig` (server world, `4×4×4` DEFLATE `.region` storage, simulation chunks, block updates, commands).
-  - `net_protocol.zig` (14 Cubyz protocols + `Ed25519`/`ECDSA`/`MLDSA44` auth wired over `z.net`).
-  - `cubyz.zig` (core `AssetStore`, `VirtualFs`, `ZonValue`, `GameSettings`, headless server entrypoint).
-- **Gate:** `zbuild test-codecs test-net_core test-cubyz lint-check` green; 1,137/1,137 Cubyz PNGs decode cleanly; `cubyz-server` boots, generates a world, saves `.region` files, and shuts down with **0 C libs, `link_libc = false`, `link_libcpp = false`, 0 `.module_var` violations**.
+  - `net_protocol.zig` (Cubyz binary protocols + `Ed25519`/`ECDSA`/`MLDSA44` auth wired over `z.net`).
+  - `cubyz.zig` (core `AssetStore`, `VirtualFs`, `ZonValue`, `GameSettings`, headless `cubyz-server` entrypoint).
+- **Tutorial (`src/notes/tutorials/cubyz-voxel-tutorial.html`):** Create tutorial page + **Parts I & II** (with inline SVG architecture/chunk-layout diagrams + live `doc-folds` embeds + reference table).
+- **Gate:** `zbuild --complete lint-check test-codecs test-net_core test-cubyz doc-folds doc-sync doc-gate doc-pages` green; 1,137/1,137 Cubyz PNGs decode cleanly; `cubyz-server` boots, generates a world, saves `.region` files, reloads cleanly, and shuts down with **0 C libs, `link_libc = false`, `link_libcpp = false`, 0 `.module_var` violations**.
 
 ### Stage C1 — `zimr` GPU ABI, `spv2wgsl` & Linux L4–L8 Upgrades
 - **`zimr/src/` edits:**
   - `src/gpu_abi.zig`, `src/wgpu.zig`, `src/wgpu_vulkan.zig`, `src/bridge.zig`, `src/vk.zig` (§6.3).
   - `src/shader_interface.zig`, `src/spv2wgsl.zig`, `tools/gen_shader_externs.zig` (§6.4).
   - `src/x11.zig`, `src/platform/linux.zig` (Linux L4 pointer lock, L5 clipboard, L6 ALSA audio, L7 evdev gamepads, L8 file dialogs, §6.5).
-- **Gate:** `zbuild --complete lint-check test-spv2wgsl vk-host-test` green (**0 Vulkan validation errors** on lavapipe); `naga` passes every new WGSL construct (indirect draw, depth load/read-only, dual-source blend, `texture_2d_array`, `texture_cube`, `texture_depth_2d`).
+- **Tutorial:** Add **Part III (first half)** — portable indirect draw, dual-source blend, texture arrays, and SPIR-V→WGSL lowering.
+- **Gate:** `zbuild --complete lint-check test-spv2wgsl vk-host-test doc-sync doc-gate` green (**0 Vulkan validation errors** on lavapipe); `naga` passes every new WGSL construct (indirect draw, depth load/read-only, dual-source blend, `texture_2d_array`, `texture_cube`, `texture_depth_2d`).
 
 ### Stage C2 — Game-Grade `zimr.ui` Upgrades & Cubyz Title Screen / Menus / HUD / Inventory
 - **`zimr/src/` edits:**
@@ -479,7 +500,8 @@ Every stage has exact file deliverables and an automated, quantitative pass/fail
   - `game_ui.zig` (complete game-styled title screen, save select/create, settings/controls/audio/graphics, pause, HUD, hotbar, inventory/crafting/workbench/chest, chat, sign editor, multiplayer/account, `F3`/`F8`/`F9` overlays).
   - `cubyz.zig` (`z.AppSpec(AppState)` frame loop, input, audio via `z.music`/`z.sound`).
   - `shaders/menu_background_{vs,fs,io}.zig` (animated panorama background).
-- **Gate:** `zbuild cubyz-headless` (lavapipe + validation) + `zbuild cubyz -Dplatform=web -Dmode=release` + native X11/Windows render the polished game-styled title screen, navigate all menus, create a world, and interact with inventory slots with **0 validation errors and 0 naga errors**.
+- **Tutorial:** Complete **Part III** — real-game immediate-mode UI skinning, 9-slice geometry, shadowed rich text, and inventory drag-drop.
+- **Gate:** `zbuild cubyz-headless` (lavapipe + validation) + `zbuild cubyz -Dplatform=web -Dmode=release` + native X11/Windows render the polished game-styled title screen, navigate all menus, create a world, and interact with inventory slots with **0 validation errors, 0 naga errors, `doc-sync`/`doc-gate` green**.
 
 ### Stage C3 — Core 3D Voxel World Rendering + `zimrphysics` Voxel Player Bring-Up
 - **`zimr/src/` edits:**
@@ -490,13 +512,15 @@ Every stage has exact file deliverables and an automated, quantitative pass/fail
   - `renderer.zig` (`WorldRenderer`, `GpuArenaBuffer`, chunk buffers with shrunken 9 MiB `chunkBuffer` & 256 KiB `nodeBuffer`, 4×256-layer texture-array fallback).
   - `physics.zig` (`PhysicsWorld` on `z.zimrphysics`, floating origin, `CharacterVirtual` player + fluid buoyancy + `EyeSpring`).
   - `shaders/`: `chunk_opaque_*`, `occlusion_test_*`, `star_*`, `block_selection_*`, `fake_reflection_*`.
-- **Gate:** Walk, jump, climb stairs, and fly through Cubyz's infinite LOD 0..5 voxel world on native Vulkan (lavapipe + GPU) and WebGPU browser with **0 Vulkan validation errors, 0 WGSL errors, and `test-zimrphysics` green**.
+- **Tutorial:** Add **Parts IV & V** — 6-LOD greedy meshing, vertex-pulled indirect rendering, WebGPU occlusion culling, and `zimrphysics` `voxel_grid` + `CharacterVirtual` with seam clamping & floating origin.
+- **Gate:** Walk, jump, climb stairs, and fly through Cubyz's infinite LOD 0..5 voxel world on native Vulkan (lavapipe + GPU) and WebGPU browser with **0 Vulkan validation errors, 0 WGSL errors, `test-zimrphysics` green, `doc-sync`/`doc-gate` green**.
 
 ### Stage C4 — Full Visual Parity (Water/Glass, Entities, Items, Signs, Particles, Bloom, Deferred Fog)
 - **`examples/cubyz/` edits:**
   - Port remaining shaders in `shaders/`: `chunk_transparent_fs` (read-only `depthTexture` volumetric fog + dual-source blend + single-source alpha fallback), `entity_*` (6 `.glb` models via `z.codecs.gltf`), `item_drop_*` (fixed `1.0/0.0`, `textureSampleLevel`, `frag_depth`, held-item `0.0..0.001` viewport depth), `sign_*`, `particles_*`, `bloom_extract_*`, `bloom_blur_*` (`rgba16_float`), `deferred_composite_*` (4 split direction varyings), `item_icon_post_*`, `item_icon_dual_*`.
   - Complete `BlockIconBaker` (`128×128` lazy opaque + black/white transparent 3D block item icons feeding `game_ui.zig`'s `itemSlot`).
-- **Gate:** Visual parity verification across all effects (opaque terrain, underwater fog, colored glass, held item, dropped items, signs, particles, bloom, night stars, 3D inventory icons) on both native and WebGPU, 0 validation errors.
+- **Tutorial:** Add **Part VI** — volumetric water fog, dual-source glass transparency, raymarched items, bloom, and lazy 3D block icon baking.
+- **Gate:** Visual parity verification across all effects (opaque terrain, underwater fog, colored glass, held item, dropped items, signs, particles, bloom, night stars, 3D inventory icons) on both native and WebGPU, 0 validation errors, `doc-sync`/`doc-gate` green.
 
 ### Stage C5 — First-Class Web Release (Web Workers, Core Asset Pack, OPFS Saves, Cross-Play)
 - **`zimr/src/` edits:**
@@ -505,7 +529,8 @@ Every stage has exact file deliverables and an automated, quantitative pass/fail
   - `kernels.zig` (`zimr.jobs` Web Worker kernels wrapping `terrain.generateChunkPure` and `meshing.meshChunkPure`, zero COOP/COEP headers).
   - Build step packing `assets/cubyz/` + compact `unscii-16` pixel font into a compressed ~10–14 MB core bundle fetched via `z.web.fetch` with a styled progress bar; lazy on-demand `z.web.fetch` streaming of `.ogg` music into `z.music` + `AudioWorklet`.
   - Non-blocking join/disconnect state machine; OPFS save persistence + one-click `.zip` world import/export via `z.userfile`; browser ↔ native `cubyz-server` cross-play over binary WebSockets.
-- **Gate:** Cold browser load <3 s on broadband, smooth 60 fps chunk exploration without main-thread frame drops, reload preserves saved world intact, music streams cleanly, Web client joins native `cubyz-server`.
+- **Tutorial:** Add **Part VII** — zero-COOP/COEP Web Worker streaming, progressive asset bundles, OPFS persistence, and browser ↔ desktop cross-play.
+- **Gate:** Cold browser load <3 s on broadband, smooth 60 fps chunk exploration without main-thread frame drops, reload preserves saved world intact, music streams cleanly, Web client joins native `cubyz-server`, `doc-sync`/`doc-gate` green.
 
 ### Stage C6 — Full `zimrphysics` Rigid-Body Gameplay Showcase
 - **`examples/cubyz/` edits (`physics.zig`, `items.zig`, `world_sim.zig`, `net_protocol.zig`, `game_ui.zig`):**
@@ -515,11 +540,13 @@ Every stage has exact file deliverables and an automated, quantitative pass/fail
   - **Dynamic physics props & voxel debris** (falling/collapsing block structures as `Compound` shapes using `ShapeStore.removeShape`, explosion knockback, throwable boulders/crates).
   - **Runnable gameplay foundations:** `CharacterVirtual` + `Ragdoll` mob prototype, `PathConstraint` minecart on voxel rails, multi-point voxel-buoyancy boat prototype.
   - `F9` `zimr.ui` physics debug inspector (colliders, contacts, islands, `CharacterVirtual` state, step timing via `z.plot_ui`).
-- **Gate:** Automated tests for floating-origin bitwise invariance, stairs/fence zero-seam-snagging, `CharacterVirtual` parkour/crouch-guard/bounce/swim, 100-body stacking stability, 0 memory leaks under `ShapeStore.removeShape` churn, and 60 fps on native + WebGPU.
+- **Tutorial:** Add **Part VIII (first half)** — 60 Hz server physics bubbles, quaternion replication, tumbling items, collapsing voxel compounds, and vehicle/mob prototypes.
+- **Gate:** Automated tests for floating-origin bitwise invariance, stairs/fence zero-seam-snagging, `CharacterVirtual` parkour/crouch-guard/bounce/swim, 100-body stacking stability, 0 memory leaks under `ShapeStore.removeShape` churn, 60 fps on native + WebGPU, `doc-sync`/`doc-gate` green.
 
 ### Stage C7 — Benchmarks, Polish & Public Release Showcase
 *(Native macOS Cocoa/MoltenVK/CoreAudio is deferred to `zimr/src/notes/platforms_plan.md` per D8 = b; macOS runs the full WebGPU browser version immediately and gains native support automatically once `platform/macos.zig` lands.)*
 - Measure side-by-side vs upstream Cubyz `6d806b3`: cold build time, binary size, C dependency count (`16 → 0`), file/global count (`275 files / 503 globals → 12 core files / 0 globals`), VRAM usage, native FPS, WebGPU FPS, physics step time.
+- Complete **Part VIII** of `cubyz-voxel-tutorial.html` with measured side-by-side benchmark tables and publish via `zbuild doc-pages`.
 - Ship polished WebGPU build + Windows & Linux native binaries + headless `cubyz-server`.
 
 ---
@@ -550,7 +577,7 @@ Every stage has exact file deliverables and an automated, quantitative pass/fail
 2. **WebGPU Buffer & Texture Limits on Low-End / Mobile Devices:** Cap default Web render distance (`RD = 6` desktop, `RD = 4` mobile), shrink over-allocated `chunkBuffer`/`nodeBuffer`, and ship the 4×256-layer texture-array fallback + single-source transparency fallback so Safari and mobile GPUs work without crashing.
 3. **Chunk Generation CPU Cost on Web:** Terrain/cave/structure gen is heavy in WASM. Measure ms/chunk early in C5 and offload `terrain.generateChunkPure` + `meshing.meshChunkPure` to `zimr.jobs` Web Workers so main-thread frame time stays ≤16.6 ms.
 4. **License & Package Hygiene (`GPLv3` inside `zimr/examples/cubyz/`):** Keep `examples/cubyz/LICENSE` (GPLv3) explicit, never copy GPLv3 code into clean-room ZLIB `zimr/src/`, and exclude `examples/cubyz/` (+ its 17 MiB assets) from `zimr/build.zig.zon`'s published ZLIB package `.paths`.
-5. **No Silent Regressions (per `claude.md`):** Every stage runs automated gates — `zbuild lint-check` (0 `.module_var` violations), headless lavapipe + Vulkan validation (0 errors), `naga` WGSL check on all shaders, 1,137-PNG decode test, deterministic `zimrphysics` tests, and visual/performance measurements before advancing.
+5. **No Silent Regressions (per `claude.md`):** Every stage runs automated gates — `zbuild lint-check` (0 `.module_var` violations), headless lavapipe + Vulkan validation (0 errors), `naga` WGSL check on all shaders, 1,137-PNG decode test, deterministic `zimrphysics` tests, `doc-folds`/`doc-sync`/`doc-gate`, and visual/performance measurements before advancing.
 
 ---
 
@@ -573,4 +600,5 @@ Every stage has exact file deliverables and an automated, quantitative pass/fail
 
 - **2026-12-21:** Forked `PixelGuys/Cubyz` → `simonclavet/Cubyz`, cloned to `/home/antigravity/simonclavet/Cubyz` (HEAD `6d806b3`), completed full codebase study of Cubyz (275 files, 64,857 LOC, 503 module globals, 16 C deps, 52 shaders, 1,137 PNGs, threading/GC, networking, GUI/text, physics/voxel world, `CONTRIBUTING.md`) and `zimr` (`98ca64d`) capability/gap audit. Wrote Plan v1 (`src/notes/cubyz_port_plan.md`).
 - **2026-12-21:** Resolved all 8 open decisions one at a time with Simon: **D1=(d)**, **D2=(d)** (revised from `a` to live in `examples/cubyz/` for lockstep `zimr` iteration), **D3=(a)** ("Use `zimr` as much as possible"), **D4=(b)**, **D5=(a)**, **D6=(a)** (put reusable net features in `zimr`), **D7=(c)** (upgrade `zimr.ui` for real-game visuals), **D8=(b)**. Also moved conversation to independent Antigravity project `Cubyz zimr` with both repos attached.
-- **2026-12-21:** Precision v10 pass per Simon ("few large files. No globals, verbose simple easy to read flat code"): specified exact 12-file fat-and-flat layout (collapsing 275 files & 503 globals → 12 core files & 0 globals), explicit `AppState` ownership tree, symbol-level `zimr/src/` upgrade spec (§6), and concrete stage deliverables/gates (C0–C7). Committed & pushed `src/notes/cubyz_port_plan.md` to `zimr` as requested; awaiting explicit go-ahead before implementation.
+- **2026-12-21:** Precision v10 pass per Simon ("few large files. No globals, verbose simple easy to read flat code"): specified exact 12-file fat-and-flat layout (collapsing 275 files & 503 globals → 12 core files & 0 globals), explicit `AppState` ownership tree, symbol-level `zimr/src/` upgrade spec (§6), and concrete stage deliverables/gates (C0–C7). Committed & pushed `src/notes/cubyz_port_plan.md` (`55528f9`).
+- **2026-12-21 (FINAL v11):** Simon approved all decisions, requested a living HTML tutorial on multiplayer voxel games written alongside the code (`src/notes/tutorials/cubyz-voxel-tutorial.html`), directed working directly in `zimr` with frequent merges/pushes, and gave the explicit go-ahead ("Proceed"). Marked plan FINAL (v11), fetched pinned Zig `0.18.0-dev.1829+2d368e17e`, installed lavapipe + Vulkan validation layers, and began Stage C0.
