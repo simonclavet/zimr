@@ -709,6 +709,24 @@ THE WHOLE
   (`policy_average_decay` 0.9995) with no run spent on the question. If none passes, the two runs prepared in
   `n32_average/` can tell: 1,440 rounds each from round 12,960, 0.995 against 0.9995, judged every 360.
 
+4.20 HIS HIPS' VELOCITY AGAINST THE MOTION'S: the term 4.13 left to be written (Dec 23; the bar written before the run).
+  WHY. Alone he is drawn to one speed. Asked to stand he goes at 0.47 m/s, asked 0.9 at 1.22, asked 2.5 at 1.88, where
+  motion matching goes at 0.02, 0.98 and 2.13 (round 12,960; `obeys.py`). The rounds do not cure it: four policies
+  judged this morning stand at 0.46 to 0.54. And his teacher hardly minds: a drift of 0.5 m/s costs him 0.10 a decision,
+  by his place, of the 1.2 to 1.5 a decision costs in all.
+  THE TERM (`robot_dynaflow.AuxWeights.root_velocity`, 0 by default). The squared distance of his hips' velocity over
+  the floor from the motion's, where each decision ends. At weight 1 the same drift costs 0.25 more a decision, and
+  pulls sixteen times as hard on his speed as 30 cm off his place does. Up and down is left out: it is the gait's, its
+  steps at other times than his. The chunks N4a's kernels score, about a third, go without it. The console gives the
+  term's share beside the others', every round.
+  THE TEST (`n34_hips/01_hips_velocity`). The night's recipe from its round 12,960, 720 rounds (about 25 minutes),
+  weight 1, nothing else changed. A policy is kept every minute, so means of them can be judged as in 4.19: the average
+  never reaches the training in this recipe, and one run answers for every average.
+  THE BAR. Alone, asked to stand, 0.30 m/s or less. Alone, asked 0.9 m/s, 1.10 or less. And the ten counts of 4.19 at
+  218 of 320 or more: round 12,960's 233 less two standard deviations of chance. Met, the term enters the next recipe
+  and the policy goes to the lab's count. Stands at 0.40 or more would say that the teacher is not what is missing, and
+  what he is told is looked at next.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
