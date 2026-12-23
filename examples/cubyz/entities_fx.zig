@@ -29,8 +29,6 @@ const meshing = @import("meshing.zig");
 
 const Allocator = std.mem.Allocator;
 const ArrayList = std.ArrayList;
-const Vec = zm.Vec;
-const Vec3 = zm.Vec3;
 const _f32 = zm._f32;
 const _f64 = zm._f64;
 const atan2Rad = zm.atan2Rad;
@@ -40,9 +38,7 @@ const pi = zm.pi;
 const sinRad = zm.sinRad;
 const sqrt = zm.sqrt;
 const _u32 = zm._u32;
-const vec = zm.vec;
 const expect = std.testing.expect;
-const expectApproxEqAbs = std.testing.expectApproxEqAbs;
 const expectEqual = std.testing.expectEqual;
 const testing_allocator = std.testing.allocator;
 
@@ -2353,47 +2349,4 @@ test "WorldFxState spawns particles, updates mobs/drops, collects magnetic drops
         &held_boxes,
     );
     try expectEqual(@as(u32, 5), held_count);
-}
-
-/// How far the middle of box `to` lies from that of box `from`, along the horizontal direction `axis`. For the test.
-fn boxOffsetAlong(axis: Vec3, from: OrientedBoxInstance, to: OrientedBoxInstance) f32 {
-    return axis[0] * (to.center_pad[0] - from.center_pad[0]) + axis[1] * (to.center_pad[1] - from.center_pad[1]);
-}
-
-test "a co-op hiker is drawn facing the way their own player walks" {
-    const physics = @import("physics.zig");
-    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
-    defer block_reg.deinit();
-    try block_reg.registerBuiltInBlocks();
-    var item_reg: items.ItemRegistry = .init(testing_allocator);
-    defer item_reg.deinit();
-    try item_reg.registerBuiltInItems(&block_reg);
-    var world: world_sim.ServerWorld = .init(testing_allocator, 12345, &block_reg, &item_reg);
-    defer world.deinit();
-    const hiker_pos: [3]f64 = .{ 4.0, 4.0, 13.0 };
-    var player: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, hiker_pos);
-    defer player.deinit();
-
-    for ([_]f32{ 0.0, 0.9, 0.5 * pi, -2.2 }) |player_yaw_rad| {
-        // What the hiker's own game does with that yaw, against what the others draw when they receive it.
-        player.yaw_rad = player_yaw_rad;
-        const forward: Vec3 = player.horizontalForward();
-        const right: Vec3 = player.horizontalRight();
-        var fx: WorldFxState = .init(testing_allocator, 99);
-        defer fx.deinit();
-        fx.upsertRemoteHiker(7, hiker_pos, player_yaw_rad, 0.0, 0.0, 0, 0, "Tester");
-        var boxes: [12]OrientedBoxInstance = undefined;
-        var box_count: usize = 0;
-        fx.emitTier1RemoteHikers(player.floating_origin, &boxes, &box_count);
-        try expectEqual(@as(usize, 9), box_count);
-
-        const torso: OrientedBoxInstance = boxes[0];
-        const backpack: OrientedBoxInstance = boxes[1];
-        const right_arm: OrientedBoxInstance = boxes[6];
-        try expectApproxEqAbs(@as(f32, -0.22), boxOffsetAlong(forward, torso, backpack), 1.0e-4);
-        try expectApproxEqAbs(@as(f32, 0.34), boxOffsetAlong(right, torso, right_arm), 1.0e-4);
-        // The boxes themselves turn too: the torso's local +Y points ahead.
-        const torso_ahead: Vec = zm.rotate(torso.quat, vec(0.0, 1.0, 0.0));
-        try expectApproxEqAbs(@as(f32, 1.0), torso_ahead[0] * forward[0] + torso_ahead[1] * forward[1], 1.0e-4);
-    }
 }

@@ -4727,3 +4727,39 @@ test "a trap looks the same to the player who set it, whichever way they faced" 
         }
     }
 }
+
+test "a co-op hiker is drawn facing the way their own player walks" {
+    var block_reg: voxel.BlockRegistry = .init(testing_allocator);
+    defer block_reg.deinit();
+    var item_reg: items.ItemRegistry = .init(testing_allocator);
+    defer item_reg.deinit();
+    var world: world_sim.ServerWorld = undefined;
+    var vfs: world_sim.VirtualFs = undefined;
+    try buildFlatStoneTestWorld(testing_allocator, &block_reg, &item_reg, &world, &vfs);
+    defer world.deinit();
+    defer vfs.deinit();
+    const hiker_pos: [3]f64 = .{ 4.0, 4.0, 13.0 };
+    var player: physics.VoxelPhysicsWorld = try .init(testing_allocator, &world, hiker_pos);
+    defer player.deinit();
+
+    for ([_]f32{ 0.0, 0.9, 0.5 * pi, -2.2 }) |player_yaw_rad| {
+        // What the hiker's own game does with that yaw, against what the others draw when they receive it.
+        player.yaw_rad = player_yaw_rad;
+        var fx: entities_fx.WorldFxState = .init(testing_allocator, 99);
+        defer fx.deinit();
+        fx.upsertRemoteHiker(7, hiker_pos, player_yaw_rad, 0.0, 0.0, 0, 0, "Tester");
+        var boxes: [12]entities_fx.OrientedBoxInstance = undefined;
+        var box_count: usize = 0;
+        fx.emitTier1RemoteHikers(player.floating_origin, &boxes, &box_count);
+        try expectEqual(@as(usize, 9), box_count);
+
+        const torso: Vec = boxes[0].center_pad;
+        const to_backpack: Vec = seenByPlayer(&player, @as(Vec, boxes[1].center_pad) - torso);
+        const to_right_arm: Vec = seenByPlayer(&player, @as(Vec, boxes[6].center_pad) - torso);
+        try expectVecApproxEqAbs(vec(0.0, -0.22, to_backpack[2]), to_backpack, 1.0e-4);
+        try expectVecApproxEqAbs(vec(0.34, 0.0, to_right_arm[2]), to_right_arm, 1.0e-4);
+        // The boxes themselves turn too: the torso's own +Y points ahead.
+        const torso_ahead: Vec = seenByPlayer(&player, rotate(boxes[0].quat, vec(0.0, 1.0, 0.0)));
+        try expectVecApproxEqAbs(vec(0.0, 1.0, 0.0), torso_ahead, 1.0e-4);
+    }
+}
