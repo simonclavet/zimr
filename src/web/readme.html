@@ -856,15 +856,18 @@ while (s.accumulator &gt;= sim_timestep) : (s.accumulator -= sim_timestep) {
                 for a fifth, two fifths and four fifths of a second from now. It then searches three minutes of
                 captured walking and running for the frame whose own 34 numbers come nearest, and the capture plays
                 on from there, blended in over the one before. A foot that stands in the capture is held to the
-                ground, and the leg bends to reach it. The search, in the controller's step:
+                ground, and the leg bends to reach it. The captures do not do all that the stick asks: two sliders
+                steer the character a part of the rest of the way, or all of it. And a switch plays every capture in
+                a mirror as well, its left side for its right, read from the same numbers. The search, in the
+                controller's step:
             </p>
 
-            <pre><code class="language-zig">writeFeatureRow(database.features, controller.queryInputs(database, input), query);
-table.normalisation.normaliseRow(database.features, query, normalised_query);
-controller.last_search = table.search(heap, normalised_query, .{});
+            <pre><code class="language-zig">writeFeatureRow(features, inputs, out_query);
+table.normalisation.normaliseRow(features, out_query, out_normalised_query);
+const as_captured: SearchResult = table.search(heap, out_normalised_query, .{}) orelse return null;
 ...
 if (controller.searchNow(database, heap, input)) |found| {
-    controller.spawnCursor(database, found.take_frame.take, found.take_frame.frame, false);
+    controller.spawnCursor(database, found.take_frame, false);
 }</code></pre>
 
             <figure class="demo-embed" data-demo="motion_matching/">

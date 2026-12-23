@@ -1,10 +1,12 @@
 // motion_matching: the character steered - it stands, walks away, runs back, goes aside while facing away, stops, follows
-// the stick on the glass, is seen from another side - then what it plays, its takes, and one of them played.
+// the stick on the glass, is seen from another side - then how it moves, set otherwise, what it plays, its takes, and
+// one of them played.
 // `zig build motion-matching-headless -Dmode=release -Dscript=examples/motion_matching/check.script` runs it.
 // The takes it comes with are read in jobs, which take real time, while a script's frames go by as fast as they are
 // drawn: the first wait is for them.
 // The window is 1100 x 760. The sticks on the glass stand at (108, 606) and (992, 606), their radius 84. The panel's
-// headers: "what it plays" at (200, 309) and "the takes" at (200, 340) while "how to steer", at (200, 166), is open.
+// headers: "how it moves" at (200, 309), "what it plays" at (200, 340) and "the takes" at (200, 371) while "how to
+// steer", at (200, 166), is open.
 .{ .advance = 600 }
 .{ .capture_to = "motion_matching_1_standing.png" }
 // away from the camera at a walk, half the stick
@@ -47,15 +49,41 @@
 .{ .wheel = .{ .dy = 3 } }
 .{ .advance = 60 }
 .{ .capture_to = "motion_matching_7_camera_turned.png" }
-// what it plays
+// how it moves: its speed and its facing steered half of the way, the mirrored captures too, and a run aside with them
 .{ .move = .{ .x = 200, .y = 309 } }
 .{ .advance = 1 }
 .{ .press = .left }
 .{ .advance = 1 }
 .{ .release = .left }
 .{ .advance = 10 }
-.{ .capture_to = "motion_matching_8_what_it_plays.png" }
-// that section closed again, and the takes opened
+.{ .move = .{ .x = 130, .y = 378 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 1 }
+.{ .move = .{ .x = 126, .y = 409 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 1 }
+.{ .move = .{ .x = 25, .y = 500 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 2 }
+.{ .key_down = .left_shift }
+.{ .key_down = .a }
+.{ .advance = 90 }
+.{ .capture_to = "motion_matching_8_how_it_moves.png" }
+.{ .key_up = .left_shift }
+.{ .key_up = .a }
+.{ .advance = 60 }
+// that section closed again: what it plays
+.{ .move = .{ .x = 200, .y = 309 } }
+.{ .advance = 1 }
 .{ .press = .left }
 .{ .advance = 1 }
 .{ .release = .left }
@@ -66,7 +94,19 @@
 .{ .advance = 1 }
 .{ .release = .left }
 .{ .advance = 10 }
-.{ .capture_to = "motion_matching_9_the_takes.png" }
+.{ .capture_to = "motion_matching_9_what_it_plays.png" }
+// that section closed again, and the takes opened
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 2 }
+.{ .move = .{ .x = 200, .y = 371 } }
+.{ .advance = 1 }
+.{ .press = .left }
+.{ .advance = 1 }
+.{ .release = .left }
+.{ .advance = 10 }
+.{ .capture_to = "motion_matching_a_the_takes.png" }
 // the takes view, its last take played for two seconds
 .{ .move = .{ .x = 97, .y = 49 } }
 .{ .advance = 1 }
@@ -74,5 +114,5 @@
 .{ .advance = 1 }
 .{ .release = .left }
 .{ .advance = 120 }
-.{ .capture_to = "motion_matching_a_a_take.png" }
+.{ .capture_to = "motion_matching_b_a_take.png" }
 .quit

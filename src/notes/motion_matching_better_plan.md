@@ -96,6 +96,11 @@ What the takes hold: their joints turn with an acceleration of 8.9 rad/s2 (walk1
   bent an elbow backward by over 10. The body's pose carried on and the two poses blended, in place of a difference
   added, would stay between the two (Holden's "dead blending").
 
+- **F35. THE TWO FEET ARE NOT TREATED ALIKE** (flomo's order, left as it is). A right toe may go to its place in the
+  very step in which the left one has come home, a left one only the step after: `moveVirtualToes` goes over the left
+  one first. It is a sixtieth of a second and changes no picture; it is why two characters who are each other's mirror
+  image, and stay that to the bit for a minute, have a leg apart in 74 steps of 3,600.
+
 ## 3. The brainstorm
 
 MEASURED ON THE COURSE, each alone, on top of the exact drag:
@@ -136,13 +141,15 @@ EVERY IDEA, AND WHAT BECOMES OF IT
    5  heel and toe held apart, the foot's roll                    LATER
    6  uneven ground: the toe's height read from the world         LATER, with 17
   The response
-   7  flomo's settings moved (F29)                                NEXT, Simon's own tuning: he decides (D23)
-   8  steering: speed and facing nudged toward the asked          NEXT, once the foot steps (D22)
+   7  flomo's settings moved (F29)                                DONE, two sliders: Simon's own tuning, he
+                                                                  decides (D23)
+   8  steering: speed and facing nudged toward the asked          DONE (4.9): how much is his to set (D22)
    9  a start from a body, blended over a named time              TONIGHT: for a simulated body; at play, for a shove
   10  the path's weights raised                                   LAST of the four: 8 gives more for the same feet
   11  a bias for going on where it plays                          NO: measured, response lost, no fewer catch-ups
   The data
-  12  mirror images, made when a take is read                     NEXT: worth four whole takes, for no byte sent
+  12  mirror images, read from the take's own rows                DONE (4.10): no byte sent, none kept in memory. A
+                                                                  switch, his to turn on (D24)
   13  tables by kind: running, dance; the floor in none           TONIGHT: floor takes added to one table took 260 of
                                                                   520 searches of somebody standing
   14  actions as stretches: lie down, get up, dance               TONIGHT the call; then buttons on the page
@@ -240,6 +247,38 @@ EVERY IDEA, AND WHAT BECOMES OF IT
            search is a whole period away.
   THE CHECK, Alex's: the first frame out is the body to a millimetre, and leaves at the body's own speeds.
 
+4.9 THE STEERING (ideas 7 and 8), `ControllerSettings.steering`. The captures decide how the character goes and turns;
+  what they leave undone of what is asked is made up for by a share, from none to all of it. BUILT; a star marks what
+  came out otherwise than planned.
+    1. THE SPEED: beside its takes' own velocity it goes at `velocity_share` of what that lacks of the virtual
+       control's. What is added changes no faster than the virtual control may (`max_acceleration`).
+    2. THE FACING: `turning_share` of what its takes' turning lacks of the turning that would face it as asked in a
+       quarter of a second, half a turn in half a second at most, blended as smoothly as the takes' own. One that aims
+       with its hand is turned by that aim.
+    3. THE FEET, since it goes further than the capture has it go:
+         * the stride: a toe that the takes have at x from the anchor, which they move at v, belongs further on by
+           u (x . v) / |v|^2, where u is the velocity that is added: so far is the body carried until it stands over
+           the toe. A foot that stands in the takes then stands in the world, and one in the air comes down further on;
+         * the pace: over the floor the toes go as much faster than in the takes as the body does, twice at most.
+       Neither was planned. In the trials, with the speed alone half steered, a foot was left behind 59 times a
+       minute; with the stride 57, with the pace 48, with both 30, where it is 28 with no steering.
+    4. NOT in a stretch, which is the capture itself, nor in a take played back or shown at random.
+  With both shares at 0, as they come, the motion is what it was to the bit.
+
+4.10 THE MIRROR IMAGES (idea 12), `ControllerSettings.mirrors`: each capture is searched and played with its left side
+  for its right as well. BUILT; a star marks what came out otherwise than planned.
+    * NO COPY IS MADE, so they take no memory: a mirrored row is the take's own, read with its columns exchanged and
+      some signs turned round (`RowMirror`), where a cursor reads every number that it plays (`RowPlace`).
+    * THE SEARCH: a query is as far from a row's mirror image as its own mirror image is from the row. One more search
+      of the same table, for the mirrored query, finds the nearest image, and the nearer of the two is played.
+    - WHICH AXES a joint's mirror turns round is the skeleton's own matter: x for Geno, z for LAFAN1's own bones. They
+      are found by laying each bone in the mirror over its partner's.
+    - Not every take has an image: not where a joint is on one side only, or a bone of one side ends more than a tenth
+      of a leg from where the mirror has the other's, or where the aim or the anchor reads the right hand, whose rifle
+      would be in the left one. The page then says so in place of the switch.
+    - Geno's own two sides are not quite alike: no bone ends more than 19 mm from its partner's place, and in his
+      mirrored pose no joint is more than 23 mm from it. On LAFAN1's own bones it is 0.005 mm.
+
 THE SIGNATURES, as sent to Alex at 12:08, who writes `src/matched_character.zig` against them (Allocator, Vec and Quat
 as ever; `Database` and `Controller` stand for pointers to them, const where nothing is said):
 
@@ -288,7 +327,7 @@ My own times. Each piece ends with its tests, a mutation seen red, the bench, th
       5  the foot that steps                       4.7            40 min
       6  the start from a body                     4.8            45 min
     then
-      7  the settings, the steering, the mirrors   7, 8, 12       each with its slider on the page
+      7  the settings, the steering, the mirrors   4.9, 4.10      BUILT Dec 23, each with its slider on the page
       8  buttons on the page: lie down, get up, dance   14
       9  the size: 30 rows a second                20
      10  what Simon picks of 2, 5, 6, 15, 17, 18
