@@ -5798,9 +5798,6 @@ fn wireHostTestImports(
     // `robot_gym`, which imports `zn`. A module import runs none of zimrnum's own tests.
     test_mod.addImport("zn", wiring.zimrnum_mod);
     test_mod.addImport("zrl", wiring.zimrrl_mod);
-    test_mod.addAnonymousImport("atomic_buildgrid_spv", .{
-        .root_source_file = b.path("tests/fixtures/atomics/atomic_buildgrid.spv"),
-    });
     _ = addEngineOptionsAndRobot(b, test_mod, wiring.build_opts, wiring.zimrmath_mod);
     // `tests.zig` reaches robot_lab.zig through `zimr.zig`, so its recipe tests compile here too.
     addGenoRecipeEmbeds(b, test_mod);
@@ -11250,9 +11247,6 @@ pub fn build(b: *std.Build) void {
         diff_mod.addImport("zm", zimrmath_mod);
         diff_mod.addImport("zn", zimrnum_mod);
         diff_mod.addImport("zrl", zimrrl_mod);
-        diff_mod.addAnonymousImport("atomic_buildgrid_spv", .{
-            .root_source_file = b.path("tests/fixtures/atomics/atomic_buildgrid.spv"),
-        });
         diff_mod.addImport("shader_interface", shader_interface_mod);
         _ = addEngineOptionsAndRobot(b, diff_mod, build_opts, zimrmath_mod);
         // The recipes robot_lab's tests embed, as test_mod has them: since 0.18.0-dev.1829 the filters below no longer
