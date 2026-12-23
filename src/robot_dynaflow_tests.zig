@@ -5277,6 +5277,15 @@ test "robot_dynaflow_trainer: a run's own policy file makes the player its playe
         }) |name| {
             try expectEqualDeep(@field(exported, name), @field(own, name));
         }
+        // Handed most of its motion by its recipe's draws, it is said to be only where it reads the input: one told an
+        // order tracks behind a leader anyway.
+        var handed_recipe: dynaflow_trainer.Recipe = recipe;
+        handed_recipe.draws.time_draw = .{ .tracking_share = .{ .share = 0.8 } };
+        handed_recipe.draws.mask_draw = .{ .none_given = 0.1, .every_given = 0.8 };
+        var handed: dynaflow_trainer.Player =
+            try .readPolicy(testing_allocator, policy_bytes, handed_recipe, limb_stiffness);
+        defer handed.deinit(testing_allocator);
+        try expectEqual(told == .input, handed.is_handed_its_motion);
         // The other stiffness, where the run's fleet had none: only the recipe's side knows.
         var stiffened: dynaflow_trainer.Player =
             try .readPolicy(testing_allocator, policy_bytes, recipe, !limb_stiffness);
@@ -6569,6 +6578,32 @@ test "robot_dynaflow_trainer: a policy told the input - its file says how it rea
     var play_shape: [2]u32 = undefined;
     try kit_mlp.NetworkFile.readShape(bytes, "dynaflow_play", &play_shape);
     try expectEqual([2]u32{ 2, 4 }, play_shape);
+    try expect(!player.is_handed_its_motion);
+    // HANDED MOST OF ITS MOTION, its flow times tracking's and every site told, it says so, from its player's file, a
+    // third version, and from its run's own: a page follows with it as its judge does.
+    const own_draws: dynaflow.WindowDraw = run.chunk_learner.options.draws;
+    var handed_recipe: dynaflow_trainer.Recipe = recipe;
+    handed_recipe.draws.time_draw = .{ .tracking_share = .{ .share = 0.8 } };
+    handed_recipe.draws.mask_draw = .{ .none_given = 0.1, .every_given = 0.8 };
+    run.chunk_learner.options.draws = handed_recipe.draws;
+    const handed_bytes: []u8 = try run.encodePlayer(arena);
+    run.chunk_learner.options.draws = own_draws;
+    try kit_mlp.NetworkFile.readShape(handed_bytes, "dynaflow_play", &play_shape);
+    try expectEqual([2]u32{ 3, 4 }, play_shape);
+    const read_handed: dynaflow_trainer.Player = try .read(arena, handed_bytes);
+    try expect(read_handed.is_handed_its_motion);
+    const saved_bytes: []u8 = try run.encodePolicy(arena, 1.5);
+    for ([_]dynaflow_trainer.Recipe{ recipe, handed_recipe }, [_]bool{ false, true }) |own_recipe, is_handed| {
+        const saved: dynaflow_trainer.Player = try .readPolicy(arena, saved_bytes, own_recipe, false);
+        try expectEqual(is_handed, saved.is_handed_its_motion);
+    }
+    // Half of its flow times tracking's, or half of its windows told every site, is not most.
+    var half_handed: dynaflow.WindowDraw = handed_recipe.draws;
+    half_handed.time_draw.tracking_share.share = 0.5;
+    try expect(!half_handed.isHandedItsMotion());
+    half_handed = handed_recipe.draws;
+    half_handed.mask_draw.every_given = 0.5;
+    try expect(!half_handed.isHandedItsMotion());
     const judge_options: track.Fleet.Options = run.judge_options;
     const player_options: track.Fleet.Options =
         player.fleetOptions(.{ .task = robot_geno.tracking_task, .body_names = judge_options.body_names });

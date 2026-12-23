@@ -1540,6 +1540,18 @@ pub const WindowDraw = struct {
         return if (rule.input_draw.enabled) .input else .nothing;
     }
 
+    /// WHETHER THE POLICY LEARNS TO FOLLOW WHAT IT IS HANDED: most of its flow times tracking's, and most of its
+    /// windows told every site. It is played so behind a leader. One handed less follows better from noise, as it
+    /// plays alone (`robot_lab.ChunkShow.followingSettings`).
+    pub fn isHandedItsMotion(rule: WindowDraw) bool {
+        const half: f32 = 0.5;
+        const tracking_share: f32 = switch (rule.time_draw) {
+            .tracking_share => |tracking| tracking.share,
+            .uniform, .logit_normal => 0,
+        };
+        return tracking_share > half and rule.mask_draw.every_given > half;
+    }
+
     /// The generator of window `window`'s draws of kind `stream`.
     fn streamOf(rng: zn.Rng, stream: Stream, window: u32) zn.Rng {
         return rng.split(@backingInt(stream)).split(window);
