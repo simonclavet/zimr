@@ -1116,7 +1116,7 @@ pub const BackcountryState = struct {
 
     /// Allocate or recycle one `FireElement` slot, refusing if a sibling already sits within
     /// `min_spacing_m` on the same branch so flames spread cleanly without clumping.
-    fn trySeedFireElement(
+    pub fn trySeedFireElement(
         self: *BackcountryState,
         wood_id: u32,
         local_pos: [3]f32,

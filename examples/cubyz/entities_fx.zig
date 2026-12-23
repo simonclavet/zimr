@@ -896,8 +896,58 @@ fn appendMobBoxes(
     }
 }
 
+/// Maximum concurrent remote co-op hikers rendered in 16-player star P2P sessions.
+pub const max_remote_hikers: usize = 16;
+
+/// Live smoothed state for one remote co-op hiker synced over Channel 0 P2P snapshots.
+pub const RemoteHikerAvatar = struct {
+    active: bool = false,
+    peer_id: u32 = 0,
+    world_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    target_pos: [3]f64 = .{ 0.0, 0.0, 0.0 },
+    yaw_rad: f32 = 0.0,
+    target_yaw: f32 = 0.0,
+    pitch_rad: f32 = 0.0,
+    speed_mps: f32 = 0.0,
+    walk_phase: f32 = 0.0,
+    flags: u8 = 0,
+    held_item_id: u16 = 0,
+    age_since_update_sec: f32 = 0.0,
+    name_buf: [16]u8 = @splat(0),
+    name_len: u8 = 0,
+
+    pub fn nameSlice(self: *const RemoteHikerAvatar) []const u8 {
+        return self.name_buf[0..@min(self.name_len, self.name_buf.len)];
+    }
+};
+
+/// Deterministic 16-color backcountry shell-jacket palette so each co-op hiker is immediately
+/// recognizable around a campfire or across an alpine ridge with zero extra UI clutter.
+pub fn trailJacketColor(peer_id: u32) [3]f32 {
+    const palette = [16][3]f32{
+        .{ 0.80, 0.30, 0.16 }, // Rust
+        .{ 0.18, 0.50, 0.30 }, // Pine green
+        .{ 0.84, 0.62, 0.18 }, // Ochre
+        .{ 0.24, 0.46, 0.72 }, // Slate blue
+        .{ 0.62, 0.16, 0.24 }, // Burgundy
+        .{ 0.78, 0.44, 0.14 }, // Burnt orange
+        .{ 0.36, 0.56, 0.42 }, // Alpine sage
+        .{ 0.22, 0.34, 0.64 }, // Cobalt
+        .{ 0.54, 0.26, 0.52 }, // Mountain plum
+        .{ 0.74, 0.36, 0.26 }, // Terracotta
+        .{ 0.16, 0.54, 0.56 }, // Glacier teal
+        .{ 0.76, 0.20, 0.34 }, // Cranberry
+        .{ 0.46, 0.52, 0.22 }, // Moss olive
+        .{ 0.32, 0.28, 0.58 }, // Dusk indigo
+        .{ 0.76, 0.52, 0.30 }, // Copper
+        .{ 0.28, 0.58, 0.76 }, // Sky blue
+    };
+    return palette[@intCast(peer_id % palette.len)];
+}
+
 /// Explicit, zero-global owner of all client-side animated visuals: roaming meadow wildlife,
-/// spinning collectible drops, block-break particle bursts, and first-person held-item motion.
+/// 16 remote co-op hiker avatars, spinning collectible drops, block-break particle bursts, and
+/// first-person held-item motion.
 ///
 /// Owned by `ClientApp` (`cubyz.zig`), stepped once per frame during gameplay, and flushed into
 /// the shared `OrientedBoxInstance` upload buffers inside `WorldRenderer.renderWorld`.
@@ -907,6 +957,7 @@ pub const WorldFxState = struct {
     mobs: ArrayList(WorldMob) = .empty,
     drops: ArrayList(DroppedItemFx) = .empty,
     particles: ArrayList(VoxelParticle) = .empty,
+    remote_hikers: [max_remote_hikers]RemoteHikerAvatar = @splat(.{}),
     swing_progress: f32 = 0.0,
     walk_bob_phase: f32 = 0.0,
     walk_bob_blend: f32 = 0.0,
@@ -929,15 +980,292 @@ pub const WorldFxState = struct {
         self.particles.deinit(self.allocator);
     }
 
-    /// Empty all live mobs, drops, and particles while keeping allocated array capacity for reuse.
+    /// Clear all active remote co-op hiker avatars (called on P2P disconnect or world teardown).
+    pub fn clearRemoteHikers(self: *WorldFxState) void {
+        self.remote_hikers = @splat(.{});
+    }
+
+    /// Empty all live mobs, drops, remote hikers, and particles while keeping capacity for reuse.
     /// Called by `populateSpawnScene` when launching a new world and when returning to the title screen.
     pub fn clear(self: *WorldFxState) void {
         self.mobs.clearRetainingCapacity();
         self.drops.clearRetainingCapacity();
         self.particles.clearRetainingCapacity();
+        self.clearRemoteHikers();
         self.swing_progress = 0.0;
         self.walk_bob_phase = 0.0;
         self.walk_bob_blend = 0.0;
+    }
+
+    /// Insert or refresh one remote co-op hiker target pose received from a P2P Channel 0 snapshot.
+    pub fn upsertRemoteHiker(
+        self: *WorldFxState,
+        peer_id: u32,
+        world_pos: [3]f64,
+        yaw_rad: f32,
+        pitch_rad: f32,
+        speed_mps: f32,
+        flags: u8,
+        held_item_id: u16,
+        name: []const u8,
+    ) void {
+        if (peer_id == 0) {
+            return;
+        }
+        var target_slot: ?*RemoteHikerAvatar = null;
+        for (&self.remote_hikers) |*slot| {
+            if (slot.active and slot.peer_id == peer_id) {
+                target_slot = slot;
+                break;
+            }
+        }
+        if (target_slot == null) {
+            for (&self.remote_hikers) |*slot| {
+                if (!slot.active) {
+                    slot.* = .{
+                        .active = true,
+                        .peer_id = peer_id,
+                        .world_pos = world_pos,
+                        .target_pos = world_pos,
+                        .yaw_rad = yaw_rad,
+                        .target_yaw = yaw_rad,
+                    };
+                    target_slot = slot;
+                    break;
+                }
+            }
+        }
+        const hiker: *RemoteHikerAvatar = target_slot orelse return;
+        hiker.target_pos = world_pos;
+        hiker.target_yaw = yaw_rad;
+        hiker.pitch_rad = pitch_rad;
+        hiker.speed_mps = speed_mps;
+        hiker.flags = flags;
+        hiker.held_item_id = held_item_id;
+        hiker.age_since_update_sec = 0.0;
+        const n: usize = @min(name.len, hiker.name_buf.len);
+        @memcpy(hiker.name_buf[0..n], name[0..n]);
+        hiker.name_len = @intCast(n);
+    }
+
+    /// Remove a remote co-op hiker immediately when their peer disconnects.
+    pub fn removeRemoteHiker(self: *WorldFxState, peer_id: u32) void {
+        for (&self.remote_hikers) |*slot| {
+            if (slot.active and slot.peer_id == peer_id) {
+                slot.* = .{};
+            }
+        }
+    }
+
+    /// Smoothly interpolate remote co-op hiker positions/yaw and advance stride walk phases.
+    pub fn stepRemoteHikers(self: *WorldFxState, dt: f32) void {
+        const blend: f32 = clamp01(dt * 12.0);
+        for (&self.remote_hikers) |*h| {
+            if (!h.active) {
+                continue;
+            }
+            h.age_since_update_sec += dt;
+            if (h.age_since_update_sec > 8.0) {
+                h.* = .{};
+                continue;
+            }
+            const dx: f64 = h.target_pos[0] - h.world_pos[0];
+            const dy: f64 = h.target_pos[1] - h.world_pos[1];
+            const dz: f64 = h.target_pos[2] - h.world_pos[2];
+            if (dx * dx + dy * dy + dz * dz > 144.0) {
+                h.world_pos = h.target_pos;
+            } else {
+                h.world_pos[0] += dx * _f64(blend);
+                h.world_pos[1] += dy * _f64(blend);
+                h.world_pos[2] += dz * _f64(blend);
+            }
+            var dyaw: f32 = h.target_yaw - h.yaw_rad;
+            while (dyaw > pi) {
+                dyaw -= 2.0 * pi;
+            }
+            while (dyaw < -pi) {
+                dyaw += 2.0 * pi;
+            }
+            h.yaw_rad += dyaw * blend;
+            if (h.speed_mps > 0.25) {
+                h.walk_phase += h.speed_mps * dt * 2.4;
+            }
+        }
+    }
+
+    /// Emit Tier-1 (highest priority) articulated 3D hiker avatars for all active co-op peers:
+    /// deterministic jacket color, backpack + rolled sleeping pad, knit beanie, swinging limbs,
+    /// crouching posture, and right-hand HDR lit match flame or brass compass.
+    pub fn emitTier1RemoteHikers(
+        self: *const WorldFxState,
+        floating_origin: [3]i32,
+        out_boxes: []OrientedBoxInstance,
+        io_count: *usize,
+    ) void {
+        for (self.remote_hikers) |h| {
+            if (!h.active) {
+                continue;
+            }
+            if (io_count.* + 12 > out_boxes.len) {
+                break;
+            }
+            const crouching: bool = (h.flags & 1) != 0;
+            const match_lit: bool = (h.flags & 4) != 0;
+            const compass_held: bool = (h.flags & 8) != 0;
+            const crouch_z: f32 = if (crouching) -0.22 else 0.0;
+            // `world_pos` is player capsule center (~0.88 m above boots), so feet sit at z - 0.88.
+            const local_base: [3]f32 = .{
+                @floatCast(h.world_pos[0] - _f64(floating_origin[0])),
+                @floatCast(h.world_pos[1] - _f64(floating_origin[1])),
+                @floatCast(h.world_pos[2] - 0.88 - _f64(floating_origin[2])),
+            };
+            const basis: YawTrigBasis = .init(h.yaw_rad);
+            const swing_amp: f32 = clamp01(h.speed_mps / 4.5) * 0.55;
+            const stride_swing: f32 = sinRad(h.walk_phase) * swing_amp;
+
+            const jacket_color: [3]f32 = trailJacketColor(h.peer_id);
+            const pants_color: [3]f32 = .{ 0.24, 0.26, 0.30 };
+            const skin_color: [3]f32 = .{ 0.88, 0.72, 0.56 };
+            const pack_color: [3]f32 = .{ 0.44, 0.34, 0.22 };
+            const pad_color: [3]f32 = .{ 0.78, 0.72, 0.58 };
+            const beanie_color: [3]f32 = .{
+                clamp01(jacket_color[0] * 0.72 + 0.14),
+                clamp01(jacket_color[1] * 0.72 + 0.14),
+                clamp01(jacket_color[2] * 0.72 + 0.14),
+            };
+
+            // Torso shell jacket + expedition backpack + top rolled camp pad.
+            appendMobBodyBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ 0.0, 0.0, 1.06 + crouch_z },
+                .{ 0.24, 0.14, 0.34 },
+                jacket_color,
+                -1.0,
+            );
+            appendMobBodyBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ 0.0, -0.22, 1.08 + crouch_z },
+                .{ 0.20, 0.11, 0.28 },
+                pack_color,
+                -1.0,
+            );
+            appendMobBodyBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ 0.0, -0.22, 1.40 + crouch_z },
+                .{ 0.24, 0.07, 0.07 },
+                pad_color,
+                -1.0,
+            );
+            // Head + knit alpine beanie.
+            appendMobBodyBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ 0.0, 0.0, 1.60 + crouch_z },
+                .{ 0.20, 0.20, 0.20 },
+                skin_color,
+                -1.0,
+            );
+            appendMobBodyBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ 0.0, 0.0, 1.77 + crouch_z },
+                .{ 0.215, 0.215, 0.08 },
+                beanie_color,
+                -1.0,
+            );
+            // Swinging arms (right arm raises when holding a lit match or brass compass).
+            const right_arm_pitch: f32 = if (match_lit or compass_held) 0.75 else -stride_swing;
+            appendPivotedLimbBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ -0.34, 0.0, 1.32 + crouch_z },
+                .{ 0.0, 0.0, -0.28 },
+                stride_swing,
+                .{ 0.09, 0.10, 0.30 },
+                jacket_color,
+                -1.0,
+            );
+            appendPivotedLimbBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ 0.34, 0.0, 1.32 + crouch_z },
+                .{ 0.0, 0.0, -0.28 },
+                right_arm_pitch,
+                .{ 0.09, 0.10, 0.30 },
+                jacket_color,
+                -1.0,
+            );
+            // Right-hand prop: blooming HDR match flame OR brass compass disc.
+            if (match_lit) {
+                const hand_off: [3]f32 = basis.rotateHorizontal(.{ 0.34, 0.42, 1.16 + crouch_z });
+                const hand_local: [3]f32 = .{
+                    local_base[0] + hand_off[0],
+                    local_base[1] + hand_off[1],
+                    local_base[2] + hand_off[2],
+                };
+                appendBox(out_boxes, io_count, OrientedBoxInstance.fromQuatEmissive(
+                    hand_local,
+                    .{ 0.045, 0.045, 0.075 },
+                    basis.quatWithPitch(0.0),
+                    .{ 1.0, 0.72, 0.22 },
+                    -1.0,
+                    3.6,
+                ));
+            } else if (compass_held) {
+                appendMobBodyBox(
+                    out_boxes,
+                    io_count,
+                    local_base,
+                    basis,
+                    .{ 0.32, 0.36, 1.12 + crouch_z },
+                    .{ 0.075, 0.075, 0.022 },
+                    .{ 0.84, 0.66, 0.24 },
+                    -1.0,
+                );
+            }
+            // Swinging hiking legs.
+            appendPivotedLimbBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ -0.11, 0.0, 0.72 + crouch_z * 0.5 },
+                .{ 0.0, 0.0, -0.36 },
+                -stride_swing,
+                .{ 0.10, 0.11, 0.36 },
+                pants_color,
+                -1.0,
+            );
+            appendPivotedLimbBox(
+                out_boxes,
+                io_count,
+                local_base,
+                basis,
+                .{ 0.11, 0.0, 0.72 + crouch_z * 0.5 },
+                .{ 0.0, 0.0, -0.36 },
+                stride_swing,
+                .{ 0.10, 0.11, 0.36 },
+                pants_color,
+                -1.0,
+            );
+        }
     }
 
     /// Kick off the first-person held-item swing arc (progress runs `0 -> 1` inside `step`).
@@ -1265,6 +1593,9 @@ pub const WorldFxState = struct {
             }
             particle_index += 1;
         }
+
+        // 5. Smoothly interpolate remote 16-player co-op hiker avatars.
+        self.stepRemoteHikers(clamped_dt);
     }
 
     /// Pack all world-space animated visuals (mobs, spinning drops, break shards, and 3D wooden
