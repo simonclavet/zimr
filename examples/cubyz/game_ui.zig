@@ -948,6 +948,9 @@ pub fn populateStarterInventory(
 /// Called at the top of `renderUiFrame` so live toggles in Settings or F8 take effect immediately.
 pub fn applyTheme(ui: Ui, state: *const UiState, atlas: *const UiSkinAtlas) void {
     ui.ctx.style.applyPreset(state.settings.ui_preset);
+    // Closer than the voxel preset's two pixels: Atkinson Mono's strokes are thin, and a shadow that far from them
+    // reads as a second letter beside the first.
+    ui.ctx.style.text_shadow_offset = .{ 1, 1 };
     ui.ctx.style.skin = if (state.settings.use_9slice_skin) &atlas.skin else null;
 }
 
