@@ -3488,7 +3488,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 const mouse_delta: Vec2 = z.getMouseDelta(frame.input);
                 const sensitivity: f32 = 0.0026 * app_state.ui_state.settings.mouse_sensitivity;
                 const pitch_sign: f32 = if (app_state.ui_state.settings.invert_y) 1.0 else -1.0;
-                phys_world.applyLookDelta(-mouse_delta[0] * sensitivity, mouse_delta[1] * sensitivity * pitch_sign);
+                // A larger yaw turns right (`horizontalRight`), so the mouse's x goes in with its own sign.
+                phys_world.applyLookDelta(mouse_delta[0] * sensitivity, mouse_delta[1] * sensitivity * pitch_sign);
             }
             if (z.isKeyPressed(frame.input, .g)) {
                 throwCrateFromCamera(app_state);
