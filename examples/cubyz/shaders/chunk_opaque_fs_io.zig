@@ -37,6 +37,8 @@ pub const Ubo = struct {
     fog_color: Vec,
     /// xyz = floating-origin-relative camera position, w = unused.
     camera_pos: Vec,
+    /// xyz = unit vector the camera looks along, w = the size of a pixel one metre in front of it, in metres.
+    view_axis: Vec,
     /// x = fog_start, y = fog_end, z = day_brightness (0.15..1.0), w = time_sec.
     params: Vec,
     /// 8 dynamic campfire/match point lights: xyz = floating-origin-local pos, w = radius_m (0 = off).

@@ -16,6 +16,9 @@ pub const Attributes = struct {};
 pub const Ubo = struct {
     view_proj: Mat,
     camera_pos: Vec,
+    /// xyz = unit vector the camera looks along, w = the size of a pixel one metre in front of it, in metres; 0 there
+    /// leaves the faces their own size.
+    view_axis: Vec,
 };
 
 /// Group 0, bindings 1 and 2: packed 2 x u32 FaceData arena + per-chunk origin/scale table.

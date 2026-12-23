@@ -4565,6 +4565,7 @@ pub const Asound = struct {
   <li><b>9-slice texture skinning in 1 draw atlas:</b> <code>NineSlice</code> + <code>computeNineSliceQuads</code> decompose any target rectangle into up to 9 textured sub-quads &mdash; 4 unstretched corners, 4 single-axis edges, and 1 center fill &mdash; with automatic border clamping when a tiny button is smaller than <code>left + right</code>. Cubyz synthesizes a single <b>256&times;64 procedural voxel atlas</b> (<code>UiSkinAtlas</code>, 8 beveled pixel-art tiles: window, button normal/hover/active, recessed slot, selected gold slot, bar frame, tooltip) and uploads it once as <code>1</code> GPU texture, replacing all 8 upstream UI shaders.</li>
   <li><b>Sharp fonts &amp; shadowed inline rich text without FreeType/HarfBuzz:</b> <code>z.loadFont</code> draws each letter of zimr's own font, Atkinson Hyperlegible Mono, in pure Zig at the size it has on the screen (font size &times; display scale), sets its baseline on a whole pixel, and keeps it in a shared glyph cache, so text stays sharp at any display scale or browser zoom. <code>parseRichText</code> parses Cubyz's inline markup (<code>#RRGGBB</code> hex color, <code>**bold**</code>, <code>*italic*</code>, <code>##</code> reset, <code>\#</code> escape) into a fixed stack array with zero heap allocations, and <code>drawTextAtS</code> draws a configurable <code>1&ndash;2 px</code> drop shadow behind every glyph so labels stay legible over bright sky or snow.</li>
   <li><b>Click-through HUD layers &amp; game widgets:</b> First-person games need health bars, crosshairs, coordinates, and hotbars on screen without ever stealing mouse capture from the 3D camera. <code>Ui.beginHudLayer</code> anchors frameless overlays to any of 9 screen anchor points with <code>no_inputs = true</code>, and both <code>wantCaptureMouse</code> and <code>prev_window_rects</code> skip non-interactive windows so FPS camera look stays completely unobstructed. On top of that foundation sit reusable game primitives: <code>Ui.itemSlot</code> (drag-and-drop payload, stack badge, durability strip, right-click split, Shift-click quick-move), <code>Ui.statBar</code> (smooth or segmented hearts/energy/bubbles), <code>Ui.drawCrosshair</code>, <code>Ui.toastStack</code>, and D-pad/keyboard directional focus navigation.</li>
+  <li><b>Thumbs on glass:</b> <code>examples/cubyz/touch_controls.zig</code> turns fingers into the same wishes the keys and the mouse make. The left thumb walks, and runs when it pulls past the ring; the right one looks; round buttons do the rest, and a finger on one of them still turns the view, so a block is aimed at by the thumb that breaks it. The file knows nothing of the engine: its <code>Layout</code> is plain data computed from the screen's size, so a test can walk through seven phones and tablets, held both ways, and check that nothing a thumb needs lies over anything else. A thumb is no mouse: where the crosshair misses a thin branch by a hand's width, <code>VoxelPhysicsWorld.pickForThumb</code> finds it with a ball of 10 cm along the line of sight.</li>
   <li><b>One codebase for zero-C server and WebGPU/Vulkan client:</b> <code>examples/cubyz/cubyz.zig</code> gates its client harness with <code>cubyz_opts.enable_client</code> and hides desktop-only lifecycle calls behind <code>comptime z.host.drives_own_frames</code>. That lets <code>cubyz-server</code> compile as a static executable with zero C libraries while <code>cubyz</code> compiles the exact same world simulation with an animated stepped-voxel panorama shader (<code>menu_background_fs.zig</code>) and full GUI into a <b>1.60 MiB</b> release WebGPU <code>.wasm</code> module.</li>
 </ul>
 
@@ -4963,7 +4964,8 @@ pub fn renderUiFrame(
         },
     }
 
-    if (state.show_f3_debug and state.screen == .in_game) {
+    // A touch screen has the frame's numbers under the day and the place instead.
+    if (state.show_f3_debug and state.screen == .in_game and view.thumbs == null) {
         drawF3DebugHud(ui, state, view);
     }
     if (state.show_f8_skin_inspector) {
@@ -4975,7 +4977,7 @@ pub fn renderUiFrame(
             action = phys_action;
         }
     }
-    drawLiveToasts(ui, state);
+    drawLiveToasts(ui, state, view);
 
     return action;
 }</code></pre>
@@ -4985,7 +4987,7 @@ pub fn renderUiFrame(
 
 <p>A naive voxel renderer allocates four full vertex structs (position, normal, UV, tint, sky light, torch RGB, AO &mdash; roughly 36 bytes per vertex, 144 bytes per quad) inside per-chunk vertex buffers and issues one draw call per chunk from the CPU. At 115,000+ visible faces across 49 chunks around spawn, that burns 16+ MB just for the spawn basin and explodes past 200 MB at moderate render distance &mdash; right into WebGPU's 128 MB default storage-buffer ceiling.</p>
 
-<p>In Stage C3 we replace classic vertex buffers with Cubyz's <b>8-byte vertex-pulled quad representation</b>, pair it with a <b>9 MiB free-list GPU face arena</b> (23&times; smaller than upstream Cubyz's 208 MiB static startup buffer), synthesize a <b>20-layer 16&times;16 procedural pixel-art <code>Sampler2DArray</code></b> uploaded in a single coalesced batch, and drive visibility through a portable <b><code>kompute</code> GPU/CPU frustum culler</b> writing 16-byte <code>DrawIndirectArgs</code> directly into a borrowed <code>STORAGE | INDIRECT</code> buffer.</p>
+<p>In Stage C3 we replace classic vertex buffers with Cubyz's <b>8-byte vertex-pulled quad representation</b>, pair it with a <b>9 MiB free-list GPU face arena</b> (23&times; smaller than upstream Cubyz's 208 MiB static startup buffer), synthesize a <b>28-layer 16&times;16 procedural pixel-art <code>Sampler2DArray</code></b> uploaded in a single coalesced batch, and drive visibility through a portable <b><code>kompute</code> GPU/CPU frustum culler</b> writing 16-byte <code>DrawIndirectArgs</code> directly into a borrowed <code>STORAGE | INDIRECT</code> buffer.</p>
 
 <h3 id="packed-meshing">4.1 Eight-Byte Quads, Sky+Torch BFS Lighting &amp; Anisotropy-Free AO</h3>
 
@@ -5036,7 +5038,7 @@ pub fn renderUiFrame(
 
   <rect x="448" y="136" width="352" height="92" rx="8" fill="#0b1220" stroke="#f472b6" stroke-width="1.8"/>
   <text x="624" y="159" fill="#fce7f3" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="11.5" text-anchor="middle" font-weight="bold">chunk_opaque_fs + Sky Dome + Outline</text>
-  <text x="624" y="177" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 1: 20-layer 16&times;16 Sampler2DArray (nearest)</text>
+  <text x="624" y="177" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 1: 28-layer 16&times;16 Sampler2DArray + mip levels</text>
   <text x="624" y="194" fill="#cbd5e1" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">group 2: Sun, Sky Ambient, Biome Tint &amp; Horizon Fog</text>
   <text x="624" y="211" fill="#94a3b8" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="10" text-anchor="middle">Depth24Plus .less + Sky .always + Outline .less_equal</text>
 </svg>
@@ -5507,7 +5509,7 @@ pub fn meshChunkPure(
 
 <ul>
   <li><b>Zero-copy borrowed indirect buffer:</b> <code>WorldRenderer.attachGpuCullPipe</code> lends its <code>STORAGE | INDIRECT</code> command buffer straight into <code>z.Compute(cubyz_compute)</code> via <code>initGpuBorrowing</code>. When the device supports <code>indirect-first-instance</code> (all desktop Vulkan GPUs, lavapipe, and Dawn/Chrome WebGPU), the compute pass writes 16-byte <code>DrawIndirectArgs</code> directly and the render pass issues <code>drawIndirect</code> with zero CPU readback.</li>
-  <li><b>Universal CPU-twin fallback:</b> On WebGPU implementations without <code>indirect-first-instance</code> (such as Safari), the exact same Zig kernel runs on its CPU twin and issues direct <code>wgpu.render_pass.draw</code> calls for visible slots &mdash; one source of truth, tested deterministically in <code>test-cubyz</code>.</li>
+  <li><b>Universal CPU-twin fallback:</b> On WebGPU implementations without <code>indirect-first-instance</code> (such as Safari), the exact same Zig kernel runs on its CPU twin and issues direct <code>wgpu.render_pass.draw</code> calls for visible slots &mdash; one source of truth, tested deterministically in <code>test-cubyz</code>. A Qualcomm GPU takes this way too: on a Galaxy S23 FE (Adreno 7xx) the device was lost within two seconds of the first indirect draws, while the same frames drawn from the CPU's list run at 60 fps.</li>
   <li><b>Near-camera AABB guard:</b> Any chunk whose bounding box (padded by 2 m) encloses the camera is forced visible unconditionally so steep angles near chunk borders never flicker or clip out.</li>
 </ul>
 
@@ -5773,7 +5775,7 @@ pub const GpuFaceArena = struct {
 <p>All three 3D passes (<code>sky_dome</code>, <code>chunk_opaque</code>, <code>block_selection</code>) run inside <code>zimr</code>'s single <code>depth24_plus</code> render pass with zero vertex buffers, using <code>z.WgpuBackend.setPipelineHandle</code> and <code>invalidateBindGroups</code> so 2D immediate-mode HUD/UI composites seamlessly on top without a pass split:</p>
 
 <ul>
-  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 20-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, and blends biome grass/foliage tints, sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
+  <li><b><code>chunk_opaque_vs.zig</code> &amp; <code>chunk_opaque_fs.zig</code>:</b> Pulls <code>FaceData</code> from group 0 binding 1 and per-chunk floating-origin-relative <code>(origin, voxel_scale)</code> from group 0 binding 2, unpacks the 6 CCW face bases matching <code>meshing.faceBasis</code>, samples the 28-layer procedural 16&times;16 <code>Sampler2DArray</code> at group 1, and blends biome grass/foliage tints, sun+sky+torch lighting, corner AO, and the distance fog that all outdoor shaders share.</li>
   <li><b><code>sky_dome_{vs,fs}.zig</code>:</b> Fullscreen zero-VBO triangle at <code>z = 0.9999</code> (<code>DepthMode.always</code>, no depth write) computing per-pixel 3D Z-up view rays for Rayleigh sky gradient, solar disc + warm halo, drifting procedural blocky clouds, and twilight stars.</li>
   <li><b><code>block_selection_{vs,fs}.zig</code>:</b> Zero-VBO 36-vertex inflated cube around the voxel returned by <code>VoxelPhysicsWorld.pickTargetBlock</code>, drawn with <code>DepthMode.less_equal_no_write</code> and alpha blending.</li>
 </ul>
@@ -5906,7 +5908,13 @@ pub const GpuFaceArena = struct {
     const world_x: f32 = chunk_desc[0] + (lx + ox) * scale;
     const world_y: f32 = chunk_desc[1] + (ly + oy) * scale;
     const world_z: f32 = chunk_desc[2] + (lz + oz) * scale - skirt_drop;
-    const world_pos: Vec3 = vec3(world_x, world_y, world_z);
+    const world_pos: Vec3 = closed_seams.cornerBeyondEdges(
+        vec3(world_x, world_y, world_z),
+        vec3(ox, oy, oz),
+        vec3(nx, ny, nz),
+        vec3(io_in.u.camera_pos[0], io_in.u.camera_pos[1], io_in.u.camera_pos[2]),
+        io_in.u.view_axis,
+    );
 
     // Unpack lighting, tint kind, and animation flags.
     const sky_light: f32 = _f32((word0 &gt;&gt; 26) &amp; 15) / 15.0;
@@ -5917,6 +5925,11 @@ pub const GpuFaceArena = struct {
     const anim_flags: f32 = _f32((word1 &gt;&gt; 28) &amp; 15);
 
     out.position = mulMatPoint(io_in.u.view_proj, world_pos);
+    // The skirt lies in the plane of the face below it. At the same depth the two took turns from pixel to pixel, and
+    // far cliffs boiled along their seams: a little deeper, the skirt shows only where nothing else is.
+    if (skirt_drop &gt; 0.0) {
+        out.position[2] += out.position[3] * skirt_depth;
+    }
     // Flip V on side faces so row 0 of the 16x16 texture (grass lip) sits at the top edge (+Z).
     // Hardware `.repeat` tiles textures across greedy quads seamlessly.
     out.uv_layer_tint = vec4(cu, quad_h - cv, tex_layer, tint_kind);
@@ -5944,7 +5957,14 @@ pub const GpuFaceArena = struct {
     // ALL texture samples taken unconditionally at top-level uniform control flow
     // (1 block atlas + 4 sun/moon PCF shadow taps + 6 fire occupancy shadow taps).
     // ------------------------------------------------------------------------
-    const uv: Vec2 = vec2(uv_lt[0], uv_lt[1]);
+    // From the eye to this point, in metres.
+    const eye_ray: Vec3 = vec3(
+        world_pos[0] - io_in.u.camera_pos[0],
+        world_pos[1] - io_in.u.camera_pos[1],
+        world_pos[2] - io_in.u.camera_pos[2],
+    );
+    const texels_per_pixel: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
+    const uv: Vec2 = crisp_texels.crispUv(vec2(uv_lt[0], uv_lt[1]), texels_per_pixel);
     const tex_col: Vec = io_in.block_atlas(uv, uv_lt[2]);
 
     // Project fragment slightly along outward normal to suppress shadow acne on voxel faces.
@@ -6160,12 +6180,9 @@ pub const GpuFaceArena = struct {
     var color_b: f32 = albedo[2] * lit_b;
 
     // Distance fog toward the sky dome's horizon color. At `fog_end` it hides everything, as nothing is drawn beyond.
-    const dx: f32 = wp_ao[0] - io_in.u.camera_pos[0];
-    const dy: f32 = wp_ao[1] - io_in.u.camera_pos[1];
-    const dz: f32 = wp_ao[2] - io_in.u.camera_pos[2];
-    const dist: f32 = sqrt(dx * dx + dy * dy + dz * dz);
+    const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
-    const from_eye: Vec3 = vec3(dx * inv_dist, dy * inv_dist, dz * inv_dist);
+    const from_eye: Vec3 = vec3(eye_ray[0] * inv_dist, eye_ray[1] * inv_dist, eye_ray[2] * inv_dist);
     const fog_factor: f32 = distance_fog.fogAmount(dist, io_in.u.params[0], io_in.u.params[1]);
     const glow: Vec3 = distance_fog.hazeGlow(from_eye, io_in.u.sun_dir, io_in.u.fog_color[3]);
 
@@ -6203,6 +6220,131 @@ pub fn hazeGlow(direction: Vec3, sun_dir: Vec, sun_strength: f32) Vec3 {
     const sun: f32 = if (sun_cos &gt; 0.0) toward_10 * sun_strength else 0.0;
     const moon: f32 = if (sun_cos &gt; 0.0) 0.0 else toward_10 * toward_4 * sun_dir[3];
     return vec3(sun + moon * 0.56, sun * 0.62 + moon * 0.68, sun * 0.28 + moon * 0.96);
+}</code></pre>
+</details>
+
+<p>A block's picture has 16 texels a side. Up close a texel covers many pixels and should look square. Far away many texels fall into one pixel, and a sampler that takes the nearest of them shows another one at every step of the eye: meadows and woods sparkled. Two files calm the distance and keep the squares:</p>
+
+<ul>
+  <li><b><code>texture_levels.zig</code></b> gives every picture its smaller copies, 8, 4, 2 and 1 texels a side, whose texels are means. The GPU reads a far face from the copy whose texels are about as large as a pixel there. The ground ahead lies flat to the view, so one pixel covers a long, thin strip of it: the sampler spreads four samples along the strip, or the grass ten metres ahead would lose half of its detail.</li>
+  <li><b><code>shaders/crisp_texels.zig</code></b> keeps the squares. A sampler that blends neighbors would blur them, so the shader moves the place it reads: inside a texel to the texel's middle, where nothing is blended, and over an edge within one pixel, which makes the edge smooth. It has to know how many texels a pixel spans along each side of the picture. A block's faces are flat and lie along the axes, so that follows from the camera and the face alone (<code>texelsPerPixel</code>); a test compares it with the camera's own projection.</li>
+</ul>
+
+<p>Boxes turn any way, so they use a second sampler on the same texture: the nearest texel up close, the smaller copies farther off.</p>
+
+<details class="src-fold" data-src="examples/cubyz/texture_levels.zig" data-decl="pub fn writeLevel(">
+  <summary><code>texture_levels.writeLevel</code> &mdash; one smaller copy of a block's picture</summary>
+  <pre><code class="zig">/// Writes level `level` of `full` into `out_pixels`: each texel is the mean of the square of texels it stands for.
+/// The mean is taken from the full picture every time, so that no level adds its rounding to the next one's. A texel's
+/// color counts by how opaque it is: nobody sees the color of a clear texel, and it must not tint its neighbors.
+pub fn writeLevel(full: *const FullPicture, level: u32, out_pixels: []u8) void {
+    const side: usize = sideOf(level);
+    const span: usize = full_side / side;
+    assert(out_pixels.len == side * side * 4, @src());
+    const covered: u32 = @intCast(span * span);
+    for (0..side) |row| {
+        for (0..side) |column| {
+            var alpha_sum: u32 = 0;
+            var seen_sum: [3]u32 = @splat(0);
+            var plain_sum: [3]u32 = @splat(0);
+            for (0..span) |down| {
+                for (0..span) |right| {
+                    const texel: usize = ((row * span + down) * full_side + column * span + right) * 4;
+                    const alpha: u32 = full[texel + 3];
+                    alpha_sum += alpha;
+                    for (0..3) |channel| {
+                        seen_sum[channel] += full[texel + channel] * alpha;
+                        plain_sum[channel] += full[texel + channel];
+                    }
+                }
+            }
+            const out: usize = (row * side + column) * 4;
+            for (0..3) |channel| {
+                out_pixels[out + channel] = @intCast(if (alpha_sum &gt; 0)
+                    (seen_sum[channel] + alpha_sum / 2) / alpha_sum
+                else
+                    (plain_sum[channel] + covered / 2) / covered);
+            }
+            out_pixels[out + 3] = @intCast((alpha_sum + covered / 2) / covered);
+        }
+    }
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/crisp_texels.zig" data-decl="pub fn texelsPerPixel(">
+  <summary><code>crisp_texels.texelsPerPixel</code> &mdash; how many texels a pixel spans, along each side of the picture</summary>
+  <pre><code class="zig">/// How many texels one pixel spans along the picture's two axes, at a point of a block's face: the lengths of the
+/// gradients of the picture's coordinates over the screen, worked out from the face's plane. `eye_ray` goes from the
+/// eye to the point, in metres; `view_axis` is the unit vector the camera looks along and, in w, the size of a pixel
+/// one metre in front of it.
+pub fn texelsPerPixel(normal: Vec3, eye_ray: Vec3, view_axis: Vec) Vec2 {
+    // The picture lies along x and y on a block's top, along y and z on a side that looks along x, and along x and z
+    // on one that looks along y, as `chunk_opaque_vs.zig` lays it.
+    const looks_x: f32 = @abs(normal[0]);
+    const looks_y: f32 = @abs(normal[1]);
+    const looks_z: f32 = @abs(normal[2]);
+    const first_axis: Vec3 = vec3(looks_y + looks_z, looks_x, 0.0);
+    const second_axis: Vec3 = vec3(0.0, looks_z, looks_x + looks_y);
+
+    const forward: Vec3 = vec3(view_axis[0], view_axis[1], view_axis[2]);
+    const depth: f32 = dotOf(eye_ray, forward);
+    const slant: f32 = @max(@abs(dotOf(normal, eye_ray)), 1.0e-4);
+    const texels: f32 = texels_per_block * view_axis[3] * depth / slant;
+    return vec2(
+        texels * lengthAcrossView(second_axis, depth, eye_ray, dotOf(second_axis, forward)),
+        texels * lengthAcrossView(first_axis, depth, eye_ray, dotOf(first_axis, forward)),
+    );
+}</code></pre>
+</details>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/crisp_texels.zig" data-decl="fn crispPosition(">
+  <summary><code>crisp_texels.crispPosition</code> &mdash; where to read, so that texels stay square</summary>
+  <pre><code class="zig">/// Where to read along one axis, in texels, for a pixel at `position` that spans `texels_per_pixel`.
+fn crispPosition(position: f32, texels_per_pixel: f32) f32 {
+    const edge: f32 = floor(position + 0.5);
+    const blend_width: f32 = clamp(texels_per_pixel, 1.0e-3, 1.0);
+    return edge + clamp((position - edge) / blend_width, -0.5, 0.5);
+}</code></pre>
+</details>
+
+<p>With the ground calm, two smaller things still flashed. Merged faces have different sizes, so a corner of one lies in the middle of its neighbor's edge; the GPU rounds that corner to 1/256 of a pixel, and now and then a pixel between the two edges belonged to neither face: a dark dot on the meadow, somewhere else in every frame. <code>closed_seams.cornerBeyondEdges</code> lets every face reach 1/64 of a pixel beyond its edges. And the skirts of the coarse faces, which hide the steps between the levels of detail, lay at the same depth as the faces below them, so that the two took turns from pixel to pixel and far cliffs boiled along their seams: <code>chunk_opaque_vs.zig</code> draws the skirts a little deeper now.</p>
+
+<details class="src-fold" data-src="examples/cubyz/shaders/closed_seams.zig" data-decl="pub fn cornerBeyondEdges(">
+  <summary><code>closed_seams.cornerBeyondEdges</code> &mdash; a face reaches a little beyond its edges, so that no hole opens to its neighbors</summary>
+  <pre><code class="zig">/// Where a face's corner is drawn: `corner`, moved outward within the face's plane until its edges lie `overlap_px`
+/// farther out on the screen. Only the upper edge of a side stays: the top face reaches over it, and the dark bank of a
+/// pond would stand out of the water there, a dot here and a dot there along the shore.
+///
+/// `offset` leads to the corner from the least corner of the face's first block, in blocks; `normal` and `view_axis`
+/// are those of `crisp_texels.texelsPerPixel`, and a `view_axis` of w = 0 leaves the corner where it is. A pixel far
+/// ahead spans many metres of flat ground, and the reach ends at a twentieth of the distance.
+pub fn cornerBeyondEdges(
+    corner: Vec3,
+    offset: Vec3,
+    normal: Vec3,
+    eye: Vec3,
+    view_axis: Vec,
+) Vec3 {
+    const eye_ray: Vec3 = vec3(corner[0] - eye[0], corner[1] - eye[1], corner[2] - eye[2]);
+    const depth: f32 = eye_ray[0] * view_axis[0] + eye_ray[1] * view_axis[1] + eye_ray[2] * view_axis[2];
+    const farthest: f32 = @max(depth, 0.0) * 0.05;
+    const texels: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, view_axis);
+    const first_reach: f32 = clamp(texels[0] * overlap_px / crisp_texels.texels_per_block, 0.0, farthest);
+    const second_reach: f32 = clamp(texels[1] * overlap_px / crisp_texels.texels_per_block, 0.0, farthest);
+
+    // The face's two axes, x or y first and y or z second, and at which end of each the corner lies.
+    const looks_x: f32 = @abs(normal[0]);
+    const looks_y: f32 = @abs(normal[1]);
+    const looks_z: f32 = @abs(normal[2]);
+    const at_first_end: bool = (looks_y + looks_z) * offset[0] + looks_x * offset[1] &gt; 0.5;
+    const at_second_end: bool = looks_z * offset[1] + (looks_x + looks_y) * offset[2] &gt; 0.5;
+    const along_first: f32 = if (at_first_end) first_reach else -first_reach;
+    const along_second: f32 = if (at_second_end) looks_z * second_reach else -second_reach;
+    return vec3(
+        corner[0] + (looks_y + looks_z) * along_first,
+        corner[1] + looks_x * along_first + looks_z * along_second,
+        corner[2] + (looks_x + looks_y) * along_second,
+    );
 }</code></pre>
 </details>
 
@@ -6725,7 +6867,8 @@ pub fn stepSimulation(
 
         if (self.in_water) {
             // Volume-weighted fluid buoyancy + drag + swim thrust.
-            const buoyancy_accel: f32 = -gravity_z * 1.18 * self.submersion_fraction;
+            const carried_fraction: f32 = @min(1.0, self.submersion_fraction / floating_fraction);
+            const buoyancy_accel: f32 = -gravity_z * 1.18 * carried_fraction;
             vel_z += (gravity_z + buoyancy_accel) * delta_seconds;
             if (input.jump_held) {
                 vel_z += 14.0 * delta_seconds;
@@ -6946,19 +7089,26 @@ pub fn stepSimulation(
     // Branchless animated UV wave ripple for water surfaces (zero offset for glass panes).
     const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
     const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
-    const sample_uv: Vec2 = vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v);
+    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+    // From the eye to this point, in metres.
+    const eye_ray: Vec3 = vec3(
+        wp_ao[0] - io_in.u.camera_pos[0],
+        wp_ao[1] - io_in.u.camera_pos[1],
+        wp_ao[2] - io_in.u.camera_pos[2],
+    );
+    const texels_per_pixel: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
+    const sample_uv: Vec2 = crisp_texels.crispUv(
+        vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v),
+        texels_per_pixel,
+    );
 
     // Sample unconditionally at uniform top-level control flow.
     const tex_col: Vec = io_in.block_atlas(sample_uv, uv_lt[2]);
 
-    const cam_dx: f32 = io_in.u.camera_pos[0] - wp_ao[0];
-    const cam_dy: f32 = io_in.u.camera_pos[1] - wp_ao[1];
-    const cam_dz: f32 = io_in.u.camera_pos[2] - wp_ao[2];
-    const dist: f32 = sqrt(cam_dx * cam_dx + cam_dy * cam_dy + cam_dz * cam_dz);
+    const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
-    const view_dir: Vec3 = vec3(cam_dx * inv_dist, cam_dy * inv_dist, cam_dz * inv_dist);
+    const view_dir: Vec3 = vec3(-eye_ray[0] * inv_dist, -eye_ray[1] * inv_dist, -eye_ray[2] * inv_dist);
 
-    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
     const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
@@ -7088,17 +7238,24 @@ pub fn stepSimulation(
     const water_mask: f32 = clamp01(uv_lt[3] - 2.0);
     const wave_u: f32 = sinRad(wp_ao[0] * 1.4 + time_sec * 2.1) * 0.04 * water_mask;
     const wave_v: f32 = sinRad(wp_ao[1] * 1.6 - time_sec * 1.8) * 0.04 * water_mask;
-    const sample_uv: Vec2 = vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v);
+    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+    // From the eye to this point, in metres.
+    const eye_ray: Vec3 = vec3(
+        wp_ao[0] - io_in.u.camera_pos[0],
+        wp_ao[1] - io_in.u.camera_pos[1],
+        wp_ao[2] - io_in.u.camera_pos[2],
+    );
+    const texels_per_pixel: Vec2 = crisp_texels.texelsPerPixel(normal, eye_ray, io_in.u.view_axis);
+    const sample_uv: Vec2 = crisp_texels.crispUv(
+        vec2(uv_lt[0] + wave_u, uv_lt[1] + wave_v),
+        texels_per_pixel,
+    );
 
     const tex_col: Vec = io_in.block_atlas(sample_uv, uv_lt[2]);
 
-    const cam_dx: f32 = io_in.u.camera_pos[0] - wp_ao[0];
-    const cam_dy: f32 = io_in.u.camera_pos[1] - wp_ao[1];
-    const cam_dz: f32 = io_in.u.camera_pos[2] - wp_ao[2];
-    const dist: f32 = sqrt(cam_dx * cam_dx + cam_dy * cam_dy + cam_dz * cam_dz);
+    const dist: f32 = sqrt(eye_ray[0] * eye_ray[0] + eye_ray[1] * eye_ray[1] + eye_ray[2] * eye_ray[2]);
     const inv_dist: f32 = 1.0 / @max(dist, 1.0e-5);
-    const view_dir: Vec3 = vec3(cam_dx * inv_dist, cam_dy * inv_dist, cam_dz * inv_dist);
-    const normal: Vec3 = vec3(n_sky[0], n_sky[1], n_sky[2]);
+    const view_dir: Vec3 = vec3(-eye_ray[0] * inv_dist, -eye_ray[1] * inv_dist, -eye_ray[2] * inv_dist);
     const sun_dir: Vec3 = vec3(io_in.u.sun_dir[0], io_in.u.sun_dir[1], io_in.u.sun_dir[2]);
 
     const ndotv: f32 = clamp01(@abs(normal[0] * view_dir[0] + normal[1] * view_dir[1] + normal[2] * view_dir[2]));
@@ -10741,7 +10898,7 @@ pub const P2pReassembler = struct {
 <p><strong><code>examples/cubyz/meshing.zig</code></strong></p>
 <table>
 <tr><th>declaration</th><th>what it is</th></tr>
-<tr><td><code>BlockTextureLayer</code></td><td>Texture-array layer indices shared between <code>meshing.zig</code> (which packs layer IDs into <code>FaceData</code>), <code>entities_fx.zig</code> (which textures dynamic drops and crates), and <code>renderer.zig</code> (which generates the matching 20-layer 16x16 procedural <code>Sampler2DArray</code>).</td></tr>
+<tr><td><code>BlockTextureLayer</code></td><td>Texture-array layer indices shared between <code>meshing.zig</code> (which packs layer IDs into <code>FaceData</code>), <code>entities_fx.zig</code> (which textures dynamic drops and crates), and <code>renderer.zig</code> (which generates the matching 16x16 procedural <code>Sampler2DArray</code>).</td></tr>
 <tr><td><code>ItemIconSlot</code></td><td>Slot positions inside the 8x4 baked 64x64 isometric icon atlas generated by <code>renderer.BlockIconBaker</code> and sampled by <code>game_ui.zig</code> for hotbar, backpack, and recipe icons.</td></tr>
 <tr><td><code>iconSlotForStack</code></td><td>Map any inventory <code>ItemStack</code> to its baked 3D icon slot in the <code>BlockIconBaker</code> atlas.</td></tr>
 <tr><td><code>FaceTintKind</code></td><td>Biome tint tag packed into bits 30..31 of <code>FaceData.word0</code> and applied in <code>chunk_opaque_fs.zig</code>.</td></tr>
@@ -10792,7 +10949,7 @@ pub const P2pReassembler = struct {
 <tr><td><code>default_transparent_arena_capacity</code></td><td>Default transparent face arena capacity: 262,144 faces * 8 bytes = 2 MiB for water &amp; glass.</td></tr>
 <tr><td><code>ArenaSpan</code></td><td>Contiguous range <code>[offset, offset + count)</code> inside a <code>GpuFaceArena</code>, measured in 8-byte <code>FaceData</code> quads.</td></tr>
 <tr><td><code>GpuFaceArena</code></td><td>Coalescing free-list suballocator over one large GPU <code>STORAGE | COPY_DST</code> face buffer.</td></tr>
-<tr><td><code>BlockTextureArray</code></td><td>Procedural 20-layer 16x16 RGBA8 pixel-art block texture array uploaded once at startup.</td></tr>
+<tr><td><code>BlockTextureArray</code></td><td>The blocks' pictures: 28 layers of 16x16 RGBA8 pixel art, painted by code and uploaded once at startup, each with its smaller copies for far faces (<code>texture_levels.zig</code>).</td></tr>
 <tr><td><code>BlockIconBaker</code></td><td>512x256 (8x4 grid of 64x64) 3D isometric pixel-art block and item icon atlas baked once at startup from <code>BlockTextureArray</code>'s layers and registered with <code>frame.gl</code> so <code>game_ui.zig</code>'s hotbar and inventory slots display crisp 3D cubes, torches, fences, ingots, and forged pickaxes.</td></tr>
 <tr><td><code>AtmospherePalette</code></td><td>Smooth day/sunset/night lighting and sky gradient shared by the sky dome, terrain fog, water, and entity shaders so distant hills melt seamlessly into the horizon at every time of day.</td></tr>
 <tr><td><code>evaluateAtmosphere</code></td><td>Evaluate sun direction, directional/ambient light colors, and sky gradient for <code>day_phase</code> in <code>[0, 1]</code> (<code>0.25 = sunrise, 0.50 = noon, 0.75 = sunset, 0.0 = midnight</code>).</td></tr>
@@ -10812,6 +10969,7 @@ pub const P2pReassembler = struct {
 <tr><td><code>player_radius</code></td><td>Player capsule dimensions matching Cubyz's Z-up voxel scale (1.76 m tall, 0.60 m wide) plus gravity and the 256 m distance threshold that triggers chunk-aligned floating-origin rebasing.</td></tr>
 <tr><td><code>player_stand_half_height</code></td><td>—</td></tr>
 <tr><td><code>player_eye_offset_z</code></td><td>—</td></tr>
+<tr><td><code>camera_near_m</code></td><td>The world's picture begins this far before the eye: the camera shows nothing nearer (<code>WorldRenderer.renderWorld</code>).</td></tr>
 <tr><td><code>player_crouch_eye_drop</code></td><td>—</td></tr>
 <tr><td><code>player_step_height</code></td><td>—</td></tr>
 <tr><td><code>gravity_z</code></td><td>—</td></tr>
@@ -10822,6 +10980,9 @@ pub const P2pReassembler = struct {
 <tr><td><code>max_physics_crates</code></td><td>—</td></tr>
 <tr><td><code>max_physics_compounds</code></td><td>—</td></tr>
 <tr><td><code>quat_identity</code></td><td>Unit identity quaternion <code>(x, y, z, w) = (0, 0, 0, 1)</code>.</td></tr>
+<tr><td><code>hands_reach</code></td><td>How far from the eye the hands take, light and lay hold of things, in metres.</td></tr>
+<tr><td><code>thumb_aim_radius</code></td><td>How far beside the line of sight a small thing still counts as aimed at by a thumb, in metres (<code>pickForThumb</code>).</td></tr>
+<tr><td><code>verticalFov</code></td><td>How much the eye sees from top to bottom, in radians, for a field of view given in degrees on a screen of <code>aspect</code>, its width over its height.</td></tr>
 <tr><td><code>PlayerInput</code></td><td>Per-frame player movement intent assembled by <code>ClientApp.stepPlayerAndWorldInteractions</code> (<code>cubyz.zig</code>) from keyboard state (or built directly in unit tests) and passed to <code>stepSimulation</code>.</td></tr>
 <tr><td><code>BlockRayTarget</code></td><td>Result of a 3D DDA block raycast from <code>VoxelPhysicsWorld.pickTargetBlock</code>.</td></tr>
 <tr><td><code>DynamicBodyKind</code></td><td>Archetype of a live <code>zimrphysics</code> dynamic rigid body; drives both rendering (<code>emitDynamicBodyInstances</code>) and class-specific behavior (buoyancy for boats, magnetic pickup for item drops, freeform fire simulation for firewood, radiant cooking for dropped food, and hearth stone stacking).</td></tr>
@@ -10937,7 +11098,6 @@ pub const P2pReassembler = struct {
 <tr><td><code>MenuScreen</code></td><td>Which top-level menu or modal currently owns focus (checked by <code>ClientApp</code> in <code>cubyz.zig</code> to decide whether mouse movement steers the camera or clicks UI widgets).</td></tr>
 <tr><td><code>WorldSummary</code></td><td>Saved world summary row shown on the Singleplayer Worlds screen.</td></tr>
 <tr><td><code>ClientSettings</code></td><td>Player-configurable graphics, audio, and control settings edited in <code>drawSettingsScreen</code> and read every frame by <code>ClientApp</code> (<code>cubyz.zig</code>) and <code>WorldRenderer</code> (<code>renderer.zig</code>).</td></tr>
-<tr><td><code>ChatLine</code></td><td>One fixed-capacity chat line stored inline in <code>UiState.chat_lines</code> (supports <code>#rrggbb</code> color tags).</td></tr>
 <tr><td><code>LiveToast</code></td><td>One fading toast notification stored inline in <code>UiState.toasts</code> and ticked by <code>UiState.tick</code>.</td></tr>
 <tr><td><code>UiAction</code></td><td>High-level request returned from <code>renderUiFrame</code> to <code>ClientApp.updateFrame</code> (<code>cubyz.zig</code>).</td></tr>
 <tr><td><code>LiveWorldView</code></td><td>Snapshot of live world, renderer, worker, audio, network, physics, and backcountry survival stats passed into <code>renderUiFrame</code> each frame by <code>ClientApp</code> (<code>cubyz.zig</code>).</td></tr>
@@ -10967,8 +11127,11 @@ pub const P2pReassembler = struct {
 <tr><td><code>physics</code></td><td>—</td></tr>
 <tr><td><code>entities_fx</code></td><td>—</td></tr>
 <tr><td><code>backcountry</code></td><td>—</td></tr>
+<tr><td><code>chat_log</code></td><td>—</td></tr>
+<tr><td><code>touch_controls</code></td><td>—</td></tr>
 <tr><td><code>wilderness_audio</code></td><td>—</td></tr>
 <tr><td><code>cubyz_compute</code></td><td>—</td></tr>
+<tr><td><code>texture_levels</code></td><td>—</td></tr>
 <tr><td><code>GameSettings</code></td><td>Launch parameters for a <code>ServerSession</code> (populated either from CLI flags via <code>parseServerArgs</code> or from a world selection card in <code>ClientApp.launchSelectedWorld</code>).</td></tr>
 <tr><td><code>AssetStore</code></td><td>Explicit, zero-global owner of all immutable block, item, and crafting recipe registries.</td></tr>
 <tr><td><code>ServerSession</code></td><td>Self-contained running Cubyz world pairing an <code>AssetStore</code>, its backing <code>VirtualFs</code> (in-memory or native disk directory), and the live <code>ServerWorld</code>.</td></tr>

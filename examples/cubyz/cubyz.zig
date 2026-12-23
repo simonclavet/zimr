@@ -25,6 +25,7 @@ const _f64 = zm._f64;
 const _i32 = zm._i32;
 const clamp = zm.clamp;
 const floori = zm.floori;
+const dot = zm.dot;
 const net_core = if (cubyz_opts.enable_client) @import("zimr").net else @import("net_core");
 
 pub const voxel = @import("voxel.zig");
@@ -36,8 +37,13 @@ pub const meshing = @import("meshing.zig");
 pub const physics = @import("physics.zig");
 pub const entities_fx = @import("entities_fx.zig");
 pub const backcountry = @import("backcountry.zig");
+pub const chat_log = @import("chat_log.zig");
+pub const touch_controls = @import("touch_controls.zig");
 pub const wilderness_audio = @import("wilderness_audio.zig");
 pub const cubyz_compute = @import("cubyz_compute.zig");
+pub const texture_levels = @import("texture_levels.zig");
+const closed_seams = @import("shaders/closed_seams.zig");
+const crisp_texels = @import("shaders/crisp_texels.zig");
 const distance_fog = @import("shaders/distance_fog.zig");
 
 const Allocator = std.mem.Allocator;
@@ -52,6 +58,7 @@ const startsWith = std.mem.startsWith;
 const trim = std.mem.trim;
 const expect = std.testing.expect;
 const expectApproxEqAbs = std.testing.expectApproxEqAbs;
+const expectApproxEqRel = std.testing.expectApproxEqRel;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const indexOf = std.mem.indexOf;
@@ -1064,6 +1071,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
     const Vec3 = zm.Vec3;
     const _u32 = zm._u32;
     const floori = zm.floori;
+    const splat2 = zm.splat2;
     const sqrt = zm.sqrt;
     const vec = zm.vec;
 
@@ -1539,6 +1547,9 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         phys_world: ?physics.VoxelPhysicsWorld = null,
         target_block: ?physics.BlockRayTarget = null,
         target_entity: ?physics.EntityRayHit = null,
+        touch: touch_controls.TouchControls = .{},
+        /// Whether the crosshair's prompt offered something to pick up, last frame: the thumbs' TAKE shows then.
+        has_take_prompt: bool = false,
         chunk_jobs: [max_inflight_chunk_jobs]ChunkJobSlot = @splat(.{}),
         worker_result_buf: []u8 = &.{},
         worker_jobs_completed: u64 = 0,
@@ -3537,8 +3548,53 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
         app_state.ui_state.pushToast(toast_msg, .{ .r = 236, .g = 112, .b = 80, .a = 255 });
     }
 
+    /// Whether a finger is what the player points with, and where the thumbs' controls lie on the screen now. Called
+    /// once a frame by `updateFrame`, before anything reads or draws them.
+    fn placeTouchControls(frame: *const z.Frame, app_state: *AppState) void {
+        app_state.touch.is_in_use = z.pointerKind(frame.input) != .mouse;
+        if (app_state.touch.is_in_use) {
+            app_state.ui_state.chat.greetThumbs();
+        }
+        // In a brook JUMP jumps as on land; from the waist up it swims, and DOWN dives.
+        const is_down_shown: bool = app_state.touch.layout.buttons.get(.sink) != null;
+        const can_sink: bool = if (app_state.phys_world) |*phys_world|
+            touch_controls.canSink(phys_world.flying, phys_world.submersion_fraction, is_down_shown)
+        else
+            false;
+        const screen: Vec2 = .{ frame.window.widthf(), frame.window.heightf() };
+        app_state.touch.layout = touch_controls.Layout.init(screen, .{
+            .has_take = app_state.has_take_prompt,
+            .has_sink = can_sink,
+        });
+    }
+
+    /// The most fingers the engine follows at once.
+    const most_touches: usize = 10;
+
+    /// The fingers on the screen now, gathered in `room`. Windows, and a headless script, report a finger as the
+    /// mouse's left button without a touch point: it is one like the others here, under an id no touch point has.
+    fn touchesNow(
+        frame: *const z.Frame,
+        room: *[most_touches]touch_controls.Touch,
+    ) []const touch_controls.Touch {
+        var touch_count: usize = 0;
+        while (touch_count < most_touches and touch_count < z.getTouchPointCount(frame.input)) : (touch_count += 1) {
+            const slot: i32 = @intCast(touch_count);
+            room[touch_count] = .{
+                .id = z.getTouchPointId(frame.input, slot),
+                .position = z.getTouchPosition(frame.input, slot),
+            };
+        }
+        if (touch_count == 0 and z.isMouseButtonDown(frame.input, .left)) {
+            room[0] = .{ .id = -1, .position = z.getMousePosition(frame.input) };
+            touch_count = 1;
+        }
+        return room[0..touch_count];
+    }
+
     /// Heart of the active gameplay tick, called once per frame by `updateFrame` whenever the world
-    /// is unpaused. Handles pointer lock and mouselook, physics sandbox hotkeys (`G`/`B`/`X`),
+    /// is unpaused. Handles pointer lock and mouselook, the thumbs' controls (`touch_controls.zig`),
+    /// physics sandbox hotkeys (`G`/`B`/`X`),
     /// fixed 60 Hz `VoxelPhysicsWorld` stepping + telemetry timing, footstep/landing/pickup audio,
     /// `WorldFxState.step`, block & dynamic-entity raycasting, left/right-click mining, kicking,
     /// placing (and forwarding edits over WebSocket when connected), background chunk worker
@@ -3558,7 +3614,31 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             z.enableCursor(frame.input);
         }
 
-        if (playing) {
+        // The mouse or the fingers, never both: a browser reports every finger as the mouse's left button too.
+        var thumbs: touch_controls.Wishes = .{};
+        var turns_held_item: bool = false;
+        // A larger yaw turns right (`horizontalRight`), so a motion's x goes in with its own sign.
+        const look_sensitivity: f32 = app_state.ui_state.settings.mouse_sensitivity;
+        const pitch_sign: f32 = if (app_state.ui_state.settings.invert_y) 1.0 else -1.0;
+        if (!playing) {
+            app_state.touch.letGo();
+        } else if (app_state.touch.is_in_use) {
+            var touch_room: [most_touches]touch_controls.Touch = undefined;
+            thumbs = app_state.touch.read(touchesNow(frame, &touch_room));
+            const turn: Vec2 = thumbs.look * splat2(touch_controls.look_rad_per_pixel * look_sensitivity);
+            phys_world.applyLookDelta(turn[0], turn[1] * pitch_sign);
+            if (thumbs.slot) |slot| {
+                // A tap on the slot already in hand turns what it holds, as `R` does.
+                turns_held_item = slot == app_state.ui_state.selected_hotbar_slot;
+                app_state.ui_state.selected_hotbar_slot = slot;
+            }
+            if (thumbs.tapped.contains(.pack)) {
+                app_state.ui_state.screen = .inventory;
+            }
+            if (thumbs.tapped.contains(.menu)) {
+                app_state.ui_state.screen = .pause;
+            }
+        } else {
             const ui_probe: z.ui_real.Ui = .{ .ctx = &app_state.ui_host.ctx };
             const ui_wants_mouse: bool = ui_probe.wantCaptureMouse();
             if (!pointer_locked and !ui_wants_mouse and z.isMouseButtonPressed(frame.input, .left)) {
@@ -3568,11 +3648,20 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 (!ui_wants_mouse and z.isMouseButtonDown(frame.input, .right));
             if (mouse_looking) {
                 const mouse_delta: Vec2 = z.getMouseDelta(frame.input);
-                const sensitivity: f32 = 0.0026 * app_state.ui_state.settings.mouse_sensitivity;
-                const pitch_sign: f32 = if (app_state.ui_state.settings.invert_y) 1.0 else -1.0;
-                // A larger yaw turns right (`horizontalRight`), so the mouse's x goes in with its own sign.
+                const sensitivity: f32 = 0.0026 * look_sensitivity;
                 phys_world.applyLookDelta(mouse_delta[0] * sensitivity, mouse_delta[1] * sensitivity * pitch_sign);
             }
+        }
+
+        // The mouse acts once the window holds it: before that, its clicks are for the menus and for taking it.
+        const hits: bool = thumbs.pressed.contains(.hit) or
+            (pointer_locked and z.isMouseButtonPressed(frame.input, .left));
+        const keeps_hitting: bool = thumbs.held.contains(.hit) or
+            (pointer_locked and z.isMouseButtonDown(frame.input, .left));
+        const uses_item: bool = thumbs.pressed.contains(.use) or
+            (pointer_locked and z.isMouseButtonPressed(frame.input, .right));
+
+        if (playing) {
             if (z.isKeyPressed(frame.input, .g)) {
                 throwCrateFromCamera(app_state);
             }
@@ -3600,16 +3689,18 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             if (z.isKeyDown(frame.input, .a)) {
                 move_right -= 1.0;
             }
+            const goes_up: bool = z.isKeyDown(frame.input, .space) or thumbs.held.contains(.jump);
+            const goes_down: bool = z.isKeyDown(frame.input, .left_shift) or thumbs.held.contains(.sink);
             input = .{
-                .move_forward = move_forward,
-                .move_right = move_right,
-                .jump_held = z.isKeyDown(frame.input, .space),
-                .jump_pressed = z.isKeyPressed(frame.input, .space),
-                .sprint_held = z.isKeyDown(frame.input, .left_control),
-                .crouch_held = z.isKeyDown(frame.input, .left_shift),
-                .fly_up_held = z.isKeyDown(frame.input, .space),
-                .fly_down_held = z.isKeyDown(frame.input, .left_shift),
-                .toggle_fly_pressed = z.isKeyPressed(frame.input, .f),
+                .move_forward = move_forward + thumbs.move[1],
+                .move_right = move_right + thumbs.move[0],
+                .jump_held = goes_up,
+                .jump_pressed = z.isKeyPressed(frame.input, .space) or thumbs.pressed.contains(.jump),
+                .sprint_held = z.isKeyDown(frame.input, .left_control) or thumbs.is_running,
+                .crouch_held = goes_down,
+                .fly_up_held = goes_up,
+                .fly_down_held = goes_down,
+                .toggle_fly_pressed = z.isKeyPressed(frame.input, .f) or thumbs.tapped.contains(.fly),
             };
         }
 
@@ -3724,7 +3815,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         if (playing) {
             app_state.target_block = phys_world.pickTargetBlock(&active.world, 6.5);
-            app_state.target_entity = phys_world.pickDynamicEntity(6.5);
+            app_state.target_entity = if (app_state.touch.is_in_use)
+                phys_world.pickForThumb(6.5, app_state.target_block)
+            else
+                phys_world.pickDynamicEntity(6.5);
         }
 
         const is_creative: bool = active.world.players.items.len > 0 and
@@ -3739,7 +3833,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
 
         if (playing) {
             // `R` toggles trail-flag color (Orange/Yellow/Blue/Red) or firewood drop alignment.
-            if (z.isKeyPressed(frame.input, .r)) {
+            if (z.isKeyPressed(frame.input, .r) or turns_held_item) {
                 if (held_item_id == bi.trail_flag) {
                     app_state.bc.active_flag_color = app_state.bc.active_flag_color.next();
                     var cbuf: [64]u8 = undefined;
@@ -3761,7 +3855,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
 
             // `E` picks up targeted firewood, cooking food, river stone, trail flag, or wild berries.
-            if (z.isKeyPressed(frame.input, .e)) {
+            if (z.isKeyPressed(frame.input, .e) or thumbs.pressed.contains(.take)) {
                 if (player_inventory) |inv| {
                     var mod_block: ?[3]i32 = null;
                     const outcome: backcountry.InteractOutcome = app_state.bc.interactWithTarget(
@@ -3845,13 +3939,13 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             }
         }
 
-        if (playing and pointer_locked) {
+        if (playing and (pointer_locked or app_state.touch.is_in_use)) {
             // Emergency Bow Drill friction ignition while holding LMB on a dry twig (3.0 s).
             if (held_item_id == bi.bow_drill) {
                 const bow_ignited: bool = app_state.bc.stepBowDrill(
                     phys_world,
                     app_state.target_entity,
-                    z.isMouseButtonDown(frame.input, .left),
+                    keeps_hitting,
                     delta_seconds,
                 );
                 if (bow_ignited) {
@@ -3882,12 +3976,12 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.bc.bow_drill_progress = 0.0;
             }
 
-            if (z.isMouseButtonPressed(frame.input, .left)) {
+            if (hits) {
                 app_state.fx.triggerSwing();
                 const striking_match_on_wood: bool = held_item_id == bi.matches and
                     app_state.target_entity != null and
                     app_state.target_entity.?.kind.isFirewood() and
-                    app_state.target_entity.?.distance <= 3.4;
+                    app_state.target_entity.?.distance <= physics.hands_reach;
                 if (striking_match_on_wood) {
                     const hit: physics.EntityRayHit = app_state.target_entity.?;
                     const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
@@ -3936,8 +4030,10 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 } else {
+                    // A blow pushes only what the line of sight itself meets, not what a thumb could take beside it.
                     const hit_entity_closer: bool = if (app_state.target_entity) |entity_hit|
-                        (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
+                        !entity_hit.is_beside_ray and
+                            (if (app_state.target_block) |target| entity_hit.distance <= target.distance else true)
                     else
                         false;
                     if (hit_entity_closer) {
@@ -4021,7 +4117,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                         }
                     }
                 }
-            } else if (z.isMouseButtonPressed(frame.input, .right)) {
+            } else if (uses_item) {
                 var consumed_item: bool = false;
                 var handled_bc_rmb: bool = false;
 
@@ -4029,7 +4125,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                     if (id == bi.matches) {
                         handled_bc_rmb = true;
                         if (app_state.target_entity) |hit| {
-                            if (hit.kind.isFirewood() and hit.distance <= 3.4) {
+                            if (hit.kind.isFirewood() and hit.distance <= physics.hands_reach) {
                                 app_state.fx.triggerSwing();
                                 const res: backcountry.MatchIgniteResult = app_state.bc.igniteWoodAtWorldHit(
                                     phys_world,
@@ -4493,6 +4589,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             app_state.voxel_audio.wilderness.noteUserGesture();
         }
         app_state.voxel_audio.syncMusicVolume(app_state.ui_state.settings);
+        placeTouchControls(frame, app_state);
 
         pollOpfsAndUserfileImports(frame, app_state);
         pollRemoteServerLink(frame, app_state, delta_seconds);
@@ -4569,6 +4666,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 app_state.ui_state.day_phase,
                 app_state.ui_state.settings.fov_degrees,
                 viewDistanceM(app_state.ui_state.settings.render_distance),
+                app_state.ui_state.settings.resolution_scale,
                 app_state.ui_state.settings.bloom_enabled,
                 app_state.ui_state.settings.shadows_enabled,
             );
@@ -4600,6 +4698,8 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .caps = app_state.caps,
             .fps = app_state.smoothed_fps,
             .frame_ms = app_state.smoothed_frame_ms,
+            .scene_width = app_state.world_renderer.hdr_width,
+            .scene_height = app_state.world_renderer.hdr_height,
             .regions_saved_total = app_state.regions_saved_total,
             .last_net_handshake_ok = app_state.last_net_handshake_ok,
             .last_net_encrypted_bytes = app_state.last_net_encrypted_bytes,
@@ -4616,6 +4716,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
             .bloom_active = render_stats.bloom_active,
             .eye_in_water = render_stats.eye_in_water,
             .pointer_locked = z.isPointerLocked(frame.input),
+            .thumbs = if (app_state.touch.is_in_use) &app_state.touch else null,
             .workers_parallel = z.jobs.parallel(),
             .worker_jobs_active = activeChunkJobCount(app_state),
             .worker_jobs_completed = app_state.worker_jobs_completed,
@@ -4665,6 +4766,7 @@ const ClientApp = if (cubyz_opts.enable_client) struct {
                 );
                 view.interact_prompt = prompt.text;
                 view.has_e_interact = app_state.e_interact_consumed or prompt.has_e_action;
+                app_state.has_take_prompt = prompt.has_e_action;
             }
         }
         if (app_state.phys_world) |*phys_world| {
@@ -4817,6 +4919,9 @@ test "cubyz submodules all compile and pass their tests" {
     refAllDecls(physics);
     refAllDecls(entities_fx);
     refAllDecls(backcountry);
+    refAllDecls(touch_controls);
+    refAllDecls(chat_log);
+    refAllDecls(texture_levels);
     refAllDecls(wilderness_audio);
     refAllDecls(cubyz_compute);
 }
@@ -5167,6 +5272,176 @@ test "the haze glows toward the sun and toward the moon, each with its own stren
     for (across) |glow| {
         try expectEqual(@as(f32, 0.0), glow);
     }
+}
+
+test "a pixel's span of texels is what the camera's own projection gives, on every side of a block" {
+    const Mat = zm.Mat;
+    const Vec = zm.Vec;
+    const Vec2 = zm.Vec2;
+    const Vec3 = zm.Vec3;
+    const length = zm.length;
+    const lookAtRh = zm.lookAtRh;
+    const mulMat = zm.mulMat;
+    const mulMatPoint = zm.mulMatPoint;
+    const perspectiveFovRh = zm.perspectiveFovRh;
+    const splat2 = zm.splat2;
+    const splat3 = zm.splat3;
+    const tanRad = zm.tanRad;
+    const vec = zm.vec;
+    const vec3 = zm.vec3;
+    const vec4 = zm.vec4;
+    const screen: Vec2 = .{ 1280.0, 720.0 };
+    const aspect: f32 = screen[0] / screen[1];
+    const fov_y_rad: f32 = physics.verticalFov(75.0, aspect);
+    // Ahead, to the right and down: 0.48, 0.80 and -0.36 make a vector of length 1.
+    const forward: Vec3 = vec3(0.48, 0.80, -0.36);
+    const view: Mat = lookAtRh(vec(0.0, 0.0, 0.0), vec(forward[0], forward[1], forward[2]), vec(0.0, 0.0, 1.0));
+    const view_proj: Mat = mulMat(perspectiveFovRh(fov_y_rad, aspect, 0.1, 500.0), view);
+    const view_axis: Vec = vec4(forward[0], forward[1], forward[2], 2.0 * tanRad(fov_y_rad * 0.5) / screen[1]);
+    const onScreen = struct {
+        fn pixelOf(seen_through: Mat, size: Vec2, point: Vec3) Vec2 {
+            const clip: Vec = mulMatPoint(seen_through, point);
+            return .{ clip[0] / clip[3] * 0.5 * size[0], clip[1] / clip[3] * 0.5 * size[1] };
+        }
+    }.pixelOf;
+
+    // Each side of a block with the two axes that `chunk_opaque_vs.zig` lays its picture along.
+    const up: Vec3 = vec3(0.0, 0.0, 1.0);
+    const east: Vec3 = vec3(1.0, 0.0, 0.0);
+    const north: Vec3 = vec3(0.0, 1.0, 0.0);
+    const sides = [_][3]Vec3{ .{ up, east, north }, .{ east, north, up }, .{ north, east, up } };
+    // From the eye: the ground nearby, far ahead, and toward the side of the picture, where a wide view stretches.
+    const rays = [_]Vec3{ vec3(2.0, 3.0, -1.6), vec3(40.0, 60.0, -1.6), vec3(9.0, 2.0, -1.6), vec3(-1.0, 6.0, 2.5) };
+    for (sides) |side| {
+        const normal: Vec3, const first_axis: Vec3, const second_axis: Vec3 = side;
+        for (rays) |ray| {
+            const spans: Vec2 = crisp_texels.texelsPerPixel(normal, ray, view_axis);
+            // How far the point moves over the screen for a metre along each axis, from a step to either side of it.
+            const step_m: f32 = 0.002 * length(ray);
+            const first_step: Vec3 = first_axis * splat3(step_m);
+            const second_step: Vec3 = second_axis * splat3(step_m);
+            const along_first: Vec2 = (onScreen(view_proj, screen, ray + first_step) -
+                onScreen(view_proj, screen, ray - first_step)) / splat2(2.0 * step_m);
+            const along_second: Vec2 = (onScreen(view_proj, screen, ray + second_step) -
+                onScreen(view_proj, screen, ray - second_step)) / splat2(2.0 * step_m);
+            const area: f32 = @abs(along_first[0] * along_second[1] - along_first[1] * along_second[0]);
+            try expectApproxEqRel(16.0 * length(along_second) / area, spans[0], 0.01);
+            try expectApproxEqRel(16.0 * length(along_first) / area, spans[1], 0.01);
+        }
+    }
+}
+
+test "texels larger than a pixel stay square with edges a pixel wide, and smaller ones are read where they lie" {
+    const Vec2 = zm.Vec2;
+    const splat2 = zm.splat2;
+    // A pixel spans a tenth of a texel. Inside texel 3 the sampler reads its middle, whose color is the texel's own.
+    const fine: Vec2 = @splat(0.1);
+    for ([_]f32{ 3.06, 3.3, 3.5, 3.94 }) |position| {
+        const read: Vec2 = crisp_texels.crispUv(splat2(position / 16.0), fine);
+        try expectApproxEqAbs(@as(f32, 3.5), read[0] * 16.0, 1.0e-4);
+        try expectApproxEqAbs(@as(f32, 3.5), read[1] * 16.0, 1.0e-4);
+    }
+    // On the edge between two texels it reads half of each, and it crosses over within that pixel, never backwards.
+    try expectApproxEqAbs(@as(f32, 4.0), crisp_texels.crispUv(splat2(4.0 / 16.0), fine)[0] * 16.0, 1.0e-4);
+    var before: f32 = 0.0;
+    var step: u32 = 0;
+    while (step <= 1000) : (step += 1) {
+        const read: f32 = crisp_texels.crispUv(splat2(_f32(step) * 0.002 / 16.0), fine)[0] * 16.0;
+        try expect(read >= before - 1.0e-4 and read <= before + 0.021);
+        before = @max(before, read);
+        if (step == 0) {
+            before = read;
+        }
+    }
+    // Two spans at once: the ground far ahead is coarse along the view and still fine across it.
+    const slanted: Vec2 = crisp_texels.crispUv(splat2(3.3 / 16.0), .{ 4.0, 0.1 });
+    try expectApproxEqAbs(@as(f32, 3.3), slanted[0] * 16.0, 1.0e-4);
+    try expectApproxEqAbs(@as(f32, 3.5), slanted[1] * 16.0, 1.0e-4);
+}
+
+test "a face is drawn a 64th of a pixel beyond its edges, but a side not beyond its upper one" {
+    const Mat = zm.Mat;
+    const Vec = zm.Vec;
+    const Vec2 = zm.Vec2;
+    const Vec3 = zm.Vec3;
+    const length = zm.length;
+    const lookAtRh = zm.lookAtRh;
+    const mulMat = zm.mulMat;
+    const mulMatPoint = zm.mulMatPoint;
+    const perspectiveFovRh = zm.perspectiveFovRh;
+    const splat2 = zm.splat2;
+    const splat3 = zm.splat3;
+    const tanRad = zm.tanRad;
+    const vec = zm.vec;
+    const vec3 = zm.vec3;
+    const vec4 = zm.vec4;
+    const screen: Vec2 = .{ 1280.0, 720.0 };
+    const fov_y_rad: f32 = 1.0;
+    const eye: Vec3 = vec3(3.0, -2.0, 1.6);
+    const forward: Vec3 = vec3(0.48, 0.80, -0.36);
+    const view: Mat = lookAtRh(vec(3.0, -2.0, 1.6), vec(3.48, -1.2, 1.24), vec(0.0, 0.0, 1.0));
+    const view_proj: Mat = mulMat(perspectiveFovRh(fov_y_rad, screen[0] / screen[1], 0.1, 500.0), view);
+    const view_axis: Vec = vec4(forward[0], forward[1], forward[2], 2.0 * tanRad(fov_y_rad * 0.5) / screen[1]);
+    const onScreen = struct {
+        fn pixelOf(seen_through: Mat, size: Vec2, point: Vec3) Vec2 {
+            const clip: Vec = mulMatPoint(seen_through, point);
+            return .{ clip[0] / clip[3] * 0.5 * size[0], clip[1] / clip[3] * 0.5 * size[1] };
+        }
+    }.pixelOf;
+
+    // Faces of 4 by 2 blocks, one of each kind. Those that look up, east or north lie one block beyond the least
+    // corner.
+    const Face = struct { least: Vec3, normal: Vec3, first: Vec3, second: Vec3 };
+    const faces = [_]Face{
+        .{ .least = vec3(9.0, 12.0, -3.0), .normal = vec3(0, 0, 1), .first = vec3(4, 0, 0), .second = vec3(0, 2, 0) },
+        .{ .least = vec3(9.0, 12.0, 4.0), .normal = vec3(0, 0, -1), .first = vec3(4, 0, 0), .second = vec3(0, 2, 0) },
+        .{ .least = vec3(-3.0, 12.0, 0.0), .normal = vec3(1, 0, 0), .first = vec3(0, 4, 0), .second = vec3(0, 0, 2) },
+        .{ .least = vec3(16.0, 12.0, -2.0), .normal = vec3(-1, 0, 0), .first = vec3(0, 4, 0), .second = vec3(0, 0, 2) },
+        .{ .least = vec3(12.0, -6.0, -2.0), .normal = vec3(0, 1, 0), .first = vec3(4, 0, 0), .second = vec3(0, 0, 2) },
+        .{ .least = vec3(9.0, 20.0, -2.0), .normal = vec3(0, -1, 0), .first = vec3(4, 0, 0), .second = vec3(0, 0, 2) },
+    };
+    for (faces) |face| {
+        const raised: Vec3 = @max(face.normal, splat3(0.0));
+        // Around the face: each corner's neighbors along its two edges are the one before it and the one after it.
+        const offsets = [4]Vec3{
+            raised,
+            raised + face.first,
+            raised + face.first + face.second,
+            raised + face.second,
+        };
+        var exact: [4]Vec2 = undefined;
+        var drawn: [4]Vec2 = undefined;
+        var middle: Vec2 = .{ 0.0, 0.0 };
+        for (offsets, 0..) |offset, index| {
+            const corner: Vec3 = face.least + offset;
+            const moved: Vec3 = closed_seams.cornerBeyondEdges(corner, offset, face.normal, eye, view_axis);
+            exact[index] = onScreen(view_proj, screen, corner);
+            drawn[index] = onScreen(view_proj, screen, moved);
+            middle += exact[index] / splat2(4.0);
+
+            // The faces of the water stay as they are: where two of them covered a pixel, it would be blended twice.
+            const still: Vec = vec4(forward[0], forward[1], forward[2], 0.0);
+            try expectEqual(corner, closed_seams.cornerBeyondEdges(corner, offset, face.normal, eye, still));
+        }
+        for (0..4) |index| {
+            const next: usize = (index + 1) % 4;
+            const edge: Vec2 = exact[next] - exact[index];
+            const across: Vec2 = Vec2{ -edge[1], edge[0] } / splat2(length(edge));
+            const inward: f32 = dot(across, middle - exact[index]);
+            const outward: Vec2 = if (inward > 0.0) -across else across;
+            const is_upper_edge_of_side: bool = face.normal[2] == 0.0 and index == 2;
+            const expected_px: f32 = if (is_upper_edge_of_side) 0.0 else closed_seams.overlap_px;
+            for ([_]usize{ index, next }) |end| {
+                const beyond_px: f32 = dot(outward, drawn[end] - exact[index]);
+                try expectApproxEqAbs(expected_px, beyond_px, 0.05 * closed_seams.overlap_px);
+            }
+        }
+    }
+
+    // Flat ground far ahead, seen from a hand's height: a pixel spans kilometres there, the reach stays small.
+    const far_corner: Vec3 = vec3(483.0, 798.0, 1.5);
+    const reached: Vec3 = closed_seams.cornerBeyondEdges(far_corner, vec3(1, 1, 1), vec3(0, 0, 1), eye, view_axis);
+    try expect(length(reached - far_corner) < 0.08 * length(far_corner - eye));
 }
 
 test "findNextMissingChunk never asks for a chunk that is already in flight" {
