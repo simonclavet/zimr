@@ -1661,6 +1661,7 @@ const TrainerArgs = struct {
     @"--player": []const u8 = "",
     @"--course-motions": []const u8 = "",
     @"--course-ways": []const u8 = "",
+    @"--course-strayed": f32 = robot_course.strayed_metres,
     @"--flow-views": []const u8 = "",
     @"--keep-flow": []const u8 = "",
     @"--compare": []const u8 = "",
@@ -1748,6 +1749,10 @@ const trainer_cli: cli.Config(TrainerArgs) = .{
             .description = "with --judge-saved on a DynaFlow+ run judged by the course: only its trials of these " ++
                 "ways, by name, commas between them (robot_course.Way: following, answered, from_noise, imagined, " ++
                 "alone); all of them where none is named",
+        },
+        .@"--course-strayed" = .{
+            .description = "with --judge-saved on a DynaFlow+ run judged by the course: a leader begins again " ++
+                "from him once he is farther than this from it, in metres (robot_course.Judged)",
         },
         .@"--flow-views" = .{
             .description = "write a run's kinematic flow views again from its kept rollouts (flow_rollouts.bin): " ++
@@ -3085,6 +3090,9 @@ const RunCourse = struct {
         .{ .stick = .running, .way = .alone, .shove = .{} },
         .{ .stick = .running, .way = .answered, .shove = .{} },
         .{ .stick = .running, .way = .imagined, .shove = .{} },
+        .{ .stick = .standing, .way = .alone, .shove = .to_the_floor },
+        .{ .stick = .standing, .way = .answered, .shove = .to_the_floor },
+        .{ .stick = .standing, .way = .imagined, .shove = .to_the_floor },
         .{ .stick = .dancing, .way = .alone },
         .{ .stick = .dancing, .way = .answered },
         .{ .stick = .dancing, .way = .imagined },
@@ -3148,6 +3156,7 @@ const RunCourse = struct {
     const Watch = struct {
         motions_path: ?[]const u8 = null,
         ways: []const u8 = "",
+        begins_again_metres: f32 = robot_course.strayed_metres,
     };
 
     fn asksForWay(ways: []const u8, way: robot_course.Way) bool {
@@ -3189,6 +3198,7 @@ const RunCourse = struct {
             .from_noise = from_noise,
             .alone = alone,
             .imaginer = course.imaginer,
+            .begins_again_metres = watch.begins_again_metres,
         };
         const ways: []const u8 = if (watch.ways.len > 0) watch.ways else course.ways;
         if (course.rows.items.len == 0) {
@@ -3225,8 +3235,11 @@ const RunCourse = struct {
             var line: Io.Writer = .fixed(&line_buffer);
             // lint:off catch-suppression: a line cut short says what fits
             reading.write(&line, trial.stick, trial.way) catch {};
-            const shoved: []const u8 = if (trial.shove != null) ", shoved at 3 m/s" else "";
-            say(io, "judged at iteration {d}, {s}{s}", .{ iteration, line.buffered(), shoved });
+            if (trial.shove) |shove| {
+                // lint:off catch-suppression: a line cut short says what fits
+                line.print(", shoved at {d} m/s", .{shove.speed}) catch {};
+            }
+            say(io, "judged at iteration {d}, {s}", .{ iteration, line.buffered() });
             try rows.writer.print("{d},{d:.2},", .{ iteration, training_minutes });
             try reading.writeRow(&rows.writer, trial.stick, trial.way);
         }
@@ -18876,6 +18889,7 @@ pub fn main(init: std.process.Init) !u8 {
             .{
                 .motions_path = if (arguments.@"--course-motions".len > 0) arguments.@"--course-motions" else null,
                 .ways = arguments.@"--course-ways",
+                .begins_again_metres = arguments.@"--course-strayed",
             },
         ),
         .efficient_tdmpc => {

@@ -6846,4 +6846,40 @@ test "robot_course: a policy is read the same on one thread and on four, whoever
             try expectEqual(@as(u32, 0), by_one.answers);
         }
     }
+
+    // NEARER, WHERE THE JUDGEMENT ASKS SO: a leader who begins again a fifth of a metre off does it more often.
+    var nearer: robot_course.Judged = judged;
+    nearer.begins_again_metres = 0.2;
+    const seldom: robot_course.Reading = try robot_course.judge(gpa, judged, &minutes, .answered, null, four, null);
+    const often: robot_course.Reading = try robot_course.judge(gpa, nearer, &minutes, .answered, null, four, null);
+    try expect(often.answers > seldom.answers);
+
+    // SHOVED TO THE FLOOR HE IS LED UP, by a leader who would never begin again for having lost him: from where he lies
+    // once he does, and four seconds later once more - nobody taught him to stand. Six seconds and a half of the dance.
+    const long_count: usize = robot_stream.SlotShape.present + 1 + 13 * 30;
+    var long_clip: [1]dance.Clip = .{dance_clip.*};
+    long_clip[0].frame_count = long_count;
+    long_clip[0].targets = dance_clip.targets[60 * dance_clip.nq ..][0 .. long_count * dance_clip.nq];
+    var long_pointer: [1]*const dance.Clip = .{&long_clip[0]};
+    var long_inputs: [1][]CharacterInput = .{try arena.alloc(CharacterInput, long_count)};
+    @memset(long_inputs[0], .{});
+    const long_minute: robot_course.Minutes = .{
+        .gpa = arena,
+        .stage = &leaders.stage,
+        .stick = .standing,
+        .clips = &long_clip,
+        .pointers = &long_pointer,
+        .inputs = &long_inputs,
+    };
+    var never_lost: robot_course.Judged = judged;
+    never_lost.begins_again_metres = 100;
+    var to_the_floor: robot_course.Shove = .to_the_floor;
+    to_the_floor.at_seconds = 0.1;
+    to_the_floor.up_again_seconds = 60;
+    const led_up: robot_course.Reading =
+        try robot_course.judge(gpa, never_lost, &long_minute, .answered, to_the_floor, .{}, null);
+    try expectEqual([4]u32{ 1, 0, 0, 2 }, [4]u32{ led_up.floored, led_up.got_up, led_up.fell, led_up.answers });
+    const unshoved: robot_course.Reading =
+        try robot_course.judge(gpa, never_lost, &long_minute, .answered, null, .{}, null);
+    try expectEqual([2]u32{ 0, 0 }, [2]u32{ unshoved.floored, unshoved.answers });
 }

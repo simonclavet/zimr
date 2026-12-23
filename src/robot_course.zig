@@ -505,6 +505,10 @@ pub const Minutes = struct {
 // WHO IS JUDGED, AND WHAT IS READ
 // ------------------------------------------------------------------------------------------------------------------
 
+/// Following, he has lost his place this far from it, over the floor, in metres: where a training episode ends
+/// (`track.Task.drift_end`), and so farther than he has ever been shown.
+pub const strayed_metres: f32 = 0.5;
+
 /// WHO IS JUDGED: a chunk policy, how it follows - every site given, in the tracking regime or from noise - and how it
 /// plays alone, none given; on fleets made with `options`, its judge's (`robot_dynaflow_trainer.Run.judge_options`).
 /// `imaginer` leads him where an imaginer does (`Way.imagined`); without one he is not judged that way.
@@ -516,6 +520,8 @@ pub const Judged = struct {
     from_noise: learner.ActorSettings,
     alone: learner.ActorSettings,
     imaginer: ?*const Imaginer = null,
+    /// A leader who begins again from him does so once he is farther than this from it, over the floor, in metres.
+    begins_again_metres: f32 = strayed_metres,
 };
 
 /// WHO LEADS, AND HOW HE FOLLOWS.
@@ -549,6 +555,9 @@ pub const Shove = struct {
     speed: f32 = 3,
     way_rad: f32 = 0,
     up_again_seconds: f32 = 6,
+
+    /// So hard that nobody stays on his feet: what a character led up from the floor is judged by.
+    pub const to_the_floor: Shove = .{ .speed = 6 };
 };
 
 /// Standing, his head is this high at least, of its height as his minute begins; down, no higher than that.
@@ -559,16 +568,16 @@ const down_share: f32 = 0.6;
 /// stay, which a count of heads on the floor calls up (Charlie2, Dec 22).
 const most_bent_seconds: f32 = 1;
 
-/// Following, he has lost his place this far from it, over the floor, in metres: where a training episode ends
-/// (`track.Task.drift_end`), and so farther than he has ever been shown.
-const strayed_metres: f32 = 0.5;
-
 /// Following from noise, his leader begins again from him after so many decisions at the latest: a round of training,
 /// 1.1 s, where one who is told the input alone is shown a motion from his own body.
 const longest_led: u32 = 33;
 
-/// Asked to be up again after a lie, he has this long.
+/// Asked to be up again after a lie, he has this long; and led up from where a shove put him, he is shown a way from
+/// where he lies again as often, as the lab shows him (`robot_lab.ChunkShow.follower_rise_seconds`).
 const rise_seconds: f32 = 4;
+
+/// Up after a shove once his head has been up this long: one thrown through the air is not on his feet.
+const held_up_seconds: f32 = 0.5;
 
 /// The same velocity asked this long is one he has had the time to take up: from then on it is read how he goes.
 const settled_seconds: f32 = 1.5;
@@ -662,6 +671,11 @@ pub const Reading = struct {
     asked_to_lie: u32 = 0,
     lay: u32 = 0,
     rose: u32 = 0,
+    /// SHOVED (`Shove`): how many went down of it, how many of those were up again in the time they had, and how long
+    /// these took, from the shove to their feet.
+    floored: u32 = 0,
+    got_up: u32 = 0,
+    seconds_to_rise: f64 = 0,
     /// Going somewhere, as asked for a while (`settled_seconds`): his speed that way over the speed asked, and how far
     /// from it he faces, in radians, summed over so many decisions.
     going: u32 = 0,
@@ -698,9 +712,9 @@ pub const Reading = struct {
 
     fn add(reading: *Reading, other: Reading) void {
         inline for (.{
-            "characters", "fell",  "bent",            "seconds_watched", "asked_to_lie",  "lay",
-            "rose",       "going", "speed_share_sum", "turned_away_sum", "up_at_the_end", "strayed",
-            "answers",
+            "characters", "fell",    "bent",            "seconds_watched", "asked_to_lie",  "lay",
+            "rose",       "going",   "speed_share_sum", "turned_away_sum", "up_at_the_end", "strayed",
+            "answers",    "floored", "got_up",          "seconds_to_rise",
         }) |name| {
             @field(reading, name) += @field(other, name);
         }
@@ -721,6 +735,11 @@ pub const Reading = struct {
         return reading.speed_share_sum / _f64(@max(reading.going, 1));
     }
 
+    /// How long they took from a shove that floored them to their feet, on average.
+    pub fn secondsToRise(reading: Reading) f64 {
+        return reading.seconds_to_rise / _f64(@max(reading.got_up, 1));
+    }
+
     /// How far from the way he is asked to go he faces, in degrees.
     pub fn turnedAwayDegrees(reading: Reading) f64 {
         const degrees_a_radian: f64 = 180.0 / @as(f64, pi);
@@ -731,7 +750,7 @@ pub const Reading = struct {
     pub const csv_header: []const u8 = "iteration,minutes,stick,way,characters,fell,bent,strayed,seconds_watched," ++
         "seconds_a_fall," ++
         "bodies_apart_cm,root_apart_cm,asked_to_lie,lay,rose,speed_share,turned_away_deg,travelling_limbs," ++
-        "dancing_limbs,up_at_the_end,answers,standing_speed\n";
+        "dancing_limbs,up_at_the_end,answers,standing_speed,floored,got_up,seconds_to_rise\n";
 
     /// What was read as a row of a file (`csv_header`).
     pub fn writeRow(
@@ -752,7 +771,7 @@ pub const Reading = struct {
             100 * reading.bodies_apart.median(),
             100 * reading.root_apart.median(),
         });
-        try writer.print("{d},{d},{d},{d:.3},{d:.1},{d:.3},{d:.3},{d},{d},{d:.3}\n", .{
+        try writer.print("{d},{d},{d},{d:.3},{d:.1},{d:.3},{d:.3},{d},{d},{d:.3},{d},{d},{d:.2}\n", .{
             reading.asked_to_lie,
             reading.lay,
             reading.rose,
@@ -763,6 +782,9 @@ pub const Reading = struct {
             reading.up_at_the_end,
             reading.answers,
             reading.standing.median(),
+            reading.floored,
+            reading.got_up,
+            reading.secondsToRise(),
         });
     }
 
@@ -831,6 +853,13 @@ pub const Reading = struct {
                 reading.lay,
                 reading.rose,
                 rise_seconds,
+            });
+        }
+        if (reading.floored > 0) {
+            try writer.print("; {d} went down of the shove, {d} got up again, in {d:.1} s on average", .{
+                reading.floored,
+                reading.got_up,
+                reading.secondsToRise(),
             });
         }
         try writer.print("; {d} on their feet at the end", .{reading.up_at_the_end});
@@ -1075,6 +1104,11 @@ const Watched = struct {
     is_to_rise: bool = false,
     /// So long yet he may be down unasked: he was just asked up, or shoved.
     forgiven_seconds: f32 = 0,
+    /// SHOVED so long ago, until he is up again from the floor (`isFloored`): when he went down of it, and for how
+    /// long his head has been up since. Null: not shoved, or up again.
+    shoved_for: ?f32 = null,
+    is_floored: bool = false,
+    held_up_for: f32 = 0,
     /// So long he has been bent over (`isBentOver`).
     bent_seconds: f32 = 0,
     /// His velocity over the ground, averaged over the last moments (`drift_seconds`).
@@ -1099,6 +1133,33 @@ const Watched = struct {
         watched.forgiven_seconds = @max(watched.forgiven_seconds, seconds);
     }
 
+    /// Shoved at this moment, with `up_again_seconds` to be on his feet.
+    fn shove(watched: *Watched, up_again_seconds: f32) void {
+        watched.forgive(up_again_seconds);
+        watched.shoved_for = 0;
+        watched.is_floored = false;
+        watched.held_up_for = 0;
+    }
+
+    /// A decision of `seconds` after his shove: whether he goes down of it, and is up again.
+    fn seeShoved(watched: *Watched, reading: *Reading, is_up: bool, seconds: f32) void {
+        const shoved_before: f32 = watched.shoved_for orelse return;
+        const shoved_for: f32 = shoved_before + seconds;
+        watched.shoved_for = shoved_for;
+        const is_of_the_shove: bool = watched.forgiven_seconds > 0;
+        const goes_down: bool = watched.is_down and !watched.is_floored and is_of_the_shove;
+        reading.floored += @intFromBool(goes_down);
+        watched.is_floored = watched.is_floored or goes_down;
+        watched.held_up_for = if (is_up) watched.held_up_for + seconds else 0;
+        const has_risen: bool = watched.is_floored and watched.held_up_for >= held_up_seconds;
+        if (has_risen) {
+            reading.got_up += 1;
+            reading.seconds_to_rise += shoved_for - watched.held_up_for;
+            watched.shoved_for = null;
+            watched.is_floored = false;
+        }
+    }
+
     /// A decision of `seconds` that ended with him as `own`, motion matching as `matched`, both asked `input`. Nothing
     /// more is read of him once he has fallen.
     fn see(
@@ -1116,6 +1177,7 @@ const Watched = struct {
         const was_down: bool = watched.is_down;
         watched.is_down = own.head_height < down_share * watched.standing_height;
         const is_up: bool = own.head_height > up_share * watched.standing_height;
+        watched.seeShoved(reading, is_up, seconds);
 
         // THE FLOOR: whether he lies as asked, and is up again.
         const lies: bool = input.action.isLie();
@@ -1172,6 +1234,20 @@ const Watched = struct {
         }
     }
 };
+
+/// WHETHER HE IS SHOWN A WAY UP FROM WHERE HE LIES, by a leader who begins again from him there, as the lab shows him:
+/// at once when a shove has put him on the floor (`Watched.is_floored`, and not the decision before), and once more
+/// each time he has been led for as long as he has to stand.
+fn isShownAWayUp(
+    is_floored: bool,
+    was_floored: bool,
+    led_for: u32,
+    rise_decisions: u32,
+) bool {
+    const has_just_gone_down: bool = is_floored and !was_floored;
+    const has_had_the_time: bool = is_floored and led_for >= rise_decisions;
+    return has_just_gone_down or has_had_the_time;
+}
 
 // ------------------------------------------------------------------------------------------------------------------
 // THE JUDGE
@@ -1331,6 +1407,9 @@ const Seat = struct {
     /// Who leads him, where it is one who begins again from him; and for how many decisions since he last did.
     leader: ?*Leader = null,
     led_for: u32 = 0,
+    begins_again_metres: f32,
+    /// Whether he is being led up from the floor a shove put him on.
+    is_led_up: bool = false,
     /// What stopped his minute before its end, where something did: no memory left.
     problem: ?anyerror = null,
 
@@ -1353,7 +1432,7 @@ const Seat = struct {
             const is_shoved_now: bool = shoved_at != null and decision == shoved_at.?;
             if (is_shoved_now) {
                 fleet.push(0, shove.?.speed, shove.?.way_rad);
-                seat.watched.forgive(shove.?.up_again_seconds);
+                seat.watched.shove(shove.?.up_again_seconds);
             }
             if (seat.leader) |leader| {
                 const played_before: usize = leader.played_to;
@@ -1419,9 +1498,13 @@ const Seat = struct {
                 }
             }
             seat.led_for += 1;
-            const has_strayed: bool = metres_away > strayed_metres;
+            const has_strayed: bool = metres_away > seat.begins_again_metres;
             const is_due: bool = way == .from_noise and seat.led_for >= longest_led;
-            const begins_again: bool = way.isAnswered() and (has_strayed or is_due);
+            const is_floored: bool = seat.watched.is_floored;
+            const rise_decisions: u32 = @round(rise_seconds / seconds);
+            const is_shown_up: bool = isShownAWayUp(is_floored, seat.is_led_up, seat.led_for, rise_decisions);
+            seat.is_led_up = is_floored;
+            const begins_again: bool = way.isAnswered() and (has_strayed or is_due or is_shown_up);
             if (begins_again) {
                 const now: usize = fleet.frame[0];
                 try seat.leader.?.beginFrom(&fleet.data[0], now, inputs);
@@ -1547,6 +1630,7 @@ pub fn judge(
             .unanswered = try track.ReferenceScratch.init(arena, judged.model),
             .recorded = if (recording) |kept| &kept.characters[character] else null,
             .leader = leader,
+            .begins_again_metres = judged.begins_again_metres,
         };
         made += 1;
     }
@@ -1718,7 +1802,7 @@ test "robot_course: what is read of a character alone - his way, his limbs, his 
     try expectEqual([3]u32{ 1, 1, 1 }, [3]u32{ reading.asked_to_lie, reading.lay, reading.rose });
     try expectEqual(@as(u32, 0), reading.fell);
     // Shoved, he may be down for as long as he is given; then he falls, and nothing more is read of him.
-    watched.forgive(3);
+    watched.shove(3);
     for (0..2 * second) |_| {
         watched.see(&reading, going, down, matched, decision);
     }
@@ -1728,6 +1812,25 @@ test "robot_course: what is read of a character alone - his way, his limbs, his 
     }
     try expectEqual(@as(u32, 1), reading.fell);
     try expectApproxEqAbs(@as(f64, 3 + 3 + 5 + 3), reading.seconds_watched, 0.1);
+    try expectEqual([2]u32{ 1, 0 }, [2]u32{ reading.floored, reading.got_up });
+
+    // Shoved to the floor he is up 2.5 s later, his head thrown up a third of a second on the way: down once, up once.
+    // Whoever goes down once he is no longer forgiven has fallen by himself: no shove floored him.
+    var riser: Reading = .{ .characters = 1 };
+    watched = .{ .standing_height = 1.6 };
+    watched.shove(6);
+    for (0..8 * second) |step| {
+        const is_thrown: bool = step >= second and step < second + second / 3;
+        const is_down: bool = step >= second / 2 and step < 5 * second / 2 and !is_thrown;
+        watched.see(&riser, .{}, if (is_down) down else standing, standing, decision);
+    }
+    try expectEqual([3]u32{ 1, 1, 0 }, [3]u32{ riser.floored, riser.got_up, riser.fell });
+    try expectApproxEqAbs(@as(f64, 2.5), riser.secondsToRise(), 0.05);
+    watched.shove(1);
+    for (0..3 * second) |step| {
+        watched.see(&riser, .{}, if (step > 2 * second) down else standing, standing, decision);
+    }
+    try expectEqual([3]u32{ 1, 1, 1 }, [3]u32{ riser.floored, riser.got_up, riser.fell });
 
     // Asked to stand, he walks on at 0.3 m/s: read once it has been asked for a second and a half. One who sways at
     // 0.3 m/s, half a second each way, is all but still; and nothing is read of a stand while he is asked to go.
@@ -1798,6 +1901,17 @@ test "robot_course: what is read of a character alone - his way, his limbs, his 
     try expectEqual([4]u32{ 1, 1, 0, 1 }, [4]u32{ sleeper.asked_to_lie, sleeper.lay, sleeper.rose, sleeper.fell });
     try expectEqual(@as(u32, 0), sleeper.bent);
     try expectApproxEqAbs(@as(f64, 2 + rise_seconds), sleeper.seconds_watched, 0.1);
+}
+
+test "robot_course: one on the floor is shown a way up at once, and again once he has had the time; nobody else is" {
+    const rise_decisions: u32 = 120;
+    // Just down, however long he had been led before; then not until he has had the time.
+    try expect(isShownAWayUp(true, false, 3, rise_decisions));
+    try expect(!isShownAWayUp(true, true, rise_decisions - 1, rise_decisions));
+    try expect(isShownAWayUp(true, true, rise_decisions, rise_decisions));
+    // On his feet, just up or for long.
+    try expect(!isShownAWayUp(false, true, 1000, rise_decisions));
+    try expect(!isShownAWayUp(false, false, 1000, rise_decisions));
 }
 
 /// A reading whose every number is `number`.
