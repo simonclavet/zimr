@@ -617,6 +617,61 @@ THE WHOLE
   of 32 never fall; from noise at 0.25, and none falls.
   SO THE NIGHT TRAINS WHAT WAS MEASURED BEST: n26's recipe, `02_steered.zon` as it has stood since 19:31.
 
+4.16 THE NIGHT, READ (Dec 23, 07:33 to 07:55). `01_follow` ran 23:00 to 23:46, `02_steered` to 06:28, round 13,136,
+  ended on Simon's word for 4.17's hour. Nothing broke: one start each.
+
+    what (section 7)                                      the bar      round 12,960   13,136         11,520
+    following a gentle stick, a fall every                120 s        132            99             29
+    following a wild stick, a fall every                  30 s         49             45             22
+    following the course, never fell                      28 of 32     4              2              1
+      off its poses                                       5 cm         6.2            6.2            6.2
+    the course on the input alone, never fell             16 of 32     20             16             4
+      limbs' speed, and speed asked                       60 %, 70 %   68 %, 79 %     75 %, 89 %     82 %, 95 %
+    shoved at 3 m/s while running, alone                  24 of 32     29             29             23
+    told to dance 20 s, alone                             24 of 32     27             24             20
+    asked to stand 20 s, alone: he moves at               0.15 m/s     0.52           0.67           not judged
+    from noise, how the lab plays him: gentle, wild,
+      the course, a fall every                            -            284, 67, 251   282, 49, 98    24, 16, 19
+
+  ALONE, WHAT WE SET OUT FOR IS MET by the last two: he goes where he is asked, dances, lies down and comes up again
+  (40 of the 45 who lay), and is shoved at 3 m/s. UNDER ITS BAR: the course behind a leader who goes on without him,
+  and the stand.
+  IT WAS STILL RISING: the share of characters that never fell, over the thirteen rows of a judgement, is 0.17, 0.35,
+  0.31, 0.31 for the first four, then 0.24, 0.42, 0.36, 0.18, 0.57, 0.52.
+  THE POLICY SWINGS, not the judging: from one judgement to the next all the rows rise or fall together, and the gentle
+  sticks scatter by 6 to 11 of 32 over the last six where chance gives 3. Round 11,520 is bad at everything and 12,960,
+  45 minutes later, good at everything: a night stopped at a clock's hour gives whatever it is then. The policy judged
+  and played is the slow average, and it is not slow: it keeps 0.995 an update, 8 updates a round, so half is forgotten
+  in 17 rounds, half a minute of a night of seven hours. TO TRY FIRST, by day: 0.9995 (`policy_average_decay`: five
+  minutes), from round 12,960, judged every 360 rounds; its bar is set before it runs.
+  WHAT HE LOSES HIS MOTION IN is getting up: 11 times in a minute of it at the night's end, 13 at midnight. Going down
+  4.5, dancing 1.2, travelling 0.9. THREE WAYS UP OF THE 24 are lost most, in nearly every line of the console: up
+  floor_2_3_2110 (40 times a minute of it), floor_2_2_8197 (31) and floor_2_3_1173 (22). After 4.17's hour, with three
+  times as many episodes begun on the floor: 39, 29 and 22. Practice does not teach them. TO LOOK AT: whether Geno can
+  do them at all; if not, 21 ways up are enough.
+  HE STILL TAKES UP HALF OF THE SPEED ASKED (4.13): alone 0.62 + 0.52 x asked, motion matching 0.12 + 0.81 x asked.
+  Asked 3.3 m/s he goes at 2.1, asked nothing at 0.5. The term on his hips' speed is the second thing to try.
+
+4.17 AN HOUR ON GET-UPS (Dec 23, 06:29 to 07:32; `night17_hard/01_getups`). Simon, 05:39: "Is it possible to focus the
+  remaining of the night on moves that are harder? Like getup to run transitions?" From round 12,960, the recipe of
+  `02_steered` with three things changed: episodes begun on a fallen body 0.6 where it was 0.2 (at most half of the
+  characters at once, a quarter before), `again_share` 0.8 where it was 0.5, the pushes back at 4 m/s in six minutes.
+  A get-up to a run cannot be asked for by itself yet: a lie is asked for, and half of the ways up then run off. Asking
+  for more lies changes what the joints' boxes are measured on, and the policy is refused: that needs a build.
+
+                                                  round 12,960        13,136             after the hour (1,950 rounds)
+    up from a limp fall, of 32                    26, in 2.9 s        31, in 4.5 s       32, in 2.9 s
+    up from lying still, of 32                    8, in 6.3 s         31, in 7.5 s       32, in 3.4 s
+    of those who lay down in the course, alone    22 of 26 up again   18 of 19           14 of 14
+    from the floor to 70 % of the speed asked     3.6 s (5 of 6)      3.8 s (5 of 5)     3.4 s (4 of 4)
+    the course alone, a gentle stick alone        20, 27 of 32        16, 26             8, 9
+    asked to stand, alone                         0.52 m/s            0.67               0.67
+
+  HE GETS UP FASTER AND EVERY TIME, AND HAS LOST GROUND WHERE HE WALKS. How much of that is the hour and how much is
+  4.16's swing cannot be told from two judgements (round 1,440: 1 and 8 of 32; 1,950: 8 and 9). In training he lost
+  each kind of motion a little more often than at the night's end, getting up 12.3 times in a minute of it. The rows on
+  the course count too few to compare. NOT TAKEN for the page: round 12,960 is.
+
 ## 5. The day
 
 THE LADDER. Each rung is a night that could be started as it stands. AT 20:00 THE TRIAL RUNS THE HIGHEST RUNG THAT HAS
@@ -946,3 +1001,7 @@ motions, each practised more, Simon answered "Yes build". So D34 is (a) and D35 
   12 having fallen within 5. FOR TOMORROW: the training's player asks for no stand longer than 3 s and the judge for
   none longer than 4, so neither would have shown it. Longer stands in the stream, which train only from nothing (a
   policy is refused once the stream's errands change), and a judged stand of 20 s.
+- Dec 23, 05:28 to 07:55: THE NIGHT READ (4.16) AND ITS LAST HOUR GIVEN TO THE GET-UPS (4.17). The policy for a player
+  is round 12,960, its file written by the night's own trainer. Alone he does what was asked for; the policy swings
+  from one judgement to the next, and three ways up are never learned. NEXT, in this order: a slower average of the
+  policy, the term on his hips' speed, the three ways up looked at, a get-up to a run asked for by itself.

@@ -90,3 +90,27 @@ was asked: any low head he was not asked for. Those rows can be set beside `alon
    --player=assets/policies/geno_policy_steered.znet`. WITH THE NIGHT'S OWN TRAINER, which stays beside its queue: a
    pose command is a place in the joints' boxes, those are measured on 14 minutes of stream too, and a trainer built
    after any change of the motion matching measures others and refuses the night's policies.
+
+## What came of it (Dec 23)
+
+It ran from 23:00 to 06:28, 13,136 rounds of the second run; robotgpu_plan.md, 4.16. THE POLICY TO PLAY IS ROUND 12,960,
+the best of its ten judgements: `chunk_policy_round_12960.znet`.
+
+| what | the bar | round 12,960 | round 13,136, the last |
+| --- | --- | --- | --- |
+| following behind a gentle stick | a fall every 120 s | 132 s | 99 s |
+| following behind a wild stick | a fall every 30 s | 49 s | 45 s |
+| following through the course, no fall | 28 of 32 | 4 | 2 |
+| the course on the input alone, no fall | 16 of 32 | 20 | 16 |
+| - limbs' speed, speed asked | 60 %, 70 % | 68 %, 79 % | 75 %, 89 % |
+| up from a limp fall, input alone | 16 of 32 in 6 s | 26, in 2.9 s on average | 31, in 4.5 s |
+| shoved at 3 m/s while running | 24 of 32 | 29 | 29 |
+| told to dance 20 s, input alone | 24 of 32 | 27 | 24 |
+| asked to stand, input alone: he moves at | 0.15 m/s | 0.52 m/s | 0.67 m/s |
+
+The judgement before, round 11,520, was bad at everything (4 of 32 on the course alone): the policy swings from one
+judgement to the next, all of its rows together, so none is read alone.
+
+THEN AN HOUR ON GET-UPS, to 07:32, on Simon's word: `02_steered.zon` from round 12,960 with `player.again_share` 0.8,
+`body_starts` 0.6 and at most 0.5 at once, `pushes.full_hours` 0.1. He gets up from every fall, 32 of 32 in 2.9 s, and
+falls more often where he walks: 8 of 32 on the course alone (4.17).
