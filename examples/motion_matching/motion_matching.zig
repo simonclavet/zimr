@@ -5,7 +5,8 @@
 //! * STEER (MM6): the character (`motion_matching.Controller`). One stick asks it to go somewhere and another to face
 //!   somewhere: a gamepad's, the keys', or the two drawn on the glass, for thumbs or a mouse (`steering.zig` has their
 //!   rules). Its feet are held to the ground (MM5). It moves by a small starter set of LAFAN1 (D3) until a file is
-//!   dropped.
+//!   dropped. How it moves is the user's to set: how far it is steered to what the sticks ask, how hard it may
+//!   accelerate, how often it searches, the captures' mirror images played too (`drawMovingControls`).
 //! * TAKES (MM2v): the takes themselves, one at a time, as capsules on the ground, with the anchor under the figure,
 //!   the anchor's future path, the aim, and the joints its roles were given to. Its check is by eye: the figure the
 //!   right size, standing up, the anchor under the body, the path ahead where it walks.
@@ -247,10 +248,8 @@ const State = struct {
     sticks: Sticks = .{},
     wanted_velocity: Vec = splat(0),
     wanted_aim: Vec = splat(0),
-    /// The legs hold the feet to the ground (`mm.FeetSettings.leg_ik`); without, the feet slide as the blend has them.
-    holds_feet: bool = true,
-    /// A foot left behind steps to its place (`mm.LeftBehind`); without, it slides there.
-    foot_steps: bool = true,
+    /// How the character moves, as the panel has it (`drawMovingControls`): given to the controller before each step.
+    settings: mm.ControllerSettings = .{},
     show_asked: bool = true,
 
     unit_choice: mm.UnitChoice = .auto,
@@ -272,6 +271,7 @@ const State = struct {
     /// The user has asked for the panel on a glass with no room for it (`hasRoomForPanel`).
     panel_is_asked_for: bool = false,
     shows_how_to: bool = true,
+    shows_settings: bool = false,
     shows_search: bool = false,
     shows_files: bool = false,
 };
@@ -918,10 +918,12 @@ fn drawLoadButton(u: ui.Ui) void {
     z.userfile.setPickerRect(corner[0], corner[1], size[0], size[1], ".bvh,.fbx");
 }
 
-/// WHAT THE CHARACTER PLAYS NOW: the take that weighs most in its pose, and how far into it that is.
+/// WHAT THE CHARACTER PLAYS NOW: the take that weighs most in its pose, how far into it that is, and whether it is the
+/// take's mirror image.
 const Playing = struct {
     take: usize,
     seconds: f32,
+    mirrored: bool,
 };
 
 /// `Playing` of `controller`, or null before its first step.
@@ -936,14 +938,40 @@ fn playingNow(controller: *const mm.Controller, database: *const mm.Database) ?P
             playing = .{
                 .take = cursor.take,
                 .seconds = _f32(cursor.first_frame) * prepared.frame_seconds + _f32(cursor.seconds),
+                .mirrored = cursor.mirrored,
             };
         }
     }
     return playing;
 }
 
-/// THE STEER VIEW'S CONTROLS: how fast the character goes and is asked to, the stick's full speed, how to steer it, and
-/// what its searches find.
+/// HOW THE CHARACTER MOVES, for the user to set, from what the page came with (D22 to D24 of
+/// `src/notes/motion_matching_better_plan.md`): how much of what the takes leave undone the steering makes up for, how
+/// hard it may accelerate, how often it searches, whether the captures' mirror images are played too, and its feet.
+fn drawMovingControls(s: *State, u: ui.Ui) void {
+    const settings: *mm.ControllerSettings = &s.settings;
+    u.textWrapped("Steered: at 0 the takes alone move it, at 1 it does just what the stick asks.", .{});
+    _ = u.slider("steer its speed", &settings.steering.velocity_share, .{ .min = 0, .max = 1 });
+    _ = u.slider("steer its facing", &settings.steering.turning_share, .{ .min = 0, .max = 1 });
+    _ = u.slider("top m/s2", &settings.max_acceleration, .{ .min = 2, .max = 20 });
+    _ = u.slider("s between searches", &settings.search_period_seconds, .{ .min = 0.05, .max = 0.5 });
+    if (s.database.hasMirrorImages()) {
+        _ = u.checkbox("mirrored captures too", &settings.mirrors);
+    } else {
+        u.textWrapped("No mirrored captures: a take here has no mirror image.", .{});
+    }
+    _ = u.checkbox("feet held to the ground", &settings.feet.leg_ik);
+    var foot_steps: bool = settings.feet.left_behind == .steps;
+    if (u.checkbox("a foot left behind steps", &foot_steps)) {
+        settings.feet.left_behind = if (foot_steps) .steps else .slides;
+    }
+    if (u.button("as it came", .{})) {
+        settings.* = .{};
+    }
+}
+
+/// THE STEER VIEW'S CONTROLS: how fast the character goes and is asked to, the stick's full speed, how to steer it, how
+/// it moves, and what its searches find.
 fn drawSteerControls(s: *State, u: ui.Ui) void {
     const controller: *const mm.Controller = if (s.controller) |*made| made else {
         const nothing_is_being_read: bool = s.pending_count == 0;
@@ -952,7 +980,7 @@ fn drawSteerControls(s: *State, u: ui.Ui) void {
         }
         return;
     };
-    const speed: f32 = length3(controller.root_velocity);
+    const speed: f32 = length3(controller.anchor_velocity);
     u.text("{d:.2} m/s, asked {d:.2}", .{ speed, length3(s.wanted_velocity) });
     const speed_is_moved: bool = u.slider("top m/s", &s.full_speed, .{ .min = 0.5, .max = 6.0 });
     if (speed_is_moved) {
@@ -971,20 +999,27 @@ fn drawSteerControls(s: *State, u: ui.Ui) void {
         u.textWrapped("Face: the right stick, or the arrows. Left alone, it faces the way it goes.", .{});
         u.textWrapped("Look: drag the scene; the wheel, or two fingers, to come nearer.", .{});
     }
+    if (u.collapsingHeader("how it moves", &s.shows_settings)) {
+        drawMovingControls(s, u);
+    }
     if (u.collapsingHeader("what it plays", &s.shows_search)) {
         if (playingNow(controller, &s.database)) |playing| {
-            u.textWrapped("{s}, at {d:.1} s", .{ s.takes[playing.take].drop.name.text(), playing.seconds });
+            u.textWrapped("{s}{s}, at {d:.1} s", .{
+                s.takes[playing.take].drop.name.text(),
+                if (playing.mirrored) ", mirrored" else "",
+                playing.seconds,
+            });
         }
         u.text("{d} blended", .{controller.activeCursorCount()});
         if (controller.last_search) |found| {
+            const frame_count: usize = s.database.tables[0].frames.len;
+            const images_are_searched_too: bool = controller.settings.mirrors;
             u.textWrapped("{d} searches; the last read {d} of {d} frames", .{
                 controller.search_count,
                 found.rows_read,
-                s.database.tables[0].frames.len,
+                if (images_are_searched_too) 2 * frame_count else frame_count,
             });
         }
-        _ = u.checkbox("feet held to the ground", &s.holds_feet);
-        _ = u.checkbox("a foot left behind steps", &s.foot_steps);
         _ = u.checkbox("anchor", &s.show_anchor);
         u.sameLine(.{});
         _ = u.checkbox("asked", &s.show_asked);
@@ -1310,8 +1345,9 @@ fn steer(
         const longest_step_seconds: f32 = 0.05;
         const step_seconds: f32 = @min(f.time.delta_time, longest_step_seconds);
         const asked: mm.ControlInput = .{ .velocity = s.wanted_velocity, .aim_direction = s.wanted_aim };
-        controller.settings.feet.leg_ik = s.holds_feet;
-        controller.settings.feet.left_behind = if (s.foot_steps) .steps else .slides;
+        controller.settings = s.settings;
+        // a take without a mirror image may have come since they were asked for
+        controller.settings.mirrors = s.settings.mirrors and s.database.hasMirrorImages();
         controller.step(&s.database, &s.search_heap, asked, step_seconds);
         const wanted_target: Vec = controller.anchor_position + eye_level;
         s.cam.target = lerpOverTime(s.cam.target, wanted_target, follow_rate, step_seconds);

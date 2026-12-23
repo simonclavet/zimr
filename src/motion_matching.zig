@@ -13,6 +13,8 @@
 //!   * MM3: the search, by brute force and by the ball tree (`SearchTable.search`).
 //!   * MM4: the `Controller`: the stick's input in, a pose out, step by step.
 //!   * MM5: its feet: virtual toes that move no faster than the takes' own, and the legs that reach for them.
+//!   * What `src/notes/motion_matching_better_plan.md` adds: tables of takes, stretches played as captured, a foot that
+//!     steps, a start from any body, a character steered to what it is asked, and the captures' mirror images.
 //!
 //! COORDINATES are a capture's own: y up, metres. Rotations are zimrmath's quaternions. flomo's `Rot6d` - the first
 //! two columns of a rotation's matrix, the turned x axis and then the turned y axis - is `zm.twoAxis`, number for
@@ -107,6 +109,7 @@ const signedAngleAboutYUpRad = zm.signedAngleAboutYUpRad;
 const sqrt = zm.sqrt;
 const _f64 = zm._f64;
 const _u32 = zm._u32;
+const _i32 = zm._i32;
 const maxInt = zm.maxInt;
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -1436,6 +1439,38 @@ pub const FrameRange = struct {
     end: usize,
 };
 
+/// HOW A TAKE's ROWS ARE READ IN A MIRROR, its left side for its right (`rowMirrorOf`; idea 12 of
+/// `motion_matching_better_plan.md`): each number of a mirrored row is one of the take's own, kept or turned round. So
+/// the mirror image of a capture is played with no copy of it (`RowPlace`), and is found by the mirror image of the
+/// query (`FeatureInputs.mirrored`).
+pub const RowMirror = struct {
+    /// For each column of a mirrored row: the take's column that it is read from, and its sign, 1 or -1.
+    columns: []u32,
+    signs: []f32,
+
+    pub fn deinit(mirror: *RowMirror, gpa: Allocator) void {
+        gpa.free(mirror.columns);
+        gpa.free(mirror.signs);
+        mirror.* = undefined;
+    }
+
+    /// Whether it has a column that a row has for each of the row's `width`: a cursor reads through it without asking
+    /// (`readDropReading`).
+    fn isWhole(mirror: RowMirror, width: usize) bool {
+        const has_every_column: bool = mirror.columns.len == width and mirror.signs.len == width;
+        if (!has_every_column) {
+            return false;
+        }
+        for (mirror.columns) |column| {
+            const is_in_the_row: bool = column < width;
+            if (!is_in_the_row) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
 /// A TAKE PREPARED FOR THE DATABASE (`prepareTake`, the plan's 7.2): what a cursor plays - each frame's segment row -
 /// and what the feature rows are gathered from - the anchor, its motion, the head and the toes' velocities in its
 /// frame - with the skeleton and its roles. The poses are not kept: a change of feature settings gathers the rows
@@ -1456,6 +1491,8 @@ pub const PreparedTake = struct {
     segment_rows: []f32,
     /// The take without the binding pose it may open or close on (`framesOfMotion`; F19).
     motion_frames: FrameRange,
+    /// How its rows are read in a mirror; null where it has no mirror image to play (`rowMirrorOf`).
+    row_mirror: ?RowMirror = null,
 
     pub fn deinit(prepared: *PreparedTake, gpa: Allocator) void {
         prepared.skeleton.deinit(gpa);
@@ -1465,6 +1502,9 @@ pub const PreparedTake = struct {
         gpa.free(prepared.toe_velocities[0]);
         gpa.free(prepared.toe_velocities[1]);
         gpa.free(prepared.segment_rows);
+        if (prepared.row_mirror) |*mirror| {
+            mirror.deinit(gpa);
+        }
         prepared.* = undefined;
     }
 };
@@ -1557,6 +1597,11 @@ pub fn columnKinds(settings: FeatureSettings, out_kinds: []FeatureKind) void {
     }
 }
 
+/// `vector`, seen from the anchor, as a mirror between the body's two sides shows it: across the plane x = 0.
+fn inTheMirror(vector: Vec) Vec {
+    return vec(-vector[0], vector[1], vector[2]);
+}
+
 /// EVERYTHING A FEATURE ROW IS MADE OF, IN THE ANCHOR's FRAME (the plan's 7.1): gathered from the take for the database
 /// (`featureInputsOfFrame`), from the controller's pose, cursors and plans for the query - and turned into a row by
 /// the one `writeFeatureRow`, so the two can never be measured differently (F3).
@@ -1573,6 +1618,26 @@ pub const FeatureInputs = struct {
     future_accelerations: [max_future_points]Vec,
     future_aim_directions: [max_future_points]Vec,
     future_aim_rates: [max_future_points]f32,
+
+    /// THE SAME IN A MIRROR: the left toe for the right one, and what goes to one side going to the other. The row
+    /// written from it is as far from a take's row as the inputs' own row is from that row's mirror image: each number
+    /// has its image among those of its kind, which have one spread (`FeatureNormalisation`).
+    pub fn mirrored(inputs: FeatureInputs) FeatureInputs {
+        var image: FeatureInputs = undefined;
+        for (0..2) |side| {
+            image.toe_positions[side] = inTheMirror(inputs.toe_positions[1 - side]);
+            image.toe_velocities[side] = inTheMirror(inputs.toe_velocities[1 - side]);
+        }
+        image.head_position = inTheMirror(inputs.head_position);
+        image.past_anchor_position = inTheMirror(inputs.past_anchor_position);
+        for (0..max_future_points) |point| {
+            image.future_velocities[point] = inTheMirror(inputs.future_velocities[point]);
+            image.future_accelerations[point] = inTheMirror(inputs.future_accelerations[point]);
+            image.future_aim_directions[point] = inTheMirror(inputs.future_aim_directions[point]);
+            image.future_aim_rates[point] = -inputs.future_aim_rates[point];
+        }
+        return image;
+    }
 };
 
 /// The fastest a clamped future velocity may be, in m/s (flomo's `MaxFutureVelClampedMag`).
@@ -1939,6 +2004,17 @@ pub fn segmentRowWidth(joint_count: usize) usize {
     return 6 * joint_count + 21;
 }
 
+/// Where each part of a segment row begins, after its 6 j numbers of rotations (`segmentRowsOfTake`): the root's
+/// position, its velocity on the floor (x then z), the yaw rate, the toes' places, their velocities, the way on the
+/// floor from the right toe to the left one (x then z), and the difference of their speeds.
+const segment_root_position_column: usize = 0;
+const segment_root_velocity_column: usize = 3;
+const segment_yaw_rate_column: usize = 5;
+const segment_toe_positions_column: usize = 6;
+const segment_toe_velocities_column: usize = 12;
+const segment_way_between_toes_column: usize = 18;
+const segment_toe_speed_difference_column: usize = 20;
+
 /// Six numbers of two axes (`zm.twoAxis`) made orthonormal again, as flomo's `Rot6dNormalize` makes them after mixing:
 /// the first axis made unit length, the second straightened against it and made unit length - exactly, where flomo
 /// takes the fast inverse square root (math_utils.h:472, up to 0.18% off).
@@ -2035,6 +2111,179 @@ pub fn segmentRowsOfTake(
         assertf(column == width, @src(), "segmentRowsOfTake: wrote {d} of {d}", .{ column, width });
     }
     return rows;
+}
+
+/// Whether two joints' names are one name on the body's two sides: the same but that the one has "Left" where the other
+/// has "Right", or an L where the other has an R (`L_Wrist_End`, `lThigh`).
+fn areNamesOfTwoSides(name: []const u8, other_name: []const u8) bool {
+    const shorter_length: usize = @min(name.len, other_name.len);
+    var same_at_the_start: usize = 0;
+    while (same_at_the_start < shorter_length and name[same_at_the_start] == other_name[same_at_the_start]) {
+        same_at_the_start += 1;
+    }
+    var same_at_the_end: usize = 0;
+    while (same_at_the_end < shorter_length - same_at_the_start and
+        name[name.len - 1 - same_at_the_end] == other_name[other_name.len - 1 - same_at_the_end])
+    {
+        same_at_the_end += 1;
+    }
+    const own_part: []const u8 = name[same_at_the_start .. name.len - same_at_the_end];
+    const other_part: []const u8 = other_name[same_at_the_start .. other_name.len - same_at_the_end];
+    // "Left" and "Right" both end in a t, which is then among what is the same
+    const left_parts = [_][]const u8{ "Lef", "lef", "LEF", "L", "l" };
+    const right_parts = [_][]const u8{ "Righ", "righ", "RIGH", "R", "r" };
+    for (left_parts, right_parts) |left, right| {
+        const are_left_and_right: bool = eql(u8, own_part, left) and eql(u8, other_part, right);
+        const are_right_and_left: bool = eql(u8, own_part, right) and eql(u8, other_part, left);
+        if (are_left_and_right or are_right_and_left) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// EACH JOINT's PARTNER ON THE BODY's OTHER SIDE, into `out_partners`: the joint of that name there
+/// (`areNamesOfTwoSides`) which hangs from the parent's own partner - and where there is none, as for the spine, the
+/// joint itself. Returns whether every joint then hangs from its parent in the mirror too: not where one side has a
+/// joint that the other has not, a rifle in a hand.
+fn findPartners(skeleton: character_flow.Skeleton, out_partners: []usize) bool {
+    const parents: []const i32 = skeleton.parents;
+    for (skeleton.names, parents, 0..) |name, parent, joint| {
+        out_partners[joint] = joint;
+        const is_the_root: bool = parent < 0;
+        if (is_the_root) {
+            continue;
+        }
+        // parents come before their children, so this one's partner is known
+        const parent_across: i32 = _i32(out_partners[_usize(parent)]);
+        for (skeleton.names, parents, 0..) |other_name, other_parent, other| {
+            const hangs_across: bool = other_parent == parent_across;
+            if (hangs_across and areNamesOfTwoSides(name, other_name)) {
+                out_partners[joint] = other;
+                break;
+            }
+        }
+        const hangs_from_it: bool = parents[out_partners[joint]] == parent_across;
+        if (!hangs_from_it) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// A bone may end this share of a leg's length from where the mirror has its partner's: the two sides of a body as it
+/// was measured for a capture are not quite alike. The worst of Geno's is a hand's, 19 mm on a leg of 0.86 m.
+const mirror_misfit_share: f32 = 0.1;
+
+/// WHICH OF A JOINT's OWN AXES THE MIRROR TURNS ROUND, as the signs of the three - the same ones for every joint of
+/// `skeleton`, whose `partners` are `findPartners`'s: those under which each bone, as its parent sees it, lies as its
+/// partner's does. Three signs whose product is -1: with the mirror's own they make a rotation again. Null where under
+/// no such signs every bone ends within `most_misfit` of its partner.
+fn ownAxesInTheMirror(
+    skeleton: character_flow.Skeleton,
+    partners: []const usize,
+    most_misfit: f32,
+) ?[3]f32 {
+    const candidates = [_][3]f32{ .{ -1, 1, 1 }, .{ 1, -1, 1 }, .{ 1, 1, -1 }, .{ -1, -1, -1 } };
+    var best: ?[3]f32 = null;
+    var least_misfit: f32 = most_misfit;
+    for (candidates) |signs| {
+        var worst: f32 = 0;
+        for (skeleton.offsets[1..], partners[1..]) |offset, partner| {
+            const in_the_mirror: Vec = offset * vec(signs[0], signs[1], signs[2]);
+            worst = @max(worst, length3(in_the_mirror - skeleton.offsets[partner]));
+        }
+        const fits_best: bool = worst < least_misfit;
+        if (fits_best) {
+            best = signs;
+            least_misfit = worst;
+        }
+    }
+    return best;
+}
+
+/// HOW THE ROWS OF A TAKE ON `skeleton` ARE READ IN A MIRROR (`RowMirror`): the mirror stands along the way the anchor
+/// faces, between the body's two sides. With p a joint's partner on the other side (`findPartners`), R a global
+/// rotation seen from the anchor, L one in the parent's frame, S = diag(-1, 1, 1) the mirror and M the joints' own axes
+/// that it turns round (`ownAxesInTheMirror`):
+///
+///     R' = S R_p M        so        L' = M L_p M,   and the root's, whose parent is the anchor,   L' = S L_p M
+///
+/// a row's two axes of a joint are then its partner's, each number with a sign of its own; what is in the anchor's
+/// frame has its x turned round, the toes' left and right exchanged, and the root turns the other way.
+///
+/// Null for a body with no mirror image to play: one side has a joint that the other has not, the bones do not match,
+/// or the hips or the head would face another way than their roles say. And for a take that is read by its RIGHT HAND,
+/// for its aim or its anchor: in a mirror the rifle is in the left one.
+fn rowMirrorOf(
+    gpa: Allocator,
+    skeleton: character_flow.Skeleton,
+    roles: TakeRoles,
+    preparation: TakePreparation,
+) Allocator.Error!?RowMirror {
+    const anchor: AnchorSettings = preparation.anchor;
+    const anchor_reads_the_hand: bool = anchor.facing_from == .head_to_right_hand or
+        (anchor.facing_share != 0 and anchor.facing_toward == .head_to_right_hand);
+    const is_read_by_the_hand: bool = preparation.aim_from == .head_to_right_hand or anchor_reads_the_hand;
+    if (is_read_by_the_hand) {
+        return null;
+    }
+    const joint_count: usize = skeleton.jointCount();
+    const partners: []usize = try gpa.alloc(usize, joint_count);
+    defer gpa.free(partners);
+    const hangs_alike: bool = findPartners(skeleton, partners);
+    if (!hangs_alike) {
+        return null;
+    }
+    const leg: LegJoints = roles.legs[0];
+    const leg_length: f32 = length3(skeleton.offsets[leg.shin]) + length3(skeleton.offsets[leg.foot]);
+    const own: [3]f32 = ownAxesInTheMirror(skeleton, partners, mirror_misfit_share * leg_length) orelse return null;
+    for ([_]Vec{ roles.hips_forward, roles.hips_up, roles.head_forward }) |direction| {
+        const degrees_off: f32 = 20;
+        const in_the_mirror: Vec = direction * vec(own[0], own[1], own[2]);
+        const stays: bool = dot3(in_the_mirror, direction) > cosRad(radFromDeg(degrees_off));
+        if (!stays) {
+            return null;
+        }
+    }
+
+    const width: usize = segmentRowWidth(joint_count);
+    const columns: []u32 = try gpa.alloc(u32, width);
+    errdefer gpa.free(columns);
+    const signs: []f32 = try gpa.alloc(f32, width);
+    for (partners, 0..) |partner, joint| {
+        const is_the_root: bool = joint == 0;
+        const of_the_parent: [3]f32 = if (is_the_root) .{ -1, 1, 1 } else own;
+        // the turned x axis, then the turned y axis
+        for (own[0..2], 0..) |of_the_axis, axis| {
+            for (of_the_parent, 0..) |of_the_number, number| {
+                const place: usize = 3 * axis + number;
+                columns[6 * joint + place] = _u32(6 * partner + place);
+                signs[6 * joint + place] = of_the_number * of_the_axis;
+            }
+        }
+    }
+    const motion_column: usize = 6 * joint_count;
+    for (columns[motion_column..], signs[motion_column..], motion_column..) |*column, *own_sign, own_column| {
+        column.* = _u32(own_column);
+        own_sign.* = 1;
+    }
+    for ([_]usize{ segment_toe_positions_column, segment_toe_velocities_column }) |toes_column| {
+        for (0..3) |axis| {
+            const of_the_left: usize = motion_column + toes_column + axis;
+            const of_the_right: usize = of_the_left + 3;
+            columns[of_the_left] = _u32(of_the_right);
+            columns[of_the_right] = _u32(of_the_left);
+        }
+        signs[motion_column + toes_column] = -1;
+        signs[motion_column + toes_column + 3] = -1;
+    }
+    signs[motion_column + segment_root_position_column] = -1;
+    signs[motion_column + segment_root_velocity_column] = -1;
+    signs[motion_column + segment_yaw_rate_column] = -1;
+    // from the right toe to the left one: the two exchanged turn it round, and the mirror turns its x round again
+    signs[motion_column + segment_way_between_toes_column + 1] = -1;
+    return .{ .columns = columns, .signs = signs };
 }
 
 /// Hands this share of the figure's height apart, or more, are held out to the sides: a T-pose's are 0.84 of it apart
@@ -2147,6 +2396,12 @@ pub fn prepareTake(
     };
     const segment_rows: []f32 = try segmentRowsOfTake(gpa, take, poses, roles, anchor, motion, seconds_ahead_in_rows);
     errdefer gpa.free(segment_rows);
+    var row_mirror: ?RowMirror = try rowMirrorOf(gpa, take.skeleton, roles, preparation);
+    errdefer {
+        if (row_mirror) |*mirror| {
+            mirror.deinit(gpa);
+        }
+    }
     const skeleton: character_flow.Skeleton = try character_flow.copySkeleton(gpa, take.skeleton);
     return .{
         .skeleton = skeleton,
@@ -2160,13 +2415,16 @@ pub fn prepareTake(
         .toe_velocities = .{ left_toe_velocities, right_toe_velocities },
         .segment_rows = segment_rows,
         .motion_frames = framesOfMotion(poses, roles, motion.velocities, frame_seconds),
+        .row_mirror = row_mirror,
     };
 }
 
-/// WHERE A DATABASE's ROW COMES FROM: its take, and its frame there.
+/// WHERE A DATABASE's ROW COMES FROM: its take, and its frame there. What a search finds may be that frame's mirror
+/// image (`ControllerSettings.mirrors`).
 pub const TakeFrame = struct {
     take: u32,
     frame: u32,
+    mirrored: bool = false,
 };
 
 /// HOW MANY CHILDREN A NODE OF THE SEARCH TREE HOLDS: 8 (the plan's D18, Dec 21) - the fastest on our tables, every
@@ -2237,7 +2495,7 @@ pub const SearchOptions = struct {
 
 /// WHERE A SEARCH LANDED (`SearchTable.search`): the row of the search table nearest the query, the take and frame it
 /// is, its squared distance to the query - the cost flomo's search minimises - and how many rows were read to find
-/// it.
+/// it. Where a frame's mirror image was the nearest (`SearchTable.searchFor`), the row is the frame's own.
 pub const SearchResult = struct {
     search_row: usize,
     take_frame: TakeFrame,
@@ -2331,6 +2589,39 @@ pub const SearchTable = struct {
         }
     }
 
+    /// THE FRAME NEAREST TO WHAT `inputs` ASK (`search`), whose row is left in `out_query` as it is written and in
+    /// `out_normalised_query` made comparable - and, where `mirrors` asks for them, THE MIRROR IMAGES of the frames
+    /// too, of which every take of the table must have one (`Database.hasMirrorImages`). An image is as far from the
+    /// query as its frame is from the query's own image, so that one more search finds the nearest; at a tie it is the
+    /// frame as it was captured.
+    fn searchFor(
+        table: *const SearchTable,
+        heap: *SearchHeap,
+        features: FeatureSettings,
+        inputs: FeatureInputs,
+        mirrors: bool,
+        out_query: []f32,
+        out_normalised_query: []f32,
+    ) ?SearchResult {
+        writeFeatureRow(features, inputs, out_query);
+        table.normalisation.normaliseRow(features, out_query, out_normalised_query);
+        const as_captured: SearchResult = table.search(heap, out_normalised_query, .{}) orelse return null;
+        if (!mirrors) {
+            return as_captured;
+        }
+        var image_query: [max_row_width]f32 = undefined;
+        var normalised_image_query: [max_row_width]f32 = undefined;
+        writeFeatureRow(features, inputs.mirrored(), image_query[0..table.width]);
+        const normalised: []f32 = normalised_image_query[0..table.width];
+        table.normalisation.normaliseRow(features, image_query[0..table.width], normalised);
+        const in_the_mirror: SearchResult = table.search(heap, normalised, .{}) orelse return as_captured;
+        const image_is_nearer: bool = in_the_mirror.squared_distance < as_captured.squared_distance;
+        var nearest: SearchResult = if (image_is_nearer) in_the_mirror else as_captured;
+        nearest.take_frame.mirrored = image_is_nearer;
+        nearest.rows_read = as_captured.rows_read + in_the_mirror.rows_read;
+        return nearest;
+    }
+
     /// THE BRUTE FORCE (E2): the row nearest `query`, every one of them read.
     fn searchEveryRow(table: *const SearchTable, query: []const f32) SearchResult {
         const row_count: usize = table.frames.len;
@@ -2418,6 +2709,17 @@ pub const Database = struct {
             count += prepared.frame_count;
         }
         return count;
+    }
+
+    /// Whether every take of it has a mirror image to play (`PreparedTake.row_mirror`, `ControllerSettings.mirrors`).
+    pub fn hasMirrorImages(database: Database) bool {
+        for (database.takes.items) |prepared| {
+            const has_one: bool = prepared.row_mirror != null;
+            if (!has_one) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// Its search table numbered `table`, from 0 up to `most_tables`.
@@ -2908,7 +3210,7 @@ pub fn readDrop(gpa: Allocator, bytes: []const u8, choices: DropChoices) !DropRe
 
 /// The bytes of a drop's reading begin with these (`writeDropReading`): bytes of another kind, or of a layout this
 /// reader does not know, are refused rather than read as a take. Its digit is the layout's version.
-const drop_reading_magic: []const u8 = "zimr motion matching drop 4\n";
+const drop_reading_magic: []const u8 = "zimr motion matching drop 5\n";
 
 /// The bytes of a search tree begin with these (`writeSearchTree`), for the same reasons.
 const search_tree_magic: []const u8 = "zimr motion matching tree 1\n";
@@ -3239,10 +3541,23 @@ fn readResult(
 }
 
 /// A DROP's READING READ BACK from the bytes `writeDropReading` wrote - in a page, the result of the job that read the
-/// drop. Every array is allocated from `gpa` (`DropReading.deinit`). Bytes of another kind, cut short or running on
-/// past the reading are `error.MalformedBytes`, and nothing is kept.
+/// drop. Every array is allocated from `gpa` (`DropReading.deinit`). Bytes of another kind, cut short, running on past
+/// the reading, or of a mirror that points outside a row (`RowMirror.isWhole`) are `error.MalformedBytes`, and nothing
+/// is kept.
 pub fn readDropReading(gpa: Allocator, bytes: []const u8) ReadBackError!DropReading {
-    return readResult(DropReading, gpa, drop_reading_magic, bytes);
+    var reading: DropReading = try readResult(DropReading, gpa, drop_reading_magic, bytes);
+    const can_be_played: bool = switch (reading) {
+        .character => |character| of_its_mirror: {
+            const mirror: RowMirror = character.prepared.row_mirror orelse break :of_its_mirror true;
+            break :of_its_mirror mirror.isWhole(segmentRowWidth(character.prepared.skeleton.jointCount()));
+        },
+        else => true,
+    };
+    if (!can_be_played) {
+        reading.deinit(gpa);
+        return error.MalformedBytes;
+    }
+    return reading;
 }
 
 /// A SEARCH TREE READ BACK from the bytes `writeSearchTree` wrote - in a page, the result of the job that built it -
@@ -3265,16 +3580,6 @@ pub fn readSearchTree(gpa: Allocator, bytes: []const u8) ReadBackError!SearchTre
 
 /// The most cursors a controller plays at once (flomo's `MAX_BLEND_CURSORS`).
 pub const max_cursors: usize = 10;
-
-/// Where each part of a segment row begins, after its 6 j numbers of rotations (`segmentRowsOfTake`): the root's
-/// position, its velocity on the floor (x then z), the yaw rate, the toes' places, their velocities, and the difference
-/// of their speeds.
-const segment_root_position_column: usize = 0;
-const segment_root_velocity_column: usize = 3;
-const segment_yaw_rate_column: usize = 5;
-const segment_toe_positions_column: usize = 6;
-const segment_toe_velocities_column: usize = 12;
-const segment_toe_speed_difference_column: usize = 20;
 
 /// Two axes of no rotation (flomo's `Rot6dIdentity`).
 const identity_two_axis = [6]f32{ 1, 0, 0, 0, 1, 0 };
@@ -3331,6 +3636,21 @@ pub const FeetSettings = struct {
     least_step_height: f32 = 0.04,
 };
 
+/// HOW MUCH A CONTROLLER STEERS its character to what it is asked (idea 8 of `motion_matching_better_plan.md`). What a
+/// search finds goes about where the stick asks, not quite there; the steering makes up for a share of what is missing,
+/// from 0 to 1, by moving the anchor as no take moves it. At 0 the character is left to the takes, flomo's way; at 1 it
+/// goes as the virtual control does. THE FEET PAY FOR IT: they stride further than in the takes, as far as the body
+/// goes further (`steeredFurther`), and the one that is left behind all the same steps after it.
+pub const SteeringSettings = struct {
+    /// The share of the way from the takes' own velocity to the virtual control's.
+    velocity_share: f32 = 0,
+    /// The share of the way from the takes' own turning to the one that has the character face where it is asked to
+    /// within about `facing_seconds`, which are over 0, at `ControllerSettings.max_aim_rate` at most. None while no
+    /// facing is asked.
+    turning_share: f32 = 0,
+    facing_seconds: f32 = 0.25,
+};
+
 /// WHAT A CONTROLLER PLAYS (flomo's `AnimationMode`, without the networks').
 pub const ControlMode = enum {
     /// The query searched every `search_period_seconds` - sooner after a big change of the stick - and blended to.
@@ -3347,8 +3667,12 @@ pub const ControllerSettings = struct {
     mode: ControlMode = .motion_matching,
     blend: BlendSettings = .{},
     feet: FeetSettings = .{},
+    steering: SteeringSettings = .{},
     /// Seconds between searches (flomo's `mmSearchPeriod`).
     search_period_seconds: f32 = 0.23,
+    /// THE MIRROR IMAGES of the captures are searched and played too, which every take must then have
+    /// (`Database.hasMirrorImages`): twice the motion to choose from, for one more search each time and no memory.
+    mirrors: bool = false,
     /// A change of the wanted velocity of more than this (m/s), or of the wanted aim of more than this (the length of
     /// the difference of two unit directions), brings the next search within 0.02 s - at most once every
     /// `early_search_cooldown_seconds` (flomo's input-decided search).
@@ -3357,8 +3681,8 @@ pub const ControllerSettings = struct {
     early_search_cooldown_seconds: f32 = 0.2,
     /// Seconds between random switches (flomo's `switchInterval`).
     switch_seconds: f32 = 0.41,
-    /// How fast the wanted velocity is chased, in m/s^2: by the virtual control, and by the trajectory the query plans
-    /// - one acceleration for both (F2, D9; flomo's `virtualControlMaxAcceleration`).
+    /// How fast the wanted velocity is chased, in m/s^2: by the virtual control, by the trajectory the query plans, and
+    /// by the steering - one acceleration for all (F2, D9; flomo's `virtualControlMaxAcceleration`).
     max_acceleration: f32 = 5.92,
     /// How fast the planned aim turns toward the wanted one, in rad/s: flomo's half a turn in half a second.
     max_aim_rate: f32 = pi / 0.5,
@@ -3386,6 +3710,8 @@ pub const Stretch = struct {
     /// Both are played.
     first_frame: usize,
     last_frame: usize,
+    /// Its mirror image instead, which its take must have (`PreparedTake.row_mirror`).
+    mirrored: bool = false,
     /// About how long it takes to come in over what plays, as `BlendSettings.blend_seconds`; 0 is a cut.
     blend_seconds: f32 = 0.16,
     at_the_end: StretchEnd = .search,
@@ -3411,6 +3737,8 @@ const Cursor = struct {
     take: usize = 0,
     first_frame: usize = 0,
     last_frame: usize = 0,
+    /// It plays the take's mirror image.
+    mirrored: bool = false,
     /// Seconds after its first frame: where it stood before this step, and where it now stands. In f64, for a stretch
     /// played long: an f32 clock is 29 ms behind after 300 s of sixtieths.
     seconds_before: f64 = 0,
@@ -3433,10 +3761,12 @@ const Cursor = struct {
 /// A PLACE AMONG A TAKE's ROWS, read there: on the smooth curve that goes through every row (Catmull and Rom's), where
 /// each number is a sum of the four rows around the place. The straight lines from row to row of flomo's way turn a
 /// corner at each: with 30 rows a second they pass 0.10 degrees from a runner's joints half way between two rows, the
-/// curve 0.015 (F31).
+/// curve 0.015 (F31). EVERY NUMBER THAT IS PLAYED IS READ HERE, so a cursor plays a take's mirror image by this alone.
 const RowPlace = struct {
     rows: [4][]const f32,
     weights: [4]f32,
+    /// How the rows are read in a mirror, for a cursor that plays the take's mirror image.
+    mirror: ?RowMirror,
 
     /// `seconds` after `cursor`'s first frame, in its take `prepared` - which has no rows before its first nor after
     /// its last.
@@ -3461,29 +3791,56 @@ const RowPlace = struct {
             past_it * (0.5 + past_it * (2 - 1.5 * past_it)),
             past_it * past_it * (-0.5 + 0.5 * past_it),
         };
+        place.mirror = if (cursor.mirrored) prepared.row_mirror else null;
+        const has_the_image: bool = !cursor.mirrored or prepared.row_mirror != null;
+        assertf(has_the_image, @src(), "take {d} has no mirror image to play", .{cursor.take});
         return place;
     }
 
-    fn number(place: RowPlace, column: usize) f32 {
-        var sum: f32 = 0;
+    /// The `count` numbers from column `first_column` that are played there, summed side by side. They are much of what
+    /// a step does, six a joint and twice a cursor: summed one by one, each asking about the mirror, they made it more
+    /// than a tenth slower.
+    fn numbersFrom(
+        place: RowPlace,
+        comptime count: usize,
+        first_column: usize,
+    ) [count]f32 {
+        const Numbers = @Vector(count, f32);
+        var sums: Numbers = @splat(0);
+        const mirror: RowMirror = place.mirror orelse {
+            for (place.rows, place.weights) |row, weight| {
+                const own_numbers: Numbers = row[first_column..][0..count].*;
+                sums += own_numbers * @as(Numbers, @splat(weight));
+            }
+            return sums;
+        };
+        // the take's own, from the columns of the other side, then each with its sign
+        const own_columns: []const u32 = mirror.columns[first_column..][0..count];
         for (place.rows, place.weights) |row, weight| {
-            sum += row[column] * weight;
+            var own_numbers: [count]f32 = undefined;
+            for (&own_numbers, own_columns) |*own_number, own_column| {
+                own_number.* = row[own_column];
+            }
+            sums += @as(Numbers, own_numbers) * @as(Numbers, @splat(weight));
         }
-        return sum;
+        const own_signs: Numbers = mirror.signs[first_column..][0..count].*;
+        return own_signs * sums;
+    }
+
+    /// The number of column `column` that is played there.
+    fn number(place: RowPlace, column: usize) f32 {
+        return place.numbersFrom(1, column)[0];
     }
 
     /// Three numbers from `column`, as a vector.
     fn vector(place: RowPlace, column: usize) Vec {
-        return vec(place.number(column), place.number(column + 1), place.number(column + 2));
+        const xyz: [3]f32 = place.numbersFrom(3, column);
+        return vec(xyz[0], xyz[1], xyz[2]);
     }
 
     /// Joint `joint`'s rotation there, its two axes as the row has them.
     fn axes(place: RowPlace, joint: usize) [6]f32 {
-        var numbers: [6]f32 = undefined;
-        for (&numbers, 6 * joint..) |*axis_number, column| {
-            axis_number.* = place.number(column);
-        }
-        return numbers;
+        return place.numbersFrom(6, 6 * joint);
     }
 
     /// The root's motion there; `motion_column` is where a row's numbers begin after its rotations.
@@ -3707,6 +4064,28 @@ pub const VirtualToe = struct {
     }
 };
 
+/// Slower than this in the takes, in m/s, a character stands or turns more than it walks, and its stride says less and
+/// less of where the steering takes its feet.
+const least_stride_speed: f32 = 0.8;
+
+/// HOW MUCH FURTHER ON THAN IN THE TAKES A TOE BELONGS under a character that the steering moves at `steering_velocity`
+/// besides the takes' `own_velocity`; the takes have the toe `from_anchor`, all three as the world has them. With x
+/// that way and v the own velocity, the anchor comes over the toe in x . v / |v|^2 seconds, or was over it so long ago,
+/// and in that time the steering carries it so much further. A foot that stands in the takes then stands in the world,
+/// and one in the air comes down further on.
+fn steeredFurther(from_anchor: Vec, own_velocity: Vec, steering_velocity: Vec) Vec {
+    const speed_squared: f32 = @max(dot3(own_velocity, own_velocity), least_stride_speed * least_stride_speed);
+    return steering_velocity * splat(dot3(from_anchor, own_velocity) / speed_squared);
+}
+
+/// HOW MANY TIMES AS FAST AS IN THE TAKES ITS TOES GO over the floor: as its body does, but twice at most.
+fn steeredPace(own_velocity: Vec, steering_velocity: Vec) f32 {
+    const least_own_speed: f32 = 0.4;
+    const own_speed: f32 = length3(own_velocity);
+    const speed: f32 = length3(own_velocity + steering_velocity);
+    return @min(1 + (speed - own_speed) / @max(own_speed, least_own_speed), 2);
+}
+
 /// WHAT THE TOES DO IN THE TAKES the cursors play, blended and put in the world: what a step of the virtual toes
 /// follows.
 const ToesOfTakes = struct {
@@ -3716,6 +4095,8 @@ const ToesOfTakes = struct {
     places_ahead: [2]Vec,
     /// How much faster the left toe moves over the floor than the right one; under zero where the right one does.
     speed_difference: f32,
+    /// How many times as fast as that the toes of a steered character go (`steeredPace`).
+    pace: f32 = 1,
 };
 
 /// THE VIRTUAL TOES MOVED FOR A STEP of `dt` seconds (flomo's steps 9 to 11; the plan's 2.4). Only their places over
@@ -3729,14 +4110,15 @@ fn moveVirtualToes(
     const places_before: [2]Vec = .{ toes[0].position, toes[1].position };
 
     // 9. EACH TOWARD ITS FREE PLACE, at most a tenth faster than the takes move it when it is slow (0.5 m/s), three
-    // tenths when it is fast (2 m/s): a planted foot stays, and a foot in the air can make up for being late.
+    // tenths when it is fast (2 m/s): a planted foot stays, and a foot in the air can make up for being late. Under a
+    // steered character the takes' own speeds count for as many times as much as its pace says.
     const slow_allowance: f32 = 1.1;
     const fast_allowance: f32 = 1.3;
     for (toes, takes.speeds) |*toe, speed_in_takes| {
         const way: Vec = overTheFloor(toe.free_position - toe.position);
         const way_length: f32 = length3(way);
         const allowance: f32 = lerp(slow_allowance, fast_allowance, smoothStep(0.5, 2, speed_in_takes));
-        const longest_step: f32 = speed_in_takes * allowance * dt;
+        const longest_step: f32 = speed_in_takes * takes.pace * allowance * dt;
         const share: f32 = if (way_length > longest_step) longest_step / way_length else 1;
         toe.position += way * splat(share);
         toe.position[1] = toe.free_position[1];
@@ -3753,8 +4135,9 @@ fn moveVirtualToes(
     }
     const either_moves: bool = speeds[0] + speeds[1] > 1.0e-4;
     if (either_moves) {
-        const error_now: f32 = takes.speed_difference - (speeds[0] - speeds[1]);
-        const corrected_in_full_from: f32 = @max(0.2, 0.5 * @abs(takes.speed_difference));
+        const wanted_difference: f32 = takes.speed_difference * takes.pace;
+        const error_now: f32 = wanted_difference - (speeds[0] - speeds[1]);
+        const corrected_in_full_from: f32 = @max(0.2, 0.5 * @abs(wanted_difference));
         const correction: f32 = error_now * smoothStep(0, corrected_in_full_from, @abs(error_now));
         const speed_in_takes: f32 = takes.speeds[0] + takes.speeds[1];
         const left_share: f32 = if (speed_in_takes > 1.0e-4) takes.speeds[0] / speed_in_takes else 0.5;
@@ -3895,7 +4278,12 @@ pub fn gapToBody(database: *const Database, body: Body, take_frame: TakeFrame) B
     const prepared: PreparedTake = database.takes.items[take_frame.take];
     const joint_count: usize = prepared.skeleton.jointCount();
     const motion_column: usize = 6 * joint_count;
-    const row: RowPlace = .of(prepared, .{ .first_frame = take_frame.frame }, 0);
+    const standing: Cursor = .{
+        .take = take_frame.take,
+        .first_frame = take_frame.frame,
+        .mirrored = take_frame.mirrored,
+    };
+    const row: RowPlace = .of(prepared, standing, 0);
     const anchor: AnchorPlace = anchorUnder(body.now.root(), row, motion_column);
     const row_root_position: Vec = row.vector(motion_column + segment_root_position_column);
     var gap: BodyGap = .{
@@ -4051,6 +4439,9 @@ pub const Controller = struct {
     /// The anchor: where the character stands on the floor, and its yaw (radians about +y).
     anchor_position: Vec = splat(0),
     anchor_yaw: f32 = 0,
+    /// How fast the last step moved it over the floor, in the world: as the takes go (`root_velocity`), as it is
+    /// steered, and as a body went that it has just been put on.
+    anchor_velocity: Vec = splat(0),
     /// The pose of the last step, its legs reaching for the virtual toes (`FeetSettings.leg_ik`): each joint's local
     /// position and rotation - the root's in the anchor's frame - and its place and rotation in the world.
     local_positions: []Vec,
@@ -4092,6 +4483,10 @@ pub const Controller = struct {
     own_blend_seconds: ?f32 = null,
     /// The virtual control: a velocity chasing the wanted one at `max_acceleration` (flomo's smoothed velocity).
     control_velocity: Vec = splat(0),
+    /// What the steering adds to the root's own motion (`SteeringSettings`): a velocity over the floor, in the world,
+    /// and a yaw rate.
+    steering_velocity: Vec = splat(0),
+    steering_yaw_rate: DoubleSpring(f32) = .atRest(0),
     /// The searches' timer, the early search's cooldown, and the wanted input as sampled every 15 ms.
     search_timer_seconds: f32 = 0,
     early_search_cooldown_seconds: f32 = 0,
@@ -4206,9 +4601,20 @@ pub const Controller = struct {
         controller.virtual_toes_are_down = false;
         controller.leg_ik_share = 1;
         controller.closing.closing_seconds = 0;
+        controller.anchor_velocity = splat(0);
+        controller.steering_velocity = splat(0);
+        controller.steering_yaw_rate = .atRest(0);
         controller.history = .{};
         controller.history.sample(controller.anchor_position, controller.clock_seconds);
-        controller.spawnCursor(database, take, frame, true);
+        controller.spawnCursor(database, .{ .take = _u32(take), .frame = _u32(frame) }, true);
+    }
+
+    /// Whether its searches look at the mirror images too, which every take must then have.
+    fn searchesMirrorImages(controller: *const Controller, database: *const Database) bool {
+        const mirrors: bool = controller.settings.mirrors;
+        const has_them: bool = !mirrors or database.hasMirrorImages();
+        assertf(has_them, @src(), "ControllerSettings.mirrors: a take that has no mirror image", .{});
+        return mirrors;
     }
 
     /// THE FRAME THAT A BODY GOES ON FROM BEST toward what `input` asks (4.8), in the table that it asks for, or null
@@ -4232,9 +4638,15 @@ pub const Controller = struct {
         const width: usize = features.rowWidth();
         var query: [max_row_width]f32 = undefined;
         var normalised_query: [max_row_width]f32 = undefined;
-        writeFeatureRow(features, inputs, query[0..width]);
-        table.normalisation.normaliseRow(features, query[0..width], normalised_query[0..width]);
-        const found: SearchResult = table.search(heap, normalised_query[0..width], .{}) orelse return null;
+        const mirrors: bool = controller.searchesMirrorImages(database);
+        const found: SearchResult = table.searchFor(
+            heap,
+            features,
+            inputs,
+            mirrors,
+            query[0..width],
+            normalised_query[0..width],
+        ) orelse return null;
         return .{
             .take_frame = found.take_frame,
             .squared_distance = found.squared_distance,
@@ -4326,7 +4738,7 @@ pub const Controller = struct {
             .searched_table = database.take_places.items[take].table orelse 0,
         };
         switch (start) {
-            .frame => |take_frame| controller.spawnCursor(database, take_frame.take, take_frame.frame, true),
+            .frame => |take_frame| controller.spawnCursor(database, take_frame, true),
             .stretch => |stretch| controller.playStretch(database, stretch),
         }
 
@@ -4562,7 +4974,12 @@ pub const Controller = struct {
         for (&controller.virtual_toes) |*toe| {
             toe.letGo(controller.settings.feet.unlock_seconds);
         }
-        controller.spawnCursor(database, stretch.take, stretch.first_frame, nothing_plays);
+        const first: TakeFrame = .{
+            .take = _u32(stretch.take),
+            .frame = _u32(stretch.first_frame),
+            .mirrored = stretch.mirrored,
+        };
+        controller.spawnCursor(database, first, nothing_plays);
         controller.playing_stretch = stretch;
         controller.own_blend_seconds = stretch.blend_seconds;
         // One that is not held plays on past its last frame while it fades, as a search's find does (F30).
@@ -4597,16 +5014,14 @@ pub const Controller = struct {
         };
     }
 
-    /// A CURSOR SPAWNED AT FRAME `frame` OF TAKE `take` (flomo's `SpawnBlendCursor`): every other cursor's target
-    /// weight set to 0; a free cursor taken, or else the faintest; its weight at once 1 when `immediate`. It plays to
-    /// the take's end if it is let to, where flomo's stops after a segment's 0.3 s: the next one comes 0.23 s after it
-    /// and takes 0.16 s to blend in, so that for most of its fading flomo's is a still pose (F30). A stretch that
-    /// played plays no more.
+    /// A CURSOR SPAWNED AT `start` (flomo's `SpawnBlendCursor`): every other cursor's target weight set to 0; a free
+    /// cursor taken, or else the faintest; its weight at once 1 when `immediate`. It plays to the take's end if it is
+    /// let to, where flomo's stops after a segment's 0.3 s: the next one comes 0.23 s after it and takes 0.16 s to
+    /// blend in, so that for most of its fading flomo's is a still pose (F30). A stretch that played plays no more.
     fn spawnCursor(
         controller: *Controller,
         database: *const Database,
-        take: usize,
-        frame: usize,
+        start: TakeFrame,
         immediate: bool,
     ) void {
         const usable: []Cursor = controller.cursors[0..controller.settings.blend.cursor_count];
@@ -4637,9 +5052,10 @@ pub const Controller = struct {
         controller.own_blend_seconds = null;
         const weight_now: f32 = if (immediate) 1 else 0;
         usable[chosen] = .{
-            .take = take,
-            .first_frame = frame,
-            .last_frame = database.takes.items[take].frame_count - 1,
+            .take = start.take,
+            .first_frame = start.frame,
+            .last_frame = database.takes.items[start.take].frame_count - 1,
+            .mirrored = start.mirrored,
             .target_weight = 1,
             .weight = .atRest(weight_now),
             .fast_weight = .atRest(weight_now),
@@ -4687,6 +5103,58 @@ pub const Controller = struct {
         }
     }
 
+    /// Which way the last step's pose aims, on the floor.
+    fn poseAim(controller: *const Controller, database: *const Database) Vec {
+        const prepared: PreparedTake = database.takes.items[0];
+        const roles: TakeRoles = prepared.roles;
+        const places: RolePlaces = .ofPose(controller.global_positions, controller.global_rotations, roles);
+        return aimOfPose(prepared.preparation.aim_from, places, roles);
+    }
+
+    /// The yaw that the steering turns to where the character is asked to face: its aim's. Where the hips are the aim
+    /// and the anchor faces with them it is the anchor's, which is the same but for the swing of each step.
+    fn steeredYaw(controller: *const Controller, database: *const Database) f32 {
+        const preparation: TakePreparation = database.takes.items[0].preparation;
+        const anchor: AnchorSettings = preparation.anchor;
+        const faces_with_the_hips: bool = anchor.facing_share == 0 and anchor.facing_from != .head_to_right_hand;
+        const anchor_has_the_aim: bool = preparation.aim_from == .hips and faces_with_the_hips;
+        return if (anchor_has_the_aim) controller.anchor_yaw else yawOfDirectionYUpRad(controller.poseAim(database));
+    }
+
+    /// THE STEERING, MOVED ON BY A STEP of `dt` seconds (`SteeringSettings`), of a character that without it goes at
+    /// `own_velocity`, in the world, and turns at `own_yaw_rate`. The velocity that it adds changes no faster than the
+    /// virtual control's, and the yaw rate as smoothly as the cursors' own are blended. In a stretch and in the other
+    /// modes it steers nowhere, and what it added is soon gone.
+    fn steer(
+        controller: *Controller,
+        database: *const Database,
+        input: ControlInput,
+        own_velocity: Vec,
+        own_yaw_rate: f32,
+        dt: f32,
+    ) void {
+        const settings: ControllerSettings = controller.settings;
+        const steering: SteeringSettings = settings.steering;
+        const has_its_time: bool = steering.facing_seconds > 0;
+        assertf(has_its_time, @src(), "SteeringSettings.facing_seconds: {d}, not over 0", .{steering.facing_seconds});
+        var wanted_velocity: Vec = splat(0);
+        var wanted_yaw_rate: f32 = 0;
+        const is_steered: bool = settings.mode == .motion_matching and controller.playing_stretch == null;
+        if (is_steered) {
+            wanted_velocity = (controller.control_velocity - own_velocity) * splat(steering.velocity_share);
+            if (floorDirection(input.aim_direction)) |asked_aim| {
+                const asked_yaw: f32 = yawOfDirectionYUpRad(asked_aim);
+                const way_to_turn: f32 = wrapAngleRad(asked_yaw - controller.steeredYaw(database));
+                const most: f32 = settings.max_aim_rate;
+                const asked_yaw_rate: f32 = clamp(way_to_turn / steering.facing_seconds, -most, most);
+                wanted_yaw_rate = (asked_yaw_rate - own_yaw_rate) * steering.turning_share;
+            }
+        }
+        const largest_change: f32 = settings.max_acceleration * dt;
+        controller.steering_velocity = chasedVelocity(controller.steering_velocity, wanted_velocity, largest_change);
+        controller.steering_yaw_rate.step(wanted_yaw_rate, settings.blend.yaw_spring_seconds, dt);
+    }
+
     /// THE QUERY's INPUTS, GATHERED FROM THE CONTROLLER (flomo's `ComputeMotionFeatures`; the plan's 7.1 - the
     /// database gathers the same from a take, `featureInputsOfFrame`), all in the anchor's frame:
     ///   * the toes and the head from the last step's pose, before the leg IK, which does not move the head;
@@ -4714,16 +5182,16 @@ pub const Controller = struct {
             rotateAboutYUp(past - anchor_position, -yaw)
         else
             splat(0);
-        const places: RolePlaces = .ofPose(controller.global_positions, controller.global_rotations, roles);
-        const pose_aim: Vec = aimOfPose(prepared.preparation.aim_from, places, roles);
+        const pose_aim: Vec = controller.poseAim(database);
         const settings: ControllerSettings = controller.settings;
         planTrajectory(settings, features, controller.control_velocity, pose_aim, input, yaw, &inputs);
         return inputs;
     }
 
     /// ONE SEARCH, NOW, of the table `input` asks for: the query gathered from the controller (`queryInputs`), then
-    /// made a row of the table's own kind, and the legal frame nearest it - null while none is legal. A step makes it
-    /// when it is due and blends to what it finds; one made by anybody else plays nothing.
+    /// made a row of the table's own kind, and the legal frame nearest it, or the mirror image of one
+    /// (`ControllerSettings.mirrors`) - null while none is legal. A step makes it when it is due and blends to what it
+    /// finds; one made by anybody else plays nothing.
     pub fn searchNow(
         controller: *Controller,
         database: *const Database,
@@ -4738,9 +5206,10 @@ pub const Controller = struct {
         controller.last_search = null;
         const holds_frames: bool = table.frames.len > 0;
         if (holds_frames) {
-            writeFeatureRow(database.features, controller.queryInputs(database, input), query);
-            table.normalisation.normaliseRow(database.features, query, normalised_query);
-            controller.last_search = table.search(heap, normalised_query, .{});
+            const inputs: FeatureInputs = controller.queryInputs(database, input);
+            const mirrors: bool = controller.searchesMirrorImages(database);
+            controller.last_search =
+                table.searchFor(heap, database.features, inputs, mirrors, query, normalised_query);
         }
         return controller.last_search;
     }
@@ -4824,7 +5293,7 @@ pub const Controller = struct {
             const has_legal_frames: bool = searchable_frames.len > 0;
             const start: TakeFrame = if (has_legal_frames) searchable_frames[0] else .{ .take = 0, .frame = 0 };
             controller.is_posed = false;
-            controller.spawnCursor(database, start.take, start.frame, true);
+            controller.spawnCursor(database, start, true);
             controller.switch_timer_seconds = settings.switch_seconds;
         } else if (plays_a_stretch) {
             // it plays on, whatever the mode
@@ -4836,7 +5305,7 @@ pub const Controller = struct {
                     controller.search_timer_seconds = settings.search_period_seconds;
                     controller.searched_table = input.table;
                     if (controller.searchNow(database, heap, input)) |found| {
-                        controller.spawnCursor(database, found.take_frame.take, found.take_frame.frame, false);
+                        controller.spawnCursor(database, found.take_frame, false);
                     }
                 }
             },
@@ -4848,7 +5317,7 @@ pub const Controller = struct {
                     const index: u32 = rng.intBelow(controller.switch_count, @intCast(searchable_frames.len));
                     controller.switch_count += 1;
                     const chosen: TakeFrame = searchable_frames[index];
-                    controller.spawnCursor(database, chosen.take, chosen.frame, false);
+                    controller.spawnCursor(database, chosen, false);
                     controller.switch_timer_seconds = settings.switch_seconds;
                 }
             },
@@ -4862,7 +5331,7 @@ pub const Controller = struct {
                     const at_the_end: bool = cursor.seconds >= end_seconds - 0.5 * frame_seconds;
                     if (at_the_end) {
                         controller.cursors = @splat(.{});
-                        controller.spawnCursor(database, cursor.take, 0, true);
+                        controller.spawnCursor(database, .{ .take = _u32(cursor.take), .frame = 0 }, true);
                     }
                     break;
                 }
@@ -4941,8 +5410,8 @@ pub const Controller = struct {
             const before: RowPlace = .of(prepared, cursor, cursor.seconds_before);
             const now: RowPlace = .of(prepared, cursor, cursor.seconds);
             for (controller.target_rotations, 0..) |*target, joint| {
-                for (target, 6 * joint..) |*number, column| {
-                    number.* += weight * lerp(before.number(column), now.number(column), pull.reach);
+                for (target, before.axes(joint), now.axes(joint)) |*number, number_before, number_now| {
+                    number.* += weight * lerp(number_before, number_now, pull.reach);
                 }
             }
             const root_column: usize = motion_column + segment_root_position_column;
@@ -4979,27 +5448,35 @@ pub const Controller = struct {
         controller.yaw_rate = lerp(controller.yaw_rate, target_root.yaw_rate, yaw_rate_pull.share);
 
         // 8. THE ROOT's MOTION: the anchor moved by the root's velocity, turned into the world by its yaw before it
-        // turns, then turned by the yaw rate - and by what is left of a body's speeds (`ClosingGap`). Then the pose in
-        // the anchor's frame.
+        // turns, then turned by the yaw rate - and by what is left of a body's speeds (`ClosingGap`), and by the
+        // steering (`steer`). Then the pose in the anchor's frame.
         const body_speed_share: f32 = controller.closing.speedShare();
         const body_velocity: Vec = controller.closing.velocity * splat(body_speed_share);
-        const world_velocity: Vec = rotateAboutYUp(controller.root_velocity, controller.anchor_yaw) + body_velocity;
-        controller.anchor_position += world_velocity * splat(dt);
-        const yaw_rate: f32 = controller.yaw_rate + controller.closing.yaw_rate * body_speed_share;
+        const own_velocity: Vec = rotateAboutYUp(controller.root_velocity, controller.anchor_yaw) + body_velocity;
+        const own_yaw_rate: f32 = controller.yaw_rate + controller.closing.yaw_rate * body_speed_share;
+        controller.steer(database, input, own_velocity, own_yaw_rate, dt);
+        const steering_velocity: Vec = controller.steering_velocity;
+        controller.anchor_velocity = own_velocity + steering_velocity;
+        controller.anchor_position += controller.anchor_velocity * splat(dt);
+        const yaw_rate: f32 = own_yaw_rate + controller.steering_yaw_rate.value;
         controller.anchor_yaw = wrapAngleRad(controller.anchor_yaw + yaw_rate * dt);
         controller.closing.seconds += dt;
         const legs: [2]LegJoints = takes[0].roles.legs;
         const toe_moves: [2]Vec = controller.poseFromAnchor(skeleton, legs, dt);
 
         // 9 to 11. THE VIRTUAL TOES, in the world: put down at first where the blend has the toes, then moved after
-        // them (`moveVirtualToes`) - or, in a stretch, on their way to their free places (`playStretch`).
+        // them (`moveVirtualToes`) - or, in a stretch, on their way to their free places (`playStretch`). Those of a
+        // steered character are further on, by as much as it goes further than its takes (`steeredFurther`).
         const anchor_position: Vec = controller.anchor_position;
         const anchor_yaw: f32 = controller.anchor_yaw;
         const body_toe_speeds: [2]f32 = controller.closing.toe_speeds;
         var toes_of_takes: ToesOfTakes = undefined;
+        toes_of_takes.pace = steeredPace(own_velocity, steering_velocity);
         var speeds_in_takes: [2]f32 = undefined;
         for (&controller.virtual_toes, toe_moves, 0..) |*toe, toe_move, side| {
-            toe.free_position = anchor_position + rotateAboutYUp(toe.free_from_anchor + toe_move, anchor_yaw);
+            const from_anchor: Vec = rotateAboutYUp(toe.free_from_anchor + toe_move, anchor_yaw);
+            toe.free_position =
+                anchor_position + from_anchor + steeredFurther(from_anchor, own_velocity, steering_velocity);
             // on from there by the way that its pull has left
             const way_left: Vec = rotateAboutYUp(target_toe_positions[side] - toe.free_from_anchor, anchor_yaw);
             toes_of_takes.places_ahead[side] = toe.free_position + way_left;
@@ -6728,6 +7205,10 @@ fn testExpectSamePreparedTake(left: PreparedTake, right: PreparedTake) !void {
         try expect(testSameBits(Vec, left_toes, right_toes));
     }
     try expect(testSameBits(f32, left.segment_rows, right.segment_rows));
+    const left_mirror: RowMirror = left.row_mirror orelse return expect(right.row_mirror == null);
+    const right_mirror: RowMirror = right.row_mirror orelse return error.TestUnexpectedResult;
+    try expectEqualSlices(u32, left_mirror.columns, right_mirror.columns);
+    try expect(testSameBits(f32, left_mirror.signs, right_mirror.signs));
 }
 
 /// What a drop's reading is - a character, or which refusal - without what it holds.
@@ -6757,6 +7238,10 @@ fn testExpectSameDropReading(left: DropReading, right: DropReading) !void {
         .too_short => |frame_count| try expectEqual(frame_count, right.too_short),
     }
 }
+
+/// How the page prepares its takes: the steady anchor, the aim the hips', and else the defaults - the look ahead at
+/// the step.
+const test_page_preparation: TakePreparation = .{ .anchor = .steady(.hips), .aim_from = .hips };
 
 /// `reading` written as bytes (`writeDropReading`), whose caller owns them.
 fn testDropReadingBytes(gpa: Allocator, reading: DropReading) ![]u8 {
@@ -7012,12 +7497,18 @@ test "a drop's reading written as bytes and read back is itself, bit for bit: a 
     try expectEqual(@as(usize, 2), head_names_renamed);
     const one_frame_walk: []u8 = try testWalkCut(gpa, 1);
     defer gpa.free(one_frame_walk);
-    const drops = [_][]const u8{ assets.walk_bvh.bytes(), "not a capture at all", headless_walk, one_frame_walk };
-    const expected_kinds = [_]TestDropKind{ .character, .unreadable, .missing, .too_short };
-    for (drops, expected_kinds) |drop, expected_kind| {
-        var reading: DropReading = try readDrop(gpa, drop, .{});
+    const Drop = struct { bytes: []const u8, preparation: TakePreparation = .{}, kind: TestDropKind };
+    for ([_]Drop{
+        .{ .bytes = assets.walk_bvh.bytes(), .kind = .character },
+        // read by its hips, not by its hand, it has a mirror image as well
+        .{ .bytes = assets.walk_bvh.bytes(), .preparation = test_page_preparation, .kind = .character },
+        .{ .bytes = "not a capture at all", .kind = .unreadable },
+        .{ .bytes = headless_walk, .kind = .missing },
+        .{ .bytes = one_frame_walk, .kind = .too_short },
+    }) |drop| {
+        var reading: DropReading = try readDrop(gpa, drop.bytes, .{ .preparation = drop.preparation });
         defer reading.deinit(gpa);
-        try expectEqual(expected_kind, @as(TestDropKind, reading));
+        try expectEqual(drop.kind, @as(TestDropKind, reading));
         const bytes: []u8 = try testDropReadingBytes(gpa, reading);
         defer gpa.free(bytes);
         var read_back: DropReading = try readDropReading(gpa, bytes);
@@ -7034,7 +7525,7 @@ test "a drop's reading written as bytes and read back is itself, bit for bit: a 
 
 test "a drop's reading refuses bytes it did not write - cut short anywhere, run on, of another kind - and keeps none" {
     const gpa: Allocator = testing_allocator;
-    var reading: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{});
+    var reading: DropReading = try readDrop(gpa, assets.walk_bvh.bytes(), .{ .preparation = test_page_preparation });
     defer reading.deinit(gpa);
     const bytes: []u8 = try testDropReadingBytes(gpa, reading);
     defer gpa.free(bytes);
@@ -7053,6 +7544,23 @@ test "a drop's reading refuses bytes it did not write - cut short anywhere, run 
     try expectError(error.MalformedBytes, readDropReading(gpa, run_on));
     bytes[0] ^= 1;
     try expectError(error.MalformedBytes, readDropReading(gpa, bytes));
+    // a mirror that a cursor would read past a row's last number, or past its own, without a look
+    const mirror: RowMirror = reading.character.prepared.row_mirror orelse return error.TestUnexpectedResult;
+    defer reading.character.prepared.row_mirror = mirror;
+    const width: usize = mirror.columns.len;
+    const outside_the_row: []u32 = try gpa.dupe(u32, mirror.columns);
+    defer gpa.free(outside_the_row);
+    outside_the_row[7] = _u32(width);
+    for ([_]RowMirror{
+        .{ .columns = outside_the_row, .signs = mirror.signs },
+        .{ .columns = mirror.columns[0 .. width - 1], .signs = mirror.signs },
+        .{ .columns = mirror.columns, .signs = mirror.signs[0 .. width - 1] },
+    }) |broken| {
+        reading.character.prepared.row_mirror = broken;
+        const broken_bytes: []u8 = try testDropReadingBytes(gpa, reading);
+        defer gpa.free(broken_bytes);
+        try expectError(error.MalformedBytes, readDropReading(gpa, broken_bytes));
+    }
 }
 
 test "a drop of two frames prepares, every number finite; of one frame it is too short to move" {
@@ -7538,10 +8046,6 @@ fn testExactWalkDatabase(gpa: Allocator) !Database {
     return testWalkDatabase(gpa, .{ .anchor = anchor, .lookahead_seconds = 0 });
 }
 
-/// How the page prepares its takes: the steady anchor, the aim the hips', and else the defaults - the look ahead at
-/// the step.
-const test_page_preparation: TakePreparation = .{ .anchor = .steady(.hips), .aim_from = .hips };
-
 test "the controller plays the walk back exactly - one cursor, no lookahead: its poses and anchor the take's (M-G1)" {
     const gpa: Allocator = testing_allocator;
     var database: Database = try testExactWalkDatabase(gpa);
@@ -7794,7 +8298,7 @@ test "a cursor that goes on where the last one stands leaves no trace: its pose,
         // a search that finds the very frame it stands at, every 14 steps
         const finds_where_it_stands: bool = steps % 14 == 0;
         if (finds_where_it_stands) {
-            controller.spawnCursor(&database, 0, frame, false);
+            controller.spawnCursor(&database, .{ .take = 0, .frame = _u32(frame) }, false);
         }
     }
     report.print("cursors going on where the last stood: joints {e} m, anchor {e} m, yaw {e} rad at most\n", .{
@@ -9260,9 +9764,11 @@ test "the same start from a body gives the same bits, whatever was played before
     defer bodies.deinit(gpa);
     const database: *const Database = &bodies.database;
     const roles: TakeRoles = database.takes.items[0].roles;
-    var fresh: Controller = try .init(gpa, database, .{});
+    // steered too, so that what the steering had added must be gone
+    const settings: ControllerSettings = .{ .steering = .{ .velocity_share = 0.5, .turning_share = 0.5 } };
+    var fresh: Controller = try .init(gpa, database, settings);
     defer fresh.deinit(gpa);
-    var used: Controller = try .init(gpa, database, .{});
+    var used: Controller = try .init(gpa, database, settings);
     defer used.deinit(gpa);
     const dt: f32 = 1.0 / 60.0;
     for (test_body_starts, 0..) |case, case_index| {
@@ -10177,6 +10683,758 @@ test "a stretch that begins in the middle of a step: the foot comes down on its 
     try expect(@abs(lifted_before) < 1.0e-6);
 }
 
+test "a character steered for a minute goes and faces as it is asked to, its share of the way, and eases there" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testStarterDatabase(gpa, test_page_preparation);
+    defer database.deinit(gpa);
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const dt: f32 = 1.0 / 60.0;
+    const longest_change: f32 = 5.92 * dt;
+    const step_count: usize = 3600;
+    const shares = [_]f32{ 0, 0.5, 1 };
+    var speeds_off: [shares.len]f64 = @splat(0);
+    var facings_off: [shares.len]f64 = @splat(0);
+    for (shares, &speeds_off, &facings_off) |share, *speed_off, *facing_off| {
+        var controller: Controller = try .init(gpa, &database, .{
+            .steering = .{ .velocity_share = share, .turning_share = share },
+        });
+        defer controller.deinit(gpa);
+        var stick: TestStick = .{ .random_state = 12345 };
+        // the virtual control as this test has it: toward the stick's velocity, by so much a step
+        var control: Vec = splat(0);
+        var added_before: Vec = splat(0);
+        // over the steps where a toe stands in the takes and the character is steered on: how fast the toe's free place
+        // goes along with what is added, and what it would be if it went all the way
+        var goes_along: f64 = 0;
+        var all_the_way: f64 = 0;
+        // over the steps where the body goes 1.3 times as fast as in the takes, or faster: how fast a toe in the air
+        // goes over the floor, and how fast it goes in the takes
+        var swing: f64 = 0;
+        var swing_in_the_takes: f64 = 0;
+        for (0..step_count) |_| {
+            _ = stick.step(dt);
+            const asked: Vec = stick.input.velocity;
+            const change: Vec = asked - control;
+            const is_there: bool = length3(change) <= longest_change;
+            control = if (is_there) asked else control + change * splat(longest_change / length3(change));
+            const stood_at: Vec = controller.anchor_position;
+            const yaw_before: f32 = controller.anchor_yaw;
+            const toes_before: [2]VirtualToe = controller.virtual_toes;
+            controller.step(&database, &heap, stick.input, dt);
+            const velocity: Vec = (controller.anchor_position - stood_at) / splat(dt);
+            try expect(length3(velocity - controller.anchor_velocity) < 2.0e-3);
+            speed_off.* += length3(velocity - control) / step_count;
+            const asked_yaw: f32 = yawOfDirectionYUpRad(stick.input.aim_direction);
+            facing_off.* += @abs(wrapAngleRad(controller.anchor_yaw - asked_yaw)) / step_count;
+            // what it goes beside its takes, which changes no faster than the virtual control does
+            const added: Vec = velocity - rotateAboutYUp(controller.root_velocity, yaw_before);
+            try expect(length3(added - added_before) < longest_change + 2.0e-3);
+            added_before = added;
+            const own_speed: f32 = length3(controller.root_velocity);
+            const goes_faster: bool = own_speed > 0.5 and length3(velocity) > 1.3 * own_speed;
+            for (controller.virtual_toes, toes_before, controller.toe_velocities) |toe, toe_before, toe_velocity| {
+                const speed_in_the_takes: f32 = length3(overTheFloor(toe_velocity));
+                const stands_in_the_takes: bool = speed_in_the_takes < 0.15;
+                const is_steered_on: bool = length3(added) > 0.3;
+                if (stands_in_the_takes and is_steered_on) {
+                    const place_velocity: Vec = overTheFloor(toe.free_position - toe_before.free_position) / splat(dt);
+                    goes_along += dot3(place_velocity, added);
+                    all_the_way += dot3(added, added);
+                }
+                const is_in_the_air: bool = speed_in_the_takes > 1;
+                const catches_up: bool = toe.unlock_seconds_left > 0 or toe_before.unlock_seconds_left > 0;
+                if (goes_faster and is_in_the_air and !catches_up) {
+                    swing += length3(overTheFloor(toe.position - toe_before.position)) / dt;
+                    swing_in_the_takes += speed_in_the_takes;
+                }
+            }
+        }
+        const share_along: f64 = goes_along / @max(all_the_way, 1.0e-9);
+        const swing_pace: f64 = swing / @max(swing_in_the_takes, 1.0e-9);
+        report.print("steered {d:.1} of the way: {d:.3} m/s off the control, {d:.3} rad off; a toe that stands goes " ++
+            "along with {d:.2} of it, one in the air {d:.3} times as fast as in the takes\n", .{
+            share,
+            speed_off.*,
+            facing_off.*,
+            share_along,
+            swing_pace,
+        });
+        // the stride: what stands in the takes stands under him too, or nearly. Without it, it goes along with all of
+        // it; and it never stands wholly, as the steering itself changes
+        try expect(share_along < 0.5);
+        // the pace: a foot in the air goes faster as the body does, 1.6 times. Without it, 1.1 times
+        if (share > 0) {
+            try expect(swing_pace > 1.3);
+        }
+        // put elsewhere it keeps nothing of it
+        controller.startAt(&database, 0, 100);
+        try expectEqual(@as(Vec, splat(0)), controller.steering_velocity);
+        try expectEqual(DoubleSpring(f32).atRest(0), controller.steering_yaw_rate);
+    }
+    const half_the_way: f64 = speeds_off[1] / speeds_off[0];
+    try expect(half_the_way > 0.4 and half_the_way < 0.6);
+    try expect(speeds_off[2] < 0.15 * speeds_off[0]);
+    try expect(facings_off[1] < 0.75 * facings_off[0]);
+    try expect(facings_off[2] < 0.6 * facings_off[0]);
+}
+
+test "the turning that the steering adds, by hand: the shorter way, no faster than an aim turns, and its share" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkDatabase(gpa, test_page_preparation);
+    defer database.deinit(gpa);
+    var controller: Controller = try .init(gpa, &database, .{ .steering = .{ .turning_share = 0.5 } });
+    defer controller.deinit(gpa);
+    const Case = struct { stands_at: f32, asked: ?f32, own_yaw_rate: f32, expected: f32 };
+    const cases = [_]Case{
+        // 0.1 rad to go in a quarter of a second is 0.4 rad/s, of which the takes turn 0.1
+        .{ .stands_at = 0.2, .asked = 0.3, .own_yaw_rate = 0.1, .expected = 0.15 },
+        // from 2.6 to -2.6 is 1.0831853 rad on, not 5.2 back
+        .{ .stands_at = 2.6, .asked = -2.6, .own_yaw_rate = 0, .expected = 2.1663706 },
+        // 2 rad to go would be 8 rad/s; the most is half a turn in half a second
+        .{ .stands_at = 0, .asked = -2, .own_yaw_rate = 1, .expected = -3.6415927 },
+        // nobody asks: it is left to its takes
+        .{ .stands_at = 1, .asked = null, .own_yaw_rate = 1, .expected = 0 },
+    };
+    for (cases) |case| {
+        controller.anchor_yaw = case.stands_at;
+        const aim: Vec = if (case.asked) |yaw| vec(sinRad(yaw), 0, cosRad(yaw)) else splat(0);
+        for (0..120) |_| {
+            controller.steer(&database, .{ .aim_direction = aim }, splat(0), case.own_yaw_rate, 1.0 / 60.0);
+        }
+        try expectApproxEqAbs(case.expected, controller.steering_yaw_rate.value, 1.0e-4);
+        try expectEqual(@as(Vec, splat(0)), controller.steering_velocity);
+    }
+}
+
+test "one who aims with his right hand is turned by that aim, by hand, and one who aims with his hips by his anchor" {
+    const gpa: Allocator = testing_allocator;
+    var roled: RoledTake = try testRoledTakeOf(gpa, assets.aiming_cut_bvh.bytes(), 100);
+    defer roled.deinit(gpa);
+    const roles: TakeRoles = roled.roles;
+    const Case = struct { aim_from: AimSource, expected: f32 };
+    for ([_]Case{
+        // asked to face 0.9, his hand held out at 0.7 and his anchor at 0.1: half of 0.2 rad, or of 0.8, in a quarter
+        // of a second
+        .{ .aim_from = .head_to_right_hand, .expected = 0.4 },
+        .{ .aim_from = .hips, .expected = 1.6 },
+    }) |case| {
+        var database: Database = .{ .features = .{} };
+        defer database.deinit(gpa);
+        const preparation: TakePreparation = .{ .anchor = .steady(.hips), .aim_from = case.aim_from };
+        var prepared: PreparedTake = try prepareTake(gpa, roled.take, roles, preparation);
+        database.addTake(gpa, prepared) catch |err| {
+            prepared.deinit(gpa);
+            return err;
+        };
+        var controller: Controller = try .init(gpa, &database, .{ .steering = .{ .turning_share = 0.5 } });
+        defer controller.deinit(gpa);
+        controller.anchor_yaw = 0.1;
+        const head: Vec = vec(0, 1.6, 0);
+        controller.global_positions[roles.head] = head;
+        controller.global_positions[roles.hands[1].?] = head + vec(sinRad(0.7), -0.3, cosRad(0.7));
+        const input: ControlInput = .{ .aim_direction = vec(sinRad(0.9), 0, cosRad(0.9)) };
+        for (0..120) |_| {
+            controller.steer(&database, input, splat(0), 0, 1.0 / 60.0);
+        }
+        try expectApproxEqAbs(case.expected, controller.steering_yaw_rate.value, 1.0e-4);
+    }
+}
+
+test "a take played back, or shown at random, is not steered, whatever the steering is set to" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testWalkDatabase(gpa, test_page_preparation);
+    defer database.deinit(gpa);
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const whole: SteeringSettings = .{ .velocity_share = 1, .turning_share = 1 };
+    for ([_]ControlMode{ .playback, .random_switch }) |mode| {
+        var unsteered: Controller = try .init(gpa, &database, .{ .mode = mode });
+        defer unsteered.deinit(gpa);
+        var controller: Controller = try .init(gpa, &database, .{ .mode = mode, .steering = whole });
+        defer controller.deinit(gpa);
+        var way: f32 = 0;
+        for (0..300) |step_index| {
+            const dt: f32 = 1.0 / 60.0;
+            const input: ControlInput = testSteeringInput(_f32(step_index) * dt);
+            unsteered.step(&database, &heap, input, dt);
+            controller.step(&database, &heap, input, dt);
+            try expect(testSameBits(Vec, unsteered.global_positions, controller.global_positions));
+            way += length3(controller.anchor_velocity) * dt;
+        }
+        report.print("{s}, not steered: {d:.2} m gone\n", .{ @tagName(mode), way });
+        try expect(way > 1);
+    }
+}
+
+test "a stretch is not steered: what was added has gone when it has come in, and it goes the capture's way" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = try testTablesDatabase(gpa);
+    defer database.deinit(gpa);
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    var controller: Controller = try .init(gpa, &database, .{
+        .steering = .{ .velocity_share = 1, .turning_share = 1 },
+    });
+    defer controller.deinit(gpa);
+    const run: PreparedTake = database.takes.items[2];
+    const dt: f32 = run.frame_seconds;
+    // asked for more than a walk has, so that much is added
+    const input: ControlInput = .{ .velocity = vec(0, 0, 3), .aim_direction = vec(1, 0, 0) };
+    for (0..120) |_| {
+        controller.step(&database, &heap, input, dt);
+    }
+    try expect(length3(controller.steering_velocity) > 0.5);
+    controller.playStretch(&database, .{ .take = 2, .first_frame = 480, .last_frame = 630, .blend_seconds = 0.25 });
+    const has_come_in_at: usize = 570;
+    for (480..has_come_in_at) |_| {
+        controller.step(&database, &heap, input, dt);
+    }
+    try expectEqual(@as(Vec, splat(0)), controller.steering_velocity);
+    const stood_at: Vec = controller.anchor_position;
+    const turned: f32 = controller.anchor_yaw - run.anchor.yaws[has_come_in_at];
+    for (has_come_in_at + 1..631) |frame| {
+        controller.step(&database, &heap, input, dt);
+        const captured_way: Vec = run.anchor.positions[frame] - run.anchor.positions[has_come_in_at];
+        const way: Vec = controller.anchor_position - stood_at;
+        try expect(length3(way - rotateAboutYUp(captured_way, turned)) < 1.0e-4);
+        try expect(@abs(wrapAngleRad(controller.anchor_yaw - run.anchor.yaws[frame] - turned)) < 1.0e-4);
+    }
+}
+
+test "a foot that stands in the takes stands under a steered character, and its toes go as fast as it does" {
+    const own_velocity: Vec = vec(0.3, 0, 1.4);
+    const steering_velocity: Vec = vec(0.5, 0, -0.4);
+    // it goes back from the anchor as fast as the takes carry that on, and both velocities do carry it on
+    const ahead_at_first: Vec = vec(0.05, 0, 0.35);
+    const stood_at: Vec = ahead_at_first + steeredFurther(ahead_at_first, own_velocity, steering_velocity);
+    for (1..6) |tenths| {
+        const seconds: Vec = splat(0.1 * _f32(tenths));
+        const from_anchor: Vec = ahead_at_first - own_velocity * seconds;
+        const anchor: Vec = (own_velocity + steering_velocity) * seconds;
+        const further: Vec = steeredFurther(from_anchor, own_velocity, steering_velocity);
+        try expect(length3(anchor + from_anchor + further - stood_at) < 1.0e-6);
+    }
+    // not steered it is where the takes have it, to the bit, and so it is under one who stands in them
+    try expectEqual(@as(Vec, splat(0)), steeredFurther(ahead_at_first, own_velocity, splat(0)));
+    try expectEqual(@as(Vec, splat(0)), steeredFurther(ahead_at_first, splat(0), steering_velocity));
+    // half as fast again, half as fast, straight on instead of aside, as fast; and twice at most
+    const ahead: Vec = vec(0, 0, 1.6);
+    try expectApproxEqAbs(@as(f32, 1.5), steeredPace(ahead, vec(0, 0, 0.8)), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 0.5), steeredPace(ahead, vec(0, 0, -0.8)), 1.0e-6);
+    try expectApproxEqAbs(@as(f32, 1.25), steeredPace(ahead, vec(1.2, 0, 0)), 1.0e-6);
+    try expectEqual(@as(f32, 1), steeredPace(ahead, splat(0)));
+    try expectEqual(@as(f32, 1), steeredPace(splat(0), splat(0)));
+    try expectEqual(@as(f32, 2), steeredPace(splat(0), vec(0, 0, 3)));
+}
+
+test "a toe goes as many times as fast as in the takes as the pace of a steered character says, by hand" {
+    const dt: f32 = 1.0 / 60.0;
+    // the left toe at 2 m/s in the takes, far behind its place, and the right one still: it may go at 1.3 times that,
+    // which is 0.6 m/s too much, and is slowed by 0.6^2 (3 - 2 * 0.6) of it
+    const speed_alone: f32 = 2 * 1.3 - 0.6 * 0.648;
+    for ([_]f32{ 1, 1.5, 2 }) |pace| {
+        var toes: [2]VirtualToe = @splat(.{});
+        toes[0].free_position = vec(0, 0, 1);
+        moveVirtualToes(&toes, .{
+            .speeds = .{ 2, 0 },
+            .places_ahead = .{ vec(0, 0, 2), splat(0) },
+            .speed_difference = 2,
+            .pace = pace,
+        }, .{ .left_behind = .stays }, dt);
+        try expectApproxEqAbs(pace * speed_alone, toes[0].position[2] / dt, 1.0e-3);
+        try expect(length3(toes[1].position) < 1.0e-6);
+    }
+}
+
+// ---- MIRROR IMAGES (idea 12 of the better plan): a capture played and found with its left side for its right -------
+
+/// `vector` across the plane x = 0.
+fn testAcross(vector: Vec) Vec {
+    return vector * vec(-1, 1, 1);
+}
+
+/// The joint across from `joint`: the one whose name has "Left" for its "Right", or "Right" for its "Left"; the joint
+/// itself where it has neither.
+fn testPartnerOf(gpa: Allocator, skeleton: character_flow.Skeleton, joint: usize) !usize {
+    const name: []const u8 = skeleton.names[joint];
+    for ([_][2][]const u8{ .{ "Left", "Right" }, .{ "Right", "Left" } }) |sides| {
+        const side_at: usize = indexOf(u8, name, sides[0]) orelse continue;
+        const rest: []const u8 = name[side_at + sides[0].len ..];
+        const across: []u8 = try allocPrint(gpa, "{s}{s}{s}", .{ name[0..side_at], sides[1], rest });
+        defer gpa.free(across);
+        return skeleton.jointNamed(across) orelse error.NoPartner;
+    }
+    return joint;
+}
+
+/// A CAPTURE ON A BODY WHOSE TWO SIDES ARE ALIKE: `bytes` on Geno, each joint of the right side put where the mirror
+/// has its partner's, the spine's in the middle, and the right knee's axis the left one's image. As Geno was measured
+/// they differ, a hand's place by 19 mm.
+fn testEvenTakeOf(gpa: Allocator, bytes: []const u8) !RoledTake {
+    var roled: RoledTake = try testRoledTakeOf(gpa, bytes, 100);
+    errdefer roled.deinit(gpa);
+    const take: character_flow.Take = roled.take;
+    const offsets: []Vec = take.skeleton.offsets;
+    for (1..take.skeleton.jointCount()) |joint| {
+        const partner: usize = try testPartnerOf(gpa, take.skeleton, joint);
+        const is_on_the_right: bool = indexOf(u8, take.skeleton.names[joint], "Right") != null;
+        if (partner == joint) {
+            offsets[joint] = offsets[joint] * vec(0, 1, 1);
+        } else if (is_on_the_right) {
+            offsets[joint] = testAcross(offsets[partner]);
+        }
+    }
+    for (0..take.frame_count) |frame| {
+        for (offsets[1..], 1..) |offset, joint| {
+            take.local_positions[take.at(frame, joint)] = offset;
+        }
+    }
+    // an axis keeps its way across the mirror, and turns the rest of it round
+    roled.roles.legs[1].knee_axis = roled.roles.legs[0].knee_axis * vec(1, -1, -1);
+    return roled;
+}
+
+test "a take's mirror image, read from its own rows, is the take mirrored first: its rows, and what is searched (D24)" {
+    const gpa: Allocator = testing_allocator;
+    var walk: RoledTake = try testEvenTakeOf(gpa, assets.walk_bvh.bytes());
+    defer walk.deinit(gpa);
+    var prepared: PreparedTake = try prepareTake(gpa, walk.take, walk.roles, test_page_preparation);
+    defer prepared.deinit(gpa);
+    try expect(prepared.row_mirror != null);
+    // the robots' own way of mirroring a take, which turns every joint's x axis round, as Geno's have it
+    var mirrored_walk: character_flow.Take = try character_flow.mirrorTake(gpa, walk.take);
+    defer mirrored_walk.deinit(gpa);
+    var mirrored: PreparedTake = try prepareTake(gpa, mirrored_walk, walk.roles, test_page_preparation);
+    defer mirrored.deinit(gpa);
+    // every kind of number, those too that the character does not search by
+    const features: FeatureSettings = .{ .weights = @splat(1) };
+    const feature_width: usize = features.rowWidth();
+    var largest_gap: f32 = 0;
+    var largest_feature_gap: f32 = 0;
+    for (0..prepared.frame_count) |frame| {
+        const image: RowPlace = .of(prepared, .{ .first_frame = frame, .mirrored = true }, 0);
+        const row: RowPlace = .of(mirrored, .{ .first_frame = frame }, 0);
+        for (0..segmentRowWidth(prepared.skeleton.jointCount())) |column| {
+            largest_gap = @max(largest_gap, @abs(image.number(column) - row.number(column)));
+        }
+        var image_features: [max_row_width]f32 = undefined;
+        var row_features: [max_row_width]f32 = undefined;
+        writeFeatureRow(
+            features,
+            featureInputsOfFrame(prepared, features, frame).mirrored(),
+            image_features[0..feature_width],
+        );
+        writeFeatureRow(features, featureInputsOfFrame(mirrored, features, frame), row_features[0..feature_width]);
+        for (image_features[0..feature_width], row_features[0..feature_width]) |of_the_image, of_the_row| {
+            largest_feature_gap = @max(largest_feature_gap, @abs(of_the_image - of_the_row));
+        }
+    }
+    report.print("the walk's rows in the mirror: {e} from the mirrored walk's at most, its features {e}\n", .{
+        largest_gap,
+        largest_feature_gap,
+    });
+    try expect(largest_gap < 1.0e-3);
+    try expect(largest_feature_gap < 1.0e-3);
+}
+
+test "in the mirror each joint stands where its partner does across from it: Geno, and LAFAN1's own skeleton (D24)" {
+    const gpa: Allocator = testing_allocator;
+    const Capture = struct { bytes: []const u8, most_apart: f32 };
+    const captures = [_]Capture{
+        // its bones along x, so that the mirror turns their z round
+        .{ .bytes = assets.walk1_subject5_cut_bvh.bytes(), .most_apart = 1.0e-5 },
+        // two sides that were measured, no bone's end more than 19 mm from its partner's, joint upon joint
+        .{ .bytes = assets.walk_bvh.bytes(), .most_apart = 0.03 },
+    };
+    for (captures) |capture| {
+        var roled: RoledTake = try testRoledTakeOf(gpa, capture.bytes, 100);
+        defer roled.deinit(gpa);
+        var prepared: PreparedTake = try prepareTake(gpa, roled.take, roled.roles, test_page_preparation);
+        defer prepared.deinit(gpa);
+        try expect(prepared.row_mirror != null);
+        const joint_count: usize = prepared.skeleton.jointCount();
+        const local_positions: []Vec = try gpa.dupe(Vec, prepared.skeleton.offsets);
+        defer gpa.free(local_positions);
+        const local_rotations: []Quat = try gpa.alloc(Quat, joint_count);
+        defer gpa.free(local_rotations);
+        const global_rotations: []Quat = try gpa.alloc(Quat, joint_count);
+        defer gpa.free(global_rotations);
+        var places: [2][]Vec = undefined;
+        for (&places) |*of_the_pose| {
+            of_the_pose.* = try gpa.alloc(Vec, joint_count);
+        }
+        defer {
+            for (places) |of_the_pose| {
+                gpa.free(of_the_pose);
+            }
+        }
+        var furthest: f32 = 0;
+        for (0..prepared.frame_count) |frame| {
+            // the pose as it was captured, and in the mirror, each seen from its anchor
+            for (places, [_]bool{ false, true }) |of_the_pose, is_mirrored| {
+                const row: RowPlace = .of(prepared, .{ .first_frame = frame, .mirrored = is_mirrored }, 0);
+                local_positions[0] = row.vector(6 * joint_count + segment_root_position_column);
+                for (local_rotations, 0..) |*rotation, joint| {
+                    rotation.* = fromTwoAxis(row.axes(joint));
+                }
+                character_flow.forwardKinematics(
+                    prepared.skeleton.parents,
+                    local_positions,
+                    local_rotations,
+                    of_the_pose,
+                    global_rotations,
+                );
+            }
+            for (places[1], 0..) |in_the_mirror, joint| {
+                const partner: usize = try testPartnerOf(gpa, prepared.skeleton, joint);
+                furthest = @max(furthest, length3(in_the_mirror - testAcross(places[0][partner])));
+            }
+        }
+        report.print("a joint in the mirror: {e} m from across its partner's place at most\n", .{furthest});
+        try expect(furthest < capture.most_apart);
+    }
+}
+
+test "a search among the mirror images too finds what a brute force over the takes and their images finds (D24)" {
+    const gpa: Allocator = testing_allocator;
+    var walk: RoledTake = try testEvenTakeOf(gpa, assets.walk_bvh.bytes());
+    defer walk.deinit(gpa);
+    var mirrored_walk: character_flow.Take = try character_flow.mirrorTake(gpa, walk.take);
+    defer mirrored_walk.deinit(gpa);
+    var mirrored: PreparedTake = try prepareTake(gpa, mirrored_walk, walk.roles, test_page_preparation);
+    defer mirrored.deinit(gpa);
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    var prepared: PreparedTake = try prepareTake(gpa, walk.take, walk.roles, test_page_preparation);
+    database.addTake(gpa, prepared) catch |err| {
+        prepared.deinit(gpa);
+        return err;
+    };
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    const features: FeatureSettings = database.features;
+    const table: *const SearchTable = database.searchTable(0);
+    const width: usize = table.width;
+    // the rows of the mirrored walk itself, made comparable by the table's own scales
+    const image_rows: []f32 = try gpa.alloc(f32, mirrored.frame_count * width);
+    defer gpa.free(image_rows);
+    writeFeatureRowsOfTake(mirrored, features, image_rows);
+    for (0..mirrored.frame_count) |frame| {
+        const image_row: []f32 = image_rows[frame * width ..][0..width];
+        var raw: [max_row_width]f32 = undefined;
+        @memcpy(raw[0..width], image_row);
+        table.normalisation.normaliseRow(features, raw[0..width], image_row);
+    }
+    var random_state: u64 = 7;
+    var mirrored_count: usize = 0;
+    const query_count: usize = 60;
+    for (0..query_count) |query_index| {
+        // standing as the walk does at a frame, and asked to go some other way than it goes
+        const own_frame: usize = 80 + 18 * query_index;
+        var inputs: FeatureInputs = featureInputsOfFrame(database.takes.items[0], features, own_frame);
+        const way: f32 = 2 * pi * testNextRandom(&random_state);
+        for (&inputs.future_velocities, &inputs.future_aim_directions) |*velocity, *aim| {
+            aim.* = vec(sinRad(way), 0, cosRad(way));
+            velocity.* = aim.* * splat(1.3);
+        }
+        var query: [max_row_width]f32 = undefined;
+        var normalised_query: [max_row_width]f32 = undefined;
+        const found: SearchResult = table.searchFor(
+            &heap,
+            features,
+            inputs,
+            true,
+            query[0..width],
+            normalised_query[0..width],
+        ) orelse return error.TestUnexpectedResult;
+        var least: f32 = floatMax(f32);
+        var nearest: TakeFrame = undefined;
+        for (table.frames, 0..) |take_frame, row_index| {
+            const own_row: []const f32 = table.rows[row_index * width ..][0..width];
+            const image_row: []const f32 = image_rows[take_frame.frame * width ..][0..width];
+            for ([_][]const f32{ own_row, image_row }, [_]bool{ false, true }) |row, is_mirrored| {
+                var squared_distance: f32 = 0;
+                for (row, normalised_query[0..width]) |number, wanted| {
+                    squared_distance += (number - wanted) * (number - wanted);
+                }
+                if (squared_distance < least) {
+                    least = squared_distance;
+                    nearest = .{ .take = take_frame.take, .frame = take_frame.frame, .mirrored = is_mirrored };
+                }
+            }
+        }
+        try expectEqual(nearest, found.take_frame);
+        try expectApproxEqAbs(least, found.squared_distance, 1.0e-3 * least);
+        mirrored_count += if (found.take_frame.mirrored) 1 else 0;
+        // and without the images it is the search it was
+        const as_captured: SearchResult = table.searchFor(
+            &heap,
+            features,
+            inputs,
+            false,
+            query[0..width],
+            normalised_query[0..width],
+        ) orelse return error.TestUnexpectedResult;
+        const plain: SearchResult = table.search(&heap, normalised_query[0..width], .{}) orelse
+            return error.TestUnexpectedResult;
+        try expectEqual(plain, as_captured);
+    }
+    report.print("of {d} searches {d} found a mirror image\n", .{ query_count, mirrored_count });
+    try expect(mirrored_count > query_count / 4 and mirrored_count < 3 * query_count / 4);
+}
+
+/// Whether `joint` is a thigh, or hangs from one.
+fn testIsInALeg(
+    skeleton: character_flow.Skeleton,
+    legs: [2]LegJoints,
+    joint: usize,
+) bool {
+    var up_from_it: i32 = _i32(joint);
+    while (up_from_it >= 0) : (up_from_it = skeleton.parents[_usize(up_from_it)]) {
+        const is_a_thigh: bool = _usize(up_from_it) == legs[0].thigh or _usize(up_from_it) == legs[1].thigh;
+        if (is_a_thigh) {
+            return true;
+        }
+    }
+    return false;
+}
+
+test "two characters who are each other's mirror image, and steered so, stay that: every joint, for a minute (D24)" {
+    const gpa: Allocator = testing_allocator;
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    for ([_][]const u8{ assets.walk_bvh.bytes(), assets.run_bvh.bytes() }) |bytes| {
+        var even: RoledTake = try testEvenTakeOf(gpa, bytes);
+        defer even.deinit(gpa);
+        var prepared: PreparedTake = try prepareTake(gpa, even.take, even.roles, test_page_preparation);
+        database.addTake(gpa, prepared) catch |err| {
+            prepared.deinit(gpa);
+            return err;
+        };
+    }
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    try expect(database.hasMirrorImages());
+    const skeleton: character_flow.Skeleton = database.takes.items[0].skeleton;
+    const settings: ControllerSettings = .{
+        .mirrors = true,
+        .steering = .{ .velocity_share = 0.3, .turning_share = 0.3 },
+    };
+    var character: Controller = try .init(gpa, &database, settings);
+    defer character.deinit(gpa);
+    var across: Controller = try .init(gpa, &database, settings);
+    defer across.deinit(gpa);
+    // from a stretch of the run and from its mirror image, played before anything else
+    const stretch: Stretch = .{ .take = 1, .first_frame = 480, .last_frame = 540 };
+    var stretch_across: Stretch = stretch;
+    stretch_across.mirrored = true;
+    character.playStretch(&database, stretch);
+    across.playStretch(&database, stretch_across);
+    const legs: [2]LegJoints = database.takes.items[0].roles.legs;
+    var stick: TestStick = .{ .random_state = 12345 };
+    var furthest: f32 = 0;
+    var furthest_in_a_leg: f32 = 0;
+    var steps_with_the_legs: usize = 0;
+    var images_found: usize = 0;
+    var searches: u32 = 0;
+    for (0..3600) |_| {
+        _ = stick.step(1.0 / 60.0);
+        character.step(&database, &heap, stick.input, 1.0 / 60.0);
+        across.step(&database, &heap, .{
+            .velocity = testAcross(stick.input.velocity),
+            .aim_direction = testAcross(stick.input.aim_direction),
+        }, 1.0 / 60.0);
+        // The legs are left out while a toe is on its way to its place: a right toe may go in the very step in which
+        // the left one has come home, a left one the step after (`moveVirtualToes`, 11), so that one leg may be a step
+        // ahead of the other's image. It then stands a few millimetres from it.
+        var toes_are_home: bool = true;
+        for (character.virtual_toes, across.virtual_toes) |toe, toe_across| {
+            toes_are_home = toes_are_home and toe.unlock_seconds_left == 0 and toe_across.unlock_seconds_left == 0;
+        }
+        steps_with_the_legs += if (toes_are_home) 1 else 0;
+        for (character.global_positions, 0..) |position, joint| {
+            const partner: usize = try testPartnerOf(gpa, skeleton, joint);
+            const from_its_image: f32 = length3(across.global_positions[partner] - testAcross(position));
+            if (!testIsInALeg(skeleton, legs, joint)) {
+                furthest = @max(furthest, from_its_image);
+            } else if (toes_are_home) {
+                furthest_in_a_leg = @max(furthest_in_a_leg, from_its_image);
+            }
+        }
+        try expectEqual(character.search_count, across.search_count);
+        const has_searched: bool = character.search_count != searches;
+        if (has_searched) {
+            searches = character.search_count;
+            const found: TakeFrame = character.last_search.?.take_frame;
+            const found_across: TakeFrame = across.last_search.?.take_frame;
+            try expectEqual(found.frame, found_across.frame);
+            try expectEqual(!found.mirrored, found_across.mirrored);
+            images_found += if (found.mirrored) 1 else 0;
+        }
+    }
+    report.print("a minute in the mirror: a joint {e} m from across its partner's at most, and in a leg {e}, in {d} " ++
+        "steps; of {d} searches {d} found an image\n", .{
+        furthest,
+        furthest_in_a_leg,
+        steps_with_the_legs,
+        searches,
+        images_found,
+    });
+    try expect(furthest < 1.0e-5);
+    try expect(furthest_in_a_leg < 0.01);
+    try expect(steps_with_the_legs > 2000);
+    try expect(images_found > searches / 5 and images_found < 4 * searches / 5);
+}
+
+test "a body and its mirror image go on best from one frame, as it is and in the mirror (D24)" {
+    const gpa: Allocator = testing_allocator;
+    var walk: RoledTake = try testEvenTakeOf(gpa, assets.walk_bvh.bytes());
+    defer walk.deinit(gpa);
+    var mirrored_walk: character_flow.Take = try character_flow.mirrorTake(gpa, walk.take);
+    defer mirrored_walk.deinit(gpa);
+    var database: Database = .{ .features = .{} };
+    defer database.deinit(gpa);
+    var prepared: PreparedTake = try prepareTake(gpa, walk.take, walk.roles, test_page_preparation);
+    database.addTake(gpa, prepared) catch |err| {
+        prepared.deinit(gpa);
+        return err;
+    };
+    var heap: SearchHeap = try database.makeSearchHeap(gpa);
+    defer heap.deinit(gpa);
+    try expect(database.hasMirrorImages());
+    var controller: Controller = try .init(gpa, &database, .{ .mirrors = true });
+    defer controller.deinit(gpa);
+    const input: ControlInput = .{ .velocity = vec(1, 0, 0.5), .aim_direction = vec(1, 0, 0.5) };
+    const input_across: ControlInput = .{
+        .velocity = testAcross(input.velocity),
+        .aim_direction = testAcross(input.aim_direction),
+    };
+    var images_found: usize = 0;
+    for ([_]usize{ 200, 330, 460, 590, 720, 850, 980, 1110 }) |frame| {
+        const body: TestBody = .ofTake(walk.take, frame, 0, splat(0));
+        const body_across: TestBody = .ofTake(mirrored_walk, frame, 0, splat(0));
+        const match: BodyMatch = controller.nearestToBody(&database, &heap, body.body(), input) orelse
+            return error.TestUnexpectedResult;
+        const match_across: BodyMatch =
+            controller.nearestToBody(&database, &heap, body_across.body(), input_across) orelse
+            return error.TestUnexpectedResult;
+        try expectEqual(match.take_frame.frame, match_across.take_frame.frame);
+        try expectEqual(!match.take_frame.mirrored, match_across.take_frame.mirrored);
+        try expectApproxEqAbs(match.gap.worst_joint_rad, match_across.gap.worst_joint_rad, 1.0e-3);
+        try expectApproxEqAbs(match.gap.root_metres, match_across.gap.root_metres, 1.0e-4);
+        images_found += if (match.take_frame.mirrored) 1 else 0;
+        // put on the image of its own frame it has no gap to close
+        const own_image: TakeFrame = .{ .take = 0, .frame = _u32(frame), .mirrored = true };
+        try expect(gapToBody(&database, body_across.body(), own_image).worst_joint_rad < 2.0e-3);
+    }
+    try expect(images_found > 0 and images_found < 8);
+}
+
+test "two joints are partners by their names, the one's Left for the other's Right (D24)" {
+    const Pair = struct { name: []const u8, other: []const u8, are_partners: bool };
+    for ([_]Pair{
+        .{ .name = "LeftUpLeg", .other = "RightUpLeg", .are_partners = true },
+        .{ .name = "mixamorig:LeftHandThumb1", .other = "mixamorig:RightHandThumb1", .are_partners = true },
+        .{ .name = "L_Wrist_End", .other = "R_Wrist_End", .are_partners = true },
+        .{ .name = "thigh_left", .other = "thigh_right", .are_partners = true },
+        .{ .name = "lThigh", .other = "rThigh", .are_partners = true },
+        .{ .name = "LeftHandThumb1", .other = "RightHandThumb2", .are_partners = false },
+        .{ .name = "LeftFoot", .other = "RightHand", .are_partners = false },
+        .{ .name = "LeftFoot", .other = "LeftFoot", .are_partners = false },
+        .{ .name = "LeftFoot", .other = "LeftToe", .are_partners = false },
+        .{ .name = "Spine", .other = "Spine1", .are_partners = false },
+        .{ .name = "", .other = "Hips", .are_partners = false },
+    }) |pair| {
+        try expectEqual(pair.are_partners, areNamesOfTwoSides(pair.name, pair.other));
+        try expectEqual(pair.are_partners, areNamesOfTwoSides(pair.other, pair.name));
+    }
+}
+
+test "where a name is there twice, a joint's partner is the one that hangs from its parent's partner (D24)" {
+    const Joint = struct { name: []const u8, parent: i32, partner: usize };
+    const joints = [_]Joint{
+        .{ .name = "Hips", .parent = -1, .partner = 0 },
+        .{ .name = "LeftLeg", .parent = 0, .partner = 3 },
+        .{ .name = "LeftEnd", .parent = 1, .partner = 4 },
+        .{ .name = "RightLeg", .parent = 0, .partner = 1 },
+        .{ .name = "RightEnd", .parent = 3, .partner = 2 },
+        .{ .name = "LeftArm", .parent = 0, .partner = 7 },
+        .{ .name = "LeftEnd", .parent = 5, .partner = 8 },
+        .{ .name = "RightArm", .parent = 0, .partner = 5 },
+        .{ .name = "RightEnd", .parent = 7, .partner = 6 },
+    };
+    var names: [joints.len][]const u8 = undefined;
+    var parents: [joints.len]i32 = undefined;
+    var offsets: [joints.len]Vec = @splat(splat(0));
+    for (joints, &names, &parents) |joint, *name, *parent| {
+        name.* = joint.name;
+        parent.* = joint.parent;
+    }
+    var partners: [joints.len]usize = undefined;
+    const every_joint_has_one: bool =
+        findPartners(.{ .names = &names, .parents = &parents, .offsets = &offsets }, &partners);
+    try expect(every_joint_has_one);
+    for (joints, partners) |joint, partner| {
+        try expectEqual(joint.partner, partner);
+    }
+}
+
+/// Expects the takes on `skeleton` to have a mirror image to play, or none (`rowMirrorOf`).
+fn testExpectMirror(
+    gpa: Allocator,
+    skeleton: character_flow.Skeleton,
+    roles: TakeRoles,
+    preparation: TakePreparation,
+    has_an_image: bool,
+) !void {
+    var mirror: ?RowMirror = try rowMirrorOf(gpa, skeleton, roles, preparation);
+    defer {
+        if (mirror) |*held| {
+            held.deinit(gpa);
+        }
+    }
+    try expectEqual(has_an_image, mirror != null);
+}
+
+test "a take has no mirror image where its hand is read, or where one side of the body is not as the other (D24)" {
+    const gpa: Allocator = testing_allocator;
+    var walk: RoledTake = try testRoledTakeOf(gpa, assets.walk_bvh.bytes(), 100);
+    defer walk.deinit(gpa);
+    const skeleton: character_flow.Skeleton = walk.take.skeleton;
+    const Reading = struct { preparation: TakePreparation, has_an_image: bool };
+    for ([_]Reading{
+        .{ .preparation = test_page_preparation, .has_an_image = true },
+        .{ .preparation = .{ .anchor = .holden, .aim_from = .head }, .has_an_image = true },
+        .{ .preparation = .{ .anchor = .steady(.hips), .aim_from = .head_to_right_hand }, .has_an_image = false },
+        .{ .preparation = .{ .anchor = .flomo, .aim_from = .hips }, .has_an_image = false },
+        .{
+            .preparation = .{ .anchor = .{ .facing_from = .head_to_right_hand }, .aim_from = .hips },
+            .has_an_image = false,
+        },
+    }) |reading| {
+        try testExpectMirror(gpa, skeleton, walk.roles, reading.preparation, reading.has_an_image);
+        var database: Database = try testWalkDatabase(gpa, reading.preparation);
+        defer database.deinit(gpa);
+        try expectEqual(reading.has_an_image, database.hasMirrorImages());
+    }
+    // hips that would face the other way
+    var turned_roles: TakeRoles = walk.roles;
+    turned_roles.hips_forward = vec(1, 0, 0);
+    try testExpectMirror(gpa, skeleton, turned_roles, test_page_preparation, false);
+    // a hand that is held out half as far again as the other
+    const left_hand: usize = walk.roles.hands[0].?;
+    const offset: Vec = skeleton.offsets[left_hand];
+    skeleton.offsets[left_hand] = offset * splat(1.5);
+    try testExpectMirror(gpa, skeleton, walk.roles, test_page_preparation, false);
+    skeleton.offsets[left_hand] = offset;
+    // and something in one hand that is not in the other
+    const name: []const u8 = skeleton.names[left_hand];
+    skeleton.names[left_hand] = "Rifle";
+    defer skeleton.names[left_hand] = name;
+    try testExpectMirror(gpa, skeleton, walk.roles, test_page_preparation, false);
+}
+
 /// HOW SHARPLY THE JOINTS TURN: each step's mean, over the joints, of how fast the speed they turn at changes (`note`),
 /// in rad/s2.
 const TestJointAccelerations = struct {
@@ -10356,6 +11614,7 @@ fn testSteeredCourse(
                 const frame_seconds: f64 = database.takes.items[cursor.take].frame_seconds;
                 const stood_at: f64 = _f64(cursor.first_frame) + cursor.seconds / frame_seconds;
                 const is_the_same_place: bool = found.take_frame.take == cursor.take and
+                    found.take_frame.mirrored == cursor.mirrored and
                     @abs(_f64(found.take_frame.frame) - stood_at) <= 3;
                 found_where_it_stood += if (is_the_same_place) 1 else 0;
             }

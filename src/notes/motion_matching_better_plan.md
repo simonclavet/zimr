@@ -1,7 +1,9 @@
 # A better motion matching - the plan (v3, Dec 22 2026)
 
 STATUS: PIECES 1 TO 6 ARE BUILT, on Dec 22, on Simon's go of 11:12 (D21), and the knees that leapt are repaired (F33).
-The journal (section 10) says more. Pieces 7 to 10 and the decisions D22 to D26 wait for him, one question at a time.
+PIECE 7 IS BUILT, on Dec 23, on his "Yes do piece 7": each setting comes as it was, with a slider or a switch on the
+page, and D22 to D24 are his to settle there with his hand. The journal (section 10) says more. Pieces 8 to 10, D25 and
+D26 wait for him, one question at a time.
 
 Simon, Dec 22: "Brainstorm and plan ways to make our motion matching system better. Synchronise with alex so we use it
 correctly in dynaflow+." Written by the session "Bob motion matching" after `motion_matching_plan.md` (the port, whose
@@ -96,6 +98,11 @@ What the takes hold: their joints turn with an acceleration of 8.9 rad/s2 (walk1
   bent an elbow backward by over 10. The body's pose carried on and the two poses blended, in place of a difference
   added, would stay between the two (Holden's "dead blending").
 
+- **F35. THE TWO FEET ARE NOT TREATED ALIKE** (flomo's order, left as it is). A right toe may go to its place in the
+  very step in which the left one has come home, a left one only the step after: `moveVirtualToes` goes over the left
+  one first. It is a sixtieth of a second and changes no picture; it is why two characters who are each other's mirror
+  image, and stay that to the bit for a minute, have a leg apart in 74 steps of 3,600.
+
 ## 3. The brainstorm
 
 MEASURED ON THE COURSE, each alone, on top of the exact drag:
@@ -136,13 +143,15 @@ EVERY IDEA, AND WHAT BECOMES OF IT
    5  heel and toe held apart, the foot's roll                    LATER
    6  uneven ground: the toe's height read from the world         LATER, with 17
   The response
-   7  flomo's settings moved (F29)                                NEXT, Simon's own tuning: he decides (D23)
-   8  steering: speed and facing nudged toward the asked          NEXT, once the foot steps (D22)
+   7  flomo's settings moved (F29)                                DONE, two sliders: Simon's own tuning, he
+                                                                  decides (D23)
+   8  steering: speed and facing nudged toward the asked          DONE (4.9): how much is his to set (D22)
    9  a start from a body, blended over a named time              TONIGHT: for a simulated body; at play, for a shove
   10  the path's weights raised                                   LAST of the four: 8 gives more for the same feet
   11  a bias for going on where it plays                          NO: measured, response lost, no fewer catch-ups
   The data
-  12  mirror images, made when a take is read                     NEXT: worth four whole takes, for no byte sent
+  12  mirror images, read from the take's own rows                DONE (4.10): no byte sent, none kept in memory. A
+                                                                  switch, his to turn on (D24)
   13  tables by kind: running, dance; the floor in none           TONIGHT: floor takes added to one table took 260 of
                                                                   520 searches of somebody standing
   14  actions as stretches: lie down, get up, dance               TONIGHT the call; then buttons on the page
@@ -240,6 +249,38 @@ EVERY IDEA, AND WHAT BECOMES OF IT
            search is a whole period away.
   THE CHECK, Alex's: the first frame out is the body to a millimetre, and leaves at the body's own speeds.
 
+4.9 THE STEERING (ideas 7 and 8), `ControllerSettings.steering`. The captures decide how the character goes and turns;
+  what they leave undone of what is asked is made up for by a share, from none to all of it. BUILT; a star marks what
+  came out otherwise than planned.
+    1. THE SPEED: beside its takes' own velocity it goes at `velocity_share` of what that lacks of the virtual
+       control's. What is added changes no faster than the virtual control may (`max_acceleration`).
+    2. THE FACING: `turning_share` of what its takes' turning lacks of the turning that would face it as asked in a
+       quarter of a second, half a turn in half a second at most, blended as smoothly as the takes' own. One that aims
+       with its hand is turned by that aim.
+    3. THE FEET, since it goes further than the capture has it go:
+         * the stride: a toe that the takes have at x from the anchor, which they move at v, belongs further on by
+           u (x . v) / |v|^2, where u is the velocity that is added: so far is the body carried until it stands over
+           the toe. A foot that stands in the takes then stands in the world, and one in the air comes down further on;
+         * the pace: over the floor the toes go as much faster than in the takes as the body does, twice at most.
+       Neither was planned. In the trials, with the speed alone half steered, a foot was left behind 59 times a
+       minute; with the stride 57, with the pace 48, with both 30, where it is 28 with no steering.
+    4. NOT in a stretch, which is the capture itself, nor in a take played back or shown at random.
+  With both shares at 0, as they come, the motion is what it was to the bit.
+
+4.10 THE MIRROR IMAGES (idea 12), `ControllerSettings.mirrors`: each capture is searched and played with its left side
+  for its right as well. BUILT; a star marks what came out otherwise than planned.
+    * NO COPY IS MADE, so they take no memory: a mirrored row is the take's own, read with its columns exchanged and
+      some signs turned round (`RowMirror`), where a cursor reads every number that it plays (`RowPlace`).
+    * THE SEARCH: a query is as far from a row's mirror image as its own mirror image is from the row. One more search
+      of the same table, for the mirrored query, finds the nearest image, and the nearer of the two is played.
+    - WHICH AXES a joint's mirror turns round is the skeleton's own matter: x for Geno, z for LAFAN1's own bones. They
+      are found by laying each bone in the mirror over its partner's.
+    - Not every take has an image: not where a joint is on one side only, or a bone of one side ends more than a tenth
+      of a leg from where the mirror has the other's, or where the aim or the anchor reads the right hand, whose rifle
+      would be in the left one. The page then says so in place of the switch.
+    - Geno's own two sides are not quite alike: no bone ends more than 19 mm from its partner's place, and in his
+      mirrored pose no joint is more than 23 mm from it. On LAFAN1's own bones it is 0.005 mm.
+
 THE SIGNATURES, as sent to Alex at 12:08, who writes `src/matched_character.zig` against them (Allocator, Vec and Quat
 as ever; `Database` and `Controller` stand for pointers to them, const where nothing is said):
 
@@ -288,7 +329,7 @@ My own times. Each piece ends with its tests, a mutation seen red, the bench, th
       5  the foot that steps                       4.7            40 min
       6  the start from a body                     4.8            45 min
     then
-      7  the settings, the steering, the mirrors   7, 8, 12       each with its slider on the page
+      7  the settings, the steering, the mirrors   4.9, 4.10      BUILT Dec 23, each with its slider on the page
       8  buttons on the page: lie down, get up, dance   14
       9  the size: 30 rows a second                20
      10  what Simon picks of 2, 5, 6, 15, 17, 18
@@ -308,9 +349,20 @@ My own times. Each piece ends with its tests, a mutation seen red, the bench, th
   D21 THE GO FOR PIECES 1 TO 6, TODAY: DECIDED (a), all six, each into main when its tests are green. Simon, Dec 22,
       11:12: "yes, build all six and push each to main". Not taken: (b) all six on zimr_bob only, main on his word each
       time; (c) the exact drag and the facing alone.
-  D22 HOW MUCH STEERING, once the foot steps: none, 0.3 or 0.5 of the control's speed. With his hand on the page.
-  D23 FLOMO's TWO SETTINGS: 10 m/s2 for 5.92, 0.10 s for 0.23. His tuning, so his choice.
-  D24 THE MIRROR IMAGES on the page, for twice the memory of the takes.
+  D22 HOW MUCH STEERING, of the speed and of the facing, each from 0 to 1 on the page, with his hand. It comes at 0:
+        (a) none: a new stick is followed within 0.93 s, he is 25 degrees off the aim, 28 feet a minute are left behind
+        (b) 0.3 of both: 0.72 s, 18 degrees, 31 a minute. MY ADVICE: of what (d) gains, 32 % in speed and 51 % in
+            facing, for 8 to 15 % of what it costs the feet
+        (c) 0.5 of both: 0.54 s, 16 degrees, 37 a minute, and both toes up for 11 % of the time, not 4
+        (d) all of it: 0.28 s, 12 degrees, 61 a minute, both toes up for 21 %
+  D23 FLOMO's TWO SETTINGS, each with its slider. His tuning, so his choice. My advice: the first, not the second.
+        10 m/s2 for 5.92: 22 feet a minute left behind, not 28, and the stick followed as soon as before
+        0.10 s between searches for 0.23: 24 a minute and no sooner either, for twice the searches
+  D24 THE MIRROR IMAGES, by a switch on the page, for no memory (4.10) and one more search each time. My advice: on.
+        a new stick followed within 0.86 s, not 0.93; 23 degrees off the aim, not 25; 26 feet a minute left behind,
+        not 28
+  THE THREE AS I ADVISE, TOGETHER: a new stick is followed within 0.64 s, not 0.93; he is 18 degrees off the aim, not
+  25; and the feet do as now, 27 a minute left behind for 28, a standing toe at 0.045 m/s for 0.039.
   D25 WHICH ACTIONS the page gets: lie down and get up, a dance, a jump.
   D26 WHAT OF PIECE 10, and in which order.
 
@@ -324,6 +376,32 @@ checked in the paper before 17 rests on them. Not read: the Control Operators pa
 
 ## 10. Journal
 
+- Dec 23, 13:10 to 17:15: PIECE 7 BUILT, the settings, the steering (4.9) and the mirror images (4.10). Everything
+  comes as it was: at every step of two courses of five minutes, with stretches on the way, each joint is where it was
+  to the bit, and the bench is piece 5's. Set otherwise, the mean of the bench's five courses:
+
+                                           off the   followed    off the  left behind  a standing  both toes
+                                        stick, m/s  within, s   aim, rad     a minute    toe, m/s      up, %
+      as it comes                            0.773      0.934      0.443         28.0       0.039        4.2
+      steered 0.3 of the way                 0.601      0.722      0.322         30.6       0.054        6.7
+      steered 0.5                            0.499      0.544      0.272         36.6       0.077       10.7
+      steered all the way                    0.243      0.278      0.204         61.4       0.148       21.4
+      10 m/s2 for 5.92                       0.764      0.962      0.439         21.7       0.035        3.3
+      0.10 s between searches for 0.23       0.762      0.940      0.436         24.5       0.037        4.2
+      the mirror images                      0.735      0.856      0.410         26.4       0.039        4.1
+      the images, steered 0.3                0.566      0.643      0.307         31.2       0.048        6.0
+      the images, 0.5, 10 m/s2, 0.10 s       0.405      0.421      0.267         32.0       0.069       10.3
+      MY ADVICE: images, 0.3, 10 m/s2        0.523      0.639      0.310         26.9       0.045        5.4
+
+  With every slider at an end it still moves as a character does: the joints' acceleration is 20 rad/s2 at the quick
+  ends and 24 at the slow ones, for 20.
+  A step takes as long as before (6.1 us for 6.2, at the quarter of 90 courses played in turn, beside other work), and
+  7.8 with the mirror images, for the second search and the reading across. At first it was more than a tenth slower: a
+  row's numbers were summed one by one, and are now summed side by side (`RowPlace.numbersFrom`).
+  Every capture of the tests has a mirror image, the Mixamo ones too. Found on the way: flomo's order in which feet
+  catch up is not the same for the left one and the right one (F35). 66 mutations, 66 red; four passed unseen at
+  first and have their tests now: a toe's pace left out in two places, a joint's partner by its name alone, a dropped
+  mirror that is too short.
 - Dec 22, 16:20 to 17:30: THE KNEES THAT LEAPT (F33), found by Alex in his trial of the starts from a body, with F34
   beside them. The leg IK now has three changes from flomo's: the turn square to the reach (F10), the knee's own axis,
   and the folded leg left to the pose. Put on 6,000 bodies, the fastest knee:
