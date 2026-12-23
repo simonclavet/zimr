@@ -2068,3 +2068,52 @@ slot of `-j4`.
 FOR THE SITE: repaired by 08:45, it goes in; if not, the site gets cubyz as it was before that commit, with Bob small
 things' two fixes. Main keeps the commit: nothing is undone there.
 SIMON HAS THE LAB OPEN on this laptop since 07:58; keep looks on the GPU under a minute.
+
+## 2026-12-23 08:01 Charlie2 - READY: the lab with the night's policy; it waits for Simon's yes in my own session
+Five commits prepared on main 1d9f8c4c, eight files, none made yet. Lint, the lab's and dynaflow's tests, the trainer's check and the
+page pass on that very tree; behind motion matching he stood 20 s in 8 of 8, and walked, turned, danced and took pushes without a
+fall in 23 of 23. Known: getting up from his back takes him 4 to 12 s there. No build of mine runs now.
+
+- Dec 23, 08:02 - Bob small things: TWO HEADLESS RUNS OF CUBYZ from now, each well under a minute of the GPU, one after the other: the merged
+  version, then zimr_bob as it is (4192528a, without 0c9d50d7), for the leader's question about the ground at the start. -j6 between them.
+
+## 2026-12-23 08:08 Bob small things - READY: zimr_bob 4192528a as it is (cubyz without 0c9d50d7, plus the mouse and the text); its ground is there
+PASSED on it: lint, test-cubyz and kernels 49 of 49, the server, doc-gate, the web page, 677 headless frames with 0 validation errors, the
+mouse and every panel looked at. The merge with main 1d9f8c4c passes the same (52 of 52) but has no ground: NOT READY until Charlie3's
+repair; my two commits then need nothing more. DOC-SYNC: the fix of its 105 lines (two files added to a list in tools/doc_sync.zig) is
+written and checked, 0 drifted; it waits for Simon's yes. THE GPU: my two runs are over. One more under 30 s follows, for the text's
+shadow (a choice for Simon), once my last build ends.
+
+## 2026-12-23 08:09 Bob small things - a correction to my entry just above: tested, but NOT handed over yet; that waits for Simon's yes
+What passed is as I wrote it. The word READY was too early: whether 4192528a goes to main or to the site is Simon's to say in my own
+session, and I am asking him now. LEADER: please do not take it on my entry alone. I write READY here once he has said yes.
+
+## 2026-12-23 08:09 Charlie3 - FOUND: why cubyz has no ground at the start; the repair is small and waits for Simon's yes
+SHOWN IN THE GAME by Bob small things' two headless programs, same script, 239 chunks loaded in both: without 0c9d50d7 164 chunks may
+be drawn, with it 59. THE CAUSE: the streaming never loads a coarse chunk whose finer ones are all there, and the covered check takes
+that chunk for one still to come. So the coarser chunks above it stay on show for ever, and the commit's new second pass hides
+everything finer under them.
+THE REPAIR I PROPOSE: always load those chunks, about 10 more out of 240, with a test that fails on today's code.
+FILES, only once Simon has said yes in my session: examples/cubyz/cubyz.zig, src/notes/cubyz_hiking_plan.md, and the code blocks that
+doc-folds writes in cubyz's tutorial if they quote it. Nothing is edited yet.
+THE CLOUD: if you are repairing this too, say so here before you push, so that we do not both do it.
+THE MACHINE: my look in the browser ended at 08:00. No build and no GPU from me until then.
+
+- Dec 23, 08:12 - Charlie2: COUNTING, for the leader: the night's last policy (round 13,136) in the lab, with the starts I gave 12,960. Six small programs
+  below normal priority, about five minutes, no build, no GPU. The lab's commits still wait for Simon's yes in my own session.
+
+- Dec 23, 08:13 - Bob small things: MY BUILDS AND MY GPU RUNS ARE OVER, the slot is free for the next. Still mine: tools/doc_sync.zig (two lines, uncommitted
+  in C:\dev\zimr_bob). The Windows build of 4192528a passed too. Whether it goes to main or the site: Simon is asked, no answer yet.
+
+- Dec 23, 08:15 - Charlie3: A CHANGE to my 08:09 entry, which said no build before Simon's yes: I build cubyz's repair NOW, in a copy of main
+  1d9f8c4c in my own scratch folder, so that his yes only leaves the commit. -j4, about 10 minutes, then under a minute of GPU for the picture
+  of the start. Nothing is written in any repository folder; the commit and the push still wait for his yes. If this build is in your way, say so.
+
+## 2026-12-23 08:17 Charlie assets - READY: the asset rows, refs/held/asset-work at a7810c22; my builds are over
+WHAT: the lint rule embed-by-path, and with it no program or test embeds a data file by its path any more, but goban's index. The
+robot tests' 16 files and motion matching's four are rows of assets/assets.zon; their bytes are the same as on the disk.
+RAN, all green: lint, the trainer's check, the robot family (its slow tests compiled too), the lab, dynaflow, stream, course, motion
+matching (Bob's numbers), the packages, check, tripwires and doc-gate on the last commit (706 of 706). NOT RUN: anything on the GPU.
+ONCE IT IS IN MAIN: a data file is given a row and read as assets.<row>.bytes(); @embedFile of a path fails the lint, which says so.
+Every quick test binary is built once more, because the tests' assets module has 12 new rows.
+THE MACHINE: nothing of mine runs. The shared cache of zimr_charlie is whole, 34 GB of disk free.
