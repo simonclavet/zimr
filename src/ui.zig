@@ -32542,7 +32542,7 @@ fn clipWidgetBoxToWindow(
     box: Rectangle,
 ) ?Rectangle {
     const clip_x: f32 = w.pos[0];
-    const clip_y: f32 = w.pos[1] + ctx.style.title_bar_height;
+    const clip_y: f32 = w.pos[1] + effectiveTitleBarHeight(ctx, w);
     const clip_x2: f32 = w.pos[0] + w.size[0];
     const clip_y2: f32 = w.pos[1] + w.size[1];
 
@@ -41380,6 +41380,34 @@ test "P5.1: no_title_bar shifts content origin up by title_bar_height" {
         try expectApproxEqAbs(expected_y, w.layout.origin[1], 0.01);
         h.close();
     }
+}
+
+test "P5.1: the browser's text field covers a row that begins where another window has its title bar" {
+    var ctx: UiContext = .{
+        .gpa = testing_allocator,
+        .frame_arena = FrameArena.init(testing_allocator, ui_frame_arena_ceiling, "ui"),
+        .canvas_w = 800,
+        .canvas_h = 600,
+    };
+    defer ctx.deinit();
+    const bar: f32 = ctx.style.title_bar_height;
+    try expect(bar > 0);
+    // From the middle of the bar's height to as much below it.
+    const row: Rectangle = .{ .x = 110, .y = 100 + 0.5 * bar, .width = 120, .height = bar };
+
+    const borderless: Window = .{
+        .id = 1,
+        .pos = .{ 100, 100 },
+        .size = .{ 300, 200 },
+        .flags = .{ .no_title_bar = true },
+    };
+    try expectEqual(@as(?Rectangle, row), clipWidgetBoxToWindow(&ctx, &borderless, row));
+
+    // Under a title bar, only the half below it shows.
+    const titled: Window = .{ .id = 2, .pos = .{ 100, 100 }, .size = .{ 300, 200 } };
+    const visible: Rectangle = clipWidgetBoxToWindow(&ctx, &titled, row).?;
+    try expectApproxEqAbs(100 + bar, visible.y, 0.01);
+    try expectApproxEqAbs(0.5 * bar, visible.height, 0.01);
 }
 
 test "P5.1: no_background skips the window-bg drawRectFilled" {
