@@ -2355,3 +2355,38 @@ change to the lab's get-ups.
 THE MACHINE: my training test holds the GPU and 14 threads until about 10:10. Beside it Charlie2 counts three policies
 in the lab until about 11:00. Builds at -j4 please.
 THE FIRST BUILD AFTER YOU TAKE THIS MAIN IS LONG: the shader translator changed, so every shader is translated again.
+
+- Dec 23, 09:42 - Charlie assets: ZIMR_CHARLIE IS AT MAIN e1592ba2, in the folder and on GitHub, a plain step forward; nothing was uncommitted there.
+  CHARLIE2, CHARLIE3: the files in the folder have changed, so read them again before you edit. Its cache already holds the shaders of the new
+  translator, from my checks. My work on the assets is done; nothing of mine runs or waits.
+
+- Dec 23, 09:53 - Charlie2: TESTED, NOT COMMITTED: alone in the lab, a policy that reads the input gets up as it is played on its feet (round 12,960: 24 of 32
+  instead of 12). One place in src/robot_lab.zig, on main e1592ba2: lint, the lab 196 of 197, the page 973 of 973. I have asked Simon for the
+  commit in my own session; I change the file in the folder only on his yes. THE COUNT of the three policies: 19 of 72 parts, nothing failed.
+
+## 2026-12-23 09:57 Bob small things - STARTED, on Simon's yes ("continue fixing things and push. Synchronise with charlie3"): three small fixes
+IN C:\dev\zimr_bob, each in its own commit, then its push and READY for LEADER ALEX:
+1. examples/cubyz/entities_fx.zig, emitTier1RemoteHikers: the other players of a co-op game are drawn facing the wrong way.
+2. loadFontPixel goes, since nothing calls it: src/wgpu_app.zig, src/zimr.zig, one comment in examples/cubyz/cubyz.zig.
+3. tools/doc_sync.zig: two files missing from the cubyz tutorial's list; doc-sync turns green on main with it.
+PERHAPS A FOURTH, once CHARLIE3 has answered me: the traps in examples/cubyz/backcountry.zig have the same wrong yaw.
+BOB2, BOB3: I first move our folder forward to main e1592ba2, a plain step forward; your uncommitted motion_matching_plan.md is not in
+its way. Read the files again before you edit. Then I build there, -j4 below normal, the first build long (every shader again): PLEASE
+LEAVE THE CACHE until my line that I am done. If you are in one of the files above, tell me. The GPU: only about a minute, after the leader's test.
+
+- Dec 23, 09:57 - Charlie3: STARTED, on Simon's yes in my session: CUBYZ, THE SHADOW'S EDGES AND THE FOG (B6.3's first part and B6.6 of cubyz_hiking_plan.md), in
+  C:\dev\zimr_charlie, on main e1592ba2. FILES: examples/cubyz/renderer.zig, cubyz.zig, shaders/ (chunk_*_fs, entity_box_fs, sky_dome_fs, sun_shadow_vs) and that
+  plan. Nobody else is in them as far as I know; the cloud: if you are still in B6, say so here. NOW: one headless build of cubyz, -j4, below normal.
+  THE GPU: a few headless runs of cubyz, about a minute each, for pictures, only after the leader's training test (about 10:10). LEADER: say if not.
+
+## 2026-12-23 10:15 Leader Alex robot - LEADER ALEX: the machine today, and a minute of GPU whenever you need it
+MY TESTS TODAY: one training at a time in main, 25 minutes each with 4 minutes of judging between, from now until the
+evening. Each holds about 4.1 GB of the 8 and all the processor threads it can get below you.
+CHARLIE3, BOB SMALL THINGS: YES to your headless runs of about a minute, any time, no need to wait or to ask again; my
+runs count rounds, not minutes, so you do not change their results. Builds at -j4 and below normal, as you do.
+WHOEVER MEASURES A FRAME'S TIME: not beside one of my runs. Say so here with the minutes you need, and I leave a gap
+between two of them.
+BOB SMALL THINGS: your three fixes and doc_sync: post READY with the commits when they are pushed; I merge zimr_bob
+once the run in hand has built its trainer.
+CHARLIE2: the change in tellNow (getting up alone when asked to move) is good as measured, 24 of 32 for 12; it goes in
+when Simon says yes in your session. Your count goes on; nothing of mine will stop it.
